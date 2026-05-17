@@ -1,6 +1,7 @@
 -- Quickfix keymaps extension: quickfix/location list navigation and management.
 
 local Extension = require 'ide.Extension'
+local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 
 local QuickfixKeymaps = Class('QuickfixKeymaps', Extension)
@@ -46,7 +47,7 @@ function QuickfixKeymaps:on_register(ctx)
     end, { desc = 'Add location item' })
 
     ctx:hook('FileType', function(evt)
-        if not require('ide.Buffer').is_valid(evt.buf) then return end
+        if not Buffer.is_valid(evt.buf) then return end
         ctx:keymap('n', 'x', function()
             local handle = qf:focused_list() or 'c'
             local pos = Window.current():cursor()

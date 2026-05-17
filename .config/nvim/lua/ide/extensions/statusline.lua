@@ -210,7 +210,7 @@ function Statusline:_build_statusbar()
     end)
 
     bar:right('encoding', function()
-        local buf = require('ide.Buffer').current()
+        local buf = Buffer.current()
         local enc = buf:is_valid() and buf:option('fileencoding') or ''
         enc = enc ~= '' and enc or IDE.config:option('encoding')
         if enc ~= 'utf-8' then return enc, 'IDEStatusTool' end
@@ -259,7 +259,7 @@ function Statusline:_build_statusbar()
         { key = 'F2', label = 'Rename', action = function() IDE.actions:execute('lsp.rename') end },
         { key = 'F3', label = 'Find', action = function() IDE.ui.finder:files() end },
         { key = 'F5', label = 'Debug', action = function() IDE.actions:execute('debug.continue') end },
-        { key = 'F6', label = 'Window', action = function() require('ide.Window').cycle() end },
+        { key = 'F6', label = 'Window', action = function() Window.cycle() end },
         { key = 'F9', label = 'Break', action = function() IDE.actions:execute('debug.toggleBreakpoint') end },
         { key = 'F10', label = 'Menu', action = function() IDE.menu_bar:open('&File') end },
     }

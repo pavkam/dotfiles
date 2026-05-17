@@ -48,7 +48,7 @@ function FilePalette:show()
         title = 'Switch File',
         items = items,
         on_select = function(item)
-            require('ide.Buffer').open(item.value)
+            Buffer.open(item.value)
         end,
     }):show()
 end

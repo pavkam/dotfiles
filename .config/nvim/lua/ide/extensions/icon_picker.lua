@@ -31,7 +31,7 @@ local function insert_icon(icon)
 end
 
 function IconPicker:pick()
-    local buf = require('ide.Buffer').current()
+    local buf = Buffer.current()
     if not buf:is_normal() or not buf:is_modifiable() then
         self:copy()
         return

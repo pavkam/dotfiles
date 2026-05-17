@@ -2,6 +2,8 @@
 -- Replaces scattered keymaps from init2.lua with a proper extension.
 
 local Extension = require 'ide.Extension'
+local Window = require 'ide.Window'
+local Position = require 'ide.Position'
 
 local BufferKeymaps = Class('BufferKeymaps', Extension)
 
@@ -74,13 +76,13 @@ function BufferKeymaps:on_register(ctx)
     -- Standard IDE shortcuts (action names enable command palette discovery)
     ctx:keymap('n', '<C-s>', 'file.save', { desc = 'Save file' })
     ctx:keymap('i', '<C-s>', function()
-        require('ide.Window').current():exit_insert()
+        Window.current():exit_insert()
         IDE.actions:execute('file.save')
     end, { desc = 'Save file' })
 
     ctx:keymap('n', '<C-S-s>', 'file.saveAs', { desc = 'Save As' })
     ctx:keymap('i', '<C-S-s>', function()
-        require('ide.Window').current():exit_insert()
+        Window.current():exit_insert()
         IDE.actions:execute('file.saveAs')
     end, { desc = 'Save As' })
 
@@ -106,14 +108,14 @@ function BufferKeymaps:on_register(ctx)
         local buf = IDE.buffers:current()
         if not buf or not buf:is_normal() then return end
         local total = buf:line_count()
-        local current = require('ide.Window').current():cursor().row
+        local current = Window.current():cursor().row
 
         IDE.ui:input('Go to line (1-' .. total .. '): ', function(input)
             if not input or input == '' then return end
             local line = tonumber(input)
             if line and line >= 1 and line <= total then
-                local win = require('ide.Window').current()
-                win:set_cursor(require('ide.Position')(line, 1))
+                local win = Window.current()
+                win:set_cursor(Position(line, 1))
                 win:center_cursor()
             end
         end, { default = tostring(current) })
