@@ -692,27 +692,19 @@ function MainMenu:_build_help_menu()
             })
 
             -- Logo line
-            dlg:add_widget({
-                render = function()
-                    return '   ╔╦╗╦ ╦╦═╗╔╗ ╔═╗╦  ╦╦╔╦╗',
-                        { { group = 'IDEDesktopLogo', col_start = 0, col_end = 40 } }
-                end,
-                focusable = function() return false end,
-            }, 1, 1)
-            dlg:add_widget({
-                render = function()
-                    return '    ║ ║ ║╠╦╝╠╩╗║ ║╚╗╔╝║║║║',
-                        { { group = 'IDEDesktopLogo', col_start = 0, col_end = 40 } }
-                end,
-                focusable = function() return false end,
-            }, 2, 1)
-            dlg:add_widget({
-                render = function()
-                    return '    ╩ ╚═╝╩╚═╚═╝╚═╝ ╚╝ ╩╩ ╩',
-                        { { group = 'IDEDesktopLogo', col_start = 0, col_end = 40 } }
-                end,
-                focusable = function() return false end,
-            }, 3, 1)
+            local logo = {
+                '   ╔╦╗╦ ╦╦═╗╔╗ ╔═╗╦  ╦╦╔╦╗',
+                '    ║ ║ ║╠╦╝╠╩╗║ ║╚╗╔╝║║║║',
+                '    ╩ ╚═╝╩╚═╚═╝╚═╝ ╚╝ ╩╩ ╩',
+            }
+            for i, line in ipairs(logo) do
+                dlg:add_widget({
+                    render = function()
+                        return line, { { group = 'IDEDesktopLogo', col_start = 0, col_end = #line } }
+                    end,
+                    focusable = function() return false end,
+                }, i, 1)
+            end
 
             -- Info lines
             local info_lines = {
