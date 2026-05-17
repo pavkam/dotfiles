@@ -14,18 +14,8 @@ function FileTree:toggle()
         self._panel:close()
         self._panel = nil
     else
-        -- Use project root, git root, or buffer directory
-        local cwd
-        if IDE then
-            cwd = IDE.git:root()
-            if not cwd then
-                local buf = require('ide.Buffer').current()
-                if buf:is_valid() and buf:path() then
-                    cwd = IDE.fs:dirname(buf:path())
-                end
-            end
-        end
-        cwd = cwd or vim.fn.getcwd()
+        -- Use Neovim's working directory (respects :cd / :lcd)
+        local cwd = vim.fn.getcwd()
         self._panel = FileTreePanel({ cwd = cwd })
         self._panel:show()
     end
