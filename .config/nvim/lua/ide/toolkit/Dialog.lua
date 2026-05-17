@@ -1,11 +1,14 @@
 -- Dialog: TurboVision-style modal dialog with double-line borders,
 -- title bar, shadow effect, and child widget layout.
 -- All child widgets support &hotkey notation for keyboard accelerators.
+-- Uses React-like hooks for internal state management (focus, rendering).
 
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
 local Mouse = require 'ide.Mouse'
+local hooks = require 'ide.toolkit.hooks'
+local C = require 'ide.toolkit.component'
 
 local Dialog = Class('Dialog')
 
@@ -29,9 +32,8 @@ function Dialog:init(opts)
     self._mounted = false
     self._widgets = {} ---@type table[]
     self._hotkeys = {} ---@type table<string, function>
-    self._focus_index = 0
     self._focusable = {} ---@type table[]
-    self._dialog_component = nil
+    self._component = nil ---@type ComponentInstance|nil
 end
 
 --- Add a widget to the dialog at a specific row.
@@ -126,18 +128,12 @@ function Dialog:show()
     self._win:set_option('winblend', 0)
 
     local ok, err = pcall(function()
-        self:_render_content()
+        self:_mount_component()
         self:_bind_keys()
         self:_register_hotkeys()
-
-        -- Focus first focusable widget
-        if #self._focusable > 0 then
-            self._focus_index = 1
-            self._focusable[1]:on_focus()
-        end
     end)
     if not ok then
-        pcall(function() self:hide() end)
+        pcall(function() self:close() end)
         vim.schedule(function()
             vim.notify('[IDE] Dialog error: ' .. tostring(err), vim.log.levels.ERROR)
         end)
@@ -178,9 +174,65 @@ local function widget_to_vnodes(text, highlights)
 end
 
 --- Function component for dialog content.
+--- Manages focus_index, widget focus/blur state, and WinLeave cleanup via hooks.
 local function DialogView(props)
     local widgets = props.widgets or {}
+    local focusable = props.focusable or {}
     local height = props.height or 10
+    local dlg_ref = props.dlg_ref
+
+    -- Focus index as reactive state
+    local focus_index, setFocusIndex = hooks.useState(#focusable > 0 and 1 or 0)
+
+    -- Track previous focus for blur on focus change
+    local prev_focus_ref = hooks.useRef(0)
+
+    -- WinLeave auto-close via effect with cleanup
+    hooks.useEffect(function()
+        if not dlg_ref or not dlg_ref.current then return end
+        local dlg = dlg_ref.current
+        if not dlg._buf or not dlg._buf:is_valid() then return end
+        local bufnr = dlg._buf:id()
+        local id = vim.api.nvim_create_autocmd('WinLeave', {
+            buffer = bufnr,
+            once = true,
+            callback = function()
+                vim.schedule(function()
+                    if dlg._mounted then dlg:close() end
+                end)
+            end,
+        })
+        return function()
+            pcall(vim.api.nvim_del_autocmd, id)
+        end
+    end, {})
+
+    -- Initial focus on first mount
+    hooks.useEffect(function()
+        if #focusable > 0 and focus_index >= 1 and focus_index <= #focusable then
+            focusable[focus_index]:on_focus()
+            prev_focus_ref.current = focus_index
+        end
+    end, {})
+
+    -- Handle focus changes: blur old, focus new
+    if prev_focus_ref.current ~= focus_index and prev_focus_ref.current > 0 then
+        local old = focusable[prev_focus_ref.current]
+        if old and old.on_blur then old:on_blur() end
+        if focus_index > 0 and focus_index <= #focusable then
+            focusable[focus_index]:on_focus()
+        end
+        prev_focus_ref.current = focus_index
+    end
+
+    -- Expose state for external keybind handlers
+    props._state = {
+        focus_index = focus_index,
+        setFocusIndex = setFocusIndex,
+        focusable = focusable,
+    }
+
+    -- Build VNode tree
     local children = {}
 
     -- Pre-fill empty rows
@@ -210,26 +262,44 @@ local function DialogView(props)
     return children
 end
 
-function Dialog:_render_content()
+--- Mount the function component and set initial focus.
+function Dialog:_mount_component()
     if not self._buf or not self._buf:is_valid() then return end
 
-    local CC = require 'ide.toolkit.component'
-    if self._dialog_component then
-        CC.update(self._dialog_component, {
-            widgets = self._widgets,
-            height = self._height,
-        })
-    else
-        self._dialog_component = CC.mount(DialogView, {
-            widgets = self._widgets,
-            height = self._height,
-        }, self._buf, self._win)
-    end
+    -- Ref to self so the component can call close() via effect cleanup
+    local dlg_ref = { current = self }
+
+    self._component = C.mount(DialogView, {
+        widgets = self._widgets,
+        focusable = self._focusable,
+        height = self._height,
+        dlg_ref = dlg_ref,
+        _state = {},
+    }, self._buf, self._win)
+end
+
+--- Helper to access the reactive state from the function component.
+---@return table
+function Dialog:_state()
+    return self._component and self._component.ctx.props._state or {}
+end
+
+--- Re-render the dialog content by updating the component props.
+function Dialog:_render_content()
+    if not self._component then return end
+    if not self._buf or not self._buf:is_valid() then return end
+
+    C.update(self._component, {
+        widgets = self._widgets,
+        focusable = self._focusable,
+        height = self._height,
+        dlg_ref = self._component.ctx.props.dlg_ref,
+        _state = {},
+    })
 end
 
 function Dialog:_bind_keys()
     local dlg = self
-    local bufnr = self._buf:id()
 
     local function map(key, fn)
         self._buf:bind_key('n', key, fn)
@@ -244,27 +314,35 @@ function Dialog:_bind_keys()
 
     -- Enter/Space activate the focused widget
     map('<CR>', function()
-        if dlg._focus_index > 0 and dlg._focusable[dlg._focus_index] then
-            dlg._focusable[dlg._focus_index]:on_activate()
+        local s = dlg:_state()
+        local fi = s.focus_index or 0
+        if fi > 0 and s.focusable and s.focusable[fi] then
+            s.focusable[fi]:on_activate()
             dlg:_render_content()
         end
     end)
     map('<Space>', function()
-        if dlg._focus_index > 0 and dlg._focusable[dlg._focus_index] then
-            dlg._focusable[dlg._focus_index]:on_activate()
+        local s = dlg:_state()
+        local fi = s.focus_index or 0
+        if fi > 0 and s.focusable and s.focusable[fi] then
+            s.focusable[fi]:on_activate()
             dlg:_render_content()
         end
     end)
 
     -- j/k navigate within focused ListBox/RadioGroup
     map('j', function()
-        local w = dlg._focusable[dlg._focus_index]
+        local s = dlg:_state()
+        local fi = s.focus_index or 0
+        local w = s.focusable and s.focusable[fi]
         if w and w.move then w:move(1); dlg:_render_content()
         elseif w and w.navigate then w:navigate(1); dlg:_render_content()
         end
     end)
     map('k', function()
-        local w = dlg._focusable[dlg._focus_index]
+        local s = dlg:_state()
+        local fi = s.focus_index or 0
+        local w = s.focusable and s.focusable[fi]
         if w and w.move then w:move(-1); dlg:_render_content()
         elseif w and w.navigate then w:navigate(-1); dlg:_render_content()
         end
@@ -287,16 +365,15 @@ function Dialog:_bind_keys()
                     dlg:_render_content()
                 end
                 if w.focusable and w:focusable() then
-                    -- Update focus to clicked widget
-                    for fi, fw in ipairs(dlg._focusable) do
-                        if fw == w then
-                            if dlg._focus_index > 0 and dlg._focusable[dlg._focus_index] then
-                                dlg._focusable[dlg._focus_index]:on_blur()
+                    -- Update focus to clicked widget via hook state
+                    local s = dlg:_state()
+                    if s.focusable and s.setFocusIndex then
+                        for fi, fw in ipairs(s.focusable) do
+                            if fw == w then
+                                s.setFocusIndex(fi)
+                                dlg:_render_content()
+                                break
                             end
-                            dlg._focus_index = fi
-                            w:on_focus()
-                            dlg:_render_content()
-                            break
                         end
                     end
                 end
@@ -304,22 +381,10 @@ function Dialog:_bind_keys()
             end
         end
     end)
-
-    -- Auto-close when focus leaves
-    vim.api.nvim_create_autocmd('WinLeave', {
-        buffer = bufnr,
-        once = true,
-        callback = function()
-            vim.schedule(function()
-                if dlg._mounted then dlg:close() end
-            end)
-        end,
-    })
 end
 
 function Dialog:_register_hotkeys()
     if not self._buf or not self._buf:is_valid() then return end
-    local bufnr = self._buf:id()
     local dlg = self
 
     -- Scan widgets for & hotkeys
@@ -347,31 +412,30 @@ function Dialog:_register_hotkeys()
 end
 
 function Dialog:_cycle_focus(dir)
-    if #self._focusable == 0 then return end
+    local s = self:_state()
+    local focusable = s.focusable or self._focusable
+    if #focusable == 0 then return end
 
-    -- Blur current
-    if self._focus_index > 0 and self._focusable[self._focus_index] then
-        self._focusable[self._focus_index]:on_blur()
-    end
+    local fi = s.focus_index or 0
 
     -- Move
-    self._focus_index = self._focus_index + dir
-    if self._focus_index > #self._focusable then self._focus_index = 1 end
-    if self._focus_index < 1 then self._focus_index = #self._focusable end
+    local new_fi = fi + dir
+    if new_fi > #focusable then new_fi = 1 end
+    if new_fi < 1 then new_fi = #focusable end
 
-    -- Focus new
-    self._focusable[self._focus_index]:on_focus()
-    self:_render_content()
+    -- Update via hook state setter (triggers blur/focus in component)
+    if s.setFocusIndex then
+        s.setFocusIndex(new_fi)
+    end
 end
 
 function Dialog:close()
     if not self._mounted then return end
     self._mounted = false
 
-    if self._dialog_component then
-        local CC = require 'ide.toolkit.component'
-        CC.unmount(self._dialog_component)
-        self._dialog_component = nil
+    if self._component then
+        C.unmount(self._component)
+        self._component = nil
     end
 
     if self._win and self._win:is_valid() then
