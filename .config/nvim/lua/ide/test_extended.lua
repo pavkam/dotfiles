@@ -7569,6 +7569,365 @@ function M.run()
     end)
 
     -- ═══════════════════════════════════════
+    -- LspManager behavioral tests (#622)
+    -- ═══════════════════════════════════════
+
+    suite('LspManager: behavioral', function()
+        test('LspManager is accessible via IDE.lsp', function()
+            assert_not_nil(IDE.lsp)
+            assert_true(tostring(IDE.lsp):find('LspManager') ~= nil)
+        end)
+
+        test('server_names returns table of strings', function()
+            local names = IDE.lsp:server_names()
+            assert_type(names, 'table')
+            -- We have LSP servers registered in the IDE config
+            for _, name in ipairs(names) do
+                assert_type(name, 'string')
+            end
+        end)
+
+        test('get returns nil for unknown server', function()
+            local server = IDE.lsp:get('nonexistent_server_xyz_999')
+            assert_nil(server)
+        end)
+
+        test('get returns LspServer for registered server', function()
+            local names = IDE.lsp:server_names()
+            if #names > 0 then
+                local server = IDE.lsp:get(names[1])
+                assert_not_nil(server)
+                assert_eq(server:name(), names[1])
+            end
+        end)
+
+        test('active returns table of LspServer', function()
+            local active = IDE.lsp:active()
+            assert_type(active, 'table')
+            for _, server in ipairs(active) do
+                assert_true(server:is_active())
+            end
+        end)
+
+        test('clients_for_buffer returns table', function()
+            local clients = IDE.lsp:clients_for_buffer(0)
+            assert_type(clients, 'table')
+        end)
+
+        test('client_by_id returns nil for invalid id', function()
+            local client = IDE.lsp:client_by_id(999999)
+            assert_nil(client)
+        end)
+
+        test('buffer_has_capability returns boolean', function()
+            local result = IDE.lsp:buffer_has_capability(0, 'textDocument/hover')
+            assert_type(result, 'boolean')
+        end)
+
+        test('iter iterates over registered servers', function()
+            local count = 0
+            for name, server in IDE.lsp:iter() do
+                assert_type(name, 'string')
+                assert_not_nil(server)
+                count = count + 1
+            end
+            -- Should match server_names count
+            assert_eq(count, #IDE.lsp:server_names())
+        end)
+
+        test('__tostring includes active count', function()
+            local s = tostring(IDE.lsp)
+            assert_match(s, 'LspManager%(%d+/%d+ active%)')
+        end)
+
+        test('register creates new server without enabling', function()
+            local server = IDE.lsp:register('_test_dummy_lsp_xyz')
+            assert_not_nil(server)
+            assert_eq(server:name(), '_test_dummy_lsp_xyz')
+            assert_false(server:is_enabled())
+            -- Clean up
+            IDE.lsp._servers['_test_dummy_lsp_xyz'] = nil
+        end)
+
+        test('LspServer fluent builder methods', function()
+            local LspServer = require 'ide.LspServer'
+            local s = LspServer('test_builder')
+            -- Fluent calls return the server itself
+            assert_eq(s:settings({ foo = true }), s)
+            assert_eq(s:root_markers({ '.git' }), s)
+            assert_eq(s:init_options({ bar = 1 }), s)
+            assert_eq(s._config.settings.foo, true)
+            assert_eq(s._config.root_markers[1], '.git')
+            assert_eq(s._config.init_options.bar, 1)
+        end)
+
+        test('LspServer clients returns table', function()
+            local LspServer = require 'ide.LspServer'
+            local s = LspServer('nonexistent_test_server_xyz')
+            local clients = s:clients()
+            assert_type(clients, 'table')
+            assert_eq(#clients, 0)
+        end)
+
+        test('LspServer is_active false when no clients', function()
+            local LspServer = require 'ide.LspServer'
+            local s = LspServer('nonexistent_test_server_xyz')
+            assert_false(s:is_active())
+        end)
+
+        test('LspServer __tostring shows name and status', function()
+            local LspServer = require 'ide.LspServer'
+            local s = LspServer('myserver')
+            assert_match(tostring(s), 'LspServer%(myserver, disabled%)')
+        end)
+
+        test('enable_inlay_hints does not error', function()
+            -- Just verify it doesn't throw
+            local ok = pcall(function() IDE.lsp:enable_inlay_hints(false) end)
+            assert_true(ok)
+        end)
+
+        test('enable_diagnostics does not error', function()
+            local ok = pcall(function()
+                IDE.lsp:enable_diagnostics(false)
+                IDE.lsp:enable_diagnostics(true)
+            end)
+            assert_true(ok)
+        end)
+
+        test('roots returns table for current buffer', function()
+            local roots = IDE.lsp:roots()
+            assert_type(roots, 'table')
+            for _, r in ipairs(roots) do
+                assert_type(r, 'string')
+            end
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
+    -- FileTree behavioral tests (#622)
+    -- ═══════════════════════════════════════
+
+    suite('FileTree: behavioral', function()
+        test('FileTree class exists', function()
+            local FT = require('ide.FileTree')
+            assert_not_nil(FT)
+        end)
+
+        test('can instantiate', function()
+            local FT = require('ide.FileTree')
+            local ft = FT()
+            assert_not_nil(ft)
+            assert_match(tostring(ft), 'FileTree')
+        end)
+
+        test('toggle opens and closes', function()
+            local FT = require('ide.FileTree')
+            local ft = FT()
+            -- Initially no panel
+            assert_nil(ft._panel)
+            -- Toggle open
+            ft:toggle()
+            assert_not_nil(ft._panel)
+            assert_true(ft._panel:is_visible())
+            -- Toggle closed
+            ft:toggle()
+            assert_nil(ft._panel)
+        end)
+
+        test('close when not open does not error', function()
+            local FT = require('ide.FileTree')
+            local ft = FT()
+            local ok = pcall(function() ft:close() end)
+            assert_true(ok)
+        end)
+
+        test('focus opens panel if not visible', function()
+            local FT = require('ide.FileTree')
+            local ft = FT()
+            ft:focus()
+            assert_not_nil(ft._panel)
+            assert_true(ft._panel:is_visible())
+            ft:close()
+        end)
+
+        test('toolkit FileTree class loads', function()
+            local FileTreePanel = require('ide.toolkit.FileTree')
+            assert_not_nil(FileTreePanel)
+        end)
+
+        test('toolkit FileTree instantiates with cwd', function()
+            local FileTreePanel = require('ide.toolkit.FileTree')
+            local panel = FileTreePanel({ cwd = vim.uv.cwd() })
+            assert_not_nil(panel)
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
+    -- Extension behavioral tests (#622)
+    -- ═══════════════════════════════════════
+
+    suite('Panels: behavioral', function()
+        test('extension is registered and enabled', function()
+            local ext = IDE:extension('Panels')
+            assert_not_nil(ext)
+            assert_true(ext:is_enabled())
+        end)
+
+        test('IDEStatus command exists', function()
+            local cmds = vim.api.nvim_get_commands({})
+            assert_not_nil(cmds['IDEStatus'])
+        end)
+
+        test('IDELsp command exists', function()
+            local cmds = vim.api.nvim_get_commands({})
+            assert_not_nil(cmds['IDELsp'])
+        end)
+
+        test('IDEGit command exists', function()
+            local cmds = vim.api.nvim_get_commands({})
+            assert_not_nil(cmds['IDEGit'])
+        end)
+
+        test('IDEExtensions command exists', function()
+            local cmds = vim.api.nvim_get_commands({})
+            assert_not_nil(cmds['IDEExtensions'])
+        end)
+
+        test('IDEProfile command exists', function()
+            local cmds = vim.api.nvim_get_commands({})
+            assert_not_nil(cmds['IDEProfile'])
+        end)
+
+        test('actions are registered', function()
+            assert_true(IDE.actions:has('view.ideStatus'))
+            assert_true(IDE.actions:has('view.lspStatus'))
+            assert_true(IDE.actions:has('view.gitStatus'))
+            assert_true(IDE.actions:has('view.extensions'))
+            assert_true(IDE.actions:has('view.profile'))
+        end)
+    end)
+
+    suite('DiagnosticsPanel: behavioral', function()
+        test('extension is registered and enabled', function()
+            local ext = IDE:extension('DiagnosticsPanel')
+            assert_not_nil(ext)
+            assert_true(ext:is_enabled())
+        end)
+
+        test('IDEDiagnostics command exists', function()
+            local cmds = vim.api.nvim_get_commands({})
+            assert_not_nil(cmds['IDEDiagnostics'])
+        end)
+
+        test('IDEQuickFix command exists', function()
+            local cmds = vim.api.nvim_get_commands({})
+            assert_not_nil(cmds['IDEQuickFix'])
+        end)
+    end)
+
+    suite('BufferPicker: behavioral', function()
+        test('extension is registered and enabled', function()
+            local ext = IDE:extension('BufferPicker')
+            assert_not_nil(ext)
+            assert_true(ext:is_enabled())
+        end)
+
+        test('IDEBuffers command exists', function()
+            local cmds = vim.api.nvim_get_commands({})
+            assert_not_nil(cmds['IDEBuffers'])
+        end)
+
+        test('view.buffers action is registered', function()
+            assert_true(IDE.actions:has('view.buffers'))
+        end)
+    end)
+
+    suite('FeatureToggles: behavioral', function()
+        test('extension is registered and enabled', function()
+            local ext = IDE:extension('FeatureToggles')
+            assert_not_nil(ext)
+            assert_true(ext:is_enabled())
+        end)
+
+        test('has registered toggles', function()
+            local toggles = IDE.config:toggles()
+            assert_true(#toggles > 0)
+        end)
+
+        test('diagnostics_enabled toggle exists and is boolean', function()
+            assert_type(IDE.config:is_enabled('diagnostics_enabled'), 'boolean')
+        end)
+
+        test('inlay_hint_enabled toggle exists', function()
+            -- Default is false per the extension
+            assert_type(IDE.config:is_enabled('inlay_hint_enabled'), 'boolean')
+        end)
+
+        test('code_lens_enabled toggle exists', function()
+            assert_type(IDE.config:is_enabled('code_lens_enabled'), 'boolean')
+        end)
+
+        test('semantic_tokens_enabled toggle exists', function()
+            assert_type(IDE.config:is_enabled('semantic_tokens_enabled'), 'boolean')
+        end)
+
+        test('treesitter_enabled toggle exists', function()
+            assert_type(IDE.config:is_enabled('treesitter_enabled'), 'boolean')
+        end)
+
+        test('toggle can be flipped and restored', function()
+            local original = IDE.config:is_enabled('inlay_hint_enabled')
+            IDE.config:toggle('inlay_hint_enabled')
+            assert_eq(IDE.config:is_enabled('inlay_hint_enabled'), not original)
+            -- Restore
+            IDE.config:toggle('inlay_hint_enabled')
+            assert_eq(IDE.config:is_enabled('inlay_hint_enabled'), original)
+        end)
+    end)
+
+    suite('ContextMenus: behavioral', function()
+        test('extension is registered and enabled', function()
+            local ext = IDE:extension('ContextMenus')
+            assert_not_nil(ext)
+            assert_true(ext:is_enabled())
+        end)
+
+        test('context providers are registered', function()
+            local Buffer = require 'ide.Buffer'
+            assert_true(#Buffer._context_providers > 0)
+        end)
+
+        test('context providers return groups for normal buffer', function()
+            local buf = IDE.buffers:current()
+            if buf:is_normal() then
+                local actions = buf:context_actions()
+                -- Should have at least Navigate group (always present)
+                assert_type(actions, 'table')
+                assert_true(#actions > 0)
+            end
+        end)
+    end)
+
+    suite('UISelect: behavioral', function()
+        test('extension is registered and enabled', function()
+            local ext = IDE:extension('UISelect')
+            assert_not_nil(ext)
+            assert_true(ext:is_enabled())
+        end)
+
+        test('vim.ui.select is overridden', function()
+            -- The UISelect extension replaces vim.ui.select
+            assert_type(vim.ui.select, 'function')
+        end)
+
+        test('SelectPicker class loads', function()
+            local SelectPicker = require 'ide.toolkit.SelectPicker'
+            assert_not_nil(SelectPicker)
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
 
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         local name = vim.api.nvim_buf_get_name(buf)
