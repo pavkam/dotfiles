@@ -56,8 +56,8 @@ end
 function FilePalette:on_register(ctx)
     local ext = self
     ctx:command('Files', function() ext:show() end, { desc = 'Show file palette' })
-    ctx:keymap('n', '<F3>', function() ext:show() end, { desc = 'File palette' })
-    ctx:keymap('n', '<leader>b', function() ext:show() end, { desc = 'File palette' })
+    ctx:keymap('n', '<F3>', function() IDE.ui.finder:files() end, { desc = 'Find files' })
+    ctx:keymap('n', '<leader>b', function() ext:show() end, { desc = 'Switch buffer' })
 end
 
 return FilePalette
