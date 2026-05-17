@@ -192,6 +192,12 @@ function Git:diff_this()
     if ext then ext:diff_this() end
 end
 
+--- Open a diff split for the given file path.
+---@param path string
+function Git:diff_split(path)
+    vim.cmd('diffsplit ' .. vim.fn.fnameescape(path))
+end
+
 --- Open lazygit in a floating terminal.
 function Git:lazygit()
     if self._shell:has('lazygit') then

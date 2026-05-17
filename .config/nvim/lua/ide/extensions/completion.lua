@@ -45,14 +45,13 @@ local _source_icons = {
 --- Get the position and dimensions of the completion popup menu.
 ---@return table # pum_getpos() result (row, col, width, height, etc.)
 local function _popup_position()
-    return vim.fn.pum_getpos()
+    return IDE.keys:popup_position()
 end
 
 --- Get the window ID of the completion preview popup (documentation).
 ---@return integer|nil # window ID, or nil if no preview window
 local function _preview_window_id()
-    local info = vim.fn.complete_info({ 'preview_winid' })
-    return info and info.preview_winid or nil
+    return IDE.keys:preview_window_id()
 end
 
 -- ═══════════════════════════════════════════════════════════════════
@@ -137,7 +136,7 @@ local function _resolve_path(path_prefix)
     end
 
     -- Expand ~ and relative paths
-    dir = vim.fn.expand(dir)
+    dir = IDE.fs:normalize(dir)
     if not vim.startswith(dir, '/') then
         local cwd = IDE.fs:cwd()
         dir = IDE.fs:join(cwd, dir)
@@ -600,7 +599,7 @@ function Completion:on_register(ctx)
             if path_prefix then
                 buf:set_option('completefunc', 'v:lua.IDE_completefunc')
                 Timer.defer(function()
-                    if vim.fn.mode() == 'i' and not keys:popup_visible() then
+                    if IDE.keys:current_mode() == 'i' and not keys:popup_visible() then
                         keys:feed(keys:termcodes('<C-x><C-u>'), 'n')
                     end
                 end)

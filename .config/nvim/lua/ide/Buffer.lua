@@ -451,6 +451,17 @@ function Buffer:close(force)
     end
 end
 
+--- Delete this buffer via :bdelete.
+---@param force boolean|nil # if true, discard unsaved changes
+function Buffer:delete(force)
+    vim.cmd((force and 'bdelete! ' or 'bdelete ') .. self._id)
+end
+
+--- Delete this buffer with a confirmation dialog if modified.
+function Buffer:confirm_delete()
+    vim.cmd('confirm bdelete ' .. self._id)
+end
+
 --- Undo the last change.
 function Buffer:undo()
     if self:is_valid() then
@@ -510,6 +521,14 @@ end
 function Buffer.open(path)
     vim.cmd('edit ' .. vim.fn.fnameescape(path))
     return Buffer.current()
+end
+
+--- Get spelling suggestions for a word.
+---@param word string
+---@param max integer|nil # maximum suggestions (default 20)
+---@return string[]
+function Buffer.spell_suggest(word, max)
+    return vim.fn.spellsuggest(word, max or 20)
 end
 
 --- Mark a word as good or bad in the spell dictionary.

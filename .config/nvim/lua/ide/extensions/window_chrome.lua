@@ -114,7 +114,7 @@ function WindowChrome:_ensure_frame()
     -- Skip terminal buffers and other IDE-managed buffers
     local host_win_id = self._host_win and self._host_win:id() or nil
     local skip = buf:is_valid()
-        and (buf:filetype() == 'ide-terminal' or vim.b[cur_buf_id].ide_terminal)
+        and (buf:filetype() == 'ide-terminal' or buf:var('ide_terminal'))
     if self._frame and self._frame:is_valid() and cur_win_id == host_win_id and not skip then
         local target_frame = (self._splitter and self._splitter:active_frame()) or self._frame
         target_frame:set_buffer(cur_buf_id)
@@ -146,7 +146,7 @@ function WindowChrome:_ensure_frame()
         end
 
         -- Stray normal window — close it and redirect
-        if not vim.w[cur_win_id].ide_terminal then
+        if not cur_win:var('ide_terminal') then
             local cfg = cur_win:config()
             if not cfg.relative or cfg.relative == '' then
                 if #Window.list() <= 2 then return end
@@ -243,7 +243,7 @@ function WindowChrome:close_current()
         self._frame:close()
         self._frame = nil
         Timer.defer(function()
-            vim.cmd('confirm bdelete ' .. buf_id)
+            close_buf:confirm_delete()
             self:_ensure_frame()
         end)
         return
@@ -252,7 +252,7 @@ function WindowChrome:close_current()
     self._frame:close()
     self._frame = nil
     Timer.defer(function()
-        pcall(vim.cmd, 'bdelete ' .. buf_id)
+        pcall(function() Buffer.get(buf_id):delete() end)
         self:_ensure_frame()
     end)
 end
@@ -334,14 +334,14 @@ function WindowChrome:on_register(ctx)
     IDE.config:set_option('winbar', '')
     -- Global statusline at very bottom = TV status bar (mode + F-keys)
     IDE.config:set_option('laststatus', 3)
-    vim.opt.fillchars:append({ eob = ' ' })
+    IDE.config:append_fillchars({ eob = ' ' })
 
     -- Global status bar: mode + F-keys + info
     local Dispatch = require 'ide.Dispatch'
     Dispatch.renderer('global_stl', function()
         return IDE.statusbar and IDE.statusbar:render() or ''
     end)
-    vim.o.statusline = '%!v:lua.IDE_render_global_stl()'
+    IDE.config:set_option('statusline', '%!v:lua.IDE_render_global_stl()')
 
     -- Create the frame after a short delay (let other extensions finish)
     local chrome = self

@@ -91,8 +91,8 @@ function SearchKeymaps:on_register(ctx)
 
     -- Spell suggestions picker
     ctx:keymap('n', 'z=', function()
-        local word = vim.fn.expand('<cword>')
-        local suggestions = vim.fn.spellsuggest(word, 20)
+        local word = Buffer.current():word_under_cursor()
+        local suggestions = Buffer.spell_suggest(word, 20)
         if #suggestions == 0 then
             IDE.ui:info('No suggestions for: ' .. word)
             return
@@ -106,8 +106,8 @@ function SearchKeymaps:on_register(ctx)
 
     -- Marks picker
     ctx:keymap('n', "''", function()
-        local marks_raw = vim.fn.getmarklist(Buffer.current():id())
-        local global_marks = vim.fn.getmarklist()
+        local marks_raw = IDE.marks:buf_list(Buffer.current():id())
+        local global_marks = IDE.marks:global_list()
         local items = {}
         for _, m in ipairs(marks_raw) do
             local mark = m.mark:sub(2)
@@ -148,7 +148,7 @@ function SearchKeymaps:on_register(ctx)
         local reg_names = vim.split('0123456789abcdefghijklmnopqrstuvwxyz"+-*/', '', { plain = true })
         local items = {}
         for _, r in ipairs(reg_names) do
-            local content = vim.fn.getreg(r, 1)
+            local content = IDE.keys:get_register(r)
             if content and content ~= '' then
                 local preview = content:gsub('\n', '\\n')
                 if #preview > 60 then preview = preview:sub(1, 60) .. '...' end

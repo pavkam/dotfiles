@@ -194,6 +194,45 @@ function KeyManager:normal(cmd)
     vim.cmd('normal! ' .. cmd)
 end
 
+--- Get the contents of a named register.
+---@param name string # register name (e.g. 'a', '+', '"')
+---@return string
+function KeyManager:get_register(name)
+    return vim.fn.getreg(name, 1)
+end
+
+--- Get the register currently being recorded into, or '' if not recording.
+---@return string
+function KeyManager:recording()
+    return vim.fn.reg_recording()
+end
+
+--- Get the current search match count.
+---@param opts table|nil # options for searchcount (default: { maxcount = 999 })
+---@return table # { current: integer, total: integer, ... }
+function KeyManager:search_count(opts)
+    return vim.fn.searchcount(opts or { maxcount = 999 })
+end
+
+--- Get the current editor mode.
+---@return string # mode string (e.g. 'n', 'i', 'v')
+function KeyManager:current_mode()
+    return vim.fn.mode()
+end
+
+--- Get the position and dimensions of the popup completion menu.
+---@return table # pum_getpos() result (row, col, width, height, etc.)
+function KeyManager:popup_position()
+    return vim.fn.pum_getpos()
+end
+
+--- Get the window ID of the completion preview popup (documentation).
+---@return integer|nil # window ID, or nil if no preview window
+function KeyManager:preview_window_id()
+    local info = vim.fn.complete_info({ 'preview_winid' })
+    return info and info.preview_winid or nil
+end
+
 --- Check if the popup completion menu is visible.
 ---@return boolean
 function KeyManager:popup_visible()

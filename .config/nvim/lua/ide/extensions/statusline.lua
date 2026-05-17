@@ -82,7 +82,7 @@ function Statusline:_build_statusbar()
     local bar = StatusBar()
 
     bar:left('macro', function()
-        local reg = vim.fn.reg_recording()
+        local reg = IDE.keys:recording()
         if reg == '' then return '', nil end
         return ' REC @' .. reg .. ' ', 'IDEMacroRecording'
     end)
@@ -113,7 +113,7 @@ function Statusline:_build_statusbar()
 
     bar:left('search_count', function()
         if vim.v.hlsearch == 0 then return '', nil end
-        local ok, result = pcall(vim.fn.searchcount, { maxcount = 999 })
+        local ok, result = pcall(IDE.keys.search_count, IDE.keys, { maxcount = 999 })
         if ok and result and result.total and result.total > 0 then
             return string.format(' [%d/%d]', result.current, result.total), 'IDEStatusPos'
         end
@@ -246,8 +246,9 @@ function Statusline:_build_statusbar()
     end)
 
     bar:right('progress', function()
-        local cur = vim.fn.line('.')
-        local total = vim.fn.line('$')
+        local buf = Buffer.current()
+        local cur = Window.current():cursor().row
+        local total = buf:line_count()
         if total <= 1 then return 'Top', 'IDEStatusPos' end
         if cur == 1 then return 'Top', 'IDEStatusPos' end
         if cur == total then return 'Bot', 'IDEStatusPos' end

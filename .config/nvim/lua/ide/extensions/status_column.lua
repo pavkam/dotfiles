@@ -14,10 +14,12 @@ function StatusColumn:init()
     Extension.init(self, 'StatusColumn')
 end
 
+local Text = require 'ide.Text'
+
 local function format_sign(sign)
     sign = sign or {}
-    local text = vim.fn.strcharpart(sign.text or '', 0, 2)
-    text = text .. string.rep(' ', 2 - vim.fn.strchars(text))
+    local text = Text:char_sub(sign.text or '', 0, 1)
+    text = text .. string.rep(' ', 2 - Text:char_count(text))
     return sign.texthl and ('%#' .. sign.texthl .. '#' .. text .. '%*') or text
 end
 
@@ -70,9 +72,9 @@ local function render_status_column()
 
         local is_folded = win:is_folded(vim.v.lnum)
         if is_folded then
-            fold = { text = vim.opt.fillchars:get().foldclose, texthl = githl or 'Folded', priority = 0 }
+            fold = { text = IDE.config:fillchars().foldclose, texthl = githl or 'Folded', priority = 0 }
         elseif is_folded ~= nil then
-            fold = { text = vim.opt.fillchars:get().foldopen, texthl = githl, priority = 0 }
+            fold = { text = IDE.config:fillchars().foldopen, texthl = githl, priority = 0 }
         end
 
         components[1] = format_sign(left)

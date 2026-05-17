@@ -60,6 +60,18 @@ function ConfigManager:set_option(name, value)
     vim.o[name] = value
 end
 
+--- Get the current fillchars table.
+---@return table # key-value pairs from vim.opt.fillchars
+function ConfigManager:fillchars()
+    return vim.opt.fillchars:get()
+end
+
+--- Append to the fillchars option.
+---@param tbl table # key-value pairs to append
+function ConfigManager:append_fillchars(tbl)
+    vim.opt.fillchars:append(tbl)
+end
+
 --- Register a toggle setting.
 ---@param name string
 ---@param opts { desc?: string, default?: boolean, scope?: string, on_toggle?: fun(enabled: boolean) }|nil

@@ -12,7 +12,7 @@ function ShellCommands:on_register(ctx)
     ctx:action('shell.run', 'Run shell command', function()
         IDE.ui:input('Shell command: ', function(cmd)
             if cmd and cmd ~= '' then
-                vim.cmd('Run ' .. cmd)
+                IDE.commands:execute('Run', { args = cmd })
             end
         end)
     end)

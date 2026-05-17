@@ -71,7 +71,7 @@ end
 function KittyIntegration:sync_theme()
     if not self:in_kitty() then return end
 
-    local colors_file = vim.fn.expand('~/.config/kitty/tokyo-night-moon.conf')
+    local colors_file = IDE.fs:normalize('~/.config/kitty/tokyo-night-moon.conf')
     if vim.uv.fs_stat(colors_file) then
         self:_kitten_run_async({ 'set-colors', '--all', '--configured', colors_file })
     end

@@ -5,6 +5,19 @@ local Marks = Class('Marks')
 
 function Marks:init() end
 
+--- Get the raw mark list for a specific buffer (local marks).
+---@param bufnr integer|string # buffer number, or '%' for current
+---@return table[] # raw getmarklist() output
+function Marks:buf_list(bufnr)
+    return vim.fn.getmarklist(bufnr)
+end
+
+--- Get the raw global mark list.
+---@return table[] # raw getmarklist() output
+function Marks:global_list()
+    return vim.fn.getmarklist()
+end
+
 --- Get all user marks (a-z, A-Z) for a buffer.
 ---@param bufnr integer|nil # buffer (0 or nil for current)
 ---@return { mark: string, pos: { row: integer, col: integer }, file: string|nil }[]

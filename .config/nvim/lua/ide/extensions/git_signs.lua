@@ -386,7 +386,7 @@ function GitSigns:diff_this()
     if not path then return end
     local cwd = IDE.git:root()
     if not cwd then return end
-    vim.cmd('diffsplit ' .. vim.fn.fnameescape(path))
+    IDE.git:diff_split(path)
 end
 
 function GitSigns:blame_line()

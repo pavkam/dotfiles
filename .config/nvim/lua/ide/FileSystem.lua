@@ -6,6 +6,7 @@ local FileSystem = Class('FileSystem')
 function FileSystem:init() end
 
 --- Expand a path to its canonical form, resolving symlinks.
+--- Returns nil if the path does not exist on disk.
 ---@param path string
 ---@return string|nil
 function FileSystem:expand(path)
@@ -15,6 +16,25 @@ function FileSystem:expand(path)
     if not ok then return nil end
     local real, err = vim.uv.fs_realpath(expanded)
     return (not err and real) and real or nil
+end
+
+--- Expand special characters in a path (e.g. ~ to home dir) without
+--- requiring the path to exist on disk. Unlike expand(), this does NOT
+--- resolve symlinks or check existence.
+---@param path string
+---@return string
+function FileSystem:normalize(path)
+    local ok, expanded = pcall(vim.fn.expand, path)
+    if not ok then return path end
+    local ok2, normalized = pcall(vim.fs.normalize, expanded)
+    return ok2 and normalized or expanded
+end
+
+--- Escape a path for use in Vim command-line expressions.
+---@param path string
+---@return string
+function FileSystem:escape(path)
+    return vim.fn.fnameescape(path)
 end
 
 --- Check if a path is a file.

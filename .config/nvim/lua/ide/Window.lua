@@ -140,6 +140,20 @@ function Window:set_option(name, value)
     vim.wo[self._id][name] = value
 end
 
+--- Get a window-scoped variable.
+---@param name string
+---@return any
+function Window:var(name)
+    return vim.w[self._id][name]
+end
+
+--- Set a window-scoped variable.
+---@param name string
+---@param value any
+function Window:set_var(name, value)
+    vim.w[self._id][name] = value
+end
+
 --- Update floating window configuration.
 ---@param config table
 function Window:update_config(config)
