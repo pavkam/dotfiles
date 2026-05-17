@@ -9,6 +9,8 @@ local StatusBar = require 'ide.toolkit.StatusBar'
 local TabBar = require 'ide.toolkit.TabBar'
 local WinBar = require 'ide.toolkit.WinBar'
 local Timer = require 'ide.Timer'
+local DS = require 'ide.DiagnosticSet'
+local Dispatch = require 'ide.Dispatch'
 
 local Statusline = Class('Statusline', Extension)
 
@@ -160,7 +162,6 @@ function Statusline:_build_statusbar()
     bar:right('diagnostics', function()
         local buf = Buffer.current()
         if not buf:is_valid() then return '', nil end
-        local DS = require 'ide.DiagnosticSet'
         local e = buf:diagnostics():count(DS.ERROR)
         local w = buf:diagnostics():count(DS.WARN)
         local i = buf:diagnostics():count(DS.INFO)
@@ -290,7 +291,6 @@ function Statusline:_build_tabbar()
         local bufs = IDE.buffers:listed()
         local cur = Buffer.current():id()
         local parts = {}
-        local StatusBar = require 'ide.toolkit.StatusBar'
         for i, buf in ipairs(bufs) do
             local name = buf:name() or '[No Name]'
             local is_active = buf:id() == cur
@@ -353,7 +353,6 @@ function Statusline:on_register(ctx)
     -- handles the bottom border. The StatusBar content is available via
     -- IDE.statusbar:render() for any component that wants to use it.
 
-    local Dispatch = require 'ide.Dispatch'
     Dispatch.renderer('tabbar', function() return IDE.tabbar:render() end)
     IDE.config:set_option('showtabline', 2)
     IDE.config:set_option('tabline', '%!v:lua.IDE_render_tabbar()')

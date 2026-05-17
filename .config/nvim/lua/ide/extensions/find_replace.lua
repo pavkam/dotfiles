@@ -5,6 +5,10 @@ local Extension = require 'ide.Extension'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Position = require 'ide.Position'
+local Dialog = require 'ide.toolkit.Dialog'
+local InputField = require 'ide.toolkit.InputField'
+local Button = require 'ide.toolkit.Button'
+local Checkbox = require 'ide.toolkit.Checkbox'
 
 local FindReplace = Class('FindReplace', Extension)
 
@@ -87,11 +91,6 @@ end
 
 --- Open the Find/Replace dialog.
 function FindReplace:open()
-    local Dialog = require 'ide.toolkit.Dialog'
-    local InputField = require 'ide.toolkit.InputField'
-    local Button = require 'ide.toolkit.Button'
-    local Checkbox = require 'ide.toolkit.Checkbox'
-
     local buf = Buffer.get(vim.api.nvim_get_current_buf())
     if not buf:is_valid() then return end
 

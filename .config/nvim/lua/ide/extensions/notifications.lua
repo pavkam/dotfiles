@@ -7,6 +7,8 @@ local Window = require 'ide.Window'
 local Timer = require 'ide.Timer'
 local Toast = require 'ide.toolkit.Toast'
 local Panel = require 'ide.toolkit.Panel'
+local SearchableList = require 'ide.toolkit.SearchableList'
+local MenuItem = require 'ide.toolkit.MenuItem'
 
 local Notifications = Class('Notifications', Extension)
 
@@ -167,7 +169,6 @@ end
 
 --- Show the notification history in a SearchableList.
 function Notifications:_show_history()
-    local SearchableList = require 'ide.toolkit.SearchableList'
     local history = IDE.notify:history()
     if #history == 0 then
         IDE.notify:info('No notifications in history')
@@ -260,7 +261,6 @@ function Notifications:on_register(ctx)
 
     -- Add to View menu
     if IDE.menu_bar then
-        local MenuItem = require 'ide.toolkit.MenuItem'
         IDE.menu_bar:add_item('View', MenuItem({
             text = 'Notification History', icon = '󰋚',
             action = function() ext:_show_history() end,

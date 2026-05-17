@@ -4,6 +4,7 @@
 local Extension = require 'ide.Extension'
 local Window = require 'ide.Window'
 local Position = require 'ide.Position'
+local DS = require 'ide.DiagnosticSet'
 
 local BufferKeymaps = Class('BufferKeymaps', Extension)
 
@@ -54,7 +55,6 @@ function BufferKeymaps:on_register(ctx)
     ctx:keymap('n', '[t', '<cmd>tabprevious<cr>', { desc = 'Previous tab' })
 
     -- Diagnostic navigation
-    local DS = require 'ide.DiagnosticSet'
     ctx:keymap('n', ']m', function() IDE.buffers:current():diagnostics():next() end, { desc = 'Next Diagnostic' })
     ctx:keymap('n', '[m', function() IDE.buffers:current():diagnostics():prev() end, { desc = 'Previous Diagnostic' })
     ctx:keymap('n', ']e', function() IDE.buffers:current():diagnostics():next(DS.ERROR) end, { desc = 'Next Error' })

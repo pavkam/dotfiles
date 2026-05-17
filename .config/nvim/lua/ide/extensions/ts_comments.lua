@@ -9,6 +9,7 @@
 local Extension = require 'ide.Extension'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local comment_mod = require('vim._comment')
 
 local TsComments = Class('TsComments', Extension)
 
@@ -117,7 +118,6 @@ function TsComments:on_register(ctx)
 
     -- Monkey-patch the native comment operator for line-aware JSX resolution.
     -- This is an inherent Neovim integration point — no IDE abstraction possible.
-    local comment_mod = require('vim._comment')
     local orig_operator = comment_mod.operator
     comment_mod.operator = function(mode)
         if mode ~= nil then

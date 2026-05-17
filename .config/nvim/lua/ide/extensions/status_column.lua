@@ -5,6 +5,7 @@ local Extension = require 'ide.Extension'
 local Timer = require 'ide.Timer'
 local Window = require 'ide.Window'
 local Buffer = require 'ide.Buffer'
+local Position = require 'ide.Position'
 local Dispatch = require 'ide.Dispatch'
 local Mouse = require 'ide.Mouse'
 
@@ -97,7 +98,6 @@ function StatusColumn:on_register(ctx)
     IDE.config:set_option('statuscolumn', '%!v:lua.IDE_render_statuscol()')
 
     -- Gutter mouse click handler
-    local Position = require 'ide.Position'
     ctx:keymap('n', '<LeftMouse>', function()
         local win = Window.current()
         if not win or not win:is_valid() then return '<LeftMouse>' end

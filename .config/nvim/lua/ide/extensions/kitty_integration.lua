@@ -4,6 +4,8 @@
 
 local Extension = require 'ide.Extension'
 local Buffer = require 'ide.Buffer'
+local Timer = require 'ide.Timer'
+local SelectPicker = require 'ide.toolkit.SelectPicker'
 
 local KittyIntegration = Class('KittyIntegration', Extension)
 
@@ -142,7 +144,6 @@ function KittyIntegration:show_window_picker()
             IDE.notify:info('No Kitty windows found')
             return
         end
-        local SelectPicker = require 'ide.toolkit.SelectPicker'
         SelectPicker({
             title = '  Kitty Windows',
             items = items,
@@ -179,7 +180,6 @@ function KittyIntegration:on_register(ctx)
 
     -- Theme sync on colorscheme change
     ctx:hook('ColorScheme', function()
-        local Timer = require 'ide.Timer'
         Timer.delay(50, function() ext:sync_theme() end)
     end, { desc = 'Sync Kitty colors on theme change' })
 

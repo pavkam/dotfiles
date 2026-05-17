@@ -36,7 +36,7 @@ function FormatOnSave:on_register(ctx)
         local buf = Buffer.get(args.buf)
         if not buf:is_normal() then return end
 
-        vim.bo[args.buf].formatexpr = "v:lua.IDE.formatter:formatexpr()"
+        buf:set_option('formatexpr', 'v:lua.IDE.formatter:formatexpr()')
     end, { desc = 'FormatOnSave: set formatexpr for gq' })
 end
 

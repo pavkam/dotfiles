@@ -6,6 +6,7 @@ local Extension = require 'ide.Extension'
 local Timer = require 'ide.Timer'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Position = require 'ide.Position'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 local Panel = require 'ide.toolkit.Panel'
@@ -239,7 +240,6 @@ function Outline:show()
                     if source_buf:is_valid() then
                         local win = Window.current()
                         win:set_buffer(source_buf)
-                        local Position = require 'ide.Position'
                         win:set_cursor(Position(sym.lnum, sym.col or 1))
                         win:center_cursor()
                     end

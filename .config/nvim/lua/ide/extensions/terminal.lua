@@ -5,6 +5,7 @@ local Extension = require 'ide.Extension'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Timer = require 'ide.Timer'
+local MenuItem = require 'ide.toolkit.MenuItem'
 
 local Terminal = Class('Terminal', Extension)
 
@@ -146,7 +147,6 @@ function Terminal:on_register(ctx)
 
     -- Add to View menu
     if IDE.menu_bar then
-        local MenuItem = require 'ide.toolkit.MenuItem'
         IDE.menu_bar:add_item('View', MenuItem({
             text = 'Terminal', icon = '', shortcut = 'Ctrl+`',
             action = function() ext:toggle() end,

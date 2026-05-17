@@ -60,6 +60,7 @@ local dap_configurations = {
 --- Configures debugging for a given target
 ---@param target string|integer|nil # the target to configure debugging for
 return function(target)
+    -- Deferred: dap is an external plugin loaded lazily by the plugin manager
     local dap = require 'dap'
     local dap_vscode = require 'dap.ext.vscode'
 

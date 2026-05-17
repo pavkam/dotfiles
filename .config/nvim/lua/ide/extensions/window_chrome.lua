@@ -10,6 +10,7 @@ local Window = require 'ide.Window'
 local FramedWindow = require 'ide.FramedWindow'
 local Splitter = require 'ide.toolkit.Splitter'
 local Timer = require 'ide.Timer'
+local Dispatch = require 'ide.Dispatch'
 
 local WindowChrome = Class('WindowChrome', Extension)
 
@@ -294,7 +295,6 @@ function WindowChrome:_split(direction)
     if not self._frame or not self._frame:is_valid() then return end
 
     -- Block splits on non-normal buffers (desktop, panels)
-    local Buffer = require 'ide.Buffer'
     local cur_buf = self._frame:buffer_id()
     if not Buffer.is_valid(cur_buf) or not Buffer.get(cur_buf):is_normal() then
         IDE.ui:info('Open a file first')
@@ -351,7 +351,6 @@ function WindowChrome:on_register(ctx)
     IDE.config:append_fillchars({ eob = ' ' })
 
     -- Global status bar: mode + F-keys + info
-    local Dispatch = require 'ide.Dispatch'
     Dispatch.renderer('global_stl', function()
         return IDE.statusbar and IDE.statusbar:render() or ''
     end)

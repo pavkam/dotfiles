@@ -6,6 +6,7 @@ local Extension = require 'ide.Extension'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Position = require 'ide.Position'
+local SelectPicker = require 'ide.toolkit.SelectPicker'
 
 local IconPicker = Class('IconPicker', Extension)
 
@@ -37,7 +38,6 @@ function IconPicker:pick()
         return
     end
     local db = self:_load_db()
-    local SelectPicker = require 'ide.toolkit.SelectPicker'
 
     local items = {}
     for _, entry in ipairs(db) do

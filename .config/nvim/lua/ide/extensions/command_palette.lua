@@ -4,6 +4,7 @@
 -- Recently used actions appear at the top.
 
 local Extension = require 'ide.Extension'
+local SelectPicker = require 'ide.toolkit.SelectPicker'
 
 local CommandPalette = Class('CommandPalette', Extension)
 
@@ -94,7 +95,6 @@ local _category_icons = {
 }
 
 function CommandPalette:_open()
-    local SelectPicker = require 'ide.toolkit.SelectPicker'
     local actions = IDE.actions:list()
 
     if #actions == 0 then

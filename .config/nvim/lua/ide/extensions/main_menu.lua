@@ -8,6 +8,9 @@ local Window = require 'ide.Window'
 local MenuItem = require 'ide.toolkit.MenuItem'
 local MenuBar = require 'ide.toolkit.MenuBar'
 local Timer = require 'ide.Timer'
+local Dialog = require 'ide.toolkit.Dialog'
+local Button = require 'ide.toolkit.Button'
+local Dispatch = require 'ide.Dispatch'
 
 local MainMenu = Class('MainMenu', Extension)
 
@@ -675,9 +678,6 @@ function MainMenu:_build_help_menu()
     bar:add_item('Help', MenuItem({
         text = 'About IDE', icon = '󰋼',
         action = function()
-            local Dialog = require 'ide.toolkit.Dialog'
-            local Button = require 'ide.toolkit.Button'
-
             local ext_count = #IDE:extensions()
             local lsp_count = #IDE.lsp:active()
             local plugin_count = #(require('lazy').plugins())
@@ -777,7 +777,6 @@ function MainMenu:on_register(ctx)
     self:_build_help_menu()
 
     -- Take over tabline from the statusline extension
-    local Dispatch = require 'ide.Dispatch'
     Dispatch.renderer('menubar', function() return self._menu_bar:render() end)
     IDE.config:set_option('showtabline', 2)
     IDE.config:set_option('tabline', '%!v:lua.IDE_render_menubar()')

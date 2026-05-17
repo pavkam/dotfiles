@@ -16,7 +16,7 @@ end
 ---@param buf any # Buffer instance
 function LspKeymaps:_rename_with_summary(buf)
     local bufnr = buf:id()
-    local word = vim.fn.expand('<cword>')
+    local word = buf:word_under_cursor()
 
     IDE.ui:input('Rename', function(new_name)
         if not new_name or new_name == '' or new_name == word then return end

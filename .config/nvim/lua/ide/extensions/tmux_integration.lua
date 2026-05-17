@@ -5,6 +5,7 @@
 local Extension = require 'ide.Extension'
 local Window = require 'ide.Window'
 local Buffer = require 'ide.Buffer'
+local MenuItem = require 'ide.toolkit.MenuItem'
 
 local TmuxIntegration = Class('TmuxIntegration', Extension)
 
@@ -354,7 +355,6 @@ function TmuxIntegration:on_register(ctx)
 
     -- Menu entries
     if IDE.menu_bar then
-        local MenuItem = require 'ide.toolkit.MenuItem'
         if self:in_tmux() then
             IDE.menu_bar:add_item('View', MenuItem({
                 text = 'Tmux Sessions', icon = '',

@@ -3,6 +3,8 @@
 local Extension = require 'ide.Extension'
 local Timer = require 'ide.Timer'
 local Buffer = require 'ide.Buffer'
+local Window = require 'ide.Window'
+local Position = require 'ide.Position'
 
 local FileSafety = Class('FileSafety', Extension)
 
@@ -111,8 +113,6 @@ function FileSafety:on_register(ctx)
         local buf = Buffer.get(evt.buf)
         local cursor_mark = buf:mark('"')
         if cursor_mark[1] > 0 and cursor_mark[1] <= buf:line_count() then
-            local Window = require 'ide.Window'
-            local Position = require 'ide.Position'
             pcall(function() Window.current():set_cursor(Position(cursor_mark[1], math.max(1, cursor_mark[2] + 1))) end)
         end
     end, { desc = 'Restore cursor position' })

@@ -3,6 +3,7 @@
 -- and corresponding actions for command palette discovery.
 
 local Extension = require 'ide.Extension'
+local SelectPicker = require 'ide.toolkit.SelectPicker'
 
 local Panels = Class('Panels', Extension)
 
@@ -102,7 +103,6 @@ function Panels:_show_git()
 end
 
 function Panels:_show_extensions()
-    local SelectPicker = require 'ide.toolkit.SelectPicker'
     local exts = IDE:extensions()
     table.sort(exts, function(a, b) return a:name() < b:name() end)
 
@@ -153,7 +153,6 @@ function Panels:_show_extensions()
 end
 
 function Panels:_show_profile()
-    local SelectPicker = require 'ide.toolkit.SelectPicker'
     local exts = IDE:extensions()
 
     -- Sort by load time descending
