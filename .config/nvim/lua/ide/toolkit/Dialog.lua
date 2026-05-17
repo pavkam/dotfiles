@@ -191,7 +191,9 @@ local function DialogView(props)
     -- Track previous focus for blur on focus change
     local prev_focus_ref = hooks.useRef(0)
 
-    -- WinLeave auto-close via effect with cleanup
+    -- WinLeave auto-close via effect with cleanup.
+    -- Only close if the new window is a regular (non-float) window within the IDE,
+    -- NOT when the user switches to another tmux pane (FocusLost).
     hooks.useEffect(function()
         if not dlg_ref or not dlg_ref.current then return end
         local dlg = dlg_ref.current
@@ -202,7 +204,28 @@ local function DialogView(props)
             once = true,
             callback = function()
                 Timer.defer(function()
-                    if dlg._mounted then dlg:close() end
+                    if not dlg._mounted then return end
+                    -- Check if focus went to another real window (not focus loss)
+                    local new_win = vim.api.nvim_get_current_win()
+                    local ok, cfg = pcall(vim.api.nvim_win_get_config, new_win)
+                    if ok and (not cfg.relative or cfg.relative == '') then
+                        -- Focus went to a regular window — user clicked outside
+                        dlg:close()
+                    else
+                        -- Focus went to another float or was external — keep dialog open
+                        -- Re-register the autocmd for next WinLeave
+                        if dlg._mounted and dlg._buf and dlg._buf:is_valid() then
+                            vim.api.nvim_create_autocmd('WinLeave', {
+                                buffer = dlg._buf:id(),
+                                once = true,
+                                callback = function()
+                                    Timer.defer(function()
+                                        if dlg._mounted then dlg:close() end
+                                    end)
+                                end,
+                            })
+                        end
+                    end
                 end)
             end,
         })
