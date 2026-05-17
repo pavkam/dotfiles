@@ -162,8 +162,7 @@ function WindowChrome:_ensure_frame()
 
         -- Stray normal window — close it and redirect
         if not cur_win:var('ide_terminal') then
-            local cfg = cur_win:config()
-            if not cfg.relative or cfg.relative == '' then
+            if not cur_win:is_floating() then
                 if #Window.list() <= 2 then return end
                 local target = (self._splitter and self._splitter:active_frame()) or self._frame
                 if not target or not target:is_valid() then return end
@@ -208,8 +207,7 @@ function WindowChrome:_ensure_frame()
 
     -- Clean up any orphaned scrollbar floats before creating new frame
     for _, w in ipairs(Window.list()) do
-        local cfg = w:config()
-        if cfg.zindex == 51 and cfg.width == 1 then
+        if w:z_index() == 51 and w:width() == 1 then
             pcall(function() w:close(true) end)
         end
     end
@@ -336,9 +334,9 @@ function WindowChrome:on_register(ctx)
     -- Clean up orphaned FramedWindow floats from previous sessions (z50-51 only, skip toasts/panels)
     local cur_win_id = Window.current():id()
     for _, w in ipairs(Window.list()) do
-        local cfg = w:config()
-        if cfg.zindex and cfg.zindex >= 50 and cfg.zindex <= 52 and cfg.relative and cfg.relative ~= '' then
-            if cfg.width == 1 or (cfg.zindex == 50 and w:id() ~= cur_win_id) then
+        local z = w:z_index()
+        if z and z >= 50 and z <= 52 and w:is_floating() then
+            if w:width() == 1 or (z == 50 and w:id() ~= cur_win_id) then
                 pcall(function() w:close(true) end)
             end
         end

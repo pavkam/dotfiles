@@ -108,6 +108,13 @@ function Window:is_floating()
     return config.relative and config.relative ~= ''
 end
 
+--- Get the z-index of a floating window.
+---@return integer? # z-index or nil for non-floating windows
+function Window:z_index()
+    local config = vim.api.nvim_win_get_config(self._id)
+    return config.zindex
+end
+
 --- Whether the window is pinned to its buffer.
 ---@return boolean
 function Window:is_pinned()

@@ -180,7 +180,7 @@ function CmdlinePopup:_render(content, pos, firstc, prompt, indent)
 
     -- Show cursor position as a highlight
     local cursor_col = prefix_len + indent_len + pos + 1 -- +1 for leading space
-    local line_text = vim.api.nvim_buf_get_lines(self._buf:id(), 0, 1, false)[1] or ''
+    local line_text = (self._buf:lines(0, 1) or {})[1] or ''
     if cursor_col >= 0 and cursor_col < #line_text then
         self._buf:set_extmark(self._cursor_ns, 0, cursor_col, {
             end_col = cursor_col + 1,
@@ -214,15 +214,14 @@ function CmdlinePopup:_update_cursor(pos, firstc, prompt, indent)
     local cursor_col = prefix_len + indent_len + pos + 1
 
     -- Clear old cursor extmarks and add new one
-    local line_text = vim.api.nvim_buf_get_lines(self._buf:id(), 0, 1, false)[1] or ''
+    local line_text = (self._buf:lines(0, 1) or {})[1] or ''
 
     -- Remove only cursor marks (re-add all)
-    local marks = vim.api.nvim_buf_get_extmarks(
-        self._buf:id(), self._cursor_ns, 0, -1, { details = true })
+    local marks = self._buf:get_extmarks(self._cursor_ns, 0, -1, { details = true })
     for _, mark in ipairs(marks) do
         local details = mark[4]
         if details and details.hl_group == 'IDECmdlineCursor' then
-            vim.api.nvim_buf_del_extmark(self._buf:id(), self._cursor_ns, mark[1])
+            self._buf:del_extmark(self._cursor_ns, mark[1])
         end
     end
 

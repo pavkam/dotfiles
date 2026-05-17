@@ -17,8 +17,8 @@ function SearchKeymaps:on_register(ctx)
         local dominated = false
         for _, w in ipairs(Window.list()) do
             if w:is_floating() then
-                local cfg = w:config()
-                if cfg.zindex and cfg.zindex >= 100 then
+                local z = w:z_index()
+                if z and z >= 100 then
                     dominated = true
                     break
                 end
