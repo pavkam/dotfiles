@@ -65,6 +65,20 @@ function WindowChrome:_define_highlights(ctx)
     ctx:highlight('IDEDialogListDisabled', { fg = '#3b4261', italic = true })
 end
 
+-- ── Public frame accessors ──────────────────────────────────────
+
+--- Return the primary FramedWindow, or nil.
+---@return FramedWindow|nil
+function WindowChrome:frame()
+    return self._frame
+end
+
+--- Whether the primary frame exists and is valid.
+---@return boolean
+function WindowChrome:has_frame()
+    return self._frame ~= nil and self._frame:is_valid()
+end
+
 -- ── Frame management ────────────────────────────────────────────
 
 function WindowChrome:_ensure_frame()

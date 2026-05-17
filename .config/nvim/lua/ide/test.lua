@@ -79,8 +79,8 @@ end
 local function open_fixture(name, wait_ms)
     ensure_normal_window()
     -- If FramedWindow is active, open the file via the frame
-    if IDE and IDE._window_chrome and IDE._window_chrome._frame and IDE._window_chrome._frame:is_valid() then
-        local frame = IDE._window_chrome._frame
+    if IDE and IDE._window_chrome and IDE._window_chrome:has_frame() then
+        local frame = IDE._window_chrome:frame()
         pcall(vim.api.nvim_set_current_win, frame:window_id())
     end
     vim.cmd('edit ' .. vim.fs.joinpath(fixture_dir, name))

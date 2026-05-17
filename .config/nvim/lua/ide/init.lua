@@ -84,7 +84,7 @@ local ProgressTracker = require 'ide.ProgressTracker'
 ---@field on fun(self, event: string, fn: function) EventEmitter mixin
 ---@field off fun(self, event: string, fn: function) EventEmitter mixin
 ---@field emit fun(self, event: string, ...: any) EventEmitter mixin
-local IDE = Class('IDE')
+local IDE = Class 'IDE'
 Class.include(IDE, EventEmitter)
 
 function IDE:init()
@@ -92,7 +92,11 @@ function IDE:init()
         local ok, result = pcall(constructor)
         if not ok then
             vim.schedule(function()
-                vim.api.nvim_echo({{ string.format('IDE: %s failed: %s', name, tostring(result)), 'ErrorMsg' }}, true, {})
+                vim.api.nvim_echo(
+                    { { string.format('IDE: %s failed: %s', name, tostring(result)), 'ErrorMsg' } },
+                    true,
+                    {}
+                )
             end)
             return nil
         end
@@ -111,7 +115,9 @@ function IDE:init()
     self.session = safe_init('SessionManager', SessionManager)
     self.debug = safe_init('DebugManager', DebugManager)
     self.treesitter = safe_init('Treesitter', Treesitter)
-    self.git = safe_init('Git', function() return Git(self.shell) end)
+    self.git = safe_init('Git', function()
+        return Git(self.shell)
+    end)
     self.quickfix = safe_init('QuickFix', QuickFix)
     self.marks = safe_init('Marks', Marks)
     self.formatter = safe_init('FormatterRunner', FormatterRunner)
@@ -152,9 +158,8 @@ function IDE:init()
         self:_register_extensions()
         self.config:load()
         self.keys:enable_auto_hints()
-        self:emit('ready')
+        self:emit 'ready'
     end)
-
 end
 
 --- Safely require and register an extension.
@@ -185,59 +190,59 @@ end
 
 --- Register all built-in extensions.
 function IDE:_register_extensions()
-    self:_safe_register('ide.extensions.message_filter')
-    self:_safe_register('ide.extensions.cmdline_popup')
-    self:_safe_register('ide.extensions.notifications')
-    self:_safe_register('ide.extensions.statusline')
-    self:_safe_register('ide.extensions.status_column')
-    self:_safe_register('ide.extensions.main_menu')
-    self:_safe_register('ide.extensions.autotag')
-    self:_safe_register('ide.extensions.icon_picker')
-    self:_safe_register('ide.extensions.markdown_preview')
-    self:_safe_register('ide.extensions.ts_comments')
-    self:_safe_register('ide.extensions.ts_error_translator')
-    self:_safe_register('ide.extensions.indent_guides')
-    self:_safe_register('ide.extensions.jump')
-    self:_safe_register('ide.extensions.folding')
-    self:_safe_register('ide.extensions.git_signs')
-    self:_safe_register('ide.extensions.context_menus')
-    self:_safe_register('ide.extensions.panels')
-    self:_safe_register('ide.extensions.diagnostics_panel')
-    self:_safe_register('ide.extensions.buffer_picker')
-    self:_safe_register('ide.extensions.test_runner')
-    self:_safe_register('ide.extensions.feature_toggles')
-    self:_safe_register('ide.extensions.ui_select')
-    self:_safe_register('ide.extensions.file_operations')
-    self:_safe_register('ide.extensions.editor_defaults')
-    self:_safe_register('ide.extensions.buffer_keymaps')
-    self:_safe_register('ide.extensions.editing_keymaps')
-    self:_safe_register('ide.extensions.cursor_effects')
-    self:_safe_register('ide.extensions.file_safety')
-    self:_safe_register('ide.extensions.search_keymaps')
-    self:_safe_register('ide.extensions.snippets')
-    self:_safe_register('ide.extensions.debug_keymaps')
-    self:_safe_register('ide.extensions.notes')
-    self:_safe_register('ide.extensions.spelling')
-    self:_safe_register('ide.extensions.mark_signs')
-    self:_safe_register('ide.extensions.file_palette')
-    self:_safe_register('ide.extensions.tmux_integration')
-    self:_safe_register('ide.extensions.kitty_integration')
-    self:_safe_register('ide.extensions.session_persistence')
-    self:_safe_register('ide.extensions.quickfix_keymaps')
-    self:_safe_register('ide.extensions.lsp_keymaps')
-    self:_safe_register('ide.extensions.lazygit')
-    self:_safe_register('ide.extensions.shell_commands')
-    self:_safe_register('ide.extensions.command_palette')
-    self:_safe_register('ide.extensions.format_on_save')
-    self:_safe_register('ide.extensions.lint_on_change')
-    self:_safe_register('ide.extensions.treesitter_textobjects')
-    self:_safe_register('ide.extensions.completion')
-    self:_safe_register('ide.extensions.find_replace')
-    self:_safe_register('ide.extensions.terminal')
-    self:_safe_register('ide.extensions.outline')
-    self:_safe_register('ide.extensions.desktop')
-    self:_safe_register('ide.extensions.window_chrome')
-    self:_safe_register('ide.extensions.turbovision_theme')
+    self:_safe_register 'ide.extensions.message_filter'
+    self:_safe_register 'ide.extensions.cmdline_popup'
+    self:_safe_register 'ide.extensions.notifications'
+    self:_safe_register 'ide.extensions.statusline'
+    self:_safe_register 'ide.extensions.status_column'
+    self:_safe_register 'ide.extensions.main_menu'
+    self:_safe_register 'ide.extensions.autotag'
+    self:_safe_register 'ide.extensions.icon_picker'
+    self:_safe_register 'ide.extensions.markdown_preview'
+    self:_safe_register 'ide.extensions.ts_comments'
+    self:_safe_register 'ide.extensions.ts_error_translator'
+    self:_safe_register 'ide.extensions.indent_guides'
+    self:_safe_register 'ide.extensions.jump'
+    self:_safe_register 'ide.extensions.folding'
+    self:_safe_register 'ide.extensions.git_signs'
+    self:_safe_register 'ide.extensions.context_menus'
+    self:_safe_register 'ide.extensions.panels'
+    self:_safe_register 'ide.extensions.diagnostics_panel'
+    self:_safe_register 'ide.extensions.buffer_picker'
+    self:_safe_register 'ide.extensions.test_runner'
+    self:_safe_register 'ide.extensions.feature_toggles'
+    self:_safe_register 'ide.extensions.ui_select'
+    self:_safe_register 'ide.extensions.file_operations'
+    self:_safe_register 'ide.extensions.editor_defaults'
+    self:_safe_register 'ide.extensions.buffer_keymaps'
+    self:_safe_register 'ide.extensions.editing_keymaps'
+    self:_safe_register 'ide.extensions.cursor_effects'
+    self:_safe_register 'ide.extensions.file_safety'
+    self:_safe_register 'ide.extensions.search_keymaps'
+    self:_safe_register 'ide.extensions.snippets'
+    self:_safe_register 'ide.extensions.debug_keymaps'
+    self:_safe_register 'ide.extensions.notes'
+    self:_safe_register 'ide.extensions.spelling'
+    self:_safe_register 'ide.extensions.mark_signs'
+    self:_safe_register 'ide.extensions.file_palette'
+    self:_safe_register 'ide.extensions.tmux_integration'
+    self:_safe_register 'ide.extensions.kitty_integration'
+    self:_safe_register 'ide.extensions.session_persistence'
+    self:_safe_register 'ide.extensions.quickfix_keymaps'
+    self:_safe_register 'ide.extensions.lsp_keymaps'
+    self:_safe_register 'ide.extensions.lazygit'
+    self:_safe_register 'ide.extensions.shell_commands'
+    self:_safe_register 'ide.extensions.command_palette'
+    self:_safe_register 'ide.extensions.format_on_save'
+    self:_safe_register 'ide.extensions.lint_on_change'
+    self:_safe_register 'ide.extensions.treesitter_textobjects'
+    self:_safe_register 'ide.extensions.completion'
+    self:_safe_register 'ide.extensions.find_replace'
+    self:_safe_register 'ide.extensions.terminal'
+    self:_safe_register 'ide.extensions.outline'
+    self:_safe_register 'ide.extensions.desktop'
+    self:_safe_register 'ide.extensions.window_chrome'
+    self:_safe_register 'ide.extensions.turbovision_theme'
 end
 
 --- Register an extension with the IDE.
@@ -249,7 +254,9 @@ function IDE:register_extension(ext)
     end
     self._extensions[ext:name()] = ext
     local start = vim.uv.hrtime()
-    local ok, err = pcall(function() ext:_enable() end)
+    local ok, err = pcall(function()
+        ext:_enable()
+    end)
     local elapsed = (vim.uv.hrtime() - start) / 1e6
     ext._load_time_ms = elapsed
     if not ok then
@@ -344,10 +351,18 @@ end
 
 --- Wire all autocommand-based events.
 function IDE:_wire_events()
-    if self.buffers then self.buffers:_wire_events() end
-    if self.windows then self.windows:_wire_events() end
-    if self.lsp then self.lsp:_wire_events() end
-    if self.theme then self.theme:_wire_events() end
+    if self.buffers then
+        self.buffers:_wire_events()
+    end
+    if self.windows then
+        self.windows:_wire_events()
+    end
+    if self.lsp then
+        self.lsp:_wire_events()
+    end
+    if self.theme then
+        self.theme:_wire_events()
+    end
 
     -- Bubble buffer events to IDE level
     self.buffers:on('open', function(buf)
@@ -397,13 +412,13 @@ function IDE:help(topic)
         return
     end
     -- The help window is a split — close it and show the buffer in our frame
-    if self._window_chrome and self._window_chrome._frame and self._window_chrome._frame:is_valid() then
+    if self._window_chrome and self._window_chrome:has_frame() then
         local help_buf = vim.api.nvim_get_current_buf()
         if vim.bo[help_buf].buftype == 'help' then
             local help_win = vim.api.nvim_get_current_win()
-            local frame_win = self._window_chrome._frame:window_id()
+            local frame_win = self._window_chrome:frame():window_id()
             if help_win ~= frame_win then
-                self._window_chrome._frame:set_buffer(help_buf)
+                self._window_chrome:frame():set_buffer(help_buf)
                 vim.api.nvim_set_current_win(frame_win)
                 pcall(vim.api.nvim_win_close, help_win, true)
             end
@@ -417,12 +432,12 @@ function IDE:healthcheck()
         self.ui:error('Health check failed: ' .. tostring(err))
         return
     end
-    if self._window_chrome and self._window_chrome._frame and self._window_chrome._frame:is_valid() then
+    if self._window_chrome and self._window_chrome:has_frame() then
         local buf = vim.api.nvim_get_current_buf()
         local win = vim.api.nvim_get_current_win()
-        local frame_win = self._window_chrome._frame:window_id()
+        local frame_win = self._window_chrome:frame():window_id()
         if win ~= frame_win then
-            self._window_chrome._frame:set_buffer(buf)
+            self._window_chrome:frame():set_buffer(buf)
             vim.api.nvim_set_current_win(frame_win)
             pcall(vim.api.nvim_win_close, win, true)
         end
@@ -432,164 +447,390 @@ end
 --- Register core IDE actions in the action registry.
 --- All buffer/window actions receive ctx { buf: Buffer, win: Window }.
 function IDE:_register_core_actions()
-    self.actions:register('editor.save', { desc = 'Save buffer', fn = function(ctx)
-        if ctx.buf:is_valid() then ctx.buf:save() end
-    end })
-    self.actions:register('editor.saveAll', { desc = 'Save all buffers', fn = function() self:save_all() end })
-    self.actions:register('editor.undo', { desc = 'Undo', fn = function(ctx) ctx.buf:undo() end })
-    self.actions:register('editor.redo', { desc = 'Redo', fn = function(ctx) ctx.buf:redo() end })
-    self.actions:register('editor.format', { desc = 'Format buffer', fn = function(ctx)
-        if ctx.buf:is_valid() then ctx.buf:format() end
-    end })
-
-    self.actions:register('file.open', { desc = 'Open file', fn = function() self.ui.finder:files() end })
-    self.actions:register('file.explorer', { desc = 'File explorer', fn = function() self.ui.tree:toggle() end })
-    self.actions:register('file.grep', { desc = 'Search in files', fn = function() self.ui.finder:grep() end })
-    self.actions:register('file.recent', { desc = 'Recent files', fn = function() self.ui.finder:recent() end })
-
-    self.actions:register('view.options', { desc = 'Options', fn = function() self.config:manage() end })
-    self.actions:register('view.buffers', { desc = 'Open buffers', fn = function() self.ui.finder:buffers() end })
-    self.actions:register('view.diagnostics', { desc = 'Diagnostics', fn = function() self.ui.finder:diagnostics() end })
-    self.actions:register('view.symbols', { desc = 'Document symbols', fn = function() self.ui.finder:symbols() end })
-
-    self.actions:register('editor.close', { desc = 'Close buffer', fn = function(ctx)
-        if ctx.buf:is_valid() then ctx.buf:close() end
-    end })
-
-    self.actions:register('file.new', { desc = 'New file', fn = function() vim.cmd('enew') end })
-
-    self.actions:register('view.references', { desc = 'References', fn = function()
-        pcall(function() self.ui.finder:references() end)
-    end })
-    self.actions:register('view.keymaps', { desc = 'Keymaps', fn = function()
-        pcall(function() self.ui.finder:keymaps() end)
-    end })
-
-    self.actions:register('lsp.hover', { desc = 'Hover documentation', fn = function(ctx)
-        ctx.buf:lsp():hover()
-    end })
-    self.actions:register('lsp.definition', { desc = 'Go to definition', fn = function(ctx)
-        ctx.buf:lsp():definition()
-    end })
-    self.actions:register('lsp.references', { desc = 'Find references', fn = function(ctx)
-        ctx.buf:lsp():references()
-    end })
-    self.actions:register('lsp.rename', { desc = 'Rename symbol', fn = function(ctx)
-        ctx.buf:lsp():rename()
-    end })
-    self.actions:register('lsp.codeAction', { desc = 'Code action', fn = function(ctx)
-        ctx.buf:lsp():code_action()
-    end })
-
-    self.actions:register('git.lazygit', { desc = 'Open LazyGit', fn = function()
-        pcall(function() self.shell:floating('lazygit', { title = 'LazyGit' }) end)
-    end })
-
-    self.actions:register('debug.continue', { desc = 'Debug: Continue', fn = function()
-        self.debug:continue()
-    end })
-    self.actions:register('debug.toggleBreakpoint', { desc = 'Debug: Toggle breakpoint', fn = function()
-        self.debug:toggle_breakpoint()
-    end })
-    self.actions:register('debug.stepOver', { desc = 'Debug: Step over', fn = function()
-        self.debug:step_over()
-    end })
-    self.actions:register('debug.stepInto', { desc = 'Debug: Step into', fn = function()
-        self.debug:step_into()
-    end })
-
-    self.actions:register('editor.selectAll', { desc = 'Select all', fn = function(ctx)
-        if ctx.buf:is_normal() then ctx.buf:select_all() end
-    end })
-    self.actions:register('editor.comment', { desc = 'Toggle comment', fn = function(ctx)
-        if ctx.buf:is_normal() then ctx.buf:toggle_comment() end
-    end })
-    self.actions:register('editor.moveLineUp', { desc = 'Move line up', fn = function(ctx)
-        if ctx.buf:is_normal() then ctx.buf:move_line_up() end
-    end })
-    self.actions:register('editor.moveLineDown', { desc = 'Move line down', fn = function(ctx)
-        if ctx.buf:is_normal() then ctx.buf:move_line_down() end
-    end })
-    self.actions:register('editor.duplicateLine', { desc = 'Duplicate line', fn = function(ctx)
-        if ctx.buf:is_normal() then ctx.buf:duplicate_line() end
-    end })
-
-    self.actions:register('file.save', { desc = 'Save', fn = function(ctx)
-        if ctx.buf:is_valid() then ctx.buf:save() end
-    end })
-    self.actions:register('file.saveAs', { desc = 'Save As...', fn = function(ctx)
-        if not ctx.buf:is_valid() then return end
-        vim.ui.input({ prompt = 'Save as: ', default = ctx.buf:path() or '' }, function(path)
-            if path and path ~= '' then
-                vim.cmd('saveas ' .. vim.fn.fnameescape(path))
-                self.ui:info('Saved as ' .. path)
+    self.actions:register('editor.save', {
+        desc = 'Save buffer',
+        fn = function(ctx)
+            if ctx.buf:is_valid() then
+                ctx.buf:save()
             end
-        end)
-    end })
-    self.actions:register('file.rename', { desc = 'Rename file', fn = function()
-        self.commands:execute('Rename')
-    end })
-    self.actions:register('file.delete', { desc = 'Delete file', fn = function()
-        self.commands:execute('Delete')
-    end })
-    self.actions:register('file.copyPath', { desc = 'Copy file path', fn = function(ctx)
-        if ctx.buf:is_valid() and ctx.buf:path() then
-            self.text:to_clipboard(ctx.buf:path())
-            self.ui:info('Path copied')
-        end
-    end })
+        end,
+    })
+    self.actions:register('editor.saveAll', {
+        desc = 'Save all buffers',
+        fn = function()
+            self:save_all()
+        end,
+    })
+    self.actions:register('editor.undo', {
+        desc = 'Undo',
+        fn = function(ctx)
+            ctx.buf:undo()
+        end,
+    })
+    self.actions:register('editor.redo', {
+        desc = 'Redo',
+        fn = function(ctx)
+            ctx.buf:redo()
+        end,
+    })
+    self.actions:register('editor.format', {
+        desc = 'Format buffer',
+        fn = function(ctx)
+            if ctx.buf:is_valid() then
+                ctx.buf:format()
+            end
+        end,
+    })
 
-    self.actions:register('view.quickfix', { desc = 'Quick Fix list', fn = function()
-        self.commands:execute('IDEQuickFix')
-    end })
-    self.actions:register('view.ideStatus', { desc = 'IDE Status', fn = function()
-        self.commands:execute('IDEStatus')
-    end })
-    self.actions:register('view.extensions', { desc = 'Extensions', fn = function()
-        self.commands:execute('IDEExtensions')
-    end })
+    self.actions:register('file.open', {
+        desc = 'Open file',
+        fn = function()
+            self.ui.finder:files()
+        end,
+    })
+    self.actions:register('file.explorer', {
+        desc = 'File explorer',
+        fn = function()
+            self.ui.tree:toggle()
+        end,
+    })
+    self.actions:register('file.grep', {
+        desc = 'Search in files',
+        fn = function()
+            self.ui.finder:grep()
+        end,
+    })
+    self.actions:register('file.recent', {
+        desc = 'Recent files',
+        fn = function()
+            self.ui.finder:recent()
+        end,
+    })
 
-    self.actions:register('lsp.format', { desc = 'Format document', fn = function(ctx)
-        if ctx.buf:is_normal() then ctx.buf:format() end
-    end })
-    self.actions:register('lsp.signatureHelp', { desc = 'Signature help', fn = function(ctx)
-        if ctx.buf:is_normal() then ctx.buf:lsp():signature_help() end
-    end })
+    self.actions:register('view.options', {
+        desc = 'Options',
+        fn = function()
+            self.config:manage()
+        end,
+    })
+    self.actions:register('view.buffers', {
+        desc = 'Open buffers',
+        fn = function()
+            self.ui.finder:buffers()
+        end,
+    })
+    self.actions:register('view.diagnostics', {
+        desc = 'Diagnostics',
+        fn = function()
+            self.ui.finder:diagnostics()
+        end,
+    })
+    self.actions:register('view.symbols', {
+        desc = 'Document symbols',
+        fn = function()
+            self.ui.finder:symbols()
+        end,
+    })
 
-    self.actions:register('debug.stop', { desc = 'Debug: Stop', fn = function()
-        self.debug:stop()
-    end })
-    self.actions:register('debug.stepOut', { desc = 'Debug: Step out', fn = function()
-        self.debug:step_out()
-    end })
+    self.actions:register('editor.close', {
+        desc = 'Close buffer',
+        fn = function(ctx)
+            if ctx.buf:is_valid() then
+                ctx.buf:close()
+            end
+        end,
+    })
 
-    self.actions:register('window.cycle', { desc = 'Next window', fn = function()
-        require('ide.Window').cycle()
-    end })
-    self.actions:register('window.splitH', { desc = 'Split horizontal', fn = function()
-        if self._window_chrome then
-            self._window_chrome:split_horizontal()
-        end
-    end })
-    self.actions:register('window.splitV', { desc = 'Split vertical', fn = function()
-        if self._window_chrome then
-            self._window_chrome:split_vertical()
-        end
-    end })
-    self.actions:register('window.equalize', { desc = 'Equalize windows', fn = function()
-        require('ide.Window').equalize()
-    end })
-    self.actions:register('window.closeOthers', { desc = 'Close other windows', fn = function()
-        require('ide.Window').close_others()
-    end })
+    self.actions:register('file.new', {
+        desc = 'New file',
+        fn = function()
+            vim.cmd 'enew'
+        end,
+    })
 
-    self.actions:register('app.quit', { desc = 'Quit', fn = function() self:quit() end })
-    self.actions:register('app.help', { desc = 'Help', fn = function() self:help() end })
-    self.actions:register('app.healthcheck', { desc = 'Health check', fn = function() self:healthcheck() end })
-    self.actions:register('app.keyHints', { desc = 'Key hints', fn = function() self.keys:show_hints('<leader>', 'n') end })
-    self.actions:register('app.menu', { desc = 'Open menu', fn = function()
-        if self.menu_bar then self.menu_bar:open('&File') end
-    end })
+    self.actions:register('view.references', {
+        desc = 'References',
+        fn = function()
+            pcall(function()
+                self.ui.finder:references()
+            end)
+        end,
+    })
+    self.actions:register('view.keymaps', {
+        desc = 'Keymaps',
+        fn = function()
+            pcall(function()
+                self.ui.finder:keymaps()
+            end)
+        end,
+    })
+
+    self.actions:register('lsp.hover', {
+        desc = 'Hover documentation',
+        fn = function(ctx)
+            ctx.buf:lsp():hover()
+        end,
+    })
+    self.actions:register('lsp.definition', {
+        desc = 'Go to definition',
+        fn = function(ctx)
+            ctx.buf:lsp():definition()
+        end,
+    })
+    self.actions:register('lsp.references', {
+        desc = 'Find references',
+        fn = function(ctx)
+            ctx.buf:lsp():references()
+        end,
+    })
+    self.actions:register('lsp.rename', {
+        desc = 'Rename symbol',
+        fn = function(ctx)
+            ctx.buf:lsp():rename()
+        end,
+    })
+    self.actions:register('lsp.codeAction', {
+        desc = 'Code action',
+        fn = function(ctx)
+            ctx.buf:lsp():code_action()
+        end,
+    })
+
+    self.actions:register('git.lazygit', {
+        desc = 'Open LazyGit',
+        fn = function()
+            pcall(function()
+                self.shell:floating('lazygit', { title = 'LazyGit' })
+            end)
+        end,
+    })
+
+    self.actions:register('debug.continue', {
+        desc = 'Debug: Continue',
+        fn = function()
+            self.debug:continue()
+        end,
+    })
+    self.actions:register('debug.toggleBreakpoint', {
+        desc = 'Debug: Toggle breakpoint',
+        fn = function()
+            self.debug:toggle_breakpoint()
+        end,
+    })
+    self.actions:register('debug.stepOver', {
+        desc = 'Debug: Step over',
+        fn = function()
+            self.debug:step_over()
+        end,
+    })
+    self.actions:register('debug.stepInto', {
+        desc = 'Debug: Step into',
+        fn = function()
+            self.debug:step_into()
+        end,
+    })
+
+    self.actions:register('editor.selectAll', {
+        desc = 'Select all',
+        fn = function(ctx)
+            if ctx.buf:is_normal() then
+                ctx.buf:select_all()
+            end
+        end,
+    })
+    self.actions:register('editor.comment', {
+        desc = 'Toggle comment',
+        fn = function(ctx)
+            if ctx.buf:is_normal() then
+                ctx.buf:toggle_comment()
+            end
+        end,
+    })
+    self.actions:register('editor.moveLineUp', {
+        desc = 'Move line up',
+        fn = function(ctx)
+            if ctx.buf:is_normal() then
+                ctx.buf:move_line_up()
+            end
+        end,
+    })
+    self.actions:register('editor.moveLineDown', {
+        desc = 'Move line down',
+        fn = function(ctx)
+            if ctx.buf:is_normal() then
+                ctx.buf:move_line_down()
+            end
+        end,
+    })
+    self.actions:register('editor.duplicateLine', {
+        desc = 'Duplicate line',
+        fn = function(ctx)
+            if ctx.buf:is_normal() then
+                ctx.buf:duplicate_line()
+            end
+        end,
+    })
+
+    self.actions:register('file.save', {
+        desc = 'Save',
+        fn = function(ctx)
+            if ctx.buf:is_valid() then
+                ctx.buf:save()
+            end
+        end,
+    })
+    self.actions:register('file.saveAs', {
+        desc = 'Save As...',
+        fn = function(ctx)
+            if not ctx.buf:is_valid() then
+                return
+            end
+            vim.ui.input({ prompt = 'Save as: ', default = ctx.buf:path() or '' }, function(path)
+                if path and path ~= '' then
+                    vim.cmd('saveas ' .. vim.fn.fnameescape(path))
+                    self.ui:info('Saved as ' .. path)
+                end
+            end)
+        end,
+    })
+    self.actions:register('file.rename', {
+        desc = 'Rename file',
+        fn = function()
+            self.commands:execute 'Rename'
+        end,
+    })
+    self.actions:register('file.delete', {
+        desc = 'Delete file',
+        fn = function()
+            self.commands:execute 'Delete'
+        end,
+    })
+    self.actions:register('file.copyPath', {
+        desc = 'Copy file path',
+        fn = function(ctx)
+            if ctx.buf:is_valid() and ctx.buf:path() then
+                self.text:to_clipboard(ctx.buf:path())
+                self.ui:info 'Path copied'
+            end
+        end,
+    })
+
+    self.actions:register('view.quickfix', {
+        desc = 'Quick Fix list',
+        fn = function()
+            self.commands:execute 'IDEQuickFix'
+        end,
+    })
+    self.actions:register('view.ideStatus', {
+        desc = 'IDE Status',
+        fn = function()
+            self.commands:execute 'IDEStatus'
+        end,
+    })
+    self.actions:register('view.extensions', {
+        desc = 'Extensions',
+        fn = function()
+            self.commands:execute 'IDEExtensions'
+        end,
+    })
+
+    self.actions:register('lsp.format', {
+        desc = 'Format document',
+        fn = function(ctx)
+            if ctx.buf:is_normal() then
+                ctx.buf:format()
+            end
+        end,
+    })
+    self.actions:register('lsp.signatureHelp', {
+        desc = 'Signature help',
+        fn = function(ctx)
+            if ctx.buf:is_normal() then
+                ctx.buf:lsp():signature_help()
+            end
+        end,
+    })
+
+    self.actions:register('debug.stop', {
+        desc = 'Debug: Stop',
+        fn = function()
+            self.debug:stop()
+        end,
+    })
+    self.actions:register('debug.stepOut', {
+        desc = 'Debug: Step out',
+        fn = function()
+            self.debug:step_out()
+        end,
+    })
+
+    self.actions:register('window.cycle', {
+        desc = 'Next window',
+        fn = function()
+            require('ide.Window').cycle()
+        end,
+    })
+    self.actions:register('window.splitH', {
+        desc = 'Split horizontal',
+        fn = function()
+            if self._window_chrome then
+                self._window_chrome:split_horizontal()
+            end
+        end,
+    })
+    self.actions:register('window.splitV', {
+        desc = 'Split vertical',
+        fn = function()
+            if self._window_chrome then
+                self._window_chrome:split_vertical()
+            end
+        end,
+    })
+    self.actions:register('window.equalize', {
+        desc = 'Equalize windows',
+        fn = function()
+            require('ide.Window').equalize()
+        end,
+    })
+    self.actions:register('window.closeOthers', {
+        desc = 'Close other windows',
+        fn = function()
+            require('ide.Window').close_others()
+        end,
+    })
+
+    self.actions:register('app.quit', {
+        desc = 'Quit',
+        fn = function()
+            self:quit()
+        end,
+    })
+    self.actions:register('app.help', {
+        desc = 'Help',
+        fn = function()
+            self:help()
+        end,
+    })
+    self.actions:register('app.healthcheck', {
+        desc = 'Health check',
+        fn = function()
+            self:healthcheck()
+        end,
+    })
+    self.actions:register('app.keyHints', {
+        desc = 'Key hints',
+        fn = function()
+            self.keys:show_hints('<leader>', 'n')
+        end,
+    })
+    self.actions:register('app.menu', {
+        desc = 'Open menu',
+        fn = function()
+            if self.menu_bar then
+                self.menu_bar:open '&File'
+            end
+        end,
+    })
 end
 
 -- Re-export classes for direct use
@@ -612,7 +853,8 @@ IDE.toolkit = require 'ide.toolkit'
 ---@return string
 function IDE:__tostring()
     local proj = self._project
-    return string.format('IDE(buffers=%d, windows=%d, lsp=%s, project=%s)',
+    return string.format(
+        'IDE(buffers=%d, windows=%d, lsp=%s, project=%s)',
         self.buffers:count(),
         self.windows:count(),
         tostring(self.lsp),

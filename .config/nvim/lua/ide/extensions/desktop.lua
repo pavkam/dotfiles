@@ -160,8 +160,8 @@ function Desktop:_show_desktop()
 
     -- Show in FramedWindow if available, otherwise use current window
     local target_win = nil
-    if IDE._window_chrome and IDE._window_chrome._frame and IDE._window_chrome._frame:is_valid() then
-        local frame = IDE._window_chrome._frame
+    if IDE._window_chrome and IDE._window_chrome:has_frame() then
+        local frame = IDE._window_chrome:frame()
         frame:set_buffer(buf:id())
         local win_id = frame:window_id()
         target_win = Window.get(win_id)
@@ -212,8 +212,8 @@ function Desktop:_hide_desktop()
     self._buf = nil
     self._active = false
     -- Restore frame window settings that desktop overrode
-    if IDE._window_chrome and IDE._window_chrome._frame and IDE._window_chrome._frame:is_valid() then
-        local win_id = IDE._window_chrome._frame:window_id()
+    if IDE._window_chrome and IDE._window_chrome:has_frame() then
+        local win_id = IDE._window_chrome:frame():window_id()
         local win = Window.get(win_id)
         if win and win:is_valid() then
             win:set_option('number', true)
