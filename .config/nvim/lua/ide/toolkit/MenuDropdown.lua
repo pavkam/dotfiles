@@ -1,12 +1,15 @@
 -- MenuDropdown: floating dropdown for a menu bar entry.
 -- Shows items with icons, text, right-aligned shortcuts, separators.
 -- Supports keyboard navigation, mouse hover, and submenu cascading.
+-- Uses React-like hooks for selection state and lifecycle management.
 
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Position = require 'ide.Position'
 local Shadow = require 'ide.toolkit.Shadow'
 local Mouse = require 'ide.Mouse'
+local hooks = require 'ide.toolkit.hooks'
+local CC = require 'ide.toolkit.component'
 
 local MenuDropdown = Class('MenuDropdown')
 
@@ -19,32 +22,205 @@ function MenuDropdown:init(opts)
     self._menu_bar = opts.menu_bar
     self._buf = nil  ---@type Buffer|nil
     self._win = nil  ---@type Window|nil
-    self._selected = 0
-    self._action_map = {}  -- line index -> item
-    self._visible_items = {}
     self._mounted = false
     self._sub_dropdown = nil ---@type MenuDropdown|nil
     self._shadow = nil ---@type Shadow|nil
     self._menu_component = nil
 end
 
+--- Function component for the dropdown menu.
+--- Manages selection state, keyboard/mouse bindings, and auto-close via hooks.
+local function MenuView(props)
+    local items_data = props.items_data
+    local action_map = props.action_map
+    local count = props.count
+    local on_close = props.on_close
+    local on_navigate = props.on_navigate
+    local initial_selected = props.initial_selected
+    local bufnr = props.bufnr
+    local winid = props.winid
+    local buf_obj = props.buf_obj
+    local win_obj = props.win_obj
+
+    -- Reactive selection state
+    local selected, setSelected = hooks.useState(initial_selected)
+
+    -- Expose state for external access (close needs to read selected)
+    props._state = {
+        selected = selected,
+        setSelected = setSelected,
+    }
+
+    -- Cursor sync effect: move cursor when selection changes
+    hooks.useEffect(function()
+        if selected > 0 and win_obj and win_obj:is_valid() then
+            win_obj:set_cursor(Position(selected, 1))
+        end
+    end, { selected })
+
+    -- Navigation helpers (stable callbacks)
+    local move_next = hooks.useCallback(function()
+        setSelected(function(cur)
+            local next = cur
+            for _ = 1, count do
+                next = next % count + 1
+                if action_map[next] and action_map[next]:is_enabled() then return next end
+            end
+            return cur
+        end)
+    end, { count, action_map })
+
+    local move_prev = hooks.useCallback(function()
+        setSelected(function(cur)
+            local prev = cur
+            for _ = 1, count do
+                prev = prev - 1
+                if prev < 1 then prev = count end
+                if action_map[prev] and action_map[prev]:is_enabled() then return prev end
+            end
+            return cur
+        end)
+    end, { count, action_map })
+
+    local submit = hooks.useCallback(function()
+        -- Read current selected from the hook state via closure
+        -- We need the latest value, so we access props._state
+        local cur = props._state and props._state.selected or 0
+        local item = action_map[cur]
+        if item and item:is_enabled() then
+            if item.submenu then return end
+            local action = item.action
+            if on_close then on_close() end
+            if action then vim.schedule(action) end
+        end
+    end, { action_map, on_close })
+
+    -- Keyboard bindings via useEffect (cleanup removes them on unmount)
+    hooks.useEffect(function()
+        if not buf_obj or not buf_obj:is_valid() then return end
+
+        local function map(key, fn) buf_obj:bind_key('n', key, fn) end
+
+        map('j', move_next)
+        map('<Down>', move_next)
+        map('<Tab>', move_next)
+        map('k', move_prev)
+        map('<Up>', move_prev)
+        map('<S-Tab>', move_prev)
+        map('<CR>', submit)
+        map('<Space>', submit)
+        map('<Esc>', function() if on_close then on_close() end end)
+        map('q', function() if on_close then on_close() end end)
+
+        -- h/l navigate to adjacent menus
+        map('h', function() if on_navigate then on_navigate(-1) end end)
+        map('l', function() if on_navigate then on_navigate(1) end end)
+        map('<Left>', function() if on_navigate then on_navigate(-1) end end)
+        map('<Right>', function() if on_navigate then on_navigate(1) end end)
+
+        -- Mouse: hover highlights in dropdown, auto-switch on menu bar hover
+        map('<MouseMove>', function()
+            local mpos = Mouse.get_position()
+            if not mpos then return end
+            if mpos.winid == winid and mpos.line > 0 then
+                if action_map[mpos.line] and action_map[mpos.line]:is_enabled() then
+                    setSelected(mpos.line)
+                end
+            elseif mpos.screenrow == 1 and IDE and IDE.menu_bar then
+                local bar = IDE.menu_bar
+                local col = mpos.screencol - 1
+                local pos = 0
+                for _, menu in ipairs(bar._menus) do
+                    local display = menu.name:gsub('&', '')
+                    local w = vim.api.nvim_strwidth(display) + 4
+                    if col >= pos and col < pos + w then
+                        if bar._active ~= menu.name then
+                            bar:open(menu.name)
+                        end
+                        return
+                    end
+                    pos = pos + w
+                end
+            end
+        end)
+        map('<LeftMouse>', function()
+            local mpos = Mouse.get_position()
+            if mpos and mpos.winid == winid and mpos.line > 0 then
+                if action_map[mpos.line] and action_map[mpos.line]:is_enabled() then
+                    setSelected(mpos.line)
+                    submit()
+                end
+            elseif mpos and mpos.screenrow == 1 and IDE and IDE.menu_bar then
+                if on_close then on_close() end
+                vim.schedule(function()
+                    local key = vim.api.nvim_replace_termcodes('<LeftMouse>', true, true, true)
+                    vim.api.nvim_feedkeys(key, 'ni', false)
+                end)
+            else
+                if on_close then on_close() end
+            end
+        end)
+
+        -- No explicit cleanup needed: buffer keymaps are wiped with the buffer
+    end, { bufnr })
+
+    -- Auto-close on WinLeave via useEffect with cleanup
+    hooks.useEffect(function()
+        if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then return end
+        local autocmd_id = vim.api.nvim_create_autocmd({ 'WinLeave' }, {
+            buffer = bufnr,
+            once = true,
+            callback = function()
+                vim.schedule(function()
+                    if win_obj and win_obj:is_valid() then
+                        local cur = vim.api.nvim_get_current_win()
+                        if cur ~= winid then
+                            if on_close then on_close() end
+                        end
+                    end
+                end)
+            end,
+        })
+        return function()
+            pcall(vim.api.nvim_del_autocmd, autocmd_id)
+        end
+    end, { bufnr, winid })
+
+    -- Build VNode tree
+    local children = {}
+    for _, d in ipairs(items_data) do
+        if d.separator then
+            children[#children + 1] = { type = 'separator', hl = 'IDEMenuSeparator' }
+        else
+            children[#children + 1] = {
+                type = 'row',
+                children = {
+                    { type = 'text', text = ' ' .. (d.icon or ''), hl = d.icon_hl },
+                    { type = 'text', text = d.text, hl = d.text_hl },
+                },
+            }
+        end
+    end
+    return children
+end
+
 function MenuDropdown:show()
     if self._mounted then return end
 
     -- Filter to visible items
-    self._visible_items = {}
+    local visible_items = {}
     for _, item in ipairs(self._items) do
         if item:is_visible() then
-            self._visible_items[#self._visible_items + 1] = item
+            visible_items[#visible_items + 1] = item
         end
     end
-    if #self._visible_items == 0 then return end
+    if #visible_items == 0 then return end
 
     -- Compute max width
     local max_text = 0
     local max_shortcut = 0
     local has_any_icon = false
-    for _, item in ipairs(self._visible_items) do
+    for _, item in ipairs(visible_items) do
         if not item.separator then
             if item.icon then has_any_icon = true end
             local icon_w = item.icon and (vim.api.nvim_strwidth(item.icon) + 1) or 2
@@ -59,17 +235,16 @@ function MenuDropdown:show()
 
     local gap = max_shortcut > 0 and 3 or 0
     local width = math.max(max_text + gap + max_shortcut + 2, 14)
-    local height = #self._visible_items
+    local height = #visible_items
     if height == 0 then return end
 
-    local CC = require 'ide.toolkit.component'
-
-    self._action_map = {}
+    -- Build action map and items data for the component
+    local action_map = {}
     local items_data = {}
-    for i, item in ipairs(self._visible_items) do
+    for i, item in ipairs(visible_items) do
         if item.separator then
             items_data[i] = { separator = true }
-            self._action_map[i] = nil
+            action_map[i] = nil
         else
             local hl = item:is_enabled() and 'IDEMenuItemNormal' or 'IDEMenuItemDisabled'
             local icon_text = ''
@@ -84,27 +259,17 @@ function MenuDropdown:show()
                 shortcut = item.shortcut,
                 shortcut_hl = item:is_enabled() and 'IDEMenuShortcut' or hl,
             }
-            self._action_map[i] = item
+            action_map[i] = item
         end
     end
 
-    -- Function component for menu items
-    local function MenuView(props)
-        local children = {}
-        for _, d in ipairs(props.items_data) do
-            if d.separator then
-                children[#children + 1] = { type = 'separator', hl = 'IDEMenuSeparator' }
-            else
-                children[#children + 1] = {
-                    type = 'row',
-                    children = {
-                        { type = 'text', text = ' ' .. (d.icon or ''), hl = d.icon_hl },
-                        { type = 'text', text = d.text, hl = d.text_hl },
-                    },
-                }
-            end
+    -- Find initial selection (first enabled item)
+    local initial_selected = 0
+    for i = 1, height do
+        if action_map[i] and action_map[i]:is_enabled() then
+            initial_selected = i
+            break
         end
-        return children
     end
 
     -- Position: just below the tabline (row=1), at the menu's column
@@ -146,169 +311,32 @@ function MenuDropdown:show()
     -- Hide cursor in dropdown menus
     IDE.ui:hide_cursor('IDEMenuItemSelected')
 
-    self._menu_component = CC.mount(MenuView, { items_data = items_data }, self._buf, self._win)
-
-    -- Move cursor to first actionable item
-    self._selected = 0
-    for i = 1, height do
-        if self._action_map[i] and self._action_map[i]:is_enabled() then
-            self._selected = i
-            break
-        end
-    end
-    if self._selected > 0 then
-        self._win:set_cursor(Position(self._selected, 1))
+    -- The close callback for the component to invoke
+    local dropdown = self
+    local function close_dropdown()
+        dropdown:close()
     end
 
-    self:_bind_keys()
-end
-
-function MenuDropdown:_bind_keys()
-    local dd = self
-    local bufnr = self._buf:id()
-    local winid = self._win:id()
-    local count = #self._visible_items
-
-    local function map(key, fn)
-        self._buf:bind_key('n', key, fn)
-    end
-
-    local function move_to(target)
-        if target >= 1 and target <= count and dd._action_map[target] then
-            dd._selected = target
-            if dd._win and dd._win:is_valid() then
-                dd._win:set_cursor(Position(target, 1))
-            end
-        end
-    end
-
-    local function move_next()
-        local next = dd._selected
-        for _ = 1, count do
-            next = next % count + 1
-            if dd._action_map[next] and dd._action_map[next]:is_enabled() then break end
-        end
-        move_to(next)
-    end
-
-    local function move_prev()
-        local prev = dd._selected
-        for _ = 1, count do
-            prev = prev - 1
-            if prev < 1 then prev = count end
-            if dd._action_map[prev] and dd._action_map[prev]:is_enabled() then break end
-        end
-        move_to(prev)
-    end
-
-    local function submit()
-        local item = dd._action_map[dd._selected]
-        if item and item:is_enabled() then
-            if item.submenu then
-                -- Open submenu (future extension)
-                return
-            end
-            local action = item.action
-            dd:close()
-            if action then vim.schedule(action) end
-        end
-    end
-
-    local function close()
-        dd:close()
-    end
-
-    map('j', move_next)
-    map('<Down>', move_next)
-    map('<Tab>', move_next)
-    map('k', move_prev)
-    map('<Up>', move_prev)
-    map('<S-Tab>', move_prev)
-    map('<CR>', submit)
-    map('<Space>', submit)
-    map('<Esc>', close)
-    map('q', close)
-
-    -- h/l navigate to adjacent menus
-    map('h', function()
-        if dd._on_navigate then dd._on_navigate(-1) end
-    end)
-    map('l', function()
-        if dd._on_navigate then dd._on_navigate(1) end
-    end)
-    map('<Left>', function()
-        if dd._on_navigate then dd._on_navigate(-1) end
-    end)
-    map('<Right>', function()
-        if dd._on_navigate then dd._on_navigate(1) end
-    end)
-
-    -- Mouse: hover highlights in dropdown, auto-switch on menu bar hover
-    map('<MouseMove>', function()
-        local mpos = Mouse.get_position()
-        if not mpos then return end
-        if mpos.winid == winid and mpos.line > 0 then
-            -- Hover within dropdown — highlight item
-            if dd._action_map[mpos.line] and dd._action_map[mpos.line]:is_enabled() then
-                move_to(mpos.line)
-            end
-        elseif mpos.screenrow == 1 and IDE and IDE.menu_bar then
-            -- Mouse moved to menu bar — find which menu and switch
-            local bar = IDE.menu_bar
-            local col = mpos.screencol - 1
-            local pos = 0
-            for _, menu in ipairs(bar._menus) do
-                local display = menu.name:gsub('&', '')
-                local w = vim.api.nvim_strwidth(display) + 4
-                if col >= pos and col < pos + w then
-                    if bar._active ~= menu.name then
-                        bar:open(menu.name)
-                    end
-                    return
-                end
-                pos = pos + w
-            end
-        end
-    end)
-    map('<LeftMouse>', function()
-        local mpos = Mouse.get_position()
-        if mpos and mpos.winid == winid and mpos.line > 0 then
-            if dd._action_map[mpos.line] and dd._action_map[mpos.line]:is_enabled() then
-                move_to(mpos.line)
-                submit()
-            end
-        elseif mpos and mpos.screenrow == 1 and IDE and IDE.menu_bar then
-            -- Clicked on menu bar — switch menus
-            close()
-            vim.schedule(function()
-                local key = vim.api.nvim_replace_termcodes('<LeftMouse>', true, true, true)
-                vim.api.nvim_feedkeys(key, 'ni', false)
-            end)
-        else
-            close()
-        end
-    end)
-
-    -- Auto-close when focus leaves
-    vim.api.nvim_create_autocmd({ 'WinLeave' }, {
-        buffer = bufnr,
-        once = true,
-        callback = function()
-            vim.schedule(function()
-                if dd._mounted and dd._win and dd._win:is_valid() then
-                    local cur = vim.api.nvim_get_current_win()
-                    if cur ~= winid then dd:close() end
-                end
-            end)
-        end,
-    })
+    -- Mount the function component with all state managed by hooks
+    self._menu_component = CC.mount(MenuView, {
+        items_data = items_data,
+        action_map = action_map,
+        count = height,
+        on_close = close_dropdown,
+        on_navigate = self._on_navigate,
+        initial_selected = initial_selected,
+        bufnr = self._buf:id(),
+        winid = self._win:id(),
+        buf_obj = self._buf,
+        win_obj = self._win,
+        _state = {},
+    }, self._buf, self._win)
 end
 
 function MenuDropdown:close()
     -- Restore cursor
     IDE.ui:restore_cursor()
     if self._menu_component then
-        local CC = require 'ide.toolkit.component'
         CC.unmount(self._menu_component)
         self._menu_component = nil
     end
@@ -341,8 +369,8 @@ end
 
 ---@return string
 function MenuDropdown:__tostring()
-    return string.format('MenuDropdown(%d items, %s)',
-        #self._visible_items, self._mounted and 'open' or 'closed')
+    return string.format('MenuDropdown(%s)',
+        self._mounted and 'open' or 'closed')
 end
 
 return MenuDropdown
