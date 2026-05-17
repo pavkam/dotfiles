@@ -47,6 +47,7 @@ function FilePicker:_scan_files()
         '-not', '-path', '*/node_modules/*',
         '-not', '-path', '*/__pycache__/*',
         '-not', '-path', '*/.cache/*',
+        '-not', '-path', '*/.claude/*',
     }
 
     local fd_bin = IDE.fs:executable('fd') and 'fd'
@@ -57,6 +58,7 @@ function FilePicker:_scan_files()
             '--exclude', 'node_modules',
             '--exclude', '__pycache__',
             '--exclude', '.cache',
+            '--exclude', '.claude',
             '.', self._cwd,
         }
     end
