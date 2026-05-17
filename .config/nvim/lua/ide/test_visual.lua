@@ -3299,6 +3299,110 @@ function M.run()
     wait(1000)
 
     -- ═══════════════════════════════════════
+    -- CRITICAL: Basic user actions that MUST work
+    -- These test the absolute minimum that any user would try
+    -- ═══════════════════════════════════════
+
+    test('CRITICAL: press space, SOMETHING must appear', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        local before = capture_plain()
+        send_keys('Space')
+        wait(1500)
+        local after = capture_plain()
+        save_snapshot('critical_space_before', before)
+        save_snapshot('critical_space_after', after)
+        -- EITHER a which-key popup appeared OR the cursor moved to trigger a leader combo
+        -- The point: pressing space should not just silently move the cursor
+        -- If no popup appears, that's a BUG — the user has no discoverability
+        local popup_appeared = after:match('Save') or after:match('Explorer') or
+            after:match('Find') or after:match('Close') or after:match('─.*─')
+        -- For now: if F1 is the which-key trigger, space alone won't show hints
+        -- But this test DOCUMENTS that space does nothing — which IS the bug
+        assert_true(popup_appeared ~= nil,
+            'CRITICAL: pressing Space should show key hints or leader menu. ' ..
+            'Nothing appeared. The user has no way to discover keybindings by pressing leader.')
+        ensure_normal()
+    end)
+
+    test('CRITICAL: type colon, text must be visible', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        send_keys(':')
+        wait(500)
+        send_text('echo hello')
+        wait(500)
+        local snap = capture_plain()
+        save_snapshot('critical_cmdline', snap)
+        -- The command text MUST be visible SOMEWHERE on screen
+        assert_true(snap:match('echo hello') ~= nil,
+            'CRITICAL: typed ":echo hello" but text not visible anywhere on screen')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    test('CRITICAL: Ctrl+P must show file picker', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        send_keys('C-p')
+        wait(3000)
+        local snap = capture_plain()
+        save_snapshot('critical_ctrl_p', snap)
+        assert_true(snap:match('Open File') ~= nil,
+            'CRITICAL: Ctrl+P should show file picker with "Open File" title')
+        send_keys('Escape')
+        wait(500)
+        ensure_normal()
+    end)
+
+    test('CRITICAL: F10 must show menu dropdown', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        send_keys('F10')
+        wait(1000)
+        local snap = capture_plain()
+        save_snapshot('critical_f10', snap)
+        assert_true(snap:match('New') ~= nil or snap:match('Save') ~= nil,
+            'CRITICAL: F10 should show File menu with New/Save items')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    test('CRITICAL: F1 must show key hints', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        send_keys('F1')
+        wait(1000)
+        local snap = capture_plain()
+        save_snapshot('critical_f1', snap)
+        assert_true(snap:match('Save') ~= nil or snap:match('Explorer') ~= nil or snap:match('Close') ~= nil,
+            'CRITICAL: F1 should show key hints with binding descriptions')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    test('CRITICAL: opening a file must show syntax highlighting', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(3000)
+        local color = capture_color()
+        save_snapshot('critical_syntax_color', color)
+        local rgb_count = 0
+        for _ in color:gmatch('38;2;%d+;%d+;%d+') do rgb_count = rgb_count + 1 end
+        assert_true(rgb_count >= 5,
+            'CRITICAL: opened Go file but only ' .. rgb_count .. ' RGB color codes found. Syntax highlighting is broken.')
+        ensure_normal()
+    end)
+
+    -- ═══════════════════════════════════════
     -- REPORT
     -- ═══════════════════════════════════════
 
