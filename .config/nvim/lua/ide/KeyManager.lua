@@ -134,50 +134,50 @@ function KeyManager:enable_auto_hints()
     end, { desc = 'Toggle key hints', silent = true })
 
     -- Leader key which-key popup.
-    -- Use Neovim's native WhichKey event (available in Nvim 0.12+)
-    -- which fires when a prefix key times out without a completion.
+    -- We use a DIRECT <leader> mapping that shows hints after timeoutlen.
+    -- The mapping returns the leader key via expr so that <leader>f etc. still work —
+    -- Neovim processes the returned key through its normal mapping resolution.
     local Timer = require 'ide.Timer'
     local ns = vim.api.nvim_create_namespace('ide_key_hints')
 
-    -- Neovim fires WhichKey autocmd when operator/leader waits for next key
-    pcall(function()
-        vim.api.nvim_create_autocmd('WhichKey', {
-            callback = function(args)
-                local key = args.data and args.data.keys or ''
-                if key == ' ' or key == '<Space>' then
-                    Timer.defer(function() km:show_hints('<leader>', 'n') end)
+    -- The trick: map <leader> with nowait so it fires immediately,
+    -- then feed the leader key back for Neovim's mapper to resolve combos.
+    -- If no combo follows within timeoutlen, show the hint popup.
+    for _, mode in ipairs({ 'n', 'x' }) do
+        vim.keymap.set(mode, '<leader>', function()
+            if km._hint:is_visible() then
+                km:dismiss_hints()
+                return ''
+            end
+            -- Start the popup timer
+            if km._leader_timer then km._leader_timer:stop() end
+            km._leader_timer = Timer.delay(vim.o.timeoutlen + 100, function()
+                local m = vim.fn.mode()
+                if m == 'n' then
+                    km:show_hints('<leader>', 'n')
+                elseif m == 'v' or m == 'V' or m == '\22' then
+                    km:show_hints('<leader>', 'x')
                 end
-            end,
-        })
-    end)
-
-    -- Fallback for older Neovim: use a direct mapping with timer
-    if not vim.fn.exists('##WhichKey') or vim.fn.exists('##WhichKey') == 0 then
-        vim.on_key(function(key)
-            if km._hint:is_visible() then
-                Timer.defer(function() km:dismiss_hints() end)
-                return
-            end
-            if key == ' ' and vim.fn.mode() == 'n' then
-                if km._leader_timer then km._leader_timer:stop() end
-                km._leader_timer = Timer.delay(vim.o.timeoutlen + 50, function()
-                    if vim.fn.mode() == 'n' then
-                        km:show_hints('<leader>', 'n')
-                    end
-                end)
-            elseif key ~= '' and km._leader_timer then
-                km._leader_timer:stop()
-                km._leader_timer = nil
-            end
-        end, ns)
-    else
-        -- Just dismiss on any key when hints are visible
-        vim.on_key(function()
-            if km._hint:is_visible() then
-                Timer.defer(function() km:dismiss_hints() end)
-            end
-        end, ns)
+            end)
+            -- Feed the leader key back so <leader>f etc. resolve normally
+            -- Using 'im' mode: insert after mappings, remap
+            vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<leader>', true, true, true), 'im', false)
+            return ''
+        end, { expr = true, silent = true, nowait = true, desc = 'Show key hints' })
     end
+
+    -- Cancel the leader timer when a leader combo resolves
+    -- (e.g., <leader>f opens file finder — cancel the hint popup)
+    vim.on_key(function(key)
+        if km._hint:is_visible() then
+            Timer.defer(function() km:dismiss_hints() end)
+        end
+        -- Cancel pending timer on any non-space key
+        if key ~= ' ' and key ~= '' and km._leader_timer and km._leader_timer:is_active() then
+            km._leader_timer:stop()
+            km._leader_timer = nil
+        end
+    end, ns)
 
     -- Register visual mode textobject groups
     self:group('a', { desc = 'Around', mode = { 'x', 'o' } })
