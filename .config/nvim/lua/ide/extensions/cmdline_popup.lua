@@ -6,6 +6,7 @@
 local Extension = require 'ide.Extension'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Timer = require 'ide.Timer'
 
 local CmdlinePopup = Class('CmdlinePopup', Extension)
 
@@ -262,7 +263,7 @@ function CmdlinePopup:on_register(ctx)
                 indent = indent or 0,
                 content = content,
             }
-            vim.schedule(function()
+            Timer.defer(function()
                 self_ref:_render(content, pos, firstc, prompt or '', indent or 0)
             end)
             return true
@@ -271,7 +272,7 @@ function CmdlinePopup:on_register(ctx)
             local pos, level = ...
             local s = state[level]
             if s then
-                vim.schedule(function()
+                Timer.defer(function()
                     self_ref:_update_cursor(
                         pos, s.firstc, s.prompt, s.indent)
                 end)
@@ -281,7 +282,7 @@ function CmdlinePopup:on_register(ctx)
         elseif event == 'cmdline_hide' then
             local level = ...
             state[level] = nil
-            vim.schedule(function()
+            Timer.defer(function()
                 self_ref:_close_float()
             end)
             return true

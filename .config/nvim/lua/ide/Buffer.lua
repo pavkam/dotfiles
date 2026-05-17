@@ -620,6 +620,16 @@ function Buffer:confirm_saved(callback)
     end)
 end
 
+--- Switch to the next listed buffer.
+function Buffer.cycle_next()
+    vim.cmd('bnext')
+end
+
+--- Switch to the previous listed buffer.
+function Buffer.cycle_prev()
+    vim.cmd('bprevious')
+end
+
 --- Close all buffers except the current one.
 --- Only closes valid, non-special, listed buffers.
 function Buffer.close_others()

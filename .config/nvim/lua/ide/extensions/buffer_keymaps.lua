@@ -105,10 +105,10 @@ function BufferKeymaps:on_register(ctx)
 
     -- Ctrl+Tab / Ctrl+Shift+Tab: buffer cycling (standard IDE form)
     ctx:action('buffer.next', 'Next buffer', function()
-        vim.cmd 'bnext'
+        Buffer.cycle_next()
     end)
     ctx:action('buffer.prev', 'Previous buffer', function()
-        vim.cmd 'bprevious'
+        Buffer.cycle_prev()
     end)
     ctx:keymap('n', '<C-Tab>', 'buffer.next', { desc = 'Next buffer' })
     ctx:keymap('n', '<C-S-Tab>', 'buffer.prev', { desc = 'Previous buffer' })
