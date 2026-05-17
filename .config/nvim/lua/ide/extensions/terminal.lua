@@ -4,6 +4,7 @@
 local Extension = require 'ide.Extension'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Timer = require 'ide.Timer'
 
 local Terminal = Class('Terminal', Extension)
 
@@ -36,14 +37,12 @@ function Terminal:show()
         self._buf:set_option('buflisted', false)
         self._buf:set_option('filetype', 'ide-terminal')
 
-        self._buf:call(function()
-            vim.fn.jobstart(vim.o.shell, { term = true,
-                cwd = IDE.fs:cwd(),
-                on_exit = function()
-                    vim.schedule(function() self:_on_exit() end)
-                end,
-            })
-        end)
+        self._buf:terminal_start({
+            cwd = IDE.fs:cwd(),
+            on_exit = function()
+                Timer.defer(function() self:_on_exit() end)
+            end,
+        })
     end
 
     -- Use a floating window at the bottom — window_chrome ignores floats
@@ -91,17 +90,14 @@ end
 ---@param text string
 function Terminal:send(text)
     if not self._buf or not self._buf:is_valid() then return end
-    local chan = vim.bo[self._buf:id()].channel
-    if chan and chan > 0 then
-        vim.fn.chansend(chan, text .. '\n')
-    end
+    self._buf:terminal_send(text)
 end
 
 --- Run a command in the terminal panel (shows panel if hidden).
 ---@param cmd string
 function Terminal:run(cmd)
     self:show()
-    vim.defer_fn(function() self:send(cmd) end, 100)
+    Timer.delay(100, function() self:send(cmd) end)
 end
 
 function Terminal:on_register(ctx)

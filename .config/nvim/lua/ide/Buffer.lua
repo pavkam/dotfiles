@@ -753,4 +753,33 @@ function Buffer:on_save(fn) return self:on_event('save', fn) end
 --- Convenience: text modified.
 function Buffer:on_modify(fn) return self:on_event('modify', fn) end
 
+--- Start a terminal job in this buffer.
+---@param opts { cwd?: string, on_exit?: function }|nil
+function Buffer:terminal_start(opts)
+    opts = opts or {}
+    self:call(function()
+        vim.fn.jobstart(vim.o.shell, {
+            term = true,
+            cwd = opts.cwd,
+            on_exit = opts.on_exit,
+        })
+    end)
+end
+
+--- Send text to the terminal channel in this buffer.
+---@param text string
+function Buffer:terminal_send(text)
+    local chan = vim.bo[self._id].channel
+    if chan and chan > 0 then
+        vim.fn.chansend(chan, text .. '\n')
+    end
+end
+
+--- Get the terminal channel for this buffer.
+---@return integer|nil
+function Buffer:terminal_channel()
+    local chan = vim.bo[self._id].channel
+    return (chan and chan > 0) and chan or nil
+end
+
 return Buffer
