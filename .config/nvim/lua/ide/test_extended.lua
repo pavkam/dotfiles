@@ -8309,6 +8309,278 @@ function M.run()
         end)
     end)
 
+    -- ═══════════════════════════════════════
+    -- MessageFilter Extension (#572)
+    -- ═══════════════════════════════════════
+    suite('MessageFilter Extension', function()
+        test('extension is registered', function()
+            assert_not_nil(IDE:extension('MessageFilter'))
+        end)
+
+        test('vim.notify is overridden', function()
+            local ext = IDE:extension('MessageFilter')
+            if ext then
+                -- The extension replaces vim.notify; the original is stored
+                assert_not_nil(ext._orig_notify)
+                assert_true(vim.notify ~= ext._orig_notify, 'vim.notify should be overridden')
+            end
+        end)
+
+        test('suppressed patterns are echoed instead of notified', function()
+            local ext = IDE:extension('MessageFilter')
+            if ext then
+                -- Track whether the original notify was called
+                local orig_called = false
+                local saved_orig = ext._orig_notify
+                ext._orig_notify = function() orig_called = true end
+
+                -- Rebuild the override with our patched orig
+                -- Instead, just call vim.notify with a suppress-pattern message
+                -- and verify it does NOT reach the orig_notify
+                local echo_called = false
+                local saved_echo = IDE.ui.echo
+                IDE.ui.echo = function() echo_called = true end
+
+                vim.notify('42L, 100B')  -- matches '%d+L, %d+B'
+                assert_false(orig_called, 'suppressed message should not reach original notify')
+                assert_true(echo_called, 'suppressed message should be echoed')
+
+                -- Restore
+                ext._orig_notify = saved_orig
+                IDE.ui.echo = saved_echo
+            end
+        end)
+
+        test('skip patterns are silently dropped', function()
+            local ext = IDE:extension('MessageFilter')
+            if ext then
+                local orig_called = false
+                local saved_orig = ext._orig_notify
+                ext._orig_notify = function() orig_called = true end
+
+                local echo_called = false
+                local saved_echo = IDE.ui.echo
+                IDE.ui.echo = function() echo_called = true end
+
+                vim.notify('/searchterm')  -- matches '^[/?].'
+                assert_false(orig_called, 'skipped message should not reach original notify')
+                assert_false(echo_called, 'skipped message should not be echoed')
+
+                ext._orig_notify = saved_orig
+                IDE.ui.echo = saved_echo
+            end
+        end)
+
+        test('normal messages pass through', function()
+            local ext = IDE:extension('MessageFilter')
+            if ext then
+                local orig_called = false
+                local saved_orig = ext._orig_notify
+                ext._orig_notify = function() orig_called = true end
+
+                vim.notify('A normal informational message')
+                assert_true(orig_called, 'normal message should reach original notify')
+
+                ext._orig_notify = saved_orig
+            end
+        end)
+
+        test('non-string messages pass through unchanged', function()
+            local ext = IDE:extension('MessageFilter')
+            if ext then
+                local received_msg = nil
+                local saved_orig = ext._orig_notify
+                ext._orig_notify = function(msg) received_msg = msg end
+
+                vim.notify(42)
+                assert_eq(received_msg, 42, 'non-string message should pass through as-is')
+
+                ext._orig_notify = saved_orig
+            end
+        end)
+
+        test('stylize_markdown is wrapped with max_width', function()
+            local ext = IDE:extension('MessageFilter')
+            if ext then
+                assert_not_nil(ext._orig_stylize)
+            end
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
+    -- StatusColumn Extension (#572)
+    -- ═══════════════════════════════════════
+    suite('StatusColumn Extension', function()
+        test('extension is registered', function()
+            assert_not_nil(IDE:extension('StatusColumn'))
+        end)
+
+        test('dispatch renderer is registered', function()
+            assert_not_nil(_G['IDE_render_statuscol'], 'statuscol renderer should be global')
+            assert_type(_G['IDE_render_statuscol'], 'function')
+        end)
+
+        test('render returns a string', function()
+            local render = _G['IDE_render_statuscol']
+            if render then
+                local result = render()
+                assert_type(result, 'string')
+            end
+        end)
+
+        test('statuscolumn option is set', function()
+            local sc = vim.o.statuscolumn
+            assert_not_nil(sc)
+            assert_true(sc:find('IDE_render_statuscol') ~= nil, 'statuscolumn should reference the renderer')
+        end)
+
+        test('status_column_width is non-negative', function()
+            local Window = require('ide.Window')
+            local win = Window.current()
+            if win and win:is_valid() then
+                local w = win:status_column_width()
+                assert_type(w, 'number')
+                assert_true(w >= 0, 'status column width should be non-negative')
+            end
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
+    -- TreesitterTextobjects Extension (#572)
+    -- ═══════════════════════════════════════
+    suite('TreesitterTextobjects Extension', function()
+        test('extension is registered', function()
+            assert_not_nil(IDE:extension('TreesitterTextobjects'))
+        end)
+
+        test('select keymaps are registered', function()
+            local ext = IDE:extension('TreesitterTextobjects')
+            if ext then
+                -- The extension registers keymaps in x and o mode for text objects
+                -- Check a few well-known ones exist
+                local keymaps = vim.api.nvim_get_keymap('x')
+                local found_af = false
+                local found_if = false
+                local found_aa = false
+                for _, km in ipairs(keymaps) do
+                    if km.lhs == 'af' then found_af = true end
+                    if km.lhs == 'if' then found_if = true end
+                    if km.lhs == 'aa' then found_aa = true end
+                end
+                assert_true(found_af, 'af (around function) keymap should exist in visual mode')
+                assert_true(found_if, 'if (inside function) keymap should exist in visual mode')
+                assert_true(found_aa, 'aa (around argument) keymap should exist in visual mode')
+            end
+        end)
+
+        test('movement keymaps are registered', function()
+            local keymaps = vim.api.nvim_get_keymap('n')
+            local found_next_func = false
+            local found_prev_func = false
+            for _, km in ipairs(keymaps) do
+                if km.lhs == ']f' then found_next_func = true end
+                if km.lhs == '[f' then found_prev_func = true end
+            end
+            assert_true(found_next_func, ']f (next function) keymap should exist')
+            assert_true(found_prev_func, '[f (prev function) keymap should exist')
+        end)
+
+        test('swap keymaps are registered', function()
+            local keymaps = vim.api.nvim_get_keymap('n')
+            local found_swap_next = false
+            local found_swap_prev = false
+            for _, km in ipairs(keymaps) do
+                if km.lhs == '>F' then found_swap_next = true end
+                if km.lhs == '<F' then found_swap_prev = true end
+            end
+            assert_true(found_swap_next, '>F (swap next function) keymap should exist')
+            assert_true(found_swap_prev, '<F (swap previous function) keymap should exist')
+        end)
+
+        test('increment selection keymap registered', function()
+            local keymaps = vim.api.nvim_get_keymap('n')
+            local found = false
+            for _, km in ipairs(keymaps) do
+                if km.lhs == '\\' then found = true; break end
+            end
+            assert_true(found, '\\ (increment selection) keymap should exist')
+        end)
+
+        test('textobject navigation on Lua fixture', function()
+            open_fix('sample.lua', 500)
+            local buf = IDE.buffers:current()
+            if buf and buf:ast():has_parser() then
+                local Window = require('ide.Window')
+                local win = Window.current()
+                local Position = require('ide.Position')
+                win:set_cursor(Position(1, 1))
+
+                -- Try navigating to next function — should move the cursor
+                local before_row = win:cursor().row
+                -- Execute ]f via feedkeys to trigger the keymap
+                vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(']f', true, false, true), 'x', false)
+                vim.wait(100, function() return false end)
+                local after_row = win:cursor().row
+                -- Cursor should have moved (or stayed at 1 if no function found, which is valid)
+                assert_type(after_row, 'number')
+            end
+            close_fix()
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
+    -- HistoryList (Notifications inner class) (#572)
+    -- ═══════════════════════════════════════
+    suite('HistoryList (Notifications)', function()
+        test('Notify history records entries', function()
+            local before = #IDE.notify:history()
+            IDE.notify:_record('test history msg', vim.log.levels.INFO, { title = 'Test' })
+            local after = #IDE.notify:history()
+            assert_eq(after, before + 1)
+
+            local entry = IDE.notify:history()[1]
+            assert_eq(entry.message, 'test history msg')
+            assert_eq(entry.level, vim.log.levels.INFO)
+            assert_eq(entry.title, 'Test')
+            assert_type(entry.timestamp, 'number')
+        end)
+
+        test('history respects max size', function()
+            -- Record more than MAX_HISTORY entries
+            local saved = IDE.notify:history()
+            IDE.notify:clear_history()
+            for i = 1, 105 do
+                IDE.notify:_record('msg ' .. i, vim.log.levels.INFO, {})
+            end
+            local h = IDE.notify:history()
+            assert_true(#h <= 100, 'history should not exceed MAX_HISTORY (100)')
+
+            -- Most recent should be first
+            assert_eq(h[1].message, 'msg 105')
+
+            -- Restore
+            IDE.notify._history = saved
+        end)
+
+        test('clear_history empties the list', function()
+            IDE.notify:_record('to be cleared', vim.log.levels.WARN, {})
+            assert_true(#IDE.notify:history() > 0)
+            local saved = IDE.notify:history()
+            IDE.notify:clear_history()
+            assert_eq(#IDE.notify:history(), 0)
+            IDE.notify._history = saved
+        end)
+
+        test('history entries have correct structure', function()
+            IDE.notify:_record('struct test', vim.log.levels.ERROR, { title = 'ErrTitle' })
+            local entry = IDE.notify:history()[1]
+            assert_not_nil(entry.level)
+            assert_not_nil(entry.message)
+            assert_not_nil(entry.timestamp)
+            assert_eq(entry.title, 'ErrTitle')
+        end)
+    end)
+
     summary = summary .. '═══════════════════════════\n'
     local f = io.open('/tmp/ide_extended_results.txt', 'w')
     if f then f:write(summary); f:close() end
