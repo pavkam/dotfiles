@@ -191,7 +191,9 @@ end
 --- Register all built-in extensions.
 function IDE:_register_extensions()
     self:_safe_register 'ide.extensions.message_filter'
-    self:_safe_register 'ide.extensions.cmdline_popup'
+    -- cmdline_popup disabled: ext_cmdline intercepts rendering but popup
+    -- renders behind FramedWindow. Using native cmdline until fixed.
+    -- self:_safe_register 'ide.extensions.cmdline_popup'
     self:_safe_register 'ide.extensions.notifications'
     self:_safe_register 'ide.extensions.statusline'
     self:_safe_register 'ide.extensions.status_column'
@@ -416,14 +418,18 @@ function IDE:help(topic)
     local Window = require 'ide.Window'
     if self._window_chrome and self._window_chrome:has_frame() then
         local help_buf = Buffer.current()
-        if help_buf and help_buf:option('buftype') == 'help' then
+        if help_buf and help_buf:option 'buftype' == 'help' then
             local help_win = Window.current()
             local frame_win = self._window_chrome:frame():window_id()
             if help_win and help_win:id() ~= frame_win then
                 self._window_chrome:frame():set_buffer(help_buf)
                 local frame = Window.get(frame_win)
-                if frame then frame:focus() end
-                pcall(function() help_win:close(true) end)
+                if frame then
+                    frame:focus()
+                end
+                pcall(function()
+                    help_win:close(true)
+                end)
             end
         end
     end
@@ -444,8 +450,12 @@ function IDE:healthcheck()
         if win and win:id() ~= frame_win then
             self._window_chrome:frame():set_buffer(buf)
             local frame = Window.get(frame_win)
-            if frame then frame:focus() end
-            pcall(function() win:close(true) end)
+            if frame then
+                frame:focus()
+            end
+            pcall(function()
+                win:close(true)
+            end)
         end
     end
 end
@@ -552,7 +562,7 @@ function IDE:_register_core_actions()
         fn = function()
             local Buffer = require 'ide.Buffer'
             local Window = require 'ide.Window'
-            local buf = Buffer.create({ listed = true })
+            local buf = Buffer.create { listed = true }
             local win = Window.current()
             if win and buf then
                 win:set_buffer(buf)
@@ -851,14 +861,14 @@ function IDE:_register_core_actions()
             if closed > 0 then
                 self.ui:info(string.format('Closed %d orphaned float(s)', closed))
             else
-                self.ui:info('No orphaned floats found')
+                self.ui:info 'No orphaned floats found'
             end
         end,
     })
 
     -- Register IDECleanFloats command
     self.commands:add('IDECleanFloats', function()
-        self.actions:execute('app.cleanFloats')
+        self.actions:execute 'app.cleanFloats'
     end, { desc = 'Close orphaned floating windows' })
 end
 
