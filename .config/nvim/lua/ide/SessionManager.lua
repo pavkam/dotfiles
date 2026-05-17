@@ -24,11 +24,11 @@ end
 function SessionManager:current()
     if not self._enabled then return nil end
 
-    local git_root = vim.trim(vim.fn.system('git rev-parse --show-toplevel'))
-    local name = vim.v.shell_error == 0 and git_root or (vim.uv.cwd() or 'default')
+    local git_root = IDE.git:root()
+    local name = git_root or (vim.uv.cwd() or 'default')
 
-    local git_branch = vim.trim(vim.fn.system('git branch --show-current'))
-    if vim.v.shell_error == 0 and git_branch ~= '' then
+    local git_branch = IDE.git:branch()
+    if git_branch and git_branch ~= '' then
         name = name .. '-' .. git_branch
     end
 

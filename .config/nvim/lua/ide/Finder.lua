@@ -385,40 +385,45 @@ end
 
 --- Search git branches.
 function Finder:git_branches()
-    local result = vim.fn.systemlist({ 'git', 'branch', '-a', '--format=%(refname:short)' })
-    local items = {}
-    for _, b in ipairs(result) do
-        if b ~= '' then items[#items + 1] = { text = b, value = b } end
-    end
+    IDE.shell:run('git', { 'branch', '-a', '--format=%(refname:short)' }, {}, function(result)
+        if result.code ~= 0 then return end
+        local items = {}
+        for _, b in ipairs(vim.split(vim.trim(result.stdout), '\n')) do
+            if b ~= '' then items[#items + 1] = { text = b, value = b } end
+        end
 
-    local SelectPicker = require 'ide.toolkit.SelectPicker'
-    SelectPicker({
-        title = 'Git Branches',
-        items = items,
-        on_select = function(item)
-            vim.fn.system({ 'git', 'checkout', item.value })
-            vim.cmd('checktime')
-        end,
-    }):show()
+        local SelectPicker = require 'ide.toolkit.SelectPicker'
+        SelectPicker({
+            title = 'Git Branches',
+            items = items,
+            on_select = function(item)
+                IDE.shell:run('git', { 'checkout', item.value }, {}, function()
+                    vim.cmd('checktime')
+                end)
+            end,
+        }):show()
+    end)
 end
 
 --- Search git commits.
 function Finder:git_commits()
-    local result = vim.fn.systemlist({ 'git', 'log', '--oneline', '-50' })
-    local items = {}
-    for _, line in ipairs(result) do
-        local hash, msg = line:match('^(%S+)%s+(.*)$')
-        if hash then items[#items + 1] = { text = hash .. '  ' .. msg, value = hash } end
-    end
+    IDE.shell:run('git', { 'log', '--oneline', '-50' }, {}, function(result)
+        if result.code ~= 0 then return end
+        local items = {}
+        for _, line in ipairs(vim.split(vim.trim(result.stdout), '\n')) do
+            local hash, msg = line:match('^(%S+)%s+(.*)$')
+            if hash then items[#items + 1] = { text = hash .. '  ' .. msg, value = hash } end
+        end
 
-    local SelectPicker = require 'ide.toolkit.SelectPicker'
-    SelectPicker({
-        title = 'Git Commits',
-        items = items,
-        on_select = function(item)
-            vim.cmd('Git show ' .. item.value)
-        end,
-    }):show()
+        local SelectPicker = require 'ide.toolkit.SelectPicker'
+        SelectPicker({
+            title = 'Git Commits',
+            items = items,
+            on_select = function(item)
+                vim.cmd('Git show ' .. item.value)
+            end,
+        }):show()
+    end)
 end
 
 --- Generic picker using vim.ui.select.
