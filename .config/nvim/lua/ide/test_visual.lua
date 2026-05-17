@@ -23,6 +23,61 @@ local function assert_match(s, p, m) if not s:match(p) then error(string.format(
 local function assert_no_match(s, p, m) if s:match(p) then error(string.format('%s: unexpected match /%s/', m or 'no_match', p), 2) end end
 local function assert_eq_str(a, b, m) if a ~= b then error(string.format('%s: %q ~= %q', m or 'eq', a, b), 2) end end
 
+--- MANDATORY screen health check — call after EVERY action.
+--- Fails immediately if the screen shows anything that should never be there.
+---@param snap string # plain text capture
+---@param context string # description of what action just happened
+local function assert_screen_clean(snap, context)
+    -- Error codes that indicate a Lua/Neovim error
+    for _, code in ipairs({ 'E5113', 'E5108', 'E1513', 'E5107', 'E5560' }) do
+        if snap:match(code) then
+            error(string.format('SCREEN DIRTY after %s: %s found in capture', context, code), 2)
+        end
+    end
+    -- Stack traces / error messages
+    if snap:match('stack traceback:') then
+        error(string.format('SCREEN DIRTY after %s: stack traceback visible', context), 2)
+    end
+    if snap:match('attempt to') and snap:match('nil value') then
+        error(string.format('SCREEN DIRTY after %s: nil value error visible', context), 2)
+    end
+    -- Error notifications (red toast boxes)
+    if snap:match('Error%s+executing') or snap:match('Error%s+in') then
+        error(string.format('SCREEN DIRTY after %s: error notification visible', context), 2)
+    end
+    -- Vim command text leaked into buffer (corruption)
+    if snap:match(':lua%s') and not snap:match('%-%-') then
+        -- Only flag if :lua appears outside of comments
+        local lines = vim.split(snap, '\n')
+        for _, line in ipairs(lines) do
+            if line:match(':lua%s') and not line:match('%-%-.*:lua') and not line:match('║.*:lua') then
+                error(string.format('SCREEN DIRTY after %s: :lua command leaked into buffer', context), 2)
+            end
+        end
+    end
+end
+
+--- Capture pane and immediately check for unexpected errors.
+--- Use this instead of raw capture_plain() in tests.
+---@param context string # what just happened
+---@return string # the capture
+local function capture_and_check(context)
+    local snap = capture_plain()
+    assert_screen_clean(snap, context)
+    return snap
+end
+
+--- Capture color pane and check for errors.
+---@param context string
+---@return string # color capture
+---@return string # plain capture (for error checking)
+local function capture_color_and_check(context)
+    local plain = capture_plain()
+    assert_screen_clean(plain, context)
+    local color = capture_color()
+    return color, plain
+end
+
 local function ensure_normal()
     vim.cmd('stopinsert')
     for _, win in ipairs(vim.api.nvim_list_wins()) do
@@ -36,11 +91,19 @@ local function ensure_normal()
     for _, win in ipairs(vim.api.nvim_list_wins()) do pcall(function() vim.wo[win].winfixbuf = false end) end
 end
 
---- Capture a plain text snapshot of the tmux pane.
+--- Raw capture without checks (for internal use).
 ---@return string
-local function capture_plain()
+local function capture_raw()
     local r = vim.system({ 'tmux', 'capture-pane', '-t', '0', '-p' }, { text = true }):wait(5000)
     return r.stdout or ''
+end
+
+--- Capture a plain text snapshot. Fails if screen has errors.
+---@return string
+local function capture_plain()
+    local snap = capture_raw()
+    assert_screen_clean(snap, 'capture')
+    return snap
 end
 
 --- Capture a color snapshot with ANSI escape codes.
@@ -130,12 +193,14 @@ local function send_text(text)
     vim.system({ 'tmux', 'send-keys', '-t', '0', '-l', text }):wait(2000)
 end
 
---- Capture pane after a delay.
+--- Capture pane after a delay. Automatically checks for errors.
 ---@param ms integer
 ---@return string
 local function capture_after(ms)
     wait(ms)
-    return capture_plain()
+    local snap = capture_plain()
+    assert_screen_clean(snap, 'capture_after(' .. ms .. ')')
+    return snap
 end
 
 --- Capture color pane after a delay.
