@@ -1,10 +1,17 @@
 -- SearchableList: base class for searchable picker dialogs.
 -- Provides input handling, scrollable list, navigation, reactive rendering.
 -- Subclassed by FilePicker, GrepPicker, SelectPicker.
+--
+-- State (selected, scroll, query) is managed by React-like hooks inside
+-- SearchableListView. The OOP layer bridges reads/writes through a state
+-- table so that subclasses can still set self._selected / self._scroll
+-- transparently.
 
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
+local hooks = require 'ide.toolkit.hooks'
+local C = require 'ide.toolkit.component'
 
 local SearchableList = Class('SearchableList')
 
@@ -28,6 +35,8 @@ function SearchableList:init(opts)
     self._preview_win = nil ---@type Window|nil
     self._preview_buf = nil ---@type Buffer|nil
     self._preview_path_cache = nil ---@type string|nil
+    self._component = nil ---@type ComponentInstance|nil
+    self._state = nil ---@type table|nil  hook state bridge
 end
 
 --- Override: return the current list of items to display (after filtering).
@@ -69,6 +78,117 @@ function SearchableList:on_submit(item)
     if self._on_select then
         vim.schedule(function() self._on_select(item) end)
     end
+end
+
+--- Function component for the full SearchableList view.
+--- Owns selected, scroll, query state via hooks. Exposes setters through props._state.
+local function SearchableListView(props)
+    -- Reactive state via hooks
+    local query, setQuery = hooks.useState(props.query or '')
+    local selected, setSelected = hooks.useState(props.selected or 1)
+    local scroll, setScroll = hooks.useState(props.scroll or 0)
+
+    -- Sync from OOP layer: when parent passes new values via props, push them
+    -- into hook state. This makes the component "controlled" — the OOP layer
+    -- is the source of truth, hooks provide the reactive re-render machinery.
+    hooks.useLayoutEffect(function()
+        if props.query ~= nil and props.query ~= query then
+            setQuery(props.query)
+            query = props.query
+        end
+        if props.selected ~= nil and props.selected ~= selected then
+            setSelected(props.selected)
+            selected = props.selected
+        end
+        if props.scroll ~= nil and props.scroll ~= scroll then
+            setScroll(props.scroll)
+            scroll = props.scroll
+        end
+    end, { props.query, props.selected, props.scroll })
+
+    -- Expose state and setters to OOP layer
+    props._state = {
+        query = query, setQuery = setQuery,
+        selected = selected, setSelected = setSelected,
+        scroll = scroll, setScroll = setScroll,
+    }
+
+    local items = props.items or {}
+    local total = props.total or #items
+    local height = props.height or 20
+    local width = props.width or 60
+    local visible = height - 3
+    local item_rows = props.item_rows or {}
+
+    -- Trigger preview update when selection changes
+    hooks.useEffect(function()
+        if props.on_selection_change then
+            props.on_selection_change(selected)
+        end
+    end, { selected })
+
+    local children = {}
+
+    -- Row 1: search bar
+    children[#children + 1] = {
+        type = 'row', hl = 'IDEDialogFocused',
+        children = {
+            { type = 'text', text = '  ', hl = 'IDEDialogHotkey' },
+            { type = 'text', text = query .. '▏', hl = 'IDEDialogFocused' },
+        },
+    }
+
+    -- Row 2: separator
+    children[#children + 1] = { type = 'separator', hl = 'IDEDialogBorder' }
+
+    -- Item rows
+    if #items == 0 then
+        local msg = query ~= '' and 'No matches' or 'Type to search...'
+        children[#children + 1] = { type = 'text', text = '   ' .. msg, hl = 'IDEDialogListDisabled' }
+    else
+        for idx, row_data in ipairs(item_rows) do
+            local actual_idx = scroll + idx
+            if actual_idx == selected then
+                children[#children + 1] = {
+                    type = 'row', hl = 'IDEDialogListSelected',
+                    children = vim.list_extend(
+                        { { type = 'text', text = '▸ ', hl = 'IDEDialogHotkey' } },
+                        row_data
+                    ),
+                }
+            else
+                children[#children + 1] = {
+                    type = 'row',
+                    children = vim.list_extend(
+                        { { type = 'text', text = '  ' } },
+                        row_data
+                    ),
+                }
+            end
+        end
+    end
+
+    -- Pad remaining rows
+    local used = 2 + #item_rows + (#items == 0 and 1 or 0)
+    for _ = used + 1, height - 1 do
+        children[#children + 1] = { type = 'text', text = '' }
+    end
+
+    -- Status bar (last row)
+    local filtered_count = #items
+    local status_text = filtered_count < total
+        and string.format(' %d/%d of %d ', math.min(selected, filtered_count), filtered_count, total)
+        or string.format(' %d/%d ', math.min(selected, filtered_count), total)
+    local pad = math.max(0, width - #status_text)
+    children[#children + 1] = {
+        type = 'row', hl = 'IDEDialogBorder',
+        children = {
+            { type = 'text', text = string.rep(' ', pad), hl = 'IDEDialogBorder' },
+            { type = 'text', text = status_text, hl = 'IDEDialogTitle' },
+        },
+    }
+
+    return children
 end
 
 function SearchableList:show()
@@ -368,86 +488,18 @@ function SearchableList:_relayout()
     self:_render()
 end
 
---- Function component for the full SearchableList view.
---- Renders search bar, separator, item rows, and status bar.
-local function SearchableListView(props)
-    local query = props.query or ''
-    local items = props.items or {}
-    local selected = props.selected or 1
-    local scroll = props.scroll or 0
-    local total = props.total or #items
-    local height = props.height or 20
-    local width = props.width or 60
-    local visible = height - 3
-    local item_rows = props.item_rows or {}
-
-    local children = {}
-
-    -- Row 1: search bar
-    children[#children + 1] = {
-        type = 'row', hl = 'IDEDialogFocused',
-        children = {
-            { type = 'text', text = '  ', hl = 'IDEDialogHotkey' },
-            { type = 'text', text = query .. '▏', hl = 'IDEDialogFocused' },
-        },
-    }
-
-    -- Row 2: separator
-    children[#children + 1] = { type = 'separator', hl = 'IDEDialogBorder' }
-
-    -- Item rows
-    if #items == 0 then
-        local msg = query ~= '' and 'No matches' or 'Type to search...'
-        children[#children + 1] = { type = 'text', text = '   ' .. msg, hl = 'IDEDialogListDisabled' }
-    else
-        for idx, row_data in ipairs(item_rows) do
-            local actual_idx = scroll + idx
-            if actual_idx == selected then
-                children[#children + 1] = {
-                    type = 'row', hl = 'IDEDialogListSelected',
-                    children = vim.list_extend(
-                        { { type = 'text', text = '▸ ', hl = 'IDEDialogHotkey' } },
-                        row_data
-                    ),
-                }
-            else
-                children[#children + 1] = {
-                    type = 'row',
-                    children = vim.list_extend(
-                        { { type = 'text', text = '  ' } },
-                        row_data
-                    ),
-                }
-            end
-        end
-    end
-
-    -- Pad remaining rows
-    local used = 2 + #item_rows + (#items == 0 and 1 or 0)
-    for _ = used + 1, height - 1 do
-        children[#children + 1] = { type = 'text', text = '' }
-    end
-
-    -- Status bar (last row)
-    local filtered_count = #items
-    local status_text = filtered_count < total
-        and string.format(' %d/%d of %d ', math.min(selected, filtered_count), filtered_count, total)
-        or string.format(' %d/%d ', math.min(selected, filtered_count), total)
-    local pad = math.max(0, width - #status_text)
-    children[#children + 1] = {
-        type = 'row', hl = 'IDEDialogBorder',
-        children = {
-            { type = 'text', text = string.rep(' ', pad), hl = 'IDEDialogBorder' },
-            { type = 'text', text = status_text, hl = 'IDEDialogTitle' },
-        },
-    }
-
-    return children
+--- Sync OOP fields from hook state (read back after render).
+---@private
+function SearchableList:_sync_from_hooks()
+    local s = self._state
+    if not s then return end
+    if s.selected ~= nil then self._selected = s.selected end
+    if s.scroll ~= nil then self._scroll = s.scroll end
+    if s.query ~= nil then self._query = s.query end
 end
 
 function SearchableList:_render()
     if not self._buf or not self._buf:is_valid() then return end
-    local CC = require 'ide.toolkit.component'
     local w = self._win:width()
     local h = self._win:height()
     local visible = h - 3
@@ -468,17 +520,30 @@ function SearchableList:_render()
         item_rows[#item_rows + 1] = self:render_item(items[i], w)
     end
 
+    local sl = self
     local props = {
-        query = self._query, items = items, selected = self._selected,
-        scroll = self._scroll, total = self:total_count(),
-        height = h, width = w, item_rows = item_rows,
+        query = self._query,
+        selected = self._selected,
+        scroll = self._scroll,
+        items = items,
+        total = self:total_count(),
+        height = h, width = w,
+        item_rows = item_rows,
+        _state = {},
+        on_selection_change = function()
+            sl:_sync_from_hooks()
+            sl:_update_preview()
+        end,
     }
 
-    if not self._sl_component then
-        self._sl_component = CC.mount(SearchableListView, props, self._buf, self._win)
+    if not self._component then
+        self._component = C.mount(SearchableListView, props, self._buf, self._win)
     else
-        CC.update(self._sl_component, props)
+        C.update(self._component, props)
     end
+
+    -- Capture hook state bridge after mount/update
+    self._state = self._component.ctx.props._state
 
     self:_update_preview()
 end
@@ -572,11 +637,11 @@ end
 function SearchableList:close()
     if not self._mounted then return end
     self._mounted = false
-    if self._sl_component then
-        local CC = require 'ide.toolkit.component'
-        CC.unmount(self._sl_component)
-        self._sl_component = nil
+    if self._component then
+        C.unmount(self._component)
+        self._component = nil
     end
+    self._state = nil
     IDE.ui:restore_cursor()
     self:_close_preview()
     if self._shadow then self._shadow:close(); self._shadow = nil end
