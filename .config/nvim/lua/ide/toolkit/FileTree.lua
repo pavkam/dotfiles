@@ -16,7 +16,7 @@ local FileTree = Class('FileTree', Panel)
 ---@field on_select? fun(path: string)
 
 -- Always-ignored entries (not toggleable).
-local IGNORED = { ['.git'] = true, ['node_modules'] = true, ['__pycache__'] = true, ['.DS_Store'] = true }
+local IGNORED = { ['.git'] = true, ['node_modules'] = true, ['__pycache__'] = true, ['.DS_Store'] = true, ['.claude'] = true, ['v:null'] = true }
 
 --- Scan a directory and return sorted entries (dirs first, then files).
 ---@param dir string
