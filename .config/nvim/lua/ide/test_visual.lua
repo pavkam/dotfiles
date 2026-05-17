@@ -80,6 +80,11 @@ end
 
 local function ensure_normal()
     vim.cmd('stopinsert')
+    -- Stop macro recording if active
+    if vim.fn.reg_recording() ~= '' then
+        vim.api.nvim_feedkeys('q', 'n', false)
+    end
+    -- Close all floating windows
     for _, win in ipairs(vim.api.nvim_list_wins()) do
         local ok, c = pcall(vim.api.nvim_win_get_config, win)
         if ok and c.relative and c.relative ~= '' then pcall(vim.api.nvim_win_close, win, true) end
