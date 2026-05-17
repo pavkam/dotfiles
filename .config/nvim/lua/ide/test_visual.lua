@@ -1777,6 +1777,247 @@ function M.run()
         ensure_normal()
     end)
 
+    -- ═══════════════════════════════════════
+    -- DEEP E2E SCENARIOS (#648-#649)
+    -- Startup, file operations, explorer
+    -- ═══════════════════════════════════════
+
+    -- 1. startup_line_numbers_visible
+    test('e2e: startup_line_numbers_visible', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        local snap = capture_after(2000)
+        save_snapshot('e2e_line_numbers', snap)
+        local lines = vim.split(snap, '\n')
+        local digit_lines = 0
+        for i = 4, math.min(8, #lines) do
+            if lines[i] and lines[i]:match('%d') then
+                digit_lines = digit_lines + 1
+            end
+        end
+        assert_true(digit_lines >= 3, 'lines 4-8 should contain digit characters (relative line numbers), found ' .. digit_lines)
+        assert_false(has_visible_errors(snap), 'no errors with line numbers visible')
+    end)
+
+    -- 2. startup_syntax_colors
+    test('e2e: startup_syntax_colors', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        local color_snap = capture_color()
+        save_snapshot('e2e_syntax_colors', color_snap)
+        -- Count distinct 38;2;R;G;B sequences
+        local seen = {}
+        for r, g, b in color_snap:gmatch('38;2;(%d+);(%d+);(%d+)') do
+            seen[r .. ';' .. g .. ';' .. b] = true
+        end
+        local count = 0
+        for _ in pairs(seen) do count = count + 1 end
+        assert_true(count >= 3, 'should have at least 3 distinct RGB sequences, found ' .. count)
+        assert_match(color_snap, 'func', 'should contain func keyword in Go source')
+    end)
+
+    -- 3. startup_statusline_content
+    test('e2e: startup_statusline_content', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        local snap = capture_after(2000)
+        save_snapshot('e2e_statusline_content', snap)
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'statusline should contain Ready')
+        assert_match(sl, 'F1', 'statusline should contain F1 key hint')
+        assert_match(sl, 'F3', 'statusline should contain F3 key hint')
+    end)
+
+    -- 4. startup_menubar_nine_menus
+    test('e2e: startup_menubar_nine_menus', function()
+        ensure_normal()
+        local snap = capture_plain()
+        save_snapshot('e2e_menubar_nine', snap)
+        local tl = tabline(snap)
+        assert_match(tl, 'File', 'menubar should contain File')
+        assert_match(tl, 'Edit', 'menubar should contain Edit')
+        assert_match(tl, 'View', 'menubar should contain View')
+        assert_match(tl, 'Build', 'menubar should contain Build')
+        assert_match(tl, 'Test', 'menubar should contain Test')
+        assert_match(tl, 'Debug', 'menubar should contain Debug')
+        assert_match(tl, 'Git', 'menubar should contain Git')
+        assert_match(tl, 'Window', 'menubar should contain Window')
+        assert_match(tl, 'Help', 'menubar should contain Help')
+    end)
+
+    -- 5. startup_framed_window_border
+    test('e2e: startup_framed_window_border', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        local snap = capture_plain()
+        save_snapshot('e2e_framed_border', snap)
+        local lines = vim.split(snap, '\n')
+        -- Line 2 (index 2) should start with top-left corner
+        assert_true(lines[2] ~= nil and lines[2]:match('^╔'), 'line 2 should start with top-left corner ╔')
+        -- Some middle line should start with side border
+        local found_side = false
+        for i = 3, #lines - 2 do
+            if lines[i] and lines[i]:match('^║') then
+                found_side = true
+                break
+            end
+        end
+        assert_true(found_side, 'a middle line should start with side border ║')
+        -- A line near the bottom should contain bottom-left corner
+        local found_bottom = false
+        for i = math.max(1, #lines - 4), #lines do
+            if lines[i] and lines[i]:match('╚') then
+                found_bottom = true
+                break
+            end
+        end
+        assert_true(found_bottom, 'a line near bottom should contain ╚')
+    end)
+
+    -- 6. ctrl_p_opens_picker
+    test('e2e: ctrl_p_opens_picker', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-p')
+        local snap = capture_after(2000)
+        save_snapshot('e2e_ctrl_p_open', snap)
+        assert_match(snap, 'Open File', 'Ctrl+P should open file picker with title Open File')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 7. file_picker_filters
+    test('e2e: file_picker_filters', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-p')
+        wait(1000)
+        send_text('init')
+        local snap = capture_after(500)
+        save_snapshot('e2e_picker_filter', snap)
+        assert_match(snap, 'init', 'picker should show results containing init')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 8. file_picker_opens_with_syntax
+    test('e2e: file_picker_opens_with_syntax', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-p')
+        wait(1000)
+        send_text('sample.lua')
+        wait(500)
+        send_keys('Enter')
+        wait(2000)
+        local color_snap = capture_color()
+        save_snapshot('e2e_picker_syntax', color_snap)
+        assert_match(color_snap, '38;2;', 'opened file should have syntax highlighting (RGB codes)')
+        ensure_normal()
+    end)
+
+    -- 9. ctrl_s_saves
+    test('e2e: ctrl_s_saves', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        send_keys('C-s')
+        local snap = capture_after(500)
+        save_snapshot('e2e_ctrl_s_save', snap)
+        assert_false(has_visible_errors(snap), 'Ctrl+S should not produce errors')
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'statusline should show Ready after save')
+    end)
+
+    -- 10. file_switch_no_crash
+    test('e2e: file_switch_no_crash', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.lua'))
+        wait(1000)
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        local snap = capture_plain()
+        save_snapshot('e2e_file_switch', snap)
+        assert_false(has_visible_errors(snap), 'rapid file switching should produce no errors')
+        assert_match(snap, 'func', 'content should contain Go code (func keyword)')
+    end)
+
+    -- 11. file_explorer_opens
+    test('e2e: file_explorer_opens', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-e')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_explorer_opens', snap)
+        assert_true(
+            snap:match('lua') ~= nil or snap:match('spell') ~= nil or snap:match('queries') ~= nil,
+            'explorer should show directory/file names (lua, spell, or queries)'
+        )
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 12. file_explorer_has_tree_structure
+    test('e2e: file_explorer_has_tree_structure', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-e')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_explorer_tree', snap)
+        local lines = vim.split(snap, '\n')
+        -- Measure leading whitespace of lines that look like tree entries
+        local indents = {}
+        for _, line in ipairs(lines) do
+            if #line > 0 then
+                local leading = line:match('^(%s*)')
+                local indent_len = leading and #leading or 0
+                indents[indent_len] = true
+            end
+        end
+        local indent_levels = 0
+        for _ in pairs(indents) do indent_levels = indent_levels + 1 end
+        assert_true(indent_levels >= 2, 'tree should have at least 2 different indentation levels, found ' .. indent_levels)
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 13. file_explorer_escape_closes
+    test('e2e: file_explorer_escape_closes', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-e')
+        wait(500)
+        send_keys('Escape')
+        local snap = capture_after(500)
+        save_snapshot('e2e_explorer_closed_clean', snap)
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'statusline should show Ready after closing explorer')
+        -- Explorer content should not be visible — no floating windows should remain
+        local has_explorer_float = false
+        for _, win in ipairs(vim.api.nvim_list_wins()) do
+            local ok, cfg = pcall(vim.api.nvim_win_get_config, win)
+            if ok and cfg.relative and cfg.relative ~= '' then
+                has_explorer_float = true
+                break
+            end
+        end
+        assert_false(has_explorer_float, 'no floating windows should remain after closing explorer')
+    end)
+
     -- Final cleanup
     ensure_normal()
     vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
