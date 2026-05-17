@@ -1516,6 +1516,267 @@ function M.run()
         assert_false(has_visible_errors(snap), 'tmux title update should not error')
     end)
 
+    -- ═══════════════════════════════════════
+    -- E2E SCENARIOS (#650-#652)
+    -- Deep palette, menu, and panel tests
+    -- ═══════════════════════════════════════
+
+    -- Scenario 14: palette_opens_with_actions
+    test('e2e: palette opens with action entries', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEActions')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_palette_opens_with_actions', snap)
+        assert_match(snap, 'Command Palette', 'should show Command Palette title')
+        -- Count lines with ║ (action entries in the palette border)
+        local entry_count = 0
+        for line in snap:gmatch('[^\n]+') do
+            if line:match('║') then entry_count = entry_count + 1 end
+        end
+        assert_true(entry_count >= 10, 'should have at least 10 action entry lines (found ' .. entry_count .. ')')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- Scenario 15: palette_shortcuts_visible
+    test('e2e: palette shows keyboard shortcuts', function()
+        ensure_normal()
+        wait(300)
+        vim.cmd('IDEActions')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_palette_shortcuts_visible', snap)
+        -- Count lines that contain shortcut indicators
+        local shortcut_count = 0
+        for line in snap:gmatch('[^\n]+') do
+            if line:match('Ctrl%+') or line:match('SPC') then
+                shortcut_count = shortcut_count + 1
+            end
+        end
+        assert_true(shortcut_count >= 2, 'should have at least 2 lines with shortcuts (found ' .. shortcut_count .. ')')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- Scenario 16: palette_selection_full_row
+    test('e2e: palette selection has background color', function()
+        ensure_normal()
+        wait(300)
+        vim.cmd('IDEActions')
+        local snap = capture_color_after(500)
+        save_snapshot('e2e_palette_selection_color', snap)
+        -- Find the line with the selection marker ▸ and check it has a background color
+        local found_bg = false
+        for line in snap:gmatch('[^\n]+') do
+            if line:match('▸') and line:match('48;2;') then
+                found_bg = true
+                break
+            end
+        end
+        assert_true(found_bg, 'selected line (▸) should have 48;2; background color code')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- Scenario 17: palette_filter_works
+    test('e2e: palette filter narrows results to git actions', function()
+        ensure_normal()
+        wait(300)
+        vim.cmd('IDEActions')
+        wait(500)
+        send_text('git')
+        local snap = capture_after(300)
+        save_snapshot('e2e_palette_filter_git', snap)
+        -- Visible entries should relate to git (case insensitive check)
+        local snap_lower = snap:lower()
+        assert_match(snap_lower, 'git', 'filtered palette should show git-related entries')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- Scenario 18: palette_execute_action
+    test('e2e: palette executes ide status action', function()
+        ensure_normal()
+        wait(300)
+        vim.cmd('IDEActions')
+        wait(500)
+        send_text('ide status')
+        wait(300)
+        send_keys('Enter')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_palette_execute_ide_status', snap)
+        assert_match(snap, 'IDE Status', 'should show IDE Status panel after executing action')
+        send_keys('q')
+        wait(500)
+        ensure_normal()
+    end)
+
+    -- Scenario 19: f10_opens_file_menu
+    test('e2e: F10 opens File menu with New and Save', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('F10')
+        local snap = capture_after(800)
+        save_snapshot('e2e_f10_file_menu', snap)
+        assert_match(snap, 'New', 'File menu should contain New')
+        assert_match(snap, 'Save', 'File menu should contain Save')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- Scenario 20: menu_arrow_navigation
+    test('e2e: Right arrow navigates from File to Edit menu', function()
+        ensure_normal()
+        wait(300)
+        send_keys('F10')
+        wait(500)
+        send_keys('Right')
+        local snap = capture_after(300)
+        save_snapshot('e2e_menu_arrow_right', snap)
+        assert_true(snap:match('Undo') ~= nil or snap:match('Redo') ~= nil,
+            'Edit menu should show Undo or Redo')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- Scenario 21: menu_escape_no_leak
+    test('e2e: menu closes cleanly with no leak after Escape', function()
+        ensure_normal()
+        wait(300)
+        send_keys('F10')
+        wait(500)
+        send_keys('Escape')
+        local snap = capture_after(500)
+        save_snapshot('e2e_menu_escape_no_leak', snap)
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'statusline should show Ready after menu close')
+        -- Menu items like "Rename..." or "Save As..." should not appear in the body
+        assert_false(snap:match('Rename%.%.%.') ~= nil, 'menu dropdown content should not be visible')
+        ensure_normal()
+    end)
+
+    -- Scenario 22: menu_j_k_selection
+    test('e2e: j/k moves selection in menu', function()
+        ensure_normal()
+        wait(300)
+        send_keys('F10')
+        wait(500)
+        -- Capture initial state
+        local snap1 = capture_plain()
+        save_snapshot('e2e_menu_jk_before', snap1)
+        -- Move down twice
+        send_keys('j')
+        wait(100)
+        send_keys('j')
+        local snap2 = capture_after(200)
+        save_snapshot('e2e_menu_jk_after', snap2)
+        -- The snapshots should differ (selection moved)
+        assert_true(snap1 ~= snap2, 'menu selection should change after pressing j twice')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- Scenario 23: menu_alt_hotkey
+    test('e2e: Alt+G opens Git menu', function()
+        ensure_normal()
+        wait(300)
+        -- Alt keys may not be deliverable in all tmux configs.
+        -- Use vim.api.nvim_feedkeys for reliability.
+        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<M-g>', true, true, true), 'x', false)
+        local snap = capture_after(800)
+        save_snapshot('e2e_menu_alt_g', snap)
+        assert_true(snap:match('Lazygit') ~= nil or snap:match('Status') ~= nil,
+            'Git menu should show Lazygit or Status')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- Scenario 24: ide_status_panel
+    test('e2e: IDEStatus panel shows extensions', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEStatus')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_ide_status_panel', snap)
+        assert_match(snap, 'IDE Status', 'should show IDE Status title')
+        assert_match(snap, 'Extension', 'should show Extension info')
+        send_keys('q')
+        wait(500)
+        ensure_normal()
+    end)
+
+    -- Scenario 25: ide_lsp_panel
+    test('e2e: IDELsp panel shows LSP info', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDELsp')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_ide_lsp_panel', snap)
+        assert_match(snap, 'LSP', 'should show LSP in panel')
+        send_keys('q')
+        wait(500)
+        ensure_normal()
+    end)
+
+    -- Scenario 26: ide_diagnostics_panel
+    test('e2e: IDEDiagnostics panel opens on broken file', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'broken.lua'))
+        wait(3000)
+        vim.cmd('IDEDiagnostics')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_ide_diagnostics_broken', snap)
+        assert_has_float(snap)
+        send_keys('q')
+        wait(500)
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+    end)
+
+    -- Scenario 27: ide_outline_panel
+    test('e2e: IDEOutline panel shows document symbols', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(3000)
+        vim.cmd('IDEOutline')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_ide_outline_panel', snap)
+        assert_has_float(snap)
+        send_keys('q')
+        wait(500)
+        ensure_normal()
+    end)
+
+    -- Scenario 28: panel_q_close_clean
+    test('e2e: panel closes cleanly with q, no residue', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEStatus')
+        wait(1000)
+        send_keys('q')
+        local snap = capture_after(500)
+        save_snapshot('e2e_panel_q_close_clean', snap)
+        -- No panel should be visible
+        assert_false(snap:match('IDE Status') ~= nil, 'panel should not be visible after q')
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'statusline should show Ready after panel close')
+        ensure_normal()
+    end)
+
     -- Final cleanup
     ensure_normal()
     vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
