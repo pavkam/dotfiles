@@ -100,6 +100,19 @@ function BufferKeymaps:on_register(ctx)
 
     ctx:keymap('n', '<C-w>', 'editor.close', { desc = 'Close buffer' })
 
+    -- Ctrl+N: new file (standard IDE shortcut)
+    ctx:keymap('n', '<C-n>', 'file.new', { desc = 'New file' })
+
+    -- Ctrl+Tab / Ctrl+Shift+Tab: buffer cycling (standard IDE form)
+    ctx:action('buffer.next', 'Next buffer', function()
+        vim.cmd 'bnext'
+    end)
+    ctx:action('buffer.prev', 'Previous buffer', function()
+        vim.cmd 'bprevious'
+    end)
+    ctx:keymap('n', '<C-Tab>', 'buffer.next', { desc = 'Next buffer' })
+    ctx:keymap('n', '<C-S-Tab>', 'buffer.prev', { desc = 'Previous buffer' })
+
     -- Navigation history (like VS Code Alt+Left/Right)
     ctx:keymap('n', '<M-Left>', '<C-o>', { desc = 'Go back' })
     ctx:keymap('n', '<M-Right>', '<C-i>', { desc = 'Go forward' })
