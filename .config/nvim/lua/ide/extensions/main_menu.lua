@@ -499,24 +499,27 @@ function MainMenu:_build_git_menu()
         action = function()
             pcall(function() IDE.commands:execute('Lazygit') end)
         end,
-        enabled = function() return IDE.shell:has('lazygit') end,
+        enabled = function() return IDE.shell:has('lazygit') and IDE.git:is_repo() end,
     }))
     bar:add_separator('Git')
     bar:add_item('Git', MenuItem({
         text = 'Status', icon = '',
         action = ide_cmd('IDEGit'),
+        enabled = function() return IDE.git:is_repo() end,
     }))
     bar:add_item('Git', MenuItem({
         text = 'Branches', icon = '',
         action = function()
             pcall(function() IDE.ui.finder:git_branches() end)
         end,
+        enabled = function() return IDE.git:is_repo() end,
     }))
     bar:add_item('Git', MenuItem({
         text = 'Commits', icon = '',
         action = function()
             pcall(function() IDE.ui.finder:git_commits() end)
         end,
+        enabled = function() return IDE.git:is_repo() end,
     }))
     bar:add_separator('Git')
     bar:add_item('Git', MenuItem({
@@ -524,21 +527,21 @@ function MainMenu:_build_git_menu()
         action = function()
             IDE.git:stage_hunk()
         end,
-        enabled = has_file,
+        enabled = function() return has_file() and IDE.git:is_repo() end,
     }))
     bar:add_item('Git', MenuItem({
         text = 'Reset Hunk', icon = '󰜺',
         action = function()
             IDE.git:reset_hunk()
         end,
-        enabled = has_file,
+        enabled = function() return has_file() and IDE.git:is_repo() end,
     }))
     bar:add_item('Git', MenuItem({
         text = 'Blame Line', icon = '',
         action = function()
             IDE.git:blame_line()
         end,
-        enabled = has_file,
+        enabled = function() return has_file() and IDE.git:is_repo() end,
     }))
     bar:add_separator('Git')
     bar:add_item('Git', MenuItem({
@@ -546,21 +549,21 @@ function MainMenu:_build_git_menu()
         action = function()
             pcall(function() IDE.git:diff_this() end)
         end,
-        enabled = has_file,
+        enabled = function() return has_file() and IDE.git:is_repo() end,
     }))
     bar:add_item('Git', MenuItem({
         text = 'Next Hunk', icon = '󰮱', shortcut = ']c',
         action = function()
             IDE.git:next_hunk()
         end,
-        enabled = has_file,
+        enabled = function() return has_file() and IDE.git:is_repo() end,
     }))
     bar:add_item('Git', MenuItem({
         text = 'Previous Hunk', icon = '󰮳', shortcut = '[c',
         action = function()
             IDE.git:prev_hunk()
         end,
-        enabled = has_file,
+        enabled = function() return has_file() and IDE.git:is_repo() end,
     }))
 end
 
@@ -590,11 +593,7 @@ function MainMenu:_build_window_menu()
     bar:add_separator('Window')
     bar:add_item('Window', MenuItem({
         text = 'Maximize', icon = '󰖯',
-        action = function()
-            if IDE._window_chrome then
-                IDE._window_chrome:toggle_maximize(Window.current():id())
-            end
-        end,
+        action = function() IDE.actions:execute('window.maximize') end,
         enabled = function() return IDE.windows:count() > 1 end,
     }))
     bar:add_item('Window', MenuItem({
@@ -604,11 +603,7 @@ function MainMenu:_build_window_menu()
     }))
     bar:add_item('Window', MenuItem({
         text = 'Close Pane', icon = '󰅖', shortcut = 'Ctrl+W Q',
-        action = function()
-            if IDE._window_chrome then
-                IDE._window_chrome:close_current()
-            end
-        end,
+        action = function() IDE.actions:execute('window.closePane') end,
     }))
     bar:add_item('Window', MenuItem({
         text = 'Close All Others', icon = '󰅗',
