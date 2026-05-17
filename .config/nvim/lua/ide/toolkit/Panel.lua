@@ -1,15 +1,65 @@
 -- Panel: base floating/split window component.
 -- All other UI components (List, QuickFix, TreeView, FuzzyPicker) extend this.
 -- Provides consistent borders, theming, keymaps, positioning, and lifecycle.
+--
+-- Uses a PanelView function component with hooks for lifecycle management
+-- (auto-dismiss via useEffect), while keeping the OOP wrapper for external API.
 
 local EventEmitter = require 'ide.EventEmitter'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
 local Mouse = require 'ide.Mouse'
+local hooks = require 'ide.toolkit.hooks'
+local C = require 'ide.toolkit.component'
 
 local Panel = Class('Panel')
 Class.include(Panel, EventEmitter)
+
+-- ── PanelView: function component for Panel lifecycle effects ──
+
+--- Function component that manages Panel's reactive lifecycle.
+--- Currently handles auto-dismiss via useEffect with proper cleanup.
+---@param props { panel: table, auto_dismiss: boolean, winid: integer, bufnr: integer }
+local function PanelView(props)
+    local panel = props.panel
+    local auto_dismiss = props.auto_dismiss
+    local winid = props.winid
+    local bufnr = props.bufnr
+
+    -- Auto-dismiss: close panel when focus leaves (replaces raw autocmd)
+    hooks.useEffect(function()
+        if not auto_dismiss then return end
+        if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then return end
+
+        -- Defer autocmd registration to avoid immediate trigger
+        local autocmd_id = nil
+        local timer = vim.defer_fn(function()
+            if not panel._mounted then return end
+            if not vim.api.nvim_buf_is_valid(bufnr) then return end
+            autocmd_id = vim.api.nvim_create_autocmd('WinLeave', {
+                buffer = bufnr,
+                once = true,
+                callback = function()
+                    vim.schedule(function()
+                        if not panel._mounted then return end
+                        local cur = vim.api.nvim_get_current_win()
+                        if cur ~= winid then panel:hide() end
+                    end)
+                end,
+            })
+        end, 100)
+
+        -- Cleanup: cancel timer and remove autocmd if still pending
+        return function()
+            if timer then pcall(function() timer:stop() end) end
+            if autocmd_id then pcall(vim.api.nvim_del_autocmd, autocmd_id) end
+        end
+    end, { auto_dismiss, winid, bufnr })
+
+    -- Return empty VNode tree (Panel content is rendered by subclasses)
+    return {}
+end
 
 Panel.DEFAULTS = {
     border = 'rounded',
@@ -177,43 +227,29 @@ function Panel:show()
         IDE.ui:hide_cursor()
     end
 
+    -- Mount the PanelView function component for lifecycle effects
+    self._panel_view = C.mount(PanelView, {
+        panel = self,
+        auto_dismiss = self._auto_dismiss,
+        winid = self._win:id(),
+        bufnr = self._buf:id(),
+    }, self._buf, self._win)
+
     self:emit('show')
     self:_on_mount()
 
-    if self._auto_dismiss then
-        self:_setup_auto_dismiss()
-    end
-
     return self
-end
-
-function Panel:_setup_auto_dismiss()
-    local panel = self
-    local panel_winid = self._win and self._win:id()
-    local bufnr = self._buf and self._buf:id()
-    if not bufnr or not panel_winid then return end
-    if not vim.api.nvim_buf_is_valid(bufnr) then return end
-
-    vim.defer_fn(function()
-        if not panel._mounted or not panel._buf then return end
-        if not vim.api.nvim_buf_is_valid(panel._buf:id()) then return end
-        vim.api.nvim_create_autocmd('WinLeave', {
-            buffer = panel._buf:id(),
-            once = true,
-            callback = function()
-                vim.schedule(function()
-                    if not panel._mounted then return end
-                    local cur = vim.api.nvim_get_current_win()
-                    if cur ~= panel_winid then panel:hide() end
-                end)
-            end,
-        })
-    end, 100)
 end
 
 function Panel:hide()
     if not self._mounted then return end
     self:emit('hide')
+
+    -- Unmount the PanelView function component (runs effect cleanups)
+    if self._panel_view then
+        C.unmount(self._panel_view)
+        self._panel_view = nil
+    end
 
     -- Restore cursor visibility
     if not self._show_cursor then
