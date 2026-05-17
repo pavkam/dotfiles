@@ -284,6 +284,15 @@ function TurboVisionTheme:on_register(ctx)
         end, 10)
     end, { desc = 'TurboVisionTheme: re-apply after colorscheme change' })
 
+    ctx:action('view.turboVision', 'Toggle TurboVision palette', function()
+        self._variant = self._variant == 'dark' and 'light' or 'dark'
+        IDE.config:set('ide_turbovision_variant', self._variant)
+        self:_apply_highlights(self._ctx)
+        IDE.ui:refresh_status()
+        IDE.ui:redraw_tabline()
+        IDE.ui:info('TurboVision: ' .. self._variant .. ' palette applied')
+    end)
+
     -- Toggle command: switch between dark and light
     ctx:command('IDETurboVision', function(opts)
         local arg = opts.fargs and opts.fargs[1] or nil

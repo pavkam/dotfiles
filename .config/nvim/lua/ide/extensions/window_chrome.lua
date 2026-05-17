@@ -445,6 +445,10 @@ function WindowChrome:on_register(ctx)
         end
     end, { desc = 'Previous window' })
 
+    ctx:action('window.splitVertical', 'Split window vertically', function() chrome:split_vertical() end)
+    ctx:action('window.splitHorizontal', 'Split window horizontally', function() chrome:split_horizontal() end)
+    ctx:action('window.splitClose', 'Close current pane', function() chrome:close_current() end)
+
     -- Split commands
     ctx:command('IDESplitVertical', function()
         chrome:split_vertical()

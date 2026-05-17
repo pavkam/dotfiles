@@ -134,6 +134,14 @@ function Terminal:on_register(ctx)
         ext:run(args.args)
     end, { desc = 'Run in terminal', nargs = '*' })
 
+    ctx:action('terminal.run', 'Run command in terminal', function()
+        IDE.ui:input('Run in terminal: ', function(cmd)
+            if cmd and cmd ~= '' then
+                ext:run(cmd)
+            end
+        end)
+    end)
+
     -- Highlights
     ctx:highlight('IDETerminalNormal', { bg = '#0f1125' })
     ctx:highlight('IDETerminalBorder', { fg = '#3b4261', bg = '#0f1125' })

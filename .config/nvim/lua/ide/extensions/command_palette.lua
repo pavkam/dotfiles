@@ -90,6 +90,7 @@ local _category_icons = {
     file = '', editor = '', lsp = '󰒋', debug = '',
     view = '', git = '', terminal = '', test = '',
     app = '󰀻',
+    shell = '󰆍', window = '󰖐',
 }
 
 function CommandPalette:_open()

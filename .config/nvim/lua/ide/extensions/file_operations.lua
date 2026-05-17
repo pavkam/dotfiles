@@ -67,6 +67,20 @@ end
 function FileOperations:on_register(ctx)
     local ext = self
 
+    ctx:action('file.rename', 'Rename current file', function()
+        local buf = Buffer.current()
+        local old_name = buf:name() or ''
+        IDE.ui:input('New name: ', function(new_name)
+            if new_name and new_name ~= '' and new_name ~= old_name then
+                ext:rename(new_name)
+            end
+        end, { default = old_name })
+    end)
+
+    ctx:action('file.delete', 'Delete current file', function()
+        ext:delete(false)
+    end)
+
     ctx:command('Rename', function(args)
         if args.args ~= '' then
             ext:rename(args.args)

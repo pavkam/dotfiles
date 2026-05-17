@@ -9,6 +9,14 @@ function ShellCommands:init()
 end
 
 function ShellCommands:on_register(ctx)
+    ctx:action('shell.run', 'Run shell command', function()
+        IDE.ui:input('Shell command: ', function(cmd)
+            if cmd and cmd ~= '' then
+                vim.cmd('Run ' .. cmd)
+            end
+        end)
+    end)
+
     ctx:command('Run', function(args)
         local parts = vim.split(args.args, '%s+')
         if #parts == 0 or parts[1] == '' then

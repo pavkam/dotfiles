@@ -253,6 +253,8 @@ function Notifications:on_register(ctx)
     end)
 
     local ext = self
+    ctx:action('view.notificationHistory', 'Notification history', function() ext:_show_history() end)
+
     ctx:command('IDEDismissNotifications', function() self:dismiss_all() end, { desc = 'Dismiss all notifications' })
     ctx:command('IDENotificationHistory', function() ext:_show_history() end, { desc = 'Show notification history' })
 
