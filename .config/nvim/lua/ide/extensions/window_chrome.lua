@@ -367,7 +367,7 @@ function WindowChrome:on_register(ctx)
         chrome:_ensure_frame()
     end)
 
-    ctx:hook({ 'BufEnter', 'BufWinEnter' }, function()
+    ctx:hook({ 'BufEnter', 'BufWinEnter', 'FocusGained' }, function()
         refresh()
     end, { desc = 'WindowChrome: frame buffer' })
 
