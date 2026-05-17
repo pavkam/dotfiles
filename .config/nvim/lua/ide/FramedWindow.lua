@@ -174,7 +174,6 @@ function FramedWindow:show()
         title_pos = 'left',
         footer = self:_build_footer(),
         footer_pos = 'right',
-        style = 'minimal',
         zindex = 50,
     }
 
