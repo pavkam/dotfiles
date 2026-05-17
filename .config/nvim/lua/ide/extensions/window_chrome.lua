@@ -398,7 +398,7 @@ function WindowChrome:on_register(ctx)
                 if next_buf then
                     chrome._frame:set_buffer(next_buf)
                 else
-                    local scratch = Buffer.create({ listed = true, scratch = true })
+                    local scratch = Buffer.create({ listed = false, scratch = true })
                     chrome._frame:set_buffer(scratch)
                 end
             end
