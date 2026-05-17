@@ -144,10 +144,17 @@ end
 function Treesitter:ensure_started(bufnr)
     if not vim.api.nvim_buf_is_valid(bufnr) then return end
     local bt = vim.bo[bufnr].buftype
-    if bt ~= '' then return end -- skip special buffers
+    if bt ~= '' then return end
     local ft = vim.bo[bufnr].filetype
-    if not ft or ft == '' then return end -- skip buffers without a filetype
+    if not ft or ft == '' then return end
     pcall(vim.treesitter.start, bufnr)
+    -- Retry after a short delay — parser may be lazy-loaded and not ready yet
+    local Timer = require 'ide.Timer'
+    Timer.delay(50, function()
+        if vim.api.nvim_buf_is_valid(bufnr) then
+            pcall(vim.treesitter.start, bufnr)
+        end
+    end)
 end
 
 --- Stop treesitter highlighting for a buffer.
