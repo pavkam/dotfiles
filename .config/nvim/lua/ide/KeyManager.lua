@@ -133,49 +133,16 @@ function KeyManager:enable_auto_hints()
         end
     end, { desc = 'Toggle key hints', silent = true })
 
-    -- Leader key which-key popup.
-    -- We use a DIRECT <leader> mapping that shows hints after timeoutlen.
-    -- The mapping returns the leader key via expr so that <leader>f etc. still work —
-    -- Neovim processes the returned key through its normal mapping resolution.
+    -- Key hints: F1 shows leader key hints, any key dismisses.
+    -- We DON'T map <leader> — that breaks <leader>f etc.
+    -- F1 is the designated "show me what keys do" button.
     local Timer = require 'ide.Timer'
     local ns = vim.api.nvim_create_namespace('ide_key_hints')
 
-    -- The trick: map <leader> with nowait so it fires immediately,
-    -- then feed the leader key back for Neovim's mapper to resolve combos.
-    -- If no combo follows within timeoutlen, show the hint popup.
-    for _, mode in ipairs({ 'n', 'x' }) do
-        vim.keymap.set(mode, '<leader>', function()
-            if km._hint:is_visible() then
-                km:dismiss_hints()
-                return ''
-            end
-            -- Start the popup timer
-            if km._leader_timer then km._leader_timer:stop() end
-            km._leader_timer = Timer.delay(vim.o.timeoutlen + 100, function()
-                local m = vim.fn.mode()
-                if m == 'n' then
-                    km:show_hints('<leader>', 'n')
-                elseif m == 'v' or m == 'V' or m == '\22' then
-                    km:show_hints('<leader>', 'x')
-                end
-            end)
-            -- Feed the leader key back so <leader>f etc. resolve normally
-            -- Using 'im' mode: insert after mappings, remap
-            vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<leader>', true, true, true), 'im', false)
-            return ''
-        end, { expr = true, silent = true, nowait = true, desc = 'Show key hints' })
-    end
-
-    -- Cancel the leader timer when a leader combo resolves
-    -- (e.g., <leader>f opens file finder — cancel the hint popup)
-    vim.on_key(function(key)
+    -- Dismiss hints on any key press
+    vim.on_key(function()
         if km._hint:is_visible() then
             Timer.defer(function() km:dismiss_hints() end)
-        end
-        -- Cancel pending timer on any non-space key
-        if key ~= ' ' and key ~= '' and km._leader_timer and km._leader_timer:is_active() then
-            km._leader_timer:stop()
-            km._leader_timer = nil
         end
     end, ns)
 
