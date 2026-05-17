@@ -6,6 +6,7 @@ local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Position = require 'ide.Position'
 local Shadow = require 'ide.toolkit.Shadow'
+local Mouse = require 'ide.Mouse'
 
 local MenuDropdown = Class('MenuDropdown')
 
@@ -244,7 +245,7 @@ function MenuDropdown:_bind_keys()
 
     -- Mouse: hover highlights in dropdown, auto-switch on menu bar hover
     map('<MouseMove>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if not mpos then return end
         if mpos.winid == winid and mpos.line > 0 then
             -- Hover within dropdown — highlight item
@@ -270,7 +271,7 @@ function MenuDropdown:_bind_keys()
         end
     end)
     map('<LeftMouse>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if mpos and mpos.winid == winid and mpos.line > 0 then
             if dd._action_map[mpos.line] and dd._action_map[mpos.line]:is_enabled() then
                 move_to(mpos.line)

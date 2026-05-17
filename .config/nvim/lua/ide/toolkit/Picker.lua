@@ -6,6 +6,7 @@ local Panel = require 'ide.toolkit.Panel'
 local FuzzyScorer = require 'ide.FuzzyScorer'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
+local Mouse = require 'ide.Mouse'
 
 local Picker = Class('Picker', Panel)
 
@@ -191,7 +192,7 @@ function Picker:_on_mount()
 
     -- Mouse click
     self:map('n', '<LeftMouse>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if not mpos then return end
         local win = picker:winid()
         if win and mpos.winid == win then

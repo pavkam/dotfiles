@@ -6,6 +6,7 @@ local Timer = require 'ide.Timer'
 local Window = require 'ide.Window'
 local Buffer = require 'ide.Buffer'
 local Dispatch = require 'ide.Dispatch'
+local Mouse = require 'ide.Mouse'
 
 local StatusColumn = Class('StatusColumn', Extension)
 
@@ -98,7 +99,7 @@ function StatusColumn:on_register(ctx)
     ctx:keymap('n', '<LeftMouse>', function()
         local win = Window.current()
         if not win or not win:is_valid() then return '<LeftMouse>' end
-        local pos = vim.fn.getmousepos()
+        local pos = Mouse.get_position()
         local width = win:status_column_width()
 
         if pos.wincol > width then return '<LeftMouse>' end
@@ -120,8 +121,8 @@ function StatusColumn:on_register(ctx)
         end
 
         -- Sign click
-        local clicked_char = vim.fn.screenstring(pos.screenrow, pos.screencol)
-        clicked_char = clicked_char == ' ' and vim.fn.screenstring(pos.screenrow, pos.screencol - 1) or clicked_char
+        local clicked_char = Mouse.screen_char(pos.screenrow, pos.screencol)
+        clicked_char = clicked_char == ' ' and Mouse.screen_char(pos.screenrow, pos.screencol - 1) or clicked_char
 
         local clicked_sign = vim.iter(marks):find(function(s)
             return s.text:gsub('%s', '') == clicked_char

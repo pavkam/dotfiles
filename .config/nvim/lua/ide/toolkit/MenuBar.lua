@@ -4,6 +4,7 @@
 
 local MenuItem = require 'ide.toolkit.MenuItem'
 local MenuDropdown = require 'ide.toolkit.MenuDropdown'
+local Mouse = require 'ide.Mouse'
 
 local MenuBar = Class('MenuBar')
 
@@ -261,7 +262,7 @@ function MenuBar:enable_mouse()
     end
 
     vim.keymap.set('n', '<LeftMouse>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if not mpos then return end
 
         -- Row 1 = tabline (screenrow is 1-indexed)
@@ -299,7 +300,7 @@ function MenuBar:enable_mouse()
 
     -- Hover highlighting + auto-switch when dropdown is open
     vim.keymap.set('n', '<MouseMove>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if not mpos then return end
         local old = bar._hovered
         if mpos.screenrow == 1 then

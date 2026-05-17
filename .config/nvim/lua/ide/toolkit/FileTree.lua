@@ -5,6 +5,7 @@
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
+local Mouse = require 'ide.Mouse'
 
 local FileTree = Class('FileTree')
 
@@ -246,7 +247,7 @@ function FileTree:_bind_keys()
     -- Mouse click: select node, double-click activates
     local last_click_time = 0
     map('<LeftMouse>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if not mpos then return end
         if mpos.winid == ft._win:id() and mpos.line > 0 and mpos.line <= #ft._tree then
             ft._selected = mpos.line

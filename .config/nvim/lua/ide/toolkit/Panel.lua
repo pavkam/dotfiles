@@ -6,6 +6,7 @@ local EventEmitter = require 'ide.EventEmitter'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
+local Mouse = require 'ide.Mouse'
 
 local Panel = Class('Panel')
 Class.include(Panel, EventEmitter)
@@ -159,7 +160,7 @@ function Panel:show()
     -- Mouse click: select clicked line or close if outside
     local panel = self
     self:map('n', '<LeftMouse>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if not mpos then return end
         if panel._win and panel._win:is_valid() and mpos.winid == panel._win:id() then
             if mpos.line > 0 then

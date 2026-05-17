@@ -17,7 +17,7 @@ end
 --- Get the current mouse position.
 ---@return { screenrow: integer, screencol: integer, winid: integer, line: integer, column: integer }|nil
 function Mouse:position()
-    local pos = vim.fn.getmousepos()
+    local pos = Mouse.get_position()
     if not pos or pos.screenrow == 0 then return nil end
     return {
         screenrow = pos.screenrow,
@@ -26,6 +26,27 @@ function Mouse:position()
         line = pos.line,
         column = pos.column,
     }
+end
+
+--- Get raw mouse position (class method).
+--- Returns the full table from getmousepos() without filtering.
+---@return table|nil
+function Mouse.get_position()
+    return vim.fn.getmousepos()
+end
+
+--- Get the current cursor screen position (class method).
+---@return { row: integer, col: integer }
+function Mouse.screen_position()
+    return { row = vim.fn.screenrow(), col = vim.fn.screencol() }
+end
+
+--- Get the character displayed at a screen position (class method).
+---@param row integer
+---@param col integer
+---@return string
+function Mouse.screen_char(row, col)
+    return vim.fn.screenstring(row, col)
 end
 
 --- Check if mouse is over the menu bar (screenrow == 1).
@@ -42,7 +63,7 @@ function Mouse:show_context_menu()
         self._active_menu = nil
     end
 
-    local mouse = vim.fn.getmousepos()
+    local mouse = Mouse.get_position()
     if mouse and mouse.winid and mouse.winid > 0 then
         local win = Window.get(mouse.winid)
         if not win then return end

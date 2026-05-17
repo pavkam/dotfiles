@@ -7,6 +7,7 @@ local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
+local Mouse = require 'ide.Mouse'
 
 local ContextMenu = Class('ContextMenu')
 
@@ -61,9 +62,10 @@ local function ContextMenuView(props)
 end
 
 function ContextMenu:show()
-    local mouse = vim.fn.getmousepos()
+    local mouse = Mouse.get_position()
     if not mouse or mouse.screenrow == 0 then
-        mouse = { screenrow = vim.fn.screenrow(), screencol = vim.fn.screencol() }
+        local spos = Mouse.screen_position()
+        mouse = { screenrow = spos.row, screencol = spos.col }
     end
 
     -- Build action map and compute width
@@ -176,7 +178,7 @@ function ContextMenu:show()
 
     map('<CR>', submit)
     map('<LeftMouse>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if mpos and mpos.winid == winid and mpos.line > 0 then
             if menu._action_map[mpos.line] then
                 move_to(mpos.line)
@@ -196,7 +198,7 @@ function ContextMenu:show()
     map('q', function() menu:close() end)
     map('<RightMouse>', function() menu:close() end)
     map('<MouseMove>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if mpos and mpos.winid == winid and mpos.line > 0 and menu._action_map[mpos.line] then
             move_to(mpos.line)
         end

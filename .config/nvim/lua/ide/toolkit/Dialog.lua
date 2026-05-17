@@ -5,6 +5,7 @@
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
+local Mouse = require 'ide.Mouse'
 
 local Dialog = Class('Dialog')
 
@@ -271,7 +272,7 @@ function Dialog:_bind_keys()
 
     -- Mouse click: detect which widget was clicked by row
     map('<LeftMouse>', function()
-        local mpos = vim.fn.getmousepos()
+        local mpos = Mouse.get_position()
         if not mpos or not dlg._win or not dlg._win:is_valid() then return end
         if mpos.winid ~= dlg._win:id() then
             dlg:close()
