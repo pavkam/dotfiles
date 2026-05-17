@@ -574,6 +574,19 @@ function SearchableList:_bind_keys()
             sl:close()
         end
     end)
+
+    self._buf:bind_key('n', '<MouseMove>', function()
+        local mpos = IDE and IDE.mouse:position() or nil
+        if not mpos then return end
+        if mpos.winid == sl._win:id() and mpos.line > 2 then
+            local idx = sl._scroll + mpos.line - 2
+            local items = sl:items()
+            if idx >= 1 and idx <= #items and idx ~= sl._selected then
+                sl._selected = idx
+                sl:_render()
+            end
+        end
+    end)
 end
 
 function SearchableList:_move(dir)

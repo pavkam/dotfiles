@@ -338,6 +338,15 @@ function Canvas:get_highlights()
     return self._highlights
 end
 
+--- Mark a row for line-level highlighting (applied via extmark line_hl_group).
+---@param row integer # 1-indexed
+---@param hl string # highlight group
+function Canvas:line_hl(row, hl)
+    if row < 1 or row > self._height then return end
+    self._line_hls = self._line_hls or {}
+    self._line_hls[#self._line_hls + 1] = { row = row, group = hl }
+end
+
 --- Render to a buffer with highlights.
 ---@param buf Buffer|integer
 ---@param ns? integer # namespace
@@ -350,6 +359,16 @@ function Canvas:render(buf, ns)
     vim.bo[buf_id].modifiable = false
 
     vim.api.nvim_buf_clear_namespace(buf_id, ns, 0, -1)
+
+    -- Apply line-level highlights first (full-row background via extmark)
+    for _, lh in ipairs(self._line_hls or {}) do
+        vim.api.nvim_buf_set_extmark(buf_id, ns, lh.row - 1, 0, {
+            line_hl_group = lh.group,
+            end_row = lh.row - 1,
+        })
+    end
+
+    -- Apply character-level highlights on top
     for _, hl in ipairs(self._highlights) do
         vim.api.nvim_buf_add_highlight(buf_id, ns, hl.group, hl.row - 1, hl.col_start, hl.col_end)
     end

@@ -170,16 +170,20 @@ function M._render_tree(canvas, tree, row, col, width, height, instance)
     elseif t == 'separator' then
         canvas:hline(row, col, width, tree.char or '─', tree.hl or 'IDEDialogBorder')
     elseif t == 'row' then
+        -- Fill row with spaces first (ensures full-width background)
+        canvas:fill(row, col, width, 1, ' ')
         -- Render children horizontally
-        if tree.hl then
-            canvas:fill(row, col, width, 1, ' ', tree.hl)
-        end
         local c = col
         for _, child in ipairs(tree.children or tree) do
             if type(child) == 'table' and child.type then
                 M._render_tree(canvas, child, row, c, width - (c - col), 1, instance)
                 c = c + vim.api.nvim_strwidth(child.text or '')
             end
+        end
+        -- Apply row-level highlight LAST via line_hl so it covers full width
+        -- without being overridden by child highlights
+        if tree.hl then
+            canvas:line_hl(row, tree.hl)
         end
     elseif t == 'list' then
         local items = tree.items or {}
