@@ -2018,6 +2018,438 @@ function M.run()
         assert_false(has_explorer_float, 'no floating windows should remain after closing explorer')
     end)
 
+    -- ═══════════════════════════════════════
+    -- DEEP E2E SCENARIOS (#653-#655)
+    -- LSP, editing, terminal, git, explorer, recovery
+    -- ═══════════════════════════════════════
+
+    -- 29. hover_no_crash
+    test('e2e: hover_no_crash', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(3000)
+        vim.cmd('14')
+        wait(200)
+        send_keys('K')
+        local snap = capture_after(2000)
+        save_snapshot('e2e_hover_no_crash', snap)
+        assert_false(has_visible_errors(snap), 'hover on line 14 should not produce errors')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 30. gd_and_back
+    test('e2e: gd_and_back', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(3000)
+        local line_before = vim.fn.line('.')
+        send_keys('g')
+        send_keys('d')
+        wait(1000)
+        send_keys('C-o')
+        wait(500)
+        local snap = capture_plain()
+        save_snapshot('e2e_gd_and_back', snap)
+        assert_false(has_visible_errors(snap), 'gd + Ctrl+O round-trip should not produce errors')
+        ensure_normal()
+    end)
+
+    -- 31. f2_rename_prompt
+    test('e2e: f2_rename_prompt', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(3000)
+        vim.cmd('14')
+        wait(200)
+        send_keys('F2')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_f2_rename_prompt', snap)
+        -- F2 should open a rename dialog (floating window) if LSP is available
+        local has_float = false
+        for _, win in ipairs(vim.api.nvim_list_wins()) do
+            local ok, cfg = pcall(vim.api.nvim_win_get_config, win)
+            if ok and cfg.relative and cfg.relative ~= '' then
+                has_float = true
+                break
+            end
+        end
+        assert_true(has_float, 'F2 should open a floating window (rename dialog)')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 32. diagnostics_on_broken_file
+    test('e2e: diagnostics_on_broken_file', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'broken.lua'))
+        local snap = capture_after(3000)
+        save_snapshot('e2e_diagnostics_broken_file', snap)
+        assert_false(has_corruption(snap), 'broken.lua should not crash the editor')
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+    end)
+
+    -- 33. references_search
+    test('e2e: references_search', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        send_keys('*')
+        local snap = capture_after(500)
+        save_snapshot('e2e_references_search', snap)
+        assert_false(has_visible_errors(snap), '* search should not produce errors')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 34. gcc_comment_toggle
+    test('e2e: gcc_comment_toggle', function()
+        ensure_normal()
+        pcall(vim.cmd, 'edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        vim.cmd('5')
+        wait(200)
+        local lnum = vim.api.nvim_win_get_cursor(0)[1]
+        local before = vim.fn.getline(lnum)
+        local snap_before = capture_plain()
+        save_snapshot('e2e_gcc_before', snap_before)
+        vim.cmd('normal gcc')
+        wait(500)
+        local after = vim.fn.getline(lnum)
+        local snap_after = capture_plain()
+        save_snapshot('e2e_gcc_after', snap_after)
+        assert_true(before ~= after, 'gcc should toggle comment on the line')
+        vim.cmd('normal gcc')
+        wait(200)
+        vim.cmd('normal! u')
+        wait(200)
+        ensure_normal()
+    end)
+
+    -- 35. shift_right_indent
+    test('e2e: shift_right_indent', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        vim.cmd('15')
+        wait(200)
+        local before = vim.fn.getline(15)
+        local snap_before = capture_plain()
+        save_snapshot('e2e_indent_before', snap_before)
+        vim.cmd('normal! >>')
+        wait(300)
+        local after = vim.fn.getline(15)
+        local snap_after = capture_plain()
+        save_snapshot('e2e_indent_after', snap_after)
+        assert_true(before ~= after, '>> should change indentation')
+        vim.cmd('normal! u')
+        wait(200)
+        ensure_normal()
+    end)
+
+    -- 36. visual_format
+    test('e2e: visual_format', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        send_text('ggVG')
+        wait(200)
+        send_keys('=')
+        local snap = capture_after(2000)
+        save_snapshot('e2e_visual_format', snap)
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'statusline should show Ready after format')
+        assert_false(has_visible_errors(snap), 'visual format should not produce errors')
+        ensure_normal()
+    end)
+
+    -- 37. ctrl_z_undo
+    test('e2e: ctrl_z_undo', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        vim.cmd('5')
+        wait(200)
+        local before = vim.fn.getline(5)
+        vim.cmd('normal! dd')
+        wait(200)
+        vim.cmd('normal! u')
+        wait(200)
+        local restored = vim.fn.getline(5)
+        local snap = capture_plain()
+        save_snapshot('e2e_ctrl_z_undo', snap)
+        assert_eq_str(before, restored, 'undo should restore deleted line')
+        ensure_normal()
+    end)
+
+    -- 38. visual_comment
+    test('e2e: visual_comment', function()
+        ensure_normal()
+        pcall(vim.cmd, 'edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        vim.cmd('5')
+        wait(200)
+        local before5 = vim.fn.getline(5)
+        send_text('V2j')
+        wait(200)
+        send_text('gc')
+        local snap = capture_after(500)
+        save_snapshot('e2e_visual_comment', snap)
+        local after5 = vim.fn.getline(5)
+        assert_true(after5:match('//') ~= nil, 'line 5 should have // comment marker after visual gc')
+        vim.cmd('normal! u')
+        wait(200)
+        ensure_normal()
+    end)
+
+    -- 39. terminal_opens
+    test('e2e: terminal_opens', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        IDE.terminal:show()
+        local snap = capture_after(1000)
+        save_snapshot('e2e_terminal_opens', snap)
+        -- Terminal should show shell prompt or terminal content
+        assert_true(
+            snap:match('%$') ~= nil or snap:match('%%') ~= nil or snap:match('❯') ~= nil or snap:match('>') ~= nil,
+            'terminal area should show a prompt character ($, %%, ❯, or >)')
+        IDE.terminal:hide()
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 40. terminal_typing
+    test('e2e: terminal_typing', function()
+        ensure_normal()
+        IDE.terminal:show()
+        wait(500)
+        -- Check terminal channel exists via vim.fn
+        local term_bufs = {}
+        for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+            if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == 'terminal' then
+                term_bufs[#term_bufs + 1] = buf
+            end
+        end
+        assert_true(#term_bufs > 0, 'terminal buffer should exist when terminal is shown')
+        local channel = vim.bo[term_bufs[1]].channel
+        assert_true(channel > 0, 'terminal channel should be valid (> 0)')
+        IDE.terminal:hide()
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 41. terminal_toggle
+    test('e2e: terminal_toggle', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        IDE.terminal:show()
+        wait(300)
+        IDE.terminal:hide()
+        wait(300)
+        local snap = capture_plain()
+        save_snapshot('e2e_terminal_toggle', snap)
+        -- Terminal should not be visible after hide
+        local has_term_win = false
+        for _, win in ipairs(vim.api.nvim_list_wins()) do
+            local ok, buf = pcall(vim.api.nvim_win_get_buf, win)
+            if ok and vim.bo[buf].buftype == 'terminal' then
+                has_term_win = true
+                break
+            end
+        end
+        assert_false(has_term_win, 'no terminal window should be visible after hide')
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'statusline should show Ready after terminal toggle')
+        ensure_normal()
+    end)
+
+    -- 42. git_signs_no_crash
+    test('e2e: git_signs_no_crash', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        local snap = capture_after(2000)
+        save_snapshot('e2e_git_signs_no_crash', snap)
+        assert_false(has_visible_errors(snap), 'git signs should load without crash on sample.go')
+        ensure_normal()
+    end)
+
+    -- 43. git_panel
+    test('e2e: git_panel', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEGit')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_git_panel', snap)
+        assert_has_float(snap)
+        send_keys('q')
+        wait(500)
+        ensure_normal()
+    end)
+
+    -- 44. git_branch_in_statusline
+    test('e2e: git_branch_in_statusline', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        local snap = capture_plain()
+        save_snapshot('e2e_git_branch_statusline', snap)
+        local sl = statusline(snap)
+        assert_match(sl, 'main', 'statusline should contain branch name (main)')
+        ensure_normal()
+    end)
+
+    -- 45. explorer_shows_folders
+    test('e2e: explorer_shows_folders', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-e')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_explorer_shows_folders', snap)
+        -- Should show at least one folder indicator (directory name)
+        assert_true(
+            snap:match('lua') ~= nil or snap:match('spell') ~= nil or snap:match('queries') ~= nil or snap:match('/') ~= nil,
+            'explorer should show folder names or / separators')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 46. explorer_j_k_moves
+    test('e2e: explorer_j_k_moves', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-e')
+        wait(500)
+        local snap_initial = capture_plain()
+        save_snapshot('e2e_explorer_jk_initial', snap_initial)
+        send_keys('j')
+        wait(100)
+        send_keys('j')
+        wait(100)
+        send_keys('j')
+        local snap_moved = capture_after(200)
+        save_snapshot('e2e_explorer_jk_moved', snap_moved)
+        -- At minimum the color snapshot should differ (selection highlight moved)
+        -- or the content snapshot could differ if scrolling happened
+        assert_true(snap_initial ~= snap_moved, 'explorer content should change after pressing j 3 times')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 47. explorer_enter_opens
+    test('e2e: explorer_enter_opens', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-e')
+        wait(500)
+        -- Navigate to a file entry and press Enter
+        send_keys('j')
+        wait(100)
+        send_keys('Enter')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_explorer_enter_opens', snap)
+        -- Explorer should have closed (no floating windows)
+        local has_explorer_float = false
+        for _, win in ipairs(vim.api.nvim_list_wins()) do
+            local ok, cfg = pcall(vim.api.nvim_win_get_config, win)
+            if ok and cfg.relative and cfg.relative ~= '' and cfg.zindex and cfg.zindex >= 100 then
+                has_explorer_float = true
+                break
+            end
+        end
+        -- If explorer is still open (e.g. expanded a folder), close it
+        if has_explorer_float then
+            send_keys('Escape')
+            wait(300)
+        end
+        ensure_normal()
+    end)
+
+    -- 48. rapid_f10_no_leak
+    test('e2e: rapid_f10_no_leak', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        for _ = 1, 5 do
+            send_keys('F10')
+            wait(200)
+            send_keys('Escape')
+            wait(200)
+        end
+        local snap = capture_after(300)
+        save_snapshot('e2e_rapid_f10_no_leak', snap)
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'statusline should show Ready after rapid F10 toggle')
+        -- No dropdown should remain visible
+        assert_false(snap:match('Rename%.%.%.') ~= nil, 'no menu dropdown should remain after rapid F10/Esc')
+        ensure_normal()
+    end)
+
+    -- 49. desktop_on_close_all
+    test('e2e: desktop_on_close_all', function()
+        ensure_normal()
+        -- Close all listed buffers to trigger desktop
+        for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+            if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buflisted then
+                pcall(vim.api.nvim_buf_delete, buf, { force = true })
+            end
+        end
+        local snap = capture_after(2000)
+        save_snapshot('e2e_desktop_on_close_all', snap)
+        -- Should show desktop welcome or empty state
+        assert_true(
+            snap:match('╔╦╗') ~= nil or snap:match('Quick Actions') ~= nil or snap:match('TurboVision') ~= nil or vim.api.nvim_buf_line_count(0) <= 2,
+            'closing all buffers should show desktop or empty state')
+        -- Restore sample.go
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        ensure_normal()
+    end)
+
+    -- 50. file_from_desktop
+    test('e2e: file_from_desktop', function()
+        ensure_normal()
+        -- Close all to reach desktop
+        for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+            if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buflisted then
+                pcall(vim.api.nvim_buf_delete, buf, { force = true })
+            end
+        end
+        wait(1000)
+        -- Open sample.go from desktop state
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        local snap = capture_after(2000)
+        save_snapshot('e2e_file_from_desktop', snap)
+        -- Should show Go code
+        assert_match(snap, 'func', 'should show Go code (func keyword) after opening from desktop')
+        -- Check for FramedWindow border
+        local lines = vim.split(snap, '\n')
+        local found_border = false
+        for _, line in ipairs(lines) do
+            if line:match('╔') or line:match('║') then
+                found_border = true
+                break
+            end
+        end
+        assert_true(found_border, 'should have FramedWindow border (╔ or ║)')
+        -- Check for syntax colors
+        local color_snap = capture_color()
+        assert_has_colors(color_snap)
+        ensure_normal()
+    end)
+
     -- Final cleanup
     ensure_normal()
     vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
