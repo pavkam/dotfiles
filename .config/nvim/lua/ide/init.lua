@@ -125,9 +125,9 @@ function IDE:init()
     self.progress = safe_init('ProgressTracker', ProgressTracker)
     self.commands = self:_create_command_registry()
     self.mouse = safe_init('Mouse', Mouse)
-    self.text = Text()
-    self.actions = ActionRegistry()
-    self.icons = IconDB()
+    self.text = safe_init('Text', Text)
+    self.actions = safe_init('ActionRegistry', ActionRegistry)
+    self.icons = safe_init('IconDB', IconDB)
 
     -- Extension registry
     self._extensions = {} ---@type table<string, Extension>
@@ -412,15 +412,18 @@ function IDE:help(topic)
         return
     end
     -- The help window is a split — close it and show the buffer in our frame
+    local Buffer = require 'ide.Buffer'
+    local Window = require 'ide.Window'
     if self._window_chrome and self._window_chrome:has_frame() then
-        local help_buf = vim.api.nvim_get_current_buf()
-        if vim.bo[help_buf].buftype == 'help' then
-            local help_win = vim.api.nvim_get_current_win()
+        local help_buf = Buffer.current()
+        if help_buf and help_buf:option('buftype') == 'help' then
+            local help_win = Window.current()
             local frame_win = self._window_chrome:frame():window_id()
-            if help_win ~= frame_win then
+            if help_win and help_win:id() ~= frame_win then
                 self._window_chrome:frame():set_buffer(help_buf)
-                vim.api.nvim_set_current_win(frame_win)
-                pcall(vim.api.nvim_win_close, help_win, true)
+                local frame = Window.get(frame_win)
+                if frame then frame:focus() end
+                pcall(function() help_win:close(true) end)
             end
         end
     end
@@ -432,14 +435,17 @@ function IDE:healthcheck()
         self.ui:error('Health check failed: ' .. tostring(err))
         return
     end
+    local Buffer = require 'ide.Buffer'
+    local Window = require 'ide.Window'
     if self._window_chrome and self._window_chrome:has_frame() then
-        local buf = vim.api.nvim_get_current_buf()
-        local win = vim.api.nvim_get_current_win()
+        local buf = Buffer.current()
+        local win = Window.current()
         local frame_win = self._window_chrome:frame():window_id()
-        if win ~= frame_win then
+        if win and win:id() ~= frame_win then
             self._window_chrome:frame():set_buffer(buf)
-            vim.api.nvim_set_current_win(frame_win)
-            pcall(vim.api.nvim_win_close, win, true)
+            local frame = Window.get(frame_win)
+            if frame then frame:focus() end
+            pcall(function() win:close(true) end)
         end
     end
 end
@@ -544,7 +550,13 @@ function IDE:_register_core_actions()
     self.actions:register('file.new', {
         desc = 'New file',
         fn = function()
-            vim.cmd 'enew'
+            local Buffer = require 'ide.Buffer'
+            local Window = require 'ide.Window'
+            local buf = Buffer.create({ listed = true })
+            local win = Window.current()
+            if win and buf then
+                win:set_buffer(buf)
+            end
         end,
     })
 
@@ -685,12 +697,12 @@ function IDE:_register_core_actions()
             if not ctx.buf:is_valid() then
                 return
             end
-            vim.ui.input({ prompt = 'Save as: ', default = ctx.buf:path() or '' }, function(path)
+            self.ui:input('Save as:', function(path)
                 if path and path ~= '' then
-                    vim.cmd('saveas ' .. vim.fn.fnameescape(path))
+                    vim.cmd('saveas ' .. self.fs:escape(path))
                     self.ui:info('Saved as ' .. path)
                 end
-            end)
+            end, { default = ctx.buf:path() or '' })
         end,
     })
     self.actions:register('file.rename', {
