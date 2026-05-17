@@ -2,6 +2,8 @@
 -- Core toolkit primitive — wraps an icon character with its display properties.
 -- Similar to Position/StyledText — a value object used across the IDE.
 
+local Text = require 'ide.Text'
+
 local Icon = Class('Icon')
 
 ---@param char string
@@ -30,7 +32,7 @@ end
 
 ---@return integer
 function Icon:width()
-    return vim.api.nvim_strwidth(self._char)
+    return Text:display_width(self._char)
 end
 
 --- Pad the icon to a fixed display width.

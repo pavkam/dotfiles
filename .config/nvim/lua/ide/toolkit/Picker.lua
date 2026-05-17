@@ -255,9 +255,9 @@ function Picker:_prompt_filter()
 
         if ch == '\27' then break end
         if ch == '\r' or ch == '\n' then break end
-        if ch == '\b' or ch == '\127' or ch == vim.api.nvim_replace_termcodes('<BS>', true, true, true) then
+        if ch == '\b' or ch == '\127' or ch == IDE.keys:termcodes('<BS>') then
             query = query:sub(1, -2)
-        elseif ch == vim.api.nvim_replace_termcodes('<C-u>', true, true, true) then
+        elseif ch == IDE.keys:termcodes('<C-u>') then
             query = ''
         elseif #ch == 1 and ch:byte() >= 32 then
             query = query .. ch

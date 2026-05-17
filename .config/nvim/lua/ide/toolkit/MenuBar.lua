@@ -2,6 +2,8 @@
 -- Supports &hotkey notation for underlined accelerator keys.
 -- Click regions use a single VimScript dispatcher function.
 
+local Buffer = require 'ide.Buffer'
+local Text = require 'ide.Text'
 local MenuItem = require 'ide.toolkit.MenuItem'
 local MenuDropdown = require 'ide.toolkit.MenuDropdown'
 local Mouse = require 'ide.Mouse'
@@ -40,7 +42,7 @@ function MenuBar:init()
 
     _G.IDE_tab_dispatch_lua = function(bufid)
         Timer.defer(function()
-            if vim.api.nvim_buf_is_valid(bufid) then
+            if Buffer.is_valid(bufid) then
                 pcall(function()
                     require('ide.Window').current():set_buffer(require('ide.Buffer')(bufid))
                 end)
@@ -151,7 +153,7 @@ function MenuBar:open(menu_name)
     local col = 1
     for i = 1, idx - 1 do
         local display = parse_hotkey(self._menus[i].name)
-        col = col + vim.api.nvim_strwidth(display) + 4
+        col = col + Text:display_width(display) + 4
     end
 
     local items = self:_get_all_items(menu_name)
@@ -253,7 +255,7 @@ function MenuBar:enable_mouse()
         local pos = 0
         for _, menu in ipairs(bar._menus) do
             local display = parse_hotkey(menu.name)
-            local w = vim.api.nvim_strwidth(display) + 4  -- 2 padding each side
+            local w = Text:display_width(display) + 4  -- 2 padding each side
             if col >= pos and col < pos + w then
                 return menu.name
             end
@@ -295,8 +297,8 @@ function MenuBar:enable_mouse()
         end
 
         -- Not a menu/title click — feed through the normal mouse click
-        local key = vim.api.nvim_replace_termcodes('<LeftMouse>', true, true, true)
-        vim.api.nvim_feedkeys(key, 'ni', false)
+        local key = IDE.keys:termcodes('<LeftMouse>')
+        IDE.keys:feed(key, 'ni')
     end, { silent = true, desc = 'Menu bar click handler' })
 
     -- Hover highlighting + auto-switch when dropdown is open
@@ -317,8 +319,8 @@ function MenuBar:enable_mouse()
             end
         end
         -- Feed through for other mouse move handling
-        local key = vim.api.nvim_replace_termcodes('<MouseMove>', true, true, true)
-        vim.api.nvim_feedkeys(key, 'ni', false)
+        local key = IDE.keys:termcodes('<MouseMove>')
+        IDE.keys:feed(key, 'ni')
     end, { silent = true, desc = 'Menu bar hover + auto-switch' })
 end
 

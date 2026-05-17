@@ -6,6 +6,7 @@
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Position = require 'ide.Position'
+local Text = require 'ide.Text'
 local Shadow = require 'ide.toolkit.Shadow'
 local Mouse = require 'ide.Mouse'
 local Timer = require 'ide.Timer'
@@ -133,7 +134,7 @@ local function MenuView(props)
                 local pos = 0
                 for _, menu in ipairs(bar._menus) do
                     local display = menu.name:gsub('&', '')
-                    local w = vim.api.nvim_strwidth(display) + 4
+                    local w = Text:display_width(display) + 4
                     if col >= pos and col < pos + w then
                         if bar._active ~= menu.name then
                             bar:open(menu.name)
@@ -154,8 +155,8 @@ local function MenuView(props)
             elseif mpos and mpos.screenrow == 1 and IDE and IDE.menu_bar then
                 if on_close then on_close() end
                 Timer.defer(function()
-                    local key = vim.api.nvim_replace_termcodes('<LeftMouse>', true, true, true)
-                    vim.api.nvim_feedkeys(key, 'ni', false)
+                    local key = IDE.keys:termcodes('<LeftMouse>')
+                    IDE.keys:feed(key, 'ni')
                 end)
             else
                 if on_close then on_close() end
@@ -167,14 +168,14 @@ local function MenuView(props)
 
     -- Auto-close on WinLeave via useEffect with cleanup
     hooks.useEffect(function()
-        if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then return end
+        if not bufnr or not Buffer.is_valid(bufnr) then return end
         local autocmd_id = vim.api.nvim_create_autocmd({ 'WinLeave' }, {
             buffer = bufnr,
             once = true,
             callback = function()
                 Timer.defer(function()
                     if win_obj and win_obj:is_valid() then
-                        local cur = vim.api.nvim_get_current_win()
+                        local cur = Window.current():id()
                         if cur ~= winid then
                             if on_close then on_close() end
                         end
@@ -224,11 +225,11 @@ function MenuDropdown:show()
     for _, item in ipairs(visible_items) do
         if not item.separator then
             if item.icon then has_any_icon = true end
-            local icon_w = item.icon and (vim.api.nvim_strwidth(item.icon) + 1) or 2
-            local text_w = vim.api.nvim_strwidth(item.text)
+            local icon_w = item.icon and (Text:display_width(item.icon) + 1) or 2
+            local text_w = Text:display_width(item.text)
             if icon_w + text_w > max_text then max_text = icon_w + text_w end
             if item.shortcut then
-                local sw = vim.api.nvim_strwidth(item.shortcut)
+                local sw = Text:display_width(item.shortcut)
                 if sw > max_shortcut then max_shortcut = sw end
             end
         end

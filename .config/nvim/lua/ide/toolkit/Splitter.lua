@@ -3,6 +3,7 @@
 -- This is the foundation for multi-window support in the FramedWindow system.
 
 local FramedWindow = require 'ide.FramedWindow'
+local Window = require 'ide.Window'
 
 local Splitter = Class('Splitter')
 
@@ -41,7 +42,8 @@ function Splitter:cycle(dir)
 
     local frame = self._frames[self._active]
     if frame and frame:is_valid() then
-        vim.api.nvim_set_current_win(frame:window_id())
+        local win = Window.get(frame:window_id())
+        if win then win:focus() end
     end
 end
 

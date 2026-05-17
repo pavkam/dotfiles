@@ -205,7 +205,7 @@ function ContextMenu:show()
         end
     end)
 
-    vim.api.nvim_create_autocmd({ 'WinLeave', 'BufLeave' }, {
+    vim.api.nvim_create_autocmd({ 'WinLeave', 'BufLeave' }, {  -- lifecycle autocmd, buffer-scoped (auto-cleaned on BufDelete)
         buffer = self._buf:id(),
         once = true,
         callback = function() menu:close() end,

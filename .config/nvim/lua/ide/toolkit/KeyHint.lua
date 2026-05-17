@@ -4,6 +4,7 @@
 
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Text = require 'ide.Text'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 
@@ -62,7 +63,7 @@ local function KeyHintView(props)
 
     for i, e in ipairs(entries) do
         local icon_text = e.icon and (e.icon .. ' ') or '  '
-        local key_text = e.key .. string.rep(' ', max_key_width - vim.api.nvim_strwidth(e.key) + 2)
+        local key_text = e.key .. string.rep(' ', max_key_width - Text:display_width(e.key) + 2)
         children[#children + 1] = {
             type = 'row',
             children = {
@@ -111,7 +112,7 @@ function KeyHint:show(prefix, mode)
 
     local max_key_width = 0
     for _, e in ipairs(entries) do
-        local kw = vim.api.nvim_strwidth(e.key)
+        local kw = Text:display_width(e.key)
         if kw > max_key_width then max_key_width = kw end
     end
 

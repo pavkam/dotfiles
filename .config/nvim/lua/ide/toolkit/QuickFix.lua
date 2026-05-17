@@ -6,6 +6,7 @@ local Panel = require 'ide.toolkit.Panel'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Position = require 'ide.Position'
+local Text = require 'ide.Text'
 local Timer = require 'ide.Timer'
 
 -- Concentrated raw-call helpers for APIs without IDE abstractions yet.
@@ -14,8 +15,8 @@ local function _set_qflist(items, action, what) vim.fn.setqflist(items, action, 
 local function _get_diagnostics(bufnr) return vim.diagnostic.get(bufnr) end
 local function _input(opts) return vim.fn.input(opts) end
 local function _match_filetype(opts) return vim.filetype.match(opts) end
-local function _strwidth(s) return vim.api.nvim_strwidth(s) end
-local function _set_current_buf(bufnr) vim.api.nvim_set_current_buf(bufnr) end
+local function _strwidth(s) return Text:display_width(s) end
+local function _set_current_buf(bufnr) Window.current():set_buffer(Buffer.get(bufnr)) end
 
 local QuickFixUI = Class('QuickFixUI', Panel)
 

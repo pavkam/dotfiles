@@ -2,6 +2,7 @@
 -- Extends SearchableList with fuzzy filtering over a static item list.
 
 local SearchableList = require 'ide.toolkit.SearchableList'
+local Text = require 'ide.Text'
 
 local SelectPicker = Class('SelectPicker', SearchableList)
 
@@ -73,7 +74,7 @@ function SelectPicker:render_item(item, width)
         { type = 'text', text = text },
     }
     if item.hint and item.hint ~= '' then
-        local sw = vim.api.nvim_strwidth
+        local sw = function(s) return Text:display_width(s) end
         local pad = math.max(1, width - sw(icon_part) - sw(text) - sw(item.hint) - 5)
         children[#children + 1] = { type = 'text', text = string.rep(' ', pad) }
         children[#children + 1] = { type = 'text', text = item.hint, hl = 'Comment' }

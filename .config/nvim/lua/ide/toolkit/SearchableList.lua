@@ -9,6 +9,7 @@
 
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Position = require 'ide.Position'
 local Shadow = require 'ide.toolkit.Shadow'
 local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
@@ -217,13 +218,13 @@ function SearchableList:show()
     self:_bind_keys()
 
     local sl = self
-    vim.api.nvim_create_autocmd('WinLeave', {
+    vim.api.nvim_create_autocmd('WinLeave', {  -- lifecycle autocmd, buffer-scoped (auto-cleaned on BufDelete)
         buffer = self._buf:id(),
         callback = function()
             Timer.delay(100, function()
                 if not sl._mounted then return end
                 if not sl._win or not sl._win:is_valid() then return end
-                local cur = vim.api.nvim_get_current_win()
+                local cur = Window.current():id()
                 if cur == sl._win:id() then return end
                 -- Don't close if focus went to our preview window
                 if sl._preview_win and sl._preview_win:is_valid() and cur == sl._preview_win:id() then
@@ -375,11 +376,11 @@ function SearchableList:_update_preview()
     -- Scroll to target line if specified
     if target_line and target_line > 0 then
         local line = math.min(target_line, #lines)
-        pcall(vim.api.nvim_win_set_cursor, self._preview_win:id(), { line, 0 })
+        pcall(function() self._preview_win:set_cursor(Position(line, 0)) end)
         -- Center the target line in the preview window
         self._preview_win:center_cursor()
     else
-        pcall(vim.api.nvim_win_set_cursor, self._preview_win:id(), { 1, 0 })
+        pcall(function() self._preview_win:set_cursor(Position(1, 0)) end)
     end
 end
 

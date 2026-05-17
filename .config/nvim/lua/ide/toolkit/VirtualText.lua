@@ -5,7 +5,7 @@ local Buffer = require 'ide.Buffer'
 
 local VirtualText = Class('VirtualText')
 
-local _ns = vim.api.nvim_create_namespace('ide_virtual_text')
+local _ns = Buffer.create_namespace('ide_virtual_text')
 
 ---@class VirtualTextOpts
 ---@field line integer          -- 0-indexed line number
@@ -42,7 +42,7 @@ end
 
 function VirtualText:hide()
     if self._mark_id and self._buf:is_valid() then
-        pcall(vim.api.nvim_buf_del_extmark, self._buf:id(), _ns, self._mark_id)
+        pcall(function() self._buf:del_extmark(_ns, self._mark_id) end)
     end
     self._mark_id = nil
 end

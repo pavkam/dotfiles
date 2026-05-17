@@ -276,6 +276,15 @@ function Buffer:clear_extmarks(ns, start_row, end_row)
     vim.api.nvim_buf_clear_namespace(self._id, ns, start_row or 0, end_row or -1)
 end
 
+--- Delete a single extmark.
+---@param ns integer # namespace id
+---@param mark_id integer # extmark id to delete
+---@return boolean # true if the extmark was found and deleted
+function Buffer:del_extmark(ns, mark_id)
+    if not self:is_valid() then return false end
+    return vim.api.nvim_buf_del_extmark(self._id, ns, mark_id)
+end
+
 --- Get extmarks in a region.
 ---@param ns integer # namespace id (-1 for all namespaces)
 ---@param start any # start position {row, col} (0-indexed)

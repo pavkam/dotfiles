@@ -8,6 +8,7 @@
 local EventEmitter = require 'ide.EventEmitter'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Position = require 'ide.Position'
 local Shadow = require 'ide.toolkit.Shadow'
 local Mouse = require 'ide.Mouse'
 local Timer = require 'ide.Timer'
@@ -31,20 +32,20 @@ local function PanelView(props)
     -- Auto-dismiss: close panel when focus leaves (replaces raw autocmd)
     hooks.useEffect(function()
         if not auto_dismiss then return end
-        if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then return end
+        if not bufnr or not Buffer.is_valid(bufnr) then return end
 
         -- Defer autocmd registration to avoid immediate trigger
         local autocmd_id = nil
         local timer = Timer.delay(100, function()
             if not panel._mounted then return end
-            if not vim.api.nvim_buf_is_valid(bufnr) then return end
+            if not Buffer.is_valid(bufnr) then return end
             autocmd_id = vim.api.nvim_create_autocmd('WinLeave', {
                 buffer = bufnr,
                 once = true,
                 callback = function()
                     Timer.defer(function()
                         if not panel._mounted then return end
-                        local cur = vim.api.nvim_get_current_win()
+                        local cur = Window.current():id()
                         if cur ~= winid then panel:hide() end
                     end)
                 end,
@@ -152,7 +153,7 @@ function Panel:show()
     if self._mounted then return self end
 
     -- Save the window to restore on hide
-    self._prev_win = vim.api.nvim_get_current_win()
+    self._prev_win = Window.current():id()
 
     if self._external_buf then
         self._buf = self._external_buf
@@ -215,7 +216,7 @@ function Panel:show()
         if not mpos then return end
         if panel._win and panel._win:is_valid() and mpos.winid == panel._win:id() then
             if mpos.line > 0 then
-                pcall(vim.api.nvim_win_set_cursor, panel._win:id(), { mpos.line, 0 })
+                pcall(function() panel._win:set_cursor(Position(mpos.line, 0)) end)
                 panel:emit('click', mpos.line)
             end
         else
@@ -270,8 +271,9 @@ function Panel:hide()
     self._buf = nil
 
     -- Restore focus to previous window
-    if self._prev_win and vim.api.nvim_win_is_valid(self._prev_win) then
-        pcall(vim.api.nvim_set_current_win, self._prev_win)
+    if self._prev_win and Window.is_valid(self._prev_win) then
+        local prev = Window.get(self._prev_win)
+        if prev then pcall(function() prev:focus() end) end
     end
     self._prev_win = nil
 end

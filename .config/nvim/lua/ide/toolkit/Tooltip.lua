@@ -3,6 +3,7 @@
 
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Text = require 'ide.Text'
 local Timer = require 'ide.Timer'
 
 local Tooltip = Class('Tooltip')
@@ -22,7 +23,7 @@ function Tooltip:show()
     local lines = self._content
     local max_w = 0
     for _, l in ipairs(lines) do
-        local w = vim.api.nvim_strwidth(l)
+        local w = Text:display_width(l)
         if w > max_w then max_w = w end
     end
     local width = math.min(max_w + 2, self._max_width)
