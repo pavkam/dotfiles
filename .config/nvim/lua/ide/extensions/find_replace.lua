@@ -186,7 +186,10 @@ end
 function FindReplace:_find_next(buf, pattern)
     if pattern == '' or not buf:is_valid() then return end
 
-    local cursor = Window.current():cursor()
+    local win = Window.current()
+    if not win then return end
+
+    local cursor = win:cursor()
     local lines = buf:lines()
 
     -- Search from cursor position forward
@@ -194,7 +197,7 @@ function FindReplace:_find_next(buf, pattern)
         local start_col = (i == cursor.row) and cursor.col + 1 or 1
         local s = lines[i]:find(pattern, start_col, true)
         if s then
-            Window.current():set_cursor(Position(i, s))
+            win:set_cursor(Position(i, s))
             return
         end
     end
@@ -202,7 +205,7 @@ function FindReplace:_find_next(buf, pattern)
     for i = 1, cursor.row do
         local s = lines[i]:find(pattern, 1, true)
         if s then
-            Window.current():set_cursor(Position(i, s))
+            win:set_cursor(Position(i, s))
             IDE.ui:echo('Search wrapped', 'Comment')
             return
         end

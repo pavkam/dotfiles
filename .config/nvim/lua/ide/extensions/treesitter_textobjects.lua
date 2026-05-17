@@ -77,7 +77,10 @@ local function find_textobject(query_name, buf, direction)
     local root = ast:root()
     if not root then return nil end
 
-    local cursor = Window.current():cursor()
+    local win = Window.current()
+    if not win then return nil end
+
+    local cursor = win:cursor()
     local crow, ccol = cursor.row - 1, cursor.col - 1
 
     local best = nil
@@ -128,7 +131,10 @@ local function select_textobject(query_name)
     local root = ast:root()
     if not root then return end
 
-    local cursor = Window.current():cursor()
+    local win = Window.current()
+    if not win then return end
+
+    local cursor = win:cursor()
     local crow, ccol = cursor.row - 1, cursor.col - 1
 
     local best = nil
@@ -154,9 +160,9 @@ local function select_textobject(query_name)
 
     if best then
         local sr, sc, er, ec = best:range()
-        Window.current():set_cursor(Position(sr + 1, sc + 1))
+        win:set_cursor(Position(sr + 1, sc + 1))
         IDE.keys:normal('v')
-        Window.current():set_cursor(Position(er + 1, math.max(1, ec)))
+        win:set_cursor(Position(er + 1, math.max(1, ec)))
     end
 end
 
@@ -167,12 +173,15 @@ local function goto_textobject(query_name, direction)
     local buf = Buffer.current()
     local node = find_textobject(query_name, buf, direction)
     if node then
+        local win = Window.current()
+        if not win then return end
+
         if direction:match('end') then
             local _, _, er, ec = node:range()
-            Window.current():set_cursor(Position(er + 1, ec + 1))
+            win:set_cursor(Position(er + 1, ec + 1))
         else
             local sr, sc = node:range()
-            Window.current():set_cursor(Position(sr + 1, sc + 1))
+            win:set_cursor(Position(sr + 1, sc + 1))
         end
     end
 end
@@ -185,7 +194,10 @@ local function swap_textobject(query_name, direction)
     local nodes = collect_capture_nodes(query_name, buf)
     if #nodes < 2 then return end
 
-    local cursor = Window.current():cursor()
+    local win = Window.current()
+    if not win then return end
+
+    local cursor = win:cursor()
     local crow = cursor.row - 1
 
     -- Find the node at or containing the cursor

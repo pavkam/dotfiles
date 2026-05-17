@@ -25,7 +25,10 @@ local void_elements = {
 
 function AutoTag:_close()
     local buf = Buffer.get(vim.api.nvim_get_current_buf())
-    local cursor = Window.current():cursor()
+    local win = Window.current()
+    if not win then return end
+
+    local cursor = win:cursor()
     local line = buf:line(cursor.row)
     if not line then return end
 
@@ -37,7 +40,7 @@ function AutoTag:_close()
     if after:match('^%s*</') then return end
 
     buf:set_text(cursor.row - 1, cursor.col - 1, cursor.row - 1, cursor.col - 1, { '</' .. tag .. '>' })
-    Window.current():set_cursor(cursor)
+    win:set_cursor(cursor)
 end
 
 function AutoTag:_rename(bufnr)

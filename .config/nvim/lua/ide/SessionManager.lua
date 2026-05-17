@@ -167,7 +167,10 @@ function SessionManager:save(name)
 
     local ok, json = pcall(vim.json.encode, custom)
     if ok and json then
-        IDE.fs:write(custom_file, json)
+        local write_ok, err = IDE.fs:write(custom_file, json)
+        if not write_ok then
+            vim.notify('Session save failed: ' .. tostring(err), vim.log.levels.WARN)
+        end
     end
 
     self:emit('save', name)
