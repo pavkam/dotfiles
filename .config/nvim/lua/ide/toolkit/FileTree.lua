@@ -1,45 +1,18 @@
 -- FileTree: TurboVision-style file explorer panel.
 -- Shows a directory tree with expand/collapse, icons, git status.
--- Rendered as a bordered floating panel on the left side.
+-- Uses Panel base class and a FileTreeView function component with hooks.
 
-local Buffer = require 'ide.Buffer'
-local Window = require 'ide.Window'
-local Shadow = require 'ide.toolkit.Shadow'
+local Panel = require 'ide.toolkit.Panel'
+local hooks = require 'ide.toolkit.hooks'
+local C = require 'ide.toolkit.component'
 local Mouse = require 'ide.Mouse'
 
-local FileTree = Class('FileTree')
+local FileTree = Class('FileTree', Panel)
 
 ---@class FileTreeOpts
 ---@field cwd? string
 ---@field width? integer
 ---@field on_select? fun(path: string)
-
----@param opts? FileTreeOpts
-function FileTree:init(opts)
-    opts = opts or {}
-    self._cwd = opts.cwd or (IDE and IDE.git:root()) or vim.fn.getcwd()
-    self._width = opts.width or 35
-    self._on_select = opts.on_select
-    self._buf = nil
-    self._win = nil
-    self._shadow = nil
-    self._mounted = false
-    self._ns = nil
-    self._tree = {}     -- flat list of visible nodes
-    self._expanded = {} -- path → true for expanded dirs
-    self._selected = 1
-    self._expanded[self._cwd] = true
-    self._show_hidden = false
-    self._clipboard = nil -- { path: string, op: 'copy'|'cut' }
-end
-
----@class FileTreeNode
----@field name string
----@field path string
----@field is_dir boolean
----@field depth integer
----@field icon? string
----@field icon_hl? string
 
 -- Always-ignored entries (not toggleable).
 local IGNORED = { ['.git'] = true, ['node_modules'] = true, ['__pycache__'] = true, ['.DS_Store'] = true }
@@ -78,16 +51,19 @@ local function scan_dir(dir, show_hidden)
 end
 
 --- Build the flat visible tree from expanded state.
-function FileTree:_build_tree()
-    self._tree = {}
+---@param cwd string
+---@param expanded table<string, boolean>
+---@param show_hidden boolean
+---@return FileTreeNode[]
+local function build_tree(cwd, expanded, show_hidden)
+    local tree = {}
 
-    local show_hidden = self._show_hidden
     local function walk(dir, depth)
         local entries = scan_dir(dir, show_hidden)
         for _, entry in ipairs(entries) do
             local icon, icon_hl = '', 'IDEMenuIcon'
             if entry.is_dir then
-                icon = self._expanded[entry.path] and '' or ''
+                icon = expanded[entry.path] and '' or ''
                 icon_hl = 'Directory'
             elseif IDE and IDE.icons and IDE.icons:is_loaded() then
                 local fname = vim.fn.fnamemodify(entry.path, ':t')
@@ -96,7 +72,7 @@ function FileTree:_build_tree()
                 if ic then icon = ic:char() end
             end
 
-            self._tree[#self._tree + 1] = {
+            tree[#tree + 1] = {
                 name = entry.name,
                 path = entry.path,
                 is_dir = entry.is_dir,
@@ -105,101 +81,288 @@ function FileTree:_build_tree()
                 icon_hl = icon_hl,
             }
 
-            if entry.is_dir and self._expanded[entry.path] then
+            if entry.is_dir and expanded[entry.path] then
                 walk(entry.path, depth + 1)
             end
         end
     end
 
-    walk(self._cwd, 0)
+    walk(cwd, 0)
+    return tree
+end
+
+---@class FileTreeNode
+---@field name string
+---@field path string
+---@field is_dir boolean
+---@field depth integer
+---@field icon? string
+---@field icon_hl? string
+
+-- ── FileTreeView function component ──────────────────────────────
+
+--- Renders the tree content declaratively using VNodes.
+--- All visual state (selected, scroll) lives in hooks; tree data comes via props.
+local function FileTreeView(props)
+    local tree = props.tree or {}
+    local width = props.width or 35
+    local height = props.height or 20
+
+    local selected, setSelected = hooks.useState(props.initial_selected or 1)
+    local scroll, setScroll = hooks.useState(0)
+
+    -- Expose state accessors to the OOP wrapper via props
+    props._state = {
+        selected = selected, setSelected = setSelected,
+        scroll = scroll, setScroll = setScroll,
+        tree = tree,
+    }
+
+    -- Clamp selection
+    local sel = math.max(1, math.min(selected, #tree))
+    if sel ~= selected then setSelected(sel) end
+
+    -- Auto-scroll to keep selection visible
+    local sc = scroll
+    if sel <= sc then sc = sel - 1 end
+    if sel > sc + height then sc = sel - height end
+    if sc < 0 then sc = 0 end
+    if sc ~= scroll then setScroll(sc) end
+
+    -- Build VNode tree
+    local children = {}
+
+    if #tree == 0 then
+        children[#children + 1] = { type = 'text', text = '(empty)', indent = 2, hl = 'Comment' }
+    else
+        for row = 1, height do
+            local idx = row + sc
+            if idx > #tree then break end
+            local node = tree[idx]
+
+            local indent = string.rep('  ', node.depth)
+            local connector = ''
+            if node.depth > 0 then
+                connector = '├─'
+            end
+            local icon_part = node.icon ~= '' and (node.icon .. ' ') or '  '
+            local suffix = node.is_dir and '/' or ''
+            local text = indent .. connector .. icon_part .. node.name .. suffix
+
+            -- Pad or truncate to width
+            if #text < width then text = text .. string.rep(' ', width - #text) end
+            if #text > width then text = text:sub(1, width) end
+
+            if idx == sel then
+                children[#children + 1] = {
+                    type = 'row', hl = 'IDEDialogListSelected',
+                    children = {
+                        { type = 'text', text = text, hl = 'IDEDialogListSelected' },
+                    },
+                }
+            elseif node.is_dir then
+                children[#children + 1] = { type = 'text', text = text, hl = 'Directory' }
+            else
+                children[#children + 1] = { type = 'text', text = text, hl = 'IDEDialogNormal' }
+            end
+        end
+    end
+
+    return children
+end
+
+-- ── FileTree OOP wrapper ─────────────────────────────────────────
+
+---@param opts? FileTreeOpts
+function FileTree:init(opts)
+    opts = opts or {}
+    self._cwd = opts.cwd or (IDE and IDE.git:root()) or vim.fn.getcwd()
+    self._on_select = opts.on_select
+    self._expanded = {} -- path -> true for expanded dirs
+    self._expanded[self._cwd] = true
+    self._show_hidden = false
+    self._clipboard = nil -- { path: string, op: 'copy'|'cut' }
+    self._tree = {}      -- flat list of visible nodes
+    self._component_instance = nil
+
+    local eh = require('ide.Window').editor_height()
+    local panel_width = opts.width or 35
+    local panel_height = eh - 5
+
+    Panel.init(self, {
+        title = ' File Explorer ',
+        width = panel_width,
+        height = panel_height,
+        border = { '╔', '═', '╗', '║', '╝', '═', '╚', '║' },
+        position = { row = 2, col = 1 },
+        zindex = 200,
+        enter = true,
+        auto_dismiss = true,
+        dismiss_keys = { 'q', '<Esc>' },
+    })
 end
 
 function FileTree:show()
-    if self._mounted then self:close() end
-
-    self:_build_tree()
-
-    local eh = Window.editor_height()
-    local width = self._width
-    local height = eh - 5  -- below tabline, above statusline
-    local row = 2  -- below tabline + frame title
-    local col = 1  -- inside left frame border
-
-    self._shadow = Shadow.for_float(row, col, width + 2, height + 2, 199)
-
-    self._buf = Buffer.create({ listed = false, scratch = true })
-    self._buf:set_option('bufhidden', 'wipe')
-    self._buf:set_option('filetype', 'ide-filetree')
-
-    self._win = Window.open_float(self._buf, {
-        relative = 'editor',
-        row = row,
-        col = col,
-        width = width,
-        height = height,
-        border = { '╔', '═', '╗', '║', '╝', '═', '╚', '║' },
-        title = { { '[■]', 'IDEWinButton' }, { '═', 'IDEDialogBorder' }, { ' File Explorer ', 'IDEDialogTitle' } },
-        title_pos = 'left',
-        style = 'minimal',
-        zindex = 200,
-        enter = true,
-    })
-    self._mounted = true
-    self._ns = Buffer.create_namespace('ide_filetree')
-
-    self._win:set_option('cursorline', false)
-    self._win:set_option('wrap', false)
-    self._win:set_option('winhl', 'Normal:IDEDialogNormal,FloatBorder:IDEDialogBorder')
-    self._win:set_option('winblend', 0)
-
-    self:_render()
-    self:_bind_keys()
+    -- Build the initial tree before mounting
+    self._tree = build_tree(self._cwd, self._expanded, self._show_hidden)
+    Panel.show(self)
+    -- Update footer after panel is visible
+    self:_update_footer()
+    return self
 end
 
-function FileTree:_render()
-    if not self._buf or not self._buf:is_valid() then return end
+function FileTree:_on_mount()
+    local ft = self
+    local buf = self:buffer()
+    local win_obj = self._win
 
-    local width = self._win:width()
-    local lines = {}
+    -- Set filetype for identification
+    if buf and buf:is_valid() then
+        buf:set_option('filetype', 'ide-filetree')
+    end
 
-    for _, node in ipairs(self._tree) do
-        local indent = string.rep('  ', node.depth)
-        local connector = ''
-        if node.depth > 0 then
-            connector = '├─'
+    -- Override Panel window highlights and title to use Dialog style (matches original FileTree)
+    if win_obj and win_obj:is_valid() then
+        win_obj:set_option('winhighlight',
+            'NormalFloat:IDEDialogNormal,FloatBorder:IDEDialogBorder,FloatTitle:IDEDialogTitle'
+            .. ',CursorLine:IDEDialogNormal,Cursor:IDEPanelHiddenCursor')
+        pcall(function()
+            win_obj:update_config({
+                title = {
+                    { '[■]', 'IDEWinButton' },
+                    { '═', 'IDEDialogBorder' },
+                    { ' File Explorer ', 'IDEDialogTitle' },
+                },
+                title_pos = 'left',
+            })
+        end)
+    end
+
+    -- Mount the function component for rendering
+    self._component_instance = C.mount(FileTreeView, {
+        tree = self._tree,
+        width = self._current_width or 35,
+        height = self._current_height or 20,
+        initial_selected = 1,
+        _state = {},
+    }, buf, win_obj)
+
+    -- Helper to access reactive state from the function component
+    local function state()
+        return self._component_instance and self._component_instance.ctx.props._state or {}
+    end
+
+    -- ── Navigation keymaps ──
+
+    local function move(delta)
+        local s = state()
+        if s.setSelected and s.tree then
+            local count = #s.tree
+            if count == 0 then return end
+            local cur = s.selected or 1
+            local new = cur + delta
+            if new < 1 then new = count end
+            if new > count then new = 1 end
+            s.setSelected(new)
         end
-        local icon_part = node.icon ~= '' and (node.icon .. ' ') or '  '
-        local suffix = node.is_dir and '/' or ''
-        local line = indent .. connector .. icon_part .. node.name .. suffix
-        if #line < width then line = line .. string.rep(' ', width - #line) end
-        if #line > width then line = line:sub(1, width) end
-        lines[#lines + 1] = line
     end
 
-    if #lines == 0 then
-        lines[#lines + 1] = '  (empty)'
-    end
+    self:map('n', 'j', function() move(1) end)
+    self:map('n', '<Down>', function() move(1) end)
+    self:map('n', 'k', function() move(-1) end)
+    self:map('n', '<Up>', function() move(-1) end)
 
-    self._buf:set_option('modifiable', true)
-    self._buf:set_lines(0, -1, lines)
+    -- Expand/collapse
+    self:map('n', 'l', function() ft:_expand() end)
+    self:map('n', '<Right>', function() ft:_expand() end)
+    self:map('n', 'h', function() ft:_collapse() end)
+    self:map('n', '<Left>', function() ft:_collapse() end)
 
-    vim.api.nvim_buf_clear_namespace(self._buf:id(), self._ns, 0, -1)
+    -- Open file / toggle directory
+    self:map('n', '<CR>', function() ft:_activate() end)
+    self:map('n', 'o', function() ft:_activate() end)
 
-    -- Highlight selected line
-    if self._selected >= 1 and self._selected <= #self._tree then
-        vim.api.nvim_buf_add_highlight(self._buf:id(), self._ns,
-            'IDEDialogListSelected', self._selected - 1, 0, -1)
-    end
-
-    -- Highlight directories
-    for i, node in ipairs(self._tree) do
-        if node.is_dir then
-            vim.api.nvim_buf_add_highlight(self._buf:id(), self._ns,
-                'Directory', i - 1, 0, -1)
+    -- Mouse click: select node, double-click activates
+    local last_click_time = 0
+    self:map('n', '<LeftMouse>', function()
+        local mpos = Mouse.get_position()
+        if not mpos then return end
+        local win = ft:winid()
+        if win and mpos.winid == win then
+            local s = state()
+            local idx = mpos.line + (s.scroll or 0)
+            if idx >= 1 and s.tree and idx <= #s.tree then
+                s.setSelected(idx)
+                -- Double-click detection
+                local now = vim.uv.now()
+                if now - last_click_time < 300 then
+                    ft:_activate()
+                end
+                last_click_time = now
+            end
+        else
+            ft:hide()
         end
-    end
+    end)
 
-    -- Footer with path + status indicators
+    -- Refresh
+    self:map('n', 'R', function() ft:_refresh() end)
+
+    -- Toggle hidden files
+    self:map('n', 'H', function() ft:_toggle_hidden() end)
+
+    -- Create file or directory (trailing / = directory)
+    self:map('n', 'a', function() ft:_create() end)
+
+    -- Delete file or directory
+    self:map('n', 'd', function() ft:_delete() end)
+
+    -- Rename file or directory
+    self:map('n', 'r', function() ft:_rename() end)
+
+    -- Copy path to clipboard
+    self:map('n', 'y', function() ft:_yank_path() end)
+
+    -- Copy file (mark for copy)
+    self:map('n', 'c', function() ft:_copy_to_clipboard() end)
+
+    -- Cut file (mark for move)
+    self:map('n', 'x', function() ft:_cut_to_clipboard() end)
+
+    -- Paste (copy or move the clipboard file)
+    self:map('n', 'p', function() ft:_paste() end)
+end
+
+--- Get the current selected index from the function component state.
+---@return integer
+function FileTree:_selected_index()
+    local s = self._component_instance and self._component_instance.ctx.props._state or {}
+    return s.selected or 1
+end
+
+--- Get the currently selected node.
+---@return FileTreeNode|nil
+function FileTree:_selected_node()
+    return self._tree[self:_selected_index()]
+end
+
+--- Re-render the function component with updated tree data.
+function FileTree:_rerender()
+    if not self._component_instance then return end
+    C.update(self._component_instance, {
+        tree = self._tree,
+        width = self._current_width or 35,
+        height = self._current_height or 20,
+        initial_selected = self:_selected_index(),
+        _state = {},
+    })
+    self:_update_footer()
+end
+
+--- Update the footer with current path and status indicators.
+function FileTree:_update_footer()
+    if not self._win or not self._win:is_valid() then return end
+
     local rel = vim.fn.fnamemodify(self._cwd, ':~')
     local footer_parts = { { ' ' .. rel .. ' ', 'IDEDialogTitle' } }
     if self._show_hidden then
@@ -214,148 +377,35 @@ function FileTree:_render()
     pcall(function()
         self._win:update_config({ footer = footer_parts, footer_pos = 'left' })
     end)
-
-    self._buf:set_option('modifiable', false)
-end
-
-function FileTree:_bind_keys()
-    local ft = self
-    local function map(key, fn)
-        self._buf:bind_key('n', key, fn)
-    end
-
-    -- Navigation
-    map('j', function() ft:_move(1) end)
-    map('<Down>', function() ft:_move(1) end)
-    map('k', function() ft:_move(-1) end)
-    map('<Up>', function() ft:_move(-1) end)
-
-    -- Expand/collapse
-    map('l', function() ft:_expand() end)
-    map('<Right>', function() ft:_expand() end)
-    map('h', function() ft:_collapse() end)
-    map('<Left>', function() ft:_collapse() end)
-
-    -- Open file / toggle directory
-    map('<CR>', function() ft:_activate() end)
-    map('o', function() ft:_activate() end)
-
-    -- Close
-    map('<Esc>', function() ft:close() end)
-    map('q', function() ft:close() end)
-
-    -- Mouse click: select node, double-click activates
-    local last_click_time = 0
-    map('<LeftMouse>', function()
-        local mpos = Mouse.get_position()
-        if not mpos then return end
-        if mpos.winid == ft._win:id() and mpos.line > 0 and mpos.line <= #ft._tree then
-            ft._selected = mpos.line
-            ft:_render()
-            if ft._win and ft._win:is_valid() then
-                ft._win:set_cursor(require('ide.Position')(mpos.line, 1))
-            end
-            -- Double-click detection
-            local now = vim.uv.now()
-            if now - last_click_time < 300 then
-                ft:_activate()
-            end
-            last_click_time = now
-        else
-            ft:close()
-        end
-    end)
-
-    -- Refresh
-    map('R', function()
-        ft:_build_tree()
-        ft:_render()
-    end)
-
-    -- Toggle hidden files
-    map('H', function() ft:_toggle_hidden() end)
-
-    -- Create file or directory (trailing / = directory)
-    map('a', function() ft:_create() end)
-
-    -- Delete file or directory
-    map('d', function() ft:_delete() end)
-
-    -- Rename file or directory
-    map('r', function() ft:_rename() end)
-
-    -- Copy path to clipboard
-    map('y', function() ft:_yank_path() end)
-
-    -- Copy file (mark for copy)
-    map('c', function() ft:_copy_to_clipboard() end)
-
-    -- Cut file (mark for move)
-    map('x', function() ft:_cut_to_clipboard() end)
-
-    -- Paste (copy or move the clipboard file)
-    map('p', function() ft:_paste() end)
-
-    -- Auto-close on focus loss (with delay to avoid closing on transient focus shifts)
-    vim.api.nvim_create_autocmd('WinLeave', {
-        buffer = ft._buf:id(),
-        callback = function()
-            vim.defer_fn(function()
-                if not ft._mounted then return end
-                if not ft._win or not ft._win:is_valid() then return end
-                local cur_win = vim.api.nvim_get_current_win()
-                if cur_win ~= ft._win:id() then
-                    ft:close()
-                end
-            end, 100)
-        end,
-    })
-end
-
-function FileTree:_move(dir)
-    if #self._tree == 0 then return end
-    self._selected = self._selected + dir
-    if self._selected < 1 then self._selected = #self._tree end
-    if self._selected > #self._tree then self._selected = 1 end
-    self:_render()
-    if self._win and self._win:is_valid() then
-        self._win:set_cursor(require('ide.Position')(self._selected, 1))
-    end
 end
 
 function FileTree:_expand()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node or not node.is_dir then return end
     self._expanded[node.path] = true
-    self:_build_tree()
-    self:_render()
+    self._tree = build_tree(self._cwd, self._expanded, self._show_hidden)
+    self:_rerender()
 end
 
 function FileTree:_collapse()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node then return end
     if node.is_dir and self._expanded[node.path] then
         self._expanded[node.path] = nil
-        self:_build_tree()
-        self:_render()
+        self._tree = build_tree(self._cwd, self._expanded, self._show_hidden)
+        self:_rerender()
     elseif node.depth > 0 then
         -- Collapse parent directory
         local parent = vim.fn.fnamemodify(node.path, ':h')
         self._expanded[parent] = nil
-        self:_build_tree()
+        self._tree = build_tree(self._cwd, self._expanded, self._show_hidden)
         -- Move cursor to parent
-        for i, n in ipairs(self._tree) do
-            if n.path == parent then
-                self._selected = i
-                break
-            end
-        end
-        self:_render()
+        self:_navigate_to_path(parent)
     end
 end
 
 function FileTree:_activate()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node then return end
 
     if node.is_dir then
@@ -365,12 +415,12 @@ function FileTree:_activate()
         else
             self._expanded[node.path] = true
         end
-        self:_build_tree()
-        self:_render()
+        self._tree = build_tree(self._cwd, self._expanded, self._show_hidden)
+        self:_rerender()
     else
         -- Open file
         local path = node.path
-        self:close()
+        self:hide()
         if self._on_select then
             vim.schedule(function() self._on_select(path) end)
         else
@@ -382,59 +432,45 @@ function FileTree:_activate()
 end
 
 --- Get the directory context for the selected node.
---- If a file is selected, returns its parent directory.
---- If a directory is selected, returns that directory.
 ---@return string
 function FileTree:_context_dir()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node then return self._cwd end
     if node.is_dir then return node.path end
     return IDE and IDE.fs:dirname(node.path) or vim.fs.dirname(node.path)
 end
 
---- Refresh the tree, preserving selection as best as possible.
-function FileTree:_refresh()
-    local sel_path = self._tree[self._selected] and self._tree[self._selected].path
-    self:_build_tree()
-
-    -- Try to re-select the same path
-    if sel_path then
-        for i, node in ipairs(self._tree) do
-            if node.path == sel_path then
-                self._selected = i
-                self:_render()
-                if self._win and self._win:is_valid() then
-                    self._win:set_cursor(require('ide.Position')(self._selected, 1))
-                end
-                return
-            end
-        end
-    end
-
-    -- Clamp selection
-    if self._selected > #self._tree then
-        self._selected = math.max(1, #self._tree)
-    end
-    self:_render()
-    if self._win and self._win:is_valid() and #self._tree > 0 then
-        self._win:set_cursor(require('ide.Position')(self._selected, 1))
-    end
-end
-
---- Select a node by path after a refresh.
+--- Navigate to a path after a tree rebuild, updating the component state.
 ---@param path string
-function FileTree:_select_path(path)
+function FileTree:_navigate_to_path(path)
+    local s = self._component_instance and self._component_instance.ctx.props._state or {}
     for i, node in ipairs(self._tree) do
         if node.path == path then
-            self._selected = i
-            self:_render()
-            if self._win and self._win:is_valid() then
-                self._win:set_cursor(require('ide.Position')(self._selected, 1))
-            end
+            if s.setSelected then s.setSelected(i) end
+            self:_rerender()
             return
         end
     end
-    self:_render()
+    self:_rerender()
+end
+
+--- Refresh the tree, preserving selection as best as possible.
+function FileTree:_refresh()
+    local sel_path = self:_selected_node() and self:_selected_node().path
+    self._tree = build_tree(self._cwd, self._expanded, self._show_hidden)
+
+    if sel_path then
+        self:_navigate_to_path(sel_path)
+        return
+    end
+
+    -- Clamp selection
+    local s = self._component_instance and self._component_instance.ctx.props._state or {}
+    local sel = s.selected or 1
+    if sel > #self._tree then
+        if s.setSelected then s.setSelected(math.max(1, #self._tree)) end
+    end
+    self:_rerender()
 end
 
 --- Toggle hidden files visibility.
@@ -470,14 +506,14 @@ function FileTree:_create()
 
         -- Expand parent so the new entry is visible
         ft._expanded[dir] = true
-        ft:_build_tree()
-        ft:_select_path(name:sub(-1) == '/' and path:sub(1, -2) or path)
+        ft._tree = build_tree(ft._cwd, ft._expanded, ft._show_hidden)
+        ft:_navigate_to_path(name:sub(-1) == '/' and path:sub(1, -2) or path)
     end)
 end
 
 --- Delete the selected file or directory.
 function FileTree:_delete()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node then return end
 
     local name = IDE and IDE.fs:basename(node.path) or vim.fs.basename(node.path)
@@ -511,7 +547,7 @@ end
 
 --- Rename the selected file or directory.
 function FileTree:_rename()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node then return end
 
     local old_name = IDE and IDE.fs:basename(node.path) or vim.fs.basename(node.path)
@@ -545,14 +581,14 @@ function FileTree:_rename()
         end
 
         IDE.ui:info(old_name .. ' -> ' .. new_name)
-        ft:_build_tree()
-        ft:_select_path(new_path)
+        ft._tree = build_tree(ft._cwd, ft._expanded, ft._show_hidden)
+        ft:_navigate_to_path(new_path)
     end, { default = old_name })
 end
 
 --- Copy the selected node's path to the system clipboard.
 function FileTree:_yank_path()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node then return end
 
     IDE.ui:copy_to_clipboard(node.path)
@@ -561,24 +597,24 @@ end
 
 --- Mark the selected node for copying.
 function FileTree:_copy_to_clipboard()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node then return end
 
     self._clipboard = { path = node.path, op = 'copy' }
     local name = IDE and IDE.fs:basename(node.path) or vim.fs.basename(node.path)
     IDE.ui:info('Copied: ' .. name)
-    self:_render() -- refresh footer to show clipboard state
+    self:_update_footer()
 end
 
 --- Mark the selected node for moving (cut).
 function FileTree:_cut_to_clipboard()
-    local node = self._tree[self._selected]
+    local node = self:_selected_node()
     if not node then return end
 
     self._clipboard = { path = node.path, op = 'cut' }
     local name = IDE and IDE.fs:basename(node.path) or vim.fs.basename(node.path)
     IDE.ui:info('Cut: ' .. name)
-    self:_render() -- refresh footer to show clipboard state
+    self:_update_footer()
 end
 
 --- Paste the clipboard file/directory into the current context directory.
@@ -592,7 +628,7 @@ function FileTree:_paste()
     if not IDE.fs:exists(src) then
         IDE.ui:error('Source no longer exists: ' .. src)
         self._clipboard = nil
-        self:_render()
+        self:_update_footer()
         return
     end
 
@@ -640,8 +676,8 @@ function FileTree:_paste()
     end
 
     ft._expanded[dest_dir] = true
-    ft:_build_tree()
-    ft:_select_path(dest)
+    ft._tree = build_tree(ft._cwd, ft._expanded, ft._show_hidden)
+    ft:_navigate_to_path(dest)
 end
 
 --- Recursively copy a directory.
@@ -665,23 +701,25 @@ function FileTree:_copy_directory_recursive(src, dest)
     return true, nil
 end
 
+function FileTree:hide()
+    if self._component_instance then
+        C.unmount(self._component_instance)
+        self._component_instance = nil
+    end
+    Panel.hide(self)
+end
+
 function FileTree:close()
-    if not self._mounted then return end
-    self._mounted = false
-    if self._shadow then self._shadow:close(); self._shadow = nil end
-    if self._win and self._win:is_valid() then self._win:close(true) end
-    if self._buf and self._buf:is_valid() then self._buf:close(true) end
-    self._win = nil
-    self._buf = nil
+    self:hide()
 end
 
 function FileTree:is_visible()
-    return self._mounted and self._win ~= nil and self._win:is_valid()
+    return self._mounted
 end
 
 function FileTree:toggle()
     if self:is_visible() then
-        self:close()
+        self:hide()
     else
         self:show()
     end
