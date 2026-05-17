@@ -115,8 +115,8 @@ local function _resolve_path(path_prefix)
         dir = path_prefix
         partial = ''
     else
-        dir = vim.fn.fnamemodify(path_prefix, ':h')
-        partial = vim.fn.fnamemodify(path_prefix, ':t')
+        dir = IDE.fs:dirname(path_prefix)
+        partial = IDE.fs:basename(path_prefix)
     end
 
     -- Expand ~ and relative paths

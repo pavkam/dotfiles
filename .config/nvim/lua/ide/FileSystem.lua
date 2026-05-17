@@ -354,6 +354,20 @@ function FileSystem:shorten(path)
     return vim.fn.pathshorten(path)
 end
 
+--- Get the absolute path.
+---@param path string
+---@return string
+function FileSystem:absolute(path)
+    return vim.fn.fnamemodify(path, ':p')
+end
+
+--- Format a path for display: relative to cwd with ~ for home (short form).
+---@param path string
+---@return string
+function FileSystem:display(path)
+    return vim.fn.fnamemodify(path, ':~:.')
+end
+
 ---@return string
 function FileSystem:__tostring()
     return string.format('FileSystem(cwd=%s)', self:cwd())

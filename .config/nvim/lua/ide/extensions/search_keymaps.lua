@@ -124,7 +124,7 @@ function SearchKeymaps:on_register(ctx)
                 local file = m.file or ''
                 local line = m.pos[2]
                 items[#items + 1] = {
-                    text = string.format("'%s  %s:%d", mark, vim.fn.fnamemodify(file, ':~:.'), line),
+                    text = string.format("'%s  %s:%d", mark, IDE.fs:display(file), line),
                     value = mark,
                 }
             end
