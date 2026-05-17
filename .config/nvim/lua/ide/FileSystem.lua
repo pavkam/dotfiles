@@ -122,6 +122,15 @@ function FileSystem:read(path)
     return data, nil
 end
 
+--- Read a file as an array of lines.
+---@param path string
+---@return string[]|nil, string|nil # lines or nil, error message or nil
+function FileSystem:read_lines(path)
+    local data, err = self:read(path)
+    if not data then return nil, err end
+    return vim.split(data, '\n', { plain = true }), nil
+end
+
 --- Write content to a file.
 ---@param path string
 ---@param content string

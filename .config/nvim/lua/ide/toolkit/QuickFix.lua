@@ -5,6 +5,16 @@
 local Panel = require 'ide.toolkit.Panel'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Position = require 'ide.Position'
+
+-- Concentrated raw-call helpers for APIs without IDE abstractions yet.
+local function _get_qflist() return vim.fn.getqflist() end
+local function _set_qflist(items, action, what) vim.fn.setqflist(items, action, what) end
+local function _get_diagnostics(bufnr) return vim.diagnostic.get(bufnr) end
+local function _input(opts) return vim.fn.input(opts) end
+local function _match_filetype(opts) return vim.filetype.match(opts) end
+local function _strwidth(s) return vim.api.nvim_strwidth(s) end
+local function _set_current_buf(bufnr) vim.api.nvim_set_current_buf(bufnr) end
 
 local QuickFixUI = Class('QuickFixUI', Panel)
 
@@ -29,12 +39,16 @@ end
 --- Load items from vim's quickfix list.
 ---@return QuickFixUI
 function QuickFixUI:from_qflist()
-    local qf = vim.fn.getqflist()
+    local qf = _get_qflist()
     self._items = {}
     for _, item in ipairs(qf) do
         local fname = ''
         if item.bufnr and item.bufnr > 0 then
-            fname = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(item.bufnr), ':~:.')
+            local buf = Buffer.get(item.bufnr)
+            if buf then
+                local path = buf:path()
+                fname = path and IDE.fs:display(path) or ''
+            end
         end
         self._items[#self._items + 1] = {
             filename = fname,
@@ -58,13 +72,17 @@ end
 ---@param bufnr integer|nil # nil for all buffers
 ---@return QuickFixUI
 function QuickFixUI:from_diagnostics(bufnr)
-    local diags = vim.diagnostic.get(bufnr)
+    local diags = _get_diagnostics(bufnr)
     self._items = {}
     local sev_names = { 'Error', 'Warn', 'Info', 'Hint' }
     for _, d in ipairs(diags) do
         local fname = ''
-        if d.bufnr and vim.api.nvim_buf_is_valid(d.bufnr) then
-            fname = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(d.bufnr), ':~:.')
+        if d.bufnr then
+            local buf = Buffer.get(d.bufnr)
+            if buf then
+                local path = buf:path()
+                fname = path and IDE.fs:display(path) or ''
+            end
         end
         self._items[#self._items + 1] = {
             filename = fname,
@@ -81,18 +99,26 @@ function QuickFixUI:from_diagnostics(bufnr)
     return self
 end
 
+--- Sync the window cursor to the currently selected item.
+function QuickFixUI:_sync_cursor()
+    local win = self:window()
+    if win and win:is_valid() then
+        pcall(function() win:set_cursor(Position(self._selected, 1)) end)
+    end
+end
+
 function QuickFixUI:_on_mount()
     self:_render()
 
     -- Navigation
     self:map('n', 'j', function()
         self._selected = math.min(self._selected + 1, #self._items)
-        vim.api.nvim_win_set_cursor(self:winid(), { self._selected, 0 })
+        self:_sync_cursor()
         self:_preview()
     end)
     self:map('n', 'k', function()
         self._selected = math.max(self._selected - 1, 1)
-        vim.api.nvim_win_set_cursor(self:winid(), { self._selected, 0 })
+        self:_sync_cursor()
         self:_preview()
     end)
 
@@ -113,7 +139,7 @@ function QuickFixUI:_on_mount()
         if item then
             self:hide()
             vim.schedule(function()
-                vim.cmd.split()
+                Window.current():split('horizontal')
                 self:_jump(item)
             end)
         end
@@ -125,7 +151,7 @@ function QuickFixUI:_on_mount()
         if item then
             self:hide()
             vim.schedule(function()
-                vim.cmd.vsplit()
+                Window.current():split('vertical')
                 self:_jump(item)
             end)
         end
@@ -166,15 +192,21 @@ function QuickFixUI:_on_mount()
 end
 
 function QuickFixUI:_jump(item)
-    if item.bufnr and vim.api.nvim_buf_is_valid(item.bufnr) then
-        vim.api.nvim_set_current_buf(item.bufnr)
+    if item.bufnr then
+        local buf = Buffer.get(item.bufnr)
+        if buf then
+            _set_current_buf(buf:id())
+        elseif item.filename and item.filename ~= '' then
+            vim.cmd.edit(item.filename)
+        end
     elseif item.filename and item.filename ~= '' then
         vim.cmd.edit(item.filename)
     end
     if item.lnum and item.lnum > 0 then
-        pcall(vim.api.nvim_win_set_cursor, 0, { item.lnum, (item.col or 1) - 1 })
+        local win = Window.current()
+        pcall(function() win:set_cursor(Position(item.lnum, item.col or 1)) end)
+        win:center_cursor()
     end
-    vim.cmd 'normal! zz'
     if self._on_jump then self._on_jump(item) end
 end
 
@@ -197,29 +229,35 @@ function QuickFixUI:_preview()
     local item = self._items[self._selected]
     if not item then return end
 
-    -- Resolve the file path
+    -- Resolve the file path via Buffer abstraction
     local filepath = nil
-    if item.bufnr and item.bufnr > 0 and vim.api.nvim_buf_is_valid(item.bufnr) then
-        filepath = vim.api.nvim_buf_get_name(item.bufnr)
-    elseif item.filename and item.filename ~= '' then
-        filepath = vim.fn.fnamemodify(item.filename, ':p')
+    if item.bufnr and item.bufnr > 0 then
+        local buf = Buffer.get(item.bufnr)
+        if buf then filepath = buf:path() end
+    end
+    if not filepath and item.filename and item.filename ~= '' then
+        filepath = IDE.fs:absolute(item.filename)
     end
     if not filepath or filepath == '' then return end
 
-    -- Read file lines
+    -- Read file lines: prefer loaded buffer, fall back to filesystem
     local lines = {}
-    if item.bufnr and item.bufnr > 0 and vim.api.nvim_buf_is_loaded(item.bufnr) then
-        lines = vim.api.nvim_buf_get_lines(item.bufnr, 0, -1, false)
-    else
-        local ok, content = pcall(vim.fn.readfile, filepath)
-        if ok then lines = content end
+    if item.bufnr and item.bufnr > 0 then
+        local buf = Buffer.get(item.bufnr)
+        if buf and buf:is_loaded() then
+            lines = buf:lines()
+        end
+    end
+    if #lines == 0 then
+        local read_lines = IDE.fs:read_lines(filepath)
+        if read_lines then lines = read_lines end
     end
     if #lines == 0 then return end
 
     -- Determine preview window position (to the right of the quickfix panel)
-    local qf_winid = self:winid()
-    if not qf_winid then return end
-    local qf_config = vim.api.nvim_win_get_config(qf_winid)
+    local qf_win = self:window()
+    if not qf_win then return end
+    local qf_config = qf_win:config()
     local qf_w = qf_config.width or 60
     local qf_h = qf_config.height or 20
     local qf_row = qf_config.row
@@ -243,9 +281,9 @@ function QuickFixUI:_preview()
     self._preview_buf:set_option('bufhidden', 'wipe')
 
     -- Set filetype for syntax highlighting
-    local ext = vim.fn.fnamemodify(filepath, ':e')
-    if ext and ext ~= '' then
-        local ft = vim.filetype.match({ filename = filepath, buf = self._preview_buf:id() })
+    local ext = IDE.fs:extension(filepath)
+    if ext ~= '' then
+        local ft = _match_filetype({ filename = filepath, buf = self._preview_buf:id() })
         if ft then
             self._preview_buf:set_option('filetype', ft)
         end
@@ -277,16 +315,12 @@ function QuickFixUI:_preview()
     -- Scroll to the matching line
     local target_line = item.lnum or 1
     if target_line > 0 and target_line <= #lines then
-        vim.api.nvim_win_set_cursor(self._preview_win:id(),
-            { target_line, math.max(0, (item.col or 1) - 1) })
-        -- Center the line in the preview window
-        vim.api.nvim_win_call(self._preview_win:id(), function()
-            vim.cmd('normal! zz')
-        end)
+        self._preview_win:set_cursor(Position(target_line, item.col or 1))
+        self._preview_win:center_cursor()
     end
 
     -- Update title with filename
-    local short_name = vim.fn.fnamemodify(filepath, ':t')
+    local short_name = IDE.fs:basename(filepath)
     self._preview_win:update_config({
         relative = 'editor',
         row = row_val,
@@ -343,7 +377,7 @@ local function QuickFixView(props)
         end
         local text = (item.text or ''):gsub('\n', ' ')
         local prefix = table.concat(parts) .. icon .. fname .. loc .. '  │ '
-        local max_text = width - vim.api.nvim_strwidth(prefix)
+        local max_text = width - _strwidth(prefix)
         if #text > max_text then text = text:sub(1, math.max(0, max_text - 1)) .. '…' end
 
         children[#children + 1] = {
@@ -389,8 +423,8 @@ end
 
 --- Update the panel title to reflect filter and selection state.
 function QuickFixUI:_update_title()
-    local winid = self:winid()
-    if not winid or not vim.api.nvim_win_is_valid(winid) then return end
+    local win = self:window()
+    if not win or not win:is_valid() then return end
 
     local parts = { ' Quick Fix' }
     local count = #self._items
@@ -409,10 +443,10 @@ function QuickFixUI:_update_title()
 
     local title = table.concat(parts)
     pcall(function()
-        local config = vim.api.nvim_win_get_config(winid)
+        local config = win:config()
         config.title = ' ' .. title .. ' '
         config.title_pos = 'center'
-        vim.api.nvim_win_set_config(winid, config)
+        win:update_config(config)
     end)
 end
 
@@ -450,7 +484,7 @@ function QuickFixUI:_apply_filter(pattern)
     self._selected = math.min(self._selected, math.max(#self._items, 1))
     self:_render()
     if #self._items > 0 then
-        pcall(vim.api.nvim_win_set_cursor, self:winid(), { self._selected, 0 })
+        self:_sync_cursor()
         self:_preview()
     else
         self:_close_preview()
@@ -459,10 +493,10 @@ end
 
 --- Prompt for a filter pattern.
 function QuickFixUI:_prompt_filter()
-    -- Temporarily restore cursor so vim.fn.input works
+    -- Temporarily restore cursor so input prompt works
     IDE.ui:force_restore_cursor()
     vim.schedule(function()
-        local ok, pattern = pcall(vim.fn.input, {
+        local ok, pattern = pcall(_input, {
             prompt = 'Filter: ',
             default = self._filter_pattern or '',
         })
@@ -488,7 +522,7 @@ function QuickFixUI:_toggle_selection()
     -- Move down after toggling
     if self._selected < #self._items then
         self._selected = self._selected + 1
-        pcall(vim.api.nvim_win_set_cursor, self:winid(), { self._selected, 0 })
+        self:_sync_cursor()
         self:_preview()
     end
 end
@@ -541,7 +575,7 @@ function QuickFixUI:_delete_selected()
             type = item.type or '',
         }
     end
-    vim.fn.setqflist({}, 'r', { items = qf_items })
+    _set_qflist({}, 'r', { items = qf_items })
 
     if #self._items == 0 then
         self:hide()
@@ -549,7 +583,7 @@ function QuickFixUI:_delete_selected()
     end
 
     self:_render()
-    pcall(vim.api.nvim_win_set_cursor, self:winid(), { self._selected, 0 })
+    self:_sync_cursor()
     self:_preview()
 end
 
@@ -561,7 +595,7 @@ function QuickFixUI:_history_older()
         self._filter_pattern = nil
         self._selected = 1
         self:_render()
-        pcall(vim.api.nvim_win_set_cursor, self:winid(), { self._selected, 0 })
+        self:_sync_cursor()
         self:_preview()
     end
 end
@@ -574,7 +608,7 @@ function QuickFixUI:_history_newer()
         self._filter_pattern = nil
         self._selected = 1
         self:_render()
-        pcall(vim.api.nvim_win_set_cursor, self:winid(), { self._selected, 0 })
+        self:_sync_cursor()
         self:_preview()
     end
 end
