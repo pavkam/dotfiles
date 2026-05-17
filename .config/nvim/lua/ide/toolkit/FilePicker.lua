@@ -107,7 +107,7 @@ function FilePicker:render_item(item, width)
         local ic = IDE.icons:for_file(fname, ext)
         if ic then
             icon = ic:char() .. ' '
-            icon_hl = ic:highlight()
+            icon_hl = ic:hl()
         end
     end
     return {
