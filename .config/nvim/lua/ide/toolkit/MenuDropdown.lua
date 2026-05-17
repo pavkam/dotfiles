@@ -209,6 +209,9 @@ end
 function MenuDropdown:show()
     if self._mounted then return end
 
+    -- Clean up stale resources from a prior partial close
+    if self._shadow then self._shadow:close(); self._shadow = nil end
+
     -- Filter to visible items
     local visible_items = {}
     for _, item in ipairs(self._items) do
@@ -336,6 +339,9 @@ function MenuDropdown:show()
 end
 
 function MenuDropdown:close()
+    if not self._mounted then return end
+    self._mounted = false  -- guard against reentrancy from callbacks
+
     -- Restore cursor
     IDE.ui:restore_cursor()
     if self._menu_component then
@@ -358,7 +364,6 @@ function MenuDropdown:close()
     end
     self._win = nil
     self._buf = nil
-    self._mounted = false
     if self._on_close then
         Timer.defer(self._on_close)
     end

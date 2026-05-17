@@ -20,6 +20,13 @@ end
 function Tooltip:show()
     if self._win and self._win:is_valid() then return end
 
+    -- Clean up stale references from a prior show (window invalidated externally)
+    if self._win then self._win = nil end
+    if self._buf then
+        if self._buf:is_valid() then self._buf:close(true) end
+        self._buf = nil
+    end
+
     local lines = self._content
     local max_w = 0
     for _, l in ipairs(lines) do

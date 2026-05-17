@@ -55,6 +55,9 @@ local function ToastView(props)
 end
 
 function Toast:show()
+    -- Close any prior instance (guard against double-show)
+    if self._win and self._win:is_valid() then self:dismiss() end
+
     local body_lines = vim.split(self._body, '\n')
     local height = 2 + #body_lines
 
@@ -105,6 +108,9 @@ function Toast:show()
 end
 
 function Toast:dismiss()
+    -- Guard: nothing to dismiss, or already dismissing
+    if not self._win and not self._timer and not self._component then return end
+
     if self._timer then self._timer:stop(); self._timer = nil end
     if self._component then C.unmount(self._component); self._component = nil end
     if self._win and self._win:is_valid() then self._win:close(true) end

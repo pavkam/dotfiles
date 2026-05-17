@@ -152,6 +152,9 @@ end
 function Panel:show()
     if self._mounted then return self end
 
+    -- Clean up stale shadow from a prior partial close
+    if self._shadow then self._shadow:close(); self._shadow = nil end
+
     -- Save the window to restore on hide
     self._prev_win = Window.current():id()
 
@@ -245,6 +248,7 @@ end
 
 function Panel:hide()
     if not self._mounted then return end
+    self._mounted = false  -- guard against reentrancy from callbacks
     self:emit('hide')
 
     -- Unmount the PanelView function component (runs effect cleanups)
@@ -266,7 +270,6 @@ function Panel:hide()
         self._buf:close(true)
     end
 
-    self._mounted = false
     self._win = nil
     self._buf = nil
 

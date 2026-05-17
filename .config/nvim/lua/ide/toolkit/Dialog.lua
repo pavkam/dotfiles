@@ -73,6 +73,9 @@ end
 function Dialog:show()
     if self._mounted then return end
 
+    -- Clean up stale resources from a prior partial close
+    if self._shadow then self._shadow:close(); self._shadow = nil end
+
     local ew = Window.editor_width()
     local eh = Window.editor_height()
 
@@ -432,7 +435,7 @@ end
 
 function Dialog:close()
     if not self._mounted then return end
-    self._mounted = false
+    self._mounted = false  -- guard against reentrancy from callbacks
 
     if self._component then
         C.unmount(self._component)

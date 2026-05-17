@@ -63,6 +63,10 @@ local function ContextMenuView(props)
 end
 
 function ContextMenu:show()
+    -- Close any prior instance (guard against double-show)
+    if self._win and self._win:is_valid() then self:close() end
+    if self._shadow then self._shadow:close(); self._shadow = nil end
+
     local mouse = Mouse.get_position()
     if not mouse or mouse.screenrow == 0 then
         local spos = Mouse.screen_position()
@@ -213,6 +217,9 @@ function ContextMenu:show()
 end
 
 function ContextMenu:close()
+    -- Guard: nothing to close, or already closing
+    if not self._win and not self._shadow and not self._component then return end
+
     IDE.ui:restore_cursor()
     if self._component then
         C.unmount(self._component)

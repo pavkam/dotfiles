@@ -161,6 +161,13 @@ end
 function SearchableList:show()
     if self._mounted then return end
 
+    -- Clean up stale resources from a prior partial close
+    if self._shadow then self._shadow:close(); self._shadow = nil end
+    if self._preview_win and self._preview_win:is_valid() then self._preview_win:close(true) end
+    if self._preview_buf and self._preview_buf:is_valid() then self._preview_buf:close(true) end
+    self._preview_win = nil
+    self._preview_buf = nil
+
     local ew = Window.editor_width()
     local eh = Window.editor_height()
     local total_w = self._width <= 1 and math.floor(ew * self._width) or self._width

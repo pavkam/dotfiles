@@ -831,6 +831,23 @@ function IDE:_register_core_actions()
             end
         end,
     })
+    self.actions:register('app.cleanFloats', {
+        desc = 'Close orphaned floating windows',
+        fn = function()
+            local Window = require 'ide.Window'
+            local closed = Window.close_orphaned_floats()
+            if closed > 0 then
+                self.ui:info(string.format('Closed %d orphaned float(s)', closed))
+            else
+                self.ui:info('No orphaned floats found')
+            end
+        end,
+    })
+
+    -- Register IDECleanFloats command
+    self.commands:add('IDECleanFloats', function()
+        self.actions:execute('app.cleanFloats')
+    end, { desc = 'Close orphaned floating windows' })
 end
 
 -- Re-export classes for direct use

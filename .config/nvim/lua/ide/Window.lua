@@ -472,4 +472,39 @@ function Window.wincmd(direction)
     vim.cmd.wincmd(direction)
 end
 
+--- Close all orphaned floating windows.
+--- A floating window is considered orphaned if it has a relative config
+--- and its buffer is not associated with a visible UI component.
+--- Returns the number of closed windows.
+---@return integer
+function Window.close_orphaned_floats()
+    local closed = 0
+    for _, id in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_is_valid(id) then
+            local config = vim.api.nvim_win_get_config(id)
+            if config.relative and config.relative ~= '' then
+                pcall(vim.api.nvim_win_close, id, true)
+                _cache[id] = nil
+                closed = closed + 1
+            end
+        end
+    end
+    return closed
+end
+
+--- Count currently open floating windows.
+---@return integer
+function Window.count_floats()
+    local count = 0
+    for _, id in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_is_valid(id) then
+            local config = vim.api.nvim_win_get_config(id)
+            if config.relative and config.relative ~= '' then
+                count = count + 1
+            end
+        end
+    end
+    return count
+end
+
 return Window

@@ -5645,6 +5645,119 @@ function M.run()
         s:close()
     end)
 
+    test('Shadow: double close is safe', function()
+        local Shadow = require 'ide.toolkit.Shadow'
+        local s = Shadow.for_float(5, 5, 20, 10, 49)
+        s:close()
+        s:close()  -- should not error
+    end)
+
+    test('Shadow: show after external window invalidation cleans stale buffer', function()
+        local Shadow = require 'ide.toolkit.Shadow'
+        local s = Shadow({ row = 5, col = 5, width = 20, height = 10, zindex = 49 })
+        s:show()
+        assert_true(s:is_visible())
+        -- Simulate external invalidation: close window directly
+        if s._win and s._win:is_valid() then s._win:close(true) end
+        assert_false(s:is_visible())
+        -- Re-show should work without leaking
+        s:show()
+        assert_true(s:is_visible())
+        s:close()
+    end)
+
+    -- ═══════════════════════════════════════
+    -- FLOAT LEAK PREVENTION (#623)
+    -- ═══════════════════════════════════════
+
+    test('Window.count_floats returns zero when no floats open', function()
+        local Window = require 'ide.Window'
+        -- Close any strays first
+        Window.close_orphaned_floats()
+        assert_eq(Window.count_floats(), 0)
+    end)
+
+    test('Window.close_orphaned_floats closes stray floats', function()
+        local Window = require 'ide.Window'
+        local Buffer = require 'ide.Buffer'
+        -- Create a stray float
+        local buf = Buffer.create({ listed = false, scratch = true })
+        buf:set_option('bufhidden', 'wipe')
+        Window.open_float(buf, {
+            relative = 'editor', row = 1, col = 1,
+            width = 10, height = 5, style = 'minimal',
+            focusable = false,
+        })
+        assert_true(Window.count_floats() >= 1)
+        local closed = Window.close_orphaned_floats()
+        assert_true(closed >= 1)
+        assert_eq(Window.count_floats(), 0)
+    end)
+
+    test('Panel: hide is reentrant-safe', function()
+        local Panel = require 'ide.toolkit.Panel'
+        local Window = require 'ide.Window'
+        Window.close_orphaned_floats()
+
+        local p = Panel { title = 'Reentrant', auto_dismiss = false }
+        p:show()
+        assert_true(p:is_visible())
+        p:hide()
+        p:hide()  -- should not error
+        assert_false(p:is_visible())
+        assert_eq(Window.count_floats(), 0)
+    end)
+
+    test('Panel: show cleans stale shadow', function()
+        local Panel = require 'ide.toolkit.Panel'
+        local Shadow = require 'ide.toolkit.Shadow'
+        local Window = require 'ide.Window'
+        Window.close_orphaned_floats()
+
+        local p = Panel { title = 'StaleShadow', auto_dismiss = false }
+        -- Simulate stale shadow
+        p._shadow = Shadow.for_float(5, 5, 20, 10, 49)
+        local before = Window.count_floats()
+        p:show()
+        p:hide()
+        assert_eq(Window.count_floats(), 0)
+    end)
+
+    test('MenuDropdown: close is reentrant-safe', function()
+        local MenuDropdown = require 'ide.toolkit.MenuDropdown'
+        local dd = MenuDropdown({ items = {}, col = 0 })
+        dd:close()  -- should not error when not mounted
+        dd:close()  -- double close should not error
+    end)
+
+    test('ContextMenu: close when not shown is safe', function()
+        local ContextMenu = require 'ide.toolkit.ContextMenu'
+        local cm = ContextMenu({}, {})
+        cm:close()  -- should not error
+        cm:close()  -- double close should not error
+    end)
+
+    test('Dialog: close is reentrant-safe', function()
+        local Dialog = require 'ide.toolkit.Dialog'
+        local d = Dialog({ title = 'Test', width = 20, height = 5 })
+        d:close()  -- should not error when not mounted
+        d:close()  -- double close should not error
+    end)
+
+    test('Toast: dismiss when not shown is safe', function()
+        local Toast = require 'ide.toolkit.Toast'
+        local t = Toast({ body = 'test', timeout = 60000 })
+        t:dismiss()  -- should not error
+        t:dismiss()  -- double dismiss should not error
+    end)
+
+    test('SearchableList: close is reentrant-safe', function()
+        local SearchableList = require 'ide.toolkit.SearchableList'
+        local sl = SearchableList({ title = 'Test' })
+        sl:close()  -- should not error when not mounted
+        sl:close()  -- double close should not error
+    end)
+
     -- ═══════════════════════════════════════
     -- STYLED LINE / STYLED TEXT (legacy)
     -- ═══════════════════════════════════════

@@ -88,6 +88,12 @@ end
 function ManagedFloat:mount()
     if self._mounted then return end
 
+    -- Clean up stale window from a prior unmount that left references
+    if self._win then
+        if self._win:is_valid() then self._win:close(true) end
+        self._win = nil
+    end
+
     if not self._buf then
         self._buf = Buffer.create({ listed = false, scratch = true })
         self._buf:set_option('bufhidden', 'hide')
