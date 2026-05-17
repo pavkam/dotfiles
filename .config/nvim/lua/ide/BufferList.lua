@@ -209,6 +209,12 @@ function BufferList:_wire_events()
             if buf then
                 buf:emit('filetype', buf:filetype())
             end
+            -- Ensure treesitter highlighting starts when a filetype is detected.
+            -- This covers timing gaps where FramedWindow displays a buffer
+            -- before nvim-treesitter's lazy-loaded highlight module has attached.
+            if _G.IDE and _G.IDE.treesitter then
+                _G.IDE.treesitter:ensure_started(args.buf)
+            end
         end,
     })
 end

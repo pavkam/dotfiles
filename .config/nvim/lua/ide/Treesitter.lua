@@ -138,6 +138,18 @@ function Treesitter:start(bufnr, lang)
     pcall(vim.treesitter.start, bufnr or 0, lang)
 end
 
+--- Ensure treesitter highlighting is active for a buffer.
+--- Only starts highlighting for valid, normal file buffers that have a filetype.
+---@param bufnr integer
+function Treesitter:ensure_started(bufnr)
+    if not vim.api.nvim_buf_is_valid(bufnr) then return end
+    local bt = vim.bo[bufnr].buftype
+    if bt ~= '' then return end -- skip special buffers
+    local ft = vim.bo[bufnr].filetype
+    if not ft or ft == '' then return end -- skip buffers without a filetype
+    pcall(vim.treesitter.start, bufnr)
+end
+
 --- Stop treesitter highlighting for a buffer.
 ---@param bufnr integer|nil
 function Treesitter:stop(bufnr)

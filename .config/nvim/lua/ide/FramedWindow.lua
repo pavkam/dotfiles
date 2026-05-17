@@ -215,7 +215,11 @@ function FramedWindow:show()
     end
 
     -- Ensure treesitter highlighting is active
-    pcall(vim.treesitter.start, self._buf_id)
+    if _G.IDE and _G.IDE.treesitter then
+        _G.IDE.treesitter:ensure_started(self._buf_id)
+    else
+        pcall(vim.treesitter.start, self._buf_id)
+    end
 
     -- Trigger FileType to ensure LSP attaches to the buffer in this float
     if not vim.api.nvim_buf_is_valid(self._buf_id) then
@@ -238,7 +242,17 @@ end
 --- Only calls nvim_win_set_config when the title/footer actually changed to reduce flicker.
 function FramedWindow:refresh()
     if not self._win_id or not vim.api.nvim_win_is_valid(self._win_id) then return end
+    local prev_buf = self._buf_id
     self._buf_id = vim.api.nvim_win_get_buf(self._win_id)
+
+    -- When the buffer changed, ensure treesitter highlighting is active
+    if self._buf_id ~= prev_buf then
+        if _G.IDE and _G.IDE.treesitter then
+            _G.IDE.treesitter:ensure_started(self._buf_id)
+        else
+            pcall(vim.treesitter.start, self._buf_id)
+        end
+    end
 
     -- Only re-enable line numbers for normal file buffers (not desktop, panels, etc.)
     local buf = require('ide.Buffer').get(self._buf_id)
@@ -415,7 +429,11 @@ function FramedWindow:set_buffer(buf)
         vim.wo[self._win_id].number = true
         vim.wo[self._win_id].relativenumber = true
         -- Ensure treesitter highlighting is active for the new buffer
-        pcall(vim.treesitter.start, id)
+        if _G.IDE and _G.IDE.treesitter then
+            _G.IDE.treesitter:ensure_started(id)
+        else
+            pcall(vim.treesitter.start, id)
+        end
         self:refresh()
     end
 end
