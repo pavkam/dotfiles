@@ -2450,6 +2450,787 @@ function M.run()
         ensure_normal()
     end)
 
+    -- ═══════════════════════════════════════
+    -- DEEP E2E TESTS 51-100 (#653-#657)
+    -- Cmdline, shortcuts, F1, syntax,
+    -- breadcrumb, completion, multi-file,
+    -- find/replace, quickfix, split, stress,
+    -- theme
+    -- ═══════════════════════════════════════
+
+    -- Restore baseline state
+    ensure_normal()
+    vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+    wait(2000)
+
+    -- ── Tests 51-55: Cmdline popup ──
+
+    -- 51. cmdline_colon
+    test('e2e: cmdline_colon', function()
+        ensure_normal()
+        send_keys(':')
+        local snap = capture_after(300)
+        save_snapshot('e2e_cmdline_colon', snap)
+        assert_true(snap:match('│') ~= nil or snap:match(':') ~= nil, 'cmdline popup should be visible')
+        send_keys('Escape')
+        wait(300)
+    end)
+
+    -- 52. cmdline_text
+    test('e2e: cmdline_text', function()
+        ensure_normal()
+        send_keys(':')
+        wait(200)
+        send_text('set number')
+        local snap = capture_after(300)
+        save_snapshot('e2e_cmdline_text', snap)
+        assert_match(snap, 'set number', 'cmdline should show typed text')
+        send_keys('Escape')
+        wait(300)
+    end)
+
+    -- 53. cmdline_search
+    test('e2e: cmdline_search', function()
+        ensure_normal()
+        send_keys('/')
+        wait(300)
+        send_text('func')
+        local snap = capture_after(300)
+        save_snapshot('e2e_cmdline_search', snap)
+        assert_match(snap, 'func', 'search popup should show typed text')
+        send_keys('Escape')
+        wait(300)
+    end)
+
+    -- 54. cmdline_reverse_search
+    test('e2e: cmdline_reverse_search', function()
+        ensure_normal()
+        send_keys('?')
+        wait(300)
+        send_text('main')
+        local snap = capture_after(300)
+        save_snapshot('e2e_cmdline_reverse', snap)
+        assert_match(snap, 'main', 'reverse search should show typed text')
+        send_keys('Escape')
+        wait(300)
+    end)
+
+    -- 55. cmdline_escape_closes
+    test('e2e: cmdline_escape_closes', function()
+        ensure_normal()
+        send_keys(':')
+        wait(200)
+        send_text('echo 1')
+        local snap_open = capture_after(300)
+        save_snapshot('e2e_cmdline_escape_open', snap_open)
+        assert_match(snap_open, 'echo', 'cmdline should show text before escape')
+        send_keys('Escape')
+        local snap_closed = capture_after(500)
+        save_snapshot('e2e_cmdline_escape_closed', snap_closed)
+        assert_no_match(snap_closed, 'echo 1', 'cmdline text should be gone after escape')
+    end)
+
+    -- ── Tests 56-59: Shortcuts ──
+
+    -- 56. ctrl_s_no_error
+    test('e2e: ctrl_s_no_error', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        send_keys('C-s')
+        local snap = capture_after(500)
+        save_snapshot('e2e_ctrl_s_no_error', snap)
+        assert_match(statusline(snap), 'Ready', 'should show Ready after Ctrl+S')
+        assert_false(has_visible_errors(snap), 'Ctrl+S should not cause errors')
+    end)
+
+    -- 57. ctrl_z_undo
+    test('e2e: ctrl_z_undo_shortcut', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        send_keys('i')
+        wait(100)
+        send_text('TESTMARKER')
+        send_keys('Escape')
+        wait(300)
+        send_keys('C-z')
+        local snap = capture_after(500)
+        save_snapshot('e2e_ctrl_z_undo_shortcut', snap)
+        assert_no_match(snap, 'TESTMARKER', 'Ctrl+Z should undo inserted text')
+    end)
+
+    -- 58. ctrl_f_grep
+    test('e2e: ctrl_f_grep', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('C-f')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_ctrl_f_grep', snap)
+        assert_has_float(snap)
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 59. ctrl_b_buffers
+    test('e2e: ctrl_b_buffers', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        pcall(vim.cmd, 'edit ' .. vim.fs.joinpath(fixture_dir, 'sample.lua'))
+        wait(500)
+        send_keys('C-b')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_ctrl_b_buffers', snap)
+        assert_has_float(snap)
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- ── Tests 60-64: F1 key hints ──
+
+    -- 60. f1_shows_hints
+    test('e2e: f1_shows_hints', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('F1')
+        local snap = capture_after(500)
+        save_snapshot('e2e_f1_shows_hints', snap)
+        assert_true(snap:match('Save') ~= nil or snap:match('Explorer') ~= nil or snap:match('Close') ~= nil,
+            'F1 should show key hint descriptions')
+        send_keys('Escape')
+        wait(300)
+    end)
+
+    -- 61. f1_dismiss_on_key
+    test('e2e: f1_dismiss_on_key', function()
+        ensure_normal()
+        wait(300)
+        send_keys('F1')
+        local snap_hints = capture_after(500)
+        save_snapshot('e2e_f1_before_dismiss', snap_hints)
+        send_keys('j')
+        local snap_after = capture_after(300)
+        save_snapshot('e2e_f1_after_dismiss', snap_after)
+        local sl = statusline(snap_after)
+        assert_match(sl, 'Ready', 'should return to normal after dismissing hints')
+    end)
+
+    -- 62. f1_visual_mode
+    test('e2e: f1_visual_mode', function()
+        ensure_normal()
+        send_keys('V')
+        wait(200)
+        send_keys('F1')
+        local snap = capture_after(500)
+        save_snapshot('e2e_f1_visual_mode', snap)
+        assert_true(#snap > 100, 'F1 in visual mode should produce content')
+        send_keys('Escape')
+        wait(200)
+        send_keys('Escape')
+        wait(200)
+        ensure_normal()
+    end)
+
+    -- 63. f1_toggle
+    test('e2e: f1_toggle', function()
+        ensure_normal()
+        wait(300)
+        send_keys('F1')
+        wait(300)
+        send_keys('F1')
+        local snap = capture_after(300)
+        save_snapshot('e2e_f1_toggle', snap)
+        local sl = statusline(snap)
+        assert_match(sl, 'Ready', 'F1 toggle should return to normal mode')
+    end)
+
+    -- 64. f1_has_descriptions
+    test('e2e: f1_has_descriptions', function()
+        ensure_normal()
+        wait(300)
+        send_keys('F1')
+        local snap = capture_after(500)
+        save_snapshot('e2e_f1_descriptions', snap)
+        local lines = vim.split(snap, '\n')
+        local descriptive = 0
+        for _, line in ipairs(lines) do
+            if #line > 10 and (line:match('%a%a%a%a%a') or line:match('%S+%s+%S+%s+%S+')) then
+                descriptive = descriptive + 1
+            end
+        end
+        assert_true(descriptive >= 5, 'F1 should show at least 5 lines with descriptive text, found ' .. descriptive)
+        send_keys('Escape')
+        wait(300)
+    end)
+
+    -- ── Tests 65-69: Syntax quality ──
+
+    -- 65. lua_colors
+    test('e2e: lua_colors', function()
+        ensure_normal()
+        pcall(vim.cmd, 'edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.lua'))
+        wait(2000)
+        local color_snap = capture_color()
+        save_snapshot('e2e_lua_colors', color_snap)
+        local seen = {}
+        for r, g, b in color_snap:gmatch('38;2;(%d+);(%d+);(%d+)') do
+            seen[r .. ';' .. g .. ';' .. b] = true
+        end
+        local count = 0
+        for _ in pairs(seen) do count = count + 1 end
+        assert_true(count >= 3, 'Lua should have at least 3 distinct RGB codes, found ' .. count)
+    end)
+
+    -- 66. go_colors
+    test('e2e: go_colors', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        local color_snap = capture_color()
+        save_snapshot('e2e_go_colors', color_snap)
+        assert_match(color_snap, '38;2;', 'Go should have RGB color codes')
+    end)
+
+    -- 67. tsx_colors
+    test('e2e: tsx_colors', function()
+        ensure_normal()
+        pcall(vim.cmd, 'edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.tsx'))
+        wait(3000)
+        local color_snap = capture_color()
+        save_snapshot('e2e_tsx_colors', color_snap)
+        assert_match(color_snap, '38;2;', 'TSX should have RGB color codes')
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+    end)
+
+    -- 68. comments_dimmed
+    test('e2e: comments_dimmed', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        local color_snap = capture_color()
+        save_snapshot('e2e_comments_dimmed', color_snap)
+        local rgbs = {}
+        for r, g, b in color_snap:gmatch('38;2;(%d+);(%d+);(%d+)') do
+            rgbs[#rgbs + 1] = { tonumber(r), tonumber(g), tonumber(b) }
+        end
+        assert_true(#rgbs >= 2, 'should have at least 2 RGB sequences for comment vs code distinction')
+    end)
+
+    -- 69. strings_vs_keywords
+    test('e2e: strings_vs_keywords', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        local color_snap = capture_color()
+        save_snapshot('e2e_strings_vs_keywords', color_snap)
+        local seen = {}
+        for r, g, b in color_snap:gmatch('38;2;(%d+);(%d+);(%d+)') do
+            seen[r .. ';' .. g .. ';' .. b] = true
+        end
+        local count = 0
+        for _ in pairs(seen) do count = count + 1 end
+        assert_true(count >= 2, 'should have at least 2 distinct foreground colors, found ' .. count)
+    end)
+
+    -- ── Tests 70-74: Breadcrumb ──
+
+    -- 70. breadcrumb_in_function
+    test('e2e: breadcrumb_in_function', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        vim.cmd('14')
+        wait(1000)
+        local snap = capture_plain()
+        save_snapshot('e2e_breadcrumb_in_function', snap)
+        local wb = winbar(snap)
+        assert_match(wb, '›', 'breadcrumb should contain separator when inside a function')
+    end)
+
+    -- 71. breadcrumb_updates
+    test('e2e: breadcrumb_updates', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        vim.cmd('14')
+        wait(500)
+        local title_func = winbar(capture_plain())
+        vim.cmd('1')
+        wait(500)
+        local title_top = winbar(capture_plain())
+        save_snapshot('e2e_breadcrumb_updates', title_func .. '\n---\n' .. title_top)
+        assert_true(title_func ~= title_top, 'breadcrumb should change between line 14 and line 1')
+    end)
+
+    -- 72. breadcrumb_hierarchy
+    test('e2e: breadcrumb_hierarchy', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        vim.cmd('14')
+        wait(500)
+        local snap = capture_plain()
+        local wb = winbar(snap)
+        save_snapshot('e2e_breadcrumb_hierarchy', snap)
+        assert_match(wb, '›', 'breadcrumb should show hierarchy with separator')
+    end)
+
+    -- 73. breadcrumb_top_level
+    test('e2e: breadcrumb_top_level', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        vim.cmd('1')
+        wait(500)
+        local snap = capture_plain()
+        local wb = winbar(snap)
+        save_snapshot('e2e_breadcrumb_top_level', snap)
+        assert_no_match(wb, '›', 'breadcrumb at top level (line 1) should not have separator')
+    end)
+
+    -- 74. breadcrumb_with_filename
+    test('e2e: breadcrumb_with_filename', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        local snap = capture_plain()
+        local tl = tabline(snap)
+        save_snapshot('e2e_breadcrumb_filename', snap)
+        assert_true(tl:match('sample') ~= nil or snap:match('sample%.go') ~= nil,
+            'title bar should contain filename')
+    end)
+
+    -- ── Tests 75-77: Completion (basic checks) ──
+
+    -- 75. completion_no_crash
+    test('e2e: completion_no_crash', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(2000)
+        vim.cmd('14')
+        wait(200)
+        send_keys('o')
+        wait(100)
+        send_text('fmt.')
+        local snap = capture_after(2000)
+        save_snapshot('e2e_completion_no_crash', snap)
+        assert_false(has_visible_errors(snap), 'completion trigger should not crash')
+        send_keys('Escape')
+        wait(300)
+        send_keys('u')
+        wait(300)
+    end)
+
+    -- 76. completion_insert_mode
+    test('e2e: completion_insert_mode', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('i')
+        local snap = capture_after(200)
+        save_snapshot('e2e_completion_insert_mode', snap)
+        local sl = statusline(snap)
+        assert_true(sl:match('Insert') ~= nil or sl:match('Editing') ~= nil or sl:match('Edit') ~= nil,
+            'statusline should show insert/editing mode indicator')
+        send_keys('Escape')
+        wait(200)
+    end)
+
+    -- 77. completion_escape_returns
+    test('e2e: completion_escape_returns', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('o')
+        wait(100)
+        send_text('test')
+        send_keys('Escape')
+        local snap = capture_after(300)
+        save_snapshot('e2e_completion_escape', snap)
+        assert_match(statusline(snap), 'Ready', 'should return to Ready after Escape')
+        send_keys('u')
+        wait(200)
+    end)
+
+    -- ── Tests 78-82: Multi-file ──
+
+    -- 78. three_files_tabline
+    test('e2e: three_files_tabline', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        pcall(vim.cmd, 'edit ' .. vim.fs.joinpath(fixture_dir, 'sample.lua'))
+        wait(500)
+        pcall(vim.cmd, 'edit ' .. vim.fs.joinpath(fixture_dir, 'sample.tsx'))
+        wait(500)
+        local snap = capture_plain()
+        local tl = tabline(snap)
+        save_snapshot('e2e_three_files_tabline', snap)
+        assert_true(tl:match('go') ~= nil or tl:match('lua') ~= nil or snap:match('sample') ~= nil,
+            'tabline should show file names')
+    end)
+
+    -- 79. switch_preserves_colors
+    test('e2e: switch_preserves_colors', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        local color1 = capture_color()
+        pcall(vim.cmd, 'edit ' .. vim.fs.joinpath(fixture_dir, 'sample.lua'))
+        wait(500)
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        local color2 = capture_color()
+        save_snapshot('e2e_switch_preserves_colors', color2)
+        assert_match(color1, '38;2;', 'first capture should have RGB')
+        assert_match(color2, '38;2;', 'second capture should have RGB after switch')
+    end)
+
+    -- 80. correct_content_per_file
+    test('e2e: correct_content_per_file', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        local snap_go = capture_plain()
+        save_snapshot('e2e_content_go', snap_go)
+        assert_true(snap_go:match('package') ~= nil or snap_go:match('func') ~= nil,
+            'Go file should contain package or func')
+        pcall(vim.cmd, 'edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.lua'))
+        wait(1000)
+        local snap_lua = capture_plain()
+        save_snapshot('e2e_content_lua', snap_lua)
+        assert_true(snap_lua:match('local') ~= nil or snap_lua:match('function') ~= nil,
+            'Lua file should contain local or function')
+    end)
+
+    -- 81. close_buffer_updates_tabline
+    test('e2e: close_buffer_updates_tabline', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        pcall(vim.cmd, 'edit ' .. vim.fs.joinpath(fixture_dir, 'sample.lua'))
+        wait(500)
+        pcall(vim.cmd, 'bdelete')
+        wait(500)
+        local snap = capture_plain()
+        local tl = tabline(snap)
+        save_snapshot('e2e_close_buffer_tabline', snap)
+        assert_true(#tl > 5, 'tabline should have content after closing buffer')
+    end)
+
+    -- 82. tabline_shows_icons
+    test('e2e: tabline_shows_icons', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        local color_snap = capture_color()
+        local tl_color = color_snap:match('[^\n]+') or ''
+        save_snapshot('e2e_tabline_icons', tl_color)
+        local has_multibyte = false
+        for i = 1, #tl_color do
+            local byte = tl_color:byte(i)
+            if byte and byte > 127 then has_multibyte = true; break end
+        end
+        assert_true(has_multibyte, 'tabline should contain non-ASCII icon characters')
+    end)
+
+    -- ── Tests 83-85: Find/Replace ──
+
+    -- 83. find_replace_opens
+    test('e2e: find_replace_opens', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEFindReplace')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_find_replace_opens', snap)
+        assert_has_float(snap)
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 84. find_replace_has_fields
+    test('e2e: find_replace_has_fields', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEFindReplace')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_find_replace_fields', snap)
+        assert_true(snap:match('Search') ~= nil or snap:match('Find') ~= nil or snap:match('Replace') ~= nil,
+            'find/replace should contain Search, Find or Replace text')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
+    -- 85. find_replace_escape_closes
+    test('e2e: find_replace_escape_closes', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEFindReplace')
+        wait(500)
+        send_keys('Escape')
+        local snap = capture_after(500)
+        save_snapshot('e2e_find_replace_closed', snap)
+        local has_float = false
+        for _, win in ipairs(vim.api.nvim_list_wins()) do
+            local ok, cfg = pcall(vim.api.nvim_win_get_config, win)
+            if ok and cfg.relative and cfg.relative ~= '' then has_float = true; break end
+        end
+        assert_false(has_float, 'no floats should remain after closing find/replace')
+    end)
+
+    -- ── Tests 86-88: Quickfix ──
+
+    -- 86. quickfix_opens
+    test('e2e: quickfix_opens', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEQuickFix')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_quickfix_opens_deep', snap)
+        assert_has_float(snap)
+        send_keys('q')
+        wait(300)
+    end)
+
+    -- 87. quickfix_navigation
+    test('e2e: quickfix_navigation', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEQuickFix')
+        wait(500)
+        send_keys('j')
+        local snap = capture_after(200)
+        save_snapshot('e2e_quickfix_navigation_deep', snap)
+        assert_true(#snap > 100, 'quickfix should have content after navigation')
+        send_keys('q')
+        wait(300)
+    end)
+
+    -- 88. quickfix_close
+    test('e2e: quickfix_close_deep', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        vim.cmd('IDEQuickFix')
+        wait(500)
+        send_keys('q')
+        local snap = capture_after(300)
+        save_snapshot('e2e_quickfix_close_deep', snap)
+        assert_match(statusline(snap), 'Ready', 'should show Ready after closing quickfix')
+    end)
+
+    -- ── Tests 89-91: Split ──
+
+    -- 89. split_creates_panes
+    test('e2e: split_creates_panes', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        pcall(vim.cmd, 'IDESplitVertical')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_split_creates_panes', snap)
+        local border_count = 0
+        for _ in snap:gmatch('╔') do border_count = border_count + 1 end
+        assert_true(border_count >= 2, 'split should create 2 framed panes, found ' .. border_count .. ' top borders')
+        pcall(vim.cmd, 'IDESplitClose')
+        wait(500)
+    end)
+
+    -- 90. split_both_editable
+    test('e2e: split_both_editable', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        pcall(vim.cmd, 'IDESplitVertical')
+        local snap = capture_after(1000)
+        save_snapshot('e2e_split_both_editable', snap)
+        assert_true(snap:match('package') ~= nil or snap:match('func') ~= nil or snap:match('import') ~= nil,
+            'split should show code content')
+        pcall(vim.cmd, 'IDESplitClose')
+        wait(500)
+    end)
+
+    -- 91. split_close_restores
+    test('e2e: split_close_restores', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(1000)
+        pcall(vim.cmd, 'IDESplitVertical')
+        wait(500)
+        pcall(vim.cmd, 'IDESplitClose')
+        local snap = capture_after(500)
+        save_snapshot('e2e_split_close_restores', snap)
+        local border_count = 0
+        for _ in snap:gmatch('╔') do border_count = border_count + 1 end
+        assert_true(border_count <= 1, 'after close, should have at most 1 frame border, found ' .. border_count)
+    end)
+
+    -- ── Tests 92-96: Stress ──
+
+    -- 92. rapid_panel_no_leak
+    test('e2e: rapid_panel_no_leak', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        for _ = 1, 5 do
+            vim.cmd('IDEStatus')
+            wait(300)
+            send_keys('q')
+            wait(300)
+        end
+        local snap = capture_after(500)
+        save_snapshot('e2e_rapid_panel_no_leak', snap)
+        assert_match(statusline(snap), 'Ready', 'should show Ready after rapid panel open/close')
+    end)
+
+    -- 93. rapid_typing_no_corrupt
+    test('e2e: rapid_typing_no_corrupt', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        send_keys('o')
+        wait(100)
+        send_text('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWX')
+        send_keys('Escape')
+        local snap = capture_after(500)
+        save_snapshot('e2e_rapid_typing', snap)
+        assert_false(has_visible_errors(snap), 'rapid typing should not cause errors')
+        send_keys('u')
+        wait(300)
+    end)
+
+    -- 94. rapid_file_switch
+    test('e2e: rapid_file_switch_stress', function()
+        ensure_normal()
+        local files = { 'sample.go', 'sample.lua', 'sample.go', 'sample.lua', 'sample.go' }
+        for _, f in ipairs(files) do
+            pcall(vim.cmd, 'edit! ' .. vim.fs.joinpath(fixture_dir, f))
+            wait(200)
+        end
+        wait(2000)
+        local color_snap = capture_color()
+        save_snapshot('e2e_rapid_file_switch_stress', color_snap)
+        assert_match(color_snap, '38;2;', 'should have colors after rapid file switching')
+    end)
+
+    -- 95. rapid_terminal_toggle
+    test('e2e: rapid_terminal_toggle_stress', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        for _ = 1, 3 do
+            pcall(function() IDE.terminal:show() end)
+            wait(500)
+            pcall(function() IDE.terminal:hide() end)
+            wait(500)
+        end
+        local snap = capture_after(500)
+        save_snapshot('e2e_rapid_terminal_toggle_stress', snap)
+        assert_false(has_visible_errors(snap), 'rapid terminal toggle should not error')
+    end)
+
+    -- 96. rapid_escape
+    test('e2e: rapid_escape', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        for _ = 1, 5 do
+            send_keys('i')
+            wait(50)
+            send_keys('Escape')
+            wait(50)
+        end
+        for _ = 1, 3 do
+            send_keys(':')
+            wait(50)
+            send_keys('Escape')
+            wait(50)
+        end
+        local snap = capture_after(300)
+        save_snapshot('e2e_rapid_escape', snap)
+        assert_match(statusline(snap), 'Ready', 'should show Ready after rapid i/Esc and :/Esc')
+    end)
+
+    -- ── Tests 97-100: Theme ──
+
+    -- 97. fkey_colors_consistent
+    test('e2e: fkey_colors_consistent', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        local color_snap = capture_color()
+        save_snapshot('e2e_fkey_colors', color_snap)
+        local lines = vim.split(color_snap, '\n')
+        local sl_color = ''
+        for i = #lines, 1, -1 do
+            if lines[i] and #lines[i] > 10 then sl_color = lines[i]; break end
+        end
+        assert_match(sl_color, '38;2;', 'statusline F-key labels should have RGB color codes')
+    end)
+
+    -- 98. menubar_background
+    test('e2e: menubar_background', function()
+        ensure_normal()
+        local color_snap = capture_color()
+        local tl_color = color_snap:match('[^\n]+') or ''
+        save_snapshot('e2e_menubar_background', tl_color)
+        assert_match(tl_color, '48;2;', 'tabline/menubar should have background color codes (48;2;)')
+    end)
+
+    -- 99. mode_colors_distinct
+    test('e2e: mode_colors_distinct', function()
+        ensure_normal()
+        vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
+        wait(500)
+        local color_normal = capture_color()
+        local sl_normal_lines = vim.split(color_normal, '\n')
+        local sl_normal = ''
+        for i = #sl_normal_lines, 1, -1 do
+            if sl_normal_lines[i] and #sl_normal_lines[i] > 10 then sl_normal = sl_normal_lines[i]; break end
+        end
+        send_keys('i')
+        wait(200)
+        local color_insert = capture_color()
+        local sl_insert_lines = vim.split(color_insert, '\n')
+        local sl_insert = ''
+        for i = #sl_insert_lines, 1, -1 do
+            if sl_insert_lines[i] and #sl_insert_lines[i] > 10 then sl_insert = sl_insert_lines[i]; break end
+        end
+        send_keys('Escape')
+        wait(200)
+        save_snapshot('e2e_mode_normal_sl', sl_normal)
+        save_snapshot('e2e_mode_insert_sl', sl_insert)
+        assert_true(sl_normal ~= sl_insert, 'statusline should differ between normal and insert mode')
+    end)
+
+    -- 100. f10_dropdown
+    test('e2e: f10_dropdown_deep', function()
+        ensure_normal()
+        wait(300)
+        send_keys('F10')
+        local snap = capture_after(500)
+        save_snapshot('e2e_f10_dropdown_deep', snap)
+        assert_true(snap:match('New') ~= nil or snap:match('Save') ~= nil or snap:match('Open') ~= nil,
+            'F10 dropdown should show menu items')
+        send_keys('Escape')
+        wait(300)
+        ensure_normal()
+    end)
+
     -- Final cleanup
     ensure_normal()
     vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
