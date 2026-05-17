@@ -67,4 +67,11 @@ function SessionPersistence:on_register(ctx)
     self._save_timer = save_timer
 end
 
+function SessionPersistence:on_unregister()
+    if self._save_timer then
+        self._save_timer:stop()
+        self._save_timer = nil
+    end
+end
+
 return SessionPersistence

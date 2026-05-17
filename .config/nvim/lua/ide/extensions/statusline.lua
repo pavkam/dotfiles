@@ -361,6 +361,7 @@ function Statusline:on_register(ctx)
     local refresh = Timer.debounce(50, function()
         IDE.ui:refresh_status()
     end)
+    self._refresh_timer = refresh
 
     -- LSP progress tracking
     ctx:hook('LspProgress', function(ev)
@@ -414,6 +415,17 @@ function Statusline:on_register(ctx)
     end, { desc = 'Statusline: refresh on events' })
 
     ctx:notify('Statusline active')
+end
+
+function Statusline:on_unregister()
+    if spinner_timer then
+        spinner_timer:stop()
+        spinner_timer = nil
+    end
+    if self._refresh_timer then
+        self._refresh_timer:stop()
+        self._refresh_timer = nil
+    end
 end
 
 return Statusline
