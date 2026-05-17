@@ -155,4 +155,8 @@ function StatusColumn:on_register(ctx)
     end, { expr = true, desc = 'Status column click' })
 end
 
+function StatusColumn:on_unregister()
+    Dispatch.remove_renderer('statuscol')
+end
+
 return StatusColumn

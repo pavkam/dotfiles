@@ -129,6 +129,9 @@ function FileSafety:on_register(ctx)
         buf:set_var('ide_events_triggered', true)
     end, { desc = 'Trigger NormalFile/GitFile events' })
 
+    -- Store reference for cleanup
+    self._new_files_ref = new_files
+
     -- Binary file detection: make binary files read-only with a warning
     ctx:hook('BufReadPost', function(evt)
         if not Buffer.is_valid(evt.buf) then return end
@@ -150,6 +153,11 @@ function FileSafety:on_register(ctx)
             end)
         end
     end, { desc = 'Detect binary files' })
+end
+
+function FileSafety:on_unregister()
+    self._new_files = {}
+    self._new_files_ref = nil
 end
 
 return FileSafety

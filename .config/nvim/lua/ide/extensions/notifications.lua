@@ -268,4 +268,9 @@ function Notifications:on_register(ctx)
     end
 end
 
+function Notifications:on_unregister()
+    self:dismiss_all()
+    self._startup_suppressed = false
+end
+
 return Notifications

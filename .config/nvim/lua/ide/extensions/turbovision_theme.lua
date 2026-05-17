@@ -278,7 +278,8 @@ function TurboVisionTheme:on_register(ctx)
     -- highlight groups on ColorScheme, so we must override again)
     ctx:hook('ColorScheme', function()
         -- Use a short defer so the base theme finishes applying first
-        Timer.delay(10, function()
+        self._colorscheme_timer = Timer.delay(10, function()
+            self._colorscheme_timer = nil
             if self:is_enabled() then
                 self:_apply_highlights(self._ctx)
             end
@@ -338,6 +339,13 @@ function TurboVisionTheme:set_variant(v)
     self._variant = v
     if self:is_enabled() and self._ctx then
         self:_apply_highlights(self._ctx)
+    end
+end
+
+function TurboVisionTheme:on_unregister()
+    if self._colorscheme_timer then
+        self._colorscheme_timer:stop()
+        self._colorscheme_timer = nil
     end
 end
 

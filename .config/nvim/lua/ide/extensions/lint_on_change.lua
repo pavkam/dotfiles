@@ -55,4 +55,8 @@ function LintOnChange:on_register(ctx)
     end, { desc = 'LintOnChange: lint on text change' })
 end
 
+function LintOnChange:on_unregister()
+    self._debounced_lint = nil
+end
+
 return LintOnChange

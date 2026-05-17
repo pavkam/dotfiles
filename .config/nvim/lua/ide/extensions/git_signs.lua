@@ -532,4 +532,15 @@ function GitSigns:on_register(ctx)
     ctx:notify('Git signs active')
 end
 
+function GitSigns:on_unregister()
+    -- Stop the debounce timer
+    self._debounce = nil
+
+    -- Clear extmarks and cache for all tracked buffers
+    for bufnr, _ in pairs(self._cache) do
+        self:_clear_signs(bufnr)
+    end
+    self._cache = {}
+end
+
 return GitSigns

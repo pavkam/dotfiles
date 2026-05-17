@@ -115,17 +115,31 @@ function IndentGuides:on_register(ctx)
     IDE.theme:define('IblIndent', { fg = '#3b4261', nocombine = true, default = true })
     IDE.theme:define('IblScope', { fg = '#737aa2', nocombine = true, default = true })
 
-    local render = Timer.debounce(50, function()
+    self._render = Timer.debounce(50, function()
         for win in IDE.windows:iter() do
             pcall(ext._render_window, ext, win)
         end
     end)
 
     ctx:hook({ 'BufEnter', 'BufWritePost', 'CursorMoved', 'CursorMovedI', 'WinScrolled', 'TextChanged', 'TextChangedI' }, function()
-        render()
+        ext._render()
     end, { desc = 'Render indent guides' })
 
     ctx:notify('Indent guides active')
+end
+
+function IndentGuides:on_unregister()
+    self._render = nil
+
+    -- Clear extmarks from all visible buffers
+    for win in IDE.windows:iter() do
+        if win:is_valid() and not win:is_floating() then
+            local buf = win:buffer()
+            if buf and buf:is_valid() then
+                pcall(buf.clear_extmarks, buf, self._ns)
+            end
+        end
+    end
 end
 
 return IndentGuides
