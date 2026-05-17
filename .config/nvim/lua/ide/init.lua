@@ -7,7 +7,7 @@
 --
 --   -- Buffers
 --   ide.buffers:current():format()
-  ide.buffers:current():on('save', function() print('saved!') end)
+--   ide.buffers:current():on('save', function() print('saved!') end)
 --
 --   -- Windows
 --   ide.windows:current():split('vertical')
