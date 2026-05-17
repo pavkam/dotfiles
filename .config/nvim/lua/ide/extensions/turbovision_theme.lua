@@ -251,9 +251,9 @@ function TurboVisionTheme:_apply_highlights(ctx)
     ctx:highlight('IDEDesktopHint', { fg = p.dark_gray, bg = editor_bg, italic = true })
 
     -- ── F-key bar ──
-    ctx:highlight('IDEFKeyNumber',  { fg = p.white, bg = p.black, bold = true })
-    ctx:highlight('IDEFKeyLabel',   { fg = p.black, bg = p.light_gray })
-    ctx:highlight('IDEFKeySep',     { fg = p.dark_gray, bg = p.light_gray })
+    ctx:highlight('IDEFKeyNumber',  { fg = p.bright_white, bg = p.navy, bold = true })
+    ctx:highlight('IDEFKeyLabel',   { fg = p.status_fg, bg = p.status_bg })
+    ctx:highlight('IDEFKeySep',     { fg = p.status_dim, bg = p.status_bg })
 
     -- ── StatusLine background fill ──
     -- Override Neovim's default StatusLine/StatusLineNC so the entire bar

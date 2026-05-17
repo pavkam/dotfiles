@@ -63,9 +63,9 @@ function Statusline:_define_highlights()
     IDE.theme:define('IDEStatusTool',  { fg = '#737aa2', default = true })
     IDE.theme:define('IDEStatusAI',    { fg = '#bb9af7', default = true })
     IDE.theme:define('IDEStatusLspProgress', { fg = '#7dcfff', default = true })
-    IDE.theme:define('IDEFKeyNumber',  { fg = '#1a1b26', bg = '#c0caf5', bold = true, default = true })
-    IDE.theme:define('IDEFKeyLabel',   { fg = '#c0caf5', bg = '#1a1b26', default = true })
-    IDE.theme:define('IDEFKeySep',     { fg = '#3b4261', bg = '#1a1b26', default = true })
+    IDE.theme:define('IDEFKeyNumber',  { fg = '#c0caf5', bg = '#3b4261', bold = true, default = true })
+    IDE.theme:define('IDEFKeyLabel',   { fg = '#a9b1d6', bg = '#24283b', default = true })
+    IDE.theme:define('IDEFKeySep',     { fg = '#565f89', bg = '#24283b', default = true })
     IDE.theme:define('IDETabActive',   { fg = '#c0caf5', bg = '#3b4261', bold = true, default = true })
     IDE.theme:define('IDETabInactive', { fg = '#565f89', default = true })
     IDE.theme:define('IDEWinbarPath',  { fg = '#565f89', default = true })
@@ -218,7 +218,8 @@ function Statusline:_build_statusbar()
     end)
 
     bar:right('fileformat', function()
-        local ff = vim.bo.fileformat
+        local buf = Buffer.current()
+        local ff = buf:is_valid() and buf:option('fileformat') or 'unix'
         if ff ~= 'unix' then return '[' .. ff .. ']', 'IDEStatusTool' end
         return '', nil
     end)
@@ -240,7 +241,7 @@ function Statusline:_build_statusbar()
     end)
 
     bar:right('spell', function()
-        if vim.wo.spell then return '󰓆', 'IDEStatusTool' end
+        if Window.current():option('spell') then return '󰓆', 'IDEStatusTool' end
         return '', nil
     end)
 
