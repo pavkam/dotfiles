@@ -133,41 +133,39 @@ function KeyManager:enable_auto_hints()
         end
     end, { desc = 'Toggle key hints', silent = true })
 
-    -- Leader key: show hints after timeoutlen if no continuation key pressed
+    -- Leader key which-key popup via vim.on_key.
+    -- We detect when the leader key is pressed, start a timer, and show
+    -- hints if no continuation key arrives within timeoutlen.
+    -- IMPORTANT: we do NOT map <leader> directly — that would consume the
+    -- key and prevent <leader>f etc. from working.
     local Timer = require 'ide.Timer'
-    vim.keymap.set('n', '<leader>', function()
-        if km._hint:is_visible() then
-            km:dismiss_hints()
-            return
-        end
-        local timeout = vim.o.timeoutlen or 1000
-        km._leader_timer = Timer.delay(timeout, function()
-            if vim.fn.mode() == 'n' then
-                km:show_hints('<leader>', 'n')
-            end
-        end)
-    end, { desc = 'Show key hints', silent = true })
-
-    vim.keymap.set('v', '<leader>', function()
-        if km._hint:is_visible() then
-            km:dismiss_hints()
-            return
-        end
-        local timeout = vim.o.timeoutlen or 1000
-        km._leader_timer = Timer.delay(timeout, function()
-            km:show_hints('<leader>', 'x')
-        end)
-    end, { desc = 'Show key hints', silent = true })
-
-    -- Dismiss hints on any key press (namespaced to avoid accumulation)
+    local leader_raw = vim.api.nvim_replace_termcodes('<leader>', true, true, true)
     local ns = vim.api.nvim_create_namespace('ide_key_hints')
+
     vim.on_key(function(key)
+        -- Dismiss hints on any key press when visible
         if km._hint:is_visible() then
             Timer.defer(function() km:dismiss_hints() end)
+            return
         end
+
+        -- Cancel pending leader timer on any key
         if km._leader_timer and km._leader_timer:is_active() then
             km._leader_timer:stop()
             km._leader_timer = nil
+        end
+
+        -- Start timer when leader key pressed
+        if key == leader_raw then
+            local timeout = vim.o.timeoutlen or 1000
+            km._leader_timer = Timer.delay(timeout, function()
+                local mode = vim.fn.mode()
+                if mode == 'n' then
+                    km:show_hints('<leader>', 'n')
+                elseif mode == 'v' or mode == 'V' or mode == '\22' then
+                    km:show_hints('<leader>', 'x')
+                end
+            end)
         end
     end, ns)
 
