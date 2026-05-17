@@ -133,11 +133,41 @@ function KeyManager:enable_auto_hints()
         end
     end, { desc = 'Toggle key hints', silent = true })
 
+    -- Leader key: show hints after timeoutlen if no continuation key pressed
+    local Timer = require 'ide.Timer'
+    vim.keymap.set('n', '<leader>', function()
+        if km._hint:is_visible() then
+            km:dismiss_hints()
+            return
+        end
+        local timeout = vim.o.timeoutlen or 1000
+        km._leader_timer = Timer.delay(timeout, function()
+            if vim.fn.mode() == 'n' then
+                km:show_hints('<leader>', 'n')
+            end
+        end)
+    end, { desc = 'Show key hints', silent = true })
+
+    vim.keymap.set('v', '<leader>', function()
+        if km._hint:is_visible() then
+            km:dismiss_hints()
+            return
+        end
+        local timeout = vim.o.timeoutlen or 1000
+        km._leader_timer = Timer.delay(timeout, function()
+            km:show_hints('<leader>', 'x')
+        end)
+    end, { desc = 'Show key hints', silent = true })
+
     -- Dismiss hints on any key press (namespaced to avoid accumulation)
     local ns = vim.api.nvim_create_namespace('ide_key_hints')
     vim.on_key(function(key)
         if km._hint:is_visible() then
-            vim.schedule(function() km:dismiss_hints() end)
+            Timer.defer(function() km:dismiss_hints() end)
+        end
+        if km._leader_timer and km._leader_timer:is_active() then
+            km._leader_timer:stop()
+            km._leader_timer = nil
         end
     end, ns)
 
