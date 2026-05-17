@@ -452,4 +452,10 @@ function Window:on_enter(fn) return self:on_event('enter', fn) end
 function Window:on_leave(fn) return self:on_event('leave', fn) end
 function Window:on_resize(fn) return self:on_event('resize', fn) end
 
+--- Execute a wincmd direction (h/j/k/l/p/w etc).
+---@param direction string
+function Window.wincmd(direction)
+    vim.cmd.wincmd(direction)
+end
+
 return Window

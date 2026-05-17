@@ -94,7 +94,7 @@ end
 ---@return boolean
 function TmuxIntegration:_change_win(direction)
     local cur = Window.current():id()
-    pcall(vim.cmd.wincmd, direction)
+    pcall(function() Window.wincmd(direction) end)
     return cur ~= Window.current():id()
 end
 
@@ -174,7 +174,7 @@ function TmuxIntegration:manage_sessions()
         display_data[#display_data + 1] = s
     end
 
-    vim.ui.select(display_items, { prompt = 'Tmux Sessions' }, function(_, idx)
+    IDE.ui:select(display_items, { prompt = 'Tmux Sessions' }, function(_, idx)
         if not idx then return end
         local picked = display_data[idx]
         if picked.new then
@@ -251,6 +251,56 @@ function TmuxIntegration:_setup_clipboard()
     }
 end
 
+-- ── Send to pane ────────────────────────────────────────────────────
+
+--- Send text to an adjacent tmux pane (useful for REPL workflows).
+---@param text string
+---@param target? string  Pane target (default: next pane)
+function TmuxIntegration:send_to_pane(text, target)
+    if not self:in_tmux() then
+        IDE.ui:warn('Not inside a tmux session')
+        return
+    end
+    target = target or '{next}'
+    self:_tmux_run_async({ 'send-keys', '-t', target, text, 'Enter' })
+end
+
+--- Send the current line to the next tmux pane.
+function TmuxIntegration:send_line_to_pane()
+    if not self:in_tmux() then
+        IDE.ui:warn('Not inside a tmux session')
+        return
+    end
+    local buf = Buffer.current()
+    if not buf then return end
+    local pos = Window.current():cursor()
+    local lines = buf:lines(pos.row - 1, pos.row)
+    if lines and #lines > 0 then
+        for _, line in ipairs(lines) do
+            self:send_to_pane(line)
+        end
+    end
+end
+
+--- Open a tmux popup overlay (tmux 3.2+).
+---@param cmd? string  Command to run (default: shell)
+---@param opts? { width?: string, height?: string }
+function TmuxIntegration:popup(cmd, opts)
+    if not self:in_tmux() then
+        IDE.ui:warn('Not inside a tmux session')
+        return
+    end
+    opts = opts or {}
+    local args = { 'display-popup', '-E',
+        '-w', opts.width or '80%',
+        '-h', opts.height or '80%',
+    }
+    if cmd then
+        args[#args + 1] = cmd
+    end
+    self:_tmux_run_async(args)
+end
+
 -- ── Extension registration ───────────────────────────────────────────
 
 function TmuxIntegration:on_register(ctx)
@@ -259,9 +309,30 @@ function TmuxIntegration:on_register(ctx)
     -- Clipboard integration (must be set up early, before any yank/paste)
     self:_setup_clipboard()
 
-    -- Session management (only inside tmux)
+    -- Actions (always registered, guards check in_tmux internally)
+    ctx:action('tmux.sessions', 'Tmux session manager', function() ext:manage_sessions() end)
+    ctx:action('tmux.sendLine', 'Send line to tmux pane', function() ext:send_line_to_pane() end)
+    ctx:action('tmux.popup', 'Open tmux popup', function() ext:popup() end)
+
+    -- Commands
+    ctx:command('IDETmuxSessions', function() ext:manage_sessions() end, { desc = 'Manage tmux sessions' })
+    ctx:command('IDETmuxSend', function(args)
+        if args.args ~= '' then
+            ext:send_to_pane(args.args)
+        else
+            ext:send_line_to_pane()
+        end
+    end, { desc = 'Send to tmux pane', nargs = '*', range = true })
+    ctx:command('IDETmuxPopup', function(args)
+        local cmd = args.args ~= '' and args.args or nil
+        ext:popup(cmd)
+    end, { desc = 'Open tmux popup', nargs = '*' })
+
+    -- Session management keymaps (only inside tmux)
     if self:in_tmux() then
         ctx:keymap('n', '<leader>s', function() ext:manage_sessions() end, { desc = 'Tmux sessions' })
+        ctx:keymap('n', '<leader>tp', function() ext:send_line_to_pane() end, { desc = 'Send to tmux pane' })
+        ctx:keymap('v', '<leader>tp', function() ext:send_line_to_pane() end, { desc = 'Send selection to tmux pane' })
     end
 
     -- Tmux pane navigation — only when inside tmux, to avoid conflicting
@@ -279,6 +350,22 @@ function TmuxIntegration:on_register(ctx)
         ctx:hook({ 'BufEnter', 'DirChanged' }, function()
             ext:_update_title()
         end, { desc = 'Update tmux window title' })
+    end
+
+    -- Menu entries
+    if IDE.menu_bar then
+        local MenuItem = require 'ide.toolkit.MenuItem'
+        if self:in_tmux() then
+            IDE.menu_bar:add_item('View', MenuItem({
+                text = 'Tmux Sessions', icon = '',
+                action = function() ext:manage_sessions() end,
+                shortcut = '<leader>s',
+            }))
+            IDE.menu_bar:add_item('View', MenuItem({
+                text = 'Tmux Popup', icon = '',
+                action = function() ext:popup() end,
+            }))
+        end
     end
 end
 
