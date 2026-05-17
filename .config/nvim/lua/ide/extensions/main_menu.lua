@@ -42,7 +42,8 @@ end
 --- Execute an IDE command if it exists.
 local function ide_cmd(name)
     return function()
-        pcall(function() IDE.commands:execute(name) end)
+        local ok, err = pcall(function() IDE.commands:execute(name) end)
+        if not ok then IDE.ui:error('Command failed: ' .. tostring(err)) end
     end
 end
 

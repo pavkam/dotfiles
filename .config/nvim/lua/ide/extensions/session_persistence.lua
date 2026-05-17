@@ -59,7 +59,8 @@ function SessionPersistence:on_register(ctx)
     local save_timer = Timer.interval(300000, function()
         local name = IDE.session:current()
         if name then
-            pcall(function() IDE.session:save(name) end)
+            local ok, err = pcall(function() IDE.session:save(name) end)
+            if not ok then vim.notify('Session autosave failed: ' .. tostring(err), vim.log.levels.WARN) end
         end
     end, 'session-autosave')
     -- Keep reference so it doesn't get GC'd

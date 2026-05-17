@@ -248,7 +248,8 @@ function M.createContext(default_value)
         Provider = function(self, value)
             self._value = value
             for _, sub in ipairs(self._subscribers) do
-                pcall(sub, value)
+                local ok, err = pcall(sub, value)
+                if not ok then vim.notify('Context subscriber error: ' .. tostring(err), vim.log.levels.WARN) end
             end
         end,
     }
@@ -307,12 +308,13 @@ end
 function M.batch(fn)
     _batching = true
     _batch_queue = {}
-    pcall(fn)
+    local ok, err = pcall(fn)
     _batching = false
     for _, on_dirty in pairs(_batch_queue) do
         if on_dirty then vim.schedule(on_dirty) end
     end
     _batch_queue = {}
+    if not ok then error(err) end
 end
 
 -- ── IDE-specific hooks ────────────────────────────────────────

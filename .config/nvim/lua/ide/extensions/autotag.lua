@@ -99,7 +99,8 @@ function AutoTag:on_register(ctx)
     ctx:hook('InsertLeave', function(args)
         if self_ref._filetypes[Buffer.get(args.buf):filetype()] then
             Timer.defer(function()
-                pcall(self_ref._rename, self_ref, args.buf)
+                local ok, err = pcall(self_ref._rename, self_ref, args.buf)
+                if not ok then vim.notify('AutoTag rename failed: ' .. tostring(err), vim.log.levels.WARN) end
             end)
         end
     end, { desc = 'AutoTag: rename matching tag' })
