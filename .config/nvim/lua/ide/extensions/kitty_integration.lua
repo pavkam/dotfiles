@@ -1,4 +1,5 @@
--- Kitty terminal integration: theme sync, title sync, desktop notifications.
+-- Kitty terminal integration: theme sync, title sync, desktop notifications,
+-- tab/window management with picker.
 -- Provides Kitty-native features for users running Kitty terminal emulator.
 
 local Extension = require 'ide.Extension'
@@ -86,6 +87,70 @@ function KittyIntegration:notify(title, body)
     IDE.shell:run('kitten', { 'notify', '--app-name', 'IDE', title or '', body or '' })
 end
 
+-- ── Tab/window management ──────────────────────────────────────────
+
+--- List all Kitty OS windows, tabs and their inner windows.
+--- Calls back with the parsed JSON array from `kitten @ ls`.
+---@param callback fun(data: table[])
+function KittyIntegration:list_windows(callback)
+    self:_kitten_run_async({ 'ls' }, function(stdout)
+        local ok, data = pcall(vim.json.decode, stdout)
+        if ok and callback then callback(data) end
+    end)
+end
+
+--- Focus a Kitty window by its numeric id.
+---@param window_id number
+function KittyIntegration:focus_window(window_id)
+    self:_kitten_run_async({ 'focus-window', '--match', 'id:' .. window_id })
+end
+
+--- Create a new Kitty tab, optionally running a command in it.
+---@param cmd? string shell command to run in the new tab
+function KittyIntegration:new_tab(cmd)
+    local args = { 'launch', '--type=tab', '--cwd=current' }
+    if cmd then args[#args + 1] = cmd end
+    self:_kitten_run_async(args)
+end
+
+--- Send text to a specific Kitty window.
+---@param window_id number
+---@param text string
+function KittyIntegration:send_text(window_id, text)
+    self:_kitten_run_async({ 'send-text', '--match', 'id:' .. window_id, text .. '\n' })
+end
+
+--- Show a SelectPicker with all Kitty windows for quick navigation.
+function KittyIntegration:show_window_picker()
+    local ext = self
+    self:list_windows(function(data)
+        local items = {}
+        for _, os_win in ipairs(data) do
+            for _, tab in ipairs(os_win.tabs or {}) do
+                for _, win in ipairs(tab.windows or {}) do
+                    local is_focused = win.is_focused
+                    local hint = is_focused and '(active)' or ''
+                    items[#items + 1] = {
+                        text = string.format('[%s] %s', tab.title or 'tab', win.title or 'window'),
+                        hint = hint,
+                        value = win.id,
+                    }
+                end
+            end
+        end
+        if #items == 0 then
+            IDE.notify:info('No Kitty windows found')
+            return
+        end
+        local SelectPicker = require 'ide.toolkit.SelectPicker'
+        SelectPicker({
+            title = '  Kitty Windows',
+            items = items,
+            on_select = function(item) ext:focus_window(item.value) end,
+        }):show()
+    end)
+end
+
 -- ── Extension registration ──────────────────────────────────────────
 
 function KittyIntegration:on_register(ctx)
@@ -99,9 +164,13 @@ function KittyIntegration:on_register(ctx)
             if msg and msg ~= '' then ext:notify('IDE', msg) end
         end)
     end)
+    ctx:action('kitty.newTab', 'New Kitty tab', function() ext:new_tab() end)
+    ctx:action('kitty.listWindows', 'Kitty windows', function() ext:show_window_picker() end)
 
     -- Commands
     ctx:command('IDEKittySync', function() ext:sync_theme() end, { desc = 'Sync theme colors to Kitty' })
+    ctx:command('IDEKittyTab', function() ext:new_tab() end, { desc = 'New Kitty tab' })
+    ctx:command('IDEKittyWindows', function() ext:show_window_picker() end, { desc = 'Kitty window picker' })
 
     -- Title sync
     ctx:hook({ 'BufEnter', 'DirChanged' }, function()
