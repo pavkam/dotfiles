@@ -81,51 +81,16 @@ function SearchableList:on_submit(item)
 end
 
 --- Function component for the full SearchableList view.
---- Owns selected, scroll, query state via hooks. Exposes setters through props._state.
+--- Pure render function — OOP layer owns state, this just renders it.
 local function SearchableListView(props)
-    -- Reactive state via hooks
-    local query, setQuery = hooks.useState(props.query or '')
-    local selected, setSelected = hooks.useState(props.selected or 1)
-    local scroll, setScroll = hooks.useState(props.scroll or 0)
-
-    -- Sync from OOP layer: when parent passes new values via props, push them
-    -- into hook state. This makes the component "controlled" — the OOP layer
-    -- is the source of truth, hooks provide the reactive re-render machinery.
-    hooks.useLayoutEffect(function()
-        if props.query ~= nil and props.query ~= query then
-            setQuery(props.query)
-            query = props.query
-        end
-        if props.selected ~= nil and props.selected ~= selected then
-            setSelected(props.selected)
-            selected = props.selected
-        end
-        if props.scroll ~= nil and props.scroll ~= scroll then
-            setScroll(props.scroll)
-            scroll = props.scroll
-        end
-    end, { props.query, props.selected, props.scroll })
-
-    -- Expose state and setters to OOP layer
-    props._state = {
-        query = query, setQuery = setQuery,
-        selected = selected, setSelected = setSelected,
-        scroll = scroll, setScroll = setScroll,
-    }
-
+    local query = props.query or ''
+    local selected = props.selected or 1
+    local scroll = props.scroll or 0
     local items = props.items or {}
     local total = props.total or #items
     local height = props.height or 20
     local width = props.width or 60
-    local visible = height - 3
     local item_rows = props.item_rows or {}
-
-    -- Trigger preview update when selection changes
-    hooks.useEffect(function()
-        if props.on_selection_change then
-            props.on_selection_change(selected)
-        end
-    end, { selected })
 
     local children = {}
 
@@ -488,15 +453,6 @@ function SearchableList:_relayout()
     self:_render()
 end
 
---- Sync OOP fields from hook state (read back after render).
----@private
-function SearchableList:_sync_from_hooks()
-    local s = self._state
-    if not s then return end
-    if s.selected ~= nil then self._selected = s.selected end
-    if s.scroll ~= nil then self._scroll = s.scroll end
-    if s.query ~= nil then self._query = s.query end
-end
 
 function SearchableList:_render()
     if not self._buf or not self._buf:is_valid() then return end
@@ -520,7 +476,6 @@ function SearchableList:_render()
         item_rows[#item_rows + 1] = self:render_item(items[i], w)
     end
 
-    local sl = self
     local props = {
         query = self._query,
         selected = self._selected,
@@ -529,11 +484,6 @@ function SearchableList:_render()
         total = self:total_count(),
         height = h, width = w,
         item_rows = item_rows,
-        _state = {},
-        on_selection_change = function()
-            sl:_sync_from_hooks()
-            sl:_update_preview()
-        end,
     }
 
     if not self._component then
@@ -541,9 +491,6 @@ function SearchableList:_render()
     else
         C.update(self._component, props)
     end
-
-    -- Capture hook state bridge after mount/update
-    self._state = self._component.ctx.props._state
 
     self:_update_preview()
 end
@@ -641,7 +588,6 @@ function SearchableList:close()
         C.unmount(self._component)
         self._component = nil
     end
-    self._state = nil
     IDE.ui:restore_cursor()
     self:_close_preview()
     if self._shadow then self._shadow:close(); self._shadow = nil end
