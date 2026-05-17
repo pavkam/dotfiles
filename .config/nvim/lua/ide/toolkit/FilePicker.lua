@@ -26,6 +26,7 @@ function FilePicker:init(opts)
     self._files = {}
     self._filtered = {}
     self._search_handle = nil
+    self._scanning = false
 end
 
 function FilePicker:items()
@@ -42,6 +43,8 @@ function FilePicker:show()
 end
 
 function FilePicker:_scan_files()
+    self._scanning = true
+
     local cmd = { 'find', self._cwd, '-type', 'f', '-maxdepth', '8',
         '-not', '-path', '*/.git/*',
         '-not', '-path', '*/node_modules/*',
@@ -67,6 +70,7 @@ function FilePicker:_scan_files()
     local fp = self
 
     self._search_handle = IDE.shell:run(cmd[1], vim.list_slice(cmd, 2), { cwd = self._cwd }, function(result)
+        fp._scanning = false
         local files = {}
         for path in (result.stdout or ''):gmatch('[^\n]+') do
             local rel = path
@@ -96,7 +100,13 @@ function FilePicker:on_query_change(query)
     self._scroll = 0
 end
 
+function FilePicker:empty_message()
+    if self._scanning then return 'Loading files...' end
+    return nil -- use default
+end
+
 function FilePicker:preview_path(item)
+    if not item then return nil end
     return { path = self._cwd .. '/' .. item }
 end
 

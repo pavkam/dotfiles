@@ -74,6 +74,13 @@ function SearchableList:preview_path(item)
     return nil
 end
 
+--- Override: return custom empty-state message when item list is empty.
+--- Return nil to use the default ("No matches" or "Type to search...").
+---@return string|nil
+function SearchableList:empty_message()
+    return nil
+end
+
 --- Override: called when an item is selected (Enter/click).
 ---@param item table
 function SearchableList:on_submit(item)
@@ -110,7 +117,8 @@ local function SearchableListView(props)
 
     -- Item rows
     if #items == 0 then
-        local msg = query ~= '' and 'No matches' or 'Type to search...'
+        local msg = props.empty_message
+            or (query ~= '' and 'No matches' or 'Type to search...')
         children[#children + 1] = { type = 'text', text = '   ' .. msg, hl = 'IDEDialogListDisabled' }
     else
         for idx, row_data in ipairs(item_rows) do
@@ -294,10 +302,12 @@ function SearchableList:_update_preview()
     local items = self:items()
     local item = items[self._selected]
     if not item then
-        -- Clear preview when no item selected
+        -- Clear preview when no item selected (loading or empty state)
         if self._preview_buf and self._preview_buf:is_valid() then
+            local empty_msg = self:empty_message()
+            local preview_msg = empty_msg or 'No file selected'
             self._preview_buf:set_option('modifiable', true)
-            self._preview_buf:set_lines(0, -1, { '', '  No file selected' })
+            self._preview_buf:set_lines(0, -1, { '', '  ' .. preview_msg })
             self._preview_buf:set_option('modifiable', false)
             self._preview_win:update_config({
                 relative = 'editor',
@@ -491,6 +501,7 @@ function SearchableList:_render()
         total = self:total_count(),
         height = h, width = w,
         item_rows = item_rows,
+        empty_message = self:empty_message(),
     }
 
     if not self._component then

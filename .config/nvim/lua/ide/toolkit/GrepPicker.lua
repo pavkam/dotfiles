@@ -80,6 +80,7 @@ function GrepPicker:_search()
 end
 
 function GrepPicker:preview_path(item)
+    if not item then return nil end
     return { path = item.path, line = item.lnum }
 end
 

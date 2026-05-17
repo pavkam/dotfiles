@@ -6922,6 +6922,41 @@ function M.run()
         assert_eq(fp:is_visible(), false)
     end)
 
+    test('FilePicker: empty_message returns loading while scanning', function()
+        local FP = require 'ide.toolkit.FilePicker'
+        local fp = FP({ cwd = '/tmp' })
+        -- Before scan starts, no custom message
+        assert_nil(fp:empty_message())
+        -- Simulate scanning state
+        fp._scanning = true
+        assert_eq(fp:empty_message(), 'Loading files...')
+        -- After scan completes, no custom message
+        fp._scanning = false
+        assert_nil(fp:empty_message())
+    end)
+
+    test('FilePicker: preview_path returns nil for nil item', function()
+        local FP = require 'ide.toolkit.FilePicker'
+        local fp = FP({ cwd = '/tmp' })
+        assert_nil(fp:preview_path(nil))
+        -- Valid item returns path info
+        local info = fp:preview_path('test.lua')
+        assert_not_nil(info)
+        assert_eq(info.path, '/tmp/test.lua')
+    end)
+
+    test('SearchableList: empty_message returns nil by default', function()
+        local SL = require 'ide.toolkit.SearchableList'
+        local sl = SL({})
+        assert_nil(sl:empty_message())
+    end)
+
+    test('GrepPicker: preview_path returns nil for nil item', function()
+        local GP = require 'ide.toolkit.GrepPicker'
+        local gp = GP({ cwd = '/tmp' })
+        assert_nil(gp:preview_path(nil))
+    end)
+
     test('GrepPicker: extends SearchableList', function()
         local GP = require 'ide.toolkit.GrepPicker'
         local gp = GP({ cwd = '/tmp' })
