@@ -19,7 +19,7 @@ function FilePicker:init(opts)
         or (IDE and IDE:project() and IDE:project():root())
         or (IDE and IDE.git:root())
         or (IDE and IDE.fs:cwd())
-        or vim.fn.getcwd()
+        or vim.uv.cwd()
     self._ext_on_select = opts.on_select
     self._hidden = opts.hidden or false
     self._files = {}

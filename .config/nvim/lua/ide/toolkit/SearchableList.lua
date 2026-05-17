@@ -287,9 +287,9 @@ function SearchableList:_update_preview()
     if not item then
         -- Clear preview when no item selected
         if self._preview_buf and self._preview_buf:is_valid() then
-            vim.bo[self._preview_buf:id()].modifiable = true
+            self._preview_buf:set_option('modifiable', true)
             self._preview_buf:set_lines(0, -1, { '', '  No file selected' })
-            vim.bo[self._preview_buf:id()].modifiable = false
+            self._preview_buf:set_option('modifiable', false)
             self._preview_win:update_config({
                 relative = 'editor',
                 title = { { ' Preview ', 'IDEDialogTitle' } },
@@ -376,9 +376,7 @@ function SearchableList:_update_preview()
         local line = math.min(target_line, #lines)
         pcall(vim.api.nvim_win_set_cursor, self._preview_win:id(), { line, 0 })
         -- Center the target line in the preview window
-        vim.api.nvim_win_call(self._preview_win:id(), function()
-            vim.cmd('normal! zz')
-        end)
+        self._preview_win:center_cursor()
     else
         pcall(vim.api.nvim_win_set_cursor, self._preview_win:id(), { 1, 0 })
     end
@@ -511,9 +509,7 @@ function SearchableList:_bind_keys()
 
     self._buf:bind_key('n', '<BS>', function()
         if #sl._query > 0 then
-            local chars = vim.fn.split(sl._query, '\\zs')
-            table.remove(chars)
-            sl._query = table.concat(chars, '')
+            sl._query = sl._query:sub(1, -2)
             sl:on_query_change(sl._query)
             sl:_render()
         end

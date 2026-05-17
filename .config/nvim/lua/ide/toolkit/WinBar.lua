@@ -100,8 +100,11 @@ function WinBar.default()
 
     -- File path (relative)
     bar:left('filepath', function()
-        local path = vim.fn.expand('%:~:.')
-        if path == '' then return '' end
+        local buf = require('ide.Buffer').current()
+        if not buf then return '' end
+        local raw = buf:path()
+        if not raw or raw == '' then return '' end
+        local path = IDE and IDE.fs:display_path(raw) or raw
         return ' ' .. path, 'Comment'
     end)
 

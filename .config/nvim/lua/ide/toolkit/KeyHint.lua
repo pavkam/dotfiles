@@ -80,7 +80,7 @@ end
 ---@param prefix string
 ---@param mode string|nil
 function KeyHint:show(prefix, mode)
-    mode = mode or vim.fn.mode():sub(1, 1)
+    mode = mode or (IDE and IDE.keys:current_mode() or vim.fn.mode()):sub(1, 1)
     self:dismiss()
 
     local modes = effective_modes(mode)

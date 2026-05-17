@@ -69,7 +69,7 @@ end
 --- Default file icon.
 ---@return Icon
 function Icon.default()
-    return Icon(vim.fn.nr2char(0xf15b), 'DevIconDefault', 'Default')
+    return Icon(vim.fn.nr2char(0xf15b), 'DevIconDefault', 'Default') -- nr2char: UTF codepoint conversion, no IDE abstraction
 end
 
 return Icon

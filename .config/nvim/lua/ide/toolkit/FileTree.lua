@@ -66,8 +66,8 @@ local function build_tree(cwd, expanded, show_hidden)
                 icon = expanded[entry.path] and '' or ''
                 icon_hl = 'Directory'
             elseif IDE and IDE.icons and IDE.icons:is_loaded() then
-                local fname = vim.fn.fnamemodify(entry.path, ':t')
-                local ext = vim.fn.fnamemodify(entry.path, ':e')
+                local fname = IDE.fs:basename(entry.path)
+                local ext = IDE.fs:extension(entry.path)
                 local ic = IDE.icons:for_file(fname, ext)
                 if ic then icon = ic:char() end
             end
@@ -176,7 +176,7 @@ end
 ---@param opts? FileTreeOpts
 function FileTree:init(opts)
     opts = opts or {}
-    self._cwd = opts.cwd or (IDE and IDE.git:root()) or vim.fn.getcwd()
+    self._cwd = opts.cwd or (IDE and IDE.git:root()) or (IDE and IDE.fs:cwd()) or vim.uv.cwd()
     self._on_select = opts.on_select
     self._expanded = {} -- path -> true for expanded dirs
     self._expanded[self._cwd] = true
@@ -363,7 +363,7 @@ end
 function FileTree:_update_footer()
     if not self._win or not self._win:is_valid() then return end
 
-    local rel = vim.fn.fnamemodify(self._cwd, ':~')
+    local rel = IDE and IDE.fs:display_path(self._cwd) or self._cwd
     local footer_parts = { { ' ' .. rel .. ' ', 'IDEDialogTitle' } }
     if self._show_hidden then
         footer_parts[#footer_parts + 1] = { ' [H] ', 'WarningMsg' }
@@ -396,7 +396,7 @@ function FileTree:_collapse()
         self:_rerender()
     elseif node.depth > 0 then
         -- Collapse parent directory
-        local parent = vim.fn.fnamemodify(node.path, ':h')
+        local parent = IDE and IDE.fs:dirname(node.path) or vim.fs.dirname(node.path)
         self._expanded[parent] = nil
         self._tree = build_tree(self._cwd, self._expanded, self._show_hidden)
         -- Move cursor to parent

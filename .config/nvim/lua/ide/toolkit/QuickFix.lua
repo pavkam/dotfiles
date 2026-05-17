@@ -6,6 +6,7 @@ local Panel = require 'ide.toolkit.Panel'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Position = require 'ide.Position'
+local Timer = require 'ide.Timer'
 
 -- Concentrated raw-call helpers for APIs without IDE abstractions yet.
 local function _get_qflist() return vim.fn.getqflist() end
@@ -127,7 +128,7 @@ function QuickFixUI:_on_mount()
         local item = self._items[self._selected]
         if item then
             self:hide()
-            vim.schedule(function()
+            Timer.defer(function()
                 self:_jump(item)
             end)
         end
@@ -138,7 +139,7 @@ function QuickFixUI:_on_mount()
         local item = self._items[self._selected]
         if item then
             self:hide()
-            vim.schedule(function()
+            Timer.defer(function()
                 Window.current():split('horizontal')
                 self:_jump(item)
             end)
@@ -150,7 +151,7 @@ function QuickFixUI:_on_mount()
         local item = self._items[self._selected]
         if item then
             self:hide()
-            vim.schedule(function()
+            Timer.defer(function()
                 Window.current():split('vertical')
                 self:_jump(item)
             end)
@@ -197,10 +198,10 @@ function QuickFixUI:_jump(item)
         if buf then
             _set_current_buf(buf:id())
         elseif item.filename and item.filename ~= '' then
-            vim.cmd.edit(item.filename)
+            Buffer.open(item.filename)
         end
     elseif item.filename and item.filename ~= '' then
-        vim.cmd.edit(item.filename)
+        Buffer.open(item.filename)
     end
     if item.lnum and item.lnum > 0 then
         local win = Window.current()
@@ -495,7 +496,7 @@ end
 function QuickFixUI:_prompt_filter()
     -- Temporarily restore cursor so input prompt works
     IDE.ui:force_restore_cursor()
-    vim.schedule(function()
+    Timer.defer(function()
         local ok, pattern = pcall(_input, {
             prompt = 'Filter: ',
             default = self._filter_pattern or '',

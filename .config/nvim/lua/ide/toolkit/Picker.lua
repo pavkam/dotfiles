@@ -4,6 +4,7 @@
 
 local Panel = require 'ide.toolkit.Panel'
 local FuzzyScorer = require 'ide.FuzzyScorer'
+local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 local Mouse = require 'ide.Mouse'
@@ -131,7 +132,7 @@ function Picker:_on_mount()
     local win_obj = self._win
     -- Ignore first Enter to prevent `:IDEActions<CR>` from leaking
     local ready = false
-    vim.schedule(function() ready = true end)
+    Timer.defer(function() ready = true end)
 
     -- Mount the function component
     self._component_instance = C.mount(PickerView, {
@@ -235,7 +236,7 @@ function Picker:_confirm()
     local item = filtered[selected]
     if item and self._on_select then
         self:hide()
-        vim.schedule(function()
+        Timer.defer(function()
             self._on_select(item, selected)
         end)
     end
@@ -247,9 +248,9 @@ function Picker:_prompt_filter()
 
     while true do
         if s.setQuery then s.setQuery(query) end
-        vim.cmd('redraw')
+        vim.cmd('redraw') -- low-level screen flush, no abstraction
 
-        local ok, ch = pcall(vim.fn.getcharstr)
+        local ok, ch = pcall(vim.fn.getcharstr) -- low-level input, no abstraction
         if not ok then break end
 
         if ch == '\27' then break end

@@ -3,6 +3,7 @@
 
 local SearchableList = require 'ide.toolkit.SearchableList'
 local Buffer = require 'ide.Buffer'
+local Timer = require 'ide.Timer'
 
 local GrepPicker = Class('GrepPicker', SearchableList)
 
@@ -15,7 +16,7 @@ function GrepPicker:init(opts)
         height = 0.6,
         preview = true,
     })
-    self._cwd = opts.cwd or (IDE and IDE.git:root()) or (IDE and IDE.fs:cwd()) or vim.fn.getcwd()
+    self._cwd = opts.cwd or (IDE and IDE.git:root()) or (IDE and IDE.fs:cwd()) or vim.uv.cwd()
     self._ext_on_select = opts.on_select
     self._query = opts.search or ''
     self._results = {}

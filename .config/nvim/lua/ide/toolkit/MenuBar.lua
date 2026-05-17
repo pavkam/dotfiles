@@ -5,6 +5,7 @@
 local MenuItem = require 'ide.toolkit.MenuItem'
 local MenuDropdown = require 'ide.toolkit.MenuDropdown'
 local Mouse = require 'ide.Mouse'
+local Timer = require 'ide.Timer'
 
 local MenuBar = Class('MenuBar')
 
@@ -28,7 +29,7 @@ function MenuBar:init()
 
     -- Wire the Lua dispatch handler
     _G.IDE_menu_dispatch_lua = function(menu_idx)
-        vim.schedule(function()
+        Timer.defer(function()
             if not IDE or not IDE.menu_bar then return end
             local mb = IDE.menu_bar
             if not mb._menus[menu_idx] then return end
@@ -38,7 +39,7 @@ function MenuBar:init()
     end
 
     _G.IDE_tab_dispatch_lua = function(bufid)
-        vim.schedule(function()
+        Timer.defer(function()
             if vim.api.nvim_buf_is_valid(bufid) then
                 pcall(function()
                     require('ide.Window').current():set_buffer(require('ide.Buffer')(bufid))
@@ -77,7 +78,7 @@ function MenuBar:add_menu(name, opts)
     if hotkey then
         local bar = self
         local raw_name = name
-        vim.keymap.set('n', '<M-' .. hotkey:lower() .. '>', function()
+        IDE.keys:map('n', '<M-' .. hotkey:lower() .. '>', function()
             if bar._active == raw_name then bar:close() else bar:open(raw_name) end
         end, { desc = display .. ' menu', silent = true })
     end
@@ -163,12 +164,12 @@ function MenuBar:open(menu_name)
         on_close = function()
             bar._active = nil
             bar._dropdown = nil
-            pcall(vim.cmd, 'redrawtabline')
+            if IDE and IDE.ui then IDE.ui:redraw_tabline() end
         end,
         on_navigate = function(dir) bar:_navigate(dir) end,
     })
     self._dropdown:show()
-    pcall(vim.cmd, 'redrawtabline')
+    if IDE and IDE.ui then IDE.ui:redraw_tabline() end
 end
 
 function MenuBar:close()
@@ -177,7 +178,7 @@ function MenuBar:close()
     end
     self._dropdown = nil
     self._active = nil
-    pcall(vim.cmd, 'redrawtabline')
+    if IDE and IDE.ui then IDE.ui:redraw_tabline() end
 end
 
 function MenuBar:_navigate(dir)
@@ -261,7 +262,7 @@ function MenuBar:enable_mouse()
         return nil
     end
 
-    vim.keymap.set('n', '<LeftMouse>', function()
+    IDE.keys:map('n', '<LeftMouse>', function()
         local mpos = Mouse.get_position()
         if not mpos then return end
 
@@ -299,7 +300,7 @@ function MenuBar:enable_mouse()
     end, { silent = true, desc = 'Menu bar click handler' })
 
     -- Hover highlighting + auto-switch when dropdown is open
-    vim.keymap.set('n', '<MouseMove>', function()
+    IDE.keys:map('n', '<MouseMove>', function()
         local mpos = Mouse.get_position()
         if not mpos then return end
         local old = bar._hovered
@@ -309,7 +310,7 @@ function MenuBar:enable_mouse()
             bar._hovered = nil
         end
         if bar._hovered ~= old then
-            pcall(vim.cmd, 'redrawtabline')
+            if IDE and IDE.ui then IDE.ui:redraw_tabline() end
             -- If a dropdown is open and hover moved to a different menu, switch
             if bar._active and bar._hovered and bar._hovered ~= bar._active then
                 bar:open(bar._hovered)
