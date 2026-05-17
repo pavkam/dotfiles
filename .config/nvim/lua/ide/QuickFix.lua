@@ -206,6 +206,18 @@ function QuickFix:forget(file)
     end
 end
 
+--- Navigate to an older quickfix list.
+---@return boolean # true if navigation succeeded
+function QuickFix:older()
+    return pcall(vim.cmd, 'colder')
+end
+
+--- Navigate to a newer quickfix list.
+---@return boolean # true if navigation succeeded
+function QuickFix:newer()
+    return pcall(vim.cmd, 'cnewer')
+end
+
 ---@return string
 function QuickFix:__tostring()
     return string.format('QuickFix(%d items)', self:count())

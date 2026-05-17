@@ -66,11 +66,11 @@ function QuickfixKeymaps:on_register(ctx)
 
         -- History navigation in native quickfix window
         ctx:keymap('n', '<', function()
-            pcall(vim.cmd, 'colder')
+            IDE.quickfix:older()
         end, { buffer = evt.buf, desc = 'Older quickfix list' })
 
         ctx:keymap('n', '>', function()
-            pcall(vim.cmd, 'cnewer')
+            IDE.quickfix:newer()
         end, { buffer = evt.buf, desc = 'Newer quickfix list' })
     end, { pattern = 'qf', desc = 'QF buffer keymaps' })
 end

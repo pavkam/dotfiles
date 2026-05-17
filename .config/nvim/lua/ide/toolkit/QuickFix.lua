@@ -555,8 +555,7 @@ end
 
 --- Navigate to an older quickfix list.
 function QuickFixUI:_history_older()
-    local ok = pcall(vim.cmd, 'colder')
-    if ok then
+    if IDE.quickfix:older() then
         self:from_qflist()
         self._selections = {}
         self._filter_pattern = nil
@@ -569,8 +568,7 @@ end
 
 --- Navigate to a newer quickfix list.
 function QuickFixUI:_history_newer()
-    local ok = pcall(vim.cmd, 'cnewer')
-    if ok then
+    if IDE.quickfix:newer() then
         self:from_qflist()
         self._selections = {}
         self._filter_pattern = nil
