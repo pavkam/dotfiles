@@ -191,9 +191,7 @@ end
 --- Register all built-in extensions.
 function IDE:_register_extensions()
     self:_safe_register 'ide.extensions.message_filter'
-    -- cmdline_popup disabled: ext_cmdline intercepts rendering but popup
-    -- renders behind FramedWindow. Using native cmdline until fixed.
-    -- self:_safe_register 'ide.extensions.cmdline_popup'
+    self:_safe_register 'ide.extensions.cmdline_popup'
     self:_safe_register 'ide.extensions.notifications'
     self:_safe_register 'ide.extensions.statusline'
     self:_safe_register 'ide.extensions.status_column'

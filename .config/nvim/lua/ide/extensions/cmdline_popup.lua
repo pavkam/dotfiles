@@ -53,7 +53,7 @@ function CmdlinePopup:_open_float(width)
         height = 1,
         border = 'rounded',
         style = 'minimal',
-        zindex = 200, -- above most floats
+        zindex = 500, -- must be above FramedWindow (50) and all panels
         focusable = false,
     }
 
@@ -262,8 +262,12 @@ function CmdlinePopup:on_register(ctx)
                 indent = indent or 0,
                 content = content,
             }
-            Timer.defer(function()
-                self_ref:_render(content, pos, firstc, prompt or '', indent or 0)
+            -- Must schedule: ui_attach callback runs in api-fast context
+            vim.schedule(function()
+                if self_ref._enabled ~= false then
+                    self_ref:_render(content, pos, firstc, prompt or '', indent or 0)
+                    vim.cmd('redraw')
+                end
             end)
             return true
 
@@ -271,9 +275,11 @@ function CmdlinePopup:on_register(ctx)
             local pos, level = ...
             local s = state[level]
             if s then
-                Timer.defer(function()
-                    self_ref:_update_cursor(
-                        pos, s.firstc, s.prompt, s.indent)
+                vim.schedule(function()
+                    if self_ref._enabled ~= false then
+                        self_ref:_update_cursor(pos, s.firstc, s.prompt, s.indent)
+                        vim.cmd('redraw')
+                    end
                 end)
             end
             return true
@@ -281,17 +287,15 @@ function CmdlinePopup:on_register(ctx)
         elseif event == 'cmdline_hide' then
             local level = ...
             state[level] = nil
-            Timer.defer(function()
+            vim.schedule(function()
                 self_ref:_close_float()
             end)
             return true
 
         elseif event == 'cmdline_special_char' then
-            -- Special char display (e.g. after Ctrl-V); handled at next cmdline_show
             return true
 
         elseif event == 'cmdline_block_show' then
-            -- Block context (multiline :function definition); not rendered in popup
             return false
 
         elseif event == 'cmdline_block_append' then
