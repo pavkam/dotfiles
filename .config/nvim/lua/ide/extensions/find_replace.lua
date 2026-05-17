@@ -92,7 +92,7 @@ function FindReplace:open()
     local Button = require 'ide.toolkit.Button'
     local Checkbox = require 'ide.toolkit.Checkbox'
 
-    local buf = Buffer.current()
+    local buf = Buffer.get(vim.api.nvim_get_current_buf())
     if not buf:is_valid() then return end
 
     local ext = self

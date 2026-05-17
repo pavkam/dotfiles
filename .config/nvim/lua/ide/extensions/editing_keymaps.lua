@@ -52,7 +52,7 @@ function EditingKeymaps:on_register(ctx)
     ctx:keymap('i', '<Tab>', function()
         local win = Window.current()
         local pos = win:cursor()
-        local line = Buffer.current():line(pos.row)
+        local line = Buffer.get(vim.api.nvim_get_current_buf()):line(pos.row)
         if line then
             local before = line:sub(1, pos.col)
             local after = line:sub(pos.col + 1)
@@ -91,8 +91,9 @@ function EditingKeymaps:on_register(ctx)
 
     -- Don't yank empty lines
     ctx:keymap('n', 'dd', function()
+        local buf = Buffer.get(vim.api.nvim_get_current_buf())
         local pos = Window.current():cursor()
-        if Buffer.current():line(pos.row):match('^%s*$') then
+        if buf:line(pos.row):match('^%s*$') then
             return '"_dd'
         end
         return 'dd'
@@ -128,14 +129,14 @@ function EditingKeymaps:on_register(ctx)
 
     -- Smart increment/decrement (treesitter-aware)
     ctx:keymap('n', '<C-a>', function()
-        local buf = Buffer.current()
+        local buf = Buffer.get(vim.api.nvim_get_current_buf())
         if not buf:is_normal() or not buf:ast():increment_at_cursor(1) then
             Window.current():exec_normal('\x01')  -- <C-a>
         end
     end, { desc = 'Increment/Toggle value' })
 
     ctx:keymap('n', '<C-x>', function()
-        local buf = Buffer.current()
+        local buf = Buffer.get(vim.api.nvim_get_current_buf())
         if not buf:is_normal() or not buf:ast():increment_at_cursor(-1) then
             Window.current():exec_normal('\x18')  -- <C-x>
         end
@@ -173,7 +174,7 @@ function EditingKeymaps:on_register(ctx)
     -- Format buffer/selection with =
     ctx:keymap('n', '=', 'editor.format', { desc = 'Format buffer' })
     ctx:keymap('x', '=', function()
-        local buf = Buffer.current()
+        local buf = Buffer.get(vim.api.nvim_get_current_buf())
         if buf:is_normal() then buf:format() end
     end, { desc = 'Format selection' })
 

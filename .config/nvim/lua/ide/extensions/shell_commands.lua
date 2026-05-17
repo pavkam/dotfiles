@@ -27,7 +27,8 @@ function ShellCommands:on_register(ctx)
         local cmd_line_desc = args.args
         local cmd = table.remove(parts, 1)
         local Buffer = require 'ide.Buffer'
-        local input_lines = args.range > 0 and Buffer.current():lines(args.line1 - 1, args.line2) or nil
+        local buf = Buffer.get(vim.api.nvim_get_current_buf())
+        local input_lines = args.range > 0 and buf:lines(args.line1 - 1, args.line2) or nil
 
         IDE.shell:run(cmd, parts, { stdin = input_lines and table.concat(input_lines, '\n') or nil },
             function(result)
@@ -48,9 +49,9 @@ function ShellCommands:on_register(ctx)
                     end
                 else
                     if args.range == 2 then
-                        Buffer.current():set_lines(args.line1 - 1, args.line2, output)
+                        buf:set_lines(args.line1 - 1, args.line2, output)
                     elseif args.range == 1 then
-                        Buffer.current():set_lines(0, -1, output)
+                        buf:set_lines(0, -1, output)
                     else
                         IDE.ui:paste_lines(output)
                     end

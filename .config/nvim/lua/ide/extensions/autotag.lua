@@ -24,7 +24,7 @@ local void_elements = {
 }
 
 function AutoTag:_close()
-    local buf = Buffer.current()
+    local buf = Buffer.get(vim.api.nvim_get_current_buf())
     local cursor = Window.current():cursor()
     local line = buf:line(cursor.row)
     if not line then return end

@@ -65,7 +65,7 @@ function Notes:on_register(ctx)
         end
 
         -- :Note with visual range → append selected lines to note
-        local buf = Buffer.current()
+        local buf = Buffer.get(vim.api.nvim_get_current_buf())
         local lines = args.range > 0 and buf:lines(args.line1 - 1, args.line2) or nil
         if not lines or #lines == 0 then
             ext:edit(args.bang)

@@ -14,7 +14,7 @@ end
 function Spelling:_swap_dictionary()
     local project = IDE:project()
     local win = Window.current()
-    local buf = Buffer.current()
+    local buf = Buffer.get(vim.api.nvim_get_current_buf())
     local current_file = buf:option('spellfile')
     if type(current_file) == 'string' then
         current_file = current_file ~= '' and current_file or nil
@@ -45,7 +45,7 @@ end
 
 function Spelling:_mark_word(good, global)
     local word = IDE.ui:word_under_cursor()
-    local buf = Buffer.current()
+    local buf = Buffer.get(vim.api.nvim_get_current_buf())
     if global then
         local current = buf:option('spellfile')
         buf:set_option('spellfile', '')
