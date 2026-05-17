@@ -3,6 +3,7 @@
 -- in a navigable floating panel. Jump to any symbol with Enter.
 
 local Extension = require 'ide.Extension'
+local Timer = require 'ide.Timer'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local hooks = require 'ide.toolkit.hooks'
@@ -234,7 +235,7 @@ function Outline:show()
             local sym = symbols[s.selected or 1]
             if sym and sym.lnum > 0 then
                 self:hide()
-                vim.schedule(function()
+                Timer.defer(function()
                     if source_buf:is_valid() then
                         local win = Window.current()
                         win:set_buffer(source_buf)

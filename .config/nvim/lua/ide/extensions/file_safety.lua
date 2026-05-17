@@ -1,6 +1,7 @@
 -- File safety extension: view persistence, temp file handling, auto-mkdir, deleted file cleanup.
 
 local Extension = require 'ide.Extension'
+local Timer = require 'ide.Timer'
 local Buffer = require 'ide.Buffer'
 
 local FileSafety = Class('FileSafety', Extension)
@@ -144,7 +145,7 @@ function FileSafety:on_register(ctx)
         if head and head:find('\0') then
             buf:set_option('modifiable', false)
             buf:set_option('readonly', true)
-            vim.schedule(function()
+            Timer.defer(function()
                 IDE.ui:warn(string.format('Binary file detected: %s (read-only)', buf:name() or path))
             end)
         end

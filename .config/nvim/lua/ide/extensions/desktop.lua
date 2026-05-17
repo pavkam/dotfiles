@@ -237,9 +237,9 @@ function Desktop:on_register(ctx)
     end)
 
     -- Check after other extensions finish loading
-    vim.defer_fn(function() check() end, 500)
+    Timer.delay(500, function() check() end)
     -- Re-check after the frame is created (handles race with window_chrome)
-    vim.defer_fn(function() check() end, 1500)
+    Timer.delay(1500, function() check() end)
 
     ctx:hook({ 'BufAdd', 'BufDelete', 'BufWipeout', 'VimEnter' }, function()
         check()

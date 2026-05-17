@@ -5,6 +5,7 @@
 -- look: deep blue menu bar, cyan dropdowns, gray dialogs, yellow hotkeys.
 
 local Extension = require 'ide.Extension'
+local Timer = require 'ide.Timer'
 
 local TurboVisionTheme = Class('TurboVisionTheme', Extension)
 
@@ -277,11 +278,11 @@ function TurboVisionTheme:on_register(ctx)
     -- highlight groups on ColorScheme, so we must override again)
     ctx:hook('ColorScheme', function()
         -- Use a short defer so the base theme finishes applying first
-        vim.defer_fn(function()
+        Timer.delay(10, function()
             if self:is_enabled() then
                 self:_apply_highlights(self._ctx)
             end
-        end, 10)
+        end)
     end, { desc = 'TurboVisionTheme: re-apply after colorscheme change' })
 
     ctx:action('view.turboVision', 'Toggle TurboVision palette', function()

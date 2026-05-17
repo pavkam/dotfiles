@@ -4,6 +4,7 @@
 -- smart sorting, comment suppression, and source-aware icons.
 
 local Extension = require 'ide.Extension'
+local Timer = require 'ide.Timer'
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 
@@ -581,7 +582,7 @@ function Completion:on_register(ctx)
             local path_prefix = _extract_path_prefix(line_to_cursor)
             if path_prefix then
                 vim.bo.completefunc = 'v:lua.IDE_completefunc'
-                vim.schedule(function()
+                Timer.defer(function()
                     if vim.fn.mode() == 'i' and not keys:popup_visible() then
                         keys:feed(keys:termcodes('<C-x><C-u>'), 'n')
                     end

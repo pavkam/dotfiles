@@ -96,7 +96,7 @@ function WindowChrome:_ensure_frame()
         -- No listed buffers remain — show desktop
         local desktop = IDE and IDE:extension('Desktop')
         if desktop and desktop.show_desktop then
-            vim.schedule(function() desktop:show_desktop() end)
+            Timer.defer(function() desktop:show_desktop() end)
         end
     end
 
@@ -242,7 +242,7 @@ function WindowChrome:close_current()
     if close_buf and close_buf:is_modified() then
         self._frame:close()
         self._frame = nil
-        vim.schedule(function()
+        Timer.defer(function()
             vim.cmd('confirm bdelete ' .. buf_id)
             self:_ensure_frame()
         end)
@@ -251,7 +251,7 @@ function WindowChrome:close_current()
 
     self._frame:close()
     self._frame = nil
-    vim.schedule(function()
+    Timer.defer(function()
         pcall(vim.cmd, 'bdelete ' .. buf_id)
         self:_ensure_frame()
     end)
@@ -345,8 +345,8 @@ function WindowChrome:on_register(ctx)
 
     -- Create the frame after a short delay (let other extensions finish)
     local chrome = self
-    vim.schedule(function()
-        vim.schedule(function()
+    Timer.defer(function()
+        Timer.defer(function()
             chrome:_ensure_frame()
         end)
     end)
@@ -361,7 +361,7 @@ function WindowChrome:on_register(ctx)
     end, { desc = 'WindowChrome: frame buffer' })
 
     ctx:hook('BufDelete', function(ev)
-        vim.schedule(function()
+        Timer.defer(function()
             if not chrome._frame or not chrome._frame:is_valid() then return end
             local frame_buf = chrome._frame:buffer_id()
             if frame_buf == ev.buf or not Buffer.is_valid(frame_buf) then
@@ -419,7 +419,7 @@ function WindowChrome:on_register(ctx)
         -- Re-ensure tabline and statusline are visible after resize
         IDE.config:set_option('showtabline', 2)
         IDE.config:set_option('laststatus', 3)
-        vim.schedule(function()
+        Timer.defer(function()
             if chrome._splitter and chrome._splitter:count() > 1 then
                 local _area = Window.content_area(); chrome._splitter:layout(_area.row, _area.col, _area.width, _area.height)
             elseif chrome._frame and chrome._frame:is_valid() then

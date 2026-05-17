@@ -2,6 +2,7 @@
 -- Replaces legacy lua/status-column.lua.
 
 local Extension = require 'ide.Extension'
+local Timer = require 'ide.Timer'
 local Window = require 'ide.Window'
 local Buffer = require 'ide.Buffer'
 local Dispatch = require 'ide.Dispatch'
@@ -110,7 +111,7 @@ function StatusColumn:on_register(ctx)
                 return s.name and s.name:match('^GitSign') ~= nil or false
             end)
             if has_git then
-                vim.schedule(function()
+                Timer.defer(function()
                     pcall(function() win:set_cursor(Position(pos.line, 1)) end)
                     IDE.git:preview_hunk()
                 end)
@@ -128,7 +129,7 @@ function StatusColumn:on_register(ctx)
 
         if clicked_sign then
             if clicked_sign.name:match('^DiagnosticSign') then
-                vim.schedule(function()
+                Timer.defer(function()
                     win:invoke_on_line(vim.diagnostic.open_float, pos.line)
                 end)
                 return
