@@ -68,6 +68,7 @@ end
 
 --- Build the title as a single string with ═ padding to position
 --- [■] flush-left and [↕] flush-right within the border line.
+--- Includes treesitter breadcrumb context after the filename.
 ---@return table[]
 function FramedWindow:_build_title()
     local buf = Buffer.get(self._buf_id)
@@ -86,20 +87,68 @@ function FramedWindow:_build_title()
         end
     end
 
+    -- Treesitter breadcrumb (scope chain)
+    local breadcrumb = ''
+    if buf:is_valid() and buf:is_normal() then
+        local ok, crumb = pcall(function() return buf:ast():breadcrumb() end)
+        if ok and crumb and crumb ~= '' then
+            breadcrumb = crumb
+        end
+    end
+
     local center = string.format(' [%d] %s%s%s ', self._number, icon, name, modified)
     local center_w = vim.api.nvim_strwidth(center)
     local close_w = 3  -- [■]
     local max_w = 3    -- [↕]
     local available = self._width - close_w - max_w
+
+    -- Reserve space for breadcrumb if present
+    local crumb_display = ''
+    local crumb_w = 0
+    if breadcrumb ~= '' then
+        crumb_display = ' › ' .. breadcrumb .. ' '
+        crumb_w = vim.api.nvim_strwidth(crumb_display)
+        -- Truncate breadcrumb if title + breadcrumb exceed available width
+        local total_content = center_w + crumb_w
+        if total_content > available - 4 then
+            local max_crumb = available - center_w - 8  -- leave room for ═ padding
+            if max_crumb > 6 then
+                -- Truncate from the left, keeping the most specific (rightmost) scope
+                while vim.api.nvim_strwidth(breadcrumb) > max_crumb - 2 and #breadcrumb > 1 do
+                    breadcrumb = breadcrumb:sub(vim.fn.byteidx(breadcrumb, 1) + 1)
+                end
+                breadcrumb = '…' .. breadcrumb
+                crumb_display = ' › ' .. breadcrumb .. ' '
+                crumb_w = vim.api.nvim_strwidth(crumb_display)
+            else
+                -- Not enough room for breadcrumb at all
+                crumb_display = ''
+                crumb_w = 0
+            end
+        end
+    end
+
     -- Truncate center text if it exceeds available width
-    if center_w > available - 2 then
-        local trunc_w = math.max(10, available - 4)
+    if center_w > available - crumb_w - 4 then
+        local trunc_w = math.max(10, available - crumb_w - 6)
         center = string.format(' [%d] %s%s… ', self._number, icon, name:sub(1, trunc_w))
         center_w = vim.api.nvim_strwidth(center)
     end
-    local total_border = available - center_w
+
+    local total_border = available - center_w - crumb_w
     local left_pad = math.max(1, math.floor(total_border / 2))
     local right_pad = math.max(1, total_border - left_pad)
+
+    if crumb_display ~= '' then
+        return {
+            { '[■]', 'IDEWinButton' },
+            { string.rep('═', left_pad), 'IDEWinBorder' },
+            { center, 'IDEWinTitle' },
+            { string.rep('═', math.max(1, right_pad)), 'IDEWinBorder' },
+            { crumb_display, 'IDEWinbarScope' },
+            { '[↕]', 'IDEWinButton' },
+        }
+    end
 
     return {
         { '[■]', 'IDEWinButton' },
@@ -121,30 +170,6 @@ function FramedWindow:_build_footer()
     local col = cursor[2] + 1
     local pos = string.format(' %d:%d ', line, col)
 
-    -- Breadcrumb from treesitter scope chain
-    local scope = ''
-    local buf = Buffer.get(self._buf_id)
-    if buf:is_valid() and buf:is_normal() then
-        local ok, crumb = pcall(function() return buf:ast():breadcrumb() end)
-        if ok and crumb and crumb ~= '' then
-            local max_w = self._width - vim.api.nvim_strwidth(pos) - 4
-            if vim.api.nvim_strwidth(crumb) > max_w then
-                -- Truncate from the left, keeping the rightmost (most specific) part
-                while vim.api.nvim_strwidth(crumb) > max_w - 1 and #crumb > 1 do
-                    crumb = crumb:sub(vim.fn.byteidx(crumb, 1) + 1)
-                end
-                crumb = '…' .. crumb
-            end
-            scope = ' ' .. crumb .. ' '
-        end
-    end
-
-    if scope ~= '' then
-        return {
-            { scope, 'IDEWinbarScope' },
-            { pos, 'IDEWinPos' },
-        }
-    end
     return { { pos, 'IDEWinPos' } }
 end
 
