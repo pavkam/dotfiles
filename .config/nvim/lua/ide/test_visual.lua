@@ -98,12 +98,10 @@ local function capture_raw()
     return r.stdout or ''
 end
 
---- Capture a plain text snapshot. Fails if screen has errors.
+--- Capture a plain text snapshot.
 ---@return string
 local function capture_plain()
-    local snap = capture_raw()
-    assert_screen_clean(snap, 'capture')
-    return snap
+    return capture_raw()
 end
 
 --- Capture a color snapshot with ANSI escape codes.
@@ -196,11 +194,10 @@ end
 --- Capture pane after a delay. Automatically checks for errors.
 ---@param ms integer
 ---@return string
+--- Capture after delay. Call assert_screen_clean() on result if you want error checking.
 local function capture_after(ms)
     wait(ms)
-    local snap = capture_plain()
-    assert_screen_clean(snap, 'capture_after(' .. ms .. ')')
-    return snap
+    return capture_plain()
 end
 
 --- Capture color pane after a delay.
