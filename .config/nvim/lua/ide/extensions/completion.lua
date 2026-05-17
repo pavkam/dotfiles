@@ -39,6 +39,23 @@ local _source_icons = {
 }
 
 -- ═══════════════════════════════════════════════════════════════════
+-- Popup menu query helpers (concentrate raw vim.fn calls)
+-- ═══════════════════════════════════════════════════════════════════
+
+--- Get the position and dimensions of the completion popup menu.
+---@return table # pum_getpos() result (row, col, width, height, etc.)
+local function _popup_position()
+    return vim.fn.pum_getpos()
+end
+
+--- Get the window ID of the completion preview popup (documentation).
+---@return integer|nil # window ID, or nil if no preview window
+local function _preview_window_id()
+    local info = vim.fn.complete_info({ 'preview_winid' })
+    return info and info.preview_winid or nil
+end
+
+-- ═══════════════════════════════════════════════════════════════════
 -- Buffer word collection: collects unique words from listed buffers
 -- ═══════════════════════════════════════════════════════════════════
 
@@ -322,7 +339,7 @@ local function _show_source_doc(self, item)
     self._doc_buf:set_option('bufhidden', 'wipe')
 
     -- Position relative to the popup menu
-    local pum = vim.fn.pum_getpos()
+    local pum = _popup_position()
     if not pum or vim.tbl_isempty(pum) then return end
 
     local width = 40
@@ -510,7 +527,7 @@ function Completion:on_register(ctx)
         end
 
         -- Fallback: trigger buffer + path completion via completefunc
-        vim.bo.completefunc = 'v:lua.IDE_completefunc'
+        buf:set_option('completefunc', 'v:lua.IDE_completefunc')
         return keys:termcodes('<C-x><C-u>')
     end, { desc = 'Trigger completion', expr = true })
 
@@ -535,9 +552,9 @@ function Completion:on_register(ctx)
     -- ── Scroll docs in popup with C-b/C-f ──
     ctx:keymap('i', '<C-b>', function()
         if keys:popup_visible() then
-            local info = vim.fn.complete_info({ 'preview_winid' })
-            if info.preview_winid and info.preview_winid > 0 then
-                local pwin = Window.get(info.preview_winid)
+            local winid = _preview_window_id()
+            if winid and winid > 0 then
+                local pwin = Window.get(winid)
                 if pwin and pwin:is_valid() then
                     pwin:exec_normal('4k')
                 end
@@ -549,9 +566,9 @@ function Completion:on_register(ctx)
 
     ctx:keymap('i', '<C-f>', function()
         if keys:popup_visible() then
-            local info = vim.fn.complete_info({ 'preview_winid' })
-            if info.preview_winid and info.preview_winid > 0 then
-                local pwin = Window.get(info.preview_winid)
+            local winid = _preview_window_id()
+            if winid and winid > 0 then
+                local pwin = Window.get(winid)
                 if pwin and pwin:is_valid() then
                     pwin:exec_normal('4j')
                 end
@@ -581,7 +598,7 @@ function Completion:on_register(ctx)
         if line_to_cursor:match('[/]$') then
             local path_prefix = _extract_path_prefix(line_to_cursor)
             if path_prefix then
-                vim.bo.completefunc = 'v:lua.IDE_completefunc'
+                buf:set_option('completefunc', 'v:lua.IDE_completefunc')
                 Timer.defer(function()
                     if vim.fn.mode() == 'i' and not keys:popup_visible() then
                         keys:feed(keys:termcodes('<C-x><C-u>'), 'n')
@@ -600,7 +617,7 @@ function Completion:on_register(ctx)
     end)
 
     ctx:action('editor.completion.buffer', 'Trigger buffer completion', function()
-        vim.bo.completefunc = 'v:lua.IDE_completefunc'
+        Buffer.current():set_option('completefunc', 'v:lua.IDE_completefunc')
         keys:feed(keys:termcodes('<C-x><C-u>'), 'n')
     end)
 end
