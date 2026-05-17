@@ -3,6 +3,7 @@
 -- Creates a prompt buffer and tracks keystrokes via on_lines callback.
 
 local Buffer = require 'ide.Buffer'
+local Timer = require 'ide.Timer'
 
 local InputField = Class('InputField')
 
@@ -43,7 +44,7 @@ function InputField:create_buffer()
 
     -- Set initial text
     if self._initial ~= '' then
-        vim.schedule(function()
+        Timer.defer(function()
             if vim.api.nvim_buf_is_valid(buf) then
                 vim.api.nvim_buf_set_text(buf, 0, #self._prompt, 0, #self._prompt, { self._initial })
             end
@@ -55,7 +56,7 @@ function InputField:create_buffer()
         local field = self
         vim.api.nvim_buf_attach(buf, false, {
             on_lines = function()
-                vim.schedule(function()
+                Timer.defer(function()
                     if not vim.api.nvim_buf_is_valid(buf) then return end
                     local text = field:get_text()
                     if field._on_change then field._on_change(text) end

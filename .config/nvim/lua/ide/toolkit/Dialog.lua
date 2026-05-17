@@ -7,6 +7,7 @@ local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
 local Mouse = require 'ide.Mouse'
+local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 
@@ -134,7 +135,7 @@ function Dialog:show()
     end)
     if not ok then
         pcall(function() self:close() end)
-        vim.schedule(function()
+        Timer.defer(function()
             vim.notify('[IDE] Dialog error: ' .. tostring(err), vim.log.levels.ERROR)
         end)
     end
@@ -197,7 +198,7 @@ local function DialogView(props)
             buffer = bufnr,
             once = true,
             callback = function()
-                vim.schedule(function()
+                Timer.defer(function()
                     if dlg._mounted then dlg:close() end
                 end)
             end,
@@ -453,7 +454,7 @@ function Dialog:close()
     self._buf = nil
 
     if self._on_close then
-        vim.schedule(self._on_close)
+        Timer.defer(self._on_close)
     end
 end
 

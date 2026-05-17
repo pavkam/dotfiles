@@ -3,6 +3,7 @@
 
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Timer = require 'ide.Timer'
 
 local Tooltip = Class('Tooltip')
 
@@ -59,7 +60,7 @@ function Tooltip:show()
     local dismiss_id = vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'InsertEnter', 'BufLeave' }, {
         once = true,
         callback = function()
-            vim.schedule(function() tt:close() end)
+            Timer.defer(function() tt:close() end)
         end,
     })
     self._dismiss_autocmd = dismiss_id

@@ -3,6 +3,7 @@
 -- Uses Panel base class and a FileTreeView function component with hooks.
 
 local Panel = require 'ide.toolkit.Panel'
+local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 local Mouse = require 'ide.Mouse'
@@ -422,9 +423,9 @@ function FileTree:_activate()
         local path = node.path
         self:hide()
         if self._on_select then
-            vim.schedule(function() self._on_select(path) end)
+            Timer.defer(function() self._on_select(path) end)
         else
-            vim.schedule(function()
+            Timer.defer(function()
                 require('ide.Buffer').open(path)
             end)
         end

@@ -3,6 +3,7 @@
 
 local SearchableList = require 'ide.toolkit.SearchableList'
 local Buffer = require 'ide.Buffer'
+local Timer = require 'ide.Timer'
 
 local FilePicker = Class('FilePicker', SearchableList)
 
@@ -119,7 +120,7 @@ function FilePicker:on_submit(item)
     local path = self._cwd .. '/' .. item
     local cb = self._ext_on_select
     -- Don't double-close (SearchableList:_submit already calls close)
-    vim.schedule(function()
+    Timer.defer(function()
         if cb then
             cb(path)
         else

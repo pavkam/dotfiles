@@ -35,8 +35,7 @@ end
 function GrepPicker:on_query_change(query)
     -- Debounced: schedule rg after 150ms pause
     if self._search_timer then
-        pcall(self._search_timer.stop, self._search_timer)
-        pcall(self._search_timer.close, self._search_timer)
+        self._search_timer:stop()
     end
     if query == '' then
         self._results = {}
@@ -44,11 +43,10 @@ function GrepPicker:on_query_change(query)
         self._scroll = 0
         return
     end
-    self._search_timer = vim.uv.new_timer()
-    self._search_timer:start(150, 0, vim.schedule_wrap(function()
+    self._search_timer = Timer.delay(150, function()
         self._search_timer = nil
         self:_search()
-    end))
+    end)
 end
 
 function GrepPicker:_search()
@@ -95,7 +93,7 @@ end
 
 function GrepPicker:on_submit(item)
     self:close()
-    vim.schedule(function()
+    Timer.defer(function()
         Buffer.open(item.path)
         local Position = require 'ide.Position'
         local Window = require 'ide.Window'
@@ -114,8 +112,7 @@ function GrepPicker:close()
         self._search_handle = nil
     end
     if self._search_timer then
-        pcall(self._search_timer.stop, self._search_timer)
-        pcall(self._search_timer.close, self._search_timer)
+        self._search_timer:stop()
         self._search_timer = nil
     end
     SearchableList.close(self)

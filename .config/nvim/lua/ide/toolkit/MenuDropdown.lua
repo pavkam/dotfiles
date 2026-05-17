@@ -8,6 +8,7 @@ local Window = require 'ide.Window'
 local Position = require 'ide.Position'
 local Shadow = require 'ide.toolkit.Shadow'
 local Mouse = require 'ide.Mouse'
+local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
 local CC = require 'ide.toolkit.component'
 
@@ -91,7 +92,7 @@ local function MenuView(props)
             if item.submenu then return end
             local action = item.action
             if on_close then on_close() end
-            if action then vim.schedule(action) end
+            if action then Timer.defer(action) end
         end
     end, { action_map, on_close })
 
@@ -152,7 +153,7 @@ local function MenuView(props)
                 end
             elseif mpos and mpos.screenrow == 1 and IDE and IDE.menu_bar then
                 if on_close then on_close() end
-                vim.schedule(function()
+                Timer.defer(function()
                     local key = vim.api.nvim_replace_termcodes('<LeftMouse>', true, true, true)
                     vim.api.nvim_feedkeys(key, 'ni', false)
                 end)
@@ -171,7 +172,7 @@ local function MenuView(props)
             buffer = bufnr,
             once = true,
             callback = function()
-                vim.schedule(function()
+                Timer.defer(function()
                     if win_obj and win_obj:is_valid() then
                         local cur = vim.api.nvim_get_current_win()
                         if cur ~= winid then
@@ -358,7 +359,7 @@ function MenuDropdown:close()
     self._buf = nil
     self._mounted = false
     if self._on_close then
-        vim.schedule(self._on_close)
+        Timer.defer(self._on_close)
     end
 end
 

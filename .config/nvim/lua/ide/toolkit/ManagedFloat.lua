@@ -4,6 +4,7 @@
 
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
+local Timer = require 'ide.Timer'
 
 local ManagedFloat = Class('ManagedFloat')
 
@@ -130,7 +131,7 @@ function ManagedFloat:mount()
             buffer = self._buf:id(),
             once = true,
             callback = function()
-                vim.schedule(function()
+                Timer.defer(function()
                     if mf._mounted and vim.api.nvim_get_current_win() ~= winid then
                         mf:unmount()
                     end
@@ -169,7 +170,7 @@ function ManagedFloat:show()
             buffer = self._buf:id(),
             once = true,
             callback = function()
-                vim.schedule(function()
+                Timer.defer(function()
                     if mf._mounted and vim.api.nvim_get_current_win() ~= winid then
                         mf:unmount()
                     end

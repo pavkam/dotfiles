@@ -8,6 +8,7 @@
 
 local Dialog = require 'ide.toolkit.Dialog'
 local Button = require 'ide.toolkit.Button'
+local Timer = require 'ide.Timer'
 
 local MessageBox = Class('MessageBox')
 
@@ -76,7 +77,7 @@ function MessageBox:show()
             style = b.style or 'default',
             action = function()
                 dlg:close()
-                if b.action then vim.schedule(b.action) end
+                if b.action then Timer.defer(b.action) end
             end,
         }), #lines + 3, col)
         local display = b.label:gsub('&', '')

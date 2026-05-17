@@ -10,6 +10,7 @@ local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
 local Mouse = require 'ide.Mouse'
+local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 
@@ -34,21 +35,21 @@ local function PanelView(props)
 
         -- Defer autocmd registration to avoid immediate trigger
         local autocmd_id = nil
-        local timer = vim.defer_fn(function()
+        local timer = Timer.delay(100, function()
             if not panel._mounted then return end
             if not vim.api.nvim_buf_is_valid(bufnr) then return end
             autocmd_id = vim.api.nvim_create_autocmd('WinLeave', {
                 buffer = bufnr,
                 once = true,
                 callback = function()
-                    vim.schedule(function()
+                    Timer.defer(function()
                         if not panel._mounted then return end
                         local cur = vim.api.nvim_get_current_win()
                         if cur ~= winid then panel:hide() end
                     end)
                 end,
             })
-        end, 100)
+        end)
 
         -- Cleanup: cancel timer and remove autocmd if still pending
         return function()

@@ -10,6 +10,7 @@
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
+local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 
@@ -76,7 +77,7 @@ end
 ---@param item table
 function SearchableList:on_submit(item)
     if self._on_select then
-        vim.schedule(function() self._on_select(item) end)
+        Timer.defer(function() self._on_select(item) end)
     end
 end
 
@@ -219,7 +220,7 @@ function SearchableList:show()
     vim.api.nvim_create_autocmd('WinLeave', {
         buffer = self._buf:id(),
         callback = function()
-            vim.defer_fn(function()
+            Timer.delay(100, function()
                 if not sl._mounted then return end
                 if not sl._win or not sl._win:is_valid() then return end
                 local cur = vim.api.nvim_get_current_win()
@@ -230,7 +231,7 @@ function SearchableList:show()
                     return
                 end
                 sl:close()
-            end, 100)
+            end)
         end,
     })
 end

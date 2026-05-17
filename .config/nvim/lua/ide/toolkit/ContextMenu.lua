@@ -5,6 +5,7 @@
 local Buffer = require 'ide.Buffer'
 local Window = require 'ide.Window'
 local Shadow = require 'ide.toolkit.Shadow'
+local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 local Mouse = require 'ide.Mouse'
@@ -143,7 +144,7 @@ function ContextMenu:show()
         local s = state()
         local action = menu._action_map[s.selected]
         menu:close()
-        if action then vim.schedule(action) end
+        if action then Timer.defer(action) end
     end
 
     local function move_to(target)

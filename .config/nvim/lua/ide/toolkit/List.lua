@@ -3,6 +3,7 @@
 -- Uses a reactive function component for content rendering.
 
 local Panel = require 'ide.toolkit.Panel'
+local Timer = require 'ide.Timer'
 local hooks = require 'ide.toolkit.hooks'
 local C = require 'ide.toolkit.component'
 
@@ -143,7 +144,7 @@ function List:_on_mount()
         local item = self._items[s.selected or 1]
         if item and list._on_select then
             list:hide()
-            vim.schedule(function()
+            Timer.defer(function()
                 list._on_select(item, s.selected or 1)
             end)
         end
