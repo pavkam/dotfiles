@@ -607,6 +607,91 @@ function M.useDiagnosticsChanged(fn)
     end)
 end
 
+--- useBufferList: fires callbacks when buffers are opened, closed, or saved.
+--- All three callbacks are optional. Callbacks receive the IDE Buffer object.
+---@param opts { on_open?: fun(buf: table), on_close?: fun(buf: table), on_change?: fun(buf: table) }
+function M.useBufferList(opts)
+    opts = opts or {}
+    local Buffer = require 'ide.Buffer'
+    if opts.on_open then
+        _autocmd({ 'User' }, function(ev)
+            local buf = ev.data and Buffer.get(ev.data.buf)
+            if buf then opts.on_open(buf) end
+        end, { pattern = 'IDEBufferOpened' })
+    end
+    if opts.on_close then
+        _autocmd({ 'User' }, function(ev)
+            -- Buffer may already be invalid on close; pass the last known object if any
+            local buf = ev.data and Buffer.get(ev.data.buf)
+            opts.on_close(buf or ev.data)
+        end, { pattern = 'IDEBufferClosed' })
+    end
+    if opts.on_change then
+        _autocmd({ 'User' }, function(ev)
+            local buf = ev.data and Buffer.get(ev.data.buf)
+            if buf then opts.on_change(buf) end
+        end, { pattern = 'IDEBufferChanged' })
+    end
+end
+
+--- useWindowEnter: fires when any window becomes active (WinEnter via IDEWindowEnter signal).
+--- Callback receives the window ID.
+---@param fn fun(win_id: integer)
+function M.useWindowEnter(fn)
+    _autocmd({ 'User' }, function(ev)
+        if ev.data and ev.data.win then fn(ev.data.win) end
+    end, { pattern = 'IDEWindowEnter' })
+end
+
+--- useSession: fires when the IDE session is saved or restored.
+---@param on_save fun(name: string)|nil
+---@param on_restore fun(name: string, buf_count: integer)|nil
+function M.useSession(on_save, on_restore)
+    if on_save then
+        _autocmd({ 'User' }, function(ev)
+            if ev.data then on_save(ev.data.name or '') end
+        end, { pattern = 'IDESessionSaved' })
+    end
+    if on_restore then
+        _autocmd({ 'User' }, function(ev)
+            if ev.data then on_restore(ev.data.name or '', ev.data.buf_count or 0) end
+        end, { pattern = 'IDESessionRestored' })
+    end
+end
+
+--- useFormatComplete: fires after a formatter finishes running on a buffer.
+--- Callback receives the IDE Buffer.
+---@param fn fun(buf: table)
+function M.useFormatComplete(fn)
+    local Buffer = require 'ide.Buffer'
+    _autocmd({ 'User' }, function(ev)
+        local buf = ev.data and Buffer.get(ev.data.buf)
+        if buf then fn(buf) end
+    end, { pattern = 'IDEFormatComplete' })
+end
+
+--- useLintResults: fires after linting completes for a buffer.
+--- Callback receives the IDE Buffer with fresh diagnostics already applied.
+---@param fn fun(buf: table)
+function M.useLintResults(fn)
+    local Buffer = require 'ide.Buffer'
+    _autocmd({ 'User' }, function(ev)
+        local buf = ev.data and Buffer.get(ev.data.buf)
+        if buf then fn(buf) end
+    end, { pattern = 'IDELintComplete' })
+end
+
+--- useGitChanged: fires after git diff signs update for a buffer.
+--- Callback receives the IDE Buffer with fresh hunk data.
+---@param fn fun(buf: table)
+function M.useGitChanged(fn)
+    local Buffer = require 'ide.Buffer'
+    _autocmd({ 'User' }, function(ev)
+        local buf = ev.data and Buffer.get(ev.data.buf)
+        if buf then fn(buf) end
+    end, { pattern = 'IDEGitChanged' })
+end
+
 --- useMacroRecording: fires when the user starts or stops recording a macro.
 --- on_start receives the register name; on_stop receives no arguments.
 ---@param on_start fun(register: string)|nil

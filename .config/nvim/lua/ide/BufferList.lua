@@ -178,6 +178,8 @@ function BufferList:_wire_events()
             local buf = self:get(args.buf)
             if buf then
                 self:emit('open', buf)
+                pcall(vim.api.nvim_exec_autocmds, 'User',
+                    { pattern = 'IDEBufferOpened', data = { buf = args.buf }, modeline = false })
             end
         end,
     })
@@ -187,6 +189,8 @@ function BufferList:_wire_events()
             local buf = self._cache[args.buf]
             if buf then
                 self:emit('close', buf)
+                pcall(vim.api.nvim_exec_autocmds, 'User',
+                    { pattern = 'IDEBufferClosed', data = { buf = args.buf }, modeline = false })
                 self._cache[args.buf] = nil
             end
             Buffer._evict(args.buf)
@@ -199,6 +203,8 @@ function BufferList:_wire_events()
             if buf then
                 buf:emit('save')
                 self:emit('change', buf)
+                pcall(vim.api.nvim_exec_autocmds, 'User',
+                    { pattern = 'IDEBufferChanged', data = { buf = args.buf }, modeline = false })
             end
         end,
     })

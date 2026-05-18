@@ -73,8 +73,11 @@ function WindowList:_wire_events()
     vim.api.nvim_create_autocmd('WinEnter', {
         callback = function()
             local win = self:current()
+            local win_id = win and win:id()
             win:emit('enter')
             self:emit('enter', win)
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDEWindowEnter', data = { win = win_id }, modeline = false })
         end,
     })
 
@@ -85,6 +88,8 @@ function WindowList:_wire_events()
             if win then
                 win:emit('leave')
                 self:emit('leave', win)
+                pcall(vim.api.nvim_exec_autocmds, 'User',
+                    { pattern = 'IDEWindowLeave', data = { win = win_id }, modeline = false })
             end
         end,
     })
@@ -92,7 +97,10 @@ function WindowList:_wire_events()
     vim.api.nvim_create_autocmd('WinNew', {
         callback = function()
             local win = self:current()
+            local win_id = win and win:id()
             self:emit('open', win)
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDEWindowOpened', data = { win = win_id }, modeline = false })
         end,
     })
 
@@ -105,6 +113,8 @@ function WindowList:_wire_events()
                 local win = self._cache[win_id]
                 if win then
                     self:emit('close', win)
+                    pcall(vim.api.nvim_exec_autocmds, 'User',
+                        { pattern = 'IDEWindowClosed', data = { win = win_id }, modeline = false })
                     self._cache[win_id] = nil
                 end
             end

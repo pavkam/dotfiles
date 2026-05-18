@@ -174,6 +174,8 @@ function SessionManager:save(name)
     end
 
     self:emit('save', name)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDESessionSaved', data = { name = name }, modeline = false })
 end
 
 --- Restore a saved session (vim session + shada + config + quickfix + cursors).
@@ -221,6 +223,8 @@ function SessionManager:restore(name)
 
     pcall(function() IDE.ui:redraw() end)
     self:emit('restore', name, buf_count)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDESessionRestored', data = { name = name, buf_count = buf_count }, modeline = false })
     return buf_count
 end
 
