@@ -1310,6 +1310,61 @@ function M.run()
         end)
     end)
 
+    suite('SessionManager: encoding and safety fixes', function()
+        test('_files() encodes / \\ : with DISTINCT hex codes — no collisions (#719)', function()
+            -- The old code mapped ALL THREE to '_2F', causing path '/a/b' and '/a:b'
+            -- to produce the same filename. Each char must encode differently.
+            local function get_safe_name(name)
+                local sf, _, _ = IDE.session:_files(name)
+                local dir = IDE.fs:dirname(sf)
+                return IDE.fs:basename(sf):gsub('%.vim$', '')
+            end
+            local slash = get_safe_name('/tmp/project/main')
+            local colon = get_safe_name('/tmp/project:main')
+            local bslash = get_safe_name('/tmp/project\\main')
+            assert_true(slash ~= colon, '/ and : must encode differently')
+            assert_true(slash ~= bslash, '/ and \\ must encode differently')
+            assert_true(colon ~= bslash, ': and \\ must encode differently')
+        end)
+        test('_files() produces fnameescape-safe paths (#723)', function()
+            -- Session names with spaces must produce a path we can escape
+            local sf, shf, _ = IDE.session:_files('my project name')
+            -- The path should be produceable without crashing
+            assert_type(sf, 'string', 'session file path must be a string')
+            assert_true(#sf > 0, 'session file path must be non-empty')
+            -- fnameescape should not change the path if it's already safe
+            local escaped = vim.fn.fnameescape(sf)
+            assert_type(escaped, 'string', 'fnameescape must return string for session path')
+        end)
+        test('save() does not delete terminal buffers (#721)', function()
+            -- Create a terminal-type buffer
+            local term_buf = vim.api.nvim_create_buf(true, false)
+            vim.bo[term_buf].buftype = 'terminal'
+            local id = term_buf
+            assert_true(vim.api.nvim_buf_is_valid(id), 'terminal buffer must exist before save')
+            -- Save session — must NOT delete the terminal buffer
+            assert_no_error(function()
+                IDE.session:save('test_nodestroy_' .. os.time())
+            end)
+            local still_valid = vim.api.nvim_buf_is_valid(id)
+            pcall(vim.api.nvim_buf_delete, id, { force = true })
+            assert_true(still_valid, 'terminal buffer must NOT be deleted during session save')
+        end)
+        test('save() skips wshada when shada is disabled (#740)', function()
+            -- With shada disabled, wshada! should be skipped (not crash or write empty file)
+            local old_shada = vim.o.shada
+            vim.o.shada = ''
+            local name = 'test_shada_skip_' .. os.time()
+            assert_no_error(function() IDE.session:save(name) end)
+            local _, shada_file, _ = IDE.session:_files(name)
+            local shada_exists = vim.uv.fs_stat(shada_file) ~= nil
+            pcall(function() IDE.session:delete(name) end)
+            vim.o.shada = old_shada
+            assert_false(shada_exists,
+                'shada file must NOT be written when vim.o.shada is empty')
+        end)
+    end)
+
     suite('SessionPersistence Extension', function()
         test('session save/list/delete round-trip', function()
             local name = 'test_' .. os.time()

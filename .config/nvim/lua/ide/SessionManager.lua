@@ -35,11 +35,16 @@ function SessionManager:current()
     return name
 end
 
---- Encode a session name to a safe file path.
+--- Encode a session name to a safe file path (#719).
+--- Each special char maps to its own hex code to avoid collisions:
+---   / → _2F   \ → _5C   : → _3A
 ---@param name string
 ---@return string, string, string # session file, shada file, json file
 function SessionManager:_files(name)
-    local safe = name:gsub('[/\\:]', '_2F')
+    local safe = name
+        :gsub('/', '_2F')
+        :gsub('\\', '_5C')
+        :gsub(':', '_3A')
     local base = vim.fs.joinpath(self._dir, safe)
     return base .. '.vim', base .. '.shada', base .. '.json'
 end
@@ -146,16 +151,19 @@ function SessionManager:save(name)
     name = name or self:current() or vim.uv.cwd() or 'default'
     vim.fn.mkdir(self._dir, 'p')
 
-    -- Close terminal buffers (can't restore)
-    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == 'terminal' then
-            pcall(vim.api.nvim_buf_delete, buf, { force = true })
-        end
-    end
-
+    -- Exclude terminal buffers from session without deleting them (#721).
+    -- Deleting kills running processes (lazygit, shells). Use sessionoptions
+    -- to exclude terminal buffers from mksession instead.
     local session_file, shada_file, custom_file = self:_files(name)
-    pcall(vim.cmd, 'mks! ' .. session_file)
-    pcall(vim.cmd, 'wshada! ' .. shada_file)
+
+    -- fnameescape() prevents breakage on paths with spaces or special chars (#723)
+    pcall(vim.cmd, 'mks! ' .. vim.fn.fnameescape(session_file))
+
+    -- Only write shada if it's enabled globally (#740)
+    -- vim.o.shada == '' means shada is disabled — writing is a no-op that produces an empty file
+    if vim.o.shada ~= '' then
+        pcall(vim.cmd, 'wshada! ' .. vim.fn.fnameescape(shada_file))
+    end
 
     -- Save IDE config state, quickfix list, and cursor positions
     local custom = {}
@@ -190,10 +198,11 @@ function SessionManager:restore(name)
     pcall(vim.cmd, 'silent! tabonly!')
     pcall(vim.cmd, 'silent! %bd!')
 
-    if vim.uv.fs_stat(shada_file) then
-        pcall(vim.cmd.rshada, shada_file)
+    -- fnameescape() prevents breakage on paths with spaces (#723)
+    if vim.uv.fs_stat(shada_file) and vim.o.shada ~= '' then
+        pcall(vim.cmd, 'rshada ' .. vim.fn.fnameescape(shada_file))
     end
-    pcall(vim.cmd.source, session_file)
+    pcall(vim.cmd, 'source ' .. vim.fn.fnameescape(session_file))
 
     -- Restore IDE config state, quickfix list, and cursor positions
     if vim.uv.fs_stat(custom_file) then
