@@ -18,6 +18,7 @@ function ThemeManager:set_colorscheme(name)
         return
     end
     self:emit('colorscheme', name)
+    require('ide.toolkit.hooks')._signal('theme:changed', name)
 end
 
 --- Get the current colorscheme name.

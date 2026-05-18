@@ -411,10 +411,8 @@ function M.useToggle(name)
     )
     M.useEffect(function()
         if not IDE or not IDE.config then return end
-        local unsub = IDE.config:on('toggle', function(toggle_name, value)
-            if toggle_name == name then
-                setEnabled(value)
-            end
+        local unsub = M._subscribe('config:toggle', function(toggle_name, value)
+            if toggle_name == name then setEnabled(value) end
         end)
         return unsub
     end, { name })
@@ -424,6 +422,27 @@ function M.useToggle(name)
         end
     end, { name })
     return enabled, setter
+end
+
+--- useTheme: fires callback when the colorscheme changes, with the new name.
+--- Fires once immediately with the current colorscheme on mount.
+---@param fn fun(name: string)
+function M.useTheme(fn)
+    M.useEffect(function()
+        if IDE and IDE.theme then fn(IDE.theme:colorscheme()) end
+        local unsub = M._subscribe('theme:changed', fn)
+        return unsub
+    end, {})
+end
+
+--- useConfigChanged: fires callback when any config value changes.
+--- Callback receives (name, value). Use useToggle for toggle-specific changes.
+---@param fn fun(name: string, value: any)
+function M.useConfigChanged(fn)
+    M.useEffect(function()
+        local unsub = M._subscribe('config:changed', fn)
+        return unsub
+    end, {})
 end
 
 --- useBuffer: get the current buffer reactively (updates on BufEnter).
