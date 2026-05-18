@@ -120,28 +120,27 @@ function KeyManager:enable_auto_hints()
     self._auto_hints_enabled = true
     local km = self
 
-    --- Show hints and block for next key, then replay <leader>+key.
-    --- This is how which-key works: getcharstr() captures the next keypress
-    --- so the user sees hints, picks a key, and the full combo executes.
+    --- Show the which-key popup NON-BLOCKING — no getcharstr(), no event loop freeze.
+    --- The popup is purely informational. All <leader>x keymaps still fire normally
+    --- through Vim's own key processing within timeoutlen. The popup auto-dismisses
+    --- via WinLeave when the user navigates away or presses a key.
     ---@param mode string
-    local function leader_which_key(mode)
+    local function show_leader_hints(mode)
         km:show_hints('<leader>', mode)
         vim.cmd('redraw')
-        local ok, char = pcall(vim.fn.getcharstr)
-        km:dismiss_hints()
-        if not ok or not char or char == '' then return end
-        local key_name = vim.fn.keytrans(char)
-        if key_name == '<Esc>' then return end
-        local seq = vim.api.nvim_replace_termcodes('<leader>' .. key_name, true, true, true)
-        vim.api.nvim_feedkeys(seq, 'm', false)
+        -- Auto-dismiss after timeoutlen if no key pressed (popup is advisory only)
+        local Timer = require 'ide.Timer'
+        Timer.delay(vim.o.timeoutlen + 100, function()
+            if km._hint:is_visible() then km:dismiss_hints() end
+        end)
     end
 
-    -- F1 toggles key hints (display-only, no key capture)
+    -- F1 toggles key hints — display-only, no blocking
     vim.keymap.set('n', '<F1>', function()
         if km._hint:is_visible() then
             km:dismiss_hints()
         else
-            leader_which_key('n')
+            show_leader_hints('n')
         end
     end, { desc = 'Toggle key hints', silent = true })
 
@@ -149,18 +148,18 @@ function KeyManager:enable_auto_hints()
         if km._hint:is_visible() then
             km:dismiss_hints()
         else
-            leader_which_key('x')
+            show_leader_hints('x')
         end
     end, { desc = 'Toggle key hints', silent = true })
 
-    -- Space (leader) shows hints after timeoutlen (300ms) and captures next key.
-    -- <leader>f etc. still fire immediately when f is pressed within timeoutlen.
+    -- <leader> shows advisory hints — does NOT block, does NOT capture keys.
+    -- All <leader>x keymaps fire through normal Vim processing.
     vim.keymap.set('n', '<leader>', function()
-        leader_which_key('n')
+        show_leader_hints('n')
     end, { desc = 'Show key hints', silent = true })
 
     vim.keymap.set('x', '<leader>', function()
-        leader_which_key('x')
+        show_leader_hints('x')
     end, { desc = 'Show key hints', silent = true })
 
     -- Register visual mode textobject groups
