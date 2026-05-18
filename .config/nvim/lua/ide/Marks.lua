@@ -63,14 +63,20 @@ end
 
 function Marks:set(mark)
     assert(#mark == 1 and mark:match('^[a-zA-Z]$'), 'mark must be a-z or A-Z')
-    vim.cmd('normal! m' .. mark)
+    -- Use direct API instead of vim.cmd 'normal! m<mark>' (#854)
+    local pos = vim.api.nvim_win_get_cursor(0)
+    vim.api.nvim_buf_set_mark(0, mark, pos[1], pos[2], {})
 end
 
 --- Jump to a mark.
 ---@param mark string
 function Marks:jump(mark)
     assert(#mark == 1 and mark:match('^[a-zA-Z]$'), 'mark must be a-z or A-Z')
-    pcall(vim.cmd, "normal! '" .. mark)
+    -- Use direct API instead of vim.cmd "normal! '<mark>" (#854)
+    local pos = vim.api.nvim_buf_get_mark(0, mark)
+    if pos[1] > 0 then
+        vim.api.nvim_win_set_cursor(0, pos)
+    end
 end
 
 --- Delete a mark.

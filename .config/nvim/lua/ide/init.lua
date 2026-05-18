@@ -396,6 +396,18 @@ function IDE:_wire_events()
     self.lsp:on('detach', function(client, bufnr)
         self:emit('lsp.detach', client, bufnr)
     end)
+
+    -- Fire IDEDiagnosticsChanged whenever any buffer's diagnostics update (#845).
+    -- This covers LSP diagnostics, linters, and any other vim.diagnostic source.
+    vim.api.nvim_create_autocmd('DiagnosticChanged', {
+        callback = function(ev)
+            pcall(vim.api.nvim_exec_autocmds, 'User', {
+                pattern = 'IDEDiagnosticsChanged',
+                data = { buf = ev.buf },
+                modeline = false,
+            })
+        end,
+    })
 end
 
 -- ── IDE-level commands ─────────────────────────────────────────

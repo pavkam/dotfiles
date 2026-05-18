@@ -124,16 +124,19 @@ function LspKeymaps:_attach(ctx, client, bufnr)
     bind('n', '<M-CR>', function() buf:lsp():code_action() end, Methods.textDocument_codeAction, 'Code actions')
     bind('v', '<M-CR>', function() buf:lsp():code_action() end, Methods.textDocument_codeAction, 'Code actions')
 
-    -- Rename: LSP rename on identifiers (with summary), text replace on other nodes
+    -- Rename: LSP rename on identifiers (with summary), text replace on other nodes.
+    -- F2 matches the shortcut shown in main_menu; C-r is the alternate binding (#871).
     local ext = self
     if supports(Methods.textDocument_rename) then
-        ctx:keymap('n', '<C-r>', function()
+        local rename_fn = function()
             if buf:ast():node_category() == 'identifier' then
                 ext:_rename_with_summary(buf)
             else
                 IDE.keys:feed(IDE.text:rename_expression())
             end
-        end, { buffer = bufnr, desc = 'Rename' })
+        end
+        ctx:keymap('n', '<F2>', rename_fn, { buffer = bufnr, desc = 'Rename' })
+        ctx:keymap('n', '<C-r>', rename_fn, { buffer = bufnr, desc = 'Rename' })
     end
 
     -- Document highlight with * and # navigation

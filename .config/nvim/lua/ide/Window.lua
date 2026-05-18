@@ -353,12 +353,15 @@ function Window.content_area()
 end
 
 --- Start a visual selection between two positions.
+--- Runs inside self's window context so it works even when self is not current (#824).
 ---@param start_pos Position
 ---@param end_pos Position
 function Window:select_range(start_pos, end_pos)
-    self:set_cursor(start_pos)
-    vim.cmd('normal! v')
-    self:set_cursor(end_pos)
+    vim.api.nvim_win_call(self._id, function()
+        self:set_cursor(start_pos)
+        vim.cmd('normal! v')
+        self:set_cursor(end_pos)
+    end)
 end
 
 --- Split this window.
