@@ -82,11 +82,11 @@ function UI:input(prompt, callback, opts)
         initial = opts.default or '',
         on_submit = function(text)
             dlg:close()
-            if callback then vim.schedule(function() callback(text) end) end
+            if callback then IDE.timer:defer(function() callback(text) end) end
         end,
         on_cancel = function()
             dlg:close()
-            if callback then vim.schedule(function() callback(nil) end) end
+            if callback then IDE.timer:defer(function() callback(nil) end) end
         end,
     })
 
@@ -99,7 +99,7 @@ function UI:input(prompt, callback, opts)
         action = function()
             local text = input:get_text()
             dlg:close()
-            if callback then vim.schedule(function() callback(text) end) end
+            if callback then IDE.timer:defer(function() callback(text) end) end
         end,
     }), 4, math.floor(width / 2) - 8)
 
@@ -107,7 +107,7 @@ function UI:input(prompt, callback, opts)
         label = '&Cancel',
         action = function()
             dlg:close()
-            if callback then vim.schedule(function() callback(nil) end) end
+            if callback then IDE.timer:defer(function() callback(nil) end) end
         end,
     }), 4, math.floor(width / 2) + 2)
 
@@ -151,7 +151,7 @@ function UI:confirm(question, callback)
         style = 'primary',
         action = function()
             dlg:close()
-            if callback then vim.schedule(function() callback(true) end) end
+            if callback then IDE.timer:defer(function() callback(true) end) end
         end,
     }), 4, math.floor(width / 2) - 8)
 
@@ -159,7 +159,7 @@ function UI:confirm(question, callback)
         label = '&No',
         action = function()
             dlg:close()
-            if callback then vim.schedule(function() callback(false) end) end
+            if callback then IDE.timer:defer(function() callback(false) end) end
         end,
     }), 4, math.floor(width / 2) + 2)
 

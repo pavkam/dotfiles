@@ -20,7 +20,7 @@ local Dispatch = require 'ide.Dispatch'
 Dispatch.ensure_vim_functions()
 
 Dispatch.click('frame_close', function(_)
-    vim.schedule(function()
+    IDE.timer:defer(function()
         if IDE and IDE._window_chrome then
             IDE._window_chrome:close_current()
         end
@@ -28,7 +28,7 @@ Dispatch.click('frame_close', function(_)
 end)
 
 Dispatch.click('frame_maximize', function(_)
-    vim.schedule(function()
+    IDE.timer:defer(function()
         if IDE and IDE._window_chrome then
             IDE._window_chrome:toggle_maximize_current()
         end
@@ -67,7 +67,7 @@ function FramedWindow:init(opts)
 end
 
 --- Build the title as a single string with ═ padding to position
---- [■] flush-left and [↕] flush-right within the border line.
+--- Title and breadcrumb centered within the border line.
 --- Includes treesitter breadcrumb context after the filename.
 ---@return table[]
 function FramedWindow:_build_title()
@@ -98,9 +98,7 @@ function FramedWindow:_build_title()
 
     local center = string.format(' [%d] %s%s%s ', self._number, icon, name, modified)
     local center_w = vim.api.nvim_strwidth(center)
-    local close_w = 3  -- [■]
-    local max_w = 3    -- [↕]
-    local available = self._width - close_w - max_w
+    local available = self._width
 
     -- Reserve space for breadcrumb if present
     local crumb_display = ''
@@ -141,21 +139,17 @@ function FramedWindow:_build_title()
 
     if crumb_display ~= '' then
         return {
-            { '[■]', 'IDEWinButton' },
             { string.rep('═', left_pad), 'IDEWinBorder' },
             { center, 'IDEWinTitle' },
             { string.rep('═', math.max(1, right_pad)), 'IDEWinBorder' },
             { crumb_display, 'IDEWinbarScope' },
-            { '[↕]', 'IDEWinButton' },
         }
     end
 
     return {
-        { '[■]', 'IDEWinButton' },
         { string.rep('═', left_pad), 'IDEWinBorder' },
         { center, 'IDEWinTitle' },
         { string.rep('═', right_pad), 'IDEWinBorder' },
-        { '[↕]', 'IDEWinButton' },
     }
 end
 
@@ -252,7 +246,7 @@ function FramedWindow:show()
     end
     local ft = vim.bo[self._buf_id].filetype
     if ft and ft ~= '' then
-        vim.schedule(function()
+        IDE.timer:defer(function()
             if vim.api.nvim_buf_is_valid(self._buf_id) then
                 vim.api.nvim_exec_autocmds('FileType', { buffer = self._buf_id, modeline = false })
             end
