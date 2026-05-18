@@ -1365,6 +1365,30 @@ function M.run()
             local r = IDE.shell:run_sync('ls', {'/nonexistent_xyz_123'})
             assert_true(r.code ~= 0)
         end)
+
+        test('floating() accepts on_close callback and calls it on TermClose (#890 #897)', function()
+            if not IDE.shell:has('true') then return end
+            local called = false
+            -- 'true' exits immediately, triggering TermClose right away
+            IDE.shell:floating('true', {
+                on_close = function() called = true end,
+            })
+            -- Wait up to 2s for TermClose → on_close to fire
+            vim.wait(2000, function() return called end, 50)
+            assert_true(called, 'on_close must be called when terminal process exits')
+        end)
+
+        test('floating() source uses TermClose not BufLeave (#890)', function()
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/Shell.lua'))
+            local has_termclose = false
+            local has_bufleave = false
+            for _, line in ipairs(src) do
+                if line:match("'TermClose'") then has_termclose = true end
+                if line:match("'BufLeave'") then has_bufleave = true end
+            end
+            assert_true(has_termclose, 'floating() must listen to TermClose')
+            assert_false(has_bufleave, 'floating() must NOT listen to BufLeave (causes premature close)')
+        end)
     end)
 
     -- ═══════════════════════════════════════

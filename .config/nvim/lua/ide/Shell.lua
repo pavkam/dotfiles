@@ -145,8 +145,15 @@ end
 --- Open a floating terminal with a command.
 ---@param cmd string
 ---@param opts { cwd?: string }|nil
+--- Open a floating terminal window for an interactive command.
+--- The window closes when the process exits (TermClose), not on BufLeave (#890).
+--- `opts.on_close` is called after the window closes (#897).
+---@param cmd string|string[]
+---@param opts { cwd?: string, title?: string, on_close?: fun() }|nil
 function Shell:floating(cmd, opts)
     opts = opts or {}
+    local on_close = opts.on_close
+
     local buf = vim.api.nvim_create_buf(false, true)
     local width = math.floor(vim.o.columns * 0.9)
     local height = math.floor(vim.o.lines * 0.85)
@@ -158,17 +165,24 @@ function Shell:floating(cmd, opts)
         row = math.floor((vim.o.lines - height) / 2),
         style = 'minimal',
         border = vim.g.border_style or 'rounded',
+        title = opts.title and (' ' .. opts.title .. ' ') or nil,
+        title_pos = opts.title and 'center' or nil,
     })
     vim.fn.jobstart(cmd, { term = true, cwd = opts.cwd or vim.uv.cwd() })
     vim.cmd.startinsert()
 
-    vim.api.nvim_create_autocmd('BufLeave', {
+    -- Close when the terminal PROCESS exits, not when the user navigates away (#890)
+    vim.api.nvim_create_autocmd('TermClose', {
         buffer = buf,
         once = true,
         callback = function()
-            if vim.api.nvim_win_is_valid(win) then
-                vim.api.nvim_win_close(win, true)
-            end
+            vim.schedule(function()
+                if vim.api.nvim_win_is_valid(win) then
+                    vim.api.nvim_win_close(win, true)
+                end
+                pcall(vim.api.nvim_buf_delete, buf, { force = true })
+                if on_close then on_close() end
+            end)
         end,
     })
 end

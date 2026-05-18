@@ -95,7 +95,20 @@ end
 
 function Lazygit:run()
     self:_ensure_config(function()
-        IDE.shell:floating('lazygit')
+        IDE.shell:floating('lazygit', {
+            title = 'LazyGit',
+            -- Refresh git signs for all open buffers after lazygit exits (#891, #895).
+            -- lazygit may have staged/unstaged/committed changes in any open file.
+            on_close = function()
+                local git_signs = IDE:extension('GitSigns')
+                if not git_signs then return end
+                for buf in IDE.buffers:iter() do
+                    if buf:is_valid() and buf:is_normal() and buf:name() ~= '' then
+                        git_signs:_update_buffer(buf:id())
+                    end
+                end
+            end,
+        })
     end)
 end
 
