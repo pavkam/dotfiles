@@ -117,7 +117,10 @@ function BufferLSP:enable_semantic_tokens(enabled, client_id)
 end
 
 function BufferLSP:run_codelens()
-    vim.lsp.codelens.run()
+    -- Run codelens in the context of self._bufnr (#791)
+    vim.api.nvim_buf_call(self._bufnr, function()
+        vim.lsp.codelens.run()
+    end)
 end
 
 --- Enable native LSP completion for this buffer.

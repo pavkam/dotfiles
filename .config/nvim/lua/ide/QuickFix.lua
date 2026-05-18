@@ -170,12 +170,20 @@ end
 ---@param opts? { title?: string }
 function QuickFix:add_at_cursor(handle, win_id, opts)
     opts = opts or {}
-    win_id = win_id or vim.api.nvim_get_current_win()
-    local r, c = unpack(vim.api.nvim_win_get_cursor(win_id))
-    local bufnr = vim.api.nvim_win_get_buf(win_id)
-    local line = vim.api.nvim_buf_get_lines(bufnr, r - 1, r, false)[1] or '<empty>'
-    local entry = { bufnr = bufnr, lnum = r, col = c + 1, text = line,
-        filename = vim.api.nvim_buf_get_name(bufnr) }
+    -- Use IDE Window + Buffer abstractions instead of raw vim.api (#850)
+    local Window = require 'ide.Window'
+    local Buffer = require 'ide.Buffer'
+    local win = win_id and Window.get(win_id) or Window.current()
+    local pos = win:cursor()
+    local buf = win:buffer()
+    local line = buf:line(pos.row) or '<empty>'
+    local entry = {
+        bufnr = buf:id(),
+        lnum = pos.row,
+        col = pos.col,
+        text = line,
+        filename = buf:path() or buf:name() or '',
+    }
 
     local list = self:_list_details(handle) or { id = 0 }
     if list.window then
@@ -184,7 +192,9 @@ function QuickFix:add_at_cursor(handle, win_id, opts)
         vim.fn.setqflist({}, 'a', { id = list.id, items = { entry }, title = opts.title })
     end
     self:toggle_list(handle, true)
-    vim.cmd.wincmd('p')
+    -- Return focus to the previous window
+    local prev = Window.get(vim.fn.win_getid(vim.fn.winnr('#')))
+    if prev and prev:is_valid() then prev:focus() end
 end
 
 --- Remove a file from all quickfix and location lists.

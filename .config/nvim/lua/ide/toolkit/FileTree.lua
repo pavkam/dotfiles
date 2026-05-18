@@ -150,9 +150,16 @@ local function FileTreeView(props)
             local suffix = node.is_dir and '/' or ''
             local text = indent .. connector .. icon_part .. node.name .. suffix
 
-            -- Pad or truncate to width
-            if #text < width then text = text .. string.rep(' ', width - #text) end
-            if #text > width then text = text:sub(1, width) end
+            -- Pad or truncate to display width — use IDE.text, not # byte length (#817)
+            local dw = IDE.text:display_width(text)
+            if dw < width then text = text .. string.rep(' ', width - dw) end
+            if dw > width then
+                -- Truncate conservatively at byte level then recheck
+                text = text:sub(1, width)
+                while IDE.text:display_width(text) > width do
+                    text = text:sub(1, #text - 1)
+                end
+            end
 
             if idx == sel then
                 children[#children + 1] = {
@@ -186,16 +193,20 @@ function FileTree:init(opts)
     self._tree = {}      -- flat list of visible nodes
     self._component_instance = nil
 
-    local eh = require('ide.Window').editor_height()
-    local panel_width = opts.width or 35
-    local panel_height = eh - 5
+    local Window = require('ide.Window')
+    local ew = Window.editor_width()
+    local eh = Window.editor_height()
+    local panel_width = opts.width or math.min(60, math.floor(ew * 0.5))
+    local panel_height = math.min(eh - 5, math.floor(eh * 0.8))
+    local center_col = math.floor((ew - panel_width) / 2)
+    local center_row = math.floor((eh - panel_height) / 2)
 
     Panel.init(self, {
         title = ' File Explorer ',
         width = panel_width,
         height = panel_height,
         border = { '╔', '═', '╗', '║', '╝', '═', '╚', '║' },
-        position = { row = 2, col = 1 },
+        position = { row = center_row, col = center_col },
         zindex = 200,
         enter = true,
         auto_dismiss = true,
@@ -230,11 +241,9 @@ function FileTree:_on_mount()
         pcall(function()
             win_obj:update_config({
                 title = {
-                    { '[■]', 'IDEWinButton' },
-                    { '═', 'IDEDialogBorder' },
                     { ' File Explorer ', 'IDEDialogTitle' },
                 },
-                title_pos = 'left',
+                title_pos = 'center',
             })
         end)
     end
@@ -500,9 +509,10 @@ function FileTree:_create()
             IDE.fs:mkdir(path:sub(1, -2))
             IDE.ui:info('Created directory: ' .. name)
         else
-            -- Create file (mkdir -p for parent dirs)
+            -- Create file and open it in the editor (#837)
             IDE.fs:write(path, '')
             IDE.ui:info('Created file: ' .. name)
+            require('ide.Buffer').open(path)
         end
 
         -- Expand parent so the new entry is visible

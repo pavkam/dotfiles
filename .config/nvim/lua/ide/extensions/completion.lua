@@ -326,10 +326,9 @@ local function _show_source_doc(self, item)
         end
     end
 
-    if #doc_lines == 0 then return end
-
-    -- Close previous popup
+    -- Always close previous popup first — even on early return (#796)
     _close_doc_popup(self)
+    if #doc_lines == 0 then return end
 
     -- Create scratch buffer for documentation
     self._doc_buf = Buffer.create({ listed = false, scratch = true })
@@ -594,12 +593,18 @@ function Completion:on_register(ctx)
         local line = buf and buf:line(cursor.row) or ''
         local line_to_cursor = line:sub(1, col)
 
-        -- Auto-trigger path completion when typing after /
+        -- Auto-trigger path completion when typing after / — debounced (#792)
+        -- Timer.defer (single tick) could queue multiple <C-x><C-u> on rapid input.
+        -- Use a cancellable delay so only the last trigger fires.
         if line_to_cursor:match('[/]$') then
             local path_prefix = _extract_path_prefix(line_to_cursor)
             if path_prefix then
                 buf:set_option('completefunc', 'v:lua.IDE_completefunc')
-                Timer.defer(function()
+                if self._path_trigger_timer then
+                    self._path_trigger_timer:stop()
+                end
+                self._path_trigger_timer = Timer.delay(80, function()
+                    self._path_trigger_timer = nil
                     if IDE.keys:current_mode() == 'i' and not keys:popup_visible() then
                         keys:feed(keys:termcodes('<C-x><C-u>'), 'n')
                     end
