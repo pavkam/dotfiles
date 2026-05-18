@@ -687,14 +687,32 @@ function IDE:_register_core_actions()
     })
     self.actions:register('lsp.definition', {
         desc = 'Go to definition',
-        fn = function(ctx)
-            ctx.buf:lsp():definition()
+        fn = function()
+            self.ui.finder:definitions({ reuse_win = true })
         end,
     })
     self.actions:register('lsp.references', {
         desc = 'Find references',
-        fn = function(ctx)
-            ctx.buf:lsp():references()
+        fn = function()
+            self.ui.finder:references()
+        end,
+    })
+    self.actions:register('lsp.implementation', {
+        desc = 'Go to implementation',
+        fn = function()
+            self.ui.finder:implementations()
+        end,
+    })
+    self.actions:register('lsp.typeDefinition', {
+        desc = 'Go to type definition',
+        fn = function()
+            self.ui.finder:type_definitions()
+        end,
+    })
+    self.actions:register('lsp.declaration', {
+        desc = 'Go to declaration',
+        fn = function()
+            self.ui.finder:declarations()
         end,
     })
     self.actions:register('lsp.rename', {

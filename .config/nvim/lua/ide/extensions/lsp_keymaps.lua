@@ -106,12 +106,13 @@ function LspKeymaps:_attach(ctx, client, bufnr)
         end
     end
 
-    -- Navigation (finder operations go through IDE.ui.finder — it's a UI concern, not buffer)
-    bind('n', 'gd', function() IDE.ui.finder:definitions({ reuse_win = true }) end, Methods.textDocument_definition, 'Goto definition')
-    bind('n', 'gr', function() IDE.ui.finder:references() end, Methods.textDocument_references, 'References')
-    bind('n', 'gD', function() buf:lsp():declaration() end, Methods.textDocument_declaration, 'Goto declaration')
-    bind('n', 'gI', function() IDE.ui.finder:implementations() end, Methods.textDocument_implementation, 'Goto implementation')
-    bind('n', 'gy', function() IDE.ui.finder:type_definitions() end, Methods.textDocument_typeDefinition, 'Goto type definition')
+    -- Navigation — all routed through named IDE actions for command palette discovery (#870)
+    -- gD now uses Finder:declarations() via lsp.declaration action (#869)
+    bind('n', 'gd', 'lsp.definition',    Methods.textDocument_definition,    'Goto definition')
+    bind('n', 'gr', 'lsp.references',    Methods.textDocument_references,     'References')
+    bind('n', 'gD', 'lsp.declaration',   Methods.textDocument_declaration,    'Goto declaration')
+    bind('n', 'gI', 'lsp.implementation', Methods.textDocument_implementation, 'Goto implementation')
+    bind('n', 'gy', 'lsp.typeDefinition', Methods.textDocument_typeDefinition, 'Goto type definition')
 
     -- Info
     bind('n', 'K', function() buf:lsp():hover() end, Methods.textDocument_hover, 'Hover')

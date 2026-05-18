@@ -9,6 +9,8 @@ local KeyManager = Class('KeyManager')
 function KeyManager:init()
     self._maps = {}
     self._hint = KeyHint()
+    self._dirty_modes = {}   -- modes that have changed since last flush (#908)
+    self._flush_pending = false
 
     local Highlight = require 'ide.Highlight'
     Highlight('IDEKeyHintKey'):fg('#7dcfff'):bold():as_default():define()
@@ -70,10 +72,22 @@ function KeyManager:map(mode, lhs, rhs, opts)
         mode = mode, lhs = lhs, rhs = rhs, opts = opts
     })
 
-    -- Fire User autocmd so useKeymappings() hooks update reactively
+    -- Batch IDEKeymapsChanged — debounce to fire at most once per event-loop tick (#908).
+    -- Without this, startup registration of hundreds of keymaps fires hundreds of autocmds.
     for _, m in ipairs(modes) do
-        pcall(vim.api.nvim_exec_autocmds, 'User',
-            { pattern = 'IDEKeymapsChanged', data = { mode = m }, modeline = false })
+        self._dirty_modes[m] = true
+    end
+    if not self._flush_pending then
+        self._flush_pending = true
+        vim.schedule(function()
+            self._flush_pending = false
+            local dirty = self._dirty_modes
+            self._dirty_modes = {}
+            for m in pairs(dirty) do
+                pcall(vim.api.nvim_exec_autocmds, 'User',
+                    { pattern = 'IDEKeymapsChanged', data = { mode = m }, modeline = false })
+            end
+        end)
     end
     return self
 end

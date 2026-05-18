@@ -244,12 +244,17 @@ function Finder:definitions(opts)
             return
         end
         local Timer = require('ide.Timer')
+        local reuse = opts and opts.reuse_win
         if vim.islist(result) and #result == 1 then
-            Timer.defer(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), opts and opts.reuse_win) end)
+            Timer.defer(function()
+                vim.lsp.util.jump_to_location(normalize_location(result[1]), lsp_encoding(), reuse)
+            end)
         elseif vim.islist(result) and #result > 1 then
             Timer.defer(function() self:_show_locations('Definitions', result) end)
         else
-            Timer.defer(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), opts and opts.reuse_win) end)
+            Timer.defer(function()
+                vim.lsp.util.jump_to_location(normalize_location(result), lsp_encoding(), reuse)
+            end)
         end
     end)
 end
@@ -282,6 +287,39 @@ function Finder:type_definitions()
             Timer.defer(function() self:_show_locations('Type Definitions', result) end)
         else
             Timer.defer(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), true) end)
+        end
+    end)
+end
+
+--- Normalize a Location or LocationLink to a Location (#874).
+--- Some LSP servers return LocationLink (targetUri, targetRange) instead of Location (uri, range).
+local function normalize_location(loc)
+    if loc and loc.targetUri then
+        return { uri = loc.targetUri, range = loc.targetSelectionRange or loc.targetRange }
+    end
+    return loc
+end
+
+--- Go to LSP declarations.
+function Finder:declarations()
+    local params = vim.lsp.util.make_position_params(0, lsp_encoding())
+    vim.lsp.buf_request(0, 'textDocument/declaration', params, function(err, result)
+        if err or not result then return end
+        if vim.islist(result) and #result == 0 then
+            IDE.ui:info('No declaration found')
+            return
+        end
+        local Timer = require('ide.Timer')
+        if vim.islist(result) and #result == 1 then
+            Timer.defer(function()
+                vim.lsp.util.jump_to_location(normalize_location(result[1]), lsp_encoding(), true)
+            end)
+        elseif vim.islist(result) then
+            Timer.defer(function() self:_show_locations('Declarations', result) end)
+        else
+            Timer.defer(function()
+                vim.lsp.util.jump_to_location(normalize_location(result), lsp_encoding(), true)
+            end)
         end
     end)
 end
