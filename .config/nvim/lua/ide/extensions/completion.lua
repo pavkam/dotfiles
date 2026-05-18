@@ -502,20 +502,31 @@ function Completion:on_register(ctx)
         end
     end)
 
-    -- ── Clear ghost text and doc popup when completion is done ──
-    -- Also fire IDECompletionAccepted when an item was actually selected (#801)
+    -- ── Clear ghost text, apply additionalTextEdits, fire IDECompletionAccepted ──
     ctx:hook('CompleteDone', function()
         _clear_ghost_text(self_ref)
         _close_doc_popup(self_ref)
-        -- Fire signal only when an item was accepted (completed_item is non-empty)
         local item = vim.v.event and vim.v.event.completed_item
-        if item and item.word and item.word ~= '' then
-            pcall(vim.api.nvim_exec_autocmds, 'User', {
-                pattern = 'IDECompletionAccepted',
-                data = { word = item.word, kind = item.kind or '', source = item.menu or '' },
-                modeline = false,
-            })
+        if not item or not item.word or item.word == '' then return end
+
+        -- Apply additionalTextEdits (e.g., auto-import) from LSP (#780)
+        -- The completed_item.user_data contains the raw LSP CompletionItem
+        local lsp_item = item.user_data
+        if type(lsp_item) == 'table' and lsp_item.additionalTextEdits then
+            local clients = vim.lsp.get_clients({ bufnr = vim.api.nvim_get_current_buf() })
+            local encoding = clients[1] and clients[1].offset_encoding or 'utf-16'
+            pcall(vim.lsp.util.apply_text_edits,
+                lsp_item.additionalTextEdits,
+                vim.api.nvim_get_current_buf(),
+                encoding)
         end
+
+        -- Fire IDECompletionAccepted signal (#801)
+        pcall(vim.api.nvim_exec_autocmds, 'User', {
+            pattern = 'IDECompletionAccepted',
+            data = { word = item.word, kind = item.kind or '', source = item.menu or '' },
+            modeline = false,
+        })
     end)
 
     -- ── Clear ghost text on InsertLeave ──
@@ -558,13 +569,30 @@ function Completion:on_register(ctx)
     -- Register global completefunc
     _G.IDE_completefunc = _completefunc
 
-    -- ── Navigate completion with Tab/S-Tab ──
+    -- ── Navigate completion with Tab/S-Tab — Tab also accepts ghost text (#785) ──
     ctx:keymap('i', '<Tab>', function()
         if keys:popup_visible() then
             return keys:termcodes('<C-n>')
         end
+        -- Accept AI ghost text if it's visible (supermaven suggestion)
+        if IDE.config:is_enabled('auto_ai') then
+            local ok, api = pcall(require, 'supermaven-nvim.completion_preview')
+            if ok and api then
+                -- Check if there's an active ghost text suggestion
+                local buf = Buffer.current()
+                if buf and buf:is_valid() then
+                    local marks = vim.api.nvim_buf_get_extmarks(
+                        buf:id(), self._ghost_ns, 0, -1, { details = true })
+                    if #marks > 0 then
+                        -- Accept the suggestion by calling supermaven's accept
+                        pcall(api.on_accept_suggestion)
+                        return keys:termcodes('')  -- consume the Tab
+                    end
+                end
+            end
+        end
         return keys:termcodes('<Tab>')
-    end, { desc = 'Next completion', expr = true })
+    end, { desc = 'Next completion / Accept AI suggestion', expr = true })
 
     ctx:keymap('i', '<S-Tab>', function()
         if keys:popup_visible() then

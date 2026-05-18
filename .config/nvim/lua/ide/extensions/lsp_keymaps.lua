@@ -22,9 +22,12 @@ function LspKeymaps:_rename_with_summary(buf)
     IDE.ui:input('Rename', function(new_name)
         if not new_name or new_name == '' or new_name == word then return end
 
-        local clients = vim.lsp.get_clients({ bufnr = bufnr })
-        local encoding = clients[1] and clients[1].offset_encoding or 'utf-16'
-        local params = vim.lsp.util.make_position_params(0, encoding)
+        -- Use the same client's encoding for both params AND apply (#781)
+        -- Previously: params used utf-16 fallback, apply used utf-8 fallback — mismatch
+        local clients = vim.lsp.get_clients({ bufnr = bufnr, method = 'textDocument/rename' })
+        local client = clients[1]
+        local encoding = client and client.offset_encoding or 'utf-16'
+        local params = vim.lsp.util.make_position_params(bufnr, encoding)
         params.newName = new_name
 
         vim.lsp.buf_request(bufnr, 'textDocument/rename', params, function(err, result)
@@ -35,10 +38,8 @@ function LspKeymaps:_rename_with_summary(buf)
             end
             if not result then return end
 
-            -- Apply the workspace edit
-            local enc = vim.lsp.get_clients({ bufnr = bufnr })[1]
-            local offset_encoding = enc and enc.offset_encoding or 'utf-8'
-            vim.lsp.util.apply_workspace_edit(result, offset_encoding)
+            -- Use the SAME encoding captured before the async request (#781)
+            vim.lsp.util.apply_workspace_edit(result, encoding)
 
             -- Collect changes from both response formats
             local changes = {}

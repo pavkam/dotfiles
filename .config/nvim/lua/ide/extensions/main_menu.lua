@@ -812,8 +812,12 @@ function MainMenu:on_register(ctx)
         end
     end, { desc = 'Open menu bar' })
 
-    -- Rebuild context-sensitive menus on buffer/LSP changes
+    -- Rebuild ALL context-sensitive menus on buffer/LSP changes (#867).
+    -- Previously only Build+Window rebuilt; View (LSP nav) and Edit (Rename, CodeAction)
+    -- were never refreshed on LspAttach, so they showed stale enabled/disabled state.
     local rebuild = Timer.debounce(100, function()
+        self:_build_edit_menu()   -- Rename, Code Actions — LSP capability gated
+        self:_build_view_menu()   -- Go-to-Definition, References — LSP nav
         self:_build_build_menu()
         self:_build_window_menu()
         pcall(vim.api.nvim_exec_autocmds, 'User',
