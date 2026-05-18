@@ -346,11 +346,9 @@ function M.useKeymap(mode, lhs, rhs, opts)
     end, { mode, lhs, opts.buffer })
 end
 
---- useAutoCmd: declarative autocmd that is created on mount and removed on unmount.
----@param events string|string[]
----@param callback function
----@param opts { pattern?: string|string[], buffer?: integer, desc?: string }|nil
-function M.useAutoCmd(events, callback, opts)
+-- Internal autocmd primitive — private. Public API: use the named hooks below.
+-- If you find yourself reaching for this, add a named hook instead.
+local function _autocmd(events, callback, opts)
     opts = opts or {}
     M.useEffect(function()
         local id = vim.api.nvim_create_autocmd(events, {
@@ -373,7 +371,7 @@ function M.useToggle(name)
     local enabled, setEnabled = M.useState(
         IDE and IDE.config and IDE.config:is_enabled(name) or false
     )
-    M.useAutoCmd({ 'User' }, function(ev)
+    _autocmd({ 'User' }, function(ev)
         if ev.data and ev.data.name == name then
             setEnabled(ev.data.value)
         end
@@ -393,7 +391,7 @@ function M.useTheme(fn)
     M.useEffect(function()
         if IDE and IDE.theme then fn(IDE.theme:colorscheme()) end
     end, {})
-    M.useAutoCmd({ 'User' }, function(ev)
+    _autocmd({ 'User' }, function(ev)
         fn(ev.data and ev.data.name or (IDE and IDE.theme and IDE.theme:colorscheme()) or '')
     end, { pattern = 'IDEThemeChanged' })
 end
@@ -402,7 +400,7 @@ end
 --- Callback receives (name, value). Use useToggle for toggle-specific changes.
 ---@param fn fun(name: string, value: any)
 function M.useConfigChanged(fn)
-    M.useAutoCmd({ 'User' }, function(ev)
+    _autocmd({ 'User' }, function(ev)
         if ev.data then fn(ev.data.name, ev.data.value) end
     end, { pattern = 'IDEConfigChanged' })
 end
@@ -412,7 +410,7 @@ end
 function M.useBuffer()
     local Buffer = require 'ide.Buffer'
     local buf, setBuf = M.useState(Buffer.current())
-    M.useAutoCmd('BufEnter', function()
+    _autocmd('BufEnter', function()
         setBuf(Buffer.current())
     end)
     return buf
@@ -423,7 +421,7 @@ end
 function M.useLsp()
     local buf = M.useBuffer()
     local clients, setClients = M.useState({})
-    M.useAutoCmd({ 'LspAttach', 'LspDetach' }, function()
+    _autocmd({ 'LspAttach', 'LspDetach' }, function()
         if buf and buf:is_valid() then
             setClients(buf:lsp():clients())
         end
@@ -437,10 +435,10 @@ end
 ---@param on_lose function|nil
 function M.useIdeFocus(on_gain, on_lose)
     if on_gain then
-        M.useAutoCmd({ 'FocusGained', 'TermClose', 'TermLeave' }, on_gain)
+        _autocmd({ 'FocusGained', 'TermClose', 'TermLeave' }, on_gain)
     end
     if on_lose then
-        M.useAutoCmd('FocusLost', on_lose)
+        _autocmd('FocusLost', on_lose)
     end
 end
 
@@ -450,10 +448,10 @@ end
 ---@param on_leave function|nil
 function M.useWindowFocus(on_enter, on_leave)
     if on_enter then
-        M.useAutoCmd({ 'WinEnter', 'InsertLeave' }, on_enter)
+        _autocmd({ 'WinEnter', 'InsertLeave' }, on_enter)
     end
     if on_leave then
-        M.useAutoCmd({ 'WinLeave', 'InsertEnter' }, on_leave)
+        _autocmd({ 'WinLeave', 'InsertEnter' }, on_leave)
     end
 end
 
@@ -465,7 +463,7 @@ function M.useBufferEnter(fn)
     M.useEffect(function()
         fn(Buffer.current())
     end, {})
-    M.useAutoCmd('BufEnter', function()
+    _autocmd('BufEnter', function()
         fn(Buffer.current())
     end)
 end
@@ -475,10 +473,10 @@ end
 ---@param on_leave function|nil
 function M.useInsertMode(on_enter, on_leave)
     if on_enter then
-        M.useAutoCmd('InsertEnter', on_enter)
+        _autocmd('InsertEnter', on_enter)
     end
     if on_leave then
-        M.useAutoCmd('InsertLeave', on_leave)
+        _autocmd('InsertLeave', on_leave)
     end
 end
 
@@ -486,14 +484,14 @@ end
 --- Useful for expensive on-idle operations like LSP hover or diagnostics refresh.
 ---@param fn function
 function M.useIdleBuffer(fn)
-    M.useAutoCmd({ 'CursorHold', 'CursorHoldI' }, fn)
+    _autocmd({ 'CursorHold', 'CursorHoldI' }, fn)
 end
 
 --- useBeforeSave: fires callback before buffer write (BufWritePre), passing IDE Buffer.
 ---@param fn fun(buf: table)
 function M.useBeforeSave(fn)
     local Buffer = require 'ide.Buffer'
-    M.useAutoCmd('BufWritePre', function(ev)
+    _autocmd('BufWritePre', function(ev)
         local buf = Buffer.get(ev.buf)
         if buf then fn(buf) end
     end)
@@ -503,7 +501,7 @@ end
 ---@param fn fun(buf: table)
 function M.useAfterSave(fn)
     local Buffer = require 'ide.Buffer'
-    M.useAutoCmd('BufWritePost', function(ev)
+    _autocmd('BufWritePost', function(ev)
         local buf = Buffer.get(ev.buf)
         if buf then fn(buf) end
     end)
@@ -516,14 +514,14 @@ end
 function M.useLspAttached(on_attach, on_detach)
     local Buffer = require 'ide.Buffer'
     if on_attach then
-        M.useAutoCmd('LspAttach', function(ev)
+        _autocmd('LspAttach', function(ev)
             local buf = Buffer.get(ev.buf)
             local client = vim.lsp.get_client_by_id(ev.data and ev.data.client_id)
             if buf and client then on_attach(buf, client) end
         end)
     end
     if on_detach then
-        M.useAutoCmd('LspDetach', function(ev)
+        _autocmd('LspDetach', function(ev)
             local buf = Buffer.get(ev.buf)
             local client = vim.lsp.get_client_by_id(ev.data and ev.data.client_id)
             if buf and client then on_detach(buf, client) end
@@ -540,11 +538,121 @@ function M.useKeymappings(mode, fn)
     M.useEffect(function()
         fn(vim.api.nvim_get_keymap(mode))
     end, {})
-    M.useAutoCmd({ 'User' }, function(ev)
+    _autocmd({ 'User' }, function(ev)
         if not ev.data or ev.data.mode == mode then
             fn(vim.api.nvim_get_keymap(mode))
         end
     end, { pattern = 'IDEKeymapsChanged' })
+end
+
+--- useFileType: fires when the buffer's filetype is set or changes.
+--- Callback receives the filetype string.
+---@param fn fun(ft: string)
+function M.useFileType(fn)
+    _autocmd('FileType', function(ev)
+        fn(vim.bo[ev.buf].filetype)
+    end)
+end
+
+--- useTextChanged: fires when buffer text changes in normal or insert mode.
+---@param fn fun()
+function M.useTextChanged(fn)
+    _autocmd({ 'TextChanged', 'TextChangedI' }, fn)
+end
+
+--- useCursorMoved: fires when the cursor moves in normal or insert mode.
+---@param fn fun()
+function M.useCursorMoved(fn)
+    _autocmd({ 'CursorMoved', 'CursorMovedI' }, fn)
+end
+
+--- useBufferRead: fires after a buffer is read from disk (BufReadPost + BufNewFile).
+--- Callback receives the IDE Buffer.
+---@param fn fun(buf: table)
+function M.useBufferRead(fn)
+    local Buffer = require 'ide.Buffer'
+    _autocmd({ 'BufReadPost', 'BufNewFile' }, function(ev)
+        local buf = Buffer.get(ev.buf)
+        if buf then fn(buf) end
+    end)
+end
+
+--- useBufferWindowEnter: fires when a buffer is displayed in a window (BufWinEnter).
+--- Callback receives the IDE Buffer.
+---@param fn fun(buf: table)
+function M.useBufferWindowEnter(fn)
+    local Buffer = require 'ide.Buffer'
+    _autocmd('BufWinEnter', function(ev)
+        local buf = Buffer.get(ev.buf)
+        if buf then fn(buf) end
+    end)
+end
+
+--- useBufferClose: fires when a buffer is about to be deleted.
+--- Callback receives the IDE Buffer (may already be invalid by the time you receive it).
+---@param fn fun(buf: table)
+function M.useBufferClose(fn)
+    local Buffer = require 'ide.Buffer'
+    _autocmd({ 'BufDelete', 'BufWipeout' }, function(ev)
+        local buf = Buffer.get(ev.buf)
+        if buf then fn(buf) end
+    end)
+end
+
+--- useDirectoryChanged: fires when the working directory changes.
+--- Callback receives the new directory path.
+---@param fn fun(dir: string)
+function M.useDirectoryChanged(fn)
+    _autocmd('DirChanged', function()
+        fn(vim.fn.getcwd())
+    end)
+end
+
+--- useModeChanged: fires when Neovim's editing mode changes (normal ↔ insert ↔ visual…).
+--- Callback receives the new mode string (e.g. 'n', 'i', 'v').
+---@param fn fun(mode: string)
+function M.useModeChanged(fn)
+    _autocmd('ModeChanged', function()
+        fn(vim.fn.mode())
+    end)
+end
+
+--- useDiagnosticsChanged: fires when LSP/diagnostic state changes for any buffer.
+--- Callback receives the IDE Buffer.
+---@param fn fun(buf: table)
+function M.useDiagnosticsChanged(fn)
+    local Buffer = require 'ide.Buffer'
+    _autocmd('DiagnosticChanged', function(ev)
+        local buf = Buffer.get(ev.buf)
+        if buf then fn(buf) end
+    end)
+end
+
+--- useMacroRecording: fires when macro recording starts or stops.
+---@param on_start fun(register: string)|nil
+---@param on_stop fun()|nil
+function M.useMacroRecording(on_start, on_stop)
+    if on_start then
+        _autocmd('RecordingEnter', function()
+            on_start(vim.fn.reg_recording())
+        end)
+    end
+    if on_stop then
+        _autocmd('RecordingLeave', on_stop)
+    end
+end
+
+--- useWindowResized: fires when the terminal/Neovim window is resized.
+---@param fn fun()
+function M.useWindowResized(fn)
+    _autocmd('VimResized', fn)
+end
+
+--- useColorScheme: alias for useTheme — fires when the colorscheme changes.
+--- Prefer useTheme for new code; this exists for parity with the vim event name.
+---@param fn fun(name: string)
+function M.useColorScheme(fn)
+    M.useTheme(fn)
 end
 
 --- useDebouncedEffect: like useEffect but debounces — only fires after
