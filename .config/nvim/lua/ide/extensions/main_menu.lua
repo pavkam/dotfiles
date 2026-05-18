@@ -52,11 +52,12 @@ local function ide_cmd(name)
     end
 end
 
---- Run an LSP action if available (guarded).
-local function lsp_action(action)
+--- Run an LSP IDE action if LSP is available (guarded) (#862).
+--- Routes through ActionRegistry instead of raw vim.lsp.buf[].
+local function lsp_action(action_name)
     return function()
         if has_lsp() then
-            vim.lsp.buf[action]()
+            IDE.actions:execute(action_name)
         end
     end
 end
@@ -209,12 +210,12 @@ function MainMenu:_build_edit_menu()
     }))
     bar:add_item('Edit', MenuItem({
         text = 'Rename Symbol...', icon = '󰑕', shortcut = 'F2',
-        action = lsp_action('rename'),
+        action = lsp_action('lsp.rename'),
         enabled = has_lsp,
     }))
     bar:add_item('Edit', MenuItem({
         text = 'Quick Fix...', icon = '󰌵', shortcut = 'Alt+Enter',
-        action = lsp_action('code_action'),
+        action = lsp_action('lsp.codeAction'),
         enabled = has_lsp,
     }))
     bar:add_separator('Edit')
@@ -294,9 +295,22 @@ function MainMenu:_build_view_menu()
     }))
     bar:add_item('View', MenuItem({
         text = 'References...', icon = '',
-        action = function()
-            pcall(function() IDE.ui.finder:references() end)
-        end,
+        action = lsp_action('lsp.references'),
+        enabled = has_lsp,
+    }))
+    bar:add_item('View', MenuItem({
+        text = 'Go to Definition', icon = '', shortcut = 'gd',
+        action = lsp_action('lsp.definition'),
+        enabled = has_lsp,
+    }))
+    bar:add_item('View', MenuItem({
+        text = 'Go to Implementation', icon = '', shortcut = 'gI',
+        action = lsp_action('lsp.implementation'),
+        enabled = has_lsp,
+    }))
+    bar:add_item('View', MenuItem({
+        text = 'Go to Declaration', icon = '', shortcut = 'gD',
+        action = lsp_action('lsp.declaration'),
         enabled = has_lsp,
     }))
     bar:add_separator('View')

@@ -29,11 +29,11 @@ end
 function KittyIntegration:_kitten_run_async(args, callback)
     if not self:in_kitty() then return end
 
-    local full_args = { '@' }
     local listen = vim.env.KITTY_LISTEN_ON
-    if listen then
-        table.insert(full_args, '--to=' .. listen)
-    end
+    if not listen or listen == '' then return end
+
+    local full_args = { '@', '--to=' .. listen }
+
     for _, a in ipairs(args) do
         full_args[#full_args + 1] = a
     end
@@ -177,10 +177,9 @@ function KittyIntegration:on_register(ctx)
     ctx:command('IDEKittyTab', function() ext:new_tab() end, { desc = 'New Kitty tab' })
     ctx:command('IDEKittyWindows', function() ext:show_window_picker() end, { desc = 'Kitty window picker' })
 
-    -- Title sync
-    ctx:hook({ 'BufEnter', 'DirChanged' }, function()
-        ext:_update_title()
-    end, { desc = 'Update Kitty tab title' })
+    -- Title sync via IDE signals (IDEBufferChanged + IDEWorkspaceChanged)
+    ctx:on('IDEBufferChanged', function() ext:_update_title() end)
+    ctx:on('IDEWorkspaceChanged', function() ext:_update_title() end)
 
     -- Theme sync on colorscheme change
     ctx:hook('ColorScheme', function()

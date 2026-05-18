@@ -304,6 +304,17 @@ function TmuxIntegration:send_line_to_pane()
     end
 end
 
+--- Parse a tmux version string like "tmux 3.3a" into a comparable number.
+---@param ver_str string
+---@return number
+local function _parse_tmux_version(ver_str)
+    local major, minor = ver_str:match('tmux%s+(%d+)%.(%d+)')
+    if major and minor then
+        return tonumber(major) * 1000 + tonumber(minor)
+    end
+    return 0
+end
+
 --- Open a tmux popup overlay (tmux 3.2+).
 ---@param cmd? string  Command to run (default: shell)
 ---@param opts? { width?: string, height?: string }
@@ -312,6 +323,17 @@ function TmuxIntegration:popup(cmd, opts)
         IDE.ui:warn('Not inside a tmux session')
         return
     end
+
+    -- Version check: display-popup requires tmux 3.2+
+    local ver_out = IDE.shell:run_sync('tmux', { '-V' })
+    if ver_out and ver_out.code == 0 then
+        local ver = _parse_tmux_version(ver_out.stdout or '')
+        if ver < 3002 then
+            IDE.ui:warn('tmux popup requires tmux 3.2+')
+            return
+        end
+    end
+
     opts = opts or {}
     local args = { 'display-popup', '-E',
         '-w', opts.width or '80%',

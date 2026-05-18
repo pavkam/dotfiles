@@ -369,7 +369,7 @@ function Finder:keymaps()
     local seen = {}
 
     for _, mode in ipairs({ 'n', 'v', 'i' }) do
-        local maps = vim.api.nvim_get_keymap(mode)
+        local maps = IDE.keys:get_all(mode)
         for _, m in ipairs(maps) do
             if m.desc and m.desc ~= '' then
                 local key = mode .. ':' .. m.lhs
