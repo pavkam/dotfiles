@@ -68,6 +68,20 @@ function WindowList:count()
     return #self:all()
 end
 
+--- Get all non-floating windows — excludes popups, floats, and other transient UI (#807).
+---@return Window[]
+function WindowList:visible_windows()
+    local Window = require 'ide.Window'
+    local result = {}
+    for _, id in ipairs(vim.api.nvim_list_wins()) do
+        local cfg = vim.api.nvim_win_get_config(id)
+        if cfg.relative == '' then
+            result[#result + 1] = Window.get(id)
+        end
+    end
+    return result
+end
+
 --- Wire up autocommands for window lifecycle.
 function WindowList:_wire_events()
     vim.api.nvim_create_autocmd('WinEnter', {
@@ -83,7 +97,9 @@ function WindowList:_wire_events()
 
     vim.api.nvim_create_autocmd('WinLeave', {
         callback = function()
-            local win_id = vim.api.nvim_get_current_win()
+            -- WinLeave fires AFTER the window switch — nvim_get_current_win() returns
+            -- the NEW window. Use winnr('#') to get the window that was just left (#805).
+            local win_id = vim.fn.win_getid(vim.fn.winnr('#'))
             local win = self._cache[win_id]
             if win then
                 win:emit('leave')

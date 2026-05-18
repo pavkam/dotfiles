@@ -28,7 +28,8 @@ function LspKeymaps:_rename_with_summary(buf)
 
         vim.lsp.buf_request(bufnr, 'textDocument/rename', params, function(err, result)
             if err then
-                IDE.ui:error('Rename failed: ' .. (err.message or tostring(err)))
+                local msg = err.message or 'unknown error'
+                IDE.ui:error('Rename failed: ' .. msg:gsub('^%l', string.upper))
                 return
             end
             if not result then return end
@@ -113,7 +114,9 @@ function LspKeymaps:_attach(ctx, client, bufnr)
 
     -- Info
     bind('n', 'K', function() buf:lsp():hover() end, Methods.textDocument_hover, 'Hover')
-    bind('n', '<C-k>', function() buf:lsp():show_diagnostic() end, Methods.textDocument_publishDiagnostics, 'Line diagnostics')
+    -- Diagnostic float needs no capability check — vim.diagnostic is always available.
+    -- publishDiagnostics is a server→client notification, not a queryable capability (#795).
+    bind('n', '<C-k>', function() buf:lsp():show_diagnostic() end, nil, 'Line diagnostics')
     bind('n', 'gK', function() buf:lsp():signature_help() end, Methods.textDocument_signatureHelp, 'Signature help')
     bind('n', 'gl', function() buf:lsp():run_codelens() end, Methods.textDocument_codeLens, 'Run CodeLens')
 

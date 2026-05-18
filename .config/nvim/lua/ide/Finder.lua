@@ -238,6 +238,11 @@ function Finder:definitions(opts)
     local params = vim.lsp.util.make_position_params(0, lsp_encoding())
     vim.lsp.buf_request(0, 'textDocument/definition', params, function(err, result)
         if err or not result then return end
+        -- Guard: empty array means no definition found (#787)
+        if vim.islist(result) and #result == 0 then
+            IDE.ui:info('No definition found')
+            return
+        end
         local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
             Timer.defer(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), opts and opts.reuse_win) end)

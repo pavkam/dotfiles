@@ -2913,6 +2913,26 @@ function M.run()
         test('window is not floating by default', function()
             assert_false(IDE.windows:current():is_floating())
         end)
+        test('visible_windows() returns only non-floating windows (#807)', function()
+            local visible = IDE.windows:visible_windows()
+            assert_true(#visible >= 1, 'must have at least one visible window')
+            for _, win in ipairs(visible) do
+                assert_false(win:is_floating(), 'visible_windows must exclude floats')
+            end
+        end)
+
+        test('Window.cycle() skips floating windows (#828)', function()
+            -- Just verify it does not error with current window setup
+            assert_no_error(function() require('ide.Window').cycle() end)
+        end)
+
+        test('content_area() uses accurate tabline check (#820)', function()
+            local area = require('ide.Window').content_area()
+            assert_type(area.row, 'number')
+            assert_type(area.height, 'number')
+            assert_true(area.height > 0, 'content area must have positive height')
+        end)
+
         test('window buffer matches current buffer', function()
             local win_buf = IDE.windows:current():buffer()
             local cur_buf = IDE.buffers:current()

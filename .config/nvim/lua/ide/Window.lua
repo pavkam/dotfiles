@@ -191,10 +191,16 @@ end
 --- Close this window.
 ---@param force boolean|nil
 function Window:close(force)
-    if self:is_valid() then
-        self:emit('close')
-        vim.api.nvim_win_close(self._id, force or false)
+    if not self:is_valid() then return end
+    -- Guard: never close the last non-floating window — would exit Neovim (#808)
+    local non_float_count = 0
+    for _, id in ipairs(vim.api.nvim_list_wins()) do
+        local cfg = vim.api.nvim_win_get_config(id)
+        if cfg.relative == '' then non_float_count = non_float_count + 1 end
     end
+    if non_float_count <= 1 and not self:is_floating() then return end
+    self:emit('close')
+    vim.api.nvim_win_close(self._id, force or false)
 end
 
 --- Get the status column (gutter) width in characters.
@@ -332,7 +338,9 @@ end
 --- Accounts for tabline (1), global statusline (1 if laststatus=3), cmdline (1).
 ---@return { row: integer, col: integer, width: integer, height: integer }
 function Window.content_area()
-    local has_tabline = vim.o.showtabline > 0
+    -- showtabline=1 shows tabline only when >1 tab pages exist (#820)
+    local has_tabline = vim.o.showtabline == 2
+        or (vim.o.showtabline == 1 and vim.fn.tabpagenr('$') > 1)
     local has_global_stl = vim.o.laststatus == 3
     local cmdheight = vim.o.cmdheight
 
@@ -407,14 +415,36 @@ function Window.for_buffer(bufnr)
     return result
 end
 
---- Cycle to the next window.
+--- Cycle to the next non-floating window (#828 — wincmd w includes floats).
 function Window.cycle()
-    vim.cmd('wincmd w')
+    local wins = vim.api.nvim_list_wins()
+    local cur = vim.api.nvim_get_current_win()
+    local normal = vim.tbl_filter(function(id)
+        return vim.api.nvim_win_get_config(id).relative == ''
+    end, wins)
+    if #normal < 2 then return end
+    for i, id in ipairs(normal) do
+        if id == cur then
+            vim.api.nvim_set_current_win(normal[i % #normal + 1])
+            return
+        end
+    end
 end
 
---- Cycle to the previous window.
+--- Cycle to the previous non-floating window (#828).
 function Window.cycle_reverse()
-    vim.cmd('wincmd W')
+    local wins = vim.api.nvim_list_wins()
+    local cur = vim.api.nvim_get_current_win()
+    local normal = vim.tbl_filter(function(id)
+        return vim.api.nvim_win_get_config(id).relative == ''
+    end, wins)
+    if #normal < 2 then return end
+    for i, id in ipairs(normal) do
+        if id == cur then
+            vim.api.nvim_set_current_win(normal[(i - 2) % #normal + 1])
+            return
+        end
+    end
 end
 
 --- Equalize all window sizes.
