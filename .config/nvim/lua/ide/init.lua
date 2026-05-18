@@ -397,6 +397,14 @@ function IDE:_wire_events()
         self:emit('lsp.detach', client, bufnr)
     end)
 
+    -- Fire IDELayoutChanged when the terminal is resized (#832).
+    vim.api.nvim_create_autocmd('VimResized', {
+        callback = function()
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDELayoutChanged', modeline = false })
+        end,
+    })
+
     -- Fire IDEDiagnosticsChanged whenever any buffer's diagnostics update (#845).
     -- This covers LSP diagnostics, linters, and any other vim.diagnostic source.
     vim.api.nvim_create_autocmd('DiagnosticChanged', {
@@ -572,6 +580,27 @@ function IDE:_register_core_actions()
             self.ui.finder:buffers()
         end,
     })
+    self.actions:register('view.registers', {
+        desc = 'View registers',
+        fn = function()
+            local regs = self.keys:registers()
+            if #regs == 0 then self.ui:info('No registers with content'); return end
+            local SelectPicker = require 'ide.toolkit.SelectPicker'
+            SelectPicker({
+                title = ' Registers',
+                width = 0.5,
+                height = math.min(#regs + 3, 25),
+                items = vim.tbl_map(function(r)
+                    local preview = r.value:gsub('\n', '↵'):sub(1, 60)
+                    return { text = '"' .. r.name .. '  ' .. preview, value = r }
+                end, regs),
+                on_select = function(item)
+                    vim.fn.setreg('"', item.value.value, item.value.regtype)
+                    self.ui:info('Pasted register "' .. item.value.name .. '"')
+                end,
+            }):show()
+        end,
+    })
     self.actions:register('view.diagnostics', {
         desc = 'Diagnostics',
         fn = function()
@@ -588,8 +617,9 @@ function IDE:_register_core_actions()
     self.actions:register('editor.close', {
         desc = 'Close buffer',
         fn = function(ctx)
+            -- confirm_delete() shows a dialog if buffer is modified (#829)
             if ctx.buf:is_valid() then
-                ctx.buf:close()
+                ctx.buf:confirm_delete()
             end
         end,
     })

@@ -719,9 +719,10 @@ function M.useMacroRecording(on_start, on_stop)
 end
 
 --- useLayoutChanged: fires when the editor window is resized and layout needs recalculating.
+--- Uses IDELayoutChanged User autocmd so OOP extensions can subscribe via ctx:on() (#832).
 ---@param fn fun()
 function M.useLayoutChanged(fn)
-    _autocmd('VimResized', fn)
+    _autocmd({ 'User' }, fn, { pattern = 'IDELayoutChanged' })
 end
 
 --- useDebouncedEffect: like useEffect but debounces — only fires after

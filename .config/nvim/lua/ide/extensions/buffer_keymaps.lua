@@ -27,9 +27,9 @@ function BufferKeymaps:on_register(ctx)
         if alt then IDE.buffers:switch_to(alt) end
     end, { desc = 'Switch buffer' })
 
-    -- Close current buffer
+    -- Close current buffer — shows dialog if modified (#829)
     ctx:keymap('n', '<leader>c', function()
-        IDE.buffers:current():close()
+        IDE.buffers:current():confirm_delete()
     end, { desc = 'Close buffer' })
 
     -- Close other buffers

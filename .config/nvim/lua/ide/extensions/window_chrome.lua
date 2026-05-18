@@ -425,8 +425,8 @@ function WindowChrome:on_register(ctx)
         update_scrollbar()
     end, { desc = 'WindowChrome: refresh scrollbar on cursor' })
 
-    -- Resize frame when terminal resizes
-    ctx:hook('VimResized', function()
+    -- Resize frame when terminal resizes — use IDELayoutChanged signal (#832)
+    ctx:on('IDELayoutChanged', function()
         -- Re-ensure tabline and statusline are visible after resize
         IDE.config:set_option('showtabline', 2)
         IDE.config:set_option('laststatus', 3)
@@ -437,7 +437,7 @@ function WindowChrome:on_register(ctx)
                 chrome._frame:fill()
             end
         end)
-    end, { desc = 'WindowChrome: resize on terminal resize' })
+    end)
 
     -- F6 cycles between FramedWindows
     ctx:keymap('n', '<F6>', function()

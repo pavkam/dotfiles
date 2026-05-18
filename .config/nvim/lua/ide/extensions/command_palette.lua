@@ -79,7 +79,7 @@ local function build_shortcut_map()
     for _, a in ipairs(IDE.actions:list()) do
         if a.desc then desc_to_action[a.desc] = a.name end
     end
-    for _, km in ipairs(vim.api.nvim_get_keymap('n')) do
+    for _, km in ipairs(IDE.keys:get_all('n')) do
         if km.desc and desc_to_action[km.desc] and not map[desc_to_action[km.desc]] then
             map[desc_to_action[km.desc]] = format_key(km.lhs)
         end

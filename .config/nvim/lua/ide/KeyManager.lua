@@ -211,6 +211,42 @@ function KeyManager:get_register(name)
     return vim.fn.getreg(name, 1)
 end
 
+--- Get all register contents as a table of { name, type, value } entries (#861).
+--- Includes named (a-z), numbered (0-9), unnamed ("), small delete (-),
+--- read-only (., %, #, :), expression (=), selection (*, +), and black hole (_).
+---@return { name: string, regtype: string, value: string }[]
+function KeyManager:registers()
+    local result = {}
+    local names = {}
+    -- Named registers a-z
+    for i = 97, 122 do names[#names + 1] = string.char(i) end
+    -- Numbered registers 0-9
+    for i = 0, 9 do names[#names + 1] = tostring(i) end
+    -- Special registers
+    for _, r in ipairs({ '"', '-', '.', '%', '#', ':', '=', '*', '+', '_' }) do
+        names[#names + 1] = r
+    end
+    for _, name in ipairs(names) do
+        local ok, val = pcall(vim.fn.getreg, name, 1)
+        if ok and val and val ~= '' then
+            result[#result + 1] = {
+                name = name,
+                regtype = vim.fn.getregtype(name),
+                value = val,
+            }
+        end
+    end
+    return result
+end
+
+--- Get all current keymaps for a mode from Neovim (#866).
+--- Read-only introspection — does NOT fire IDEKeymapsChanged.
+---@param mode string # e.g. 'n', 'i', 'v'
+---@return table[]
+function KeyManager:get_all(mode)
+    return vim.api.nvim_get_keymap(mode)
+end
+
 --- Get the register currently being recorded into, or '' if not recording.
 ---@return string
 function KeyManager:recording()

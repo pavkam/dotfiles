@@ -14,6 +14,15 @@ function FileOperations:rename(new_name)
     local old_path = buf:path()
     if not old_path then return end
 
+    -- Guard: save modified buffer before rename to prevent data loss (#815)
+    if buf:is_modified() then
+        local saved, save_err = buf:save()
+        if saved == false then
+            IDE.ui:error('Cannot rename — buffer has unsaved changes and save failed: ' .. tostring(save_err))
+            return
+        end
+    end
+
     local directory = IDE.fs:dirname(old_path)
     local new_path = IDE.fs:join(directory, new_name)
 
