@@ -508,6 +508,26 @@ function M.useLspAttached(on_attach, on_detach)
     end
 end
 
+--- useKeymappings: reactively subscribe to all registered keymaps for a mode.
+--- Fires callback immediately with current keymaps, then again whenever a new
+--- keymap is registered via IDE.keys. Used by components that display keybindings.
+---@param mode string # e.g. 'n', 'i', 'v'
+---@param fn fun(keymaps: table[]) callback receiving array of keymap objects
+function M.useKeymappings(mode, fn)
+    M.useEffect(function()
+        -- Fire immediately with current keymaps
+        fn(IDE.keys:get_all(mode))
+        -- Subscribe to future changes
+        local function on_change()
+            fn(IDE.keys:get_all(mode))
+        end
+        IDE.keys:on('change', on_change)
+        return function()
+            IDE.keys:off('change', on_change)
+        end
+    end, {})
+end
+
 --- useDebouncedEffect: like useEffect but debounces — only fires after
 --- the deps stabilize for `delay` ms. Useful for expensive operations
 --- triggered by rapidly-changing state (search input, cursor movement).

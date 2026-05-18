@@ -3,8 +3,10 @@
 -- to show available keymaps when a prefix key is paused on.
 
 local KeyHint = require 'ide.toolkit.KeyHint'
+local EventEmitter = require 'ide.EventEmitter'
 
 local KeyManager = Class('KeyManager')
+Class.include(KeyManager, EventEmitter)
 
 function KeyManager:init()
     self._maps = {}
@@ -53,6 +55,7 @@ function KeyManager:map(mode, lhs, rhs, opts)
         mode = mode, lhs = lhs, rhs = rhs, opts = opts
     })
 
+    self:emit('change', mode, lhs)
     return self
 end
 
