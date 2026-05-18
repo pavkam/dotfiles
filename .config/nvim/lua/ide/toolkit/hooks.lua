@@ -408,6 +408,106 @@ function M.useLsp()
     return clients
 end
 
+--- useIdeFocus: fires when the IDE window gains or loses OS-level focus.
+--- on_gain fires on FocusGained; on_lose fires on FocusLost.
+---@param on_gain function|nil
+---@param on_lose function|nil
+function M.useIdeFocus(on_gain, on_lose)
+    if on_gain then
+        M.useAutoCmd({ 'FocusGained', 'TermClose', 'TermLeave' }, on_gain)
+    end
+    if on_lose then
+        M.useAutoCmd('FocusLost', on_lose)
+    end
+end
+
+--- useWindowFocus: fires when the current window gains or loses focus.
+--- on_enter fires on WinEnter or InsertLeave; on_leave on WinLeave or InsertEnter.
+---@param on_enter function|nil
+---@param on_leave function|nil
+function M.useWindowFocus(on_enter, on_leave)
+    if on_enter then
+        M.useAutoCmd({ 'WinEnter', 'InsertLeave' }, on_enter)
+    end
+    if on_leave then
+        M.useAutoCmd({ 'WinLeave', 'InsertEnter' }, on_leave)
+    end
+end
+
+--- useBufferEnter: fires callback when entering a buffer, passing the IDE Buffer object.
+--- Callback receives the current Buffer on mount and on every BufEnter.
+---@param fn fun(buf: table) callback receiving the IDE Buffer
+function M.useBufferEnter(fn)
+    local Buffer = require 'ide.Buffer'
+    M.useEffect(function()
+        fn(Buffer.current())
+    end, {})
+    M.useAutoCmd('BufEnter', function()
+        fn(Buffer.current())
+    end)
+end
+
+--- useInsertMode: fires on_enter when entering insert mode, on_leave when leaving.
+---@param on_enter function|nil
+---@param on_leave function|nil
+function M.useInsertMode(on_enter, on_leave)
+    if on_enter then
+        M.useAutoCmd('InsertEnter', on_enter)
+    end
+    if on_leave then
+        M.useAutoCmd('InsertLeave', on_leave)
+    end
+end
+
+--- useIdleBuffer: fires callback when the cursor has been idle (CursorHold/CursorHoldI).
+--- Useful for expensive on-idle operations like LSP hover or diagnostics refresh.
+---@param fn function
+function M.useIdleBuffer(fn)
+    M.useAutoCmd({ 'CursorHold', 'CursorHoldI' }, fn)
+end
+
+--- useBeforeSave: fires callback before buffer write (BufWritePre), passing IDE Buffer.
+---@param fn fun(buf: table)
+function M.useBeforeSave(fn)
+    local Buffer = require 'ide.Buffer'
+    M.useAutoCmd('BufWritePre', function(ev)
+        local buf = Buffer.get(ev.buf)
+        if buf then fn(buf) end
+    end)
+end
+
+--- useAfterSave: fires callback after buffer write (BufWritePost), passing IDE Buffer.
+---@param fn fun(buf: table)
+function M.useAfterSave(fn)
+    local Buffer = require 'ide.Buffer'
+    M.useAutoCmd('BufWritePost', function(ev)
+        local buf = Buffer.get(ev.buf)
+        if buf then fn(buf) end
+    end)
+end
+
+--- useLspAttached: fires on_attach when LSP attaches to a buffer, on_detach when it leaves.
+--- Callbacks receive the IDE Buffer and LSP client table.
+---@param on_attach fun(buf: table, client: table)|nil
+---@param on_detach fun(buf: table, client: table)|nil
+function M.useLspAttached(on_attach, on_detach)
+    local Buffer = require 'ide.Buffer'
+    if on_attach then
+        M.useAutoCmd('LspAttach', function(ev)
+            local buf = Buffer.get(ev.buf)
+            local client = vim.lsp.get_client_by_id(ev.data and ev.data.client_id)
+            if buf and client then on_attach(buf, client) end
+        end)
+    end
+    if on_detach then
+        M.useAutoCmd('LspDetach', function(ev)
+            local buf = Buffer.get(ev.buf)
+            local client = vim.lsp.get_client_by_id(ev.data and ev.data.client_id)
+            if buf and client then on_detach(buf, client) end
+        end)
+    end
+end
+
 --- useDebouncedEffect: like useEffect but debounces — only fires after
 --- the deps stabilize for `delay` ms. Useful for expensive operations
 --- triggered by rapidly-changing state (search input, cursor movement).
