@@ -16,31 +16,45 @@ function FilePalette:show()
     local items = {}
     local seen = {}
 
-    -- Open buffers first
-    local bufs = IDE.buffers:listed()
+    -- Helper: get file icon (#827)
+    local function file_icon(path)
+        if not (IDE.icons and IDE.icons:is_loaded()) then return '' end
+        local ic = IDE.icons:for_file(IDE.fs:basename(path), IDE.fs:extension(path))
+        return ic and (ic:char() .. ' ') or ''
+    end
+
+    -- Open buffers first (sorted MRU, with icons and modified marker)
+    local bufs = IDE.buffers:listed_by_mru()
     local cur_id = Buffer.current():id()
     for _, buf in ipairs(bufs) do
         if buf:is_valid() and buf:path() then
             local path = buf:path()
-            local rel = IDE.fs:display_path(path)
+            local rel = IDE.fs:display_path(path) or path
             local modified = buf:is_modified() and ' [+]' or ''
             local marker = buf:id() == cur_id and '● ' or '  '
+            local icon = file_icon(path)
             items[#items + 1] = {
-                text = marker .. rel .. modified,
+                text = marker .. icon .. rel .. modified,
+                hint = buf:filetype() or '',
                 value = path,
             }
             seen[path] = true
         end
     end
 
-    -- Recent files
+    -- Recent files — increased cap from 30 to 60, with icons (#827)
     local oldfiles = vim.v.oldfiles or {}
     for _, path in ipairs(oldfiles) do
         if not seen[path] and IDE.fs:is_file(path) then
-            local rel = IDE.fs:display_path(path)
-            items[#items + 1] = { text = '  ' .. rel, value = path }
+            local rel = IDE.fs:display_path(path) or path
+            local icon = file_icon(path)
+            items[#items + 1] = {
+                text = '  ' .. icon .. rel,
+                hint = IDE.fs:extension(path) or '',
+                value = path,
+            }
             seen[path] = true
-            if #items >= 30 then break end
+            if #items >= 60 then break end
         end
     end
 

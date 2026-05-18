@@ -498,9 +498,19 @@ function Completion:on_register(ctx)
     end)
 
     -- ── Clear ghost text and doc popup when completion is done ──
+    -- Also fire IDECompletionAccepted when an item was actually selected (#801)
     ctx:hook('CompleteDone', function()
         _clear_ghost_text(self_ref)
         _close_doc_popup(self_ref)
+        -- Fire signal only when an item was accepted (completed_item is non-empty)
+        local item = vim.v.event and vim.v.event.completed_item
+        if item and item.word and item.word ~= '' then
+            pcall(vim.api.nvim_exec_autocmds, 'User', {
+                pattern = 'IDECompletionAccepted',
+                data = { word = item.word, kind = item.kind or '', source = item.menu or '' },
+                modeline = false,
+            })
+        end
     end)
 
     -- ── Clear ghost text on InsertLeave ──

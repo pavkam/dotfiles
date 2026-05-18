@@ -177,15 +177,18 @@ function Statusline:_build_statusbar()
         pcall(function() IDE.ui.finder:diagnostics() end)
     end })
 
+    -- AI indicator uses the IDE toggle state, not the global supermaven process state (#803)
+    -- This respects per-session disable via IDE toggle and doesn't probe the process every frame.
     bar:right('ai', function()
+        if not IDE.config:is_enabled('auto_ai') then return '', nil end
+        -- Only show if supermaven is actually available
         local ok, api = pcall(require, 'supermaven-nvim.api')
         if ok and api.is_running() then
             return '󱐏 AI', 'IDEStatusAI'
         end
         return '', nil
     end, { cond = function()
-        local ok, api = pcall(require, 'supermaven-nvim.api')
-        return ok and api.is_running()
+        return IDE.config:is_enabled('auto_ai')
     end })
 
     bar:right('lsp', function()

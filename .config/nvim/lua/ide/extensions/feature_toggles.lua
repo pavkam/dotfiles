@@ -39,6 +39,17 @@ function FeatureToggles:on_register(ctx)
             if enabled then buf:ast():start() else buf:ast():stop() end
         end,
     })
+
+    -- AI completion toggle — drives the statusline AI indicator (#803)
+    ctx:toggle('auto_ai', {
+        desc = 'AI completion (Supermaven)',
+        default = true,
+        on_toggle = function(enabled)
+            -- Signal statusline to refresh AI indicator
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDEThemeChanged', data = { name = 'ai_toggle' }, modeline = false })
+        end,
+    })
 end
 
 return FeatureToggles

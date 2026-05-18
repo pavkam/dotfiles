@@ -718,6 +718,15 @@ function M.useMacroRecording(on_start, on_stop)
     end
 end
 
+--- useCompletionAccepted: fires when the user accepts a completion item (#801).
+--- Callback receives { word, kind, source } from the accepted completion.
+---@param fn fun(item: { word: string, kind: string, source: string })
+function M.useCompletionAccepted(fn)
+    _autocmd({ 'User' }, function(ev)
+        if ev.data then fn(ev.data) end
+    end, { pattern = 'IDECompletionAccepted' })
+end
+
 --- useLayoutChanged: fires when the editor window is resized and layout needs recalculating.
 --- Uses IDELayoutChanged User autocmd so OOP extensions can subscribe via ctx:on() (#832).
 ---@param fn fun()

@@ -60,28 +60,26 @@ function Splitter:layout(row, col, width, height)
         return
     end
 
+    local n = #self._frames
     if self._direction == 'vertical' then
-        -- Each frame border takes 2 cols (left+right). Gap between frames = 0 (borders touch).
-        -- Total: left_content + 2 + right_content + 2 = width + 2 (outer border of parent area)
-        local left_w = math.floor((width - 2) * self._ratio)
-        local right_w = width - 2 - left_w
+        -- Distribute width evenly across all frames (#810: was only handling 2)
+        -- Each frame has a 2-col border; total available = width - 2*(n-1) guard cols
+        local frame_w = math.floor((width - 2 * (n - 1)) / n)
+        local offset = col
         for i, frame in ipairs(self._frames) do
-            if i == 1 then
-                frame:set_layout(row, col, left_w, height)
-            elseif i == 2 then
-                -- Right frame starts after left frame's full visual width (content + 2 for border)
-                frame:set_layout(row, col + left_w + 2, right_w, height)
-            end
+            -- Last frame gets remainder to fill exactly
+            local fw = (i == n) and (col + width - offset - 2) or frame_w
+            frame:set_layout(row, offset, fw, height)
+            offset = offset + fw + 2
         end
     else
-        local top_h = math.floor((height - 2) * self._ratio)
-        local bot_h = height - 2 - top_h
+        -- Distribute height evenly across all frames
+        local frame_h = math.floor((height - 2 * (n - 1)) / n)
+        local offset = row
         for i, frame in ipairs(self._frames) do
-            if i == 1 then
-                frame:set_layout(row, col, width, top_h)
-            elseif i == 2 then
-                frame:set_layout(row + top_h + 2, col, width, bot_h)
-            end
+            local fh = (i == n) and (row + height - offset - 2) or frame_h
+            frame:set_layout(offset, col, width, fh)
+            offset = offset + fh + 2
         end
     end
 end
