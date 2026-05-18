@@ -712,7 +712,19 @@ function MainMenu:_build_help_menu()
             local info_lines = {
                 { 5, '       Built on Neovim ' .. ver_str },
                 { 7, string.format('   %d extensions │ %d LSP servers', ext_count, lsp_count) },
-                { 8, string.format('   %d plugins    │ %d tests', plugin_count, 305) },
+                { 8, string.format('   %d plugins    │ %d tests', plugin_count, (function()
+                    local cfg = vim.fn.stdpath('config')
+                    local n = 0
+                    for _, f in ipairs({ '/lua/ide/test.lua', '/lua/ide/test_extended.lua' }) do
+                        local ok, lines = pcall(vim.fn.readfile, cfg .. f)
+                        if ok then
+                            for _, l in ipairs(lines) do
+                                if l:find('test%(') then n = n + 1 end
+                            end
+                        end
+                    end
+                    return n
+                end)()) },
                 { 10, '     github.com/pavkam/dotfiles' },
             }
             for _, info in ipairs(info_lines) do

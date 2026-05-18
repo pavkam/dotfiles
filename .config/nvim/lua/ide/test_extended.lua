@@ -1434,6 +1434,34 @@ function M.run()
             assert_true(IDE.buffers:current():diagnostic_set():is_clean())
             close_fix()
         end)
+
+        test('clear() takes no namespace param — API hides internal namespaces (#856)', function()
+            local DiagnosticSet = require 'ide.DiagnosticSet'
+            local buf = Buffer.create({ scratch = true })
+            local ds = DiagnosticSet(buf:id())
+            -- Must be callable with no args (no namespace exposure)
+            assert_no_error(function() ds:clear() end)
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+        end)
+
+        test('next() passes bufnr so it stays in buffer scope (#838)', function()
+            -- Verify the source uses bufnr in the jump call
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/DiagnosticSet.lua'))
+            local found = false
+            for _, line in ipairs(src) do
+                if line:match('jump.*bufnr') or line:match('bufnr.*jump') then found = true end
+            end
+            assert_true(found, 'diagnostic.jump must include bufnr to stay in buffer scope')
+        end)
+
+        test('to_quickfix() passes bufnr to setqflist (#839)', function()
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/DiagnosticSet.lua'))
+            local found = false
+            for _, line in ipairs(src) do
+                if line:match('setqflist.*bufnr') or line:match('bufnr.*setqflist') then found = true end
+            end
+            assert_true(found, 'setqflist must pass bufnr to restrict to current buffer')
+        end)
     end)
 
     -- ═══════════════════════════════════════

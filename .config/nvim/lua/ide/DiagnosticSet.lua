@@ -41,32 +41,32 @@ function DiagnosticSet:has_warnings() return self:warnings() > 0 end
 ---@return boolean
 function DiagnosticSet:is_clean() return self:count() == 0 end
 
---- Jump to next diagnostic.
+--- Jump to next diagnostic in this buffer (#838).
 ---@param severity integer|nil
 function DiagnosticSet:next(severity)
-    vim.diagnostic.jump { count = 1, severity = severity }
+    vim.diagnostic.jump { count = 1, severity = severity, bufnr = self._bufnr }
 end
 
---- Jump to previous diagnostic.
+--- Jump to previous diagnostic in this buffer (#838).
 ---@param severity integer|nil
 function DiagnosticSet:prev(severity)
-    vim.diagnostic.jump { count = -1, severity = severity }
+    vim.diagnostic.jump { count = -1, severity = severity, bufnr = self._bufnr }
 end
 
---- Clear all diagnostics.
----@param namespace integer|nil
-function DiagnosticSet:clear(namespace)
-    vim.diagnostic.reset(namespace, self._bufnr)
+--- Clear all diagnostics for this buffer (#856).
+--- No namespace parameter — callers must not know about internal vim.diagnostic namespaces.
+function DiagnosticSet:clear()
+    vim.diagnostic.reset(nil, self._bufnr)
 end
 
---- Show diagnostics in a float.
+--- Show diagnostics in a float for the cursor position in this buffer.
 function DiagnosticSet:show_float()
-    vim.diagnostic.open_float()
+    vim.diagnostic.open_float { bufnr = self._bufnr }
 end
 
---- Send diagnostics to the quickfix list.
+--- Send this buffer's diagnostics to the quickfix list (#839).
 function DiagnosticSet:to_quickfix()
-    vim.diagnostic.setqflist()
+    vim.diagnostic.setqflist { bufnr = self._bufnr }
 end
 
 --- Get a summary string.

@@ -114,7 +114,7 @@ function CommandPalette:_open()
 
     -- Context detection for action filtering
     local buf = IDE.buffers:current()
-    local has_lsp = buf and buf:is_valid() and buf:is_normal() and #buf:lsp_clients() > 0
+    local has_lsp = buf and buf:is_valid() and buf:is_normal() and #buf:lsp():clients() > 0
     local has_file = buf and buf:is_valid() and buf:is_normal()
 
     local items = {}
