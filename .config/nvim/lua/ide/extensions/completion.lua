@@ -235,6 +235,11 @@ end
 --- Show ghost text for the selected completion item.
 ---@param self Completion
 local function _show_ghost_text(self)
+    -- Respect the auto_ai toggle (#788) — don't show ghost text when AI is disabled
+    if not IDE.config:is_enabled('auto_ai') then
+        _clear_ghost_text(self)
+        return
+    end
     local info = vim.v.event and vim.v.event.completed_item
     if not info or not info.word or info.word == '' then
         _clear_ghost_text(self)

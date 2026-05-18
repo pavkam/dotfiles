@@ -108,11 +108,12 @@ function LspKeymaps:_attach(ctx, client, bufnr)
 
     -- Navigation — all routed through named IDE actions for command palette discovery (#870)
     -- gD now uses Finder:declarations() via lsp.declaration action (#869)
-    bind('n', 'gd', 'lsp.definition',    Methods.textDocument_definition,    'Goto definition')
-    bind('n', 'gr', 'lsp.references',    Methods.textDocument_references,     'References')
-    bind('n', 'gD', 'lsp.declaration',   Methods.textDocument_declaration,    'Goto declaration')
-    bind('n', 'gI', 'lsp.implementation', Methods.textDocument_implementation, 'Goto implementation')
-    bind('n', 'gy', 'lsp.typeDefinition', Methods.textDocument_typeDefinition, 'Goto type definition')
+    bind('n', 'gd', 'lsp.definition',       Methods.textDocument_definition,    'Goto definition')
+    bind('n', 'gr', 'lsp.references',       Methods.textDocument_references,    'References')
+    bind('n', 'gD', 'lsp.declaration',      Methods.textDocument_declaration,   'Goto declaration')
+    bind('n', 'gI', 'lsp.implementation',   Methods.textDocument_implementation,'Goto implementation')
+    bind('n', 'gy', 'lsp.typeDefinition',   Methods.textDocument_typeDefinition,'Goto type definition')
+    bind('n', 'gp', 'lsp.peekDefinition',   Methods.textDocument_definition,    'Peek definition')
 
     -- Info
     bind('n', 'K', function() buf:lsp():hover() end, Methods.textDocument_hover, 'Hover')

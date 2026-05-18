@@ -723,6 +723,12 @@ function IDE:_register_core_actions()
             self.ui.finder:declarations()
         end,
     })
+    self.actions:register('lsp.peekDefinition', {
+        desc = 'Peek definition (float preview)',
+        fn = function()
+            self.ui.finder:peek_definition()
+        end,
+    })
     self.actions:register('lsp.rename', {
         desc = 'Rename symbol',
         fn = function(ctx)

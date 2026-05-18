@@ -718,6 +718,25 @@ function M.useMacroRecording(on_start, on_stop)
     end
 end
 
+--- useLspReady: fires when an LSP client finishes initialization for a buffer (#911).
+--- Unlike useLspAttached, this fires AFTER the client handshake completes and is
+--- ready to serve requests. Callback receives { client_id, buf, name }.
+---@param fn fun(info: { client_id: integer, buf: integer, name: string })
+function M.useLspReady(fn)
+    _autocmd({ 'User' }, function(ev)
+        if ev.data then fn(ev.data) end
+    end, { pattern = 'IDELspReady' })
+end
+
+--- useLspProgress: fires when an LSP server sends a progress notification (#903).
+--- Useful for showing a spinner or progress bar during indexing.
+---@param fn fun(data: table) # raw LSP progress data
+function M.useLspProgress(fn)
+    _autocmd({ 'User' }, function(ev)
+        if ev.data then fn(ev.data) end
+    end, { pattern = 'IDELspProgress' })
+end
+
 --- useCompletionAccepted: fires when the user accepts a completion item (#801).
 --- Callback receives { word, kind, source } from the accepted completion.
 ---@param fn fun(item: { word: string, kind: string, source: string })

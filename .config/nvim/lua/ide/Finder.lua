@@ -245,6 +245,79 @@ function Finder:references()
     end)
 end
 
+--- Show definition in a floating preview window without navigating (#875).
+--- The cursor stays where it is; a float opens showing the definition location.
+function Finder:peek_definition()
+    local bufnr = vim.api.nvim_get_current_buf()
+    local params = vim.lsp.util.make_position_params(bufnr, lsp_encoding(bufnr))
+    vim.lsp.buf_request(bufnr, 'textDocument/definition', params, function(err, result)
+        if err or not result then return end
+        if vim.islist(result) and #result == 0 then
+            IDE.ui:info('No definition found')
+            return
+        end
+        -- Normalize single LocationLink or Location
+        local loc = vim.islist(result) and result[1] or result
+        loc = normalize_location(loc)
+        if not loc then IDE.ui:info('No definition found'); return end
+
+        require('ide.Timer').defer(function()
+            local uri = loc.uri
+            local range = loc.range
+            if not uri or not range then return end
+            -- Open the target file as a preview (no buffer switch)
+            local target_path = vim.uri_to_fname(uri)
+            local ok, lines = pcall(vim.fn.readfile, target_path)
+            if not ok then
+                IDE.ui:warn('Cannot preview: ' .. target_path)
+                return
+            end
+            -- Show ±5 lines around definition for context
+            local def_line = range.start.line  -- 0-based
+            local from = math.max(0, def_line - 2)
+            local to = math.min(#lines - 1, def_line + 10)
+            local preview_lines = {}
+            for i = from, to do
+                preview_lines[#preview_lines + 1] = lines[i + 1] or ''
+            end
+            -- Open float at a reasonable position
+            local ew = require('ide.Window').editor_width()
+            local eh = require('ide.Window').editor_height()
+            local w = math.min(100, math.floor(ew * 0.7))
+            local h = math.min(#preview_lines + 2, 18)
+            local buf = require('ide.Buffer').create({ listed = false, scratch = true })
+            buf:set_lines(0, -1, preview_lines)
+            vim.bo[buf:id()].filetype = vim.fn.fnamemodify(target_path, ':e')
+            vim.bo[buf:id()].modifiable = false
+            local win = require('ide.Window').open_float(buf, {
+                relative = 'cursor',
+                row = 1,
+                col = 0,
+                width = w,
+                height = h,
+                border = { '┌', '─', '┐', '│', '┘', '─', '└', '│' },
+                title = { { ' ' .. vim.fn.fnamemodify(target_path, ':t') .. ':' .. (def_line + 1) .. ' ', 'IDEDialogTitle' } },
+                title_pos = 'left',
+                style = 'minimal',
+            })
+            win:set_option('winhl', 'Normal:IDEDialogNormal,FloatBorder:IDEDialogBorder')
+            -- Highlight the definition line
+            local hl_line = def_line - from
+            if hl_line >= 0 and hl_line < h then
+                vim.api.nvim_buf_add_highlight(buf:id(), -1, 'Visual', hl_line, 0, -1)
+            end
+            -- Auto-close on cursor move
+            vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'InsertEnter' }, {
+                once = true,
+                callback = function()
+                    if win:is_valid() then win:close(true) end
+                    if buf:is_valid() then buf:close(true) end
+                end,
+            })
+        end)
+    end)
+end
+
 --- Search LSP definitions.
 ---@param opts { reuse_win?: boolean }|nil
 function Finder:definitions(opts)

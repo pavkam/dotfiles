@@ -97,13 +97,40 @@ function LspManager:_wire_events()
     vim.api.nvim_create_autocmd('LspAttach', {
         callback = function(args)
             local client = vim.lsp.get_client_by_id(args.data.client_id)
-            if client then
-                local server = self._servers[client.name]
-                if server then
-                    server:emit('attach', client, args.buf)
+            if not client then return end
+            local server = self._servers[client.name]
+            if server then server:emit('attach', client, args.buf) end
+            self:emit('attach', client, args.buf)
+            -- Fire IDELspReady once the client is initialized (#903, #911)
+            -- LspAttach fires before the initialized handshake completes.
+            -- Defer and poll until client.initialized is true (max 5s).
+            local Timer = require 'ide.Timer'
+            local attempt = 0
+            local function check_ready()
+                attempt = attempt + 1
+                local c = vim.lsp.get_client_by_id(args.data.client_id)
+                if c and c.initialized then
+                    pcall(vim.api.nvim_exec_autocmds, 'User', {
+                        pattern = 'IDELspReady',
+                        data = { client_id = args.data.client_id, buf = args.buf, name = c.name },
+                        modeline = false,
+                    })
+                elseif attempt < 50 then
+                    Timer.delay(100, check_ready)
                 end
-                self:emit('attach', client, args.buf)
             end
+            Timer.delay(50, check_ready)
+        end,
+    })
+
+    -- Fire IDELspProgress when LSP servers send progress notifications (#903)
+    vim.api.nvim_create_autocmd('LspProgress', {
+        callback = function(args)
+            pcall(vim.api.nvim_exec_autocmds, 'User', {
+                pattern = 'IDELspProgress',
+                data = args.data,
+                modeline = false,
+            })
         end,
     })
 
