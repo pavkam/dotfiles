@@ -64,7 +64,7 @@ function Finder:symbols(opts)
         end
         flatten(result, '')
 
-        vim.schedule(function()
+        require('ide.Timer').defer(function()
             local Window = require 'ide.Window'
             local Position = require 'ide.Position'
             local SelectPicker = require 'ide.toolkit.SelectPicker'
@@ -118,7 +118,7 @@ function Finder:workspace_symbols(opts)
             }
         end
 
-        vim.schedule(function()
+        require('ide.Timer').defer(function()
             local Buffer = require 'ide.Buffer'
             local Window = require 'ide.Window'
             local Position = require 'ide.Position'
@@ -226,7 +226,7 @@ function Finder:references()
             vim.notify('No references found', vim.log.levels.INFO)
             return
         end
-        vim.schedule(function()
+        require('ide.Timer').defer(function()
             self:_show_locations('References', result)
         end)
     end)
@@ -238,12 +238,13 @@ function Finder:definitions(opts)
     local params = vim.lsp.util.make_position_params(0, lsp_encoding())
     vim.lsp.buf_request(0, 'textDocument/definition', params, function(err, result)
         if err or not result then return end
+        local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
-            vim.schedule(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), opts and opts.reuse_win) end)
+            Timer.defer(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), opts and opts.reuse_win) end)
         elseif vim.islist(result) and #result > 1 then
-            vim.schedule(function() self:_show_locations('Definitions', result) end)
+            Timer.defer(function() self:_show_locations('Definitions', result) end)
         else
-            vim.schedule(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), opts and opts.reuse_win) end)
+            Timer.defer(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), opts and opts.reuse_win) end)
         end
     end)
 end
@@ -253,12 +254,13 @@ function Finder:implementations()
     local params = vim.lsp.util.make_position_params(0, lsp_encoding())
     vim.lsp.buf_request(0, 'textDocument/implementation', params, function(err, result)
         if err or not result then return end
+        local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
-            vim.schedule(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), true) end)
+            Timer.defer(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), true) end)
         elseif vim.islist(result) then
-            vim.schedule(function() self:_show_locations('Implementations', result) end)
+            Timer.defer(function() self:_show_locations('Implementations', result) end)
         else
-            vim.schedule(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), true) end)
+            Timer.defer(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), true) end)
         end
     end)
 end
@@ -268,12 +270,13 @@ function Finder:type_definitions()
     local params = vim.lsp.util.make_position_params(0, lsp_encoding())
     vim.lsp.buf_request(0, 'textDocument/typeDefinition', params, function(err, result)
         if err or not result then return end
+        local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
-            vim.schedule(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), true) end)
+            Timer.defer(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), true) end)
         elseif vim.islist(result) then
-            vim.schedule(function() self:_show_locations('Type Definitions', result) end)
+            Timer.defer(function() self:_show_locations('Type Definitions', result) end)
         else
-            vim.schedule(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), true) end)
+            Timer.defer(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), true) end)
         end
     end)
 end
