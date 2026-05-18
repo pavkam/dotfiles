@@ -608,7 +608,7 @@ function MainMenu:_build_window_menu()
     }))
     bar:add_item('Window', MenuItem({
         text = 'Close Pane', icon = '󰅖', shortcut = 'Ctrl+W Q',
-        action = function() IDE.actions:execute('window.closePane') end,
+        action = function() IDE.actions:execute('window.splitClose') end,
     }))
     bar:add_item('Window', MenuItem({
         text = 'Close All Others', icon = '󰅗',

@@ -445,8 +445,9 @@ function Completion:on_register(ctx)
     -- Define highlight for ghost text
     ctx:highlight('CompletionGhostText', { link = 'Comment' })
 
-    -- Enable native completion on LSP attach with icon-enhanced kind display
-    IDE.lsp:on_attach(function(client, bufnr)
+    -- Enable native completion on LSP attach with icon-enhanced kind display.
+    -- Store the unsub so the autocmd is cleaned up on unregister (#909).
+    self._lsp_attach_unsub = IDE.lsp:on_attach(function(client, bufnr)
         if client:supports_method('textDocument/completion') then
             local buf = Buffer.get(bufnr)
             if buf and buf:is_valid() then
@@ -622,6 +623,10 @@ function Completion:on_register(ctx)
 end
 
 function Completion:on_unregister()
+    if self._lsp_attach_unsub then
+        self._lsp_attach_unsub()
+        self._lsp_attach_unsub = nil
+    end
     _clear_ghost_text(self)
     _close_doc_popup(self)
     _G.IDE_completefunc = nil

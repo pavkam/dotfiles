@@ -27,7 +27,7 @@ function MarkSigns:_update_signs(bufnr)
             pcall(buf.set_extmark, buf, ns, m.pos.row - 1, 0, {
                 sign_text = m.mark,
                 sign_hl_group = 'MarkSign',
-                priority = 10,
+                priority = 12,
             })
         end
     end
@@ -70,10 +70,12 @@ function MarkSigns:on_register(ctx)
     end, { desc = 'Refresh mark signs' })
 
     -- Refresh after delmarks command
-    ctx:hook('CmdlineLeave', function(evt)
+    ctx:hook('CmdlineLeave', function()
         ctx:schedule(function()
             if IDE.ui:get_register(':'):match('^delm') then
-                ext:_update_signs(evt.buf)
+                -- CmdlineLeave has no ev.buf; use current buffer instead (#847)
+                local buf = IDE.buffers:current()
+                if buf then ext:_update_signs(buf:id()) end
             end
         end)
     end, { pattern = ':', desc = 'Refresh after delmarks' })

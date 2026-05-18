@@ -2,7 +2,7 @@
 -- Wraps vim.lsp.config/enable with server registration, capability
 -- merging, and attach/detach events.
 --
--- Events: 'attach', 'detach', 'progress'
+-- Events: 'attach', 'detach'
 
 local EventEmitter = require 'ide.EventEmitter'
 local LspServer = require 'ide.LspServer'

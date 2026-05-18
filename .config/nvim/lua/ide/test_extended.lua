@@ -997,6 +997,27 @@ function M.run()
         test('Marks.forget method exists', function()
             assert_type(IDE.marks.forget, 'function')
         end)
+        test('mark extmarks use priority 12 (above git_signs priority 10) (#842)', function()
+            local MarkSigns = require 'ide.extensions.mark_signs'
+            -- Inspect priority used in set_extmark: search source for priority value
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/mark_signs.lua'))
+            local found_priority_12 = false
+            for _, line in ipairs(src) do
+                if line:match('priority%s*=%s*12') then found_priority_12 = true end
+            end
+            assert_true(found_priority_12, 'mark_signs must use priority 12, not 10 (avoids collision with git_signs)')
+        end)
+        test('CmdlineLeave handler uses IDE.buffers:current() not nil ev.buf (#847)', function()
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/mark_signs.lua'))
+            local has_nil_evbuf = false
+            local has_current = false
+            for _, line in ipairs(src) do
+                if line:match('evt%.buf') or line:match('ev%.buf') then has_nil_evbuf = true end
+                if line:match('buffers:current') then has_current = true end
+            end
+            assert_false(has_nil_evbuf, 'CmdlineLeave must not use ev.buf (always nil for that event)')
+            assert_true(has_current, 'must use IDE.buffers:current() instead')
+        end)
     end)
 
     suite('UI: paste_lines', function()
