@@ -12,6 +12,7 @@ Class.include(BufferList, EventEmitter)
 
 function BufferList:init()
     self._cache = {} ---@type table<integer, Buffer>
+    self._mru = {}   ---@type integer[] # buffer IDs in most-recently-used order
 end
 
 --- Get or create a Buffer wrapper for a buffer id.
@@ -64,6 +65,23 @@ function BufferList:loaded()
         end
     end
     return result
+end
+
+--- Listed buffers sorted by most-recently-used order (#821).
+--- Buffers not yet entered are appended at the end in buffer-number order.
+---@return Buffer[]
+function BufferList:listed_by_mru()
+    local all = self:listed()
+    -- Build position map from MRU list
+    local rank = {}
+    for i, id in ipairs(self._mru) do rank[id] = i end
+    table.sort(all, function(a, b)
+        local ra = rank[a:id()] or math.huge
+        local rb = rank[b:id()] or math.huge
+        if ra ~= rb then return ra < rb end
+        return a:id() < b:id()
+    end)
+    return all
 end
 
 --- All normal (file) buffers.
@@ -206,6 +224,20 @@ function BufferList:_wire_events()
                 pcall(vim.api.nvim_exec_autocmds, 'User',
                     { pattern = 'IDEBufferChanged', data = { buf = args.buf }, modeline = false })
             end
+        end,
+    })
+
+    -- Track MRU (most-recently-used) order for buffer picker sorting (#821)
+    vim.api.nvim_create_autocmd('BufEnter', {
+        callback = function(args)
+            local id = args.buf
+            -- Remove existing entry and prepend to front
+            for i, v in ipairs(self._mru) do
+                if v == id then table.remove(self._mru, i); break end
+            end
+            table.insert(self._mru, 1, id)
+            -- Cap at 100 to avoid unbounded growth
+            if #self._mru > 100 then self._mru[#self._mru] = nil end
         end,
     })
 

@@ -35,4 +35,15 @@ function Snippets:on_register(ctx)
     end, { desc = 'Accept word suggestion' })
 end
 
+--- Keymaps are cleaned up by the extension base class on unregister (#804).
+function Snippets:on_unregister()
+    -- Active snippet sessions are abandoned — native vim.snippet has no cancel API.
+    -- The keymaps (C-l, C-h, C-j) are removed by Extension.disable() automatically.
+end
+
+---@return string
+function Snippets:__tostring()
+    return 'Snippets()'
+end
+
 return Snippets

@@ -13,7 +13,8 @@ function BufferPicker:on_register(ctx)
     ctx:command('IDEBuffers', function()
         local items = {}
         local current_id = IDE.buffers:current():id()
-        for buf in IDE.buffers:iter() do
+        -- Use MRU order so most recently visited buffers appear first (#821)
+        for _, buf in ipairs(IDE.buffers:listed_by_mru()) do
             if buf:is_valid() then
                 local name = buf:name() or '[No Name]'
                 local icon = IDE.icons and IDE.icons:for_file(name) or ''

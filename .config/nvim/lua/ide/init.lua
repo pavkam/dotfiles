@@ -580,6 +580,32 @@ function IDE:_register_core_actions()
             self.ui.finder:buffers()
         end,
     })
+    self.actions:register('view.marks', {
+        desc = 'View marks',
+        fn = function()
+            local marks = self.marks:list()
+            if #marks == 0 then self.ui:info('No marks set'); return end
+            local SelectPicker = require 'ide.toolkit.SelectPicker'
+            SelectPicker({
+                title = ' Marks',
+                width = 0.5,
+                height = math.min(#marks + 3, 25),
+                items = vim.tbl_map(function(m)
+                    local pos_str = m.pos.row > 0
+                        and string.format('  line %d', m.pos.row)
+                        or '  (not set)'
+                    local file_str = m.file and (' ' .. vim.fn.fnamemodify(m.file, ':t')) or ''
+                    return {
+                        text = '"' .. m.mark .. pos_str .. file_str,
+                        value = m,
+                    }
+                end, marks),
+                on_select = function(item)
+                    self.marks:jump(item.value.mark)
+                end,
+            }):show()
+        end,
+    })
     self.actions:register('view.registers', {
         desc = 'View registers',
         fn = function()

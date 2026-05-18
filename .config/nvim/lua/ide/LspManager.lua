@@ -181,10 +181,12 @@ function LspManager:jump_reference(direction)
     local clients = vim.lsp.get_clients({ bufnr = buf_id })
     if not clients or #clients == 0 then return false end
 
+    -- Use win:id() for position params — make_position_params(0) uses current window
+    -- which may differ from win in split-window setups (#802)
     local reply = vim.lsp.buf_request_sync(
         buf_id,
         vim.lsp.protocol.Methods.textDocument_documentHighlight,
-        vim.lsp.util.make_position_params(0, clients[1].offset_encoding),
+        vim.lsp.util.make_position_params(win:id(), clients[1].offset_encoding),
         1000
     )
 

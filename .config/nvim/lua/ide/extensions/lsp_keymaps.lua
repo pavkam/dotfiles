@@ -9,6 +9,7 @@ local LspKeymaps = Class('LspKeymaps', Extension)
 
 function LspKeymaps:init()
     Extension.init(self, 'LspKeymaps')
+    self._registered_bufs = {} -- guard against duplicate registration per buffer (#799)
 end
 
 --- Rename with post-rename summary and quickfix population.
@@ -186,11 +187,18 @@ function LspKeymaps:on_register(ctx)
     local ext = self
 
     ctx:hook('LspAttach', function(evt)
+        -- Guard: only register keymaps once per buffer regardless of client count (#799)
+        if ext._registered_bufs[evt.buf] then return end
         local client = IDE.lsp:client_by_id(evt.data.client_id)
         if client then
+            ext._registered_bufs[evt.buf] = true
             ext:_attach(ctx, client, evt.buf)
         end
     end, { desc = 'Attach LSP keymaps' })
+
+    ctx:hook('BufDelete', function(evt)
+        ext._registered_bufs[evt.buf] = nil
+    end, { desc = 'Clean up LSP keymap registration tracker' })
 end
 
 return LspKeymaps

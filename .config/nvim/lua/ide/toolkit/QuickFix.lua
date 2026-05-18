@@ -41,6 +41,7 @@ end
 --- Load items from vim's quickfix list.
 ---@return QuickFixUI
 function QuickFixUI:from_qflist()
+    self._source = 'qflist'  -- track source so _delete_selected doesn't write to qflist from diagnostics (#848)
     local qf = _get_qflist()
     self._items = {}
     for _, item in ipairs(qf) do
@@ -74,6 +75,7 @@ end
 ---@param bufnr integer|nil # nil for all buffers
 ---@return QuickFixUI
 function QuickFixUI:from_diagnostics(bufnr)
+    self._source = 'diagnostics'  -- guard: _delete_selected must not write qflist (#848)
     local diags = _get_diagnostics(bufnr)
     self._items = {}
     local sev_names = { 'Error', 'Warn', 'Info', 'Hint' }
@@ -566,18 +568,21 @@ function QuickFixUI:_delete_selected()
     self._selections = {}
     self._selected = math.min(self._selected, math.max(#self._items, 1))
 
-    -- Update the underlying vim quickfix list
-    local qf_items = {}
-    for _, item in ipairs(self._all_items) do
-        qf_items[#qf_items + 1] = {
-            bufnr = item.bufnr,
-            lnum = item.lnum,
-            col = item.col,
-            text = item.text,
-            type = item.type or '',
-        }
+    -- Update the underlying vim quickfix list ONLY when loaded from qflist (#848).
+    -- When loaded from diagnostics, writing to qflist would corrupt unrelated entries.
+    if self._source == 'qflist' then
+        local qf_items = {}
+        for _, item in ipairs(self._all_items) do
+            qf_items[#qf_items + 1] = {
+                bufnr = item.bufnr,
+                lnum = item.lnum,
+                col = item.col,
+                text = item.text,
+                type = item.type or '',
+            }
+        end
+        _set_qflist({}, 'r', { items = qf_items })
     end
-    _set_qflist({}, 'r', { items = qf_items })
 
     if #self._items == 0 then
         self:hide()
