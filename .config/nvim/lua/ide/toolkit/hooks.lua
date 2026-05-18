@@ -15,47 +15,11 @@
 
 local M = {}
 
--- ── Internal signal system ──────────────────────────────────────
--- Hooks are the ONLY public subscription API. IDE classes poke signals
--- via M._signal(); hooks subscribe via M._subscribe(). Nothing is
--- exposed on IDE.* objects for external subscription.
-
-local _signal_subs = {}  -- { [signal_name] = { fn, ... } }
-
---- Notify all subscribers of a named signal. Called by IDE classes (not public).
----@param name string
----@vararg any
-function M._signal(name, ...)
-    local subs = _signal_subs[name]
-    if not subs then return end
-    local args = { ... }
-    for i = #subs, 1, -1 do
-        local ok, err = pcall(subs[i], table.unpack(args))
-        if not ok then
-            vim.notify('[hooks] signal ' .. name .. ' handler error: ' .. tostring(err), vim.log.levels.ERROR)
-        end
-    end
-end
-
---- Subscribe to a named signal. Returns an unsubscribe function.
---- Called internally by useXXX hooks — never by user code directly.
----@param name string
----@param fn function
----@return function # unsubscribe
-function M._subscribe(name, fn)
-    _signal_subs[name] = _signal_subs[name] or {}
-    table.insert(_signal_subs[name], fn)
-    return function()
-        local subs = _signal_subs[name]
-        if not subs then return end
-        for i, s in ipairs(subs) do
-            if s == fn then
-                table.remove(subs, i)
-                return
-            end
-        end
-    end
-end
+-- ── IDE event naming convention ─────────────────────────────────
+-- IDE classes fire vim User autocmds to announce state changes:
+--   vim.api.nvim_exec_autocmds('User', { pattern = 'IDEThemeChanged', data = {name=...} })
+-- Hooks subscribe via useAutoCmd({'User', pattern='IDEXxx'}, fn).
+-- No internal signal bus needed — vim's autocmd system IS the bus.
 
 -- Internal state: current component context during render
 local _current_ctx = nil
@@ -409,13 +373,11 @@ function M.useToggle(name)
     local enabled, setEnabled = M.useState(
         IDE and IDE.config and IDE.config:is_enabled(name) or false
     )
-    M.useEffect(function()
-        if not IDE or not IDE.config then return end
-        local unsub = M._subscribe('config:toggle', function(toggle_name, value)
-            if toggle_name == name then setEnabled(value) end
-        end)
-        return unsub
-    end, { name })
+    M.useAutoCmd({ 'User' }, function(ev)
+        if ev.data and ev.data.name == name then
+            setEnabled(ev.data.value)
+        end
+    end, { pattern = 'IDEToggleChanged' })
     local setter = M.useCallback(function(value)
         if IDE and IDE.config then
             IDE.config:set_toggle(name, value)
@@ -430,19 +392,19 @@ end
 function M.useTheme(fn)
     M.useEffect(function()
         if IDE and IDE.theme then fn(IDE.theme:colorscheme()) end
-        local unsub = M._subscribe('theme:changed', fn)
-        return unsub
     end, {})
+    M.useAutoCmd({ 'User' }, function(ev)
+        fn(ev.data and ev.data.name or (IDE and IDE.theme and IDE.theme:colorscheme()) or '')
+    end, { pattern = 'IDEThemeChanged' })
 end
 
 --- useConfigChanged: fires callback when any config value changes.
 --- Callback receives (name, value). Use useToggle for toggle-specific changes.
 ---@param fn fun(name: string, value: any)
 function M.useConfigChanged(fn)
-    M.useEffect(function()
-        local unsub = M._subscribe('config:changed', fn)
-        return unsub
-    end, {})
+    M.useAutoCmd({ 'User' }, function(ev)
+        if ev.data then fn(ev.data.name, ev.data.value) end
+    end, { pattern = 'IDEConfigChanged' })
 end
 
 --- useBuffer: get the current buffer reactively (updates on BufEnter).
@@ -571,20 +533,18 @@ end
 
 --- useKeymappings: reactively subscribe to all registered keymaps for a mode.
 --- Fires callback immediately with current keymaps, then re-fires whenever any
---- keymap is registered in that mode. Uses raw vim.api internally — no IDE.keys
---- subscription API is needed or exposed.
+--- keymap is registered in that mode via IDEKeymapsChanged User autocmd.
 ---@param mode string # e.g. 'n', 'i', 'v'
 ---@param fn fun(keymaps: table[]) callback receiving array of keymap objects
 function M.useKeymappings(mode, fn)
     M.useEffect(function()
         fn(vim.api.nvim_get_keymap(mode))
-        local unsub = M._subscribe('keymaps:changed', function(changed_mode)
-            if changed_mode == mode then
-                fn(vim.api.nvim_get_keymap(mode))
-            end
-        end)
-        return unsub
     end, {})
+    M.useAutoCmd({ 'User' }, function(ev)
+        if not ev.data or ev.data.mode == mode then
+            fn(vim.api.nvim_get_keymap(mode))
+        end
+    end, { pattern = 'IDEKeymapsChanged' })
 end
 
 --- useDebouncedEffect: like useEffect but debounces — only fires after

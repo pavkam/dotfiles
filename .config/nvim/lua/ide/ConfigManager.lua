@@ -25,7 +25,8 @@ end
 function ConfigManager:set(name, value)
     vim.g[name] = value
     self:emit('change', name, value)
-    require('ide.toolkit.hooks')._signal('config:changed', name, value)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEConfigChanged', data = { name = name, value = value }, modeline = false })
 end
 
 --- Get a buffer-local setting.
@@ -106,7 +107,8 @@ function ConfigManager:toggle(name)
         pcall(t.on_toggle, t.value)
     end
     self:emit('toggle', name, t.value)
-    require('ide.toolkit.hooks')._signal('config:toggle', name, t.value)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEToggleChanged', data = { name = name, value = t.value }, modeline = false })
     self:save()
     return t.value
 end

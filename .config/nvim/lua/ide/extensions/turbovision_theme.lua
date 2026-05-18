@@ -302,7 +302,8 @@ function TurboVisionTheme:on_register(ctx)
         self._variant = self._variant == 'dark' and 'light' or 'dark'
         IDE.config:set('ide_turbovision_variant', self._variant)
         self:_apply_highlights(self._ctx)
-        require('ide.toolkit.hooks')._signal('theme:changed', 'turbovision')
+        pcall(vim.api.nvim_exec_autocmds, 'User',
+            { pattern = 'IDEThemeChanged', data = { name = 'turbovision' }, modeline = false })
         IDE.ui:info('TurboVision: ' .. self._variant .. ' palette applied')
     end)
 
@@ -319,7 +320,8 @@ function TurboVisionTheme:on_register(ctx)
         end
         IDE.config:set('ide_turbovision_variant', self._variant)
         self:_apply_highlights(self._ctx)
-        require('ide.toolkit.hooks')._signal('theme:changed', 'turbovision')
+        pcall(vim.api.nvim_exec_autocmds, 'User',
+            { pattern = 'IDEThemeChanged', data = { name = 'turbovision' }, modeline = false })
         ctx:notify('TurboVision: ' .. self._variant .. ' palette applied')
     end, { desc = 'Switch TurboVision palette (dark/light/toggle)', nargs = '?' })
 

@@ -99,13 +99,9 @@ function Extension:_disable()
     end
     self._commands = {}
 
-    -- Remove all hooks (autocmd IDs) and signal subscriptions (unsub functions)
-    for _, entry in ipairs(self._hooks) do
-        if type(entry) == 'table' and entry._unsub then
-            pcall(entry._unsub)
-        else
-            pcall(vim.api.nvim_del_autocmd, entry)
-        end
+    -- Remove all hooks (autocmd IDs — User pattern hooks included)
+    for _, id in ipairs(self._hooks) do
+        pcall(vim.api.nvim_del_autocmd, id)
     end
     self._hooks = {}
 
@@ -241,15 +237,13 @@ function Extension:_create_context()
         ext._hooks[#ext._hooks + 1] = id
     end
 
-    --- Subscribe to an internal hooks signal. Auto-unsubscribed when extension disables.
-    --- This is the OOP extension equivalent of useEffect + _subscribe inside a component.
-    --- Use this instead of IDE.xxx:on() — signals are the reactive primitive, not EventEmitter.
-    ---@param signal_name string
-    ---@param fn function
-    function ctx:signal(signal_name, fn)
-        local hooks = require 'ide.toolkit.hooks'
-        local unsub = hooks._subscribe(signal_name, fn)
-        ext._hooks[#ext._hooks + 1] = { _unsub = unsub }
+    --- Subscribe to an IDE User autocmd event by pattern. Auto-removed when extension disables.
+    --- This is the OOP extension equivalent of useAutoCmd for User events.
+    --- IDE classes fire: nvim_exec_autocmds('User', { pattern='IDEXxx', data={...} })
+    ---@param pattern string # User autocmd pattern e.g. 'IDEThemeChanged'
+    ---@param fn fun(ev: table) callback receiving autocmd event (ev.data has payload)
+    function ctx:on(pattern, fn)
+        ctx:hook({ 'User' }, fn, { pattern = pattern })
     end
 
     --- Access the IDE singleton.

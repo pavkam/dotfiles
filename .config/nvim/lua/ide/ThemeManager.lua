@@ -18,7 +18,8 @@ function ThemeManager:set_colorscheme(name)
         return
     end
     self:emit('colorscheme', name)
-    require('ide.toolkit.hooks')._signal('theme:changed', name)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEThemeChanged', data = { name = name }, modeline = false })
 end
 
 --- Get the current colorscheme name.

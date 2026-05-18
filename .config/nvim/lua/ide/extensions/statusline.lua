@@ -364,12 +364,10 @@ function Statusline:on_register(ctx)
     end)
     self._refresh_timer = refresh
 
-    -- React to signals from other extensions — statusline owns its own refresh schedule.
-    -- Other extensions call _signal(); we subscribe and refresh. No cross-extension poking.
-    ctx:signal('theme:changed', function() refresh() end)
-    ctx:signal('menu:changed', function()
-        IDE.ui:redraw_tabline()
-    end)
+    -- React to IDE User events — statusline owns its own refresh schedule.
+    -- Other extensions fire IDEThemeChanged/IDEMenuChanged; we subscribe and refresh.
+    ctx:on('IDEThemeChanged', function() refresh() end)
+    ctx:on('IDEMenuChanged', function() IDE.ui:redraw_tabline() end)
 
     -- LSP progress tracking
     ctx:hook('LspProgress', function(ev)

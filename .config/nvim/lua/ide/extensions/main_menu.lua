@@ -790,7 +790,8 @@ function MainMenu:on_register(ctx)
     local rebuild = Timer.debounce(100, function()
         self:_build_build_menu()
         self:_build_window_menu()
-        require('ide.toolkit.hooks')._signal('menu:changed')
+        pcall(vim.api.nvim_exec_autocmds, 'User',
+            { pattern = 'IDEMenuChanged', modeline = false })
     end)
 
     ctx:hook({ 'BufEnter', 'LspAttach', 'LspDetach' }, function()

@@ -53,10 +53,10 @@ function KeyManager:map(mode, lhs, rhs, opts)
         mode = mode, lhs = lhs, rhs = rhs, opts = opts
     })
 
-    -- Notify hooks layer (hooks own the subscription API, not this class)
-    local hooks = require 'ide.toolkit.hooks'
+    -- Fire User autocmd so useKeymappings() hooks update reactively
     for _, m in ipairs(modes) do
-        hooks._signal('keymaps:changed', m)
+        pcall(vim.api.nvim_exec_autocmds, 'User',
+            { pattern = 'IDEKeymapsChanged', data = { mode = m }, modeline = false })
     end
     return self
 end
