@@ -155,6 +155,8 @@ function LinterRunner:lint(buffer, callback)
             pending = pending - 1
             if pending == 0 then
                 self._running[bufnr] = nil
+                pcall(vim.api.nvim_exec_autocmds, 'User',
+                    { pattern = 'IDELintComplete', data = { buf = bufnr }, modeline = false })
                 callback(true)
             end
         end)

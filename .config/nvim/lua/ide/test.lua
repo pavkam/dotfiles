@@ -1657,9 +1657,45 @@ function M.run(filter)
             pcall(IDE.config.unregister_toggle, IDE.config, 'test_toggle_event')
         end)
 
+        test('set_toggle fires IDEToggleChanged User autocmd', function()
+            IDE.config:register_toggle('test_signal_toggle', { default = false, desc = 'signal test' })
+            local fired = false
+            local received_name, received_value
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDEToggleChanged',
+                once = false,
+                callback = function(ev)
+                    if ev.data and ev.data.name == 'test_signal_toggle' then
+                        fired = true
+                        received_name = ev.data.name
+                        received_value = ev.data.value
+                    end
+                end,
+            })
+            IDE.config:set_toggle('test_signal_toggle', true)
+            vim.api.nvim_del_autocmd(id)
+            assert_true(fired, 'IDEToggleChanged must fire on set_toggle()')
+            assert_eq(received_name, 'test_signal_toggle', 'signal must carry toggle name')
+            assert_true(received_value, 'signal must carry new value')
+            pcall(IDE.config.unregister_toggle, IDE.config, 'test_signal_toggle')
+        end)
+
         test('option get/set roundtrip', function()
             local old = IDE.config:option('tabstop')
             assert_type(old, 'number', 'tabstop must be a number')
+        end)
+
+        test('ThemeManager fires IDEThemeChanged on external ColorScheme change', function()
+            local fired = false
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDEThemeChanged',
+                once = true,
+                callback = function() fired = true end,
+            })
+            -- Trigger the ColorScheme autocmd to simulate external theme change
+            pcall(vim.api.nvim_exec_autocmds, 'ColorScheme', { modeline = false })
+            vim.api.nvim_del_autocmd(id)
+            assert_true(fired, 'IDEThemeChanged must fire when ColorScheme autocmd fires')
         end)
     end)
 

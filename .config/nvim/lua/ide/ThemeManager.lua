@@ -76,7 +76,10 @@ end
 function ThemeManager:_wire_events()
     vim.api.nvim_create_autocmd('ColorScheme', {
         callback = function()
-            self:emit('colorscheme', self:colorscheme())
+            local name = self:colorscheme()
+            self:emit('colorscheme', name)
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDEThemeChanged', data = { name = name }, modeline = false })
         end,
     })
 end

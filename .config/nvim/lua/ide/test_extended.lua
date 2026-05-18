@@ -4160,6 +4160,30 @@ function M.run()
 
             pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
         end)
+
+        test('sync format fires IDEFormatComplete User autocmd', function()
+            local fr = FormatterRunner()
+            -- Register an echo formatter (stdin → stdout passthrough)
+            fr:register('lua', {
+                {{ cmd = 'cat', args = {}, stdin = true }},
+            })
+            local buf = require('ide.Buffer').create({ listed = false, scratch = true })
+            buf:set_option('filetype', 'lua')
+            buf:set_lines(0, -1, { 'hello' })
+
+            local fired = false
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDEFormatComplete',
+                once = true,
+                callback = function(ev)
+                    if ev.data and ev.data.buf == buf:id() then fired = true end
+                end,
+            })
+            fr:format(buf, {}, function() end)
+            vim.api.nvim_del_autocmd(id)
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_true(fired, 'IDEFormatComplete must fire after format chain completes')
+        end)
     end)
 
     -- ═══════════════════════════════════════
@@ -4274,6 +4298,37 @@ function M.run()
             local list = lr:list_for('testcond', buf)
             assert_eq(#list, 0, 'linter filtered by condition')
             pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+        end)
+
+        test('lint fires IDELintComplete User autocmd on completion', function()
+            local LinterRunner = require 'ide.LinterRunner'
+            local lr = LinterRunner()
+            lr:register('testlintcomplete', {
+                {
+                    cmd = 'true', args = {}, stdin = false, source = 'true',
+                    parse_fn = function() return {} end,
+                    ignore_exitcode = true,
+                },
+            })
+            local buf = Buffer.create({ scratch = true })
+            vim.bo[buf:id()].filetype = 'testlintcomplete'
+            vim.bo[buf:id()].buftype = ''
+
+            local fired = false
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDELintComplete',
+                once = true,
+                callback = function(ev)
+                    if ev.data and ev.data.buf == buf:id() then fired = true end
+                end,
+            })
+            local done = false
+            lr:lint(buf, function() done = true end)
+            vim.wait(3000, function() return done end)
+            vim.api.nvim_del_autocmd(id)
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_true(done, 'lint callback must be called')
+            assert_true(fired, 'IDELintComplete must fire after lint completes')
         end)
     end)
 

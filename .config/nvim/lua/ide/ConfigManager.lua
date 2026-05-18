@@ -123,6 +123,8 @@ function ConfigManager:set_toggle(name, value)
     t.value = value
     if t.on_toggle then pcall(t.on_toggle, value) end
     self:emit('toggle', name, value)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEToggleChanged', data = { name = name, value = value }, modeline = false })
     self:save()
 end
 

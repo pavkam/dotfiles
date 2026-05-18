@@ -159,6 +159,8 @@ function FormatterRunner:_run_chain_sync(buffer, chain, content, original_lines,
     if current ~= content then
         self:_apply_diff(buffer, original_lines, current)
     end
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEFormatComplete', data = { buf = buffer:id() }, modeline = false })
     callback(true)
 end
 
@@ -178,6 +180,8 @@ function FormatterRunner:_run_chain_async(buffer, chain, content, original_lines
             self:_apply_diff(buffer, original_lines, content)
         end
         self._running[buffer:id()] = nil
+        pcall(vim.api.nvim_exec_autocmds, 'User',
+            { pattern = 'IDEFormatComplete', data = { buf = buffer:id() }, modeline = false })
         callback(true)
         return
     end

@@ -98,6 +98,8 @@ function GitSigns:_update_buffer(bufnr)
     self._cache[bufnr] = { hunks = hunks, tick = buf:changedtick() }
     self:_place_signs(bufnr, hunks)
     self:_update_status_dict(bufnr, hunks)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEGitChanged', data = { buf = bufnr }, modeline = false })
 end
 
 --- Place sign extmarks for hunks.
