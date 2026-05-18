@@ -12,18 +12,27 @@ function EditingKeymaps:init()
 end
 
 function EditingKeymaps:on_register(ctx)
+    -- Note: All keymaps below are low-level editor primitives (gg, G, dd, Tab, etc.)
+    -- that use inline functions instead of registered actions. This is intentional -
+    -- these are fundamental editor operations that should not appear in the command
+    -- palette, similar to Vim's native movement and editing commands.
+
     -- gg goes to line N or start of buffer with cursor at col 0
     ctx:keymap({ 'n', 'x' }, 'gg', function()
+        local win = Window.current()
+        if not win then return end
         if vim.v.count > 0 then
-            Window.current():exec_normal(vim.v.count .. 'gg')
+            win:exec_normal(vim.v.count .. 'gg')
         else
-            Window.current():exec_normal('gg0')
+            win:exec_normal('gg0')
         end
     end, { desc = 'Start of buffer' })
 
     -- G goes to end of buffer with cursor at end of line
     ctx:keymap({ 'n', 'x' }, 'G', function()
-        Window.current():exec_normal('G$')
+        local win = Window.current()
+        if not win then return end
+        win:exec_normal('G$')
     end, { desc = 'End of buffer' })
 
     -- Move selection up/down
@@ -51,8 +60,11 @@ function EditingKeymaps:on_register(ctx)
     -- Note: completion extension overrides insert-mode <Tab>/<S-Tab> when popup is visible.
     ctx:keymap('i', '<Tab>', function()
         local win = Window.current()
+        if not win then return '<Tab>' end
         local pos = win:cursor()
-        local line = Buffer.get(vim.api.nvim_get_current_buf()):line(pos.row)
+        local buf = Buffer.current()
+        if not buf then return '<Tab>' end
+        local line = buf:line(pos.row)
         if line then
             local before = line:sub(1, pos.col)
             local after = line:sub(pos.col + 1)
@@ -70,9 +82,11 @@ function EditingKeymaps:on_register(ctx)
 
     -- Page up/down centered
     local function page_move(dir)
-        local jump = Window.current():height()
+        local win = Window.current()
+        if not win then return end
+        local jump = win:height()
         if vim.v.count > 0 then jump = jump * vim.v.count end
-        Window.current():exec_normal(jump .. dir .. 'zz')
+        win:exec_normal(jump .. dir .. 'zz')
     end
 
     ctx:keymap({ 'i', 'n' }, '<PageUp>', function() page_move('k') end, { desc = 'Page up' })
@@ -91,9 +105,12 @@ function EditingKeymaps:on_register(ctx)
 
     -- Don't yank empty lines
     ctx:keymap('n', 'dd', function()
-        local buf = Buffer.get(vim.api.nvim_get_current_buf())
-        local pos = Window.current():cursor()
-        if buf:line(pos.row):match('^%s*$') then
+        local buf = Buffer.current()
+        local win = Window.current()
+        if not buf or not win then return 'dd' end
+        local pos = win:cursor()
+        local line = buf:line(pos.row)
+        if line and line:match('^%s*$') then
             return '"_dd'
         end
         return 'dd'
@@ -101,17 +118,21 @@ function EditingKeymaps:on_register(ctx)
 
     -- Paste on new line
     ctx:keymap('n', 'gp', function()
-        Window.current():exec_normal('o')
+        local win = Window.current()
+        if not win then return end
+        win:exec_normal('o')
         IDE.ui:stop_insert()
         local count = vim.v.count > 0 and vim.v.count or 1
-        Window.current():exec_normal(count .. 'p')
+        win:exec_normal(count .. 'p')
     end, { desc = 'Paste below' })
 
     ctx:keymap('n', 'gP', function()
-        Window.current():exec_normal('O')
+        local win = Window.current()
+        if not win then return end
+        win:exec_normal('O')
         IDE.ui:stop_insert()
         local count = vim.v.count > 0 and vim.v.count or 1
-        Window.current():exec_normal(count .. 'p')
+        win:exec_normal(count .. 'p')
     end, { desc = 'Paste above' })
 
     -- Alt shortcuts

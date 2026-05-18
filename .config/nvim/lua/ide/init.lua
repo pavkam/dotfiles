@@ -91,6 +91,7 @@ function IDE:init()
     local function safe_init(name, constructor)
         local ok, result = pcall(constructor)
         if not ok then
+            -- Bootstrap error reporting: vim.schedule defers until UI is ready
             vim.schedule(function()
                 vim.api.nvim_echo(
                     { { string.format('IDE: %s failed: %s', name, tostring(result)), 'ErrorMsg' } },
@@ -152,7 +153,8 @@ function IDE:init()
     self:_wire_events()
     self.mouse:_wire_events()
 
-    -- Register extensions (deferred to avoid startup ordering issues)
+    -- Bootstrap phase: vim.schedule defers extension loading until after
+    -- core subsystems are fully wired to avoid dependency race conditions
     vim.schedule(function()
         self:_register_core_actions()
         self:_register_extensions()
@@ -166,6 +168,7 @@ end
 ---@param mod string
 function IDE:_safe_register(mod)
     local function report_error(msg)
+        -- Bootstrap error reporting: vim.schedule defers until UI is ready
         vim.schedule(function()
             if self.ui then
                 self.ui:error(msg)
@@ -261,6 +264,7 @@ function IDE:register_extension(ext)
     ext._load_time_ms = elapsed
     if not ok then
         ext._error = tostring(err)
+        -- Bootstrap error reporting: vim.schedule defers until UI is ready
         vim.schedule(function()
             IDE.ui:error(string.format('Extension "%s" failed to load: %s', ext:name(), tostring(err)))
         end)
