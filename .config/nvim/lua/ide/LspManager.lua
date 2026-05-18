@@ -321,8 +321,9 @@ function LspManager:notify_file_renamed(old_path, new_path)
                 newUri = vim.uri_from_fname(new_path),
             }},
         }, 1000, 0)
+        -- Use client's actual encoding, not hardcoded 'utf-16' (#779)
         if resp and resp.result then
-            vim.lsp.util.apply_workspace_edit(resp.result, 'utf-16')
+            vim.lsp.util.apply_workspace_edit(resp.result, client.offset_encoding or 'utf-16')
         end
     end
 end

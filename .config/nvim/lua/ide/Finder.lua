@@ -334,13 +334,13 @@ function Finder:definitions(opts)
         local reuse = opts and opts.reuse_win
         if vim.islist(result) and #result == 1 then
             Timer.defer(function()
-                vim.lsp.util.jump_to_location(normalize_location(result[1]), lsp_encoding(), reuse)
+                jump_to_location(normalize_location(result[1]), reuse)
             end)
         elseif vim.islist(result) and #result > 1 then
             Timer.defer(function() self:_show_locations('Definitions', result) end)
         else
             Timer.defer(function()
-                vim.lsp.util.jump_to_location(normalize_location(result), lsp_encoding(), reuse)
+                jump_to_location(normalize_location(result), reuse)
             end)
         end
     end)
@@ -354,11 +354,11 @@ function Finder:implementations()
         if err or not result then return end
         local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
-            Timer.defer(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), true) end)
+            Timer.defer(function() jump_to_location(normalize_location(result[1]), true) end)
         elseif vim.islist(result) then
             Timer.defer(function() self:_show_locations('Implementations', result) end)
         else
-            Timer.defer(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), true) end)
+            Timer.defer(function() jump_to_location(normalize_location(result), true) end)
         end
     end)
 end
@@ -371,11 +371,11 @@ function Finder:type_definitions()
         if err or not result then return end
         local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
-            Timer.defer(function() vim.lsp.util.jump_to_location(result[1], lsp_encoding(), true) end)
+            Timer.defer(function() jump_to_location(normalize_location(result[1]), true) end)
         elseif vim.islist(result) then
             Timer.defer(function() self:_show_locations('Type Definitions', result) end)
         else
-            Timer.defer(function() vim.lsp.util.jump_to_location(result, lsp_encoding(), true) end)
+            Timer.defer(function() jump_to_location(normalize_location(result), true) end)
         end
     end)
 end
@@ -387,6 +387,29 @@ local function normalize_location(loc)
         return { uri = loc.targetUri, range = loc.targetSelectionRange or loc.targetRange }
     end
     return loc
+end
+
+--- Jump to an LSP Location using IDE Buffer/Window abstractions (#863).
+--- Replaces raw vim.lsp.util.jump_to_location() throughout Finder.
+---@param loc table # normalized Location { uri, range }
+---@param reuse_win? boolean # reuse current window (default false = new split if needed)
+local function jump_to_location(loc, reuse_win)
+    if not loc or not loc.uri or not loc.range then return end
+    local path = vim.uri_to_fname(loc.uri)
+    local Buffer = require 'ide.Buffer'
+    local Window = require 'ide.Window'
+    local Position = require 'ide.Position'
+    local row = loc.range.start.line + 1
+    local col = loc.range.start.character + 1
+    -- Open the file (Buffer.open handles existing buffers without re-reading)
+    local buf = Buffer.open(path)
+    -- Set buffer in current window (or split if not reusing)
+    local win = Window.current()
+    if not reuse_win and win:buffer():path() ~= path then
+        win:set_buffer(buf)
+    end
+    win:set_cursor(Position(row, col))
+    win:center_cursor()
 end
 
 --- Go to LSP declarations.
@@ -402,13 +425,13 @@ function Finder:declarations()
         local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
             Timer.defer(function()
-                vim.lsp.util.jump_to_location(normalize_location(result[1]), lsp_encoding(), true)
+                jump_to_location(normalize_location(result[1]), true)
             end)
         elseif vim.islist(result) then
             Timer.defer(function() self:_show_locations('Declarations', result) end)
         else
             Timer.defer(function()
-                vim.lsp.util.jump_to_location(normalize_location(result), lsp_encoding(), true)
+                jump_to_location(normalize_location(result), true)
             end)
         end
     end)

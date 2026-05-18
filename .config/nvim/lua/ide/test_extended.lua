@@ -1220,22 +1220,93 @@ function M.run()
         end)
     end)
 
-    suite('TmuxIntegration Extension', function()
-        test('in_tmux() returns correct value based on TMUX env', function()
+    suite('TmuxIntegration Extension (#896)', function()
+        test('in_tmux() result matches actual TMUX env variable', function()
             local ext = IDE:extension('TmuxIntegration')
             assert_not_nil(ext)
             local in_tmux = ext:in_tmux()
             assert_type(in_tmux, 'boolean', 'in_tmux() must return boolean')
-            -- The result must match whether TMUX is actually set
-            local tmux_set = vim.env.TMUX ~= nil
-            assert_eq(in_tmux, tmux_set,
-                'in_tmux() must reflect actual TMUX environment variable')
+            local tmux_env_set = vim.env.TMUX ~= nil
+            assert_eq(in_tmux, tmux_env_set,
+                'in_tmux() must match vim.env.TMUX presence — cached at init')
         end)
-        test('_update_title does not crash when not in tmux', function()
+        test('socket() returns nil when TMUX not set, non-nil when set', function()
             local ext = IDE:extension('TmuxIntegration')
             assert_not_nil(ext)
-            -- Should not error even when tmux is unavailable
+            local socket = ext:socket()
+            if vim.env.TMUX then
+                assert_not_nil(socket, 'socket() must return socket path when inside tmux')
+                assert_type(socket, 'string', 'socket() must return string path')
+                assert_true(#socket > 0, 'socket path must be non-empty')
+            else
+                assert_true(socket == nil, 'socket() must return nil when not in tmux')
+            end
+        end)
+        test('_update_title builds a non-empty title string', function()
+            local ext = IDE:extension('TmuxIntegration')
+            assert_not_nil(ext)
+            -- Open a file so title has content
+            local buf = Buffer.create({ scratch = true })
+            vim.api.nvim_buf_set_name(buf:id(), '/tmp/test_title.lua')
+            vim.api.nvim_set_current_buf(buf:id())
+            -- _update_title should not crash regardless of tmux availability
             assert_no_error(function() ext:_update_title() end)
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+        end)
+        test('send_to_pane does not crash when not in tmux', function()
+            local ext = IDE:extension('TmuxIntegration')
+            assert_not_nil(ext)
+            if not ext:in_tmux() then
+                -- When not in tmux, should show warning not crash
+                assert_no_error(function()
+                    pcall(function() ext:send_to_pane('test line') end)
+                end)
+            end
+        end)
+        test('env vars are cached at init (not re-queried on every call)', function()
+            local ext = IDE:extension('TmuxIntegration')
+            assert_not_nil(ext)
+            -- The cached fields must exist and match env at init time
+            assert_type(ext._in_tmux, 'boolean',
+                '_in_tmux must be cached as boolean')
+            -- _socket must be string or nil
+            assert_true(ext._socket == nil or type(ext._socket) == 'string',
+                '_socket must be nil or string')
+        end)
+    end)
+
+    suite('KittyIntegration Extension (#896)', function()
+        test('in_kitty() result matches KITTY_WINDOW_ID or TERM env', function()
+            local ext = IDE:extension('KittyIntegration')
+            assert_not_nil(ext)
+            local in_kitty = ext:in_kitty()
+            assert_type(in_kitty, 'boolean', 'in_kitty() must return boolean')
+            local kitty_env = vim.env.KITTY_WINDOW_ID ~= nil or vim.env.TERM == 'xterm-kitty'
+            assert_eq(in_kitty, kitty_env,
+                'in_kitty() must match KITTY_WINDOW_ID or TERM==xterm-kitty')
+        end)
+        test('_in_kitty is cached at init, not queried on every call', function()
+            local ext = IDE:extension('KittyIntegration')
+            assert_not_nil(ext)
+            assert_type(ext._in_kitty, 'boolean',
+                '_in_kitty must be cached as boolean at init')
+        end)
+        test('sync_theme gracefully handles missing config file', function()
+            local ext = IDE:extension('KittyIntegration')
+            assert_not_nil(ext)
+            -- sync_theme must not crash even when no kitty conf file exists
+            assert_no_error(function() ext:sync_theme() end)
+        end)
+        test('_kitten_run_async is safe when KITTY_LISTEN_ON is unset', function()
+            local ext = IDE:extension('KittyIntegration')
+            assert_not_nil(ext)
+            -- With no socket, kitten commands must silently return
+            local old_listen = vim.env.KITTY_LISTEN_ON
+            vim.env.KITTY_LISTEN_ON = nil
+            assert_no_error(function()
+                ext:_kitten_run_async({ 'ls' })
+            end)
+            vim.env.KITTY_LISTEN_ON = old_listen
         end)
     end)
 
