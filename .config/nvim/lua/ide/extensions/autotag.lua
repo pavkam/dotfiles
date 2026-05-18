@@ -24,7 +24,7 @@ local void_elements = {
 }
 
 function AutoTag:_close()
-    local buf = Buffer.get(vim.api.nvim_get_current_buf())
+    local buf = IDE.buffers:current()
     local win = Window.current()
     if not win then return end
 

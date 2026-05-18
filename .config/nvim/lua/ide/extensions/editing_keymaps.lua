@@ -150,14 +150,14 @@ function EditingKeymaps:on_register(ctx)
 
     -- Smart increment/decrement (treesitter-aware)
     ctx:keymap('n', '<C-a>', function()
-        local buf = Buffer.get(vim.api.nvim_get_current_buf())
+        local buf = IDE.buffers:current()
         if not buf:is_normal() or not buf:ast():increment_at_cursor(1) then
             Window.current():exec_normal('\x01')  -- <C-a>
         end
     end, { desc = 'Increment/Toggle value' })
 
     ctx:keymap('n', '<C-x>', function()
-        local buf = Buffer.get(vim.api.nvim_get_current_buf())
+        local buf = IDE.buffers:current()
         if not buf:is_normal() or not buf:ast():increment_at_cursor(-1) then
             Window.current():exec_normal('\x18')  -- <C-x>
         end
@@ -195,7 +195,7 @@ function EditingKeymaps:on_register(ctx)
     -- Format buffer/selection with =
     ctx:keymap('n', '=', 'editor.format', { desc = 'Format buffer' })
     ctx:keymap('x', '=', function()
-        local buf = Buffer.get(vim.api.nvim_get_current_buf())
+        local buf = IDE.buffers:current()
         if buf:is_normal() then buf:format() end
     end, { desc = 'Format selection' })
 

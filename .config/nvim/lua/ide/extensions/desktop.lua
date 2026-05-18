@@ -46,9 +46,11 @@ end
 local function gather_recent_files()
     local paths = {}
     local seen = {}
+    local cwd = IDE.fs:cwd()
+    -- Prioritize files from current project
     for _, path in ipairs(vim.v.oldfiles or {}) do
-        if #paths >= 6 then break end
-        if not seen[path] and IDE.fs:is_file(path) then
+        if #paths >= 8 then break end
+        if not seen[path] and IDE.fs:is_file(path) and path:sub(1, #cwd) == cwd then
             local rel = IDE.fs:display_path(path)
             if rel and #rel < 60 then
                 seen[path] = true
@@ -56,13 +58,14 @@ local function gather_recent_files()
             end
         end
     end
-    if #paths == 0 then
-        for buf_obj in IDE.buffers:iter() do
-            if #paths >= 6 then break end
-            local p = buf_obj:path()
-            if p and not seen[p] and IDE.fs:is_file(p) then
-                seen[p] = true
-                paths[#paths + 1] = p
+    -- Fill remaining with non-project files
+    for _, path in ipairs(vim.v.oldfiles or {}) do
+        if #paths >= 8 then break end
+        if not seen[path] and IDE.fs:is_file(path) then
+            local rel = IDE.fs:display_path(path)
+            if rel and #rel < 60 then
+                seen[path] = true
+                paths[#paths + 1] = path
             end
         end
     end
@@ -110,16 +113,24 @@ local function DesktopView(props)
     children[#children + 1] = { type = 'text', text = string.rep(' ', spad) .. sec, hl = 'IDEDesktopSection' }
 
     if #recent > 0 then
+        local max_name_w = 0
+        local entries = {}
         for i, path in ipairs(recent) do
-            local rel = IDE.fs:display_path(path)
+            local rel = IDE.fs:display_path(path) or path
             local icon = ''
             if IDE.icons and IDE.icons:is_loaded() then
                 local ic = IDE.icons:for_file(IDE.fs:basename(path), IDE.fs:extension(path))
                 if ic then icon = ic:char() .. ' ' end
             end
-            local entry = string.format(' %d  %s%s', i, icon, rel or path)
-            local epad = math.max(0, math.floor((width - IDE.text:display_width(entry)) / 2))
-            children[#children + 1] = { type = 'text', text = string.rep(' ', epad) .. entry, hl = 'IDEDesktopFile' }
+            local name = icon .. rel
+            local nw = IDE.text:display_width(name)
+            if nw > max_name_w then max_name_w = nw end
+            entries[i] = { key = tostring(i), name = name }
+        end
+        for _, e in ipairs(entries) do
+            local line = '  ' .. e.key .. '  ' .. e.name
+            local epad = math.max(0, math.floor((width - max_name_w - 6) / 2))
+            children[#children + 1] = { type = 'text', text = string.rep(' ', epad) .. line, hl = 'IDEDesktopFile' }
         end
     else
         local hint = 'Press Ctrl+P to open a file'
@@ -134,14 +145,20 @@ local function DesktopView(props)
     children[#children + 1] = { type = 'text', text = string.rep(' ', apad) .. asec, hl = 'IDEDesktopSection' }
 
     local actions = {
-        { 'Ctrl+P', 'Open file',        '' },
-        { 'Ctrl+E', 'File explorer',    '󰙅' },
-        { 'Ctrl+F', 'Search in files',  '' },
-        { 'F10',    'Menu bar',         '' },
+        { 'Ctrl+P', 'Open file' },
+        { 'Ctrl+E', 'File explorer' },
+        { 'Ctrl+F', 'Search in files' },
+        { 'F10',    'Menu bar' },
     }
+    local key_col_w = 12
+    local desc_col_w = 20
+    local total_w = key_col_w + desc_col_w
     for _, a in ipairs(actions) do
-        local line = string.format('%s  %-10s  %s', a[3], a[1], a[2])
-        local lpad = math.max(0, math.floor((width - IDE.text:display_width(line)) / 2))
+        local key = a[1]
+        local desc = a[2]
+        local key_pad = math.max(1, key_col_w - #key)
+        local line = string.rep(' ', key_pad) .. key .. string.rep(' ', 4) .. desc
+        local lpad = math.max(0, math.floor((width - total_w - 4) / 2))
         children[#children + 1] = { type = 'text', text = string.rep(' ', lpad) .. line, hl = 'IDEDesktopKey' }
     end
 
@@ -246,11 +263,28 @@ function Desktop:on_register(ctx)
     end, { desc = 'Desktop: check if desktop needed' })
 
     -- Hide immediately when a normal file buffer is entered (no debounce)
-    ctx:hook('BufEnter', function()
-        if desktop._active and not desktop:_is_desktop_needed() then
+    ctx:hook('BufEnter', function(ev)
+        if not desktop._active then return end
+        -- Don't hide if we're entering the desktop buffer itself
+        if desktop._buf and desktop._buf:is_valid() and ev.buf == desktop._buf:id() then return end
+        if not desktop:_is_desktop_needed() then
             desktop:_hide_desktop()
         end
     end, { desc = 'Desktop: hide on file open' })
+
+    -- Re-render desktop when focus returns (FocusGained may trigger frame refresh)
+    ctx:hook('FocusGained', function()
+        if desktop._active and desktop._buf and desktop._buf:is_valid() then
+            -- Re-show desktop if the frame replaced our buffer
+            Timer.defer(function()
+                if not desktop._active then return end
+                local frame = IDE._window_chrome and IDE._window_chrome:frame()
+                if frame and frame:is_valid() and frame:buffer_id() ~= desktop._buf:id() then
+                    frame:set_buffer(desktop._buf:id())
+                end
+            end)
+        end
+    end, { desc = 'Desktop: restore on focus return' })
 end
 
 function Desktop:on_unregister()

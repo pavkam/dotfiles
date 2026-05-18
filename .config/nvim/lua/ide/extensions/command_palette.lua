@@ -77,7 +77,7 @@ local function build_shortcut_map()
     for _, a in ipairs(IDE.actions:list()) do
         if a.desc then desc_to_action[a.desc] = a.name end
     end
-    for _, km in ipairs(vim.api.nvim_get_keymap('n')) do
+    for _, km in ipairs(IDE.keys:get_all('n')) do
         if km.desc and desc_to_action[km.desc] and not map[desc_to_action[km.desc]] then
             map[desc_to_action[km.desc]] = format_key(km.lhs)
         end
@@ -146,21 +146,50 @@ function CommandPalette:_open()
         end
     end
 
-    -- Sort: recently used first, then alphabetical
+    -- Sort: recently used first, then by category + alphabetical
     table.sort(items, function(a, b)
         if a._recent_rank ~= b._recent_rank then
             return a._recent_rank < b._recent_rank
         end
+        local a_cat = a._action_name:match('^([^.]+)%.') or ''
+        local b_cat = b._action_name:match('^([^.]+)%.') or ''
+        if a_cat ~= b_cat then return a_cat < b_cat end
         return a.text < b.text
     end)
+
+    -- Insert category section headers
+    local items_with_headers = {}
+    local last_cat = nil
+    local has_recent = false
+    for _, item in ipairs(items) do
+        local is_recent = item._recent_rank < 999
+        if is_recent and not has_recent then
+            has_recent = true
+            items_with_headers[#items_with_headers + 1] = {
+                text = '── Recent ──', _separator = true, _action_name = '',
+            }
+        end
+        if not is_recent then
+            local cat = item._action_name:match('^([^.]+)%.') or 'other'
+            if cat ~= last_cat then
+                local label = cat:sub(1, 1):upper() .. cat:sub(2)
+                items_with_headers[#items_with_headers + 1] = {
+                    text = '── ' .. label .. ' ──', _separator = true, _action_name = '',
+                }
+                last_cat = cat
+            end
+        end
+        items_with_headers[#items_with_headers + 1] = item
+    end
 
     local cp = self
     SelectPicker({
         title = '  Command Palette',
-        items = items,
-        width = 0.5,
-        height = math.min(#items + 3, 25),
+        items = items_with_headers,
+        width = 0.7,
+        height = math.min(#items_with_headers + 4, 30),
         on_select = function(item)
+            if item._separator then return end
             cp:_track_recent(item._action_name)
             IDE.actions:execute(item._action_name)
         end,

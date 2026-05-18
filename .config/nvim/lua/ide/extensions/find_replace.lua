@@ -91,7 +91,7 @@ end
 
 --- Open the Find/Replace dialog.
 function FindReplace:open()
-    local buf = Buffer.get(vim.api.nvim_get_current_buf())
+    local buf = IDE.buffers:current()
     if not buf:is_valid() then return end
 
     local ext = self

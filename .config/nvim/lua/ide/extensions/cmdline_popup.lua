@@ -327,7 +327,7 @@ function CmdlinePopup:on_register(ctx)
             Timer.defer(function()
                 if self_ref._enabled ~= false then
                     self_ref:_render(content, pos, firstc, prompt or '', indent or 0)
-                    vim.cmd('redraw')
+                    IDE.ui:redraw()
                 end
             end)
             return true
@@ -339,7 +339,7 @@ function CmdlinePopup:on_register(ctx)
                 Timer.defer(function()
                     if self_ref._enabled ~= false then
                         self_ref:_update_cursor(pos, s.firstc, s.prompt, s.indent)
-                        vim.cmd('redraw')
+                        IDE.ui:redraw()
                     end
                 end)
             end
@@ -367,7 +367,7 @@ function CmdlinePopup:on_register(ctx)
                         if self_ref._last_state then
                             local s = self_ref._last_state
                             self_ref:_render(s.content, s.pos, s.firstc, s.prompt, s.indent)
-                            vim.cmd('redraw')
+                            IDE.ui:redraw()
                         end
                     end
                 end)
@@ -383,7 +383,7 @@ function CmdlinePopup:on_register(ctx)
                     if self_ref._last_state then
                         local s = self_ref._last_state
                         self_ref:_render(s.content, s.pos, s.firstc, s.prompt, s.indent)
-                        vim.cmd('redraw')
+                        IDE.ui:redraw()
                     end
                 end
             end)
@@ -398,7 +398,7 @@ function CmdlinePopup:on_register(ctx)
                 if self_ref._last_state then
                     local s = self_ref._last_state
                     self_ref:_render(s.content, s.pos, s.firstc, s.prompt, s.indent)
-                    vim.cmd('redraw')
+                    IDE.ui:redraw()
                 end
             end)
             if self_ref._pum_items then return true end

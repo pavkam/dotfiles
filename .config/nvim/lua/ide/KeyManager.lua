@@ -115,36 +115,48 @@ function KeyManager:enable_auto_hints()
     self._auto_hints_enabled = true
     local km = self
 
-    -- F1 toggles key hints (always available)
+    --- Show hints and block for next key, then replay <leader>+key.
+    --- This is how which-key works: getcharstr() captures the next keypress
+    --- so the user sees hints, picks a key, and the full combo executes.
+    ---@param mode string
+    local function leader_which_key(mode)
+        km:show_hints('<leader>', mode)
+        vim.cmd('redraw')
+        local ok, char = pcall(vim.fn.getcharstr)
+        km:dismiss_hints()
+        if not ok or not char or char == '' then return end
+        local key_name = vim.fn.keytrans(char)
+        if key_name == '<Esc>' then return end
+        local seq = vim.api.nvim_replace_termcodes('<leader>' .. key_name, true, true, true)
+        vim.api.nvim_feedkeys(seq, 'm', false)
+    end
+
+    -- F1 toggles key hints (display-only, no key capture)
     vim.keymap.set('n', '<F1>', function()
         if km._hint:is_visible() then
             km:dismiss_hints()
         else
-            km:show_hints('<leader>', 'n')
+            leader_which_key('n')
         end
     end, { desc = 'Toggle key hints', silent = true })
 
-    -- F1 in visual mode shows visual-mode leader hints
     vim.keymap.set('v', '<F1>', function()
         if km._hint:is_visible() then
             km:dismiss_hints()
         else
-            km:show_hints('<leader>', 'x')
+            leader_which_key('x')
         end
     end, { desc = 'Toggle key hints', silent = true })
 
-    -- Key hints: F1 shows leader key hints, any key dismisses.
-    -- We DON'T map <leader> — that breaks <leader>f etc.
-    -- F1 is the designated "show me what keys do" button.
-    local Timer = require 'ide.Timer'
-    local ns = vim.api.nvim_create_namespace('ide_key_hints')
+    -- Space (leader) shows hints after timeoutlen (300ms) and captures next key.
+    -- <leader>f etc. still fire immediately when f is pressed within timeoutlen.
+    vim.keymap.set('n', '<leader>', function()
+        leader_which_key('n')
+    end, { desc = 'Show key hints', silent = true })
 
-    -- Dismiss hints on any key press
-    vim.on_key(function()
-        if km._hint:is_visible() then
-            Timer.defer(function() km:dismiss_hints() end)
-        end
-    end, ns)
+    vim.keymap.set('x', '<leader>', function()
+        leader_which_key('x')
+    end, { desc = 'Show key hints', silent = true })
 
     -- Register visual mode textobject groups
     self:group('a', { desc = 'Around', mode = { 'x', 'o' } })
@@ -219,6 +231,13 @@ end
 ---@return integer
 function KeyManager:count()
     return #self._maps
+end
+
+--- Get all current keymaps for a mode from Neovim.
+---@param mode string # e.g. 'n', 'i', 'v'
+---@return table[]
+function KeyManager:get_all(mode)
+    return vim.api.nvim_get_keymap(mode)
 end
 
 ---@return string
