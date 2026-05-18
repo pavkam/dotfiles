@@ -397,6 +397,14 @@ function IDE:_wire_events()
         self:emit('lsp.detach', client, bufnr)
     end)
 
+    -- Fire IDEWorkspaceChanged when the working directory changes.
+    vim.api.nvim_create_autocmd('DirChanged', {
+        callback = function()
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDEWorkspaceChanged', data = { dir = vim.fn.getcwd() }, modeline = false })
+        end,
+    })
+
     -- Fire IDELayoutChanged when the terminal is resized (#832).
     vim.api.nvim_create_autocmd('VimResized', {
         callback = function()
@@ -976,6 +984,12 @@ function IDE:_register_core_actions()
         desc = 'Next window',
         fn = function()
             require('ide.Window').cycle()
+        end,
+    })
+    self.actions:register('window.cycleReverse', {
+        desc = 'Previous window',
+        fn = function()
+            require('ide.Window').cycle_reverse()
         end,
     })
     self.actions:register('window.splitH', {

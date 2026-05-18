@@ -119,6 +119,14 @@ function LspManager:_wire_events()
             end
         end,
     })
+
+    -- Clear LSP diagnostics when a buffer is closed (#797).
+    -- Without this, ghost diagnostics linger in the quickfix list after the buffer is gone.
+    vim.api.nvim_create_autocmd({ 'BufDelete', 'BufWipeout' }, {
+        callback = function(args)
+            pcall(vim.diagnostic.reset, nil, args.buf)
+        end,
+    })
 end
 
 --- Iterator over all registered servers.

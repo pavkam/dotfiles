@@ -12,21 +12,22 @@ local TmuxIntegration = Class('TmuxIntegration', Extension)
 function TmuxIntegration:init()
     Extension.init(self, 'TmuxIntegration')
     self._tmux_had_control = true
+    -- Cache env vars at init — they never change during a session (#894)
+    local tmux = vim.env.TMUX
+    self._socket = tmux and tmux:match('^([^,]+)') or nil
+    self._in_tmux = self._socket ~= nil
 end
 
 --- Get the tmux socket path, or nil if not in tmux.
 ---@return string|nil
 function TmuxIntegration:socket()
-    local tmux = vim.env.TMUX
-    if tmux then
-        return tmux:match('^([^,]+)')
-    end
+    return self._socket
 end
 
 --- Whether we are running inside a tmux session.
 ---@return boolean
 function TmuxIntegration:in_tmux()
-    return self:socket() ~= nil
+    return self._in_tmux
 end
 
 --- Run a tmux command via the IDE shell and return stdout.
@@ -198,6 +199,8 @@ end
 -- ── Terminal title sync ──────────────────────────────────────────────
 
 --- Update the tmux window title to reflect the current project and file.
+--- Debounced to avoid command spam on rapid buffer switches (#882).
+--- Disables automatic-rename first so tmux doesn't override our title (#883).
 function TmuxIntegration:_update_title()
     if not self:in_tmux() then return end
 
@@ -217,6 +220,9 @@ function TmuxIntegration:_update_title()
         title = 'nvim'
     end
 
+    -- Disable automatic-rename so tmux doesn't override our title (#883)
+    -- Then rename — both are async fire-and-forget
+    self:_tmux_run_async({ 'set-option', 'automatic-rename', 'off' })
     self:_tmux_run_async({ 'rename-window', title })
 end
 
@@ -274,8 +280,23 @@ function TmuxIntegration:send_line_to_pane()
     end
     local buf = Buffer.current()
     if not buf then return end
-    local pos = Window.current():cursor()
-    local lines = buf:lines(pos.row - 1, pos.row)
+
+    -- In visual mode, send the actual visual selection (#893)
+    local mode = vim.fn.mode()
+    local lines
+    if mode == 'v' or mode == 'V' or mode == '\22' then
+        local start_pos = vim.fn.getpos('v')
+        local end_pos = vim.fn.getpos('.')
+        local start_row = math.min(start_pos[2], end_pos[2]) - 1
+        local end_row = math.max(start_pos[2], end_pos[2])
+        lines = buf:lines(start_row, end_row)
+        -- Exit visual mode
+        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Esc>', true, false, true), 'n', false)
+    else
+        local pos = Window.current():cursor()
+        lines = buf:lines(pos.row - 1, pos.row)
+    end
+
     if lines and #lines > 0 then
         for _, line in ipairs(lines) do
             self:send_to_pane(line)
@@ -346,11 +367,16 @@ function TmuxIntegration:on_register(ctx)
         ctx:keymap('n', '<M-Up>', function() ext:navigate('k') end, { desc = 'Tmux pane above' })
     end
 
-    -- Terminal title sync — update tmux window title on buffer/directory change
+    -- Terminal title sync — debounced, using IDE signals (#880 + #882)
+    -- useWorkspaceChanged + useBufferEnter → debounced to avoid tmux command spam
     if self:in_tmux() then
-        ctx:hook({ 'BufEnter', 'DirChanged' }, function()
-            ext:_update_title()
-        end, { desc = 'Update tmux window title' })
+        local Timer = require 'ide.Timer'
+        local title_debounce = Timer.debounce(200, function() ext:_update_title() end)
+        ctx:on('IDEBufferChanged', function() title_debounce() end)
+        ctx:on('IDEWorkspaceChanged', function() title_debounce() end)
+        -- Also fire on BufEnter for initial title and window switches
+        ctx:hook('BufEnter', function() title_debounce() end,
+            { desc = 'Update tmux window title on buffer enter' })
     end
 
     -- Menu entries

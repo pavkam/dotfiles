@@ -11,12 +11,16 @@ local KittyIntegration = Class('KittyIntegration', Extension)
 
 function KittyIntegration:init()
     Extension.init(self, 'KittyIntegration')
+    -- Cache detection at init — KITTY_WINDOW_ID is the canonical identifier (#885)
+    -- KITTY_PID is a process ID that changes across restarts and isn't kitty-specific
+    self._in_kitty = vim.env.KITTY_WINDOW_ID ~= nil
+        or vim.env.TERM == 'xterm-kitty'
 end
 
 --- Whether we are running inside a Kitty terminal.
 ---@return boolean
 function KittyIntegration:in_kitty()
-    return vim.env.KITTY_PID ~= nil
+    return self._in_kitty
 end
 
 --- Run a kitten command asynchronously (fire-and-forget or with callback).

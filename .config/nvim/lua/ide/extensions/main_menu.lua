@@ -583,7 +583,7 @@ function MainMenu:_build_window_menu()
     }))
     bar:add_item('Window', MenuItem({
         text = 'Previous Window', icon = '󰖳', shortcut = 'Shift+F6',
-        action = function() Window.cycle_reverse() end,
+        action = function() IDE.actions:execute('window.cycleReverse') end,
         enabled = function() return IDE.windows:count() > 1 end,
     }))
     bar:add_separator('Window')
