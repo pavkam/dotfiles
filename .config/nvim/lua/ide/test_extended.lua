@@ -5510,6 +5510,37 @@ function M.run()
         assert_true(s:find('%d') ~= nil)
     end)
 
+    test('KeyHint: prefix extraction correct for <C-x> keys (#849)', function()
+        local KeyHint = require 'ide.toolkit.KeyHint'
+        local kh = KeyHint()
+        -- <C-l> has no prefix — it is a single key token
+        kh:register('n', '<C-l>', 'Redraw', '')
+        assert_not_nil(kh._groups['n'], 'must have mode n')
+        assert_not_nil(kh._groups['n'][''], 'single key must file under empty prefix')
+        local entry = kh._groups['n']['']['<C-l>']
+        assert_not_nil(entry, 'entry must exist')
+        assert_eq(entry.key, '<C-l>', 'key must be full <C-l>, not truncated <C-l')
+    end)
+
+    test('KeyHint: prefix extraction correct for <leader>x keys', function()
+        local KeyHint = require 'ide.toolkit.KeyHint'
+        local kh = KeyHint()
+        kh:register('n', '<leader>w', 'Save', '')
+        assert_not_nil(kh._groups['n']['<leader>'], 'must group under <leader> prefix')
+        local entry = kh._groups['n']['<leader>']['<leader>w']
+        assert_eq(entry.key, 'w', 'key suffix must be just w')
+    end)
+
+    test('KeyHint: prefix extraction for multi-level <leader>lx', function()
+        local KeyHint = require 'ide.toolkit.KeyHint'
+        local kh = KeyHint()
+        kh:register('n', '<leader>lx', 'LSP thing', '')
+        -- prefix should be <leader>l, key should be x
+        assert_not_nil(kh._groups['n']['<leader>l'], 'must group under <leader>l prefix')
+        local entry = kh._groups['n']['<leader>l']['<leader>lx']
+        assert_eq(entry.key, 'x', 'key must be x not lx')
+    end)
+
     -- ═══════════════════════════════════════
     -- LIST (Canvas rendering)
     -- ═══════════════════════════════════════

@@ -6,6 +6,17 @@ local Finder = Class('Finder')
 
 function Finder:init() end
 
+--- LSP symbol kind icons — defined here so Finder:symbols() can reference them (#876).
+local _symbol_icons = {
+    File = '', Module = '', Namespace = '󰦮', Package = '',
+    Class = '󰌗', Method = '', Property = '', Field = '',
+    Constructor = '', Enum = '', Interface = '', Function = '󰊕',
+    Variable = '󰆧', Constant = '', String = '', Number = '', Boolean = '',
+    Array = '', Object = '', Key = '', Null = '',
+    EnumMember = '', Struct = '󰌗', Event = '', Operator = '',
+    TypeParameter = '',
+}
+
 --- Get the position encoding for the current buffer's LSP client.
 ---@return string
 local function lsp_encoding()
@@ -86,17 +97,6 @@ function Finder:symbols(opts)
 end
 
 --- LSP symbol kind icons.
-local _symbol_icons = {
-    File = '', Module = '', Namespace = '󰦮', Package = '',
-    Class = '󰌗', Method = '', Property = '', Field = '',
-    Constructor = '', Enum = '', Interface = '',
-    Function = '󰊕', Variable = '󰀫', Constant = '󰏿',
-    String = '', Number = '󰎠', Boolean = '◩', Array = '󰅪',
-    Object = '', Key = '󰌋', Null = '󰟢', EnumMember = '',
-    Struct = '', Event = '', Operator = '',
-    TypeParameter = '󰗴',
-}
-
 --- Search LSP workspace symbols.
 ---@param opts { query?: string }|nil
 function Finder:workspace_symbols(opts)
@@ -223,7 +223,7 @@ function Finder:references()
     params.context = { includeDeclaration = true }
     vim.lsp.buf_request(0, 'textDocument/references', params, function(err, result)
         if err or not result or #result == 0 then
-            vim.notify('No references found', vim.log.levels.INFO)
+            IDE.ui:info('No references found')
             return
         end
         require('ide.Timer').defer(function()

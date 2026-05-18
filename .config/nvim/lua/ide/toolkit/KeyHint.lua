@@ -15,6 +15,31 @@ function KeyHint:init()
     self._panel = nil
 end
 
+--- Split a keymap LHS into a list of individual key tokens.
+--- Handles special keys like <leader>, <C-l>, <M-f>, <F5> correctly.
+---@param lhs string
+---@return string[]
+local function split_keys(lhs)
+    local parts = {}
+    local i = 1
+    while i <= #lhs do
+        if lhs:sub(i, i) == '<' then
+            local e = lhs:find('>', i, true)
+            if e then
+                parts[#parts + 1] = lhs:sub(i, e)
+                i = e + 1
+            else
+                parts[#parts + 1] = lhs:sub(i, i)
+                i = i + 1
+            end
+        else
+            parts[#parts + 1] = lhs:sub(i, i)
+            i = i + 1
+        end
+    end
+    return parts
+end
+
 --- Register a keymap with the hint system.
 ---@param mode string
 ---@param lhs string
@@ -23,10 +48,9 @@ end
 function KeyHint:register(mode, lhs, desc, icon)
     if not desc or desc == '' then return end
 
-    local prefix = lhs:match('^(.-).[^<]*$') or ''
-    if #prefix == 0 and #lhs > 1 then
-        prefix = lhs:sub(1, #lhs - 1)
-    end
+    local parts = split_keys(lhs)
+    -- Prefix is everything except the last key token
+    local prefix = #parts > 1 and table.concat(parts, '', 1, #parts - 1) or ''
 
     if not self._groups[mode] then self._groups[mode] = {} end
     if not self._groups[mode][prefix] then self._groups[mode][prefix] = {} end
@@ -128,12 +152,7 @@ function KeyHint:show(prefix, mode)
     local buf = Buffer.create({ listed = false, scratch = true })
     buf:set_option('bufhidden', 'wipe')
 
-    -- Mount reactive component
-    local component = C.mount(KeyHintView, {
-        entries = entries,
-        max_key_width = max_key_width,
-    }, buf)
-
+    -- Open float FIRST so C.mount gets correct canvas dimensions (#843)
     local win = Window.open_float(buf, {
         relative = 'editor',
         row = row,
@@ -150,10 +169,24 @@ function KeyHint:show(prefix, mode)
     win:set_option('winhl', 'Normal:IDEDialogNormal,FloatBorder:IDEDialogBorder')
     win:set_option('winblend', 0)
 
+    -- Mount with win + 'float' kind so orchestrator flushes after re-renders (#843, #844)
+    local component = C.mount(KeyHintView, {
+        entries = entries,
+        max_key_width = max_key_width,
+    }, buf, win, 'float')
+
+    local hint = self
+    -- Auto-dismiss when user moves to another window (#846)
+    local leave_id = vim.api.nvim_create_autocmd('WinLeave', {
+        once = true,
+        callback = function() hint:dismiss() end,
+    })
+
     self._panel = {
-        _buf = buf, _win = win, _component = component,
+        _buf = buf, _win = win, _component = component, _leave_id = leave_id,
         is_visible = function() return win:is_valid() end,
         hide = function()
+            pcall(vim.api.nvim_del_autocmd, leave_id)
             if component then C.unmount(component) end
             if win:is_valid() then win:close(true) end
             if buf:is_valid() then buf:close(true) end
