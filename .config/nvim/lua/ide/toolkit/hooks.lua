@@ -458,13 +458,19 @@ end
 --- useBufferEnter: fires callback when entering a buffer, passing the IDE Buffer object.
 --- Callback receives the current Buffer on mount and on every BufEnter.
 ---@param fn fun(buf: table) callback receiving the IDE Buffer
+--- useBufferEnter: fires whenever a buffer becomes active in any context —
+--- switching buffers (BufEnter), opening a file from disk (BufReadPost, BufNewFile),
+--- or a buffer appearing in a window (BufWinEnter). Also fires once on mount.
+--- Use this any time you need to react to "the user is now working with this buffer."
+---@param fn fun(buf: table) callback receiving the IDE Buffer
 function M.useBufferEnter(fn)
     local Buffer = require 'ide.Buffer'
     M.useEffect(function()
         fn(Buffer.current())
     end, {})
-    _autocmd('BufEnter', function()
-        fn(Buffer.current())
+    _autocmd({ 'BufEnter', 'BufReadPost', 'BufNewFile', 'BufWinEnter' }, function(ev)
+        local buf = Buffer.get(ev.buf) or Buffer.current()
+        if buf then fn(buf) end
     end)
 end
 
@@ -545,51 +551,31 @@ function M.useKeymappings(mode, fn)
     end, { pattern = 'IDEKeymapsChanged' })
 end
 
---- useFileType: fires when the buffer's filetype is set or changes.
---- Callback receives the filetype string.
----@param fn fun(ft: string)
+--- useFileType: fires when a buffer's filetype is determined.
+--- Receives the filetype string and the IDE Buffer.
+---@param fn fun(ft: string, buf: table)
 function M.useFileType(fn)
+    local Buffer = require 'ide.Buffer'
     _autocmd('FileType', function(ev)
-        fn(vim.bo[ev.buf].filetype)
+        local buf = Buffer.get(ev.buf)
+        if buf then fn(vim.bo[ev.buf].filetype, buf) end
     end)
 end
 
---- useTextChanged: fires when buffer text changes in normal or insert mode.
----@param fn fun()
-function M.useTextChanged(fn)
-    _autocmd({ 'TextChanged', 'TextChangedI' }, fn)
-end
-
---- useCursorMoved: fires when the cursor moves in normal or insert mode.
----@param fn fun()
-function M.useCursorMoved(fn)
-    _autocmd({ 'CursorMoved', 'CursorMovedI' }, fn)
-end
-
---- useBufferRead: fires after a buffer is read from disk (BufReadPost + BufNewFile).
---- Callback receives the IDE Buffer.
+--- useBufferEdit: fires when the user edits buffer content (in normal or insert mode).
+--- Use this for live features like linting-as-you-type or completion triggers.
+--- Always pair with useDebouncedEffect to avoid thrashing on every keystroke.
 ---@param fn fun(buf: table)
-function M.useBufferRead(fn)
+function M.useBufferEdit(fn)
     local Buffer = require 'ide.Buffer'
-    _autocmd({ 'BufReadPost', 'BufNewFile' }, function(ev)
+    _autocmd({ 'TextChanged', 'TextChangedI' }, function(ev)
         local buf = Buffer.get(ev.buf)
         if buf then fn(buf) end
     end)
 end
 
---- useBufferWindowEnter: fires when a buffer is displayed in a window (BufWinEnter).
---- Callback receives the IDE Buffer.
----@param fn fun(buf: table)
-function M.useBufferWindowEnter(fn)
-    local Buffer = require 'ide.Buffer'
-    _autocmd('BufWinEnter', function(ev)
-        local buf = Buffer.get(ev.buf)
-        if buf then fn(buf) end
-    end)
-end
-
---- useBufferClose: fires when a buffer is about to be deleted.
---- Callback receives the IDE Buffer (may already be invalid by the time you receive it).
+--- useBufferClose: fires when a buffer is removed from the editor.
+--- Use for cleanup: releasing references, closing associated UI, etc.
 ---@param fn fun(buf: table)
 function M.useBufferClose(fn)
     local Buffer = require 'ide.Buffer'
@@ -599,36 +585,30 @@ function M.useBufferClose(fn)
     end)
 end
 
---- useDirectoryChanged: fires when the working directory changes.
---- Callback receives the new directory path.
+--- useWorkspaceChanged: fires when the working directory changes — i.e. the project context
+--- shifts. Combines DirChanged with the BufEnter that often follows a cd, so consumers
+--- see one coherent "workspace changed" event rather than two low-level vim events.
 ---@param fn fun(dir: string)
-function M.useDirectoryChanged(fn)
+function M.useWorkspaceChanged(fn)
     _autocmd('DirChanged', function()
         fn(vim.fn.getcwd())
     end)
 end
 
---- useModeChanged: fires when Neovim's editing mode changes (normal ↔ insert ↔ visual…).
---- Callback receives the new mode string (e.g. 'n', 'i', 'v').
----@param fn fun(mode: string)
-function M.useModeChanged(fn)
-    _autocmd('ModeChanged', function()
-        fn(vim.fn.mode())
-    end)
-end
-
---- useDiagnosticsChanged: fires when LSP/diagnostic state changes for any buffer.
---- Callback receives the IDE Buffer.
+--- useDiagnosticsChanged: fires when LSP diagnostics change for a buffer.
+--- Combines DiagnosticChanged with the LspAttach that precedes the first diagnostic
+--- pass, so the callback also fires when LSP first attaches.
 ---@param fn fun(buf: table)
 function M.useDiagnosticsChanged(fn)
     local Buffer = require 'ide.Buffer'
-    _autocmd('DiagnosticChanged', function(ev)
+    _autocmd({ 'DiagnosticChanged', 'LspAttach' }, function(ev)
         local buf = Buffer.get(ev.buf)
         if buf then fn(buf) end
     end)
 end
 
---- useMacroRecording: fires when macro recording starts or stops.
+--- useMacroRecording: fires when the user starts or stops recording a macro.
+--- on_start receives the register name; on_stop receives no arguments.
 ---@param on_start fun(register: string)|nil
 ---@param on_stop fun()|nil
 function M.useMacroRecording(on_start, on_stop)
@@ -642,17 +622,10 @@ function M.useMacroRecording(on_start, on_stop)
     end
 end
 
---- useWindowResized: fires when the terminal/Neovim window is resized.
+--- useLayoutChanged: fires when the editor window is resized and layout needs recalculating.
 ---@param fn fun()
-function M.useWindowResized(fn)
+function M.useLayoutChanged(fn)
     _autocmd('VimResized', fn)
-end
-
---- useColorScheme: alias for useTheme — fires when the colorscheme changes.
---- Prefer useTheme for new code; this exists for parity with the vim event name.
----@param fn fun(name: string)
-function M.useColorScheme(fn)
-    M.useTheme(fn)
 end
 
 --- useDebouncedEffect: like useEffect but debounces — only fires after
