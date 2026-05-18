@@ -99,9 +99,13 @@ function Extension:_disable()
     end
     self._commands = {}
 
-    -- Remove all hooks
-    for _, id in ipairs(self._hooks) do
-        pcall(vim.api.nvim_del_autocmd, id)
+    -- Remove all hooks (autocmd IDs) and signal subscriptions (unsub functions)
+    for _, entry in ipairs(self._hooks) do
+        if type(entry) == 'table' and entry._unsub then
+            pcall(entry._unsub)
+        else
+            pcall(vim.api.nvim_del_autocmd, entry)
+        end
     end
     self._hooks = {}
 
@@ -235,6 +239,17 @@ function Extension:_create_context()
             desc = opts.desc or (ext._name .. ' hook'),
         })
         ext._hooks[#ext._hooks + 1] = id
+    end
+
+    --- Subscribe to an internal hooks signal. Auto-unsubscribed when extension disables.
+    --- This is the OOP extension equivalent of useEffect + _subscribe inside a component.
+    --- Use this instead of IDE.xxx:on() — signals are the reactive primitive, not EventEmitter.
+    ---@param signal_name string
+    ---@param fn function
+    function ctx:signal(signal_name, fn)
+        local hooks = require 'ide.toolkit.hooks'
+        local unsub = hooks._subscribe(signal_name, fn)
+        ext._hooks[#ext._hooks + 1] = { _unsub = unsub }
     end
 
     --- Access the IDE singleton.

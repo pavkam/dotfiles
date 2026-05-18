@@ -790,7 +790,7 @@ function MainMenu:on_register(ctx)
     local rebuild = Timer.debounce(100, function()
         self:_build_build_menu()
         self:_build_window_menu()
-        IDE.ui:redraw_tabline()
+        require('ide.toolkit.hooks')._signal('menu:changed')
     end)
 
     ctx:hook({ 'BufEnter', 'LspAttach', 'LspDetach' }, function()

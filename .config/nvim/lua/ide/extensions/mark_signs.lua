@@ -32,7 +32,7 @@ function MarkSigns:_update_signs(bufnr)
         end
     end
 
-    IDE.ui:refresh_status()
+    -- Extmarks update the signcolumn automatically — no explicit redraw needed.
 end
 
 function MarkSigns:on_register(ctx)

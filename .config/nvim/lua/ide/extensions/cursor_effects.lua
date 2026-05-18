@@ -42,15 +42,7 @@ function CursorEffects:on_register(ctx)
         end
     end, { desc = 'Check external changes on idle' })
 
-    -- Equalize splits on resize
-    ctx:hook('VimResized', function()
-        ctx:schedule(function() IDE.ui:redraw() end)
-    end, { desc = 'Equalize splits on resize' })
-
-    -- Refresh statusline on LSP/buffer events
-    ctx:hook({ 'LspDetach', 'LspAttach', 'BufWritePost', 'BufEnter', 'VimResized' }, function()
-        ctx:schedule(function() IDE.ui:refresh_status() end)
-    end, { desc = 'Refresh statusline on events' })
+    -- VimResized: Neovim redraws automatically on resize — no explicit redraw needed.
 
     -- Macro recording notifications (user-friendly, no register names)
     ctx:hook('RecordingEnter', function()

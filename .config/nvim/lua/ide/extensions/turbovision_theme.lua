@@ -227,6 +227,18 @@ function TurboVisionTheme:_apply_highlights(ctx)
     ctx:highlight('IDEDialogListSelected',  { bg = p.navy, fg = p.white, bold = true })
     ctx:highlight('IDEDialogListDisabled',  { bg = p.gray, fg = p.dark_gray, italic = true })
 
+    -- ── Cmdline popup ──
+    ctx:highlight('IDECmdlineNormal',       { bg = p.gray, fg = p.black })
+    ctx:highlight('IDECmdlineBorder',       { bg = p.gray, fg = p.white })
+    ctx:highlight('IDECmdlineText',         { bg = p.gray, fg = p.black })
+    ctx:highlight('IDECmdlinePromptCmd',    { bg = p.gray, fg = p.yellow, bold = true })
+    ctx:highlight('IDECmdlinePromptSearch', { bg = p.gray, fg = p.bright_cyan, bold = true })
+    ctx:highlight('IDECmdlinePromptExpr',   { bg = p.gray, fg = p.ai_purple, bold = true })
+    ctx:highlight('IDECmdlineCursor',       { bg = p.black, fg = p.white })
+    ctx:highlight('IDECmdlineSeparator',    { bg = p.gray, fg = p.light_gray })
+    ctx:highlight('IDECmdlineCompNormal',   { bg = p.gray, fg = p.black })
+    ctx:highlight('IDECmdlineCompSelected', { bg = p.navy, fg = p.white, bold = true })
+
     -- ── Notifications / toasts ──
     ctx:highlight('IDENotifyInfo',        { fg = p.notify_info,  bold = true })
     ctx:highlight('IDENotifyWarn',        { fg = p.notify_warn,  bold = true })
@@ -290,8 +302,7 @@ function TurboVisionTheme:on_register(ctx)
         self._variant = self._variant == 'dark' and 'light' or 'dark'
         IDE.config:set('ide_turbovision_variant', self._variant)
         self:_apply_highlights(self._ctx)
-        IDE.ui:refresh_status()
-        IDE.ui:redraw_tabline()
+        require('ide.toolkit.hooks')._signal('theme:changed', 'turbovision')
         IDE.ui:info('TurboVision: ' .. self._variant .. ' palette applied')
     end)
 
@@ -308,8 +319,7 @@ function TurboVisionTheme:on_register(ctx)
         end
         IDE.config:set('ide_turbovision_variant', self._variant)
         self:_apply_highlights(self._ctx)
-        IDE.ui:refresh_status()
-        IDE.ui:redraw_tabline()
+        require('ide.toolkit.hooks')._signal('theme:changed', 'turbovision')
         ctx:notify('TurboVision: ' .. self._variant .. ' palette applied')
     end, { desc = 'Switch TurboVision palette (dark/light/toggle)', nargs = '?' })
 

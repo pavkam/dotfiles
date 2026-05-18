@@ -364,6 +364,13 @@ function Statusline:on_register(ctx)
     end)
     self._refresh_timer = refresh
 
+    -- React to signals from other extensions — statusline owns its own refresh schedule.
+    -- Other extensions call _signal(); we subscribe and refresh. No cross-extension poking.
+    ctx:signal('theme:changed', function() refresh() end)
+    ctx:signal('menu:changed', function()
+        IDE.ui:redraw_tabline()
+    end)
+
     -- LSP progress tracking
     ctx:hook('LspProgress', function(ev)
         local data = ev.data
@@ -397,7 +404,7 @@ function Statusline:on_register(ctx)
             if not spinner_timer or not spinner_timer:is_active() then
                 spinner_timer = Timer.interval(80, function()
                     spinner_idx = (spinner_idx + 1) % #spinner_frames
-                    IDE.ui:refresh_status()
+                    refresh()
                 end, 'lsp-progress-spinner')
             end
         else

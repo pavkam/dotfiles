@@ -18,20 +18,34 @@ local M = {}
 ---@field win Window|nil
 ---@field width integer
 ---@field height integer
+---@field kind 'float'|'statusline'|'tabline'|'winbar'|'none' # drives post-render flush
 ---@field children table<string, HookContext> # child component contexts keyed by position
+
+-- Post-render flush commands per component kind.
+-- The orchestrator owns this — extensions never call redraw themselves.
+local _flush = {
+    statusline = function() pcall(vim.cmd, 'redrawstatus') end,
+    tabline    = function() pcall(vim.cmd, 'redrawtabline') end,
+    winbar     = function() pcall(vim.cmd, 'redrawstatus!') end,
+    float      = function() pcall(vim.cmd, 'redraw') end,
+    none       = function() end,
+}
 
 --- Mount a function component into a buffer.
 --- The component function receives props and returns a VNode tree (table).
 --- Re-renders automatically when useState setters are called.
+--- `kind` tells the orchestrator which screen region to flush after each render.
 ---@param component function
 ---@param props table
 ---@param buf Buffer
 ---@param win Window|nil
+---@param kind? 'float'|'statusline'|'tabline'|'winbar'|'none'
 ---@return ComponentInstance
-function M.mount(component, props, buf, win)
+function M.mount(component, props, buf, win, kind)
     local instance = {
         buf = buf,
         win = win,
+        kind = kind or 'none',
         children = {},
         width = win and win:width() or 80,
         height = win and win:height() or 24,
@@ -44,6 +58,9 @@ function M.mount(component, props, buf, win)
             instance.height = instance.win:height()
         end
         M._render(instance)
+        -- The orchestrator flushes — not the extension, not the hook, not the caller.
+        local flush = _flush[instance.kind] or _flush.none
+        flush()
     end
 
     instance.ctx = hooks.create_context(component, props, re_render)

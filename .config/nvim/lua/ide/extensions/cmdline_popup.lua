@@ -104,6 +104,7 @@ function CmdlinePopup:_close_float()
     self._pum_selected = -1
     self._pum_scroll = 0
     self._last_state = nil
+    IDE.ui:redraw()
 end
 
 -- ── Prefix length helper ───────────────────────────────────────
@@ -256,6 +257,10 @@ function CmdlinePopup:_render(content, pos, firstc, prompt, indent)
             end
         end
     end
+
+    -- cmdline runs inside a blocking event loop; we own the flush here.
+    -- The orchestrator cannot drive this because cmdline_popup is not a Canvas component.
+    IDE.ui:redraw()
 end
 
 function CmdlinePopup:_update_cursor(pos, firstc, prompt, indent)
@@ -281,6 +286,7 @@ function CmdlinePopup:_update_cursor(pos, firstc, prompt, indent)
             hl_group = 'IDECmdlineCursor',
         })
     end
+    IDE.ui:redraw()
 end
 
 -- ── Completion scroll ──────────────────────────────────────────
@@ -327,7 +333,6 @@ function CmdlinePopup:on_register(ctx)
             Timer.defer(function()
                 if self_ref._enabled ~= false then
                     self_ref:_render(content, pos, firstc, prompt or '', indent or 0)
-                    IDE.ui:redraw()
                 end
             end)
             return true
@@ -339,7 +344,6 @@ function CmdlinePopup:on_register(ctx)
                 Timer.defer(function()
                     if self_ref._enabled ~= false then
                         self_ref:_update_cursor(pos, s.firstc, s.prompt, s.indent)
-                        IDE.ui:redraw()
                     end
                 end)
             end
@@ -367,7 +371,6 @@ function CmdlinePopup:on_register(ctx)
                         if self_ref._last_state then
                             local s = self_ref._last_state
                             self_ref:_render(s.content, s.pos, s.firstc, s.prompt, s.indent)
-                            IDE.ui:redraw()
                         end
                     end
                 end)
@@ -383,7 +386,6 @@ function CmdlinePopup:on_register(ctx)
                     if self_ref._last_state then
                         local s = self_ref._last_state
                         self_ref:_render(s.content, s.pos, s.firstc, s.prompt, s.indent)
-                        IDE.ui:redraw()
                     end
                 end
             end)
@@ -398,7 +400,6 @@ function CmdlinePopup:on_register(ctx)
                 if self_ref._last_state then
                     local s = self_ref._last_state
                     self_ref:_render(s.content, s.pos, s.firstc, s.prompt, s.indent)
-                    IDE.ui:redraw()
                 end
             end)
             if self_ref._pum_items then return true end
