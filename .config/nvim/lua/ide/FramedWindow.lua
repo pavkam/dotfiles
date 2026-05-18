@@ -196,6 +196,12 @@ function FramedWindow:show()
         zindex = 50,
     }
 
+    -- Capture statuscolumn from the PREVIOUS window BEFORE opening float (#834).
+    -- nvim_open_win with focus=true switches current window to the float, after which
+    -- vim.o.statuscolumn reads from the (empty) new float rather than the editor window.
+    local prev_stc = vim.api.nvim_get_option_value('statuscolumn',
+        { win = vim.fn.win_getid(vim.fn.winnr()) })
+
     self._win_id = vim.api.nvim_open_win(self._buf_id, true, float_config)
 
     -- Enable full editor features inside the float
@@ -226,10 +232,9 @@ function FramedWindow:show()
         'EndOfBuffer:Normal',
     }, ',')
 
-    -- Apply statuscolumn if available
-    local stc = vim.o.statuscolumn
-    if stc and stc ~= '' then
-        vim.wo[w].statuscolumn = stc
+    -- Apply statuscolumn captured from previous window (#834)
+    if prev_stc and prev_stc ~= '' then
+        vim.wo[w].statuscolumn = prev_stc
     end
 
     -- Ensure treesitter highlighting is active
@@ -531,6 +536,8 @@ end
 
 --- Close the framed window.
 function FramedWindow:close()
+    -- Emit 'close' BEFORE closing windows so listeners can query valid state (#814)
+    self:emit('close')
     if self._shadow then self._shadow:close(); self._shadow = nil end
     if self._sb_win and vim.api.nvim_win_is_valid(self._sb_win) then
         vim.api.nvim_win_close(self._sb_win, true)
@@ -542,7 +549,6 @@ function FramedWindow:close()
     end
     self._win_id = nil
     self._drag_state = nil
-    self:emit('close')
     self:clear()
 end
 

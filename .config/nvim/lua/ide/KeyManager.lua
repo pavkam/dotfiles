@@ -14,6 +14,23 @@ function KeyManager:init()
     Highlight('IDEKeyHintKey'):fg('#7dcfff'):bold():as_default():define()
     Highlight('IDEKeyHintDesc'):fg('#c0caf5'):as_default():define()
     Highlight('IDEKeyHintIcon'):fg('#bb9af7'):as_default():define()
+
+    -- Emit IDE signals for macro recording state changes (#851, #853)
+    vim.api.nvim_create_autocmd('RecordingEnter', {
+        callback = function()
+            pcall(vim.api.nvim_exec_autocmds, 'User', {
+                pattern = 'IDEMacroRecordingStarted',
+                data = { register = vim.fn.reg_recording() },
+                modeline = false,
+            })
+        end,
+    })
+    vim.api.nvim_create_autocmd('RecordingLeave', {
+        callback = function()
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDEMacroRecordingDone', modeline = false })
+        end,
+    })
 end
 
 --- Get the key hint system for displaying available keymaps.

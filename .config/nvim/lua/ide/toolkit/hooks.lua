@@ -442,16 +442,27 @@ function M.useIdeFocus(on_gain, on_lose)
     end
 end
 
---- useWindowFocus: fires when the current window gains or loses focus.
---- on_enter fires on WinEnter or InsertLeave; on_leave on WinLeave or InsertEnter.
+--- useWindowFocus: fires when a NON-FLOATING window gains or loses focus (#830).
+--- on_enter fires on WinEnter or InsertLeave (excluding floats).
+--- on_leave fires on WinLeave or InsertEnter (excluding floats).
 ---@param on_enter function|nil
 ---@param on_leave function|nil
 function M.useWindowFocus(on_enter, on_leave)
     if on_enter then
-        _autocmd({ 'WinEnter', 'InsertLeave' }, on_enter)
+        _autocmd({ 'WinEnter', 'InsertLeave' }, function()
+            if vim.api.nvim_win_get_config(vim.api.nvim_get_current_win()).relative == '' then
+                on_enter()
+            end
+        end)
     end
     if on_leave then
-        _autocmd({ 'WinLeave', 'InsertEnter' }, on_leave)
+        _autocmd({ 'WinLeave', 'InsertEnter' }, function()
+            -- Use previous window (#805 fix context: WinLeave fires after switch)
+            local prev_id = vim.fn.win_getid(vim.fn.winnr('#'))
+            if vim.api.nvim_win_get_config(prev_id).relative == '' then
+                on_leave()
+            end
+        end)
     end
 end
 

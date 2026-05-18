@@ -157,8 +157,11 @@ end
 ---@return boolean, string|nil # success, error message
 function FileSystem:write(path, content)
     if not path then return false, 'path is nil' end
-    local ok = vim.fn.mkdir(vim.fs.dirname(path), 'p')
-    if ok == 0 then return false, 'Failed to create directory' end
+    -- vim.fn.mkdir returns 0 for BOTH error AND already-existing directory (#836).
+    -- Don't check the return value; verify the directory exists after the call.
+    local parent = vim.fs.dirname(path)
+    vim.fn.mkdir(parent, 'p')
+    if not vim.uv.fs_stat(parent) then return false, 'Failed to create directory: ' .. parent end
     local fd, err = vim.uv.fs_open(path, 'w', 438)
     if not fd then return false, err end
     local ok, write_err = vim.uv.fs_write(fd, content)

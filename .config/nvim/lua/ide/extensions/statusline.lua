@@ -416,9 +416,16 @@ function Statusline:on_register(ctx)
         refresh()
     end, { desc = 'Statusline: track LSP progress' })
 
-    ctx:hook({ 'ModeChanged', 'BufEnter', 'BufWritePost', 'DiagnosticChanged', 'LspAttach', 'LspDetach', 'RecordingEnter', 'RecordingLeave' }, function()
+    -- WinEnter added (#822): statusline must refresh when switching windows so
+    -- per-window indicators (spell, macro recording) show the correct state.
+    ctx:hook({ 'ModeChanged', 'BufEnter', 'WinEnter', 'BufWritePost', 'DiagnosticChanged',
+               'LspAttach', 'LspDetach' }, function()
         refresh()
-    end, { desc = 'Statusline: refresh on events' })
+    end, { desc = 'Statusline: refresh on vim events' })
+
+    -- Use IDE macro recording signals instead of raw vim autocmds (#851)
+    ctx:on('IDEMacroRecordingStarted', function() refresh() end)
+    ctx:on('IDEMacroRecordingDone', function() refresh() end)
 
     ctx:notify('Statusline active')
 end
