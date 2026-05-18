@@ -3,10 +3,8 @@
 -- to show available keymaps when a prefix key is paused on.
 
 local KeyHint = require 'ide.toolkit.KeyHint'
-local EventEmitter = require 'ide.EventEmitter'
 
 local KeyManager = Class('KeyManager')
-Class.include(KeyManager, EventEmitter)
 
 function KeyManager:init()
     self._maps = {}
@@ -55,7 +53,11 @@ function KeyManager:map(mode, lhs, rhs, opts)
         mode = mode, lhs = lhs, rhs = rhs, opts = opts
     })
 
-    self:emit('change', mode, lhs)
+    -- Notify hooks layer (hooks own the subscription API, not this class)
+    local hooks = require 'ide.toolkit.hooks'
+    for _, m in ipairs(modes) do
+        hooks._signal('keymaps:changed', m)
+    end
     return self
 end
 
@@ -236,12 +238,6 @@ function KeyManager:count()
     return #self._maps
 end
 
---- Get all current keymaps for a mode from Neovim.
----@param mode string # e.g. 'n', 'i', 'v'
----@return table[]
-function KeyManager:get_all(mode)
-    return vim.api.nvim_get_keymap(mode)
-end
 
 ---@return string
 function KeyManager:__tostring()

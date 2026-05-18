@@ -72,12 +72,14 @@ local function build_shortcut_map()
         end
     end
 
-    -- Source 2: vim normal-mode keymaps whose desc matches an action desc
+    -- Source 2: vim normal-mode keymaps whose desc matches an action desc.
+    -- TODO: convert command_palette to a function component using useKeymappings('n', fn)
+    -- so this updates reactively instead of being read once on palette open.
     local desc_to_action = {}
     for _, a in ipairs(IDE.actions:list()) do
         if a.desc then desc_to_action[a.desc] = a.name end
     end
-    for _, km in ipairs(IDE.keys:get_all('n')) do
+    for _, km in ipairs(vim.api.nvim_get_keymap('n')) do
         if km.desc and desc_to_action[km.desc] and not map[desc_to_action[km.desc]] then
             map[desc_to_action[km.desc]] = format_key(km.lhs)
         end

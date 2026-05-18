@@ -15,6 +15,48 @@
 
 local M = {}
 
+-- ── Internal signal system ──────────────────────────────────────
+-- Hooks are the ONLY public subscription API. IDE classes poke signals
+-- via M._signal(); hooks subscribe via M._subscribe(). Nothing is
+-- exposed on IDE.* objects for external subscription.
+
+local _signal_subs = {}  -- { [signal_name] = { fn, ... } }
+
+--- Notify all subscribers of a named signal. Called by IDE classes (not public).
+---@param name string
+---@vararg any
+function M._signal(name, ...)
+    local subs = _signal_subs[name]
+    if not subs then return end
+    local args = { ... }
+    for i = #subs, 1, -1 do
+        local ok, err = pcall(subs[i], table.unpack(args))
+        if not ok then
+            vim.notify('[hooks] signal ' .. name .. ' handler error: ' .. tostring(err), vim.log.levels.ERROR)
+        end
+    end
+end
+
+--- Subscribe to a named signal. Returns an unsubscribe function.
+--- Called internally by useXXX hooks — never by user code directly.
+---@param name string
+---@param fn function
+---@return function # unsubscribe
+function M._subscribe(name, fn)
+    _signal_subs[name] = _signal_subs[name] or {}
+    table.insert(_signal_subs[name], fn)
+    return function()
+        local subs = _signal_subs[name]
+        if not subs then return end
+        for i, s in ipairs(subs) do
+            if s == fn then
+                table.remove(subs, i)
+                return
+            end
+        end
+    end
+end
+
 -- Internal state: current component context during render
 local _current_ctx = nil
 local _hook_index = 0
@@ -509,22 +551,20 @@ function M.useLspAttached(on_attach, on_detach)
 end
 
 --- useKeymappings: reactively subscribe to all registered keymaps for a mode.
---- Fires callback immediately with current keymaps, then again whenever a new
---- keymap is registered via IDE.keys. Used by components that display keybindings.
+--- Fires callback immediately with current keymaps, then re-fires whenever any
+--- keymap is registered in that mode. Uses raw vim.api internally — no IDE.keys
+--- subscription API is needed or exposed.
 ---@param mode string # e.g. 'n', 'i', 'v'
 ---@param fn fun(keymaps: table[]) callback receiving array of keymap objects
 function M.useKeymappings(mode, fn)
     M.useEffect(function()
-        -- Fire immediately with current keymaps
-        fn(IDE.keys:get_all(mode))
-        -- Subscribe to future changes
-        local function on_change()
-            fn(IDE.keys:get_all(mode))
-        end
-        IDE.keys:on('change', on_change)
-        return function()
-            IDE.keys:off('change', on_change)
-        end
+        fn(vim.api.nvim_get_keymap(mode))
+        local unsub = M._subscribe('keymaps:changed', function(changed_mode)
+            if changed_mode == mode then
+                fn(vim.api.nvim_get_keymap(mode))
+            end
+        end)
+        return unsub
     end, {})
 end
 
