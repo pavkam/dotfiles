@@ -160,7 +160,11 @@ function FileSystem:write(path, content)
     vim.fn.mkdir(vim.fs.dirname(path), 'p')
     local fd, err = vim.uv.fs_open(path, 'w', 438)
     if not fd then return false, err end
-    vim.uv.fs_write(fd, content)
+    local ok, write_err = vim.uv.fs_write(fd, content)
+    if not ok then
+        vim.uv.fs_close(fd)
+        return false, write_err or 'write failed'
+    end
     vim.uv.fs_close(fd)
     return true, nil
 end

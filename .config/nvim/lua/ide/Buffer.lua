@@ -438,11 +438,15 @@ end
 --- Save this buffer.
 function Buffer:save()
     if self:is_valid() and self:is_modified() then
-        local ok = pcall(vim.api.nvim_buf_call, self._id, function()
+        local ok, err = pcall(vim.api.nvim_buf_call, self._id, function()
             vim.cmd.write { mods = { silent = true } }
         end)
-        if not ok then return end
+        if not ok then
+            IDE.ui:error('Failed to save ' .. (self.path or 'buffer') .. ': ' .. tostring(err))
+            return false, err
+        end
     end
+    return true
 end
 
 --- Reload the buffer from disk, discarding unsaved changes.
@@ -468,7 +472,19 @@ end
 
 --- Delete this buffer with a confirmation dialog if modified.
 function Buffer:confirm_delete()
-    vim.cmd('confirm bdelete ' .. self._id)
+    if not self:is_modified() then
+        pcall(vim.cmd, 'bdelete ' .. self._id)
+        return
+    end
+    local MessageBox = require 'ide.toolkit.MessageBox'
+    local buf_id = self._id
+    local name = self:name() or 'Untitled'
+    MessageBox.confirm(
+        'Buffer "' .. vim.fn.fnamemodify(name, ':t') .. '" has unsaved changes.\nDelete without saving?',
+        function(result)
+            if result then pcall(vim.cmd, 'bdelete! ' .. buf_id) end
+        end
+    )
 end
 
 --- Undo the last change.

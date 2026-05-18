@@ -46,7 +46,9 @@ end
 local function ide_cmd(name)
     return function()
         local ok, err = pcall(function() IDE.commands:execute(name) end)
-        if not ok then IDE.ui:error('Command failed: ' .. tostring(err)) end
+        if not ok then
+            IDE.ui:error('Command failed: ' .. tostring(err))
+        end
     end
 end
 
