@@ -145,7 +145,7 @@ function Panels:_show_extensions()
                 .. 'Keymaps: ' .. (ext._keymaps and #ext._keymaps or 0) .. '\n'
                 .. 'Hooks: ' .. (ext._hooks and #ext._hooks or 0)
             if ext:is_errored() then
-                msg = msg .. '\nError: ' .. (ext:error() or 'unknown')
+                msg = msg .. '\n\nError:\n' .. tostring(ext:error() or 'unknown')
             end
             IDE.ui:info(msg, { title = ext:name() })
         end,

@@ -274,9 +274,9 @@ function Extension:_create_context()
     ---@param ms integer
     ---@param fn function
     function ctx:defer(ms, fn)
-        vim.defer_fn(function()
+        IDE.timer:delay(ms, function()
             if ext._enabled then fn() end
-        end, ms)
+        end)
     end
 
     --- Register a highlight group (auto-cleaned on disable).

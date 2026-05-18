@@ -67,7 +67,7 @@ function EventEmitter:emit(event, ...)
     for _, fn in ipairs(handlers) do
         local ok, err = pcall(fn, ...)
         if not ok and not self._suppress_errors then
-            vim.schedule(function()
+            IDE.timer:defer(function()
                 vim.notify(
                     string.format('[IDE] Event %q handler error: %s', event, err),
                     vim.log.levels.ERROR

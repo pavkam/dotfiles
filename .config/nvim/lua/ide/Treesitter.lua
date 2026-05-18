@@ -15,6 +15,9 @@ function Treesitter:node_at_cursor(opts)
         bufnr = opts.bufnr or 0,
         pos = opts.pos,
     })
+    if not ok then
+        IDE.ui:debug('Treesitter get_node failed: ' .. tostring(node))
+    end
     return ok and node or nil
 end
 
@@ -135,7 +138,10 @@ end
 ---@param bufnr integer|nil
 ---@param lang string|nil
 function Treesitter:start(bufnr, lang)
-    pcall(vim.treesitter.start, bufnr or 0, lang)
+    local ok, err = pcall(vim.treesitter.start, bufnr or 0, lang)
+    if not ok then
+        IDE.ui:debug('Treesitter start failed for ' .. (lang or 'auto') .. ': ' .. tostring(err))
+    end
 end
 
 --- Ensure treesitter highlighting is active for a buffer.
@@ -198,6 +204,9 @@ end
 ---@return TSParser|nil
 function Treesitter:get_parser(bufnr)
     local ok, parser = pcall(vim.treesitter.get_parser, bufnr)
+    if not ok then
+        IDE.ui:debug('Treesitter get_parser failed for buffer ' .. bufnr .. ': ' .. tostring(parser))
+    end
     return ok and parser or nil
 end
 
@@ -207,6 +216,9 @@ end
 ---@return vim.treesitter.Query|nil
 function Treesitter:query(lang, query_name)
     local ok, query = pcall(vim.treesitter.query.get, lang, query_name)
+    if not ok then
+        IDE.ui:debug('Treesitter query.get failed for ' .. lang .. '/' .. query_name .. ': ' .. tostring(query))
+    end
     return ok and query or nil
 end
 

@@ -26,11 +26,17 @@ local function load_fresh(mod_name)
     package.loaded[mod_name] = nil
     local path = IDE.fs:join(IDE.fs:config_dir(), 'lua', mod_name:gsub('%.', '/') .. '.lua')
     local f = io.open(path, 'r')
-    if not f then error('Failed to open ' .. path) end
+    if not f then
+        IDE.ui:error('Failed to load test: ' .. path)
+        return nil
+    end
     local src = f:read('*a')
     f:close()
     local chunk, err = load(src, '@' .. path)
-    if not chunk then error('Failed to load ' .. path .. ': ' .. (err or '?')) end
+    if not chunk then
+        IDE.ui:error('Failed to load test: ' .. path .. ': ' .. (err or '?'))
+        return nil
+    end
     local result = chunk()
     package.loaded[mod_name] = result
     return result

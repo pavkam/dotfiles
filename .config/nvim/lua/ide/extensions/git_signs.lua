@@ -113,23 +113,29 @@ function GitSigns:_place_signs(bufnr, hunks)
 
         if hunk.type == 'delete' then
             local row = math.max(0, hunk.new_start - 1)
-            pcall(function()
+            local ok, err = pcall(function()
                 buf:set_extmark(self._ns, row, 0, {
                     sign_text = sign_text,
                     sign_hl_group = sign_hl,
                     priority = 10,
                 })
             end)
+            if not ok then
+                IDE.ui:debug('GitSigns extmark failed at row ' .. row .. ': ' .. tostring(err))
+            end
         else
             for i = 0, hunk.new_count - 1 do
                 local row = hunk.new_start - 1 + i
-                pcall(function()
+                local ok, err = pcall(function()
                     buf:set_extmark(self._ns, row, 0, {
                         sign_text = sign_text,
                         sign_hl_group = sign_hl,
                         priority = 10,
                     })
                 end)
+                if not ok then
+                    IDE.ui:debug('GitSigns extmark failed at row ' .. row .. ': ' .. tostring(err))
+                end
             end
         end
     end

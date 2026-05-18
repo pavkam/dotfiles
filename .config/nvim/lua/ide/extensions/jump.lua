@@ -82,7 +82,7 @@ function Jump:_show_labels(matches)
         local label = self._labels:sub(i, i)
         labeled[#labeled + 1] = { match = m, label = label }
 
-        pcall(function()
+        local ok, err = pcall(function()
             m.buf:set_extmark(self._ns, m.row - 1, m.col, {
                 virt_text = { { label, 'FlashLabel' } },
                 virt_text_pos = 'overlay',
@@ -90,6 +90,9 @@ function Jump:_show_labels(matches)
                 hl_mode = 'combine',
             })
         end)
+        if not ok then
+            IDE.ui:warn('Jump label placement failed: ' .. tostring(err))
+        end
     end
 
     -- Dim all visible windows
@@ -100,12 +103,15 @@ function Jump:_show_labels(matches)
             dimmed_bufs[buf_id] = buf
             local top, bot = win:visible_range()
             for row = top - 1, bot - 1 do
-                pcall(function()
+                local ok, err = pcall(function()
                     buf:set_extmark(self._ns, row, 0, {
                         line_hl_group = 'FlashDim',
                         priority = 1,
                     })
                 end)
+                if not ok then
+                    IDE.ui:debug('Jump dimming failed at row ' .. row .. ': ' .. tostring(err))
+                end
             end
         end
     end
@@ -157,7 +163,7 @@ function Jump:_render_labels(matches)
         local label = self._labels:sub(i, i)
         labeled[#labeled + 1] = { match = m, label = label }
 
-        pcall(function()
+        local ok, err = pcall(function()
             m.buf:set_extmark(self._ns, m.row - 1, m.col, {
                 virt_text = { { label, 'FlashLabel' } },
                 virt_text_pos = 'overlay',
@@ -165,6 +171,9 @@ function Jump:_render_labels(matches)
                 hl_mode = 'combine',
             })
         end)
+        if not ok then
+            IDE.ui:warn('Jump label placement failed: ' .. tostring(err))
+        end
     end
 
     -- Dim all visible windows
@@ -175,12 +184,15 @@ function Jump:_render_labels(matches)
             dimmed_bufs[buf_id] = buf
             local top, bot = win:visible_range()
             for row = top - 1, bot - 1 do
-                pcall(function()
+                local ok, err = pcall(function()
                     buf:set_extmark(self._ns, row, 0, {
                         line_hl_group = 'FlashDim',
                         priority = 1,
                     })
                 end)
+                if not ok then
+                    IDE.ui:debug('Jump dimming failed at row ' .. row .. ': ' .. tostring(err))
+                end
             end
         end
     end
