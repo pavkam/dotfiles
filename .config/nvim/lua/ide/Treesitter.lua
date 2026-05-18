@@ -35,15 +35,19 @@ function Treesitter:node_text(opts)
     opts = opts or {}
     local node = self:node_at_cursor(opts)
     if not node then return nil end
-    return vim.treesitter.get_node_text(node, opts.bufnr or 0)
+    -- pcall guards against stale tree after rapid edits (#726)
+    local ok, text = pcall(vim.treesitter.get_node_text, node, opts.bufnr or 0)
+    return ok and text or nil
 end
 
---- Get the text of a specific treesitter node.
+--- Get the text of a specific treesitter node (#726).
 ---@param node TSNode
 ---@param bufnr integer|nil # buffer number (default 0)
----@return string
+---@return string|nil
 function Treesitter:text_of(node, bufnr)
-    return vim.treesitter.get_node_text(node, bufnr or 0)
+    -- pcall guards against stale tree — nodes become invalid after edits without re-parse
+    local ok, text = pcall(vim.treesitter.get_node_text, node, bufnr or 0)
+    return ok and text or nil
 end
 
 --- Detect what kind of syntax context the cursor is in.
@@ -101,8 +105,9 @@ function Treesitter:scope_chain(opts)
         if scope_types[current:type()] then
             local name_node = current:field('name')[1]
             if name_node then
-                local name = vim.treesitter.get_node_text(name_node, opts.bufnr or 0)
-                parts[#parts + 1] = name
+                -- pcall guards against stale tree (#726)
+                local ok, name = pcall(vim.treesitter.get_node_text, name_node, opts.bufnr or 0)
+                if ok and name then parts[#parts + 1] = name end
             end
         end
         current = current:parent()
@@ -125,12 +130,14 @@ function Treesitter:breadcrumb(opts)
     return table.concat(chain, opts.separator or ' › ')
 end
 
---- Check if the parser is available for a filetype.
----@param lang string|nil # language (defaults to current buffer's filetype)
+--- Check if the parser is available for a language in a specific buffer (#724).
+--- Previously always used current buffer — useless for background buffer checks.
+---@param lang string|nil # language (defaults to buffer's filetype)
+---@param bufnr? integer # buffer to check (defaults to current buffer)
 ---@return boolean
-function Treesitter:has_parser(lang)
-    local buf = vim.api.nvim_get_current_buf()
-    local ok = pcall(vim.treesitter.get_parser, buf, lang)
+function Treesitter:has_parser(lang, bufnr)
+    bufnr = bufnr or vim.api.nvim_get_current_buf()
+    local ok = pcall(vim.treesitter.get_parser, bufnr, lang)
     return ok
 end
 

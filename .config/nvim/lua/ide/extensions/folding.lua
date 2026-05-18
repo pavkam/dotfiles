@@ -108,8 +108,18 @@ function Folding:on_register(ctx)
         if not Buffer.is_valid(evt.buf) or Buffer.get(evt.buf):option('buftype') ~= '' then return end
 
         local win = Window.current()
-        win:set_option('foldmethod', 'expr')
-        win:set_option('foldexpr', 'v:lua.vim.treesitter.foldexpr()')
+        local ft = vim.bo[evt.buf].filetype
+
+        -- Only use treesitter foldexpr when a parser exists for this filetype (#722)
+        -- Setting treesitter foldexpr for .txt or binary files causes silent failures
+        if ft and ft ~= '' and IDE.treesitter:has_parser(ft, evt.buf) then
+            win:set_option('foldmethod', 'expr')
+            win:set_option('foldexpr', 'v:lua.vim.treesitter.foldexpr()')
+        else
+            -- Fall back to indent-based folding for files without a treesitter parser
+            win:set_option('foldmethod', 'indent')
+            win:set_option('foldexpr', '')
+        end
         win:set_option('foldtext', 'v:lua.require("ide.extensions.folding").foldtext()')
         win:set_option('foldlevel', 99)
         win:set_option('foldenable', true)

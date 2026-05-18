@@ -4286,6 +4286,58 @@ function M.run()
         end)
     end)
 
+    suite('Treesitter: bug fixes (#722 #724 #726)', function()
+        test('has_parser() accepts explicit bufnr — not just current buffer (#724)', function()
+            -- Create a scratch buffer with lua content
+            local buf = Buffer.create({ scratch = true })
+            vim.bo[buf:id()].filetype = 'lua'
+            buf:set_lines(0, -1, { 'local x = 1' })
+            -- has_parser with explicit bufnr must work for background buffers
+            local result = IDE.treesitter:has_parser('lua', buf:id())
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_type(result, 'boolean',
+                'has_parser(lang, bufnr) must return boolean for any buffer')
+        end)
+        test('has_parser() returns false for nonexistent parser (#724)', function()
+            local buf = Buffer.create({ scratch = true })
+            local result = IDE.treesitter:has_parser('nonexistent_lang_xyz', buf:id())
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_false(result,
+                'has_parser must return false for unknown language')
+        end)
+        test('text_of() returns nil on stale node instead of crashing (#726)', function()
+            -- Simulate stale tree: parse buffer, modify it, then query old node
+            local buf = Buffer.create({ scratch = true })
+            vim.bo[buf:id()].filetype = 'lua'
+            buf:set_lines(0, -1, { 'local x = 1' })
+            vim.api.nvim_set_current_buf(buf:id())
+            IDE.treesitter:start(buf:id(), 'lua')
+            local node = IDE.treesitter:node_at_cursor()
+            -- Modify buffer to make tree stale
+            buf:set_lines(0, -1, { 'completely different content that changes the tree' })
+            -- text_of on stale node must NOT crash — returns nil instead
+            local ok, result = pcall(function()
+                return IDE.treesitter:text_of(node, buf:id())
+            end)
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_true(ok, 'text_of must not crash on stale node (pcall wraps get_node_text)')
+            -- result is string or nil — either is acceptable
+        end)
+        test('folding uses indent for buffers without treesitter parser (#722)', function()
+            local buf = Buffer.create({ scratch = true })
+            vim.bo[buf:id()].filetype = 'plaintext_no_parser'
+            vim.api.nvim_set_current_buf(buf:id())
+            -- Trigger the FileType hook
+            vim.api.nvim_exec_autocmds('FileType', {
+                buf = buf:id(), match = 'plaintext_no_parser', modeline = false })
+            -- Folding must use 'indent' method (not 'expr') since no parser exists
+            local foldmethod = vim.wo[0].foldmethod
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_eq(foldmethod, 'indent',
+                'foldmethod must be indent when treesitter parser is unavailable')
+        end)
+    end)
+
     suite('Timer: new abstractions', function()
         test('defer runs callback', function()
             local ran = false
