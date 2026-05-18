@@ -13,6 +13,12 @@ function BufferKeymaps:init()
 end
 
 function BufferKeymaps:on_register(ctx)
+    -- Note: Most buffer management keymaps below use inline functions rather than
+    -- registered actions. This is intentional for low-level editor operations that
+    -- should not appear in the command palette (Alt-N buffer switching, undo/redo,
+    -- diagnostic navigation). High-level operations (save, open, explorer) use
+    -- action names for command palette discoverability.
+
     -- Switch to alternate buffer
     ctx:keymap('n', '<leader><leader>', function()
         local buf = IDE.buffers:current()

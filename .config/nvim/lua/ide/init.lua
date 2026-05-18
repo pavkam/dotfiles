@@ -398,11 +398,34 @@ end
 -- High-level actions that extensions call instead of raw vim.cmd.
 
 function IDE:save_all()
-    pcall(vim.cmd, 'wall')
+    local ok, err = pcall(vim.cmd, 'wall')
+    if not ok then
+        self.ui:error('Save all failed: ' .. tostring(err):gsub('Vim:', ''))
+    end
 end
 
 function IDE:quit(force)
-    vim.cmd(force and 'qall!' or 'confirm qall')
+    if force then
+        vim.cmd('qall!')
+        return
+    end
+    local modified = {}
+    for buf in self.buffers:iter() do
+        if buf:is_valid() and buf:is_normal() and buf:is_modified() then
+            modified[#modified + 1] = vim.fn.fnamemodify(buf:name() or 'Untitled', ':t')
+        end
+    end
+    if #modified == 0 then
+        vim.cmd('qall')
+        return
+    end
+    local MessageBox = require 'ide.toolkit.MessageBox'
+    MessageBox.confirm(
+        'Unsaved changes in: ' .. table.concat(modified, ', ') .. '\nQuit without saving?',
+        function(result)
+            if result then vim.cmd('qall!') end
+        end
+    )
 end
 
 function IDE:help(topic)
@@ -557,11 +580,10 @@ function IDE:_register_core_actions()
 
     self.actions:register('file.new', {
         desc = 'New file',
-        fn = function()
+        fn = function(ctx)
             local Buffer = require 'ide.Buffer'
-            local Window = require 'ide.Window'
             local buf = Buffer.create { listed = true }
-            local win = Window.current()
+            local win = ctx and ctx.win
             if win and buf then
                 win:set_buffer(buf)
             end
@@ -781,6 +803,82 @@ function IDE:_register_core_actions()
         desc = 'Debug: Step out',
         fn = function()
             self.debug:step_out()
+        end,
+    })
+    self.actions:register('debug.conditionalBreakpoint', {
+        desc = 'Debug: Conditional breakpoint',
+        fn = function()
+            self.ui:input('Condition: ', function(cond)
+                if cond and cond ~= '' then
+                    self.debug:conditional_breakpoint(cond)
+                end
+            end)
+        end,
+    })
+    self.actions:register('debug.toggleUI', {
+        desc = 'Debug: Toggle UI',
+        fn = function()
+            self.debug:toggle_ui()
+        end,
+    })
+    self.actions:register('debug.runToCursor', {
+        desc = 'Debug: Run to cursor',
+        fn = function()
+            self.debug:run_to_cursor()
+        end,
+    })
+    self.actions:register('debug.gotoLine', {
+        desc = 'Debug: Go to line',
+        fn = function()
+            self.debug:goto_line()
+        end,
+    })
+    self.actions:register('debug.frameDown', {
+        desc = 'Debug: Stack frame down',
+        fn = function()
+            self.debug:frame_down()
+        end,
+    })
+    self.actions:register('debug.frameUp', {
+        desc = 'Debug: Stack frame up',
+        fn = function()
+            self.debug:frame_up()
+        end,
+    })
+    self.actions:register('debug.runLast', {
+        desc = 'Debug: Run last',
+        fn = function()
+            self.debug:run_last()
+        end,
+    })
+    self.actions:register('debug.pause', {
+        desc = 'Debug: Pause',
+        fn = function()
+            self.debug:pause()
+        end,
+    })
+    self.actions:register('debug.toggleRepl', {
+        desc = 'Debug: Toggle REPL',
+        fn = function()
+            self.debug:toggle_repl()
+        end,
+    })
+    self.actions:register('debug.terminate', {
+        desc = 'Debug: Terminate',
+        fn = function()
+            self.debug:terminate()
+        end,
+    })
+    self.actions:register('debug.inspectSymbol', {
+        desc = 'Debug: Inspect symbol',
+        fn = function()
+            self.debug:inspect_symbol()
+        end,
+    })
+    self.actions:register('debug.eval', {
+        desc = 'Debug: Evaluate expression',
+        fn = function()
+            self.debug:eval()
         end,
     })
 
