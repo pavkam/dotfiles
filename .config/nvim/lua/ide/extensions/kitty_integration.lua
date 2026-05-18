@@ -72,14 +72,23 @@ end
 
 -- ── Theme sync ──────────────────────────────────────────────────────
 
---- Push theme colors to Kitty using a colors config file.
---- Looks for ~/.config/kitty/tokyo-night-moon.conf by default.
+--- Push theme colors to Kitty using a colors config file (#899).
+--- Dynamically finds the kitty config based on the current colorscheme name.
+--- Falls back through: ~/.config/kitty/<theme>.conf, ~/.config/kitty/theme.conf
 function KittyIntegration:sync_theme()
     if not self:in_kitty() then return end
 
-    local colors_file = IDE.fs:normalize('~/.config/kitty/tokyo-night-moon.conf')
-    if vim.uv.fs_stat(colors_file) then
-        self:_kitten_run_async({ 'set-colors', '--all', '--configured', colors_file })
+    local theme_name = IDE.theme and IDE.theme:colorscheme() or 'theme'
+    local candidates = {
+        IDE.fs:normalize('~/.config/kitty/' .. theme_name .. '.conf'),
+        IDE.fs:normalize('~/.config/kitty/theme.conf'),
+        IDE.fs:normalize('~/.config/kitty/colors.conf'),
+    }
+    for _, colors_file in ipairs(candidates) do
+        if vim.uv.fs_stat(colors_file) then
+            self:_kitten_run_async({ 'set-colors', '--all', '--configured', colors_file })
+            return
+        end
     end
 end
 

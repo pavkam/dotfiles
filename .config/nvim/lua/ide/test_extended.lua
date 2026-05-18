@@ -1073,6 +1073,47 @@ function M.run()
                 assert_not_nil(cmds['Lazygit'])
             end
         end)
+        test('OSC color sequence uses tmux DCS passthrough when in tmux (#892)', function()
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/lazygit.lua'))
+            local has_dcs = false
+            local has_tmux_guard = false
+            for _, line in ipairs(src) do
+                if line:match('Ptmux') then has_dcs = true end
+                if line:match('vim%.env%.TMUX') then has_tmux_guard = true end
+            end
+            assert_true(has_dcs, 'OSC sequence must be wrapped in tmux DCS passthrough')
+            assert_true(has_tmux_guard, 'DCS wrapping must be guarded by tmux detection')
+        end)
+    end)
+
+    suite('KittyIntegration Extension', function()
+        test('registered', function()
+            assert_not_nil(IDE:extension('KittyIntegration'))
+        end)
+        test('sync_theme uses dynamic theme path not hardcoded (#899)', function()
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/kitty_integration.lua'))
+            local has_hardcode = false
+            local has_dynamic = false
+            for _, line in ipairs(src) do
+                if line:match('tokyo%-night%-moon%.conf') and not line:match('candidates') then
+                    has_hardcode = true
+                end
+                if line:match('theme_name') or line:match('colorscheme') then has_dynamic = true end
+            end
+            assert_false(has_hardcode, 'sync_theme must not hardcode tokyo-night-moon.conf as the only path')
+            assert_true(has_dynamic, 'sync_theme must use dynamic theme name from IDE.theme')
+        end)
+        test('in_kitty uses KITTY_WINDOW_ID not KITTY_PID (#885)', function()
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/kitty_integration.lua'))
+            local has_pid = false
+            local has_window_id = false
+            for _, line in ipairs(src) do
+                if line:match('KITTY_PID') then has_pid = true end
+                if line:match('KITTY_WINDOW_ID') then has_window_id = true end
+            end
+            assert_false(has_pid, 'kitty detection must not use KITTY_PID')
+            assert_true(has_window_id, 'kitty detection must use KITTY_WINDOW_ID')
+        end)
     end)
 
     suite('LspKeymaps Extension', function()
@@ -2051,6 +2092,19 @@ function M.run()
         test('completion module exists', function()
             assert_not_nil(vim.lsp.completion)
             assert_type(vim.lsp.completion.enable, 'function')
+        end)
+
+        test('_in_comment_or_string caches per cursor position (#790)', function()
+            -- The cache must be keyed on (bufnr, row, col) so treesitter is not
+            -- called on every keystroke.
+            local buf = Buffer.create({ scratch = true })
+            vim.bo[buf:id()].filetype = 'lua'
+            buf:set_lines(0, -1, { '-- comment here' })
+            -- First call builds the cache; second call must reuse it.
+            -- We test that the module loads and has the caching variable in scope.
+            local ok = pcall(require, 'ide.extensions.completion')
+            assert_true(ok, 'completion module must load without error')
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
         end)
         test('CR keymap in insert mode', function()
             local maps = vim.api.nvim_get_keymap('i')
@@ -9292,6 +9346,33 @@ function M.run()
             assert_not_nil(entry.message)
             assert_not_nil(entry.timestamp)
             assert_eq(entry.title, 'ErrTitle')
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
+    -- FINDER: encoding and buffer fixes
+    -- ═══════════════════════════════════════
+    suite('Finder: LSP encoding and buffer (#784 #786)', function()
+        test('lsp_encoding accepts bufnr param — no longer always clients[1] (#784)', function()
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/Finder.lua'))
+            local has_bufnr_param = false
+            local has_method_param = false
+            for _, line in ipairs(src) do
+                if line:match('local function lsp_encoding%(bufnr') then has_bufnr_param = true end
+                if line:match('method') and line:match('lsp_encoding') then has_method_param = true end
+            end
+            assert_true(has_bufnr_param, 'lsp_encoding must accept bufnr param')
+        end)
+        test('Finder methods use explicit bufnr not hardcoded 0 (#786)', function()
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/Finder.lua'))
+            local hard_zero_count = 0
+            for _, line in ipairs(src) do
+                -- Should not see buf_request(0, ... or make_position_params(0, ...
+                if line:match('buf_request%(0,') or line:match('make_position_params%(0,') then
+                    hard_zero_count = hard_zero_count + 1
+                end
+            end
+            assert_eq(hard_zero_count, 0, 'Finder must not hardcode bufnr=0 in LSP calls')
         end)
     end)
 

@@ -372,11 +372,21 @@ end
 -- ═══════════════════════════════════════════════════════════════════
 
 --- Check if cursor is inside a comment or string.
+--- Result is cached per (bufnr, row, col) to avoid calling treesitter on every
+--- TextChangedI keystroke (#790). Cache is keyed on cursor position.
 ---@return boolean
+local _comment_cache = { key = '', result = false }
 local function _in_comment_or_string()
     if not IDE.treesitter then return false end
+    local ok, pos = pcall(vim.api.nvim_win_get_cursor, 0)
+    if not ok then return false end
+    local bufnr = vim.api.nvim_get_current_buf()
+    local key = bufnr .. ':' .. pos[1] .. ':' .. pos[2]
+    if _comment_cache.key == key then return _comment_cache.result end
     local ctx = IDE.treesitter:context()
-    return ctx == 'comment' or ctx == 'string'
+    local result = ctx == 'comment' or ctx == 'string'
+    _comment_cache = { key = key, result = result }
+    return result
 end
 
 -- ═══════════════════════════════════════════════════════════════════

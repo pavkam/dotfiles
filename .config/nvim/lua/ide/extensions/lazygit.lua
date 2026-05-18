@@ -44,7 +44,13 @@ function Lazygit:_apply_theme()
         if type(key) == 'number' then
             pcall(function()
                 local hex = resolve_color(entry)
-                io.write(('\27]4;%d;%s\7'):format(key, hex))
+                -- Wrap OSC sequence with tmux DCS passthrough when inside tmux (#892)
+                -- Without this, tmux intercepts the sequence and the color is never set.
+                local seq = ('\27]4;%d;%s\7'):format(key, hex)
+                if vim.env.TMUX then
+                    seq = '\27Ptmux;\27' .. seq .. '\27\\'
+                end
+                io.write(seq)
             end)
         else
             lg_theme[key] = { resolve_color(entry) }
