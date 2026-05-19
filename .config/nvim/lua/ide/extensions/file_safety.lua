@@ -63,12 +63,17 @@ function FileSafety:on_register(ctx)
         IDE.config:set_option('writebackup', false)
     end, { pattern = { '/tmp/*', '$TMPDIR/*', '$TMP/*', '$TEMP/*', '*/shm/*', '/private/var/*' }, desc = 'Disable swap/backup for temp dirs' })
 
-    -- Auto-create directories on save
+    -- Auto-create parent directories on save — only for files that don't yet exist (#1018).
+    -- Creating directories before a write that then fails would leave orphan directories.
+    -- For existing files the parent directory is already present, so we only mkdir for new files.
     ctx:hook('BufWritePre', function(evt)
         if evt.match:match('^%w%w+://') then return end
         local file = vim.uv.fs_realpath(evt.match) or evt.match
-        IDE.fs:mkdir(IDE.fs:dirname(file))
-    end, { desc = 'Auto-create parent directories' })
+        -- Only create if the file doesn't exist yet (new file being written for the first time).
+        if not IDE.fs:is_file(file) then
+            IDE.fs:mkdir(IDE.fs:dirname(file))
+        end
+    end, { desc = 'Auto-create parent directories for new files' })
 
     -- Track and clean up deleted files
     local new_files = self._new_files

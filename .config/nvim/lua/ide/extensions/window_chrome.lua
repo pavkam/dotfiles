@@ -163,8 +163,15 @@ function WindowChrome:_ensure_frame()
             return
         end
 
-        -- Stray normal window — close it and redirect
-        if not cur_win:var('ide_terminal') then
+        -- Stray normal window — close it and redirect.
+        -- Guards against closing panel windows (quickfix, nofile scratch, terminals) that
+        -- may not have ide_terminal var set (#1029):
+        --   - ide_terminal: tmux/floating terminal managed by us
+        --   - buftype != '': quickfix panels, nofile scratch panels, special views
+        --   - is_floating: already excluded above but double-check
+        local cur_buf = cur_win:buffer()
+        local is_panel = cur_buf and cur_buf:option('buftype') ~= ''
+        if not cur_win:var('ide_terminal') and not is_panel then
             if not cur_win:is_floating() then
                 if #Window.list() <= 2 then return end
                 local target = (self._splitter and self._splitter:active_frame()) or self._frame

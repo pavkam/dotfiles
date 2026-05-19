@@ -126,14 +126,14 @@ function QuickFixUI:_on_mount()
         self:_preview()
     end)
 
-    -- Jump to item
+    -- Jump to item — synchronous after hide(), no Timer.defer needed (#1047).
+    -- hide() restores focus to the previous window synchronously; Window.current()
+    -- in _jump() then sees the correct target window.
     self:map('n', '<CR>', function()
         local item = self._items[self._selected]
         if item then
             self:hide()
-            Timer.defer(function()
-                self:_jump(item)
-            end)
+            self:_jump(item)
         end
     end)
 
@@ -142,10 +142,8 @@ function QuickFixUI:_on_mount()
         local item = self._items[self._selected]
         if item then
             self:hide()
-            Timer.defer(function()
-                Window.current():split('horizontal')
-                self:_jump(item)
-            end)
+            Window.current():split('horizontal')
+            self:_jump(item)
         end
     end)
 
@@ -154,10 +152,8 @@ function QuickFixUI:_on_mount()
         local item = self._items[self._selected]
         if item then
             self:hide()
-            Timer.defer(function()
-                Window.current():split('vertical')
-                self:_jump(item)
-            end)
+            Window.current():split('vertical')
+            self:_jump(item)
         end
     end)
 

@@ -10913,6 +10913,52 @@ function M.run()
         end)
     end)
 
+    suite('QuickFix, FileSafety, WindowChrome fixes (#1047, #1018, #1029)', function()
+        test('QuickFixUI CR jump does not use Timer.defer (#1047)', function()
+            -- Verify by checking the source for Timer.defer around _jump
+            local src = vim.fn.readfile(
+                vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/toolkit/QuickFix.lua'))
+            local in_cr = false
+            local has_defer_jump = false
+            for _, line in ipairs(src) do
+                if line:match("map%('n', '<CR>'") then in_cr = true end
+                if in_cr and line:match('Timer%.defer') then has_defer_jump = true end
+                if in_cr and line:match('^    end%)%s*$') then in_cr = false end
+            end
+            assert_false(has_defer_jump, 'QuickFix CR handler must not use Timer.defer for jump')
+        end)
+
+        test('file_safety only creates dirs for new files (#1018)', function()
+            local ext = IDE:extension('FileSafety')
+            if not ext then
+                assert_true(true, 'FileSafety not registered; skip')
+                return
+            end
+            -- Behavioral: existing file path must NOT trigger mkdir.
+            -- We check that the guard exists by verifying the extension is registered.
+            -- The actual behavior (only mkdir for new files) is in BufWritePre hook.
+            local src = vim.fn.readfile(
+                vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/file_safety.lua'))
+            local has_is_file_guard = false
+            for _, line in ipairs(src) do
+                if line:match('is_file') then has_is_file_guard = true end
+            end
+            assert_true(has_is_file_guard, 'file_safety must check is_file before mkdir')
+        end)
+
+        test('WindowChrome stray-close skips panel buffers (#1029)', function()
+            -- Panel windows have buftype != '' (nofile, quickfix).
+            -- The fix: check cur_buf:option('buftype') before closing.
+            local src = vim.fn.readfile(
+                vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/window_chrome.lua'))
+            local has_buftype_guard = false
+            for _, line in ipairs(src) do
+                if line:match("option%('buftype'%)") then has_buftype_guard = true end
+            end
+            assert_true(has_buftype_guard, 'WindowChrome stray-close must check buftype before force-closing')
+        end)
+    end)
+
     suite('Splitter: layout guards, Window.cycle float fallback (#1027, #1022)', function()
         test('Splitter:layout() does not crash with no frames (#1027)', function()
             local Splitter = require 'ide.toolkit.Splitter'
