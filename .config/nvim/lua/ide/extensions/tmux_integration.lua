@@ -291,8 +291,8 @@ function TmuxIntegration:send_line_to_pane()
         local start_row = math.min(start_pos[2], end_pos[2]) - 1
         local end_row = math.max(start_pos[2], end_pos[2])
         lines = buf:lines(start_row, end_row)
-        -- Exit visual mode
-        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Esc>', true, false, true), 'n', false)
+        -- Exit visual mode via KeyManager abstraction (#1177)
+        IDE.keys:normal('<Esc>')
     else
         local pos = Window.current():cursor()
         lines = buf:lines(pos.row - 1, pos.row)

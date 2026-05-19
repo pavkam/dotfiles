@@ -129,9 +129,9 @@ end
 ---@param opts? { autotrigger?: boolean }
 function BufferLSP:enable_completion(client_id, opts)
     opts = opts or {}
-    vim.lsp.completion.enable(true, client_id, self._bufnr, {
-        autotrigger = opts.autotrigger ~= false,
-    })
+    -- Pass all options through so callers can provide convert, autotrigger, etc. (#1178)
+    local lsp_opts = vim.tbl_extend('force', { autotrigger = true }, opts)
+    vim.lsp.completion.enable(true, client_id, self._bufnr, lsp_opts)
 end
 
 --- Trigger the completion popup.

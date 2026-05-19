@@ -471,7 +471,8 @@ function Completion:on_register(ctx)
         if client:supports_method('textDocument/completion') then
             local buf = Buffer.get(evt.buf)
             if buf and buf:is_valid() then
-                vim.lsp.completion.enable(true, client.id, evt.buf, {
+                -- Route through BufferLSP:enable_completion() abstraction (#1178)
+                buf:lsp():enable_completion(client.id, {
                     autotrigger = true,
                     convert = function(item)
                         local kind_name = vim.lsp.protocol.CompletionItemKind[item.kind] or 'Text'

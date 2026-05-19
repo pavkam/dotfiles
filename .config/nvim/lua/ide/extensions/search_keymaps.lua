@@ -9,6 +9,7 @@ local SearchKeymaps = Class('SearchKeymaps', Extension)
 
 function SearchKeymaps:init()
     Extension.init(self, 'SearchKeymaps')
+    self._hlsearch_unsub = nil  -- cleanup handle for on_key listener (#1176)
 end
 
 function SearchKeymaps:on_register(ctx)
@@ -60,8 +61,8 @@ function SearchKeymaps:on_register(ctx)
     ctx:keymap('n', '<C-r>', IDE.text:rename_expression(), { desc = 'Replace word under cursor' })
     ctx:keymap('n', '<C-S-r>', IDE.text:rename_expression({ whole_word = true }), { desc = 'Replace word (whole word)' })
 
-    -- Auto hlsearch: highlight only when actively searching
-    vim.on_key(function(char)
+    -- Auto hlsearch: use IDE.keys:on_key() abstraction instead of raw vim.on_key (#1176)
+    self._hlsearch_unsub = IDE.keys:on_key(function(char)
         if IDE.ui:mode().mode == 'n' then
             local new_hl = vim.tbl_contains({ '<CR>', 'n', 'N', '*', '#', '?', '/' }, IDE.ui:key_name(char))
             if IDE.config:option('hlsearch') ~= new_hl then
@@ -210,6 +211,13 @@ function SearchKeymaps:on_register(ctx)
         ctx:keymap('n', 'q', '<cmd>close<cr>', { buffer = evt.buf })
         ctx:keymap('n', '<Esc>', '<cmd>close<cr>', { buffer = evt.buf })
     end, { pattern = 'help', desc = 'q closes help' })
+end
+
+function SearchKeymaps:on_unregister()
+    if self._hlsearch_unsub then
+        self._hlsearch_unsub()
+        self._hlsearch_unsub = nil
+    end
 end
 
 return SearchKeymaps

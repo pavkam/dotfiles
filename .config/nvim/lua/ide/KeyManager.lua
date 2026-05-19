@@ -233,6 +233,20 @@ function KeyManager:normal(cmd)
     vim.cmd('normal! ' .. cmd)
 end
 
+--- Register a per-keystroke callback (wraps vim.on_key) (#1176).
+--- Returns a cleanup function that removes the handler.
+--- Extensions must call the returned cleanup in on_unregister().
+---@param fn fun(char: string) # called for each key
+---@param ns integer|nil  # optional namespace (Buffer.create_namespace)
+---@return fun()  # call to remove the handler
+function KeyManager:on_key(fn, ns)
+    ns = ns or vim.api.nvim_create_namespace('ide_on_key_' .. tostring(fn))
+    vim.on_key(fn, ns)
+    return function()
+        vim.on_key(nil, ns)
+    end
+end
+
 --- Get the contents of a named register.
 ---@param name string # register name (e.g. 'a', '+', '"')
 ---@return string
