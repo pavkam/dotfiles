@@ -69,6 +69,7 @@ function Finder:symbols(opts)
     opts = opts or {}
     local buf = require('ide.Buffer').current()
     if not buf:is_valid() then return end
+    local origin_win = require('ide.Window').current()  -- capture before async (#994)
 
     local params = { textDocument = vim.lsp.util.make_text_document_params(buf:id()) }
     vim.lsp.buf_request(buf:id(), 'textDocument/documentSymbol', params, function(err, result)
@@ -100,7 +101,8 @@ function Finder:symbols(opts)
                 width = 0.5,
                 height = math.min(#items + 3, 25),
                 on_select = function(item)
-                    local win = Window.current()
+                    -- Use origin window captured before picker; picker window is current otherwise (#994).
+                    local win = (origin_win and origin_win:is_valid()) and origin_win or Window.current()
                     if win then
                         win:set_cursor(Position(item.value.lnum, item.value.col))
                         win:center_cursor()
@@ -246,18 +248,21 @@ end
 --- Jump to an LSP Location using IDE Buffer/Window abstractions (#863).
 --- Replaces raw vim.lsp.util.jump_to_location() throughout Finder.
 --- Defined before first use to avoid forward-reference fragility (#1078).
+--- Guards: verifies path exists before Buffer.open() (#989).
 ---@param loc table # normalized Location { uri, range }
 ---@param reuse_win? boolean # reuse current window (default false = new split if needed)
 ---@param target_win? Window # window captured at request time; avoids stale Window.current() (#1064)
 local function jump_to_location(loc, reuse_win, target_win)
     if not loc or not loc.uri or not loc.range then return end
     local path = vim.uri_to_fname(loc.uri)
+    if not path or path == '' then return end
     local Buffer = require 'ide.Buffer'
     local Window = require 'ide.Window'
     local Position = require 'ide.Position'
     local row = loc.range.start.line + 1
     local col = loc.range.start.character + 1
     local buf = Buffer.open(path)
+    if not buf then return end
     -- Use the window captured at request time; fall back to current if not supplied.
     -- Window.current() at callback time is wrong when the user switches splits before
     -- the LSP response arrives (#1064).

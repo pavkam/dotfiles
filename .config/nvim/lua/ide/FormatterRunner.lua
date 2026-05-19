@@ -325,7 +325,10 @@ function FormatterRunner:_resolve_args(args, buf)
     local resolved = {}
     for _, arg in ipairs(raw) do
         if type(arg) == 'string' then
-            local s = arg:gsub('%$FILENAME', path):gsub('%$DIRNAME', dir)
+            -- Use function replacements to prevent Lua gsub from interpreting
+            -- '%' in paths as backreferences (#978).
+            local s = arg:gsub('%$FILENAME', function() return path end)
+                         :gsub('%$DIRNAME', function() return dir end)
             resolved[#resolved + 1] = s
         elseif type(arg) == 'function' then
             resolved[#resolved + 1] = arg(buf)

@@ -17,7 +17,6 @@ local LinterRunner = Class('LinterRunner')
 ---@field stdin boolean # whether to pipe buffer content via stdin
 ---@field cwd string|fun(buf: Buffer): string|nil # working directory
 ---@field condition fun(buf: Buffer): boolean|nil # optional condition check (e.g. eslint config exists)
----@field parser 'json'|'pattern'|nil # output parser type
 ---@field parse_fn fun(output: string, bufnr: integer): vim.Diagnostic[] # custom parser function
 ---@field ignore_exitcode boolean|nil # whether to ignore non-zero exit codes
 ---@field source string|nil # diagnostic source name (defaults to cmd name)
@@ -215,7 +214,10 @@ function LinterRunner:_resolve_args(args, buf)
     local resolved = {}
     for _, arg in ipairs(raw) do
         if type(arg) == 'string' then
-            local s = arg:gsub('%$FILENAME', path):gsub('%$DIRNAME', dir)
+            -- Use function replacements to prevent Lua gsub from interpreting
+            -- '%' in paths as backreferences (#978).
+            local s = arg:gsub('%$FILENAME', function() return path end)
+                         :gsub('%$DIRNAME', function() return dir end)
             resolved[#resolved + 1] = s
         elseif type(arg) == 'function' then
             resolved[#resolved + 1] = arg(buf)
