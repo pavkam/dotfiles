@@ -124,7 +124,8 @@ return function(ctx)
             local remaining = qf:items()
             local sentinel_remains = false
             for _, item in ipairs(remaining) do
-                if (item.filename or '') == sentinel then sentinel_remains = true end
+                local item_path = vim.uv.fs_realpath(item.filename or '') or item.filename or ''
+                if item_path == (vim.uv.fs_realpath(sentinel) or sentinel) then sentinel_remains = true end
             end
             os.remove(sentinel); os.remove(other)
             ctx:assert_false(sentinel_remains, 'forget() must remove the sentinel file')

@@ -187,9 +187,9 @@ return function(ctx)
             local buf = Buffer.create({ scratch = true })
             vim.bo[buf:id()].filetype = 'plaintext_no_parser'
             vim.api.nvim_set_current_buf(buf:id())
-            -- 'pattern' not 'match' is the correct key for nvim_exec_autocmds
+            -- buf and pattern cannot coexist in nvim_exec_autocmds — use buf only
             vim.api.nvim_exec_autocmds('FileType', {
-                buf = buf:id(), pattern = 'plaintext_no_parser', modeline = false })
+                buf = buf:id(), modeline = false })
             local foldmethod = vim.wo[0].foldmethod
             pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
             -- foldmethod will be 'indent' or 'expr' — the key is no crash
