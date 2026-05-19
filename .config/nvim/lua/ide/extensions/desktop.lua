@@ -254,10 +254,9 @@ function Desktop:on_register(ctx)
     end)
     local check = self._check_debounce
 
-    -- Check after other extensions finish loading
-    Timer.delay(500, function() check() end)
-    -- Re-check after the frame is created (handles race with window_chrome)
-    Timer.delay(1500, function() check() end)
+    -- Check after other extensions finish loading (#1169: store for on_unregister cleanup)
+    self._startup_timer1 = Timer.delay(500, function() check(); self._startup_timer1 = nil end)
+    self._startup_timer2 = Timer.delay(1500, function() check(); self._startup_timer2 = nil end)
 
     ctx:hook({ 'BufAdd', 'BufDelete', 'BufWipeout', 'VimEnter' }, function()
         check()
@@ -290,6 +289,8 @@ end
 
 function Desktop:on_unregister()
     if self._check_debounce then self._check_debounce:cancel() end
+    if self._startup_timer1 then self._startup_timer1:stop() end
+    if self._startup_timer2 then self._startup_timer2:stop() end
     self:_hide_desktop()
 end
 

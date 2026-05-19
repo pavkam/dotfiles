@@ -67,7 +67,7 @@ local function collect_lsp_symbols(bufnr, callback)
     local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
     vim.lsp.buf_request(bufnr, 'textDocument/documentSymbol', params, function(err, result)
         local syms = (not err and result) and _flatten(result, 0) or {}
-        vim.schedule(function() callback(syms) end)
+        Timer.defer(function() callback(syms) end)  -- Timer abstraction replaces raw vim.schedule (#1164)
     end)
 end
 
@@ -99,8 +99,8 @@ local function collect_ts_symbols(bufnr)
             local name_cap = query.captures[id]
             if name_cap == 'name' or name_cap == 'func' then
                 local sr, sc = node:range()
-                local text = vim.treesitter.get_node_text(node, bufnr)
-                if text and #text < 60 then
+                local ok, text = pcall(vim.treesitter.get_node_text, node, bufnr)  -- pcall: stale node (#1171)
+                if ok and text and #text < 60 then
                     result[#result + 1] = {
                         name = text,
                         kind = 'Function',

@@ -199,9 +199,13 @@ function KittyIntegration:on_register(ctx)
     ctx:on('IDEWorkspaceChanged', function() title_debounce() end)
     ctx:on('IDEWindowEnter', function() title_debounce() end)
 
-    -- Theme sync on colorscheme change
+    -- Theme sync on colorscheme change (#1169: store timer handle for cancellation)
     ctx:hook('ColorScheme', function()
-        Timer.delay(50, function() ext:sync_theme() end)
+        if ext._theme_sync_timer then ext._theme_sync_timer:stop() end
+        ext._theme_sync_timer = Timer.delay(50, function()
+            ext._theme_sync_timer = nil
+            ext:sync_theme()
+        end)
     end, { desc = 'Sync Kitty colors on theme change' })
 
     -- Initial sync
@@ -213,6 +217,7 @@ end
 
 function KittyIntegration:on_unregister()
     if self._title_debounce then self._title_debounce:cancel() end
+    if self._theme_sync_timer then self._theme_sync_timer:stop() end
     IDE.kitty = nil
 end
 

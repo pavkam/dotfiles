@@ -722,6 +722,23 @@ function M.useGitChanged(fn)
     end, { pattern = 'IDEGitChanged' })
 end
 
+--- useMarksChanged: fires when marks are set, deleted, or cleared in any buffer (#1170).
+--- Callback receives { buf?, mark? } from ev.data.
+---@param fn fun(data: { buf?: integer, mark?: string })
+function M.useMarksChanged(fn)
+    _autocmd({ 'User' }, function(ev)
+        fn(ev.data or {})
+    end, { pattern = 'IDEMarksChanged' })
+end
+
+--- useQuickFixChanged: fires when the quickfix list is modified (#1170).
+---@param fn fun()
+function M.useQuickFixChanged(fn)
+    _autocmd({ 'User' }, function()
+        fn()
+    end, { pattern = 'IDEQuickFixChanged' })
+end
+
 --- useMacroRecording: fires when the user starts or stops recording a macro.
 --- Subscribes to IDEMacroRecordingStarted/Done signals fired by KeyManager (#1050).
 --- Raw RecordingEnter/Leave bypassed the extension lifecycle and had timing issues

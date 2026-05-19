@@ -57,9 +57,8 @@ end
 local function load_fresh_legacy(mod_name)
     package.loaded[mod_name] = nil
     local path = IDE.fs:join(IDE.fs:config_dir(), 'lua', mod_name:gsub('%.', '/') .. '.lua')
-    local f = io.open(path, 'r')
-    if not f then return nil end
-    local src = f:read('*a'); f:close()
+    local src, err = IDE.fs:read(path)  -- IDE.fs:read replaces raw io.open (#1166)
+    if not src then return nil end
     local chunk, err = load(src, '@' .. path)
     if not chunk then
         IDE.ui:error('Legacy test load failed: ' .. path .. ': ' .. (err or '?'))
@@ -95,7 +94,8 @@ end
 
 local function show_failure_picker(failures)
     if #failures == 0 then return end
-    vim.schedule(function()
+    local Timer = require 'ide.Timer'
+    Timer.defer(function()  -- Timer abstraction replaces raw vim.schedule (#1164)
         local SelectPicker = require 'ide.toolkit.SelectPicker'
         local Buffer       = require 'ide.Buffer'
         local Window       = require 'ide.Window'
@@ -161,8 +161,7 @@ function TestRunner:on_register(ctx)
             results.passed, results.total, results.failed)
 
         -- Write summary
-        local f = io.open('/tmp/ide_all_tests.txt', 'w')
-        if f then f:write(summary .. '\n'); f:close() end
+        IDE.fs:write('/tmp/ide_all_tests.txt', summary .. '\n')  -- IDE.fs:write replaces io.open (#1166)
 
         if results.failed > 0 then
             IDE.ui:error('Tests: ' .. summary)

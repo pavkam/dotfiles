@@ -126,7 +126,8 @@ function WinBar.default()
             if scope_types[current:type()] then
                 local name_node = current:field('name')[1]
                 if name_node then
-                    parts[#parts + 1] = vim.treesitter.get_node_text(name_node, 0)
+                    local ok, t = pcall(vim.treesitter.get_node_text, name_node, 0)  -- pcall: stale node (#1171)
+                    if ok and t then parts[#parts + 1] = t end
                 end
             end
             current = current:parent()

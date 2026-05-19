@@ -249,8 +249,10 @@ end
 function Notifications:on_register(ctx)
     self:_define_highlights()
     self._startup_suppressed = true
-    Timer.delay(500, function()
+    -- Store handle so on_unregister can stop it if needed (#1169)
+    self._startup_timer = Timer.delay(500, function()
         self._startup_suppressed = false
+        self._startup_timer = nil
     end)
 
     local ext = self
@@ -269,6 +271,7 @@ function Notifications:on_register(ctx)
 end
 
 function Notifications:on_unregister()
+    if self._startup_timer then self._startup_timer:stop(); self._startup_timer = nil end
     self:dismiss_all()
     self._startup_suppressed = false
 end
