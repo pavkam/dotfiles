@@ -345,8 +345,11 @@ end
 ---@return string|nil
 function FormatterRunner:_resolve_cwd(cwd, buf)
     if not cwd then
+        -- Fall back to buffer's directory if no project root found (#972).
         local proj = IDE:project()
-        return proj and proj:root() or nil
+        if proj then return proj:root() end
+        local path = buf:path()
+        return path and IDE.fs:dirname(path) or nil
     end
     if type(cwd) == 'function' then return cwd(buf) end
     return cwd

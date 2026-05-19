@@ -50,13 +50,17 @@ function LintOnChange:on_register(ctx)
         ext:_schedule_lint(args.buf)
     end, { desc = 'LintOnChange: lint on read' })
 
+    -- Use CursorHold/CursorHoldI (fires after updatetime of idle) instead of
+    -- TextChanged (#969). TextChanged with 150ms debounce was far too aggressive —
+    -- it fired on every keypress, spawning many linter processes during active editing.
+    -- CursorHold fires once when the user pauses, which is the intended idle-lint pattern.
+    ctx:hook({ 'CursorHold', 'CursorHoldI' }, function(args)
+        ext:_schedule_lint(args.buf)
+    end, { desc = 'LintOnChange: lint on cursor idle' })
+
     ctx:hook('InsertLeave', function(args)
         ext:_schedule_lint(args.buf)
     end, { desc = 'LintOnChange: lint on insert leave' })
-
-    ctx:hook('TextChanged', function(args)
-        ext:_schedule_lint(args.buf)
-    end, { desc = 'LintOnChange: lint on text change' })
 end
 
 function LintOnChange:on_unregister()
