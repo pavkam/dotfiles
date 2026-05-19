@@ -386,7 +386,11 @@ local function _in_comment_or_string()
     local ok, pos = pcall(vim.api.nvim_win_get_cursor, 0)
     if not ok then return false end
     local bufnr = vim.api.nvim_get_current_buf()
-    local key = bufnr .. ':' .. pos[1] .. ':' .. pos[2]
+    -- Include changedtick in cache key to invalidate on buffer mutation (#1003).
+    -- Without this, edits that don't move the cursor (e.g., adding '//' at current pos)
+    -- would return stale context and suppress completion incorrectly.
+    local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+    local key = bufnr .. ':' .. tick .. ':' .. pos[1] .. ':' .. pos[2]
     if _comment_cache.key == key then return _comment_cache.result end
     local ctx = IDE.treesitter:context()
     local result = ctx == 'comment' or ctx == 'string'
@@ -509,16 +513,20 @@ function Completion:on_register(ctx)
         local item = vim.v.event and vim.v.event.completed_item
         if not item or not item.word or item.word == '' then return end
 
-        -- Apply additionalTextEdits (e.g., auto-import) from LSP (#780)
-        -- The completed_item.user_data contains the raw LSP CompletionItem
+        -- Apply additionalTextEdits (e.g., auto-import) from LSP (#780).
+        -- Note (#997): edit positions may be stale if the user typed between popup appearance
+        -- and acceptance. apply_text_edits uses the positions as-is; pcall logs on failure.
         local lsp_item = item.user_data
         if type(lsp_item) == 'table' and lsp_item.additionalTextEdits then
             local clients = vim.lsp.get_clients({ bufnr = vim.api.nvim_get_current_buf() })
             local encoding = clients[1] and clients[1].offset_encoding or 'utf-16'
-            pcall(vim.lsp.util.apply_text_edits,
+            local ok, err = pcall(vim.lsp.util.apply_text_edits,
                 lsp_item.additionalTextEdits,
                 vim.api.nvim_get_current_buf(),
                 encoding)
+            if not ok then
+                IDE.ui:debug('additionalTextEdits failed: ' .. tostring(err))
+            end
         end
 
         -- Fire IDECompletionAccepted with structured source (#801, #1004).
