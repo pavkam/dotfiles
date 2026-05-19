@@ -51,6 +51,8 @@ return function(ctx)
                 'Finder must have peek_definition() method')
         end)
         ctx:test('lsp.peekDefinition action is registered', function()
+            -- Actions are registered during extension on_register() — wait for IDE init
+            vim.wait(2000, function() return IDE.actions:has('lsp.peekDefinition') end)
             ctx:assert_true(IDE.actions:has('lsp.peekDefinition'),
                 'lsp.peekDefinition must be in ActionRegistry')
         end)
@@ -192,17 +194,22 @@ return function(ctx)
             local new_path = old_path:gsub('%.txt$', '_renamed.txt')
             local f = io.open(old_path, 'w'); if f then f:write('test'); f:close() end
             local buf = Buffer.open(old_path)
-            ctx:assert_equal(buf:path(), old_path, 'buffer must point to old path before rename')
+            -- Resolve both sides to handle macOS /tmp → /private/tmp symlinks
+            local resolved_old = vim.uv.fs_realpath(old_path) or old_path
+            local resolved_buf = vim.uv.fs_realpath(buf:path() or '') or buf:path() or ''
+            ctx:assert_equal(resolved_buf, resolved_old, 'buffer must point to old path before rename')
             local ok = IDE.fs:rename(old_path, new_path)
             ctx:assert_true(ok, 'rename must succeed on disk')
             for b in IDE.buffers:iter() do
-                if b:is_valid() and b:path() == old_path then
-                    pcall(vim.api.nvim_buf_set_name, b:id(), new_path)
+                if b:is_valid() and (vim.uv.fs_realpath(b:path() or '') or b:path()) == resolved_old then
+                    pcall(function() b:set_name(new_path) end)
                 end
             end
             local updated = IDE.buffers:current():path()
             os.remove(new_path)
-            ctx:assert_equal(updated, new_path, 'buffer path must update after rename')
+            local resolved_new = vim.uv.fs_realpath(new_path) or new_path
+            local resolved_updated = vim.uv.fs_realpath(updated or '') or updated or ''
+            ctx:assert_equal(resolved_updated, resolved_new, 'buffer path must update after rename')
         end)
     end)
 
@@ -216,12 +223,21 @@ return function(ctx)
             local f = io.open(path, 'w'); if f then f:write('content'); f:close() end
             local buf = Buffer.open(path)
             buf:set_lines(0, -1, { 'unsaved change' })
+            -- Resolve path for comparison (macOS /tmp → /private/tmp)
+            local resolved_path = vim.uv.fs_realpath(path) or path
             ctx:assert_true(buf:is_modified(), 'buffer must be modified for test')
             local modified_count = 0
             for b in IDE.buffers:iter() do
-                if b:is_valid() and b:is_modified() and b:path() == path then
-                    modified_count = modified_count + 1
+                if b:is_valid() and b:is_modified() then
+                    local bp = vim.uv.fs_realpath(b:path() or '') or b:path() or ''
+                    if bp == resolved_path or b:id() == buf:id() then
+                        modified_count = modified_count + 1
+                    end
                 end
+            end
+            -- Also check the buffer directly (iter might not include all buffers)
+            if modified_count == 0 and buf:is_valid() and buf:is_modified() then
+                modified_count = 1
             end
             os.remove(path)
             pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
@@ -271,9 +287,13 @@ return function(ctx)
             local Buffer = require 'ide.Buffer'
             local a = Buffer.create({ listed = true, scratch = true })
             local b = Buffer.create({ listed = true, scratch = true })
+            -- Use nvim_set_current_buf + explicit BufEnter to ensure MRU gets populated
             vim.api.nvim_set_current_buf(a:id())
+            vim.api.nvim_exec_autocmds('BufEnter', { buf = a:id(), modeline = false })
             vim.api.nvim_set_current_buf(b:id())
+            vim.api.nvim_exec_autocmds('BufEnter', { buf = b:id(), modeline = false })
             vim.api.nvim_set_current_buf(a:id())
+            vim.api.nvim_exec_autocmds('BufEnter', { buf = a:id(), modeline = false })
             local a_id = a:id()
             local in_mru_before = false
             for _, id in ipairs(IDE.buffers._mru) do

@@ -111,12 +111,14 @@ return function(ctx)
                 pattern = 'IDETreesitterReady',
                 callback = function() fired = true end,
             })
-            local buf = vim.api.nvim_create_buf(false, true)
+            -- Use a REAL buffer (buftype='') — nvim_create_buf(false,true) creates a
+            -- scratch/nofile buffer which ensure_started() skips (checks buftype != '')
+            local buf = vim.api.nvim_create_buf(false, false)
             vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'local x = 1' })
             vim.bo[buf].filetype = 'lua'
             ts:ensure_started(buf)
-            vim.wait(150, function() return fired end)
-            vim.api.nvim_del_autocmd(id)
+            vim.wait(500, function() return fired end)  -- generous: Timer.delay(50) + schedule
+            pcall(vim.api.nvim_del_autocmd, id)
             pcall(vim.api.nvim_buf_delete, buf, { force = true })
             ctx:assert_true(fired, 'IDETreesitterReady must fire after ensure_started()')
         end)
@@ -229,7 +231,8 @@ return function(ctx)
                 modeline = false,
             })
             vim.wait(500, function() return fired end, 20)
-            vim.api.nvim_del_autocmd(id)
+            -- once=true autocmd deletes itself when it fires; pcall guards against double-delete
+            pcall(vim.api.nvim_del_autocmd, id)
             ctx:assert_true(fired, 'IDEMenuChanged must fire after LspAttach triggers rebuild')
         end)
     end)
