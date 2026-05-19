@@ -172,11 +172,13 @@ function Shell:floating(cmd, opts)
     vim.cmd.startinsert()
 
     -- Close when the terminal PROCESS exits, not when the user navigates away (#890)
+    local Timer = require 'ide.Timer'
     vim.api.nvim_create_autocmd('TermClose', {
         buffer = buf,
         once = true,
         callback = function()
-            vim.schedule(function()
+            -- Use Timer.defer instead of raw vim.schedule (#1141)
+            Timer.defer(function()
                 if vim.api.nvim_win_is_valid(win) then
                     vim.api.nvim_win_close(win, true)
                 end

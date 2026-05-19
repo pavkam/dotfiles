@@ -411,6 +411,15 @@ function IDE:_wire_events()
         end,
     })
 
+    -- Invalidate branch cache on IDEGitChanged (e.g. git checkout via lazygit) (#1154).
+    -- DirChanged only fires on explicit :cd — checkout/commit don't trigger it.
+    vim.api.nvim_create_autocmd('User', {
+        pattern = 'IDEGitChanged',
+        callback = function()
+            if self.git then self.git:invalidate_branch_cache() end
+        end,
+    })
+
     -- Fire IDELayoutChanged when the terminal is resized (#832).
     vim.api.nvim_create_autocmd('VimResized', {
         callback = function()

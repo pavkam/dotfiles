@@ -596,14 +596,14 @@ function M.useBufferClose(fn)
     end)
 end
 
---- useWorkspaceChanged: fires when the working directory changes — i.e. the project context
---- shifts. Combines DirChanged with the BufEnter that often follows a cd, so consumers
---- see one coherent "workspace changed" event rather than two low-level vim events.
+--- useWorkspaceChanged: fires when the working directory changes (#1143).
+--- Subscribes to IDEWorkspaceChanged (fired by init.lua on DirChanged) instead of
+--- raw DirChanged, preserving the IDE signal layer contract.
 ---@param fn fun(dir: string)
 function M.useWorkspaceChanged(fn)
-    _autocmd('DirChanged', function()
-        fn(vim.fn.getcwd())
-    end)
+    _autocmd({ 'User' }, function(ev)
+        fn((ev.data and ev.data.dir) or vim.fn.getcwd())
+    end, { pattern = 'IDEWorkspaceChanged' })
 end
 
 --- useDiagnosticsChanged: fires when LSP diagnostics change for a buffer.
@@ -801,6 +801,15 @@ end
 function M.useDebouncedState(initial, delay)
     local value, setValue = M.useState(initial)
     local timer_ref = M.useRef(nil)
+    -- Cancel any pending timer on component unmount (#1151/#1140).
+    M.useEffect(function()
+        return function()
+            if timer_ref.current then
+                timer_ref.current:stop()
+                timer_ref.current = nil
+            end
+        end
+    end, {})
     local setter = function(new_value)
         if timer_ref.current then timer_ref.current:stop() end
         local Timer = require 'ide.Timer'

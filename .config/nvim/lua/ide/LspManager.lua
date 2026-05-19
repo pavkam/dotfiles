@@ -135,13 +135,20 @@ function LspManager:_wire_events()
             -- Defer and poll until client.initialized is true (max 5s).
             local Timer = require 'ide.Timer'
             local attempt = 0
+            local client_id = args.data.client_id
             local function check_ready()
                 attempt = attempt + 1
-                local c = vim.lsp.get_client_by_id(args.data.client_id)
+                local c = vim.lsp.get_client_by_id(client_id)
+                -- Guard: client may have detached during the 5s polling window (#1163).
+                -- If the buffer is no longer attached to this client, abort silently.
+                if not c then return end
+                local still_attached = vim.tbl_contains(
+                    vim.lsp.get_clients({ bufnr = args.buf }), c)
+                if not still_attached then return end
                 if c and c.initialized then
                     pcall(vim.api.nvim_exec_autocmds, 'User', {
                         pattern = 'IDELspReady',
-                        data = { client_id = args.data.client_id, buf = args.buf, name = c.name },
+                        data = { client_id = client_id, buf = args.buf, name = c.name },
                         modeline = false,
                     })
                 elseif attempt < 50 then
