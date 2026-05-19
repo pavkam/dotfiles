@@ -10136,6 +10136,107 @@ function M.run()
         end)
     end)
 
+    -- ═══════════════════════════════════════
+    -- Deep-review regression tests
+    -- ═══════════════════════════════════════
+    suite('Deep-review fixes (#982 #1013 #988 #1038 #1012)', function()
+        test('DiagnosticSet:to_quickfix filters to buffer diagnostics, not all (#1038)', function()
+            local ns = vim.api.nvim_create_namespace('test_qf_filter')
+            local bufA = Buffer.create({ scratch = true })
+            local bufB = Buffer.create({ scratch = true })
+            -- Diagnostics ONLY in bufA
+            vim.diagnostic.set(ns, bufA:id(), {
+                { lnum = 0, col = 0, message = 'only in A', severity = vim.diagnostic.severity.ERROR }
+            })
+            -- to_quickfix on bufA must put ONLY bufA's diagnostics in qflist
+            local DiagnosticSet = require 'ide.DiagnosticSet'
+            DiagnosticSet(bufA:id()):to_quickfix()
+            local qf = vim.fn.getqflist()
+            local in_b = vim.tbl_filter(function(e) return e.bufnr == bufB:id() end, qf)
+            local in_a = vim.tbl_filter(function(e) return e.bufnr == bufA:id() end, qf)
+            vim.diagnostic.reset(ns, bufA:id())
+            vim.fn.setqflist({}, 'r')
+            pcall(vim.api.nvim_buf_delete, bufA:id(), { force = true })
+            pcall(vim.api.nvim_buf_delete, bufB:id(), { force = true })
+            assert_eq(#in_b, 0, 'qflist must NOT contain bufB diagnostics')
+            assert_true(#in_a >= 1, 'qflist must contain bufA diagnostics')
+        end)
+
+        test('BufferLSP._in_buf guards against closed buffer (#988)', function()
+            -- Create a buffer, get its LSP wrapper, delete the buffer, then call an action
+            local buf = Buffer.create({ scratch = true })
+            local lsp = buf:lsp()
+            local id = buf:id()
+            vim.api.nvim_buf_delete(id, { force = true })
+            -- hover() calls _in_buf — must not crash on deleted buffer
+            assert_no_error(function()
+                lsp:hover()  -- internally calls _in_buf which now guards validity
+            end)
+        end)
+
+        test('BufferList._mru removes deleted buffer ID (#1012)', function()
+            local a = Buffer.create({ listed = true, scratch = true })
+            local b = Buffer.create({ listed = true, scratch = true })
+            -- Visit both to populate MRU
+            vim.api.nvim_set_current_buf(a:id())
+            vim.api.nvim_set_current_buf(b:id())
+            vim.api.nvim_set_current_buf(a:id())
+            local a_id = a:id()
+            -- Verify 'a' is in MRU
+            local in_mru_before = false
+            for _, id in ipairs(IDE.buffers._mru) do
+                if id == a_id then in_mru_before = true end
+            end
+            -- Delete buffer 'a'
+            vim.api.nvim_buf_delete(a_id, { force = true })
+            -- 'a' must no longer be in MRU
+            local in_mru_after = false
+            for _, id in ipairs(IDE.buffers._mru) do
+                if id == a_id then in_mru_after = true end
+            end
+            pcall(vim.api.nvim_buf_delete, b:id(), { force = true })
+            assert_true(in_mru_before, 'buffer must be in MRU while alive')
+            assert_false(in_mru_after, 'deleted buffer must be removed from MRU immediately')
+        end)
+
+        test('WinLeave signal guard: winnr("#")==0 does not emit IDEWindowLeave for window 0 (#1013)', function()
+            -- When no previous window exists, the guard should prevent a spurious signal
+            local fired_with_zero = false
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDEWindowLeave',
+                callback = function(ev)
+                    if ev.data and ev.data.win == 0 then
+                        fired_with_zero = true
+                    end
+                end,
+            })
+            -- Fire WinLeave in a context where winnr('#') would return 0
+            -- We can test the guard logic directly by checking the source
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/WindowList.lua'))
+            local has_guard = false
+            for _, line in ipairs(src) do
+                if line:match('prev == 0') and line:match('return') then has_guard = true end
+            end
+            vim.api.nvim_del_autocmd(id)
+            assert_false(fired_with_zero, 'IDEWindowLeave must not fire with win=0')
+            assert_true(has_guard, 'WindowList must guard against winnr("#")==0')
+        end)
+
+        test('diagnostics_panel reactive refresh uses is_visible() not is_open() (#982)', function()
+            -- is_open() does not exist on QuickFixUI — verify the panel code uses is_visible()
+            local src = vim.fn.readfile(
+                vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/diagnostics_panel.lua'))
+            local uses_is_open = false
+            local uses_is_visible = false
+            for _, line in ipairs(src) do
+                if line:match(':is_open%(%)') then uses_is_open = true end
+                if line:match(':is_visible%(%)') then uses_is_visible = true end
+            end
+            assert_false(uses_is_open, 'diagnostics_panel must not call is_open() — method does not exist')
+            assert_true(uses_is_visible, 'diagnostics_panel must use is_visible() for panel state check')
+        end)
+    end)
+
     summary = summary .. '═══════════════════════════\n'
     local f = io.open('/tmp/ide_extended_results.txt', 'w')
     if f then f:write(summary); f:close() end

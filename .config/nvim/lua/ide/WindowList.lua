@@ -99,7 +99,11 @@ function WindowList:_wire_events()
         callback = function()
             -- WinLeave fires AFTER the window switch — nvim_get_current_win() returns
             -- the NEW window. Use winnr('#') to get the window that was just left (#805).
-            local win_id = vim.fn.win_getid(vim.fn.winnr('#'))
+            -- Guard: winnr('#') returns 0 when there's no previous window (startup, first
+            -- window). win_getid(0) would return current window — wrong. (#1013)
+            local prev = vim.fn.winnr('#')
+            if prev == 0 then return end
+            local win_id = vim.fn.win_getid(prev)
             local win = self._cache[win_id]
             if win then
                 win:emit('leave')

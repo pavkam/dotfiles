@@ -46,8 +46,9 @@ function BufferLSP:client_names()
 end
 
 -- Actions (all scoped to this buffer via nvim_buf_call)
-
+-- Guard: nvim_buf_call crashes on closed/invalid buffer (#988)
 local function _in_buf(bufnr, fn)
+    if not vim.api.nvim_buf_is_valid(bufnr) then return end
     vim.api.nvim_buf_call(bufnr, fn)
 end
 

@@ -211,6 +211,13 @@ function BufferList:_wire_events()
                     { pattern = 'IDEBufferClosed', data = { buf = args.buf }, modeline = false })
                 self._cache[args.buf] = nil
             end
+            -- Remove from MRU to prevent stale IDs ranking future recycled buffers (#1012)
+            for i, id in ipairs(self._mru) do
+                if id == args.buf then
+                    table.remove(self._mru, i)
+                    break
+                end
+            end
             Buffer._evict(args.buf)
         end,
     })

@@ -64,9 +64,15 @@ function DiagnosticSet:show_float()
     vim.diagnostic.open_float { bufnr = self._bufnr }
 end
 
---- Send this buffer's diagnostics to the quickfix list (#839).
+--- Send this buffer's diagnostics to the quickfix list (#839, #1038).
+--- vim.diagnostic.setqflist does NOT support a bufnr filter option — the option
+--- is silently ignored and ALL buffers' diagnostics go to quickfix. We must
+--- filter manually: get diagnostics for this buffer, convert to qflist format.
 function DiagnosticSet:to_quickfix()
-    vim.diagnostic.setqflist { bufnr = self._bufnr }
+    local diags = vim.diagnostic.get(self._bufnr)
+    local items = vim.diagnostic.toqflist(diags)
+    vim.fn.setqflist({}, 'r', { items = items, title = 'Buffer Diagnostics' })
+    vim.cmd('copen')
 end
 
 --- Get a summary string.
