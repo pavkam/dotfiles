@@ -22,18 +22,19 @@ function LspKeymaps:_rename_with_summary(buf)
     IDE.ui:input('Rename', function(new_name)
         if not new_name or new_name == '' or new_name == word then return end
 
-        -- Use the same client's encoding for both params AND apply (#781)
-        -- Previously: params used utf-16 fallback, apply used utf-8 fallback — mismatch
-        local clients = vim.lsp.get_clients({ bufnr = bufnr, method = 'textDocument/rename' })
-        local client = clients[1]
-        if not client then return end  -- no rename-capable client
-        local encoding = client.offset_encoding or 'utf-16'
-        local params = vim.lsp.util.make_position_params(bufnr, encoding)
+        -- Use BufferLSP abstraction for client lookup and params (#1168, #781)
+        local buf_lsp = buf:lsp()
+        local clients = buf_lsp:clients()
+        -- Filter for rename capability
+        local client = nil
+        for _, c in ipairs(clients) do
+            if c:supports_method('textDocument/rename') then client = c; break end
+        end
+        if not client then return end
+        -- Use buf:lsp():make_position_params() for consistent encoding (#1168)
+        local params = buf_lsp:make_position_params()
         params.newName = new_name
 
-        -- Use client:request() instead of deprecated vim.lsp.buf_request (#1098).
-        -- buf_request broadcasts to all clients; client:request sends to the specific
-        -- client whose encoding we captured.
         client:request('textDocument/rename', params, function(err, result)
             if err then
                 local msg = err.message or 'unknown error'
@@ -42,8 +43,8 @@ function LspKeymaps:_rename_with_summary(buf)
             end
             if not result then return end
 
-            -- Use the SAME encoding captured before the async request (#781)
-            vim.lsp.util.apply_workspace_edit(result, encoding)
+            -- Use buf:lsp():apply_workspace_edit() abstraction (#1168)
+            buf_lsp:apply_workspace_edit(result)
 
             -- Collect changes from both response formats
             local changes = {}

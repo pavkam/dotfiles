@@ -42,11 +42,11 @@ function InputField:create_buffer()
 
     self._buf = Buffer.get(buf)
 
-    -- Set initial text
+    -- Set initial text (#1167: use Buffer abstraction instead of raw vim.api)
     if self._initial ~= '' then
         Timer.defer(function()
-            if vim.api.nvim_buf_is_valid(buf) then
-                vim.api.nvim_buf_set_text(buf, 0, #self._prompt, 0, #self._prompt, { self._initial })
+            if self._buf and self._buf:is_valid() then
+                self._buf:set_text(0, #self._prompt, 0, #self._prompt, { self._initial })
             end
         end)
     end
@@ -54,10 +54,11 @@ function InputField:create_buffer()
     -- Track text changes for on_change
     if self._on_change then
         local field = self
+        -- nvim_buf_attach has no Buffer abstraction — acceptable in toolkit core (#1167)
         vim.api.nvim_buf_attach(buf, false, {
             on_lines = function()
                 Timer.defer(function()
-                    if not vim.api.nvim_buf_is_valid(buf) then return end
+                    if not (field._buf and field._buf:is_valid()) then return end
                     local text = field:get_text()
                     if field._on_change then field._on_change(text) end
                 end)
@@ -80,7 +81,8 @@ end
 ---@return string
 function InputField:get_text()
     if not self._buf or not self._buf:is_valid() then return '' end
-    local line = vim.api.nvim_buf_get_lines(self._buf:id(), 0, 1, false)[1] or ''
+    -- Use Buffer:lines() abstraction instead of raw nvim_buf_get_lines (#1167)
+    local line = (self._buf:lines(0, 1))[1] or ''
     if line:sub(1, #self._prompt) == self._prompt then
         return line:sub(#self._prompt + 1)
     end
@@ -91,9 +93,8 @@ end
 ---@param text string
 function InputField:set_text(text)
     if not self._buf or not self._buf:is_valid() then return end
-    local buf = self._buf:id()
-    local prompt_len = #self._prompt
-    vim.api.nvim_buf_set_text(buf, 0, prompt_len, 0, -1, { text })
+    -- Use Buffer:set_text() abstraction (#1167)
+    self._buf:set_text(0, #self._prompt, 0, -1, { text })
 end
 
 --- Get the underlying buffer.

@@ -519,15 +519,8 @@ function Completion:on_register(ctx)
         -- and acceptance. apply_text_edits uses the positions as-is; pcall logs on failure.
         local lsp_item = item.user_data
         if type(lsp_item) == 'table' and lsp_item.additionalTextEdits then
-            local clients = vim.lsp.get_clients({ bufnr = vim.api.nvim_get_current_buf() })
-            local encoding = clients[1] and clients[1].offset_encoding or 'utf-16'
-            local ok, err = pcall(vim.lsp.util.apply_text_edits,
-                lsp_item.additionalTextEdits,
-                vim.api.nvim_get_current_buf(),
-                encoding)
-            if not ok then
-                IDE.ui:debug('additionalTextEdits failed: ' .. tostring(err))
-            end
+            -- Use buf:lsp():apply_text_edits() abstraction (#1168)
+            Buffer.current():lsp():apply_text_edits(lsp_item.additionalTextEdits)
         end
 
         -- Fire IDECompletionAccepted with structured source (#801, #1004).

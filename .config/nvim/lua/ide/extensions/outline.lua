@@ -62,13 +62,19 @@ end
 ---@param bufnr integer
 ---@param callback fun(symbols: table[])
 local function collect_lsp_symbols(bufnr, callback)
-    local clients = vim.lsp.get_clients({ bufnr = bufnr })
+    -- Use Buffer abstraction for LSP client access (#1165)
+    local Buffer = require 'ide.Buffer'
+    local buf = Buffer.get(bufnr)
+    if not buf then callback({}); return end
+    local clients = buf:lsp():clients()
     if #clients == 0 then callback({}); return end
+    -- Use targeted client:request() instead of broadcast vim.lsp.buf_request (#1165)
+    local client = clients[1]
     local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
-    vim.lsp.buf_request(bufnr, 'textDocument/documentSymbol', params, function(err, result)
+    client:request('textDocument/documentSymbol', params, function(err, result)
         local syms = (not err and result) and _flatten(result, 0) or {}
-        Timer.defer(function() callback(syms) end)  -- Timer abstraction replaces raw vim.schedule (#1164)
-    end)
+        Timer.defer(function() callback(syms) end)
+    end, bufnr)
 end
 
 --- Fallback: collect symbols from treesitter.

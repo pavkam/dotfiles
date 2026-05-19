@@ -144,6 +144,37 @@ function BufferLSP:show_diagnostic()
     vim.diagnostic.open_float({ bufnr = self._bufnr })
 end
 
+--- Apply a list of LSP text edits to this buffer (#1168).
+--- Wrapper around vim.lsp.util.apply_text_edits with correct encoding.
+---@param edits table[]  # list of TextEdit objects
+function BufferLSP:apply_text_edits(edits)
+    if not edits or #edits == 0 then return end
+    local client = self:clients()[1]
+    local encoding = client and client.offset_encoding or 'utf-16'
+    local ok, err = pcall(vim.lsp.util.apply_text_edits, edits, self._bufnr, encoding)
+    if not ok then
+        IDE.ui:debug('apply_text_edits failed: ' .. tostring(err))
+    end
+end
+
+--- Apply an LSP workspace edit to this buffer (#1168).
+---@param edit table  # WorkspaceEdit object from LSP response
+function BufferLSP:apply_workspace_edit(edit)
+    if not edit then return end
+    local client = self:clients()[1]
+    local encoding = client and client.offset_encoding or 'utf-16'
+    vim.lsp.util.apply_workspace_edit(edit, encoding)
+end
+
+--- Build LSP position params for the current cursor in this buffer (#1168).
+---@return table # textDocument/position params
+function BufferLSP:make_position_params()
+    local win = vim.api.nvim_get_current_win()
+    local client = self:clients()[1]
+    local encoding = client and client.offset_encoding or 'utf-16'
+    return vim.lsp.util.make_position_params(win, encoding)
+end
+
 ---@return string
 function BufferLSP:__tostring()
     return string.format('BufferLSP(buf=%d, %d clients)', self._bufnr, #self:clients())
