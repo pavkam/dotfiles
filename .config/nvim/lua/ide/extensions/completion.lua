@@ -694,6 +694,11 @@ function Completion:on_register(ctx)
 end
 
 function Completion:on_unregister()
+    -- Stop any pending path-trigger timer so it doesn't fire after extension tears down (#1124)
+    if self._path_trigger_timer then
+        self._path_trigger_timer:stop()
+        self._path_trigger_timer = nil
+    end
     if self._lsp_attach_unsub then
         self._lsp_attach_unsub()
         self._lsp_attach_unsub = nil

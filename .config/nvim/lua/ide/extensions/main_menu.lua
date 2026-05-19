@@ -744,13 +744,15 @@ function MainMenu:_build_help_menu()
                 { 5, '       Built on Neovim ' .. ver_str },
                 { 7, string.format('   %d extensions │ %d LSP servers', ext_count, lsp_count) },
                 { 8, string.format('   %d plugins    │ %d tests', plugin_count, (function()
-                    local cfg = vim.fn.stdpath('config')
+                    -- Use IDE.fs instead of raw vim.fn.stdpath/readfile (#1153)
+                    local cfg = IDE.fs:config_dir()
                     local n = 0
                     for _, f in ipairs({ '/lua/ide/test.lua', '/lua/ide/test_extended.lua' }) do
-                        local ok, lines = pcall(vim.fn.readfile, cfg .. f)
-                        if ok then
-                            for _, l in ipairs(lines) do
-                                if l:find('test%(') then n = n + 1 end
+                        local path = IDE.fs:join(cfg, f)
+                        local ok, content = pcall(IDE.fs.read, IDE.fs, path)
+                        if ok and content then
+                            for line in content:gmatch('[^\n]+') do
+                                if line:find('test%(') then n = n + 1 end
                             end
                         end
                     end

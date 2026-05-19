@@ -75,7 +75,12 @@ function DiagnosticSet:to_quickfix()
     local diags = vim.diagnostic.get(self._bufnr)
     local items = vim.diagnostic.toqflist(diags)
     vim.fn.setqflist({}, 'r', { items = items, title = 'Buffer Diagnostics' })
-    vim.cmd('copen')
+    -- Use IDE.quickfix abstraction instead of raw vim.cmd('copen') (#1126)
+    if IDE and IDE.quickfix then
+        IDE.quickfix:open()
+    else
+        vim.cmd('copen')
+    end
 end
 
 --- Get a summary string.
