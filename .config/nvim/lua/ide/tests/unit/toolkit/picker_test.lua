@@ -4,6 +4,10 @@
 return function(ctx)
     local H = require 'ide.tests.harness.ide_harness'
     local Buffer = require 'ide.Buffer'
+    -- Extensions register async — wait up to 2s for IDE to initialize
+    vim.wait(2000, function()
+        return IDE and IDE:extension('UISelect') ~= nil and IDE.actions:has('view.buffers')
+    end)
 
     -- ─────────────────────────────────────────────────────────────
     -- SelectPicker (UISelect extension)

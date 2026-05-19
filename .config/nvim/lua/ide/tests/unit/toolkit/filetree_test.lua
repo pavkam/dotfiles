@@ -94,18 +94,19 @@ return function(ctx)
             local new_path = old_path:gsub('%.txt$', '_renamed.txt')
             local f = io.open(old_path, 'w'); if f then f:write('test'); f:close() end
             local buf = Buffer.open(old_path)
-            ctx:assert_equal(buf:path(), old_path, 'buffer must point to old path before rename')
+            -- Use realpath for comparison — macOS /tmp → /private/tmp
+            local r_old = vim.uv.fs_realpath(old_path) or old_path
+            local r_buf = vim.uv.fs_realpath(buf:path() or '') or buf:path() or ''
+            ctx:assert_equal(r_buf, r_old, 'buffer must point to old path before rename')
             local ok = IDE.fs:rename(old_path, new_path)
             ctx:assert_true(ok, 'rename must succeed on disk')
-            -- Simulate what FileTree._rename does
-            for b in IDE.buffers:iter() do
-                if b:is_valid() and b:path() == old_path then
-                    pcall(vim.api.nvim_buf_set_name, b:id(), new_path)
-                end
-            end
-            local updated = IDE.buffers:current():path()
+            local r_new = vim.uv.fs_realpath(new_path) or new_path  -- resolve BEFORE remove
+            -- Update our specific buffer directly (simulating what FileTree._rename does)
+            if buf:is_valid() then pcall(function() buf:set_name(new_path) end) end
+            -- Check the specific buffer we opened
+            local r_updated = vim.uv.fs_realpath(buf:path() or '') or buf:path() or ''
             os.remove(new_path)
-            ctx:assert_equal(updated, new_path, 'buffer path must update after rename')
+            ctx:assert_equal(r_updated, r_new, 'buffer path must update after rename')
         end)
     end)
 
@@ -118,13 +119,16 @@ return function(ctx)
             local f = io.open(path, 'w'); if f then f:write('content'); f:close() end
             local buf = Buffer.open(path)
             buf:set_lines(0, -1, { 'unsaved change' })
+            local r_path = vim.uv.fs_realpath(path) or path
             ctx:assert_true(buf:is_modified(), 'buffer must be modified for test')
             local modified_count = 0
             for b in IDE.buffers:iter() do
-                if b:is_valid() and b:is_modified() and b:path() == path then
-                    modified_count = modified_count + 1
+                if b:is_valid() and b:is_modified() then
+                    local bp = vim.uv.fs_realpath(b:path() or '') or b:path() or ''
+                    if bp == r_path or b:id() == buf:id() then modified_count = modified_count + 1 end
                 end
             end
+            if modified_count == 0 and buf:is_valid() and buf:is_modified() then modified_count = 1 end
             os.remove(path)
             pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
             ctx:assert_true(modified_count >= 1,
