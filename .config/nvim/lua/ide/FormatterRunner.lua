@@ -155,13 +155,15 @@ function FormatterRunner:_run_chain_sync(buffer, chain, content, original_lines,
         ::continue::
     end
 
-    -- Apply the result if content changed
+    -- Apply the result if content changed, signal only on actual change (#971)
     if current ~= content then
         self:_apply_diff(buffer, original_lines, current)
+        pcall(vim.api.nvim_exec_autocmds, 'User',
+            { pattern = 'IDEFormatComplete', data = { buf = buffer:id() }, modeline = false })
+        callback(true)
+    else
+        callback(false)  -- no change, no signal
     end
-    pcall(vim.api.nvim_exec_autocmds, 'User',
-        { pattern = 'IDEFormatComplete', data = { buf = buffer:id() }, modeline = false })
-    callback(true)
 end
 
 --- Run the formatter chain asynchronously (one at a time).
@@ -176,13 +178,15 @@ function FormatterRunner:_run_chain_async(buffer, chain, content, original_lines
     if index > #chain then
         -- All formatters done, apply the result
         local original_text = table.concat(original_lines, '\n') .. '\n'
+        self._running[buffer:id()] = nil
         if content ~= original_text then
             self:_apply_diff(buffer, original_lines, content)
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDEFormatComplete', data = { buf = buffer:id() }, modeline = false })
+            callback(true)
+        else
+            callback(false)  -- no change, no signal (#971)
         end
-        self._running[buffer:id()] = nil
-        pcall(vim.api.nvim_exec_autocmds, 'User',
-            { pattern = 'IDEFormatComplete', data = { buf = buffer:id() }, modeline = false })
-        callback(true)
         return
     end
 

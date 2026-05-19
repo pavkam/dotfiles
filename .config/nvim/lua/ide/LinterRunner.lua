@@ -26,6 +26,9 @@ function LinterRunner:init()
     self._registry = {}    ---@type table<string, LinterSpec[]> filetype -> linter specs
     self._running = {}     ---@type table<integer, ProcessHandle[]> bufnr -> running processes
     self._namespaces = {}  ---@type table<string, integer> linter name -> namespace id
+    -- Generation counters prevent cleared diagnostics from reappearing (#967):
+    -- Each lint run gets a generation; callbacks ignore results from old generations.
+    self._generation = {} ---@type table<integer, integer> bufnr -> current generation
 end
 
 --- Register linters for a filetype.
@@ -107,6 +110,11 @@ function LinterRunner:lint(buffer, callback)
     self:cancel(buffer:id())
 
     local bufnr = buffer:id()
+    -- Increment generation so callbacks from previous (cancelled/cleared) runs
+    -- are ignored when they eventually complete (#967)
+    local gen = (self._generation[bufnr] or 0) + 1
+    self._generation[bufnr] = gen
+
     local content = table.concat(buffer:lines(), '\n') .. '\n'
     local handles = {}
     local pending = 0
@@ -136,6 +144,8 @@ function LinterRunner:lint(buffer, callback)
             cwd = cwd,
         }, function(result)
             if not Buffer.is_valid(bufnr) then return end
+            -- Stale generation: clear() was called after this run started — discard (#967)
+            if (self._generation[bufnr] or 0) ~= gen then return end
 
             -- Parse output if exit code is acceptable
             if result.code == 0 or spec.ignore_exitcode then
@@ -174,8 +184,10 @@ function LinterRunner:lint(buffer, callback)
 end
 
 --- Clear all diagnostics for a buffer (from all linter namespaces).
+--- Also bumps the generation counter so any in-flight callbacks are discarded (#967).
 ---@param bufnr integer
 function LinterRunner:clear(bufnr)
+    self._generation[bufnr] = (self._generation[bufnr] or 0) + 1
     for _, ns in pairs(self._namespaces) do
         vim.diagnostic.set(ns, bufnr, {})
     end

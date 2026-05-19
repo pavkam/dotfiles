@@ -521,10 +521,15 @@ function Completion:on_register(ctx)
                 encoding)
         end
 
-        -- Fire IDECompletionAccepted signal (#801)
+        -- Fire IDECompletionAccepted with structured source (#801, #1004).
+        -- item.menu is the display string (may contain icons/whitespace).
+        -- Use user_data.source when available (our completefunc sets 'buffer'/'path'),
+        -- fall back to item.menu for LSP completions.
+        local ud = item.user_data
+        local structured_source = (type(ud) == 'table' and ud.source) or item.menu or ''
         pcall(vim.api.nvim_exec_autocmds, 'User', {
             pattern = 'IDECompletionAccepted',
-            data = { word = item.word, kind = item.kind or '', source = item.menu or '' },
+            data = { word = item.word, kind = item.kind or '', source = structured_source },
             modeline = false,
         })
     end)

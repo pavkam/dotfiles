@@ -315,12 +315,15 @@ end
 function LspManager:notify_file_renamed(old_path, new_path)
     local method = 'workspace/willRenameFiles'
     for _, client in ipairs(vim.lsp.get_clients({ method = method })) do
+        -- Use nil bufnr (no buffer context) — passing 0 was wrong (#999): it sent the
+        -- request in the context of the current buffer, not the renamed file's buffer.
+        -- willRenameFiles is a workspace-level notification with no buffer context.
         local resp = client:request_sync(method, {
             files = {{
                 oldUri = vim.uri_from_fname(old_path),
                 newUri = vim.uri_from_fname(new_path),
             }},
-        }, 1000, 0)
+        }, 1000)
         -- Use client's actual encoding, not hardcoded 'utf-16' (#779)
         if resp and resp.result then
             vim.lsp.util.apply_workspace_edit(resp.result, client.offset_encoding or 'utf-16')

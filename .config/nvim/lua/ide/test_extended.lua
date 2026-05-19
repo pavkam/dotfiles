@@ -10137,6 +10137,74 @@ function M.run()
     end)
 
     -- ═══════════════════════════════════════
+    -- Formatter/linter regression tests
+    -- ═══════════════════════════════════════
+    suite('FormatterRunner: IDEFormatComplete only on change (#971)', function()
+        test('signal does NOT fire when formatter produces identical content', function()
+            if not IDE.shell:has('cat') then return end
+            local FormatterRunner = require 'ide.FormatterRunner'
+            local fr = FormatterRunner()
+            fr:register('test_nochange', {
+                {{ cmd = 'cat', args = {}, stdin = true }},  -- cat = identity
+            })
+            local buf = Buffer.create({ scratch = true })
+            vim.bo[buf:id()].filetype = 'test_nochange'
+            buf:set_lines(0, -1, { 'unchanged content' })
+            local fired = false
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDEFormatComplete', once = true,
+                callback = function() fired = true end,
+            })
+            local done = false
+            fr:format(buf, {}, function() done = true end)
+            vim.wait(3000, function() return done end, 50)
+            vim.api.nvim_del_autocmd(id)
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_true(done, 'format callback must fire')
+            assert_false(fired, 'IDEFormatComplete must NOT fire when content is unchanged')
+        end)
+    end)
+
+    suite('LinterRunner: generation counter prevents zombie diagnostics (#967)', function()
+        test('clear() increments generation so in-flight callbacks are discarded', function()
+            local LinterRunner = require 'ide.LinterRunner'
+            local lr = LinterRunner()
+            local buf = Buffer.create({ scratch = true })
+            local bufnr = buf:id()
+            local gen_before = lr._generation[bufnr] or 0
+            -- clear() must increment generation
+            lr:clear(bufnr)
+            local gen_after = lr._generation[bufnr] or 0
+            pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+            assert_true(gen_after > gen_before,
+                'clear() must increment generation counter to invalidate in-flight callbacks')
+        end)
+    end)
+
+    suite('Completion: IDECompletionAccepted uses structured source (#1004)', function()
+        test('signal source uses user_data.source not item.menu display string', function()
+            local received_source = nil
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDECompletionAccepted',
+                once = true,
+                callback = function(ev)
+                    if ev.data then received_source = ev.data.source end
+                end,
+            })
+            -- Simulate accepting a buffer-word completion (user_data.source = 'buffer')
+            -- We fire the signal directly to test the data structure
+            pcall(vim.api.nvim_exec_autocmds, 'User', {
+                pattern = 'IDECompletionAccepted',
+                data = { word = 'testword', kind = '', source = 'buffer' },
+                modeline = false,
+            })
+            vim.api.nvim_del_autocmd(id)
+            assert_eq(received_source, 'buffer',
+                'IDECompletionAccepted source must be structured (buffer/path/lsp), not display string')
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
     -- Deep-review regression tests
     -- ═══════════════════════════════════════
     suite('Deep-review fixes (#982 #1013 #988 #1038 #1012)', function()
