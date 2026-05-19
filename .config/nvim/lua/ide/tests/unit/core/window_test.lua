@@ -326,6 +326,7 @@ return function(ctx)
             for i = 1, 3 do
                 local mock = {
                     _layout_called = false,
+                    is_valid = function() return true end,  -- required by Splitter layout guard
                     set_layout = function(self, row, col, w, h)
                         self._layout_called = true
                         layouts[i] = { row=row, col=col, w=w, h=h }
@@ -356,6 +357,7 @@ return function(ctx)
             local layouts = {}
             for i = 1, 2 do
                 local mock = {
+                    is_valid = function() return true end,  -- required by Splitter layout guard
                     set_layout = function(self, row, col, w, h)
                         layouts[i] = { w = w }
                     end,

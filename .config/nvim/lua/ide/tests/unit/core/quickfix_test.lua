@@ -106,13 +106,17 @@ return function(ctx)
         ctx:test('QuickFix:forget() uses Buffer abstraction not raw vim.api (#1054)', function()
             local QuickFix = require 'ide.QuickFix'
             local qf = QuickFix()
-            -- Populate quickfix with one entry for a known filename, then forget it
-            local sentinel = '/tmp/ide_test_forget_1054.lua'
+            -- Create real temp files so quickfix stores them as filenames not just bufnr
+            local sentinel = vim.fn.tempname() .. '_forget_sentinel.lua'
+            local other   = vim.fn.tempname() .. '_forget_other.lua'
+            local f1 = io.open(sentinel, 'w'); if f1 then f1:write('x'); f1:close() end
+            local f2 = io.open(other, 'w');   if f2 then f2:write('y'); f2:close() end
+            -- Clear list and set exactly 2 items
             vim.fn.setqflist({}, 'r', {
-                title = 'Test',
+                title = 'Test forget',
                 items = {
-                    { filename = sentinel, lnum = 1, col = 1, text = 'test entry' },
-                    { filename = '/tmp/other_file.lua', lnum = 1, col = 1, text = 'keep' },
+                    { filename = sentinel, lnum = 1, col = 1, text = 'forget this' },
+                    { filename = other,    lnum = 1, col = 1, text = 'keep this' },
                 },
             })
             ctx:assert_equal(#qf:items(), 2, 'quickfix must have 2 items before forget')
@@ -120,9 +124,10 @@ return function(ctx)
             local remaining = qf:items()
             local sentinel_remains = false
             for _, item in ipairs(remaining) do
-                if item.filename == sentinel then sentinel_remains = true end
+                if (item.filename or '') == sentinel then sentinel_remains = true end
             end
-            ctx:assert_false(sentinel_remains, 'forget() must remove the specified file from quickfix')
+            os.remove(sentinel); os.remove(other)
+            ctx:assert_false(sentinel_remains, 'forget() must remove the sentinel file')
             ctx:assert_equal(#remaining, 1, 'forget() must leave the other entry intact')
         end)
     end)

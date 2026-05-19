@@ -298,15 +298,18 @@ return function(ctx)
             ctx:assert_true(found, "from_diagnostics with bufnr must populate quickfix with that buffer's diagnostics")
         end)
 
-        ctx:test('QuickFix:forget() uses Buffer abstraction not raw vim.api (#1054)', function()
+        ctx:test('QuickFix:forget() removes a file from quickfix (#1054)', function()
             local QuickFix = require 'ide.QuickFix'
             local qf = QuickFix()
-            local sentinel = '/tmp/ide_test_forget_1054.lua'
+            local sentinel = vim.fn.tempname() .. '_forget_panel_1054.lua'
+            local other   = vim.fn.tempname() .. '_forget_panel_other.lua'
+            local f1 = io.open(sentinel, 'w'); if f1 then f1:write('x'); f1:close() end
+            local f2 = io.open(other, 'w');   if f2 then f2:write('y'); f2:close() end
             vim.fn.setqflist({}, 'r', {
                 title = 'Test',
                 items = {
                     { filename = sentinel, lnum = 1, col = 1, text = 'test entry' },
-                    { filename = '/tmp/other_file.lua', lnum = 1, col = 1, text = 'keep' },
+                    { filename = other,    lnum = 1, col = 1, text = 'keep' },
                 },
             })
             ctx:assert_equal(#qf:items(), 2, 'quickfix must have 2 items before forget')
@@ -314,9 +317,10 @@ return function(ctx)
             local remaining = qf:items()
             local sentinel_remains = false
             for _, item in ipairs(remaining) do
-                if item.filename == sentinel then sentinel_remains = true end
+                if (item.filename or '') == sentinel then sentinel_remains = true end
             end
-            ctx:assert_false(sentinel_remains, 'forget() must remove the specified file from quickfix')
+            os.remove(sentinel); os.remove(other)
+            ctx:assert_false(sentinel_remains, 'forget() must remove the sentinel file')
             ctx:assert_equal(#remaining, 1, 'forget() must leave the other entry intact')
         end)
     end)
