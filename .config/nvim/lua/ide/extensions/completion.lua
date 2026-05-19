@@ -591,11 +591,10 @@ function Completion:on_register(ctx)
         if IDE.config:is_enabled('auto_ai') then
             local ok, api = pcall(require, 'supermaven-nvim.completion_preview')
             if ok and api then
-                -- Check if there's an active ghost text suggestion
+                -- Check if there's an active ghost text suggestion (#1107 — use Buffer abstraction)
                 local buf = Buffer.current()
                 if buf and buf:is_valid() then
-                    local marks = vim.api.nvim_buf_get_extmarks(
-                        buf:id(), self._ghost_ns, 0, -1, { details = true })
+                    local marks = buf:get_extmarks(self._ghost_ns, 0, -1, { details = true })
                     if #marks > 0 then
                         -- Accept the suggestion by calling supermaven's accept
                         pcall(api.on_accept_suggestion)

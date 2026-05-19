@@ -218,10 +218,9 @@ function SessionManager:restore(name)
                     pcall(function() self:_import_quickfix(data.quickfix) end)
                 end
                 if data.cursors then
-                    -- Defer cursor restore so buffers are fully loaded
-                    vim.schedule(function()
-                        pcall(function() self:_import_cursors(data.cursors) end)
-                    end)
+                    -- Defer cursor restore so buffers are fully loaded.
+                    -- IDESessionRestored is emitted AFTER this via the outer vim.schedule below (#1096).
+                    pcall(function() self:_import_cursors(data.cursors) end)
                 end
             end
         end
@@ -233,8 +232,15 @@ function SessionManager:restore(name)
 
     pcall(function() IDE.ui:redraw() end)
     self:emit('restore', name, buf_count)
-    pcall(vim.api.nvim_exec_autocmds, 'User',
-        { pattern = 'IDESessionRestored', data = { name = name, buf_count = buf_count }, modeline = false })
+    -- Defer IDESessionRestored until next event loop tick so _import_cursors (which
+    -- is now synchronous but was previously vim.schedule'd) completes first (#1096).
+    local captured_name, captured_count = name, buf_count
+    vim.schedule(function()
+        pcall(vim.api.nvim_exec_autocmds, 'User',
+            { pattern = 'IDESessionRestored',
+              data = { name = captured_name, buf_count = captured_count },
+              modeline = false })
+    end)
     return buf_count
 end
 

@@ -664,6 +664,15 @@ function M.useWindowEnter(fn)
     end, { pattern = 'IDEWindowEnter' })
 end
 
+--- useWindowLeave: fires when a window loses focus (WinLeave via IDEWindowLeave signal) (#1106).
+--- Callback receives the window ID of the window being left.
+---@param fn fun(win_id: integer)
+function M.useWindowLeave(fn)
+    _autocmd({ 'User' }, function(ev)
+        if ev.data and ev.data.win then fn(ev.data.win) end
+    end, { pattern = 'IDEWindowLeave' })
+end
+
 --- useSession: fires when the IDE session is saved or restored.
 ---@param on_save fun(name: string)|nil
 ---@param on_restore fun(name: string, buf_count: integer)|nil
