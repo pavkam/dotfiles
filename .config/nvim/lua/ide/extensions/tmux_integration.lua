@@ -393,7 +393,8 @@ function TmuxIntegration:on_register(ctx)
     -- useWorkspaceChanged + useBufferEnter → debounced to avoid tmux command spam
     if self:in_tmux() then
         local Timer = require 'ide.Timer'
-        local title_debounce = Timer.debounce(200, function() ext:_update_title() end)
+        self._title_debounce = Timer.debounce(200, function() ext:_update_title() end)
+        local title_debounce = self._title_debounce
         ctx:on('IDEBufferChanged', function() title_debounce() end)
         ctx:on('IDEWorkspaceChanged', function() title_debounce() end)
         -- Also fire on BufEnter for initial title and window switches
@@ -415,6 +416,10 @@ function TmuxIntegration:on_register(ctx)
             }))
         end
     end
+end
+
+function TmuxIntegration:on_unregister()
+    if self._title_debounce then self._title_debounce:cancel() end
 end
 
 return TmuxIntegration

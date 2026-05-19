@@ -20,6 +20,9 @@ function WindowChrome:init()
     self._splitter = nil ---@type Splitter|nil
     self._host_win = nil ---@type Window|nil
     self._blank_buf = nil ---@type Buffer|nil
+    self._debounce_refresh = nil
+    self._debounce_title = nil
+    self._debounce_scrollbar = nil
 end
 
 -- ── Highlights ──────────────────────────────────────────────────
@@ -370,9 +373,10 @@ function WindowChrome:on_register(ctx)
     end)
 
     -- Re-frame on buffer switch
-    local refresh = Timer.debounce(30, function()
+    chrome._debounce_refresh = Timer.debounce(30, function()
         chrome:_ensure_frame()
     end)
+    local refresh = chrome._debounce_refresh
 
     ctx:hook({ 'BufEnter', 'BufWinEnter', 'FocusGained' }, function()
         refresh()
@@ -411,22 +415,24 @@ function WindowChrome:on_register(ctx)
     end, { desc = 'WindowChrome: recover from buffer deletion' })
 
     -- Refresh title on buffer changes (name, modified state)
-    local update_title = Timer.debounce(100, function()
+    chrome._debounce_title = Timer.debounce(100, function()
         if chrome._frame and chrome._frame:is_valid() then
             chrome._frame:refresh()
         end
     end)
+    local update_title = chrome._debounce_title
 
     ctx:hook({ 'BufModifiedSet', 'TextChanged' }, function()
         update_title()
     end, { desc = 'WindowChrome: refresh title on modify' })
 
     -- Refresh scrollbar on scroll/cursor (lower frequency)
-    local update_scrollbar = Timer.debounce(80, function()
+    chrome._debounce_scrollbar = Timer.debounce(80, function()
         if chrome._frame and chrome._frame:is_valid() then
             chrome._frame:refresh()
         end
     end)
+    local update_scrollbar = chrome._debounce_scrollbar
 
     ctx:hook({ 'CursorMoved', 'CursorMovedI', 'WinScrolled' }, function()
         update_scrollbar()
@@ -498,6 +504,9 @@ function WindowChrome:on_register(ctx)
 end
 
 function WindowChrome:on_unregister()
+    if self._debounce_refresh then self._debounce_refresh:cancel() end
+    if self._debounce_title then self._debounce_title:cancel() end
+    if self._debounce_scrollbar then self._debounce_scrollbar:cancel() end
     if self._frame then
         self._frame:close()
         self._frame = nil

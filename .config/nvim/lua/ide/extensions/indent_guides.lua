@@ -129,6 +129,7 @@ function IndentGuides:on_register(ctx)
 end
 
 function IndentGuides:on_unregister()
+    if self._render then self._render:cancel() end
     self._render = nil
 
     -- Clear extmarks from all visible buffers

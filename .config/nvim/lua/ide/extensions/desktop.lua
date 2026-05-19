@@ -245,13 +245,14 @@ function Desktop:on_register(ctx)
     self:_define_highlights(ctx)
 
     local desktop = self
-    local check = Timer.debounce(100, function()
+    self._check_debounce = Timer.debounce(100, function()
         if desktop:_is_desktop_needed() then
             desktop:_show_desktop()
         elseif desktop._active then
             desktop:_hide_desktop()
         end
     end)
+    local check = self._check_debounce
 
     -- Check after other extensions finish loading
     Timer.delay(500, function() check() end)
@@ -288,6 +289,7 @@ function Desktop:on_register(ctx)
 end
 
 function Desktop:on_unregister()
+    if self._check_debounce then self._check_debounce:cancel() end
     self:_hide_desktop()
 end
 

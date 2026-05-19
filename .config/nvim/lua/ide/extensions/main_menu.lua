@@ -841,7 +841,7 @@ function MainMenu:on_register(ctx)
     -- Rebuild ALL context-sensitive menus on buffer/LSP changes (#867).
     -- Previously only Build+Window rebuilt; View (LSP nav) and Edit (Rename, CodeAction)
     -- were never refreshed on LspAttach, so they showed stale enabled/disabled state.
-    local rebuild = Timer.debounce(100, function()
+    self._rebuild_debounce = Timer.debounce(100, function()
         self:_build_edit_menu()   -- Rename, Code Actions — LSP capability gated
         self:_build_view_menu()   -- Go-to-Definition, References — LSP nav
         self:_build_build_menu()
@@ -849,6 +849,7 @@ function MainMenu:on_register(ctx)
         pcall(vim.api.nvim_exec_autocmds, 'User',
             { pattern = 'IDEMenuChanged', modeline = false })
     end)
+    local rebuild = self._rebuild_debounce
 
     -- LspAttach fires pre-initialization — capabilities not yet negotiated (#1060).
     -- Also subscribe to IDELspReady (client fully initialized) so LSP-gated menu items
@@ -871,6 +872,7 @@ function MainMenu:on_register(ctx)
 end
 
 function MainMenu:on_unregister()
+    if self._rebuild_debounce then self._rebuild_debounce:cancel() end
     -- Restore the tabline to the statusline extension's tabbar
     if IDE.tabbar then
         Dispatch.renderer('tabbar', function() return IDE.tabbar:render() end)

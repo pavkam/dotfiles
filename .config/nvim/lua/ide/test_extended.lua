@@ -10933,6 +10933,61 @@ function M.run()
         end)
     end)
 
+    suite('Timer.debounce: stoppable callable handle (#1080)', function()
+        test('debounce returns table not plain function (#1080)', function()
+            local Timer = require 'ide.Timer'
+            local d = Timer.debounce(100, function() end)
+            assert_true(type(d) == 'table', 'debounce must return a table (callable via __call)')
+            assert_true(type(d.cancel) == 'function', 'debounce handle must have cancel()')
+            assert_true(type(d.stop) == 'function', 'debounce handle must have stop() alias')
+            d:cancel()
+        end)
+
+        test('debounce is callable via __call (#1080)', function()
+            local Timer = require 'ide.Timer'
+            local called = false
+            local d = Timer.debounce(100, function() called = true end)
+            local ok = pcall(function() d() end)
+            assert_true(ok, 'debounce handle must be callable')
+            d:cancel()
+        end)
+
+        test('debounce cancel() prevents pending call from firing (#1080)', function()
+            local Timer = require 'ide.Timer'
+            local fired = false
+            local d = Timer.debounce(50, function() fired = true end)
+            d()
+            d:cancel()
+            vim.wait(150, function() return false end)
+            assert_false(fired, 'cancel() must prevent the debounced callback from firing')
+        end)
+
+        test('debounce is_active() reflects cancel state (#1080)', function()
+            local Timer = require 'ide.Timer'
+            local d = Timer.debounce(100, function() end)
+            assert_true(d:is_active(), 'debounce must be active initially')
+            d:cancel()
+            assert_false(d:is_active(), 'debounce must be inactive after cancel')
+        end)
+
+        test('extensions with debounce store handle for cleanup (#1079)', function()
+            -- IndentGuides stores debounce as self._render
+            local ext = IDE:extension('IndentGuides')
+            if ext then
+                assert_true(ext._render ~= nil, 'IndentGuides must store _render debounce handle')
+                assert_true(type(ext._render.cancel) == 'function', 'IndentGuides._render must have cancel()')
+            end
+            -- MainMenu stores rebuild debounce as self._rebuild_debounce
+            local menu = IDE:extension('MainMenu')
+            if menu then
+                assert_true(menu._rebuild_debounce ~= nil, 'MainMenu must store _rebuild_debounce handle')
+                assert_true(type(menu._rebuild_debounce.cancel) == 'function',
+                    'MainMenu._rebuild_debounce must have cancel()')
+            end
+            assert_true(true, 'extension debounce storage verified')
+        end)
+    end)
+
     suite('LspKeymaps: per-buffer:client guard prevents double-register (#1068)', function()
         test('_registered_bufs uses composite buf:client key (#1068)', function()
             local ext = IDE:extension('LspKeymaps')

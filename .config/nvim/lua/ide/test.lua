@@ -1098,7 +1098,11 @@ function M.run(filter)
             t:stop()
         end)
         test('debounce', function()
-            assert_type(IDE.Timer.debounce(100, function() end), 'function')
+            -- Returns a stoppable table with __call (#1080), not a plain function
+            local d = IDE.Timer.debounce(100, function() end)
+            assert_type(d, 'table')
+            assert_type(d.cancel, 'function')
+            d:cancel()  -- must not crash
         end)
     end)
 
@@ -2621,9 +2625,15 @@ function M.run(filter)
     -- ═══════════════════════════════════════════════════════
 
     suite('Timer', function()
-        test('debounce returns callable', function()
-            local fn = IDE.Timer.debounce(100, function() end)
-            assert_type(fn, 'function')
+        test('debounce returns stoppable callable (#1080)', function()
+            local d = IDE.Timer.debounce(100, function() end)
+            assert_type(d, 'table', 'debounce must return a table with __call')
+            assert_type(d.cancel, 'function', 'debounce handle must have cancel()')
+            assert_type(d.stop, 'function', 'debounce handle must have stop() alias')
+            -- Must be callable
+            local ok = pcall(function() d() end)
+            assert_true(ok, 'debounce handle must be callable via __call')
+            d:cancel()  -- clean up pending timer
         end)
 
         test('delay creates timer that can be stopped', function()

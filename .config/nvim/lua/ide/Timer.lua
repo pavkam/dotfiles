@@ -73,20 +73,40 @@ function Timer.delay(delay_ms, fn, desc)
     return timer
 end
 
---- Create a debounced function.
+--- Create a debounced function with a cancel() method (#1080).
+--- The returned object is callable (via __call) for backwards compatibility.
+--- Call :cancel() or :stop() to discard a pending invocation and release the uv handle.
 ---@param wait_ms integer
 ---@param fn function
----@return function # debounced function
+---@return table # callable debounce handle with cancel()/stop()/is_active() methods
 function Timer.debounce(wait_ms, fn)
     local handle = vim.uv.new_timer()
-    return function(...)
-        local args = { ... }
-        handle:stop()
-        handle:start(wait_ms, 0, vim.schedule_wrap(function()
+    local active = true
+    local obj
+    obj = setmetatable({
+        --- Cancel any pending invocation and release the underlying handle.
+        cancel = function()
+            if active then
+                handle:stop()
+                active = false
+            end
+        end,
+        --- Alias for cancel() — matches Timer:stop() API.
+        stop = function() obj:cancel() end,
+        --- Whether a pending call may still fire.
+        is_active = function() return active end,
+    }, {
+        __call = function(_, ...)
+            if not active then return end
+            local args = { ... }
             handle:stop()
-            fn(unpack(args))
-        end))
-    end
+            handle:start(wait_ms, 0, vim.schedule_wrap(function()
+                handle:stop()
+                fn(unpack(args))
+            end))
+        end,
+    })
+    return obj
 end
 
 return Timer
