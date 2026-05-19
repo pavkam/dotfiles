@@ -457,16 +457,23 @@ end
 
 --- Schedule a debounced update for a buffer.
 ---@param bufnr integer
+--- Schedule a debounced git diff update for a specific buffer.
+--- Uses per-buffer timers to prevent the wrong buffer being updated (#955).
+--- Per-buffer timers are stored in _buf_timers for cleanup on unregister (#956).
 function GitSigns:_schedule_update(bufnr)
-    if not self._debounce then
-        self._debounce = Timer.debounce(300, function()
-            local cur = Buffer.current():id()
-            if Buffer.is_valid(cur) then
-                self:_update_buffer(cur)
-            end
-        end)
+    if not self._buf_timers then self._buf_timers = {} end
+    -- Cancel any pending update for this specific buffer
+    if self._buf_timers[bufnr] then
+        pcall(function() self._buf_timers[bufnr]:stop() end)
+        self._buf_timers[bufnr] = nil
     end
-    self._debounce()
+    local ext = self
+    self._buf_timers[bufnr] = Timer.delay(300, function()
+        self._buf_timers[bufnr] = nil
+        if Buffer.is_valid(bufnr) then
+            ext:_update_buffer(bufnr)
+        end
+    end)
 end
 
 function GitSigns:on_register(ctx)
@@ -483,6 +490,11 @@ function GitSigns:on_register(ctx)
 
     ctx:hook({ 'BufReadPost', 'BufWritePost', 'FocusGained' }, function(args)
         if Buffer.is_valid(args.buf) and Buffer.get(args.buf):is_normal() then
+            -- Invalidate is_tracked() cache on every file event (#961).
+            -- After 'git add' or 'git rm --cached', the tracked state changes.
+            -- Without this, buffers stay untracked or tracked forever.
+            local buf = Buffer.get(args.buf)
+            if buf and buf:git() then buf:git():invalidate() end
             ext:_update_buffer(args.buf)
         end
     end, { desc = 'GitSigns: update on file events' })
@@ -541,8 +553,15 @@ function GitSigns:on_register(ctx)
 end
 
 function GitSigns:on_unregister()
-    -- Stop the debounce timer
-    self._debounce = nil
+    -- Stop all per-buffer update timers (#956)
+    -- Old code: self._debounce = nil only dropped the reference; uv timer kept firing.
+    if self._buf_timers then
+        for _, t in pairs(self._buf_timers) do
+            pcall(function() t:stop() end)
+        end
+        self._buf_timers = {}
+    end
+    self._debounce = nil  -- legacy field, kept for safety
 
     -- Clear extmarks and cache for all tracked buffers
     for bufnr, _ in pairs(self._cache) do

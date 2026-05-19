@@ -398,8 +398,10 @@ function IDE:_wire_events()
     end)
 
     -- Fire IDEWorkspaceChanged when the working directory changes.
+    -- Also invalidate Git:root() cache so next call re-detects the repo (#957).
     vim.api.nvim_create_autocmd('DirChanged', {
         callback = function()
+            if self.git then self.git:invalidate_root_cache() end
             pcall(vim.api.nvim_exec_autocmds, 'User',
                 { pattern = 'IDEWorkspaceChanged', data = { dir = vim.fn.getcwd() }, modeline = false })
         end,

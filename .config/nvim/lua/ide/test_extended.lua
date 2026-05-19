@@ -10205,6 +10205,74 @@ function M.run()
     end)
 
     -- ═══════════════════════════════════════
+    -- Git signs regression tests
+    -- ═══════════════════════════════════════
+    suite('GitSigns: per-buffer timers (#955 #956 #957 #961 #983)', function()
+        test('_schedule_update uses per-buffer timer — not shared debounce (#955 #956)', function()
+            local ext = IDE:extension('GitSigns')
+            assert_not_nil(ext)
+            -- After calling _schedule_update, a buffer-specific timer must exist
+            local buf = Buffer.create({ scratch = true })
+            ext:_schedule_update(buf:id())
+            local has_timer = ext._buf_timers and ext._buf_timers[buf:id()] ~= nil
+            -- Cancel immediately so it doesn't run
+            if ext._buf_timers and ext._buf_timers[buf:id()] then
+                pcall(function() ext._buf_timers[buf:id()]:stop() end)
+                ext._buf_timers[buf:id()] = nil
+            end
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_true(has_timer, '_schedule_update must create a per-buffer timer entry')
+        end)
+
+        test('on_unregister stops all timers so uv handles are cleaned up (#956)', function()
+            local ext = IDE:extension('GitSigns')
+            assert_not_nil(ext)
+            -- Simulate active timers
+            local Timer = require 'ide.Timer'
+            if not ext._buf_timers then ext._buf_timers = {} end
+            local stopped = false
+            ext._buf_timers[99999] = { stop = function() stopped = true end }
+            ext:on_unregister()
+            assert_true(stopped, 'on_unregister must call stop() on all pending timers')
+            -- Re-register (already done by IDE, this just verifies cleanup)
+        end)
+
+        test('Git:root() caches result and returns same value on second call (#957)', function()
+            local root1 = IDE.git:root()
+            local root2 = IDE.git:root()
+            -- Results must match (and second call hit cache, not subprocess)
+            assert_eq(root1, root2, 'Git:root() must return consistent cached result')
+            -- Verify cache exists
+            assert_not_nil(IDE.git._root_cache, 'Git must have _root_cache field')
+        end)
+
+        test('Git:invalidate_root_cache clears cache (#957)', function()
+            -- Prime the cache
+            IDE.git:root()
+            local cache_size_before = vim.tbl_count(IDE.git._root_cache)
+            IDE.git:invalidate_root_cache()
+            local cache_size_after = vim.tbl_count(IDE.git._root_cache)
+            assert_true(cache_size_before >= 1, 'cache must have entries before invalidation')
+            assert_eq(cache_size_after, 0, 'cache must be empty after invalidation')
+        end)
+    end)
+
+    suite('LintOnChange: per-buffer timers and cleanup (#983)', function()
+        test('on_unregister stops all pending lint timers', function()
+            local LintOnChange = require 'ide.extensions.lint_on_change'
+            local ext = LintOnChange()
+            ext._lint_timers = {}
+            local stopped_count = 0
+            -- Add fake timers
+            ext._lint_timers[1] = { stop = function() stopped_count = stopped_count + 1 end }
+            ext._lint_timers[2] = { stop = function() stopped_count = stopped_count + 1 end }
+            ext:on_unregister()
+            assert_eq(stopped_count, 2, 'on_unregister must stop all pending lint timers')
+            assert_eq(vim.tbl_count(ext._lint_timers), 0, 'lint_timers must be empty after unregister')
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
     -- FileTree + Window regression tests
     -- ═══════════════════════════════════════
     suite('FileTree: rename updates open buffers (#1009)', function()

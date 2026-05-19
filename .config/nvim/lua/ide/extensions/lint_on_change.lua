@@ -11,7 +11,27 @@ local LintOnChange = Class('LintOnChange', Extension)
 
 function LintOnChange:init()
     Extension.init(self, 'LintOnChange')
-    self._debounced_lint = nil
+    self._lint_timers = {}  -- per-buffer timers, stoppable on unregister (#983)
+end
+
+--- Schedule a debounced lint for a specific buffer.
+--- Per-buffer timers prevent the shared-debounce drop bug and allow proper cleanup.
+function LintOnChange:_schedule_lint(bufnr)
+    if not IDE.config:is_enabled('auto_linting') then return end
+    if not Buffer.is_valid(bufnr) then return end
+    local buf = Buffer.get(bufnr)
+    if not buf or not buf:is_normal() or buf:is_special() then return end
+    -- Cancel any pending lint for this buffer
+    if self._lint_timers[bufnr] then
+        pcall(function() self._lint_timers[bufnr]:stop() end)
+    end
+    local ext = self
+    self._lint_timers[bufnr] = Timer.delay(150, function()
+        ext._lint_timers[bufnr] = nil
+        if Buffer.is_valid(bufnr) then
+            Buffer.get(bufnr):lint()
+        end
+    end)
 end
 
 function LintOnChange:on_register(ctx)
@@ -22,41 +42,29 @@ function LintOnChange:on_register(ctx)
         default = true,
     })
 
-    -- Create debounced lint function (150ms delay)
-    self._debounced_lint = Timer.debounce(150, function(bufnr)
-        if not IDE.config:is_enabled('auto_linting') then return end
-        if not Buffer.is_valid(bufnr) then return end
-
-        local buf = Buffer.get(bufnr)
-        if not buf:is_normal() then return end
-        if buf:is_special() then return end
-
-        buf:lint()
-    end)
-
-    -- Lint after saving
     ctx:hook('BufWritePost', function(args)
-        ext._debounced_lint(args.buf)
+        ext:_schedule_lint(args.buf)
     end, { desc = 'LintOnChange: lint after write' })
 
-    -- Lint when opening a file
     ctx:hook('BufReadPost', function(args)
-        ext._debounced_lint(args.buf)
+        ext:_schedule_lint(args.buf)
     end, { desc = 'LintOnChange: lint on read' })
 
-    -- Lint when leaving insert mode
     ctx:hook('InsertLeave', function(args)
-        ext._debounced_lint(args.buf)
+        ext:_schedule_lint(args.buf)
     end, { desc = 'LintOnChange: lint on insert leave' })
 
-    -- Lint on text change (normal mode edits)
     ctx:hook('TextChanged', function(args)
-        ext._debounced_lint(args.buf)
+        ext:_schedule_lint(args.buf)
     end, { desc = 'LintOnChange: lint on text change' })
 end
 
 function LintOnChange:on_unregister()
-    self._debounced_lint = nil
+    -- Stop all pending lint timers so they don't fire after unregister (#983)
+    for _, t in pairs(self._lint_timers) do
+        pcall(function() t:stop() end)
+    end
+    self._lint_timers = {}
 end
 
 return LintOnChange

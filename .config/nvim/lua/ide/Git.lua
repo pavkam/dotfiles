@@ -5,6 +5,7 @@ local Git = Class('Git')
 
 function Git:init(shell)
     self._shell = shell
+    self._root_cache = {}  -- cwd → git root, invalidated on IDEWorkspaceChanged (#957)
 end
 
 --- Get the current branch name.
@@ -49,12 +50,24 @@ end
 --- Get the root of the git repository.
 ---@param cwd string|nil
 ---@return string|nil
+--- Get the git repository root for a directory (#957).
+--- Cached per cwd — invalidated when IDEWorkspaceChanged fires (DirChanged).
+---@param cwd string|nil
+---@return string|nil
 function Git:root(cwd)
-    local r = self._shell:run_sync('git', { 'rev-parse', '--show-toplevel' }, { cwd = cwd })
-    if r.code == 0 then
-        return vim.trim(r.stdout)
+    local key = cwd or vim.uv.cwd() or ''
+    if self._root_cache[key] ~= nil then
+        return self._root_cache[key] or nil  -- false means "not a repo"
     end
-    return nil
+    local r = self._shell:run_sync('git', { 'rev-parse', '--show-toplevel' }, { cwd = cwd })
+    local result = (r.code == 0) and vim.trim(r.stdout) or false
+    self._root_cache[key] = result
+    return result or nil
+end
+
+--- Invalidate the root cache (call on directory change).
+function Git:invalidate_root_cache()
+    self._root_cache = {}
 end
 
 --- Check if we're inside a git repo.
