@@ -1,5 +1,14 @@
--- Test Runner Extension: runs the IDE test suite and provides neotest keybindings.
--- Provides :IDETest command and <leader>t* keybindings for project tests.
+-- Test Runner Extension: runs the IDE test suite.
+-- Supports the new structured tests/ directory (unit, integration, e2e categories)
+-- and falls back to legacy test.lua / test_extended.lua during migration.
+--
+-- Commands:
+--   :IDETest           → unit + integration (new runner, fast)
+--   :IDETest unit      → unit tests only
+--   :IDETest integration → integration tests only
+--   :IDETest e2e       → E2E tests (requires tmux, starts isolated session)
+--   :IDETest all       → unit + integration + e2e
+--   :IDETest legacy    → old monolithic runner (test.lua + test_extended.lua)
 
 local Extension = require 'ide.Extension'
 
@@ -9,32 +18,51 @@ function TestRunner:init()
     Extension.init(self, 'TestRunner')
 end
 
---- Clear test module entries from package.loaded.
---- load_fresh handles re-reading from disk; this just ensures
---- the test modules aren't returned from package.loaded.
-local function clear_test_modules()
-    package.loaded['ide.test'] = nil
-    package.loaded['ide.test_extended'] = nil
-    package.loaded['ide.test_visual'] = nil
+-- ── New structured runner ─────────────────────────────────────────
+
+local function tests_dir()
+    return IDE.fs:join(IDE.fs:config_dir(), 'lua', 'ide', 'tests')
 end
 
---- Load a test module fresh from disk, bypassing ALL bytecode caches.
---- Uses io.open + load to avoid vim.loader cache issues.
----@param mod_name string
----@return table
-local function load_fresh(mod_name)
+local function has_new_tests()
+    local dir = tests_dir()
+    -- Check if any *_test.lua files exist under tests/
+    local files = vim.fn.glob(dir .. '/**/*_test.lua', false, true)
+    return #files > 0
+end
+
+--- Run new structured tests by category.
+---@param category string  'unit'|'integration'|'e2e'|'all'
+---@return { passed:integer, failed:integer, total:integer, failures:table[] }
+local function run_new(category)
+    -- Clear all cached test modules so we get fresh code
+    for k in pairs(package.loaded) do
+        if k:match('^ide%.tests%.') then
+            package.loaded[k] = nil
+        end
+    end
+
+    local run = require 'ide.tests.run'
+    return run.run(category, { quiet = false })
+end
+
+-- ── Legacy runner ─────────────────────────────────────────────────
+
+local function clear_legacy_modules()
+    package.loaded['ide.test']          = nil
+    package.loaded['ide.test_extended'] = nil
+    package.loaded['ide.test_visual']   = nil
+end
+
+local function load_fresh_legacy(mod_name)
     package.loaded[mod_name] = nil
     local path = IDE.fs:join(IDE.fs:config_dir(), 'lua', mod_name:gsub('%.', '/') .. '.lua')
     local f = io.open(path, 'r')
-    if not f then
-        IDE.ui:error('Failed to load test: ' .. path)
-        return nil
-    end
-    local src = f:read('*a')
-    f:close()
+    if not f then return nil end
+    local src = f:read('*a'); f:close()
     local chunk, err = load(src, '@' .. path)
     if not chunk then
-        IDE.ui:error('Failed to load test: ' .. path .. ': ' .. (err or '?'))
+        IDE.ui:error('Legacy test load failed: ' .. path .. ': ' .. (err or '?'))
         return nil
     end
     local result = chunk()
@@ -42,87 +70,121 @@ local function load_fresh(mod_name)
     return result
 end
 
---- Save the current buffer if modified before running tests.
----@return boolean # true if safe to proceed
-local function ensure_saved()
-    local buf = IDE.buffers:current()
-    if buf and buf:is_modified() then buf:save() end
-    return true
+local function run_legacy()
+    clear_legacy_modules()
+
+    IDE.ui:info('Running base tests...', { title = 'IDETest' })
+    IDE.ui:redraw()
+    local base_mod = load_fresh_legacy('ide.test')
+    local base = base_mod and base_mod.run() or { passed = 0, failed = 1, total = 1, failures = {{ name = 'load', error = 'test.lua not found' }} }
+
+    IDE.ui:info(string.format('Base: %d/%d. Running extended tests...', base.passed, base.total), { title = 'IDETest' })
+    IDE.ui:redraw()
+    local ext_mod = load_fresh_legacy('ide.test_extended')
+    local ext = ext_mod and ext_mod.run() or { passed = 0, failed = 1, total = 1, failures = {{ name = 'load', error = 'test_extended.lua not found' }} }
+
+    return {
+        passed   = base.passed + ext.passed,
+        failed   = base.failed + ext.failed,
+        total    = (base.passed + ext.passed) + (base.failed + ext.failed),
+        failures = vim.list_extend(base.failures or {}, ext.failures or {}),
+    }
 end
 
+-- ── Failure picker ────────────────────────────────────────────────
+
+local function show_failure_picker(failures)
+    if #failures == 0 then return end
+    vim.schedule(function()
+        local SelectPicker = require 'ide.toolkit.SelectPicker'
+        local Buffer       = require 'ide.Buffer'
+        local Window       = require 'ide.Window'
+        local Position     = require 'ide.Position'
+        local items = {}
+        for _, fail in ipairs(failures) do
+            local short_err = (fail.error or ''):match('[^:]+:%d+: (.+)') or (fail.error or ''):sub(1, 60)
+            items[#items + 1] = {
+                text  = fail.name,
+                icon  = ' ',
+                hint  = short_err:sub(1, 40),
+                value = fail,
+            }
+        end
+        SelectPicker({
+            title  = string.format('  %d Test Failures', #items),
+            items  = items,
+            width  = 0.7,
+            height = math.min(#items + 3, 20),
+            on_select = function(item)
+                if item.value.file and item.value.line then
+                    Buffer.open(item.value.file)
+                    local win = Window.current()
+                    if win then
+                        win:set_cursor(Position(item.value.line, 1))
+                        win:center_cursor()
+                    end
+                end
+            end,
+        }):show()
+    end)
+end
+
+-- ── Extension registration ────────────────────────────────────────
+
 function TestRunner:on_register(ctx)
-    ctx:command('IDETest', function()
-        clear_test_modules()
 
-        IDE.ui:info('Running base tests...', { title = 'IDETest' })
-        IDE.ui:redraw()
-        local base = load_fresh('ide.test').run()
+    ctx:command('IDETest', function(opts)
+        local args = opts.fargs or {}
+        local category = args[1]  -- nil | 'unit' | 'integration' | 'e2e' | 'all' | 'legacy'
 
-        IDE.ui:info(string.format('Base: %d/%d. Running extended tests...',
-            base.passed, base.total), { title = 'IDETest' })
-        IDE.ui:redraw()
-        local ext = load_fresh('ide.test_extended').run()
+        local results
 
-        local total_pass = base.passed + ext.passed
-        local total_fail = base.failed + ext.failed
-        local total = total_pass + total_fail
-        local summary = string.format('%d/%d passed, %d failed (base: %d, extended: %d)',
-            total_pass, total, total_fail, base.total, ext.total)
+        if category == 'legacy' or (not category and not has_new_tests()) then
+            -- Use old monolithic runner
+            IDE.ui:info('Running legacy test suite...', { title = 'IDETest' })
+            IDE.ui:redraw()
+            results = run_legacy()
+        else
+            -- Use new structured runner
+            local cat = category or 'default'
+            IDE.ui:info(string.format('Running %s tests...', cat), { title = 'IDETest' })
+            IDE.ui:redraw()
+            local ok, r = pcall(run_new, cat)
+            if not ok then
+                IDE.ui:error('Test runner error: ' .. tostring(r))
+                return
+            end
+            results = r
+        end
 
+        local summary = string.format('%d/%d passed, %d failed',
+            results.passed, results.total, results.failed)
+
+        -- Write summary
         local f = io.open('/tmp/ide_all_tests.txt', 'w')
         if f then f:write(summary .. '\n'); f:close() end
 
-        if total_fail > 0 then
+        if results.failed > 0 then
             IDE.ui:error('Tests: ' .. summary)
-            -- Show failures in a navigable picker
-            local all_failures = {}
-            for _, fail in ipairs(base.failures or {}) do
-                all_failures[#all_failures + 1] = fail
-            end
-            for _, fail in ipairs(ext.failures or {}) do
-                all_failures[#all_failures + 1] = fail
-            end
-            if #all_failures > 0 then
-                vim.schedule(function()
-                    local SelectPicker = require 'ide.toolkit.SelectPicker'
-                    local Buffer = require 'ide.Buffer'
-                    local Window = require 'ide.Window'
-                    local Position = require 'ide.Position'
-                    local items = {}
-                    for _, fail in ipairs(all_failures) do
-                        local short_err = fail.error:match('[^:]+:%d+: (.+)') or fail.error:sub(1, 60)
-                        items[#items + 1] = {
-                            text = fail.name,
-                            icon = ' ',
-                            hint = short_err:sub(1, 40),
-                            value = fail,
-                        }
-                    end
-                    SelectPicker({
-                        title = string.format('  %d Test Failures', #items),
-                        items = items,
-                        width = 0.7,
-                        height = math.min(#items + 3, 20),
-                        on_select = function(item)
-                            if item.value.file and item.value.line then
-                                Buffer.open(item.value.file)
-                                local win = Window.current()
-                                if win then
-                                    win:set_cursor(Position(item.value.line, 1))
-                                    win:center_cursor()
-                                end
-                            end
-                        end,
-                    }):show()
-                end)
-            end
+            show_failure_picker(results.failures or {})
         else
             IDE.ui:info('Tests: ' .. summary)
         end
-    end, { desc = 'Run full IDE test suite' })
+    end, {
+        desc  = 'Run IDE test suite',
+        nargs = '?',
+        complete = function()
+            return { 'unit', 'integration', 'e2e', 'all', 'legacy' }
+        end,
+    })
 
-    -- Neotest keybindings (project test runner)
-    -- These use pcall since neotest is lazy-loaded and may not be available.
+    -- ── Neotest keybindings (project tests) ───────────────────────
+
+    local function ensure_saved()
+        local buf = IDE.buffers:current()
+        if buf and buf:is_modified() then buf:save() end
+        return true
+    end
 
     ctx:keymap('n', '<leader>tr', function()
         local ok, neotest = pcall(require, 'neotest')
@@ -133,8 +195,7 @@ function TestRunner:on_register(ctx)
     ctx:keymap('n', '<leader>tf', function()
         local ok, neotest = pcall(require, 'neotest')
         if not ok then return end
-        local buf = IDE.buffers:current()
-        local path = buf and buf:path()
+        local path = IDE.buffers:current():path()
         if path then neotest.run.run(path) end
     end, { desc = 'Run file tests' })
 
@@ -166,9 +227,7 @@ function TestRunner:on_register(ctx)
         if ok then neotest.watch.toggle() end
     end, { desc = 'Toggle test watching' })
 
-    -- Register the <leader>t group for which-key
     IDE.keys:group('<leader>t', { desc = 'Testing' })
 end
 
 return TestRunner
-
