@@ -123,7 +123,7 @@ return function(ctx)
                 data = { word = 'testword', kind = '', source = 'buffer' },
                 modeline = false,
             })
-            vim.api.nvim_del_autocmd(id)
+            pcall(vim.api.nvim_del_autocmd, id)  -- once=true deletes itself on fire
             ctx:assert_equal(received_source, 'buffer',
                 'IDECompletionAccepted source must be structured (buffer/path/lsp), not display string')
         end)
