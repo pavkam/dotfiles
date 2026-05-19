@@ -704,17 +704,21 @@ function M.useGitChanged(fn)
 end
 
 --- useMacroRecording: fires when the user starts or stops recording a macro.
+--- Subscribes to IDEMacroRecordingStarted/Done signals fired by KeyManager (#1050).
+--- Raw RecordingEnter/Leave bypassed the extension lifecycle and had timing issues
+--- (reg_recording() could return '' immediately at RecordingEnter).
 --- on_start receives the register name; on_stop receives no arguments.
 ---@param on_start fun(register: string)|nil
 ---@param on_stop fun()|nil
 function M.useMacroRecording(on_start, on_stop)
     if on_start then
-        _autocmd('RecordingEnter', function()
-            on_start(vim.fn.reg_recording())
-        end)
+        _autocmd({ 'User' }, function(ev)
+            local reg = (ev.data and ev.data.register) or vim.fn.reg_recording()
+            on_start(reg)
+        end, { pattern = 'IDEMacroRecordingStarted' })
     end
     if on_stop then
-        _autocmd('RecordingLeave', on_stop)
+        _autocmd({ 'User' }, function() on_stop() end, { pattern = 'IDEMacroRecordingDone' })
     end
 end
 

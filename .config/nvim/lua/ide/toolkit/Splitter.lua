@@ -115,7 +115,8 @@ end
 function Splitter:close_frame(index)
     local frame = self._frames[index]
     if frame then
-        frame:close()
+        -- Remove from _frames BEFORE closing so layout() calls triggered by the 'close'
+        -- event don't iterate over the now-invalid frame (#1033).
         table.remove(self._frames, index)
         -- Re-number remaining frames
         for i, f in ipairs(self._frames) do
@@ -124,6 +125,7 @@ function Splitter:close_frame(index)
         if self._active > #self._frames then
             self._active = math.max(1, #self._frames)
         end
+        frame:close()
     end
 end
 

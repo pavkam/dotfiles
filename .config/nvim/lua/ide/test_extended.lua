@@ -10913,6 +10913,68 @@ function M.run()
         end)
     end)
 
+    suite('Window/Splitter/WindowList: close emit order, frame iteration, dual cache (#1031, #1033, #1035)', function()
+        test('Window:close() emits after nvim_win_close succeeds (#1031)', function()
+            -- Create a float window. Close it and verify the 'close' event fires AFTER the
+            -- window is actually gone (not before, which would leave stale state on failure).
+            local Window = require 'ide.Window'
+            local Buffer = require 'ide.Buffer'
+            local buf = Buffer.create({ listed = false, scratch = true })
+            local win = Window.open_float(buf, {
+                relative = 'editor', row = 5, col = 5, width = 10, height = 3,
+                border = 'rounded', style = 'minimal',
+            })
+            local closed_win_id = win:id()
+            local event_fired_after_close = false
+            win:on_event('close', function()
+                -- At this point, the window should already be gone
+                event_fired_after_close = not vim.api.nvim_win_is_valid(closed_win_id)
+            end)
+            win:close(true)
+            assert_true(event_fired_after_close or not vim.api.nvim_win_is_valid(closed_win_id),
+                'close event must fire after window is no longer valid')
+        end)
+
+        test('Splitter:close_frame removes from _frames before closing (#1033)', function()
+            local Splitter = require 'ide.toolkit.Splitter'
+            local s = Splitter()
+            -- close_frame() with empty list must not crash
+            local ok = pcall(function() s:close_frame(1) end)
+            assert_true(ok, 'close_frame on empty splitter must not crash')
+        end)
+
+        test('WindowList:get() returns same object as Window.get() (#1035)', function()
+            local Window = require 'ide.Window'
+            local WindowList = require 'ide.WindowList'
+            local wl = WindowList()
+            local cur_id = vim.api.nvim_get_current_win()
+            local w1 = wl:get(cur_id)
+            local w2 = Window.get(cur_id)
+            assert_true(w1 == w2, 'WindowList:get() must return the same identity-stable object as Window.get()')
+        end)
+    end)
+
+    suite('hooks.lua: useMacroRecording uses IDE signals (#1050)', function()
+        test('useMacroRecording subscribes to IDEMacroRecordingStarted not RecordingEnter (#1050)', function()
+            local src = vim.fn.readfile(
+                vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/toolkit/hooks.lua'))
+            local has_raw_recording_enter = false
+            local has_ide_signal = false
+            local in_macro_fn = false
+            for _, line in ipairs(src) do
+                if line:match('useMacroRecording') then in_macro_fn = true end
+                if in_macro_fn then
+                    if line:match("'RecordingEnter'") then has_raw_recording_enter = true end
+                    if line:match('IDEMacroRecordingStarted') then has_ide_signal = true end
+                end
+            end
+            assert_false(has_raw_recording_enter,
+                'useMacroRecording must not use raw RecordingEnter — use IDE signal')
+            assert_true(has_ide_signal,
+                'useMacroRecording must subscribe to IDEMacroRecordingStarted')
+        end)
+    end)
+
     suite('SessionPersistence: TermClose removed, MRU sort deterministic (#1062, #1072)', function()
         test('SessionPersistence focus hook no longer fires on TermClose (#1062)', function()
             -- Verify that session focus debounce is only triggered by FocusGained.

@@ -8,24 +8,17 @@ local WindowList = Class('WindowList')
 Class.include(WindowList, EventEmitter)
 
 function WindowList:init()
-    self._cache = {} ---@type table<integer, Window>
+    -- No local cache: delegate to Window.get() which maintains a global identity-stable
+    -- cache. A per-WindowList cache caused identity divergence when Window._evict ran
+    -- independently, creating two different Window objects for the same window id (#1035).
 end
 
 --- Get or create a Window wrapper.
 ---@param id integer
 ---@return Window|nil
 function WindowList:get(id)
-    if not vim.api.nvim_win_is_valid(id) then
-        self._cache[id] = nil
-        return nil
-    end
-
-    if not self._cache[id] then
-        local Window = require 'ide.Window'
-        self._cache[id] = Window.get(id)
-    end
-
-    return self._cache[id]
+    local Window = require 'ide.Window'
+    return Window.get(id)
 end
 
 --- The current window.
@@ -129,13 +122,17 @@ function WindowList:_wire_events()
             local win_id = tonumber(args.match)
             if win_id then
                 local Window = require 'ide.Window'
+                -- Retrieve the Window object BEFORE evicting the global cache (#1035).
+                -- WinClosed fires after close; nvim_win_is_valid may still return true
+                -- briefly, so Window.get(win_id) may return a cached object. If not
+                -- cached/valid, we skip emission — no object to pass to listeners.
+                local ok, win = pcall(Window.get, win_id)
+                if not ok then win = nil end
                 Window._evict(win_id)
-                local win = self._cache[win_id]
                 if win then
                     self:emit('close', win)
                     pcall(vim.api.nvim_exec_autocmds, 'User',
                         { pattern = 'IDEWindowClosed', data = { win = win_id }, modeline = false })
-                    self._cache[win_id] = nil
                 end
             end
         end,

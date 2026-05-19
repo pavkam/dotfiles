@@ -199,8 +199,11 @@ function Window:close(force)
         if cfg.relative == '' then non_float_count = non_float_count + 1 end
     end
     if non_float_count <= 1 and not self:is_floating() then return end
-    self:emit('close')
-    vim.api.nvim_win_close(self._id, force or false)
+    -- Emit close AFTER the window is gone to prevent event-before-state race (#1031).
+    -- If nvim_win_close fails (e.g., winfixbuf), the 'close' event would have been
+    -- emitted with the window still open. By emitting after, listeners see stable state.
+    local ok = pcall(vim.api.nvim_win_close, self._id, force or false)
+    if ok then self:emit('close') end
 end
 
 --- Get the status column (gutter) width in characters.
