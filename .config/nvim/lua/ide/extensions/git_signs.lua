@@ -531,9 +531,13 @@ function GitSigns:on_register(ctx)
         end
     end, { desc = 'GitSigns: update on file events' })
 
-    ctx:hook('TextChanged', function(args)
+    -- Use CursorHold instead of TextChanged (#1139).
+    -- TextChanged fires on every keystroke and restarts the 300ms debounce
+    -- on each keypress, spawning many git diff subprocesses during active editing.
+    -- CursorHold fires once when the user pauses, which is the correct idle pattern.
+    ctx:hook({ 'CursorHold', 'CursorHoldI' }, function(args)
         ext:_schedule_update(args.buf)
-    end, { desc = 'GitSigns: schedule update on text change' })
+    end, { desc = 'GitSigns: update on cursor idle' })
 
     -- Register git actions for command palette discovery
     ctx:action('git.nextHunk', 'Next git hunk', function() ext:next_hunk() end)
@@ -580,6 +584,16 @@ function GitSigns:on_register(ctx)
         end
         return nil
     end)
+
+    -- Stop per-buffer timers when a buffer closes — prevents ID-reuse collisions (#1131).
+    ctx:hook('BufDelete', function(args)
+        local bufnr = args.buf
+        if ext._buf_timers and ext._buf_timers[bufnr] then
+            pcall(function() ext._buf_timers[bufnr]:stop() end)
+            ext._buf_timers[bufnr] = nil
+        end
+        ext._cache[bufnr] = nil
+    end, { desc = 'GitSigns: cleanup on buffer delete' })
 
     ctx:notify('Git signs active')
 end

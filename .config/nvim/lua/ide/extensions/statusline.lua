@@ -429,6 +429,9 @@ function Statusline:on_register(ctx)
         refresh()
     end, { desc = 'Statusline: refresh on vim events' })
     ctx:on('IDEDiagnosticsChanged', function() refresh() end)
+    -- Refresh branch display when git state changes (#1144).
+    -- The branch() function is cached (10s TTL); IDEGitChanged invalidates it.
+    ctx:on('IDEGitChanged', function() refresh() end)
 
     -- Use IDE macro recording signals instead of raw vim autocmds (#851)
     ctx:on('IDEMacroRecordingStarted', function() refresh() end)

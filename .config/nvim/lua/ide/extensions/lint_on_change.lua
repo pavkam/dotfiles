@@ -61,6 +61,15 @@ function LintOnChange:on_register(ctx)
     ctx:hook('InsertLeave', function(args)
         ext:_schedule_lint(args.buf)
     end, { desc = 'LintOnChange: lint on insert leave' })
+
+    -- Stop per-buffer timers when a buffer closes to prevent ID-reuse collisions (#1135).
+    ctx:hook('BufDelete', function(args)
+        local bufnr = args.buf
+        if ext._lint_timers[bufnr] then
+            pcall(function() ext._lint_timers[bufnr]:stop() end)
+            ext._lint_timers[bufnr] = nil
+        end
+    end, { desc = 'LintOnChange: stop timer on buffer delete' })
 end
 
 function LintOnChange:on_unregister()

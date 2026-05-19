@@ -101,7 +101,10 @@ function Shell:run_streaming(cmd, args, opts, callbacks)
                 local line = partial:sub(1, nl - 1)
                 partial = partial:sub(nl + 1)
                 if callbacks.on_line then
-                    vim.schedule(function() callbacks.on_line(line) end)
+                    -- Use Timer.defer instead of raw vim.schedule (#1160)
+                    local Timer = require 'ide.Timer'
+                    local captured = line
+                    Timer.defer(function() callbacks.on_line(captured) end)
                 end
             end
         end,
