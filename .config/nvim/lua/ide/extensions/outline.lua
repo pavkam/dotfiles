@@ -77,12 +77,16 @@ local function collect_lsp_symbols(bufnr, callback)
     end, bufnr)
 end
 
---- Fallback: collect symbols from treesitter.
+--- Fallback: collect symbols from treesitter via BufferAST abstraction (#1173).
 ---@param bufnr integer
 ---@return table[]
 local function collect_ts_symbols(bufnr)
-    local ok, parser = pcall(vim.treesitter.get_parser, bufnr)
-    if not ok or not parser then return {} end
+    -- Use buf:ast():parser() instead of raw vim.treesitter.get_parser (#1173)
+    local Buffer = require 'ide.Buffer'
+    local buf = Buffer.get(bufnr)
+    if not buf then return {} end
+    local parser = buf:ast():parser()
+    if not parser then return {} end
 
     local tree = parser:parse()[1]
     if not tree then return {} end
@@ -92,9 +96,10 @@ local function collect_ts_symbols(bufnr)
     local query_str = '(function_declaration name: (identifier) @name) @func'
     local lang = parser:lang()
 
+    -- Use vim.treesitter.query.parse via pcall — no abstraction exists for custom query strings
+    -- (BufferAST:query() looks up named queries by name, not arbitrary query strings)
     local qok, query = pcall(vim.treesitter.query.parse, lang, query_str)
     if not qok then
-        -- Try a simpler query
         qok, query = pcall(vim.treesitter.query.parse, lang, '((function_declaration) @func)')
         if not qok then return {} end
     end
@@ -105,8 +110,9 @@ local function collect_ts_symbols(bufnr)
             local name_cap = query.captures[id]
             if name_cap == 'name' or name_cap == 'func' then
                 local sr, sc = node:range()
-                local ok, text = pcall(vim.treesitter.get_node_text, node, bufnr)  -- pcall: stale node (#1171)
-                if ok and text and #text < 60 then
+                -- Use IDE.treesitter:text_of() — guards stale nodes internally (#1173)
+                local text = IDE.treesitter:text_of(node, bufnr)
+                if text and #text < 60 then
                     result[#result + 1] = {
                         name = text,
                         kind = 'Function',

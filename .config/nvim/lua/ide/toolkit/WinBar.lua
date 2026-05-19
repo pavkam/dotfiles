@@ -108,10 +108,10 @@ function WinBar.default()
         return ' ' .. path, 'Comment'
     end)
 
-    -- Treesitter breadcrumbs
+    -- Treesitter breadcrumbs — use IDE.treesitter abstraction (#1172)
     bar:right('breadcrumbs', function()
-        local ok, node = pcall(vim.treesitter.get_node)
-        if not ok or not node then return '' end
+        local node = IDE.treesitter:node_at_cursor()
+        if not node then return '' end
 
         local scope_types = {
             function_declaration = true, method_declaration = true,
@@ -126,8 +126,9 @@ function WinBar.default()
             if scope_types[current:type()] then
                 local name_node = current:field('name')[1]
                 if name_node then
-                    local ok, t = pcall(vim.treesitter.get_node_text, name_node, 0)  -- pcall: stale node (#1171)
-                    if ok and t then parts[#parts + 1] = t end
+                    -- Use IDE.treesitter:text_of() — guards against stale nodes internally
+                    local t = IDE.treesitter:text_of(name_node, 0)
+                    if t then parts[#parts + 1] = t end
                 end
             end
             current = current:parent()
