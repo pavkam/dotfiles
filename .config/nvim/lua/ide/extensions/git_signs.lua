@@ -114,6 +114,17 @@ function GitSigns:_update_buffer(bufnr)
         end)
 end
 
+--- Schedule an async refresh for all tracked normal buffers.
+--- Called by lazygit on_close to avoid iterating buffers externally (#1066).
+--- All async git-diff calls start concurrently so there is no sequential blocking.
+function GitSigns:refresh_all()
+    for buf in IDE.buffers:iter() do
+        if buf:is_valid() and buf:is_normal() and buf:name() ~= '' then
+            self:_update_buffer(buf:id())
+        end
+    end
+end
+
 --- Place sign extmarks for hunks.
 ---@param bufnr integer
 ---@param hunks GitHunk[]

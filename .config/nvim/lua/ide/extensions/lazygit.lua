@@ -104,15 +104,11 @@ function Lazygit:run()
         IDE.shell:floating('lazygit', {
             title = 'LazyGit',
             -- Refresh git signs for all open buffers after lazygit exits (#891, #895).
-            -- lazygit may have staged/unstaged/committed changes in any open file.
+            -- Uses public refresh_all() instead of internal _update_buffer loop (#1066).
+            -- All async git-diff calls run concurrently — no sequential UI freeze.
             on_close = function()
                 local git_signs = IDE:extension('GitSigns')
-                if not git_signs then return end
-                for buf in IDE.buffers:iter() do
-                    if buf:is_valid() and buf:is_normal() and buf:name() ~= '' then
-                        git_signs:_update_buffer(buf:id())
-                    end
-                end
+                if git_signs then git_signs:refresh_all() end
             end,
         })
     end)

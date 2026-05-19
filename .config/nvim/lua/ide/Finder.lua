@@ -4,7 +4,11 @@
 
 local Finder = Class('Finder')
 
-function Finder:init() end
+function Finder:init()
+    self._peek_win = nil     ---@type Window|nil
+    self._peek_buf = nil     ---@type Buffer|nil
+    self._peek_autocmd = nil ---@type integer|nil  -- autocmd ID for auto-close
+end
 
 --- LSP symbol kind icons — defined here so Finder:symbols() can reference them (#876).
 local _symbol_icons = {
@@ -247,8 +251,11 @@ end
 
 --- Show definition in a floating preview window without navigating (#875).
 --- The cursor stays where it is; a float opens showing the definition location.
+--- Double-invoke guard: closes any existing peek float before creating a new one (#1065).
 function Finder:peek_definition()
     local bufnr = vim.api.nvim_get_current_buf()
+    -- Close any previously open peek float so double-press doesn't leak orphans (#1065).
+    self:_close_peek()
     local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/definition', params, function(err, result)
         if err or not result then return end
@@ -262,6 +269,8 @@ function Finder:peek_definition()
         if not loc then IDE.ui:info('No definition found'); return end
 
         require('ide.Timer').defer(function()
+            -- Close any peek that arrived while this LSP response was in-flight (#1065).
+            self:_close_peek()
             local uri = loc.uri
             local range = loc.range
             if not uri or not range then return end
@@ -282,7 +291,6 @@ function Finder:peek_definition()
             end
             -- Open float at a reasonable position
             local ew = require('ide.Window').editor_width()
-            local eh = require('ide.Window').editor_height()
             local w = math.min(100, math.floor(ew * 0.7))
             local h = math.min(#preview_lines + 2, 18)
             local buf = require('ide.Buffer').create({ listed = false, scratch = true })
@@ -306,22 +314,42 @@ function Finder:peek_definition()
             if hl_line >= 0 and hl_line < h then
                 vim.api.nvim_buf_add_highlight(buf:id(), -1, 'Visual', hl_line, 0, -1)
             end
-            -- Auto-close on cursor move
-            vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'InsertEnter' }, {
-                once = true,
-                callback = function()
-                    if win:is_valid() then win:close(true) end
-                    if buf:is_valid() then buf:close(true) end
-                end,
-            })
+            -- Track for future close on double-press (#1065).
+            self._peek_win = win
+            self._peek_buf = buf
+            -- Auto-close on cursor move; store autocmd ID so we can cancel on double-press.
+            self._peek_autocmd = vim.api.nvim_create_autocmd(
+                { 'CursorMoved', 'CursorMovedI', 'InsertEnter' }, {
+                    once = true,
+                    callback = function()
+                        self:_close_peek()
+                    end,
+                })
         end)
     end)
+end
+
+--- Close any open peek_definition float and clean up its autocmd (#1065).
+function Finder:_close_peek()
+    if self._peek_autocmd then
+        pcall(vim.api.nvim_del_autocmd, self._peek_autocmd)
+        self._peek_autocmd = nil
+    end
+    if self._peek_win and self._peek_win:is_valid() then
+        self._peek_win:close(true)
+    end
+    if self._peek_buf and self._peek_buf:is_valid() then
+        self._peek_buf:close(true)
+    end
+    self._peek_win = nil
+    self._peek_buf = nil
 end
 
 --- Search LSP definitions.
 ---@param opts { reuse_win?: boolean }|nil
 function Finder:definitions(opts)
     local bufnr = vim.api.nvim_get_current_buf()
+    local origin_win = require('ide.Window').current()  -- capture before async (#1064)
     local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/definition', params, function(err, result)
         if err or not result then return end
@@ -334,13 +362,13 @@ function Finder:definitions(opts)
         local reuse = opts and opts.reuse_win
         if vim.islist(result) and #result == 1 then
             Timer.defer(function()
-                jump_to_location(normalize_location(result[1]), reuse)
+                jump_to_location(normalize_location(result[1]), reuse, origin_win)
             end)
         elseif vim.islist(result) and #result > 1 then
             Timer.defer(function() self:_show_locations('Definitions', result) end)
         else
             Timer.defer(function()
-                jump_to_location(normalize_location(result), reuse)
+                jump_to_location(normalize_location(result), reuse, origin_win)
             end)
         end
     end)
@@ -349,16 +377,17 @@ end
 --- Search LSP implementations.
 function Finder:implementations()
     local bufnr = vim.api.nvim_get_current_buf()
+    local origin_win = require('ide.Window').current()  -- capture before async (#1064)
     local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/implementation', params, function(err, result)
         if err or not result then return end
         local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
-            Timer.defer(function() jump_to_location(normalize_location(result[1]), true) end)
+            Timer.defer(function() jump_to_location(normalize_location(result[1]), true, origin_win) end)
         elseif vim.islist(result) then
             Timer.defer(function() self:_show_locations('Implementations', result) end)
         else
-            Timer.defer(function() jump_to_location(normalize_location(result), true) end)
+            Timer.defer(function() jump_to_location(normalize_location(result), true, origin_win) end)
         end
     end)
 end
@@ -366,16 +395,17 @@ end
 --- Search LSP type definitions.
 function Finder:type_definitions()
     local bufnr = vim.api.nvim_get_current_buf()
+    local origin_win = require('ide.Window').current()  -- capture before async (#1064)
     local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/typeDefinition', params, function(err, result)
         if err or not result then return end
         local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
-            Timer.defer(function() jump_to_location(normalize_location(result[1]), true) end)
+            Timer.defer(function() jump_to_location(normalize_location(result[1]), true, origin_win) end)
         elseif vim.islist(result) then
             Timer.defer(function() self:_show_locations('Type Definitions', result) end)
         else
-            Timer.defer(function() jump_to_location(normalize_location(result), true) end)
+            Timer.defer(function() jump_to_location(normalize_location(result), true, origin_win) end)
         end
     end)
 end
@@ -393,7 +423,8 @@ end
 --- Replaces raw vim.lsp.util.jump_to_location() throughout Finder.
 ---@param loc table # normalized Location { uri, range }
 ---@param reuse_win? boolean # reuse current window (default false = new split if needed)
-local function jump_to_location(loc, reuse_win)
+---@param target_win? Window # window captured at request time; avoids stale Window.current() (#1064)
+local function jump_to_location(loc, reuse_win, target_win)
     if not loc or not loc.uri or not loc.range then return end
     local path = vim.uri_to_fname(loc.uri)
     local Buffer = require 'ide.Buffer'
@@ -403,8 +434,10 @@ local function jump_to_location(loc, reuse_win)
     local col = loc.range.start.character + 1
     -- Open the file (Buffer.open handles existing buffers without re-reading)
     local buf = Buffer.open(path)
-    -- Set buffer in current window (or split if not reusing)
-    local win = Window.current()
+    -- Use the window captured at request time; fall back to current if not supplied.
+    -- Window.current() at callback time is wrong when the user switches splits before
+    -- the LSP response arrives (#1064).
+    local win = (target_win and target_win:is_valid()) and target_win or Window.current()
     if not reuse_win and win:buffer():path() ~= path then
         win:set_buffer(buf)
     end
@@ -415,6 +448,7 @@ end
 --- Go to LSP declarations.
 function Finder:declarations()
     local bufnr = vim.api.nvim_get_current_buf()
+    local origin_win = require('ide.Window').current()  -- capture before async (#1064)
     local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/declaration', params, function(err, result)
         if err or not result then return end
@@ -425,13 +459,13 @@ function Finder:declarations()
         local Timer = require('ide.Timer')
         if vim.islist(result) and #result == 1 then
             Timer.defer(function()
-                jump_to_location(normalize_location(result[1]), true)
+                jump_to_location(normalize_location(result[1]), true, origin_win)
             end)
         elseif vim.islist(result) then
             Timer.defer(function() self:_show_locations('Declarations', result) end)
         else
             Timer.defer(function()
-                jump_to_location(normalize_location(result), true)
+                jump_to_location(normalize_location(result), true, origin_win)
             end)
         end
     end)
