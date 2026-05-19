@@ -493,18 +493,25 @@ end
 
 --- Prompt for a filter pattern.
 function QuickFixUI:_prompt_filter()
-    -- Temporarily restore cursor so input prompt works
+    -- Temporarily restore cursor so input prompt works.
+    -- Timer.defer is required here to exit the keymap callback context before
+    -- vim.fn.input() blocks — otherwise the event loop stalls (#1053).
+    -- Capture current_pattern at call time (not inside the deferred closure) so
+    -- the default value is stable even if state changes before the prompt opens.
+    local current_pattern = self._filter_pattern or ''
     IDE.ui:force_restore_cursor()
     Timer.defer(function()
+        -- Guard: panel may have been closed between keymap press and deferred execution
+        if not self:is_visible() then return end
         local ok, pattern = pcall(_input, {
             prompt = 'Filter: ',
-            default = self._filter_pattern or '',
+            default = current_pattern,
         })
         -- Re-hide cursor
         if not self._show_cursor then
             IDE.ui:hide_cursor()
         end
-        if ok and pattern ~= nil then
+        if ok and pattern ~= nil and self:is_visible() then
             self:_apply_filter(pattern)
         end
     end)

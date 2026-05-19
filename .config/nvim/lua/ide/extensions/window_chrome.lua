@@ -86,6 +86,16 @@ end
 -- ── Frame management ────────────────────────────────────────────
 
 function WindowChrome:_ensure_frame()
+    -- Reentrancy guard: _ensure_frame() modifies windows which fires BufEnter/WinEnter,
+    -- which would re-trigger the debounced callback. Bail if already running (#1028).
+    if self._ensuring_frame then return end
+    self._ensuring_frame = true
+    local ok, err = pcall(function() self:_ensure_frame_impl() end)
+    self._ensuring_frame = false
+    if not ok then error(err, 2) end
+end
+
+function WindowChrome:_ensure_frame_impl()
     -- Ensure blank buffer options are always correct
     if self._blank_buf and self._blank_buf:is_valid() then
         if self._blank_buf:option('buftype') ~= 'nofile' then
