@@ -56,7 +56,9 @@ function Splitter:layout(row, col, width, height)
     if #self._frames == 0 then return end
 
     if #self._frames == 1 then
-        self._frames[1]:set_layout(row, col, width, height)
+        if self._frames[1]:is_valid() then
+            self._frames[1]:set_layout(row, col, width, height)
+        end
         return
     end
 
@@ -67,15 +69,15 @@ function Splitter:layout(row, col, width, height)
             local usable = width - 2  -- account for 2 border cols between frames
             local left_w = math.max(4, math.floor(usable * self._ratio))
             local right_w = math.max(4, usable - left_w)
-            self._frames[1]:set_layout(row, col, left_w, height)
-            self._frames[2]:set_layout(row, col + left_w + 2, right_w, height)
+            if self._frames[1]:is_valid() then self._frames[1]:set_layout(row, col, left_w, height) end
+            if self._frames[2]:is_valid() then self._frames[2]:set_layout(row, col + left_w + 2, right_w, height) end
         else
             -- N>2: distribute evenly (#810)
             local frame_w = math.floor((width - 2 * (n - 1)) / n)
             local offset = col
             for i, frame in ipairs(self._frames) do
                 local fw = (i == n) and (col + width - offset - 2) or frame_w
-                frame:set_layout(row, offset, fw, height)
+                if frame:is_valid() then frame:set_layout(row, offset, fw, height) end
                 offset = offset + fw + 2
             end
         end
@@ -84,14 +86,14 @@ function Splitter:layout(row, col, width, height)
             local usable = height - 2
             local top_h = math.max(4, math.floor(usable * self._ratio))
             local bot_h = math.max(4, usable - top_h)
-            self._frames[1]:set_layout(row, col, width, top_h)
-            self._frames[2]:set_layout(row + top_h + 2, col, width, bot_h)
+            if self._frames[1]:is_valid() then self._frames[1]:set_layout(row, col, width, top_h) end
+            if self._frames[2]:is_valid() then self._frames[2]:set_layout(row + top_h + 2, col, width, bot_h) end
         else
             local frame_h = math.floor((height - 2 * (n - 1)) / n)
             local offset = row
             for i, frame in ipairs(self._frames) do
                 local fh = (i == n) and (row + height - offset - 2) or frame_h
-                frame:set_layout(offset, col, width, fh)
+                if frame:is_valid() then frame:set_layout(offset, col, width, fh) end
                 offset = offset + fh + 2
             end
         end

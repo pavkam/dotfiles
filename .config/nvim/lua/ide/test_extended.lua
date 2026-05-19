@@ -10913,6 +10913,37 @@ function M.run()
         end)
     end)
 
+    suite('Splitter: layout guards, Window.cycle float fallback (#1027, #1022)', function()
+        test('Splitter:layout() does not crash with no frames (#1027)', function()
+            local Splitter = require 'ide.toolkit.Splitter'
+            local s = Splitter()
+            local ok = pcall(function() s:layout(0, 0, 80, 24) end)
+            assert_true(ok, 'layout() with no frames must not crash')
+        end)
+
+        test('Window.cycle() from a float jumps to first normal window (#1022)', function()
+            local Window = require 'ide.Window'
+            local Buffer = require 'ide.Buffer'
+            local buf = Buffer.create({ listed = false, scratch = true })
+            local float = Window.open_float(buf, {
+                relative = 'editor', row = 5, col = 5, width = 10, height = 3,
+                border = 'rounded', style = 'minimal', enter = true,
+            })
+            -- From the float, cycle() should move to a normal window
+            local orig_win = vim.api.nvim_get_current_win()
+            vim.api.nvim_set_current_win(float:id())
+            Window.cycle()
+            local after_win = vim.api.nvim_get_current_win()
+            -- Cleanup
+            pcall(function() float:close(true) end)
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            -- After cycle(), current window must be a normal (non-floating) window
+            local cfg = vim.api.nvim_win_get_config(after_win)
+            local is_float = cfg.relative and cfg.relative ~= ''
+            assert_false(is_float, 'Window.cycle() from float must land on a normal window')
+        end)
+    end)
+
     suite('Window/Splitter/WindowList: close emit order, frame iteration, dual cache (#1031, #1033, #1035)', function()
         test('Window:close() emits after nvim_win_close succeeds (#1031)', function()
             -- Create a float window. Close it and verify the 'close' event fires AFTER the

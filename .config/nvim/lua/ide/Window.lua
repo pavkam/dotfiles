@@ -422,6 +422,8 @@ function Window.for_buffer(bufnr)
 end
 
 --- Cycle to the next non-floating window (#828 — wincmd w includes floats).
+--- If the current window is a float (not in the normal list), cycle from the
+--- first normal window instead of silently doing nothing (#1022).
 function Window.cycle()
     local wins = vim.api.nvim_list_wins()
     local cur = vim.api.nvim_get_current_win()
@@ -435,9 +437,12 @@ function Window.cycle()
             return
         end
     end
+    -- Current window is a float — jump to the first normal window (#1022).
+    vim.api.nvim_set_current_win(normal[1])
 end
 
 --- Cycle to the previous non-floating window (#828).
+--- If the current window is a float, cycle from the last normal window (#1022).
 function Window.cycle_reverse()
     local wins = vim.api.nvim_list_wins()
     local cur = vim.api.nvim_get_current_win()
@@ -451,6 +456,8 @@ function Window.cycle_reverse()
             return
         end
     end
+    -- Current window is a float — jump to the last normal window (#1022).
+    vim.api.nvim_set_current_win(normal[#normal])
 end
 
 --- Equalize all window sizes.
