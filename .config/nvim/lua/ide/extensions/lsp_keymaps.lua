@@ -190,17 +190,27 @@ function LspKeymaps:on_register(ctx)
     local ext = self
 
     ctx:hook('LspAttach', function(evt)
-        -- Guard: only register keymaps once per buffer regardless of client count (#799)
-        if ext._registered_bufs[evt.buf] then return end
+        -- Run _attach() for every client — it is idempotent (#986).
+        -- The old guard (only first client) meant second clients' capabilities
+        -- (e.g. eslint's codeAction, tsserver's definition) were never registered.
+        -- vim.keymap.set() is safe to call multiple times for the same lhs — it
+        -- just replaces the existing mapping. _registered_bufs now tracks client IDs
+        -- to avoid re-running _attach for the exact same client (e.g. LSP restart).
         local client = IDE.lsp:client_by_id(evt.data.client_id)
-        if client then
-            ext._registered_bufs[evt.buf] = true
-            ext:_attach(ctx, client, evt.buf)
-        end
-    end, { desc = 'Attach LSP keymaps' })
+        if not client then return end
+        local key = evt.buf .. ':' .. evt.data.client_id
+        if ext._registered_bufs[key] then return end
+        ext._registered_bufs[key] = true
+        ext:_attach(ctx, client, evt.buf)
+    end, { desc = 'Attach LSP keymaps (per client)' })
 
     ctx:hook('BufDelete', function(evt)
-        ext._registered_bufs[evt.buf] = nil
+        -- Clean up all client entries for this buffer
+        for key in pairs(ext._registered_bufs) do
+            if key:match('^' .. evt.buf .. ':') then
+                ext._registered_bufs[key] = nil
+            end
+        end
     end, { desc = 'Clean up LSP keymap registration tracker' })
 end
 

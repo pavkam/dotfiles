@@ -101,6 +101,13 @@ function LspManager:_wire_events()
             local server = self._servers[client.name]
             if server then server:emit('attach', client, args.buf) end
             self:emit('attach', client, args.buf)
+            -- Fire IDELspAttached User autocmd (#991)
+            pcall(vim.api.nvim_exec_autocmds, 'User', {
+                pattern = 'IDELspAttached',
+                data = { client_id = args.data.client_id, buf = args.buf,
+                         name = client.name },
+                modeline = false,
+            })
             -- Fire IDELspReady once the client is initialized (#903, #911)
             -- LspAttach fires before the initialized handshake completes.
             -- Defer and poll until client.initialized is true (max 5s).
@@ -139,10 +146,15 @@ function LspManager:_wire_events()
             local client = vim.lsp.get_client_by_id(args.data.client_id)
             if client then
                 local server = self._servers[client.name]
-                if server then
-                    server:emit('detach', client, args.buf)
-                end
+                if server then server:emit('detach', client, args.buf) end
                 self:emit('detach', client, args.buf)
+                -- Fire IDELspDetached User autocmd (#991)
+                pcall(vim.api.nvim_exec_autocmds, 'User', {
+                    pattern = 'IDELspDetached',
+                    data = { client_id = args.data.client_id, buf = args.buf,
+                             name = client.name },
+                    modeline = false,
+                })
             end
         end,
     })
@@ -216,22 +228,28 @@ function LspManager:jump_reference(direction)
     local clients = vim.lsp.get_clients({ bufnr = buf_id })
     if not clients or #clients == 0 then return false end
 
-    -- Use win:id() for position params — make_position_params(0) uses current window
-    -- which may differ from win in split-window setups (#802)
-    local reply = vim.lsp.buf_request_sync(
-        buf_id,
-        vim.lsp.protocol.Methods.textDocument_documentHighlight,
-        vim.lsp.util.make_position_params(win:id(), clients[1].offset_encoding),
-        1000
-    )
-
-    local first = reply and next(reply) and reply[next(reply)]
-    if not first or not first.result then return false end
-
+    -- Async: buf_request_sync blocks the entire Neovim event loop for up to 1s (#990).
+    -- Pressing * or # would freeze all input/rendering. Switch to async buf_request.
+    local encoding = clients[1].offset_encoding
+    local params = vim.lsp.util.make_position_params(win:id(), encoding)
+    local done = false
     local highlights = {}
-    for _, h in ipairs(first.result) do
-        highlights[#highlights + 1] = h.range
-    end
+
+    vim.lsp.buf_request(buf_id,
+        vim.lsp.protocol.Methods.textDocument_documentHighlight,
+        params,
+        function(err, result)
+            if err or not result then done = true; return end
+            for _, h in ipairs(result) do
+                highlights[#highlights + 1] = h.range
+            end
+            done = true
+        end)
+
+    -- Wait up to 500ms without blocking input (cooperatively yield)
+    vim.wait(500, function() return done end, 10)
+    if not done or #highlights == 0 then return false end
+
     table.sort(highlights, function(a, b)
         return a.start.line < b.start.line
             or (a.start.line == b.start.line and a.start.character < b.start.character)

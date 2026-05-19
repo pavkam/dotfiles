@@ -40,6 +40,10 @@ end
 
 --- Clean up subsystem facades and tracked autocmds.
 function Buffer:destroy()
+    -- Cancel any in-flight async operations for this buffer (#964).
+    -- Without this, linter/formatter callbacks fire on a recycled buffer ID.
+    if IDE and IDE.linter then pcall(IDE.linter.cancel, IDE.linter, self._id) end
+    if IDE and IDE.formatter then pcall(IDE.formatter.cancel, IDE.formatter, self._id) end
     self._lsp = nil
     self._ast = nil
     self._git = nil

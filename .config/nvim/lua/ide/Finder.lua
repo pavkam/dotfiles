@@ -232,7 +232,7 @@ end
 --- Search LSP references.
 function Finder:references()
     local bufnr = vim.api.nvim_get_current_buf()
-    local params = vim.lsp.util.make_position_params(bufnr, lsp_encoding(bufnr))
+    local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     params.context = { includeDeclaration = true }
     vim.lsp.buf_request(bufnr, 'textDocument/references', params, function(err, result)
         if err or not result or #result == 0 then
@@ -249,7 +249,7 @@ end
 --- The cursor stays where it is; a float opens showing the definition location.
 function Finder:peek_definition()
     local bufnr = vim.api.nvim_get_current_buf()
-    local params = vim.lsp.util.make_position_params(bufnr, lsp_encoding(bufnr))
+    local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/definition', params, function(err, result)
         if err or not result then return end
         if vim.islist(result) and #result == 0 then
@@ -322,7 +322,7 @@ end
 ---@param opts { reuse_win?: boolean }|nil
 function Finder:definitions(opts)
     local bufnr = vim.api.nvim_get_current_buf()
-    local params = vim.lsp.util.make_position_params(bufnr, lsp_encoding(bufnr))
+    local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/definition', params, function(err, result)
         if err or not result then return end
         -- Guard: empty array means no definition found (#787)
@@ -349,7 +349,7 @@ end
 --- Search LSP implementations.
 function Finder:implementations()
     local bufnr = vim.api.nvim_get_current_buf()
-    local params = vim.lsp.util.make_position_params(bufnr, lsp_encoding(bufnr))
+    local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/implementation', params, function(err, result)
         if err or not result then return end
         local Timer = require('ide.Timer')
@@ -366,7 +366,7 @@ end
 --- Search LSP type definitions.
 function Finder:type_definitions()
     local bufnr = vim.api.nvim_get_current_buf()
-    local params = vim.lsp.util.make_position_params(bufnr, lsp_encoding(bufnr))
+    local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/typeDefinition', params, function(err, result)
         if err or not result then return end
         local Timer = require('ide.Timer')
@@ -415,7 +415,7 @@ end
 --- Go to LSP declarations.
 function Finder:declarations()
     local bufnr = vim.api.nvim_get_current_buf()
-    local params = vim.lsp.util.make_position_params(bufnr, lsp_encoding(bufnr))
+    local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     vim.lsp.buf_request(bufnr, 'textDocument/declaration', params, function(err, result)
         if err or not result then return end
         if vim.islist(result) and #result == 0 then
