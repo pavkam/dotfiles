@@ -119,6 +119,7 @@ end
 function Finder:workspace_symbols(opts)
     opts = opts or {}
     local bufnr = vim.api.nvim_get_current_buf()
+    local origin_win = require('ide.Window').current()  -- capture before async (#1161)
     vim.lsp.buf_request(bufnr, 'workspace/symbol', { query = opts.query or '' }, function(err, result)
         if err or not result then return end
         local items = {}
@@ -148,7 +149,8 @@ function Finder:workspace_symbols(opts)
                 height = math.min(#items + 3, 25),
                 on_select = function(item)
                     Buffer.open(item.value.path)
-                    local win = Window.current()
+                    -- Use origin window captured before request (#1161).
+                    local win = (origin_win and origin_win:is_valid()) and origin_win or Window.current()
                     if win then
                         win:set_cursor(Position(item.value.lnum, item.value.col))
                         win:center_cursor()
@@ -485,6 +487,7 @@ function Finder:diagnostics(opts)
     local Buffer = require 'ide.Buffer'
     local Window = require 'ide.Window'
     local Position = require 'ide.Position'
+    local origin_win = Window.current()  -- capture before picker opens (#1157)
     local diags = vim.diagnostic.get(opts.bufnr)
     local items = {}
     local sev_names = { 'Error', 'Warn', 'Info', 'Hint' }
@@ -509,9 +512,11 @@ function Finder:diagnostics(opts)
         on_select = function(item)
             local buf = Buffer.get(item.value.bufnr)
             if buf and buf:is_valid() then
-                Window.current():set_buffer(buf)
-                Window.current():set_cursor(Position(item.value.lnum, item.value.col))
-                Window.current():center_cursor()
+                -- Use origin window captured before picker opened (#1157).
+                local win = (origin_win and origin_win:is_valid()) and origin_win or Window.current()
+                win:set_buffer(buf)
+                win:set_cursor(Position(item.value.lnum, item.value.col))
+                win:center_cursor()
             end
         end,
     }):show()

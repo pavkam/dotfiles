@@ -97,7 +97,8 @@ function WindowList:_wire_events()
             local prev = vim.fn.winnr('#')
             if prev == 0 then return end
             local win_id = vim.fn.win_getid(prev)
-            local win = self._cache[win_id]
+            -- self._cache was removed in #1035; use get() for the identity-stable Window (#1103)
+            local win = self:get(win_id)
             if win then
                 win:emit('leave')
                 self:emit('leave', win)

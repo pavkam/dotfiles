@@ -17,10 +17,15 @@ function Timer:init(handle, desc)
     self._active = true
 end
 
---- Stop the timer.
+--- Stop the timer and release the libuv handle (#1127).
+--- handle:stop() pauses the timer but the handle stays open (event loop ref).
+--- handle:close() releases the handle entirely — required for clean :qa.
 function Timer:stop()
     if self._active and self._handle then
         self._handle:stop()
+        -- Close the handle to release the libuv reference (#1127).
+        -- pcall guards against double-close.
+        pcall(self._handle.close, self._handle, function() end)
         self._active = false
     end
 end
@@ -68,6 +73,8 @@ function Timer.delay(delay_ms, fn, desc)
         fn()
         if timer then timer._active = false end
         handle:stop()
+        -- Release the handle after a one-shot delay fires (#1127).
+        pcall(handle.close, handle, function() end)
     end))
     timer = Timer(handle, desc)
     return timer
@@ -88,6 +95,8 @@ function Timer.debounce(wait_ms, fn)
         cancel = function()
             if active then
                 handle:stop()
+                -- Release the handle to let the event loop drain (#1127).
+                pcall(handle.close, handle, function() end)
                 active = false
             end
         end,

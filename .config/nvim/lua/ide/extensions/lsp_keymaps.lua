@@ -102,7 +102,8 @@ function LspKeymaps:_attach(ctx, client, bufnr)
     end
 
     local function bind(mode, lhs, rhs, cap, desc)
-        if supports(cap) then
+        -- nil cap means no capability check needed (e.g. diagnostics — always available) (#1119)
+        if cap == nil or supports(cap) then
             ctx:keymap(mode, lhs, rhs, { buffer = bufnr, desc = desc })
         end
     end

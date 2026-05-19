@@ -423,10 +423,12 @@ function Statusline:on_register(ctx)
 
     -- WinEnter added (#822): statusline must refresh when switching windows so
     -- per-window indicators (spell, macro recording) show the correct state.
-    ctx:hook({ 'ModeChanged', 'BufEnter', 'WinEnter', 'BufWritePost', 'DiagnosticChanged',
+    -- Use IDEDiagnosticsChanged instead of raw DiagnosticChanged (#1117).
+    ctx:hook({ 'ModeChanged', 'BufEnter', 'WinEnter', 'BufWritePost',
                'LspAttach', 'LspDetach' }, function()
         refresh()
     end, { desc = 'Statusline: refresh on vim events' })
+    ctx:on('IDEDiagnosticsChanged', function() refresh() end)
 
     -- Use IDE macro recording signals instead of raw vim autocmds (#851)
     ctx:on('IDEMacroRecordingStarted', function() refresh() end)
