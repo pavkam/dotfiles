@@ -90,7 +90,14 @@ end
 
 --- Disable and clean up this extension.
 function Extension:_disable()
-    -- Let the extension do custom cleanup while resources are still live
+    -- Remove hooks FIRST so re-entrant events fired from on_unregister() don't
+    -- trigger hook callbacks that read partially-cleaned-up extension state (#941).
+    for _, id in ipairs(self._hooks) do
+        pcall(vim.api.nvim_del_autocmd, id)
+    end
+    self._hooks = {}
+
+    -- Let the extension do custom cleanup (hooks are gone, no re-entrancy risk)
     self:on_unregister()
 
     -- Remove all registered commands
@@ -98,12 +105,6 @@ function Extension:_disable()
         pcall(vim.api.nvim_del_user_command, cmd)
     end
     self._commands = {}
-
-    -- Remove all hooks (autocmd IDs — User pattern hooks included)
-    for _, id in ipairs(self._hooks) do
-        pcall(vim.api.nvim_del_autocmd, id)
-    end
-    self._hooks = {}
 
     -- Remove all registered toggles
     if self._toggles then

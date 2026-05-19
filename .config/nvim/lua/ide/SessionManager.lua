@@ -151,9 +151,10 @@ function SessionManager:save(name)
     name = name or self:current() or vim.uv.cwd() or 'default'
     vim.fn.mkdir(self._dir, 'p')
 
-    -- Exclude terminal buffers from session without deleting them (#721).
-    -- Deleting kills running processes (lazygit, shells). Use sessionoptions
-    -- to exclude terminal buffers from mksession instead.
+    -- Terminal buffers are excluded by sessionoptions (no 'terminal' in the list).
+    -- This prevents mksession from writing terminal buffer entries, so they are
+    -- not reopened on restore. The buffers are not deleted — running processes survive (#721).
+    -- See lua/options.lua for the sessionoptions setting (#948).
     local session_file, shada_file, custom_file = self:_files(name)
 
     -- fnameescape() prevents breakage on paths with spaces or special chars (#723)
