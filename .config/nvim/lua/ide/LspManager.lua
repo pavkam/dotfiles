@@ -116,6 +116,17 @@ end
 
 --- Wire autocommands for LSP lifecycle events.
 function LspManager:_wire_events()
+    -- Deduplicate IDELspReady: track 'client_id:bufnr' keys that have already fired (#1089).
+    -- Buffer re-attach (e.g. :e) triggers LspAttach again, starting a new polling loop.
+    local _lsp_ready_sent = {}
+    vim.api.nvim_create_autocmd('LspDetach', {
+        callback = function(args)
+            -- Remove dedup entry when client detaches so re-attach can fire again
+            local key = args.data.client_id .. ':' .. args.buf
+            _lsp_ready_sent[key] = nil
+        end,
+    })
+
     vim.api.nvim_create_autocmd('LspAttach', {
         callback = function(args)
             local client = vim.lsp.get_client_by_id(args.data.client_id)
@@ -136,16 +147,19 @@ function LspManager:_wire_events()
             local Timer = require 'ide.Timer'
             local attempt = 0
             local client_id = args.data.client_id
+            local ready_key = client_id .. ':' .. args.buf
             local function check_ready()
                 attempt = attempt + 1
                 local c = vim.lsp.get_client_by_id(client_id)
                 -- Guard: client may have detached during the 5s polling window (#1163).
-                -- If the buffer is no longer attached to this client, abort silently.
                 if not c then return end
                 local still_attached = vim.tbl_contains(
                     vim.lsp.get_clients({ bufnr = args.buf }), c)
                 if not still_attached then return end
+                -- Guard: only fire IDELspReady once per client:buffer pair (#1089).
+                if _lsp_ready_sent[ready_key] then return end
                 if c and c.initialized then
+                    _lsp_ready_sent[ready_key] = true
                     pcall(vim.api.nvim_exec_autocmds, 'User', {
                         pattern = 'IDELspReady',
                         data = { client_id = client_id, buf = args.buf, name = c.name },

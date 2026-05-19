@@ -463,26 +463,27 @@ function Completion:on_register(ctx)
     -- Define highlight for ghost text
     ctx:highlight('CompletionGhostText', { link = 'Comment' })
 
-    -- Enable native completion on LSP attach with icon-enhanced kind display.
-    -- Store the unsub so the autocmd is cleaned up on unregister (#909).
-    self._lsp_attach_unsub = IDE.lsp:on_attach(function(client, bufnr)
+    -- Enable native completion on LSP attach via ctx:hook (extension lifecycle) (#1104).
+    -- Was: IDE.lsp:on_attach() which bypassed the extension's autocmd tracking.
+    ctx:hook('LspAttach', function(evt)
+        local client = vim.lsp.get_client_by_id(evt.data.client_id)
+        if not client then return end
         if client:supports_method('textDocument/completion') then
-            local buf = Buffer.get(bufnr)
+            local buf = Buffer.get(evt.buf)
             if buf and buf:is_valid() then
-                vim.lsp.completion.enable(true, client.id, bufnr, {
+                vim.lsp.completion.enable(true, client.id, evt.buf, {
                     autotrigger = true,
                     convert = function(item)
-                        -- Add icon prefix to the kind text for source-aware display
                         local kind_name = vim.lsp.protocol.CompletionItemKind[item.kind] or 'Text'
                         local icon = _kind_icons[kind_name] or ''
-                        return {
-                            kind = icon .. ' ' .. kind_name,
-                        }
+                        return { kind = icon .. ' ' .. kind_name }
                     end,
                 })
             end
         end
-    end)
+    end, { desc = 'Completion: enable on LSP attach' })
+    -- Remove the old on_attach reference (hook now handles cleanup via extension lifecycle)
+    self._lsp_attach_unsub = nil
 
     -- ── Comment suppression: suppress completion in comments/strings ──
     ctx:hook('TextChangedI', function()

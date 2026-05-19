@@ -99,7 +99,9 @@ function BufferAST:scope_chain()
         if t:match('function') or t:match('method') or t:match('class') or t:match('module') then
             local name_node = current:field('name')[1]
             if name_node then
-                scopes[#scopes + 1] = vim.treesitter.get_node_text(name_node, self._bufnr)
+                -- pcall guards against stale tree (node may be invalidated after edits) (#1081)
+                local ok, text = pcall(vim.treesitter.get_node_text, name_node, self._bufnr)
+                if ok and text then scopes[#scopes + 1] = text end
             end
         end
         current = current:parent()
