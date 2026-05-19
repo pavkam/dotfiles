@@ -245,5 +245,12 @@
     },
     "[github-actions-workflow]": {
         "editor.defaultFormatter": "redhat.vscode-yaml"
-    }
+    },
+    "snyk.advanced.cliPath": "/Users/alex/Library/Application Support/snyk/vscode-cli/snyk-macos-arm64",
+    "snyk.yesWelcomeNotification": false,
+    "snyk.trustedFolders": [
+        "/Users/alex/Development/glance-deck",
+        "/Users/alex/Development/conductor",
+        "/Users/alex/Development/conductor"
+    ]
 }

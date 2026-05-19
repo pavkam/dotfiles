@@ -33,7 +33,6 @@ function SelectPicker:on_query_change(query)
         self._filtered = self._all_items
     else
         local q = query:lower()
-        -- Try fuzzy scoring (FuzzyScorer uses fzf-native FFI when available)
         local fuzzy = self._fuzzy
         if not fuzzy then
             local ok, FuzzyScorer = pcall(require, 'ide.FuzzyScorer')
@@ -45,15 +44,17 @@ function SelectPicker:on_query_change(query)
         local use_fuzzy = fuzzy and fuzzy:is_available()
         local scored = {}
         for _, item in ipairs(self._all_items) do
-            local text = (item.text or item.name or tostring(item)):lower()
-            local score = 0
-            if use_fuzzy then
-                score = fuzzy:score(text, query)
-            end
-            if score > 0 then
-                scored[#scored + 1] = { item = item, score = score }
-            elseif text:find(q, 1, true) then
-                scored[#scored + 1] = { item = item, score = 1 }
+            if not item._separator then
+                local text = (item.text or item.name or tostring(item)):lower()
+                local score = 0
+                if use_fuzzy then
+                    score = fuzzy:score(text, query)
+                end
+                if score > 0 then
+                    scored[#scored + 1] = { item = item, score = score }
+                elseif text:find(q, 1, true) then
+                    scored[#scored + 1] = { item = item, score = 1 }
+                end
             end
         end
         table.sort(scored, function(a, b) return a.score > b.score end)
@@ -67,6 +68,16 @@ function SelectPicker:on_query_change(query)
 end
 
 function SelectPicker:render_item(item, width)
+    if item._separator then
+        local text = item.text or ''
+        local tw = Text:display_width(text)
+        local pad = math.max(0, width - tw)
+        local left = math.floor(pad / 2)
+        return {
+            { type = 'text', text = string.rep(' ', left) },
+            { type = 'text', text = text, hl = 'Comment' },
+        }
+    end
     local icon_part = item.icon and (item.icon .. ' ') or '  '
     local text = item.text or item.name or tostring(item)
     local children = {

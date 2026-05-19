@@ -281,16 +281,9 @@ function MenuBar:enable_mouse()
             end
         end
 
-        -- Check title bar buttons (row 2 = frame border with title)
+        -- Double-click title bar to maximize
         if mpos.screenrow == 2 and IDE and IDE._window_chrome then
-            -- [■] close button at col 2-4 (after ╔)
-            if mpos.screencol >= 2 and mpos.screencol <= 4 then
-                IDE._window_chrome:close_current()
-                return
-            end
-            -- [↕] maximize button near right edge
-            local cols = vim.o.columns
-            if mpos.screencol >= cols - 4 and mpos.screencol <= cols - 2 then
+            if vim.v.mouse_lnum == 0 then
                 IDE._window_chrome:toggle_maximize_current()
                 return
             end

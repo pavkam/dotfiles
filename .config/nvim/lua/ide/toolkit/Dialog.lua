@@ -115,11 +115,9 @@ function Dialog:show()
         height = height,
         border = border,
         title = {
-            { '[■]', 'IDEWinButton' },
-            { '═', 'IDEDialogBorder' },
             { ' ' .. title_display .. ' ', 'IDEDialogTitle' },
         },
-        title_pos = 'left',
+        title_pos = 'center',
         style = 'minimal',
         zindex = 200,
         enter = true,
@@ -139,7 +137,11 @@ function Dialog:show()
     if not ok then
         pcall(function() self:close() end)
         Timer.defer(function()
-            vim.notify('[IDE] Dialog error: ' .. tostring(err), vim.log.levels.ERROR)
+            if _G.IDE and _G.IDE.ui then
+                _G.IDE.ui:error('Dialog error')
+            else
+                vim.notify('[IDE] Dialog error: ' .. tostring(err), vim.log.levels.ERROR)
+            end
         end)
     end
 end
