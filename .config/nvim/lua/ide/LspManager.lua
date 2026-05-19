@@ -371,20 +371,24 @@ end
 ---@param new_path string
 function LspManager:notify_file_renamed(old_path, new_path)
     local method = 'workspace/willRenameFiles'
+    -- Use async client:request() instead of blocking request_sync (#1101).
+    -- File rename can happen while many files are open — blocking 1s per client
+    -- would freeze the editor (N clients × 1s).
     for _, client in ipairs(vim.lsp.get_clients({ method = method })) do
-        -- Use nil bufnr (no buffer context) — passing 0 was wrong (#999): it sent the
-        -- request in the context of the current buffer, not the renamed file's buffer.
-        -- willRenameFiles is a workspace-level notification with no buffer context.
-        local resp = client:request_sync(method, {
+        local params = {
             files = {{
                 oldUri = vim.uri_from_fname(old_path),
                 newUri = vim.uri_from_fname(new_path),
             }},
-        }, 1000)
-        -- Use client's actual encoding, not hardcoded 'utf-16' (#779)
-        if resp and resp.result then
-            vim.lsp.util.apply_workspace_edit(resp.result, client.offset_encoding or 'utf-16')
-        end
+        }
+        local enc = client.offset_encoding or 'utf-16'
+        client:request(method, params, function(err, result)
+            if not err and result then
+                vim.schedule(function()
+                    vim.lsp.util.apply_workspace_edit(result, enc)
+                end)
+            end
+        end)
     end
 end
 

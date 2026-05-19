@@ -129,14 +129,16 @@ end
 --- Read a file's contents.
 ---@param path string
 ---@return string|nil, string|nil # contents or nil, error message or nil
-function FileSystem:read(path)
+---@param max_bytes integer|nil # optional read limit (reads up to max_bytes bytes if provided)
+function FileSystem:read(path, max_bytes)
     if not path then return nil, 'path is nil' end
     local fd, err = vim.uv.fs_open(path, 'r', 438)
     if not fd then return nil, err end
     local stat, stat_err = vim.uv.fs_fstat(fd)
     if not stat then vim.uv.fs_close(fd); return nil, stat_err end
     if stat.size == 0 then vim.uv.fs_close(fd); return '', nil end
-    local data, read_err = vim.uv.fs_read(fd, stat.size, 0)
+    local bytes = max_bytes and math.min(max_bytes, stat.size) or stat.size
+    local data, read_err = vim.uv.fs_read(fd, bytes, 0)
     vim.uv.fs_close(fd)
     if not data then return nil, read_err end
     return data, nil

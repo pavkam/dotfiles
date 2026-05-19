@@ -157,8 +157,12 @@ function SessionManager:save(name)
     -- See lua/options.lua for the sessionoptions setting (#948).
     local session_file, shada_file, custom_file = self:_files(name)
 
-    -- fnameescape() prevents breakage on paths with spaces or special chars (#723)
-    pcall(vim.cmd, 'mks! ' .. vim.fn.fnameescape(session_file))
+    -- fnameescape() prevents breakage on paths with spaces or special chars (#723).
+    -- Capture mksession errors and warn — previously swallowed silently (#1090).
+    local mks_ok, mks_err = pcall(vim.cmd, 'mks! ' .. vim.fn.fnameescape(session_file))
+    if not mks_ok then
+        vim.notify('Session save failed (mksession): ' .. tostring(mks_err), vim.log.levels.WARN)
+    end
 
     -- Only write shada if it's enabled globally (#740)
     -- vim.o.shada == '' means shada is disabled — writing is a no-op that produces an empty file
@@ -203,7 +207,11 @@ function SessionManager:restore(name)
     if vim.uv.fs_stat(shada_file) and vim.o.shada ~= '' then
         pcall(vim.cmd, 'rshada ' .. vim.fn.fnameescape(shada_file))
     end
-    pcall(vim.cmd, 'source ' .. vim.fn.fnameescape(session_file))
+    -- Log failures when sourcing session file (#1102)
+    local src_ok, src_err = pcall(vim.cmd, 'source ' .. vim.fn.fnameescape(session_file))
+    if not src_ok then
+        vim.notify('Session restore failed (source): ' .. tostring(src_err), vim.log.levels.WARN)
+    end
 
     -- Restore IDE config state, quickfix list, and cursor positions
     if vim.uv.fs_stat(custom_file) then

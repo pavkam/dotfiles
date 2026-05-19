@@ -26,11 +26,15 @@ function LspKeymaps:_rename_with_summary(buf)
         -- Previously: params used utf-16 fallback, apply used utf-8 fallback — mismatch
         local clients = vim.lsp.get_clients({ bufnr = bufnr, method = 'textDocument/rename' })
         local client = clients[1]
-        local encoding = client and client.offset_encoding or 'utf-16'
+        if not client then return end  -- no rename-capable client
+        local encoding = client.offset_encoding or 'utf-16'
         local params = vim.lsp.util.make_position_params(bufnr, encoding)
         params.newName = new_name
 
-        vim.lsp.buf_request(bufnr, 'textDocument/rename', params, function(err, result)
+        -- Use client:request() instead of deprecated vim.lsp.buf_request (#1098).
+        -- buf_request broadcasts to all clients; client:request sends to the specific
+        -- client whose encoding we captured.
+        client:request('textDocument/rename', params, function(err, result)
             if err then
                 local msg = err.message or 'unknown error'
                 IDE.ui:error('Rename failed: ' .. msg:gsub('^%l', string.upper))

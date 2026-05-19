@@ -53,9 +53,10 @@ function FileSafety:on_register(ctx)
         end
     end, { pattern = { '/tmp/*', '*.tmp', '*.bak', 'COMMIT_EDITMSG', 'MERGE_MSG' }, desc = 'Disable undo for temp files' })
 
-    ctx:hook({ 'BufNewFile', 'BufReadPre' }, function()
-        local buf = Buffer.current()
-        if buf:is_valid() then
+    -- Use evt.buf instead of Buffer.current() — hook fires for the triggering buffer (#1097)
+    ctx:hook({ 'BufNewFile', 'BufReadPre' }, function(evt)
+        local buf = Buffer.get(evt.buf)
+        if buf and buf:is_valid() then
             buf:set_option('undofile', false)
             buf:set_option('swapfile', false)
         end
@@ -118,7 +119,11 @@ function FileSafety:on_register(ctx)
         local buf = Buffer.get(evt.buf)
         local cursor_mark = buf:mark('"')
         if cursor_mark[1] > 0 and cursor_mark[1] <= buf:line_count() then
-            pcall(function() Window.current():set_cursor(Position(cursor_mark[1], math.max(1, cursor_mark[2] + 1))) end)
+            -- Use the window showing this buffer, not Window.current() (#1100).
+            -- BufReadPost may fire for a buffer in a non-current window (background open).
+            local wins = Window.for_buffer(evt.buf)
+            local win = (#wins > 0) and wins[1] or Window.current()
+            pcall(function() win:set_cursor(Position(cursor_mark[1], math.max(1, cursor_mark[2] + 1))) end)
         end
     end, { desc = 'Restore cursor position' })
 
@@ -145,11 +150,9 @@ function FileSafety:on_register(ctx)
         local path = buf:path()
         if not path then return end
 
-        -- Check first 512 bytes for null bytes (binary indicator)
-        local f = io.open(path, 'rb')
-        if not f then return end
-        local head = f:read(512)
-        f:close()
+        -- Check first 512 bytes for null bytes (binary indicator).
+        -- Use IDE.fs:read() instead of raw io.open() (#1094).
+        local head = IDE.fs:read(path, 512)
         if head and head:find('\0') then
             buf:set_option('modifiable', false)
             buf:set_option('readonly', true)
