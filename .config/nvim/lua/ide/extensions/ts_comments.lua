@@ -15,6 +15,9 @@ local TsComments = Class('TsComments', Extension)
 
 function TsComments:init()
     Extension.init(self, 'TsComments')
+    -- Saved originals for on_unregister() restoration (#1085)
+    self._orig_get_option = nil
+    self._orig_operator = nil
 
     self._node_overrides = {
         typescriptreact = {
@@ -84,8 +87,10 @@ function TsComments:on_register(ctx)
     local ext = self
 
     -- Monkey-patch vim.filetype.get_option for commentstring resolution.
+    -- Originals saved in self so on_unregister() can restore them (#1085).
     -- This is an inherent Neovim integration point — no IDE abstraction possible.
-    local orig_get_option = vim.filetype.get_option
+    self._orig_get_option = vim.filetype.get_option
+    local orig_get_option = self._orig_get_option
     vim.filetype.get_option = function(filetype, option)
         if option ~= 'commentstring' then
             return orig_get_option(filetype, option)
@@ -93,11 +98,13 @@ function TsComments:on_register(ctx)
 
         local ft = filetype
         if ft == 'comment' then
-            ft = Buffer.current():filetype()
+            local buf = Buffer.current()
+            if buf then ft = buf:filetype() end
         end
 
         if ext._node_overrides[ft] then
-            return Buffer.current():option('commentstring')
+            local buf = Buffer.current()
+            if buf then return buf:option('commentstring') end
         end
 
         if ext._ft_overrides[ft] then
@@ -117,8 +124,9 @@ function TsComments:on_register(ctx)
     end, { desc = 'Update commentstring for JSX context' })
 
     -- Monkey-patch the native comment operator for line-aware JSX resolution.
-    -- This is an inherent Neovim integration point — no IDE abstraction possible.
-    local orig_operator = comment_mod.operator
+    -- Original saved for restoration on unregister (#1085).
+    self._orig_operator = comment_mod.operator
+    local orig_operator = self._orig_operator
     comment_mod.operator = function(mode)
         if mode ~= nil then
             local lnum = IDE.marks:line("'[")
@@ -132,6 +140,18 @@ function TsComments:on_register(ctx)
     end
 
     ctx:notify('Native commenting with treesitter context')
+end
+
+function TsComments:on_unregister()
+    -- Restore monkey-patched globals to prevent ghost behavior after unregister (#1085).
+    if self._orig_get_option then
+        vim.filetype.get_option = self._orig_get_option
+        self._orig_get_option = nil
+    end
+    if self._orig_operator then
+        comment_mod.operator = self._orig_operator
+        self._orig_operator = nil
+    end
 end
 
 return TsComments

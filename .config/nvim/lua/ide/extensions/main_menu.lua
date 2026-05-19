@@ -174,12 +174,13 @@ function MainMenu:_build_edit_menu()
     local bar = self._menu_bar
     bar:add_item('Edit', MenuItem({
         text = 'Undo', icon = '󰕌', shortcut = 'Ctrl+Z',
-        action = function() Buffer.current():undo() end,
+        -- Use ctx_buf() not Buffer.current() — float dropdown makes current the scratch buf (#1122)
+        action = function() local b = ctx_buf(); if b then b:undo() end end,
         enabled = has_normal_buf,
     }))
     bar:add_item('Edit', MenuItem({
         text = 'Redo', icon = '󰑎', shortcut = 'Ctrl+Y',
-        action = function() Buffer.current():redo() end,
+        action = function() local b = ctx_buf(); if b then b:redo() end end,
         enabled = has_normal_buf,
     }))
     bar:add_separator('Edit')

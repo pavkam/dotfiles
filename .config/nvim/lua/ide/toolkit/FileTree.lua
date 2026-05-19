@@ -610,7 +610,7 @@ function FileTree:_rename()
         local old_path = node.path
         for buf in IDE.buffers:iter() do
             if buf:is_valid() and buf:path() == old_path then
-                pcall(vim.api.nvim_buf_set_name, buf:id(), new_path)
+                pcall(function() buf:set_name(new_path) end)
                 buf:set_option('modified', false)  -- rename is not a content change
             end
         end
@@ -711,7 +711,7 @@ function FileTree:_paste()
         -- Update open buffers pointing to the moved file — same fix as rename (#1020).
         for buf in IDE.buffers:iter() do
             if buf:is_valid() and buf:path() == src then
-                pcall(vim.api.nvim_buf_set_name, buf:id(), dest)
+                pcall(function() buf:set_name(dest) end)
                 buf:set_option('modified', false)
             end
         end

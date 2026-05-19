@@ -21,6 +21,7 @@ local GitSigns = Class('GitSigns', Extension)
 function GitSigns:init()
     Extension.init(self, 'GitSigns')
     self._ns = Buffer.create_namespace('ide_git_signs')
+    self._preview_ns = Buffer.create_namespace('ide_git_preview')  -- separate ns for preview (#1152)
     self._cache = {} ---@type table<integer, { hunks: GitHunk[], tick: integer }>
     self._debounce = nil
 end
@@ -83,7 +84,10 @@ function GitSigns:_update_buffer(bufnr)
     local path = buf:path()
     if not path then return end
 
-    local cwd = IDE.git:root()
+    -- Pass buffer's directory so root() finds the correct repo for that file (#1132).
+    -- Using process cwd (default) returns the wrong repo for files outside the cwd.
+    local buf_dir = IDE.fs:dirname(path)
+    local cwd = IDE.git:root(buf_dir)
     if not cwd then return end
 
     -- Async git diff — was synchronous (UI freeze on every keystroke) (#954).
@@ -251,6 +255,11 @@ function GitSigns:preview_hunk_inline()
         return
     end
 
+    local buf = Buffer.get(bufnr)
+    -- Clear previous preview extmarks BEFORE adding new ones (#1152).
+    -- Using the sign namespace (_ns) would erase diff signs; use dedicated preview ns.
+    buf:clear_extmarks(self._preview_ns)
+
     local removed = {}
     for _, line in ipairs(hunk.lines) do
         if line:sub(1, 1) == '-' then
@@ -259,9 +268,9 @@ function GitSigns:preview_hunk_inline()
     end
 
     if #removed > 0 then
-        local row = hunk.type == 'delete' and hunk.new_start - 1 or hunk.new_start - 1
+        local row = math.max(0, hunk.new_start - 1)
         pcall(function()
-            Buffer.get(bufnr):set_extmark(self._ns, math.max(0, row), 0, {
+            buf:set_extmark(self._preview_ns, row, 0, {
                 virt_lines = removed,
                 virt_lines_above = hunk.type ~= 'delete',
             })
