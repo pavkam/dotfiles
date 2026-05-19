@@ -1308,19 +1308,31 @@ function M.run()
     end)
 
     -- Scenario 3 (#588): Which-key popup on leader press
-    test('e2e: leader key shows which-key popup after timeout', function()
+    -- The popup must STAY OPEN for as long as the user needs — no auto-dismiss (#1058 regression)
+    test('e2e: leader key shows which-key popup and keeps it open for 3+ seconds', function()
         ensure_normal()
         vim.cmd('edit! ' .. vim.fs.joinpath(fixture_dir, 'sample.go'))
         wait(500)
         send_keys('Space')
-        local snap_wait = capture_after(1200)
-        save_snapshot('e2e_whichkey', snap_wait)
-        -- which-key popup should be visible (key hint panel with border)
-        assert_true(snap_wait:match('│') ~= nil or snap_wait:match('─') ~= nil, 'which-key popup should appear')
+        -- Popup should appear within 500ms
+        local snap_appear = capture_after(500)
+        save_snapshot('e2e_whichkey_appear', snap_appear)
+        assert_true(snap_appear:match('│') ~= nil or snap_appear:match('─') ~= nil or
+                    snap_appear:match('leader') ~= nil or snap_appear:match('SPC') ~= nil,
+            'which-key popup must appear after leader press')
+        -- CRITICAL: popup must STILL be visible at 3s (not auto-dismissed)
+        -- The old auto-dismiss timer closed it at timeoutlen+100ms (~1.1s-2.1s)
+        wait(3000)
+        local snap_3s = capture_after(200)
+        save_snapshot('e2e_whichkey_3s', snap_3s)
+        assert_true(snap_3s:match('│') ~= nil or snap_3s:match('─') ~= nil or
+                    snap_3s:match('leader') ~= nil or snap_3s:match('SPC') ~= nil,
+            'which-key popup MUST still be visible at 3 seconds — auto-dismiss is a bug')
+        -- Now dismiss explicitly with Escape
         send_keys('Escape')
         wait(300)
-        local snap_after = capture_after(200)
-        save_snapshot('e2e_whichkey_dismissed', snap_after)
+        local snap_dismissed = capture_after(200)
+        save_snapshot('e2e_whichkey_dismissed', snap_dismissed)
         ensure_normal()
     end)
 

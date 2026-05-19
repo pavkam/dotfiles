@@ -166,17 +166,19 @@ function KeyManager:enable_auto_hints()
 
     --- Show the which-key popup NON-BLOCKING — no getcharstr(), no event loop freeze.
     --- The popup is purely informational. All <leader>x keymaps still fire normally
-    --- through Vim's own key processing within timeoutlen. The popup auto-dismisses
-    --- via WinLeave when the user navigates away or presses a key.
+    --- through Vim's own key processing within timeoutlen.
+    ---
+    --- Dismissal happens via three paths (NO auto-timeout):
+    ---   1. Any <leader>x keymap fires → dismiss_hints() before action
+    ---   2. WinLeave autocmd fires → KeyHint's internal listener closes the float
+    ---   3. User presses Escape → returns to normal mode, next <leader> reopens
+    ---
+    --- The old auto-dismiss timer (timeoutlen + 100ms) was removed because it closed
+    --- the popup while the user was still reading it — defeating the purpose of which-key.
     ---@param mode string
     local function show_leader_hints(mode)
         km:show_hints('<leader>', mode)
         vim.cmd('redraw')
-        -- Auto-dismiss after timeoutlen if no key pressed (popup is advisory only)
-        local Timer = require 'ide.Timer'
-        Timer.delay(vim.o.timeoutlen + 100, function()
-            if km._hint:is_visible() then km:dismiss_hints() end
-        end)
     end
 
     -- F1 toggles key hints — display-only, no blocking
