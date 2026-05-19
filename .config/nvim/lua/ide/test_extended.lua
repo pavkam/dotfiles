@@ -10205,6 +10205,47 @@ function M.run()
     end)
 
     -- ═══════════════════════════════════════
+    -- MRU + diagnostic + orphan float tests
+    -- ═══════════════════════════════════════
+    suite('BufferList MRU skips special buffers (#1023)', function()
+        test('nofile buftype buffer does not enter MRU', function()
+            local special = vim.api.nvim_create_buf(true, true)
+            vim.bo[special].buftype = 'nofile'
+            vim.api.nvim_exec_autocmds('BufEnter', { buf = special, modeline = false })
+            local found = false
+            for _, id in ipairs(IDE.buffers._mru) do
+                if id == special then found = true end
+            end
+            pcall(vim.api.nvim_buf_delete, special, { force = true })
+            assert_false(found, 'nofile buffer must not enter MRU list')
+        end)
+    end)
+
+    suite('Window.close_orphaned_floats discriminates (#1034)', function()
+        test('float with content is NOT closed by close_orphaned_floats', function()
+            local buf = vim.api.nvim_create_buf(false, true)
+            vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'live picker content' })
+            local win = vim.api.nvim_open_win(buf, false, {
+                relative = 'editor', row = 1, col = 1, width = 20, height = 3,
+                style = 'minimal',
+            })
+            require('ide.Window').close_orphaned_floats()
+            local still_valid = vim.api.nvim_win_is_valid(win)
+            pcall(vim.api.nvim_win_close, win, true)
+            pcall(vim.api.nvim_buf_delete, buf, { force = true })
+            assert_true(still_valid, 'float with content must NOT be closed as orphan')
+        end)
+    end)
+
+    suite('LspManager: diagnostic priority (#1039)', function()
+        test('_configure_diagnostics method exists and runs without error', function()
+            assert_type(IDE.lsp._configure_diagnostics, 'function',
+                'LspManager must have _configure_diagnostics method')
+            assert_no_error(function() IDE.lsp:_configure_diagnostics() end)
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
     -- Git signs regression tests
     -- ═══════════════════════════════════════
     suite('GitSigns: per-buffer timers (#955 #956 #957 #961 #983)', function()

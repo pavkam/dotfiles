@@ -92,6 +92,28 @@ function LspManager:clients_for_buffer(bufnr)
     return vim.lsp.get_clients { bufnr = bufnr }
 end
 
+--- Configure global diagnostic display (#1039).
+--- LSP diagnostic sign priority must be above git signs (10) and mark signs (12).
+--- Using priority 20 ensures: marks(12) < git_signs(10)... wait, marks>git. Use 50.
+--- Priority order: git_signs=10, marks=12, diagnostics=50 (clearly distinct).
+function LspManager:_configure_diagnostics()
+    vim.diagnostic.config({
+        signs = {
+            priority = 50,  -- above git_signs(10) and mark_signs(12)
+            text = {
+                [vim.diagnostic.severity.ERROR] = '',
+                [vim.diagnostic.severity.WARN]  = '',
+                [vim.diagnostic.severity.INFO]  = '',
+                [vim.diagnostic.severity.HINT]  = '󰌵',
+            },
+        },
+        underline = true,
+        virtual_text = false,  -- IDE uses float on demand instead
+        update_in_insert = false,
+        float = { border = 'rounded', source = true },
+    })
+end
+
 --- Wire autocommands for LSP lifecycle events.
 function LspManager:_wire_events()
     vim.api.nvim_create_autocmd('LspAttach', {

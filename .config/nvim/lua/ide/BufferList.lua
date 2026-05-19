@@ -234,10 +234,18 @@ function BufferList:_wire_events()
         end,
     })
 
-    -- Track MRU (most-recently-used) order for buffer picker sorting (#821)
+    -- Track MRU (most-recently-used) order for buffer picker sorting (#821).
+    -- Skip special/scratch/unlisted buffers so panels and pickers don't pollute
+    -- the MRU list and push real files out of the 100-entry cap (#1023).
     vim.api.nvim_create_autocmd('BufEnter', {
         callback = function(args)
             local id = args.buf
+            -- Only track real file buffers
+            if not vim.api.nvim_buf_is_valid(id) then return end
+            if not vim.bo[id].buflisted then return end
+            if vim.bo[id].buftype ~= '' then return end  -- skip nofile, terminal, etc.
+            local name = vim.api.nvim_buf_get_name(id)
+            if name == '' then return end  -- skip unnamed scratch buffers
             -- Remove existing entry and prepend to front
             for i, v in ipairs(self._mru) do
                 if v == id then table.remove(self._mru, i); break end

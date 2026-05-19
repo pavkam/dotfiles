@@ -42,7 +42,9 @@ function ContextMenus:on_register(ctx)
             { text = 'Show Diagnostic', icon = '', action = function() buf:lsp():show_diagnostic() end, hl = 'DiagnosticWarn' },
             { text = 'Next Diagnostic', icon = '󰼧', action = function() buf:diagnostics():next() end },
             { text = 'Diagnostics Panel', icon = '', action = function()
-                IDE.toolkit.QuickFix({ title = ' Diagnostics' }):from_diagnostics(0):show()
+                -- Use buf:id() not 0 (#1042): 0 = current buffer at call time,
+                -- not necessarily the buffer the context menu was opened on.
+                IDE.toolkit.QuickFix({ title = ' Diagnostics' }):from_diagnostics(buf:id()):show()
             end },
         }}}
     end)

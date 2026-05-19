@@ -362,6 +362,7 @@ function IDE:_wire_events()
         self.windows:_wire_events()
     end
     if self.lsp then
+        self.lsp:_configure_diagnostics()  -- sign priority and display (#1039)
         self.lsp:_wire_events()
     end
     if self.theme then

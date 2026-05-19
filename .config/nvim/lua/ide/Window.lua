@@ -512,22 +512,31 @@ function Window.wincmd(direction)
     vim.cmd.wincmd(direction)
 end
 
---- Close all orphaned floating windows.
---- A floating window is considered orphaned if it has a relative config
---- and its buffer is not associated with a visible UI component.
---- Returns the number of closed windows.
+--- Close genuinely orphaned floating windows (#1034).
+--- Previously closed ALL floats — this destroyed active pickers, cmdline_popup,
+--- peek_definition floats, and other intentional IDE UI.
+--- Now only closes floats whose buffer is an EMPTY scratch buffer with no active
+--- window title (strong signal it's a leaked/abandoned float, not live UI).
 ---@return integer
 function Window.close_orphaned_floats()
     local closed = 0
     for _, id in ipairs(vim.api.nvim_list_wins()) do
-        if vim.api.nvim_win_is_valid(id) then
-            local config = vim.api.nvim_win_get_config(id)
-            if config.relative and config.relative ~= '' then
-                pcall(vim.api.nvim_win_close, id, true)
-                _cache[id] = nil
-                closed = closed + 1
-            end
+        if not vim.api.nvim_win_is_valid(id) then goto continue end
+        local config = vim.api.nvim_win_get_config(id)
+        if not (config.relative and config.relative ~= '') then goto continue end
+        -- Only close if: scratch buffer, empty content, and no title (not active IDE UI)
+        local buf = vim.api.nvim_win_get_buf(id)
+        local buftype = vim.bo[buf].buftype
+        local line_count = vim.api.nvim_buf_line_count(buf)
+        local has_title = config.title and #config.title > 0
+        local has_content = line_count > 1 or
+            (line_count == 1 and (vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or '') ~= '')
+        if buftype == 'nofile' and not has_content and not has_title then
+            pcall(vim.api.nvim_win_close, id, true)
+            _cache[id] = nil
+            closed = closed + 1
         end
+        ::continue::
     end
     return closed
 end
