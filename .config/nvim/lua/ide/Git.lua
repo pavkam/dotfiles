@@ -208,7 +208,8 @@ end
 --- Open a diff split for the given file path.
 ---@param path string
 function Git:diff_split(path)
-    vim.cmd('diffsplit ' .. vim.fn.fnameescape(path))
+    -- Use the table API to avoid manual fnameescape (#963).
+    vim.cmd.diffsplit(path)
 end
 
 --- Open lazygit in a floating terminal.

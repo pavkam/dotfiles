@@ -146,6 +146,11 @@ function LspManager:_wire_events()
                     })
                 elseif attempt < 50 then
                     Timer.delay(100, check_ready)
+                else
+                    -- Timed out after 5 seconds — emit debug notification so it's visible (#985).
+                    local c = vim.lsp.get_client_by_id(args.data.client_id)
+                    local name = c and c.name or tostring(args.data.client_id)
+                    IDE.ui:debug('IDELspReady timeout: ' .. name .. ' did not initialize in 5s')
                 end
             end
             Timer.delay(50, check_ready)
@@ -177,6 +182,13 @@ function LspManager:_wire_events()
                              name = client.name },
                     modeline = false,
                 })
+                -- Clear this client's diagnostics for the buffer when it detaches (#992).
+                -- Without this, ghost diagnostics persist if the client stops without the
+                -- buffer being deleted (e.g., :LspStop, server crash).
+                local ns = vim.lsp.diagnostic.get_namespace(args.data.client_id)
+                if ns and vim.api.nvim_buf_is_valid(args.buf) then
+                    pcall(vim.diagnostic.reset, ns, args.buf)
+                end
             end
         end,
     })
