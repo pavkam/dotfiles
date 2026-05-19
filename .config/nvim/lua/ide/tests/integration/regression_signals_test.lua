@@ -56,16 +56,21 @@ return function(ctx)
             ctx:assert_true(#received_modes >= 1,
                 'IDEKeymapsChanged must fire after map() call')
         end)
-        ctx:test('IDEMacroRecordingStarted signal data has non-empty register (#1049)', function()
-            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/KeyManager.lua'))
-            local has_schedule = false
-            local has_empty_guard = false
-            for _, line in ipairs(src) do
-                if line:match('vim%.schedule') and line:match('RecordingEnter') then has_schedule = true end
-                if line:match("reg ~= ''") or line:match('reg_recording') then has_empty_guard = true end
-            end
-            ctx:assert_true(has_schedule, 'RecordingEnter must use vim.schedule to defer reg_recording()')
-            ctx:assert_true(has_empty_guard, 'Must guard against empty register before firing signal')
+        ctx:test('IDEMacroRecordingStarted fires with register data when macro recording starts (#1049)', function()
+            local received_reg = nil
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDEMacroRecordingStarted',
+                callback = function(ev)
+                    received_reg = ev.data and ev.data.register
+                end,
+            })
+            vim.api.nvim_feedkeys('qb', 'x', false)
+            vim.wait(200, function() return received_reg ~= nil end)
+            vim.api.nvim_feedkeys('q', 'x', false)
+            vim.wait(100, function() return false end)
+            pcall(vim.api.nvim_del_autocmd, id)
+            ctx:assert_not_nil(received_reg, 'IDEMacroRecordingStarted must fire with register data')
+            ctx:assert_gt(#(received_reg or ''), 0, 'register must not be empty')
         end)
     end)
 

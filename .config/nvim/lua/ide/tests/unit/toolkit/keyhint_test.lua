@@ -97,16 +97,26 @@ return function(ctx)
                 'IDEKeymapsChanged must fire after map() call')
         end)
 
-        ctx:test('IDEMacroRecordingStarted signal data has non-empty register (#1049)', function()
-            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/KeyManager.lua'))
-            local has_schedule = false
-            local has_empty_guard = false
-            for _, line in ipairs(src) do
-                if line:match('vim%.schedule') and line:match('RecordingEnter') then has_schedule = true end
-                if line:match("reg ~= ''") or line:match('reg_recording') then has_empty_guard = true end
-            end
-            ctx:assert_true(has_schedule, 'RecordingEnter must use vim.schedule to defer reg_recording()')
-            ctx:assert_true(has_empty_guard, 'Must guard against empty register before firing signal')
+        ctx:test('IDEMacroRecordingStarted fires when a macro is recorded (#1049)', function()
+            -- Behavioral: actually start/stop recording and check the signal fires
+            local received_reg = nil
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDEMacroRecordingStarted',
+                callback = function(ev)
+                    received_reg = ev.data and ev.data.register
+                end,
+            })
+            -- Start recording into register 'a'
+            vim.api.nvim_feedkeys('qa', 'x', false)
+            vim.wait(200, function() return received_reg ~= nil end)
+            -- Stop recording
+            vim.api.nvim_feedkeys('q', 'x', false)
+            vim.wait(100, function() return false end)
+            pcall(vim.api.nvim_del_autocmd, id)
+            -- The signal must have fired with a non-empty register name
+            ctx:assert_not_nil(received_reg, 'IDEMacroRecordingStarted must fire with data.register')
+            ctx:assert_type(received_reg, 'string', 'register must be a string')
+            ctx:assert_gt(#received_reg, 0, 'register must not be empty string')
         end)
     end)
 end
