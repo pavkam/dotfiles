@@ -21,15 +21,12 @@ end
 --- Get the diff summary (added/changed/removed line counts).
 ---@return { added: integer, changed: integer, removed: integer }
 function BufferGit:diff_summary()
-    local Buffer = require 'ide.Buffer'
-    if not Buffer.is_valid(self._bufnr) then
-        return { added = 0, changed = 0, removed = 0 }
-    end
-    local buf = Buffer.get(self._bufnr)
-    if not buf then return { added = 0, changed = 0, removed = 0 } end
-    local dict = buf:var('gitsigns_status_dict')
-    if dict then
-        return { added = dict.added or 0, changed = dict.changed or 0, removed = dict.removed or 0 }
+    -- Delegate to GitSigns:diff_counts() instead of reading the vim.b variable directly (#1136).
+    -- Reading gitsigns_status_dict from vim.b coupled BufferGit (core) to GitSigns (extension)
+    -- via a shared global — any code could overwrite it, and the signal/reactive layer was bypassed.
+    local ext = IDE and IDE:extension('GitSigns')
+    if ext and ext.diff_counts then
+        return ext:diff_counts(self._bufnr)
     end
     return { added = 0, changed = 0, removed = 0 }
 end

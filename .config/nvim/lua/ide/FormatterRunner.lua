@@ -147,8 +147,12 @@ function FormatterRunner:_run_chain_sync(buffer, chain, content, original_lines,
         })
 
         if result.code ~= 0 then
-            -- Formatter failed, skip it but continue with current content
-            -- (don't abort the whole chain)
+            -- Formatter failed: log warning so users know formatting was skipped (#1155).
+            local stderr = result.stderr and result.stderr:gsub('%s+$', '') or ''
+            local msg = string.format('Formatter %s failed (exit %d)%s',
+                tostring(cmd), result.code,
+                stderr ~= '' and (': ' .. stderr:sub(1, 120)) or '')
+            IDE.ui:warn(msg)
             goto continue
         end
 
@@ -216,6 +220,13 @@ function FormatterRunner:_run_chain_async(buffer, chain, content, original_lines
         local next_content = content
         if result.code == 0 and spec.stdin and result.stdout ~= '' then
             next_content = result.stdout
+        elseif result.code ~= 0 then
+            -- Warn on formatter failure (async path mirrors sync path fix #1155)
+            local stderr = result.stderr and result.stderr:gsub('%s+$', '') or ''
+            local msg = string.format('Formatter %s failed (exit %d)%s',
+                tostring(cmd), result.code,
+                stderr ~= '' and (': ' .. stderr:sub(1, 120)) or '')
+            IDE.ui:warn(msg)
         end
 
         self:_run_chain_async(buffer, chain, next_content, original_lines, index + 1, opts, callback, gen)

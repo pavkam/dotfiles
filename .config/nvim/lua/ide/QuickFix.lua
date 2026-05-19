@@ -20,6 +20,9 @@ function QuickFix:set(items, opts)
         title = opts.title or 'QuickFix',
         items = items,
     })
+    -- Emit IDEQuickFixChanged so reactive consumers can update (#1130)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEQuickFixChanged', modeline = false })
 end
 
 --- Add items to the quickfix list.
@@ -31,6 +34,8 @@ end
 --- Clear the quickfix list.
 function QuickFix:clear()
     vim.fn.setqflist({}, 'r')
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEQuickFixChanged', modeline = false })
 end
 
 --- Open the quickfix window.
