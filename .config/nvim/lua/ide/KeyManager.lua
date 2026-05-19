@@ -17,14 +17,22 @@ function KeyManager:init()
     Highlight('IDEKeyHintDesc'):fg('#c0caf5'):as_default():define()
     Highlight('IDEKeyHintIcon'):fg('#bb9af7'):as_default():define()
 
-    -- Emit IDE signals for macro recording state changes (#851, #853)
+    -- Emit IDE signals for macro recording state changes (#851, #853, #1049).
+    -- Deferred: reg_recording() may return '' immediately at RecordingEnter before
+    -- Neovim finishes setting up the recording buffer. vim.schedule ensures it's read
+    -- AFTER the autocmd processing completes and the register is populated.
     vim.api.nvim_create_autocmd('RecordingEnter', {
         callback = function()
-            pcall(vim.api.nvim_exec_autocmds, 'User', {
-                pattern = 'IDEMacroRecordingStarted',
-                data = { register = vim.fn.reg_recording() },
-                modeline = false,
-            })
+            vim.schedule(function()
+                local reg = vim.fn.reg_recording()
+                if reg ~= '' then
+                    pcall(vim.api.nvim_exec_autocmds, 'User', {
+                        pattern = 'IDEMacroRecordingStarted',
+                        data = { register = reg },
+                        modeline = false,
+                    })
+                end
+            end)
         end,
     })
     vim.api.nvim_create_autocmd('RecordingLeave', {
@@ -72,17 +80,20 @@ function KeyManager:map(mode, lhs, rhs, opts)
         mode = mode, lhs = lhs, rhs = rhs, opts = opts
     })
 
-    -- Batch IDEKeymapsChanged — debounce to fire at most once per event-loop tick (#908).
-    -- Without this, startup registration of hundreds of keymaps fires hundreds of autocmds.
+    -- Batch IDEKeymapsChanged — debounce to fire once per event-loop tick (#908, #1048).
+    -- Race fix: capture dirty set BEFORE clearing and BEFORE firing autocmds.
+    -- Any map() calls from within IDEKeymapsChanged subscribers will add to the
+    -- NEW _dirty_modes table and get flushed in the NEXT scheduled tick.
     for _, m in ipairs(modes) do
         self._dirty_modes[m] = true
     end
     if not self._flush_pending then
         self._flush_pending = true
         vim.schedule(function()
-            self._flush_pending = false
+            -- Atomically swap: capture current dirty set, give map() a fresh table
             local dirty = self._dirty_modes
             self._dirty_modes = {}
+            self._flush_pending = false  -- after swap so new entries get their own flush
             for m in pairs(dirty) do
                 pcall(vim.api.nvim_exec_autocmds, 'User',
                     { pattern = 'IDEKeymapsChanged', data = { mode = m }, modeline = false })

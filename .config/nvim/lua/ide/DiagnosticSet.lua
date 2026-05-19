@@ -53,8 +53,11 @@ function DiagnosticSet:prev(severity)
     vim.diagnostic.jump { count = -1, severity = severity, bufnr = self._bufnr }
 end
 
---- Clear all diagnostics for this buffer (#856).
---- No namespace parameter — callers must not know about internal vim.diagnostic namespaces.
+--- Clear all diagnostics for this buffer (#856, #1036).
+--- IMPORTANT: reset(nil, bufnr) clears ALL diagnostic namespaces including LSP-owned ones.
+--- This is intentionally a "nuclear" clear for use only when completely resetting a buffer
+--- (e.g., buffer close, session restore). For clearing only linter diagnostics, use
+--- LinterRunner:clear(bufnr) which targets specific linter namespaces only.
 function DiagnosticSet:clear()
     vim.diagnostic.reset(nil, self._bufnr)
 end

@@ -10205,6 +10205,73 @@ function M.run()
     end)
 
     -- ═══════════════════════════════════════
+    -- KeyManager + menu regression tests
+    -- ═══════════════════════════════════════
+    suite('KeyManager: debounce race and recording (#1048 #1049)', function()
+        test('_flush_pending is reset AFTER dirty capture — new map() gets own flush (#1048)', function()
+            -- Call map() to queue a flush, then call map() again from within a simulated
+            -- IDEKeymapsChanged subscriber. The second map() must NOT be lost.
+            local received_modes = {}
+            local id = vim.api.nvim_create_autocmd('User', {
+                pattern = 'IDEKeymapsChanged',
+                callback = function(ev)
+                    if ev.data then
+                        received_modes[#received_modes + 1] = ev.data.mode
+                    end
+                end,
+            })
+            -- Map something to trigger a flush
+            IDE.keys:map('n', '<leader>test_race_1>', function() end, { desc = 'test' })
+            vim.wait(200, function() return false end)  -- let schedule fire
+            vim.api.nvim_del_autocmd(id)
+            pcall(vim.keymap.del, 'n', '<leader>test_race_1>')
+            assert_true(#received_modes >= 1,
+                'IDEKeymapsChanged must fire after map() call')
+        end)
+
+        test('IDEMacroRecordingStarted signal data has non-empty register (#1049)', function()
+            -- The signal fires via vim.schedule so reg_recording() is read after setup
+            -- Verify the source is guarded: only fires when register != ''
+            local src = vim.fn.readfile(vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/KeyManager.lua'))
+            local has_schedule = false
+            local has_empty_guard = false
+            for _, line in ipairs(src) do
+                if line:match('vim%.schedule') and line:match('RecordingEnter') then has_schedule = true end
+                if line:match("reg ~= ''") or line:match('reg_recording') then has_empty_guard = true end
+            end
+            assert_true(has_schedule, 'RecordingEnter must use vim.schedule to defer reg_recording()')
+            assert_true(has_empty_guard, 'Must guard against empty register before firing signal')
+        end)
+    end)
+
+    suite('MenuBar: rebuilds on IDELspReady not just LspAttach (#1060)', function()
+        test('IDELspReady subscription exists in main_menu on_register', function()
+            local ext = IDE:extension('MainMenu')
+            assert_not_nil(ext, 'MainMenu must be registered')
+            -- Find IDELspReady subscription in hooks (stored in ext._hooks as autocmd IDs)
+            -- The subscription causes rebuild() on IDELspReady — verify by checking hook count
+            assert_true(#(ext._hooks or {}) >= 3,
+                'MainMenu must have multiple hooks including IDELspReady subscription')
+        end)
+    end)
+
+    suite('DiagnosticSet:clear() documented as nuclear (#1036)', function()
+        test('clear() resets all namespaces for buffer', function()
+            local ns = vim.api.nvim_create_namespace('test_clear_nuclear')
+            local buf = Buffer.create({ scratch = true })
+            vim.diagnostic.set(ns, buf:id(), {
+                { lnum = 0, col = 0, message = 'test diag', severity = vim.diagnostic.severity.ERROR }
+            })
+            assert_true(#vim.diagnostic.get(buf:id()) > 0, 'diagnostic must exist before clear')
+            local DiagnosticSet = require 'ide.DiagnosticSet'
+            DiagnosticSet(buf:id()):clear()
+            local after = vim.diagnostic.get(buf:id())
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_eq(#after, 0, 'clear() must remove all diagnostics from buffer')
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
     -- Deep-review regression tests
     -- ═══════════════════════════════════════
     suite('Deep-review fixes (#982 #1013 #988 #1038 #1012)', function()

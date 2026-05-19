@@ -824,9 +824,13 @@ function MainMenu:on_register(ctx)
             { pattern = 'IDEMenuChanged', modeline = false })
     end)
 
+    -- LspAttach fires pre-initialization — capabilities not yet negotiated (#1060).
+    -- Also subscribe to IDELspReady (client fully initialized) so LSP-gated menu items
+    -- correctly reflect actual capabilities, not just "client is starting".
     ctx:hook({ 'BufEnter', 'LspAttach', 'LspDetach' }, function()
         rebuild()
-    end, { desc = 'MainMenu: rebuild context menus' })
+    end, { desc = 'MainMenu: rebuild context menus on buffer/LSP events' })
+    ctx:on('IDELspReady', function() rebuild() end)
 
     -- IDEMenu command for programmatic access
     ctx:command('IDEMenu', function(opts)
