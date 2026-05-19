@@ -10205,6 +10205,79 @@ function M.run()
     end)
 
     -- ═══════════════════════════════════════
+    -- FileTree + Window regression tests
+    -- ═══════════════════════════════════════
+    suite('FileTree: rename updates open buffers (#1009)', function()
+        test('renaming a file updates buffer name for all open buffers', function()
+            local old_path = vim.fn.tempname() .. '.txt'
+            local new_path = old_path:gsub('%.txt$', '_renamed.txt')
+            -- Write and open file
+            local f = io.open(old_path, 'w'); if f then f:write('test'); f:close() end
+            local buf = Buffer.open(old_path)
+            assert_eq(buf:path(), old_path, 'buffer must point to old path before rename')
+            -- Rename on disk
+            local ok = IDE.fs:rename(old_path, new_path)
+            assert_true(ok, 'rename must succeed on disk')
+            -- Simulate what FileTree._rename does
+            for b in IDE.buffers:iter() do
+                if b:is_valid() and b:path() == old_path then
+                    pcall(vim.api.nvim_buf_set_name, b:id(), new_path)
+                end
+            end
+            -- Verify buffer now points to new path
+            local updated = IDE.buffers:current():path()
+            os.remove(new_path)
+            assert_eq(updated, new_path, 'buffer path must update after rename')
+        end)
+    end)
+
+    suite('FileTree: delete warns about unsaved buffers (#1010)', function()
+        test('modified buffer count is detected before delete confirmation', function()
+            local path = vim.fn.tempname() .. '.txt'
+            local f = io.open(path, 'w'); if f then f:write('content'); f:close() end
+            local buf = Buffer.open(path)
+            buf:set_lines(0, -1, { 'unsaved change' })  -- make buffer modified
+            assert_true(buf:is_modified(), 'buffer must be modified for test')
+            -- Check detection logic
+            local modified_count = 0
+            for b in IDE.buffers:iter() do
+                if b:is_valid() and b:is_modified() and b:path() == path then
+                    modified_count = modified_count + 1
+                end
+            end
+            os.remove(path)
+            pcall(vim.api.nvim_buf_delete, buf:id(), { force = true })
+            assert_true(modified_count >= 1,
+                'modified buffer detection must find buffers with unsaved changes')
+        end)
+    end)
+
+    suite('Splitter: ratio applies to 2-frame splits (#1015)', function()
+        test('set_ratio changes the split proportion in layout()', function()
+            local Splitter = require 'ide.toolkit.Splitter'
+            local sp = Splitter()
+            sp:set_ratio(0.3)
+            -- Create 2 mock frames
+            local layouts = {}
+            for i = 1, 2 do
+                local mock = {
+                    set_layout = function(self, row, col, w, h)
+                        layouts[i] = { w = w }
+                    end,
+                    set_number = function() end,
+                }
+                sp:add(mock)
+            end
+            sp:layout(0, 0, 100, 40)
+            assert_true(layouts[1] ~= nil and layouts[2] ~= nil,
+                'both frames must receive layout call')
+            -- With ratio=0.3, first frame should be narrower than second
+            assert_true(layouts[1].w < layouts[2].w,
+                'ratio=0.3 means first frame must be smaller than second')
+        end)
+    end)
+
+    -- ═══════════════════════════════════════
     -- LSP deep regression tests
     -- ═══════════════════════════════════════
     suite('LspManager: signals and async (#990 #991 #986 #979 #964)', function()

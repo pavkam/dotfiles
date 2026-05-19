@@ -536,19 +536,25 @@ end
 
 --- Close the framed window.
 function FramedWindow:close()
-    -- Emit 'close' BEFORE closing windows so listeners can query valid state (#814)
-    self:emit('close')
+    -- Two-phase close (#1011, #814): emit 'closing' before (listeners can read state),
+    -- then close windows, then emit 'close' to confirm completion.
+    -- This prevents the state where 'close' fired but the window is still open.
+    if not (self._win_id and vim.api.nvim_win_is_valid(self._win_id)) then
+        return  -- already closed
+    end
+    self:emit('closing')   -- listeners can still query window state here
     if self._shadow then self._shadow:close(); self._shadow = nil end
     if self._sb_win and vim.api.nvim_win_is_valid(self._sb_win) then
-        vim.api.nvim_win_close(self._sb_win, true)
+        pcall(vim.api.nvim_win_close, self._sb_win, true)
     end
     self._sb_win = nil
     self._sb_buf = nil
     if self._win_id and vim.api.nvim_win_is_valid(self._win_id) then
-        vim.api.nvim_win_close(self._win_id, true)
+        pcall(vim.api.nvim_win_close, self._win_id, true)
     end
     self._win_id = nil
     self._drag_state = nil
+    self:emit('close')     -- window IS now closed; state is committed
     self:clear()
 end
 

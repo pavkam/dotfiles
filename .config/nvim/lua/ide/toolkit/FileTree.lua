@@ -509,10 +509,13 @@ function FileTree:_create()
             IDE.fs:mkdir(path:sub(1, -2))
             IDE.ui:info('Created directory: ' .. name)
         else
-            -- Create file and open it in the editor (#837)
+            -- Create file, open in editor, and dismiss tree (#837, #1016)
+            -- Without hiding, tree and newly-opened file coexist (dual-state confusion)
             IDE.fs:write(path, '')
             IDE.ui:info('Created file: ' .. name)
             require('ide.Buffer').open(path)
+            ft:hide()  -- dismiss tree so editor takes focus
+            return      -- tree is closed; no need to refresh it
         end
 
         -- Expand parent so the new entry is visible
@@ -531,7 +534,23 @@ function FileTree:_delete()
     local label = node.is_dir and ('directory "' .. name .. '"') or ('"' .. name .. '"')
     local ft = self
 
-    IDE.ui:confirm('Delete ' .. label .. '?', function(yes)
+    -- Check for open buffers with unsaved changes before confirming (#1010)
+    local modified_bufs = {}
+    for buf in IDE.buffers:iter() do
+        if buf:is_valid() and buf:is_modified() then
+            local bp = buf:path()
+            if bp and (bp == node.path or bp:sub(1, #node.path + 1) == node.path .. '/') then
+                modified_bufs[#modified_bufs + 1] = buf
+            end
+        end
+    end
+    local confirm_msg = 'Delete ' .. label .. '?'
+    if #modified_bufs > 0 then
+        confirm_msg = 'Delete ' .. label .. '?\nWARNING: ' .. #modified_bufs ..
+            ' open buffer(s) have unsaved changes and will lose them.'
+    end
+
+    IDE.ui:confirm(confirm_msg, function(yes)
         if not yes then return end
 
         local ok, err
@@ -586,9 +605,19 @@ function FileTree:_rename()
             ft._clipboard.path = new_path
         end
 
+        -- Update any open buffers pointing to the old path (#1009)
+        -- Without this, open buffers retain the old filename — dangling reference
+        local old_path = node.path
+        for buf in IDE.buffers:iter() do
+            if buf:is_valid() and buf:path() == old_path then
+                pcall(vim.api.nvim_buf_set_name, buf:id(), new_path)
+                buf:set_option('modified', false)  -- rename is not a content change
+            end
+        end
+
         -- Notify LSP about the rename
         if IDE.lsp then
-            IDE.lsp:notify_file_renamed(node.path, new_path)
+            IDE.lsp:notify_file_renamed(old_path, new_path)
         end
 
         IDE.ui:info(old_name .. ' -> ' .. new_name)

@@ -62,24 +62,38 @@ function Splitter:layout(row, col, width, height)
 
     local n = #self._frames
     if self._direction == 'vertical' then
-        -- Distribute width evenly across all frames (#810: was only handling 2)
-        -- Each frame has a 2-col border; total available = width - 2*(n-1) guard cols
-        local frame_w = math.floor((width - 2 * (n - 1)) / n)
-        local offset = col
-        for i, frame in ipairs(self._frames) do
-            -- Last frame gets remainder to fill exactly
-            local fw = (i == n) and (col + width - offset - 2) or frame_w
-            frame:set_layout(row, offset, fw, height)
-            offset = offset + fw + 2
+        if n == 2 then
+            -- For 2-frame splits, honour _ratio so resize keymaps take effect (#1015)
+            local usable = width - 2  -- account for 2 border cols between frames
+            local left_w = math.max(4, math.floor(usable * self._ratio))
+            local right_w = math.max(4, usable - left_w)
+            self._frames[1]:set_layout(row, col, left_w, height)
+            self._frames[2]:set_layout(row, col + left_w + 2, right_w, height)
+        else
+            -- N>2: distribute evenly (#810)
+            local frame_w = math.floor((width - 2 * (n - 1)) / n)
+            local offset = col
+            for i, frame in ipairs(self._frames) do
+                local fw = (i == n) and (col + width - offset - 2) or frame_w
+                frame:set_layout(row, offset, fw, height)
+                offset = offset + fw + 2
+            end
         end
     else
-        -- Distribute height evenly across all frames
-        local frame_h = math.floor((height - 2 * (n - 1)) / n)
-        local offset = row
-        for i, frame in ipairs(self._frames) do
-            local fh = (i == n) and (row + height - offset - 2) or frame_h
-            frame:set_layout(offset, col, width, fh)
-            offset = offset + fh + 2
+        if n == 2 then
+            local usable = height - 2
+            local top_h = math.max(4, math.floor(usable * self._ratio))
+            local bot_h = math.max(4, usable - top_h)
+            self._frames[1]:set_layout(row, col, width, top_h)
+            self._frames[2]:set_layout(row + top_h + 2, col, width, bot_h)
+        else
+            local frame_h = math.floor((height - 2 * (n - 1)) / n)
+            local offset = row
+            for i, frame in ipairs(self._frames) do
+                local fh = (i == n) and (row + height - offset - 2) or frame_h
+                frame:set_layout(offset, col, width, fh)
+                offset = offset + fh + 2
+            end
         end
     end
 end
