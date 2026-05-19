@@ -372,8 +372,10 @@ function Statusline:on_register(ctx)
     ctx:on('IDEThemeChanged', function() refresh() end)
     ctx:on('IDEMenuChanged', function() IDE.ui:redraw_tabline() end)
 
-    -- LSP progress tracking
-    ctx:hook('LspProgress', function(ev)
+    -- LSP progress tracking via IDE signal (#931).
+    -- Raw LspProgress bypassed the extension lifecycle; IDELspProgress carries
+    -- the same data (forwarded by LspManager) but respects the managed hook system.
+    ctx:on('IDELspProgress', function(ev)
         local data = ev.data
         if not data or not data.params then return end
         local token = data.params.token

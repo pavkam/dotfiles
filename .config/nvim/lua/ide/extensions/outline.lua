@@ -235,15 +235,14 @@ function Outline:show()
             local s = state()
             local sym = symbols[s.selected or 1]
             if sym and sym.lnum > 0 then
+                -- Capture source_buf before hide() — synchronous jump, no Timer.defer (#925).
+                -- hide() restores focus to the editor; Window.current() is correct immediately after.
+                if not source_buf:is_valid() then return end
                 self:hide()
-                Timer.defer(function()
-                    if source_buf:is_valid() then
-                        local win = Window.current()
-                        win:set_buffer(source_buf)
-                        win:set_cursor(Position(sym.lnum, sym.col or 1))
-                        win:center_cursor()
-                    end
-                end)
+                local win = Window.current()
+                win:set_buffer(source_buf)
+                win:set_cursor(Position(sym.lnum, sym.col or 1))
+                win:center_cursor()
             end
         end)
     end

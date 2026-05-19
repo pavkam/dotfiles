@@ -107,23 +107,32 @@ function Folding:on_register(ctx)
     ctx:hook('FileType', function(evt)
         if not Buffer.is_valid(evt.buf) or Buffer.get(evt.buf):option('buftype') ~= '' then return end
 
-        local win = Window.current()
+        -- Use the window that actually shows this buffer, not Window.current() which
+        -- may be a different window if FileType fires in a background buffer (#922).
         local ft = vim.bo[evt.buf].filetype
+        local wins_for_buf = Window.for_buffer(evt.buf)
+        if #wins_for_buf == 0 then return end
 
-        -- Only use treesitter foldexpr when a parser exists for this filetype (#722)
-        -- Setting treesitter foldexpr for .txt or binary files causes silent failures
-        if ft and ft ~= '' and IDE.treesitter:has_parser(ft, evt.buf) then
-            win:set_option('foldmethod', 'expr')
-            win:set_option('foldexpr', 'v:lua.vim.treesitter.foldexpr()')
-        else
-            -- Fall back to indent-based folding for files without a treesitter parser
-            win:set_option('foldmethod', 'indent')
-            win:set_option('foldexpr', '')
+        for _, win in ipairs(wins_for_buf) do
+            if not win:is_valid() or win:is_floating() then goto continue_win end
+
+            -- Only use treesitter foldexpr when a parser exists for this filetype (#722)
+            -- Setting treesitter foldexpr for .txt or binary files causes silent failures
+            if ft and ft ~= '' and IDE.treesitter:has_parser(ft, evt.buf) then
+                win:set_option('foldmethod', 'expr')
+                win:set_option('foldexpr', 'v:lua.vim.treesitter.foldexpr()')
+            else
+                -- Fall back to indent-based folding for files without a treesitter parser
+                win:set_option('foldmethod', 'indent')
+                win:set_option('foldexpr', '')
+            end
+            win:set_option('foldtext', 'v:lua.require("ide.extensions.folding").foldtext()')
+            win:set_option('foldlevel', 99)
+            win:set_option('foldenable', true)
+            win:set_option('foldcolumn', '1')
+
+            ::continue_win::
         end
-        win:set_option('foldtext', 'v:lua.require("ide.extensions.folding").foldtext()')
-        win:set_option('foldlevel', 99)
-        win:set_option('foldenable', true)
-        win:set_option('foldcolumn', '1')
     end, { desc = 'Set folding options' })
 
     ctx:action('editor.foldOpenAll', 'Open all folds', function() ext:open_all() end)
