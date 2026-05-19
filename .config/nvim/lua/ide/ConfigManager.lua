@@ -259,6 +259,13 @@ function ConfigManager:import(data)
         if t and type(value) == 'boolean' then
             t.value = value
             if t.on_toggle then pcall(t.on_toggle, value) end
+            -- Fire IDEToggleChanged so reactive subscribers see the restored state (#938).
+            -- ConfigManager.toggle() fires this; import() was the only path that didn't.
+            pcall(vim.api.nvim_exec_autocmds, 'User', {
+                pattern = 'IDEToggleChanged',
+                data = { name = name, value = value },
+                modeline = false,
+            })
         end
     end
 end

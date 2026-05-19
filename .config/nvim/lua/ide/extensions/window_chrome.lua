@@ -145,7 +145,21 @@ function WindowChrome:_ensure_frame_impl()
         and (buf:filetype() == 'ide-terminal' or buf:var('ide_terminal'))
     if self._frame and self._frame:is_valid() and cur_win_id == host_win_id and not skip then
         local target_frame = (self._splitter and self._splitter:active_frame()) or self._frame
-        target_frame:set_buffer(cur_buf_id)
+        -- Guard: if the buffer is already in another frame, don't redirect — it would
+        -- steal the buffer from its current frame (#1032).
+        local buf_already_in_frame = false
+        if self._splitter then
+            for i = 1, self._splitter:count() do
+                local sf = self._splitter._frames[i]
+                if sf and sf:is_valid() and sf:buffer_id() == cur_buf_id then
+                    buf_already_in_frame = true
+                    break
+                end
+            end
+        end
+        if not buf_already_in_frame then
+            target_frame:set_buffer(cur_buf_id)
+        end
         local target_win = Window.get(target_frame:window_id())
         if target_win then target_win:focus() end
         -- Reset host to blank

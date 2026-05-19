@@ -708,6 +708,13 @@ function FileTree:_paste()
             IDE.ui:error('Move failed: ' .. (err or 'unknown error'))
             return
         end
+        -- Update open buffers pointing to the moved file — same fix as rename (#1020).
+        for buf in IDE.buffers:iter() do
+            if buf:is_valid() and buf:path() == src then
+                pcall(vim.api.nvim_buf_set_name, buf:id(), dest)
+                buf:set_option('modified', false)
+            end
+        end
         if IDE.lsp then
             IDE.lsp:notify_file_renamed(src, dest)
         end
