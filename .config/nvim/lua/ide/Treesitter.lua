@@ -161,12 +161,14 @@ function Treesitter:ensure_started(bufnr)
     local ft = vim.bo[bufnr].filetype
     if not ft or ft == '' then return end
     pcall(vim.treesitter.start, bufnr)
-    -- Retry after a short delay — parser may be lazy-loaded and not ready yet
+    -- Retry after a short delay — parser may be lazy-loaded and not ready yet.
+    -- Emit IDETreesitterReady after retry so reactive consumers know parsing is available (#1084).
     local Timer = require 'ide.Timer'
     Timer.delay(50, function()
-        if vim.api.nvim_buf_is_valid(bufnr) then
-            pcall(vim.treesitter.start, bufnr)
-        end
+        if not vim.api.nvim_buf_is_valid(bufnr) then return end
+        pcall(vim.treesitter.start, bufnr)
+        pcall(vim.api.nvim_exec_autocmds, 'User',
+            { pattern = 'IDETreesitterReady', data = { buf = bufnr, ft = ft }, modeline = false })
     end)
 end
 

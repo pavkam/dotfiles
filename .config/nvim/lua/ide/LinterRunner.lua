@@ -146,8 +146,16 @@ function LinterRunner:lint(buffer, callback)
             -- Stale generation: clear() was called after this run started — discard (#967)
             if (self._generation[bufnr] or 0) ~= gen then return end
 
-            -- Parse output if exit code is acceptable
-            if result.code == 0 or spec.ignore_exitcode then
+            -- Parse output if exit code is acceptable.
+            -- ESLint pattern (#1162): exit code 1 means "lint errors found" (has stdout),
+            -- while exit code 2+ means "tool error" (stderr, no useful stdout).
+            -- spec.ignore_exitcode covers the ESLint case; otherwise use heuristic:
+            -- non-zero with stdout = probably lint results, non-zero with only stderr = tool error.
+            local has_output = result.stdout and result.stdout ~= ''
+            local should_parse = result.code == 0
+                or spec.ignore_exitcode
+                or (result.code == 1 and has_output)  -- ESLint: code 1 + output = lint results
+            if should_parse then
                 local diagnostics = {}
                 if spec.parse_fn then
                     local ok, parsed = pcall(spec.parse_fn, result.stdout, bufnr)
@@ -157,8 +165,13 @@ function LinterRunner:lint(buffer, callback)
                 end
                 vim.diagnostic.set(ns, bufnr, diagnostics)
             elseif result.code ~= 0 then
-                -- Non-zero exit without ignore: clear diagnostics for this linter
+                -- Tool error (no output) — clear diagnostics and warn
                 vim.diagnostic.set(ns, bufnr, {})
+                local stderr = result.stderr and result.stderr:gsub('%s+$', '') or ''
+                if stderr ~= '' then
+                    IDE.ui:debug(string.format('Linter %s exited %d: %s',
+                        tostring(spec.cmd), result.code, stderr:sub(1, 120)))
+                end
             end
 
             pending = pending - 1

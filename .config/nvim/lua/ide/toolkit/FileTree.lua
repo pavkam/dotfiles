@@ -35,11 +35,17 @@ local function scan_dir(dir, show_hidden)
             if show_hidden or name:sub(1, 1) ~= '.' then
                 local path = dir .. '/' .. name
                 local is_dir = typ == 'directory'
-                if not is_dir and typ == 'link' then
+                local is_link = typ == 'link'
+                if is_link then
+                    -- fs_stat follows the link (target type) — correct for dir detection.
+                    -- Broken symlinks: fs_stat returns nil, so is_dir stays false (#1086).
+                    -- We also track is_link so the icon layer can show a symlink icon.
                     local stat = vim.uv.fs_stat(path)
-                    is_dir = stat and stat.type == 'directory'
+                    is_dir = stat and stat.type == 'directory' or false
                 end
-                entries[#entries + 1] = { name = name, path = path, is_dir = is_dir }
+                entries[#entries + 1] = {
+                    name = name, path = path, is_dir = is_dir, is_link = is_link,
+                }
             end
         end
     end
