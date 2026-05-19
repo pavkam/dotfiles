@@ -150,7 +150,7 @@ function WindowChrome:_ensure_frame_impl()
         local buf_already_in_frame = false
         if self._splitter then
             for i = 1, self._splitter:count() do
-                local sf = self._splitter._frames[i]
+                local sf = self._splitter:frames()[i]
                 if sf and sf:is_valid() and sf:buffer_id() == cur_buf_id then
                     buf_already_in_frame = true
                     break
@@ -174,7 +174,7 @@ function WindowChrome:_ensure_frame_impl()
         local managed_frame = nil
         if self._splitter then
             for i = 1, self._splitter:count() do
-                local sf = self._splitter._frames[i]
+                local sf = self._splitter:frames()[i]
                 if sf and sf:is_valid() and sf:window_id() == cur_win_id then
                     managed_frame = sf
                     break
@@ -258,12 +258,12 @@ end
 function WindowChrome:close_current()
     -- In split mode, close the active frame and unsplit if only one remains
     if self._splitter and self._splitter:count() > 1 then
-        local active_idx = self._splitter._active
+        local active_idx = self._splitter:active_index()
         self._splitter:close_frame(active_idx)
 
         if self._splitter:count() == 1 then
             -- Unsplit: promote remaining frame to full size
-            local remaining = self._splitter._frames[1]
+            local remaining = self._splitter:frames()[1]
             self._splitter = nil
             self._frame = remaining
             self._frame:set_number(1)

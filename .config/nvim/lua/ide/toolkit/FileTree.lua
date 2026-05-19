@@ -184,7 +184,8 @@ end
 ---@param opts? FileTreeOpts
 function FileTree:init(opts)
     opts = opts or {}
-    self._cwd = opts.cwd or vim.fn.getcwd()
+    -- Use IDE.fs:cwd() instead of raw vim.fn.getcwd() (#1114)
+    self._cwd = opts.cwd or (IDE and IDE.fs:cwd()) or vim.fn.getcwd()
     self._on_select = opts.on_select
     self._expanded = {} -- path -> true for expanded dirs
     self._expanded[self._cwd] = true

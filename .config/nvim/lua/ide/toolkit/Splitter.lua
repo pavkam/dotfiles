@@ -145,6 +145,18 @@ function Splitter:count()
     return #self._frames
 end
 
+--- Get all frames (public accessor — avoids direct _frames field access) (#1112).
+---@return FramedWindow[]
+function Splitter:frames()
+    return self._frames
+end
+
+--- Get the active frame index.
+---@return integer
+function Splitter:active_index()
+    return self._active
+end
+
 function Splitter:__tostring()
     return string.format('Splitter(%s, %d frames, ratio=%.2f)',
         self._direction, #self._frames, self._ratio)
