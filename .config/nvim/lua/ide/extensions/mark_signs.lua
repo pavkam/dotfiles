@@ -44,6 +44,8 @@ function MarkSigns:on_register(ctx)
 
     -- Enhanced m keymap: set mark or m- to delete marks at cursor
     ctx:keymap('n', 'm', function()
+        -- Capture buffer BEFORE getchar() blocks waiting for input (#1134).
+        local buf = Buffer.current()
         local key = IDE.ui:getchar()
         if not key then return end
 
@@ -57,11 +59,11 @@ function MarkSigns:on_register(ctx)
                     IDE.ui:info(string.format('Removed mark `%s`', m.mark))
                 end
             end
-            ext:_update_signs(vim.api.nvim_get_current_buf())
+            ext:_update_signs(buf:id())
         elseif key:match('^[a-zA-Z]$') then
             IDE.marks:set(key)
             IDE.ui:info(string.format('Set mark `%s` at %d:%d', key, pos.row, pos.col))
-            ext:_update_signs(vim.api.nvim_get_current_buf())
+            ext:_update_signs(buf:id())
         end
     end, { desc = 'Set/delete mark' })
 
