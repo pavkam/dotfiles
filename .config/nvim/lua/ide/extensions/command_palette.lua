@@ -112,7 +112,9 @@ function CommandPalette:_open()
         recent_set[name] = i
     end
 
-    -- Context detection for action filtering
+    -- Context detection for availability — evaluated at palette-open time.
+    -- Instead of filtering, unavailable actions are shown with a '(unavailable)' hint
+    -- so the user always sees all actions; LSP actions appear even before LSP attaches (#1075).
     local buf = IDE.buffers:current()
     local has_lsp = buf and buf:is_valid() and buf:is_normal() and #buf:lsp():clients() > 0
     local has_file = buf and buf:is_valid() and buf:is_normal()
@@ -121,7 +123,6 @@ function CommandPalette:_open()
     for _, a in ipairs(actions) do
         local cat = a.category or (a.name:match('^([^.]+)%.') or '')
         local icon = _category_icons[cat] or '󰀻'
-        -- Context-aware hint: show availability
         local hint = shortcuts[a.name] or ''
         local available = true
         if cat == 'lsp' and not has_lsp then
@@ -137,15 +138,15 @@ function CommandPalette:_open()
             end
         end
 
-        if available then
-            items[#items + 1] = {
-                text = a.desc or a.name,
-                icon = icon,
-                hint = hint,
-                _action_name = a.name,
-                _recent_rank = recent_set[a.name] or 999,
-            }
-        end
+        -- Include all actions — unavailable ones get a hint but remain visible (#1075).
+        items[#items + 1] = {
+            text = a.desc or a.name,
+            icon = available and icon or '○',
+            hint = available and hint or ((hint ~= '' and hint .. ' ') or '') .. '(unavailable)',
+            _action_name = a.name,
+            _recent_rank = available and (recent_set[a.name] or 999) or 9999,
+            _available = available,
+        }
     end
 
     -- Sort: recently used first, then by category + alphabetical.

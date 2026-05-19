@@ -607,15 +607,25 @@ function M.useWorkspaceChanged(fn)
 end
 
 --- useDiagnosticsChanged: fires when LSP diagnostics change for a buffer.
---- Combines DiagnosticChanged with the LspAttach that precedes the first diagnostic
---- pass, so the callback also fires when LSP first attaches.
+--- Subscribes to IDEDiagnosticsChanged (already fired by init.lua on DiagnosticChanged)
+--- instead of raw vim DiagnosticChanged (#1000). Also subscribes to IDELspReady so
+--- the callback fires when LSP first becomes ready (after initial diagnostics pass).
 ---@param fn fun(buf: table)
 function M.useDiagnosticsChanged(fn)
     local Buffer = require 'ide.Buffer'
-    _autocmd({ 'DiagnosticChanged', 'LspAttach' }, function(ev)
-        local buf = Buffer.get(ev.buf)
+    _autocmd({ 'User' }, function(ev)
+        local bufnr = ev.data and ev.data.buf
+        if not bufnr then return end
+        local buf = Buffer.get(bufnr)
         if buf then fn(buf) end
-    end)
+    end, { pattern = 'IDEDiagnosticsChanged' })
+    -- Also fire on LspReady so first-attach diagnostics land (IDELspReady carries buf)
+    _autocmd({ 'User' }, function(ev)
+        local bufnr = ev.data and ev.data.buf
+        if not bufnr then return end
+        local buf = Buffer.get(bufnr)
+        if buf then fn(buf) end
+    end, { pattern = 'IDELspReady' })
 end
 
 --- useBufferList: fires callbacks when buffers are opened, closed, or saved.

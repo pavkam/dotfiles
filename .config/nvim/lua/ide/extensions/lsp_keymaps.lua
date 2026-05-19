@@ -174,10 +174,11 @@ function LspKeymaps:_attach(ctx, client, bufnr)
     if supports(Methods.textDocument_semanticTokens_full)
         or supports(Methods.textDocument_semanticTokens_full_delta)
         or supports(Methods.textDocument_semanticTokens_range) then
+        -- Disable semantic tokens synchronously — no Timer.defer (#1005).
+        -- A 100ms defer created a race where another extension or user toggle could
+        -- enable tokens within the window, then this deferred call disabled them.
         if not IDE.config:is_enabled('semantic_tokens_enabled') then
-            ctx:defer(100, function()
-                buf:lsp():enable_semantic_tokens(false, client.id)
-            end)
+            buf:lsp():enable_semantic_tokens(false, client.id)
         end
     end
 end
