@@ -222,11 +222,14 @@ function QuickFix:forget(file)
         local filtered = vim.tbl_filter(function(item)
             local item_file = item.filename
             if (not item_file or item_file == '') and item.bufnr and item.bufnr > 0 then
-                -- Use Buffer abstraction instead of raw nvim_buf_get_name (#1054).
+                -- Use buf:path() for full path — buf:name() returns display name only (#1054).
                 local buf = Buffer.get(item.bufnr)
-                item_file = buf and buf:name() or ''
+                item_file = (buf and buf:path()) or vim.api.nvim_buf_get_name(item.bufnr) or ''
             end
-            return item_file ~= file
+            -- Resolve symlinks for comparison (macOS: /tmp → /private/tmp)
+            local resolved_item = vim.uv.fs_realpath(item_file) or item_file
+            local resolved_file = vim.uv.fs_realpath(file) or file
+            return resolved_item ~= resolved_file
         end, d.items)
         if #filtered ~= #d.items then
             vim.fn.setqflist({}, 'r', { id = d.id, items = filtered })

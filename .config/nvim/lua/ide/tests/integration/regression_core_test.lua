@@ -203,7 +203,8 @@ return function(ctx)
             local other   = vim.fn.tempname() .. '_forget_reg_other.lua'
             local f1 = io.open(sentinel, 'w'); if f1 then f1:write('x'); f1:close() end
             local f2 = io.open(other, 'w');   if f2 then f2:write('y'); f2:close() end
-            vim.fn.setqflist({}, 'r', {
+            vim.fn.setqflist({}, 'f')   -- flush stack to avoid cross-test contamination
+            vim.fn.setqflist({}, ' ', {
                 title = 'Test',
                 items = {
                     { filename = sentinel, lnum = 1, col = 1, text = 'test entry' },

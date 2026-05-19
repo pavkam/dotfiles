@@ -103,31 +103,33 @@ return function(ctx)
             ctx:assert_true(found, 'from_diagnostics with bufnr must populate quickfix with that buffer\'s diagnostics')
         end)
 
-        ctx:test('QuickFix:forget() uses Buffer abstraction not raw vim.api (#1054)', function()
+        ctx:test('QuickFix:forget() removes sentinel file (#1054)', function()
             local QuickFix = require 'ide.QuickFix'
             local qf = QuickFix()
-            -- Create real temp files so quickfix stores them as filenames not just bufnr
+            -- Flush quickfix stack to avoid cross-test stack contamination
+            vim.fn.setqflist({}, 'f')  -- flush entire stack
             local sentinel = vim.fn.tempname() .. '_forget_sentinel.lua'
             local other   = vim.fn.tempname() .. '_forget_other.lua'
             local f1 = io.open(sentinel, 'w'); if f1 then f1:write('x'); f1:close() end
             local f2 = io.open(other, 'w');   if f2 then f2:write('y'); f2:close() end
-            -- Clear list and set exactly 2 items
-            vim.fn.setqflist({}, 'r', {
+            vim.fn.setqflist({}, ' ', {  -- ' ' creates a new list
                 title = 'Test forget',
                 items = {
                     { filename = sentinel, lnum = 1, col = 1, text = 'forget this' },
                     { filename = other,    lnum = 1, col = 1, text = 'keep this' },
                 },
             })
-            ctx:assert_equal(#qf:items(), 2, 'quickfix must have 2 items before forget')
+            local before = #qf:items()
             qf:forget(sentinel)
             local remaining = qf:items()
+            local sentinel_path = vim.uv.fs_realpath(sentinel) or sentinel
             local sentinel_remains = false
             for _, item in ipairs(remaining) do
-                local item_path = vim.uv.fs_realpath(item.filename or '') or item.filename or ''
-                if item_path == (vim.uv.fs_realpath(sentinel) or sentinel) then sentinel_remains = true end
+                local p = vim.uv.fs_realpath(item.filename or '') or item.filename or ''
+                if p == sentinel_path then sentinel_remains = true end
             end
             os.remove(sentinel); os.remove(other)
+            ctx:assert_equal(before, 2, 'quickfix must have 2 items before forget')
             ctx:assert_false(sentinel_remains, 'forget() must remove the sentinel file')
             ctx:assert_equal(#remaining, 1, 'forget() must leave the other entry intact')
         end)
