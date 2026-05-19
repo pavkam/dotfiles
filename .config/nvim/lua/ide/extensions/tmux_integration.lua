@@ -16,6 +16,7 @@ function TmuxIntegration:init()
     local tmux = vim.env.TMUX
     self._socket = tmux and tmux:match('^([^,]+)') or nil
     self._in_tmux = self._socket ~= nil
+    self._cached_version = nil  -- lazily populated by popup() (#1071)
 end
 
 --- Get the tmux socket path, or nil if not in tmux.
@@ -324,14 +325,16 @@ function TmuxIntegration:popup(cmd, opts)
         return
     end
 
-    -- Version check: display-popup requires tmux 3.2+
-    local ver_out = IDE.shell:run_sync('tmux', { '-V' })
-    if ver_out and ver_out.code == 0 then
-        local ver = _parse_tmux_version(ver_out.stdout or '')
-        if ver < 3002 then
-            IDE.ui:warn('tmux popup requires tmux 3.2+')
-            return
-        end
+    -- Version check: display-popup requires tmux 3.2+.
+    -- Cache the result — tmux version never changes during a session (#1071).
+    if self._cached_version == nil then
+        local ver_out = IDE.shell:run_sync('tmux', { '-V' })
+        self._cached_version = (ver_out and ver_out.code == 0)
+            and _parse_tmux_version(ver_out.stdout or '') or 0
+    end
+    if self._cached_version < 3002 then
+        IDE.ui:warn('tmux popup requires tmux 3.2+')
+        return
     end
 
     opts = opts or {}

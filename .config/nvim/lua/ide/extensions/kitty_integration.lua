@@ -15,6 +15,7 @@ function KittyIntegration:init()
     -- KITTY_PID is a process ID that changes across restarts and isn't kitty-specific
     self._in_kitty = vim.env.KITTY_WINDOW_ID ~= nil
         or vim.env.TERM == 'xterm-kitty'
+    self._title_debounce = nil  -- stoppable handle; set in on_register
 end
 
 --- Whether we are running inside a Kitty terminal.
@@ -39,8 +40,11 @@ function KittyIntegration:_kitten_run_async(args, callback)
     end
 
     IDE.shell:run('kitten', full_args, nil, function(result)
-        if callback and result.code == 0 then
-            callback(result.stdout)
+        if result.code == 0 then
+            if callback then callback(result.stdout) end
+        else
+            -- Log failures so stale/invalid KITTY_LISTEN_ON sockets don't silently drop (#1070).
+            IDE.ui:debug('kitten command failed (code=' .. result.code .. '): ' .. (result.stderr or ''))
         end
     end)
 end
@@ -186,9 +190,14 @@ function KittyIntegration:on_register(ctx)
     ctx:command('IDEKittyTab', function() ext:new_tab() end, { desc = 'New Kitty tab' })
     ctx:command('IDEKittyWindows', function() ext:show_window_picker() end, { desc = 'Kitty window picker' })
 
-    -- Title sync via IDE signals (IDEBufferChanged + IDEWorkspaceChanged)
-    ctx:on('IDEBufferChanged', function() ext:_update_title() end)
-    ctx:on('IDEWorkspaceChanged', function() ext:_update_title() end)
+    -- Title sync — debounced to avoid kitten command spam on rapid switching (#1074).
+    -- Mirrors the tmux integration's 200ms debounce pattern.
+    self._title_debounce = Timer.debounce(200, function() ext:_update_title() end)
+    local title_debounce = self._title_debounce
+    ctx:on('IDEBufferChanged', function() title_debounce() end)
+    ctx:on('IDEWorkspaceChanged', function() title_debounce() end)
+    ctx:hook('BufEnter', function() title_debounce() end,
+        { desc = 'Update kitty tab title on buffer enter' })
 
     -- Theme sync on colorscheme change
     ctx:hook('ColorScheme', function()
@@ -203,6 +212,7 @@ function KittyIntegration:on_register(ctx)
 end
 
 function KittyIntegration:on_unregister()
+    if self._title_debounce then self._title_debounce:cancel() end
     IDE.kitty = nil
 end
 

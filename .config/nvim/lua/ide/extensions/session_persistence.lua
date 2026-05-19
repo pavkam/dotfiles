@@ -48,7 +48,9 @@ function SessionPersistence:on_register(ctx)
     -- Swap sessions on focus change (project switch) — debounced (#725).
     -- FocusGained fires rapidly when tmux/window-manager cycles focus.
     -- Without debounce, each focus event triggered a full save+restore disk cycle.
-    local current_name = nil
+    -- Initialize current_name to the active session so early FocusGained events don't
+    -- trigger a redundant restore right after startup (#1063).
+    local current_name = IDE.session:current()
     self._focus_debounce = Timer.debounce(500, function()
         local new_name = IDE.session:current()
         if new_name ~= current_name then

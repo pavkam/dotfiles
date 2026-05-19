@@ -69,13 +69,15 @@ function MarkSigns:on_register(ctx)
         ctx:schedule(function() ext:_update_signs(evt.buf) end)
     end, { desc = 'Refresh mark signs' })
 
-    -- Refresh after delmarks command
+    -- Refresh after delmarks command.
+    -- Capture the current buffer at hook-fire time; Buffer.current() in a deferred
+    -- callback may return the wrong buffer if the user switches (#1045).
     ctx:hook('CmdlineLeave', function()
+        local buf = IDE.buffers:current()  -- capture before scheduling
         ctx:schedule(function()
             if IDE.ui:get_register(':'):match('^delm') then
-                -- CmdlineLeave has no ev.buf; use current buffer instead (#847)
-                local buf = IDE.buffers:current()
-                if buf then ext:_update_signs(buf:id()) end
+                -- CmdlineLeave has no ev.buf; buffer was captured above (#847, #1045)
+                if buf and buf:is_valid() then ext:_update_signs(buf:id()) end
             end
         end)
     end, { pattern = ':', desc = 'Refresh after delmarks' })

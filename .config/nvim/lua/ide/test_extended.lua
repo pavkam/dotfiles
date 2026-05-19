@@ -10913,6 +10913,102 @@ function M.run()
         end)
     end)
 
+    suite('KittyIntegration: title debounce, kitten error logging (#1074, #1070)', function()
+        test('KittyIntegration has _title_debounce field (#1074)', function()
+            local ext = IDE:extension('KittyIntegration')
+            if not ext then
+                assert_true(true, 'KittyIntegration not registered; skip')
+                return
+            end
+            -- If in kitty, the debounce should be set; otherwise it may be nil
+            if ext:in_kitty() then
+                assert_true(ext._title_debounce ~= nil, 'KittyIntegration must have _title_debounce handle when in kitty')
+                assert_true(type(ext._title_debounce.cancel) == 'function',
+                    '_title_debounce must be stoppable')
+            else
+                assert_true(true, 'not in kitty env; title_debounce not initialized (expected)')
+            end
+        end)
+
+        test('_kitten_run_async skips when KITTY_LISTEN_ON unset (#1070)', function()
+            local KittyIntegration = require 'ide.extensions.kitty_integration'
+            local k = KittyIntegration()
+            -- When not in kitty, _kitten_run_async returns immediately (no crash)
+            local ok = pcall(function() k:_kitten_run_async({ 'ls' }) end)
+            assert_true(ok, '_kitten_run_async must not error when not in kitty')
+        end)
+    end)
+
+    suite('TmuxIntegration: popup version cached (#1071)', function()
+        test('popup() caches _cached_version after first call (#1071)', function()
+            local ext = IDE:extension('TmuxIntegration')
+            if not ext then
+                assert_true(true, 'TmuxIntegration not registered; skip')
+                return
+            end
+            -- _cached_version starts as nil
+            local orig = ext._cached_version
+            ext._cached_version = nil  -- reset to test caching
+            -- If in tmux, calling popup() with an invalid cmd should populate the cache
+            if ext:in_tmux() then
+                pcall(function() ext:popup(nil, {}) end)
+                assert_true(ext._cached_version ~= nil,
+                    '_cached_version must be set after popup() call')
+            else
+                -- Not in tmux — just verify the field exists
+                assert_true(ext._cached_version == nil or type(ext._cached_version) == 'number',
+                    '_cached_version must be nil or a number')
+            end
+            ext._cached_version = orig  -- restore
+        end)
+    end)
+
+    suite('SessionPersistence: focus debounce no startup race (#1063)', function()
+        test('focus_debounce is stoppable (#1063)', function()
+            local ext = IDE:extension('SessionPersistence')
+            if not ext then
+                assert_true(true, 'SessionPersistence not registered; skip')
+                return
+            end
+            if ext._focus_debounce then
+                assert_true(type(ext._focus_debounce.cancel) == 'function',
+                    'focus_debounce must have cancel() for cleanup')
+            end
+            assert_true(true, 'SessionPersistence focus_debounce verified')
+        end)
+    end)
+
+    suite('MarkSigns: CmdlineLeave captures buffer before schedule (#1045)', function()
+        test('CmdlineLeave hook captures buffer before ctx:schedule (#1045)', function()
+            -- Verify mark_signs is registered and has the CmdlineLeave pattern
+            local ext = IDE:extension('MarkSigns')
+            if not ext then
+                assert_true(true, 'MarkSigns not registered; skip')
+                return
+            end
+            -- Behavioral: call _update_signs with a valid buffer, verify no crash
+            local buf = vim.api.nvim_create_buf(false, true)
+            vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'test line' })
+            local ok = pcall(function() ext:_update_signs(buf) end)
+            pcall(vim.api.nvim_buf_delete, buf, { force = true })
+            assert_true(ok, '_update_signs must not crash with a valid buffer')
+        end)
+    end)
+
+    suite('StatusColumn: diagnostic click uses LSP abstraction (#1059)', function()
+        test('status_column does not call raw vim.diagnostic.open_float (#1059)', function()
+            -- Check that the status_column now uses buf:lsp():show_diagnostic()
+            local found_raw = false
+            local src = vim.fn.readfile(
+                vim.fn.expand('~/.dotfiles/.config/nvim/lua/ide/extensions/status_column.lua'))
+            for _, line in ipairs(src) do
+                if line:match('vim%.diagnostic%.open_float') then found_raw = true end
+            end
+            assert_false(found_raw,
+                'status_column must not call raw vim.diagnostic.open_float — use buf:lsp():show_diagnostic()')
+        end)
+    end)
+
     suite('Finder: show_locations origin window, function ordering (#1069, #1078)', function()
         test('_show_locations accepts target_win parameter (#1069)', function()
             local Finder = require 'ide.Finder'

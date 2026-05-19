@@ -132,8 +132,12 @@ function StatusColumn:on_register(ctx)
 
         if clicked_sign then
             if clicked_sign.name:match('^DiagnosticSign') then
+                -- Use Buffer+DiagnosticSet abstraction instead of raw vim.diagnostic (#1059).
                 Timer.defer(function()
-                    win:invoke_on_line(vim.diagnostic.open_float, pos.line)
+                    local buf = win:buffer()
+                    if buf and buf:is_valid() then
+                        buf:lsp():show_diagnostic()
+                    end
                 end)
                 return
             end
