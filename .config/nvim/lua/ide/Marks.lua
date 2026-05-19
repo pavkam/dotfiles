@@ -67,6 +67,9 @@ function Marks:set(mark)
     local bufnr = vim.api.nvim_get_current_buf()
     local pos = vim.api.nvim_win_get_cursor(0)
     vim.api.nvim_buf_set_mark(bufnr, mark, pos[1], pos[2], {})
+    -- Emit IDEMarksChanged so mark_signs and other consumers update reactively (#1150)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEMarksChanged', data = { buf = bufnr, mark = mark }, modeline = false })
 end
 
 --- Jump to a mark.
@@ -86,6 +89,8 @@ end
 function Marks:delete(mark)
     assert(#mark == 1 and mark:match('^[a-zA-Z]$'), 'mark must be a-z or A-Z')
     pcall(vim.cmd.delmarks, mark)
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEMarksChanged', data = { mark = mark }, modeline = false })
 end
 
 --- Remove all global marks referencing a specific file.
@@ -102,6 +107,8 @@ end
 --- Delete all marks in the current buffer.
 function Marks:clear()
     pcall(vim.cmd, 'delmarks a-z')
+    pcall(vim.api.nvim_exec_autocmds, 'User',
+        { pattern = 'IDEMarksChanged', modeline = false })
 end
 
 --- Count of marks in the current buffer.

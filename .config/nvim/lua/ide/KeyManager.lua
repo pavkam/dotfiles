@@ -18,10 +18,12 @@ function KeyManager:init()
     Highlight('IDEKeyHintIcon'):fg('#bb9af7'):as_default():define()
 
     -- Emit IDE signals for macro recording state changes (#851, #853, #1049).
+    -- IDs stored in self for future cleanup (#1147).
     -- Deferred: reg_recording() may return '' immediately at RecordingEnter before
     -- Neovim finishes setting up the recording buffer. vim.schedule ensures it's read
     -- AFTER the autocmd processing completes and the register is populated.
-    vim.api.nvim_create_autocmd('RecordingEnter', {
+    self._recording_autocmds = {}
+    self._recording_autocmds[1] = vim.api.nvim_create_autocmd('RecordingEnter', {
         callback = function()
             vim.schedule(function()
                 local reg = vim.fn.reg_recording()
@@ -35,7 +37,7 @@ function KeyManager:init()
             end)
         end,
     })
-    vim.api.nvim_create_autocmd('RecordingLeave', {
+    self._recording_autocmds[2] = vim.api.nvim_create_autocmd('RecordingLeave', {
         callback = function()
             pcall(vim.api.nvim_exec_autocmds, 'User',
                 { pattern = 'IDEMacroRecordingDone', modeline = false })
