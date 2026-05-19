@@ -194,10 +194,10 @@ function KittyIntegration:on_register(ctx)
     -- Mirrors the tmux integration's 200ms debounce pattern.
     self._title_debounce = Timer.debounce(200, function() ext:_update_title() end)
     local title_debounce = self._title_debounce
+    -- Use IDE signals instead of raw BufEnter (#1145).
     ctx:on('IDEBufferChanged', function() title_debounce() end)
     ctx:on('IDEWorkspaceChanged', function() title_debounce() end)
-    ctx:hook('BufEnter', function() title_debounce() end,
-        { desc = 'Update kitty tab title on buffer enter' })
+    ctx:on('IDEWindowEnter', function() title_debounce() end)
 
     -- Theme sync on colorscheme change
     ctx:hook('ColorScheme', function()

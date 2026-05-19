@@ -398,11 +398,12 @@ function TmuxIntegration:on_register(ctx)
         local Timer = require 'ide.Timer'
         self._title_debounce = Timer.debounce(200, function() ext:_update_title() end)
         local title_debounce = self._title_debounce
+        -- Use IDE signals instead of raw BufEnter (#1149).
+        -- IDEBufferChanged fires after the buffer list is updated; BufEnter fires
+        -- before IDE bookkeeping completes and may see the old buffer name.
         ctx:on('IDEBufferChanged', function() title_debounce() end)
         ctx:on('IDEWorkspaceChanged', function() title_debounce() end)
-        -- Also fire on BufEnter for initial title and window switches
-        ctx:hook('BufEnter', function() title_debounce() end,
-            { desc = 'Update tmux window title on buffer enter' })
+        ctx:on('IDEWindowEnter', function() title_debounce() end)
     end
 
     -- Menu entries

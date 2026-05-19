@@ -617,7 +617,7 @@ function IDE:_register_core_actions()
                     local pos_str = m.pos.row > 0
                         and string.format('  line %d', m.pos.row)
                         or '  (not set)'
-                    local file_str = m.file and (' ' .. vim.fn.fnamemodify(m.file, ':t')) or ''
+                    local file_str = m.file and (' ' .. self.fs:basename(m.file)) or ''
                     return {
                         text = '"' .. m.mark .. pos_str .. file_str,
                         value = m,
@@ -760,9 +760,14 @@ function IDE:_register_core_actions()
     self.actions:register('git.lazygit', {
         desc = 'Open LazyGit',
         fn = function()
-            pcall(function()
-                self.shell:floating('lazygit', { title = 'LazyGit' })
-            end)
+            -- Route through Lazygit extension so theme sync and git signs refresh run (#1133).
+            local ext = self:extension('Lazygit')
+            if ext then
+                pcall(function() ext:run() end)
+            else
+                -- Fallback if extension is not registered
+                pcall(function() self.shell:floating('lazygit', { title = 'LazyGit' }) end)
+            end
         end,
     })
 

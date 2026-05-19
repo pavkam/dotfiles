@@ -14,7 +14,9 @@ function MarkSigns:init()
 end
 
 function MarkSigns:_update_signs(bufnr)
-    bufnr = bufnr or Buffer.current():id()
+    -- No implicit Buffer.current() fallback (#1134) — caller must pass explicit bufnr.
+    -- Callers that previously relied on the fallback now pass evt.buf explicitly.
+    if not bufnr then return end
     if not Buffer.is_valid(bufnr) then return end
     if not ns then ns = Buffer.create_namespace('ide_mark_signs') end
 
@@ -55,11 +57,11 @@ function MarkSigns:on_register(ctx)
                     IDE.ui:info(string.format('Removed mark `%s`', m.mark))
                 end
             end
-            ext:_update_signs()
+            ext:_update_signs(vim.api.nvim_get_current_buf())
         elseif key:match('^[a-zA-Z]$') then
             IDE.marks:set(key)
             IDE.ui:info(string.format('Set mark `%s` at %d:%d', key, pos.row, pos.col))
-            ext:_update_signs()
+            ext:_update_signs(vim.api.nvim_get_current_buf())
         end
     end, { desc = 'Set/delete mark' })
 
