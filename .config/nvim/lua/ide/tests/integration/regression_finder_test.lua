@@ -205,10 +205,11 @@ return function(ctx)
                     pcall(function() b:set_name(new_path) end)
                 end
             end
-            local updated = IDE.buffers:current():path()
-            os.remove(new_path)
+            -- Resolve BEFORE removing the file (fs_realpath returns nil for non-existent files)
             local resolved_new = vim.uv.fs_realpath(new_path) or new_path
+            local updated = IDE.buffers:current():path()
             local resolved_updated = vim.uv.fs_realpath(updated or '') or updated or ''
+            os.remove(new_path)
             ctx:assert_equal(resolved_updated, resolved_new, 'buffer path must update after rename')
         end)
     end)
@@ -285,14 +286,26 @@ return function(ctx)
 
         ctx:test('BufferList._mru removes deleted buffer ID (#1012)', function()
             local Buffer = require 'ide.Buffer'
-            local a = Buffer.create({ listed = true, scratch = true })
-            local b = Buffer.create({ listed = true, scratch = true })
+            -- Must use REAL non-scratch buffers with names — MRU filters out scratch/nofile buffers
+            -- Clear winfixbuf from previous tests
+            for _, win in ipairs(vim.api.nvim_list_wins()) do
+                pcall(function() vim.wo[win].winfixbuf = false end)
+            end
+            local path_a = vim.fn.tempname() .. '_mru_a.lua'
+            local path_b = vim.fn.tempname() .. '_mru_b.lua'
+            io.open(path_a, 'w'):close(); io.open(path_b, 'w'):close()
+            local a = Buffer.open(path_a)
+            local b = Buffer.open(path_b)
+            -- Disable winfixbuf before switching (other tests may have enabled it)
+            for _, win in ipairs(vim.api.nvim_list_wins()) do
+                pcall(function() vim.wo[win].winfixbuf = false end)
+            end
             -- Use nvim_set_current_buf + explicit BufEnter to ensure MRU gets populated
-            vim.api.nvim_set_current_buf(a:id())
+            pcall(vim.api.nvim_set_current_buf, a:id())
             vim.api.nvim_exec_autocmds('BufEnter', { buf = a:id(), modeline = false })
-            vim.api.nvim_set_current_buf(b:id())
+            pcall(vim.api.nvim_set_current_buf, b:id())
             vim.api.nvim_exec_autocmds('BufEnter', { buf = b:id(), modeline = false })
-            vim.api.nvim_set_current_buf(a:id())
+            pcall(vim.api.nvim_set_current_buf, a:id())
             vim.api.nvim_exec_autocmds('BufEnter', { buf = a:id(), modeline = false })
             local a_id = a:id()
             local in_mru_before = false
@@ -305,6 +318,7 @@ return function(ctx)
                 if id == a_id then in_mru_after = true end
             end
             pcall(vim.api.nvim_buf_delete, b:id(), { force = true })
+            pcall(os.remove, path_a); pcall(os.remove, path_b)
             ctx:assert_true(in_mru_before, 'buffer must be in MRU while alive')
             ctx:assert_false(in_mru_after, 'deleted buffer must be removed from MRU immediately')
         end)
