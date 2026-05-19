@@ -233,9 +233,46 @@ function Finder:recent()
     }):show()
 end
 
+--- Normalize a Location or LocationLink to a Location (#874).
+--- Some LSP servers return LocationLink (targetUri, targetRange) instead of Location (uri, range).
+--- Defined before first use to avoid forward-reference fragility (#1078).
+local function normalize_location(loc)
+    if loc and loc.targetUri then
+        return { uri = loc.targetUri, range = loc.targetSelectionRange or loc.targetRange }
+    end
+    return loc
+end
+
+--- Jump to an LSP Location using IDE Buffer/Window abstractions (#863).
+--- Replaces raw vim.lsp.util.jump_to_location() throughout Finder.
+--- Defined before first use to avoid forward-reference fragility (#1078).
+---@param loc table # normalized Location { uri, range }
+---@param reuse_win? boolean # reuse current window (default false = new split if needed)
+---@param target_win? Window # window captured at request time; avoids stale Window.current() (#1064)
+local function jump_to_location(loc, reuse_win, target_win)
+    if not loc or not loc.uri or not loc.range then return end
+    local path = vim.uri_to_fname(loc.uri)
+    local Buffer = require 'ide.Buffer'
+    local Window = require 'ide.Window'
+    local Position = require 'ide.Position'
+    local row = loc.range.start.line + 1
+    local col = loc.range.start.character + 1
+    local buf = Buffer.open(path)
+    -- Use the window captured at request time; fall back to current if not supplied.
+    -- Window.current() at callback time is wrong when the user switches splits before
+    -- the LSP response arrives (#1064).
+    local win = (target_win and target_win:is_valid()) and target_win or Window.current()
+    if not reuse_win and win:buffer():path() ~= path then
+        win:set_buffer(buf)
+    end
+    win:set_cursor(Position(row, col))
+    win:center_cursor()
+end
+
 --- Search LSP references.
 function Finder:references()
     local bufnr = vim.api.nvim_get_current_buf()
+    local origin_win = require('ide.Window').current()  -- capture before async (#1064, #1069)
     local params = vim.lsp.util.make_position_params(vim.api.nvim_get_current_win(), lsp_encoding(bufnr))
     params.context = { includeDeclaration = true }
     vim.lsp.buf_request(bufnr, 'textDocument/references', params, function(err, result)
@@ -244,7 +281,7 @@ function Finder:references()
             return
         end
         require('ide.Timer').defer(function()
-            self:_show_locations('References', result)
+            self:_show_locations('References', result, origin_win)
         end)
     end)
 end
@@ -365,7 +402,7 @@ function Finder:definitions(opts)
                 jump_to_location(normalize_location(result[1]), reuse, origin_win)
             end)
         elseif vim.islist(result) and #result > 1 then
-            Timer.defer(function() self:_show_locations('Definitions', result) end)
+            Timer.defer(function() self:_show_locations('Definitions', result, origin_win) end)
         else
             Timer.defer(function()
                 jump_to_location(normalize_location(result), reuse, origin_win)
@@ -385,7 +422,7 @@ function Finder:implementations()
         if vim.islist(result) and #result == 1 then
             Timer.defer(function() jump_to_location(normalize_location(result[1]), true, origin_win) end)
         elseif vim.islist(result) then
-            Timer.defer(function() self:_show_locations('Implementations', result) end)
+            Timer.defer(function() self:_show_locations('Implementations', result, origin_win) end)
         else
             Timer.defer(function() jump_to_location(normalize_location(result), true, origin_win) end)
         end
@@ -403,46 +440,11 @@ function Finder:type_definitions()
         if vim.islist(result) and #result == 1 then
             Timer.defer(function() jump_to_location(normalize_location(result[1]), true, origin_win) end)
         elseif vim.islist(result) then
-            Timer.defer(function() self:_show_locations('Type Definitions', result) end)
+            Timer.defer(function() self:_show_locations('Type Definitions', result, origin_win) end)
         else
             Timer.defer(function() jump_to_location(normalize_location(result), true, origin_win) end)
         end
     end)
-end
-
---- Normalize a Location or LocationLink to a Location (#874).
---- Some LSP servers return LocationLink (targetUri, targetRange) instead of Location (uri, range).
-local function normalize_location(loc)
-    if loc and loc.targetUri then
-        return { uri = loc.targetUri, range = loc.targetSelectionRange or loc.targetRange }
-    end
-    return loc
-end
-
---- Jump to an LSP Location using IDE Buffer/Window abstractions (#863).
---- Replaces raw vim.lsp.util.jump_to_location() throughout Finder.
----@param loc table # normalized Location { uri, range }
----@param reuse_win? boolean # reuse current window (default false = new split if needed)
----@param target_win? Window # window captured at request time; avoids stale Window.current() (#1064)
-local function jump_to_location(loc, reuse_win, target_win)
-    if not loc or not loc.uri or not loc.range then return end
-    local path = vim.uri_to_fname(loc.uri)
-    local Buffer = require 'ide.Buffer'
-    local Window = require 'ide.Window'
-    local Position = require 'ide.Position'
-    local row = loc.range.start.line + 1
-    local col = loc.range.start.character + 1
-    -- Open the file (Buffer.open handles existing buffers without re-reading)
-    local buf = Buffer.open(path)
-    -- Use the window captured at request time; fall back to current if not supplied.
-    -- Window.current() at callback time is wrong when the user switches splits before
-    -- the LSP response arrives (#1064).
-    local win = (target_win and target_win:is_valid()) and target_win or Window.current()
-    if not reuse_win and win:buffer():path() ~= path then
-        win:set_buffer(buf)
-    end
-    win:set_cursor(Position(row, col))
-    win:center_cursor()
 end
 
 --- Go to LSP declarations.
@@ -462,7 +464,7 @@ function Finder:declarations()
                 jump_to_location(normalize_location(result[1]), true, origin_win)
             end)
         elseif vim.islist(result) then
-            Timer.defer(function() self:_show_locations('Declarations', result) end)
+            Timer.defer(function() self:_show_locations('Declarations', result, origin_win) end)
         else
             Timer.defer(function()
                 jump_to_location(normalize_location(result), true, origin_win)
@@ -651,7 +653,8 @@ end
 --- Show LSP locations in a SelectPicker.
 ---@param title string
 ---@param locations table[]
-function Finder:_show_locations(title, locations)
+---@param target_win? Window # editor window to navigate in after selection (#1069)
+function Finder:_show_locations(title, locations, target_win)
     local Buffer = require 'ide.Buffer'
     local Window = require 'ide.Window'
     local Position = require 'ide.Position'
@@ -684,7 +687,9 @@ function Finder:_show_locations(title, locations)
         items = items,
         on_select = function(item)
             Buffer.open(item.value.path)
-            local win = Window.current()
+            -- Use the window captured before the picker opened (#1069).
+            -- Window.current() here would be the picker window, not the editor.
+            local win = (target_win and target_win:is_valid()) and target_win or Window.current()
             if win then
                 win:set_cursor(Position(item.value.lnum, item.value.col))
                 win:center_cursor()

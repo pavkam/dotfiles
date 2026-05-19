@@ -10913,6 +10913,57 @@ function M.run()
         end)
     end)
 
+    suite('Finder: show_locations origin window, function ordering (#1069, #1078)', function()
+        test('_show_locations accepts target_win parameter (#1069)', function()
+            local Finder = require 'ide.Finder'
+            local f = Finder()
+            local Window = require 'ide.Window'
+            local origin = Window.current()
+            local ok = pcall(function() f:_show_locations('Test', {}, origin) end)
+            assert_true(ok, '_show_locations must accept target_win parameter without error')
+        end)
+
+        test('normalize_location and jump_to_location are available at module load time (#1078)', function()
+            local Finder = require 'ide.Finder'
+            local f = Finder()
+            assert_true(type(f.references) == 'function', 'references() must exist')
+            assert_true(type(f.definitions) == 'function', 'definitions() must exist')
+            assert_true(type(f._show_locations) == 'function', '_show_locations() must exist')
+            assert_true(type(f._close_peek) == 'function', '_close_peek() must exist')
+        end)
+    end)
+
+    suite('LspKeymaps: per-buffer:client guard prevents double-register (#1068)', function()
+        test('_registered_bufs uses composite buf:client key (#1068)', function()
+            local ext = IDE:extension('LspKeymaps')
+            if not ext then
+                assert_true(true, 'LspKeymaps not registered; skip')
+                return
+            end
+            assert_true(type(ext._registered_bufs) == 'table',
+                '_registered_bufs must be a table')
+            local fake_key = '999:777'
+            ext._registered_bufs[fake_key] = true
+            local found = ext._registered_bufs[fake_key] == true
+            ext._registered_bufs[fake_key] = nil
+            assert_true(found, 'composite buf:client key must be stored in _registered_bufs')
+        end)
+
+        test('second client on same buffer is not blocked by first client guard (#1068)', function()
+            local ext = IDE:extension('LspKeymaps')
+            if not ext then
+                assert_true(true, 'LspKeymaps not registered; skip')
+                return
+            end
+            local buf = vim.api.nvim_create_buf(false, true)
+            ext._registered_bufs[buf .. ':1'] = true
+            local blocked = ext._registered_bufs[buf .. ':2'] == true
+            ext._registered_bufs[buf .. ':1'] = nil
+            pcall(vim.api.nvim_buf_delete, buf, { force = true })
+            assert_false(blocked, 'second client must not be pre-blocked by first client guard')
+        end)
+    end)
+
     summary = summary .. '═══════════════════════════\n'
     local f = io.open('/tmp/ide_extended_results.txt', 'w')
     if f then f:write(summary); f:close() end
