@@ -148,7 +148,8 @@ function CommandPalette:_open()
         end
     end
 
-    -- Sort: recently used first, then by category + alphabetical
+    -- Sort: recently used first, then by category + alphabetical.
+    -- Final tie-break on _action_name ensures deterministic order for equal items (#1072).
     table.sort(items, function(a, b)
         if a._recent_rank ~= b._recent_rank then
             return a._recent_rank < b._recent_rank
@@ -156,7 +157,8 @@ function CommandPalette:_open()
         local a_cat = a._action_name:match('^([^.]+)%.') or ''
         local b_cat = b._action_name:match('^([^.]+)%.') or ''
         if a_cat ~= b_cat then return a_cat < b_cat end
-        return a.text < b.text
+        if a.text ~= b.text then return a.text < b.text end
+        return a._action_name < b._action_name  -- stable final tie-break
     end)
 
     -- Insert category section headers

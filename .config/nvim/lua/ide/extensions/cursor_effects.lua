@@ -44,14 +44,15 @@ function CursorEffects:on_register(ctx)
 
     -- VimResized: Neovim redraws automatically on resize — no explicit redraw needed.
 
-    -- Macro recording notifications (user-friendly, no register names)
-    ctx:hook('RecordingEnter', function()
+    -- Macro recording notifications — use IDE signals, not raw RecordingEnter/Leave (#1056).
+    -- IDEMacroRecordingStarted/Done are fired by KeyManager with the correct timing
+    -- (deferred so reg_recording() is already populated at handler time).
+    ctx:on('IDEMacroRecordingStarted', function()
         IDE.ui:info(' Recording actions...')
-    end, { desc = 'Macro start notification' })
-
-    ctx:hook('RecordingLeave', function()
+    end)
+    ctx:on('IDEMacroRecordingDone', function()
         IDE.ui:info(' Recording saved')
-    end, { desc = 'Macro stop notification' })
+    end)
 end
 
 return CursorEffects

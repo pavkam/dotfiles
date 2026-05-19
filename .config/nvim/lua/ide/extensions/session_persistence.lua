@@ -65,7 +65,10 @@ function SessionPersistence:on_register(ctx)
         end
     end)
     local focus_debounce = self._focus_debounce
-    ctx:hook({ 'FocusGained', 'TermClose', 'TermLeave' }, function()
+    -- FocusGained covers "returned from external tool" when tmux focus-events is enabled.
+    -- TermClose/TermLeave were removed (#1062): they fire globally on ANY terminal close
+    -- (lazygit, floating shells) and trigger session I/O the user did not intend.
+    ctx:hook('FocusGained', function()
         focus_debounce()
     end, { desc = 'Swap sessions on focus change (debounced)' })
 
