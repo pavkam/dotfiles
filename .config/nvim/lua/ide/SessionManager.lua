@@ -10,7 +10,7 @@ Class.include(SessionManager, EventEmitter)
 function SessionManager:init()
     self._dir = vim.fs.joinpath(vim.fn.stdpath('data') --[[@as string]], 'sessions')
     self._enabled = #vim.api.nvim_list_uis() > 0 and vim.fn.argc() == 0
-    self._current = nil
+    -- Note: current() computes session name dynamically; git:root() is cached (#957).
 end
 
 --- Whether session persistence is enabled (has UI and no file args).
@@ -252,7 +252,11 @@ function SessionManager:list()
     if vim.uv.fs_stat(self._dir) then
         for name, _ in vim.fs.dir(self._dir) do
             if name:match('%.vim$') then
-                result[#result + 1] = name:gsub('%.vim$', ''):gsub('_2F', '/')
+                -- Reverse all three encodings from _files() (#953): _2F=/, _5C=\, _3A=:
+                result[#result + 1] = name:gsub('%.vim$', '')
+                    :gsub('_2F', '/')
+                    :gsub('_5C', '\\')
+                    :gsub('_3A', ':')
             end
         end
     end

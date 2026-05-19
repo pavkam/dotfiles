@@ -6,17 +6,28 @@ local Git = Class('Git')
 function Git:init(shell)
     self._shell = shell
     self._root_cache = {}  -- cwd → git root, invalidated on IDEWorkspaceChanged (#957)
+    self._branch_cache = {}  -- cwd → { branch, expires } (#960)
+    self._BRANCH_TTL_MS = 10000  -- 10s: branch changes happen at human scale
 end
 
---- Get the current branch name.
+--- Get the current branch name (cached; invalidated on workspace change) (#960).
+--- Running git branch --show-current on every statusline render is expensive.
 ---@param cwd string|nil
 ---@return string|nil
 function Git:branch(cwd)
+    local key = cwd or (vim.uv.cwd() or '')
+    local now = vim.uv.now()
+    local cached = self._branch_cache[key]
+    if cached and now < cached.expires then return cached.branch end
     local r = self._shell:run_sync('git', { 'branch', '--show-current' }, { cwd = cwd })
-    if r.code == 0 then
-        return vim.trim(r.stdout)
-    end
-    return nil
+    local name = r.code == 0 and vim.trim(r.stdout) or nil
+    self._branch_cache[key] = { branch = name, expires = now + self._BRANCH_TTL_MS }
+    return name
+end
+
+--- Invalidate the branch cache (call on workspace/branch change).
+function Git:invalidate_branch_cache()
+    self._branch_cache = {}
 end
 
 --- Check if a file is tracked by git.
