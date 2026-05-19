@@ -17,71 +17,58 @@ function Outline:init()
     Extension.init(self, 'Outline')
 end
 
---- Collect document symbols from LSP.
----@param bufnr integer
----@return table[] # { name, kind, icon, lnum, col, children? }
-local function collect_lsp_symbols(bufnr)
-    local clients = vim.lsp.get_clients({ bufnr = bufnr })
-    if #clients == 0 then return {} end
+-- LSP symbol kind tables (module-level so the async flatten closure can access them)
+local _kind_names = {
+    [1]='File',[2]='Module',[3]='Namespace',[4]='Package',
+    [5]='Class',[6]='Method',[7]='Property',[8]='Field',
+    [9]='Constructor',[10]='Enum',[11]='Interface',[12]='Function',
+    [13]='Variable',[14]='Constant',[15]='String',[16]='Number',
+    [17]='Boolean',[18]='Array',[19]='Object',[20]='Key',
+    [21]='Null',[22]='EnumMember',[23]='Struct',[24]='Event',
+    [25]='Operator',[26]='TypeParameter',
+}
+local _kind_icons = {
+    Class='󰠱',Method='󰊕',Function='󰊕',Constructor='',
+    Field='󰜢',Variable='󰀫',Interface='',Enum='',
+    Module='󰏗',Property='󰜢',Struct='󰙅',Constant='󰏿',
+    EnumMember='',Event='',Operator='󰆕',TypeParameter='󰊄',
+    Namespace='󰌗',Package='󰏗',String='󰉿',Number='󰎠',
+    Boolean='◩',Array='󰅪',Object='󰅩',Key='󰌋',
+    Null='󰟢',File='󰈙',
+}
 
-    local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
-    local results = vim.lsp.buf_request_sync(bufnr, 'textDocument/documentSymbol', params, 2000)
-    if not results then return {} end
-
-    local kind_names = {
-        [1] = 'File', [2] = 'Module', [3] = 'Namespace', [4] = 'Package',
-        [5] = 'Class', [6] = 'Method', [7] = 'Property', [8] = 'Field',
-        [9] = 'Constructor', [10] = 'Enum', [11] = 'Interface', [12] = 'Function',
-        [13] = 'Variable', [14] = 'Constant', [15] = 'String', [16] = 'Number',
-        [17] = 'Boolean', [18] = 'Array', [19] = 'Object', [20] = 'Key',
-        [21] = 'Null', [22] = 'EnumMember', [23] = 'Struct', [24] = 'Event',
-        [25] = 'Operator', [26] = 'TypeParameter',
-    }
-
-    local kind_icons = {
-        Class = '󰠱', Method = '󰊕', Function = '󰊕', Constructor = '',
-        Field = '󰜢', Variable = '󰀫', Interface = '', Enum = '',
-        Module = '󰏗', Property = '󰜢', Struct = '󰙅', Constant = '󰏿',
-        EnumMember = '', Event = '', Operator = '󰆕', TypeParameter = '󰊄',
-        Namespace = '󰌗', Package = '󰏗', String = '󰉿', Number = '󰎠',
-        Boolean = '◩', Array = '󰅪', Object = '󰅩', Key = '󰌋',
-        Null = '󰟢', File = '󰈙',
-    }
-
-    local function flatten(symbols, depth)
-        local result = {}
-        for _, sym in ipairs(symbols) do
-            local kind = kind_names[sym.kind] or 'Unknown'
-            local range = sym.selectionRange or sym.range or sym.location and sym.location.range
-            local lnum = range and (range.start.line + 1) or 0
-            local col = range and (range.start.character + 1) or 0
-
-            result[#result + 1] = {
-                name = sym.name,
-                kind = kind,
-                icon = kind_icons[kind] or '󰙅',
-                lnum = lnum,
-                col = col,
-                depth = depth,
-            }
-
-            if sym.children then
-                for _, child in ipairs(flatten(sym.children, depth + 1)) do
-                    result[#result + 1] = child
-                end
+local function _flatten(symbols, depth)
+    local result = {}
+    for _, sym in ipairs(symbols) do
+        local kind = _kind_names[sym.kind] or 'Unknown'
+        local range = sym.selectionRange or sym.range or (sym.location and sym.location.range)
+        local lnum = range and (range.start.line + 1) or 0
+        local col  = range and (range.start.character + 1) or 0
+        result[#result + 1] = {
+            name=sym.name, kind=kind, icon=_kind_icons[kind] or '󰙅',
+            lnum=lnum, col=col, depth=depth,
+        }
+        if sym.children then
+            for _, child in ipairs(_flatten(sym.children, depth + 1)) do
+                result[#result + 1] = child
             end
         end
-        return result
     end
+    return result
+end
 
-    local symbols = {}
-    for _, res in pairs(results) do
-        if res.result then
-            symbols = flatten(res.result, 0)
-            break
-        end
-    end
-    return symbols
+--- Collect document symbols from LSP asynchronously (#1095).
+--- Replaces vim.lsp.buf_request_sync (2s UI freeze) with buf_request + callback.
+---@param bufnr integer
+---@param callback fun(symbols: table[])
+local function collect_lsp_symbols(bufnr, callback)
+    local clients = vim.lsp.get_clients({ bufnr = bufnr })
+    if #clients == 0 then callback({}); return end
+    local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
+    vim.lsp.buf_request(bufnr, 'textDocument/documentSymbol', params, function(err, result)
+        local syms = (not err and result) and _flatten(result, 0) or {}
+        vim.schedule(function() callback(syms) end)
+    end)
 end
 
 --- Fallback: collect symbols from treesitter.
@@ -179,18 +166,7 @@ local function OutlineView(props)
     return children
 end
 
-function Outline:show()
-    local buf = IDE.buffers:current()
-    if not buf:is_normal() then
-        IDE.ui:info('No symbols for this buffer')
-        return
-    end
-
-    local symbols = collect_lsp_symbols(buf:id())
-    if #symbols == 0 then
-        symbols = collect_ts_symbols(buf:id())
-    end
-
+function Outline:_open_with_symbols(source_buf, symbols)
     local panel = Panel({
         title = '  Outline',
         width = 0.35,
@@ -199,7 +175,6 @@ function Outline:show()
     })
 
     local component = nil
-    local source_buf = buf
 
     function panel:_on_mount()
         component = C.mount(OutlineView, {
@@ -254,6 +229,22 @@ function Outline:show()
     end
 
     panel:show()
+end
+
+function Outline:show()
+    local buf = IDE.buffers:current()
+    if not buf:is_normal() then
+        IDE.ui:info('No symbols for this buffer')
+        return
+    end
+    local source_buf = buf
+    local bufnr = buf:id()
+    -- Async LSP request — collect_lsp_symbols uses buf_request, not the 2s-blocking sync (#1095).
+    collect_lsp_symbols(bufnr, function(lsp_symbols)
+        if not source_buf:is_valid() then return end  -- user closed the buffer while waiting
+        local symbols = #lsp_symbols > 0 and lsp_symbols or collect_ts_symbols(bufnr)
+        self:_open_with_symbols(source_buf, symbols)
+    end)
 end
 
 function Outline:on_register(ctx)

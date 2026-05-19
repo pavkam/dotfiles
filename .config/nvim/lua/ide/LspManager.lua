@@ -252,63 +252,61 @@ end
 
 --- Jump to the next/prev occurrence of the highlighted token under cursor.
 ---@param direction integer # 1 for next, -1 for prev
----@return boolean # whether a jump was made
+--- Navigate to the next/previous document highlight reference (#1092).
+--- Fully async — no vim.wait spinning. Jump happens in the LSP callback via vim.schedule.
+---@return boolean # always returns false synchronously; jump is async
 function LspManager:jump_reference(direction)
     local forward = direction > 0
     local Window = require 'ide.Window'
     local win = Window.current()
-    local buf_id = vim.api.nvim_win_get_buf(win:id())
+    -- Capture win_id and cursor at request time — may change by callback time.
+    local win_id = win:id()
+    local buf_id = vim.api.nvim_win_get_buf(win_id)
+    local cursor = win:cursor()
+    local cur_row, cur_col = cursor.row - 1, cursor.col - 1
 
     local clients = vim.lsp.get_clients({ bufnr = buf_id })
     if not clients or #clients == 0 then return false end
 
-    -- Async: buf_request_sync blocks the entire Neovim event loop for up to 1s (#990).
-    -- Pressing * or # would freeze all input/rendering. Switch to async buf_request.
     local encoding = clients[1].offset_encoding
-    local params = vim.lsp.util.make_position_params(win:id(), encoding)
-    local done = false
-    local highlights = {}
+    local params = vim.lsp.util.make_position_params(win_id, encoding)
 
     vim.lsp.buf_request(buf_id,
         vim.lsp.protocol.Methods.textDocument_documentHighlight,
         params,
         function(err, result)
-            if err or not result then done = true; return end
+            if err or not result or #result == 0 then return end
+            local highlights = {}
             for _, h in ipairs(result) do
                 highlights[#highlights + 1] = h.range
             end
-            done = true
+            table.sort(highlights, function(a, b)
+                return a.start.line < b.start.line
+                    or (a.start.line == b.start.line and a.start.character < b.start.character)
+            end)
+            -- Jump in vim.schedule so we're back on the event loop, not in the callback (#1092)
+            vim.schedule(function()
+                local w = Window.get(win_id)
+                if not w or not w:is_valid() then return end
+                for i, range in ipairs(highlights) do
+                    if range.start.line == cur_row
+                        and range.start.character <= cur_col
+                        and range['end'].character >= cur_col then
+                        local target
+                        if forward then
+                            target = highlights[i < #highlights and i + 1 or 1]
+                        else
+                            target = highlights[i > 1 and i - 1 or #highlights]
+                        end
+                        if target then
+                            local Position = require 'ide.Position'
+                            w:set_cursor(Position(target.start.line + 1, target.start.character + 1))
+                        end
+                        return
+                    end
+                end
+            end)
         end)
-
-    -- Wait up to 500ms without blocking input (cooperatively yield)
-    vim.wait(500, function() return done end, 10)
-    if not done or #highlights == 0 then return false end
-
-    table.sort(highlights, function(a, b)
-        return a.start.line < b.start.line
-            or (a.start.line == b.start.line and a.start.character < b.start.character)
-    end)
-
-    local cursor = win:cursor()
-    local cur_row, cur_col = cursor.row - 1, cursor.col - 1
-
-    for i, range in ipairs(highlights) do
-        if range.start.line == cur_row
-            and range.start.character <= cur_col
-            and range['end'].character >= cur_col then
-            local target
-            if forward then
-                target = highlights[i < #highlights and i + 1 or 1]
-            else
-                target = highlights[i > 1 and i - 1 or #highlights]
-            end
-            if target then
-                local Position = require 'ide.Position'
-                win:set_cursor(Position(target.start.line + 1, target.start.character + 1))
-                return true
-            end
-        end
-    end
     return false
 end
 
