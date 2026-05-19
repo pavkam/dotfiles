@@ -17,26 +17,42 @@ local MainMenu = Class('MainMenu', Extension)
 function MainMenu:init()
     Extension.init(self, 'MainMenu')
     self._menu_bar = nil ---@type MenuBar|nil
+    self._ctx_buf = nil  ---@type Buffer|nil -- last focused normal buffer for menu enabled checks
 end
 
 -- ── Helpers ──────────────────────────────────────────────────────
 
+-- Menu `enabled` functions are evaluated while a float dropdown may be the current window.
+-- Buffer.current() in that context returns the float's scratch buffer, not the user's file (#1061).
+-- _ctx_buf is updated in on_register via BufEnter and always points to the last normal buffer.
+local _ctx_buf_ref = { buf = nil }
+
+--- The context buffer for menu enabled checks: last known normal buffer.
+local function ctx_buf()
+    local b = _ctx_buf_ref.buf
+    if b and b:is_valid() and b:is_normal() then return b end
+    -- Fallback: Buffer.current() works when no float is open
+    local cur = Buffer.current()
+    if cur:is_valid() and cur:is_normal() then return cur end
+    return nil
+end
+
 --- Check if the current buffer is a normal file buffer (not scratch, not special).
 local function has_normal_buf()
-    local buf = Buffer.current()
-    return buf:is_valid() and buf:is_normal()
+    local buf = ctx_buf()
+    return buf ~= nil and buf:is_valid() and buf:is_normal()
 end
 
 --- Check if the current buffer has a file path on disk.
 local function has_file()
-    local buf = Buffer.current()
-    return buf:is_valid() and buf:is_normal() and buf:path() ~= nil
+    local buf = ctx_buf()
+    return buf ~= nil and buf:is_valid() and buf:is_normal() and buf:path() ~= nil
 end
 
 --- Check if any LSP client is attached to the current buffer.
 local function has_lsp()
-    local buf = Buffer.current()
-    if not buf:is_valid() or not buf:is_normal() then return false end
+    local buf = ctx_buf()
+    if not buf or not buf:is_valid() or not buf:is_normal() then return false end
     local clients = buf:lsp():clients()
     return #clients > 0
 end
@@ -811,6 +827,16 @@ function MainMenu:on_register(ctx)
             self._menu_bar:open('File')
         end
     end, { desc = 'Open menu bar' })
+
+    -- Track the last focused normal buffer so enabled() closures see the right context (#1061).
+    -- Float dropdown windows change Buffer.current() to their scratch buffer — we cache
+    -- the last normal buffer before any float opens.
+    ctx:hook('BufEnter', function()
+        local buf = Buffer.current()
+        if buf:is_valid() and buf:is_normal() then
+            _ctx_buf_ref.buf = buf
+        end
+    end, { desc = 'MainMenu: track context buffer for menu enabled checks' })
 
     -- Rebuild ALL context-sensitive menus on buffer/LSP changes (#867).
     -- Previously only Build+Window rebuilt; View (LSP nav) and Edit (Rename, CodeAction)

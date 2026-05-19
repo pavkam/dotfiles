@@ -26,9 +26,10 @@ function Marks:list(bufnr)
     local result = {}
     local marks = vim.fn.getmarklist(bufnr == 0 and '%' or bufnr)
 
+    -- Local marks (a-z) from the buffer's mark list
     for _, m in ipairs(marks) do
         local key = m.mark:sub(2, 2)
-        if key:match('^[a-zA-Z]$') then
+        if key:match('^[a-z]$') then
             result[#result + 1] = {
                 mark = key,
                 pos = { row = m.pos[2], col = m.pos[3] },
@@ -37,7 +38,8 @@ function Marks:list(bufnr)
         end
     end
 
-    -- Also get global marks
+    -- Global marks (A-Z) from the global list only — buf_list already includes them,
+    -- iterating both caused each A-Z mark to appear twice (#1044).
     for _, m in ipairs(vim.fn.getmarklist()) do
         local key = m.mark:sub(2, 2)
         if key:match('^[A-Z]$') then
@@ -52,8 +54,6 @@ function Marks:list(bufnr)
     return result
 end
 
---- Set a mark at the current cursor position.
----@param mark string # single character a-z or A-Z
 --- Get the line number of a mark expression.
 ---@param mark_expr string # mark expression (e.g. "'[", "'a", "'<")
 ---@return integer # 1-indexed line number (0 if mark invalid)

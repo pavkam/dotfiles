@@ -70,9 +70,18 @@ function QuickFix:count()
 end
 
 --- Populate from diagnostics.
----@param opts { bufnr?: integer, severity?: integer }|nil
+---@param opts { bufnr?: integer, severity?: integer, title?: string }|nil
 function QuickFix:from_diagnostics(opts)
-    vim.diagnostic.setqflist(opts)
+    opts = opts or {}
+    if opts.bufnr then
+        -- vim.diagnostic.setqflist silently ignores bufnr (#1046); use get()+toqflist() instead.
+        local filter = opts.severity and { severity = opts.severity } or nil
+        local diags = vim.diagnostic.get(opts.bufnr, filter)
+        local items = vim.diagnostic.toqflist(diags)
+        vim.fn.setqflist({}, 'r', { title = opts.title or 'Diagnostics', items = items })
+    else
+        vim.diagnostic.setqflist(opts)
+    end
 end
 
 --- Get the location list for a window.
@@ -191,22 +200,26 @@ function QuickFix:add_at_cursor(handle, win_id, opts)
     else
         vim.fn.setqflist({}, 'a', { id = list.id, items = { entry }, title = opts.title })
     end
+    -- Capture current window BEFORE toggle_list changes focus (#1043).
+    -- winnr('#') is unreliable after copen changes the window stack.
+    local prev = Window.current()
     self:toggle_list(handle, true)
-    -- Return focus to the previous window
-    local prev = Window.get(vim.fn.win_getid(vim.fn.winnr('#')))
     if prev and prev:is_valid() then prev:focus() end
 end
 
 --- Remove a file from all quickfix and location lists.
 ---@param file string
 function QuickFix:forget(file)
+    local Buffer = require 'ide.Buffer'
     for i = 1, 10 do
         local d = vim.fn.getqflist({ nr = i, id = 0, items = 1 })
         if not d.id or d.id == 0 then break end
         local filtered = vim.tbl_filter(function(item)
             local item_file = item.filename
             if (not item_file or item_file == '') and item.bufnr and item.bufnr > 0 then
-                item_file = vim.api.nvim_buf_is_valid(item.bufnr) and vim.api.nvim_buf_get_name(item.bufnr) or ''
+                -- Use Buffer abstraction instead of raw nvim_buf_get_name (#1054).
+                local buf = Buffer.get(item.bufnr)
+                item_file = buf and buf:name() or ''
             end
             return item_file ~= file
         end, d.items)
