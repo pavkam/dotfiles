@@ -86,20 +86,32 @@ function GitSigns:_update_buffer(bufnr)
     local cwd = IDE.git:root()
     if not cwd then return end
 
-    local result = IDE.shell:run_sync('git', { 'diff', '--no-ext-diff', '-U0', '--', path }, { cwd = cwd, timeout = 3000 })
-    if result.code ~= 0 then
-        self._cache[bufnr] = { hunks = {}, tick = buf:changedtick() }
-        self:_clear_signs(bufnr)
-        self:_update_status_dict(bufnr, {})
-        return
-    end
+    -- Async git diff — was synchronous (UI freeze on every keystroke) (#954).
+    -- Capture changedtick so we discard results if buffer was edited during the diff.
+    local tick_at_start = buf:changedtick()
+    local ext = self
 
-    local hunks = GitSigns.parse_diff(result.stdout)
-    self._cache[bufnr] = { hunks = hunks, tick = buf:changedtick() }
-    self:_place_signs(bufnr, hunks)
-    self:_update_status_dict(bufnr, hunks)
-    pcall(vim.api.nvim_exec_autocmds, 'User',
-        { pattern = 'IDEGitChanged', data = { buf = bufnr }, modeline = false })
+    IDE.shell:run('git', { 'diff', '--no-ext-diff', '-U0', '--', path }, { cwd = cwd },
+        function(result)
+            -- Guard: buffer gone or edited since we started (#954)
+            if not Buffer.is_valid(bufnr) then return end
+            local cur_tick = Buffer.get(bufnr):changedtick()
+            if cur_tick ~= tick_at_start then return end  -- stale result
+
+            if result.code ~= 0 then
+                ext._cache[bufnr] = { hunks = {}, tick = tick_at_start }
+                ext:_clear_signs(bufnr)
+                ext:_update_status_dict(bufnr, {})
+                return
+            end
+
+            local hunks = GitSigns.parse_diff(result.stdout)
+            ext._cache[bufnr] = { hunks = hunks, tick = tick_at_start }
+            ext:_place_signs(bufnr, hunks)
+            ext:_update_status_dict(bufnr, hunks)
+            pcall(vim.api.nvim_exec_autocmds, 'User',
+                { pattern = 'IDEGitChanged', data = { buf = bufnr }, modeline = false })
+        end)
 end
 
 --- Place sign extmarks for hunks.

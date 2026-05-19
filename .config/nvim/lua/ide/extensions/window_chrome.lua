@@ -264,10 +264,17 @@ function WindowChrome:close_current()
 
     self._frame:close()
     self._frame = nil
-    Timer.defer(function()
-        pcall(function() Buffer.get(buf_id):delete() end)
-        self:_ensure_frame()
-    end)
+    -- Immediately show desktop if no buffers remain, before _ensure_frame (#1021).
+    -- Without this, there's a visible gap where host window is blank/orphaned.
+    local desktop = IDE:extension('Desktop')
+    if desktop and desktop:_is_desktop_needed() then
+        Timer.defer(function() desktop:_show_desktop() end)
+    else
+        Timer.defer(function()
+            pcall(function() Buffer.get(buf_id):delete() end)
+            self:_ensure_frame()
+        end)
+    end
 end
 
 function WindowChrome:toggle_maximize_current()

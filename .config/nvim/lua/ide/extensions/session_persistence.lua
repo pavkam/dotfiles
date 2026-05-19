@@ -20,16 +20,22 @@ end
 function SessionPersistence:on_register(ctx)
     if not IDE.session:is_enabled() then return end
 
-    -- Restore session on startup
+    -- Restore session on startup — deferred so LSP has time to start (#730).
+    -- Immediate restore on LazyVimStarted means LSP isn't ready: diagnostics and
+    -- codelens for restored files never fire because LspAttach happened before files opened.
+    -- Delay gives plugin loader time to start LSP servers before opening session files.
     ctx:hook('User', function()
-        local name = IDE.session:current()
-        if name then
-            local buf_count = IDE.session:restore(name)
-            if buf_count > 0 then
-                IDE.ui:info('Session restored: ' .. buf_count .. ' buffers')
+        local Timer = require 'ide.Timer'
+        Timer.delay(500, function()
+            local name = IDE.session:current()
+            if name then
+                local buf_count = IDE.session:restore(name)
+                if buf_count > 0 then
+                    IDE.ui:info('Session restored: ' .. buf_count .. ' buffers')
+                end
             end
-        end
-    end, { pattern = 'LazyVimStarted', once = true, desc = 'Restore session on startup' })
+        end)
+    end, { pattern = 'LazyVimStarted', once = true, desc = 'Restore session on startup (deferred)' })
 
     -- Save session before quitting
     ctx:hook('VimLeavePre', function()

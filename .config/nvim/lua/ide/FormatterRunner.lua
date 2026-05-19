@@ -21,6 +21,8 @@ local FormatterRunner = Class('FormatterRunner')
 function FormatterRunner:init()
     self._registry = {} ---@type table<string, FormatterSpec[][]> filetype -> list of formatter groups
     self._running = {}  ---@type table<integer, ProcessHandle> bufnr -> running process
+    -- Generation counter: cancel() increments to invalidate in-flight chain steps (#966)
+    self._generation = {} ---@type table<integer, integer> bufnr -> generation
 end
 
 --- Register formatters for a filetype.
@@ -35,9 +37,11 @@ function FormatterRunner:register(filetype, groups)
     end
 end
 
---- Cancel a running formatter for a buffer.
+--- Cancel a running formatter for a buffer (#966).
+--- Also bumps generation so any in-flight chain callbacks are silently discarded.
 ---@param bufnr integer
 function FormatterRunner:cancel(bufnr)
+    self._generation[bufnr] = (self._generation[bufnr] or 0) + 1
     local handle = self._running[bufnr]
     if handle then
         handle.kill()
@@ -174,15 +178,20 @@ end
 ---@param index integer
 ---@param opts table
 ---@param callback fun(success: boolean)
-function FormatterRunner:_run_chain_async(buffer, chain, content, original_lines, index, opts, callback)
+function FormatterRunner:_run_chain_async(buffer, chain, content, original_lines, index, opts, callback, gen)
+    local bufnr = buffer:id()
+    -- Generation guard: cancel() bumps generation, stale chain steps return early (#966)
+    gen = gen or (self._generation[bufnr] or 0)
+    if (self._generation[bufnr] or 0) ~= gen then callback(false); return end
+
     if index > #chain then
         -- All formatters done, apply the result
         local original_text = table.concat(original_lines, '\n') .. '\n'
-        self._running[buffer:id()] = nil
+        self._running[bufnr] = nil
         if content ~= original_text then
             self:_apply_diff(buffer, original_lines, content)
             pcall(vim.api.nvim_exec_autocmds, 'User',
-                { pattern = 'IDEFormatComplete', data = { buf = buffer:id() }, modeline = false })
+                { pattern = 'IDEFormatComplete', data = { buf = bufnr }, modeline = false })
             callback(true)
         else
             callback(false)  -- no change, no signal (#971)
@@ -199,23 +208,20 @@ function FormatterRunner:_run_chain_async(buffer, chain, content, original_lines
         stdin = spec.stdin and content or nil,
         cwd = cwd,
     }, function(result)
-        self._running[buffer:id()] = nil
-
-        if not buffer:is_valid() then
-            callback(false)
-            return
-        end
+        self._running[bufnr] = nil
+        -- Check generation again — cancel() may have fired during this step (#966)
+        if (self._generation[bufnr] or 0) ~= gen then callback(false); return end
+        if not buffer:is_valid() then callback(false); return end
 
         local next_content = content
         if result.code == 0 and spec.stdin and result.stdout ~= '' then
             next_content = result.stdout
         end
 
-        -- Continue with next formatter in the chain
-        self:_run_chain_async(buffer, chain, next_content, original_lines, index + 1, opts, callback)
+        self:_run_chain_async(buffer, chain, next_content, original_lines, index + 1, opts, callback, gen)
     end)
 
-    self._running[buffer:id()] = handle
+    self._running[bufnr] = handle
 end
 
 --- Apply formatted content using diff-based text edits.
