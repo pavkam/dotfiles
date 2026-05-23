@@ -394,6 +394,18 @@ DISTRO_ARCH="$(cat /etc/arch-release 2>/dev/null)"
 DISTRO_DEBIAN="$(cat /etc/debian_version 2>/dev/null)"
 DISTRO_DARWIN="$(uname -a | grep Darwin)"
 
+# On Darwin, prepend Homebrew's bin so brew-installed tools win over stale
+# /usr/local binaries (e.g. an old root-owned Node .pkg shadowing brew's npm).
+# Use `brew shellenv` so we pick up the right prefix on both Apple Silicon
+# (/opt/homebrew) and Intel (/usr/local).
+if [ "$DISTRO_DARWIN" != "" ]; then
+  if [ -x /opt/homebrew/bin/brew ]; then
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+  elif [ -x /usr/local/bin/brew ]; then
+    eval "$(/usr/local/bin/brew shellenv)"
+  fi
+fi
+
 # Base packages (same name across all distros)
 BASE_PACKAGES=(
   git mc make diffutils less ripgrep bat tree gcc
