@@ -684,8 +684,12 @@ roll "Bat ready to use!"
 
 if check_installed "code"; then
   roll "Installing VS Code extensions..."
+  # Individual extensions may be unavailable (e.g. when `code` is a Cursor /
+  # VSCodium shim that uses Open VSX instead of the Microsoft Marketplace,
+  # or when an extension has been renamed/removed). Don't abort the whole
+  # installer for that — just warn and move on.
   if ! cat <"$DOTFILES_DIR"/vs-extensions.txt | xargs -L 1 run code --install-extension; then
-    err "Failed install VS Code extensions."
+    warn "Some VS Code extensions failed to install. Check the log for details."
   fi
 
   roll "Finished installing VS Code extensions."
