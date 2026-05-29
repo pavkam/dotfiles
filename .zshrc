@@ -117,8 +117,8 @@ export LESS=-R
 # bind UP and DOWN arrow keys to history substring search
 zmodload zsh/terminfo
 
-bindkey "$terminfo[kcuu1]" history-substring-search-up
-bindkey "$terminfo[kcud1]" history-substring-search-down
+[[ -n "$terminfo[kcuu1]" ]] && bindkey "$terminfo[kcuu1]" history-substring-search-up
+[[ -n "$terminfo[kcud1]" ]] && bindkey "$terminfo[kcud1]" history-substring-search-down
 bindkey '^[[A' history-substring-search-up
 bindkey '^[[B' history-substring-search-down
 
@@ -628,5 +628,5 @@ if has_cmd kubectl; then
     }
 fi
 
-# Added by Antigravity
-export PATH="/Users/alex/.antigravity/antigravity/bin:$PATH"
+# OpenClaw Completion
+source "/home/alex/.openclaw/completions/openclaw.zsh"
