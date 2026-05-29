@@ -628,5 +628,5 @@ if has_cmd kubectl; then
     }
 fi
 
-# OpenClaw Completion
-source "/home/alex/.openclaw/completions/openclaw.zsh"
+# Added by Antigravity
+export PATH="/Users/alex/.antigravity/antigravity/bin:$PATH"
