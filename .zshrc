@@ -627,6 +627,3 @@ if has_cmd kubectl; then
         fi
     }
 fi
-
-# Added by Antigravity
-export PATH="/Users/alex/.antigravity/antigravity/bin:$PATH"
