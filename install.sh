@@ -13,8 +13,22 @@
 # Paths
 LOG_FILE="$HOME/.dotfiles.log"
 BACKUP_DIR="$HOME/.dotfiles.backup"
-DOTFILES_SCRIPT_PATH=$(realpath "$0")
-DOTFILES_DIR=$(dirname "$DOTFILES_SCRIPT_PATH")
+
+function resolve_script_path() {
+  local script=$1 directory target
+  while [ -L "$script" ]; do
+    target=$(readlink "$script") || return 1
+    case "$target" in
+      /*) script=$target ;;
+      *) script=$(dirname "$script")/$target ;;
+    esac
+  done
+  directory=$(cd -P -- "$(dirname "$script")" && pwd) || return 1
+  printf '%s/%s\n' "$directory" "${script##*/}"
+}
+
+DOTFILES_SCRIPT_PATH=$(resolve_script_path "${BASH_SOURCE[0]}") || exit 1
+DOTFILES_DIR=${DOTFILES_SCRIPT_PATH%/*}
 
 # Git repositories
 OH_MY_ZSH_GIT_REPO="https://github.com/ohmyzsh/ohmyzsh.git"
@@ -22,21 +36,24 @@ POWER_LEVEL_10K_GIT_REPO="https://github.com/romkatv/powerlevel10k.git"
 ZSH_AUTO_SUGGESTIONS_GIT_REPO="https://github.com/zsh-users/zsh-autosuggestions"
 ZSH_HISTORY_SUBSTRING_GIT_REPO="https://github.com/zsh-users/zsh-history-substring-search"
 ZSH_SYNTAX_HIGHLIGHTING_GIT_REPO="https://github.com/zsh-users/zsh-syntax-highlighting"
-TMUX_PLUGIN_MANAGER_GIT_REPO="https://github.com/tmux-plugins/tpm"
-NVM_INSTALL_URL="https://raw.githubusercontent.com/creationix/nvm/master/install.sh"
+NVM_INSTALL_URL="https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh"
 PY_ENV_GIT_REPO="https://github.com/pyenv/pyenv.git"
+PY_ENV_VIRTUALENV_GIT_REPO="https://github.com/pyenv/pyenv-virtualenv.git"
+CLAUDE_CODE_INSTALL_URL="https://claude.ai/install.sh"
+LEAF_INSTALL_URL="https://leaf.dipxsy.app"
+LEAF_FORMULA="deepanshumishraa/tap/leaf"
 
 # Colors
-RED=$(tput setaf 1)
-GREEN=$(tput setaf 2)
-YELLOW=$(tput setaf 3)
-BLUE=$(tput setaf 4)
-MAGENTA=$(tput setaf 5)
-CYAN=$(tput setaf 6)
-NORMAL=$(tput sgr0)
-BOLD=$(tput bold)
-DIM=$(tput dim)
-CLEAR_LINE="\r$(tput el)"
+if [ -t 1 ] && [ -n "$TERM" ] && [ "$TERM" != dumb ]; then
+  RED=$(tput setaf 1)
+  GREEN=$(tput setaf 2)
+  YELLOW=$(tput setaf 3)
+  BLUE=$(tput setaf 4)
+  CYAN=$(tput setaf 6)
+  NORMAL=$(tput sgr0)
+  BOLD=$(tput bold)
+  CLEAR_LINE="\r$(tput el)"
+fi
 
 # Output state
 IS_ROLLING=0
@@ -49,10 +66,8 @@ function color_red() { echo -n "${RED}$*${NORMAL}"; }
 function color_green() { echo -n "${GREEN}$*${NORMAL}"; }
 function color_yellow() { echo -n "${YELLOW}$*${NORMAL}"; }
 function color_blue() { echo -n "${BLUE}$*${NORMAL}"; }
-function color_magenta() { echo -n "${MAGENTA}$*${NORMAL}"; }
 function color_cyan() { echo -n "${CYAN}$*${NORMAL}"; }
 function color_bold() { echo -n "${BOLD}$*${NORMAL}"; }
-function color_dim() { echo -n "${DIM}$*${NORMAL}"; }
 
 # ============================================================================
 # Setup and Error Handling
@@ -122,8 +137,10 @@ function info() {
 
 function roll() {
   log "$1"
-  echo -ne "${CLEAR_LINE}$(color_cyan "→") $1\r"
-  IS_ROLLING=1
+  if [ -t 1 ]; then
+    echo -ne "${CLEAR_LINE}$(color_cyan "→") $1\r"
+    IS_ROLLING=1
+  fi
 }
 
 function success() {
@@ -137,6 +154,39 @@ function success() {
 function run() {
   "$@" 1>>"$LOG_FILE" 2>>"$LOG_FILE"
 }
+
+function run_downloaded_installer() (
+  local script
+  script=$(mktemp "${TMPDIR:-/tmp}/dotfiles-installer.XXXXXX") || return 1
+  trap 'rm -f -- "$script"' EXIT
+  run curl -fsSL "$1" -o "$script" && run "$2" "$script"
+)
+
+# Install only the executable from an upstream Linux release.
+function install_linux_release() (
+  local name=$1 url=$2 checksums_url=$3 member=${4:-}
+  if command -v "$name" &>/dev/null || [ -x "$HOME/.local/bin/$name" ]; then
+    return 0
+  fi
+
+  roll "Installing $name..."
+  local work_dir asset checksum program
+  work_dir=$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-release.XXXXXX") || return 1
+  trap 'rm -f -- "$work_dir/payload" "$work_dir/checksums" "$work_dir/program"; rmdir -- "$work_dir"' EXIT
+  asset=${url##*/}
+  run curl -fsSL "$url" -o "$work_dir/payload" &&
+    run curl -fsSL "$checksums_url" -o "$work_dir/checksums" || return 1
+  checksum=$(awk -v asset="$asset" 'NF == 1 || $2 == asset || $2 == "*" asset { print $1; exit }' "$work_dir/checksums")
+  printf '%s  %s\n' "$checksum" "$work_dir/payload" | run sha256sum --check || return 1
+
+  program="$work_dir/payload"
+  if [ -n "$member" ]; then
+    program="$work_dir/program"
+    tar -xOzf "$work_dir/payload" "$member" >"$program" 2>>"$LOG_FILE" || return 1
+  fi
+
+  run mkdir -p "$HOME/.local/bin" && run install -m 755 "$program" "$HOME/.local/bin/$name"
+)
 
 # ============================================================================
 # File and Directory Management
@@ -157,55 +207,44 @@ function link() {
 
   local source_path=$1
   local target_path=${2:-$1}
-  local source_full="$DOTFILES_DIR/$source_path"
-  local target_full="$HOME/$target_path"
-  local backup_path="$BACKUP_DIR/$target_path"
+  local source_full="$DOTFILES_DIR/${source_path#./}"
+  local target_full="$HOME/${target_path#./}"
+  local backup_path="$BACKUP_DIR/${target_path#./}"
 
   [ ! -e "$source_full" ] && whoops "The file or directory '$source_full' does not exist."
 
   roll "Creating a symlink from '$source_full' to '$target_full'..."
 
   local has_backup=0
-  local should_link=1
-
-  if [ -e "$target_full" ]; then
-    roll "The file or directory '$target_full' already exists. Checking if backup necessary..."
-
-    local current_target
-    current_target=$(readlink "$target_full" || echo "$target_full")
-    if [ "$current_target" != "$source_full" ]; then
-      warn "Backing up '$target_full'..."
-      force_dir "$backup_path"
-      run rm -r -f -d "${backup_path}"
-
-      if ! run mv "$target_full" "$backup_path"; then
-        err "Failed to backup file '$target_full'."
-      fi
-
-      roll "Backed up file '$target_full' to '$backup_path'."
-      has_backup=1
-    else
-      should_link=0
-      roll "The file or directory '$target_full' points to .dotfiles. No backup will be performed."
-    fi
+  if [ -L "$target_full" ] && [ "$target_full" -ef "$source_full" ]; then
+    return 0
   fi
 
-  if [ $should_link -eq 1 ]; then
-    force_dir "$target_full"
+  if [ -e "$target_full" ] || [ -L "$target_full" ]; then
+    local backup_base=$backup_path suffix=0
+    while [ -e "$backup_path" ] || [ -L "$backup_path" ]; do
+      suffix=$((suffix + 1))
+      backup_path="$backup_base.$suffix"
+    done
+    force_dir "$backup_path"
+    run mv "$target_full" "$backup_path" || err "Failed to back up '$target_full'."
+    roll "Backed up '$target_full' to '$backup_path'."
+    has_backup=1
+  fi
 
-    if ! run ln -s "$source_full" "$target_full"; then
-      [ $has_backup -eq 1 ] && run mv "$backup_path" "$target_full"
-      err "Symlink between '$source_full' and '$target_full' failed."
-    else
-      roll "Symlink between '$source_full' and '$target_full' created."
+  force_dir "$target_full"
+  if ! run ln -s "$source_full" "$target_full"; then
+    if [ "$has_backup" -eq 1 ] && [ ! -e "$target_full" ] && [ ! -L "$target_full" ]; then
+      run mv "$backup_path" "$target_full"
     fi
+    err "Failed to link '$target_full'."
   fi
 }
 
 function check_installed() {
   [ -z "$1" ] && whoops "Expected one argument to function."
 
-  if run which "$1" || [ -f "$1" ]; then
+  if command -v "$1" >/dev/null; then
     roll "Command '$1' has been found."
     return 0
   else
@@ -246,6 +285,10 @@ function is_package_installed() {
   run $1 "$2"
 }
 
+function debian_package_installed() {
+  [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
+}
+
 function install_packages() {
   [ -z "$2" ] && whoops "Expected two arguments to function."
 
@@ -273,13 +316,40 @@ function check_and_collect_packages() {
 function check_or_install_zsh() {
   roll "Checking if the current shell is zsh..."
   local shell_name
-  shell_name=$(basename -- "$SHELL")
+  shell_name=${SHELL##*/}
 
   if [ "$shell_name" != "zsh" ]; then
     warn "The current shell ('$shell_name') is not zsh. Setting zsh as default..."
-    chsh -s "$(which zsh)" || err "Failed to switch shell to zsh."
+    if [ -t 0 ]; then
+      chsh -s "$(command -v zsh)" || warn "Could not set Zsh as the login shell."
+    else
+      warn "Run 'chsh -s $(command -v zsh)' from a terminal to set Zsh as the login shell."
+    fi
   else
     roll "Current shell is already set to zsh."
+  fi
+}
+
+function configure_ssh() (
+  umask 077
+  local config="$HOME/.ssh/config"
+  run mkdir -p "$HOME/.ssh/config.d" || err "Failed to create the SSH config directory."
+  link .ssh/config.d/90-dotfiles.conf
+  if ! grep -Eq '^[[:space:]]*Include[[:space:]]+(~/.ssh/)?config\.d/90-dotfiles\.conf[[:space:]]*$' "$config" 2>/dev/null; then
+    # Apply shared defaults after this machine's host-specific configuration.
+    printf '\nHost *\n    Include ~/.ssh/config.d/90-dotfiles.conf\n' >>"$config" || err "Failed to update '$config'."
+  fi
+  run chmod 600 "$config" || err "Failed to set SSH config permissions."
+)
+
+function load_keyboard_remapping() {
+  local label=com.local.KeyRemapping domain
+  domain="gui/$(id -u)"
+  if launchctl print "$domain" >/dev/null 2>&1; then
+    if launchctl print "$domain/$label" >/dev/null 2>&1; then
+      run launchctl bootout "$domain/$label" || return 1
+    fi
+    run launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist"
   fi
 }
 
@@ -322,11 +392,10 @@ info "| This installer will perform the following changes:                    |"
 info "|   $(color_cyan "→") Installs system dependencies (Arch/Debian/Darwin)                 |"
 info "|   $(color_cyan "→") Configures zsh, oh-my-zsh and plugins (powerlevel10k, etc.)       |"
 info "|   $(color_cyan "→") Sets up git configuration and global settings                     |"
-info "|   $(color_cyan "→") Configures nvim with plugins                                      |"
-info "|   $(color_cyan "→") Sets up tmux with plugin manager (tpm)                            |"
 info "|   $(color_cyan "→") Creates symlinks for all dotfiles and configurations              |"
 info "|   $(color_cyan "→") Installs development tools (Go, npm packages, pyenv, nvm)         |"
-info "|   $(color_cyan "→") Configures terminal tools (kitty, bat, fzf, ripgrep, etc.)        |"
+info "|   $(color_cyan "→") Installs Claude Code                                              |"
+info "|   $(color_cyan "→") Configures terminal tools (bat, fzf, ripgrep, etc.)               |"
 info "|   $(color_cyan "→") Sets up VS Code extensions (if installed)                         |"
 info "|   $(color_cyan "→") Creates backups of existing configurations                        |"
 info ":-----------------------------------------------------------------------:"
@@ -339,7 +408,7 @@ roll "Checking for basic dependencies..."
 
 CORE_DEPENDENCIES=(sudo git)
 for utility in "${CORE_DEPENDENCIES[@]}"; do
-  if [ "$(which "$utility")" == "" ]; then
+  if ! command -v "$utility" >/dev/null; then
     err "The core utility '$utility' is not installed."
   fi
 done
@@ -350,14 +419,19 @@ roll "Checking for the latest version of these .dotfiles..."
   cd "$DOTFILES_DIR" || err "Failed to change directory to '$DOTFILES_DIR'."
 
   current_branch=$(git branch --show-current)
-  current_revision=$(git rev-parse HEAD)
 
   if [ "$current_branch" != "main" ]; then
     warn "Skipping the update of .dotfiles located at '$DOTFILES_DIR'. The current branch is not 'main'."
     exit 0
   fi
 
-  if ! run git pull; then
+  if ! git rev-parse --verify '@{upstream}' >/dev/null 2>&1; then
+    warn "Skipping the update of this checkout. The main branch has no upstream."
+    exit 0
+  fi
+
+  current_revision=$(git rev-parse HEAD)
+  if ! run git pull --ff-only; then
     err "Failed to update the .dotfiles located at '$DOTFILES_DIR'."
   fi
 
@@ -369,9 +443,7 @@ roll "Checking for the latest version of these .dotfiles..."
 case $? in
   2)
     warn "A new version of the .dotfiles has been pulled. Re-running the install script..."
-    # shellcheck disable=SC1090
-    . "$0"
-    exit $?
+    exec "$BASH" "$DOTFILES_SCRIPT_PATH" "$@"
     ;;
   1)
     exit 1
@@ -390,9 +462,16 @@ fi
 # Check dependencies (commands that should be installed)
 roll "Checking your GNU/Linux distribution..."
 
-DISTRO_ARCH="$(cat /etc/arch-release 2>/dev/null)"
-DISTRO_DEBIAN="$(cat /etc/debian_version 2>/dev/null)"
-DISTRO_DARWIN="$(uname -a | grep Darwin)"
+DISTRO_ARCH=""
+DISTRO_DEBIAN=""
+DISTRO_DARWIN=""
+if [ -f /etc/arch-release ]; then
+  DISTRO_ARCH="Arch-based Linux"
+elif [ -f /etc/debian_version ]; then
+  DISTRO_DEBIAN=$(cat /etc/debian_version)
+elif [ "$(uname -s)" = Darwin ]; then
+  DISTRO_DARWIN=Darwin
+fi
 
 # On Darwin, prepend Homebrew's bin so brew-installed tools win over stale
 # /usr/local binaries (e.g. an old root-owned Node .pkg shadowing brew's npm).
@@ -410,32 +489,35 @@ fi
 BASE_PACKAGES=(
   git mc make diffutils less ripgrep bat tree gcc
   automake binutils bc bash bzip2 cmake coreutils curl
-  dialog htop llvm lz4 perl ruby wget zip fzf thefuck ncdu
-  shellcheck luarocks tmux
+  dialog htop llvm lz4 perl ruby wget zip fzf ncdu
+  tmux
 )
 
 # GNU/Linux packages (same name on Arch and Debian, but not Darwin)
-# Note: nodejs/npm are installed via nvm instead to avoid version/dependency conflicts
 GNU_LINUX_PACKAGES=(
-  zsh sed util-linux
-)
-
-# GUI packages for GNU/Linux (only installed if GUI is detected)
-GNU_LINUX_GUI_PACKAGES=(
-  kitty
+  zsh sed util-linux vim
 )
 
 if [ "$DISTRO_ARCH" != "" ]; then
   roll "This is an Arch-based distribution '$DISTRO_ARCH'. Checking installed packages..."
 
+  if ! pacman -Si bash >/dev/null 2>&1; then
+    run sudo pacman -Syu --noconfirm || err "Failed to initialize the Arch package databases."
+  fi
+
   ARCH_PACKAGES=(
-    yay fd nvm go lua pyenv python dotnet-runtime dotnet-sdk mono
-    bind-tools bluez-tools zsh-completions neovim protobuf cython nodejs npm docker
+    fd go lua pyenv python bind bluez-tools zsh-completions protobuf docker
+    actionlint github-cli helm gitleaks python-virtualenv alsa-lib openssh
   )
+  for arch_package in yay dotnet-runtime dotnet-sdk mono kind shellcheck thefuck; do
+    if pacman -Si "$arch_package" >/dev/null 2>&1; then
+      ARCH_PACKAGES+=("$arch_package")
+    fi
+  done
 
   # Arch GUI packages (fonts, etc)
   ARCH_GUI_PACKAGES=(
-    nerd-fonts-noto-sans-mono ttf-nerd-fonts-symbols-mono
+    ttf-noto-nerd ttf-nerd-fonts-symbols-mono
   )
 
   PACKAGES=("${BASE_PACKAGES[@]}" "${GNU_LINUX_PACKAGES[@]}" "${ARCH_PACKAGES[@]}")
@@ -443,7 +525,7 @@ if [ "$DISTRO_ARCH" != "" ]; then
   # Add GUI packages if GUI is detected
   if has_gui; then
     roll "GUI environment detected. Will install GUI packages..."
-    PACKAGES=("${PACKAGES[@]}" "${GNU_LINUX_GUI_PACKAGES[@]}" "${ARCH_GUI_PACKAGES[@]}")
+    PACKAGES=("${PACKAGES[@]}" "${ARCH_GUI_PACKAGES[@]}")
   else
     roll "No GUI environment detected. Skipping GUI packages..."
   fi
@@ -459,108 +541,165 @@ if [ "$DISTRO_ARCH" != "" ]; then
 elif [ "$DISTRO_DEBIAN" != "" ]; then
   roll "This is a Debian-based distribution '$DISTRO_DEBIAN'. Checking installed packages..."
 
+  # CGO tools need libc headers on minimal images too.
   DEBIAN_PACKAGES=(
     fd-find golang-go global lua5.3 mono-runtime python3
     bind9-utils bluez apt-utils default-jre
-    neovim protobuf-compiler cython3
+    protobuf-compiler gh python3-virtualenv openssh-client shellcheck thefuck libc6-dev
   )
+  run sudo apt-get update || err "Failed to update apt package lists."
+  # Leaf uses the ALSA runtime. Debian and Ubuntu renamed it in newer releases.
+  if apt-cache show libasound2t64 >/dev/null 2>&1; then
+    DEBIAN_PACKAGES+=(libasound2t64)
+  else
+    DEBIAN_PACKAGES+=(libasound2)
+  fi
   PACKAGES=("${BASE_PACKAGES[@]}" "${GNU_LINUX_PACKAGES[@]}" "${DEBIAN_PACKAGES[@]}")
 
-  # Add GUI packages if GUI is detected
-  if has_gui; then
-    roll "GUI environment detected. Will install GUI packages..."
-    PACKAGES=("${PACKAGES[@]}" "${GNU_LINUX_GUI_PACKAGES[@]}")
-  else
-    roll "No GUI environment detected. Skipping GUI packages..."
-  fi
-
   roll "Checking which packages need to be installed..."
-  packages_to_install=$(check_and_collect_packages "dpkg -s" "${PACKAGES[@]}")
+  packages_to_install=$(check_and_collect_packages "debian_package_installed" "${PACKAGES[@]}")
   if [ "$packages_to_install" != "" ]; then
-    install_packages "sudo apt install -y" "$packages_to_install"
+    install_packages "sudo apt-get install -y" "$packages_to_install"
     success "Packages installed successfully"
   else
     success "All packages already installed"
   fi
 
-  # Special case over here for bat/rip on some Debian(s)
-  roll "Checking if there are issues between 'ripgrep' and 'bat' due to bad packaging..."
-  if ! run sudo apt install -y ripgrep bat; then
-    warn "Forcing the installation of 'ripgrep' and 'bat'..."
-
-    if ! run sudo apt install -y -o Dpkg::Options::="--force-overwrite" bat ripgrep; then
-      warn "Failed to install 'ripgrep' and 'bat' in parallel. Fix it by hand."
-    fi
-  fi
-
-  roll "Checking for packages outside repositories..."
-
-  # Check for tools not in repos - nvm
-  if [ ! -e "$HOME/.nvm/nvm.sh" ] && ! command -v nvm &>/dev/null; then
-    roll "Installing 'nvm'..."
-    curl -s "$NVM_INSTALL_URL" | run bash || \
-      warn "Failed to install nvm script. Please install by hand."
-  fi
-
-  # Check for tools not in repos - pyenv
-  if [ ! -e "$HOME/.pyenv/bin/pyenv" ] && ! command -v pyenv &>/dev/null; then
-    roll "Installing 'pyenv'..."
-    if ! (run git clone "$PY_ENV_GIT_REPO" ~/.pyenv && \
-          cd ~/.pyenv && \
-          run src/configure && \
-          run make -C src); then
-      warn "Failed to install pyenv script. Please install by hand."
-    fi
-  fi
 elif [ "$DISTRO_DARWIN" != "" ]; then
   roll "This is Mac. Checking installed packages using brew..."
   command -v brew &>/dev/null || err "Can only proceed if 'homebrew' is installed already."
 
   roll "Preparing brew ..."
-  if ! run brew update || ! run brew upgrade; then
+  if ! run brew update; then
     err "Failed to prepare 'brew' for our needs."
   fi
 
   # Brew packages
   roll "Checking brew packages..."
   DARWIN_PACKAGES=(
-    fd gnu-sed golang global lua bind nvm pyenv pyenv-virtualenv
-    node npm yarn grep jq moreutils buf codex
-    zsh-completions neovim protobuf
+    fd gnu-sed go global lua bind nvm pyenv pyenv-virtualenv
+    yarn grep jq moreutils buf
+    zsh-completions protobuf actionlint gh helm kind gitleaks virtualenv shellcheck
   )
   PACKAGES=("${BASE_PACKAGES[@]}" "${DARWIN_PACKAGES[@]}")
 
   roll "Checking which packages need to be installed..."
-  packages_to_install=$(check_and_collect_packages "brew list" "${PACKAGES[@]}")
+  packages_to_install=$(check_and_collect_packages "brew list --formula" "${PACKAGES[@]}")
   if [ "$packages_to_install" != "" ]; then
-    install_packages "brew install" "$packages_to_install"
+    install_packages "brew install --formula" "$packages_to_install"
   else
     roll "All brew packages already installed."
   fi
 
-  # Brew cask packages (GUI-only)
-  if has_gui; then
-    roll "GUI environment detected. Checking brew cask packages..."
-    DARWIN_CASK_PACKAGES=(
-      temurin font-hack-nerd-font font-symbols-only-nerd-font font-jetbrains-mono kitty
-    )
-
-    roll "Checking which cask packages need to be installed..."
-    packages_to_install=$(check_and_collect_packages "brew list" "${DARWIN_CASK_PACKAGES[@]}")
-    if [ "$packages_to_install" != "" ]; then
-      install_packages "brew install --cask" "$packages_to_install"
-    else
-      roll "All brew cask packages already installed."
+  if ! run brew list --formula "$LEAF_FORMULA"; then
+    roll "Installing leaf..."
+    if ! run brew tap deepanshumishraa/tap ||
+      ! run brew trust --formula "$LEAF_FORMULA" ||
+      ! run brew install --formula "$LEAF_FORMULA"; then
+      err "Failed to install $LEAF_FORMULA."
     fi
+  fi
+
+  # Codex ships as a cask even though it is a CLI.
+  DARWIN_CASK_PACKAGES=(codex)
+  if has_gui; then
+    DARWIN_CASK_PACKAGES+=(
+      temurin font-hack-nerd-font font-symbols-only-nerd-font font-jetbrains-mono
+    )
+  fi
+
+  roll "Checking which cask packages need to be installed..."
+  packages_to_install=$(check_and_collect_packages "brew list --cask" "${DARWIN_CASK_PACKAGES[@]}")
+  if [ "$packages_to_install" != "" ]; then
+    install_packages "brew install --cask" "$packages_to_install"
   else
-    roll "No GUI environment detected. Skipping brew cask packages..."
+    roll "All brew cask packages already installed."
   fi
 else
-  warn "This GNU/Linux distribution is not supported. Install the dependencies by hand."
+  err "This platform is not supported by the installer."
+fi
+
+export PYENV_ROOT="${PYENV_ROOT:-$HOME/.pyenv}"
+if [ -x "$PYENV_ROOT/bin/pyenv" ]; then
+  export PATH="$PYENV_ROOT/bin:$PATH"
+elif [ "$DISTRO_DEBIAN" != "" ] && ! command -v pyenv >/dev/null; then
+  pyenv_checkout="$HOME/.local/share/pyenv"
+  if [ ! -x "$pyenv_checkout/bin/pyenv" ]; then
+    pull_or_clone_repo pyenv "$pyenv_checkout" "$PY_ENV_GIT_REPO"
+  fi
+  export PATH="$pyenv_checkout/bin:$PATH"
+fi
+if [ -n "$DISTRO_ARCH$DISTRO_DEBIAN" ] && ! command -v pyenv-virtualenv-init >/dev/null &&
+  [ ! -x "$PYENV_ROOT/plugins/pyenv-virtualenv/bin/pyenv-virtualenv-init" ]; then
+  pull_or_clone_repo pyenv-virtualenv "$PYENV_ROOT/plugins/pyenv-virtualenv" "$PY_ENV_VIRTUALENV_GIT_REPO"
+fi
+run pyenv rehash || err "Failed to initialize Python shims."
+
+# shellcheck source=shell/nvm.sh
+. "$DOTFILES_DIR/shell/nvm.sh"
+if ! dotfiles_load_nvm; then
+  roll "Installing nvm..."
+  PROFILE=/dev/null run_downloaded_installer "$NVM_INSTALL_URL" bash || err "Failed to install nvm."
+  dotfiles_load_nvm || err "Failed to load nvm."
+fi
+
+if [ "$(nvm version default)" = N/A ]; then
+  installed_node=$(nvm version node)
+  if [ "$installed_node" = N/A ]; then
+    roll "Installing Node.js LTS with nvm..."
+    run nvm install --lts || err "Failed to install Node.js LTS."
+    installed_node=$(nvm version node)
+  fi
+  run nvm alias default "$installed_node" || err "Failed to set the default Node.js version."
+fi
+run nvm use --silent default || err "Failed to select the default Node.js version."
+
+if [ -n "$DISTRO_ARCH$DISTRO_DEBIAN" ]; then
+  case $(uname -m) in
+    x86_64) linux_arch=amd64; gitleaks_arch=x64 ;;
+    aarch64|arm64) linux_arch=arm64; gitleaks_arch=arm64 ;;
+    *) linux_arch="" ;;
+  esac
+
+  if [ -n "$linux_arch" ]; then
+    kind_binary="https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-$linux_arch"
+    install_linux_release kind "$kind_binary" "$kind_binary.sha256sum" || err "Failed to install kind."
+    if [ -n "$DISTRO_DEBIAN" ]; then
+      # Use upstream releases for tools whose apt availability varies by release.
+      actionlint_version=1.7.12
+      gitleaks_version=8.30.1
+      actionlint_release="https://github.com/rhysd/actionlint/releases/download/v$actionlint_version"
+      gitleaks_release="https://github.com/gitleaks/gitleaks/releases/download/v$gitleaks_version"
+      helm_archive="https://get.helm.sh/helm-v4.3.2-linux-$linux_arch.tar.gz"
+
+      install_linux_release actionlint "$actionlint_release/actionlint_${actionlint_version}_linux_$linux_arch.tar.gz" \
+        "$actionlint_release/actionlint_${actionlint_version}_checksums.txt" actionlint || err "Failed to install actionlint."
+      install_linux_release gitleaks "$gitleaks_release/gitleaks_${gitleaks_version}_linux_$gitleaks_arch.tar.gz" \
+        "$gitleaks_release/gitleaks_${gitleaks_version}_checksums.txt" gitleaks || err "Failed to install gitleaks."
+      install_linux_release helm "$helm_archive" "$helm_archive.sha256" "linux-$linux_arch/helm" || err "Failed to install helm."
+    fi
+
+    if ! command -v leaf &>/dev/null && [ ! -x "$HOME/.local/bin/leaf" ]; then
+      if [ -n "$DISTRO_DEBIAN" ] && ! dpkg --compare-versions "$(getconf GNU_LIBC_VERSION | awk '{ print $2 }')" ge 2.35; then
+        warn "Skipping leaf. Its Linux binary requires glibc 2.35 or later."
+      else
+        roll "Installing leaf..."
+        run_downloaded_installer "$LEAF_INSTALL_URL" sh || err "Failed to install leaf."
+      fi
+    fi
+  else
+    warn "Upstream Linux binaries for these tools are configured for x86_64 and ARM64."
+  fi
+fi
+
+if [ -n "$DISTRO_ARCH$DISTRO_DEBIAN$DISTRO_DARWIN" ] &&
+  ! command -v claude &>/dev/null && [ ! -x "$HOME/.local/bin/claude" ]; then
+  roll "Installing Claude Code..."
+  run_downloaded_installer "$CLAUDE_CODE_INSTALL_URL" bash || err "Failed to install Claude Code."
 fi
 
 # Optional dependencies
-if command -v npm &>/dev/null; then
+if command -v npm &>/dev/null && ! run npm list -g --depth=0 editorconfig; then
   roll "Installing npm packages ..."
 
   if ! run npm install -g editorconfig; then
@@ -569,17 +708,15 @@ if command -v npm &>/dev/null; then
 fi
 
 # Check all required dependencies are installed
-# Note: node/npm are managed via nvm (checked separately via nvm.sh per-distro)
-CORE_DEPENDENCIES_CHECK=(git nvim zsh fzf mc gcc java diff make less sed head chsh go tree ln readlink)
-ARCH_DEPENDENCIES=(fd "$HOME/.nvm/nvm.sh" rg bat pyenv)
-DEBIAN_DEPENDENCIES=(fdfind "$HOME/.nvm/nvm.sh" rg batcat "$HOME/.pyenv/bin/pyenv")
-DARWIN_DEPENDENCIES=(fd "/opt/homebrew/opt/nvm/nvm.sh" rg bat pyenv)
-
+CORE_DEPENDENCIES_CHECK=(git vim zsh fzf mc gcc diff make less sed head chsh go tree ln readlink ssh pyenv node npm)
+ARCH_DEPENDENCIES=(fd rg bat)
+DEBIAN_DEPENDENCIES=(fdfind rg batcat)
 if [ "$DISTRO_ARCH" != "" ]; then
   DEPENDENCIES=("${CORE_DEPENDENCIES_CHECK[@]}" "${ARCH_DEPENDENCIES[@]}")
 elif [ "$DISTRO_DEBIAN" != "" ]; then
   DEPENDENCIES=("${CORE_DEPENDENCIES_CHECK[@]}" "${DEBIAN_DEPENDENCIES[@]}")
 elif [ "$DISTRO_DARWIN" != "" ]; then
+  DARWIN_DEPENDENCIES=(fd rg bat)
   DEPENDENCIES=("${CORE_DEPENDENCIES_CHECK[@]}" "${DARWIN_DEPENDENCIES[@]}")
 else
   DEPENDENCIES=("${CORE_DEPENDENCIES_CHECK[@]}")
@@ -635,50 +772,33 @@ link .nuget/NuGet/NuGet.Config
 link .config/mc
 link .config/htop
 link .config/bat
-link .config/yazi
 link .docker/config.json
 link .docker/daemon.json
 link .docker/features.json
 
-# GUI-specific symlinks
-if has_gui; then
-  roll "Creating GUI-specific symlinks..."
-  link .config/kitty
-fi
-
 if [ "$DISTRO_DARWIN" = "" ]; then
   link .config/Code/User/settings.json
   link .config/Code/User/keybindings.json
-  link .config/lazygit/config.yml
 else
   link .config/Code/User/settings.json "./Library/Application Support/Code/User/settings.json"
   link .config/Code/User/keybindings.json "./Library/Application Support/Code/User/keybindings.json"
   link .config/Cursor/User/settings.json "./Library/Application Support/Cursor/User/settings.json"
   link .config/Cursor/User/keybindings.json "./Library/Application Support/Cursor/User/keybindings.json"
-  link .terminfo
   link "./Library/KeyBindings/DefaultKeyBinding.dict"
   link "./Library/LaunchAgents/com.local.KeyRemapping.plist"
-  link .config/lazygit/config.yml "./Library/Application Support/lazygit/config.yml"
+  load_keyboard_remapping || warn "Could not load the numpad remap. See '$LOG_FILE'."
 fi
 
+configure_ssh || err "Failed to configure SSH."
 link .aws/cli/alias
 
-roll "Setting up NeoVim..."
-link .config/nvim
-roll "NeoVim ready to use..."
-
-# Setup tmux
-roll "Setting up Tmux..."
-pull_or_clone_repo "Tmux Plugin Manager" "$HOME/.tmux/plugins/tpm" "$TMUX_PLUGIN_MANAGER_GIT_REPO"
-
-roll "Tmux is installed and at the latest version."
-link .config/tmux/tmux.conf
-
-roll "Tmux ready to use!"
-
 roll "Setting up bat..."
-if ! run bat cache --build; then
-  warn "Failed to build bat cache. Please run 'bat cache --build' by hand."
+bat_command=bat
+if [ "$DISTRO_DEBIAN" != "" ] && ! command -v bat >/dev/null; then
+  bat_command=batcat
+fi
+if ! run "$bat_command" cache --build; then
+  warn "Failed to build the bat cache. See '$LOG_FILE'."
 fi
 roll "Bat ready to use!"
 
@@ -688,9 +808,10 @@ if check_installed "code"; then
   # VSCodium shim that uses Open VSX instead of the Microsoft Marketplace,
   # or when an extension has been renamed/removed). Don't abort the whole
   # installer for that — just warn and move on.
-  if ! cat <"$DOTFILES_DIR"/vs-extensions.txt | xargs -L 1 run code --install-extension; then
-    warn "Some VS Code extensions failed to install. Check the log for details."
-  fi
+  while IFS= read -r extension || [ -n "$extension" ]; do
+    case "$extension" in ''|\#*) continue ;; esac
+    run code --install-extension "$extension" </dev/null || warn "Failed to install VS Code extension '$extension'."
+  done <"$DOTFILES_DIR/vs-extensions.txt"
 
   roll "Finished installing VS Code extensions."
 else
@@ -700,7 +821,7 @@ fi
 # Prepare go stuff, if installed
 if command -v go &>/dev/null; then
   roll "Installing go packages..."
-  export GOPATH="$HOME/.go"
+  export GOPATH="${GOPATH:-$HOME/.go}"
 
   GO_PACKAGES=(
     "github.com/pressly/goose/v3/cmd/goose@latest"
@@ -713,6 +834,11 @@ if command -v go &>/dev/null; then
   )
 
   for go_package in "${GO_PACKAGES[@]}"; do
+    go_command=${go_package%@*}
+    go_command=${go_command##*/}
+    if [ -x "${GOBIN:-$GOPATH/bin}/$go_command" ]; then
+      continue
+    fi
     roll "Installing go package: $go_package ..."
     if ! run go install -v "$go_package"; then
       err "Failed to install go package: $go_package"

@@ -6,27 +6,20 @@
 # | I apologize in advance if I did not mention the sources explicitly      |
 # ---------------------------------------------------------------------------
 
-# Oh-My-Zsh Setup.
-export ZSH="$HOME/.oh-my-zsh"
-
-# PyEnv virtualenv integration (must be before compinit)
-if command -v pyenv &>/dev/null; then
-    # Skip in sandbox environments to avoid rehash errors
-    if [ -w "$PYENV_ROOT/shims" ] 2>/dev/null; then
-        eval "$(pyenv init -)"
-        eval "$(pyenv virtualenv-init -)"
-    fi
+# Powerlevel10k shows the prompt while the interactive setup finishes.
+if [[ -t 0 && -t 1 && "$TERM" != (dumb|linux) && -z "$MC_SID" &&
+      -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+    source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
 
-plugins=( git z fzf docker zsh-autosuggestions zsh-history-substring-search zsh-syntax-highlighting sdk vscode )
+# Oh My Zsh initializes completion and fzf once.
+export ZSH="${ZSH:-$HOME/.oh-my-zsh}"
+zstyle ':omz:update' mode disabled
+plugins=(git z docker zsh-autosuggestions zsh-history-substring-search sdk vscode)
+[[ -t 0 && -t 1 ]] && plugins+=(fzf)
+plugins+=(zsh-syntax-highlighting)
 
-autoload -Uz compinit
-
-# Use -u flag to skip insecure directory checks in sandbox environments
-compinit -u
-
-COMM=$(basename "$(cat "/proc/$PPID/comm" 1>/dev/null 2>/dev/null)")
-if [ "$COMM" = "login" ] || [ "$TERM" = "linux" ] || [ "$MC_SID" != "" ]; then
+if [[ ! -t 0 || ! -t 1 || "$TERM" == (dumb|linux) || -n "$MC_SID" ]]; then
   export ZSH_THEME="clean"
 else
   export ZSH_THEME="powerlevel10k/powerlevel10k"
@@ -34,14 +27,19 @@ fi
 
 source "$ZSH/oh-my-zsh.sh"
 
-P10K_INIT="$HOME/.zshrc.p10k"
-if [ -s "$P10K_INIT" ]; then
-  source "$P10K_INIT"
+if [[ "$ZSH_THEME" == powerlevel10k/* && -r "$HOME/.zshrc.p10k" ]]; then
+  source "$HOME/.zshrc.p10k"
 fi
 
-if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
-  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
+if (( $+commands[pyenv] )); then
+    eval "$(pyenv init - --no-rehash --no-push-path zsh)"
+    if (( $+commands[pyenv-virtualenv-init] )) ||
+        [[ -x "$PYENV_ROOT/plugins/pyenv-virtualenv/bin/pyenv-virtualenv-init" ]]; then
+        eval "$(pyenv virtualenv-init -)"
+    fi
 fi
+
+[[ -r "$SDKMAN_DIR/bin/sdkman-init.sh" ]] && source "$SDKMAN_DIR/bin/sdkman-init.sh"
 
 # Helper function to check if a command exists
 has_cmd() { command -v "$1" &>/dev/null; }
@@ -137,11 +135,11 @@ function title {
   : ${2=$1}
 
   case "$TERM" in
-    xterm*|putty*|rxvt*|konsole*|ansi|mlterm*|alacritty|st|kitty*)
+    xterm*|putty*|rxvt*|konsole*|ansi|mlterm*|alacritty|st)
       print -Pn "\e]2;${2:q}\a"
       print -Pn "\e]1;${1:q}\a"
       ;;
-    screen*|tmux*)
+    screen*)
       print -Pn "\ek${1:q}\e\\"
       ;;
     *)
@@ -199,57 +197,77 @@ function mzc_termsupport_preexec {
 
 autoload -U add-zsh-hook
 
-# Auto-activate Python virtual environments
+# Inherit manual environments and select the nearest project environment on directory changes.
 autoload-python-venv() {
-    local venv_dirs=(".venv" "venv" ".virtualenv")
-    local venv_dir=""
+    [[ -z "$CONDA_PREFIX" ]] || return 0
+    [[ -z "$VIRTUAL_ENV" || "$VIRTUAL_ENV" == "$_dotfiles_auto_venv" ]] || return 0
 
-    # Check for venv in current directory
-    for dir in $venv_dirs; do
-        if [ -f "$dir/bin/activate" ]; then
-            venv_dir="$dir"
-            break
-        fi
+    local dir="$PWD" name candidate=""
+    while [[ "$dir" != / ]]; do
+        for name in .venv venv .virtualenv; do
+            if [[ -f "$dir/$name/pyvenv.cfg" && -r "$dir/$name/bin/activate" ]]; then
+                candidate="$dir/$name"
+                break 2
+            fi
+        done
+        # A nested project declares its own Python version instead of inheriting an outer venv.
+        [[ -f "$dir/.python-version" || "$dir" == "$HOME" ]] && break
+        dir=${dir:h}
     done
 
-    # Deactivate if we left a venv directory
-    if [ -n "$VIRTUAL_ENV" ]; then
-        local parent_dir="$(dirname "$VIRTUAL_ENV")"
-        if [ "$PWD" != "$parent_dir" ] && [[ "$PWD" != "$parent_dir"/* ]] && [ -z "$venv_dir" ]; then
-            deactivate 2>/dev/null
-        fi
+    [[ "$candidate" != "$VIRTUAL_ENV" ]] || return 0
+    if [[ -n "$VIRTUAL_ENV" ]] && (( $+functions[deactivate] )); then
+        deactivate
     fi
+    _dotfiles_auto_venv=""
+    if [[ -n "$candidate" ]] && source "$candidate/bin/activate"; then
+        _dotfiles_auto_venv="$VIRTUAL_ENV"
+    fi
+    return 0
+}
 
-    # Activate if we found a venv and it's not already active
-    if [ -n "$venv_dir" ] && [ "$VIRTUAL_ENV" != "$PWD/$venv_dir" ]; then
-        source "$venv_dir/bin/activate"
-    fi
+# Load the full manager on first use, including when a project has an .nvmrc.
+source "${${(%):-%x}:A:h}/shell/nvm.sh"
+nvm() {
+    unfunction nvm
+    dotfiles_load_nvm || return 127
+    nvm "$@"
+}
+
+_dotfiles_use_default_node() {
+  [[ -r "$NVM_DIR/alias/default" ]] || return 0
+  _dotfiles_use_installed_node || nvm use --silent default
 }
 
 load-nvmrc() {
-  local nvmrc_path
-  nvmrc_path="$(nvm_find_nvmrc)"
-
-  if [ -n "$nvmrc_path" ]; then
-    local nvmrc_node_version
-    nvmrc_node_version=$(nvm version "$(cat "${nvmrc_path}")")
-
-    if [ "$nvmrc_node_version" = "N/A" ]; then
-      nvm install
-    elif [ "$nvmrc_node_version" != "$(nvm version)" ]; then
-      nvm use
+  local dir="$PWD" nvmrc_path="" previous=${_dotfiles_nvmrc-uninitialized}
+  while true; do
+    if [[ -f "$dir/.nvmrc" ]]; then
+      nvmrc_path="$dir/.nvmrc"
+      break
     fi
-  elif [ -n "$(PWD=$OLDPWD nvm_find_nvmrc)" ] && [ "$(nvm version)" != "$(nvm version default)" ]; then
-    echo "Reverting to nvm default version"
-    nvm use default
+    [[ "$dir" != / ]] || break
+    dir=${dir:h}
+  done
+  [[ "$nvmrc_path" != "$previous" ]] || return 0
+  _dotfiles_nvmrc="$nvmrc_path"
+
+  if [[ -n "$nvmrc_path" ]]; then
+    if ! nvm use --silent; then
+      print -u2 -r -- "Node.js version from $nvmrc_path is unavailable. Run nvm install."
+      _dotfiles_use_default_node
+    fi
+  elif [[ "$previous" != uninitialized || ! -x "$NVM_BIN/node" ]]; then
+    _dotfiles_use_default_node
   fi
+  return 0
 }
 
 add-zsh-hook precmd mzc_termsupport_precmd
 add-zsh-hook preexec mzc_termsupport_preexec
-add-zsh-hook chpwd load-nvmrc
 add-zsh-hook chpwd autoload-python-venv
 
+add-zsh-hook chpwd load-nvmrc
 load-nvmrc
 autoload-python-venv
 
@@ -277,21 +295,6 @@ alias :q=exit
 
 # fzf stuff
 if has_cmd fzf; then
-    # fzf >= 0.48 supports --zsh; older versions need explicit script sourcing
-    if fzf --zsh &>/dev/null; then
-        eval "$(fzf --zsh)"
-    else
-        for fzf_script in \
-            /usr/share/doc/fzf/examples/key-bindings.zsh \
-            /usr/share/doc/fzf/examples/completion.zsh \
-            /usr/share/fzf/key-bindings.zsh \
-            /usr/share/fzf/completion.zsh \
-            "$HOMEBREW_PREFIX/opt/fzf/shell/key-bindings.zsh" \
-            "$HOMEBREW_PREFIX/opt/fzf/shell/completion.zsh"; do
-            [ -s "$fzf_script" ] && source "$fzf_script"
-        done
-    fi
-
     FD_EXE=""
     for cmd in fdfind fd; do
         has_cmd $cmd && FD_EXE=$cmd && break
@@ -356,117 +359,6 @@ if has_cmd fzf; then
 fi
 
 # Helper aliases and functions
-
-if has_cmd heroku; then
-    # Heroku autocomplete setup
-    HEROKU_AC_ZSH_SETUP_PATH=~/Library/Caches/heroku/autocomplete/zsh_setup && test -f $HEROKU_AC_ZSH_SETUP_PATH && source $HEROKU_AC_ZSH_SETUP_PATH;
-
-    heroku-env() {
-        # Check for correct number of arguments
-        if [ "$#" -lt 2 ]; then
-            echo " Usage: heroku-env <Heroku App Name> \"<Command to Run>\" [Exclude Var Regex]"
-            return 1
-        fi
-
-        # Check Heroku session
-        if ! heroku auth:whoami &> /dev/null; then
-            echo " Heroku CLI is not logged in or the authorization has expired. Please log in or renew your authorization." >&2
-            return 1
-        fi
-
-        APP_NAME=$1
-        COMMAND=$2
-        EXCLUDE=$3
-
-        echo " Retrieving environment variables from app \"$APP_NAME\"..."
-
-        # Get the environment variables from Heroku
-        ENV_VARS=$(heroku config -s -a "$APP_NAME" 2>&1 | grep -vE "heroku update available")
-
-        # Check if heroku config command was successful
-        if [ $? -ne 0 ]; then
-            echo " Failed to retrieve environment variables from Heroku." >&2
-            return 1
-        fi
-
-        if [ "$EXCLUDE" != "" ]; then
-            # Filter out unwanted variables (HEROKU_*, DD_*, ENVIRONMENT)
-            ENV_VARS=$(echo "$ENV_VARS" | grep -vE "^($EXCLUDE)=")
-        fi
-
-        EXPORT_COMMANDS=$(echo "$ENV_VARS" | awk -F '=' '{print "export " $1 "='\''" $2 "'\''"}')
-        echo "$EXPORT_COMMANDS"
-
-
-        echo " Running command \"$COMMAND\" with environment from app \"$APP_NAME\"..."
-        $SHELL -c "$EXPORT_COMMANDS; $COMMAND"
-    }
-fi
-
-local SESSION_MANAGER=""
-if [ "$TMUX" != "" ]; then
-    SESSION_MANAGER="tmux"
-elif [ "$TERM" = "xterm-kitty" ]; then
-    SESSION_MANAGER="kitty"
-fi
-
-# Helper to sanitize session names
-_sanitize_session_name() { echo "$1" | sed 's/[^a-zA-Z0-9\/]/_/g'; }
-
-ss() {
-    local SESSIONS=""
-    if [ "$SESSION_MANAGER" = "tmux" ]; then
-        tmux ls &>/dev/null && SESSIONS=$(tmux ls -F "#{session_name}")
-    fi
-
-    local PROJECTS=$(
-        [ "$PROJECTS_ROOT" != "" ] && fd -c never --follow --hidden --no-ignore --relative-path --base-directory $PROJECTS_ROOT .git$ -t directory -E .github | xargs dirname
-    )
-
-    local OPTIONS=$(
-        [ "$SESSIONS" != "" ] && echo $SESSIONS
-        [ "$PROJECTS" != "" ] && echo $PROJECTS
-        echo "+new"
-    )
-
-    OPTIONS=$(echo "$OPTIONS" | sort | uniq)
-    local SESSION=""
-
-    if [ "$SESSION_MANAGER" = "tmux" ]; then
-        SESSION=$(echo $OPTIONS | fzf --reverse --preview-window 'right:80%:nohidden' --preview="[ '{}' != '+new' ] && tmux capture-pane -e -pt {} 2> /dev/null || echo 'Session not running'")
-    elif [ "$SESSION_MANAGER" = "kitty" ]; then
-        SESSION=$(echo $OPTIONS | fzf --reverse)
-    fi
-
-    if [ "$SESSION" = "+new" ]; then
-        echo -ne " Enter session name (empty to cancel): "
-        read SESSION
-        SESSION=$(_sanitize_session_name "$SESSION")
-
-        if [ "$SESSION" != "" ]; then
-            if [ "$SESSION_MANAGER" = "tmux" ]; then
-                tmux new -d -s "$SESSION" && tmux switch -t "$SESSION"
-            elif [ "$SESSION_MANAGER" = "kitty" ]; then
-                kitten @ launch --type=tab --title="$SESSION"
-            fi
-        fi
-    elif [ "$SESSION" != "" ]; then
-        title "$SESSION_MANAGER" "$SESSION"
-
-        local DIR="${PROJECTS_ROOT}/$SESSION"
-        SESSION=$(_sanitize_session_name "$SESSION")
-
-        if [ "$SESSION_MANAGER" = "tmux" ]; then
-            if tmux has -t "$SESSION" &> /dev/null; then
-                tmux switch -t "$SESSION"
-            else
-                tmux new -d -s "$SESSION" -c "$DIR" && tmux switch -t "$SESSION"
-            fi
-        elif [ "$SESSION_MANAGER" = "kitty" ]; then
-            kitten @ launch --type=tab --title="$SESSION" --cwd="$DIR"
-        fi
-    fi
-}
 
 epoch() {
   if [ "$1" = "" ]; then

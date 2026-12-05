@@ -7,9 +7,5 @@
 # | I apologize in advance if I did not mention the sources explicitly.     |
 # ---------------------------------------------------------------------------
 
-if [ "$PAVKAM_ZSH_CONFIG_SETUP" != "1" ]; then
-  . "$HOME/.zshenv"
-fi
-
-declutter_path
-unset PAVKAM_ZSH_CONFIG_SETUP
+# macOS path_helper runs after .zshenv in login shells.
+(( $+functions[_dotfiles_order_path] )) && _dotfiles_order_path

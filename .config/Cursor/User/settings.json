@@ -27,7 +27,6 @@
     "terminal.integrated.cursorStyle": "underline",
     "terminal.integrated.cursorWidth": 2,
     "terminal.integrated.defaultProfile.osx": "zsh",
-    "terminal.external.osxExec": "Kitty.app",
     // ============================================
     // Git Settings
     // ============================================
@@ -57,7 +56,6 @@
         "": true,
         "**/.classpath": true,
         "**/.factorypath": true,
-        "**/.nvim": true,
         "**/.project": true,
         "**/.settings": true,
         "**/bin": true,

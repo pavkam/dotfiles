@@ -9,13 +9,12 @@
         <string>/usr/bin/hidutil</string>
         <string>property</string>
         <string>--set</string>
+        <!-- Keypad 8, 4, 2, and 6 become Up, Left, Down, and Right. -->
         <string>{"UserKeyMapping":[
-
-            {
-              "HIDKeyboardModifierMappingSrc": 0x700000049,
-              "HIDKeyboardModifierMappingDst": 0x700000049
-            }
-
+            {"HIDKeyboardModifierMappingSrc":0x700000060,"HIDKeyboardModifierMappingDst":0x700000052},
+            {"HIDKeyboardModifierMappingSrc":0x70000005C,"HIDKeyboardModifierMappingDst":0x700000050},
+            {"HIDKeyboardModifierMappingSrc":0x70000005A,"HIDKeyboardModifierMappingDst":0x700000051},
+            {"HIDKeyboardModifierMappingSrc":0x70000005E,"HIDKeyboardModifierMappingDst":0x70000004F}
         ]}</string>
     </array>
     <key>RunAtLoad</key>

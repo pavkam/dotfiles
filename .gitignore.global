@@ -41,6 +41,5 @@ __pypackages__/
 .history/
 .ionide/
 .DS_Store
-.nvim/
 
 .cursorrules
