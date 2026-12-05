@@ -41,4 +41,6 @@ Zsh uses pyenv shims for Python selection and activates a project's `.venv`, `ve
 
 The installer adds shared SSH defaults after your existing `~/.ssh/config` entries. Keep host aliases, identity files, and credentials in your local SSH setup.
 
+Rex loads the shared keybindings from `dotfiles.lua` through its local `init.lua`. Keep personal host settings and plugins in `init.lua` or import a private `local.lua` with `require("local")`. When Rex is installed, the installer also generates its terminfo entry locally.
+
 On macOS, the keypad maps `8`, `4`, `2`, and `6` to Up, Left, Down, and Right. A LaunchAgent applies the mapping at login.

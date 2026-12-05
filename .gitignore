@@ -1,0 +1,5 @@
+/.config/rex/*
+!/.config/rex/dotfiles.lua
+/.terminfo/
+/.zshenv.local
+/.zshrc.local

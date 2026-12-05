@@ -208,8 +208,12 @@ function link() {
   local source_path=$1
   local target_path=${2:-$1}
   local source_full="$DOTFILES_DIR/${source_path#./}"
-  local target_full="$HOME/${target_path#./}"
-  local backup_path="$BACKUP_DIR/${target_path#./}"
+  local target_full backup_path
+  case "$target_path" in
+    "$HOME"/*) target_full=$target_path; backup_path="$BACKUP_DIR/${target_path#"$HOME"/}" ;;
+    /*) target_full=$target_path; backup_path="$BACKUP_DIR/external$target_path" ;;
+    *) target_full="$HOME/${target_path#./}"; backup_path="$BACKUP_DIR/${target_path#./}" ;;
+  esac
 
   [ ! -e "$source_full" ] && whoops "The file or directory '$source_full' does not exist."
 
@@ -340,6 +344,34 @@ function configure_ssh() (
     printf '\nHost *\n    Include ~/.ssh/config.d/90-dotfiles.conf\n' >>"$config" || err "Failed to update '$config'."
   fi
   run chmod 600 "$config" || err "Failed to set SSH config permissions."
+)
+
+function configure_rex() (
+  umask 077
+  local config="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
+  local config_dir bootstrap
+  case "$config" in
+    /*) ;;
+    *) config="$PWD/$config" ;;
+  esac
+  config_dir=$(dirname -- "$config")
+  link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
+
+  if ! grep -Fxq 'require("dotfiles")' "$config" 2>/dev/null; then
+    if [ -e "$config" ] && [ ! -f "$config" ]; then
+      err "Rex config '$config' must be a file."
+    fi
+    bootstrap=$(mktemp "$config_dir/.rex-init.XXXXXX") || err "Failed to create a temporary Rex config."
+    trap 'rm -f -- "$bootstrap"' EXIT
+    {
+      printf 'require("dotfiles")\n\n'
+      if [ -f "$config" ]; then cat "$config"; fi
+    } >"$bootstrap" && run mv "$bootstrap" "$config" || err "Failed to update '$config'."
+  fi
+
+  if command -v rex >/dev/null && ! run rex terminfo setup --entry-only; then
+    warn "Could not install Rex terminfo. See '$LOG_FILE'."
+  fi
 )
 
 function load_keyboard_remapping() {
@@ -790,6 +822,7 @@ else
 fi
 
 configure_ssh || err "Failed to configure SSH."
+configure_rex || err "Failed to configure Rex."
 link .aws/cli/alias
 
 roll "Setting up bat..."
