@@ -1,46 +1,37 @@
-# My personal `dotfiles`
+# Dotfiles
 
-Inside these `dotfiles` you will be able to find the following setup:
+## For agents
 
-* General setup for Unix utilities including `mc`, `htop`, `wget`, `less`, and more,
-* `tmux` with its default configuration,
-* Claude Code via Anthropic's native installer,
-* `actionlint`, `gh`, `helm`, `kind`, `gitleaks`, `virtualenv`, and `leaf`,
-* `vscode` and its plugins,
-* `fzf` and additional settings,
-* `zsh`, including `oh-my-zsh`, `powerline` and plugins,
-* `git` defaults and aliases,
-* `.editorconfig` with tons of settings for `JetBrains` IDEs.
-* other stuff...
+If you are an agent working in this repository, read and follow the root [AGENTS.md](AGENTS.md) before making changes.
 
-# Noteworthy things
+## Setup
 
-* The `dotfiles` were initially developed on **Manjaro Linux** and will tentatively install all dependencies on **Arch** (and related) distributions,
-* Currently, I use `macOS` and `Homebrew` setups primarily during my day-to-day so the installer is mostly tailored toward that goal,
-* My workflow is deeply influenced by `fzf` as well so a lot of commands will pipe output through the fuzzy finder,
-* The installer uses stock Vim.
+These dotfiles set up Zsh with Oh My Zsh, Powerlevel10k, and `fzf`. They use stock Vim and default tmux, and provide settings for Cursor, VS Code, Git, Docker, and terminal utilities such as `bat`, `htop`, and Midnight Commander.
 
-# Screens
+The installer also sets up development tools including Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, and Leaf. Rex keybindings are shared through a Lua module. [Shared Rex keybindings](.config/rex/dotfiles.lua)
 
-![image](https://user-images.githubusercontent.com/7327309/147490417-8197f664-31df-45fe-87b4-74ae495cee19.png)
-![image](https://user-images.githubusercontent.com/7327309/147490587-126afbd3-d68b-464d-b8e5-6abd6cb1a1dc.png)
+## Install
 
-# Installation
+The installer supports macOS with Homebrew, Arch-based Linux with Pacman, and Debian-based Linux with APT. Have `git` and `sudo` available before starting.
 
-## Full
-
-The following command will download and install the dotfiles:
 ```sh
-git clone git@github.com:pavkam/dotfiles.git ~/.dotfiles && cd ~/.dotfiles && ./install.sh
+git clone git@github.com:pavkam/dotfiles.git ~/.dotfiles
+cd ~/.dotfiles
+./install.sh
 ```
-> Please review the installer before running it.
 
-On Linux, the upstream binary installs target x86-64 and ARM64. Leaf also requires glibc 2.35 or later.
+Review the installer before running it. It installs missing packages and links the shared configuration. Existing files replaced by symlinks go into `~/.dotfiles.backup`, and the installer writes its log to `~/.dotfiles.log`. [Installer](install.sh)
 
-Zsh uses pyenv shims for Python selection and activates a project's `.venv`, `venv`, or `.virtualenv`. NVM selects the nearest `.nvmrc` or the default Node.js version. Run `nvm install` inside a project when its required version is missing.
+The Linux upstream binaries used by the installer target x86-64 and ARM64. Leaf also requires glibc 2.35 or later on Linux.
 
-The installer adds shared SSH defaults after your existing `~/.ssh/config` entries. Keep host aliases, identity files, and credentials in your local SSH setup.
+## Local configuration
 
-Rex loads the shared keybindings from `dotfiles.lua` through its local `init.lua`. Keep personal host settings and plugins in `init.lua` or import a private `local.lua` with `require("local")`. When Rex is installed, the installer also generates its terminfo entry locally.
+| Area | Where to keep machine-specific settings |
+| --- | --- |
+| Zsh | Put environment variables and paths in `~/.zshenv.local`. Put interactive shell aliases and functions in `~/.zshrc.local`. |
+| SSH | Keep host aliases, identity settings, and credentials in your local SSH setup. The installer includes the shared defaults after your existing config. |
+| Rex | Keep host settings and plugins in your local `init.lua` or load a private `local.lua` with `require("local")`. The installer generates terminfo locally when Rex is available. |
 
-On macOS, the keypad maps `8`, `4`, `2`, and `6` to Up, Left, Down, and Right. A LaunchAgent applies the mapping at login.
+Pyenv shims select Python versions, and Zsh activates project environments named `.venv`, `venv`, or `.virtualenv`. NVM uses the nearest `.nvmrc` or the default Node.js version. Run `nvm install` inside a project when its required version is missing.
+
+On macOS, the keypad maps `8`, `4`, `2`, and `6` to Up, Left, Down, and Right. A LaunchAgent applies the mapping at login. [Key remapping](Library/LaunchAgents/com.local.KeyRemapping.plist)
