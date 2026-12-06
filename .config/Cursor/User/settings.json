@@ -250,5 +250,6 @@
         "/Users/alex/Development/glance-deck",
         "/Users/alex/Development/conductor",
         "/Users/alex/Development/conductor"
-    ]
+    ],
+    "window.commandCenter": true
 }

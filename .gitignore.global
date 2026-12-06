@@ -43,3 +43,5 @@ __pypackages__/
 .DS_Store
 
 .cursorrules
+
+**/.claude/settings.local.json
