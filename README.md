@@ -8,7 +8,9 @@ If you are an agent working in this repository, read and follow the root [AGENTS
 
 These dotfiles set up Zsh with Oh My Zsh, Powerlevel10k, and `fzf`. They use stock Vim and default tmux, and provide settings for Cursor, VS Code, Git, Docker, and terminal utilities such as `bat`, `htop`, and Midnight Commander.
 
-The installer also sets up development tools including Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, and Leaf. Rex keybindings are shared through a Lua module. [Shared Rex keybindings](.config/rex/dotfiles.lua)
+The installer also sets up development tools including Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, and Leaf. [Shared Rex configuration](.config/rex/dotfiles.lua)
+
+In Rex, press **Ctrl+Space** and then **F** for Files, **P** for Processes, or **O** for Ports. Use **F1** in any sidebar to see its shortcuts. Processes uses `ps`. Ports uses `lsof` or Linux's `ss` to list listeners.
 
 ## Install
 
@@ -30,7 +32,7 @@ The Linux upstream binaries used by the installer target x86-64 and ARM64. Leaf 
 | --- | --- |
 | Zsh | Put environment variables and paths in `~/.zshenv.local`. Put interactive shell aliases and functions in `~/.zshrc.local`. |
 | SSH | Keep host aliases, identity settings, and credentials in your local SSH setup. The installer includes the shared defaults after your existing config. |
-| Rex | Keep host settings and plugins in your local `init.lua` or load a private `local.lua` with `require("local")`. The installer generates terminfo locally when Rex is available. |
+| Rex | Keep host settings and machine-specific plugins in your local `init.lua` or load a private `local.lua` with `require("local")`. The installer links the shared sidebar plugins and generates terminfo locally when Rex is available. |
 
 Pyenv shims select Python versions, and Zsh activates project environments named `.venv`, `venv`, or `.virtualenv`. NVM uses the nearest `.nvmrc` or the default Node.js version. Run `nvm install` inside a project when its required version is missing.
 

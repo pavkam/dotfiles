@@ -356,6 +356,12 @@ function configure_rex() (
   esac
   config_dir=$(dirname -- "$config")
   link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
+  link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
+  link .config/rex/lib/ui.lua "$config_dir/lib/ui.lua"
+  local plugin
+  for plugin in files processes ports; do
+    link ".config/rex/plugins/$plugin" "$config_dir/plugins/$plugin"
+  done
 
   if ! grep -Fxq 'require("dotfiles")' "$config" 2>/dev/null; then
     if [ -e "$config" ] && [ ! -f "$config" ]; then
@@ -527,7 +533,7 @@ BASE_PACKAGES=(
 
 # GNU/Linux packages (same name on Arch and Debian, but not Darwin)
 GNU_LINUX_PACKAGES=(
-  zsh sed util-linux vim
+  zsh sed util-linux vim iproute2
 )
 
 if [ "$DISTRO_ARCH" != "" ]; then
@@ -539,7 +545,7 @@ if [ "$DISTRO_ARCH" != "" ]; then
 
   ARCH_PACKAGES=(
     fd go lua pyenv python bind bluez-tools zsh-completions protobuf docker
-    actionlint github-cli helm gitleaks python-virtualenv alsa-lib openssh
+    actionlint github-cli helm gitleaks python-virtualenv alsa-lib openssh procps-ng
   )
   for arch_package in yay dotnet-runtime dotnet-sdk mono kind shellcheck thefuck; do
     if pacman -Si "$arch_package" >/dev/null 2>&1; then
@@ -576,7 +582,7 @@ elif [ "$DISTRO_DEBIAN" != "" ]; then
   # CGO tools need libc headers on minimal images too.
   DEBIAN_PACKAGES=(
     fd-find golang-go global lua5.3 mono-runtime python3
-    bind9-utils bluez apt-utils default-jre
+    bind9-utils bluez apt-utils default-jre procps
     protobuf-compiler gh python3-virtualenv openssh-client shellcheck thefuck libc6-dev
   )
   run sudo apt-get update || err "Failed to update apt package lists."

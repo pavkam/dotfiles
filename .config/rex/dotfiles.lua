@@ -7,3 +7,5 @@ rex.bind("ctrl+space>ctrl+v", "pane.split", { direction = "down" })
 rex.bind("ctrl+space>ctrl+h", "pane.split", { direction = "right" })
 rex.bind("ctrl+space>shift+r", "pane.split", { direction = "right" })
 rex.bind("ctrl+space>r", "client.config.reload")
+
+require("sidebars")
