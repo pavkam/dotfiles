@@ -1,3 +1,9 @@
+-- Keep Cmd+K for Rex's session picker.
+rex.unbind("shift+cmd+p", "client.palette.toggle")
+rex.bind("alt+space", "client.palette.toggle")
+rex.bind("ctrl+left", "pane.focus", { direction = "left" })
+rex.bind("ctrl+right", "pane.focus", { direction = "right" })
+
 rex.bind("ctrl+space>ctrl+space", "pane.send_key", { key = "ctrl+space" })
 rex.bind("ctrl+space>h", "pane.focus", { direction = "left" })
 rex.bind("ctrl+space>j", "pane.focus", { direction = "down" })

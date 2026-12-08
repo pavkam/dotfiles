@@ -4,6 +4,7 @@
 !/.config/rex/lib/
 /.config/rex/lib/*
 !/.config/rex/lib/ui.lua
+!/.config/rex/lib/sidebar.lua
 !/.config/rex/plugins/
 /.config/rex/plugins/**
 !/.config/rex/plugins/files/
@@ -15,6 +16,10 @@
 !/.config/rex/plugins/ports/
 !/.config/rex/plugins/ports/init.lua
 !/.config/rex/plugins/ports/viewer.lua
+!/.config/rex/plugins/notes/
+!/.config/rex/plugins/notes/init.lua
+!/.config/rex/plugins/notes/store.py
+!/.config/rex/plugins/notes/viewer.lua
 /.terminfo/
 /.zshenv.local
 /.zshrc.local

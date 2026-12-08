@@ -54,12 +54,6 @@ local function sample()
   return { root = root, reachable = reachable }
 end
 
-local function stty(...)
-  local result, err = rex.exec{ "/bin/sh", "-c", '/bin/stty "$@" < /dev/tty', "stty", ... }
-  if not result or not result.ok then return nil, err or result.stderr end
-  return result.stdout
-end
-
 local function memory(kib)
   if kib >= 1024 * 1024 then return ("%.1fG"):format(kib / (1024 * 1024)) end
   if kib >= 1024 then return ("%.1fM"):format(kib / 1024) end
@@ -84,40 +78,16 @@ local keys = {
   ["[5~"] = "page_up", ["[6~"] = "page_down",
   g = "first", ["[H"] = "first", ["OH"] = "first", ["[1~"] = "first",
   G = "last", ["[F"] = "last", ["OF"] = "last", ["[4~"] = "last",
-  x = "TERM", X = "KILL", y = "confirm",
-  ["?"] = "help", ["[27u"] = "escape",
+  x = "TERM", X = "KILL", y = "confirm", n = "cancel",
+  ["?"] = "help",
   ["OP"] = "help", ["[P"] = "help", ["[11~"] = "help", ["[57364u"] = "help",
 }
 
-local pending_byte
-local function read_input()
-  local first = pending_byte or io.read(1)
-  pending_byte = nil
-  if first ~= esc then return keys[first] end
-
-  local sequence = io.read(1)
-  if sequence ~= "[" and sequence ~= "O" then
-    pending_byte = sequence
-    return "escape"
-  end
-  for _ = 1, 32 do
-    local byte = io.read(1)
-    if not byte then return end
-    sequence = sequence .. byte
-    if byte:match("[@-~]") then
-      local button, row = sequence:match("^%[<(%d+);%d+;(%d+)M$")
-      if button == "0" then return "click", tonumber(row) end
-      if button == "64" then return "wheel_up" end
-      if button == "65" then return "wheel_down" end
-      return keys[sequence]
-    end
-  end
-end
+local read_input = ui.input(keys, {})
 
 local hints = {
-  ui.keys_hint, ui.move_hint, ui.tree_hint, { "x", "TERM", 33 }, { "X", "KILL", 31 }, { "q", "Close", 31 },
+  ui.keys_hint, ui.move_hint, ui.tree_hint, { "x", "TERM", 33 }, { "X", "KILL", 31 }, ui.close_hint,
 }
-local guide_hints = { { "F1/⎋", "Back", 35 }, { "↑↓", "Scroll", 36 } }
 local shortcuts = {
   { "↑ / ↓ · j / k", "Select a process" },
   { "← / → · h / l", "Fold or enter a branch" },
@@ -126,15 +96,15 @@ local shortcuts = {
   { "Home / End · g / G", "Jump to the first or last process" },
   { "Click / Wheel", "Select or scroll" },
   { "x / Shift+X", "Send TERM or KILL to the selected descendant" },
-  { "y / Esc", "Confirm or cancel a signal" },
-  { "q / Ctrl+C", "Close Processes" },
+  { "y / n", "Confirm or cancel a signal" },
+  { "Esc / q / Ctrl+C", "Close Processes" },
   { "F1 / ?", "Toggle this shortcut guide" },
 }
 
 local function signal_prompt(target, columns)
-  local prompt = ("y Send %s to %d  Esc Cancel"):format(target.signal, target.pid)
+  local prompt = ("y Send %s to %d  n Cancel"):format(target.signal, target.pid)
   if #prompt <= columns then return prompt end
-  return ("y %s %d"):format(target.signal, target.pid)
+  return ("y %s %d  n Cancel"):format(target.signal, target.pid)
 end
 
 local function run()
@@ -195,7 +165,7 @@ local function run()
     local counter_size = guide and help_count or #items
     local status = not guide and pending and signal_prompt(pending, columns)
     local footer = (status or rows >= header_rows + 2) and ui.footer(columns, {
-      hints = guide and guide_hints or hints,
+      hints = guide and ui.guide_hints or hints,
       count_width = status and 0 or 2 * #tostring(counter_size) + 1,
       message = status or (not guide and not note and message),
       fit_message = fit,
@@ -327,7 +297,7 @@ local function run()
           message = "Widen the pane to confirm"
         end
       end
-    elseif action == "help" or (help_top and action == "escape") then
+    elseif action == "help" then
       help_top = not help_top and 1 or nil
     elseif help_top and action then
       local page = math.max(1, visible)
@@ -376,12 +346,4 @@ local function run()
   end
 end
 
-local saved = assert(stty("-g")):gsub("%s+$", "")
-assert(stty("raw", "-echo", "min", "0", "time", "1"))
-io.write(esc .. "[?1049h" .. esc .. "[?25l" .. esc .. "[?7l" .. esc .. "[?1000h" .. esc .. "[?1006h")
-io.write(esc .. "]7501;id=process-tree:state=idle:app=rex-processes\7")
-local ok, err = pcall(run)
-io.write(esc .. "[0m" .. esc .. "[?1006l" .. esc .. "[?1000l" .. esc .. "[?7h" .. esc .. "[?25h" .. esc .. "[?1049l")
-io.flush()
-stty(saved)
-if not ok then error(err, 0) end
+ui.full_screen({ id = "process-tree", app = "rex-processes" }, { kitty_keys = false }, run)

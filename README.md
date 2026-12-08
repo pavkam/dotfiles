@@ -12,6 +12,8 @@ The installer also sets up development tools including Claude Code, GitHub CLI, 
 
 In Rex, press **Ctrl+Space** and then **F** for Files, **P** for Processes, or **O** for Ports. Use **F1** in any sidebar to see its shortcuts. Processes uses `ps`. Ports uses `lsof` or Linux's `ss` to list listeners.
 
+On macOS, press **Ctrl+Space** then **Enter** to save the terminal selection or clipboard text, and **Ctrl+Space** then **N** to toggle Notes. Notes needs `python3` and stores notes on each machine.
+
 ## Install
 
 The installer supports macOS with Homebrew, Arch-based Linux with Pacman, and Debian-based Linux with APT. Have `git` and `sudo` available before starting.
@@ -32,7 +34,7 @@ The Linux upstream binaries used by the installer target x86-64 and ARM64. Leaf 
 | --- | --- |
 | Zsh | Put environment variables and paths in `~/.zshenv.local`. Put interactive shell aliases and functions in `~/.zshrc.local`. |
 | SSH | Keep host aliases, identity settings, and credentials in your local SSH setup. The installer includes the shared defaults after your existing config. |
-| Rex | Keep host settings and machine-specific plugins in your local `init.lua` or load a private `local.lua` with `require("local")`. The installer links the shared sidebar plugins and generates terminfo locally when Rex is available. |
+| Rex | The installer adds `require("dotfiles")` to the local `init.lua`, links the shared keybindings and plugins, and generates terminfo when Rex is available. Keep host settings in `init.lua` or a private `local.lua` loaded with `require("local")`. Run `leaf rex install` on each Rex machine to add Leaf to the command palette. |
 
 Pyenv shims select Python versions, and Zsh activates project environments named `.venv`, `venv`, or `.virtualenv`. NVM uses the nearest `.nvmrc` or the default Node.js version. Run `nvm install` inside a project when its required version is missing.
 

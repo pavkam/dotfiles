@@ -129,21 +129,14 @@ local function scan_mappings()
   return rows
 end
 
-local function tty(command, argument)
-  local argv = { "sh", "-c", command }
-  if argument then argv[4], argv[5] = "stty", argument end
-  local result, err = rex.exec(argv)
-  if not result or not result.ok then return nil, failure(result, err) end
-  return (result.stdout:gsub("%s+$", ""))
-end
-
 local keys = {
   ["\3"] = "quit", ["\17"] = "quit", ["[99;5u"] = "quit", ["[113;5u"] = "quit",
   ["\18"] = "refresh", ["[114;5u"] = "refresh",
+  ["\21"] = "clear", ["[117;5u"] = "clear",
+  ["\7"] = "cancel", ["[103;5u"] = "cancel",
   ["\r"] = "enter", ["\n"] = "enter", ["[13u"] = "enter",
   ["\t"] = "tab", ["[9u"] = "tab", ["[Z"] = "tab",
   ["\127"] = "backspace", ["\8"] = "backspace", ["[127u"] = "backspace",
-  ["[27u"] = "escape",
   ["[A"] = "up", ["OA"] = "up", ["[B"] = "down", ["OB"] = "down",
   ["[5~"] = "page_up", ["[6~"] = "page_down",
   ["[1;9A"] = "page_up", ["[1;9B"] = "page_down",
@@ -155,52 +148,24 @@ local keys = {
 local map_hint = { "↵", "Map", 32 }
 local unmap_hint = { "↵", "Unmap", 33 }
 local switch_hint = { "Tab", "Switch", 36 }
-local close_hint = { "q", "Close", 31 }
 local filter_hint = { "/", "Filter", 35 }
-local clear_hint = { "⎋", "Clear", 35 }
-local cancel_hint = { "⎋", "Cancel", 35 }
-local guide_hints = { { "F1/⎋", "Back", 35 }, { "↑↓", "Scroll", 36 } }
+local clear_hint = { "⌃U", "Clear", 35 }
+local cancel_hint = { "⌃G", "Cancel", 35 }
 local shortcuts = {
   { "↑ / ↓ · j / k", "Move selection" },
   { "PgUp / PgDn", "Move by a page" },
   { "Home / End · g / G", "Jump to the first or last row" },
   { "Click / Wheel", "Select or scroll" },
   { "Tab", "Switch between Listeners and Mappings" },
-  { "/ · Esc", "Filter the list or clear the filter" },
+  { "/ · Ctrl+U", "Filter the list or clear the filter" },
   { "Enter", "Map the selected TCP listener or remove the selected mapping" },
   { "Ctrl+R", "Refresh listeners and mappings" },
-  { "q / Ctrl+Q / Ctrl+C", "Close Ports" },
+  { "Ctrl+G", "Cancel the mapping prompt" },
+  { "Esc / q / Ctrl+Q / Ctrl+C", "Close Ports" },
   { "F1 / ?", "Toggle this shortcut guide" },
 }
 
-local pending_byte
-local function read_key()
-  local byte = pending_byte or io.read(1)
-  pending_byte = nil
-  if not byte then return end
-  if byte ~= esc then
-    if keys[byte] then return keys[byte] end
-    if byte:match("^[ -~]$") then return "text", byte end
-    return
-  end
-  local sequence = io.read(1)
-  if sequence ~= "[" and sequence ~= "O" then
-    pending_byte = sequence
-    return "escape"
-  end
-  for _ = 1, 32 do
-    byte = io.read(1)
-    if not byte then return end
-    sequence = sequence .. byte
-    if byte:match("[@-~]") then
-      local button, col, row = sequence:match("^%[<(%d+);(%d+);(%d+)M$")
-      if button == "0" then return "click", tonumber(row), tonumber(col) end
-      if button == "64" then return "wheel_up" end
-      if button == "65" then return "wheel_down" end
-      return keys[sequence]
-    end
-  end
-end
+local read_key = ui.input(keys, { text = "ascii" })
 
 local function view()
   local data = { {}, {} }
@@ -455,8 +420,8 @@ local function view()
     local room = rows - header_rows
     local total = guide and help_count or #shown
     local action_hint = active == 1 and map_hint or unmap_hint
-    local hints = guide and guide_hints
-      or { ui.keys_hint, ui.move_hint, action_hint, switch_hint, filter and clear_hint or filter_hint, close_hint }
+    local hints = guide and ui.guide_hints
+      or { ui.keys_hint, ui.move_hint, action_hint, switch_hint, filter and clear_hint or filter_hint, ui.close_hint }
     local counter_width = not guide and form and 0 or 2 * #tostring(total) + 1
     local footer_message
     if not guide then
@@ -467,7 +432,7 @@ local function view()
         local unmap = form.kind == "unmap"
         local prompt = unmap and ("Close " .. form.row.listen .. " → " .. form.row.connect .. "?")
           or "Port " .. (form.port == "" and "auto" or form.port .. "▏")
-        hints = { unmap and { "↵", "Close mapping", 31 } or map_hint, cancel_hint }
+        hints = { unmap and { "↵", "Close mapping", 31 } or map_hint, cancel_hint, ui.close_hint }
         if room >= 2 then
           if not unmap and room >= 5 then
             details[1] = { "127.0.0.1 on this host → " .. form.row.target, "2" }
@@ -550,12 +515,12 @@ local function view()
     end
     if action == "quit" then return end
     if action then dirty = true end
-    if (action == "help" and not form) or (help_top and action == "escape") then
+    if action == "help" and not form then
       help_top = not help_top and 1 or nil
     elseif help_top then
       help_top = navigate(help_top, help_count, action)
     elseif form then
-      if action == "escape" then
+      if action == "cancel" then
         form = nil
       elseif action == "enter" then
         submit()
@@ -584,7 +549,7 @@ local function view()
     elseif action == "backspace" and filter then
       filter = filter:sub(1, -2)
       rebuild()
-    elseif action == "escape" and filter then
+    elseif action == "clear" and filter then
       filter = nil
       rebuild()
     elseif action == "text" then
@@ -596,13 +561,4 @@ local function view()
   end
 end
 
-local saved = assert(tty("stty -g < /dev/tty"))
-assert(tty("stty raw -echo min 0 time 1 < /dev/tty"))
-io.write(csi .. "?1049h" .. csi .. ">1u" .. csi .. "?25l" .. csi .. "?7l" .. csi .. "?1000h" .. csi .. "?1006h")
-io.write(esc .. "]7501;id=ports-view:state=idle:app=rex-ports\7")
-io.flush()
-local ok, err = pcall(view)
-io.write(csi .. "0m" .. csi .. "?1006l" .. csi .. "?1000l" .. csi .. "?7h" .. csi .. "?25h" .. csi .. "<u" .. csi .. "?1049l")
-io.flush()
-tty('stty "$1" < /dev/tty', saved)
-if not ok then error(err, 0) end
+ui.full_screen({ id = "ports-view", app = "rex-ports" }, { kitty_keys = true }, view)

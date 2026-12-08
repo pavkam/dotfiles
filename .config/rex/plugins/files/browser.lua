@@ -74,15 +74,6 @@ local function entry_style(entry)
   return named_styles[name] or extension_styles[extension] or generic
 end
 
-local function stty(script, argument)
-  local command = { "sh", "-c", script }
-  if argument then command[4], command[5] = "stty", argument end
-  local result, err = rex.exec(command)
-  if not result then return nil, err end
-  if not result.ok then return nil, result.stderr end
-  return result.stdout
-end
-
 local function join(directory, name)
   return directory:gsub("/$", "") .. "/" .. name
 end
@@ -125,16 +116,15 @@ local move_hint, tree_hint = ui.move_hint, ui.tree_hint
 local open_hint = { "↵", "Open", 32 }
 local edit_hint = { "⌃E", "Edit", 32 }
 local root_hint = { "⌃↵", "Root", 35 }
-local close_hint = { "⌃Q", "Close", 31 }
 local keys_hint = ui.keys_hint
 local browse_hints = {
   keys_hint, move_hint, tree_hint, open_hint, edit_hint, root_hint, { "⌫", "Up", 33 }, { "⌃G", "Source", 35 },
-  { "⌃R", "Refresh", 34 }, close_hint,
+  { "⌃R", "Refresh", 34 }, ui.close_hint,
 }
 local search_hints = {
-  keys_hint, move_hint, tree_hint, open_hint, edit_hint, root_hint, { "⌫", "Delete", 33 }, { "⎋", "Clear", 35 }, close_hint,
+  keys_hint, move_hint, tree_hint, open_hint, edit_hint, root_hint,
+  { "⌫", "Delete", 33 }, { "⌃U", "Clear", 35 }, ui.close_hint,
 }
-local guide_hints = { { "F1/⎋", "Back", 35 }, { "↑↓", "Scroll", 36 } }
 
 local shortcuts = {
   { "↑ / ↓", "Move selection" },
@@ -147,10 +137,10 @@ local shortcuts = {
   { "⌃E", "Edit the selected file in $EDITOR" },
   { "⌫ Backspace", "Go up a directory, or delete a character while filtering" },
   { "Typing", "Fuzzy-filter filenames" },
-  { "Esc", "Clear the filter or leave this guide" },
+  { "Ctrl+U", "Clear the filter" },
   { "⌃G", "Jump to the source terminal's directory" },
   { "⌃R", "Refresh the tree" },
-  { "⌃Q / ⌃C", "Close the Files pane" },
+  { "Esc / Ctrl+Q / Ctrl+C", "Close the Files pane" },
   { "⌃Space then f", "Toggle Files in the current tab" },
   { "F1", "Toggle this shortcut guide" },
   { "Click", "Select a row" },
@@ -161,9 +151,10 @@ local shortcuts = {
 local keys = {
   ["\3"] = "quit", ["\17"] = "quit",
   ["\7"] = "source", ["\18"] = "refresh",
+  ["\21"] = "clear", ["[117;5u"] = "clear",
   ["\8"] = "backspace", ["\127"] = "backspace",
   ["\r"] = "open", ["\n"] = "open",
-  ["[13u"] = "open", ["[13;5u"] = "root", ["[27u"] = "escape", ["[127u"] = "backspace",
+  ["[13u"] = "open", ["[13;5u"] = "root", ["[127u"] = "backspace",
   ["[99;5u"] = "quit", ["[113;5u"] = "quit", ["[103;5u"] = "source", ["[114;5u"] = "refresh",
   ["[A"] = "up", ["OA"] = "up", ["[B"] = "down", ["OB"] = "down",
   ["[C"] = "right", ["OC"] = "right", ["[D"] = "left", ["OD"] = "left",
@@ -183,49 +174,7 @@ fi
 exec sh -c 'exec '"$EDITOR"' "$1"' rex-files-editor "$1"
 ]]
 
-local pending_input
-local function read_input()
-  local first = pending_input or io.read(1)
-  pending_input = nil
-  if not first then return "idle" end
-
-  if first == esc then
-    local sequence = io.read(1)
-    if sequence ~= "[" and sequence ~= "O" then
-      pending_input = sequence
-      return "escape"
-    end
-    for _ = 1, 32 do
-      local byte = io.read(1)
-      if not byte then return end
-      sequence = sequence .. byte
-      if byte:match("[@-~]") then
-        local button, row = sequence:match("^%[<(%d+);%d+;(%d+)M$")
-        if button == "0" then return "click", tonumber(row) end
-        if button == "64" then return "wheel_up" end
-        if button == "65" then return "wheel_down" end
-        return keys[sequence]
-      end
-    end
-    return
-  end
-
-  if keys[first] then return keys[first] end
-  local lead = first:byte()
-  if lead >= 32 and lead < 127 then return "text", first end
-  if lead < 194 or lead > 244 then return end
-  local remaining = lead < 224 and 1 or (lead < 240 and 2 or 3)
-  local text = first
-  for _ = 1, remaining do
-    local byte = io.read(1)
-    if not byte or not byte:match("[\128-\191]") then
-      pending_input = byte
-      return
-    end
-    text = text .. byte
-  end
-  return "text", text
-end
+local read_input = ui.input(keys, { idle = "idle", text = "utf8" })
 
 local function browse()
   local path, home, root, shown, truncated
@@ -454,7 +403,7 @@ local function browse()
 
   local function draw(rows, columns)
     local guide = showing_help and ui.shortcuts(columns, shortcuts)
-    local hints = showing_help and guide_hints or (query and search_hints or browse_hints)
+    local hints = showing_help and ui.guide_hints or (query and search_hints or browse_hints)
     local count = (#shown == 0 and "0" or selected) .. "/" .. #shown .. (truncated and "+" or "")
     local count_width = 2 * #tostring(guide and #guide or #shown) + 1
     if not showing_help and truncated then count_width = count_width + 1 end
@@ -501,16 +450,18 @@ local function browse()
     dirty = false
 
     local action, value = read_input()
-    if action == "idle" then
+    if action == "quit" then
+      return
+    elseif action == "idle" then
       -- VTIME in raw mode is one tenth of a second with no input.
       if last_click then
         last_click.idle_ticks = last_click.idle_ticks + 1
         if last_click.idle_ticks >= 4 then last_click = nil end
       end
-    elseif action == "help" or (showing_help and action == "escape") then
+    elseif action == "help" then
       showing_help, help_top, last_click = not showing_help, 1, nil
       dirty = true
-    elseif showing_help and action ~= "quit" then
+    elseif showing_help then
       local delta = help_scroll[action]
       local page = math.max(1, visible_rows)
       if action == "page_up" then delta = -page end
@@ -545,9 +496,7 @@ local function browse()
       local entry = row and row.entry
       local target = entry and entry.path
       local page = math.max(1, height)
-      if action == "quit" then
-        return
-      elseif action == "down" then
+      if action == "down" then
         move_selection(selected + 1)
       elseif action == "up" then
         move_selection(selected - 1)
@@ -568,7 +517,7 @@ local function browse()
       elseif action == "text" then
         query = (query or "") .. display(value)
         filter(target)
-      elseif action == "escape" and query then
+      elseif action == "clear" and query then
         query = nil
         filter(target)
       elseif action == "backspace" and query then
@@ -619,12 +568,4 @@ local function browse()
   end
 end
 
-local saved = assert(stty("stty -g < /dev/tty")):gsub("%s+$", "")
-assert(stty("stty raw -echo min 0 time 1 < /dev/tty"))
-io.write(esc .. "[?1049h" .. esc .. "[>1u" .. esc .. "[?25l" .. esc .. "[?7l" .. esc .. "[?1000h" .. esc .. "[?1006h")
-io.write(esc .. "]7501;id=files-view:state=idle:app=rex-files\7")
-local ok, err = pcall(browse)
-io.write(esc .. "[0m" .. esc .. "[?1006l" .. esc .. "[?1000l" .. esc .. "[?7h" .. esc .. "[?25h" .. esc .. "[<u" .. esc .. "[?1049l")
-io.flush()
-stty('stty "$1" < /dev/tty', saved)
-if not ok then error(err, 0) end
+ui.full_screen({ id = "files-view", app = "rex-files" }, { kitty_keys = true }, browse)

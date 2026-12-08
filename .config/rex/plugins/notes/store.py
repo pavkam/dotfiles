@@ -1,0 +1,57 @@
+"""Update the Notes JSON file under a lock shared by all Rex panes."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import uuid
+
+
+def update(path, operation, value):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(lock, "r+") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            notes = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            notes = []
+        if not isinstance(notes, list) or any(
+            not isinstance(note, dict)
+            or not isinstance(note.get("id"), str)
+            or not isinstance(note.get("text"), str)
+            for note in notes
+        ):
+            raise ValueError("Invalid Notes file")
+
+        if operation == "add":
+            note_id = uuid.uuid4().hex
+            notes.insert(0, {"id": note_id, "text": value})
+        elif operation == "delete":
+            note_id = value
+            notes = [note for note in notes if note["id"] != note_id]
+        else:
+            raise ValueError("Unknown Notes operation")
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=".notes-", delete=False
+        ) as temporary:
+            try:
+                json.dump(notes, temporary, ensure_ascii=False, indent=2)
+                temporary.write("\n")
+                temporary.flush()
+                os.fsync(temporary.fileno())
+                os.replace(temporary.name, path)
+            finally:
+                Path(temporary.name).unlink(missing_ok=True)
+        return note_id
+
+
+if __name__ == "__main__":
+    try:
+        path, operation = sys.argv[1:]
+        print(update(Path(path), operation, sys.stdin.buffer.read().decode("utf-8")))
+    except (OSError, ValueError) as error:
+        sys.exit(f"Cannot update Notes: {error}")

@@ -1,10 +1,12 @@
 local source = debug.getinfo(1, "S").source:gsub("^@", "")
 local root = source:match("^(.*)/[^/]+$") or "."
 local ui = dofile(root .. "/lib/ui.lua")
+local sidebar = dofile(root .. "/lib/sidebar.lua")
 
 local files = root .. "/plugins/files"
 dofile(files .. "/init.lua").setup{
   ui = ui,
+  sidebar = sidebar,
   browser = files .. "/browser.lua",
   key = "ctrl+space>f",
 }
@@ -12,6 +14,7 @@ dofile(files .. "/init.lua").setup{
 local processes = root .. "/plugins/processes"
 dofile(processes .. "/init.lua").setup{
   ui = ui,
+  sidebar = sidebar,
   viewer = processes .. "/viewer.lua",
   key = "ctrl+space>p",
 }
@@ -19,6 +22,22 @@ dofile(processes .. "/init.lua").setup{
 local ports = root .. "/plugins/ports"
 dofile(ports .. "/init.lua").setup{
   ui = ui,
+  sidebar = sidebar,
   viewer = ports .. "/viewer.lua",
   key = "ctrl+space>o",
 }
+
+-- Notes uses the Mac client's Copy action and the macOS pasteboard.
+local pasteboard = io.open("/usr/bin/pbcopy", "r")
+if pasteboard then
+  pasteboard:close()
+  local notes = root .. "/plugins/notes"
+  dofile(notes .. "/init.lua").setup{
+    ui = ui,
+    sidebar = sidebar,
+    viewer = notes .. "/viewer.lua",
+    store = notes .. "/store.py",
+    capture_key = "ctrl+space>enter",
+    key = "ctrl+space>n",
+  }
+end

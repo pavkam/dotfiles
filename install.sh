@@ -358,8 +358,9 @@ function configure_rex() (
   link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
   link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
   link .config/rex/lib/ui.lua "$config_dir/lib/ui.lua"
+  link .config/rex/lib/sidebar.lua "$config_dir/lib/sidebar.lua"
   local plugin
-  for plugin in files processes ports; do
+  for plugin in files processes ports notes; do
     link ".config/rex/plugins/$plugin" "$config_dir/plugins/$plugin"
   done
 
@@ -615,7 +616,7 @@ elif [ "$DISTRO_DARWIN" != "" ]; then
   # Brew packages
   roll "Checking brew packages..."
   DARWIN_PACKAGES=(
-    fd gnu-sed go global lua bind nvm pyenv pyenv-virtualenv
+    fd gnu-sed go global lua bind nvm pyenv pyenv-virtualenv python
     yarn grep jq moreutils buf
     zsh-completions protobuf actionlint gh helm kind gitleaks virtualenv shellcheck
   )

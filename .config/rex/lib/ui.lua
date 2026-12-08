@@ -188,6 +188,8 @@ ui.table_heading_style = "1;4"
 ui.move_hint = { "↑↓", "Move", 36 }
 ui.tree_hint = { "←→", "Tree", 36 }
 ui.keys_hint = { "F1", "Keys", 35 }
+ui.close_hint = { "⎋", "Close", 31 }
+ui.guide_hints = { { "F1", "Back", 35 }, { "↑↓", "Scroll", 36 }, ui.close_hint }
 
 -- Plan the footer first so the caller can size its scrollable viewport.
 function ui.footer(columns, options)
@@ -238,6 +240,95 @@ local function read_file(path)
   local source = file:read("*a")
   file:close()
   return source
+end
+
+local function stty(...)
+  local result, err = rex.exec{ "sh", "-c", 'stty "$@" < /dev/tty', "stty", ... }
+  if not result then return nil, err end
+  if not result.ok then return nil, result.stderr end
+  return result.stdout
+end
+
+function ui.full_screen(status, options, run)
+  local saved = assert(stty("-g")):gsub("%s+$", "")
+  assert(stty("raw", "-echo", "min", "0", "time", "1"))
+  io.write(esc .. "[?1049h")
+  if options.kitty_keys then io.write(esc .. "[>1u") end
+  io.write(esc .. "[?25l" .. esc .. "[?7l" .. esc .. "[?1000h" .. esc .. "[?1006h")
+  io.write(esc .. "]7501;id=" .. status.id .. ":state=idle:app=" .. status.app .. "\7")
+  io.flush()
+  local ok, err = pcall(run)
+  io.write(esc .. "[0m" .. esc .. "[?1006l" .. esc .. "[?1000l" .. esc .. "[?7h" .. esc .. "[?25h")
+  if options.kitty_keys then io.write(esc .. "[<u") end
+  io.write(esc .. "[?1049l")
+  io.flush()
+  stty(saved)
+  if not ok then error(err, 0) end
+end
+
+function ui.input(keys, options)
+  local pending
+  return function()
+    local first = pending or io.read(1)
+    pending = nil
+    if not first then return options.idle end
+    if first == esc then
+      local sequence = io.read(1)
+      if sequence ~= "[" and sequence ~= "O" then
+        pending = sequence
+        return "quit"
+      end
+      for _ = 1, 32 do
+        local byte = io.read(1)
+        if not byte then return end
+        sequence = sequence .. byte
+        if byte:match("[@-~]") then
+          if sequence == "[27u" then return "quit" end
+          local button, column, row = sequence:match("^%[<(%d+);(%d+);(%d+)M$")
+          if button == "0" then return "click", tonumber(row), tonumber(column) end
+          if button == "64" then return "wheel_up" end
+          if button == "65" then return "wheel_down" end
+          return keys[sequence]
+        end
+      end
+      return
+    end
+
+    if keys[first] then return keys[first] end
+    if not options.text then return end
+    local lead = first:byte()
+    if lead >= 32 and lead < 127 then return "text", first end
+    if options.text ~= "utf8" or lead < 194 or lead > 244 then return end
+    local remaining = lead < 224 and 1 or (lead < 240 and 2 or 3)
+    local chars = { first }
+    for index = 1, remaining do
+      local byte = io.read(1)
+      if not byte or not byte:match("[\128-\191]") then
+        pending = byte
+        return
+      end
+      chars[index + 1] = byte
+    end
+    return "text", table.concat(chars)
+  end
+end
+
+function ui.wrap_text(text, columns)
+  local lines = {}
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    local chars, cells = {}, 0
+    for char in display(line:gsub("\t", "    ")):gmatch(utf8_char) do
+      local size = char_width(char)
+      if cells > 0 and cells + size > columns then
+        lines[#lines + 1] = table.concat(chars)
+        chars, cells = {}, 0
+      end
+      chars[#chars + 1] = size > columns and "…" or char
+      cells = cells + math.min(size, columns)
+    end
+    lines[#lines + 1] = table.concat(chars)
+  end
+  return lines
 end
 
 function ui.command(viewer, args, remote)
