@@ -42,6 +42,5 @@ __pypackages__/
 .ionide/
 .DS_Store
 
-.cursorrules
 
 **/.claude/settings.local.json
