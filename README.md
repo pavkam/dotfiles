@@ -6,7 +6,7 @@ If you are an agent working in this repository, read and follow the root [AGENTS
 
 ## Setup
 
-These dotfiles set up Zsh with Oh My Zsh, Powerlevel10k, and `fzf`. They use stock Vim and default tmux, and provide settings for Cursor, VS Code, Git, Docker, and terminal utilities such as `bat`, `htop`, and Midnight Commander.
+These dotfiles set up Zsh with Oh My Zsh, Powerlevel10k, and `fzf`. They use stock Vim and default tmux, and provide settings for VS Code, Git, Docker, and terminal utilities such as `bat`, `htop`, and Midnight Commander.
 
 The installer also sets up development tools including Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, and Leaf. [Shared Rex configuration](.config/rex/dotfiles.lua)
 

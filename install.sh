@@ -821,8 +821,6 @@ if [ "$DISTRO_DARWIN" = "" ]; then
 else
   link .config/Code/User/settings.json "./Library/Application Support/Code/User/settings.json"
   link .config/Code/User/keybindings.json "./Library/Application Support/Code/User/keybindings.json"
-  link .config/Cursor/User/settings.json "./Library/Application Support/Cursor/User/settings.json"
-  link .config/Cursor/User/keybindings.json "./Library/Application Support/Cursor/User/keybindings.json"
   link "./Library/KeyBindings/DefaultKeyBinding.dict"
   link "./Library/LaunchAgents/com.local.KeyRemapping.plist"
   load_keyboard_remapping || warn "Could not load the numpad remap. See '$LOG_FILE'."
@@ -844,7 +842,7 @@ roll "Bat ready to use!"
 
 if check_installed "code"; then
   roll "Installing VS Code extensions..."
-  # Individual extensions may be unavailable (e.g. when `code` is a Cursor /
+  # Individual extensions may be unavailable (e.g. when `code` is a
   # VSCodium shim that uses Open VSX instead of the Microsoft Marketplace,
   # or when an extension has been renamed/removed). Don't abort the whole
   # installer for that — just warn and move on.
