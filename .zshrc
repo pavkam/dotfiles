@@ -6,9 +6,16 @@
 # | I apologize in advance if I did not mention the sources explicitly      |
 # ---------------------------------------------------------------------------
 
+# Decide on terminal features before the instant prompt starts: it redirects
+# stdout until the prompt is ready, so later `-t 1` checks would fail.
+_dotfiles_rich_tty=0
+if [[ -t 0 && -t 1 && "$TERM" != (dumb|linux) && -z "$MC_SID" ]]; then
+  _dotfiles_rich_tty=1
+fi
+
 # Powerlevel10k shows the prompt while the interactive setup finishes.
-if [[ -t 0 && -t 1 && "$TERM" != (dumb|linux) && -z "$MC_SID" &&
-      -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+if (( _dotfiles_rich_tty )) &&
+      [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
     source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
 
@@ -16,13 +23,13 @@ fi
 export ZSH="${ZSH:-$HOME/.oh-my-zsh}"
 zstyle ':omz:update' mode disabled
 plugins=(git z docker zsh-autosuggestions zsh-history-substring-search sdk vscode)
-[[ -t 0 && -t 1 ]] && plugins+=(fzf)
+(( _dotfiles_rich_tty )) && plugins+=(fzf)
 plugins+=(zsh-syntax-highlighting)
 
-if [[ ! -t 0 || ! -t 1 || "$TERM" == (dumb|linux) || -n "$MC_SID" ]]; then
-  export ZSH_THEME="clean"
-else
+if (( _dotfiles_rich_tty )); then
   export ZSH_THEME="powerlevel10k/powerlevel10k"
+else
+  export ZSH_THEME="clean"
 fi
 
 source "$ZSH/oh-my-zsh.sh"
