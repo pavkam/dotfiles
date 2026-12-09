@@ -584,7 +584,7 @@ elif [ "$DISTRO_DEBIAN" != "" ]; then
   DEBIAN_PACKAGES=(
     fd-find golang-go global lua5.3 mono-runtime python3
     bind9-utils bluez apt-utils default-jre procps
-    protobuf-compiler gh python3-virtualenv openssh-client shellcheck thefuck libc6-dev
+    protobuf-compiler gh python3-virtualenv openssh-client shellcheck libc6-dev
   )
   run sudo apt-get update || err "Failed to update apt package lists."
   # Leaf uses the ALSA runtime. Debian and Ubuntu renamed it in newer releases.
@@ -791,6 +791,19 @@ pull_or_clone_repo "Zsh History Substring Search" "$zsh_history_substring_dir" "
 
 zsh_syntax_highlighting_dir=${ZSH_CUSTOM:-$oh_my_zsh_dir/custom}/plugins/zsh-syntax-highlighting
 pull_or_clone_repo "Zsh Syntax Highlighting" "$zsh_syntax_highlighting_dir" "$ZSH_SYNTAX_HIGHLIGHTING_GIT_REPO"
+
+# Remove links left behind by configuration these dotfiles no longer ship.
+roll "Removing links to retired dotfiles..."
+while IFS= read -r -d '' stale_link; do
+  case $(readlink "$stale_link") in
+    "$DOTFILES_DIR"/*)
+      run rm -f -- "$stale_link" || warn "Failed to remove the stale link '$stale_link'."
+      ;;
+  esac
+done < <({
+  find "$HOME" -maxdepth 1 -type l ! -exec test -e {} \; -print0
+  [ -d "$HOME/.config" ] && find "$HOME/.config" -maxdepth 3 -type l ! -exec test -e {} \; -print0
+} 2>/dev/null)
 
 # Create all the symlinks
 roll "Creating all symlinks..."

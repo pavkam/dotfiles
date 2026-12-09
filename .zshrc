@@ -483,10 +483,19 @@ if [ -f "$HOME/.zshrc.local" ]; then
   source "$HOME/.zshrc.local"
 fi
 
-# Little helper
-# thefuck breaks on Python 3.12+ (imp module removed). Skip silently if broken.
-if has_cmd thefuck && thefuck --alias &>/dev/null; then
-  eval "$(thefuck --alias)"
+# Little helper, loaded on first use: generating its alias takes over a second.
+if has_cmd thefuck; then
+    fuck() {
+        unfunction fuck
+        local alias_script
+        # Some packaged releases fail on Python 3.12+, which removed the imp module.
+        if ! alias_script=$(thefuck --alias 2>/dev/null); then
+            print -u2 "thefuck is installed but does not run."
+            return 1
+        fi
+        eval "$alias_script"
+        fuck "$@"
+    }
 fi
 
 # AWS
