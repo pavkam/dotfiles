@@ -1661,6 +1661,35 @@
   # really need it.
   typeset -g POWERLEVEL9K_DISABLE_HOT_RELOAD=true
 
+  ########################[ compact prompt: repo + branch, no right side ]########################
+  # Custom segment: repo name (bold) + path inside the repo; plain ~/path outside a repo.
+  function prompt_repo() {
+    local top
+    top=$(command git rev-parse --show-toplevel 2>/dev/null)
+    if [[ -n $top ]]; then
+      local name=${top:t} rel=${PWD#$top}
+      p10k segment -t "%B${name//\%/%%}%b${rel//\%/%%}"
+    else
+      p10k segment -t "%~"
+    fi
+  }
+  typeset -g POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(repo vcs prompt_char)
+  typeset -g POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS=()
+  # Lean look: no powerline backgrounds.
+  typeset -g POWERLEVEL9K_LEFT_SEGMENT_SEPARATOR=' '
+  typeset -g POWERLEVEL9K_LEFT_SUBSEGMENT_SEPARATOR=' '
+  typeset -g POWERLEVEL9K_LEFT_PROMPT_LAST_SEGMENT_END_SYMBOL=' '
+  typeset -g POWERLEVEL9K_LEFT_PROMPT_FIRST_SEGMENT_START_SYMBOL=''
+  typeset -g POWERLEVEL9K_REPO_BACKGROUND=
+  typeset -g POWERLEVEL9K_REPO_FOREGROUND=39
+  typeset -g POWERLEVEL9K_VCS_{CLEAN,MODIFIED,UNTRACKED,CONFLICTED,LOADING}_BACKGROUND=
+  typeset -g POWERLEVEL9K_VCS_CLEAN_FOREGROUND=76
+  typeset -g POWERLEVEL9K_VCS_UNTRACKED_FOREGROUND=76
+  typeset -g POWERLEVEL9K_VCS_MODIFIED_FOREGROUND=178
+  typeset -g POWERLEVEL9K_VCS_CONFLICTED_FOREGROUND=196
+  typeset -g POWERLEVEL9K_VCS_LOADING_FOREGROUND=244
+  typeset -g POWERLEVEL9K_{LEFT,RIGHT}_{LEFT,RIGHT}_WHITESPACE=
+
   # If p10k is already loaded, reload configuration.
   # This works even with POWERLEVEL9K_DISABLE_HOT_RELOAD=true.
   (( ! $+functions[p10k] )) || p10k reload
