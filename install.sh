@@ -370,14 +370,14 @@ function configure_rex() (
     *) config="$PWD/$config" ;;
   esac
   config_dir=$(dirname -- "$config")
-  link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
-  link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
   link .config/rex/lib/ui.lua "$config_dir/lib/ui.lua"
   link .config/rex/lib/sidebar.lua "$config_dir/lib/sidebar.lua"
   local plugin
   for plugin in files processes ports notes; do
     link ".config/rex/plugins/$plugin" "$config_dir/plugins/$plugin"
   done
+  link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
+  link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
 
   if ! grep -Fxq 'require("dotfiles")' "$config" 2>/dev/null; then
     if [ -e "$config" ] && [ ! -f "$config" ]; then
@@ -435,6 +435,15 @@ function has_gui() {
   # No GUI detected
   return 1
 }
+
+if [ "$#" -gt 0 ]; then
+  if [ "$#" -ne 1 ] || [ "$1" != --rex-only ]; then
+    printf 'Usage: %s [--rex-only]\n' "$0" >&2
+    exit 2
+  fi
+  configure_rex || err "Failed to configure Rex."
+  exit 0
+fi
 
 echo
 info "$(color_blue "                              MEOW        |\__/,|   (\`\ ")"

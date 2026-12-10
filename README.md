@@ -28,6 +28,15 @@ Review the installer before running it. It installs missing packages and links t
 
 The Linux upstream binaries used by the installer target x86-64 and ARM64. Leaf also requires glibc 2.35 or later on Linux.
 
+If Rex reports `module sidebars not found`, update the checkout and repair the Rex links on the machine running the Rex server.
+
+```sh
+git -C ~/.dotfiles pull --ff-only &&
+  ~/.dotfiles/install.sh --rex-only &&
+  rex config check &&
+  rex config reload
+```
+
 ## Local configuration
 
 | Area | Where to keep machine-specific settings |
