@@ -30,6 +30,8 @@ if [[ -o interactive && -z $START_MENU_DONE ]] &&
   export START_MENU_DONE=1   # nested shells skip it
   # Start from the first prompt, after the p10k instant prompt has handed back the console.
   _start_menu_init() {
+    # A pending dotfiles update offer goes first; open at the prompt after it.
+    (( ${+_dotfiles_update_pending} )) && return 0
     add-zle-hook-widget -d line-init _start_menu_init
     python3 "$_start_menu_py" --should-open </dev/null || return 0
     BUFFER=" start-menu --auto"

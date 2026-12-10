@@ -483,6 +483,9 @@ if [ -f "$HOME/.zshrc.local" ]; then
   source "$HOME/.zshrc.local"
 fi
 
+# Background check for dotfiles updates; offers to update at the first prompt.
+source "${${(%):-%x}:A:h}/shell/update-check.zsh"
+
 # Start menu for new shells (only when ~/.config/start-menu/menu.yaml exists).
 source "${${(%):-%x}:A:h}/shell/start-menu.zsh"
 
