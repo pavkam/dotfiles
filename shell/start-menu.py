@@ -8,7 +8,8 @@ to ~/.config, or $START_MENU_CONFIG). See start-menu.example.yaml next to this s
 Output protocol (stdout, the UI itself is drawn on /dev/tty):
   line 1: directory to cd into (may be empty)
   line 2: command to run there (may be empty)
-Exit 0 = something chosen, 1 = "just a terminal" / quit / nothing to show, 2 = error.
+  line 3: "close" when the shell should exit after the command (auto-opened tabs)
+Exit 0 = something chosen, 1 = Esc / quit / nothing to show, 2 = error.
 
   start-menu.py               show the menu
                               (the last agent picked is kept in $XDG_STATE_HOME/start-menu/state.json)
@@ -170,9 +171,9 @@ def load_config():
         repos = {"paths": repos}
     if not isinstance(repos, dict):
         raise ConfigError(f"{CONFIG}: 'repositories' must be a mapping or a list of folders")
-    count, depth = repos.get("count", 5), repos.get("depth", 3)
-    if not isinstance(count, int) or count < 0:
-        raise ConfigError(f"{CONFIG}: repositories.count must be a whole number")
+    count, depth = repos.get("count", "auto"), repos.get("depth", 3)
+    if count != "auto" and (not isinstance(count, int) or count < 0):
+        raise ConfigError(f"{CONFIG}: repositories.count must be 'auto' or a whole number")
     if not isinstance(depth, int) or depth < 0:
         raise ConfigError(f"{CONFIG}: repositories.depth must be a whole number")
     cmds = []
@@ -201,7 +202,7 @@ def load_config():
         "close": cfg.get("close_on_exit", True) is not False,
         "icons": cfg.get("icons", True) is not False,
         "paths": [expand(p) for p in as_list(repos.get("paths"))],
-        "count": min(10, count),
+        "count": count if count == "auto" else min(AUTO_MAX, count),
         "depth": depth,
         "exclude": set(str(x) for x in as_list(repos.get("exclude", ["node_modules"]))),
         "agents": agents,
@@ -382,6 +383,8 @@ def worktree_paths(repo):
             cur[k] = v
     return paths
 
+AUTO_BASE, AUTO_MAX = 5, 12     # count: auto shows 5, more when the screen has room
+
 def load_repos(cfg):
     """Recent repositories, each with its other worktrees (newest first) under 'worktrees'.
     Checkouts that share a git directory are grouped under the main one."""
@@ -405,7 +408,7 @@ def load_repos(cfg):
         main["worktrees"] = sorted((info[p] for p in paths[1:]), key=lambda r: r["time"], reverse=True)
         main["latest"] = max([main["time"]] + [w["time"] for w in main["worktrees"]])
         repos.append(main)
-    return sorted(repos, key=lambda r: r["latest"], reverse=True)[: cfg["count"]]
+    return sorted(repos, key=lambda r: r["latest"], reverse=True)    # all of them: search covers every one
 
 # ── rendering ────────────────────────────────────────────────────────────────
 ESC = "\x1b["
@@ -414,7 +417,6 @@ ITALIC = ESC + "3m"
 fg = lambda n: f"{ESC}38;5;{n}m"
 ACCENT, ACCENT2, YELLOW, GREEN, GREY, TEXT = fg(141), fg(110), fg(179), fg(108), fg(244), fg(252)
 SELBG, CHIPBG = ESC + "48;5;236m", ESC + "48;5;60m"
-RESERVED = set("hjklq0")
 ICON = {"branch": ("", "⎇"), "commit": ("", "•"), "dirty": ("", "●"), "clean": ("", "✓"),
         "cmd": ("", ">"), "term": ("", ">"), "agent": ("\U000f06a9", "agent"), "folder": ("", ""), "worktree": ("\uf126", "+")}
 
@@ -449,23 +451,65 @@ def short(cfg, p):
             return "" if rel == "." else rel
     return os.path.dirname(p).replace(HOME, "~", 1)
 
-def build_items(cfg, repos, max_wt=0):
-    """Repos get 1-9, everything else gets letters (own 'key' first). 0 = terminal.
+MATCH = ESC + "4m" + fg(215)                 # matched letters while searching
+
+def marked(text, positions, style):
+    """Segments for text with the fuzzy-matched letters picked out."""
+    if not positions:
+        return [(text, style)]
+    pos, out = set(positions), []
+    for i, ch in enumerate(text):
+        st = style + MATCH if i in pos else style
+        if out and out[-1][1] == st:
+            out[-1] = (out[-1][0] + ch, st)
+        else:
+            out.append((ch, st))
+    return out
+
+
+def build_items(cfg, repos, max_wt=0, cmds=None):
+    """Repos get 1-9; letters are for typing a search. Esc (not an entry) leaves a plain shell.
     Up to max_wt worktrees per repository follow it as key-less items."""
-    taken = set(RESERVED) | {c["key"].lower() for c in cfg["commands"] if c["key"]}
-    letters = iter([k for k in "abcdefgimnoprstuvwxyz" if k not in taken])
     items = []
     for i, r in enumerate(repos):
-        items.append(dict(kind="repo", key=str(i + 1) if i < 9 else next(letters, ""), repo=r, id=("path", r["path"])))
+        items.append(dict(kind="repo", key=str(i + 1) if i < 9 else "", repo=r, id=("path", r["path"]), hl=r.get("hl", ())))
         shown = r.get("worktrees", [])[:max_wt]
         for j, w in enumerate(shown):
             items.append(dict(kind="wt", key="", repo=w, id=("path", w["path"]), parent=("path", r["path"]),
                               last=j == len(shown) - 1, more=len(r["worktrees"]) - len(shown) if j == len(shown) - 1 else 0))
-    for c in cfg["commands"]:
-        key = c["key"].lower() if c["key"] and c["key"].lower() not in RESERVED else next(letters, "")
-        items.append(dict(kind="cmd", key=key, cmd=c, id=("cmd", c["name"], c["run"])))
-    items.append(dict(kind="term", key="0", id=("term",)))
+    for c in cfg["commands"] if cmds is None else cmds:
+        items.append(dict(kind="cmd", key="", cmd=c, id=("cmd", c["name"], c["run"]), hl=c.get("hl", ())))
     return items
+
+
+def fuzzy(query, text):
+    """fzf-style subsequence match: (score, positions) or None. Rewards runs and word starts."""
+    q, t = query.lower(), text.lower()
+    if not q:
+        return 0, ()
+    best = None
+    for start in [i for i, ch in enumerate(t) if ch == q[0]]:
+        pos, i = [], start
+        for ch in q:
+            i = t.find(ch, i)
+            if i < 0:
+                break
+            pos.append(i)
+            i += 1
+        if len(pos) < len(q):
+            break                                      # later starts can't match either
+        score = 0
+        for n, p in enumerate(pos):
+            score += 10
+            if n and p == pos[n - 1] + 1:
+                score += 8                             # consecutive letters
+            if p == 0 or not t[p - 1].isalnum() or (text[p].isupper() and text[p - 1].islower()):
+                score += 6                             # start of a word
+        score -= (pos[-1] - pos[0] + 1 - len(pos))      # spread-out matches rank lower
+        score -= pos[0] // 4
+        if best is None or score > best[0]:
+            best = (score, tuple(pos))
+    return best
 
 class Line:
     """One box row built from (text, style[, tag]) segments, with an optional right-aligned part.
@@ -500,14 +544,44 @@ AGENT_ICONS = {"claude": "✻", "codex": "\uf121", "cursor": "\uf245", "opencode
 
 class UI:
     def __init__(self, tty_f, cfg, repos, state):
-        self.tty, self.cfg, self.repos = tty_f, cfg, repos
-        self.items = build_items(cfg, repos)
-        self.sel_id = self.items[0]["id"]
+        self.tty, self.cfg, self.all = tty_f, cfg, repos
+        self.limit = AUTO_MAX if cfg["count"] == "auto" else cfg["count"]
+        self.query, self.cmds = "", cfg["commands"]
+        self.repos = repos[: self.limit]
+        self.items = build_items(cfg, self.repos)
+        self.sel_id = (self.items[0]["id"] if self.items else None)
         self.hits = []                      # (row, col0, col1, action) for mouse clicks, 1-based screen cells
         names = [a["name"] for a in cfg["agents"]]
         saved = {"none": "shell"}.get(state.get("agent"), state.get("agent"))   # "none" was the old name
         default = 1 if len(names) > 1 else 0                                     # first real agent
         self.agent = names.index(saved) if saved in names else default
+
+    def search(self, query):
+        """Filter every found repository (not just the recent ones) and the commands, best match first."""
+        self.query = query
+        if not query.strip():
+            self.repos, self.cmds = self.all[: self.limit], self.cfg["commands"]
+        else:
+            q = query.replace(" ", "")
+            hits = []
+            for rank, r in enumerate(self.all):
+                name = os.path.basename(r["path"])
+                m = fuzzy(q, name)
+                if m is None:                          # also find it by its folder or a branch
+                    others = [short(self.cfg, r["path"]) + "/" + name, r["branch"] or ""]
+                    others += [os.path.basename(w["path"]) + " " + (w["branch"] or "") for w in r["worktrees"]]
+                    scores = [s for s in (fuzzy(q, o) for o in others) if s]
+                    m = (max(scores)[0] - 15, ()) if scores else None
+                if m:
+                    hits.append((-m[0], rank, dict(r, hl=m[1])))
+            self.repos = [r for _, _, r in sorted(hits, key=lambda h: h[:2])][:AUTO_MAX]
+            self.cmds = []
+            for c in self.cfg["commands"]:
+                m = fuzzy(q, c["name"])
+                if m:
+                    self.cmds.append(dict(c, hl=m[1]))
+        self.items = build_items(self.cfg, self.repos, 0, self.cmds)
+        self.sel_id = (self.items[0]["id"] if self.items else None)
 
     @property
     def sel(self):
@@ -515,10 +589,11 @@ class UI:
         return ids.index(self.sel_id) if self.sel_id in ids else 0
 
     def move(self, d):
-        self.sel_id = self.items[(self.sel + d) % len(self.items)]["id"]
+        if self.items:
+            self.sel_id = self.items[(self.sel + d) % len(self.items)]["id"]
 
     def current(self):
-        return self.items[self.sel]
+        return self.items[self.sel] if self.items else None
 
     def ic(self, name):
         return ICON[name][0 if self.cfg["icons"] else 1]
@@ -537,7 +612,7 @@ class UI:
             r = it["repo"]
             icon, color = self.kind_icon(r["kind"])
             grp = short(self.cfg, r["path"])
-            first = Line(head + [(icon, color), ("  ", ""), (os.path.basename(r["path"]), BOLD + TEXT)]
+            first = Line(head + [(icon, color), ("  ", "")] + marked(os.path.basename(r["path"]), it.get("hl"), BOLD + TEXT)
                          + ([("  " + grp, GREY)] if detail == 1 and grp else []),
                          [(ago(r["time"]), GREY)], idx)
             if detail == 1:
@@ -573,12 +648,12 @@ class UI:
                          more + [(ago(w["time"]), GREY)], idx)]
         if it["kind"] == "cmd":
             c = it["cmd"]
-            first = Line(head + [(self.ic("cmd"), ACCENT2), ("  ", ""), (c["name"], b + TEXT)], [], idx)
+            first = Line(head + [(self.ic("cmd"), ACCENT2), ("  ", "")] + marked(c["name"], it.get("hl"), b + TEXT), [], idx)
             if detail == 1:
                 return [first]
             where = [("  in " + c["cwd"].replace(HOME, "~", 1), GREY)] if c["cwd"] else []
             return [first, Line(pad + [("$ " + c["run"], DIM + GREY)] + where, [], idx)]
-        return [Line(head + [(self.ic("term"), GREY), ("  ", ""), ("just a terminal", b + TEXT)], [], idx)]
+        return []
 
     def agent_lines(self, inner):
         """The agent toggle; chips wrap onto more rows when the screen is narrow."""
@@ -598,6 +673,16 @@ class UI:
         lines.append(Line(cur))
         return lines
 
+    def search_rows(self, inner):
+        """The type indicator: shown once you start typing."""
+        if not self.query:
+            return []
+        n = len(self.repos) + len(self.cmds)
+        icon = "\uf002 " if self.cfg["icons"] else "/ "
+        bar = Line([("  ", ""), (" " + icon, CHIPBG + ACCENT), (self.query, CHIPBG + BOLD + TEXT), ("▏ ", CHIPBG + ACCENT)],
+                   [(f"{n} match" + ("" if n == 1 else "es") if n else "no matches", YELLOW if not n else GREY)])
+        return [[(0, inner, bar)], []]
+
     GAP = 3                                                # columns between cards
 
     def geometry(self, cols):
@@ -610,19 +695,27 @@ class UI:
         return card * ncol + self.GAP * (ncol - 1), ncol, card
 
     def layout(self, rows, inner, ncol, card):
-        """Rows of cells (offset, width, Line); [] is a blank row. Picks the richest plan that fits."""
+        """Rows of cells (offset, width, Line); [] is a blank row. Picks the richest plan that fits.
+        With count: auto, a big screen also shows more repositories (full grid rows first)."""
         budget = rows - 4                                  # borders + hint line
+        total = len(self.repos)
+        base = min(total, AUTO_BASE) if self.cfg["count"] == "auto" else total
+        more = [n for n in range(total, base, -1) if n % ncol == 0 or n == total]
+        fewer = list(range(base - 1, 0, -1))               # tiny screens: drop repositories before overflowing
         # Worktrees count for more than commit subjects and spacing, so those go first.
         plans = [(4, True, 99), (4, True, 3)]
         plans += [(d, g, w) for d, g in ((3, True), (2, True), (2, False)) for w in (99, 3, 2, 1)]
         plans += [(d, g, 0) for d, g in ((3, True), (2, True), (3, False), (2, False), (1, True), (1, False))]
+        rich = [p for p in plans if p[0] >= 3 and p[1]]    # extra repositories only while cards keep detail
+        tries = [(n, p) for n in more for p in rich] + [(base, p) for p in plans] + [(n, plans[-1]) for n in fewer]
         full = lambda l: [(0, inner, l)]
-        for detail, gap, max_wt in plans:
-            self.items = build_items(self.cfg, self.repos, max_wt)
-            if self.sel_id not in [it["id"] for it in self.items]:     # a hidden worktree: fall back to its repo
-                self.sel_id = next((it.get("parent") for it in build_items(self.cfg, self.repos, 99)
-                                    if it["id"] == self.sel_id), self.items[0]["id"])
-            out = [[]] + [full(l) for l in self.agent_lines(inner)] + [[]]
+        for n, (detail, gap, max_wt) in tries:
+            self.items = build_items(self.cfg, self.repos[:n], max_wt, self.cmds)
+            if self.sel_id not in [it["id"] for it in self.items]:     # hidden: fall back to its repo, or the top
+                parent = next((it.get("parent") for it in build_items(self.cfg, self.repos, 99)
+                               if it["id"] == self.sel_id), None)
+                self.sel_id = parent if parent in [it["id"] for it in self.items] else (self.items[0]["id"] if self.items else None)
+            out = [[]] + [full(l) for l in self.agent_lines(inner)] + [[]] + self.search_rows(inner)
             # repositories (each with its worktrees) as cards, ncol per row
             cards, rest = [], []
             for idx, it in enumerate(self.items):
@@ -654,7 +747,7 @@ class UI:
         cols, rows = os.get_terminal_size(self.tty.fileno())
         inner, ncol, card = self.geometry(cols)
         grid = self.layout(rows, inner, ncol, card)
-        if self.cfg["paths"] and self.cfg["count"] and not self.repos:
+        if self.cfg["paths"] and self.cfg["count"] and not self.all:
             grid.insert(len(self.agent_lines(inner)) + 2, [(0, inner, Line([("  no git repositories found", DIM)]))])
         bar = GREY + "│" + RESET
         title = f" {self.cfg['title']} "
@@ -681,7 +774,8 @@ class UI:
                 used = off + w
             out_lines.append(bar + text + " " * (inner - used) + bar)
         out_lines.append(GREY + "╰" + "─" * inner + "╯" + RESET)
-        keys = fit("←↑↓→ move · ⇥ agent · tap/⏎ open · q shell", cols).rstrip()
+        keys = fit("⏎ open · ⌫ edit · esc clear · ←↑↓→ move · ⇥ agent" if self.query else
+                   "type to search · ←↑↓→ move · ⇥ agent · tap/⏎ open · esc shell", cols).rstrip()
         out = [ESC + "2J" + ESC + "H"]
         out += [f"{ESC}{top + i + 1};{left + 1}H{l}" for i, l in enumerate(out_lines)]
         out.append(f"{ESC}{top + len(out_lines) + 2};{max(0, (cols - width(keys)) // 2) + 1}H{DIM}{keys}{RESET}")
@@ -733,8 +827,8 @@ class UI:
                 return action
         return None
 
-MOUSE_ON = ESC + "?1000h" + ESC + "?1006h"            # report clicks, SGR coordinates
-MOUSE_OFF = ESC + "?1006l" + ESC + "?1000l"
+MOUSE_ON = ESC + "?1003h" + ESC + "?1006h"            # report clicks and movement, SGR coordinates
+MOUSE_OFF = ESC + "?1006l" + ESC + "?1003l"
 
 def debug(*args):
     """START_MENU_DEBUG=/path/to/file logs raw input there, for diagnosing terminals."""
@@ -763,7 +857,8 @@ def read_key(fd):
         return {b"[A": "up", b"OA": "up", b"[B": "down", b"OB": "down",
                 b"[C": "right", b"OC": "right", b"[D": "left", b"OD": "left", b"[Z": "backtab"}.get(seq, "esc" if not seq else "")
     debug("key", b)
-    return {b"\r": "enter", b"\n": "enter", b"\x03": "quit", b"\x04": "quit"}.get(b, b.decode(errors="ignore"))
+    return {b"\r": "enter", b"\n": "enter", b"\x03": "quit", b"\x04": "quit", b"\x7f": "backspace",
+            b"\x08": "backspace", b"\x15": "clear"}.get(b, b.decode(errors="ignore"))
 
 def run_menu(cfg):
     try:
@@ -783,17 +878,25 @@ def run_menu(cfg):
         termios.tcsetattr(fd, termios.TCSANOW, mode)
         ui = UI(tty_f, cfg, load_repos(cfg), state)
         signal.signal(signal.SIGWINCH, lambda *_: ui.draw())
-        keymap = {it["key"]: it for it in ui.items if it["key"]}
         n_agents = len(cfg["agents"])
+        redraw = True
         while True:
-            ui.draw()
+            if redraw:
+                ui.draw()
+            redraw = True
             try:
                 k = read_key(fd)
             except InterruptedError:
                 continue
             if isinstance(k, tuple):                    # mouse
                 _, btn, x, y, press = k
-                if btn in (64, 65):                     # wheel
+                if btn & 32:                            # movement: hovering highlights the entry
+                    action = ui.hit(x, y)
+                    if not (action and action[0] == "item" and action[1] != ui.sel):
+                        redraw = False
+                        continue
+                    ui.sel_id = ui.items[action[1]]["id"]
+                elif btn in (64, 65):                   # wheel
                     ui.move(1 if btn == 65 else -1)
                 elif press and btn & 3 == 0:            # left click / tap
                     action = ui.hit(x, y)
@@ -803,8 +906,8 @@ def run_menu(cfg):
                     elif action and action[0] == "item":
                         choice = ui.items[action[1]]
                         break
-            elif k in ("up", "k", "down", "j", "left", "h", "right", "l"):
-                ui.step({"k": "up", "j": "down", "h": "left", "l": "right"}.get(k, k))
+            elif k in ("up", "down", "left", "right"):
+                ui.step(k)
             elif k == "backtab":
                 ui.agent = (ui.agent - 1) % n_agents
             elif k == "\t":
@@ -812,11 +915,19 @@ def run_menu(cfg):
             elif k == "enter":
                 choice = ui.current()
                 break
-            elif k in ("q", "esc", "quit"):
+            elif k == "esc" and ui.query:
+                ui.search("")
+            elif k in ("esc", "quit"):
                 break
-            elif k.lower() in keymap:
-                choice = keymap[k.lower()]
+            elif k == "backspace":
+                ui.search(ui.query[:-1])
+            elif k == "clear":
+                ui.search("")
+            elif not ui.query and k in (keymap := {it["key"]: it for it in ui.items if it["key"]}):
+                choice = keymap[k]                      # 1-9 pick directly until you start typing
                 break
+            elif len(k) == 1 and k.isprintable() and (ui.query or k != " "):
+                ui.search(ui.query + k)
     finally:
         tty_f.write(MOUSE_OFF + ESC + "?25h" + ESC + "?1049l")
         tty_f.flush()
@@ -826,7 +937,7 @@ def run_menu(cfg):
         if state.get("agent") != agent:
             state["agent"] = agent
             save_state(state)
-    if not choice or choice["kind"] == "term":
+    if not choice:
         return None
     if choice["kind"] in ("repo", "wt"):
         return choice["repo"]["path"], cfg["agents"][ui.agent]["run"]

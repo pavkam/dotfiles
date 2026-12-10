@@ -10,7 +10,7 @@ repositories:
   # Folders that contain git repositories (searched up to `depth` levels deep).
   paths:
     - ~/Development
-  count: 5            # how many recently changed repositories to list (max 10)
+  count: auto         # auto: 5, more when the screen has room (up to 12); or a fixed number
   depth: 3            # optional, default 3
   exclude:            # optional folder names to skip, default [node_modules]
     - node_modules
@@ -26,9 +26,8 @@ repositories:
 #     icon: ""     # optional Nerd Font glyph shown on the toggle
 
 # Extra entries shown under the repositories.
-# name: label, run: shell command, cwd: optional folder, key: optional hotkey.
+# name: label, run: shell command, cwd: optional folder. Typing filters these too.
 commands:
   - name: htop
     run: htop
     cwd: ~
-    key: t
