@@ -353,7 +353,7 @@ function configure_agent_skills() {
     [ -f "$skill/SKILL.md" ] || continue
     name=$(basename -- "$skill")
     link ".agents/skills/$name"
-    for dir in .claude .cursor .codex; do
+    for dir in .claude .cursor .codex .config/opencode; do
       if [ "$dir" = .claude ] || [ -d "$HOME/$dir" ]; then
         link ".agents/skills/$name" "$dir/skills/$name"
       fi
