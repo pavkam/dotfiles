@@ -483,6 +483,9 @@ if [ -f "$HOME/.zshrc.local" ]; then
   source "$HOME/.zshrc.local"
 fi
 
+# Start menu for new shells (only when ~/.config/start-menu/menu.yaml exists).
+source "${${(%):-%x}:A:h}/shell/start-menu.zsh"
+
 # Little helper, loaded on first use: generating its alias takes over a second.
 if has_cmd thefuck; then
     fuck() {

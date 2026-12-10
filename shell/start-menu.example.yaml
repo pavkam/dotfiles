@@ -1,0 +1,34 @@
+# Start menu configuration (copy to ~/.config/start-menu/menu.yaml).
+# The menu opens in new interactive shells only while this file exists.
+# In Rex it opens in new tabs and sessions, not in split panes.
+
+title: start
+icons: true           # Nerd Font icons; set to false for plain text markers
+close_on_exit: true   # close the tab when the agent or command opened from the auto menu exits
+
+repositories:
+  # Folders that contain git repositories (searched up to `depth` levels deep).
+  paths:
+    - ~/Development
+  count: 5            # how many recently changed repositories to list (max 10)
+  depth: 3            # optional, default 3
+  exclude:            # optional folder names to skip, default [node_modules]
+    - node_modules
+
+# Coding agents offered in the toggle above the list (Tab/Shift-Tab or tap to switch). The last
+# choice is remembered. Only installed ones are shown, after "shell" (just cd).
+# Leave this out to detect claude, codex, opencode, cursor-agent and pi.
+# agents:
+#   - name: claude
+#     run: claude
+#   - name: codex
+#     run: codex --full-auto
+#     icon: ""     # optional Nerd Font glyph shown on the toggle
+
+# Extra entries shown under the repositories.
+# name: label, run: shell command, cwd: optional folder, key: optional hotkey.
+commands:
+  - name: htop
+    run: htop
+    cwd: ~
+    key: t
