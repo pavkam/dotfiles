@@ -23,3 +23,5 @@
 /.terminfo/
 /.zshenv.local
 /.zshrc.local
+# Editor state with machine-specific paths; keep it local.
+/.config/Cursor/
