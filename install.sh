@@ -346,6 +346,21 @@ function configure_ssh() (
   run chmod 600 "$config" || err "Failed to set SSH config permissions."
 )
 
+function configure_agent_skills() {
+  # Shared skills live in ~/.agents/skills; agents that read their own folder get a link too.
+  local skill name dir
+  for skill in "$DOTFILES_DIR"/.agents/skills/*/; do
+    [ -f "$skill/SKILL.md" ] || continue
+    name=$(basename -- "$skill")
+    link ".agents/skills/$name"
+    for dir in .claude .cursor .codex; do
+      if [ "$dir" = .claude ] || [ -d "$HOME/$dir" ]; then
+        link ".agents/skills/$name" "$dir/skills/$name"
+      fi
+    done
+  done
+}
+
 function configure_rex() (
   umask 077
   local config="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
@@ -841,6 +856,7 @@ fi
 
 configure_ssh || err "Failed to configure SSH."
 configure_rex || err "Failed to configure Rex."
+configure_agent_skills || err "Failed to link agent skills."
 link .aws/cli/alias
 
 roll "Setting up bat..."

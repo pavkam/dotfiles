@@ -55,6 +55,10 @@ if [[ "$OSTYPE" == darwin* ]]; then
 fi
 
 [[ -d "$HOME/.local/bin" ]] && path=("$HOME/.local/bin" "${path[@]}")
+if [[ -x "$HOME/.dotnet/dotnet" ]]; then
+    export DOTNET_ROOT="$HOME/.dotnet"
+    path=("$HOME/.dotnet" "${path[@]}")
+fi
 [[ -d "$HOME/.dotnet/tools" ]] && path=("$HOME/.dotnet/tools" "${path[@]}")
 [[ -r "$HOME/.zshenv.local" ]] && source "$HOME/.zshenv.local"
 

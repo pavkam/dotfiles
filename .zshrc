@@ -538,3 +538,4 @@ if has_cmd kubectl; then
         fi
     }
 fi
+export PATH=$PATH:$HOME/.maestro/bin
