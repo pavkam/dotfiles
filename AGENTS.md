@@ -9,6 +9,14 @@
 - Keep startup files lightweight. Put interactive shell behavior in `.zshrc` and keep `.zshenv` focused on environment setup needed by scripts as well as interactive shells.
 - Keep README examples and screenshots aligned with the current setup. Review screenshots for private data and remove outdated images when the setup changes.
 
+## Finish an install on a machine
+
+`install.sh` links the shared files, but some tools need local configuration that only an agent on that machine can fill in. After running the installer:
+
+- Set up the start menu. Find the folders that hold this machine's git repositories (for example `~/Work` or `~/Development`, and checkouts under hidden folders such as `~/.dotfiles`, which the search skips unless listed directly). Write them under `repositories.paths` in `~/.config/start-menu/menu.yaml`, starting from [the example](shell/start-menu.example.yaml), and exclude bulky build folders. Keep this file local: its paths belong to the machine. Check that `load_config()` and `find_repos()` in `shell/start-menu.py` list the expected repositories.
+- Check that every coding agent installed on the machine sees the shared skills. When an installed agent reads skills from a folder that `configure_agent_skills` in `install.sh` does not link, add that folder to the installer and the README rather than linking it by hand.
+- Open a new interactive shell and confirm the start menu appears.
+
 ## PII and machine-specific settings
 
 Share reusable settings such as keybindings, formatting rules, themes, and tool defaults. Keep credentials, private keys, account details, personal identifiers, internal hostnames and URLs, device IDs, and absolute paths into a user's home directory in local configuration. Keep generated files, caches, histories, logs, plugin downloads, and session state local too.
