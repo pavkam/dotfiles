@@ -421,7 +421,41 @@ fg = lambda n: f"{ESC}38;5;{n}m"
 ACCENT, ACCENT2, YELLOW, GREEN, GREY, TEXT = fg(141), fg(110), fg(179), fg(108), fg(244), fg(252)
 SELBG, CHIPBG = ESC + "48;5;236m", ESC + "48;5;60m"
 ICON = {"branch": ("", "⎇"), "commit": ("", "•"), "dirty": ("", "●"), "clean": ("", "✓"),
-        "cmd": ("", ">"), "term": ("", ">"), "agent": ("\U000f06a9", "agent"), "folder": ("", ""), "worktree": ("\uf126", "+")}
+        "cmd": ("", ">"), "term": ("", ">"), "agent": ("\U000f06a9", "agent"), "folder": ("\uf413", ""), "worktree": ("\uf126", "+"),
+        "dir": ("\uf413", "/"), "file": ("\uf4a5", "·"), "home": ("\uf46d", "~"), "disk": ("\uf472", "")}
+
+def folder_info(path):
+    """A folder's visible contents: counts, newest entries and free space (for command cards)."""
+    try:
+        entries = list(os.scandir(path))
+    except OSError:
+        return None
+    dirs = files = 0
+    recent = []
+    for e in entries:
+        if e.name.startswith("."):
+            continue
+        try:
+            isdir, t = e.is_dir(), int(e.stat(follow_symlinks=False).st_mtime)
+        except OSError:
+            continue
+        dirs, files = dirs + isdir, files + (not isdir)
+        recent.append((t, e.name, isdir))
+    recent.sort(reverse=True)
+    try:
+        free = shutil.disk_usage(path).free
+    except OSError:
+        free = None
+    return dict(time=recent[0][0] if recent else 0, dirs=dirs, files=files, recent=recent[:3], free=free)
+
+def plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+def human(n):
+    for unit in "BKMGT":
+        if n < 1000 or unit == "T":
+            return f"{n:.0f}{unit}" if unit == "B" or n >= 10 else f"{n:.1f}{unit}"
+        n /= 1024
 
 def width(s):
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else 0 if unicodedata.combining(c) else 1 for c in s)
@@ -446,6 +480,15 @@ def ago(t):
         if d >= sec:
             return f"{d // sec}{unit} ago"
     return "just now"
+
+# How recent, at a glance: fresh is green, today blue, this week gold, this month peach, older grey.
+AGE_COLOURS = [(3600, 120, 108), (86400, 117, 110), (604800, 222, 179), (2592000, 216, 173), (None, 245, 241)]
+
+def when(t, soft=False):
+    """The 'ago' label coloured by age; soft is the quieter shade for detail rows."""
+    d = max(0, int(time.time()) - t) if t else float("inf")
+    _, bright, quiet = next(c for c in AGE_COLOURS if c[0] is None or d < c[0])
+    return ago(t), fg(quiet if soft else bright)
 
 def short(cfg, p):
     for r in cfg["paths"]:
@@ -480,8 +523,10 @@ def build_items(cfg, repos, max_wt=0, cmds=None):
         for j, w in enumerate(shown):
             items.append(dict(kind="wt", key="", repo=w, id=("path", w["path"]), parent=("path", r["path"]),
                               last=j == len(shown) - 1, more=len(r["worktrees"]) - len(shown) if j == len(shown) - 1 else 0))
+    n = min(len(repos), 9)
     for c in cfg["commands"] if cmds is None else cmds:
-        items.append(dict(kind="cmd", key="", cmd=c, id=("cmd", c["name"], c["run"], c["cwd"]), hl=c.get("hl", ())))
+        n += 1
+        items.append(dict(kind="cmd", key=str(n) if n <= 9 else "", cmd=c, id=("cmd", c["name"], c["run"], c["cwd"]), hl=c.get("hl", ())))
     return items
 
 
@@ -543,44 +588,113 @@ class Line:
             out += seg[1] + seg[0] + RESET + bg
         return out, spans
 
+AGENT_COLORS = {"shell": 114, "claude": 209, "codex": 117, "cursor": 75, "opencode": 183, "pi": 221}
 AGENT_ICONS = {"claude": "✻", "codex": "\uf121", "cursor": "\uf245", "opencode": "\uf44f", "pi": "π", "shell": "\uf489"}
 
 class Cat:
-    """A 12×3 visitor in the spare header space. Settle down after two tail flicks."""
+    """A 14×4 tabby living in the header. It loops through a little routine forever: blinks,
+    looks around, purrs with sparkles, sends a heart, naps, wakes with a start, chases a butterfly."""
+    W, H = 14, 4
+    CYCLE = 120                                      # ticks, 6 a second: a 20 s routine
+    # True colour, so the cat stays vivid where a theme remaps the 256-colour palette.
+    FUR, TAIL, EYE, NOSE, BEAN = (f"{ESC}38;2;{r};{g};{b}m" for r, g, b in
+                                  ((255, 176, 92), (255, 128, 72), (120, 235, 140), (255, 110, 160), (255, 175, 205)))
+    TAILS = [("  ,", " / ", "_/  "), ("  )", " | ", "__/ "), ("'  ", " \\ ", "__/ "), ("   ", "   ", "__) ")]
+    FLICK = (0, 0, 1, 2, 2, 1, 0)
+
     def __init__(self):
         self.start = time.monotonic()
         self.pos = None
         self.last = ""
 
+    @staticmethod
+    def enabled():
+        return os.getenv("DOTFILES_CAT", "1") != "0"
+
     def place(self, row, col, compact=False):
-        self.pos = (row, col, compact) if os.getenv("DOTFILES_CAT", "1") != "0" else None
+        self.pos = (row, col, compact) if self.enabled() else None
         self.last = ""
         return self.frame()
+
+    def scene(self, t):
+        """What the cat is doing at tick t: ears, eyes, gaze, tail pose, paws, sky [(col, text, colour)]."""
+        t %= self.CYCLE
+        ears, eyes, look, tail, paws, sky = "/\\_/\\", "o.o", 0, 0, '  (")(")', []
+        flick = lambda s: self.FLICK[t - s] if 0 <= t - s < len(self.FLICK) else 0
+        if t < 18:                                   # idle: blink, flick the tail
+            eyes = "-.-" if t in (4, 15) else eyes
+            tail = flick(8)
+        elif t < 30:                                 # look around
+            look = -1 if t < 23 else 0 if t < 25 else 1
+            eyes = "-.-" if t == 24 else eyes
+        elif t < 42:                                 # purr: ear twitch, happy eyes, sparkles
+            ears = "/|_/\\" if t in (30, 31, 34) else ears
+            if t >= 33:
+                eyes = "^.^"
+                stars = "·✦✧✦·"
+                sky = [(1, stars[(t - 33) % 5], fg(221)), (6, stars[(t - 31) % 5], fg(183)),
+                       (10, stars[(t - 35) % 5], fg(229))]
+        elif t < 54:                                 # a heart floats up and away
+            eyes = "^.^" if t < 50 else "o.o"
+            k = t - 42
+            sky = [(7 + k // 2, "♥" if k < 8 else "♡", fg(204))] if 7 + k // 2 < self.W else []
+        elif t < 78:                                 # nap: loaf, z's drifting up
+            eyes, tail = "-.-", 3                    # tail wrapped round the paws
+            k = t - 54
+            zs = [(8, "z", fg(110))] + ([(10, "Z", fg(111))] if k >= 8 else []) + ([(12, "z", fg(117))] if k >= 16 else [])
+            sky = [(c + (k // 3) % 2 - 1 if i == (k // 4) % len(zs) else c, z, col) for i, (c, z, col) in enumerate(zs)]
+        elif t < 84:                                 # wakes with a start
+            eyes = "o.O" if t < 80 else "O.O" if t < 82 else "o.o"
+            ears = "/|_/|" if 80 <= t < 82 else ears
+            sky = [(9, "!", fg(203) + BOLD)] if 80 <= t < 82 else []
+        elif t < 108:                                # a butterfly drifts by; eyes follow, then a swat
+            k = t - 84
+            x = 12 - k // 2
+            if x >= 0:
+                sky = [(x, "ʚɞ" if k % 4 < 2 else "}{", fg(177))]
+                look = 1 if x > 8 else -1 if x < 4 else 0
+            if 102 <= t < 106:
+                eyes, paws = ">.<", '(")_(")_'
+        else:                                        # settle: tail flick, blink, a twinkle
+            tail = flick(109)
+            eyes = "-.-" if t == 114 else eyes
+            sky = [(2, "·✧·"[(t - 108) // 4], fg(229))] if t < 120 else []
+        return ears, eyes, look, tail, paws, sky
+
+    def eye_segs(self, eyes):
+        return [(eyes[0], self.EYE), (eyes[1], self.NOSE), (eyes[2], self.EYE)]
 
     def frame(self):
         if not self.pos:
             return ""
         row, col, compact = self.pos
         tick = int((time.monotonic() - self.start) * 6)
-        eyes = "-.-" if tick in (5, 19) else "^.^" if tick in (6, 7, 8) else "o.o"
+        ears, eyes, look, tail_i, paws, sky = self.scene(tick)
         if compact:
-            lines = [f"(={eyes}=)"]
+            rows = [[("(=", self.FUR)] + self.eye_segs(eyes) + [("=)", self.FUR)]]
         else:
-            poses = [("  ,", " / ", "_/  "), ("  )", " | ", "__/ "), ("'  ", " \\ ", "__/ ")]
-            flick = (0, 0, 1, 2, 2, 1, 0)
-            phase = tick - 14 if tick >= 14 else tick
-            tip, tail, base = poses[flick[phase] if phase < len(flick) else 0]
-            star = {4: ".", 5: "+", 6: "*", 7: "+", 8: "."}.get(tick, " ")
-            paws = '(")_(")_' if tick in (5, 6, 7) else '  (")(")'
-            lines = [YELLOW + star + ACCENT + r" /\_/\  " + tip, f" ( {eyes} ) " + tail, paws + base]
-        art = ACCENT + "".join(f"{ESC}{row+i};{col}H{s}" for i, s in enumerate(lines)) + RESET
+            tip, tail, base = self.TAILS[tail_i]
+            gaze = {-1: ("", "  "), 0: (" ", " "), 1: ("  ", "")}[look]
+            air = [[" ", ""] for _ in range(self.W)]
+            for c, text, colour in sky:
+                for j, ch in enumerate(text):
+                    if 0 <= c + j < self.W:
+                        air[c + j] = [ch, colour]
+            rows = [[tuple(a) for a in air],
+                    [("  " + ears + " ", self.FUR), (tip, self.TAIL)],
+                    [(" (" + gaze[0], self.FUR)] + self.eye_segs(eyes) + [(gaze[1] + ") ", self.FUR), (tail, self.TAIL)],
+                    [(ch, self.BEAN if ch == '"' else self.FUR) for ch in paws] + [(base, self.TAIL)]]
+        art = ""
+        for i, segs in enumerate(rows):
+            used = sum(width(t) for t, _ in segs)
+            art += f"{ESC}{row+i};{col}H" + "".join(c + t for t, c in segs) + RESET + " " * max(0, (0 if compact else self.W) - used)
         if art == self.last:
             return ""
         self.last = art
         return art
 
     def animating(self):
-        return self.pos and time.monotonic() - self.start < 5
+        return bool(self.pos)
 
 class UI:
     def __init__(self, tty_f, cfg, repos, state):
@@ -665,7 +779,7 @@ class UI:
             grp = short(self.cfg, r["path"])
             first = Line(head + [(icon, color), ("  ", "")] + marked(os.path.basename(r["path"]), it.get("hl"), BOLD + TEXT)
                          + ([("  " + grp, GREY)] if detail == 1 and grp else []),
-                         [(ago(r["time"]), GREY)], idx)
+                         [when(r["time"])], idx)
             if detail == 1:
                 return [first]
             sync = (f" ↑{r['ahead']}" if r["ahead"] else "") + (f" ↓{r['behind']}" if r["behind"] else "")
@@ -679,7 +793,7 @@ class UI:
                 lines = [first, Line(branch, [], idx), Line(pad + state, [(grp, GREY)] if grp else [], idx)]
             if detail >= 4:
                 for ts, subj in r["commits"]:
-                    lines.append(Line(pad + [(self.ic("commit") + " ", GREY), (subj, DIM + GREY)], [(ago(ts), DIM + GREY)], idx))
+                    lines.append(Line(pad + [(self.ic("commit") + " ", GREY), (subj, DIM + GREY)], [when(ts, soft=True)], idx))
                 for code, path in r["files"][:3]:
                     col = GREEN if code in ("A", "??") else fg(167) if "D" in code else YELLOW
                     lines.append(Line(pad + [(code.rjust(2) + " ", col), (path, GREY)], [], idx))
@@ -696,32 +810,59 @@ class UI:
             return [Line([(("❯" if sel else " "), ACCENT), ("      ", ""), (branchy + " ", GREY),
                           (self.ic("worktree") + " ", ACCENT2), (os.path.basename(w["path"]), BOLD + TEXT),
                           ("  ", ""), (w["branch"] or "?", ITALIC + ACCENT)] + dirty,
-                         more + [(ago(w["time"]), GREY)], idx)]
+                         more + [when(w["time"])], idx)]
         if it["kind"] == "cmd":
             c = it["cmd"]
-            icon = self.ic("cmd" if c["run"] else "folder")
-            first = Line(head + [(icon, ACCENT2), ("  ", "")] + marked(c["name"], it.get("hl"), b + TEXT), [], idx)
-            if detail == 1 or not c["run"]:
+            info = c.get("info")
+            home = c["cwd"] == HOME and not c["run"]
+            icon = self.ic("cmd" if c["run"] else "home" if home else "folder")
+            first = Line(head + [(icon, fg(81) if home else ACCENT2), ("  ", "")] + marked(c["name"], it.get("hl"), BOLD + TEXT),
+                         [when(info["time"])] if info and info["time"] else [], idx)
+            if detail == 1:
                 return [first]
-            where = [("  in " + c["cwd"].replace(HOME, "~", 1), GREY)] if c["cwd"] else []
-            return [first, Line(pad + [("$ " + c["run"], DIM + GREY)] + where, [], idx)]
+            where = c["cwd"].replace(HOME, "~", 1)
+            if c["run"]:
+                lines = [first, Line(pad + [("$ ", ACCENT), (c["run"], ITALIC + ACCENT)], [(where, GREY)] if where else [], idx)]
+            else:                           # same shape as a repository: where, what's in it, newest entries
+                lines = [first]
+                stats = [(self.ic("dir") + " ", ACCENT), (where, ITALIC + ACCENT)]
+                if info:
+                    stats += [("  ", ""), (plural(info["dirs"], "folder") + " · " + plural(info["files"], "file"), ACCENT2)]
+                free = [(self.ic("disk") + " " + human(info["free"]) + " free", GREY)] if info and info["free"] is not None else []
+                lines.append(Line(pad + stats, free, idx))
+            if info and detail >= 3:
+                for ts, name, isdir in info["recent"][: 3 if detail >= 4 else 1]:
+                    lines.append(Line(pad + [(self.ic("dir" if isdir else "file") + " ", GREY), (name + ("/" if isdir else ""), DIM + GREY)],
+                                      [when(ts, soft=True)], idx))
+            return lines
         return []
 
     def agent_lines(self, inner):
-        """The agent toggle; chips wrap onto more rows when the screen is narrow."""
+        """The agent toggle: each agent has its own colour; the picked one is a filled pill.
+        Chips wrap onto more rows when the screen is narrow."""
+        icons = self.cfg["icons"]
         chips = []
         for i, a in enumerate(self.cfg["agents"]):
             icon = a.get("icon") or AGENT_ICONS.get(a["name"], ICON["agent"][0])
+            col = AGENT_COLORS.get(a["name"], 146)
             # Nerd Font glyphs (private use area) draw past their cell, so they get an extra space.
             gap = "  " if any(0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000 for ch in icon) else " "
-            label = f" {icon}{gap}{a['name']} " if self.cfg["icons"] else f" {a['name']} "
-            chips.append((label, (CHIPBG + BOLD + TEXT) if i == self.agent else GREY, ("agent", i)))
-        lines, cur = [], [("  ", "")]
+            tag = ("agent", i)
+            if i == self.agent:
+                pill = ESC + f"48;5;{col}m" + fg(234) + BOLD
+                caps = ("", "") if icons else (" ", " ")
+                chip = [(caps[0], fg(col), tag), ((f"{icon}{gap}" if icons else "") + a["name"], pill, tag), (caps[1], fg(col), tag)]
+            else:                           # same width as the pill, so nothing shifts when you press tab
+                chip = [(" ", "", tag)] + ([(f"{icon}{gap}", fg(col), tag)] if icons else [])
+                chip += [(a["name"], GREY, tag), (" ", "", tag)]
+            chips.append(chip)
+        lead = [("  ", ""), ("open with", DIM + GREY), ("  ", "")]
+        lines, cur = [], list(lead)
         for c in chips:
-            if Line(cur + [c]).width() > inner and len(cur) > 1:
+            if Line(cur + c).width() > inner and len(cur) > len(lead):
                 lines.append(Line(cur))
-                cur = [("  ", "")]
-            cur += [c, (" ", "")]
+                cur = [("  ", "")] + [(" " * width("open with  "), "")]
+            cur += c + [(" ", "")]
         lines.append(Line(cur))
         return lines
 
@@ -737,22 +878,22 @@ class UI:
 
     GAP = 3                                                # columns between cards
 
-    def geometry(self, cols):
-        """Box width and number of card columns: wide screens get a grid of repositories."""
-        n = max(1, len(self.repos))
-        ncol = max(1, min(3, n, (cols - 4 + self.GAP) // (54 + self.GAP)))
+    def geometry(self, cols, most=3):
+        """Box width and number of card columns (at most 'most'): wide screens can hold a grid."""
+        n = max(1, len(self.repos) + len(self.cmds))
+        ncol = max(1, min(most, n, (cols - 4 + self.GAP) // (54 + self.GAP)))
         if ncol == 1:
             return max(30, min(96, cols - 4)), 1, max(30, min(96, cols - 4))
         card = min(88, (cols - 4 - self.GAP * (ncol - 1)) // ncol)
         return card * ncol + self.GAP * (ncol - 1), ncol, card
 
-    def layout(self, rows, inner, ncol, card):
+    def layout(self, rows, inner, ncol, card, header=0):
         """Rows of cells (offset, width, Line); [] is a blank row. Picks the richest plan that fits.
         With count: auto, a big screen also shows more repositories (full grid rows first)."""
         budget = rows - 4                                  # borders + hint line
         total = len(self.repos)
         base = min(total, AUTO_BASE) if self.cfg["count"] == "auto" else total
-        more = [n for n in range(total, base, -1) if n % ncol == 0 or n == total]
+        more = [n for n in range(total, base, -1) if (n + len(self.cmds)) % ncol == 0 or n == total]
         fewer = list(range(base - 1, 0, -1))               # tiny screens: drop repositories before overflowing
         # Worktrees count for more than commit subjects and spacing, so those go first.
         plans = [(4, True, 99), (4, True, 3)]
@@ -761,22 +902,24 @@ class UI:
         rich = [p for p in plans if p[0] >= 3 and p[1]]    # extra repositories only while cards keep detail
         tries = [(n, p) for n in more for p in rich] + [(base, p) for p in plans] + [(n, plans[-1]) for n in fewer]
         full = lambda l: [(0, inner, l)]
-        for n, (detail, gap, max_wt) in tries:
+        for plan, (n, (detail, gap, max_wt)) in enumerate(tries):
+            self.plan = plan
             self.items = build_items(self.cfg, self.repos[:n], max_wt, self.cmds)
             if self.sel_id not in [it["id"] for it in self.items]:     # hidden: fall back to its repo, or the top
                 parent = next((it.get("parent") for it in build_items(self.cfg, self.repos, 99)
                                if it["id"] == self.sel_id), None)
                 self.sel_id = parent if parent in [it["id"] for it in self.items] else (self.items[0]["id"] if self.items else None)
-            out = [[]] + [full(l) for l in self.agent_lines(inner)] + [[]] + self.search_rows(inner)
-            # repositories (each with its worktrees) as cards, ncol per row
-            cards, rest = [], []
+            out = [[]] + [full(l) for l in self.agent_lines(inner)]
+            out += [[]] * max(1, header - len(out))     # room for the cat, plus a blank row under it
+            self.header_len = len(out)
+            out += self.search_rows(inner)
+            # repositories (each with its worktrees), then commands, as cards, ncol per row
+            cards = []
             for idx, it in enumerate(self.items):
-                if it["kind"] == "repo":
-                    cards.append(self.item_lines(idx, it, detail, card))
-                elif it["kind"] == "wt":
+                if it["kind"] == "wt":
                     cards[-1] += self.item_lines(idx, it, detail, card)
                 else:
-                    rest.append((idx, it))
+                    cards.append(self.item_lines(idx, it, detail, card))
             for start in range(0, len(cards), ncol):
                 group = cards[start:start + ncol]
                 if start and (gap or ncol > 1):
@@ -784,23 +927,40 @@ class UI:
                 for r in range(max(len(c) for c in group)):
                     out.append([(k * (card + self.GAP), card, c[r] if r < len(c) else Line([], [], c[-1].item))
                                 for k, c in enumerate(group)])
-            prev = "repo" if cards else None
-            for idx, it in rest:
-                if prev is not None and (gap or it["kind"] != prev):
-                    out.append([])
-                prev = it["kind"]
-                out += [full(l) for l in self.item_lines(idx, it, detail, inner)]
             out.append([])
+            self.quality = (len(out) <= budget, min(n, base), detail, gap, max_wt)
             if len(out) <= budget:
                 return out
         return out
 
+    def columns(self, cols, rows):
+        """Fill downwards first: the fewest columns that show as much as the widest grid would."""
+        widest = self.geometry(cols)
+        self.layout(rows, *widest)
+        target = self.quality
+        for most in range(1, widest[1]):
+            geo = self.geometry(cols, most)
+            self.layout(rows, *geo)
+            if self.quality >= target:
+                return geo
+        return widest
+
     def draw(self):
         cols, rows = os.get_terminal_size(self.tty.fileno())
-        inner, ncol, card = self.geometry(cols)
+        inner, ncol, card = self.columns(cols, rows)
+        # The cat gets its own rows beside the agent chips, unless that would cost the cards detail.
+        roomy = Cat.enabled() and max(line.width() for line in self.agent_lines(inner)) + Cat.W + 2 <= inner
         grid = self.layout(rows, inner, ncol, card)
+        if roomy:
+            plain = self.plan
+            with_cat = self.layout(rows, inner, ncol, card, Cat.H + 1)
+            if self.plan == plain and len(with_cat) + 4 <= rows:
+                grid = with_cat
+            else:
+                roomy = False
+                grid = self.layout(rows, inner, ncol, card)
         if self.cfg["paths"] and self.cfg["count"] and not self.all:
-            grid.insert(len(self.agent_lines(inner)) + 2, [(0, inner, Line([("  no git repositories found", DIM)]))])
+            grid.insert(self.header_len, [(0, inner, Line([("  no git repositories found", DIM)]))])
         bar = GREY + "│" + RESET
         title = f" {self.cfg['title']} "
         out_lines = [GREY + "╭─" + RESET + ACCENT + BOLD + title + RESET + GREY + "─" * max(0, inner - 1 - width(title)) + "╮" + RESET]
@@ -826,16 +986,20 @@ class UI:
                 used = off + w
             out_lines.append(bar + text + " " * (inner - used) + bar)
         out_lines.append(GREY + "╰" + "─" * inner + "╯" + RESET)
-        keys = fit("⏎ open · ⌫ edit · esc clear · ←↑↓→ move · ⇥ agent" if self.query else
-                   "type to search · ←↑↓→ move · ⇥ agent · tap/⏎ open · esc shell", cols).rstrip()
+        pairs = ([("⏎", "open"), ("⌫", "edit"), ("esc", "clear"), ("←↑↓→", "move"), ("⇥", "agent")] if self.query else
+                 [("type", "to search"), ("←↑↓→", "move"), ("⇥", "agent"), ("tap/⏎", "open"), ("esc", "shell")])
+        while pairs and sum(width(k) + width(d) + 5 for k, d in pairs) - 2 > cols:
+            pairs.pop()                                    # narrow screen: drop hints from the end
+        keys = "  ".join(f" {k} " + " " + d for k, d in pairs)
+        styled = "  ".join(f"{SELBG}{fg(222)}{BOLD} {k} {RESET} {GREY}{d}{RESET}" for k, d in pairs)
         out = [ESC + "2J" + ESC + "H"]
         out += [f"{ESC}{top + i + 1};{left + 1}H{l}" for i, l in enumerate(out_lines)]
-        out.append(f"{ESC}{top + len(out_lines) + 2};{max(0, (cols - width(keys)) // 2) + 1}H{DIM}{keys}{RESET}")
+        out.append(f"{ESC}{top + len(out_lines) + 2};{max(0, (cols - width(keys)) // 2) + 1}H{styled}")
         # Use the padding above and below the chips. Never displace an agent or a repo.
         self.cat.pos = None
         if inner + 2 <= cols and len(grid) + 4 <= rows:
-            if max(line.width() for line in self.agent_lines(inner)) + 15 <= inner:
-                out.append(self.cat.place(top + 2, x0 + inner - 14))
+            if roomy:
+                out.append(self.cat.place(top + 2, x0 + inner - Cat.W - 1))
             elif width(title) + 14 <= inner:
                 out.append(self.cat.place(top + 1, x0 + inner - 10, compact=True))
         self.tty.write("".join(out))
@@ -950,6 +1114,8 @@ def run_menu(cfg):
         if tty_f is None:
             return None
         fd = tty_f.fileno()
+        for c in cfg["commands"]:
+            c["info"] = folder_info(c["cwd"]) if c["cwd"] else None
         ui = UI(tty_f, cfg, load_repos(cfg), state)
         signal.signal(signal.SIGWINCH, lambda *_: ui.draw())
         n_agents = len(cfg["agents"])
