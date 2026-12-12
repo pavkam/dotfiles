@@ -25,6 +25,14 @@ This first pass includes hidden entries and stays on one filesystem. Scan indepe
 
 Never delete source, repositories, worktrees, uncommitted changes, live files or active toolchains. Keep model files and search indexes unless requested. Avoid blanket cache wipes, recursive permission changes over mixed trees and emptying unrelated Trash.
 
+## Updater backups and staging
+
+Self-updating tools leave pre-update captures, database backups, superseded package activations and temporary runtimes, often in hidden folders beside the install. Read the tool's latest update status first. Artifacts from older, finished runs are removable. Keep anything the updater reports as pending, retained for reconciliation or needed for rollback, and let its own cleanup or repair command clear them. Remove links and references that point at pruned backups.
+
+## Build removal lists safely
+
+Build removal lists from machine-readable output (`find -print`, `ls --color=never`, JSON). Colour escapes or column formatting in a path make removals fail, or hit the wrong target. Log each target with its size and exit status.
+
 ## Verify
 
 Repeat `df -k` on the same path. Report the actual change and remaining free space, what was removed, what stayed and why. Do not add a directory to its own children. Snapshots, clones, shared blocks, open deleted files, concurrent writes and asynchronous cleanup can all change the result. If space is still falling, identify the writer before repeating a cleanup.

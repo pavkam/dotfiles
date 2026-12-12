@@ -19,6 +19,7 @@ Read only the rows that apply. Combine a platform guide with a topic guide when 
 | Mac maintenance, old apps, hidden files, `.local` or broken commands | [macOS inventory](references/macos/inventory.md) | Run the read-only scanner, interpret reports and distinguish stale files from managed settings. |
 | Xcode, iOS simulators or a large CoreSimulator folder | [Apple development](references/macos/apple-development.md) | Separate rebuildable outputs from device data and coordinate simulator use. |
 | Linux disk pressure, caches or log growth | [Linux storage](references/linux/storage.md) | Check inodes, mounts, XDG caches, journals and distro package caches. |
+| Linux maintenance, leftover units, broken links, orphaned runtimes or general garbage | [Linux inventory](references/linux/inventory.md) | Run the read-only scanner and check ownership of systemd units, versions, packages, temp files and update staging. |
 | Old SDKs, language packages, worktrees, test output or agent tools | [Development tools](references/development.md) | Find selected versions, project pins, active jobs and recoverable artifacts. |
 | Docker uses significant space | [Docker](references/docker.md) | Separate reclaimable builds and images from persistent volumes and check the daemon target. |
 

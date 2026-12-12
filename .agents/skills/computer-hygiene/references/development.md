@@ -12,7 +12,11 @@ After the shared checks, consider idle entries in `~/.npm/_cacache`, `~/.npm/_np
 
 For `~/.local/share/*/versions`, `~/.nvm/versions/node`, `~/.dotnet/sdk`, `~/.rubies` and Python site-packages, check command links, active executables, package dependents, project pins and rollback requirements. Older Node versions can hold the only installation of a global CLI. Check virtual environment interpreter links, including when a Homebrew Python version appears absent. Prefer uninstalling through the owning version manager. Ask before removing optional software or extensions.
 
-Claude Code and Cursor Agent can leave complete releases in `~/.local/share/{claude,cursor-agent}/versions`. Resolve `~/.local/bin/claude`, `agent` and `cursor-agent`, and inspect the `cursor` wrapper if present. On macOS, GitKraken CLI has its own selector at `~/Library/Application Support/GitKrakenCLI/gk` alongside `versions/`, settings and sessions. Verify the selected executable still resolves after retiring an old release.
+- **Pinned services.** Services and agents (systemd units and drop-ins, launchd plists, wrappers) often hard-code a runtime version path. Repoint every reference to the kept version, reload the service manager and restart those services. Then check that they are active and that no process still runs the old version, and only then uninstall it. Changes inside a managed repository stay uncommitted for its owner.
+- **Hardware-specific packages.** Large accelerator wheels (CUDA, ROCm, Metal builds of ML frameworks) can sit in user site-packages on hardware that cannot use them. Check `pip show <pkg>` `Required-by` and the projects that import them. Remove with the package manager, then clear empty namespace folders it leaves.
+- **Agent CLI releases.** Self-updating agent CLIs keep full previous releases beside a `current` link or selector. Keep the selected and running releases and remove the others.
+
+Claude Code and Cursor Agent can leave complete releases in `~/.local/share/{claude,cursor-agent}/versions`. Codex keeps them under `~/.codex/packages/{standalone,app-server-daemon}/releases`, with a `current` selector beside each. Resolve `~/.local/bin/claude`, `agent` and `cursor-agent`, and inspect the `cursor` wrapper if present. On macOS, GitKraken CLI has its own selector at `~/Library/Application Support/GitKrakenCLI/gk` alongside `versions/`, settings and sessions. Verify the selected executable still resolves after retiring an old release.
 
 ## Duplicate agent skills
 
