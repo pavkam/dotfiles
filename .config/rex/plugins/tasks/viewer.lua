@@ -158,18 +158,25 @@ local function actor_color(block)
   for i = 1, #block do hash = (hash * 31 + block:byte(i)) % 65521 end
   return actor_colors[1 + hash % #actor_colors]
 end
+local function short_contact(block)
+  local id, host = block:match("^block:([^@]+)(.*)$")
+  return id and id:sub(-6) .. host or block
+end
 local function contribution_note(e)
   local peer = e.previous_owner or e.task_owner
   if not peer then return e.detail end
   local name = peer.agent
-  if name == e.agent then name = name .. " · " .. peer.block_id end
+  if name == e.agent then name = name .. " · " .. short_contact(peer.block_id) end
   return (e.previous_owner and "Previously claimed by " or "Work claimed by ") .. name
 end
 local function contribution_text(e)
   return table.concat({ e.at, e.agent, e.summary, e.subject_kind .. " #" .. e.subject_id,
     e.subject_title, contribution_note(e), e.block_id }, "  ")
 end
-local lanes, lane_index, lane_names = {}, {}, {}
+local lanes, lane_index, lane_names, name_block = {}, {}, {}, {}
+local function actor_label(name, block)
+  return name_block[name] == false and (name .. " · " .. short_contact(block)) or name
+end
 local function parallel_tracks(width) return width >= 78 and #lanes >= 2 and #lanes <= 5 end
 local function track(e, width, marker)
   local wide = width >= 45
@@ -202,7 +209,7 @@ local timeline = ui.records{
       if parallel_tracks(width) then
         local room = math.floor((width - 16) / #lanes) - 4
         for _, block in ipairs(lanes) do
-          day[#day + 1] = { "│ " .. ui.fit_head(lane_names[block], room) .. "  ", actor_color(block) }
+          day[#day + 1] = { "│ " .. ui.fit_head(actor_label(lane_names[block], block), room) .. "  ", actor_color(block) }
         end
       else day[#day + 1] = { string.rep("─", math.max(0, width - 16)), "divider" } end
       rows[1] = day
@@ -210,7 +217,7 @@ local timeline = ui.records{
     local wide = width >= 45
     local clock = e.at:sub(12, 16)
     local header = track(e, width, milestones[e.category])
-    header[#header + 1] = { ui.fit_head(e.agent, math.max(8, math.floor(width / 3))), ink }
+    header[#header + 1] = { ui.fit_head(actor_label(e.agent, e.block_id), math.max(8, math.floor(width / 3))), ink }
     if wide then
       header[#header + 1] = { "  " .. e.summary, "title" }
     else
@@ -234,12 +241,14 @@ local timeline = ui.records{
 local set_timeline_items = timeline.set_items
 function timeline:set_items(items)
   set_timeline_items(self, items)
-  lanes, lane_index, lane_names = {}, {}, {}
+  lanes, lane_index, lane_names, name_block = {}, {}, {}, {}
   local prior_day
   for _, row in ipairs(self.rows) do
     local e = row.item
     local day = e.at:sub(1, 10)
     e.starts_day, prior_day = day ~= prior_day, day
+    if name_block[e.agent] == nil then name_block[e.agent] = e.block_id
+    elseif name_block[e.agent] ~= e.block_id then name_block[e.agent] = false end
     if not lane_index[e.block_id] then
       lanes[#lanes + 1] = e.block_id
       lane_index[e.block_id] = true
@@ -873,7 +882,7 @@ function app:on_key(key)
     if state.actor_event then
       state.actor_event, state.actor_name = nil, nil
     elseif e then
-      state.actor_event, state.actor_name = e.id, e.agent
+      state.actor_event, state.actor_name = e.id, actor_label(e.agent, e.block_id)
     else return true end
     state.cursors = { 0 }
     load_page()

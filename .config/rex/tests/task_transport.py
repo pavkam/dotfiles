@@ -58,6 +58,12 @@ class TransportTests(unittest.TestCase):
         updated = self.cli({"op": "update", "id": t, "status": "done"}, False)
         self.assertEqual(updated["block_id"], BLOCK)
         self.assertEqual(worker("get", id=t)["block_id"], BLOCK + "@hub")
+        contributions = worker("timeline", id=t)["items"]
+        completed = next(e for e in contributions if e["category"] == "finish")
+        self.assertEqual(completed["block_id"], BLOCK + "@hub")
+        self.assertEqual(completed["task_owner"]["block_id"], BLOCK + "@worker")
+        from_hub = worker("screen", id=t, tab="timeline", actor_event=completed["id"])
+        self.assertEqual({e["block_id"] for e in from_hub["items"]}, {BLOCK + "@hub"})
         self.assertEqual(worker("screen", id=t, tab="details")["item"]["owner_block"], BLOCK + "@worker")
         events = worker("wait", timeout=0)["items"]
         worker("ack", cursor=events[-1]["id"])
