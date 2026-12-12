@@ -24,6 +24,7 @@ SPLIT = {
     "Library/Logs", "Library/Python", SUPPORT, SUPPORT + "/Caches",
     ".ServiceHub", ".local/share/claude", ".local/share/cursor-agent",
     ".nvm", ".nvm/versions", SUPPORT + "/GitKrakenCLI", SUPPORT + "/GitKrakenCLI/versions",
+    ".local/share/opencode", SUPPORT + "/Cursor/User", SUPPORT + "/Cursor/User/globalStorage",
 }
 LIBRARY = (
     "Caches", "Logs", "Application Support", "Containers", "Group Containers",
@@ -36,8 +37,9 @@ CACHES = {
     SUPPORT + "/Caches/cursor-updater", SUPPORT + "/SymbolSourceSymbols",
     SUPPORT + "/zoom.us/AutoUpdater", "Library/Caches/Homebrew",
     "Library/Caches/pip", "Library/Caches/CocoaPods", "Library/Caches/Yarn",
-    "Library/Caches/ReactNative", "Library/Caches/dotslash",
+    "Library/Caches/ReactNative", "Library/Caches/dotslash", ".pytest_cache",
 }
+APP_DATABASES = {".local/share/opencode/opencode.db", SUPPORT + "/Cursor/User/globalStorage/state.vscdb"}
 CACHE_NAMES = {"Cache", "Code Cache", "CachedData", "GPUCache", "DawnCache",
                "DawnGraphiteCache", "DawnWebGPUCache", "CachedExtensionVSIXs"}
 APPS = {
@@ -45,12 +47,14 @@ APPS = {
     ".vscode": ("Visual Studio Code", "code"), ".dotnet": ("", "dotnet"),
     ".config/gcloud": ("", "gcloud"), ".local/share/claude": ("Claude", "claude"),
     ".local/share/cursor-agent": ("Cursor", "cursor-agent"),
+    ".local/share/opencode": ("", "opencode"), "Cursor": ("Cursor", "cursor-agent"),
     ".local/share/mnemosyne-venv": ("", "mnemosyne"),
     "RealtimeBoard": ("Miro", ""), "com.elgato.StreamDeck": ("Stream Deck", ""),
     "BraveSoftware": ("Brave Browser", ""), "zoom.us": ("zoom.us", ""),
 }
 # A normal .zcompdump-host-5.9 also ends in digits. Require the extra host.PID.
 DUMP = re.compile(r"\.zcompdump(?:-[^/]+-\d+\.\d+(?:\.\d+)*)?\.[^/]+\.\d+$")
+PROMPT_TEMP = re.compile(r"\.cache/p10k-dump-[^/]+\.zsh\.tmp\.\d+(?:\.zwc)?")
 
 
 def open_paths():
@@ -175,7 +179,7 @@ def measure(path, label, seen):
     return item
 
 
-def installed_hint(rel, applications):
+def evidence_hint(rel, applications):
     for prefix, (app, cmd) in APPS.items():
         name = prefix if prefix.startswith(".") else SUPPORT + "/" + prefix
         if rel == name or rel.startswith(name + "/"):
@@ -189,6 +193,10 @@ def installed_hint(rel, applications):
         hints.append("app name found" if app.casefold() in applications else "no exact app match")
     if cmd:
         hints.append(cmd + (" on PATH" if shutil.which(cmd) else " absent from PATH"))
+    if rel in APP_DATABASES:
+        hints.append("SQLite app data, measure unused pages with references/sqlite.md")
+    elif rel.endswith(("-wal", "-shm")) and rel[:-4] in APP_DATABASES:
+        hints.append("SQLite sidecar, keep with its database")
     return ", ".join(hints)
 
 
@@ -209,6 +217,8 @@ def classify(item, rel, busy, cutoff, now):
         return "No regular files"
     if rel.startswith(".zcompdump"):
         return "Old zsh dump" if DUMP.fullmatch(rel) else "Shell state"
+    if PROMPT_TEMP.fullmatch(rel):
+        return "Old zsh dump"
     if rel in CACHES or (rel.startswith(SUPPORT + "/") and rel.count("/") == 3
                          and rel.split("/")[-1] in CACHE_NAMES):
         return "Old cache or log"
@@ -313,7 +323,7 @@ def main():
         item = measure(p, "~/" + rel if local else rel, seen)
         busy = None if opened is None else p in opened
         item.kind = classify(item, rel, busy, now - args.days * 86400, now)
-        item.evidence = installed_hint(rel, applications)
+        item.evidence = evidence_hint(rel, applications)
         rows.append(item)
     rows.sort(key=lambda i: (-i.size, i.path))
     errors = sum(r.errors for r in rows)

@@ -27,6 +27,37 @@ class StorageReviewTests(unittest.TestCase):
         old.errors = 1
         self.assertEqual(review.classify(old, path, False, 1, 10000), "Incomplete")
 
+    def test_old_prompt_fragments(self):
+        old = review.Entry("", files=1)
+        dump = ".cache/p10k-dump-user.zsh"
+        for path in (dump + ".tmp.123", dump + ".tmp.123.zwc"):
+            self.assertEqual(review.classify(old, path, False, 1, 10000), "Old zsh dump")
+            self.assertEqual(review.classify(old, path, True, 1, 10000), "Open")
+        for path in (dump, dump + ".zwc", dump + ".tmp.backup"):
+            self.assertNotEqual(review.classify(old, path, False, 1, 10000), "Old zsh dump")
+
+    def test_database_inventory_separates_state_from_caches(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            db = home / ".local/share/opencode/opencode.db"
+            wal = db.with_name("opencode.db-wal")
+            cursor = home / review.SUPPORT / "Cursor"
+            state = cursor / "User/globalStorage/state.vscdb"
+            cache = cursor / "CachedData"
+            for p in (db, wal, state):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.touch()
+            cache.mkdir()
+            self.assertCountEqual(review.inventory(home, []), [db, wal, state, cache])
+            old = review.Entry("", files=1)
+            for p in (db, state):
+                rel = p.relative_to(home).as_posix()
+                self.assertIn("unused pages", review.evidence_hint(rel, set()))
+                self.assertNotEqual(review.classify(old, rel, False, 1, 10000), "Old cache or log")
+            self.assertIn("sidecar", review.evidence_hint(wal.relative_to(home).as_posix(), set()))
+            self.assertEqual(review.classify(old, cache.relative_to(home).as_posix(), False, 1, 10000),
+                             "Old cache or log")
+
     def test_no_double_counting_or_following_links(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)

@@ -1,6 +1,6 @@
 ---
 name: computer-hygiene
-description: Audit and maintain computers. Use for low disk space, ENOSPC, storage reviews, old dotfiles and app leftovers, broken command links, caches, unused development tools, build output, Docker storage and simulators. Includes macOS and Linux workflows.
+description: Audit and maintain computers. Use for low disk space, ENOSPC, storage reviews, large SQLite app databases, old dotfiles and app leftovers, broken command links, caches, unused development tools, build output, Docker storage and simulators. Includes macOS and Linux workflows.
 ---
 
 # Computer hygiene
@@ -14,6 +14,7 @@ Read only the rows that apply. Combine a platform guide with a topic guide when 
 | When | Load | Why |
 | --- | --- | --- |
 | Disk pressure, failed writes or any storage cleanup | [Storage](references/storage.md) | Establish the baseline, check active use, choose a cleanup tier and verify actual gains. |
+| OpenCode, Cursor or another app has a large SQLite database | [SQLite storage](references/sqlite.md) | Measure unused pages before estimating savings. Preserve sessions, messages and editor state. |
 | Mac disk pressure, developer caches or unexplained disk usage | [macOS storage](references/macos/storage.md) | Identify the APFS volume, caches, snapshots and deferred deletions. |
 | Mac maintenance, old apps, hidden files, `.local` or broken commands | [macOS inventory](references/macos/inventory.md) | Run the read-only scanner, interpret reports and distinguish stale files from managed settings. |
 | Xcode, iOS simulators or a large CoreSimulator folder | [Apple development](references/macos/apple-development.md) | Separate rebuildable outputs from device data and coordinate simulator use. |

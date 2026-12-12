@@ -22,3 +22,10 @@ python3 -B scripts/macos/storage_review.py --check "$HOME/.local/share" "$HOME/.
 5. Check associated LaunchAgents, LaunchDaemons and privileged helpers before retiring apps. Prefer the owning uninstaller. Never remove a helper or credential store solely because a matching app was not found.
 
 Report likely rebuildable files, software requiring a usage decision, personal data and active items separately. Do not count unreviewed candidates as safe savings.
+
+## Places worth a second look
+
+- **Cursor.** Measure `CachedData` and GPU caches under `~/Library/Application Support/Cursor` separately from `User/globalStorage/state.vscdb`, `User/History` and `User/workspaceStorage`. The database can outweigh all the caches combined. Measure its [unused SQLite pages](../sqlite.md) before estimating savings.
+- **Retired desktop apps.** Check `~/Library/Caches/<bundle-id>` and adjacent `<bundle-id>.ShipIt` updater directories. Match the bundle ID to the app, using the updater metadata or known installation records. Stream Deck’s QtWebEngine cache can outlive the app. The directory `~/Library/Application Support/com.elgato.StreamDeck` can still hold custom profiles, plugins and backups. A browser directory containing only `NativeMessagingHosts` may belong to another installed app.
+- **Shell and test debris.** Look for interrupted Powerlevel10k writes matching `~/.cache/p10k-dump-*.zsh.tmp.<pid>` or the corresponding `.zwc`, and pytest results from an accidental home-directory run in `~/.pytest_cache`. Check age, contents and open files. Preserve the active prompt dump and its compiled copy.
+- **Reversible cleanup.** For many small leftovers, group verified items in a private folder preserving their home-relative paths, record the original locations, then move that folder to Trash. Report the staged size separately from free space. The user can permanently remove that batch on its own.
