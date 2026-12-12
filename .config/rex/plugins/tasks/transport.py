@@ -57,15 +57,17 @@ def qualify_contacts(value, host):
                 qualify_contacts(child, host)
 
 
-def forward(board, block, agent, request):
+def forward(board, block, agent, request, *, viewer=False, pane_name=""):
     host, origin, ssh_config = route(board)
     if not BLOCK.fullmatch(block):
         fail("Remote requests need the calling pane's full Rex block ID")
     envelope = {"protocol": PROTOCOL, "origin": origin, "block": block, "agent": agent, "request": request}
+    if pane_name:
+        envelope["pane_name"] = pane_name
     command = ["ssh", *(["-F", ssh_config] if ssh_config else []),
                "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                "-o", "ConnectTimeout=5", "--", host, REMOTE_COMMAND]
-    wait = request.get("timeout", 15) if request.get("op") == "wait" else 0
+    wait = request.get("timeout", 15) if request.get("op") == "wait" else request.get("timeout", 0)
     if type(wait) is not int or not 0 <= wait <= 60:
         fail("timeout must be 0 through 60 seconds")
     try:
@@ -87,6 +89,8 @@ def forward(board, block, agent, request):
     if not isinstance(reply.get("result"), dict):
         fail("Incomplete Tasks reply from the authority")
     qualify_contacts(reply["result"], host)
+    if viewer:
+        reply["result"]["route"] = {"origin": origin, "host": host}
     return reply["result"]
 
 
@@ -100,4 +104,4 @@ def receive(envelope):
     request = envelope.get("request")
     if not isinstance(request, dict) or "board" in request:
         fail("A peer request must target this authority directly")
-    return f"{block}@{origin}", envelope.get("agent"), request
+    return f"{block}@{origin}", envelope.get("agent"), request, envelope.get("pane_name", "")

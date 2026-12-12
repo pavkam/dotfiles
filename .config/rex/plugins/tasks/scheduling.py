@@ -92,8 +92,9 @@ def ready_page(tracker, args):
 def conflicts(tracker, task, args):
     # Two declarations on the requester can intersect the same held scope.
     return tracker.page("""
-        SELECT DISTINCT id,task,project,lane,title,repo,path,owner_block,owner_agent,status
-        FROM task_scope_conflicts WHERE requester=?""", [task], "id", args)
+        SELECT DISTINCT c.id,c.task,c.project,c.lane,c.title,c.repo,c.path,c.owner_block,c.owner_agent,c.status,
+            CASE WHEN i.owner_block='' THEN i.pane_name ELSE i.owner_pane_name END AS owner_pane_name
+        FROM task_scope_conflicts c JOIN items i ON i.id=c.task WHERE c.requester=?""", [task], "c.id", args)
 
 
 def change_scope(tracker, op, item, args):
@@ -132,7 +133,7 @@ def run(tracker, op, args):
             return {"claimed": False}
         task = rows[0]
         tracker.change(task, {"status": "in progress", "owner_block": tracker.block,
-                              "owner_agent": tracker.agent}, "claimed")
+                              "owner_agent": tracker.agent, "owner_pane_name": tracker.pane_name}, "claimed")
         tracker.refresh([task["id"]])
         return {"claimed": True, "task": tracker.item(task["id"])}
 

@@ -23,10 +23,10 @@ local edit = {
   document_start = true, document_end = true,
 }
 
-function ui.search_input(field, key, value, x)
+function ui.search_input(field, key, value, x, active)
   if not field or not key then return false end
   if key ~= "text" and key ~= "insert" then
-    if field.value == "" then return false end
+    if field.value == "" and not active then return false end
     if key == "quit" then key = "clear" end
     if not edit[key] and not key:match("^select_") then return false end
   end
@@ -34,11 +34,12 @@ function ui.search_input(field, key, value, x)
   return true
 end
 
-function ui.search_hints(hints, searching, empty)
+function ui.search_hints(hints, searching, empty, source)
   if searching and empty then
-    return { { "Esc", "Clear filter", "special" } }
+    return { { "Esc", "Clear filter", "special" }, source and ui.source_hint or nil }
   end
   local result = { searching and { "⌃U", "Clear", "special" } or { "Type", "to filter", "accent" } }
+  if source then result[#result + 1] = ui.source_hint end
   for _, hint in ipairs(hints) do
     local key = hint[1]
     if key ~= "F1" and not (searching and (key == ui.close_hint[1] or key == "Esc" or key == "⌫")) then
@@ -56,7 +57,7 @@ end
 function ui.draw_search(app, field, frame, w)
   local width = ui.search_width(w)
   local left = w - width
-  local icon = app.icons == false and "⌕" or ""
+  local icon = app.source and field == app.source.field and "/" or app.icons == false and "⌕" or ""
   field.prefix = width >= 18 and "  " .. icon .. "  " or width >= 8 and " " .. icon .. " " or ""
   local lines, _, col = field:draw(width, 1, true)
   frame[1] = (frame[1] or string.rep(" ", left)) .. lines[1]
@@ -75,4 +76,174 @@ function ui.search_shortcuts(source)
   shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select the full filter" }
   shortcuts[#shortcuts + 1] = { "Esc", "Clear the filter", alias = "Ctrl+U" }
   return shortcuts
+end
+
+ui.source_hint = { "/", "Search source", "info" }
+
+function ui.source_shortcuts(shortcuts, active)
+  local result = { title = shortcuts.title }
+  for _, row in ipairs(shortcuts) do result[#result + 1] = row end
+  if active then
+    result[#result + 1] = { section = "Source search" }
+    result[#result + 1] = { "Type", "Update matches after a short pause" }
+    result[#result + 1] = { "Ctrl+R", "Retry the source search" }
+    result[#result + 1] = { "Esc", "End source search and restore the list" }
+  else
+    result[#result + 1] = { "/", "Search the data source using the current filter" }
+  end
+  return result
+end
+
+-- For bounded sources (e.g. the host's listeners), match a freshly read snapshot.
+function ui.match_items(items, query, text)
+  local matches, words = {}, {}
+  for word in query:lower():gmatch("%S+") do words[#words + 1] = word end
+  for _, item in ipairs(items) do
+    local value, match = text(item):lower(), true
+    for _, word in ipairs(words) do
+      if not value:find(word, 1, true) then match = false; break end
+    end
+    if match then matches[#matches + 1] = item end
+  end
+  return matches
+end
+
+-- The search owns a replaceable read and its result rows. The plugin keeps its
+-- active collection, tabs and original selection throughout the search.
+function ui.start_source(app, source, view, provider, query)
+  source.view, source.provider = view, provider
+  local field = ui.field{ value = query, placeholder = provider.placeholder or provider.title }
+  source.field = field
+  local more = {}
+  local function id(item)
+    if item == more then return more end
+    return (type(item) == "table" and item.id) or (view.id_of and view.id_of(item)) or item
+  end
+  local opts = { id_of = id, wheel_select = true, center_empty = true, empty = "No matches", more_item = more,
+    open_on_click = view.open_on_click, whole_records = view.whole_records }
+  local results
+  if view.source_results then
+    results = view:source_results(opts)
+  elseif view.columns then
+    opts.columns, opts.row_bold = view.columns, view.row_bold
+    opts.sorted, opts.desc = view.sorted, view.desc
+    results = ui.table(opts)
+  elseif view.groups then
+    opts.groups, opts.group_of, opts.format, opts.icons = view.groups, view.group_of, view.format, view.icons
+    opts.hide_empty_groups = true
+    results = ui.grouped_list(opts)
+  elseif provider.render or view.render then
+    local render = provider.render or view.render_leaf or view.render
+    opts.render = function(item, w, selected, height)
+      if item == more then return ui.load_more_row() end
+      return render(item, w, selected, height, true)
+    end
+    results = ui.records(opts)
+  else
+    opts.format = view.format
+    if not opts.format and provider.label and not view.draw_item then
+      opts.format = function(item)
+        if type(item) ~= "table" then return provider.label(item) end
+        if item.label or item.name then return item end
+        return ui.widget({ label = provider.label(item) }, item)
+      end
+    end
+    opts.preview, opts.preview_lines = view.preview, view.preview_lines
+    opts.draw_item = view.draw_item
+    results = ui.list(opts)
+  end
+  source.results = results
+
+  function source:schedule()
+    self:cancel_read()
+    self.revision = (self.revision or 0) + 1
+    self.ready, self.cursor, self.message, self.retry_more = false, nil, nil, false
+    self.due = field.value:find("%S") and os.clock() + 0.25 or nil
+    if not self.due then
+      self.display = false
+      results:set_items({})
+    end
+  end
+
+  function source:load(append)
+    self.due, self.retry_more = nil, false
+    local revision = self.revision
+    local query_text = field.value
+    provider.run(self, query_text, append and self.cursor or nil, function(items, err, cursor)
+      if app.source ~= self or self.revision ~= revision then return false end
+      self.display, self.message = true, err
+      self.retry_more = err and (append or cursor ~= nil)
+      if not items then
+        self.message = err or "Search failed"
+        if not append then
+          results.empty = "Search failed"
+          results:set_items({})
+        end
+        return true
+      end
+      local rows, seen = {}, {}
+      if append then
+        for _, row in ipairs(results.items) do
+          if row ~= more then rows[#rows + 1], seen[id(row)] = row, true end
+        end
+      end
+      local first = #rows + 1
+      for _, row in ipairs(items) do
+        local row_id = id(row)
+        if not seen[row_id] then
+          rows[#rows + 1], seen[row_id] = row, true
+        end
+      end
+      results.match_query = query_text
+      self.cursor, self.ready = cursor, true
+      if cursor then rows[#rows + 1] = more end
+      results.empty = "No matches"
+      results:set_items(rows)
+      if append and rows[first] then
+        results:select_id(id(rows[first]))
+      elseif not append then
+        results:select(1)
+      end
+      return true
+    end)
+  end
+
+  function source:current()
+    local item = results:current()
+    if self.ready and item ~= more then return item end
+  end
+  function source:selection_value()
+    local item = self:current()
+    if item then return (provider.copy or provider.label or ui.item_label)(item) end
+  end
+  function source:counter()
+    if not self.ready then return "" end
+    if results:current() == more then return "More" end
+    local count = #results.items - (self.cursor and 1 or 0)
+    return count > 0 and (results.index .. "/" .. count .. (self.cursor and "+" or "")) or "0/0"
+  end
+  function results:on_open(item)
+    if not source.ready then return end
+    if item == more then
+      if not source.pending_read then source:load(true) end
+    else
+      local _, err = provider.open(item, app)
+      app.edit_notice = err or app.edit_notice
+    end
+  end
+  function field:on_change() source:schedule() end
+  source:schedule()
+end
+
+function ui.read_search_json(page, argv, options, done)
+  local host = page.host or rex
+  return page:read_async(argv, options, function(result, err)
+    if not result or not result.ok then
+      return done(nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Search failed")
+    end
+    local ok, data = pcall(host.json.decode, result.stdout)
+    if not ok or type(data) ~= "table" then return done(nil, "Invalid search response") end
+    if type(data.items) ~= "table" then return done(nil, data.error or "Invalid search response") end
+    return done(data.items, data.error, data.next_cursor)
+  end, true)
 end

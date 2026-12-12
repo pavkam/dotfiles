@@ -116,7 +116,7 @@ function ui.file_row(columns, row, opts)
   room = room - width(guide)
   local suffix = room >= 2 and not entry.file and "/" or ""
   local link = entry.symlink and room - #suffix >= 4 and " ↗" or ""
-  local full = entry.label or display(entry.name)
+  local full = display(entry.label or entry.name)
   local label = ui.fit_head(full, room - #suffix - width(link))
   local parts = {
     { opts.selected and "❯" or " ", opts.focus == false and "muted" or "focus" },
@@ -260,26 +260,34 @@ function ui.file_view(opts)
     local entry = self:current()
     return load(path, entry and entry.path, nil, true)
   end
+  function view:draw_header(columns)
+    local segments = { { text = self:display_path(path), icon = folder_open, tail = true },
+      ui.resolve(self.context, self) }
+    return ui.statusline(columns, segments, show_icons)
+  end
+  local function draw_row(row, columns, selected, focus)
+    return ui.file_row(columns, row, {
+      selected = selected, focus = focus, icons = show_icons,
+      expanded = expanded[row.entry.path], badge = view.badge and view.badge(row.entry),
+    })
+  end
+
+  -- Recursive matches carry a root-relative label and can include unopened folders.
+  function view.draw_item(entry, columns, selected, focus, needle)
+    local first, last = display(entry.label or entry.name):lower():find(needle:lower(), 1, true)
+    return draw_row({ entry = entry, matches = first and { { first, last } } }, columns, selected, focus)
+  end
+
   function view:draw(columns, rows, focus, header_width)
     local available = math.max(0, rows - 1)
     visible_rows = available
     top = ui.viewport(top, selected, #shown, available, follow_selection)
-    local room = header_width or columns
-    local icon = show_icons and room >= 4 and folder_open .. " " or ""
-    local label = fit_tail(self:display_path(path), room - width(icon))
-    local frame = { ui.line(room, { { icon, "accent" }, { label, "title" } }) }
+    local frame = { self:draw_header(header_width or columns) }
     if #shown == 0 and available > 0 then
       frame[2] = ui.line(columns, { { query and "No matches" or "(empty directory)", "muted" } })
     end
     for i = top, math.min(#shown, top + available - 1) do
-      local row = shown[i]
-      frame[i - top + 2] = ui.file_row(columns, row, {
-        selected = i == selected,
-        expanded = expanded[row.entry.path],
-        badge = self.badge and self.badge(row.entry),
-        icons = show_icons,
-        focus = focus,
-      })
+      frame[i - top + 2] = draw_row(shown[i], columns, i == selected, focus)
     end
     return frame
   end

@@ -70,7 +70,8 @@ exec /bin/sh -c "$2"
         return json.loads(run.stdout)
 
     def test_three_servers_one_project(self):
-        p = self.project()
+        p = self.project(pane_name="Build coordinator")
+        self.assertEqual(p["coordinator"]["pane_name"], "Build coordinator")
         desk, builder, review = p["participants"]
         self.assertTrue(p["created"])
         self.assertEqual(p["authority"], "Builder")

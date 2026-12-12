@@ -22,6 +22,59 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  local rows = { "Go [ci] passed", "Go tests failed" }
+  local function text(value) return value end
+  eq(ui.match_items(rows, "  PASSED   [ci] go ", text)[1], rows[1])
+  eq(#ui.match_items(rows, "passed failed", text), 0)
+  eq(#ui.match_items(rows, ".", text), 0)
+end
+do
+  local event = "2024-02-29T00:30:00.250Z"
+  local start = 1709166600
+  local function check_time(now, label, next_change)
+    for _, value in ipairs({ event, start + 0.25 }) do
+      local shown, due = ui.timestamp(value, { now = now, precise = true })
+      eq(shown, label)
+      eq(due, next_change)
+    end
+  end
+  -- Strings preserve source precision. Unix seconds have no trailing zeroes.
+  local future, due = ui.timestamp(event, { now = start, precise = true })
+  eq(future, "2024-02-29 00:30:00.250 UTC")
+  eq(due, start + 1)
+  check_time(start + 0.25, "just now", start + 61)
+  check_time(start + 60.25, "1m ago", start + 121)
+  check_time(start + 3599, "59m ago", start + 3601)
+  check_time(start + 3600.25, "1h ago", start + 7201)
+  check_time(start + 86400, "23h ago", start + 86401)
+  local cutoff = start + 86400.25
+  for _, case in ipairs({ { 8, "24-02-29" }, { 10, "2024-02-29" }, { 19, "2024-02-29 00:30:00" },
+    { 23, "2024-02-29 00:30:00 UTC" } }) do
+    local shown, next_change = ui.timestamp(event, { now = cutoff, width = case[1] })
+    eq(shown, case[2])
+    eq(next_change, nil)
+  end
+  eq(ui.timestamp(start + 0.25, { now = cutoff, precise = true }), "2024-02-29 00:30:00.25 UTC")
+  eq(ui.timestamp(event, { now = cutoff, precise = true }), future)
+  eq(ui.timestamp("2100-02-29T00:00:00Z"), "2100-02-29T00:00:00Z")
+  eq(ui.timestamp("pending"), "pending")
+  eq(ui.timestamp(nil), "")
+end
+do
+  local drawn = {}
+  local frame = { "tabs", "界ab", "help" }
+  local function delta() return ui.frame_delta(frame, drawn, 3, nil, nil, 4) end
+  delta()
+  eq(delta(), "", "Stable frame emits no terminal bytes")
+  frame[2] = "▶abc"
+  eq(delta(), "\27[2;1H▶abc", "A changed full-width row is overwritten once")
+  frame[2] = ui.paint(ui.style("success"), "界")
+  eq(delta(), "\27[2;1H" .. frame[2] .. "\27[K", "Only the stale tail of a shorter styled row is erased")
+  frame[2] = nil
+  eq(delta(), "\27[2;1H\27[K", "A disappearing row leaves its neighbors alone")
+  eq(ui.frame_delta(frame, drawn, 3, 1, 2, 4), "\27[1;2H\27[?25h", "A moving caret needs no text repaint")
+end
+do
   for i, name in ipairs({ "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white" }) do
     local bright = "bright_" .. name
     eq(ui.palette[name], i - 1)
@@ -179,6 +232,114 @@ do
   eq(rich:selected_text(), "界 red\none\ttwo\n")
   rich:handle("select_all")
   eq(rich:selected_text(), "a界 red\none\ttwo\n")
+end
+do
+  local rich = ui.rich_text{ word_wrap = true, paragraphs = { "Changes", ui.field_list{
+    { icon = "◐", label = "Effective status", value = { "in progress", { " → ", "muted" }, { "done", "accent" } } },
+    { icon = "✓", label = "Satisfied", value = false },
+    { icon = "界", label = "Rex block", value = "block:abcd\nsecond", gap = true },
+  } } }
+  local app = ui.app{ body = rich, focus = rich }
+  local frame = app:frame(50, 12)
+  local function value_column(row, value)
+    local prefix = plain(frame[row]):match("^(.-)" .. value)
+    return ui.width(assert(prefix)) + 1
+  end
+  local col = value_column(2, "in progress")
+  eq(value_column(3, "false"), col)
+  eq(value_column(5, "block:abcd"), col)
+  eq(value_column(6, "second"), col)
+  app:handle("click", 5, col)
+  app:handle("drag", 6, col + 6)
+  app:handle("release", 6, col + 6)
+  eq(rich:selected_text(), "block:abcd\nsecond")
+  frame = app:frame(18, 18)
+  eq(rich:selected_text(), "block:abcd\nsecond")
+  eq(plain(frame[2]):find("Effective", 1, true) ~= nil, true)
+  for _, w in ipairs({ 1, 2, 8, 18, 55 }) do fits(rich, w, 16) end
+  app:handle("select_all")
+  eq(rich:selected_text(), "Changes\nEffective status  in progress → done\nSatisfied  false\n\nRex block  block:abcd\nsecond")
+end
+do
+  local rich = ui.rich_text{ word_wrap = true, paragraphs = { ui.field_list{
+    { label = "Completed", transition = { before = 8, after = 9 } },
+    { label = "Status", transition = { before = "open", after = "done" } },
+    { label = "Wide", transition = { before = "界", after = "next" } },
+  } } }
+  local app = ui.app{ body = rich, focus = rich }
+  for _, w in ipairs({ 42, 17 }) do
+    local rows = app:frame(w, 12)
+    local arrow_column, found = nil, 0
+    for y, row in ipairs(rows) do
+      local prefix, value = plain(row):match("^(.-)→ (%S+)")
+      if prefix then
+        local col = ui.width(prefix) + 1
+        eq(col, arrow_column or col)
+        arrow_column, found = col, found + 1
+        app:handle("click", y, col + 2)
+        app:handle("drag", y, col + 2 + ui.width(value))
+        app:handle("release", y, col + 2 + ui.width(value))
+        eq(rich:selected_text(), value)
+      end
+    end
+    eq(found, 3)
+  end
+  for _, w in ipairs({ 1, 3, 9, 17, 42 }) do fits(rich, w, 12) end
+  rich:handle("select_all")
+  eq(rich:selected_text(), "Completed  8 → 9\nStatus  open → done\nWide  界 → next")
+end
+do
+  local long = "Run compatibility checks on the full integration build"
+  local blocks = ui.detail_document{ title = "Build", byline = "CI", columns = 2,
+    fields = { { label = "Status", value = "Running" } },
+    sections = {
+      { title = "Skipped group", fields = {} },
+      { title = "Steps", fields = {
+        { icon = "›", label = "Set up", value = "Passed", label_style = "text" },
+        { icon = "›", label = long, value = "Running" },
+        { icon = "›", label = "Test 界", value = "Queued" } } },
+      { title = "Output", paragraphs = { "Started\nWaiting" } },
+      { title = "Artifacts", paragraphs = { "build.log" } },
+      { title = "Notes", paragraphs = { "Review ✓" } },
+      { title = "Follow-up", paragraphs = { "Archive the run" } },
+    } }
+  local reader = ui.rich_text{ paragraphs = blocks, word_wrap = true }
+  local app = ui.app{ body = reader, focus = reader }
+  local expected = "Build\nCI\n\nStatus  Running\n\nSteps\nSet up  Passed\n" .. long ..
+    "  Running\nTest 界  Queued\n\nOutput\nStarted\nWaiting\n\nArtifacts\nbuild.log\n\nNotes\nReview ✓\n\nFollow-up\nArchive the run"
+  eq(reader.value, expected)
+  local frame = app:frame(101, 28)
+  local wide = plain(table.concat(frame, "\n"))
+  eq(wide:match("Steps +Output") ~= nil, true)
+  eq(wide:match("Artifacts +Notes") ~= nil, true)
+  eq(wide:match("Archive the run") ~= nil, true)
+  local y, col
+  for i, line in ipairs(frame) do
+    local prefix = plain(line):match("^(.-)Review ✓")
+    if prefix then y, col = i, ui.width(prefix) + 1 end
+  end
+  app:handle("click", y, col)
+  app:handle("drag", y, col + 6)
+  app:handle("release", y, col + 6)
+  eq(reader:selected_text(), "Review")
+  for _, width in ipairs({ 160, 96, 95, 40, 18, 1 }) do
+    fits(reader, width, 28)
+    eq(reader:selected_text(), "Review")
+  end
+  app:handle("document_start")
+  local narrow = plain(table.concat(app:frame(40, 28), "\n"))
+  eq(narrow:match("Set up +Passed") ~= nil, true, "A long step leaves short steps inline")
+  eq(narrow:match("Test 界 +Queued") ~= nil, true)
+  app:handle("select_all")
+  eq(reader:selected_text(), expected)
+  reader:set_content(ui.detail_document{ title = "Empty", sections = { { title = "Steps", fields = {} } } })
+  eq(reader.value, "Empty")
+  fits(reader, 120, 6)
+  eq(reader:counter(), "1/1")
+  local help = ui.reader_shortcuts{ title = "Job", { "Ctrl+O", "Open job" } }
+  eq(help.title, "Job")
+  eq(help[1][1], "Ctrl+O")
+  eq(help[#help][1], "Esc")
 end
 editor:set("abcde")
 editor:draw(4, 4, true)
@@ -393,6 +554,19 @@ do
   eq(panel.pulse_start, nil)
   eq(layouts, 2)
   eq(calls, 1)
+  local pending = true
+  panel.busy = function() return pending end
+  local busy_frame = panel:frame(42, 8)
+  local busy_start = assert(panel.pulse_start)
+  panel:animate(busy_frame, busy_start + 2)
+  for i = 1, 8 do
+    if i ~= divider then eq(busy_frame[i], still[i]) end
+  end
+  eq(plain(busy_frame[divider]):find("━", 1, true) ~= nil, true)
+  pending = false
+  panel:animate(busy_frame, busy_start + 3)
+  eq(busy_frame[divider], still[divider])
+  eq(panel.pulse_start, nil)
   panel:refresh("auto")
   eq(reason, "auto")
   panel.refreshing = true
@@ -512,6 +686,80 @@ eq(list:counter(), "0/0")
 eq(list:current(), nil)
 list:filter("")
 eq(list:counter(), "1/2")
+
+-- Section headings, spacing and empty messages never participate in navigation.
+do
+  local opened
+  local items = { "B1", "A1", "A2", "B2", "A3", "B3", "A4", "B4" }
+  local groups = ui.grouped_list {
+    groups = {
+      { id = "A", title = "Alpha" },
+      { id = "B", title = "Beta" },
+      { id = "C", title = "Gamma", empty = "Nothing here" },
+    },
+    group_of = function(item) return item:sub(1, 1) end,
+    items = items, icons = false,
+    on_open = function(_, item) opened = item end,
+  }
+  eq(items[1], "B1")
+  eq(groups:current(), "A1")
+  eq(groups:counter(), "1/8")
+  local lines = groups:draw(20, 13, true)
+  eq(plain(lines[1]):match("%S+"), "Alpha")
+  eq(plain(lines[6]):match("%S+"), "Beta")
+  eq(plain(lines[13]):match("Nothing here"), "Nothing here")
+  for _, y in ipairs({ 1, 2, 5, 6, 7, 10, 11, 12, 13 }) do eq(groups:handle("click", y, 3), false) end
+  groups:handle("page_down")
+  eq(groups:current(), "A3")
+  groups:handle("down")
+  groups:draw(20, 13, true)
+  groups:handle("down")
+  eq(groups:current(), "B1")
+  groups:handle("wheel_down")
+  eq(groups:current(), "B4")
+  lines = groups:draw(20, 13, true)
+  eq(plain(lines[3]):match("%S+"), "A3", "First group keeps its scroll position")
+  eq(plain(lines[9]):match("❯ B4"), "❯ B4")
+  groups:handle("click", 3, 4)
+  eq(groups:current(), "A3")
+  eq(opened, nil)
+  groups:draw(20, 13, true)
+  groups:handle("click", 3, 4)
+  eq(opened, "A3")
+
+  groups:filter("3")
+  lines = groups:draw(20, 5, true)
+  eq(#lines, 5)
+  eq(groups:counter(), "1/2")
+  eq(groups:handle("click", 3, 4), false)
+  groups:handle("click", 5, 4)
+  eq(groups:current(), "B3")
+  groups:filter("b")
+  eq(groups:counter(), "3/4")
+  eq(groups:handle("click", 2, 4), false, "Discard stale click positions on filter changes")
+  eq(plain(groups:draw(20, 2, true)[1]):match("%S+"), "Beta")
+  groups:filter("absent")
+  eq(plain(groups:draw(20, 1, true)[1]):match("No matches"), "No matches")
+  eq(groups:handle("click", 1, 4), false)
+  groups:filter("")
+  groups:handle("last")
+  for h = 0, 14 do
+    fits(groups, 1, h)
+    local frame = groups:draw(20, h, true)
+    if h > 0 then eq(plain(table.concat(frame)):find("❯ B4", 1, true) ~= nil, true, "Selected row at height " .. h) end
+  end
+  groups:select(4)
+  eq(plain(groups:draw(20, 1, true)[1]):match("❯ A4"), "❯ A4")
+  groups:handle("down")
+  eq(plain(groups:draw(20, 1, true)[1]):match("❯ B1"), "❯ B1")
+  groups:handle("click", 1, 3)
+  eq(groups:current(), "B1")
+  groups:handle("open")
+  eq(opened, "B1")
+  groups:set_items({ "A1", "B2", "B1" })
+  eq(groups:current(), "B1")
+  eq(groups:counter(), "3/3")
+end
 
 do
   local opened
@@ -708,6 +956,24 @@ do
 end
 
 local data = { { name = "β", n = 11 }, { name = "a", n = 2 }, { name = "c", n = 2 } }
+do
+  local view = ui.table{
+    items = { { id = 1, label = "界面" }, { id = 2, label = "longer than the cap" } },
+    columns = {
+      { key = "label", title = "Kind", min = 3, fit = 8, format = function(value) return { { "· ", "info" }, value } end },
+      { key = "id", title = "Agent", min = 5 },
+      { key = "id", title = "Host", min = 2, fit = 8, align = "right" },
+    },
+  }
+  local rows = view:draw(40, 3, true)
+  eq(table.concat(view.widths, ","), "8,24,4")
+  eq(plain(rows[1]):sub(-4), "Host")
+  eq(plain(rows[2]):sub(-1), "1")
+  view:filter("界面")
+  view:draw(50, 3, true)
+  eq(table.concat(view.widths, ","), "6,36,4")
+  fits(view, 12, 3)
+end
 local grid =
   ui.table { items = data, columns = { { key = "name", title = "Name" }, { key = "n", width = 5, align = "right" } } }
 grid:draw(20, 4, true)
@@ -803,13 +1069,66 @@ do
   eq(files:counter(), "1/3", "double-click folds the directory")
 end
 
+-- Compare the actual terminal lines, including palette codes and selection background.
+for _, icons in ipairs({ true, false }) do
+  local directory = {
+    { name = "match-dir" }, { name = ".match", file = true }, { name = "match.lua", file = true, symlink = true },
+  }
+  local tree = ui.file_view{ path = "/root", icons = icons,
+    list_dir = function() return { status = "ok", path = "/root", entries = directory } end,
+    badge = function(entry) if entry.name == "match.lua" then return { "M", "warning" } end end }
+  tree:filter("match")
+  local deep = { name = "match.lua", label = "deeper/match.lua", path = "/root/deeper/match.lua", file = true }
+  tree.source_search = { title = "Files", copy = function(entry) return entry.path end,
+    run = function(_, _, _, done) done({ directory[1], directory[2], directory[3], deep }) end }
+  local pane = ui.app{ body = tree, focus = tree, search = tree }
+  pane:handle("text", "/")
+  pane:poll_source(pane.source.due)
+  for _, w in ipairs({ 4, 16, 80 }) do
+    local normal = tree:draw(w, 6, true)
+    local matches = pane.source.results:draw(w, 6, true)
+    for i = 1, #directory do eq(matches[i], normal[i + 1], "Native Files row in source search") end
+  end
+  pane:frame(80, 12)
+  pane:handle("click", 5, 12)
+  eq(pane.source:selection_value(), deep.path)
+  local selected = pane.source.results:draw(80, 6, true)[4]
+  eq(selected, ui.file_row(80, { entry = deep, matches = { { 8, 12 } } },
+    { icons = icons, selected = true, badge = { "M", "warning" } }))
+  pane:handle("quit")
+  eq(tree:current().name, "match-dir")
+end
+
 local status = ui.status { left = { { "Active", "success" } }, right = "3/4" }
 eq(plain(status:draw(12)[1]), "Active   3/4")
+do
+  local segments = {
+    { text = "main", icon = "" }, { text = "界面" }, { text = "src" }, { text = "init.lua" },
+  }
+  local bar = ui.status{ segments = segments, right = "3/4" }
+  local row = bar:draw(48)[1]
+  eq(plain(row):find("  main  界面  src  init.lua ", 1, true), 1)
+  eq(plain(row):sub(-3), "3/4")
+  eq(row:find(ui.paint(ui.style{ fg = "bright_cyan", bg = "bright_black" }, ""), 1, true) ~= nil, true)
+  ui.set_theme{ tab_background = { bg = 27 }, selection = { bg = "#010203" } }
+  eq(bar:draw(48)[1]:find(ui.paint(ui.style{ fg = 27, bg = "#010203" }, ""), 1, true) ~= nil, true)
+  ui.set_theme()
+  for w = 0, 48 do fits(bar, w, 1) end
+  bar.icons = false
+  local fallback = plain(bar:draw(48)[1])
+  eq(fallback:find(" main › 界面 › src › init.lua ", 1, true), 1)
+  eq(plain(ui.statusline(5, { { text = "/long/name", tail = true } })), "…name")
+  eq(plain(ui.statusline(4, { {}, { text = "x\27y" } })), "x?y")
+  eq(plain(bar:draw(48, 1, false, 9)[1]):sub(-3), "3/4")
+end
 local viewer = ui.text_view { text = "short\nlong long long\nend" }
 viewer:draw(10, 2)
 viewer:handle("last")
 eq(viewer.top, 3)
 local progress = ui.progress { value = 0.675 }
+eq(plain(ui.line(4, ui.progress_spans(4, 0.999))), "━━━─")
+eq(plain(ui.line(4, ui.progress_spans(4, 1))), "━━━━")
+eq(plain(ui.progress{ value = 0.999 }:draw(12, 1)[1]), "━━━━━━─  99%")
 for _, w in ipairs({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 20, 33, 60, 120 }) do
   for _, node in ipairs({ status, field, viewer, check, select, button, files, grid, list, progress, ui.rule() }) do
     fits(node, w, 4)
@@ -831,6 +1150,23 @@ do
   eq(tabs.height, 2)
   local strip = tabs:draw(39, 2)
   eq(#strip, 2)
+  local tagged = ui.tabs{ items = { "Work", "History" }, divider_badge = function() return { { "Host", "success" } } end }
+  eq(plain(tagged:draw(22, 2)[2]), string.rep("─", 14) .. " Host ")
+  ui.set_theme{ selection = { bg = "#123456" } }
+  local badge = tagged:draw(22, 2)[2]
+  eq(badge:find("\27[38;2;18;52;86m", 1, true) ~= nil, true)
+  eq(badge:find("\27[48;2;18;52;86m ", 1, true) ~= nil, true)
+  eq(badge:find("\27[38;2;18;52;86m", 1, true) ~= nil, true)
+  ui.set_theme()
+  eq(plain(tagged:draw(3, 2)[2]), "───")
+  local route = ui.tabs{ items = { "History" }, divider_segments = { { text = "SSH" }, { text = "host" } } }
+  local ruled = route:draw(22, 2)[2]
+  eq(plain(ruled), string.rep("─", 8) .. " SSH  host ")
+  eq(ruled:find(ui.paint(ui.style{ fg = "bright_cyan" }, ""), 1, true) ~= nil, true)
+  eq(ruled:find(ui.paint(ui.style{ fg = "bright_black" }, ""), 1, true) ~= nil, true)
+  local fallback = ui.rule{ icons = false, segments = { { text = "SSH", icon = "x" }, { text = "host" } } }
+  eq(plain(fallback:draw(22, 1)[1]), string.rep("─", 8) .. "‹ SSH › host ›")
+  for width = 0, 25 do fits(fallback, width, 1) end
   eq(plain(strip[1]), "   A  Alpha    B  Beta    界面  " .. string.rep(" ", 7))
   eq(plain(strip[2]), string.rep("─", 39))
   eq(tabs.hits[1][1], 2)
@@ -856,11 +1192,54 @@ do
   eq(tabs:draw(39, 1)[1]:find("\27[38;5;16;48;5;117m界面", 1, true) ~= nil, true)
   ui.set_theme()
   local pages = ui.tabs { items = { "One", "Two" } }
+  for _, available in ipairs({ 0, 1 }) do
+    eq(pages:draw(39, 1, false, available)[1], string.rep(" ", available))
+    eq(next(pages.hits), nil)
+  end
   for w = 1, 65 do fits(pages, w, 1) end
   pages:handle("click", 1, pages.hits[2][1])
   eq(pages:current(), "Two")
   tabs.icons = false
   for _, w in ipairs({ 1, 5, 8, 12, 16, 46 }) do fits(tabs, w, 2) end
+
+  local changes = 0
+  local option = ui.checkbox{ label = "Merged", short = "M", shortcut = "F2", action = "merged",
+    on_change = function() changes = changes + 1 end }
+  local button = ui.button{ width = 5, label = "+", disabled = true }
+  local options = ui.tabs{
+    items = { "Files", "界面" }, index = 2,
+    options = function(self) if self.index == 2 then return { option, button } end end,
+  }
+  local line = plain(options:draw(64, 2)[1])
+  eq(line:sub(-#"[ ] Merged (F2) [ + ] "), "[ ] Merged (F2) [ + ] ")
+  local box = options.option_boxes[1]
+  eq(box.x, 64 - ui.width("[ ] Merged (F2) [ + ] ") + 1)
+  options:handle("click", 2, box.x)
+  options:handle("click", 1, box.x - 1)
+  eq(changes, 0)
+  options:handle("click", 1, box.x + box.w - 1)
+  eq(option.checked, true)
+  eq(changes, 1)
+  eq(options.index, 2)
+  eq(options:handle("click", 1, options.option_boxes[2].x), false)
+  eq(options:handle("merged"), true)
+  eq(option.checked, false)
+  local limited = options:draw(64, 2, false, 36)
+  eq(ui.width(plain(limited[1])), 36)
+  eq(ui.width(plain(limited[2])), 64)
+  eq(options.option_boxes[2].x + button.width, 36)
+  options:handle("click", 1, 42) -- inline search owns these cells
+  eq(changes, 2)
+  for width = 0, 65 do fits(options, width, 2) end
+  options:draw(5, 1)
+  eq(#options.option_boxes, 0)
+  eq(options:activate_option("merged"), true)
+  button.hidden = true
+  eq(plain(options:draw(24, 1)[1]):match("%[✓%] Merged $") ~= nil, true)
+  options:handle("tab")
+  eq(#options:draw(64, 2), 2)
+  eq(#options.option_boxes, 0)
+  eq(options:activate_option("merged"), false)
 
   local tree = ui.tree{
     roots = {
@@ -943,6 +1322,30 @@ do
 end
 
 if rex then
+  -- Exercise the generated bootstrap and the actual viewer source without
+  -- starting a terminal. The probe receives the same UI and args as the viewer.
+  local function inspect_bundle(cmd, viewer_path)
+    local args = {}
+    for i, arg in ipairs(cmd) do
+      assert(#arg < 131072, viewer_path .. " argument " .. i)
+      if i >= 5 then
+        assert(rex.json.decode(assert(rex.json.encode(arg))) == arg, "Argument split a UTF-8 character")
+        local name, value = arg:match("^([^=]+)=(.*)$")
+        assert(name, "Expected a Rex key=value argument")
+        args[name] = value
+      end
+    end
+    local host = { json = rex.json, args = args }
+    local env = setmetatable({ rex = host }, { __index = _G })
+    env.loadstring = function(source, chunk)
+      local compiled = setfenv(assert(loadstring(source, chunk)), env)
+      if chunk == "@viewer.lua" then
+        return function(toolkit) return toolkit, host.args, source end
+      end
+      return compiled
+    end
+    return env.loadstring(cmd[4], "@bootstrap")()
+  end
   for _, viewer_path in ipairs({
     "plugins/files/browser.lua",
     "plugins/browser/viewer.lua",
@@ -952,30 +1355,19 @@ if rex then
     "plugins/ports/viewer.lua",
     "lib/ui/demo.lua",
   }) do
-    local cmd = ui.command(root .. "/" .. viewer_path, { name = "sample", work_block = "work" }, true)
-    eq(#cmd, 6)
-    for _, arg in ipairs(cmd) do assert(#arg < 131072, viewer_path) end
-    local payload = assert(rex.json.decode(cmd[6]))
-    assert(loadstring(payload.viewer, "@" .. viewer_path))
-    -- Run both bundle entry points without opening an interactive viewer.
-    local probe = [[local ui = ...
-return ui.style("accent"), rex.args.name, ui.relaunch{ name = "child" }]]
-    payload.viewer = probe
-    local host = { json = rex.json, args = payload }
-    local env = setmetatable({ rex = host }, { __index = _G })
-    env.loadstring = function(source, chunk)
-      return setfenv(assert(loadstring(source, chunk)), env)
-    end
-    local accent, name, child = env.loadstring(cmd[4])()
-    eq(accent, ui.style("cyan"))
-    eq(name, "sample")
-    eq(child[4], cmd[4])
-    eq(child[5], cmd[5])
-    local child_payload = assert(rex.json.decode(child[6]))
-    eq(child_payload.viewer, probe)
-    eq(child_payload.options.name, "child")
-    eq(child_payload.options.work_block, "work")
-    eq(child_payload.options.source_block, nil)
+    local options = { name = "sample", work_block = "work" }
+    local cmd = ui.command(root .. "/" .. viewer_path, options, true)
+    local toolkit, args, source = inspect_bundle(cmd, viewer_path)
+    eq(args.name, "sample")
+    eq(toolkit.style("accent"), ui.style("cyan"))
+    eq(toolkit.timestamp("2024-02-29T23:30:00Z", { now = 1709253000 }), "1h ago")
+    local child = toolkit.relaunch{ name = "child", text = ("界"):rep(24000) }
+    local _, child_args, child_source = inspect_bundle(child, viewer_path)
+    eq(child_source, source)
+    eq(child_args.name, "child")
+    eq(child_args.text, ("界"):rep(24000))
+    eq(child_args.work_block, "work")
+    eq(child_args.source_block, nil)
   end
 end
 -- Drive the same key handlers as a viewer, using a clipboard and live pane
@@ -1082,6 +1474,130 @@ do
   press("\3")
   eq(view.edit_notice, "Nothing selected")
   eq(copied, "copy only")
+end
+
+do
+  local requests, opened, copied = {}, nil, nil
+  local host = { exec = function(_, opts) copied = opts.stdin return { ok = true } end }
+  local original = ui.list{ items = { "first", "second" } }
+  original:select(2)
+  original.source_search = {
+    title = "Repository", label = function(item) return item.title end,
+    copy = function(item) return item.path end, open = function(item) opened = item.id end,
+    run = function(_, query, cursor, done)
+      requests[#requests + 1] = { query, cursor }
+      if query == "fail" then return done(nil, "Read failed") end
+      if cursor then return done({ { id = 2, title = "Two", path = "/two" } }) end
+      return done({ { id = 1, title = "One", path = "/one" } }, nil, "next")
+    end,
+  }
+  local app = ui.app{ body = original, focus = original, search = original, host = host, shortcuts = {} }
+  app:handle("insert", "/")
+  eq(original.query, "/")
+  eq(#app.pages, 0)
+  app:handle("clear")
+  original:select(2)
+  app:handle("text", "/")
+  local source = assert(app.source)
+  function app:on_key(key)
+    assert(key ~= "backspace" and key ~= "delete", "Source edits must stay in the query field")
+  end
+  app:handle("backspace")
+  app:handle("delete")
+  eq(#app.pages, 0)
+  for _, width in ipairs({ 12, 32, 90 }) do
+    local lines, row, col = app:frame(width, 10)
+    eq(ui.width(plain(lines[1])), width)
+    for _, line in ipairs(lines) do eq(ui.width(plain(line)) <= width, true) end
+    eq(row, 1)
+    eq(col >= app.search_x, true)
+    eq(plain(table.concat(lines)):find("second", 1, true) ~= nil, true)
+  end
+  app:handle("text", "sub")
+  app:handle("text", "/path")
+  app:handle("open")
+  app:poll_source(source.due - 0.01)
+  eq(#requests, 0)
+  app:poll_source(source.due)
+  eq(#requests, 1)
+  eq(requests[1][1], "sub/path")
+  app:frame(90, 10)
+  app:handle("down")
+  app:handle("open")
+  eq(requests[2][2], "next")
+  eq(source:current().id, 2)
+  app:handle("copy")
+  eq(copied, "/two")
+  app:frame(90, 10)
+  app:handle("click", 2, 3)
+  app:handle("release", 2, 3)
+  app:handle("click", 2, 3)
+  eq(opened, 1)
+  app:handle("select_all")
+  app:handle("insert", "fail")
+  eq(source:current(), nil)
+  app:poll_source(source.due)
+  eq(source.message, "Read failed")
+  app:handle("refresh")
+  eq(#requests, 4)
+  app:handle("quit")
+  eq(app.source, nil)
+  eq(original:current(), "second")
+  eq(original.query, "")
+  app:handle("text", "missing")
+  app:handle("text", "/")
+  eq(app.source.field.value, "missing")
+  app:poll_source(app.source.due)
+  eq(requests[5][1], "missing")
+  app:handle("text", "/")
+  eq(app.source.field.value, "missing/")
+  app:handle("clear")
+  eq(app.source.display, false)
+  app:handle("quit")
+  eq(original.query, "missing", "Restore the original filter when leaving source search")
+end
+
+do
+  local jobs = {}
+  local host = { exec = { start = function()
+    local job = { running = function(self) return not self.finished end,
+      kill = function(self) self.killed = true end,
+      wait = function(self) assert(not self.killed) return self.result end }
+    jobs[#jobs + 1] = job
+    return job
+  end } }
+  local list = ui.list{ items = { "loaded" } }
+  list.source_search = {
+    title = "History", label = function(row) return row.id end, open = function() end,
+    run = function(page, query, _, done)
+      page:read_async({ "history", query }, {}, function(result) return done({ result }) end, true)
+    end,
+  }
+  local app = ui.app{ body = list, search = list, host = host }
+  app:handle("text", "/")
+  local source = app.source
+  app:handle("text", "a")
+  app:poll_source(source.due)
+  local stale = source.pending_read.done
+  app:handle("text", "b")
+  eq(jobs[1].killed, true)
+  app:handle("backspace")
+  app:poll_source(source.due)
+  stale({ id = "obsolete" })
+  eq(source:current(), nil)
+  jobs[2].result, jobs[2].finished = { id = "a" }, true
+  app:poll_source(0)
+  eq(source:selection_value(), "a")
+  app:handle("refresh")
+  app:handle("tab")
+  eq(jobs[3].killed, true)
+  eq(app.source, nil)
+  app:handle("text", "/")
+  app:handle("text", "exit")
+  app:poll_source(app.source.due)
+  app:handle("quit")
+  eq(jobs[4].killed, true)
+  eq(#app.pages, 0)
 end
 
 print("Passed " .. checks .. " UI checks")

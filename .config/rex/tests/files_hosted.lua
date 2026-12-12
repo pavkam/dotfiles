@@ -1,0 +1,413 @@
+-- Run with luajit .config/rex/tests/files_hosted.lua.
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/")
+local ui = dofile(root .. "/lib/ui.lua")
+local provider = dofile(root .. "/plugins/files/hosted.lua")
+local started, reply, busy = 0, nil, true
+local job_replies = {}
+local rex = {
+  json = { encode = function() return "{}" end, decode = function(value) return value end },
+  exec = { start = function(argv)
+    started = started + 1
+    return { running = function() return busy end, wait = function() return { ok = true, stdout = job_replies[argv[#argv]] or reply } end }
+  end },
+}
+local host = provider.new(ui, rex, "helper")
+host.head = "main"
+host.project = { provider = "GitLab", host = "gitlab.com", path = "group/repo" }
+local sha = string.rep("a", 40)
+local function run(n, workflow, state)
+  return {kind="run", id="run:" .. n, number=n, sequence=n, title=workflow, workflow=workflow,
+    state=state, sha=sha, branch="main"}
+end
+local fork = {kind="review", id="review:1", number=1, title="Fork", state="opened",
+  branch="topic", target="main", sha="upstream", same_repo=false}
+local local_review = {kind="review", id="review:2", number=2, title="Feature", state="draft",
+  branch="topic", target="main", sha="local", same_repo=true}
+local issue = {kind="issue", id="issue:3", number=3, title="Text search", state="opened"}
+local current, previous, lint = run(12, "Build", "success"), run(11, "Build", "failed"), run(10, "Lint", "failed")
+reply = { reviews={items={fork, local_review}}, issues={items={issue}}, runs={items={current, previous, lint}} }
+local opened
+local landing = host:overview(function(row) opened = row end)
+landing:refresh()
+landing:refresh()
+assert(started == 1 and not host:poll())
+busy = false
+assert(host:poll())
+host:activity()
+assert(started == 1)
+local branch = host:related("different", "topic")
+assert(#branch == 1 and branch[1] == local_review)
+local exact = host:related(sha, nil, "Fix #3")
+assert(#exact == 3 and exact[1] == issue and exact[2] == current and exact[3] == lint)
+assert(#host:related("different", nil, "Other owner/repo#3") == 0)
+assert(table.concat(host:issue_refs("Fix #3 & #3, then #11; skip group/repo#12"), ",") == "3,11")
+assert(#host:related("upstream") == 1)
+assert(#host:badges(sha) == 2)
+local function draw(w, h)
+  local text = {}
+  for i, line in ipairs(landing:draw(w, h, true)) do
+    text[i] = line:gsub("\27%[[%d;]*m", "")
+    assert(ui.width(text[i]) == w)
+  end
+  return table.concat(text, "\n")
+end
+local small = draw(25, 6)
+assert(small:find("Merge requests") and small:find("Open issues") and small:find("Pipelines"))
+assert(small:find("MR !1") and not small:find("Text search"))
+landing:select_id("reviews")
+landing:handle("left")
+assert(#landing.rows == 3 and opened == nil)
+draw(50, 10)
+landing:handle("click", 2, 3) -- the issue group's disclosure arrow
+assert(landing:select_id(issue.id))
+landing:handle("open")
+assert(opened == issue)
+landing:handle("left")
+assert(landing:current().id == "issues")
+landing:filter("an issue outside the loaded page")
+assert(not landing:current() and landing.source_search().title == "GitLab · All activity")
+landing:filter("")
+landing:select_id("issues")
+landing:handle("left")
+assert(not landing:select_id(issue.id))
+
+landing:filter("passed")
+assert(landing:current().record == current and #landing.rows == 1)
+landing:handle("open") -- reveal the matching run and fetch jobs in place
+assert(landing.query == "" and landing:current().record == current and opened == issue)
+assert(not draw(70, 15):find("Loading") and started == 2)
+landing:handle("left")
+landing:handle("right")
+assert(started == 2)
+assert(landing:select_id(previous.id))
+landing:handle("open")
+local job = { id="job:22", kind="job", title="Compile", number=22, state="success" }
+job_replies["12"] = { items={job} }
+job_replies["11"] = { error="Access denied" }
+assert(host:poll() and landing:current().id == previous.id)
+assert(draw(70, 16):find("Access denied"))
+assert(landing:select_id(job.id))
+landing:handle("open")
+assert(opened == job)
+landing:filter("compile")
+assert(landing:current() == job and #landing.rows == 1)
+landing:filter("")
+landing:handle("left")
+assert(landing:current().id == current.id)
+landing:select_id("runs")
+landing:handle("left")
+assert(not landing:select_id(job.id))
+landing:refresh(true)
+assert(host:poll() and landing:current().id == "runs")
+local reads = started
+landing:handle("right")
+assert(started == reads + 2) -- both previously expanded runs were refreshed
+assert(host:poll() and landing:select_id(job.id))
+
+-- Slash has the same repository-wide scope from a group, a job, or an
+-- empty local filter. Loaded rows supplement provider results by stable ID.
+do
+  local response
+  local page = { host=rex, read_async=function(_, argv, _, done)
+    assert(argv[3] == "search" and argv[5] == "activity")
+    return done({ok=true, stdout=response})
+  end }
+  local function find(query, expected)
+    local called
+    landing.source_search().run(page, query, nil, function(rows, err)
+      assert(not err and #rows == #expected)
+      for i, row in ipairs(rows) do assert(row.id == expected[i]) end
+      called = true
+    end)
+    assert(called)
+  end
+  response = {items={current}}
+  find("passed build", {current.id}) -- the current selection is a job
+  landing:select_id("reviews")
+  response = {items={}}
+  find("MAIN lint", {lint.id})
+  find("passed compile", {job.id})
+  landing:filter("nothing loaded")
+  assert(not landing:current())
+  response = {items={previous}}
+  find("failed build", {previous.id})
+  landing:filter("")
+  landing:select_id("runs")
+end
+
+landing:refresh(true)
+reply = { reviews={items={}}, issues={items={}, error="Check access"}, runs={items={}} }
+assert(host:poll())
+landing:select_id("issues")
+landing:handle("right")
+assert(draw(56, 12):find("Check access") and draw(56, 12):find("No pipelines"))
+host:commit(sha, exact, function(data) opened = data end)
+reply = { reviews={items={fork}}, runs={items={}, error="Offline"} }
+assert(host:poll() and opened.error:find("Offline") and #opened.items == 4)
+
+-- Each expanded group owns its continuation. Selecting it appends in place.
+do
+  local new_review = { kind="review", id="review:5", number=5, state="opened", title="New review" }
+  local final_review = { kind="review", id="review:6", number=6, state="opened", title="Last review" }
+  local another_issue = { kind="issue", id="issue:4", number=4, state="opened", title="Another issue" }
+  local data = { reviews={items={fork}, next_cursor="r2"}, issues={items={issue}, next_cursor="i2"},
+    runs={items={current}, next_cursor="p2"} }
+  host:set_activity(data)
+  local tree = host:overview(function() error("Paging must stay in the current tree") end)
+  tree:filter("Load more")
+  assert(#tree.rows == 0)
+  tree:filter("")
+  assert(tree:select_id("reviews:more") and tree:current().parent_id == "reviews")
+  local before = started
+  tree:handle("open")
+  tree:handle("open")
+  assert(started == before + 1)
+  assert(tree:select_id("issues"))
+  tree:handle("right")
+  assert(tree:select_id("issues:more"))
+  tree:handle("open")
+  job_replies.r2 = {items={fork, new_review}, next_cursor="r3"}
+  job_replies.i2 = {items={another_issue}}
+  assert(host:poll() and tree:current().id == another_issue.id)
+  assert(#data.reviews.items == 2 and #data.issues.items == 2 and #data.runs.items == 1)
+  assert(not tree:select_id("issues:more") and tree:select_id("reviews:more"))
+  job_replies.r3 = {error="Offline"}
+  tree:handle("open")
+  assert(host:poll() and tree:current().more and #data.reviews.items == 2)
+  assert(tree:current().error == "Offline")
+  job_replies.r3 = {items={final_review}}
+  local action_y
+  for y, line in ipairs(tree:draw(60, 20, true)) do
+    if line:find("Load more", 1, true) then action_y = y break end
+  end
+  assert(action_y)
+  tree:handle("click", action_y, 8)
+  tree:handle("click", action_y, 8)
+  assert(host:poll() and tree:current().id == final_review.id)
+  assert(not tree:select_id("reviews:more") and #data.reviews.items == 3)
+  assert(tree:select_id("runs"))
+  tree:handle("right")
+  assert(tree:select_id("runs:more"))
+  job_replies.p2 = {items={current}}
+  tree:handle("open")
+  assert(host:poll() and tree:current().id == current.id and not tree:select_id("runs:more"))
+
+  -- A slow page from before a refresh must not append to its replacement group.
+  data.reviews.next_cursor = "old"
+  tree:update()
+  assert(tree:select_id("reviews:more"))
+  tree:handle("open")
+  local fresh = {items={fork}, next_cursor="fresh"}
+  host:set_activity({reviews=fresh, issues=data.issues, runs=data.runs})
+  tree:update(true)
+  job_replies.old = {items={final_review}}
+  assert(host:poll() and #fresh.items == 1 and fresh.next_cursor == "fresh")
+end
+
+-- Visibility affects the review tree and review searches, including later pages.
+-- Keep every loaded item so both controls can be reversed without another read.
+for _, name in ipairs({ "GitHub", "GitLab" }) do
+  local backend = provider.new(ui, rex, "helper")
+  backend.project = { provider=name, host="example.org", path="group/repo" }
+  local merged = {kind="review", id="review:7", number=7, state="merged", title="Integrated"}
+  local closed = {kind="review", id="review:8", number=8, state="closed", title="Declined"}
+  local data = {reviews={items={merged, closed}, next_cursor="filtered"}, issues={items={issue}}, runs={items={current}}}
+  backend:set_activity(data)
+  local tree = backend:overview(function() error("Filtering must stay in the tree") end)
+  assert(tree:select_id(merged.id))
+  local reads = started
+  tree:show_review_state("merged", false)
+  assert(not tree:select_id(merged.id) and tree:select_id(closed.id))
+  tree:show_review_state("closed", false)
+  assert(not tree:select_id(closed.id) and tree:select_id("reviews"))
+  assert(tree:current().count == "0 of 2" and tree:select_id("reviews:more"))
+  assert(started == reads)
+  tree:handle("open")
+  local older = {kind="review", id="review:9", number=9, state="merged", title="Older merge"}
+  job_replies.filtered = {items={older}, next_cursor="only-closed"}
+  job_replies["only-closed"] = {items={closed}, next_cursor="drafts"}
+  job_replies.drafts = {items={local_review, fork}}
+  assert(backend:poll() and started == reads + 2)
+  assert(backend:poll() and started == reads + 3)
+  assert(backend:poll() and tree:current().id == local_review.id)
+  assert(not tree:select_id(merged.id) and not tree:select_id(closed.id) and tree:select_id("reviews"))
+  assert(tree:current().count == "2 of 5")
+  local lookups = {}
+  local closed_issue = {kind="issue", id="issue:42", number=42, title="Resolved", state="closed"}
+  local search_pages = {
+    status={items={merged}, next_cursor="second"}, second={items={closed}, next_cursor="third"},
+    third={items={merged, closed, fork, closed_issue}, next_cursor="next"},
+  }
+  local search_page = { host=rex, read_async=function(_, argv, _, done)
+    local cursor = argv[#argv]
+    lookups[#lookups + 1] = cursor
+    return done({ok=true, stdout=assert(search_pages[cursor])})
+  end }
+  tree.source_search().run(search_page, "status", nil, function(rows, err, cursor)
+    assert(#rows == 2 and rows[1] == fork and rows[2] == closed_issue and not err and cursor == "next")
+  end)
+  assert(table.concat(lookups, ",") == "status,second,third")
+  search_pages.second = {items={closed}}
+  tree.source_search().run(search_page, "status", nil, function(rows, err, cursor)
+    assert(#rows == 0 and not err and not cursor)
+  end)
+  search_pages.second = {error="Offline"}
+  tree.source_search().run(search_page, "status", nil, function(rows, err, cursor)
+    assert(#rows == 0 and err == "Offline" and cursor == "second")
+  end)
+  search_pages.second = {items={closed}, next_cursor="second"}
+  tree.source_search().run(search_page, "status", "second", function(rows, err, cursor)
+    assert(#rows == 0 and not err and not cursor)
+  end)
+  search_pages.empty = {items={}, next_cursor="older-runs"}
+  search_pages["older-runs"] = {items={previous}}
+  tree.source_search().run(search_page, "empty", nil, function(rows, err, cursor)
+    assert(#rows == 0 and not err and cursor == "older-runs")
+    tree.source_search().run(search_page, "empty", cursor, function(next_rows, next_err, more)
+      assert(next_rows[1] == previous and not next_err and not more)
+    end)
+  end)
+  data.reviews.next_cursor = "leave"
+  tree:update()
+  assert(tree:select_id("reviews:more"))
+  tree:handle("open")
+  assert(tree:select_id("issues"))
+  job_replies.leave = {items={closed}, next_cursor="resume"}
+  local pending = started
+  assert(backend:poll() and started == pending and tree:current().id == "issues")
+  assert(tree:select_id("reviews:more"))
+  tree:handle("open")
+  job_replies.resume = {items={older}, next_cursor="resume"}
+  assert(backend:poll() and not tree:select_id("reviews:more") and tree:current().id == fork.id)
+  tree:show_review_state("merged", true)
+  assert(tree:select_id(merged.id) and not tree:select_id(closed.id))
+  tree:filter("Declined")
+  assert(not tree:current())
+  tree:show_review_state("closed", true)
+  assert(tree:current().id == closed.id and tree.query == "Declined")
+  assert(#data.reviews.items == 5 and #data.issues.items == 1 and #data.runs.items == 1)
+end
+
+-- Run the same reader, key dispatch and layout as a real detail pane.
+local detail_ui = setmetatable({ app = function(options)
+  local app = ui.app(options)
+  function app:run() return self end
+  return app
+end }, { __index = ui })
+local detail_host = provider.new(detail_ui, rex, "helper")
+detail_host.project = host.project
+local function reader(item, data)
+  local app = detail_host:detail(item)
+  reply = data
+  assert(detail_host:poll())
+  return app
+end
+local function capture(app, width, height)
+  local lines = app:frame(width, height)
+  for i, line in ipairs(lines) do
+    lines[i] = line:gsub("\27%[[%d;]*m", "")
+    assert(ui.width(lines[i]) <= width, lines[i])
+  end
+  return table.concat(lines, "\n")
+end
+local function copy_all(app)
+  local copied
+  app.focus.on_copy = function(_, text) copied = text return true end
+  app:handle("select_all")
+  app:handle("copy")
+  assert(copied == app.focus:selected_text())
+  return copied
+end
+local review = reader(local_review, { author = "sam", fields = { { "Head", "abcdef01" } },
+  checks = { { state = "success", title = "Build and test the release" } }, body = "Review body" })
+local wide = capture(review, 68, 28)
+local col
+for _, text in ipairs({ "◇ Draft", "sam", "topic", "abcdef01" }) do
+  local start = assert(wide:find(text, 1, true))
+  local line = wide:sub(1, start - 1):match("([^\n]*)$")
+  col = col or ui.width(line)
+  assert(ui.width(line) == col)
+end
+capture(review, 14, 20)
+local review_text = copy_all(review)
+assert(review_text:find("Feature\nMR !2  ·  GitLab  ·  group/repo", 1, true))
+assert(review_text:find("Status  ◇ Draft\nAuthor  sam\nBranches  topic → main\nHead  abcdef01", 1, true))
+assert(review_text:find("Description\nReview body\n\nChecks\nBuild and test the release  ✓ Passed", 1, true))
+local issue_page = reader(issue, { author = "sam", body = "First line\r\nSecond line" })
+capture(issue_page, 35, 18)
+assert(copy_all(issue_page):find("Description\nFirst line\nSecond line", 1, true))
+issue_page:handle("document_start")
+for _ = 1, 4 do issue_page:handle("select_right") end
+local selected
+issue_page.focus.on_copy = function(_, text) selected = text return true end
+issue_page:handle(issue_page:binding("\3"))
+assert(selected == "Text")
+local gl_job = reader({ kind = "job", number = 40, title = "Deploy", state = "running", stage = "deploy" },
+  { state = "failed", fields = { { "Reason", "script_failure" } } })
+capture(gl_job, 24, 16)
+local gl_text = copy_all(gl_job)
+assert(gl_text:find("Status  × Failed\nStage  deploy\nReason  script_failure", 1, true))
+assert(not gl_text:find("Steps", 1, true))
+
+detail_host.project = { provider = "GitHub", path = "org/repo" }
+local since = os.time() - 125
+local result = { title = "Compile", state = "in_progress", fields = { { "Started", os.date("!%Y-%m-%dT%H:%M:%SZ", since) } },
+  steps = { { title = "Checkout", state = "success" }, { title = "Build the executable", state = "in_progress" },
+    { title = "Publish", state = "pending" } } }
+local page = reader(job, result)
+assert(page:hints()[1] == ui.select_hint)
+local has_reading
+for _, shortcut in ipairs(page.shortcuts) do
+  if shortcut[1] == "Ctrl+A" then has_reading = true end
+end
+assert(has_reading)
+local function step_column(text, label, status)
+  for line in text:gmatch("[^\n]+") do
+    if line:find(label, 1, true) then
+      local column = assert(line:find(status, 1, true))
+      return ui.width(line:sub(1, column - 1))
+    end
+  end
+  error("Missing step " .. label)
+end
+local rendered = capture(page, 70, 22)
+local step_ink
+for _, run in ipairs(page.focus.style_runs) do
+  if page.focus.value:sub(run.start + 1, run.stop) == "Checkout" then step_ink = run.style end
+end
+assert(step_ink == "text")
+assert(step_column(rendered, "Checkout", "✓ Passed") == step_column(rendered, "Build the executable", "▶ Running"))
+assert(rendered:find("2m ago", 1, true))
+local narrow = capture(page, 18, 64)
+assert(narrow:match("Checkout *\n *✓ Passed"), "A narrow pane stacks the result below the step name")
+for _, width in ipairs({ 9, 18, 28, 40 }) do capture(page, width, 16) end
+local text = copy_all(page)
+assert(text:find("Steps\nCheckout  ✓ Passed\nBuild the executable  ▶ Running\nPublish  Pending", 1, true))
+assert(not text:find("•", 1, true))
+local reads_before = started
+assert(not page:on_tick(since + 180) and started == reads_before)
+assert(page.focus:selected_text() == text)
+page:handle("left")
+assert(page:on_tick(since + 180) and started == reads_before)
+assert(page.focus.value:find("3m ago", 1, true))
+for _, finish in ipairs({ { "success", "✓ Passed" }, { "failure", "× Failed" } }) do
+  local old = copy_all(page)
+  page:on_refresh()
+  reply = { state = finish[1], fields = { { "Finished", "2024-01-02T16:17:18Z" } },
+    steps = { { title = "Build the executable", state = finish[1] } } }
+  assert(page:on_tick(os.time()) and page.focus:selected_text() == old)
+  page:handle("left")
+  assert(page:on_tick(os.time()))
+  capture(page, 24, 20)
+  local updated = copy_all(page)
+  assert(updated:find("Status  " .. finish[2], 1, true))
+  assert(updated:find("Finished  2024-01-02 16:17:18 UTC", 1, true))
+  assert(updated:find("Steps\nBuild the executable  " .. finish[2], 1, true))
+  local last_style = page.focus.style_runs[#page.focus.style_runs]
+  assert(last_style.style == (finish[1] == "success" and "success" or "danger"))
+end
+page:on_refresh()
+reply = { error = "Provider unavailable" }
+assert(page:on_tick(os.time()) and page:message() == reply.error)
+assert(page.focus:selected_text():find("× Failed", 1, true))
+print("Passed hosted Files tree pagination, job states, timestamps, narrow detail layout and selection checks")

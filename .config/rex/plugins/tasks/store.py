@@ -10,6 +10,7 @@ from itertools import islice
 from pathlib import Path
 
 import coordination
+import reminders
 import scheduling
 import timeline
 import transport
@@ -18,7 +19,10 @@ from task_values import event_record, fail, number, page_size
 CLOSED = {"done", "cancelled", "superseded"}
 STATUSES = CLOSED | {"backlog", "todo", "blocked", "in progress", "in review", "integrating"}
 KINDS = {"project", "lane", "task", "comment"}
-READS = {"get", "list", "dependencies", "revision", "history", "timeline", "event", "screen"} | coordination.READS | scheduling.READS
+PREREQUISITES = """
+    FROM inputs g JOIN items i ON i.id=g.prerequisite
+    WHERE g.dependent=? AND g.relation IN ('requires','project requires')"""
+READS = {"search", "reminders", "get", "list", "dependencies", "revision", "history", "timeline", "event", "screen"} | coordination.READS | scheduling.READS
 PAGING = {"limit", "cursor"}
 FIELDS = {"title", "description", "color", "icon", "status", "superseded_by"}
 OPTIONS = {
@@ -26,10 +30,12 @@ OPTIONS = {
     "delete": {"id", "version"},
     "depend": {"id", "requires"}, "undepend": {"id", "requires"},
     "get": {"id"}, "list": PAGING | {"kind", "parent", "project", "lane", "status"},
-    "dependencies": PAGING | {"id"}, "history": PAGING | {"id"}, "event": {"id"},
+    "dependencies": PAGING | {"id"}, "history": PAGING | {"id"}, "event": {"id", "live"},
     "timeline": PAGING | {"id", "actor_event"},
-    "screen": PAGING | {"id", "tab", "since", "since_watch", "folded", "actor_event"}, "revision": set(),
-    **coordination.OPTIONS, **scheduling.OPTIONS,
+    "search": PAGING | {"id", "tab", "actor_event", "query"},
+    "screen": PAGING | {"id", "tab", "since", "since_watch", "folded", "actor_event", "timeout"},
+    "revision": {"id", "since", "timeout"},
+    **coordination.OPTIONS, **scheduling.OPTIONS, **reminders.OPTIONS,
 }
 
 
@@ -41,7 +47,7 @@ def connect():
     db = sqlite3.connect(directory / "tasks.sqlite3", timeout=5, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
-    migrations = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql")
+    migrations = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql", "pane_names.sql", "reminders.sql")
     if db.execute("PRAGMA user_version").fetchone()[0] != len(migrations):
         try:
             with db:
@@ -69,6 +75,10 @@ def connect():
 def clean(value, key):
     if not isinstance(value, str):
         fail(f"{key} must be text")
+    if key == "pane_name":
+        # Terminal titles can include control characters or a Codex activity spinner.
+        value = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", value).strip()
+        return re.sub(r"^[\u2800-\u28ff]\s+", "", value)
     if key in {"title", "agent", "icon"}:
         value = value.strip()
         if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value):
@@ -89,8 +99,9 @@ def status(value):
 
 
 class Tracker:
-    def __init__(self, db, block="", agent=""):
+    def __init__(self, db, block="", agent="", pane_name=""):
         self.db, self.block, self.agent = db, block, agent
+        self.pane_name = clean(pane_name, "pane_name")
 
     def item(self, item_id, kinds=KINDS, archived=False):
         row = self.db.execute("SELECT * FROM items WHERE id=?", (number(item_id, "id"),)).fetchone()
@@ -100,11 +111,12 @@ class Tracker:
 
     def log(self, row, action, changes):
         result = self.db.execute("""
-            INSERT INTO events(item, project, lane, parent, kind, action, block_id, agent, changes)
-            VALUES(?,?,?,?,?,?,?,?,?)""", (row["id"], row["project"], row["lane"], row["parent"],
-            row["kind"], action, self.block, self.agent, json.dumps(changes, ensure_ascii=False)))
-        self.db.execute("UPDATE items SET version=?, block_id=?, agent=? WHERE id=?",
-                        (result.lastrowid, self.block, self.agent, row["id"]))
+            INSERT INTO events(item, project, lane, parent, kind, action, block_id, agent, pane_name, changes)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""", (row["id"], row["project"], row["lane"], row["parent"],
+            row["kind"], action, self.block, self.agent, self.pane_name, json.dumps(changes, ensure_ascii=False)))
+        self.db.execute("UPDATE items SET version=?, block_id=?, agent=?, pane_name=? WHERE id=?",
+                        (result.lastrowid, self.block, self.agent, self.pane_name, row["id"]))
+        return result.lastrowid
 
     def change(self, item, fields, action):
         changes = {k: [item[k], v] for k, v in fields.items() if item[k] != v}
@@ -200,7 +212,7 @@ class Tracker:
             data["status"] = "backlog"
         data.update(self.fields(args, data))
         if kind == "task" and data["status"] in {"in progress", "in review", "integrating"}:
-            data.update(owner_block=self.block, owner_agent=self.agent)
+            data.update(owner_block=self.block, owner_agent=self.agent, owner_pane_name=self.pane_name)
         keys = ", ".join(data)
         marks = ", ".join("?" for _ in data)
         item_id = self.db.execute(f"INSERT INTO items({keys}) VALUES({marks})", list(data.values())).lastrowid
@@ -216,6 +228,7 @@ class Tracker:
         if item["kind"] != "project":
             fail("Only projects can be deleted")
         pid = item["id"]
+        self.db.execute("UPDATE reminders SET status='cancelled' WHERE project=? AND status='scheduled'", (pid,))
         # Capture external consumers before archiving removes their inputs.
         affected = [r[0] for r in self.db.execute("""
             SELECT DISTINCT dependent FROM inputs g
@@ -247,12 +260,12 @@ class Tracker:
                 fail("Specify a field to update")
             fields = self.fields(args, item)
             if "status" in fields and fields["status"] in {"todo", "backlog"}:
-                fields.update(owner_block="", owner_agent="")
+                fields.update(owner_block="", owner_agent="", owner_pane_name="")
             elif fields.get("status") == "blocked" and item["status"] in CLOSED:
-                fields.update(owner_block="", owner_agent="")
+                fields.update(owner_block="", owner_agent="", owner_pane_name="")
             elif fields.get("status") in {"in progress", "in review", "integrating"} and (
                     not item["owner_block"] or item["status"] in CLOSED):
-                fields.update(owner_block=self.block, owner_agent=self.agent)
+                fields.update(owner_block=self.block, owner_agent=self.agent, owner_pane_name=self.pane_name)
             changed = self.change(item, fields, "updated")
             if changed and {"status", "superseded_by"} & args.keys():
                 self.refresh([item["id"]])
@@ -329,15 +342,12 @@ class Tracker:
     def dependencies(self, args):
         item = self.item(args.get("id"), {"project", "task"})
         # A task can depend on another task directly and on a project via its parent.
-        return self.page("""
-            SELECT i.id,i.kind,i.title,i.effective_status,i.satisfied,g.relation
-            FROM inputs g JOIN items i ON i.id=g.prerequisite
-            WHERE g.dependent=? AND g.relation IN ('requires','project requires')""",
+        return self.page("SELECT i.id,i.kind,i.title,i.effective_status,i.satisfied,g.relation" + PREREQUISITES,
             [item["id"]], "i.id", args)
 
     def activity(self, item):
         comments = self.db.execute("""
-            SELECT agent, substr(description,1,241) AS body FROM items
+            SELECT agent, block_id, pane_name, substr(description,1,241) AS body FROM items
             WHERE parent=? AND kind='comment' AND deleted=0 ORDER BY id DESC LIMIT 2""", (item["id"],))
         excerpts = [dict(row) for row in comments]
         for excerpt in excerpts:
@@ -350,7 +360,7 @@ class Tracker:
         item["recent_history"] = []
         for event in events:
             change = event["changes"].get("effective_status") or event["changes"].get("status") or {}
-            entry = {k: event[k] for k in ("action", "kind", "item", "agent", "block_id", "at")}
+            entry = {k: event[k] for k in ("action", "kind", "item", "agent", "block_id", "pane_name", "at")}
             if change.get("after"):
                 entry["status"] = change["after"]
             item["recent_history"].append(entry)
@@ -392,15 +402,65 @@ class Tracker:
         if context:
             result["context"] = context
         for item in context + result["items"]:
+            self.tree_properties(item)
             if item["parent"]:
                 sibling = self.db.execute("""
                     SELECT 1 FROM items WHERE parent=? AND kind=? AND deleted=0 AND id>? LIMIT 1""",
                     (item["parent"], item["kind"], item["id"])).fetchone()
                 item["last_child"] = sibling is None
-            self.activity(item)
         return result
 
+    def tree_properties(self, item):
+        if item["effective_status"] == "unmet prerequisites":
+            # The tree needs one name and the total. Full records page through every prerequisite.
+            blocker = self.db.execute(
+                "SELECT i.id,i.kind,substr(i.title,1,160) AS title,count(*) OVER () AS count"
+                + PREREQUISITES + " AND i.satisfied=0 ORDER BY i.kind='project',i.id LIMIT 1",
+                (item["id"],)).fetchone()
+            if blocker:
+                item["blocker"] = dict(blocker)
+        if item["kind"] == "project":
+            item["coordinator"] = coordination.coordinator(self, item["id"])
+        self.activity(item)
+
+    def search(self, args):
+        needle = clean(args.get("query"), "query").strip().casefold()
+        if not needle:
+            fail("Enter a search query")
+        if args.get("tab") == "tree" and "id" not in args:
+            # The board search includes folded work and comments. Match before paging.
+            self.db.create_function("contains_text", 1, lambda value: needle in str(value or "").casefold())
+            result = self.page("""SELECT * FROM items WHERE deleted=0 AND contains_text(
+                kind || ' #' || id || ' ' || title || ' ' || description || ' ' || effective_status || ' ' ||
+                agent || ' ' || owner_agent || ' ' || pane_name || ' ' || owner_pane_name)""", [], "id", args)
+            for item in result["items"]:
+                self.tree_properties(item)
+            coordination.mark_watches(self, result["items"])
+            return result
+
+        # Scoped screens own their visibility rules, ordering and opaque cursors
+        # (especially watches and ready work). Scan past empty batches on the board host.
+        page = {key: val for key, val in args.items() if key != "query"}
+        while True:
+            data = self.read("screen", page)
+            if data.get("deleted"):
+                fail("Record was deleted")
+            matches = [row for row in data.get("items", []) if any(
+                needle in str(row.get(key) or "").casefold() for key in (
+                    "title", "description", "kind", "id", "effective_status", "agent", "owner_agent",
+                    "pane_name", "owner_pane_name", "at", "block_id", "action", "changes", "summary",
+                    "detail", "subject_title", "category", "notification", "path", "repo", "location", "relation"))]
+            cursor = data.get("next_cursor")
+            if matches or cursor is None:
+                result = {"items": matches, "count": len(matches)}
+                if cursor is not None:
+                    result["next_cursor"] = cursor
+                return result
+            page["cursor"] = cursor
+
     def read(self, op, args):
+        if op == "search":
+            return self.search(args)
         if op == "get":
             item = self.item(args.get("id"))
             if item["kind"] == "project":
@@ -416,14 +476,26 @@ class Tracker:
             row = self.db.execute("SELECT * FROM events WHERE id=?", (number(args.get("id"), "id"),)).fetchone()
             if row is None:
                 fail("No matching history entry")
-            return event_record(row)
+            event = event_record(row)
+            if args.get("live"):
+                event["revision"] = self.db.execute("SELECT max(id) FROM events").fetchone()[0]
+            return event
         if op == "dependencies":
             return self.dependencies(args)
         revision = self.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
-        if op == "revision":
-            return {"revision": revision}
-        _, watch_revision = coordination.watch_state(self)
         revisions = {"revision": revision}
+        since = args.get("since")
+        if since is not None and (type(since) is not int or since < 0):
+            fail("since must be a nonnegative event ID")
+        if since is not None and since < revision:
+            scope = {"id": args["id"]} if "id" in args else {}
+            events = timeline.page(self, dict(scope, limit=1), after=since)["items"]
+            if events:
+                revisions["activity"] = {k: events[0][k] for k in (
+                    "id", "agent", "pane_name", "summary", "subject_id", "subject_title")}
+        if op == "revision":
+            return revisions
+        _, watch_revision = coordination.watch_state(self)
         if watch_revision:
             revisions["watch_revision"] = watch_revision
         if args.get("since") == revision and args.get("since_watch", 0) == watch_revision:
@@ -445,7 +517,7 @@ class Tracker:
         elif tab in {"scopes", "conflicts"} and header:
             result = scheduling.run(self, tab, page)
         elif tab == "inbox" and not header:
-            result = coordination.inbox(self, page)
+            result = coordination.notification_page(self, page)
         elif tab == "artifacts" and header:
             result = coordination.artifact(self, "artifacts", page)
         elif tab == "details" and header:
@@ -489,6 +561,8 @@ class Tracker:
             fail("Unknown field for " + op + ": " + ", ".join(sorted(unknown)))
         if op == "wait":
             return coordination.wait_for_inbox(self, args)
+        if op in {"screen", "revision"} and "timeout" in args:
+            coordination.wait_for_revision(self, args, op == "screen")
         write = op not in READS
         if write:
             if not self.block.startswith("block:") or not self.block[6:]:
@@ -496,6 +570,8 @@ class Tracker:
             self.agent = clean(self.agent, "agent")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if op in reminders.OPTIONS:
+                return reminders.run(self, op, args)
             if op in scheduling.OPTIONS:
                 return scheduling.run(self, op, args)
             if op in coordination.OPTIONS:
@@ -503,10 +579,17 @@ class Tracker:
             return self.mutate(op, args) if write else self.read(op, args)
 
 
-def local_request(block, agent, request):
+def local_request(block, agent, request, pane_name=""):
     db = connect()
     try:
-        return Tracker(db, block, agent).run(request)
+        tracker = Tracker(db, block, agent, pane_name)
+        op = request.get("op") if isinstance(request, dict) else None
+        if op in {"wait", "screen", "revision"}:
+            reminders.ensure_clock(db)
+            return tracker.run(request)
+        result = tracker.run(request)
+        reminders.ensure_clock(db, schedule_changed=op in {"remind", "cancel_reminder", "delete"})
+        return result
     finally:
         db.close()
 
@@ -521,9 +604,16 @@ if __name__ == "__main__":
             if not isinstance(request, dict):
                 fail("Expected a JSON object")
             board = request.pop("board", "local")
+            pane_name = request.pop("pane_name", "")
             block, agent = (sys.argv[1:] + ["", ""])[:2]
-            result = (local_request(block, agent, request) if board == "local"
-                      else transport.forward(board, block, agent, request))
+            viewer = sys.argv[3:] == ["--viewer"]
+            if board == "local":
+                result = local_request(block, agent, request, pane_name)
+                if viewer:
+                    import socket
+                    result["route"] = {"origin": socket.gethostname().split(".")[0]}
+            else:
+                result = transport.forward(board, block, agent, request, viewer=viewer, pane_name=pane_name)
         print(json.dumps(result, ensure_ascii=False))
     except (ValueError, TypeError, sqlite3.Error, OSError) as exc:
         if serving:

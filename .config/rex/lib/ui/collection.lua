@@ -37,8 +37,15 @@ function ui.list_row(columns, item, selected, focus, marked)
   return ui.line(columns, parts, { background = background })
 end
 
--- Allocate minimum widths first. Trailing columns disappear before the primary one.
-local function measure_columns(columns, width)
+local function cell(col, item)
+  if col.value then return col.value(item) end
+  return item[col.key]
+end
+
+-- Reserve the visible columns' minima, fit compact columns to their contents,
+-- then distribute the remaining cells among the flexible columns.
+local function measure_columns(view, width)
+  local columns = view.columns
   local widths, weight, remaining = {}, 0, width
   for i, col in ipairs(columns) do
     local gap = i == 1 and 0 or 1
@@ -46,11 +53,26 @@ local function measure_columns(columns, width)
     if i > 1 and (remaining < n + gap or width + 2 < (col.min_columns or 0)) then break end
     widths[i] = math.min(n, remaining)
     remaining = remaining - widths[i] - gap
-    if not col.width then weight = weight + (col.weight or 1) end
+    if not col.width and not col.fit then weight = weight + (col.weight or 1) end
   end
   for i, n in ipairs(widths) do
     local col = columns[i]
-    if not col.width and weight > 0 then
+    if col.fit and remaining > 0 then
+      local limit = math.min(col.fit, n + remaining)
+      local want = ui.width(col.title or col.key or "") + (view.sorted == i and 1 or 0)
+      for index, row in ipairs(view.rows) do
+        if want >= limit or row.item == view.more_item then break end
+        local value = cell(col, row.item)
+        if col.format then value = col.format(value, row.item, limit, index == view.index) end
+        want = math.max(want, type(value) == "table" and ui.measure(value) or ui.width(ui.text(value)))
+      end
+      local extra = math.max(0, math.min(want, limit) - n)
+      widths[i], remaining = n + extra, remaining - extra
+    end
+  end
+  for i, n in ipairs(widths) do
+    local col = columns[i]
+    if not col.width and not col.fit and weight > 0 then
       local share = col.weight or 1
       local extra = math.floor(remaining * share / weight)
       widths[i], weight, remaining = n + extra, weight - share, remaining - extra
@@ -59,12 +81,10 @@ local function measure_columns(columns, width)
   return widths
 end
 
-local function cell(col, item)
-  if col.value then return col.value(item) end
-  return item[col.key]
-end
-
 local function table_row(self, w, item, selected, focus, y)
+  if item and item == self.more_item then
+    return ui.list_row(w, { label = "↓  Load more", style = "accent" }, selected, focus)
+  end
   local header = item == nil
   local bold = not header and ui.resolve(self.row_bold, item, selected)
   local background = selected and "selection" or nil
@@ -161,6 +181,26 @@ function view:select(index)
   if self.index ~= old and self.on_change then self:on_change(self:current(), self.index) end
 end
 
+-- Partition after filtering, before restoring selection by ID. Headings never
+-- enter the row model, so navigation and counters only see actual items.
+local function group_rows(self)
+  local buckets = {}
+  for _, group in ipairs(self.groups) do buckets[group.id] = {} end
+  for _, row in ipairs(self.rows) do
+    local group = row.item == self.more_item and self.groups[#self.groups].id or self.group_of(row.item)
+    local bucket = assert(buckets[group], "Unknown list group")
+    bucket[#bucket + 1] = row
+  end
+  self.rows, self.sections, self.preview_hits = {}, {}, {}
+  for _, group in ipairs(self.groups) do
+    local bucket = buckets[group.id]
+    if #bucket > 0 or (self.query == "" and not self.hide_empty_groups) then
+      self.sections[#self.sections + 1] = { group = group, start = #self.rows, count = #bucket }
+      for _, row in ipairs(bucket) do self.rows[#self.rows + 1] = row end
+    end
+  end
+end
+
 -- Rebuild only when data, filter or sort changes. Leave the source array alone.
 function view:set_items(items)
   local prior = self.rows[self.index]
@@ -189,9 +229,12 @@ function view:set_items(items)
     if match then self.rows[#self.rows + 1] = { item = item, id = id, order = i } end
   end
   self.marked = retained
+  if self.group_of then group_rows(self) end
   if self.sorted then
     local col = self.columns[self.sorted]
     table.sort(self.rows, function(a, b)
+      if a.item == self.more_item then return false end
+      if b.item == self.more_item then return true end
       local x, y = cell(col, a.item), cell(col, b.item)
       -- Compare numeric and textual values in separate groups for a total order.
       local nx, ny = type(x) == "number", type(y) == "number"
@@ -251,6 +294,7 @@ local function layout_previews(self, w, h)
   if width < 4 or limit < 1 or #self.rows == 0 then return end
   local function preview(i)
     local row = self.rows[i]
+    if row.item == self.more_item then return {} end
     if row.width ~= width or row.limit ~= limit then
       row.preview = preview_lines(self.preview(row.item, i), width, limit)
       row.width, row.limit = width, limit
@@ -300,12 +344,24 @@ function view:draw_empty(lines, w, h, indent)
   end
 end
 
+local function list_line(self, i, w, focus)
+  local row = self.rows[i]
+  if self.draw_item and row.item ~= self.more_item then
+    return self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
+  end
+  local label = row.item == self.more_item and { label = "↓  Load more", style = "accent" }
+    or self.format and self.format(row.item, i) or row.item
+  local marked
+  if self.multiple then marked = self.marked[row.id] == true end
+  return ui.list_row(w, label, i == self.index, focus, marked)
+end
+
 function view:draw(w, h, focus)
   local lines = {}
   local edit = self.cell_editor
   if edit then edit.x, edit.y, edit.caret = nil, nil, nil end
   if self.columns then
-    self.widths, self.hits = measure_columns(self.columns, math.max(0, w - 2)), {}
+    self.widths, self.hits = measure_columns(self, math.max(0, w - 2)), {}
     if h >= 2 then lines[1] = table_row(self, w, nil, false, focus) end
   end
   self.offset = #lines
@@ -318,14 +374,10 @@ function view:draw(w, h, focus)
   end
   for i = self.top, math.min(#self.rows, self.top + self.visible - 1) do
     if #lines >= h then break end
-    local item, selected = self.rows[i].item, i == self.index
     if self.columns then
-      lines[#lines + 1] = table_row(self, w, item, selected, focus, #lines + 1)
+      lines[#lines + 1] = table_row(self, w, self.rows[i].item, i == self.index, focus, #lines + 1)
     else
-      local label = self.format and self.format(item, i) or item
-      local marked
-      if self.multiple then marked = self.marked[self.rows[i].id] == true end
-      lines[#lines + 1] = ui.list_row(w, label, selected, focus, marked)
+      lines[#lines + 1] = list_line(self, i, w, focus)
       if preview then
         self.preview_hits[#lines] = i
         local parts = preview(i)
@@ -415,6 +467,82 @@ function ui.list(opts)
   opts.top = 1
   return opts
 end
+
+-- Each group needs a heading and one item, plus a gap between groups.
+-- Distribute extra lines evenly, returning unused space from short groups.
+local function group_layout(sections, index, h)
+  local active = sections[#sections]
+  for _, section in ipairs(sections) do
+    if index > section.start and index <= section.start + section.count then active = section end
+    section.height = 2
+  end
+  local spare = h - (3 * #sections - 1)
+  if spare < 0 then
+    active.height = h
+    return { active }
+  end
+  while spare > 0 do
+    local before = spare
+    for i = #sections, 1, -1 do
+      local section = sections[i]
+      if section.height < 2 + math.max(1, section.count) then
+        section.height, spare = section.height + 1, spare - 1
+        if spare == 0 then break end
+      end
+    end
+    if spare == before then break end
+  end
+  return sections
+end
+
+local function draw_groups(self, w, h, focus)
+  local lines = {}
+  self.preview_hits, self.visible = {}, 0
+  if h < 1 then return lines end
+  if #self.sections == 0 then
+    self:draw_empty(lines, w, h)
+    return lines
+  end
+  local blank = string.rep(" ", w)
+  for n, section in ipairs(group_layout(self.sections, self.index, h)) do
+    local group, height = section.group, section.height
+    if n > 1 then lines[#lines + 1] = blank end
+    if height >= 2 then
+      local inset = w > 1 and " " or ""
+      lines[#lines + 1] = inset .. ui.statusline(w - #inset, { { text = group.title, icon = group.icon } }, self.icons)
+      if height >= 3 then lines[#lines + 1] = blank end
+    end
+    if section.count == 0 then
+      lines[#lines + 1] = ui.line(w, { "  ", { group.empty or "No items", "muted" } })
+    else
+      local capacity = math.max(1, height - 2)
+      local selected = self.index - section.start
+      local active = selected >= 1 and selected <= section.count
+      if active then self.visible = capacity end
+      local top = ui.viewport(self.group_tops[group.id], selected, section.count, capacity, active)
+      self.group_tops[group.id] = top
+      for i = top, math.min(section.count, top + capacity - 1) do
+        local index = section.start + i
+        lines[#lines + 1] = list_line(self, index, w, focus)
+        self.preview_hits[#lines] = index
+      end
+    end
+  end
+  return lines
+end
+
+function ui.grouped_list(opts)
+  assert(opts.groups and #opts.groups > 0 and opts.group_of, "A grouped list needs groups and group_of")
+  assert(not opts.preview and not opts.columns, "Grouped lists use single-line items")
+  opts.group_tops = {}
+  for _, group in ipairs(opts.groups) do
+    assert(group.id and group.title and not opts.group_tops[group.id], "Each group needs a unique ID and a title")
+    opts.group_tops[group.id] = 1
+  end
+  opts.draw, opts.wheel_select = draw_groups, true
+  return ui.list(opts)
+end
+
 function ui.table(opts)
   assert(not opts.multiple, "Use ui.list for multiple selection")
   assert(opts.columns and #opts.columns > 0, "A table needs columns")
@@ -422,6 +550,10 @@ function ui.table(opts)
     local align = col.align
     assert(align == nil or align == "left" or align == "center" or align == "right",
       "Column " .. i .. " alignment must be left, center or right")
+    if col.fit then
+      assert(not col.width and type(col.fit) == "number" and col.fit % 1 == 0 and col.fit >= (col.min or 4),
+        "Column " .. i .. " fit must be a cell limit at least as large as its minimum, without a fixed width")
+    end
   end
   return ui.list(opts)
 end

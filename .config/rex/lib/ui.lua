@@ -4,7 +4,6 @@ local ui = { remote = not not launch_bundle }
 -- The same manifest drives local loading and remote source bundling.
 local modules = { "theme", "controls", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "app" }
 local esc = "\27"
-local clear_line = esc .. "[2K"
 local module_path = (debug.getinfo(1, "S").source:gsub("^@", ""))
 
 local function display(text)
@@ -147,6 +146,63 @@ ui.fit_tail = fit_tail
 ui.go_to = go_to
 ui.utf8_char = utf8_char
 
+local month_start = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365 }
+local function days_before_year(year)
+  local y = year - 1
+  return 365 * y + math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400)
+end
+
+-- os.time interprets a date table in the host's local timezone. Count UTC days
+-- from the epoch so the same timestamp also works across DST, SSH and midnight.
+local function utc_timestamp(value)
+  local y, m, d, h, min, s, fraction = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)(.-)Z$")
+  if not y or (fraction ~= "" and not fraction:match("^%.%d+$")) then return end
+  y, m, d, h, min, s = tonumber(y), tonumber(m), tonumber(d), tonumber(h), tonumber(min), tonumber(s)
+  if m < 1 or m > 12 or h > 23 or min > 59 or s > 59 then return end
+  local leap = y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0)
+  if d < 1 or d > month_start[m + 1] - month_start[m] + (leap and m == 2 and 1 or 0) then return end
+  local days = days_before_year(y) - days_before_year(1970) + month_start[m] + d - 1
+  if leap and m > 2 then days = days + 1 end
+  return days * 86400 + h * 3600 + min * 60 + s, tonumber(fraction) or 0
+end
+
+-- Return the display text and the next whole Unix second when it can change.
+function ui.timestamp(value, options)
+  local opts = options or {}
+  local seconds, fraction
+  if type(value) == "number" then
+    seconds = math.floor(value)
+    fraction = value - seconds
+  elseif type(value) == "string" then
+    seconds, fraction = utc_timestamp(value)
+  end
+  if not seconds then return ui.text(value) end
+  local age = ((opts.now or os.time()) - seconds) - fraction
+  if age >= 0 and age < 86400 then
+    local unit = age < 3600 and 60 or 3600
+    local count = math.floor(age / unit)
+    local label = count == 0 and "just now" or count .. (unit == 60 and "m ago" or "h ago")
+    return label, seconds + (count + 1) * unit + math.ceil(fraction)
+  end
+  local text
+  if type(value) == "string" then
+    text = value:sub(1, 10) .. " " .. value:sub(12, opts.precise and -2 or 19)
+  else
+    text = os.date("!%Y-%m-%d %H:%M:%S", seconds)
+    if opts.precise and fraction ~= 0 then
+      local digits = ("%09d"):format(math.floor(fraction * 1e9))
+      text = text .. ("." .. digits):gsub("%.?0+$", "")
+    end
+  end
+  local width = opts.width
+  if not width or width >= #text + 4 then text = text .. " UTC"
+  elseif width >= 23 then text = text:sub(1, 19) .. " UTC"
+  elseif width >= 19 then text = text:sub(1, 19)
+  elseif width >= 10 then text = text:sub(1, 10)
+  else text = text:sub(3, 10) end
+  return text, age < 0 and seconds + math.ceil(fraction) or nil
+end
+
 local module_dir = (module_path:match("^(.*)/") or ".") .. "/ui/"
 for _, name in ipairs(modules) do
   local load_module = type(bundled) == "table" and bundled[name] or assert(loadfile(module_dir .. name .. ".lua"))
@@ -230,13 +286,23 @@ function ui.place_footer(frame, rows, columns, footer, counter, divider)
 end
 
 -- Keep cursor movement and clearing consistent across views, and redraw only changed rows.
-function ui.render(frame, drawn, rows, cursor_row, cursor_col)
+function ui.frame_delta(frame, drawn, rows, cursor_row, cursor_col, columns)
   local changes = {}
+  drawn.widths = drawn.widths or {}
   for row = 1, rows do
     local content = frame[row] or ""
     if content ~= drawn[row] then
-      changes[#changes + 1] = go_to(row, 1) .. clear_line .. content
+      -- Overwrite in place. Only erase to the right when a shorter row leaves
+      -- stale cells. In particular, never erase the last cell of a full row.
+      local cells = width((content:gsub("\27%[[%d;]*m", "")))
+      local previous = drawn.widths[row] or columns
+      local update = go_to(row, 1)
+      if not previous then update = update .. esc .. "[2K" end
+      update = update .. content
+      if previous and cells < previous and (not columns or cells < columns) then update = update .. esc .. "[K" end
+      changes[#changes + 1] = update
       drawn[row] = content
+      drawn.widths[row] = cells
     end
   end
   -- A native caret moves independently of the row text, including on blank cells.
@@ -247,8 +313,13 @@ function ui.render(frame, drawn, rows, cursor_row, cursor_col)
     changes[#changes + 1] = esc .. "[?25l"
   end
   drawn.cursor = cursor or false
-  if #changes > 0 then
-    io.write(table.concat(changes))
+  return table.concat(changes)
+end
+
+function ui.render(frame, drawn, rows, cursor_row, cursor_col, columns)
+  local update = ui.frame_delta(frame, drawn, rows, cursor_row, cursor_col, columns)
+  if update ~= "" then
+    io.write(update)
     io.flush()
   end
 end
@@ -397,17 +468,30 @@ function ui.wrap_words(text, width)
   return lines
 end
 
-local function bundled_command(toolkit, viewer, options)
-  -- Rex treats positional values containing slashes as script paths. Keep the
-  -- toolkit in -e and the viewer in --args, including when launching a child.
-  local fence = "="
-  while toolkit:find("]" .. fence .. "]", 1, true) do fence = fence .. "=" end
-  local bootstrap = "rex.args.toolkit = [" .. fence .. "[" .. toolkit .. "]" .. fence .. "]\n"
-    .. [[local bundle = rex.args
+local bootstrap = [[local parts = {}
+for i = 1, rex.args.parts do parts[i] = rex.args["part" .. i]:sub(2, -2) end
+local bundle = assert(rex.json.decode(table.concat(parts)))
+rex.args = bundle
 local ui = assert(loadstring(bundle.toolkit, "@rex-ui"))()
 rex.args = bundle.options
 return assert(loadstring(bundle.viewer, "@viewer.lua"))(ui)]]
-  return { "rex", "do", "-e", bootstrap, "--args", assert(rex.json.encode{ viewer = viewer, options = options }) }
+
+local function bundled_command(toolkit, viewer, options)
+  local payload = assert(rex.json.encode{ toolkit = toolkit, viewer = viewer, options = options })
+  -- Keep the first positional argument path-free for Rex's script detection.
+  local command = { "rex", "do", "-e", bootstrap, "" }
+  local start, count = 1, 0
+  while start <= #payload do
+    local stop = math.min(start + 65535, #payload)
+    -- Each argument must be valid UTF-8 when Rex parses it.
+    while stop < #payload and payload:byte(stop + 1) >= 128 and payload:byte(stop + 1) < 192 do stop = stop - 1 end
+    count = count + 1
+    -- The markers preserve whitespace and keep numeric or JSON-like chunks as strings.
+    command[#command + 1] = "part" .. count .. "=~" .. payload:sub(start, stop) .. "~"
+    start = stop + 1
+  end
+  command[5] = "parts=" .. count
+  return command
 end
 
 function ui.command(viewer, args, remote)

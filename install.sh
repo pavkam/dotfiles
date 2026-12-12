@@ -111,6 +111,26 @@ function run_downloaded_installer() (
   run curl -fsSL "$1" -o "$script" && run "$2" "$script"
 )
 
+function install_terminal_browser() {
+  local browser skill_dir
+  browser=$(command -v terminal-browser) || browser="${XDG_BIN_HOME:-$HOME/.local/bin}/terminal-browser"
+  skill_dir="${AGENT_SKILLS_HOME:-$HOME/.agents/skills}/terminal-browser"
+  if [ ! -x "$browser" ]; then
+    roll "Installing terminal-browser..."
+    TERMINAL_BROWSER_SKIP_SETUP=1 run_downloaded_installer "$TERMINAL_BROWSER_INSTALL_URL" bash </dev/null ||
+      err "Failed to install terminal-browser."
+  elif [ -f "$skill_dir/SKILL.md" ]; then
+    return 0
+  fi
+
+  roll "Installing the terminal-browser agent skill..."
+  # Setup reads /dev/tty directly and accepts the recommended skill without a controlling terminal.
+  run python3 -c '
+import subprocess, sys
+sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))
+' "$browser" setup </dev/null || warn "Terminal Browser setup reported a problem. See ~/.dotfiles.log."
+}
+
 # Install only the executable from an upstream Linux release.
 function install_linux_release() (
   local name=$1 url=$2 checksums_url=$3 member=${4:-}
@@ -324,7 +344,7 @@ function configure_agent_skills() {
   done
 
   # Upstream manages the terminal-browser skill but omits OpenCode.
-  local browser_skill="$HOME/.agents/skills/terminal-browser"
+  local browser_skill="${AGENT_SKILLS_HOME:-$HOME/.agents/skills}/terminal-browser"
   local opencode_skill="$HOME/.config/opencode/skills/terminal-browser"
   if [ -d "$HOME/.config/opencode" ] && [ -f "$browser_skill/SKILL.md" ] &&
     [ ! -e "$opencode_skill" ] && [ ! -L "$opencode_skill" ]; then
@@ -725,10 +745,8 @@ if [ -n "$DISTRO_ARCH$DISTRO_DEBIAN$DISTRO_DARWIN" ] &&
   run_downloaded_installer "$CLAUDE_CODE_INSTALL_URL" bash || err "Failed to install Claude Code."
 fi
 
-if [ -n "$DISTRO_DARWIN$linux_arch" ] && ! command -v terminal-browser &>/dev/null &&
-  [ ! -x "${XDG_BIN_HOME:-$HOME/.local/bin}/terminal-browser" ]; then
-  roll "Installing terminal-browser..."
-  run_downloaded_installer "$TERMINAL_BROWSER_INSTALL_URL" bash </dev/null || err "Failed to install terminal-browser."
+if [ -n "$DISTRO_DARWIN$linux_arch" ]; then
+  install_terminal_browser
 fi
 
 # Optional dependencies
@@ -876,7 +894,6 @@ if command -v go &>/dev/null; then
   export GOPATH="${GOPATH:-$HOME/.go}"
 
   GO_PACKAGES=(
-    "github.com/pressly/goose/v3/cmd/goose@latest"
     "github.com/incu6us/goimports-reviser/v3@latest"
     "github.com/golang/protobuf/protoc-gen-go@latest"
     "google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest"

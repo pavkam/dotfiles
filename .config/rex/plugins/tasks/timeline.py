@@ -19,7 +19,7 @@ def title_at(db, item, event):
 
 def recorded_owner(db, item, through, include_released):
     # Assignments always record the actor taking the claim. A release writes an empty block.
-    query = """SELECT agent, json_extract(changes,'$.owner_block[1]') AS block_id FROM events
+    query = """SELECT agent, pane_name, json_extract(changes,'$.owner_block[1]') AS block_id FROM events
         WHERE item=? AND id<=? AND json_type(changes,'$.owner_block')='array'"""
     if not include_released:
         query += " AND json_extract(changes,'$.owner_block[1]')<>''"
@@ -55,6 +55,8 @@ def describe(db, event, changes):
             return group, label, f"Replacement task #{replacement}" if replacement else ""
         if action == "updated" and status:
             return "work", "Moved to " + status, ""
+    if action in {"delivery reminder", "reminder scheduled", "reminder cancelled"}:
+        return "coordination", action.capitalize(), field("description") or ""
     if action == "coordinator":
         previous, current = field("coordinator_agent", 0), field("coordinator_agent")
         if previous and current and field("coordinator_block_id", 0) != field("coordinator_block_id"):
@@ -81,8 +83,11 @@ def describe(db, event, changes):
     return "work", label + " " + kind, ""
 
 
-def page(tracker, args):
+def page(tracker, args, after=None):
     where, params = tracker.event_scope(args)
+    if after is not None:
+        where += " AND e.id>?"
+        params.append(after)
     if "actor_event" in args:
         anchor = tracker.db.execute("SELECT block_id FROM events WHERE id=?",
                                     (number(args["actor_event"], "actor_event"),)).fetchone()

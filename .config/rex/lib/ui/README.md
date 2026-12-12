@@ -40,7 +40,7 @@ app:run{ id = "targets-view", app = "rex-targets" }
 
 Use `ui.app` for each plugin screen. Give it a body and footer content. The application sizes the body, reserves the divider and footer, keeps **F1** first, and draws the counter at the right edge. The same layout handles help, resize, nested pages and refresh feedback.
 
-Set `on_refresh` to handle **Ctrl+R**. The application animates a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. It takes no extra rows. Very short screens omit the divider and the animation.
+Set `on_refresh` to refresh the active tab on **Ctrl+R**. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
 
 ```lua
 local view = ui.text_view{ text = "" }
@@ -59,7 +59,9 @@ screen:run()
 
 - `screen:refresh()` invokes the same callback as **Ctrl+R**, with reason `"manual"`. Use `self:refresh("auto")` from `on_tick` for periodic refreshes. Return true to redraw after updating data.
 - In the callback, use `self:exec(argv, options)` for external commands. It runs the command once and repaints the divider between timed waits. Command timeouts still apply. Input resumes when the callback returns.
-- For quiet polling, call `self:pulse()` only when new data arrives. Notes uses this to avoid flashing while the user types.
+- For a slow read, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. Use this only for replaceable reads, since cancelling a process cannot undo a write.
+- Keep existing content visible when refreshing the same tab. A first read can leave the content area blank. Plugins that manage concurrent requests can set `busy = function() return pending end` on the app to drive the same divider for active work.
+- For quiet polling, omit `foreground` and skip a scheduled poll while `self.pending_read` is set. Returning true from `done` pulses the divider. A synchronous change detector can call `self:pulse()` when it sees new data.
 - A modal or an `on_key` handler that consumes `"refresh"` takes precedence. Return false to let the application handle it.
 
 ## Compose the screen
@@ -91,7 +93,29 @@ Pass this table as `shortcuts` to `ui.app`. In help, type to filter by key, alia
 
 ### Type to filter
 
-Set `search = view` on `ui.app` for a list, table, records, tree or file view. The toolkit adds the footer hint, F1 shortcuts and an editable field at the top right while a filter is active. It shares the first row with tabs, a status bar or a file path. Views without a header gain a temporary row above the results. Search handles input before `on_key`. Keep printable characters available for queries, including `/`. Bind actions to control keys or Enter.
+Set `search = view` on `ui.app` for a list, table, records, tree or file view. The toolkit adds the footer hint, F1 shortcuts and an editable field at the top right while a filter is active. It shares the first row with tabs, a status bar or a file path. Views without a header gain a temporary row above the results. Search handles input before `on_key`. Bind actions to control keys or Enter. When the active view has a provider, a typed `/` switches the current list into source search with the current filter as its initial query. Pasted slashes, slashes in the source field, and slashes in text editors are literal.
+
+**↑/↓** navigate results and **Enter** activates the selection. **←/→** move the cursor in an active filter. The field supports paste, mouse selection, **Ctrl+A**, **Backspace** and undo. **Esc** or **Ctrl+U** clears the filter. The next **Esc** goes back or closes the pane. Refreshing with `:set_items()` retains the current filter. Set `search_text(item)` on the collection to decide which fields match.
+
+For a permanent input with its own submit action, use `ui.search_field(list, { placeholder = "…", select_first = true })` as in the [browser picker](../../plugins/browser/viewer.lua). It connects a standard field to the same collection filter.
+
+### Source search
+
+Set `view.source_search` to a provider or a function returning one for the current selection. A picker with its own input can use `app.source_search`, set `view` to the results collection and `input` to its header field, and return nil while editing an address. The shared field searches after 250 ms without edits. Results appear in the current collection's space, alongside its tabs and controls. Enter opens the selected result, Ctrl+R retries a read, and Esc cancels it and restores the local filter and selection. Return the same item fields that the normal view draws. Search reuses its row formatter, icons, colors, previews and table columns. Tree matches use the leaf renderer without ancestor guides. A record renderer receives `(item, width, selected, height, flat)`, with `flat` true for source matches. A custom layout can implement `view:source_results(opts)` to create its own results widget with independent selection and scroll state. Supply `copy(item)` for the clipboard value, or `label(item)` for a plain text label. Use a stable `id` on paged results.
+
+```lua
+view.source_search = {
+  title = "Address history",
+  label = function(item) return item.url end,
+  open = function(item) open_url(item.url) end,
+  run = function(page, query, cursor, done)
+    ui.read_search_json(page, { "python3", history_path, "search" },
+      { stdin = query, timeout = 4 }, done)
+  end,
+}
+```
+
+The JSON reader expects `{items = rows, next_cursor = cursor}` or `{error = message}`. For other data formats, use `page:read_async` and return `done(items, error, next_cursor)` from its completion callback. For a bounded in-memory snapshot, re-read the source and call `done(ui.match_items(items, query, text_of))`. It matches every whitespace-separated word literally, case-insensitively, in any order across the text supplied for each item.
 
 For multiple views, pass a function that returns the active collection. Return `nil` while an editor, form or confirmation owns input.
 
@@ -100,10 +124,6 @@ search = function()
   if not editing then return pages[tabs.index] end
 end,
 ```
-
-**↑/↓** navigate results and **Enter** activates the selection. **←/→** move the cursor in an active filter. The field supports paste, mouse selection, **Ctrl+A**, **Backspace** and undo. **Esc** or **Ctrl+U** clears the filter. The next **Esc** goes back or closes the pane. Refreshing with `:set_items()` retains the current filter. Set `search_text(item)` on the collection to decide which fields match.
-
-For a permanent input with its own submit action, use `ui.search_field(list, { placeholder = "…", select_first = true })` as in the [browser picker](../../plugins/browser/viewer.lua). It connects a standard field to the same collection filter.
 
 ### Adapting a live sidebar
 
@@ -118,26 +138,79 @@ For a permanent input with its own submit action, use `ui.search_field(list, { p
 | Constructor | Options and behavior |
 | --- | --- |
 | `ui.label` | `text` string or function, `style`, `align` left, center or right |
-| `ui.status` | `left` and `right` strings, span arrays or functions. The right side takes priority |
-| `ui.rule()` | Horizontal divider, optional `style` |
+| `ui.status` | `left` and `right` strings, span arrays or functions. For a segmented left side, pass `segments` as a list or a function returning one. The right side takes priority |
+| `ui.rule()` | Horizontal divider with optional `style`. Supply `badge` for styled spans or `segments` for a right-aligned Powerline strip. Either can be a function of available width. |
 | `ui.sparkbars(samples, width, height, ceiling)` | Returns a list of chart rows, top first, with eight vertical levels per cell. Pass a fixed ceiling to compare charts. |
 | `ui.sparkline(samples, width, ceiling)` | Fixed-width text for a row of nonnegative measurements, oldest first. Omit the ceiling to scale to the visible peak. |
 | `ui.progress` | `value` fraction or function, `style`, optional `percent = false` |
+| `ui.progress_spans(width, fraction, style)` | The same progress bar embedded in a table row, tree or selectable document. The bar fills its last cell when the work finishes. |
 | `ui.button` | `label`, `style`, `focus_style`, `on_press(button)`. Enter, Space or click |
 | `ui.checkbox` | `label`, `checked`, `on_change(box, checked)` |
 | `ui.selector` | Inline choices with `items`, `index`, `on_change(selector, item, index)`, `:select(i)` and `:current()` |
 | `ui.field` | Single-line UTF-8 editor with `prefix`, `placeholder`, `value`, `on_change(field, text)`, `on_submit(field, text)`. Ctrl+U clears. `:set(text)` changes the value silently |
 | `ui.text_view` | Scrollable wrapped text. Supply a string, a list of paragraphs, or a function returning either. Each paragraph can be a string or `{text, style}`. Wrapped lines keep the paragraph style. For a custom layout, pass `render(value, width)` to return display rows built with `ui.line`. Also supports `style`, `focus_style`, `line_style(line, index)` and `top` |
-| `ui.rich_text` | Selectable, read-only text. Supply `paragraphs` as a list of strings or lists of spans, e.g. `{ "Message", { { "+3", "success" }, " lines" } }`. Use `:set_content(paragraphs)` to refresh. `word_wrap = true` wraps at spaces. |
+| `ui.field_list` | A field group inside `ui.rich_text` paragraphs. Supply `icon`, `label`, and either `value` (text, a number, a boolean, or styled spans) or `transition = { before = "open", after = "done" }`. Transitions align the old value, arrow and new value in columns. Small panes wrap values below their labels. Optional `gap = true` adds a blank line. Copying omits icons and layout padding. |
+| `ui.detail_document` | Builds selectable paragraphs for an entity from its `title`, `byline`, `fields` and ordered `sections`. Each section accepts a title, fields, paragraphs, or a combination. Empty sections take no space. |
+| `ui.rich_text` | Selectable, read-only text. Supply `paragraphs` as a list of strings or lists of spans, e.g. `{ "Message", { { "+3", "success" }, " lines" } }`. Use `:set_content(paragraphs)` to refresh. Pass `true` as the second argument to retain the viewport and caret position when live text changes. `word_wrap = true` wraps at spaces and `max_width` limits the reading width in terminal cells. |
 | `ui.editor` | Multiline UTF-8 editor with soft wrapping, undo and click positioning. Pass `value`, `on_change(editor, text)` and `word_wrap = true` to wrap at spaces where possible. `:set(text, cursor)` resets undo and takes a byte offset |
 | `ui.document` | Fixed title field, divider and word-wrapped multiline body. Pass `value`, `title_hint`, `placeholder`, `on_change(document, text)` and `on_copy(document, text)`. Use `:set(text)` to open another document |
 | `ui.split_document(text)` | Returns the title, body and first line ending. A single line gives an empty body and no separator. Additional line breaks stay in the body |
 | `ui.list` | Items may be strings or records with `label`, `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
-| `ui.tabs` | Compact tabs above a divider, with `label`, optional `short` and `icon` per item, and `on_change(tabs, item, index)` |
+| `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. Return a group ID from `group_of(item)`. |
+| `ui.tabs` | Compact tabs with per-item `label`, `short` and `icon`, right-aligned `options`, optional `divider_badge` or `divider_segments`, and `on_change(tabs, item, index)` |
 | `ui.records` | List navigation with multiline styled rows from `render(item, width, selected, viewport_height)` |
+| `ui.load_more_row(label, err)` | Renders an inline paging action in a record list or tree. The label defaults to **↓ Load more**. An optional error appears below the action so the user can retry. |
 | `ui.tree` | Nested records with stable IDs, expandable groups and a filter that searches hidden leaves |
 | `ui.table` | List navigation with responsive columns, aligned values, per-cell styles and stable sorting |
 | `ui.file_view` | Expandable file browser with lazy loading, directory navigation, fuzzy filtering and an optional right-aligned `badge(entry)` returning a styled span |
+
+The [Browser picker](../../plugins/browser/viewer.lua) lists Pinned and Recent in the order given by
+`groups`. Items keep their input order within each group. Arrow keys and the mouse wheel move one
+selection across groups, skipping headings and empty messages. Each group keeps its own scroll
+position. Supply `id_of(item)` to preserve selection when refreshing the list.
+
+A filter searches all groups and hides those with no matches. When the pane is too short to fit
+every heading and a row beneath each, it shows the active group. With one line available, it
+shows the selected item.
+
+### Detail panes
+
+Use one `ui.rich_text` reader for the entity's title, attribution, metadata
+and sections. Use `ui.status` for navigation or live context and `ui.tabs`
+when the same entity has multiple views, such as a commit overview and diff.
+
+```lua
+local reader = ui.rich_text{ word_wrap = true }
+reader:set_content(ui.detail_document{
+  title = job.name, byline = repository,
+  fields = { { icon = "◷", label = "Started", value = ui.timestamp(job.started_at) } },
+  sections = { { title = "Steps", fields = steps } },
+}, true)
+```
+
+Field labels use muted text for properties. Set `label_style = "text"` for
+entity names such as steps or files. An optional `icon_style` applies a theme
+role to the icon. Supply the actual name and value so wrapping and copying can
+use the same text. With `columns = 2`, sections form pairs when the reader has
+at least 96 cells. On smaller screens they stack in the original reading order.
+
+Use `ui.select_hint` in the footer and `ui.reader_shortcuts{ title = "…" }` for
+the shared selection, scroll and close bindings. Set the app's `selection_value`
+to the useful default for that entity, such as a job URL or commit SHA.
+
+### Segmented status lines
+
+Group related context on an existing row, such as a Git branch, ref scope, and repository path.
+
+```lua
+ui.status{ icons = icons, segments = {
+  { text = branch, icon = "" },
+  { text = scope },
+  { text = path, icon = "", tail = true },
+} }
+```
+
+The first two segments use the active tab and selection fills. Solid Powerline arrows join their colors. Further segments use thin chevrons. Put the most important label first. Narrow panes drop padding and icons before clipping labels. Set `tail = true` to keep the end of a long path, or `icons = false` for standard Unicode separators. A custom widget can draw the same row with `ui.statusline(width, segments, icons)`.
 
 ### Editing text
 
@@ -154,6 +227,20 @@ Set `selection_value = function(app) ... end` on a viewer to enable **Ctrl+C** a
 Use `bracketed_paste = true` on the app to paste as one undoable edit. Fields turn pasted line breaks and tabs into spaces. The optional `accept(widget, proposed_value)` callback validates the entire result before changing the value. Pass `shortcuts = ui.edit_shortcuts{ ... }` to include the shared F1 section.
 
 `:selected_text()` returns the highlighted string or nil. `:selection()` returns the start and end byte offsets, with the end excluded. The `text_selection` theme role controls highlighting. To override the clipboard helper, supply `on_copy(widget, text)` returning true on success or false and an error message. A failed copy leaves cut text intact.
+
+### Timestamps
+
+Use `local label, next_change = ui.timestamp(value, options)` for event times in
+tables and detail panes. Pass Unix seconds or a UTC string such as
+`2024-02-29T00:30:00.250Z`. An event under 24 hours old reads `just now`,
+`12m ago` or `3h ago`. At exactly 24 hours it switches to a UTC date.
+Future timestamps also use UTC.
+
+Pass `width` for a table cell, `precise = true` to keep fractional seconds in
+a full timestamp, or `now` to supply the comparison time in Unix seconds.
+`next_change` is the next whole Unix second when the label can change. An
+`on_tick` handler can redraw at that time without fetching data. For a
+permanent label, `next_change` is nil.
 
 ### Lists and tables
 
@@ -187,6 +274,10 @@ Set `align` on each column to `"left"` (the default), `"center"` or `"right"`. T
 
 Put important columns first. Narrow panes drop trailing columns. Use `value(item)` instead of `key` for computed values, `tail = true` for paths, and `sortable = false` to skip a column. Click a heading to sort or reverse. Bind `sort_next` and `sort_reverse` to control keys on searchable tables. Ports uses **Ctrl+T** and **Ctrl+B**. The source array stays in its original order.
 
+Set `fit = 24` to size a column to its heading and formatted values on the
+filtered page, up to 24 cells. The table reserves each visible column’s minimum
+width first. Flexible columns share the space left after fitted and fixed columns.
+
 Call `grid:edit_cell(column_index, field)` with a `ui.field` to edit the selected row in place. The table handles caret placement, mouse selection and keyboard editing. The app keeps an existing filter visible while the cell owns input. Keep the rows stable during the edit, handle Enter and Esc in the controller, then call `grid:edit_cell()` to finish. The controller decides when to commit the value. See [Ports](../../plugins/ports/viewer.lua).
 
 ### Tabs, records and trees
@@ -196,6 +287,27 @@ Use `ui.tabs` for every plugin that switches pages. Pass strings or items with `
 Place the strip directly above the view. It includes a divider when allocated two rows. Use `search` on the application to keep the same filter display across tabs.
 
 Left and right switch tabs when focused. To keep keyboard focus on the content, forward `tab`, `backtab` and clicks in the strip to `tabs:handle(action, row, column)` from the app’s `on_key`. See the [Files controller](../../plugins/files/browser.lua).
+
+Pass one-line controls in `options` to place them at the right edge of the tab row. Supply a list, or
+a function of the tab strip that returns the controls for the current tab. An active search field
+occupies the far right, with options immediately to its left.
+
+```lua
+local merged = ui.checkbox{
+  label = "Merged", short = "M", shortcut = "F2", action = "toggle_merged",
+  checked = true, on_change = function(_, checked) set_show_merged(checked) end,
+}
+local tabs = ui.tabs{
+  items = { "Files", "Reviews" },
+  options = function(strip) if strip:current() == "Reviews" then return { merged } end end,
+}
+```
+
+Checkboxes measure their own labels. Other controls can specify a fixed cell `width`.
+As space shrinks, checkboxes drop the shortcut hint, then use their `short` label.
+If the controls and active tab still cannot fit together, the strip shows just the navigation.
+Bind the shortcut to the control’s `action` in the app. When the content has keyboard focus,
+call `tabs:activate_option(action)` from `on_key` to keep the shortcut available at every width.
 
 `ui.records` uses the list API. Return an array of rows from `render`, each an array of spans. The widget draws the selection marker and measures the viewport in rows. Use `whole_records = true` to leave a partial record off the bottom. Keep the rendered height within the viewport height passed to `render`. A click anywhere on a record selects it. Double-click or press Enter to open it.
 
@@ -254,7 +366,7 @@ To show the terminal cursor, return `lines, row, column` from the focused widget
 
 ## Packaging and checks
 
-Run `~/.dotfiles/install.sh --rex-only` on a new machine to link both `lib/ui.lua` and `lib/ui/`. Check with `rex config check`, then run `rex config reload` when the configuration changes. The shared [sidebar launcher](../sidebar.lua) calls `ui.command(viewer_path, args, ctx.server)`. Local viewers receive `rex.args.ui_path`. Remote commands carry the toolkit and viewer source in separate arguments to stay under Linux’s per-argument size limit. The launcher passes the toolkit as a local `ui` variable and restores the viewer’s original `rex.args`. Keep the first line of the example so both work. Add new toolkit modules to the manifest in [ui.lua](../ui.lua).
+Run `~/.dotfiles/install.sh --rex-only` on a new machine to link both `lib/ui.lua` and `lib/ui/`. Check with `rex config check`, then run `rex config reload` when the configuration changes. The shared [sidebar launcher](../sidebar.lua) calls `ui.command(viewer_path, args, ctx.server)`. Local viewers receive `rex.args.ui_path`. Remote commands transmit the toolkit, viewer source and options in chunks of up to 64 KiB, split at UTF-8 character boundaries. The launcher passes the toolkit as a local `ui` variable and restores the viewer’s original `rex.args`. Keep the first line of the example so both work. Add new toolkit modules to the manifest in [ui.lua](../ui.lua).
 
 When **Enter** opens a selected item's contents or details, open the existing viewer in a focused pane directly below the list. Use **Esc** as the sole close shortcut. Keep the parent’s filter, scroll position and selection so closing the child returns to the same item. Enter on a group can still expand or collapse it in place.
 

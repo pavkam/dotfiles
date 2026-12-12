@@ -27,32 +27,52 @@ end
 function ui.status(opts)
   opts.search_header = true
   return single(opts, function(self, w)
-    local left, right = spans(self.left, self), spans(self.right, self)
+    local right = spans(self.right, self)
     local n = math.min(w, ui.measure(right))
     local gap = n > 0 and w > n and 1 or 0
-    return ui.line(w - n - gap, left, self) .. ui.line(gap, {}, self) .. ui.line(n, right, self)
+    local room = w - n - gap
+    local left = self.segments and ui.statusline(room, ui.resolve(self.segments, self), self.icons)
+      or ui.line(room, spans(self.left, self), self)
+    return left .. ui.line(gap, {}, self) .. ui.line(n, right, self)
   end)
 end
 
 function ui.rule(opts)
-  return single(
-    opts or {},
-    function(self, w) return ui.line(w, { string.rep("─", w) }, { style = self.style or "divider" }) end
-  )
+  return single(opts or {}, function(self, w)
+    local style = self.style or "divider"
+    if self.segments then
+      return ui.statusline(w, ui.resolve(self.segments, w) or {}, self.icons, style)
+    end
+    local available = w - 4 -- Two ends, one cell of padding at either end.
+    local badge = available > 0 and ui.resolve(self.badge, available)
+    if not badge or #badge == 0 then return ui.line(w, { string.rep("─", w) }, { style = style }) end
+    local size = math.min(ui.measure(badge), available)
+    return ui.line(w - size - 4, { string.rep("─", w - size - 4) }, { style = style })
+      .. ui.paint(ui.selection.edge, "")
+      .. ui.line(size + 2, badge, { align = "center", background = "selection" })
+      .. ui.paint(ui.selection.edge, "")
+  end)
+end
+
+local function filled_units(width, fraction)
+  if fraction >= 1 then return width end
+  return math.max(0, math.min(width - 1, math.floor(width * fraction + 0.5)))
+end
+
+function ui.progress_spans(width, fraction, style)
+  local filled = filled_units(width, fraction)
+  return { { string.rep("━", filled), style or "success" }, { string.rep("─", width - filled), "divider" } }
 end
 
 function ui.progress(opts)
   return single(opts, function(self, w)
-    local fraction = math.max(0, math.min(1, ui.resolve(self.value, self) or 0))
-    local label = w >= 9 and self.percent ~= false and string.format(" %3d%%", math.floor(100 * fraction + 0.5))
+    local fraction = ui.resolve(self.value, self) or 0
+    local label = w >= 9 and self.percent ~= false and string.format(" %3d%%", filled_units(100, fraction))
       or ""
     local cells = w - #label
-    local done = math.floor(cells * fraction + 0.5)
-    return ui.line(w, {
-      { string.rep("━", done), self.style or "success" },
-      { string.rep("─", cells - done), "muted" },
-      { label, "title" },
-    })
+    local spans = ui.progress_spans(cells, fraction, self.style)
+    spans[#spans + 1] = { label, "title" }
+    return ui.line(w, spans)
   end)
 end
 
@@ -97,11 +117,21 @@ end
 
 function ui.checkbox(opts)
   opts.checked = not not opts.checked
-  return single(opts, function(self, w, focus)
+  local function caption(self, mode)
+    local label = mode == "short" and self.short or self.label
+    return ui.text(ui.resolve(label, self))
+  end
+  local function hint(self)
+    return self.shortcut and (" (" .. self.shortcut .. ")") or ""
+  end
+  local box = single(opts, function(self, w, focus)
     local mark = self.checked and "[✓] " or "[ ] "
+    local label, key = caption(self), hint(self)
+    if 4 + ui.width(label .. key) > w then key = "" end
+    if 4 + ui.width(label) > w then label = caption(self, "short") end
     return ui.line(w, {
       { mark, self.disabled and "muted" or self.checked and "success" or "muted" },
-      { ui.resolve(self.label, self), self.disabled and "muted" or focus and "active" or "text" },
+      { label, self.disabled and "muted" or focus and "active" or "text" }, { key, "muted" },
     })
   end, function(self, key, value)
     if self.disabled or not activate(key, value) then return false end
@@ -109,6 +139,10 @@ function ui.checkbox(opts)
     if self.on_change then self:on_change(self.checked) end
     return true
   end)
+  function box:preferred_width(mode)
+    return 4 + ui.width(caption(self, mode)) + ((not mode or mode == "full") and ui.width(hint(self)) or 0)
+  end
+  return box
 end
 
 function ui.item_label(item)

@@ -95,13 +95,14 @@ local tabs = ui.tabs {
       page.hidden = i ~= index
     end
     notice = ({ "Click a heading to sort", "Select a role to see its style", "Type to filter · Enter to open" })[index]
+    app.on_refresh = index == 3 and files and function() files:refresh() end or nil
+    app.pulse_start = nil
   end,
 }
 pages[2].hidden, pages[3].hidden = true, true
 local views = { grid, themes, files }
 app = ui.app {
   search = function() return views[tabs.index] end,
-  on_refresh = function() if files then files:refresh() end end,
   body = ui.column {
     ui.status { left = { { "REX  ", "focus" }, { "Component gallery", "title" } }, right = { { "Lua", "special" } } },
     tabs,

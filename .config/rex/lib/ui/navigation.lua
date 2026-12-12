@@ -1,22 +1,77 @@
 local ui = ...
 
+-- Reserve room for tab navigation before placing complete one-line controls at the right.
+local function fit_options(tabs, controls, room)
+  local boxes = {}
+  for _, control in ipairs(controls or {}) do
+    if not ui.resolve(control.hidden, control) then
+      assert(control.width or control.preferred_width, "A tab option needs a width or preferred_width method")
+      boxes[#boxes + 1] = { control = control }
+    end
+  end
+  if #boxes == 0 then return boxes, 0 end
+  local navigation, active = 0, 0
+  for i, item in ipairs(tabs.items) do
+    local meta = type(item) == "table" and item or {}
+    local label = meta.short or ui.item_label(item)
+    if i == tabs.index then active = ui.width(label)
+    else label = (tabs.icons ~= false and meta.icon) or label:match(ui.utf8_char) or "" end
+    navigation = navigation + ui.width(label) + 2
+  end
+  local function measure(mode)
+    local size = 1 -- gap between navigation and options
+    for _, box in ipairs(boxes) do
+      local control = box.control
+      box.w = control.width or control:preferred_width(mode)
+      size = size + box.w + 1 -- gap between controls, or the right inset
+    end
+    return size
+  end
+  if navigation + measure("short") > room then navigation = active end
+  for _, mode in ipairs({ "full", "label", "short" }) do
+    local size = measure(mode)
+    if navigation + size <= room then return boxes, size end
+  end
+  return {}, 0
+end
+
 -- Prefer full labels, then short labels, then the active label with adjacent
 -- icons. On tiny screens show only the current page. Hits use cell positions.
 function ui.tabs(opts)
   local tabs = ui.selector(opts)
-  local divider = ui.rule()
+  local divider = ui.rule{ badge = opts.divider_badge, segments = opts.divider_segments, icons = opts.icons }
   tabs.height, tabs.search_header = 2, true
   local handle = tabs.handle
+  function tabs:activate_option(action)
+    if self.disabled or not action then return false end
+    for _, control in ipairs(ui.resolve(self.options, self) or {}) do
+      if control.action == action and control.handle and not control.disabled and not ui.resolve(control.hidden, control) then
+        return control:handle("open")
+      end
+    end
+    return false
+  end
   function tabs:handle(key, y, x)
-    if key == "click" and y ~= 1 then return false end
+    if key == "click" then
+      if self.disabled or y ~= 1 or self.drawn_index ~= self.index then return false end
+      for _, box in ipairs(self.option_boxes or {}) do
+        if x >= box.x and x < box.x + box.w then
+          local control = box.control
+          if control.disabled or ui.resolve(control.hidden, control) or not control.handle then return false end
+          return control:handle(key, 1, x - box.x + 1)
+        end
+      end
+    end
     if key == "tab" then key = "right" elseif key == "backtab" then key = "left" end
-    return handle(self, key, y, x)
+    return handle(self, key, y, x) or self:activate_option(key)
   end
   function tabs:draw(columns, h, _, header_width)
     local available = header_width or columns
     -- Keep the edge cell neutral so the terminal's outer gutter stays unfilled.
-    local inset = available > 1 and 1 or 0
-    local w = available - inset
+    local inset = math.min(1, available)
+    local boxes, reserved = fit_options(self, ui.resolve(self.options, self), available - inset)
+    self.option_boxes, self.drawn_index = boxes, self.index
+    local w = available - inset - reserved
     local names, total, padding = {}, 0, 2
     self.hits = {}
     for mode = 1, 5 do
@@ -36,7 +91,7 @@ function ui.tabs(opts)
     end
     local bar, used = { string.rep(" ", inset) }, 0
     for i, name in ipairs(names) do
-      if total <= w or i == self.index then
+      if w > 0 and (total <= w or i == self.index) then
         local size = math.min(w, ui.width(name) + 2 * padding)
         local active = i == self.index and not self.disabled
         bar[#bar + 1] = ui.line(size, { name }, {
@@ -48,11 +103,24 @@ function ui.tabs(opts)
       end
     end
     bar[#bar + 1] = string.rep(" ", w - used)
+    local x = inset + w + 2
+    for _, box in ipairs(boxes) do
+      box.x = x
+      bar[#bar + 1] = " " .. box.control:draw(box.w, 1, false)[1]
+      x = x + box.w + 1
+    end
+    if #boxes > 0 then bar[#bar + 1] = " " end
     local lines = { table.concat(bar) }
     if (h or self.height) > 1 then lines[2] = divider:draw(columns)[1] end
     return lines
   end
   return tabs
+end
+
+function ui.load_more_row(label, err)
+  local rows = { { { "↓  " .. (label or "Load more"), "accent" } } }
+  if err then rows[2] = { { err, "warning" } } end
+  return rows
 end
 
 -- A record may use several styled rows. Navigation and counters still refer
@@ -104,16 +172,31 @@ end
 
 -- Nested records with stable IDs. Search exposes matching leaves without
 -- changing the expansion state of their parent folders.
+-- Set node.collapsed to fold a branch initially. render_branch supplies its
+-- label spans, and on_expand can load children on demand. With search_branches,
+-- opening a matching branch reveals it in the tree and clears the query.
 function ui.tree(opts)
-  local roots, collapsed = {}, {}
+  local roots, collapsed, parents = {}, {}, {}
   local render, search, open = opts.render, opts.search_text or ui.item_label, opts.on_open
-  opts.search_text = function(node) return node.children and "" or search(node) end
+  local function folded(node)
+    if collapsed[node.id] ~= nil then return collapsed[node.id] end
+    return node.collapsed == true
+  end
+  opts.search_text = function(node)
+    if node.children and not opts.search_branches then return "" end
+    return search(node)
+  end
+  opts.render_leaf = render
   opts.render = function(node, width, selected)
     local guide = ui.fit_tail(node.guide, math.max(0, width - 8))
     if node.children then
-      return { { { guide, "muted" }, { collapsed[node.id] and "▸ " or "▾ ", "accent" },
-        { node.icon and node.icon .. " " or "", "warning" }, { node.label, "title" },
-        { "  " .. #node.children, "muted" } } }
+      local line = opts.render_branch and opts.render_branch(node, selected)
+        or { { node.icon and node.icon .. " " or "", "warning" }, { node.label, "title" },
+          { "  " .. #node.children, "muted" } }
+      table.insert(line, 1, { folded(node) and "▸ " or "▾ ", "accent" })
+      table.insert(line, 1, { guide, "muted" })
+      node.disclosure_x = ui.width(guide) + 3
+      return { line }
     end
     local rows = render(node, width - ui.width(guide), selected)
     local continuation = ui.fit_tail(node.rails, ui.width(guide))
@@ -124,16 +207,18 @@ function ui.tree(opts)
   end
   local view = ui.records(opts)
   function view:set_roots(nodes)
-    roots = nodes
+    roots, parents = nodes, {}
     local items = {}
     local function visit(children, parent, rails)
       for i, node in ipairs(children) do
         local last = i == #children
+        if node.children and collapsed[node.id] == nil then collapsed[node.id] = folded(node) end
         node.parent_id = parent
+        parents[node.id] = parent
         node.guide = parent and self.query == "" and (rails .. (last and "└─ " or "├─ ")) or ""
         node.rails = parent and (rails .. (last and "   " or "│  ")) or ""
         items[#items + 1] = node
-        if node.children and (not collapsed[node.id] or self.query ~= "") then
+        if node.children and (not folded(node) or self.query ~= "") then
           visit(node.children, node.id, node.rails)
         end
       end
@@ -147,19 +232,37 @@ function ui.tree(opts)
   end
   function view:on_open(node)
     if node.children then
-      collapsed[node.id] = not collapsed[node.id]
+      if self.query ~= "" and opts.search_branches then
+        local id = node.id
+        while id do
+          collapsed[id] = false
+          id = parents[id]
+        end
+        self.query = ""
+      else collapsed[node.id] = not folded(node) end
       self:set_roots(roots)
+      self:select_id(node.id)
+      if not folded(node) and opts.on_expand then opts.on_expand(self, node) end
     elseif open then open(self, node) end
+  end
+  function view:is_expanded(node) return not folded(node) end
+  local row_click = opts.on_row_click
+  function view:on_row_click(node, y, x)
+    if node.children and x == node.disclosure_x then
+      self:on_open(node)
+      return true
+    end
+    if row_click then return row_click(self, node, y, x) end
   end
   local handle = view.handle
   function view:handle(key, y, x, click)
     local node = self:current()
     if node and self.query == "" and key == "left" then
-      if node.children and not collapsed[node.id] then self:on_open(node)
+      if node.children and not folded(node) then self:on_open(node)
       elseif node.parent_id then self:select_id(node.parent_id) end
       return true
     elseif node and node.children and key == "right" then
-      if collapsed[node.id] then self:on_open(node)
+      if folded(node) then self:on_open(node)
       elseif #node.children > 0 then self:select(self.index + 1) end
       return true
     end

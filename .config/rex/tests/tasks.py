@@ -41,23 +41,50 @@ class TrackerTests(unittest.TestCase):
     def state(self, item):
         return self.api("get", id=item)["effective_status"]
 
+    def test_source_search_reaches_unloaded_and_scoped_records(self):
+        elsewhere = self.create("lane", "Other", self.project)
+        self.task("Only elsewhere", elsewhere, description="needle")
+        for i in range(5):
+            self.task(f"Unrelated {i}")
+        wanted = self.task("Deep work", description="Needle in the description")
+        comment = self.api("create", kind="comment", parent=wanted, description="Needle in a comment")["id"]
+        result = self.api("search", tab="work", id=self.lane, query="NEEDLE", limit=2)
+        self.assertEqual([row["id"] for row in result["items"]], [wanted])
+        self.api("watch", id=wanted)
+        hit = self.api("search", tab="tree", query="deep work")["items"][0]
+        self.assertTrue(hit["watching"])
+        self.assertEqual(hit["recent_comments"][0]["body"], "Needle in a comment")
+        args = dict(tab="tree", query="needle", limit=1)
+        ids = []
+        while True:
+            result = self.api("search", **args)
+            ids.extend(row["id"] for row in result["items"])
+            if "next_cursor" not in result:
+                break
+            args["cursor"] = result["next_cursor"]
+        self.assertEqual(ids[-2:], [wanted, comment])
+        self.assertEqual(len(ids), 3)
+
     def test_timeline_attributes_handoffs_and_contributions_at_the_time_they_happened(self):
+        self.tracker.pane_name = "Index build"
         task = self.task("Build index", status="todo")
         self.api("claim", project=self.project)
         self.api("update", id=task, status="todo")
         self.tracker.block, self.tracker.agent = "block:remote@worker", "Planner"
+        self.tracker.pane_name = "Worker pane"
         self.api("claim", project=self.project)
         note = self.api("create", kind="comment", parent=task, description="Patch ready\nfor review")["id"]
         self.api("attach", id=task, location="index.patch", title="Index patch")
         self.tracker.block, self.tracker.agent = "block:review", "Reviewer"
+        self.tracker.pane_name = "Review queue"
         self.api("update", id=task, title="Rebuild index")
         self.api("update", id=task, status="done")
         rows = self.api("timeline", id=task)["items"]
         self.assertTrue(all(r["subject_id"] == task and r["action"] != "state" for r in rows))
-        self.assertEqual(rows[0]["task_owner"], {"agent": "Planner", "block_id": "block:remote@worker"})
+        self.assertEqual(rows[0]["task_owner"], {"agent": "Planner", "block_id": "block:remote@worker", "pane_name": "Worker pane"})
         self.assertEqual(rows[0]["subject_title"], "Rebuild index")
         handoff = next(r for r in rows if r["category"] == "handoff")
-        self.assertEqual(handoff["previous_owner"], {"agent": "Planner", "block_id": "block:planning"})
+        self.assertEqual(handoff["previous_owner"], {"agent": "Planner", "block_id": "block:planning", "pane_name": "Index build"})
         self.assertEqual(handoff["block_id"], "block:remote@worker")
         comment = next(r for r in rows if r["item"] == note)
         self.assertEqual((comment["subject_title"], comment["detail"]), ("Build index", "Patch ready for review"))
@@ -74,6 +101,22 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in scoped["items"]], [artifact["id"], comment["id"], handoff["id"]])
         with self.assertRaisesRegex(ValueError, "agent event"):
             self.api("timeline", actor_event=99999)
+
+    def test_pane_rename_preserves_claim_and_historical_name(self):
+        self.tracker.pane_name = "Parser"
+        task = self.task("Fix", status="in progress")
+        prior = self.api("event", id=self.api("get", id=task)["version"])
+        self.assertEqual(prior["pane_name"], "Parser")
+        self.tracker.pane_name = "Release checks"
+        item = self.api("update", id=task, title="Fixed")
+        self.assertEqual((item["owner_pane_name"], item["pane_name"]), ("Parser", "Release checks"))
+        self.assertEqual(self.api("event", id=prior["id"])["pane_name"], "Parser")
+        self.api("create", kind="comment", parent=task, description="Ready")
+        self.assertEqual(self.api("screen", id=task, tab="details")["item"]["recent_comments"][0]["pane_name"],
+                         "Release checks")
+        self.assertEqual(self.api("attach", id=task, location="patch")["pane_name"], "Release checks")
+        self.assertEqual(self.api("coordinate", id=self.project)["coordinator"]["pane_name"], "Release checks")
+        self.assertEqual(self.api("update", id=task, status="todo")["owner_pane_name"], "")
 
     def test_timeline_coordination_dependency_and_archive(self):
         a, b = self.task("Implement"), self.task("Verify")
@@ -227,6 +270,32 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(visible(folded=str(self.project)), [self.project, second])
         self.api("delete", id=self.project)
         self.assertEqual(visible(cursor=build), [second])
+
+    def test_progress_names_current_blockers_and_preserves_the_claim(self):
+        upstream = self.create("project", "Upstream")
+        lane = self.create("lane", "Build", upstream)
+        build = self.task("Build upstream", lane, status="todo")
+        design = self.task("Approve mockups", status="todo")
+        work = self.task("Publish", status="in progress")
+        self.api("depend", id=self.project, requires=upstream)
+        self.api("depend", id=work, requires=design)
+
+        def page():
+            return self.api("screen", tab="tree", cursor=design, limit=1)
+
+        current = page()
+        row = current["items"][0]
+        self.assertEqual((row["id"], row["owner_agent"]), (work, "Planner"))
+        self.assertEqual(row["blocker"], dict(id=design, kind="task", title="Approve mockups", count=2))
+        self.assertEqual(current["context"][0]["blocker"]["id"], upstream)
+        self.api("update", id=design, status="done")
+        self.assertEqual(page()["items"][0]["blocker"], dict(id=upstream, kind="project", title="Upstream", count=1))
+        self.api("update", id=build, status="done")
+        active = page()["items"][0]
+        self.assertEqual(active["effective_status"], "in progress")
+        self.assertNotIn("blocker", active)
+        self.api("update", id=work, status="blocked")
+        self.assertNotIn("blocker", page()["items"][0])
 
     def test_preview_updates_on_comments_and_history(self):
         task = self.task("Run", status="todo")

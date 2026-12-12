@@ -30,8 +30,8 @@ function M.setup(opts)
   rex.action{
     name = "open_files",
     title = "Toggle Files",
-    description = "Browse files and Git history, worktrees and branches",
-    keywords = "open close browse directory file tree explorer git log history worktrees branches",
+    description = "Browse files, Git history and hosted repository activity",
+    keywords = "open close browse directory file tree explorer git log history worktrees branches github gitlab issues reviews jobs",
     run = function(ctx)
       local source, blocks = sidebar.source(ctx, "Focus a pane in a tab to toggle Files")
       local existing = pane.find(source, blocks)
@@ -45,10 +45,20 @@ function M.setup(opts)
       if directory.status ~= "ok" then
         error("Cannot read the terminal's directory (" .. directory.status .. ")", 0)
       end
-      return pane.open(ctx, source, {
+      local args = {
         source_block = source.block_id,
         icons = opts.icons ~= false,
-      }, { cwd = directory.path })
+      }
+      -- Remote viewers run on the checkout's host, which can lack the client-side plugin files.
+      if ctx.server then
+        args.hosted_bundle = {}
+        for key, name in pairs({ lua = "hosted.lua", py = "hosted.py", find = "find.py" }) do
+          local file = assert(io.open(opts.browser:gsub("browser%.lua$", name), "r"))
+          args.hosted_bundle[key] = file:read("*a")
+          file:close()
+        end
+      end
+      return pane.open(ctx, source, args, { cwd = directory.path })
     end,
   }
 

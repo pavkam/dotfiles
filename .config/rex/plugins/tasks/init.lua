@@ -24,7 +24,8 @@ function tasks.setup(opts)
       return pane.close(ctx, source, existing)
     end
     return pane.open(ctx, source, { store = store, board = board, source_block = source.block_id,
-      source_label = source.label or "terminal" }, { focus = not keep_open })
+      source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
+      { focus = not keep_open })
   end
 
   rex.action{
@@ -44,6 +45,7 @@ function tasks.setup(opts)
     args = { hosts = "string", title = "string", description = "string?", agent = "string?", open = "boolean?" },
     run = function(ctx, args)
       local source = sidebar.source(ctx, "Target the coordinating agent's pane")
+      args.pane_name = opts.ui.pane_name(rex, source)
       -- The GUI server can have a different PATH from a terminal.
       local inventory, problem = rex.call("hosts.list", {})
       if not inventory then error(problem, 0) end
@@ -95,15 +97,17 @@ function tasks.setup(opts)
       title = "string?", description = "string?", status = "string?", color = "string?", icon = "string?",
       requires = "integer?", superseded_by = "integer?", project = "integer?", lane = "integer?",
       limit = "integer?", cursor = "integer?", version = "integer?", agent = "string?",
-      tab = "string?", since = "integer?", since_watch = "integer?", folded = "string?", actor_event = "integer?",
-      location = "string?", artifact = "integer?", timeout = "integer?",
+      query = "string?", tab = "string?", live = "boolean?", since = "integer?", since_watch = "integer?", folded = "string?", actor_event = "integer?",
+      due = "string?", delay = "integer?", location = "string?", artifact = "integer?", timeout = "integer?",
       priority = "integer?", repo = "string?", path = "string?", revision = "integer?",
     },
     run = function(ctx, args)
       local source = sidebar.source(ctx, "Target the calling agent's Rex block")
       local actor = args.agent or source.label or "agent"
       args.agent = nil
-      local timeout = args.op == "wait" and 8 + math.max(0, math.min(args.timeout or 15, 60)) or 8
+      args.pane_name = opts.ui.pane_name(rex, source)
+      local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0
+      local timeout = 8 + math.max(0, math.min(wait, 60))
       if args.board and args.board ~= "local" then timeout = timeout + 8 end
       local result, err = rex.exec({ "python3", store, source.block_id, actor },
         { stdin = assert(rex.json.encode(args)), timeout = timeout })

@@ -5,6 +5,7 @@ local glyph = {
   map = "",
   tcp = "󰈀",
   udp = "󰖩",
+  process = "",
 }
 
 local function clean(value)
@@ -116,12 +117,10 @@ local function scan_mappings(app)
   for _, forward in ipairs(data.forwards or {}) do
     local listen, connect = clean(forward.listen), clean(forward.connect)
     local remote = forward.direction == "remote"
-    local state = clean(forward.state)
     rows[#rows + 1] = {
-      id = forward.block_id, state = state, listen = listen, connect = connect, remote = remote,
+      id = forward.block_id, state = clean(forward.state), listen = listen, connect = connect, remote = remote,
       target = remote and listen or connect, port = port_of(remote and connect or listen),
-      detail = table.concat({ remote and "Host → client" or "Client → host", listen .. " → " .. connect,
-        state, (forward.connections or 0) .. " connections", clean(forward.client_label) }, "  ·  "):gsub("  ·  $", ""),
+      connections = forward.connections or 0, client = clean(forward.client_label),
     }
   end
   return rows
@@ -151,9 +150,17 @@ local function combine(listeners, mappings)
     if mapping then
       row.mapping, row.mapped = mapping, mapping.port
       row.id = "forward:" .. mapping.id
-      row.detail = mapping.detail .. (row.detail and "  ·  " .. row.detail or "")
-      row.search = row.search .. " " .. mapping.detail
+      row.segments = {
+        { text = mapping.remote and "Host → client" or "Client → host", icon = glyph.map },
+        { text = mapping.listen .. " → " .. mapping.connect },
+        { text = mapping.state, style = mapping.state == "active" and "success" or "warning" },
+        { text = mapping.connections .. (mapping.connections == 1 and " connection" or " connections") },
+        { text = mapping.client },
+      }
+      for _, segment in ipairs(row.segments) do row.search = row.search .. " " .. segment.text end
     end
+    row.segments = row.segments or {}
+    if row.detail then row.segments[#row.segments + 1] = { text = row.detail, icon = glyph.process } end
     rows[#rows + 1] = row
   end
   for _, mapping in ipairs(mappings) do
@@ -239,7 +246,7 @@ local grid = ui.table {
     style = function(_, _, selected) return not selected and "bright" or nil end,
   } },
   row_bold = function(row) return row.mapping ~= nil end,
-  wheel_select = true,
+  wheel_select = true, center_empty = true,
   search_text = function(row) return row.search end,
 }
 local port_field = ui.field {
@@ -385,7 +392,7 @@ local function submit(app)
   app:refresh("mapping")
 end
 
-local detail = ui.status {}
+local detail = ui.status{ icons = icons }
 local grid_body = ui.column{ grid, detail }
 local compact_body = ui.column{ port_field, detail }
 local app = ui.app {
@@ -398,6 +405,30 @@ local app = ui.app {
   end,
   search = function() if not form or not form.remove then return grid end end,
   shortcuts = ui.edit_shortcuts(shortcuts), on_refresh = refresh, fit_message = ui.fit_head,
+}
+
+grid.source_search = {
+  title = "Listeners and mappings",
+  label = function(row) return row.protocol .. "  " .. row.address .. "  " .. row.name end,
+  copy = function(row) return row.address end,
+  run = function(_, query, _, done)
+    local live, err = scan_listeners(app)
+    if not live then return done(nil, err) end
+    local forwards, failure = scan_mappings(app)
+    if not forwards then return done(nil, failure) end
+    return done(ui.match_items(combine(live, forwards), query, grid.search_text))
+  end,
+  open = function(row, page)
+    refresh(app, "manual")
+    if problem then page.edit_notice = problem return end
+    grid:filter("")
+    if not grid:select_id(row.id) then
+      page.edit_notice = "Port is no longer available"
+      return
+    end
+    page:end_source()
+    start_form(false)
+  end,
 }
 
 function app:on_tick(now)
@@ -414,7 +445,7 @@ function app:on_tick(now)
 end
 
 function app:before_frame(w, h)
-  local row = grid:current()
+  local row = self:current_item(grid)
   -- The mapped column needs 18 cells alongside protocol and address. Keep
   -- the same edit field and caret when a resize takes that column off screen.
   local compact = form and not form.remove and w < 18
@@ -425,7 +456,7 @@ function app:before_frame(w, h)
   address.width = w >= 42 and math.min(42, math.floor(w / 3), w - 32) or nil
   grid.empty = problem and "View unavailable" or "No listening ports"
   self.counter = grid:counter()
-  self.message = nil
+  self.message, detail.left, detail.segments = nil, nil, nil
   if form then
     self.hints = { form.remove and { "↵", "Unmap", "danger" } or { "↵", "Save", "success" },
       { "Esc", "Cancel", "special" } }
@@ -445,13 +476,14 @@ function app:before_frame(w, h)
       end
     end
     self.hints[#self.hints + 1] = ui.close_hint
-    detail.left = info and { info } or row and { { row.detail, "muted" } } or nil
+    if info then detail.left = { info }
+    elseif row then detail.segments = row.segments end
     if info and h < 7 then self.message = info[1] end
   end
 end
 
 function app:on_layout(_, height)
-  detail.hidden = height < (self.body == compact_body and 2 or 3) or not detail.left
+  detail.hidden = height < (self.body == compact_body and 2 or 3) or not (detail.left or detail.segments)
 end
 
 function app:on_key(key)

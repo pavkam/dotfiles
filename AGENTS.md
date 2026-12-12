@@ -8,6 +8,7 @@
 - Keep the package list tied to tools the setup uses. For local package cleanup, check installed dependents and actual usage before removing software.
 - Keep startup files lightweight. Put interactive shell behavior in `.zshrc` and keep `.zshenv` focused on environment setup needed by scripts as well as interactive shells.
 - Keep README examples and screenshots aligned with the current setup. Review screenshots for private data and remove outdated images when the setup changes.
+- Build Rex viewers from the [shared UI toolkit](.config/rex/lib/ui/README.md). Keep data and actions in the plugin and reusable layout, styling, selection and hit testing in the component. Check a narrow and a wide pane, mouse and keyboard selection, and copied text when changing a reader.
 
 ## Finish an install on a machine
 

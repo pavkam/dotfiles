@@ -1,56 +1,124 @@
 # Agent Tasks
 
 Press **Ctrl+Space**, then **T**, or choose **Toggle Agent Tasks** from the Rex
-palette. The **Progress** tab shows the expanded tree, with lanes under each project
-and tasks under each lane. The bars beneath projects count completed lanes. The bars beneath
-lanes count closed tasks. Task icons show workflow status.
+palette. **Progress** labels each row as a project, lane or task. Expand a project
+to see its lanes and a lane to see its tasks. Project bars count completed lanes.
+Lane bars count closed tasks. Wider panes show each record’s ID beside its kind.
 
-**Timeline** follows agent contributions, newest first, grouped by UTC day.
-Open it on the board for all projects, or inside a project, lane or task to
-follow that work. Each entry names the agent, what they did, and the record
-title at the time. Parallel tracks in wide panes connect successive claimants.
-A review or completion by another agent also identifies who claimed the work.
-Comments, shared artifacts, file scopes, prerequisites and coordinator changes
-provide the handoff context. Direct Codex messages stay in their threads.
+Active tasks show their workflow stage and claim owner below the title. A task
+waiting on prerequisites names the first blocker and counts any others. Open its
+**Prerequisites** tab for the full list, including inherited project dependencies.
+**Manually blocked** identifies a task an agent explicitly paused.
 
-Use **Ctrl+G** on an entry to follow that agent’s Rex block across pages.
-Press it again to show everyone. **Enter** opens the original audit event;
-**Ctrl+Enter** opens the work item. **Ctrl+N / Ctrl+P** page back and forward
-through time. History includes automatic status and progress rollups.
+The badge at the right end of the tab divider shows where the pane runs and
+where the board lives. Native event, artifact and file-scope readers show the
+same badge above their text.
+For a shared board, follow the **SSH** arrow from the laptop to the server.
+The server name is the SSH destination. The board alias appears in parentheses
+when it differs and space permits. Narrow panes give the destination hostname
+priority over the origin, alias and icons. A local board pairs **Local board**
+with its hostname in the adjacent segment.
 
-**Ready** lists tasks that can be claimed now, highest priority first. **Inbox**
-lists unread changes to projects, lanes and tasks watched by the originating
-Rex block. **Ctrl+W** toggles a watch on the selected tree row or open record.
-In Inbox, **Enter** opens the change, **Ctrl+Enter** opens the affected record
-and **Ctrl+K** confirms marking updates through the selection as read.
+Look for the laptop beside an agent working on this machine, the server for
+the board host, or a desktop for another worker. **Owner** identifies the
+agent who claimed a task. **Updated by** identifies the last editor when
+there is no claim. **Lead** identifies the project coordinator when supplied
+by the board. These labels describe recorded activity, not online presence.
+History and Notifications include a **Host** column when space permits.
 
-Use **↑ / ↓** to select a row. The bottom of the pane shows its description,
-recent comments and recent changes. **← / →** fold or expand a branch and move
+Click a tab or press **Tab** or **Shift+Tab** to switch while a read is in
+progress. The highlight moves immediately and the shared footer divider sweeps
+while the selected tab loads. Refreshing the same tab keeps its rows available.
+Use **Ctrl+R** to retry a failed read.
+
+**Timeline** draws each contribution as a card on its agent’s row. Read left to
+right in event order. The UTC time above a card shows when it happened. Each card
+names the action and the work item. Arrows connect successive contributions to
+the same work item. An arrow across rows shows where another agent contributed. Select a card to highlight
+that item’s path and read the full details below.
+
+**Drag** to pan in both directions, or use **Shift+arrows**. The wheel and the
+**Older / Newer** controls move through time. Panning keeps the inspector on the
+selected event and loads older contributions as you reach them. Click **Locate**
+or press **Ctrl+L** to bring the selected card back into view.
+
+**← / →** selects the preceding or following event. **↑ / ↓** selects the nearest
+event on the adjacent agent’s row. **Enter** or a double-click opens the original
+audit event. **Ctrl+Enter** opens its work item. **Ctrl+G** follows the selected
+agent and pressing it again shows everyone. Timeline is available on the board
+and on project, lane and task records. History includes automatic status and
+progress changes.
+
+**Ready** lists tasks available to claim, highest priority first.
+
+**Notifications** shows unread activity for the Rex pane that opened the board,
+oldest first. Each row names the change, the work item and the agent who made it.
+Selecting a row shows why it reached this pane. Watching a project includes its
+lanes, tasks and comments. A delivery reminder also reaches each pane that
+contributed to the project. **Ctrl+W** toggles a watch on the selected Progress
+row or open record.
+
+**Enter** opens the notification and its delivery reason. **Ctrl+Enter** opens
+the work item. Opening a notification keeps it unread. **Ctrl+K** asks whether
+to mark it and all earlier notifications as read for this pane, including
+filtered-out rows. Other panes keep their own read position.
+
+Use **↑ / ↓** to select a row. The preview shows the record’s status, description,
+recent comments and history in the same property list as the detail readers.
+Projects and lanes also show their completed count. **← / →** fold or expand a branch and move
 between parents and children. Clicking a disclosure arrow also folds the branch.
+The current outline and preview stay visible while the board reads the branch.
+Click the Progress preview or Timeline caption, or use **F6**, to move the
+text cursor into it. Press **F6** again to navigate the tree or graph.
 **Enter** opens the full record in a focused pane below the selection. Details
 shows the description, status or progress,
 contributor block IDs and recent activity. Wide panes show comments beside history.
 In smaller panes the sections stack and scroll together. Click a tab or press **Tab** to see
 related items, comments, prerequisites or history below the record title.
 Opening a related record creates a child pane of its own. **Esc** closes the detail
-pane. The parent keeps its selection, page, and filter. **Ctrl+O** comments on the selection.
+pane. The parent keeps its selection, scroll position, and filter. **Ctrl+O** comments on the selection.
 
-History shows the item, change, UTC time and agent in a sortable table.
-Click a heading to sort the current page, or use **Ctrl+T** to cycle columns
-and **Ctrl+B** to reverse the order. **Enter** opens the full timestamp,
-contributor block and field changes in a pane below History. Task records have
+History shows the item, change, time and agent in a sortable table.
+Events under 24 hours old show their age in History, Notifications, record details and
+the Timeline caption. At 24 hours they switch to a UTC date. The event pane includes
+the full UTC timestamp for those events.
+Item icons distinguish projects, lanes, tasks and comments. The change icon shows
+the action or, for status updates, the resulting status.
+Item, Change and When fit their contents. Agent gets the remaining width, with
+Host aligned to the right edge.
+Click a heading to sort the loaded rows, or use **Ctrl+T** to cycle columns
+and **Ctrl+B** to reverse the order. **Enter** opens the event in a pane below
+History. A comment shows its message, author, time and parent. An edited
+comment also shows its earlier text. Changed fields align the old values,
+arrows and new values in three columns. **Pane** shows the name recorded at
+the time of the event. For older entries without a name, **Current pane** shows
+the live local pane name when available. Otherwise **Rex block** shows the ID.
+Task records have
 **File scopes** and **Conflicts** tabs for planned paths and the work holding them.
 **Artifacts** lists deliverables on a project, lane or task. Opening an artifact
-shows its reference, author, block and notes.
+shows its reference, author, pane and notes.
 
-Type to filter the current page. **Esc** clears an active filter first.
-**Ctrl+P / Ctrl+N** change pages. Continuation pages show the parent project
-and lane above their children. The open view refreshes every two seconds.
+Drag or hold **Shift** with the arrows to select text in previews and detail
+panes. **Ctrl+A** selects the document. **Ctrl+C** copies the selection and
+**Ctrl+V** pastes it into the work pane. Copied text keeps its original line
+breaks across soft wraps and columns. With nothing highlighted, copying a
+comment gives its message, an artifact its location, and a file scope its path.
+
+Use the arrows, Page Down, or the mouse wheel to browse. Taller panes load enough
+rows to fill the view. Moving toward the end brings in the next batch and keeps
+earlier rows available above. A counter such as `18/25+` means more rows are
+available. Type to filter. The view continues looking for matches as you browse.
+**Esc** clears an active filter first. Each open pane listens for board changes independently, including over SSH.
+When a worker claims a task, the active tab refreshes and its divider briefly shows the claim,
+worker and task title. An open history entry keeps its original text while showing new activity
+on that record. Scrolling, tab changes and text selection take priority over the background read.
 
 ## Plan and claim work
 
-Run from the agent's Rex pane. The action records the full target block ID
-and its label on writes. Supply `agent=...` for a more descriptive name.
+Run from the agent's Rex pane. Each contribution records the full block ID and the pane name at the time of the action.
+A named Rex pane uses its label. A default shell pane uses its terminal title when available.
+Claims keep the name used when the work was taken. Later edits and comments keep their own snapshots.
+An explicit `agent` remains a separate role. Older history retains its original agent and block ID.
 When using a detached runner, explicitly target the verified agent pane.
 
 ```sh
@@ -93,6 +161,8 @@ acknowledgements belong to the caller's block.
 | `watch`, `unwatch` | Item `id` for a project, lane or task. A new watch defaults to future changes. With `watch`, pass an optional `since` event ID (zero for full replay). Retrying preserves the original starting point. |
 | `watches`, `inbox` | Optional paging. Lists this block’s subscriptions or unread matching events, oldest first. Overlapping subscriptions deliver each event once. |
 | `wait` | Same result as `inbox`, plus `timed_out`. Waits for matching unread changes up to `timeout` seconds (0–60, default 15). |
+| `remind` | Project `project`, reminder text in `description`, and either `delay` in seconds or an ISO 8601 `due` time with timezone. Returns the reminder ID and Unix deadline. |
+| `reminders`, `cancel_reminder` | List by `project` with optional paging. Each row includes its status, notification recipient count and confirmed Codex queue count. Cancel a scheduled reminder by its reminder `id`. |
 | `ack` | `cursor` is the last processed inbox event ID. Marks matching events through that ID as read for this block. Retrying is safe. |
 | `attach` | Item `id`, `location`, optional `title`, `kind`, `description`, `version`. The same item and location identify an artifact. Identical writes keep its ID, author and version. Changed metadata records an attributed edit. |
 | `artifacts`, `detach` | List with `id` and optional paging. Detach with the owning item’s `id`, the `artifact` ID and optional item `version`. The audit history retains the reference. |
@@ -100,9 +170,10 @@ acknowledgements belong to the caller's block.
 | `dependencies` | `id`, optional `limit`, `cursor`. Lists direct and inherited prerequisites with their satisfaction and current state. |
 | `history` | Optional `id`, `limit`, `cursor`. Project and lane histories include their descendants. A task history includes its comments. Omit the ID for all changes. |
 | `timeline` | Optional scope `id`, `limit`, `cursor` and `actor_event`. Pass an event ID in `actor_event` to follow its originating block across pages. Entries include the subject, actor, summary, excerpt and source event ID. |
-| `event` | History entry `id`. Returns that change, its timestamp, agent and originating block. |
-| `revision` | Returns the most recent committed event ID. |
-| `screen` | Optional item `id`, `tab`, `limit`, `cursor`. Root tabs are `tree`, `history`, `timeline`, `inbox`, and `ready`. Record tabs include `details`, `work`, `comments`, `dependencies`, `history`, `timeline`, `artifacts`, `scopes`, and `conflicts` where applicable. Timeline accepts the same `actor_event` filter as the API. The root `tree` tab returns rows in outline order plus ancestor `context` on continuation pages. Pass `folded` as comma-separated branch IDs to hide their descendants. On the same view, pass the last `revision` as `since` and any `watch_revision` as `since_watch` to detect both public and private changes. |
+| `event` | History entry `id`. Returns that change, its timestamp, agent and originating block. Pass `live=true` to include the board revision from the same snapshot. |
+| `revision` | Returns the latest committed event ID. Pass `since` and an optional record `id` for the most recent contribution in scope since that revision. |
+| `search` | Pass `query` and the active `tab`, with its `id` or timeline `actor_event` when applicable. Results use the same cursor and scope as the tab. Board-wide record search on `tree` includes folded work and comments and pages by item ID. In the viewer, press **/** and type. The active tab updates after a short pause. **Enter** opens the selected match and **Esc** restores the original list. |
+| `screen` | Optional item `id`, `tab`, `limit`, `cursor`. Root tabs are `tree`, `history`, `timeline`, `inbox`, and `ready`. Record tabs include `details`, `work`, `comments`, `dependencies`, `history`, `timeline`, `artifacts`, `scopes`, and `conflicts` where applicable. Timeline accepts the same `actor_event` filter as the API. The root `tree` tab returns rows in outline order plus ancestor `context` on continuation pages. Pass `folded` as comma-separated branch IDs to hide their descendants. On the same view, pass the last `revision` as `since` and any `watch_revision` as `since_watch` to detect both public and private changes. With `screen` or `revision`, use `since` and `timeout=0..60` to wait for a commit. |
 | `delete` | Project `id`, optional `version`. Archives the project and its descendants, and releases dependencies on the deleted work. History remains readable by ID. |
 
 Use the returned `next_cursor` verbatim as the next request’s `cursor`. Work and prerequisites are oldest first. Comments
@@ -149,6 +220,20 @@ For a longer wait, allow enough time on the calling CLI, for example
 `rex --timeout 30s do -b "$REX_BLOCK" task_tracker op=wait timeout=15 --json`.
 Process events in order, then acknowledge the last processed ID. The coordinator
 can contact the event’s originating block for an immediate decision.
+
+**Delivery reminders.** To ask for a handoff in 30 minutes, run this from your pane:
+
+```sh
+rex do -b "$REX_BLOCK" task_tracker op=remind project=42 delay=1800 'description=Please post your delivery update and link the artifact.'
+```
+
+Use the real project ID and add `board=<alias>` for a shared board. The authority runs
+one Rex timer while reminders are pending, independently of open viewers. When due,
+every Rex block that has contributed to the project by then receives one durable notification.
+The reminder also goes to each reachable registered Codex thread, including SSH contacts.
+A closed pane or unreachable return route leaves the reminder in Notifications. Project deletion
+cancels pending reminders. After an authority restart, the next Tasks request resumes overdue work.
+Deadlines and cancellation appear in project History.
 
 **Deliverables.** Attach a reference to an accessible file, patch, commit, report
 or URL. Include the repository, host or worktree in the description when needed.
@@ -268,7 +353,7 @@ A nonempty lane completes when all its tasks are done, cancelled or superseded.
 A nonempty project completes when every lane is complete and its project
 prerequisites are satisfied. Adding or reopening work updates the totals.
 Claims, state transitions, comments, edits and deletion retain the timestamp,
-actor, Rex block and field changes in the same transaction.
+actor, pane name, Rex block ID and field changes in the same transaction.
 
 Python 3.9+ stores the board on the Rex host at
 `${XDG_STATE_HOME:-~/.local/state}/rex/tasks.sqlite3`. The database stays

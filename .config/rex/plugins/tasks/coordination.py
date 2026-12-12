@@ -1,6 +1,8 @@
 """Scoped change feeds, optional project coordination and attributed artifact references."""
 import time
 
+from timeline import excerpt, title_at
+
 from task_values import event_record, fail, number
 
 PAGING = {"limit", "cursor"}
@@ -51,9 +53,10 @@ def set_watch(t, item, enabled, since=None):
 # IDs are unique across item kinds. A comment carries its parent, lane and
 # project, so the same predicate covers direct changes and descendant changes.
 ELIGIBLE = """
-    FROM events e WHERE e.id > ? AND EXISTS (
+    FROM events e WHERE e.id > ? AND (EXISTS (
         SELECT 1 FROM watches w WHERE w.block_id=? AND w.starts_after<e.id
-        AND w.item IN (e.item,e.parent,e.lane,e.project))"""
+        AND w.item IN (e.item,e.parent,e.lane,e.project)) OR EXISTS (
+        SELECT 1 FROM reminder_deliveries d WHERE d.event=e.id AND d.block_id=?))"""
 
 
 def inbox(t, args):
@@ -61,12 +64,51 @@ def inbox(t, args):
         fail("An inbox needs an originating Rex block")
     acknowledged, _ = watch_state(t)
     first = t.db.execute("SELECT min(starts_after) FROM watches WHERE block_id=?", (t.block,)).fetchone()[0]
-    # A newly installed watch should seek directly to its starting position.
-    # With no watches there is no history to scan, even on a busy host.
-    floor = max(acknowledged, first) if first is not None else 2**63 - 1
-    page = t.page("SELECT e.* " + ELIGIBLE, [floor, t.block], "e.id", args)
+    if first is None:
+        page = t.page("""SELECT e.* FROM reminder_deliveries d JOIN events e ON e.id=d.event
+            WHERE d.block_id=? AND d.event>?""", [t.block, acknowledged], "d.event", args)
+    else:
+        # Seek straight to the first watch or unread direct delivery.
+        delivery = t.db.execute("""SELECT min(event) FROM reminder_deliveries
+            WHERE block_id=? AND event>?""", (t.block, acknowledged)).fetchone()[0]
+        floor = max(acknowledged, first)
+        if delivery is not None:
+            floor = min(floor, delivery - 1)
+        page = t.page("SELECT e.* " + ELIGIBLE, [floor, t.block, t.block], "e.id", args)
     page["items"] = [event_record(row) for row in page["items"]]
     page["acknowledged"] = acknowledged
+    return page
+
+
+def notification_page(t, args):
+    page = inbox(t, args)
+    events = page["items"]
+    if not events:
+        return page
+    # Resolve only the records on this page. The most specific qualifying
+    # subscription explains each event once, even when several watches match.
+    keys = ("item", "parent", "lane", "project")
+    ids = sorted({e[k] for e in events for k in keys if e[k] is not None})
+    marks = ",".join("?" for _ in ids)
+    records = {r["id"]: r for r in t.db.execute(f"""
+        SELECT i.id,i.kind,i.title,w.starts_after FROM items i
+        LEFT JOIN watches w ON w.item=i.id AND w.block_id=?
+        WHERE i.id IN ({marks})""", [t.block, *ids])}
+    event_ids = [e["id"] for e in events]
+    marks = ",".join("?" for _ in event_ids)
+    delivered = {r[0] for r in t.db.execute(f"""SELECT event FROM reminder_deliveries
+        WHERE block_id=? AND event IN ({marks})""", [t.block, *event_ids])}
+    for e in events:
+        subject = records[e["parent"] if e["kind"] == "comment" else e["item"]]
+        notice = {"subject": {"id": subject["id"], "kind": subject["kind"],
+                              "title": title_at(t.db, subject["id"], e["id"])},
+                  "direct": e["id"] in delivered}
+        for key in keys:
+            watch = records.get(e[key])
+            if watch and watch["starts_after"] is not None and watch["starts_after"] < e["id"]:
+                notice["watch"] = {"id": watch["id"], "kind": watch["kind"], "title": excerpt(watch["title"])}
+                break
+        e["notification"] = notice
     return page
 
 
@@ -75,10 +117,32 @@ def acknowledge(t, args):
     current, _ = watch_state(t)
     if cursor <= current:
         return {"acknowledged": current}
-    if not t.db.execute("SELECT 1 " + ELIGIBLE + " AND e.id=?", (current, t.block, cursor)).fetchone():
+    if not t.db.execute("SELECT 1 " + ELIGIBLE + " AND e.id=?", (current, t.block, t.block, cursor)).fetchone():
         fail("Acknowledge a matching inbox event ID")
     t.db.execute("UPDATE watchers SET acknowledged=?,revision=revision+1 WHERE block_id=?", (cursor, t.block))
     return {"acknowledged": cursor}
+
+
+def wait_for_revision(t, args, include_watches):
+    timeout = args["timeout"]
+    if type(timeout) is not int or not 0 <= timeout <= 60:
+        fail("timeout must be 0 through 60 seconds")
+    since = args.get("since")
+    if since is None or timeout == 0:
+        return
+    deadline = time.monotonic() + timeout
+    last_version = None
+    while True:
+        version = t.db.execute("PRAGMA data_version").fetchone()[0]
+        if last_version != version:
+            revision = t.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+            if revision != since or (include_watches and watch_state(t)[1] != args.get("since_watch", 0)):
+                return
+            last_version = version
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.15, remaining))
 
 
 def wait_for_inbox(t, args):
@@ -105,7 +169,7 @@ def wait_for_inbox(t, args):
 
 
 def coordinator(t, project):
-    row = t.db.execute("SELECT block_id,agent FROM coordinators WHERE project=?", (project,)).fetchone()
+    row = t.db.execute("SELECT block_id,agent,pane_name FROM coordinators WHERE project=?", (project,)).fetchone()
     return dict(row) if row else None
 
 
@@ -120,18 +184,18 @@ def assign_coordinator(t, args, enabled):
     current = coordinator(t, project["id"])
     if current and current["block_id"] != t.block and "version" not in args:
         fail(f"Coordinated by {current['agent']} ({current['block_id']}). Pass the current project version to take over")
-    new = {"agent": t.agent, "block_id": t.block} if enabled else None
+    new = {"agent": t.agent, "block_id": t.block, "pane_name": t.pane_name} if enabled else None
     if enabled:
         set_watch(t, project["id"], True)
     if current != new:
         if enabled:
-            t.db.execute("""INSERT INTO coordinators(project,block_id,agent) VALUES(?,?,?)
-                ON CONFLICT(project) DO UPDATE SET block_id=excluded.block_id,agent=excluded.agent""",
-                         (project["id"], t.block, t.agent))
+            t.db.execute("""INSERT INTO coordinators(project,block_id,agent,pane_name) VALUES(?,?,?,?)
+                ON CONFLICT(project) DO UPDATE SET block_id=excluded.block_id,agent=excluded.agent,
+                pane_name=excluded.pane_name""", (project["id"], t.block, t.agent, t.pane_name))
         else:
             t.db.execute("DELETE FROM coordinators WHERE project=?", (project["id"],))
         changes = {"coordinator_" + key: [(current or {}).get(key), (new or {}).get(key)]
-                   for key in ("agent", "block_id")}
+                   for key in ("agent", "block_id", "pane_name") if (current or {}).get(key) or (new or {}).get(key)}
         t.log(project, "coordinator", changes)
     return {"project": project["id"], "coordinator": new}
 
@@ -176,7 +240,8 @@ def artifact(t, op, args):
         if not row:
             fail("No matching artifact on this item")
         if not row["removed"]:
-            t.db.execute("UPDATE artifacts SET removed=1,agent=?,block_id=? WHERE id=?", (t.agent, t.block, aid))
+            t.db.execute("UPDATE artifacts SET removed=1,agent=?,block_id=?,pane_name=? WHERE id=?",
+                         (t.agent, t.block, t.pane_name, aid))
             t.log(item, "detached", {"artifact": [aid, None], "location": [row["location"], None]})
         return {"id": aid, "item": item["id"], "removed": True}
     location = text_field(args.get("location"), "location")
@@ -185,10 +250,10 @@ def artifact(t, op, args):
               for k, default in (("title", location), ("kind", "link"), ("description", ""))}
     if old and not old["removed"] and all(old[k] == v for k, v in values.items()):
         return dict(old)
-    t.db.execute("""INSERT INTO artifacts(item,location,kind,title,description,agent,block_id)
-        VALUES(?,?,?,?,?,?,?) ON CONFLICT(item,location) DO UPDATE SET kind=excluded.kind,title=excluded.title,
-        description=excluded.description,agent=excluded.agent,block_id=excluded.block_id,removed=0""",
-                 (item["id"], location, values["kind"], values["title"], values["description"], t.agent, t.block))
+    t.db.execute("""INSERT INTO artifacts(item,location,kind,title,description,agent,block_id,pane_name)
+        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(item,location) DO UPDATE SET kind=excluded.kind,title=excluded.title,
+        description=excluded.description,agent=excluded.agent,block_id=excluded.block_id,pane_name=excluded.pane_name,removed=0""",
+                 (item["id"], location, values["kind"], values["title"], values["description"], t.agent, t.block, t.pane_name))
     row = dict(t.db.execute("SELECT * FROM artifacts WHERE item=? AND location=?", (item["id"], location)).fetchone())
     fresh = not old or old["removed"]
     changes = {k: [None if fresh else old[k], row[k]] for k in (*values, "location") if fresh or old[k] != row[k]}

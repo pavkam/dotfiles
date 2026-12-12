@@ -104,12 +104,14 @@ def inspect_host(title):
         return {"instance": rex_json("whoami")["instance_id"], "projects": find_project(db, title)}
 
 
-def start_project(title, description, hosts, block, origin, agent):
+def start_project(title, description, hosts, block, origin, agent, pane_name=""):
     if not BLOCK.fullmatch(block):
         fail("Expected the coordinator's full Rex block ID")
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         tracker = Tracker(db, f"{block}@{alias(origin)}", clean(agent, "agent"))
+        # The setup helper also runs against older installed stores on remote hosts.
+        tracker.pane_name = clean(pane_name, "pane_name")
         existing = find_project(db, title)
         if len(existing) > 1:
             fail("Several projects have this title. Choose a unique title")

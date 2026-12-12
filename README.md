@@ -80,11 +80,12 @@ If you only remember one more key, make it **F1**. It lists the shortcuts for wh
 The sidebars share the same habits:
 
 - **Type** to filter, including on Tasks pages and in the **F1** help. Your query appears at the top right. **↑/↓** move through matches, **←/→** edit the query and **Enter** opens the selection.
+- **/** searches the source behind the list. It starts with your current filter and updates a quarter of a second after you pause typing. Use **↑/↓** and **Enter** to open a result, **Load more** for the next page, and **Esc** to restore your filter and selection. Tasks searches the board behind the current tab. Ports, Processes, Notes and the browser picker search listeners and mappings, processes, saved notes and address history.
 - **Click** a row to select it, or **double-click** to open it. Second lines and previews count too. The browser picker opens an address on a single click.
 - **Esc** clears the filter. Press it again to close the help or the pane and go back to where you were. New panes take focus when they open. **Ctrl+U** also clears the filter.
 - **Ctrl+C** copies the highlighted text or the selected item.
 - **Ctrl+V** copies it and pastes it into the terminal you came from, then moves you there. You still press **Enter** yourself.
-- **Ctrl+R** refreshes Files, Processes, Ports, Notes and the browser picker. A short sweep at the left of the footer divider shows it working.
+- **Ctrl+R** refreshes the current tab. A short sweep at the left of the footer divider shows it working.
 
 The details for each one are tucked away below.
 
@@ -95,15 +96,22 @@ In a Git working tree, Files adds **Git Log**, **Worktrees** and **Branches** ac
 
 **Ctrl+Enter** makes the selected directory the root. **Ctrl+G** goes back to the source terminal's directory. **Ctrl+Y** copies a commit ID, path or branch name.
 
-- **Files** marks changed entries and their parent folders.
-- **Git Log** shows a commit graph.
+- **Files** marks changed entries and their parent folders. Press **/** to find paths recursively under the current directory.
+- **Git Log** shows a commit graph. Use **/** to search commit messages on the active ref or across all refs.
   - **Enter** opens a commit in a pane below. **Overview** has the message, changed files and line counts. Click **Diff** or press **Tab** for the patch.
   - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. With nothing highlighted, **Ctrl+C** copies the commit ID. Each tab remembers its selection and scroll position.
   - **Ctrl+L** in the graph loads 100 more commits.
 - **Worktrees** shows each folder, branch and commit on one line.
   - A check marks the checkout open in Files. Worktrees at the same commit show **HEAD**. Others show a short commit ID.
-  - **Enter** opens the worktree in a pane with its own **Files**, **Git Log** and **Branches** tabs. **Ctrl+L** opens its Git Log at the selected commit.
+  - **Enter** opens Files rooted at the selected worktree. **Ctrl+L** opens its Rex Git Log at the selected commit.
 - **Branches** groups local and remote branches by name. **←/→** fold and expand groups. **Enter** opens a branch's history in a pane below.
+- **GitHub** or **GitLab** appears when the checkout has a matching remote and the host has `gh` or `glab`. Files uses the CLI’s existing sign-in. For a self-hosted service, set `GH_HOST` or `GITLAB_HOST` to the remote’s hostname.
+  - Expand a group for pull or merge requests, open issues, or CI runs. Each group starts with 30 entries. Choose **↓ Load more** to append a page, or **Ctrl+R** to return to the newest entries. Expand a run for its jobs, with failed jobs first.
+  - Click **Merged** or **Closed** at the right of the tab row, or use **F2** and **F3**, to toggle those review states. Open and draft reviews stay visible. Review searches and **Load more** skip pages containing only hidden states.
+  - Type to filter loaded entries. **/** searches reviews, issues and CI runs together from anywhere in the tree. Find a run by name, branch, SHA, run number or status. Try `passed build` to match words across fields. Search also includes jobs from runs you’ve expanded.
+  - **Enter** toggles a branch or opens an issue, review or job below. **Ctrl+O** opens its web page. Drag or use **Shift+arrows** to select detail text, then **Ctrl+C** to copy. GitHub jobs show each step and its result, stacked in narrow panes.
+
+Git Log marks commits with matching reviews, CI results, and open issues referenced by number in the subject. Branches and Worktrees also show open reviews for their tracked source branch. **Ctrl+O** on a marked row opens its related activity. **Commit Overview** looks up reviews and CI for that exact commit, including older history. It also resolves the first eight local issue references in the commit message, including closed issues.
 
 </details>
 
@@ -115,7 +123,7 @@ This follows the foreground process and its children. Each one takes two lines: 
 The chart holds up to 24 recent CPU samples. Full height is 100%, though the number beside it can go higher.
 
 - **←/→** or a click on the arrow folds and expands the tree.
-- **Enter**, or **Space** with an empty filter, opens live details below: the wrapped command, working directory, CPU time, memory, owner, terminal, parent and children. Scroll with **↑/↓** or **PgUp/PgDn**.
+- **Enter**, or **Space** with an empty filter, opens live details below: the wrapped command, working directory, CPU time, memory, owner, terminal, parent and children. Scroll with **PgUp/PgDn** or use **Shift+arrows** or the mouse to select text. The sample stays steady while text is selected. **Ctrl+C** copies that selection or, with nothing highlighted, the PID.
 - **Ctrl+X** asks the selected child process to stop (TERM). **Ctrl+K** forces it (KILL). Both work in the tree and the details pane, and wait for **y** to confirm or **n** to cancel.
 
 It uses `ps`, plus `lsof` for executable paths and working directories, and can fall back to `/proc` on Linux. Common sensitive options are masked, but other arguments may still be visible, so take care when sharing your screen.
@@ -150,7 +158,7 @@ To add one, press **Alt+Space** and search for **Add Note**:
 
 Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel.
 
-The list shows up to two lines of each note. A calendar marks when it was created and a pencil when it was last edited. If space is tight or both happened on the same day, you see the latest date. Open the note for local dates and times. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
+Notes shows up to two lines of body text under each title. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show a UTC date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same UTC day. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
 
 **Enter** or a double-click opens the editor below the list, which keeps its filter and selection and updates when you save. The first line is the title.
 
@@ -210,7 +218,7 @@ You can also ask an agent: "Use rex-browser to open localhost:3000 and check the
 
 The [browser plugin](.config/rex/plugins/browser/init.lua) uses Python 3 and Terminal Browser. It remembers your pins and the 50 most recent addresses opened through the picker or `rex do browser_url url=example.org`, shared across local Rex tabs. Pages you reach by browsing aren't added. It keeps paths, strips queries and fragments, and rejects addresses with embedded credentials. History lives in `${XDG_STATE_HOME:-~/.local/state}/rex/browser.sqlite3`.
 
-The shared [rex-browser skill](.agents/skills/rex-browser/SKILL.md) tells agents where to put the pane and how to target it. Terminal Browser has its own `terminal-browser` skill for driving a page. After adding an agent, run `terminal-browser setup` to refresh it and start a fresh agent session.
+The shared [rex-browser skill](.agents/skills/rex-browser/SKILL.md) tells agents where to put the pane and how to target it. The installer automatically sets up Terminal Browser’s bundled `terminal-browser` skill for driving a page. After adding an agent, run `terminal-browser setup` to refresh it and start a fresh agent session.
 
 To open your app beside the current pane from a Rex shell, then list its browser key and tab ID:
 
@@ -223,14 +231,14 @@ terminal-browser ls
 
 ## Neovim
 
-Run `nvim` for a plugin-free setup with familiar keys: Shift selects, Tab indents and Ctrl+S saves. Left and Right cross line breaks. In Normal mode, Up and Down follow wrapped rows, and a numeric prefix moves by whole lines. Page Up and Page Down move a windowful and center the cursor.
+Run `nvim` for a plugin-free setup with familiar keys: Shift selects, Tab indents and Ctrl+S saves. Left and Right cross line breaks. In Normal and Visual modes, Up and Down (also `k` and `j`) follow wrapped rows. A numeric prefix moves by whole buffer lines. Page Up and Page Down move a windowful and center the cursor.
 
 <details>
 <summary><strong>All the keys</strong></summary>
 
 | Keys | Action |
 | --- | --- |
-| Shift + arrows, Home, End, Page Up or Page Down | Start or extend a Visual selection. A plain arrow ends it. |
+| Shift + arrows, Home, End, Page Up or Page Down | Start or extend a Visual selection. Plain Up and Down keep selecting. Plain Left or Right ends the selection. |
 | `\` / Alt+A | Select the word under the cursor / select the entire buffer from Normal mode. |
 | Tab / Shift+Tab | Indent / dedent. A highlighted range stays selected. |
 | J / K in Visual mode | Move the selected lines down / up. |
@@ -239,7 +247,11 @@ Run `nvim` for a plugin-free setup with familiar keys: Shift selects, Tab indent
 | F12 | Switch between Insert and Normal mode. |
 | Ctrl+S / Alt+S | Save. Ctrl+S also saves from Insert mode. |
 | Ctrl+Z / Ctrl+Y in Normal mode | Undo / redo. |
-| Alt+Left / Alt+Right in Normal mode | Go back / forward in the jump list. |
+| Ctrl+G | Enter a line number to jump there and center it. |
+| `gg` / `G` | Go to the start / end of the file. Use a count before `gg` to go to a specific line. |
+| `n` / `N` | Jump to the next / previous search match, including after a backward search. |
+| Arrows during `:` completion | Up and Down cycle through matches. Left and Right return to editing the current match. |
+| Alt+Left / Alt+Right or Alt+[ / Alt+] in Normal mode | Go back / forward in the jump list. |
 
 </details>
 

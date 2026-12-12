@@ -34,14 +34,22 @@ class TransportTests(unittest.TestCase):
         ssh.write_text('#!/bin/sh\nexport XDG_STATE_HOME="$AUTHORITY"\nexec "$PYTHON" "$STORE" --stdio\n')
         ssh.chmod(0o700)
 
-    def cli(self, request, remote=True, check=True):
+    def cli(self, request, remote=True, check=True, viewer=False):
         env = self.env if remote else dict(self.env, XDG_STATE_HOME=self.env["AUTHORITY"])
-        result = subprocess.run([sys.executable, str(PLUGIN / "store.py"), BLOCK, "Worker"],
+        result = subprocess.run([sys.executable, str(PLUGIN / "store.py"), BLOCK, "Worker", *(["--viewer"] if viewer else [])],
                                 input=json.dumps(request), capture_output=True, text=True, env=env)
         if check:
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
         return result
+
+    def test_viewer_route_uses_resolved_hosts(self):
+        request = {"op": "screen", "tab": "tree", "board": "team"}
+        self.assertEqual(self.cli(request, viewer=True)["route"], {"origin": "worker", "host": "hub"})
+        self.assertNotIn("route", self.cli(request))
+        local = self.cli({"op": "screen", "tab": "tree"}, viewer=True)["route"]
+        self.assertTrue(local["origin"])
+        self.assertNotIn("host", local)
 
     def test_shared_state_contacts_and_independent_inboxes(self):
         def worker(op, **request):
@@ -53,7 +61,8 @@ class TransportTests(unittest.TestCase):
         self.cli({"op": "watch", "id": p}, False)
         t = worker("create", kind="task", parent=lane, title="quotes ' and $ stay literal", status="todo")["id"]
         self.assertEqual(worker("get", id=t)["block_id"], BLOCK + "@worker")
-        self.assertEqual(worker("claim", project=p)["task"]["owner_block"], BLOCK + "@worker")
+        claimed = worker("claim", project=p, pane_name="⠴ Worker title")["task"]
+        self.assertEqual((claimed["owner_block"], claimed["owner_pane_name"]), (BLOCK + "@worker", "Worker title"))
         self.assertFalse(self.cli({"op": "claim", "project": p}, False)["claimed"])
         updated = self.cli({"op": "update", "id": t, "status": "done"}, False)
         self.assertEqual(updated["block_id"], BLOCK)
@@ -62,6 +71,7 @@ class TransportTests(unittest.TestCase):
         completed = next(e for e in contributions if e["category"] == "finish")
         self.assertEqual(completed["block_id"], BLOCK + "@hub")
         self.assertEqual(completed["task_owner"]["block_id"], BLOCK + "@worker")
+        self.assertEqual(completed["task_owner"]["pane_name"], "Worker title")
         from_hub = worker("screen", id=t, tab="timeline", actor_event=completed["id"])
         self.assertEqual({e["block_id"] for e in from_hub["items"]}, {BLOCK + "@hub"})
         self.assertEqual(worker("screen", id=t, tab="details")["item"]["owner_block"], BLOCK + "@worker")

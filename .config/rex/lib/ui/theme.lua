@@ -66,6 +66,10 @@ function ui.style(spec)
   return ui.theme[spec]
 end
 
+local status_backgrounds = { "tab_background", "selection" }
+local status_inks = { "tab_text", "selected" }
+local status_fills = {}
+
 function ui.set_theme(overrides)
   local theme = {}
   for key, spec in pairs(defaults) do theme[key] = ui.style(spec) end
@@ -73,7 +77,12 @@ function ui.set_theme(overrides)
     theme[key] = ui.style(spec)
   end
   ui.theme = theme
-  ui.selection = { background = theme.selection, marker = theme.focus, text = theme.selected }
+  for i, role in ipairs(status_backgrounds) do
+    local spec = (overrides or {})[role] or defaults[role]
+    status_fills[i] = type(spec) == "table" and spec.bg or nil
+  end
+  ui.selection = { background = theme.selection, marker = theme.focus, text = theme.selected,
+    edge = status_fills[2] and color(status_fills[2]) or theme.muted }
   ui.table_heading_style = theme.heading
 end
 ui.set_theme()
@@ -96,6 +105,61 @@ function ui.measure(spans)
     n = n + ui.width(text)
   end
   return n
+end
+
+-- The solid join takes its ink from the preceding fill and its background
+-- from the following fill. Later fields use a thin chevron on the terminal.
+function ui.statusline(columns, segments, icons, divider)
+  local fields, remaining = {}, columns
+  for _, segment in ipairs(segments) do
+    local label = ui.text(segment.text)
+    if label ~= "" then
+      local join = #fields > 0 and 1 or 0
+      local room = remaining - join
+      local size = ui.width(label)
+      if room <= 0 or (join > 0 and room < math.min(6, size)) then break end
+      local fit = segment.tail and ui.fit_tail or ui.fit_head
+      label = fit(label, room)
+      fields[#fields + 1] = { label = label, icon = segment.icon, style = segment.style }
+      remaining = room - ui.width(label)
+      if size > room then break end
+    end
+  end
+  local cap = status_fills[#fields] and remaining > 0
+  if cap then remaining = remaining - 1 end
+  local left_cap = divider and #fields > 0 and remaining > 0
+  if left_cap then remaining = remaining - 1 end
+  for _, field in ipairs(fields) do
+    local icon = icons ~= false and ui.text(field.icon) or ""
+    if icon ~= "" and remaining >= ui.width(icon) + 1 then
+      field.label = icon .. " " .. field.label
+      remaining = remaining - ui.width(icon) - 1
+    end
+  end
+  local out = {}
+  for i, field in ipairs(fields) do
+    local fill = status_fills[i]
+    if remaining >= 2 then
+      field.label = " " .. field.label .. " "
+      remaining = remaining - 2
+    end
+    local ink = ui.style(status_inks[i] or field.style)
+    if status_backgrounds[i] then ink = ink .. ";" .. ui.theme[status_backgrounds[i]] end
+    out[#out + 1] = ui.paint(ink, field.label)
+    if i < #fields or cap then
+      local join = icons == false and "›" or fill and "" or ""
+      local edge = fill and ui.style{ fg = fill } or ui.theme.muted
+      if i < #fields and status_backgrounds[i + 1] then edge = edge .. ";" .. ui.theme[status_backgrounds[i + 1]] end
+      out[#out + 1] = ui.paint(edge, join)
+    end
+  end
+  if divider then
+    local rule = ui.line(remaining, { string.rep("─", remaining) }, { style = divider })
+    local tip = left_cap and ui.paint(status_fills[1] and color(status_fills[1]) or ui.theme.muted,
+      icons == false and "‹" or "") or ""
+    return rule .. tip .. table.concat(out)
+  end
+  return table.concat(out) .. string.rep(" ", math.max(0, remaining))
 end
 
 function ui.align_offset(align, spare)

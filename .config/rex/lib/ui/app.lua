@@ -125,7 +125,8 @@ local function layout(node, boxes, x, y, w, h)
   end
 end
 
-local app = {}
+local reader = {}
+local app = ui.widget({}, reader)
 local function draw_body(self, frame, w, h, top, header_width)
   local boxes, positions = {}, {}
   local cursor_row, cursor_col
@@ -142,7 +143,18 @@ local function draw_body(self, frame, w, h, top, header_width)
   if not found then self.focus = self.focus_order[1] end
   for _, box in ipairs(boxes) do
     local focused = box.node == self.focus
-    local lines, row, col = box.node:draw(box.w, box.h, focused, box.y == 1 and header_width or nil)
+    local node, source = box.node, self.source
+    local available = box.y == 1 and header_width or nil
+    local lines, row, col
+    if source and source.display and node == source.view then
+      local inset = node.draw_header and 1 or 0
+      lines = source.results:draw(box.w, math.max(0, box.h - inset), focused)
+      if inset == 1 then table.insert(lines, 1, node:draw_header(available or box.w)) end
+    elseif source and node == source.provider.input then
+      lines = { ui.line(available or box.w, { { source.provider.title, "title" } }) }
+    else
+      lines, row, col = node:draw(box.w, box.h, focused, available)
+    end
     if focused and row and col then
       cursor_row, cursor_col = box.y + row - 1, box.x + col - 1
     end
@@ -162,7 +174,11 @@ function app:push(page)
   return page
 end
 
-function app:pop() return table.remove(self.pages) end
+function app:pop()
+  local page = table.remove(self.pages)
+  if page then page:end_source() page:cancel_read() end
+  return page
+end
 
 -- Rex exposes a high-resolution elapsed clock. Finish the current pass after
 -- short reads, and keep sweeping if the refresh spans more than one pass.
@@ -173,9 +189,13 @@ function app:pulse()
 end
 
 function app:animate(frame, now)
-  if not self.pulse_start then return false end
+  local busy = self.refreshing or self.loading or (self.source and self.source.pending_read) or ui.resolve(self.busy, self)
+  if not self.pulse_start then
+    if not busy then return false end
+    self.pulse_start = now
+  end
   local phase = (now - self.pulse_start) / sweep_seconds
-  if phase >= 1 and not self.refreshing then self.pulse_start = nil end
+  if phase >= 1 and not busy then self.pulse_start = nil end
   local row = self.divider_row
   if not row or self.help_top then return false end
   local line = ui.divider(self.width, self.pulse_start and phase % 1)
@@ -211,8 +231,79 @@ function app:exec(argv, options)
   end
 end
 
+-- One replaceable read per page. A new selection must never wait for a
+-- previous request or accept its late reply. Keep writes on the normal path.
+function reader:cancel_read()
+  local read = self.pending_read
+  self.pending_read, self.loading = nil, nil
+  if read and read.job:running() then read.job:kill() end
+end
+
+function reader:read_async(argv, options, done, foreground)
+  self:cancel_read()
+  local exec = (self.host or rex).exec
+  local function complete(result, err)
+    local changed = done(result, err)
+    if changed and not foreground then self:pulse() end
+    return changed
+  end
+  if foreground then self:pulse() end
+  if type(exec) ~= "table" or not exec.start then return complete(exec(argv, options)) end
+  local job, err = exec.start(argv, options)
+  if not job then return complete(nil, err) end
+  self.pending_read, self.loading = { job = job, done = complete }, foreground or nil
+  return not not foreground
+end
+
+function reader:poll_read()
+  local read = self.pending_read
+  if not read then return false end
+  if read.job:running() then return false end
+  local visible = self.loading ~= nil
+  self.pending_read, self.loading = nil, nil
+  return read.done(read.job:wait()) or visible
+end
+
+-- A blank content area for a page's first read. The divider owns the animation.
+function ui.loader()
+  return ui.label{ text = "" }
+end
+
+function app:end_source()
+  local source = self.source
+  if source then
+    self.source, self.search_drag = nil, nil
+    source:cancel_read()
+  end
+end
+
+function app:poll_source(now)
+  local source = self.source
+  if not source then return false end
+  if source.due and now >= source.due then
+    source:load(false)
+    return true
+  end
+  return source:poll_read()
+end
+
+function app:current_item(view)
+  if self.source and self.source.view == view and self.source.display then
+    return self.source:current()
+  end
+  return view:current()
+end
+
+function app:selected_value()
+  if self.source and not self.help_top and self.source.field.value:find("%S") then
+    return self.source:selection_value()
+  end
+  if self.selection_value then return self:selection_value() end
+end
+
 function app:search_box()
   if self.help_top then return self.guide_field end
+  if self.source then return self.source.field, self.source.view end
   local view = ui.resolve(self.search, self)
   if view and not view.cell_editor then return ui.search_field(view), view end
 end
@@ -230,20 +321,30 @@ function app:frame(w, h)
   local message = self.edit_notice or ui.resolve(self.message, self)
   local hints = ui.resolve(self.hints, self)
   local field, view = self:search_box()
-  if field then
+  local source = self.source
+  if source then
+    if source.display or source.due or source.pending_read then counter = source:counter() end
+    message = self.edit_notice or (source.message and (source.message .. " · Ctrl+R to retry"))
+    hints = { { "/", source.provider.title, "info" } }
+    if source.ready and source.results:current() then
+      hints[#hints + 1] = ui.move_hint
+      hints[#hints + 1] = { "↵", source:current() and "Open" or "Load more", "success" }
+    end
+    hints[#hints + 1] = { "Esc", "End search", "muted" }
+  elseif field then
     local empty = view.current and not view:current()
-    hints = ui.search_hints(hints or {}, field.value ~= "", empty)
+    hints = ui.search_hints(hints or {}, field.value ~= "", empty, view.source_search or self.source_search)
   end
-  if self.selection_value and not message then
+  if (self.selection_value or source) and not message then
     local focus = field or self.focus
     local selected = focus and type(focus.selection) == "function" and focus:selection()
-    local value = selected or self:selection_value()
+    local value = selected or self:selected_value()
     if value and value ~= "" then hints = ui.selection_hints(hints or {}, w) end
   end
   -- Keep a filtered row in place while its cell owns the keyboard and caret.
   local editing = self.focus and self.focus.cell_editor
   if editing then field = self.focus.search_field end
-  local searching = field and field.value ~= ""
+  local searching = field and (field.value ~= "" or source)
   local footer = {}
   if h > 1 and (hints or message or counter ~= "") then
     footer = ui.footer(w, {
@@ -254,7 +355,7 @@ function app:frame(w, h)
   local divider = #footer > 0 and h - #footer >= 3
   local height = h - #footer - (divider and 1 or 0)
   local header = self.body.axis == "height" and self.body[1] or self.body
-  local inline = searching and header.search_header
+  local inline = searching and (header.search_header or source and header == source.provider.input)
   local separate = searching and not inline and height > 1
   if separate then height = height - 1 end
   if self.on_layout then self:on_layout(w, height) end
@@ -267,10 +368,10 @@ function app:frame(w, h)
     local sy, sx = ui.draw_search(self, field, frame, w)
     if not editing then row, col = sy, sx end
   end
-  if self.counter == true then counter = self.body:counter() end
+  if self.counter == true and not source then counter = self.body:counter() end
   ui.place_footer(frame, h, w, footer, counter, divider)
   self.divider_row = divider and h - #footer or nil
-  if self.pulse_start then self:animate(frame, os.clock()) end
+  self:animate(frame, os.clock())
   return frame, row, col
 end
 
@@ -294,6 +395,12 @@ function ui.item_click(owner, key)
   end
 end
 
+local function box_at(boxes, y, x)
+  for _, box in ipairs(boxes) do
+    if y >= box.y and y < box.y + box.h and x >= box.x and x < box.x + box.w then return box end
+  end
+end
+
 function app:handle(key, y, x)
   local click = ui.item_click(self, key)
   local page = self.pages[#self.pages]
@@ -305,7 +412,24 @@ function app:handle(key, y, x)
     end
     return changed
   end
-  local field = self:search_box()
+  local field, view = self:search_box()
+  if not self.help_top then
+    if key == "quit" and self.source then
+      self:end_source()
+      self.edit_notice = nil
+      return true
+    end
+    if key == "text" and y == "/" and not self.source then
+      local provider = ui.resolve(view and view.source_search or self.source_search, self)
+      if provider then
+        self.source = ui.widget({ host = self.host, pulse = function() self:pulse() end }, reader)
+        ui.start_source(self, self.source, provider.view or view, provider, field and field.value or provider.initial_query)
+        self.edit_notice = nil
+        return true
+      end
+    end
+  end
+  if self.source and (key == "idle" or not key) then return false end
   if key == "click" then self.search_drag = nil end
   if field and self.search_x and ((key == "click" and y == 1 and x >= self.search_x)
     or (key == "drag" and self.search_drag == field)) then
@@ -329,7 +453,7 @@ function app:handle(key, y, x)
     return false
   end
   if key and key ~= "idle" then self.grab, self.edit_notice = nil, nil end
-  if ui.search_input(field, key, y, x) then return true end
+  if ui.search_input(field, key, y, x, self.source and not self.help_top) then return true end
   local focus = field or self.focus
   if (key == "copy" or key == "cut") and focus and type(focus.selection) == "function"
     and focus:selection() then
@@ -343,11 +467,55 @@ function app:handle(key, y, x)
   end
   if key == "help" and self.shortcuts then
     self.help_top = 1
-    self.guide_shortcuts = field and ui.search_shortcuts(self.shortcuts) or self.shortcuts
+    self.guide_shortcuts = field and not self.source and ui.search_shortcuts(self.shortcuts) or self.shortcuts
+    if (view and view.source_search) or self.source_search then
+      self.guide_shortcuts = ui.source_shortcuts(self.guide_shortcuts, self.source)
+    end
     if self.selection_value then self.guide_shortcuts = ui.selection_shortcuts(self.guide_shortcuts) end
     self.guide_field = ui.field {
       on_change = function() self.help_top = 1 end,
     }
+    return true
+  end
+  local source = self.source
+  if source then
+    if key == "refresh" then
+      if source.retry_more and source.cursor then
+        source:load(true)
+      else
+        source:schedule()
+        if source.due then source:load(false) end
+      end
+      return true
+    end
+    if key == "tab" or key == "backtab" then
+      self:end_source()
+    elseif key ~= "copy" and key ~= "paste_work" and key ~= "close" then
+      local mouse = key == "click" or key == "wheel_up" or key == "wheel_down"
+      if mouse then
+        local box = box_at(self.boxes, y, x)
+        if box then
+          local node, row, col = box.node, y - box.y + 1, x - box.x + 1
+          if node.activate_option then return node:handle(key, row, col) end
+          if node == source.view and source.display then
+            if node.draw_header then row = row - 1 end
+            return row > 0 and source.ready and source.results:handle(key, row, col, click)
+          end
+        end
+      else
+        for _, box in ipairs(self.boxes) do
+          if box.node.activate_option and box.node:activate_option(key) then return true end
+        end
+      end
+      -- Keep prior rows visible during a read, but never act on an outdated match.
+      if source.field.value:find("%S") then
+        return not mouse and source.ready and source.results:handle(key, y, x, click) or false
+      end
+      if key == "open" then self:end_source() end
+    end
+  end
+  if self.source and (key == "copy" or key == "paste_work") then
+    ui.copy_selection(self, focus, key == "paste_work")
     return true
   end
   if self.on_key and self:on_key(key, y, x) then return true end
@@ -357,6 +525,8 @@ function app:handle(key, y, x)
   end
   if key == "refresh" and self:refresh() then return true end
   if key == "quit" or key == "close" then
+    self:end_source()
+    self:cancel_read()
     self.closed = true
     return true
   end
@@ -370,20 +540,16 @@ function app:handle(key, y, x)
     return false
   end
   if key == "click" or key == "wheel_up" or key == "wheel_down" then
-    for _, box in ipairs(self.boxes) do
-      if y and x and y >= box.y and y < box.y + box.h and x >= box.x and x < box.x + box.w then
-        local target = box.node
-        if not target.focusable or target.disabled then return false end
-        if key == "click" then self.focus = target end
-        local draggable = key == "click" and target.draggable
-        local handled = target:handle(key, y - box.y + 1, x - box.x + 1, click)
-        if handled and draggable then
-          self.grab = { node = target, y = y, x = x }
-        end
-        return true
-      end
+    local box = box_at(self.boxes, y, x)
+    if not box then return false end
+    local target = box.node
+    if not target.focusable or target.disabled then return false end
+    if key == "click" then self.focus = target end
+    local handled = target:handle(key, y - box.y + 1, x - box.x + 1, click)
+    if handled and key == "click" and target.draggable then
+      self.grab = { node = target, y = y, x = x }
     end
-    return false
+    return true
   end
   return self.focus and not self.focus.disabled and self.focus:handle(key, y, x)
 end
@@ -392,16 +558,16 @@ function app:binding(raw)
   local field = self:search_box()
   local action = self.keys and self.keys[raw]
   if field then
-    if raw == " " and field.value == "" and not self.help_top then return action end
+    if raw == " " and field.value == "" and not self.help_top and not self.source then return action end
     if #raw == 1 and raw:byte() >= 32 and raw:byte() < 127 then return nil end
     if self.help_top and action == "close" then return "close" end
-    if field.value ~= "" then
+    if field.value ~= "" or self.source then
       local edit = ui.edit_key(field, raw)
       if edit then return edit end
     end
   end
   if self.help_top then return defaults[raw] end
-  if self.selection_value then
+  if self.selection_value or self.source then
     if raw == "\3" or raw == "[99;5u" then return "copy" end
     if raw == "\22" or raw == "[118;5u" then return "paste_work" end
   end
@@ -424,7 +590,7 @@ function app:run(status)
     local drawn, w, h, checked, dirty = {}, 80, 24, nil, true
     local frame, row, col
     local function repaint(page)
-      if frame and page:animate(frame, os.clock()) then ui.render(frame, drawn, h, row, col) end
+      if frame and page:animate(frame, os.clock()) then ui.render(frame, drawn, h, row, col, w) end
     end
     while not self.closed do
       local page = self
@@ -438,16 +604,21 @@ function app:run(status)
         end
         if page.on_tick and page:on_tick(now) then dirty = true end
       end
+      if page.source and not page.help_top and page:poll_source(os.clock()) then dirty = true end
+      if page.pending_read and page:poll_read() then dirty = true end
+      if self.closed then break end
       if dirty then
         frame, row, col = self:frame(w, h)
-        ui.render(frame, drawn, h, row, col)
-      elseif page.pulse_start then
+        ui.render(frame, drawn, h, row, col, w)
+      elseif page.pulse_start or page.busy or page.loading then
         repaint(page)
       end
       page.repaint = repaint
       dirty = self:handle(read())
       if page.closed or #page.pages > 0 then page.repaint = nil end
     end
+    self:end_source()
+    self:cancel_read()
   end)
 end
 

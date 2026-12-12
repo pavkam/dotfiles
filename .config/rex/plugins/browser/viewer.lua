@@ -1,5 +1,6 @@
 local ui = ui or dofile(rex.args.ui_path)
 local args = rex.args
+local icons = args.icons ~= false
 local app, message
 local function history(op, value)
   local result, err = app:exec({ "python3", args.history, op }, { stdin = value or "", timeout = 4 })
@@ -10,71 +11,28 @@ local function history(op, value)
   return rex.json.decode(result.stdout)
 end
 
-local list = ui.list{
-  wheel_select = true, open_on_click = true,
+local list = ui.grouped_list{
+  icons = icons, open_on_click = true, center_empty = true,
+  groups = {
+    { id = "pinned", title = "Pinned", empty = "No pinned addresses yet" },
+    { id = "recent", title = "Recent", empty = "No recent addresses yet" },
+  },
+  group_of = function(item) return item.pinned and "pinned" or "recent" end,
   id_of = function(item) return item.url end,
   search_text = function(item) return item.url end,
   format = function(item)
     return {
-      label = item.url, icon = item.pinned and "★" or "↗",
+      label = item.url, icon = icons and (item.pinned and "★" or "↗") or nil,
       icon_style = item.pinned and "warning" or "accent",
     }
   end,
 }
 
--- History returns pins first. Keep a single selection across both sections,
--- with a separate scroll position for each and no selectable heading rows.
-local tops = { Pinned = 1, Recent = 1 }
-function list:draw(width, height, focused)
-  local lines, pins = {}, 0
-  self.preview_hits = {}
-  while self.rows[pins + 1] and self.rows[pins + 1].item.pinned do pins = pins + 1 end
-  local recent = #self.rows - pins
-  local function section(name, start, count, space, empty)
-    if space >= 2 then
-      lines[#lines + 1] = ui.line(width, { "  ", { name, "heading" } })
-      if space >= 3 then lines[#lines + 1] = "" end
-    end
-    if count == 0 then
-      lines[#lines + 1] = ui.line(width, { "  ", { empty, "muted" } })
-      return
-    end
-    local capacity = math.max(1, space - 2)
-    local selected = self.index - start
-    local active = selected >= 1 and selected <= count
-    if active then self.visible = capacity end
-    tops[name] = ui.viewport(tops[name], selected, count, capacity, active)
-    for i = tops[name], math.min(count, tops[name] + capacity - 1) do
-      local index = start + i
-      self.preview_hits[#lines + 1] = index
-      lines[#lines + 1] = ui.list_row(width, self.format(self.rows[index].item), index == self.index, focused)
-    end
-  end
-
-  if self.query ~= "" and #self.rows == 0 then
-    return { ui.line(width, { "  ", { "No matches", "muted" } }) }
-  end
-  local both = height >= 5 and (self.query == "" or (pins > 0 and recent > 0))
-  if both then
-    -- Give short sections only the space they need. Share the rest when both overflow.
-    local available = height - 1
-    local split = math.min(2 + math.max(1, pins), math.floor(available / 2))
-    split = math.max(split, available - 2 - math.max(1, recent))
-    section("Pinned", 0, pins, split, "No pinned addresses yet")
-    lines[#lines + 1] = ""
-    section("Recent", pins, recent, available - split, "No recent addresses yet")
-  elseif self.index <= pins then
-    section("Pinned", 0, pins, height)
-  else
-    section("Recent", pins, recent, height, "No recent addresses yet")
-  end
-  return lines
-end
-
 local field = ui.search_field(list, {
   prefix = "  › ", placeholder = "URL, port or filter…", select_first = true,
 })
 app = ui.app {
+  icons = icons,
   bracketed_paste = true,
   selection_value = function(self)
     if self.focus == field and field.value ~= "" then return field.value end
@@ -91,7 +49,7 @@ app = ui.app {
   },
   hints = function()
     local item = list:current()
-    local hints = {}
+    local hints = (field.value == "" or app.focus == list) and { ui.source_hint } or {}
     if item or field.value ~= "" then hints[#hints + 1] = { "↵", "Open", "success" } end
     if item then
       hints[#hints + 1] = ui.move_hint
@@ -119,6 +77,15 @@ app = ui.app {
     { "Esc", "Clear the field, then dismiss the picker" },
   },
 }
+
+-- The address field doubles as a filter. Keep editing shortcuts available
+-- after moving into history, while copy and Enter still target the chosen URL.
+local binding = app.binding
+function app:binding(raw)
+  local action = binding(self, raw)
+  if action or self.help_top or self.focus ~= list or field.value == "" then return action end
+  return ui.edit_key(field, raw)
+end
 
 local function update(op, value)
   local items = history(op, value)
@@ -160,6 +127,20 @@ local function open(text)
   local ok, err = launch(url)
   if not ok then message = err return end
   if history("add", url) then app.closed = true end
+end
+
+function app.source_search()
+  if app.focus == field and field.value ~= "" then return end
+  return {
+    view = list, input = field, title = "Address history", initial_query = field.value, label = function(item) return item.url end,
+    open = function(item, page)
+      open(item.url)
+      if message then page.edit_notice = message end
+    end,
+    run = function(page, query, _, done)
+      ui.read_search_json(page, { "python3", args.history, "search" }, { stdin = query, timeout = 4 }, done)
+    end,
+  }
 end
 
 function list:on_open(item) open(item.url) end

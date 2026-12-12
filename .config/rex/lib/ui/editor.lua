@@ -107,14 +107,19 @@ local function locate(self)
 end
 
 local function column(self, row)
-  return ui.width(visible(self.value:sub(row.start + 1, self.cursor), self.room))
+  local gap = row.gap_at and self.cursor > row.gap_at and row.gap or 0
+  if row.arrow_at and self.cursor > row.arrow_at then gap = gap + row.arrow_gap end
+  return (row.indent or 0) + gap + ui.width(visible(self.value:sub(row.start + 1, self.cursor), row.room or self.room))
 end
 
 local function at_column(self, row, x, dragging)
   local pos = row.start
+  x = x - (row.indent or 0)
   while pos < row.stop do
     local char = next_char(self.value, pos)
-    x = x - ui.width(visible(char, self.room))
+    if pos == row.gap_at then x = x - row.gap end
+    if pos == row.arrow_at then x = x - row.arrow_gap end
+    x = x - ui.width(visible(char, row.room or self.room))
     if x < 0 or (row.soft and not dragging and pos + #char == row.stop) then break end
     pos = pos + #char
   end
@@ -134,12 +139,12 @@ end
 
 -- Split only at selection boundaries. The terminal draws the actual caret.
 -- The extra cell at a selected hard line break makes blank lines visible.
-local function draw_text(self, parts, start, stop, newline)
+local function draw_text(self, parts, start, stop, newline, room)
   local first, last = self:selection()
   local function emit(a, b, style)
     if a < b then
       local text = self.value:sub(a + 1, b)
-      parts[#parts + 1] = { self.single_line and text or visible(text, self.room), style }
+      parts[#parts + 1] = { self.single_line and text or visible(text, room or self.room), style }
     end
   end
   local function span(a, b, style)
@@ -210,6 +215,26 @@ local function draw_field(self, w, _, focus, align)
   return { line }, caret and 1, caret
 end
 
+function editor:draw_row(i, w, caret)
+  local row = self.rows[i]
+  local style = self.title_line and row.line == 1 and "focus" or self.style
+  local parts = {}
+  if row.indent then parts[1] = { row.prefix or string.rep(" ", row.indent), row.icon_style or "accent" } end
+  if row.gap_at then
+    draw_text(self, parts, row.start, row.gap_at)
+    parts[#parts + 1] = string.rep(" ", row.gap)
+  end
+  local start = row.gap_at or row.start
+  if row.arrow_at then
+    draw_text(self, parts, start, row.arrow_at)
+    parts[#parts + 1] = string.rep(" ", row.arrow_gap)
+    start = row.arrow_at
+  end
+  draw_text(self, parts, start, row.stop, not row.soft, row.room)
+  local col = caret and not self:selection() and math.min(w, column(self, row) + 1) or nil
+  return ui.line(w, parts, { style = style }), col
+end
+
 function editor:draw(w, h, focus)
   self:prepare(w)
   local current = locate(self)
@@ -217,15 +242,10 @@ function editor:draw(w, h, focus)
   local cursor_row, cursor_col
   self.hits = hits
   local function draw_row(i)
-    local row = self.rows[i]
-    local style = self.title_line and row.line == 1 and "focus" or self.style
-    local parts = {}
-    draw_text(self, parts, row.start, row.stop, not row.soft)
-    lines[#lines + 1] = ui.line(w, parts, { style = style })
+    local line, col = self:draw_row(i, w, focus and i == current)
+    lines[#lines + 1] = line
     hits[#lines] = i
-    if focus and i == current and not self:selection() then
-      cursor_row, cursor_col = #lines, math.min(w, column(self, row) + 1)
-    end
+    if col then cursor_row, cursor_col = #lines, col end
   end
 
   -- Keep the title above the scrolling body whenever it fits.
@@ -284,6 +304,18 @@ function ui.edit_shortcuts(shortcuts)
     { "Ctrl+Z", "Undo the last edit and restore its selection" },
   }
   for _, binding in ipairs(bindings) do shortcuts[#shortcuts + 1] = binding end
+  return shortcuts
+end
+
+ui.select_hint = { "⇧←→", "Select", "accent" }
+
+function ui.reader_shortcuts(shortcuts)
+  shortcuts[#shortcuts + 1] = { section = "Reading" }
+  shortcuts[#shortcuts + 1] = { "Drag / Shift+arrows", "Select text across lines" }
+  shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select the whole document" }
+  shortcuts[#shortcuts + 1] = { "Wheel / PgUp / PgDn", "Scroll the document" }
+  shortcuts[#shortcuts + 1] = { "Ctrl+Home / Ctrl+End", "Jump to the start or end" }
+  shortcuts[#shortcuts + 1] = { "Esc", "Close this pane" }
   return shortcuts
 end
 
@@ -420,11 +452,120 @@ end
 -- A read-only document of paragraphs, each a string or a list of styled spans.
 -- Selection offsets refer to the underlying text across styling and soft wraps.
 local rich = setmetatable({}, { __index = editor })
-function rich:set_content(paragraphs)
-  local chunks, runs, pos = {}, {}, 0
-  for i, paragraph in ipairs(paragraphs) do
-    if i > 1 then chunks[#chunks + 1], pos = "\n", pos + 1 end
-    for _, span in ipairs(type(paragraph) == "string" and { paragraph } or paragraph) do
+rich.cursor_row = locate
+
+-- A document block. Icons, column padding and hanging indents are display-only.
+function ui.field_list(items)
+  return { fields = items }
+end
+
+-- Use the reader's own blocks so cursor offsets and clipboard text always
+-- follow the visible document, including across section boundaries.
+function ui.detail_document(spec)
+  local rows = {}
+  if spec.columns == 2 then rows.sections = {} end
+  local function heading(value, style)
+    if value and value ~= "" then
+      rows[#rows + 1] = type(value) == "string" and { { value, style } } or value
+    end
+  end
+  local function separate()
+    if #rows > 0 then rows[#rows + 1] = "" end
+  end
+  heading(spec.title, "title")
+  heading(spec.byline, "muted")
+  if spec.fields and #spec.fields > 0 then
+    separate()
+    rows[#rows + 1] = ui.field_list(spec.fields)
+  end
+  for _, section in ipairs(spec.sections or {}) do
+    if (section.fields and #section.fields > 0) or (section.paragraphs and #section.paragraphs > 0) then
+      separate()
+      if rows.sections then rows.sections[#rows + 1] = true end
+      heading(section.title, "heading")
+      if section.fields and #section.fields > 0 then rows[#rows + 1] = ui.field_list(section.fields) end
+      for _, paragraph in ipairs(section.paragraphs or {}) do rows[#rows + 1] = paragraph end
+    end
+  end
+  return rows
+end
+
+local arrow = " → "
+
+function rich:prepare(w)
+  if self.rows and self.width == w then return end
+  editor.prepare(self, w)
+  if not self.fields or #self.fields == 0 then return end
+  local base, rows, index = self.rows, {}, 1
+  -- A long file or step name can wrap onto its own row. Keep ordinary fields
+  -- aligned beside their values without letting that outlier set the column.
+  local fitting = {}
+  if w >= 32 then
+    for _, field in ipairs(self.fields) do
+      local icon = field.icon_width > 0 and field.icon_width + 1 or 0
+      if not field.multiline and self.room - icon - field.width - 2 >= 8 then
+        fitting[field.group] = math.max(fitting[field.group] or 0, field.width)
+      end
+    end
+  end
+  for _, field in ipairs(self.fields) do
+    while base[index] and base[index].start < field.start do
+      rows[#rows + 1], index = base[index], index + 1
+    end
+    local line = base[index].line
+    local icon_width = field.icon_width > 0 and self.room >= field.icon_width + 3 and field.icon_width + 1 or 0
+    local icon = icon_width > 0 and field.icon .. string.rep(" ", icon_width - ui.width(field.icon)) or ""
+    local label_width = fitting[field.group] or field.label_width
+    local aligned = icon_width + label_width + 2
+    local inline = not field.multiline and field.width <= label_width and self.room - aligned >= 8
+    local indent = inline and aligned or icon_width
+    local function wrap(start, stop, inset)
+      local part = { value = self.value:sub(start + 1, stop), word_wrap = self.word_wrap }
+      editor.prepare(part, w - inset)
+      for _, row in ipairs(part.rows) do
+        row.start, row.stop = start + row.start, start + row.stop
+        row.line, row.indent = line + row.line - 1, inset
+        row.room = part.room
+        rows[#rows + 1] = row
+      end
+    end
+    local first = #rows + 1
+    if not inline then
+      wrap(field.start, field.body - 2, icon_width)
+      rows[#rows].stop, rows[#rows].soft = field.body, true
+      line = rows[#rows].line
+    end
+    -- Wrap the new value at its own column when both columns fit. The
+    -- old value and arrow share its first row, with padding outside the buffer.
+    local after_indent = field.arrow_at and indent + field.old_column + ui.width(arrow)
+    if after_indent and self.room - after_indent >= 4 then
+      local i = #rows + 1
+      wrap(field.arrow_at + #arrow, field.stop, after_indent)
+      local row = rows[i]
+      row.start, row.indent = field.body, indent
+      row.arrow_at, row.arrow_gap = field.arrow_at, field.old_column - field.old_width
+    else
+      wrap(field.body, field.stop, indent)
+    end
+    local head = rows[first]
+    head.prefix, head.indent, head.icon_style = icon, icon_width, field.icon_style
+    if inline then
+      head.start, head.gap_at = field.start, field.body - 2
+      head.gap = label_width - field.width
+    end
+    while base[index] and base[index].start <= field.stop do index = index + 1 end
+  end
+  for i = index, #base do rows[#rows + 1] = base[i] end
+  self.rows = rows
+end
+
+function rich:set_content(paragraphs, keep_position)
+  local chunks, runs, fields, pos, lines = {}, {}, {}, 0, 0
+  local starts = {}
+  local function paragraph(spans)
+    if lines > 0 then chunks[#chunks + 1], pos = "\n", pos + 1 end
+    lines = lines + 1
+    for _, span in ipairs(type(spans) == "string" and { spans } or spans) do
       local text, style = span, nil
       if type(span) == "table" then text, style = span[1], span[2] end
       chunks[#chunks + 1] = text
@@ -434,21 +575,127 @@ function rich:set_content(paragraphs)
       pos = pos + #text
     end
   end
+  for index, block in ipairs(paragraphs) do
+    if paragraphs.sections and paragraphs.sections[index] then
+      starts[#starts + 1] = lines > 0 and pos + 1 or pos
+    end
+    if type(block) == "table" and block.fields then
+      local group = #fields + 1
+      local label_width, icon_width, old_column = 0, 0, 0
+      for _, f in ipairs(block.fields) do
+        label_width = math.max(label_width, ui.width(f.label))
+        icon_width = math.max(icon_width, ui.width(f.icon or "•"))
+        if f.transition then
+          local old = tostring(f.transition.before)
+          if not old:find("[%c]") then old_column = math.max(old_column, ui.width(old)) end
+        end
+      end
+      for _, f in ipairs(block.fields) do
+        if f.gap and lines > 0 then paragraph("") end
+        local start = lines > 0 and pos + 1 or pos
+        local spans = { { f.label, f.label_style or "muted" }, "  " }
+        local field = { group = group, start = start, body = start + #f.label + 2, icon = f.icon or "•",
+          multiline = f.label:find("[\r\n\t]"),
+          width = ui.width(f.label), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width }
+        if f.transition then
+          local old = tostring(f.transition.before)
+          spans[#spans + 1] = old
+          spans[#spans + 1] = { arrow, "muted" }
+          spans[#spans + 1] = { tostring(f.transition.after), "accent" }
+          if not old:find("[%c]") then
+            field.arrow_at, field.old_width, field.old_column = field.body + #old, ui.width(old), old_column
+          end
+        elseif type(f.value) == "table" then
+          for _, span in ipairs(f.value) do spans[#spans + 1] = span end
+        else spans[#spans + 1] = { tostring(f.value), f.style or "text" } end
+        paragraph(spans)
+        field.stop = pos
+        fields[#fields + 1] = field
+      end
+    else paragraph(block) end
+  end
   local text = table.concat(chunks)
   if self.value ~= text then
+    local row = keep_position and self.rows and locate(self)
+    local x = row and column(self, self.rows[row])
+    local at_end = row and self.cursor > 0 and self.cursor == #self.value
+    local top, scroll, caret = self.top, self.free_scroll, self.show_caret
     self:set(text)
+    self.fields = fields
     self.free_scroll, self.show_caret = false, false
+    if row then
+      self:prepare(self.width)
+      self.cursor = at_end and #text or at_column(self, self.rows[math.min(row, #self.rows)], x)
+      self.top, self.free_scroll, self.show_caret = top, scroll, caret
+    end
+  elseif #fields > 0 or (self.fields and #self.fields > 0) then
+    self.fields, self.rows = fields, nil
   end
-  self.style_runs = runs
+  self.style_runs, self.section_starts, self.mapped_rows = runs, starts, nil
+end
+
+local column_gap = 4
+local function reader_layout(self, w)
+  local paired = #self.section_starts > 1 and w >= 96
+  local width = paired and math.min(76, math.floor((w - column_gap) / 2)) or math.min(w, self.max_width or w)
+  self:prepare(width)
+  if not paired then
+    self.sheet, self.positions, self.mapped_rows = nil, nil, nil
+  elseif self.mapped_rows ~= self.rows then
+    -- Keep one canonical document in reading order. Only the mapping from
+    -- visual cells to wrapped source rows changes when sections sit side by side.
+    local sheet, positions = {}, {}
+    local section, y, pair_top, col = 0, 0, 1, 1
+    for i, row in ipairs(self.rows) do
+      if self.section_starts[section + 1] and row.start >= self.section_starts[section + 1] then
+        section = section + 1
+        col = (section - 1) % 2 + 1
+        if col == 1 then pair_top = #sheet + 1 end
+        y = pair_top - 1
+      end
+      y = y + 1
+      sheet[y] = sheet[y] or {}
+      sheet[y][col], positions[i] = i, y
+    end
+    self.sheet, self.positions, self.mapped_rows = sheet, positions, self.rows
+  end
+  return width
 end
 
 function rich:draw(w, h, focus)
-  return editor.draw(self, w, h, focus and self.show_caret)
+  self.viewport_width = w
+  local width = reader_layout(self, w)
+  if self.sheet then
+    local current = locate(self)
+    self.page = h
+    self.top = ui.viewport(self.top, self.positions[current], #self.sheet, h, not self.free_scroll)
+    local lines, cy, cx = {}, nil, nil
+    for y = self.top, math.min(self.top + h - 1, #self.sheet) do
+      local pair = {}
+      for col = 1, 2 do
+        local row = self.sheet[y][col]
+        if row then
+          local line, caret = self:draw_row(row, width, focus and self.show_caret and row == current)
+          pair[col] = line
+          if caret then cy, cx = #lines + 1, (col - 1) * (width + column_gap) + caret end
+        else pair[col] = string.rep(" ", width) end
+      end
+      lines[#lines + 1] = table.concat(pair, string.rep(" ", column_gap)) .. string.rep(" ", w - 2 * width - column_gap)
+    end
+    return lines, cy, cx
+  end
+  local lines, row, col = editor.draw(self, width, h, focus and self.show_caret)
+  if width < w then
+    local margin = string.rep(" ", w - width)
+    for i, line in ipairs(lines) do lines[i] = line .. margin end
+  end
+  return lines, row, col
 end
 
 function rich:counter(w)
-  self:prepare(w or self.width or 80)
-  return self.top .. "/" .. #self.rows
+  w = w or self.viewport_width or self.width or 80
+  reader_layout(self, w)
+  return self.top .. "/" .. #(self.sheet or self.rows)
 end
 
 local scroll = { wheel_up = true, wheel_down = true, page_up = true, page_down = true }
@@ -456,15 +703,27 @@ local mutations = { cut = true, text = true, insert = true, open = true, tab = t
   clear = true, backspace = true, delete = true, undo = true }
 function rich:handle(key, data, x)
   if not key or key == "idle" or self.disabled or mutations[key] then return false end
-  self:prepare(self.width or 80)
+  reader_layout(self, self.viewport_width or self.width or 80)
   if scroll[key] then
-    self.top = ui.viewport(ui.navigate(self.top, #self.rows, key, self.page), 1, #self.rows, self.page, false)
+    local count = #(self.sheet or self.rows)
+    self.top = ui.viewport(ui.navigate(self.top, count, key, self.page), 1, count, self.page, false)
     self.free_scroll = true
     return true
   end
   if self.free_scroll and not self:selection() and key ~= "copy" then
     local row = locate(self)
-    if row < self.top or row >= self.top + self.page then self.cursor = self.rows[self.top].start end
+    local y = self.positions and self.positions[row] or row
+    if y < self.top or y >= self.top + self.page then
+      local pair = self.sheet and self.sheet[self.top]
+      self.cursor = self.rows[pair and (pair[1] or pair[2]) or self.top].start
+    end
+  end
+  if self.sheet and (key == "click" or key == "drag") then
+    local y = math.max(1, math.min(#self.sheet, self.top + data - 1))
+    local col = x > self.width + column_gap and 2 or 1
+    local hit = self.sheet[y][col]
+    if not hit then return false end
+    self.hits, data, x = { hit }, 1, x - (col - 1) * (self.width + column_gap)
   end
   local handled, err = editor.handle(self, key, data, x)
   if handled and key ~= "copy" then self.free_scroll, self.show_caret = false, true end

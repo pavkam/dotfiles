@@ -105,6 +105,12 @@ all watched scopes. These operations leave updates unread. After processing
 a page, use `op=ack cursor=<last-processed-event-id>`. Use the event's
 `block_id` to contact the contributor.
 
+For a timed handoff, use `op=remind project=<id> delay=1800 description="Post the delivery update"`
+or set `due` to a timestamp with timezone. The authority delivers once to each contributing
+block’s Notifications tab (API `inbox`) and attempts to queue the message for registered Codex workers.
+Use `op=reminders project=<id>` to inspect delivery or `op=cancel_reminder id=<reminder-id>`
+to withdraw a pending reminder.
+
 Attach outputs with `op=attach id=<task> kind=patch title="Review diff" location=<reference>`.
 Use a commit, file, report or URL that peers can access. Include the repo or
 host context when needed. Reviewers can list outputs with `op=artifacts id=<task>`.

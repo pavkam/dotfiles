@@ -81,18 +81,24 @@ local icons = rex.args.icons ~= false
 local note_icon = icons and "" or "◇"
 local calendar = icons and "" or "+"
 local pencil = icons and "" or "✎"
-local function stamp(value)
+local function note_time(value)
   if type(value) == "number" and value >= 0 and value < 253402300800 then
-    return os.date("%d %b %Y", math.floor(value)), os.date("%H:%M", math.floor(value))
+    return value
   end
 end
 
 -- Keep dates out of the editable text. A new note has one event until its first edit.
 local function dates(item)
-  local created, time = stamp(item.created_at)
-  local updated, changed
-  if item.updated_at ~= item.created_at then updated, changed = stamp(item.updated_at) end
-  return created, time, updated, changed
+  local created, updated = note_time(item.created_at), note_time(item.updated_at)
+  return created, updated ~= created and updated or nil
+end
+
+local display_time, next_change = os.time(), nil
+local function stamp(value, width)
+  if not value then return "—" end
+  local text, due = ui.timestamp(value, { now = display_time, width = width })
+  if due and (not next_change or due < next_change) then next_change = due end
+  return text
 end
 
 local list_width = 0
@@ -100,13 +106,12 @@ local list = ui.list {
   empty = "  " .. note_icon .. "  Alt+Space → Add Note",
   format = function(item)
     local title = item.text:match("^[^\r\n]*")
-    local created, _, updated = dates(item)
+    local created, updated = dates(item)
     local detail
-    if list_width >= 32 then
-      if updated then detail = pencil .. " " .. updated
-      elseif created then detail = calendar .. " " .. created end
-      if created and updated and created ~= updated and list_width >= 58 then
-        detail = calendar .. " " .. created .. "   " .. detail
+    if list_width >= 32 and (updated or created) then
+      detail = (updated and pencil or calendar) .. " " .. stamp(updated or created, 10)
+      if list_width >= 58 and created and updated and math.floor(created / 86400) ~= math.floor(updated / 86400) then
+        detail = calendar .. " " .. stamp(created, 10) .. "   " .. detail
       end
     end
     return {
@@ -119,14 +124,11 @@ local list = ui.list {
   preview_lines = 2,
   wheel_select = true,
 }
-local metadata, second_line = ui.status{}, ui.status{}
+local metadata, second_line = ui.status{ icons = icons }, ui.status{ icons = icons }
 local editing = ui.column{ editor, metadata, second_line }
 
-local function date_line(icon, label, day, clock, style, width)
-  local date = day or "—"
-  if clock and width >= 30 then date = date .. "  " .. clock end
-  local prefix = width >= 23 and " " .. icon .. " " or ""
-  return { { prefix, style }, { label .. " ", "muted" }, { date .. " ", "text" } }
+local function date_segment(icon, label, value, width)
+  return { text = label .. " " .. stamp(value, width - #label - 1), icon = icon }
 end
 
 local app = ui.app {
@@ -163,23 +165,23 @@ local app = ui.app {
 }
 
 function app:on_layout(w, h)
-  list_width = w
+  list_width, next_change = w, nil
   if not draft then return end
   editor.title.prefix = w >= 12 and note_icon .. " " or ""
-  local created, time, updated, changed = dates(draft)
+  local created, updated = dates(draft)
   metadata.hidden, second_line.hidden = true, true
   if h < 5 or w < 20 then return end
   local stacked = updated and w < 61 and h >= 6
   local width = updated and not stacked and w >= 47 and math.floor((w - 1) / 2) or w
-  local first = date_line(calendar, "Created", created, time, "accent", width)
-  local last = updated and date_line(pencil, "Updated", updated, changed, "special", width)
-  metadata.hidden, metadata.left, metadata.right = false, first, nil
+  local first = date_segment(calendar, "Created", created, width)
+  local last = updated and date_segment(pencil, "Updated", updated, width)
+  metadata.hidden, metadata.segments = false, { first }
   if stacked then
-    second_line.hidden, second_line.left = false, last
+    second_line.hidden, second_line.segments = false, { last }
   elseif last and w >= 47 then
-    metadata.right = last
+    metadata.segments[2] = last
   elseif last then
-    metadata.left = last
+    metadata.segments[1] = last
   end
 end
 
@@ -242,14 +244,25 @@ function app:on_refresh()
   end
 end
 
+list.source_search = {
+  title = "Notes", label = function(item) return list.format(item).label end,
+  copy = function(item) return item.text end, open = function(item) list:on_open(item) end,
+  run = function(_, query, _, done)
+    app:on_refresh()
+    if read_error then return done(nil, read_error) end
+    return done(ui.match_items(list.items, query, list.search_text))
+  end,
+}
+
 function app:on_tick(now)
+  display_time = now
   local old, err, notice = raw, read_error, message
   if expires and now >= expires then
     message, expires = nil, nil
   end
   self:on_refresh()
   if raw ~= old or read_error ~= err then self:pulse() end
-  return raw ~= old or read_error ~= err or notice ~= message
+  return raw ~= old or read_error ~= err or notice ~= message or (next_change and now >= next_change) or false
 end
 
 local function notify(text)

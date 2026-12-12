@@ -2,6 +2,9 @@ local ui = ui or dofile(rex.args.ui_path)
 local store = assert(rex.args.store)
 local app, state, failure
 local last_poll = 0
+local board = rex.args.board
+local remote = board and board ~= "local"
+local route = {}
 
 local colors = {
   done = "success", cancelled = "muted", superseded = "muted", todo = "accent",
@@ -25,25 +28,129 @@ local function color(item)
   return item.color and item.color ~= "" and item.color or "accent"
 end
 local function first_line(text) return (text or ""):match("^[^\r\n]*") end
-local function contact(item) return item.agent .. "  ·  " .. item.block_id end
-
-local function summary(item)
-  if item.kind == "task" then return item.effective_status end
-  local count = ("%d/%d %s"):format(item.completed, item.total, children[item.kind])
-  return item.effective_status == "open" and count or count .. "  ·  " .. item.effective_status
+-- Board aliases are local names. The store resolves the actual SSH route
+-- and qualifies bare authority contacts before they reach this viewer.
+local laptop, server, workstation = "  ", "  ", "  "
+local function machine(block)
+  if not block or block == "" then return end
+  local host = block:match("@([^@]+)$")
+  if not host then
+    if not remote and route.origin then return laptop .. "local", "success" end
+    return
+  end
+  if host == route.origin then return laptop .. "local", "success" end
+  if host == route.host then return server .. host, "accent" end
+  return workstation .. host, "special"
+end
+local function person(agent, block)
+  local badge = machine(block)
+  return badge and agent .. "  " .. badge or agent
+end
+local function named_pane(name)
+  return name and name ~= "" and name ~= "shell" and name ~= "terminal"
+end
+local function pane_actor(agent, name)
+  if not named_pane(name) or name == agent then return agent end
+  local role = (agent or ""):gsub(" %(board%)$", "")
+  if role == name or role == "" or role == "shell" or role == "agent" or role == "terminal" then return name end
+  return name .. " · " .. role
+end
+local function actor(item) return pane_actor(item.agent, item.pane_name) end
+local function author(item) return person(actor(item), item.block_id) end
+local function owner_name(item) return pane_actor(item.owner_agent, item.owner_pane_name) end
+local function owner(item) return person(owner_name(item), item.owner_block) end
+local function contact(item)
+  return named_pane(item.pane_name) and author(item) or author(item) .. "  ·  " .. item.block_id
 end
 
-local function event_changes(item)
-  local keys = {}
-  for key in pairs(item.changes) do keys[#keys + 1] = key end
-  table.sort(keys)
-  local lines = {}
-  for _, k in ipairs(keys) do
-    local change = item.changes[k]
-    local function fmt(v) return v == nil and "∅" or tostring(v) end
-    lines[#lines + 1] = k .. "   " .. fmt(change.before) .. " → " .. fmt(change.after)
+local function pane_field(item)
+  local name = item.pane_name
+  if named_pane(name) then
+    return { icon = "▣", label = "Pane", value = name }
   end
-  return lines
+  -- Older events can lack a snapshot. Only look up contacts belonging to this host.
+  local id, host = item.block_id:match("^([^@]+)@(.+)$")
+  if (host and host == route.origin) or (not host and not remote) then
+    local state = rex.session.list_blocks and rex.session.list_blocks{}
+    for _, block in ipairs(state and state.blocks or {}) do
+      if block.block_id == (id or item.block_id) then
+        name = ui.text(ui.pane_name(rex, block)):gsub("^\226[\160-\163][\128-\191]%s+", "")
+        if named_pane(name) then
+          return { icon = "▣", label = "Current pane", value = name }
+        end
+        break
+      end
+    end
+  end
+  return { icon = "▣", label = "Rex block", value = item.block_id }
+end
+
+local notice, notice_until
+local function board_location(width)
+  local host = remote and (route.host or board) or route.origin
+  local label = remote and "SSH" or "Local board"
+  local icon = (remote and server or laptop):match("%S+")
+  local location = host and (label .. "  " .. host)
+  -- Budget for both tips and the segment join. The renderer spends any
+  -- remaining cells on icons and padding after the labels fit.
+  if notice then
+    local room = location and width - ui.width(location) - 3 or width
+    if room >= 18 or not remote then
+      local show_location = location and room >= 18
+      if not show_location then room = width end
+      local message = notice.byline
+      if room >= ui.width(message) + 10 and notice.title ~= "" then message = message .. " · " .. notice.title end
+      local segments = { { text = ui.fit_head(message, room) } }
+      if show_location then segments[2] = { text = location, icon = icon } end
+      return segments
+    end
+  end
+  if not host then return end
+  if remote then
+    local origin = "This pane  " .. (route.origin or "local")
+    local destination = "SSH → " .. host
+    local route_width = ui.width(origin) + ui.width(destination) + 3
+    if route_width <= width then
+      local alias = "  (" .. board .. ")"
+      if host ~= board and route_width + ui.width(alias) <= width then destination = destination .. alias end
+      return { { text = origin, icon = laptop:match("%S+") }, { text = destination, icon = icon } }
+    end
+  end
+  if ui.width(label) + ui.width(host) + 3 <= width then
+    return { { text = label, icon = icon }, { text = host } }
+  end
+  return { { text = host, icon = icon } }
+end
+local function expire_notice(now)
+  if notice_until and now >= notice_until then
+    notice, notice_until = nil, nil
+    return true
+  end
+end
+
+local function reader_body(reader)
+  return ui.column{ ui.rule{ segments = board_location, icons = rex.args.icons }, reader }
+end
+local function layout_reader(self, _, height)
+  self.body[1].hidden = height < 3 or (not remote and not route.origin)
+end
+
+local function attribution(item)
+  if item.coordinator then return "Lead", actor(item.coordinator), item.coordinator.block_id, item.coordinator.pane_name end
+  if item.kind == "task" and item.owner_block and item.owner_block ~= "" then
+    return "Owner", owner_name(item), item.owner_block, item.owner_pane_name
+  end
+  return "Updated by", actor(item), item.block_id, item.pane_name
+end
+
+local function progress_count(item)
+  local units = children[item.kind]
+  return ("%d/%d %s"):format(item.completed, item.total, item.total == 1 and units:sub(1, -2) or units)
+end
+local function summary(item)
+  if item.kind == "task" then return item.effective_status end
+  local count = progress_count(item)
+  return item.effective_status == "open" and count or count .. "  ·  " .. item.effective_status
 end
 
 local function row_parts(item)
@@ -53,58 +160,153 @@ local function row_parts(item)
     return "›", "info", first_line(item.description), contact(item)
   end
   local detail = summary(item)
-  if item.kind == "task" and item.owner_agent ~= "" then detail = detail .. "  ·  " .. item.owner_agent end
+  if item.kind == "task" and item.owner_agent ~= "" then detail = detail .. "  ·  " .. owner(item) end
   return icon(item), color(item), item.title, detail
 end
 
 local function tree_active() return state and state.tab == "tree" end
 
-local function tree_row(item, width)
+local tree_kinds = { project = "Project", lane = "Lane", task = "Task" }
+local task_phases = { ["in progress"] = "In progress", ["in review"] = "In review",
+  integrating = "Integrating", blocked = "Manually blocked" }
+local other_statuses = { todo = "To do", backlog = "Backlog", superseded = "Superseded", cancelled = "Cancelled" }
+local function blocker_label(item)
+  local b = item.blocker
+  if b then
+    local more = b.count > 1 and (" (+" .. (b.count - 1) .. " more)") or ""
+    return "Blocked by " .. b.kind .. " #" .. b.id .. more .. " · " .. first_line(b.title)
+  end
+  if item.effective_status == "unmet prerequisites" then return "Waiting on prerequisites" end
+end
+
+local function task_activity(lines, item, phase, blocked, indent, width)
+  local claimed = item.owner_block and item.owner_block ~= ""
+  if phase or claimed then
+    local work = { indent }
+    if phase then work[#work + 1] = { phase, tone(item) } end
+    if claimed then
+      local name = owner_name(item)
+      if not name or name == "" then name = item.owner_block end
+      local label = phase and " · Owner " or "Claim held by "
+      if phase and ui.measure(work) + ui.width(label .. name) > width then
+        lines[#lines + 1] = work
+        work, label = { indent }, "Owner "
+      end
+      work[#work + 1] = { label, "muted" }
+      work[#work + 1] = { name, "info" }
+      local badge, ink = machine(item.owner_block)
+      if badge then
+        if ui.measure(work) + ui.width(badge) + 2 > width then
+          lines[#lines + 1] = work
+          work = { indent }
+        end
+        work[#work + 1] = { (#work > 1 and "  " or "") .. badge, ink }
+      end
+    elseif phase ~= "Manually blocked" then
+      work[#work + 1] = { " · Unassigned", "muted" }
+    end
+    lines[#lines + 1] = work
+  end
+  if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
+end
+
+local function progress_row(item, width, label, indent)
+  local spans = ui.progress_spans(width, item.total > 0 and item.completed / item.total or 0)
+  if indent then table.insert(spans, 1, indent) end
+  spans[#spans + 1] = { "  " .. label, tone(item) }
+  return spans
+end
+
+local function tree_row(item, width, flat)
   local branch = item.last_child and "└─ " or "├─ "
   local guide = ""
-  if item.kind == "lane" then guide = branch
-  elseif item.kind == "task" then guide = (item.last_lane and "   " or "│  ") .. branch end
+  if not flat then
+    if item.kind == "lane" then guide = branch
+    elseif item.kind == "task" then guide = (item.last_lane and "   " or "│  ") .. branch end
+  end
   local first = { { guide, "divider" } }
-  if item.kind ~= "task" then
-    first[#first + 1] = { item.total == 0 and "  " or state.folded[item.id] and "▸ " or "▾ ", "muted" }
+  if not flat and item.kind ~= "task" then
+    first[#first + 1] = { item.total == 0 and "  " or item.folded and "▸ " or "▾ ", "muted" }
   end
   first[#first + 1] = { icon(item) .. " ", color(item) }
   if item.kind == "task" and item.icon and item.icon ~= "" then
     first[#first + 1] = { item.icon .. " ", item.color ~= "" and item.color or "accent" }
   end
+  local kind = tree_kinds[item.kind]
+  first[#first + 1] = { kind .. (width >= 48 and " #" .. item.id or "") .. "  ", "muted" }
   first[#first + 1] = { item.title, item.kind == "task" and "text" or "title" }
   if item.watching then first[#first + 1] = { "  ◉ Watching", "info" } end
+  local lines = { first }
+  local indent = string.rep(" ", ui.width(guide) + ui.width(icon(item)) + (item.kind == "task" and 1 or 3))
+  local blocked = blocker_label(item)
   if item.kind == "task" then
     if item.priority and item.priority ~= 0 then first[#first + 1] = { "  Priority " .. item.priority, "muted" } end
-    return { first }
+    local phase = task_phases[item.effective_status]
+    if phase or blocked then
+      task_activity(lines, item, phase, blocked, indent, width)
+      return lines
+    end
+    local status = other_statuses[item.effective_status]
+    if status then first[#first + 1] = { "  " .. status, tone(item) } end
+  else
+    local unit = item.kind == "project" and "lane" or "task"
+    if item.total == 0 then
+      lines[2] = { indent, { "No " .. unit .. "s yet", "muted" } }
+    else
+      local steps = math.max(2, math.min(14, math.floor((width - #indent) / 3)))
+      local count = progress_count(item) .. (item.kind == "project" and " complete" or " closed")
+      lines[2] = progress_row(item, steps, count, indent)
+    end
+    if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
   end
-  local indent = string.rep(" ", ui.width(guide) + ui.width(icon(item)) + 3)
-  local steps = math.max(2, math.min(14, math.floor((width - #indent) / 3)))
-  local filled = item.total > 0 and math.floor(steps * item.completed / item.total) or 0
-  return { first, { indent, { string.rep("━", filled), "success" },
-    { string.rep("─", steps - filled), "divider" }, { "  " .. summary(item), tone(item) } } }
+
+  local role, agent, block, pane = attribution(item)
+  -- The local board already identifies this machine. Keep routine local
+  -- edits in the record history, and leave the tree's bylines for live work and cross-host contacts.
+  if not remote and role ~= "Lead" and not (block and block:find("@", 1, true)) then return lines end
+  local badge, style = machine(block)
+  if not badge and (not pane or pane == "") then return lines end
+  badge = badge or ""
+  local line = lines[#lines]
+  local used = ui.measure(line)
+  local name_width = math.max(12, ui.width(agent))
+  local needed = 12 + name_width + 2 + ui.width(badge)
+  if used + 3 + needed <= width then
+    local start = math.max(used + 3, math.min(48, width - needed))
+    line[#line + 1] = { string.rep(" ", start - used) .. role .. string.rep(" ", 12 - #role), "muted" }
+    line[#line + 1] = { agent .. string.rep(" ", name_width + 2 - ui.width(agent)), "info" }
+    line[#line + 1] = { badge, style }
+  else
+    -- A second line keeps the machine visible even when the title fills its row.
+    local inset = math.min(#indent, math.max(0, width - ui.width(badge) - 12))
+    local room = width - inset - ui.width(badge) - 2
+    local label = room >= #role + 8 and role .. "  " or ""
+    lines[#lines + 1] = { { string.rep(" ", inset) .. label, "muted" },
+      { ui.fit_head(agent, math.max(0, room - #label)) .. "  ", "info" }, { badge, style } }
+  end
+  return lines
 end
 
 local records = ui.records{
   wheel_select = true, whole_records = true, center_empty = true,
   search_text = function(item)
     local _, _, title, detail = row_parts(item)
-    return table.concat({ title, detail, item.description or "", item.id or "" }, " ")
+    local _, agent, block = attribution(item)
+    return table.concat({ title, detail, item.description or "", item.kind or "", item.id or "",
+      agent or "", block or "", blocker_label(item) or "" }, " ")
   end,
   format = function(item)
     local glyph, style, title, detail = row_parts(item)
     return { icon = glyph, icon_style = style, label = title, detail = detail }
   end,
-  render = function(item, width)
-    if tree_active() then return tree_row(item, width) end
+  render = function(item, width, _, _, flat)
+    if tree_active() and item.kind ~= "comment" then return tree_row(item, width, flat) end
     local glyph, style, title, detail = row_parts(item)
     local first = { { glyph .. "  ", style }, { title, "title" } }
     local second = { { "   " .. detail, tone(item) } }
     if item.total and item.total > 0 and width >= 28 then
       local steps = math.min(12, math.floor(width / 4))
-      local filled = math.floor(steps * item.completed / item.total)
-      second = { "   ", { string.rep("━", filled), "success" }, { string.rep("─", steps - filled), "divider" },
-        { "  " .. detail, tone(item) } }
+      second = progress_row(item, steps, detail, "   ")
     end
     return { first, second }
   end,
@@ -114,37 +316,139 @@ local function event_change(event)
   local change = event.changes.effective_status or event.changes.status
   return change and change.after and (event.action .. " → " .. change.after) or event.action
 end
-local function event_time(at, _, width)
-  local date, time = at:match("^(%d%d%d%d%-%d%d%-%d%d)T(%d%d:%d%d:%d%d)")
-  if not date then return at end
-  return width >= 19 and date .. " " .. time or time
+local history_kinds = { project = "", lane = "⑂", task = "", comment = "" }
+local history_actions = {
+  created = { "+", "success" }, updated = { "", "info" }, deleted = { "", "danger" },
+  state = { "↻", "info" }, claimed = { "●", "focus" }, prioritized = { "↑", "warning" },
+  coordinator = { "◎", "special" }, depend = { "", "accent" }, undepend = { "", "muted" },
+  attached = { "", "accent" }, ["artifact updated"] = { "◆", "info" }, detached = { "", "muted" },
+  scope = { "▤", "accent" }, unscope = { "▤", "muted" },
+  ["delivery reminder"] = { "", "warning" }, ["reminder scheduled"] = { "◷", "info" },
+  ["reminder cancelled"] = { "×", "muted" },
+}
+local function history_subject(label, event, width)
+  local glyph = history_kinds[event.kind] or "▪"
+  if ui.width(glyph .. " " .. label) > width then label = "#" .. event.item end
+  return glyph .. " " .. label
+end
+local function history_change(label, event)
+  local glyph = history_actions[event.action]
+  local status = event.changes.effective_status or event.changes.status
+  if status and (event.action == "state" or event.action == "updated") then
+    local after = status.after
+    if after == "open" then return { { "○ ", "accent" }, label } end
+    if status_icons[after] then return { { status_icons[after] .. " ", colors[after] or "muted" }, label } end
+  end
+  return { { (glyph and glyph[1] or "·") .. " ", glyph and glyph[2] or "muted" }, label }
+end
+local next_time_change = math.huge
+local function event_time(at, opts)
+  local label, next_change = ui.timestamp(at, opts)
+  if next_change then next_time_change = math.min(next_time_change, next_change) end
+  return label
+end
+local function title_case(text) return (text:gsub("^%l", string.upper)) end
+local inbox_verbs = { claimed = "Claimed task", scope = "Planned edit", unscope = "Removed planned edit",
+  attached = "Shared artifact", detached = "Removed artifact", ["artifact updated"] = "Updated artifact",
+  depend = "Added prerequisite", undepend = "Removed prerequisite", prioritized = "Changed priority",
+  ["delivery reminder"] = "Delivery reminder", ["reminder scheduled"] = "Scheduled reminder",
+  ["reminder cancelled"] = "Cancelled reminder" }
+local function inbox_action(event)
+  local action, ch = event.action, event.changes
+  if action == "coordinator" then
+    local change = ch.coordinator_block_id or ch.coordinator_agent or {}
+    if not change.after or change.after == "" then return "Stepped down as coordinator" end
+    if not change.before or change.before == "" then return "Became coordinator" end
+    return change.before ~= change.after and "Took over coordination" or "Updated coordinator details"
+  end
+  if action == "state" then
+    if ch.effective_status and ch.effective_status.after then return "Now " .. ch.effective_status.after .. " (automatic)" end
+    return "Updated progress (automatic)"
+  end
+  if action == "updated" and ch.status and ch.status.after then return "Set status to " .. ch.status.after end
+  if action == "created" or action == "updated" or action == "deleted" then
+    if action == "created" and event.kind == "comment" then return "Left a comment" end
+    local verb = ({ created = "Created", updated = "Edited", deleted = "Archived" })[action]
+    return verb .. " " .. event.kind
+  end
+  return inbox_verbs[action] or title_case(action)
 end
 local function inbox_change(event)
-  local changes = event.changes
-  local action = event_change(event)
-  if event.kind == "comment" and event.parent then action = "Comment on #" .. event.parent end
-  local field = changes.title or changes.path or changes.location or changes.description
+  local changes, action = event.changes, inbox_action(event)
+  local field = changes.path or changes.title or changes.location or changes.description
   local value = field and (field.after or field.before)
   if type(value) == "string" and value ~= "" then
+    if changes.path then value = value:match("([^/]+)/?$") or value end
     return action .. " · " .. ui.fit_head(first_line(value), 120)
   end
-  if changes.priority and event.action == "prioritized" then return "Priority → " .. changes.priority.after end
+  if changes.priority and changes.priority.after then return action .. " to " .. changes.priority.after end
+  if changes.requires then return action .. " #" .. (changes.requires.after or changes.requires.before) end
   return action
+end
+local function inbox_subject(event)
+  local subject = event.notification and event.notification.subject
+  if subject then return subject end
+  if event.kind == "comment" and event.parent then
+    local kind = event.parent == event.project and "project" or event.parent == event.lane and "lane" or "task"
+    return { kind = kind, id = event.parent }
+  end
+  return { kind = event.kind, id = event.item }
+end
+local function work_label(item)
+  return title_case(item.kind) .. " #" .. item.id .. (item.title and item.title ~= "" and " · " .. item.title or "")
+end
+local function inbox_item(event)
+  local item = inbox_subject(event)
+  return item.title and item.title ~= "" and item.title or work_label(item)
+end
+local function delivery_reason(notice)
+  local watch = notice and notice.watch
+  if notice and notice.direct then return "You contributed to this project and received its delivery reminder." end
+  if watch then return "This pane watches " .. watch.kind .. " #" .. watch.id .. (watch.title and watch.title ~= "" and " · " .. watch.title or "") end
+  return "This pane receives updates from watched work and project reminders."
 end
 local function event_table(empty, watched)
   local describe = watched and inbox_change or event_change
   local subject = { title = "Item", value = event_item, min = 10, style = "accent" }
-  local change = { title = watched and "Watched update" or "Change", value = describe, min = 10, weight = 3 }
+  local change = { title = watched and "What happened" or "Change", value = describe, min = 10, weight = 4 }
+  if watched then
+    subject.title, subject.value, subject.weight = "Work item", inbox_item, 3
+    change.format = function(label, event, width)
+      if event.changes.path then
+        local verb = inbox_action(event) .. " · "
+        local filename = label:sub(#verb + 1)
+        if width > ui.width(verb) + 6 then
+          label = verb .. ui.fit_tail(filename, width - ui.width(verb) - 2)
+        end
+      end
+      return history_change(label, event)
+    end
+  else subject.format, change.format = history_subject, history_change end
   local columns = {
     watched and change or subject, watched and subject or change,
-    { title = "UTC", key = "at", min = 8, weight = 2, format = event_time },
-    { title = "Agent", key = "agent", min = 6, min_columns = 42, style = "muted" },
+    { title = "When", key = "at", min = 8, weight = 2,
+      format = function(at, _, width) return event_time(at, { width = width }) end },
+    { title = "Agent", value = actor, min = 6, min_columns = 42, style = "info" },
+    { title = "Host", value = function(e) return machine(e.block_id) or "" end, min = 12, min_columns = 64, align = "right",
+      style = function(e) local _, style = machine(e.block_id) return style or "muted" end },
   }
+  if watched then
+    change.min, subject.min = 15, 12
+    columns[3].min, columns[3].fit, columns[3].min_columns = 8, 10, 48
+    columns[4].min, columns[4].min_columns = 9, 64
+    columns[5].min, columns[5].fit = 7, 24
+  else
+    subject.min, subject.fit = 8, 22
+    change.min, change.fit = 8, 32
+    columns[3].min, columns[3].fit = 10, 23
+    columns[4].min = 11
+    columns[5].min, columns[5].fit = 7, 26
+  end
   for _, column in ipairs(columns) do column.sortable = not watched end
   return ui.table{
     wheel_select = true, center_empty = true, empty = empty, columns = columns,
     search_text = function(event)
-      return table.concat({ event_item(event), describe(event), event.at, event.agent,
+      return table.concat({ event_item(event), watched and work_label(inbox_subject(event)) or "", describe(event), event.at, actor(event),
         event.block_id or "", event.id }, " ")
     end,
   }
@@ -152,7 +456,7 @@ end
 local history = event_table("No history", false)
 local actor_colors = { "accent", "info", "special", "success", "warning" }
 local milestones = { claim = "●", handoff = "⇄", review = "◇", finish = "✓", comment = "›",
-  artifact = "◆", dependency = "⇢", coordination = "◎", release = "○", file = "▤", work = "·" }
+  artifact = "◆", dependency = "⇢", coordination = "◎", release = "○", file = "▤", work = "▪" }
 local function actor_color(block)
   local hash = 0
   for i = 1, #block do hash = (hash * 31 + block:byte(i)) % 65521 end
@@ -165,101 +469,366 @@ end
 local function contribution_note(e)
   local peer = e.previous_owner or e.task_owner
   if not peer then return e.detail end
-  local name = peer.agent
-  if name == e.agent then name = name .. " · " .. short_contact(peer.block_id) end
+  local name = actor(peer)
+  if name == actor(e) then name = name .. " · " .. short_contact(peer.block_id)
+  else name = person(name, peer.block_id) end
   return (e.previous_owner and "Previously claimed by " or "Work claimed by ") .. name
 end
 local function contribution_text(e)
-  return table.concat({ e.at, e.agent, e.summary, e.subject_kind .. " #" .. e.subject_id,
+  return table.concat({ e.at, actor(e), e.summary, e.subject_kind .. " #" .. e.subject_id,
     e.subject_title, contribution_note(e), e.block_id }, "  ")
 end
-local lanes, lane_index, lane_names, name_block = {}, {}, {}, {}
-local function actor_label(name, block)
-  return name_block[name] == false and (name .. " · " .. short_contact(block)) or name
+local function actor_label(graph, name, block)
+  if graph.name_block[name] == false then return name .. " · " .. short_contact(block) end
+  return person(name, block)
 end
-local function parallel_tracks(width) return width >= 78 and #lanes >= 2 and #lanes <= 5 end
-local function track(e, width, marker)
-  local wide = width >= 45
-  local time = wide and (marker and e.at:sub(12, 16) .. "  " or "       ") or ""
-  local spans = { { time, "muted" } }
-  if not parallel_tracks(width) then
-    spans[#spans + 1] = { (marker or "│") .. "  ", marker and actor_color(e.block_id) or "divider" }
-    return spans
-  end
-  local active = lane_index[e.block_id]
-  local prior = marker and e.previous_owner and lane_index[e.previous_owner.block_id]
-  for i, block in ipairs(lanes) do
-    local glyph = i == active and marker or "│"
-    if prior and i == prior then glyph = prior < active and "├" or "┤" end
-    local joins = prior and i >= math.min(active, prior) and i < math.max(active, prior)
-    spans[#spans + 1] = { glyph .. (joins and "─" or " "), actor_color(block) }
-  end
-  spans[#spans + 1] = " "
-  return spans
-end
-local timeline = ui.records{
-  wheel_select = true, whole_records = true, center_empty = true, empty = "No contributions yet",
+
+local timeline = ui.list{
+  draggable = true, center_empty = true, empty = "No contributions yet",
   search_text = function(e) return e.category .. " " .. contribution_text(e) end,
-  render = function(e, width, _, height)
-    local ink = actor_color(e.block_id)
-    local rows = {}
-    local date = e.at:sub(1, 10)
-    if e.starts_day and height >= 4 then
-      local day = { { date .. " UTC  ", "muted" } }
-      if parallel_tracks(width) then
-        local room = math.floor((width - 16) / #lanes) - 4
-        for _, block in ipairs(lanes) do
-          day[#day + 1] = { "│ " .. ui.fit_head(actor_label(lane_names[block], block), room) .. "  ", actor_color(block) }
-        end
-      else day[#day + 1] = { string.rep("─", math.max(0, width - 16)), "divider" } end
-      rows[1] = day
-    end
-    local wide = width >= 45
-    local clock = e.at:sub(12, 16)
-    local header = track(e, width, milestones[e.category])
-    header[#header + 1] = { ui.fit_head(actor_label(e.agent, e.block_id), math.max(8, math.floor(width / 3))), ink }
-    if wide then
-      header[#header + 1] = { "  " .. e.summary, "title" }
-    else
-      header[#header + 1] = { "  " .. clock, "muted" }
-    end
-    rows[#rows + 1] = header
-    local function line(text, style)
-      local parts = track(e, width)
-      parts[#parts + 1] = { text, style }
-      rows[#rows + 1] = parts
-    end
-    if not wide and #rows < height then line(e.summary, "title") end
-    if #rows < height then
-      line("#" .. e.subject_id .. "  " .. e.subject_title, "text")
-    end
-    local note = contribution_note(e)
-    if note ~= "" and #rows < height then line(note, "muted") end
-    return rows
-  end,
 }
-local set_timeline_items = timeline.set_items
+local set_timeline_items, select_event = timeline.set_items, timeline.select
+function timeline:select(index)
+  self.panned, self.extra_pan = false, nil
+  select_event(self, index)
+end
+
 function timeline:set_items(items)
+  -- Anchor a detached viewport to real identities. Loading older events shifts
+  -- chronological column numbers; a new agent can also shift the sorted lanes.
+  local anchor, old_lane
+  if self.panned and self.query == self.graph_query and self.pitch then
+    anchor = self.rows[self.event_count - math.floor(self.x / self.pitch)]
+    old_lane = self.lanes[1 + math.floor(self.y / self.stride)]
+  end
   set_timeline_items(self, items)
-  lanes, lane_index, lane_names, name_block = {}, {}, {}, {}
-  local prior_day
-  for _, row in ipairs(self.rows) do
+  self.graph_query, self.layout, self.edges = self.query, nil, {}
+  local lanes, lane_index, lane_names, name_block = {}, {}, {}, {}
+  self.lanes, self.lane_index, self.lane_names, self.name_block = lanes, lane_index, lane_names, name_block
+  self.event_count = #self.rows
+  if self.more_item and items[#items] == self.more_item then self.event_count = self.event_count - 1 end
+  local newer, found = {}, false
+  for i = 1, self.event_count do
+    local row = self.rows[i]
     local e = row.item
-    local day = e.at:sub(1, 10)
-    e.starts_day, prior_day = day ~= prior_day, day
-    if name_block[e.agent] == nil then name_block[e.agent] = e.block_id
-    elseif name_block[e.agent] ~= e.block_id then name_block[e.agent] = false end
-    if not lane_index[e.block_id] then
+    local name = actor(e)
+    if name_block[name] == nil then name_block[name] = e.block_id
+    elseif name_block[name] ~= e.block_id then name_block[name] = false end
+    if not lane_names[e.block_id] then
       lanes[#lanes + 1] = e.block_id
-      lane_index[e.block_id] = true
-      lane_names[e.block_id] = e.agent
+      lane_names[e.block_id] = name
+    end
+    if newer[e.subject_id] then self.edges[#self.edges + 1] = { i, newer[e.subject_id] } end
+    newer[e.subject_id] = i
+    if anchor and row.id == anchor.id then
+      self.x = (self.event_count - i) * self.pitch + self.x % self.pitch
+      found = true
     end
   end
-  table.sort(lanes)
+  table.sort(lanes, function(a, b)
+    if lane_names[a] == lane_names[b] then return a < b end
+    return lane_names[a] < lane_names[b]
+  end)
   for i, block in ipairs(lanes) do lane_index[block] = i end
+  if old_lane and lane_index[old_lane] then
+    self.y = (lane_index[old_lane] - 1) * self.stride + self.y % self.stride
+  end
+  self.panned = found
+  if self.extra_pan and found then self.x = math.max(0, self.x - self.extra_pan) end
+  self.extra_pan = nil
 end
-local inbox = event_table({ text = "No unread updates. Use Ctrl+W on a project, lane or task to watch it.",
-  short = "No unread updates" }, true)
+
+local function graph_layout(graph, h, with_caption)
+  local caption = with_caption and (h >= 15 and 6 or h >= 8 and 3 or 0) or 0
+  local room = math.max(1, h - caption)
+  local axis = room >= 6 and 2 or 0
+  local plot = room - axis
+  -- Small splits retain both sides of a handoff using a two-line node.
+  local card = plot >= math.min(2, #graph.lanes) * 5 - 1 and plot >= 4 and 4 or plot >= 2 and 2 or 1
+  local stride = card + 1
+  local rows = math.max(1, math.min(plot, #graph.lanes * stride))
+  return { axis = axis, card = card, stride = stride, height = axis + rows, caption = caption }
+end
+
+local function clamp_offset(pos, limit)
+  return math.max(0, math.min(pos, limit))
+end
+
+function timeline:pan(dx, dy)
+  if not self.pitch then return false end
+  self.panned = true
+  local target = self.x + dx
+  if self == timeline and dx < 0 then state.more_error = nil end
+  self.extra_pan = self == timeline and target < 0 and state.next_cursor and math.min(-target, self.pitch) or nil
+  self.x, self.y = clamp_offset(target, self.max_x), clamp_offset(self.y + dy, self.max_y)
+  return true
+end
+
+function timeline:draw(w, h)
+  local lines, n = {}, self.event_count or 0
+  local selected = math.min(self.index, n)
+  local current = self.rows[selected] and self.rows[selected].item
+  local lanes, lane_index, lane_names = self.lanes, self.lane_index, self.lane_names
+  self.node_hits, self.nav_hits = {}, {}
+  if w < 1 or h < 1 then return lines end
+  if not current then self:draw_empty(lines, w, h) return lines end
+  local layout = self.layout
+  if not layout or layout.height ~= h then layout = graph_layout(self, h) end
+  local axis, card_h, stride = layout.axis, layout.card, layout.stride
+  local gutter = math.min(math.floor(w / 4), 21)
+  local plot, rows = w - gutter, layout.height - axis
+  local card = math.max(1, math.min(21, plot))
+  local pitch = card + 5
+  local selected_x, selected_y = (n - selected) * pitch, (lane_index[current.block_id] - 1) * stride
+  local function offset(previous, old_step, step, size, visible, selected, extent)
+    local pos = previous or 0
+    if old_step and step ~= old_step then
+      pos = math.floor(pos / old_step) * step + math.min(pos % old_step, step - 1)
+    end
+    if not self.panned then pos = math.min(selected, math.max(pos, selected + extent - visible)) end
+    return clamp_offset(pos, size - visible)
+  end
+  local world_w, world_h = (n - 1) * pitch + card, #lanes * stride
+  self.x = offset(self.x, self.pitch, pitch, world_w, plot, selected_x, card)
+  self.y = offset(self.y, self.stride, stride, world_h, rows, selected_y, card_h)
+  self.max_x, self.max_y = math.max(0, world_w - plot), math.max(0, world_h - rows)
+  self.pitch, self.stride = pitch, stride
+  local first = 1 + math.floor(self.x / pitch)
+  local last = math.min(n, 1 + math.floor((self.x + plot - 1) / pitch))
+  self.first_event, self.visible = first, last - first + 1
+  local grid = {}
+  for y = 1, layout.height do grid[y] = {} end
+  -- Plot coordinates are local to the viewport. Only materialize visible cells,
+  -- including the visible segment of an edge whose endpoints are both offscreen.
+  local function put(x, y, glyph, style)
+    if grid[y] and x >= 1 and x <= plot then grid[y][x] = { glyph, style } end
+  end
+  local function text_at(x, y, text, ink)
+    if not grid[y] then return end
+    local previous
+    for ch in ui.text(text):gmatch(ui.utf8_char) do
+      local size = ui.width(ch)
+      if size == 0 then
+        if previous then previous[1] = previous[1] .. ch end
+      else
+        previous = nil
+        if x >= 1 and x + size - 1 <= plot then
+          previous = { ch, ink }
+          grid[y][x] = previous
+          if size == 2 then grid[y][x + 1] = { "", ink } end
+        end
+        x = x + size
+        if x > plot + 1 then break end
+      end
+    end
+  end
+  local function pos(index)
+    return (n - index) * pitch + 1 - self.x, (lane_index[self.rows[index].item.block_id] - 1) * stride + axis + 1 - self.y
+  end
+  local function horizontal(x1, x2, y, glyph, ink)
+    if y <= axis or y > layout.height then return end
+    for x = math.max(1, x1), math.min(plot, x2) do put(x, y, glyph, ink) end
+  end
+  local function edge(pair, active)
+    local ax, ay = pos(pair[1])
+    local bx, by = pos(pair[2])
+    if ax > plot or bx < 1 then return end
+    local ink = active and "accent" or "muted"
+    local bar, upright = active and "━" or "─", active and "┃" or "│"
+    local source = ax + card
+    local port = card_h == 4 and 1 or 0
+    by = by + port
+    if pair[1] - pair[2] > 1 then
+      -- Leave a distant predecessor through its bottom port. Running along
+      -- the lane center would imply a connection to every intervening card.
+      ay = ay + card_h
+      source = ax + math.floor(card / 2)
+      if ay > axis then put(source, ay, active and "┗" or "╰", ink) end
+      source = source + 1
+    else
+      ay = ay + port
+    end
+    local bend = bx - 3
+    horizontal(source, bend - 1, ay, bar, ink)
+    if ay ~= by then
+      if ay > axis then put(bend, ay, ay < by and (active and "┓" or "╮") or (active and "┛" or "╯"), ink) end
+      for y = math.max(axis + 1, math.min(ay, by) + 1), math.min(layout.height, math.max(ay, by) - 1) do
+        put(bend, y, upright, ink)
+      end
+      if by > axis then put(bend, by, ay < by and (active and "┗" or "╰") or (active and "┏" or "╭"), ink) end
+    else
+      horizontal(bend, bend, ay, bar, ink)
+    end
+    horizontal(bend + 1, bx - 2, by, bar, ink)
+    if by > axis then put(bx - 1, by, "▶", ink) end
+  end
+  for _, active in ipairs({ false, true }) do
+    for _, pair in ipairs(self.edges) do
+      if (self.rows[pair[1]].item.subject_id == current.subject_id) == active then edge(pair, active) end
+    end
+  end
+
+  local function draw_card(index, e, x, y)
+    local selected = index == self.index
+    local ink = selected and "focus" or actor_color(e.block_id)
+    local body = selected and "title" or "text"
+    local action = (milestones[e.category] or "○") .. " " .. e.summary
+    local subject = "#" .. e.subject_id .. " " .. e.subject_title
+    local function label(s, width) return ui.fit_head(s, math.max(0, width), true) end
+    local box
+    if card_h == 4 and card >= 5 then
+      local rule = string.rep(selected and "━" or "─", card - 2)
+      local side = selected and "┃" or "│"
+      box = { { (selected and "┏" or "╭") .. rule .. (selected and "┓" or "╮"), ink },
+        { side .. label(action, card - 2) .. side, ink },
+        { side .. label(subject, card - 2) .. side, body },
+        { (selected and "┗" or "╰") .. rule .. (selected and "┛" or "╯"), ink } }
+    else
+      local compact = card >= 5 and ("[" .. label(action, card - 2) .. "]") or label(action, card)
+      box = { { compact, selected and "button" or ink } }
+      if card_h > 1 then box[2] = { label(subject, card), body } end
+    end
+    for k, line in ipairs(box) do
+      local ry = y + k - 1
+      if ry > axis and ry <= layout.height then
+        text_at(x, ry, line[1], line[2])
+        local hits = self.node_hits[ry] or {}
+        for col = math.max(1, x), math.min(plot, x + card - 1) do hits[gutter + col] = index end
+        self.node_hits[ry] = hits
+      end
+    end
+  end
+  for rank = first, last do
+    local index = n + 1 - rank
+    local e = self.rows[index].item
+    local x, y = pos(index)
+    if axis > 0 then text_at(x, 2, e.at:sub(12, 19), "muted") end
+    draw_card(index, e, x, y)
+  end
+  if axis > 0 then
+    local date = self.rows[n + 1 - first].item.at:sub(1, 10)
+    local finish = self.rows[n + 1 - last].item.at:sub(1, 10)
+    if date ~= finish then date = date .. " – " .. finish end
+    local title = ui.fit_head(date .. " UTC", w)
+    local controls, space = {}, w - ui.width(title) - 2
+    local function control(label, action)
+      local size = ui.width(label) + (#controls > 0 and 2 or 0)
+      if size <= space then
+        controls[#controls + 1] = { label, action }
+        space = space - size
+      end
+    end
+    if selected_x + card <= self.x or selected_x >= self.x + plot or
+      selected_y + card_h <= self.y or selected_y >= self.y + rows then control("◎ Locate", "locate") end
+    if self.x > 0 or (self == timeline and state.next_cursor) then control("← Older", "pan_left") end
+    if self.x < self.max_x then control("Newer →", "pan_right") end
+    local spans = { { title, "title" }, string.rep(" ", math.max(0, space + 2)) }
+    local col = ui.measure(spans) + 1
+    for i, button in ipairs(controls) do
+      if i > 1 then spans[#spans + 1] = "  " col = col + 2 end
+      spans[#spans + 1] = { button[1], "accent" }
+      for x = col, col + ui.width(button[1]) - 1 do self.nav_hits[x] = button[2] end
+      col = col + ui.width(button[1])
+    end
+    lines[1] = ui.line(w, spans)
+  end
+  for y = axis > 0 and 2 or 1, layout.height do
+    local wy = self.y + y - axis - 1
+    local block = y > axis and lanes[1 + math.floor(wy / stride)]
+    local label, ink = "", "muted"
+    if y == 2 and axis > 0 then label = "Agent"
+    elseif block then
+      local line = wy % stride - (card_h == 4 and 1 or 0)
+      if line == 0 then label, ink = lane_names[block], actor_color(block)
+      elseif line == 1 then label = ui.fit_tail(short_contact(block), math.max(0, gutter - 1)) end
+    end
+    local spans = { { ui.fit_head(label, math.max(0, gutter - 1), true), ink } }
+    if gutter > 0 then spans[#spans + 1] = { "│", "divider" } end
+    local run, last_ink = {}, nil
+    for x = 1, plot do
+      local cell = grid[y][x]
+      local style = cell and cell[2] or "muted"
+      if last_ink and style ~= last_ink then spans[#spans + 1] = { table.concat(run), last_ink } run = {} end
+      run[#run + 1] = cell and cell[1] or " "
+      last_ink = style
+    end
+    spans[#spans + 1] = { table.concat(run), last_ink }
+    lines[y] = ui.line(w, spans)
+  end
+  return lines
+end
+
+local timeline_handle = timeline.handle
+local function handle_timeline(self, key, y, x, click)
+  if not self:current() then return timeline_handle(self, key, y, x, click) end
+  if key == "click" then
+    self.drag_x, self.drag_y = x, y
+    local index = self.node_hits and self.node_hits[y] and self.node_hits[y][x]
+    local action = y == 1 and self.nav_hits and self.nav_hits[x]
+    self.pressed = action and { action = action } or index and
+      { id = self.rows[index].id, click = click or ui.item_click(self, key) } or nil
+    return true
+  end
+  if key == "locate" then self:select(self.index) return true end
+  if key == "drag" and self.drag_x then
+    self.pressed = nil
+    local dx, dy = self.drag_x - x, self.drag_y - y
+    self.drag_x, self.drag_y = x, y
+    return self:pan(dx, dy)
+  end
+  if key == "pan_left" or key == "wheel_up" then return self:pan(-self.pitch, 0) end
+  if key == "pan_right" or key == "wheel_down" then return self:pan(self.pitch, 0) end
+  if key == "pan_up" or key == "pan_down" then return self:pan(0, key == "pan_up" and -self.stride or self.stride) end
+  if key == "left" or key == "right" then
+    self:select(self.index + (key == "left" and 1 or -1))
+    return true
+  end
+  if key == "up" or key == "down" then
+    local lane = self.lane_index[self:current().block_id] + (key == "up" and -1 or 1)
+    local best
+    for i, row in ipairs(self.rows) do
+      if row.item.block_id == self.lanes[lane] and (not best or math.abs(i - self.index) < math.abs(best - self.index)) then
+        best = i
+      end
+    end
+    self:select(best or self.index)
+    return true
+  end
+  return timeline_handle(self, key, y, x, click)
+end
+
+timeline.handle = handle_timeline
+
+-- A search has its own graph viewport and lane index. Its continuation is a
+-- selectable row below the plot, outside the time axis and event hit boxes.
+function timeline:source_results(opts)
+  local results = ui.list(opts)
+  results.set_items, results.select, results.pan = self.set_items, self.select, self.pan
+  function results:draw(w, h, focus)
+    self.more_y = self.event_count < #self.rows and h > 0 and h or nil
+    local lines = timeline.draw(self, w, self.more_y and h - 1 or h)
+    if self.more_y then
+      for i = #lines + 1, h - 1 do lines[i] = string.rep(" ", w) end
+      lines[h] = ui.list_row(w, { label = "↓  Load more", style = "accent" }, self.index == #self.rows, focus)
+    end
+    return lines
+  end
+  function results:handle(key, y, x, click)
+    if key == "click" then
+      local action = y == 1 and self.nav_hits[x]
+      if action then return handle_timeline(self, action) end
+      local index = y == self.more_y and #self.rows or self.node_hits[y] and self.node_hits[y][x]
+      if not index then return false end
+      self:select(index)
+      return (click or ui.item_click(self, key))(self, self.rows[index].id)
+    end
+    return timeline_handle(self, key, y, x, click)
+  end
+  return results
+end
+
+local inbox = event_table({ text = "No unread notifications. In Progress, use Ctrl+W to watch a project, lane or task.",
+  short = "No unread notifications" }, true)
 local ready = ui.table{
   wheel_select = true, center_empty = true, empty = "No tasks ready to claim",
   columns = {
@@ -279,7 +848,7 @@ local conflicts = ui.table{
   wheel_select = true, center_empty = true, empty = "No overlapping claims",
   columns = {
     { title = "Held path", key = "path", min = 10, weight = 2, tail = true },
-    { title = "Claimed by", key = "owner_agent", min = 10, style = "info" },
+    { title = "Claimed by", value = owner, min = 10, style = "info" },
     { title = "Holding task", value = function(t) return "#" .. t.task .. " " .. t.title end, min = 12, weight = 2 },
     { title = "Repository", key = "repo", min = 10, tail = true },
   },
@@ -290,40 +859,189 @@ local artifacts = ui.table{
     { title = "Artifact", key = "title", min = 10, weight = 2 },
     { title = "Kind", key = "kind", min = 7, style = "accent" },
     { title = "Location", key = "location", min = 12, weight = 3, tail = true },
-    { title = "Added by", key = "agent", min = 8 },
+    { title = "Added by", value = author, min = 8 },
   },
 }
 local collections = { timeline = timeline, history = history, inbox = inbox, ready = ready, scopes = scopes,
   conflicts = conflicts, artifacts = artifacts }
 local list = records
-local tabs = ui.tabs{ items = {} }
+local tabs = ui.tabs{ items = {}, divider_segments = board_location, icons = rex.args.icons }
 local heading = ui.status{}
 
-local function call(request)
-  request.board = rex.args.board
-  local result, err = rex.exec({ "python3", store, rex.args.source_block or rex.block_id,
-    (rex.args.source_label or "Agent Tasks") .. " (board)" },
-    { stdin = assert(rex.json.encode(request)), timeout = request.board and request.board ~= "local" and 16 or 8 })
-  if not result or not result.ok then return nil, err or (result and result.stderr) or "Tracker unavailable" end
+local function command(request, viewer, source_label)
+  request.board = board
+  local argv = { "python3", store, rex.args.source_block or rex.block_id,
+    (source_label or rex.args.source_label or "Agent Tasks") .. " (board)" }
+  if viewer then argv[#argv + 1] = "--viewer" end
+  return argv, { stdin = assert(rex.json.encode(request)), timeout = (remote and 16 or 8) + (request.timeout or 0) }
+end
+
+local function decode(result, err)
+  if not result or not result.ok then
+    return nil, first_line(err or (result and result.stderr)) or "Tracker unavailable"
+  end
   return rex.json.decode(result.stdout)
 end
 
--- History entries are immutable. Pass their ID through Rex and read the field
--- changes here, since a long description can exceed a process argument limit.
+local function call(request)
+  -- A board writes on behalf of its opener. A rename since opening applies to this contribution.
+  request.pane_name = rex.args.source_pane_name
+  local source = rex.args.source_block or rex.block_id
+  local label
+  local state = rex.session.list_blocks and rex.session.list_blocks{}
+  for _, block in ipairs(state and state.blocks or {}) do
+    if block.block_id == source then
+      request.pane_name = ui.pane_name(rex, block)
+      label = block.label
+      break
+    end
+  end
+  return decode(rex.exec(command(request, false, label)))
+end
+
+local live_reads = true
+local function fetch(view, request, foreground, apply)
+  if not foreground and view.pending_read then return false end
+  if live_reads and not foreground and request.since and type(rex.exec) == "table" and rex.exec.start then
+    request.timeout = 12
+  end
+  local argv, opts = command(request, true)
+  local started = view:read_async(argv, opts, function(result, err)
+    last_poll = os.time()
+    local data, failure = decode(result, err)
+    if not data and (request.timeout or request.live) and failure and failure:find("Unknown field", 1, true) then
+      live_reads, request.timeout, request.live = false, nil, nil
+      return fetch(view, request, foreground, apply)
+    end
+    if data and data.route then route = data.route end
+    local change = data and data.activity
+    if change then
+      notice = { byline = change.summary .. " #" .. change.subject_id .. " · " .. actor(change),
+        title = change.subject_title or "" }
+      notice_until = os.time() + 10
+    end
+    return apply(data, failure) or change ~= nil
+  end, foreground)
+  if request.timeout and view.pending_read then view.pending_read.revision_wait = true end
+  return started
+end
+
+local function styled(text, style) return { { text, style } } end
+local function parent_label(item)
+  if not item.parent then return end
+  local kind = item.parent == item.project and "Project" or item.parent == item.lane and "Lane"
+    or item.kind == "comment" and "Task" or "Parent"
+  return kind .. " #" .. item.parent
+end
+
+local field_icons = { effective_status = "◐", status = "◐", satisfied = "✓", completed = "✓",
+  total = "Σ", priority = "↑", requires = "⇢", parent = "⑂", project = "◈", lane = "◇",
+  block_id = "▣", owner_block = "▣", agent = "♙", owner_agent = "♙", pane_name = "▣",
+  owner_pane_name = "▣", title = "≡", location = "↗", path = "⌁", repo = "⑂", artifact = "◆" }
+local function event_document(event, pane)
+  local changes = event.changes
+  local created = event.action == "created"
+  local comment = event.kind == "comment"
+  local actions = { state = "Status changed", depend = "Dependency added", undepend = "Dependency removed",
+    attached = "Artifact attached", detached = "Artifact detached", scope = "File scope added",
+    unscope = "File scope removed", coordinator = "Coordinator changed", prioritized = "Priority changed" }
+  local subject = title_case(event_item(event))
+  local parent = parent_label(event)
+  if comment then subject = subject .. " " .. event.action .. (parent and " on " .. parent or "")
+  else subject = subject .. "  ·  " .. (actions[event.action] or title_case(event.action)) end
+  local stamp = event_time(event.at, { precise = true })
+  local byline = { { (rex.args.notification and "By " or "") .. author(event), "info" }, { "  ·  " .. stamp, "muted" } }
+  if parent and not comment then byline[#byline + 1] = { "  ·  " .. parent, "muted" } end
+  local sections = {}
+  local body = changes.description
+  if body then
+    local has_after = body.after and body.after ~= ""
+    if has_after then
+      sections[#sections + 1] = { title = comment and "Message" or "Description", paragraphs = { body.after } }
+    end
+    if body.before and body.before ~= "" then
+      local prefix = has_after and "Previous " or "Removed "
+      sections[#sections + 1] = { title = prefix .. (comment and "message" or "description"), paragraphs = { body.before } }
+    end
+  end
+  -- Creation snapshots include identity fields already shown in the byline and context.
+  local identity = { id = event.item, kind = event.kind, parent = event.parent,
+    agent = event.agent, block_id = event.block_id, pane_name = event.pane_name }
+  local keys = {}
+  for key, change in pairs(changes) do
+    local shown = identity[key] ~= nil and identity[key] == change.after or
+      ((key == "project" or key == "lane") and change.after == event.parent)
+    local coordinator = rex.args.notification and event.action == "coordinator" and key:match("^coordinator_")
+    if key ~= "description" and not coordinator and not (created and shown and change.before == nil) then
+      keys[#keys + 1] = key
+    end
+  end
+  table.sort(keys)
+  local fields = {}
+  local names = { repo = "Repository", path = "File or directory" }
+  for _, key in ipairs(keys) do
+    local change = changes[key]
+    local label = rex.args.notification and names[key] or title_case((key:gsub("_", " ")))
+    local field = { icon = field_icons[key], label = label }
+    local before = change.before ~= nil and change.before ~= ""
+    local after = change.after ~= nil and change.after ~= ""
+    if before and after and change.before ~= change.after then
+      field.transition = change
+    elseif after then field.value = change.after
+    elseif before then field.value = tostring(change.before) .. " (removed)"
+    else field.value, field.style = "Cleared", "muted" end
+    fields[#fields + 1] = field
+  end
+  pane.gap = #keys > 0
+  fields[#fields + 1] = pane
+  sections[#sections + 1] = { title = #keys > 0 and (created and "Details" or "Changes") or nil, fields = fields }
+  local message = comment and body and (body.after ~= "" and body.after or body.before)
+  local context
+  if rex.args.notification then
+    event.notification = rex.args.notification
+    subject = inbox_action(event)
+    context = { { label = "Work item", value = work_label(inbox_subject(event)) },
+      { label = "Why here", value = delivery_reason(event.notification) } }
+    local previous = changes.coordinator_agent and changes.coordinator_agent.before
+    if previous and previous ~= "" then context[#context + 1] = { label = "Previous coordinator", value = previous } end
+  end
+  return ui.detail_document{ title = subject, byline = byline, fields = context, sections = sections }, message ~= "" and message or nil
+end
+
+-- Read the immutable event by ID so archived records and long comments retain their original text.
 if rex.args.event_id then
-  local title = ui.label{ text = "History entry #" .. rex.args.event_id, style = "title" }
-  local body = ui.text_view{ text = "" }
+  local body = ui.rich_text{ word_wrap = true, max_width = 96 }
+  local current, pane, message, revision
+  local function render()
+    next_time_change = math.huge
+    local rows
+    rows, message = event_document(current, pane)
+    body:set_content(rows, true)
+    return true
+  end
   local event_view = ui.app{
-    body = ui.column{ title, ui.rule(), body }, focus = body,
-    selection_value = function() if body.text ~= "" then return title.text .. "\n" .. body.text end end,
-    hints = { { "Esc", "Close", "muted" } },
+    body = reader_body(body), focus = body, on_layout = layout_reader,
+    selection_value = function() return message or (body.value ~= "" and body.value) end,
+    hints = { ui.select_hint, ui.close_hint }, shortcuts = ui.reader_shortcuts{ title = rex.args.notification and "Notification" or "History" },
     on_refresh = function(self)
-      local event, err = call({ op = "event", id = rex.args.event_id })
-      self.message = err
-      if event then
-        title.text = event_item(event) .. "  ·  " .. event.action
-        body.text = event.at .. "\n" .. contact(event) .. "\n\n" .. table.concat(event_changes(event), "\n")
-      end
+      return fetch(self, { op = "event", id = rex.args.event_id, live = live_reads or nil }, true, function(event, err)
+        self.message = err
+        if event then
+          current, pane = event, pane_field(event)
+          revision = event.revision
+          render()
+        end
+        return true
+      end)
+    end,
+    on_tick = function(self, now)
+      local expired = expire_notice(now)
+      local fetched = current and revision and now - last_poll >= 1 and
+        fetch(self, { op = "revision", id = current.item, since = revision }, false, function(data)
+          if data then revision = data.revision end
+          return false
+        end)
+      return (current and now >= next_time_change and not body:selection() and render()) or fetched or expired
     end,
   }
   event_view:on_refresh()
@@ -336,40 +1054,43 @@ if rex.args.entry_id then
   local id, tab = rex.args.entry_id, rex.args.entry_tab
   local artifact = tab == "artifacts"
   local label = (artifact and "Artifact #" or "File scope #") .. id
-  local body = ui.text_view{}
+  local body = ui.rich_text{ word_wrap = true, max_width = 96 }
   local revision, watch_revision, location
   local function read(self, quiet)
-    last_poll = os.time()
-    local data, err = call({ op = "screen", tab = tab, id = rex.args.record_id,
+    return fetch(self, { op = "screen", tab = tab, id = rex.args.record_id,
       limit = 1, cursor = id > 1 and id - 1 or nil,
-      since = quiet and revision or nil, since_watch = quiet and watch_revision or nil })
-    self.message = err
-    if not data then revision = nil return true end
-    if quiet and data.revision == revision and data.watch_revision == watch_revision then return false end
-    revision, watch_revision = data.revision, data.watch_revision
-    local entry = data.items and data.items[1]
-    location = entry and entry.id == id and (artifact and entry.location or entry.path)
-    if not entry or entry.id ~= id then
-      body.text = artifact and "Artifact no longer attached" or "File scope no longer declared"
-    elseif artifact then
-      body.text = { { entry.title, "title" }, { entry.kind, "accent" }, "",
-        { "Location", "title" }, entry.location, "", { "Added by", "title" }, contact(entry) }
-      if entry.description and entry.description ~= "" then
-        table.insert(body.text, "")
-        table.insert(body.text, { "Description", "title" })
-        table.insert(body.text, entry.description)
+      since = quiet and revision or nil, since_watch = quiet and watch_revision or nil },
+      not quiet, function(data, err)
+      self.message = err
+      if not data then revision = nil return true end
+      if quiet and data.revision == revision and data.watch_revision == watch_revision then return false end
+      revision, watch_revision = data.revision, data.watch_revision
+      local entry = data.items and data.items[1]
+      location = entry and entry.id == id and (artifact and entry.location or entry.path)
+      local document
+      if not location then
+        document = { byline = artifact and "Artifact no longer attached" or "File scope no longer declared" }
+      elseif artifact then
+        document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  ·  " .. author(entry), "info" } },
+          fields = { { icon = "↗", label = "Location", value = entry.location }, pane_field(entry) },
+          sections = { { title = "Description", paragraphs = entry.description ~= "" and { entry.description } or nil } } }
+      else
+        document = { title = label, fields = { { icon = "⌁", label = "File or directory", value = entry.path },
+          { icon = "⑂", label = "Repository", value = entry.repo } } }
       end
-    else
-      body.text = { { "Repository", "title" }, entry.repo, "", { "File or directory", "title" }, entry.path }
-    end
-    return true
+      body:set_content(ui.detail_document(document), true)
+      return true
+    end)
   end
   local entry_view = ui.app{
     selection_value = function() return location end,
-    body = ui.column{ ui.label{ text = label, style = "title" }, ui.rule(), body }, focus = body,
-    hints = { { "↑ ↓", "Scroll", "accent" }, { "Esc", "Close", "muted" } },
+    body = reader_body(body), focus = body, on_layout = layout_reader,
+    hints = { ui.select_hint, ui.close_hint }, shortcuts = ui.reader_shortcuts{ title = label },
     on_refresh = function(self) read(self) end,
-    on_tick = function(self, now) return now - last_poll >= 2 and read(self, true) end,
+    on_tick = function(self, now)
+      local expired = expire_notice(now)
+      return (now - last_poll >= 1 and read(self, true)) or expired
+    end,
   }
   entry_view:on_refresh()
   return entry_view:run{ id = "tasks-entry", app = "rex-tasks" }
@@ -378,7 +1099,7 @@ end
 local function event_line(event)
   local text = event.kind .. " #" .. event.item .. " " .. event.action
   if event.status then text = text .. " → " .. event.status end
-  return text .. "  ·  " .. event.agent
+  return text .. "  ·  " .. author(event)
 end
 
 local function excerpt(comment) return comment.body .. (comment.truncated and "…" or "") end
@@ -386,7 +1107,7 @@ local function excerpt(comment) return comment.body .. (comment.truncated and "�
 local function recent_lines(item)
   local comments, history = {}, {}
   for _, c in ipairs(item.recent_comments or {}) do
-    comments[#comments + 1] = c.agent .. " · " .. excerpt(c)
+    comments[#comments + 1] = excerpt(c) .. "  ·  " .. author(c)
   end
   for _, event in ipairs(item.recent_history or {}) do
     history[#history + 1] = event_line(event)
@@ -399,188 +1120,181 @@ local function field_text(value, placeholder)
   return { value, "text" }
 end
 
-local preview = {}
+local preview = ui.rich_text{ word_wrap = true }
+local preview_rule = ui.rule()
 function preview:layout(item, w, budget)
   local comments, history = recent_lines(item)
-  local lines = { ui.divider(w), ui.line(w, {
-    { icon(item) .. "  ", color(item) }, { item.title, "title" },
-    { "   " .. item.kind .. " #" .. item.id .. "  ·  " .. summary(item), tone(item) },
-  }) }
-  local entries = {}
-  local function add(label, text, style, gap_priority, placeholder)
-    local body = field_text(text, placeholder)
-    local width = math.max(1, w - #label)
-    local sample = ui.fit_head(body[1], width * (budget + 1))
-    local rows = {}
-    for paragraph in (sample .. "\n"):gmatch("(.-)\n") do
-      for _, row in ipairs(ui.wrap_words(paragraph, width)) do rows[#rows + 1] = row end
-      if #rows > budget then break end
+  local activity = table.concat(comments, "\n") .. "\0" .. table.concat(history, "\n")
+  if self.item == item and self.revision == state.revision and self.description == item.description
+    and self.activity == activity and self.layout_width == w and self.budget == budget then return end
+  self.item, self.revision, self.description, self.activity = item, state.revision, item.description, activity
+  self.layout_width, self.budget = w, budget
+  local fields = {
+    { icon = "◐", label = "Status", value = title_case(item.effective_status), style = tone(item) },
+  }
+  if item.kind == "project" or item.kind == "lane" then
+    fields[#fields + 1] = { icon = "◴", label = "Progress", value = progress_count(item) }
+  end
+  local function add(glyph, label, value, empty)
+    local span = field_text(value, empty)
+    fields[#fields + 1] = { icon = glyph, label = label, value = span[1], style = span[2] }
+  end
+  -- Bound the description before measuring it. Only a pane's worth can be seen here.
+  local description = item.description or ""
+  local stop = (budget + 2) * w * 4
+  if #description > stop then
+    while description:byte(stop + 1) and description:byte(stop + 1) >= 128
+      and description:byte(stop + 1) < 192 do stop = stop + 1 end
+    description = description:sub(1, stop) .. "…"
+  end
+  add("≡", "Description", description, "No description")
+  add("", "Comments", table.concat(comments, "\n"), "No comments yet")
+  add("↻", "History", table.concat(history, "\n"), "No changes yet")
+
+  local doc = {}
+  local room = budget - 1 -- Leave a row for the divider above the preview.
+  if room > #fields then
+    local id = "   " .. item.kind .. " #" .. item.id
+    local glyph = icon(item) .. "  "
+    local title = ui.fit_head(item.title, math.max(1, w - 1 - ui.width(glyph .. id)))
+    doc[1] = { { glyph, color(item) }, { title, "title" },
+      { ui.fit_head(id, math.max(0, w - 1 - ui.width(glyph .. title))), "muted" } }
+    room = room - 1
+  end
+
+  -- Measure the actual property list. Its value column, hanging indents and
+  -- stacked labels on narrow panes come from the same layout used for display.
+  local group = ui.field_list(fields)
+  local sample = ui.rich_text{ word_wrap = true, paragraphs = { group } }
+  sample:prepare(w)
+  local row, ranges = 1, {}
+  for i, field in ipairs(sample.fields) do
+    local first = row
+    while sample.rows[row + 1] and sample.rows[row + 1].start <= field.body do row = row + 1 end
+    -- Reserve the label (which can wrap) and at least one row of its value.
+    room = room - (row - first + 1)
+    ranges[i] = { visible = row }
+    repeat row = row + 1 until not sample.rows[row] or sample.rows[row].start > field.stop
+    ranges[i].last = row - 1
+  end
+  -- Separate the heading and activity groups when the pane has space.
+  for _, i in ipairs({ 1, #fields - 1, #fields }) do
+    if room > 0 and (i > 1 or doc[1]) then fields[i].gap, room = true, room - 1 end
+  end
+  -- Share the remaining lines so a long description cannot push history out.
+  while room > 0 do
+    local prior = room
+    for _, range in ipairs(ranges) do
+      if room > 0 and range.visible < range.last then
+        range.visible, room = range.visible + 1, room - 1
+      end
     end
-    entries[#entries + 1] = { label = label, style = style, body_style = body[2], gap = gap_priority, rows = rows, visible = 1 }
+    if room == prior then break end
   end
-  if budget >= 5 then add("", item.description, "text", 3, "No description") end
-  add("Comment  ", comments[1], "info", 1, "No comments yet")
-  if budget >= 6 and comments[2] then add("         ", comments[2], "info") end
-  add("History  ", history[1], "special", 2, "No changes yet")
-  if #lines + #entries < budget and history[2] then add("         ", history[2], "special") end
-
-  -- Give each section a line first, then separate sections and share any
-  -- remaining rows between long entries so a description cannot bury activity.
-  local spare = budget - #lines - #entries
-  local gaps = math.min(3, spare)
-  spare = spare - gaps
-  for row = 2, spare + 1 do
-    local before = spare
-    for _, entry in ipairs(entries) do
-      if spare > 0 and entry.rows[row] then entry.visible, spare = row, spare - 1 end
-    end
-    if spare == 0 or spare == before then break end
-  end
-  for _, entry in ipairs(entries) do
-    if entry.gap and entry.gap <= gaps then lines[#lines + 1] = "" end
-    for row = 1, entry.visible do
-      local text = entry.rows[row]
-      if row == entry.visible and entry.rows[row + 1] then text = text .. "…" end
-      local label = row == 1 and entry.label or string.rep(" ", #entry.label)
-      lines[#lines + 1] = ui.line(w, { { label, entry.style }, { text, entry.body_style } })
+  for i, range in ipairs(ranges) do
+    if range.visible < range.last then
+      local last = sample.rows[range.visible]
+      local body = sample.fields[i].body
+      local start = math.max(body, last.start)
+      local tail = ui.fit_head(sample.value:sub(start + 1, last.stop), math.max(0, last.room - 1))
+      fields[i].value = sample.value:sub(body + 1, start) .. tail:gsub("…$", "") .. "…"
     end
   end
-  self.lines, self.height = lines, #lines
-end
-function preview:draw() return self.lines end
-
-local function title_case(text) return (text:gsub("^%l", string.upper)) end
-
-local function section(title, w)
-  local rule = string.rep("─", math.max(0, w - ui.width(title) - 2))
-  return { ui.line(w, { { title, "title" }, "  ", { rule, "divider" } }) }
+  doc[#doc + 1] = group
+  self:set_content(doc)
+  self:prepare(w)
+  self.height = math.min(#self.rows, budget - 1)
 end
 
-local function paragraph(rows, w, text, style, inset)
-  local indent = string.rep(" ", w >= 16 and (inset or 0) or 0)
-  local room = w - #indent
-  for source in (text:gsub("\r\n", "\n"):gsub("\r", "\n") .. "\n"):gmatch("(.-)\n") do
-    local line = source:gsub("\t", "    ")
-    -- Preserve alignment in indented text and preformatted snippets.
-    local preformatted = line:match("^%s") or line:find("  ", 1, true)
-    local wrap = preformatted and ui.wrap_text or ui.wrap_words
-    local parts = ui.width(line) <= room and { line } or wrap(line, room)
-    for _, part in ipairs(parts) do rows[#rows + 1] = ui.line(w, { indent, { part, style } }) end
-  end
-end
-
-local progress = ui.progress{ percent = false }
-local function metadata(item, w)
-  local group = item.kind == "project" or item.kind == "lane"
-  local rows = section(group and "Progress" or item.kind == "task" and "Status" or "Contributor", w)
+local function metadata(item)
+  local group = item.kind ~= "task"
+  local rows = {}
   if group then
-    local count = ("%d/%d %s"):format(item.completed, item.total, children[item.kind])
-    local status = item.effective_status
-    if status ~= "open" then count = count .. " · " .. title_case(status) end
-    local bar = math.min(14, w - ui.width(count) - 2)
-    if bar >= 5 and item.total > 0 then
-      progress.value = item.completed / item.total
-      rows[#rows + 1] = progress:draw(bar)[1] .. ui.line(w - bar, { "  ", { count, status == "open" and "text" or tone(item) } })
-    else
-      paragraph(rows, w, count, tone(item))
-    end
-  elseif item.kind == "task" then
-    paragraph(rows, w, icon(item) .. " " .. title_case(item.effective_status), tone(item))
-    if item.priority ~= nil then paragraph(rows, w, "Priority " .. item.priority, "text") end
-    if item.effective_status ~= item.status then paragraph(rows, w, "Workflow · " .. item.status, "text") end
-    if item.superseded_by then paragraph(rows, w, "Superseded by #" .. item.superseded_by, "info") end
-  end
-  if item.kind ~= "comment" then rows[#rows + 1] = "" end
-  local function contact_row(label, agent, block)
-    local byline = { { label .. " ", "muted" }, { agent, "info" } }
-    local size = ui.measure(byline)
-    if size + 3 + ui.width(block) <= w then
-      byline[#byline + 1] = { " · ", "divider" }
-      byline[#byline + 1] = { block, "muted" }
-      rows[#rows + 1] = ui.line(w, byline)
-    else
-      if size <= w then rows[#rows + 1] = ui.line(w, byline)
-      else paragraph(rows, w, label .. " " .. agent, "text") end
-      paragraph(rows, w, block, "muted")
-    end
-  end
-  if item.coordinator then contact_row("Coordinator", item.coordinator.agent, item.coordinator.block_id) end
-  if item.owner_block ~= "" and item.owner_block == item.block_id and item.owner_agent == item.agent then
-    contact_row("Claimed and last updated by", item.agent, item.block_id)
+    rows[#rows + 1] = progress_row(item, 12, summary(item))
   else
-    if item.owner_block ~= "" then contact_row("Claimed by", item.owner_agent, item.owner_block) end
-    contact_row("Last updated by", item.agent, item.block_id)
+    rows[#rows + 1] = styled(icon(item) .. " " .. title_case(item.effective_status), tone(item))
+    if item.priority ~= nil then rows[#rows + 1] = "Priority " .. item.priority end
+    if item.effective_status ~= item.status then rows[#rows + 1] = "Workflow · " .. item.status end
+    if item.superseded_by then rows[#rows + 1] = "Superseded by #" .. item.superseded_by end
   end
-  return rows
+  local function byline(label, agent, block, name)
+    rows[#rows + 1] = { { label .. " ", "muted" }, { person(agent, block), "info" } }
+    if not named_pane(name) then rows[#rows + 1] = styled(block, "muted") end
+  end
+  rows[#rows + 1] = ""
+  if item.coordinator then
+    byline("Coordinator", actor(item.coordinator), item.coordinator.block_id, item.coordinator.pane_name)
+  end
+  if item.owner_block ~= "" and item.owner_block == item.block_id and owner_name(item) == actor(item) then
+    byline("Claimed and last updated by", actor(item), item.block_id, item.pane_name)
+  else
+    if item.owner_block ~= "" then byline("Claimed by", owner_name(item), item.owner_block, item.owner_pane_name) end
+    byline("Last updated by", actor(item), item.block_id, item.pane_name)
+  end
+  return { title = group and "Progress" or "Status", paragraphs = rows }
 end
 
-local function comment_rows(item, w)
-  local rows = section("Recent comments", w)
-  for i, comment in ipairs(item.recent_comments or {}) do
+local function comment_rows(item)
+  local rows = {}
+  for i, c in ipairs(item.recent_comments or {}) do
     if i > 1 then rows[#rows + 1] = "" end
-    paragraph(rows, w, comment.agent, "info")
-    paragraph(rows, w, excerpt(comment), "text", 2)
+    rows[#rows + 1] = styled(author(c), "info")
+    rows[#rows + 1] = excerpt(c)
   end
-  if #rows == 1 then paragraph(rows, w, "No comments yet", "muted") end
-  return rows
+  if #rows == 0 then rows[1] = styled("No comments yet", "muted") end
+  return { title = "Recent comments", paragraphs = rows }
 end
 
-local function history_rows(item, w)
-  local rows, prior, last_stamp = section("Recent history", w)
+local function history_rows(item, now)
+  local rows, prior, last_stamp = {}
   for _, event in ipairs(item.recent_history or {}) do
-    local stamp = event_time(event.at, nil, 19) .. " UTC"
-    if not prior or prior.agent ~= event.agent or prior.block_id ~= event.block_id or last_stamp ~= stamp then
+    local stamp = event.at:sub(1, 19)
+    if not prior or actor(prior) ~= actor(event) or prior.block_id ~= event.block_id or last_stamp ~= stamp then
       if prior then rows[#rows + 1] = "" end
-      paragraph(rows, w, event.agent .. " · " .. stamp, "muted")
+      rows[#rows + 1] = styled(author(event) .. " · " .. event_time(event.at, { now = now }), "muted")
     end
     local action = event.action == "state" and "Status changed" or title_case(event.action)
     if event.status then
       action = (event.action == "state" and "" or action .. " ") .. "→ " .. title_case(event.status)
     end
-    paragraph(rows, w, title_case(event_item(event)) .. " " .. action, "text", 2)
+    rows[#rows + 1] = title_case(event_item(event)) .. " " .. action
     prior, last_stamp = event, stamp
   end
-  if #rows == 1 then paragraph(rows, w, "No changes yet", "muted") end
-  return rows
+  if #rows == 0 then rows[1] = styled("No changes yet", "muted") end
+  return { title = "Recent history", paragraphs = rows }
 end
 
-local function describe(item, w)
-  if type(item) ~= "table" then return {} end
-  local wide = w >= 96
-  local left = math.min(76, w)
-  -- Reserve 42 cells for a full Rex block ID beside the four-cell gutter.
-  if wide then left = math.min(left, math.floor((w - 4) * 0.58), w - 4 - 42) end
-  local right = wide and math.min(76, w - left - 4) or left
-  local lines = {}
-  local function pair(a, b)
-    if wide then
-      local blank = string.rep(" ", left)
-      for i = 1, math.max(#a, #b) do
-        lines[#lines + 1] = (a[i] and a[i] ~= "" and a[i] or blank) .. "    " .. (b[i] or "")
-      end
-    else
-      for _, line in ipairs(a) do lines[#lines + 1] = line end
-      lines[#lines + 1] = ""
-      for _, line in ipairs(b) do lines[#lines + 1] = line end
+local details = ui.rich_text{ word_wrap = true, max_width = 96 }
+local function describe(item, keep_position)
+  details.as_of = details:selection() and details.as_of or os.time()
+  local body = field_text(item.description, item.kind == "comment" and "Empty comment" or "No description")
+  if item.kind == "comment" then
+    local parent = parent_label(item)
+    local latest = (item.recent_history or {})[1]
+    local byline = { { latest and latest.action == "created" and "Posted by " or "Last updated by ", "muted" },
+      { author(item), "info" } }
+    if latest and latest.at then
+      byline[#byline + 1] = { "  ·  " .. event_time(latest.at, { now = details.as_of }), "muted" }
     end
+    if parent then byline[#byline + 1] = { "  ·  " .. parent, "muted" } end
+    if not keep_position or not details.pane then details.pane = pane_field(item) end
+    details:set_content(ui.detail_document{ byline = byline, sections = {
+      { title = "Message", paragraphs = { { body } } }, { fields = { details.pane } },
+    } }, keep_position)
+    return
   end
-  local description = section(item.kind == "comment" and "Message" or "Description", left)
-  local body = field_text(item.description, "No description")
-  paragraph(description, left, body[1], body[2])
-  pair(description, metadata(item, right))
-  if item.kind ~= "comment" then
-    lines[#lines + 1] = ""
-    pair(comment_rows(item, left), history_rows(item, right))
-  end
-  return lines
+  details:set_content(ui.detail_document{ columns = 2, sections = {
+    { title = "Description", paragraphs = { { body } } }, metadata(item), comment_rows(item),
+    history_rows(item, details.as_of),
+  } }, keep_position)
 end
-local details = ui.text_view{ render = describe }
 
 local function select_list()
   list = collections[state.tab] or records
   list:set_items({})
   list:filter("")
-  state.next_cursor = nil
+  state.next_cursor, state.revision, state.watch_revision = nil, nil, nil
+  state.advance, state.more_error, state.fold_request = nil, nil, nil
 end
 local function configure_tabs()
   select_list()
@@ -608,7 +1322,7 @@ local function configure_tabs()
   add("history", "History", "Log", "↻")
   if not kind then
     add("timeline", "Timeline", "Time", "◷")
-    add("inbox", "Inbox", "Inbox", "✉")
+    add("inbox", "Notifications", "Updates", "✉")
     add("ready", "Ready", "Ready", "○")
   end
   tabs.items = items
@@ -617,8 +1331,10 @@ end
 local function open_pane(label, options)
   options.store = store
   options.board = rex.args.board
+  options.icons = rex.args.icons
   options.source_block = rex.args.source_block or rex.block_id
   options.source_label = rex.args.source_label
+  options.source_pane_name = rex.args.source_pane_name
   local result, err = rex.session.new_split{
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
     layout = { block = { flavor = "com.superlogical.terminal.shell", label = label,
@@ -635,7 +1351,10 @@ end
 function history:on_open(item)
   open_pane("History #" .. item.id .. " · " .. event_item(item), { event_id = item.id })
 end
-inbox.on_open = history.on_open
+function inbox:on_open(item)
+  open_pane("Notification #" .. item.id .. " · " .. inbox_action(item),
+    { event_id = item.id, notification = item.notification or { subject = inbox_subject(item) } })
+end
 timeline.on_open = history.on_open
 ready.on_open = records.on_open
 function conflicts:on_open(item)
@@ -647,64 +1366,155 @@ local function open_entry(_, item)
 end
 scopes.on_open, artifacts.on_open = open_entry, open_entry
 
-local function load_page(quiet)
-  last_poll = os.time()
-  local cursor = state.cursors[#state.cursors]
-  local request = { op = "screen", id = state.id, tab = state.tab, limit = 25,
-    actor_event = state.tab == "timeline" and state.actor_event or nil,
-    cursor = cursor > 0 and cursor or nil, since = quiet and state.revision or nil,
-    since_watch = quiet and state.watch_revision or nil }
-  if tree_active() and next(state.folded) then
-    local ids = {}
-    for id in pairs(state.folded) do ids[#ids + 1] = tostring(id) end
-    request.folded = table.concat(ids, ",")
-  end
-  local data, err = call(request)
-  if not data then
-    failure, state.revision = err or "Cannot read task tracker", nil
-    return true
-  end
-  local recovered = failure ~= nil
-  failure = nil
-  if data.deleted then
-    app.closed = true
-    return true
-  end
-  if quiet and data.revision == state.revision and data.watch_revision == state.watch_revision then return recovered end
-  state.watch_revision = data.watch_revision
-  state.revision, state.item, state.next_cursor = data.revision, data.item, data.next_cursor
-  local items = data.items or {}
-  if cursor > 0 and #items == 0 then
-    table.remove(state.cursors)
-    return load_page()
-  end
-  if tree_active() then
-    local outline = data.context or {}
-    state.first_item = items[1] and items[1].id
-    for _, item in ipairs(items) do
-      outline[#outline + 1] = item
-      if item.kind ~= "task" then state.pages[item.id] = #state.cursors end
-    end
-    local last_lane = {}
-    for _, item in ipairs(outline) do
-      if item.kind == "lane" then last_lane[item.id] = item.last_child end
-      item.last_lane = last_lane[item.lane]
-    end
-    items = outline
-  end
-  list:set_items(items)
-  if state.tab == "details" and data.item then details.text = data.item end
-  if quiet and app.pulse then app:pulse() end
-  return true
+local function source_label(item)
+  if list == timeline then return contribution_text(item) end
+  if list == history then return event_item(item) .. "  " .. event_change(item) end
+  if list == inbox then return inbox_change(item) .. "  " .. work_label(inbox_subject(item)) end
+  if list == scopes or list == conflicts then return item.repo .. "  " .. item.path end
+  if list == artifacts then return item.title .. "  " .. item.location end
+  return title_case(item.kind or "task") .. " #" .. item.id .. "  " ..
+    (item.kind == "comment" and first_line(item.description) or item.title or "")
 end
 
+local function board_search()
+  return {
+    title = "Board · " .. tabs:current().label, label = source_label,
+    open = function(item) list:on_open(item) end,
+    run = function(page, query, cursor, done)
+      local argv, opts = command({ op = "search", id = state.id, tab = state.tab, actor_event = state.actor_event,
+        query = query, cursor = cursor, limit = 100 }, true)
+      return ui.read_search_json(page, argv, opts, done)
+    end,
+  }
+end
+records.source_search = board_search
+for _, view in pairs(collections) do view.source_search = board_search end
+
+local function waiting_for_page()
+  return app.loading and not state.keep_content
+end
+
+local batch_size = 25
+
+-- Refresh the loaded prefix as one snapshot. A continuation normally reads only
+-- the next batch. If the board changed between reads, rebuild from the start.
+local function load_page(options)
+  options = options or {}
+  local quiet, extend, fold = options.quiet, options.extend, options.fold
+  if quiet and app.pending_read then return false end
+  local folded = fold or state.folded
+  local step = math.max(batch_size, math.min(100, (app.height or 0) - tabs.height))
+  local target = math.max(batch_size, #list.items + (extend and step or 0))
+  local items, snapshot, restarted = {}, nil, false
+  local check_anchor = not fold and not options.after
+  local function failed(err)
+    if extend then state.more_error = true end
+    if not fold and not extend and not quiet then
+      state.unavailable, state.revision = true, nil
+    end
+    state.fold_request, state.advance, failure = nil, nil, err or "Cannot read task tracker"
+    return true
+  end
+  if not quiet then
+    state.fold_request = fold
+    state.keep_content = options.keep_content and not waiting_for_page() and state.revision ~= nil and not state.unavailable
+    state.more_error, failure = nil, nil
+    if not extend then state.advance = nil end
+  end
+  local function read(cursor, probe)
+    local request = { op = "screen", id = state.id, tab = state.tab,
+      limit = math.min(100, target - #items), cursor = cursor,
+      actor_event = state.tab == "timeline" and state.actor_event or nil,
+      since = probe and state.revision or nil, since_watch = probe and state.watch_revision or nil }
+    if tree_active() and next(folded) then
+      local ids = {}
+      for id in pairs(folded) do ids[#ids + 1] = tostring(id) end
+      request.folded = table.concat(ids, ",")
+    end
+    return fetch(app, request, not quiet, function(data, err)
+      if not data then return failed(err) end
+      if data.deleted then app.closed = true return true end
+      if probe and data.revision == state.revision and data.watch_revision == state.watch_revision then
+        local recovered = failure ~= nil
+        failure, state.more_error = nil, nil
+        return recovered
+      end
+      if snapshot and (data.revision ~= snapshot.revision or data.watch_revision ~= snapshot.watch_revision) then
+        if restarted then return failed("Board changed while loading. Scroll or refresh to retry.") end
+        items, snapshot, restarted = {}, nil, true
+        return read(nil)
+      end
+      snapshot = data
+      local batch = data.items or {}
+      for _, item in ipairs(batch) do items[#items + 1] = item end
+      if data.next_cursor and (#batch == 0 or cursor == data.next_cursor) then return failed("Invalid continuation cursor") end
+      if data.next_cursor and #items >= target and check_anchor and (not extend or restarted) then
+        check_anchor = false
+        -- New rows ahead of the selection can push it just beyond our previous
+        -- window. Look one batch farther without chasing a deleted item forever.
+        local anchor = list:current()
+        if anchor then
+          local found = false
+          for _, item in ipairs(items) do
+            if item.id == anchor.id then found = true break end
+          end
+          if not found then target = target + step end
+        end
+      end
+      if data.next_cursor and #items < target then return read(data.next_cursor) end
+
+      state.revision, state.watch_revision = data.revision, data.watch_revision
+      state.item, state.next_cursor = data.item, data.next_cursor
+      state.fold_request, state.more_error, state.unavailable, failure = nil, nil, nil, nil
+      if tree_active() then
+        -- Each continuation repeats its ancestors in context. Our prefix already contains them.
+        state.folded = folded
+        local last_lane = {}
+        for _, item in ipairs(items) do
+          item.folded = folded[item.id]
+          if item.kind == "lane" then last_lane[item.id] = item.last_child end
+          item.last_lane = last_lane[item.lane]
+        end
+      end
+      list:set_items(items)
+      if state.tab == "details" and data.item then describe(data.item) end
+      if options.after then options.after() end
+      local advance = state.advance
+      state.advance = nil
+      if advance and list:current() and list:current().id == advance.id
+        and list.query == advance.query and app.focus == advance.focus then
+        local goal = list.index + advance.step
+        list:select(goal)
+        if state.next_cursor and goal > #list.rows then
+          advance.id, advance.step = list:current().id, goal - #list.rows
+          state.advance = advance
+        end
+      end
+      return true
+    end)
+  end
+  if extend then
+    for i, item in ipairs(list.items) do items[i] = item end
+    snapshot = { revision = state.revision, watch_revision = state.watch_revision }
+    return read(state.next_cursor)
+  end
+  return read(nil, quiet)
+end
+
+local function load_more()
+  if state.next_cursor and not app.loading and not state.unavailable then
+    return load_page{ keep_content = true, extend = true }
+  end
+end
+
+local function first_row() list:select(1) end
+
 function tabs:on_change(item)
+  app:end_source()
   state.actor_event, state.actor_name = nil, nil
-  state.tab, state.cursors = item.key, { 0 }
+  state.tab = item.key
   select_list()
-  load_page()
-  list:select(1)
-  details.top = 1
+  load_page{ after = first_row }
 end
 
 local function comment(target)
@@ -723,18 +1533,17 @@ local function comment(target)
     if not result then self.message = err return true end
     app:pop()
     if tree_active() then load_page() return true end
-    state.tab, state.cursors = state.kind == "task" and "work" or "comments", { 0 }
+    state.tab = state.kind == "task" and "work" or "comments"
     configure_tabs()
-    load_page()
-    list:select_id(result.id)
+    load_page{ after = function() list:select_id(result.id) end }
     return true
   end
   app:push(form)
 end
 
 local keys = {
+  ["[17~"] = "preview", ["[57369u"] = "preview",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
-  ["\16"] = "prev", ["[112;5u"] = "prev", ["\14"] = "next", ["[110;5u"] = "next",
   ["\15"] = "comment", ["[111;5u"] = "comment",
   ["\23"] = "watch", ["[119;5u"] = "watch", ["\11"] = "ack", ["[107;5u"] = "ack",
   ["\7"] = "timeline_actor", ["[103;5u"] = "timeline_actor",
@@ -742,63 +1551,111 @@ local keys = {
 }
 local shortcuts = {
   title = "Agent Tasks", { "Enter", "Open the selection in a pane below", alias = "Double-click" },
-  { "Tab / Shift+Tab", "Switch tabs" }, { "↑ ↓", "Select an item and preview its activity" },
+  { "Tab / Shift+Tab", "Switch tabs" }, { "Drag / Shift+arrows", "Select text in Details" }, { "↑ ↓", "Select an item and preview its activity" },
+  { "F6", "Move between Progress or Timeline and its selectable text preview" },
   { "← →", "Fold or expand a branch, or move to its parent or first child" },
-  { "Ctrl+P / Ctrl+N", "Previous or next page" }, { "Ctrl+O", "Comment on this project, lane or task" },
+  { "Ctrl+O", "Comment on this project, lane or task" },
   { "Ctrl+W", "Watch or unwatch the selected tree item or the open record" },
-  { "Ctrl+K", "Mark Inbox updates read through the selected event" },
-  { "Ctrl+G", "Follow the selected Timeline agent across pages, or show everyone" },
-  { "Ctrl+Enter", "Open the work item from Timeline or the changed record from Inbox or History" },
-  { "Ctrl+T / Ctrl+B", "Cycle the table sort column or reverse its order on this page (Inbox stays oldest first)" },
+  { "Ctrl+K", "Mark this and earlier notifications as read for the opening pane" },
+  { "Drag / Shift+arrows", "Pan Timeline across time and agents" },
+  { "Wheel / Ctrl+L", "Pan through time / locate the selected Timeline event" },
+  { "← → / ↑ ↓", "In Timeline, move through events or between agents" },
+  { "Ctrl+G", "Follow the selected Timeline agent, or show everyone" },
+  { "Ctrl+Enter", "Open the work item from Timeline or Notifications, or the changed record from History" },
+  { "Ctrl+T / Ctrl+B", "Sort loaded rows by the next column or reverse the order (notifications stay oldest first)" },
   { "Delete", "Delete the selected or open project" }, { "Ctrl+R", "Refresh immediately" },
   { "Esc", "Close this pane" },
 }
-local board_body = ui.column{ tabs, records, preview }
-local record_body = ui.column{ heading, tabs, records, details }
+local board_body = ui.column{ tabs, records, preview_rule, preview }
+local inbox_heading = ui.status{}
+local inbox_reason = ui.label{ style = "info", text = function()
+  local e = app:current_item(inbox)
+  return e and delivery_reason(e.notification) or ""
+end }
+local notifications_body = ui.column{ tabs, inbox_heading, inbox, inbox_reason }
+local record_body = ui.column{ heading, tabs, records, details, preview_rule, preview }
+local loader = ui.loader{}
+local board_loading = ui.column{ tabs, loader }
+local record_loading = ui.column{ heading, tabs, loader }
+local unavailable = ui.list{ focusable = false, center_empty = true,
+  empty = { text = "⚠  Board unavailable  ·  Ctrl+R to retry", short = "⚠  Ctrl+R to retry" } }
 app = ui.app{
   body = board_body,
   selection_value = function()
+    if waiting_for_page() or state.unavailable then return end
     local item = list:current()
     if state.tab == "details" then item = state.item end
     if not item then return end
     if list == timeline then return contribution_text(item) end
-    if state.tab == "history" or state.tab == "inbox" then return event_item(item) .. " " .. event_change(item) end
+    if list == inbox then return inbox_change(item) .. " · " .. work_label(inbox_subject(item)) end
+    if state.tab == "history" then return event_item(item) .. " " .. event_change(item) end
     if state.tab == "scopes" or state.tab == "conflicts" then return item.path end
     if state.tab == "artifacts" then return item.location end
     if item.kind == "comment" then return item.description end
     return (item.kind or "task") .. " #" .. item.id .. " " .. (item.title or "")
   end,
   focus = list, keys = keys, shortcuts = shortcuts,
-  search = function() if state.tab ~= "details" then return list end end,
-  on_refresh = function() load_page() end,
-  on_tick = function(_, now) return now - last_poll >= 2 and load_page(true) end,
+  search = function(self) if state.tab ~= "details" and self.focus ~= preview and not waiting_for_page() and not state.unavailable then return list end end,
+  on_refresh = function() load_page{ keep_content = true } end,
+  on_tick = function(_, now)
+    local expired = expire_notice(now)
+    local fetched = (now - last_poll >= 1 and load_page{ quiet = true }) or expired
+    if now < next_time_change then return fetched end
+    local reader = state.tab == "details" and details or list == timeline and preview
+    if reader and reader:selection() then return fetched end
+    next_time_change = math.huge
+    if state.tab == "details" and state.item then describe(state.item, true) end
+    return true
+  end,
 }
 function app:before_frame()
   local item = state.item
   board_body[2], record_body[3] = list, list
-  self.body = state.id and record_body or board_body
+  self.body = state.id and record_body or list == inbox and notifications_body or board_body
   heading.left = item and { { icon(item) .. "  ", color(item) }, { item.title ~= "" and item.title or "Comment", "title" } }
   local location = item and item.kind .. " #" .. item.id
   if item and item.watching then location = location .. "  ·  Watching" end
   heading.right = location and { { location, "muted" } } or nil
+  if item and item.kind == "comment" then
+    heading.left, heading.right = { { "›  ", "info" }, { "Comment #" .. item.id, "title" } }, nil
+  end
+  if waiting_for_page() or state.unavailable then
+    local content = self.loading and loader or unavailable
+    board_loading[2], record_loading[3] = content, content
+    self.body = state.id and record_loading or board_loading
+    self.focus, self.counter, self.message = tabs, nil, failure
+    self.hints = { ui.keys_hint, { "Tab", "Views", "accent" }, ui.close_hint }
+    return
+  end
   local reading = state.tab == "details"
   list.hidden, details.hidden = reading, not reading
-  self.focus = reading and details or list
-  local page = #state.cursors
-  self.counter = not reading and ((page > 1 or state.next_cursor) and ("p" .. page .. "  ") or "") .. list:counter() or nil
+  if reading then self.focus = details
+  elseif self.focus ~= preview or (not tree_active() and list ~= timeline) then self.focus = list end
+  self.counter = not reading and (list:counter() .. (state.next_cursor and "+" or "")) or nil
   self.message = failure
   self.hints = { ui.keys_hint, { "Tab", "Views", "accent" } }
+  if reading then self.hints[#self.hints + 1] = ui.select_hint end
   if not reading and list:current() then self.hints[#self.hints + 1] = { "↵", "Open", "success" } end
   local target = tree_active() and list:current() or item
   if target and target.kind ~= "comment" then
     self.hints[#self.hints + 1] = { "⌃W", target.watching and "Unwatch" or "Watch", "info" }
   end
-  if list == inbox and list:current() then self.hints[#self.hints + 1] = { "⌃K", "Read through here", "info" } end
+  if list == inbox and list:current() then self.hints[#self.hints + 1] = { "⌃K", "Mark read through here", "info" } end
   if list == timeline and (list:current() or state.actor_event) then
+    if self.focus == preview then self.hints[#self.hints + 1] = ui.select_hint
+    else
+      table.insert(self.hints, 1, { "Drag/⇧↑↓←→", "Pan", "accent" })
+      self.hints[#self.hints + 1] = { "← →", "Events", "accent" }
+      self.hints[#self.hints + 1] = { "↑ ↓", "Agents", "accent" }
+    end
     self.hints[#self.hints + 1] = { "⌃G", state.actor_name and ("All · following " .. state.actor_name) or "Follow agent", "info" }
   end
-  if tree_active() then self.hints[#self.hints + 1] = { "← →", "Fold", "accent" } end
-  if page > 1 or state.next_cursor then self.hints[#self.hints + 1] = { "⌃P ⌃N", "Page", "special" } end
+  if tree_active() then
+    self.hints[#self.hints + 1] = self.focus == preview and ui.select_hint or { "← →", "Fold", "accent" }
+  end
+  if (tree_active() or list == timeline) and not preview.hidden then
+    self.hints[#self.hints + 1] = { "F6", self.focus == preview and (tree_active() and "Tree" or "Graph") or "Preview", "info" }
+  end
   self.hints[#self.hints + 1] = { "Esc", "Close", "muted" }
   local empty = state.tab == "work" and (children[state.kind] or "projects") or state.tab
   records.empty = tree_active() and "No projects" or "No " .. empty
@@ -807,39 +1664,120 @@ end
 function app:on_layout(width, height)
   -- Leave room below the title when the tabs, column headings and a data row still fit.
   heading.height = height >= 6 and 2 or 1
-  local item = tree_active() and list:current()
+  if waiting_for_page() or state.unavailable then return end
+  local visible = self.source and self.source.display and self.source.results or list
+  if list == inbox then
+    local name = rex.args.source_pane_name or rex.args.source_label
+    preview.hidden, preview_rule.hidden = true, true
+    inbox_heading.left = { { name and name ~= "" and "Unread for " .. ui.fit_head(name, 24) or "Unread for this pane", "title" } }
+    if width >= 64 then inbox_heading.left[2] = { "  ·  Watched work and reminders", "muted" } end
+    inbox_heading.right = width >= 45 and self:current_item(inbox) and { { "Oldest first", "muted" } } or nil
+    inbox_heading.hidden = height < 6
+    inbox_reason.hidden = height < 8 or not self:current_item(inbox)
+    return
+  end
+  if list == timeline and self:current_item(list) then
+    local h = height - tabs.height - (state.id and heading.height or 0)
+    if visible.event_count < #visible.rows then h = h - 1 end
+    local layout = h > 0 and graph_layout(visible, h, true)
+    visible.layout = layout
+    if layout and layout.caption > 0 then
+      local event = self:current_item(list)
+      local rows = { { { milestones[event.category] .. "  " .. event.summary, "title" },
+        { "   " .. actor_label(visible, actor(event), event.block_id), actor_color(event.block_id) } },
+        { { event.subject_kind .. " #" .. event.subject_id .. "  ", "accent" }, event.subject_title } }
+      local note = contribution_note(event)
+      if note ~= "" then rows[#rows + 1] = note end
+      preview.as_of = preview:selection() and preview.as_of or os.time()
+      rows[#rows + 1] = styled(event_time(event.at, { now = preview.as_of }), "muted")
+      if width >= 54 and h - layout.height >= #rows + 3 then
+        rows[#rows + 1] = ""
+        rows[#rows + 1] = styled("● Claim   ⇄ Handoff   ◇ Review   ◆ Artifact   ✓ Done", "muted")
+      end
+      preview.item = nil
+      preview:set_content(rows)
+      preview.hidden, preview_rule.hidden = false, layout.caption < 5
+      preview.height = h - layout.height - (preview_rule.hidden and 0 or 1)
+      return
+    end
+  end
+  local item = tree_active() and self:current_item(list)
   preview.hidden = not item or height < 9
-  if preview.hidden then return end
+  preview_rule.hidden = preview.hidden
+  if preview.hidden then
+    if self.focus == preview then self.focus = list end
+    return
+  end
   local tree_height = tabs.height
-  for _, row in ipairs(list.rows) do tree_height = tree_height + (row.item.kind == "task" and 1 or 2) end
+  for _, row in ipairs(visible.rows) do
+    tree_height = tree_height + #visible.render(row.item, math.max(0, width - 2))
+    if tree_height >= height then break end
+  end
   local budget = math.max(math.floor(height * 0.45 + 0.5), height - tree_height)
   preview:layout(item, width, budget)
 end
 
-local function next_page()
-  state.cursors[#state.cursors + 1] = state.next_cursor
-  load_page()
-  -- Continuation pages start with ancestor context. Select the first new row.
-  list:select(1)
-  if tree_active() and state.first_item then list:select_id(state.first_item) end
+-- The collection knows its actual viewport after drawing, including variable-height
+-- tree rows and the space used by the preview. Request more as the edge comes into view.
+local draw_frame = app.frame
+function app:frame(w, h)
+  while true do
+    local frame, row, col = draw_frame(self, w, h)
+    if self.source or #self.pages > 0 or self.help_top or not state.next_cursor or (self.pending_read and not self.pending_read.revision_wait)
+      or state.more_error or state.unavailable or state.tab == "details" then return frame, row, col end
+    local near_end = list.top + (list.visible or 1) >= #list.rows - 1
+    if list == timeline then near_end = #list.rows == 0 or (timeline.first_event or 1) <= 2 end
+    if not near_end or not load_more() or self.pending_read then return frame, row, col end
+  end
 end
+
+-- Carry any part of a navigation step past the loaded edge through the read.
+-- Mouse events reach this hook only over their own widget.
+local function continue_at_edge(widget)
+  local handle = widget.handle
+  function widget:handle(key, ...)
+    local step
+    if key == "page_down" then step = math.max(1, self.visible or 1)
+    elseif key == "wheel_down" and self ~= timeline then step = 3
+    elseif key == (self == timeline and "left" or "down") then step = 1 end
+    if step and state.next_cursor and self:current() and self.index + step > #self.rows then
+      local remaining = self.index + step - #self.rows
+      self:select(#self.rows)
+      local id, prior = self:current().id, state.advance
+      if prior and prior.id == id and prior.query == self.query and prior.focus == app.focus then
+        remaining = remaining + prior.step
+      end
+      state.advance = { id = id, query = self.query, focus = app.focus, step = remaining }
+      load_more()
+      return true
+    end
+    if key ~= "idle" then state.advance = nil end
+    return handle(self, key, ...)
+  end
+end
+continue_at_edge(records)
+for _, widget in pairs(collections) do continue_at_edge(widget) end
 
 local function move_in_tree(key)
   local item = list:current()
   if not item then return true end
   local branch = item.kind ~= "task" and item.total > 0
-  if branch and ((key == "left" and not state.folded[item.id]) or (key == "right" and state.folded[item.id])) then
-    local page = state.pages[item.id] or 1
-    while #state.cursors > page do table.remove(state.cursors) end
-    state.folded[item.id] = key == "left" or nil
-    load_page()
-    list:select_id(item.id)
+  local requested = state.fold_request or state.folded
+  if branch and ((key == "left" and not requested[item.id]) or (key == "right" and requested[item.id])) then
+    local fold = {}
+    for id in pairs(requested) do fold[id] = true end
+    fold[item.id] = key == "left" or nil
+    -- Swap the outline and its disclosures in one frame when the response
+    -- arrives. set_items keeps the current selection by ID, even if it moved during the read.
+    load_page{ keep_content = true, fold = fold }
   elseif key == "left" and item.parent then
     list:select_id(item.parent)
   elseif key == "right" and branch then
     local child = list.rows[list.index + 1]
     if child and child.item.parent == item.id then list:select(list.index + 1)
-    elseif state.next_cursor then next_page() end
+    elseif state.next_cursor and list.query == "" and list.index == #list.rows then
+      records:handle("down")
+    end
   end
   return true
 end
@@ -850,15 +1788,60 @@ function records:on_row_click(item, y, x)
   end
   local arrow = item.kind == "lane" and 6 or 3
   if x >= arrow and x <= arrow + 1 then
-    return move_in_tree(state.folded[item.id] and "right" or "left")
+    return move_in_tree((state.fold_request or state.folded)[item.id] and "right" or "left")
   end
 end
 
+-- The shared mouse grab routes the final motion, including a release outside
+-- the plot. Commit the click only if no motion turned the press into a pan.
+local handle_app = app.handle
+function app:handle(key, y, x)
+  local release = key == "release" and self.grab and self.grab.node == timeline and self.focus == timeline
+  local handled = handle_app(self, key, y, x)
+  if release then
+    local pressed = timeline.pressed
+    timeline.pressed = nil
+    if pressed and pressed.action then return timeline:handle(pressed.action) end
+    if pressed and timeline:select_id(pressed.id) then
+      timeline.panned = true
+      return pressed.click(timeline, pressed.id)
+    end
+  end
+  return handled
+end
+
+local pan_keys = { ["[1;2D"] = "pan_left", ["[1;2C"] = "pan_right",
+  ["[1;2A"] = "pan_up", ["[1;2B"] = "pan_down", ["\12"] = "locate", ["[108;5u"] = "locate" }
+local app_binding = app.binding
+function app:binding(raw)
+  if self.focus == timeline and #self.pages == 0 and not self.source and not self.help_top and pan_keys[raw] then return pan_keys[raw] end
+  return app_binding(self, raw)
+end
+
 function app:on_key(key)
+  if waiting_for_page() or state.unavailable then
+    if key == "tab" or key == "backtab" or key == "right" or key == "left" then return tabs:handle(key) end
+    return key ~= "click" and key ~= "refresh" and key ~= "quit" and key ~= "close" and key ~= "idle"
+  end
   if key == "refresh" and not self.refresh then return load_page() end
-  if tree_active() and (key == "left" or key == "right") then return move_in_tree(key) end
-  if key == "tab" or key == "right" then return tabs:handle("right") end
-  if key == "backtab" or key == "left" then return tabs:handle("left") end
+  if key == "preview" and not preview.hidden then
+    self.focus = self.focus == preview and list or preview
+    return true
+  end
+  if self.focus == preview and key == "open" and list:current() then
+    list:on_open(list:current())
+    return true
+  end
+  if tree_active() and (key == "left" or key == "right") then
+    if self.focus == preview then return false end
+    return move_in_tree(key)
+  end
+  if list == timeline and (key == "left" or key == "right") then
+    if self.focus == preview then return false end
+    return timeline:handle(key)
+  end
+  if key == "tab" or (state.tab ~= "details" and key == "right") then return tabs:handle("right") end
+  if key == "backtab" or (state.tab ~= "details" and key == "left") then return tabs:handle("left") end
   local target = tree_active() and list:current() or state.item
   if key == "comment" and target then comment(target) return true end
   if key == "watch" and target and target.kind ~= "comment" then
@@ -868,12 +1851,10 @@ function app:on_key(key)
   end
   if key == "ack" and list == inbox and list:current() then
     local id = list:current().id
-    self:confirm("Mark watched updates through #" .. id .. " as read?\nIncludes earlier pages and updates hidden by the filter.", function()
+    self:confirm("Mark this notification and all earlier updates as read for this pane?\nIncludes updates hidden by the filter.", function()
       local result, err = call({ op = "ack", cursor = id })
       if not result then self.edit_notice = err return end
-      state.cursors = { 0 }
-      load_page()
-      list:select(1)
+      load_page{ after = first_row }
     end)
     return true
   end
@@ -882,11 +1863,9 @@ function app:on_key(key)
     if state.actor_event then
       state.actor_event, state.actor_name = nil, nil
     elseif e then
-      state.actor_event, state.actor_name = e.id, actor_label(e.agent, e.block_id)
+      state.actor_event, state.actor_name = e.id, actor_label(timeline, actor(e), e.block_id)
     else return true end
-    state.cursors = { 0 }
-    load_page()
-    list:select(1)
+    load_page{ after = first_row }
     return true
   end
   if key == "root" and list == timeline and list:current() then
@@ -897,15 +1876,10 @@ function app:on_key(key)
   end
   if key == "root" and (list == history or list == inbox) and list:current() then
     local event = list:current()
-    records:on_open({ kind = event.kind, id = event.item })
+    records:on_open(list == inbox and inbox_subject(event) or { kind = event.kind, id = event.item })
     return true
   end
-  if key == "next" and state.next_cursor then
-    next_page()
-    return true
-  elseif key == "prev" and #state.cursors > 1 then
-    table.remove(state.cursors)
-  elseif key == "delete" then
+  if key == "delete" then
     if target and target.kind == "project" then
       self:confirm("Delete “" .. target.title .. "” and its lanes, tasks and comments?", function()
         local result, err = call({ op = "delete", id = target.id })
@@ -913,16 +1887,12 @@ function app:on_key(key)
       end)
     end
     return true
-  else
-    return false
   end
-  load_page()
-  list:select(1)
-  return true
+  return false
 end
 
 state = { id = rex.args.record_id, kind = rex.args.record_kind, tab = rex.args.record_id and "details" or "tree",
-  cursors = { 0 }, folded = {}, pages = {} }
+  folded = {} }
 configure_tabs()
 load_page()
 local root_status = rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"

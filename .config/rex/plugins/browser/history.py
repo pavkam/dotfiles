@@ -57,6 +57,10 @@ def history(path, operation, value=""):
             db.execute("DELETE FROM urls WHERE url = ?", (value,))
         elif operation == "clear":
             db.execute("DELETE FROM urls WHERE pinned = 0")
+        elif operation == "search":
+            rows = db.execute("""SELECT url, pinned FROM urls WHERE instr(lower(url), lower(?)) > 0
+                                 ORDER BY pinned DESC, rowid DESC""", (value,))
+            return {"items": [{"url": url, "pinned": bool(pin)} for url, pin in rows]}
         elif operation != "list":
             raise ValueError("Unknown history operation")
         if operation in ("add", "pin"):

@@ -6,6 +6,17 @@ local shells = { sh = true, bash = true, zsh = true, fish = true, dash = true, n
 local viewers = { ["rex-files"] = true, ["rex-git-log"] = true, ["rex-commit"] = true, ["rex-tasks"] = true,
   ["rex-ports"] = true, ["rex-processes"] = true, ["rex-browser"] = true, ["rex-notes"] = true, ["rex-ui"] = true }
 
+-- Named blocks keep their Rex label. Default shell blocks show the foreground program's terminal title.
+function ui.pane_name(host, block)
+  local label = block.label or ""
+  if label ~= "" and label ~= "shell" and label ~= "terminal" and not shells[label] then return label end
+  if block.creator_name == terminal then
+    local report = host.block.call(terminal, "title", { block_id = block.block_id })
+    if report and report.title and report.title:find("%S") then return report.title end
+  end
+  return label
+end
+
 -- The opener is the last known work pane, and survives nested viewers. When
 -- it disappears, only recognized interactive programs qualify automatically.
 local function destination(host, block, origin)
@@ -85,7 +96,7 @@ function ui.copy_selection(app, focus, send)
   local field = focus and focus.cell_editor and focus.cell_editor.field or focus
   local text = field and field.selected_text and field:selected_text()
   local empty
-  if not text then text, empty = app:selection_value() end
+  if not text then text, empty = app:selected_value() end
   if not text or text == "" then app.edit_notice = empty or "Nothing selected" return end
   text = tostring(text)
   local host = app.host or rex

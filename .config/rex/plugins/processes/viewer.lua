@@ -246,12 +246,12 @@ local history_size = 24
 -- Each process is a single selectable record. Text, metrics and chart share
 -- two rows, including when a deep tree leaves little space.
 local tree
-local function record(entry, w, selected, height)
+local function record(entry, w, selected, height, searching)
   local count = math.min(height, 2)
   local graph_width = w >= 40 and math.min(history_size, math.floor(w / 5)) or 0
   local metrics = w >= 62 and 12 or w >= 24 and 8 or 0
   local left = w - metrics - (graph_width > 0 and graph_width + 3 or 0)
-  local filtered = tree.query ~= ""
+  local filtered = searching or tree.query ~= ""
   local guide = filtered and "" or ui.fit_tail(entry.guide, math.max(0, left - 14))
   local folded = not filtered and collapsed[entry.identity]
   local mark = #entry.children > 0 and (folded and "▸ " or "▾ ") or "  "
@@ -307,7 +307,7 @@ tree = ui.records {
   search_text = function(entry)
     return table.concat({ entry.name, entry.pid, entry.args or entry.executable or "", entry.cwd or "" }, " ")
   end,
-  render = record, whole_records = true, wheel_select = true,
+  render = record, whole_records = true, wheel_select = true, center_empty = true,
   id_of = function(entry) return entry.identity end,
 }
 
@@ -357,7 +357,7 @@ local function can_signal(entry, root)
 end
 
 local function process_hints(entry, root, details)
-  local hints = { details and { "↑↓", "Scroll", "accent" } or ui.move_hint }
+  local hints = { details and ui.select_hint or ui.move_hint }
   if details then
     hints[#hints + 1] = { "⌃R", "Refresh", "accent" }
   elseif entry then
@@ -479,80 +479,53 @@ local function read_metrics(view, entry)
   entry.tty = tty:match("^%?+$") and "None" or tty
 end
 
-local function detail_rows(entry, w)
-  if not entry.pid then return {} end
-  local lines = {}
-  local margin = w >= 12 and "  " or ""
-  local width = w - #margin
-  local function line(spans)
-    lines[#lines + 1] = margin .. ui.line(width, spans)
+local function detail_rows(entry)
+  local function heading(icon, label)
+    return { { glyph(icon), "accent" }, { label, "heading" } }
   end
-  local function section(icon, label)
-    if #lines > 0 then line({}) end
-    line({ { glyph(icon), "accent" }, { label, "title" } })
+  local function field(icon, label, value, style)
+    return { icon = icons and icon or "", label = label, value = value or "—", style = style }
   end
-  local function paragraph(text, style)
-    for _, part in ipairs(ui.wrap_text(text or "Unavailable", width)) do line({ { part, style } }) end
-  end
-  local function field(label, value, style)
-    return { { ui.fit_head(label, 15, true), "muted" }, { value or "—", style or "text" } }
-  end
-  local function pair(a, b)
-    local split = math.min(48, math.floor(width / 2))
-    if ui.measure(a) + 2 <= split and ui.measure(b) <= width - split then
-      lines[#lines + 1] = margin .. ui.line(split, a) .. ui.line(width - split, b)
-    else
-      for _, item in ipairs({ a, b }) do
-        if ui.measure(item) <= width then line(item)
-        else
-          line({ item[1] })
-          paragraph(item[2][1], item[2][2])
-        end
-      end
-    end
-  end
-
-  section("", "Command line")
-  paragraph(entry.args or entry.executable)
-  section("", "Working directory")
-  paragraph(entry.cwd, "warning")
-  section("", "Resources")
-  pair(field("CPU", ("%.1f%%"):format(entry.cpu), "focus"), field("CPU time", entry.cpu_time))
-  pair(field("Resident", memory(entry.rss), "special"), field("Virtual", entry.virtual))
-  pair(field("Started", start_time(entry.started)), field("Elapsed", entry.age))
-  section("", "Process tree")
   local parent = tostring(entry.ppid) .. (entry.parent_name and "  " .. entry.parent_name or "")
-  pair(field("Parent PID", parent), field("Process group", entry.group))
-  pair(field("Owner", entry.owner), field("Terminal", entry.tty))
-  pair(field("Nice", entry.nice), field("Children", #entry.children))
+  local children = {}
   for i, child in ipairs(entry.children) do
     local branch = i == #entry.children and "└─ " or "├─ "
-    line({ { branch, "muted" }, { child.name, "bright" }, { "  PID " .. child.pid, "muted" },
-      { ("  %.1f%%"):format(child.cpu), "accent" }, { "  " .. memory(child.rss), "special" } })
+    children[i] = { { branch, "muted" }, { child.name, "bright" }, { "  PID " .. child.pid, "muted" },
+      { ("  %.1f%%"):format(child.cpu), "accent" }, { "  " .. memory(child.rss), "special" } }
   end
-  return lines
+  return ui.detail_document{ sections = {
+    { title = heading("", "Command line"), paragraphs = { entry.args or entry.executable or "Unavailable" } },
+    { title = heading("", "Working directory"), paragraphs = { { { entry.cwd or "Unavailable", "warning" } } } },
+    { title = heading("", "Resources"), fields = {
+      field("", "CPU", ("%.1f%%"):format(entry.cpu), "focus"), field("◷", "CPU time", entry.cpu_time),
+      field("▤", "Resident", memory(entry.rss), "special"), field("▥", "Virtual", entry.virtual),
+      field("◴", "Started", start_time(entry.started)), field("◷", "Elapsed", entry.age),
+    } },
+    { title = heading("", "Process tree"), fields = {
+      field("↑", "Parent PID", parent), field("⑂", "Process group", entry.group),
+      field("♙", "Owner", entry.owner), field("▣", "Terminal", entry.tty),
+      field("↕", "Nice", entry.nice), field("⑂", "Children", #entry.children),
+    }, paragraphs = children },
+  } }
 end
 
 local function run_details()
   local pid = tonumber(rex.args.detail_pid)
-  local header, rule = ui.status{}, ui.rule()
-  local body = ui.text_view{ text = {}, render = detail_rows }
+  local header, rule = ui.status{ icons = icons }, ui.rule()
+  local body = ui.rich_text{ word_wrap = true }
+  local latest, displayed = {}, nil
   local last_poll = 0
   local root, unavailable
   local bindings = with_signals{}
   local viewer = ui.app{
     body = ui.column{ header, rule, body },
     keys = bindings,
-    selection_value = function() if not pending then return body.text.pid end end,
-    hints = function() return process_hints(body.text, root, true) end,
-    on_key = function(self, key) return signal_key(self, key, body.text, root) end,
-    shortcuts = {
+    selection_value = function() if not pending then return latest.pid end end,
+    hints = function() return process_hints(latest, root, true) end,
+    on_key = function(self, key) return signal_key(self, key, latest, root) end,
+    shortcuts = ui.reader_shortcuts{
       title = "Process details",
-      { "↑ ↓", "Scroll through details", alias = "Wheel" },
-      { "PgUp PgDn", "Scroll one page" },
-      { "Home End", "Jump to the top or bottom" },
       { "Ctrl+R", "Refresh the selected process now" },
-      { "Esc", "Close this pane" },
       (table.unpack or unpack)(signal_help),
     },
     on_refresh = function(self)
@@ -568,17 +541,21 @@ local function run_details()
       read_metrics(self, entry)
       entry.sampled = live.sampled
       root, unavailable = live.root, nil
-      body.text = entry
+      latest = entry
     end,
     on_tick = function(self, now)
       if now - last_poll >= 2 then return self:refresh("auto") end
     end,
     before_frame = function(self, w, h)
       self.message = signal_footer(self, bindings, w, h) or message or unavailable
-      local entry = body.text
+      -- Keep the displayed snapshot under the pointer stable until copying is finished.
+      if latest ~= displayed and latest.pid and not body:selection() and not self.grab then
+        body:set_content(detail_rows(latest), true)
+        displayed = latest
+      end
+      local entry = displayed or latest
       local program = entry.pid and program_for(entry) or generic
-      header.left = { { glyph(program[1]), program[2] }, { entry.name or "Process", "title" },
-        { "  PID " .. pid, "muted" } }
+      header.segments = { { text = entry.name or "Process", icon = program[1] }, { text = "PID " .. pid } }
       header.right = {}
       if entry.pid and w >= 36 then
         header.right = unavailable and { { "Last sample", "warning" } } or state(entry.state, 17)
@@ -606,8 +583,31 @@ local function inspect(entry)
       options = { command = command },
     } },
   }
-  if not result then message = err or "Cannot open process details" end
+  if not result then
+    message = err or "Cannot open process details"
+    return nil, message
+  end
 end
+
+tree.source_search = {
+  title = "Foreground processes",
+  label = function(item) return item.pid .. "  " .. item.name end,
+  copy = function(item) return tostring(item.pid) end, open = inspect,
+  run = function(_, query, _, done)
+    local live, err = sample(app)
+    if not live then return done(nil, err) end
+    details(app, live.reachable)
+    local rows = {}
+    for pid, entry in pairs(live.reachable) do
+      local prior = snapshot and snapshot.reachable[pid]
+      entry.history = prior and prior.identity == entry.identity and prior.history or { entry.cpu }
+      entry.sampled = live.sampled
+      rows[#rows + 1] = entry
+    end
+    table.sort(rows, function(a, b) return a.pid < b.pid end)
+    return done(ui.match_items(rows, query, tree.search_text))
+  end,
+}
 
 function app:before_frame(w, h)
   notice.text = pending and pending.name or message
@@ -617,7 +617,7 @@ function app:before_frame(w, h)
 end
 
 function app:on_layout(w, h)
-  local entry = tree:current()
+  local entry = self:current_item(tree)
   local room = h - (notice.hidden and 0 or 1)
   summary.hidden = not entry or w >= 68 or room < 4
   timing.hidden = not entry or w < 24 or room < (summary.hidden and 4 or 5)
@@ -634,7 +634,7 @@ function app:on_layout(w, h)
       timing.left[#timing.left + 1] = { entry.age, "text" }
     end
     timing.right = w >= 70 and {
-      { glyph(""), "accent" }, { "Sampled ", "muted" }, { snapshot.sampled .. " ", "text" },
+      { glyph(""), "accent" }, { "Sampled ", "muted" }, { (entry.sampled or snapshot.sampled) .. " ", "text" },
     } or nil
   end
 end

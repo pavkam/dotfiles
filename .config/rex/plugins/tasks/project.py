@@ -100,7 +100,7 @@ def setup(block, args):
     names = ["Coordinator", *hosts]
     result = remote(hosts[hub], "start", title=title, description=args.get("description", ""),
                     hosts=names, block=block, origin=routes["Coordinator"]["origin"],
-                    agent=args.get("agent", "Coordinator"))
+                    agent=args.get("agent", "Coordinator"), pane_name=args.get("pane_name", ""))
     result.update(board=board, authority=hub, title=title)
     result["participants"] = []
     for name in names:
