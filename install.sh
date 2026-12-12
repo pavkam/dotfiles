@@ -516,7 +516,7 @@ BASE_PACKAGES=(
   git mc make diffutils less ripgrep bat tree gcc
   automake binutils bc bash bzip2 cmake coreutils curl
   dialog htop llvm lz4 perl ruby wget zip fzf ncdu
-  tmux
+  tmux neovim
 )
 
 # GNU/Linux packages (same name on Arch and Debian, but not Darwin)
@@ -741,7 +741,7 @@ if command -v npm &>/dev/null && ! run npm list -g --depth=0 editorconfig; then
 fi
 
 # Check all required dependencies are installed
-CORE_DEPENDENCIES_CHECK=(git vim zsh fzf mc gcc diff make less sed head chsh go tree ln readlink ssh pyenv node npm)
+CORE_DEPENDENCIES_CHECK=(git vim nvim zsh fzf mc gcc diff make less sed head chsh go tree ln readlink ssh pyenv node npm)
 ARCH_DEPENDENCIES=(fd rg bat)
 DEBIAN_DEPENDENCIES=(fdfind rg batcat)
 if [ "$DISTRO_ARCH" != "" ]; then
@@ -820,6 +820,7 @@ link .nuget/NuGet/NuGet.Config
 link .config/mc
 link .config/htop
 link .config/bat
+link .config/nvim "${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
 link .docker/config.json
 link .docker/daemon.json
 link .docker/features.json

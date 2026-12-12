@@ -91,6 +91,25 @@ rex split -b "$REX_BLOCK" --split=right --focus=false --label media-browser -- t
 terminal-browser ls
 ```
 
+## Neovim
+
+Run `nvim` for the plugin-free keyboard setup. Left and Right cross line breaks. In Normal mode, Up and Down follow wrapped screen rows, and a numeric prefix moves by whole lines. Page Up and Page Down move a windowful and center the cursor.
+
+| Keys | Action |
+| --- | --- |
+| Shift + arrows, Home, End, Page Up or Page Down | Start or extend a Visual selection. A plain arrow ends it. |
+| `\` / Alt+A | Select the word under the cursor / select the entire buffer from Normal mode. |
+| Tab / Shift+Tab | Indent / dedent. A highlighted range stays selected. |
+| J / K in Visual mode | Move the selected lines down / up. |
+| Backspace or Alt+X in Visual mode | Cut the selection. In Normal mode, Alt+X cuts the line. |
+| `y` / `p` in Visual mode | Copy / replace the selection. Lowercase `p` keeps the copied text for the next paste. Yanks use the system clipboard when available. |
+| F12 | Switch between Insert and Normal mode. |
+| Ctrl+S / Alt+S | Save. Ctrl+S also saves from Insert mode. |
+| Ctrl+Z / Ctrl+Y in Normal mode | Undo / redo. |
+| Alt+Left / Alt+Right in Normal mode | Go back / forward in the jump list. |
+
+The installer links the [Neovim config](.config/nvim/init.lua) under `${XDG_CONFIG_HOME:-~/.config}/nvim` and backs up an existing configuration directory.
+
 ## Local configuration
 
 | Area | Where to keep machine-specific settings |
