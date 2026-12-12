@@ -180,9 +180,9 @@ def load_config():
     for i, c in enumerate(as_list(cfg.get("commands"))):
         if isinstance(c, str):
             c = {"name": c, "run": c}
-        if not isinstance(c, dict) or not c.get("run"):
-            raise ConfigError(f"{CONFIG}: commands[{i}] needs a 'run' value")
-        cmds.append({"name": str(c.get("name") or c["run"]), "run": str(c["run"]),
+        if not isinstance(c, dict) or not (c.get("run") or c.get("cwd")):
+            raise ConfigError(f"{CONFIG}: commands[{i}] needs a 'run' or 'cwd' value")
+        cmds.append({"name": str(c.get("name") or c.get("run") or c["cwd"]), "run": str(c.get("run") or ""),
                      "cwd": expand(c["cwd"]) if c.get("cwd") else "", "key": str(c.get("key") or "")[:1]})
     # Agents: "shell" (just cd) first, then the configured list (or the defaults), keeping installed ones.
     agents = []
@@ -478,7 +478,7 @@ def build_items(cfg, repos, max_wt=0, cmds=None):
             items.append(dict(kind="wt", key="", repo=w, id=("path", w["path"]), parent=("path", r["path"]),
                               last=j == len(shown) - 1, more=len(r["worktrees"]) - len(shown) if j == len(shown) - 1 else 0))
     for c in cfg["commands"] if cmds is None else cmds:
-        items.append(dict(kind="cmd", key="", cmd=c, id=("cmd", c["name"], c["run"]), hl=c.get("hl", ())))
+        items.append(dict(kind="cmd", key="", cmd=c, id=("cmd", c["name"], c["run"], c["cwd"]), hl=c.get("hl", ())))
     return items
 
 
@@ -559,6 +559,7 @@ class UI:
     def search(self, query):
         """Filter every found repository (not just the recent ones) and the commands, best match first."""
         self.query = query
+        path = os.path.expanduser(query.strip())
         if not query.strip():
             self.repos, self.cmds = self.all[: self.limit], self.cfg["commands"]
         else:
@@ -580,8 +581,17 @@ class UI:
                 m = fuzzy(q, c["name"])
                 if m:
                     self.cmds.append(dict(c, hl=m[1]))
+                elif not c["run"] and c["cwd"] == path:
+                    self.cmds.append(c)
         self.items = build_items(self.cfg, self.repos, 0, self.cmds)
         self.sel_id = (self.items[0]["id"] if self.items else None)
+        # Prefer an exact folder path over fuzzy matches in repository paths.
+        if path:
+            for item in self.items:
+                cmd = item.get("cmd")
+                if cmd and not cmd["run"] and cmd["cwd"] == path:
+                    self.sel_id = item["id"]
+                    break
 
     @property
     def sel(self):
@@ -648,8 +658,9 @@ class UI:
                          more + [(ago(w["time"]), GREY)], idx)]
         if it["kind"] == "cmd":
             c = it["cmd"]
-            first = Line(head + [(self.ic("cmd"), ACCENT2), ("  ", "")] + marked(c["name"], it.get("hl"), b + TEXT), [], idx)
-            if detail == 1:
+            icon = self.ic("cmd" if c["run"] else "folder")
+            first = Line(head + [(icon, ACCENT2), ("  ", "")] + marked(c["name"], it.get("hl"), b + TEXT), [], idx)
+            if detail == 1 or not c["run"]:
                 return [first]
             where = [("  in " + c["cwd"].replace(HOME, "~", 1), GREY)] if c["cwd"] else []
             return [first, Line(pad + [("$ " + c["run"], DIM + GREY)] + where, [], idx)]
@@ -939,9 +950,10 @@ def run_menu(cfg):
             save_state(state)
     if not choice:
         return None
+    agent_run = cfg["agents"][ui.agent]["run"]
     if choice["kind"] in ("repo", "wt"):
-        return choice["repo"]["path"], cfg["agents"][ui.agent]["run"]
-    return choice["cmd"]["cwd"], choice["cmd"]["run"]
+        return choice["repo"]["path"], agent_run
+    return choice["cmd"]["cwd"], choice["cmd"]["run"] or agent_run
 
 # ── auto-open check ──────────────────────────────────────────────────────────
 def should_open():

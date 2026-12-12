@@ -26,8 +26,10 @@ repositories:
 #     icon: ""     # optional Nerd Font glyph shown on the toggle
 
 # Extra entries shown under the repositories.
-# name: label, run: shell command, cwd: optional folder. Typing filters these too.
+# Omit run to open cwd with the selected agent, or just cd in shell mode.
 commands:
+  # - name: Home (~)
+  #   cwd: ~
   - name: htop
     run: htop
     cwd: ~
