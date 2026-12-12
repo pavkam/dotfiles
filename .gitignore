@@ -46,6 +46,9 @@
 !/.config/rex/plugins/tasks/timeline.py
 !/.config/rex/plugins/tasks/timeline.sql
 !/.config/rex/plugins/tasks/peer.py
+!/.config/rex/plugins/tasks/participant.py
+!/.config/rex/plugins/tasks/project.py
+!/.config/rex/tests/task_project.py
 !/.config/rex/tests/task_transport.py
 !/.config/rex/plugins/tasks/coordination.py
 !/.config/rex/plugins/tasks/coordination.sql

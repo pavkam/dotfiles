@@ -1,6 +1,6 @@
 ---
 name: rex-tasks
-description: Plan multi-step builds in Rex as projects, lanes and tasks. Use when starting or continuing tracked work in Rex, claiming work for an agent, recording a handoff, or inspecting dependencies and progress.
+description: Plan multi-step builds in Rex as projects, lanes and tasks. Use when starting or continuing tracked work in Rex, claiming work for an agent, coordinating agents on multiple Rex servers, recording a handoff, or inspecting dependencies and progress.
 ---
 
 # Agent Tasks in Rex
@@ -31,9 +31,51 @@ on its host. For an unregistered pane with an empty composer, paste once,
 send Enter in two separate `rex send-key` calls spaced 300 ms apart, and
 capture the pane to confirm submission. Leave existing drafts alone.
 
-On another Rex host, use the same tracker command with `board=<name>` on
-every call. The named board maps to the project's authority in that host's
-`rex/task-boards.json`. Open its viewer with `rex do -b "$REX_BLOCK" open_tasks board=<name>`.
+## Shared projects across hosts
+
+If given a worker handoff, join the supplied project from your own Rex pane.
+Use the exact board and lane in the handoff. Watch with `since=0` to include
+earlier changes, inspect the project brief, then claim from your assigned lane.
+Do not start another project. Post a task comment with evidence or blockers
+and keep the tracker status current even when direct messaging is unavailable.
+
+When Alex names hosts for one project, start from the coordinator's verified
+pane. Include every remote host in one call. The caller is included automatically.
+Match the names against `rex hosts list`. Use the requested work as the title
+and description. The example host labels below are placeholders.
+
+```sh
+rex --timeout 120s do -b "$REX_BLOCK" task_project hosts="Builder,Reviewer" \
+  title="Release checks" description="Compare the build with the release checklist" --json
+```
+
+This creates or resumes one shared project, selects a reachable server, sets up
+private board routes, assigns lanes and opens the board. Use the same title and
+hosts on retry. If setup fails, fix the reported host or route before creating
+work. Never create a local substitute or a copy per host.
+
+- Read `participants`. Use the local row's `board`, `project` and `lane` for
+  coordination. Include that board explicitly on **every** tracker call.
+  Check the existing brief and coordinator before adding work on a retry.
+- Plan real tasks in each worker lane. Use the Coordinator lane for integration
+  or final verification. Add prerequisites and scopes before marking work todo.
+- When assigning work to agents on the named Rex servers, include each host's
+  returned `handoff` with its brief. Each agent runs in its own pane **on its
+  assigned host**, registers its own contact there, and watches and claims
+  through its own tracker. The board owner uses `board=local`. Other hosts use
+  the returned alias. The setup command does not spawn agents or send prompts.
+- Workers post progress, blockers, evidence and completion on the claimed task.
+  The coordinator follows the project inbox, verifies results, and releases
+  coordination at completion. Direct peer messages are optional.
+- Reopen with `rex do -b "$REX_BLOCK" open_tasks board="$board"`. To use the
+  tracker examples below for shared work, set `board` from this host's row
+  and use the following helper.
+
+```sh
+tracker() { rex --timeout 45s do -b "$REX_BLOCK" task_tracker board="$board" --json "$@"; }
+```
+
+## Plan and execute
 
 Reuse the matching project or create one for the requested build. Create lanes
 for distinct deliverables and tasks with enough description for another agent

@@ -5,31 +5,66 @@ function tasks.setup(opts)
   local panes = {}
   local store = opts.root .. "/store.py"
 
+  local function show_board(ctx, args, keep_open)
+    local board = args and args.board or "local"
+    if #board > 128 or not board:match("^[%w][%w_.%-]*$") then error("Invalid task board name", 0) end
+    local pane = panes[board]
+    if not pane then
+      pane = sidebar.new{
+        ui = opts.ui, viewer = opts.root .. "/viewer.lua",
+        status = { id = board == "local" and "tasks-view" or "tasks-view-" .. board, app = "rex-tasks" },
+        label = board == "local" and "Agent Tasks" or "Agent Tasks · " .. board, ratio = 0.58,
+      }
+      panes[board] = pane
+    end
+    local source, blocks = sidebar.source(ctx, "Focus a pane to open Agent Tasks")
+    local existing = pane.find(source, blocks)
+    if existing then
+      if keep_open then return { block_id = existing } end
+      return pane.close(ctx, source, existing)
+    end
+    return pane.open(ctx, source, { store = store, board = board, source_block = source.block_id,
+      source_label = source.label or "terminal" }, { focus = not keep_open })
+  end
+
   rex.action{
     name = "open_tasks", title = "Toggle Agent Tasks",
     description = "Browse agent projects, lanes and tasks",
     keywords = "work tasks agents tracker project board",
     args = { board = "string?" },
     run = function(ctx, args)
-      local board = args and args.board or "local"
-      if #board > 128 or not board:match("^[%w][%w_.%-]*$") then error("Invalid task board name", 0) end
-      local pane = panes[board]
-      if not pane then
-        pane = sidebar.new{
-          ui = opts.ui, viewer = opts.root .. "/viewer.lua",
-          status = { id = board == "local" and "tasks-view" or "tasks-view-" .. board, app = "rex-tasks" },
-          label = board == "local" and "Agent Tasks" or "Agent Tasks · " .. board, ratio = 0.58,
-        }
-        panes[board] = pane
-      end
-      local source, blocks = sidebar.source(ctx, "Focus a pane to open Agent Tasks")
-      local existing = pane.find(source, blocks)
-      if existing then return pane.close(ctx, source, existing) end
-      return pane.open(ctx, source, { store = store, board = board, source_block = source.block_id,
-        source_label = source.label or "terminal" })
+      return show_board(ctx, args)
     end,
   }
   rex.bind(opts.key, "open_tasks")
+
+  rex.action{
+    name = "task_project", title = "Start a shared Tasks project",
+    description = "Connect Rex hosts, create or resume one project and open the board",
+    args = { hosts = "string", title = "string", description = "string?", agent = "string?", open = "boolean?" },
+    run = function(ctx, args)
+      local source = sidebar.source(ctx, "Target the coordinating agent's pane")
+      -- The GUI server can have a different PATH from a terminal.
+      local inventory, problem = rex.call("hosts.list", {})
+      if not inventory then error(problem, 0) end
+      local server = assert(rex.call("server.status", {}))
+      args.inventory, args.instance = inventory.hosts, server.instance_id
+      local result, err = rex.exec({ "python3", opts.root .. "/project.py", source.block_id },
+        { stdin = assert(rex.json.encode(args)), timeout = 100 })
+      if not result or not result.ok then error(err or (result and result.stderr) or "Cannot start project", 0) end
+      local project = assert(rex.json.decode(result.stdout))
+      if args.open ~= false then
+        -- An unavailable split must never turn a successful project creation into an ambiguous failure.
+        local ok, pane = pcall(show_board, ctx, project, true)
+        if ok and pane then
+          project.viewer = pane.block_id or (pane.block_ids and pane.block_ids[1])
+        else
+          project.viewer_error = tostring(pane or "Cannot open board")
+        end
+      end
+      return project
+    end,
+  }
 
   local function peer(ctx, args)
     local source = sidebar.source(ctx, "Target the receiving Codex pane")

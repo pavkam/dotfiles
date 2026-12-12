@@ -157,9 +157,40 @@ location. Review the actual output before marking the task done.
 
 ## Work across Rex servers
 
-Choose the host that already owns the project as its authority. Install the
-Tasks plugin on both hosts. On each participating worker host, put the SSH
-aliases in `${XDG_CONFIG_HOME:-~/.config}/rex/task-boards.json`. For example,
+Start on the coordinating machine. Pick the remote labels from `rex hosts list`.
+The calling machine is already included. For example, with two saved SSH hosts
+named Builder and Reviewer, run
+
+```sh
+rex --timeout 120s do -b "$REX_BLOCK" task_project hosts="Builder,Reviewer" \
+  title="Release checks" description="Compare the build with the release checklist" --json
+```
+
+The command opens the shared board and returns one project ID, the server
+holding its database, and a `participants` list. Each row gives that host's
+board name, project and lane. Give each remote agent its `handoff` and work brief.
+The action leaves agent startup and messaging to the coordinator.
+Pass `open=false` to skip the viewer. Repeating the same title and hosts
+reuses the project and lanes, preserves an existing coordinator and keeps an
+open board visible. Use a distinct title for a new project.
+
+Rex Tasks must be installed on each server. The caller needs noninteractive SSH
+access to the selected hosts, and all participants must be able to reach one
+of those hosts over SSH with verified host keys. The command checks the Rex
+server identities and tries eligible hosts in alphabetical order. An existing
+project stays on its original host. If no common route works, setup stops
+before creating a project. It never falls back to a private local project.
+
+Setup adds missing board aliases to the participating workers' private
+`${XDG_CONFIG_HOME:-~/.config}/rex/task-boards.json` and preserves existing
+routes. The host that owns the database uses `board=local`. Use the returned
+board on every call from each agent's own Rex pane. Workers claim tasks from
+their assigned lane and post comments, blockers and results on those tasks.
+The coordinator watches the project inbox and uses `op=brief` to follow progress.
+
+### Optional manual routing
+
+For an existing board you can define aliases yourself. For example,
 a worker reachable as `build-worker` can use the `shared` board on `plan-host`.
 
 ```json

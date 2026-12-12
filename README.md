@@ -72,7 +72,9 @@ To refresh shared skills after an update, run `~/.dotfiles/install.sh --skills-o
 
 ## Agent Tasks in Rex
 
-Press **Ctrl+Space** then **T** to browse projects, lanes, tasks and their history. The board updates as agents claim work, resolve prerequisites and leave comments. Agents on other Rex servers can join the same board over SSH. Registered Codex peers can queue a message directly to another pane while its user is typing. [Agent workflow](.agents/skills/rex-tasks/SKILL.md) · [Task tracker API and shortcuts](.config/rex/plugins/tasks/README.md)
+For [one project across multiple Rex servers](.config/rex/plugins/tasks/README.md#work-across-rex-servers), name the hosts and the work. The agent uses `task_project` to connect the hosts, set up one shared board and return a lane and handoff for each remote agent.
+
+Press **Ctrl+Space** then **T** to browse projects, lanes, tasks and their history. The board updates as agents claim work, resolve prerequisites and leave comments. Registered Codex peers can queue a message directly to another pane while its user is typing. [Agent workflow](.agents/skills/rex-tasks/SKILL.md) · [Task tracker API and shortcuts](.config/rex/plugins/tasks/README.md)
 
 ## Terminal Browser in Rex
 
