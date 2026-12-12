@@ -43,115 +43,62 @@ CLAUDE_CODE_INSTALL_URL="https://claude.ai/install.sh"
 LEAF_INSTALL_URL="https://leaf.dipxsy.app"
 LEAF_FORMULA="deepanshumishraa/tap/leaf"
 
-# Colors
-if [ -t 1 ] && [ -n "$TERM" ] && [ "$TERM" != dumb ]; then
-  RED=$(tput setaf 1)
-  GREEN=$(tput setaf 2)
-  YELLOW=$(tput setaf 3)
-  BLUE=$(tput setaf 4)
-  CYAN=$(tput setaf 6)
-  NORMAL=$(tput sgr0)
-  BOLD=$(tput bold)
-  CLEAR_LINE="\r$(tput el)"
+# shellcheck source=shell/install-ui.sh
+. "$DOTFILES_DIR/shell/install-ui.sh" || exit 1
+
+# Preview and usage must not truncate the previous install log.
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --rex-only && $1 != --preview ) ]]; then
+  printf 'Usage: %s [--rex-only | --preview]\n' "$0" >&2
+  exit 2
+fi
+if [[ $1 == --preview ]]; then
+  ui_preview
+  exit $?
 fi
 
-# Output state
-IS_ROLLING=0
-
-# ============================================================================
-# Color Helper Functions
-# ============================================================================
-
-function color_red() { echo -n "${RED}$*${NORMAL}"; }
-function color_green() { echo -n "${GREEN}$*${NORMAL}"; }
-function color_yellow() { echo -n "${YELLOW}$*${NORMAL}"; }
-function color_blue() { echo -n "${BLUE}$*${NORMAL}"; }
-function color_cyan() { echo -n "${CYAN}$*${NORMAL}"; }
-function color_bold() { echo -n "${BOLD}$*${NORMAL}"; }
-
-# ============================================================================
-# Setup and Error Handling
-# ============================================================================
-
-# Test log file creation
-if ! echo -ne "" >"$LOG_FILE" 2>/dev/null; then
-  echo "Unable to create a log file in your home directory. This is a minimum requirement."
+if ! : >"$LOG_FILE"; then
+  printf 'Cannot write the installation log to %s.\n' "$LOG_FILE" >&2
   exit 1
 fi
 
-# Death trap for nested errors
-trap "exit 1" TERM
-export TOP_PID=$$
-
-function die() {
-  [ $IS_ROLLING -eq 1 ] && echo
-  echo
-  echo "$(color_red "✗ Terminating due to an error! Check '$LOG_FILE' for details.")"
-
-  if [ $$ -eq $TOP_PID ]; then
-    exit 1
-  else
-    kill -s TERM $TOP_PID
-  fi
-}
-
-# Logging
 function log() {
-  local timestamp
-  timestamp=$(date '+%d/%m/%Y %H:%M:%S')
-  echo "[$timestamp] $1" | sed -r "s/\\x1B\\[([0-9]{1,3}(;[0-9]{1,2})?)?[mGK]//g" >>"$LOG_FILE"
+  printf '[%s] %s\n' "$(date '+%d/%m/%Y %H:%M:%S')" "$1" >>"$LOG_FILE"
 }
 
-function log_echo() {
+function stage() {
+  ui_next
+  log "[$ui_step/$ui_total] ${ui_stages[ui_step-1]}"
+}
+
+function finish() {
+  # Subshells also write warnings, so count them in the shared log.
+  local warnings
+  warnings=$(grep -c '^\[[^]]*\] Warning: ' "$LOG_FILE")
   log "$1"
-  echo "$1"
-}
-
-function whoops() {
-  [ $IS_ROLLING -eq 1 ] && echo
-
-  log_echo "$(color_red "✗ Whoops: $1")"
-  die
+  ui_finish "$1" "${warnings:-0}"
 }
 
 function err() {
-  [ $IS_ROLLING -eq 1 ] && echo
-
-  log_echo "$(color_red "✗ Error: $1")"
-  die
+  log "Error: $1"
+  ui_notice "$ui_red" '✗' "$1"
+  ui_notice "$ui_grey" '↳' "Stopped during ${ui_stages[ui_step-1]}. See ~/.dotfiles.log."
+  exit 1
 }
 
 function warn() {
-  [ $IS_ROLLING -eq 1 ] && echo
-
-  log_echo "$(color_yellow "⚠ Warning: $1")"
-  IS_ROLLING=0
-}
-
-function info() {
-  [ $IS_ROLLING -eq 1 ] && echo
-
-  log_echo "$1"
-  IS_ROLLING=0
+  log "Warning: $1"
+  ui_notice "$ui_gold" '!' "$1"
 }
 
 function roll() {
   log "$1"
-  if [ -t 1 ]; then
-    echo -ne "${CLEAR_LINE}$(color_cyan "→") $1\r"
-    IS_ROLLING=1
-  fi
-}
-
-function success() {
-  [ $IS_ROLLING -eq 1 ] && echo
-
-  log_echo "$(color_green "✓ $1")"
-  IS_ROLLING=0
+  ui_activity "${2:-$1}"
 }
 
 # Run command with output redirected to log file
 function run() {
+  # sudo can prompt on /dev/tty even when command output is logged.
+  if [[ $1 == sudo && $ui_rich == 1 ]]; then printf '\n'; fi
   "$@" 1>>"$LOG_FILE" 2>>"$LOG_FILE"
 }
 
@@ -193,7 +140,7 @@ function install_linux_release() (
 # ============================================================================
 
 function force_dir() {
-  [ -z "$1" ] && whoops "Expected one argument to function."
+  [ -z "$1" ] && err "Expected one argument to function."
 
   local dir_name
   dir_name=$(dirname -- "$1")
@@ -203,7 +150,7 @@ function force_dir() {
 }
 
 function link() {
-  [ -z "$1" ] && whoops "Expected at least one argument to function."
+  [ -z "$1" ] && err "Expected at least one argument to function."
 
   local source_path=$1
   local target_path=${2:-$1}
@@ -215,9 +162,9 @@ function link() {
     *) target_full="$HOME/${target_path#./}"; backup_path="$BACKUP_DIR/${target_path#./}" ;;
   esac
 
-  [ ! -e "$source_full" ] && whoops "The file or directory '$source_full' does not exist."
+  [ ! -e "$source_full" ] && err "The file or directory '$source_full' does not exist."
 
-  roll "Creating a symlink from '$source_full' to '$target_full'..."
+  roll "Creating a symlink from '$source_full' to '$target_full'..." "Linking ${target_full##*/}"
 
   local has_backup=0
   if [ -L "$target_full" ] && [ "$target_full" -ef "$source_full" ]; then
@@ -246,7 +193,7 @@ function link() {
 }
 
 function check_installed() {
-  [ -z "$1" ] && whoops "Expected one argument to function."
+  [ -z "$1" ] && err "Expected one argument to function."
 
   if command -v "$1" >/dev/null; then
     roll "Command '$1' has been found."
@@ -258,7 +205,7 @@ function check_installed() {
 }
 
 function pull_or_clone_repo() {
-  [ -z "$3" ] && whoops "Expected three arguments to function."
+  [ -z "$3" ] && err "Expected three arguments to function."
 
   local repo_name=$1
   local target_dir=$2
@@ -274,7 +221,7 @@ function pull_or_clone_repo() {
       else
         err "Failed to update '$repo_name' git repository."
       fi
-    )
+    ) || exit 1
   else
     roll "Cloning '$repo_name' repository from '$repo_url'..."
     if ! run git clone "$repo_url" "$target_dir"; then
@@ -285,7 +232,7 @@ function pull_or_clone_repo() {
 }
 
 function is_package_installed() {
-  [ -z "$2" ] && whoops "Expected two arguments to function."
+  [ -z "$2" ] && err "Expected two arguments to function."
   run $1 "$2"
 }
 
@@ -294,9 +241,9 @@ function debian_package_installed() {
 }
 
 function install_packages() {
-  [ -z "$2" ] && whoops "Expected two arguments to function."
+  [ -z "$2" ] && err "Expected two arguments to function."
 
-  warn "Installing packages: $2"
+  roll "Installing packages: $2" "Installing missing packages"
   # shellcheck disable=SC2086
   if ! run $1 $2; then
     err "Failed to install one or more packages from the list: $2"
@@ -436,37 +383,17 @@ function has_gui() {
   return 1
 }
 
-if [ "$#" -gt 0 ]; then
-  if [ "$#" -ne 1 ] || [ "$1" != --rex-only ]; then
-    printf 'Usage: %s [--rex-only]\n' "$0" >&2
-    exit 2
-  fi
+if [[ $1 == --rex-only ]]; then
+  ui_stages=("Rex configuration")
+  ui_start repair 'Repairing Rex links'
+  stage
   configure_rex || err "Failed to configure Rex."
+  finish 'Rex ready'
   exit 0
 fi
 
-echo
-info "$(color_blue "                              MEOW        |\__/,|   (\`\ ")"
-info "$(color_blue "                                  MEOW  _.|o o  |_   ) )")"
-info ".------------------------------------- $(color_blue "(((")---$(color_blue "(((")------------------------."
-info "$(color_bold "| Welcome to pavkam's .dotfiles installer. Hope you enjoy the process!  |")"
-info "|                                                                       |"
-info "| This installer will perform the following changes:                    |"
-info "|   $(color_cyan "→") Installs system dependencies (Arch/Debian/Darwin)                 |"
-info "|   $(color_cyan "→") Configures zsh, oh-my-zsh and plugins (powerlevel10k, etc.)       |"
-info "|   $(color_cyan "→") Sets up git configuration and global settings                     |"
-info "|   $(color_cyan "→") Creates symlinks for all dotfiles and configurations              |"
-info "|   $(color_cyan "→") Installs development tools (Go, npm packages, pyenv, nvm)         |"
-info "|   $(color_cyan "→") Installs Claude Code                                              |"
-info "|   $(color_cyan "→") Configures terminal tools (bat, fzf, ripgrep, etc.)               |"
-info "|   $(color_cyan "→") Sets up VS Code extensions (if installed)                         |"
-info "|   $(color_cyan "→") Creates backups of existing configurations                        |"
-info ":-----------------------------------------------------------------------:"
-info "| $(color_yellow "⚠  WARNING: This installer comes with absolutely no guarantees!")       |"
-info "| $(color_yellow "⚠  Please backup your home directory for safety reasons.")              |"
-info "-------------------------------------------------------------------------"
-echo
-
+ui_start install 'Setting up your terminal'
+stage
 roll "Checking for basic dependencies..."
 
 CORE_DEPENDENCIES=(sudo git)
@@ -522,8 +449,9 @@ else
   roll "Backup directory already exists."
 fi
 
+stage
 # Check dependencies (commands that should be installed)
-roll "Checking your GNU/Linux distribution..."
+roll "Detecting platform..."
 
 DISTRO_ARCH=""
 DISTRO_DEBIAN=""
@@ -593,13 +521,13 @@ if [ "$DISTRO_ARCH" != "" ]; then
     roll "No GUI environment detected. Skipping GUI packages..."
   fi
 
-  roll "Checking which packages need to be installed..."
+  roll "Checking packages..."
   packages_to_install=$(check_and_collect_packages "pacman -Q" "${PACKAGES[@]}")
   if [ "$packages_to_install" != "" ]; then
     install_packages "sudo pacman -S --noconfirm" "$packages_to_install"
-    success "Packages installed successfully"
+    roll "Packages installed successfully"
   else
-    success "All packages already installed"
+    roll "All packages already installed"
   fi
 elif [ "$DISTRO_DEBIAN" != "" ]; then
   roll "This is a Debian-based distribution '$DISTRO_DEBIAN'. Checking installed packages..."
@@ -619,20 +547,20 @@ elif [ "$DISTRO_DEBIAN" != "" ]; then
   fi
   PACKAGES=("${BASE_PACKAGES[@]}" "${GNU_LINUX_PACKAGES[@]}" "${DEBIAN_PACKAGES[@]}")
 
-  roll "Checking which packages need to be installed..."
+  roll "Checking packages..."
   packages_to_install=$(check_and_collect_packages "debian_package_installed" "${PACKAGES[@]}")
   if [ "$packages_to_install" != "" ]; then
     install_packages "sudo apt-get install -y" "$packages_to_install"
-    success "Packages installed successfully"
+    roll "Packages installed successfully"
   else
-    success "All packages already installed"
+    roll "All packages already installed"
   fi
 
 elif [ "$DISTRO_DARWIN" != "" ]; then
   roll "This is Mac. Checking installed packages using brew..."
   command -v brew &>/dev/null || err "Can only proceed if 'homebrew' is installed already."
 
-  roll "Preparing brew ..."
+  roll "Updating Homebrew..."
   if ! run brew update; then
     err "Failed to prepare 'brew' for our needs."
   fi
@@ -646,7 +574,7 @@ elif [ "$DISTRO_DARWIN" != "" ]; then
   )
   PACKAGES=("${BASE_PACKAGES[@]}" "${DARWIN_PACKAGES[@]}")
 
-  roll "Checking which packages need to be installed..."
+  roll "Checking packages..."
   packages_to_install=$(check_and_collect_packages "brew list --formula" "${PACKAGES[@]}")
   if [ "$packages_to_install" != "" ]; then
     install_packages "brew install --formula" "$packages_to_install"
@@ -671,7 +599,7 @@ elif [ "$DISTRO_DARWIN" != "" ]; then
     )
   fi
 
-  roll "Checking which cask packages need to be installed..."
+  roll "Checking Homebrew casks..."
   packages_to_install=$(check_and_collect_packages "brew list --cask" "${DARWIN_CASK_PACKAGES[@]}")
   if [ "$packages_to_install" != "" ]; then
     install_packages "brew install --cask" "$packages_to_install"
@@ -682,6 +610,7 @@ else
   err "This platform is not supported by the installer."
 fi
 
+stage
 export PYENV_ROOT="${PYENV_ROOT:-$HOME/.pyenv}"
 if [ -x "$PYENV_ROOT/bin/pyenv" ]; then
   export PATH="$PYENV_ROOT/bin:$PATH"
@@ -766,7 +695,7 @@ if command -v npm &>/dev/null && ! run npm list -g --depth=0 editorconfig; then
   roll "Installing npm packages ..."
 
   if ! run npm install -g editorconfig; then
-    whoops "Failed to install npm packages."
+    err "Failed to install npm packages."
   fi
 fi
 
@@ -798,6 +727,7 @@ else
   roll "All dependencies are installed."
 fi
 
+stage
 # Setup the shell & Oh-My-Zsh
 check_or_install_zsh
 
@@ -816,6 +746,7 @@ pull_or_clone_repo "Zsh History Substring Search" "$zsh_history_substring_dir" "
 zsh_syntax_highlighting_dir=${ZSH_CUSTOM:-$oh_my_zsh_dir/custom}/plugins/zsh-syntax-highlighting
 pull_or_clone_repo "Zsh Syntax Highlighting" "$zsh_syntax_highlighting_dir" "$ZSH_SYNTAX_HIGHLIGHTING_GIT_REPO"
 
+stage
 # Remove links left behind by configuration these dotfiles no longer ship.
 roll "Removing links to retired dotfiles..."
 while IFS= read -r -d '' stale_link; do
@@ -868,6 +799,7 @@ configure_rex || err "Failed to configure Rex."
 configure_agent_skills || err "Failed to link agent skills."
 link .aws/cli/alias
 
+stage
 roll "Setting up bat..."
 bat_command=bat
 if [ "$DISTRO_DEBIAN" != "" ] && ! command -v bat >/dev/null; then
@@ -886,6 +818,7 @@ if check_installed "code"; then
   # installer for that — just warn and move on.
   while IFS= read -r extension || [ -n "$extension" ]; do
     case "$extension" in ''|\#*) continue ;; esac
+    roll "Installing $extension..."
     run code --install-extension "$extension" </dev/null || warn "Failed to install VS Code extension '$extension'."
   done <"$DOTFILES_DIR/vs-extensions.txt"
 
@@ -894,6 +827,7 @@ else
   warn "VS Code not installed. Skipping extension installation."
 fi
 
+stage
 # Prepare go stuff, if installed
 if command -v go &>/dev/null; then
   roll "Installing go packages..."
@@ -915,7 +849,7 @@ if command -v go &>/dev/null; then
     if [ -x "${GOBIN:-$GOPATH/bin}/$go_command" ]; then
       continue
     fi
-    roll "Installing go package: $go_package ..."
+    roll "Installing go package: $go_package ..." "Installing $go_command..."
     if ! run go install -v "$go_package"; then
       err "Failed to install go package: $go_package"
     fi
@@ -934,13 +868,4 @@ for config_file in .zshrc.local .zshenv.local; do
   fi
 done
 
-echo
-info "$(color_blue "                                   |\      _,,,---,,_         ")"
-info "$(color_blue "                              ZZZzz /,\`.-'\`'    -.  ;-;;,_  ")"
-info "$(color_blue "                                   |,4-  ) )-,_. ,\ (  \`'-'  ")"
-info "$(color_blue "                                  '---''(_/--'  \`-'\_)       ")"
-
-echo
-success "All done! You're good to go!"
-
-echo
+finish 'Setup complete'

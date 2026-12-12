@@ -35,40 +35,72 @@ _dotfiles_update_snooze() {
   print -r -- $(( EPOCHSECONDS + ${DOTFILES_UPDATE_SNOOZE:-172800} )) >| $_dotfiles_update_state/snooze-until
 }
 
+# The UI uses /dev/tty so the log and the answer stay separate from screen output.
+typeset -g _dotfiles_update_ui=${${(%):-%x}:A:h}/start-menu.py
+
+_dotfiles_update_prompt() {
+  emulate -L zsh
+  local count=$1 log=$2 snooze=${DOTFILES_UPDATE_SNOOZE:-172800}
+  if (( $+commands[python3] )) && [[ $TERM != (dumb|linux) && -t 1 ]] &&
+     reply=$(python3 "$_dotfiles_update_ui" --update-offer "$count" "$snooze" "$3" <<< "$log"); then
+    return 0
+  fi
+
+  # Plain fallback for small panes and machines without Python.
+  [[ -n $WIDGET ]] && zle -I
+  [[ $3 == --preview ]] && print -r -- "Preview only"
+  print -P "%B%F{cyan}Dotfiles update%f%b"
+  print -r -- "$log"
+  print -n "Pull and install? [y/N]  10s "
+  # Read in a subshell so the active line editor doesn't retain the keystroke.
+  reply=$(read -s -t 10 -k 1 key && print -rn -- "$key") || reply=later
+  print
+  [[ $reply == $'\e' ]] && reply=later
+  return 0
+}
+
+dotfiles-update-preview() {
+  emulate -L zsh
+  local reply log
+  log=$(git -C "$_dotfiles_update_repo" --no-pager log -1 --format='%h %s') || return 1
+  _dotfiles_update_prompt 1 "$log" --preview
+}
+
+# Only an explicit yes authorizes the pull. Leave the note for the next shell on timeout or Esc.
+_dotfiles_update_offer() {
+  emulate -L zsh
+  local repo=$_dotfiles_update_repo state=$_dotfiles_update_state reply count log
+  local claimed=$state/available.offer.$$
+  command mv $state/available $claimed 2>/dev/null || return 1
+  if git -C $repo merge-base --is-ancestor "$(<$claimed)" HEAD 2>/dev/null; then
+    command rm -f $claimed
+    return 1
+  fi
+  count=$(git -C $repo rev-list --count 'HEAD..@{upstream}' 2>/dev/null)
+  log=$(git -C $repo --no-pager log --format='%h %s' -n 5 'HEAD..@{upstream}' 2>/dev/null)
+  if [[ -z $log || -z $count ]]; then
+    command mv $claimed $state/available 2>/dev/null
+    return 1
+  fi
+  _dotfiles_update_prompt "$count" "$log"
+  if [[ $reply == later ]]; then
+    command mv $claimed $state/available 2>/dev/null
+    return 1
+  fi
+  command rm -f $claimed
+  [[ $reply == [yY] ]] && return 0
+  _dotfiles_update_snooze
+  return 1
+}
+
 # dotfiles-update: pull the dotfiles and rerun the installer.
-# dotfiles-update --offer: ask first (used at the first prompt when an update is waiting).
 dotfiles-update() {
   emulate -L zsh
-  local repo=$_dotfiles_update_repo state=$_dotfiles_update_state offer=0 claimed reply count
-  [[ $1 == --offer ]] && offer=1
+  local repo=$_dotfiles_update_repo state=$_dotfiles_update_state offer=${_dotfiles_update_pending:-0}
   unset _dotfiles_update_pending   # lets the start menu open at the next prompt
-
-  if (( offer )); then
-    # Claim the note so other shells opening now don't ask too.
-    claimed=$state/available.offer.$$
-    command mv $state/available $claimed 2>/dev/null || return 0
-    # Pulled by hand since the check: nothing to offer.
-    if git -C $repo merge-base --is-ancestor "$(<$claimed)" HEAD 2>/dev/null; then
-      command rm -f $claimed
-      return 0
-    fi
-    count=$(git -C $repo rev-list --count 'HEAD..@{upstream}' 2>/dev/null)
-    print -P "%F{blue}%B⬆ Dotfiles update available%b%f (${count:-new} new commit(s)):"
-    git -C $repo --no-pager log --oneline --no-decorate -n 5 'HEAD..@{upstream}' 2>/dev/null | sed 's/^/  /'
-    print -n "Pull and run the installer now? [y/N] (10s) "
-    if ! read -s -t 10 -k 1 reply; then
-      print "\nNo answer. You'll be asked again in the next shell."
-      command mv $claimed $state/available 2>/dev/null
-      return 0
-    fi
-    [[ $reply == $'\n' ]] && print || print -r -- $reply
-    if [[ $reply != [yY] ]]; then
-      command rm -f $claimed
-      _dotfiles_update_snooze
-      print "Skipped. You won't be asked again for $(( ${DOTFILES_UPDATE_SNOOZE:-172800} / 3600 )) hours. Run dotfiles-update to update sooner."
-      return 0
-    fi
-    command rm -f $claimed
+  if [[ $1 == --offer ]]; then
+    _dotfiles_update_offer || return 0
+    offer=1
   fi
 
   print -P "%F{cyan}→%f Pulling $repo ..."
@@ -118,7 +150,12 @@ if [[ -o interactive && ${DOTFILES_UPDATE_CHECK:-1} != 0 && -e $_dotfiles_update
     typeset -g _dotfiles_update_pending=1
     _dotfiles_update_init() {
       add-zle-hook-widget -d line-init _dotfiles_update_init
-      BUFFER=" dotfiles-update --offer"
+      # Dismiss straight into the launcher without echoing a synthetic command.
+      if ! _dotfiles_update_offer; then
+        unset _dotfiles_update_pending
+        return 0
+      fi
+      BUFFER=" dotfiles-update"
       zle accept-line
     }
     autoload -Uz add-zle-hook-widget

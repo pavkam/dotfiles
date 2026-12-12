@@ -15,8 +15,11 @@ Exit 0 = something chosen, 1 = Esc / quit / nothing to show, 2 = error.
                               (the last agent picked is kept in $XDG_STATE_HOME/start-menu/state.json)
   start-menu.py --should-open exit 0 if the menu should auto-open in this shell
                               (in Rex: only in a tab's first pane, not in splits)
+  start-menu.py --update-offer COUNT SNOOZE [--preview]
+                read short Git log lines from stdin and return y, n or later
 """
 import json, os, re, select, shutil, signal, subprocess, sys, termios, time, tty, unicodedata
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
 HOME = os.path.expanduser("~")
@@ -542,9 +545,47 @@ class Line:
 
 AGENT_ICONS = {"claude": "✻", "codex": "\uf121", "cursor": "\uf245", "opencode": "\uf44f", "pi": "π", "shell": "\uf489"}
 
+class Cat:
+    """A 12×3 visitor in the spare header space. Settle down after two tail flicks."""
+    def __init__(self):
+        self.start = time.monotonic()
+        self.pos = None
+        self.last = ""
+
+    def place(self, row, col, compact=False):
+        self.pos = (row, col, compact) if os.getenv("DOTFILES_CAT", "1") != "0" else None
+        self.last = ""
+        return self.frame()
+
+    def frame(self):
+        if not self.pos:
+            return ""
+        row, col, compact = self.pos
+        tick = int((time.monotonic() - self.start) * 6)
+        eyes = "-.-" if tick in (5, 19) else "^.^" if tick in (6, 7, 8) else "o.o"
+        if compact:
+            lines = [f"(={eyes}=)"]
+        else:
+            poses = [("  ,", " / ", "_/  "), ("  )", " | ", "__/ "), ("'  ", " \\ ", "__/ ")]
+            flick = (0, 0, 1, 2, 2, 1, 0)
+            phase = tick - 14 if tick >= 14 else tick
+            tip, tail, base = poses[flick[phase] if phase < len(flick) else 0]
+            star = {4: ".", 5: "+", 6: "*", 7: "+", 8: "."}.get(tick, " ")
+            paws = '(")_(")_' if tick in (5, 6, 7) else '  (")(")'
+            lines = [YELLOW + star + ACCENT + r" /\_/\  " + tip, f" ( {eyes} ) " + tail, paws + base]
+        art = ACCENT + "".join(f"{ESC}{row+i};{col}H{s}" for i, s in enumerate(lines)) + RESET
+        if art == self.last:
+            return ""
+        self.last = art
+        return art
+
+    def animating(self):
+        return self.pos and time.monotonic() - self.start < 5
+
 class UI:
     def __init__(self, tty_f, cfg, repos, state):
         self.tty, self.cfg, self.all = tty_f, cfg, repos
+        self.cat = Cat()
         self.limit = AUTO_MAX if cfg["count"] == "auto" else cfg["count"]
         self.query, self.cmds = "", cfg["commands"]
         self.repos = repos[: self.limit]
@@ -790,6 +831,13 @@ class UI:
         out = [ESC + "2J" + ESC + "H"]
         out += [f"{ESC}{top + i + 1};{left + 1}H{l}" for i, l in enumerate(out_lines)]
         out.append(f"{ESC}{top + len(out_lines) + 2};{max(0, (cols - width(keys)) // 2) + 1}H{DIM}{keys}{RESET}")
+        # Use the padding above and below the chips. Never displace an agent or a repo.
+        self.cat.pos = None
+        if inner + 2 <= cols and len(grid) + 4 <= rows:
+            if max(line.width() for line in self.agent_lines(inner)) + 15 <= inner:
+                out.append(self.cat.place(top + 2, x0 + inner - 14))
+            elif width(title) + 14 <= inner:
+                out.append(self.cat.place(top + 1, x0 + inner - 10, compact=True))
         self.tty.write("".join(out))
         self.tty.flush()
 
@@ -871,22 +919,37 @@ def read_key(fd):
     return {b"\r": "enter", b"\n": "enter", b"\x03": "quit", b"\x04": "quit", b"\x7f": "backspace",
             b"\x08": "backspace", b"\x15": "clear"}.get(b, b.decode(errors="ignore"))
 
-def run_menu(cfg):
+@contextmanager
+def screen(mouse=False):
     try:
         tty_f = open(os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY), "w", encoding="utf-8")
     except OSError:
-        return None
+        yield None
+        return
     fd = tty_f.fileno()
     old = termios.tcgetattr(fd)
-    tty_f.write(ESC + "?1049h" + ESC + "?25l" + MOUSE_ON + ESC + "2J")  # alt screen, hide cursor, mouse
-    tty_f.flush()
-    choice, ui = None, None
-    state = load_state()
+    resize = signal.getsignal(signal.SIGWINCH)
     try:
-        tty.setcbreak(fd)
+        tty.setcbreak(fd, termios.TCSANOW)
         mode = termios.tcgetattr(fd)
         mode[3] &= ~(termios.ECHO | termios.ICANON | termios.ISIG)
         termios.tcsetattr(fd, termios.TCSANOW, mode)
+        tty_f.write(ESC + "?1049h" + ESC + "?25l" + (MOUSE_ON if mouse else "") + ESC + "2J")
+        tty_f.flush()
+        yield tty_f
+    finally:
+        signal.signal(signal.SIGWINCH, resize)
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        tty_f.write((MOUSE_OFF if mouse else "") + ESC + "?25h" + ESC + "?1049l")
+        tty_f.close()
+
+def run_menu(cfg):
+    choice = None
+    state = load_state()
+    with screen(mouse=True) as tty_f:
+        if tty_f is None:
+            return None
+        fd = tty_f.fileno()
         ui = UI(tty_f, cfg, load_repos(cfg), state)
         signal.signal(signal.SIGWINCH, lambda *_: ui.draw())
         n_agents = len(cfg["agents"])
@@ -894,6 +957,11 @@ def run_menu(cfg):
         while True:
             if redraw:
                 ui.draw()
+            while ui.cat.animating() and not select.select([fd], [], [], 1/6)[0]:
+                frame = ui.cat.frame()
+                if frame:
+                    tty_f.write(frame)
+                    tty_f.flush()
             redraw = True
             try:
                 k = read_key(fd)
@@ -939,21 +1007,101 @@ def run_menu(cfg):
                 break
             elif len(k) == 1 and k.isprintable() and (ui.query or k != " "):
                 ui.search(ui.query + k)
-    finally:
-        tty_f.write(MOUSE_OFF + ESC + "?25h" + ESC + "?1049l")
-        tty_f.flush()
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
-    if ui is not None:
-        agent = cfg["agents"][ui.agent]["name"]
-        if state.get("agent") != agent:
-            state["agent"] = agent
-            save_state(state)
+    agent = cfg["agents"][ui.agent]["name"]
+    if state.get("agent") != agent:
+        state["agent"] = agent
+        save_state(state)
     if not choice:
         return None
     agent_run = cfg["agents"][ui.agent]["run"]
     if choice["kind"] in ("repo", "wt"):
         return choice["repo"]["path"], agent_run
     return choice["cmd"]["cwd"], choice["cmd"]["run"] or agent_run
+
+# ── dotfiles update offer ────────────────────────────────────────────────────
+def duration(seconds):
+    for suffix, unit in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds and seconds % unit == 0:
+            return f"{seconds // unit}{suffix}"
+    return f"{seconds}s"
+
+def offer_card(size, cat, commits, count, snooze, preview):
+    cols, rows = size
+    inner = min(78, cols - 4)
+    room = inner - 6
+    label = " dotfiles " + ("· preview " if preview else "")
+    border = GREY + "│" + RESET
+    lines = [GREY + "╭─" + ACCENT + BOLD + label + RESET + GREY + "─" * (inner - width(label) - 1) + "╮" + RESET]
+
+    def row(*parts):
+        lines.append(border + "   " + Line(parts).render(room, "")[0] + "   " + border)
+
+    row()
+    row(("Update available", BOLD + TEXT))
+    row((f"{count} new commit" + ("" if count == 1 else "s"), ACCENT2), (" on main", GREY))
+    row()
+    # Keep the newest subject readable, with a hanging indent on its second line.
+    budget = rows - 11
+    for i, commit in enumerate(commits):
+        if budget <= 0:
+            break
+        sha, _, subject = commit.partition(" ")
+        prefix = sha + "  "
+        limit = room - width(prefix)
+        if width(subject) > limit and budget > len(commits) - i:
+            head = fit(subject, limit).rstrip()[:-1].rstrip()
+            head = head.rpartition(" ")[0] or head
+            row((prefix, YELLOW), (head, TEXT))
+            prefix, subject = " " * width(prefix), subject[len(head):].lstrip()
+            budget -= 1
+        row((prefix, YELLOW), (subject, TEXT))
+        budget -= 1
+    row()
+    row((" Y ", CHIPBG + BOLD + TEXT), (" Pull & install   ", TEXT),
+        (" N ", SELBG + BOLD + TEXT), (f" Snooze {duration(snooze)}", TEXT))
+    row()
+    lines.append(GREY + "╰" + "─" * inner + "╯" + RESET)
+    top, left = (rows - len(lines) - 2) // 2 + 1, (cols - inner - 2) // 2 + 1
+    card = ESC + "2J" + "".join(f"{ESC}{top+i};{left}H{s}" for i, s in enumerate(lines))
+    card += cat.place(top + 1, left + inner - 14)
+    return card, f"{ESC}{top+len(lines)+1};{left+1}H"
+
+def update_offer(count, snooze, preview):
+    # Git supplies the log, never terminal control sequences.
+    commits = ["".join(c if c.isprintable() else " " for c in line.rstrip()) for line in sys.stdin]
+    with screen() as out:
+        if out is None:
+            return None
+        fd, cat = out.fileno(), Cat()
+        deadline = time.monotonic() + 10
+        size = seconds = None
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "later"
+            current = os.get_terminal_size(fd)
+            if current.columns < 48 or current.lines < 12:
+                # Start small panes in plain Zsh. Resizing mustn't restart the timer.
+                return None if size is None else "later"
+            if size != current:
+                size, seconds = current, None
+                card, footer = offer_card(size, cat, commits, count, snooze, preview)
+                out.write(card)
+            else:
+                out.write(cat.frame())
+            if seconds != int(remaining) + 1:
+                seconds = int(remaining) + 1
+                hint = "Preview only" if preview else "Esc · ask next shell"
+                meter = ACCENT + "━" * seconds + GREY + "─" * (10 - seconds)
+                out.write(f"{footer}{meter}  {TEXT}{seconds:2}s   {GREY}{hint}{RESET}")
+            out.flush()
+            if select.select([fd], [], [], min(remaining, 1/6))[0]:
+                key = read_key(fd)
+                if key in ("y", "Y"):
+                    return "y"
+                if key in ("n", "N", "enter"):
+                    return "n"
+                return "later"
 
 # ── auto-open check ──────────────────────────────────────────────────────────
 def should_open():
@@ -977,6 +1125,12 @@ def should_open():
     return False
 
 def main(argv):
+    if argv[:1] == ["--update-offer"]:
+        answer = update_offer(int(argv[1]), int(argv[2]), "--preview" in argv)
+        if answer is None:
+            return 2
+        print(answer)
+        return 0
     if not os.path.isfile(CONFIG):
         if "--should-open" not in argv:
             print(f"start-menu: no config at {CONFIG}", file=sys.stderr)
