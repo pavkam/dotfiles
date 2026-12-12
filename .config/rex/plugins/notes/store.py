@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -28,7 +29,8 @@ def update(path, operation, value):
 
         if operation == "add":
             note_id = uuid.uuid4().hex
-            notes.insert(0, {"id": note_id, "text": value})
+            now = time.time()
+            notes.insert(0, {"id": note_id, "text": value, "created_at": now, "updated_at": now})
         elif operation == "edit":
             edit = json.loads(value)
             if not isinstance(edit, dict) or not all(
@@ -43,7 +45,11 @@ def update(path, operation, value):
                 raise ValueError("Note changed elsewhere")
             if not edit["text"].strip():
                 raise ValueError("Note cannot be empty")
+            if edit["text"] == current["text"]:
+                return note_id
             current["text"] = edit["text"]
+            # Older records have no reliable creation time.
+            current["updated_at"] = time.time()
         elif operation == "delete":
             note_id = value
             notes = [note for note in notes if note["id"] != note_id]

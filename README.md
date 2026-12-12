@@ -10,13 +10,36 @@ These dotfiles set up Zsh with Oh My Zsh, Powerlevel10k, and `fzf`. They use sto
 
 The installer also sets up development tools including Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf, and [terminal-browser](https://terminal-browser.sh/). [Shared Rex configuration](.config/rex/dotfiles.lua)
 
-In Rex, press **Ctrl+Space** and then **F** for Files, **P** for Processes, or **O** for Ports. Use **F1** in any sidebar to see its shortcuts. Processes uses `ps`. Ports uses `lsof` or Linux's `ss` to list listeners.
+In Rex, press **Ctrl+Space** and then **F** for Files, **P** for Processes, or **O** for Ports. Use **F1** in any sidebar to see its shortcuts. **Ctrl+R** refreshes Files, Processes, Ports, Notes and the browser picker. A short sweep at the left of the footer divider shows refresh activity. Processes uses `ps`. Ports uses `lsof` or Linux's `ss` to list listeners.
+
+Click a row to select it. **Double-click** runs its **Enter** action, including on a second line or preview. The browser picker opens an address on a single click.
+
+Type to filter **Ports**, **Files and Git**, **Notes**, **Processes**, the current **Tasks** page or **F1** help. The query appears at the top right. **↑/↓** move through matches, **←/→** edit the query and **Enter** opens the selection. **Esc** or **Ctrl+U** clears the filter. Press **Esc** again to dismiss help or close the focused pane. Closing a detail pane returns focus to its parent.
+
+In Ports, select a TCP listener and press **Enter** to edit its **Mapped port** cell. In a pane too narrow for that column, the port field moves above the target address and keeps the value you typed. Enter a port number and press **Enter** to save, or **Esc** to cancel. Use **0** for an automatic port. With an empty filter, **Backspace** removes the selected mapping immediately. **Delete** asks for confirmation. When filtering, **Backspace** edits the query and **Ctrl+D** prompts to remove the mapping. Each forward has its own row, including mappings whose listener has stopped. Click a column heading to sort, or use **Ctrl+T** for the next column and **Ctrl+B** to reverse its order.
+
+Processes follows the foreground process and its children. Each entry takes two lines. The first shows the process and CPU usage. The second puts the command with its full executable path beside the working directory and resident memory. The chart shows up to 24 recent CPU samples. Full height represents 100% CPU, and the numeric reading can go higher. The selected process shows its local start time and elapsed time when space permits.
+
+Click either line to select the process. Click a disclosure arrow or use **←/→** to fold and expand the tree. **Enter** opens live details in a focused Rex pane below the tree, including the wrapped command, working directory, CPU time, memory, owner, terminal, parent and children. **Space** also works with an empty filter. Scroll with **↑/↓** or **PgUp/PgDn**. **Ctrl+R** refreshes immediately and **Esc** closes the details pane. In either pane, **Ctrl+X** requests TERM and **Ctrl+K** requests KILL for the selected child process. Press **y** to confirm or **n** to cancel. Processes uses `lsof` for executable paths and working directories and can fall back to `/proc` on Linux. It masks common sensitive command options, but other arguments may still be visible when sharing your screen.
+
+In a Git working tree, Files adds **Git Log**, **Worktrees** and **Branches** across the top. Click a tab or press **Tab** or **Shift+Tab**. **Ctrl+Enter** makes a selected directory the Files root. **Ctrl+G** returns to the source terminal’s directory. Outside a working tree, Files shows just the file browser.
+
+- **Files** marks changed entries and their parent folders.
+- **Git Log** shows a commit graph. **Enter** opens the commit in a pane below. **Overview** separates the message from the changed files and their line counts. Click **Diff** or press **Tab** to read the patch in that same pane. Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. **Ctrl+C** copies the selection, or the commit ID when nothing is highlighted. **Ctrl+V** sends the same text to the work pane. Each tab remembers its selection and scroll position. **Ctrl+L** in the graph loads 100 more commits.
+- **Worktrees** shows the folder, branch and commit on one line. A check marks the checkout open in Files. Worktrees at that checkout’s commit show **HEAD**. Others show a short commit ID. **Enter** opens a pane with the selected worktree as its working directory. Its tabs are **Files**, **Git Log**, and **Branches**. **Ctrl+L** opens its Rex Git Log starting at the selected commit.
+- **Branches** groups local and remote branches by name. Use **←/→** to fold or expand groups. **Enter** on a branch opens its history in a Rex Git Log pane below.
+
+Each new pane takes focus. **Esc** closes it and returns to the parent’s selection. If a filter is active, the first **Esc** clears it. Git views are read-only. Type to filter the loaded entries, **Ctrl+U** to clear, **Ctrl+Y** to copy a commit ID, path or branch name, and **Ctrl+R** to refresh.
+
+Across Files, Notes, Processes, Ports, Agent Tasks and the browser address picker, **Ctrl+C** copies the highlighted text or selected item. Files copies a full path, a branch name or a full commit SHA. Other views copy the note body, PID, listening address, task reference or URL. **Ctrl+V** copies the same value and pastes it into the terminal that opened the viewer, then focuses it for editing. You press **Enter** yourself. Nested panes remember the original terminal. If several destinations fit, type a pane label, program name or block ID in the picker and press **Enter**. The footer labels this shortcut **⌃V To pane**.
 
 On macOS, press **Alt+Space** and search for **Add Note**. Choose **Add Note…** to type the body, **Add Note from Clipboard** to use copied text, or **Add Note from Selection** to use selected terminal text. **Ctrl+Space** then **Enter** captures only the selection. All three commands ask for a title. Press **Enter** to keep **Unnamed**, type a title of your own, or press **Esc** to cancel. **Ctrl+Space** then **N** toggles Notes. Notes needs `python3` and stores notes on each machine.
 
-Notes shows up to two lines of body text under each title. Press **Enter** or click a title or preview to edit the note. The first line is the title. Press **↓** or click below the divider to edit the body. **↑** from the first body row returns to the title. **Enter** adds a line in the body. **Ctrl+S** saves in place, **Esc** saves and returns to the list, and **Ctrl+Z** undoes the last edit. With no selection, press **Ctrl+X** twice to discard unsaved changes.
+Notes shows up to two lines of body text under each title. A calendar marks the creation date and a pencil marks the last edit. The list shows the latest date when space is tight or both events happened on the same day. Open a note to see local dates and times. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
 
-In Notes, **Ctrl+C** copies the body from the list or editor, including unsaved edits. If you highlight text, it copies only that selection. An empty body leaves the clipboard unchanged. **Ctrl+P** pastes the body into the original terminal.
+Press **Enter** or double-click a title or preview to open the editor in a pane below Notes. The list keeps its filter and selection and updates when you save. The first line is the title. Press **↓** or click below the divider to edit the body. **↑** from the first body row returns to the title. **Enter** adds a line in the body. **Ctrl+S** saves in place, **Esc** saves and closes the editor pane, and **Ctrl+Z** undoes the last edit. With no selection, press **Ctrl+X** twice to discard edits and reload the saved note in place.
+
+In Notes, **Ctrl+C** copies the body from the list or editor, including unsaved edits. If you highlight text, it copies only that selection. An empty body leaves the clipboard unchanged. **Ctrl+P** is also available as an alias for **Ctrl+V**.
 
 In Notes, the browser address field and Ports, drag with the mouse or use **Shift+arrows** to select text. **Ctrl+A** selects the active field. **Ctrl+C** copies and **Ctrl+X** cuts. Type or paste to replace the selection. **Backspace** and **Delete** remove it. **Ctrl+Z** restores the last edit and its selection.
 
@@ -47,11 +70,15 @@ git -C ~/.dotfiles pull --ff-only &&
 
 To refresh shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. This links [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and retires this checkout's obsolete `low-disk-space` links without reinstalling packages. Restart an agent session if it still lists the old name.
 
+## Agent Tasks in Rex
+
+Press **Ctrl+Space** then **T** to browse projects, lanes, tasks and their history. The board updates as agents claim work, resolve prerequisites and leave comments. Agents on other Rex servers can join the same board over SSH. Registered Codex peers can queue a message directly to another pane while its user is typing. [Agent workflow](.agents/skills/rex-tasks/SKILL.md) · [Task tracker API and shortcuts](.config/rex/plugins/tasks/README.md)
+
 ## Terminal Browser in Rex
 
 Press **Ctrl+Space** then **B** to open the address picker. Enter a URL, domain or port such as `3000`. Press the same shortcut to hide or restore the browser with its tabs intact. Each local Rex tab gets its own browser pane.
 
-Press **Ctrl+Space** then **U** to open another URL in a new browser tab. Type to filter history, then press **↓** and **Enter** or click a result. **Ctrl+P** toggles a pin, **Ctrl+D** removes the highlighted address, and **Ctrl+X** with no selected text asks before clearing unpinned entries. Press **F1** for help or **Esc** to cancel.
+Press **Ctrl+Space** then **U** to open another URL in a new browser tab. Type to filter history, then press **↓** and **Enter** or click a result. With the address field focused, **Ctrl+C** copies what you typed. After **↓**, it copies the highlighted URL. **Ctrl+P** toggles a pin, **Ctrl+D** removes the highlighted address, and **Ctrl+X** with no selected text asks before clearing unpinned entries. Press **F1** for help. **Esc** clears the address first, then closes the picker.
 
 The [browser plugin](.config/rex/plugins/browser/init.lua) uses Python 3 and Terminal Browser. It keeps pins and the 50 most recent distinct addresses opened through the picker or `rex do browser_url url=example.org` in `${XDG_STATE_HOME:-~/.local/state}/rex/browser.sqlite3`. History is shared across local Rex tabs. It retains paths, strips queries and fragments, and rejects embedded credentials. Browsing within a page does not add entries to the picker.
 

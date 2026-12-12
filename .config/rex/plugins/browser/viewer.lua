@@ -1,10 +1,10 @@
 local ui = ui or dofile(rex.args.ui_path)
 local args = rex.args
-local message
+local app, message
 local function history(op, value)
-  local result, err = rex.exec({ "python3", args.history, op }, { stdin = value or "", timeout = 4 })
+  local result, err = app:exec({ "python3", args.history, op }, { stdin = value or "", timeout = 4 })
   if not result or not result.ok then
-    message = err or result.stderr:gsub("%s+$", "")
+    message = err or (result and result.stderr or "History unavailable"):gsub("%s+$", "")
     return
   end
   return rex.json.decode(result.stdout)
@@ -27,7 +27,7 @@ local list = ui.list{
 local tops = { Pinned = 1, Recent = 1 }
 function list:draw(width, height, focused)
   local lines, pins = {}, 0
-  self.hits = {}
+  self.preview_hits = {}
   while self.rows[pins + 1] and self.rows[pins + 1].item.pinned do pins = pins + 1 end
   local recent = #self.rows - pins
   local function section(name, start, count, space, empty)
@@ -46,7 +46,7 @@ function list:draw(width, height, focused)
     tops[name] = ui.viewport(tops[name], selected, count, capacity, active)
     for i = tops[name], math.min(count, tops[name] + capacity - 1) do
       local index = start + i
-      self.hits[#lines + 1] = index
+      self.preview_hits[#lines + 1] = index
       lines[#lines + 1] = ui.list_row(width, self.format(self.rows[index].item), index == self.index, focused)
     end
   end
@@ -71,24 +71,16 @@ function list:draw(width, height, focused)
   return lines
 end
 
-local handle = list.handle
-function list:handle(action, y, x)
-  if action ~= "click" then return handle(self, action, y, x) end
-  local index = self.hits[y]
-  if not index then return false end
-  self:select(index)
-  return handle(self, "open")
-end
-
-local field = ui.field{
-  prefix = "  › ", placeholder = "URL, port or filter…",
-  on_change = function(_, text)
-    list:filter(text)
-    list:select(1)
-  end,
-}
-local app = ui.app {
+local field = ui.search_field(list, {
+  prefix = "  › ", placeholder = "URL, port or filter…", select_first = true,
+})
+app = ui.app {
   bracketed_paste = true,
+  selection_value = function(self)
+    if self.focus == field and field.value ~= "" then return field.value end
+    local item = list:current()
+    return item and item.url or field.value
+  end,
   body = ui.column{ field, ui.rule(), list },
   focus = field, message = function() return message end,
   counter = function() return list:counter() end,
@@ -97,8 +89,18 @@ local app = ui.app {
     ["\4"] = "remove", ["[100;5u"] = "remove",
     ["\24"] = "forget", ["[120;5u"] = "forget",
   },
-  hints = { ui.keys_hint, ui.move_hint, { "↵", "Open", "success" }, { "⌃P", "Pin", "warning" },
-    { "⌃D", "Remove", "danger" }, ui.close_hint },
+  hints = function()
+    local item = list:current()
+    local hints = {}
+    if item or field.value ~= "" then hints[#hints + 1] = { "↵", "Open", "success" } end
+    if item then
+      hints[#hints + 1] = ui.move_hint
+      hints[#hints + 1] = { "⌃P", item.pinned and "Unpin" or "Pin", "warning" }
+      hints[#hints + 1] = { "⌃D", "Remove", "danger" }
+    end
+    hints[#hints + 1] = field.value ~= "" and { "Esc", "Clear", "special" } or ui.close_hint
+    return hints
+  end,
   shortcuts = ui.edit_shortcuts {
     title = "Terminal Browser",
     { section = "Addresses" },
@@ -114,7 +116,7 @@ local app = ui.app {
     { section = "Pane" },
     { "Ctrl+Space → B", "Show or hide this tab's browser" },
     { "Ctrl+Space → U", "Open the address picker" },
-    { "Esc", "Dismiss the picker" },
+    { "Esc", "Clear the field, then dismiss the picker" },
   },
 }
 
@@ -122,6 +124,8 @@ local function update(op, value)
   local items = history(op, value)
   if items then list:set_items(items) end
 end
+
+function app:on_refresh() update("list") end
 
 local function launch(url)
   if args.target then
@@ -160,16 +164,14 @@ end
 
 function list:on_open(item) open(item.url) end
 function field:on_submit(text)
-  if text == "" and list:current() then open(list:current().url) else open(text) end
+  if text ~= "" then open(text) elseif list:current() then open(list:current().url) end
 end
 
 function app:on_key(action, value)
   if not action or action == "idle" then return false end
   message = nil
   local item = list:current()
-  if action == "refresh" then
-    update("list")
-  elseif action == "forget" then
+  if action == "forget" then
     self:confirm("Clear recent addresses? Pinned addresses will stay.", function() update("clear") end)
   elseif item and (action == "pin" or action == "remove") then
     update(action, item.url)
@@ -177,9 +179,8 @@ function app:on_key(action, value)
     self.focus = list
   elseif action == "up" and self.focus == list and list.index == 1 then
     self.focus = field
-  elseif self.focus == list and (action == "text" or action == "insert" or action == "backspace" or action == "clear") then
+  elseif (self.focus == list or action == "quit") and ui.search_input(field, action, value) then
     self.focus = field
-    field:handle(action, value)
   else
     return false
   end
@@ -188,6 +189,6 @@ end
 
 if args.url and args.url ~= "" then open(args.url) end
 if not app.closed then
-  update("list")
+  app:refresh("initial")
   app:run{ id = "browser-picker", app = "rex-browser" }
 end

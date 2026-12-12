@@ -345,7 +345,7 @@ function configure_rex() (
   link .config/rex/lib/ui.lua "$config_dir/lib/ui.lua"
   link .config/rex/lib/sidebar.lua "$config_dir/lib/sidebar.lua"
   local plugin
-  for plugin in files processes ports notes browser; do
+  for plugin in files processes ports notes browser tasks; do
     link ".config/rex/plugins/$plugin" "$config_dir/plugins/$plugin"
   done
   link .config/rex/sidebars.lua "$config_dir/sidebars.lua"

@@ -1,24 +1,11 @@
 local ui = ui or dofile(rex.args.ui_path)
-local terminal = "com.superlogical.terminal"
-local source = assert(rex.args.source_block)
-local session = assert(rex.session_id)
 local path, store = assert(rex.args.path), assert(rex.args.store)
+local note_id = rex.args.note_id
 local keys = {
-  ["\3"] = "copy",
-  ["[99;5u"] = "copy",
-  ["\16"] = "paste",
-  ["[112;5u"] = "paste",
+  ["\16"] = "paste_work",
+  ["[112;5u"] = "paste_work",
   ["[57349u"] = "delete",
-  ["\17"] = "close",
-  ["[113;5u"] = "close",
 }
-local list_keys = setmetatable({
-  ["?"] = "help",
-  j = "down",
-  k = "up",
-  g = "first",
-  G = "last",
-}, { __index = keys })
 local edit_keys = setmetatable({
   ["\19"] = "save",
   ["[115;5u"] = "save",
@@ -30,19 +17,15 @@ local edit_keys = setmetatable({
   ["[1;9A"] = "document_start",
   ["[1;9B"] = "document_end",
 }, { __index = keys })
-local copy_hint = { "⌃C", "Copy", "accent" }
-local paste_hint = { "⌃P", "Paste", "info" }
 local delete_hint = { "Del", "Delete", "danger" }
 local hints =
-  { ui.keys_hint, ui.move_hint, { "↵", "Edit", "success" }, copy_hint, paste_hint, delete_hint, ui.close_hint }
+  { ui.keys_hint, ui.move_hint, { "↵", "Edit", "success" }, delete_hint, ui.close_hint }
 local edit_hints = {
   ui.keys_hint,
   { "↓", "Body", "accent" },
   { "⌃S", "Save", "success" },
-  { "Esc", "Save & back", "accent" },
+  { "Esc", "Save & close", "accent" },
   { "⌃Z", "Undo", "special" },
-  copy_hint,
-  paste_hint,
 }
 local shortcuts = {
   title = "Notes",
@@ -50,30 +33,28 @@ local shortcuts = {
   { "Ctrl+Space → Enter", "Capture selected text, then choose a title" },
   { "Alt+Space", "Search “Add Note” to type a note or save clipboard text" },
   { section = "Notes" },
-  { "Enter", "Edit the selected note", alias = "Click" },
-  { "Ctrl+C", "Copy selected text or the note body" },
-  { "Ctrl+P", "Paste the body into the source terminal" },
-  { "Delete", "Delete the selected note", style = "danger" },
+  { "Enter", "Edit in a pane below the list", alias = "Double-click" },
+  { "Ctrl+P", "Copy and paste into the work pane", alias = "Ctrl+V" },
+  { "Delete", "Delete the selected note with an empty filter", style = "danger" },
+  { "Ctrl+R", "Refresh notes and keep unsaved edits" },
   { section = "Editing" },
   { "↓", "Move from the title to the body, even when empty" },
   { "↑", "Return to the title from the first body row" },
   { "Click", "Place the cursor in the title or body" },
   { "Enter", "Insert a line break in the body" },
   { "Ctrl+S", "Save and keep editing" },
-  { "Esc", "Save and return to the list" },
+  { "Esc", "Save and close the editor pane" },
   { "Ctrl+X twice", "Discard edits when nothing is selected", style = "danger" },
   { "⌘V", "Insert clipboard text or replace the selection" },
-  { "Ctrl+Q", "Save and close Notes" },
   { section = "Navigation" },
   { "↑ ↓", "Move between notes or lines" },
   { "PgUp PgDn", "Move one page" },
   { "Home End", "Go to the start or end of the list or line" },
-  { "k j · g G", "Move up, down, first or last in the list" },
   { "Wheel", "Move three rows" },
   { section = "Pane" },
   { "Ctrl+Space → n", "Toggle Notes in this tab" },
-  { "F1", "Show or hide shortcuts. In the list, ? also works" },
-  { "Esc", "Close Notes from the list", alias = "Ctrl+Q" },
+  { "F1", "Show or hide shortcuts" },
+  { "Esc", "Close Notes from the list" },
 }
 
 local function read_notes()
@@ -88,40 +69,6 @@ local function read_notes()
   return raw, read_err
 end
 
-local function paste(text)
-  if text:find("[%z\1-\8\11\12\14-\31\127]") or text:find("\194[\128-\159]") then
-    return nil, "This note contains terminal control characters. Use Ctrl+C to copy it."
-  end
-  local state, err = rex.session.list_blocks{}
-  if not state then return nil, err end
-  local note_tab, source_tab
-  for _, block in ipairs(state.blocks or {}) do
-    if block.placement == "placed" then
-      if block.block_id == rex.block_id then note_tab = block.window_id end
-      if block.block_id == source then source_tab = block.window_id end
-    end
-  end
-  if not source_tab or source_tab ~= note_tab then return nil, "The original terminal is no longer beside Notes" end
-
-  local modes, mode_err = rex.block.call(terminal, "modes", { block_id = source })
-  if not modes then return nil, mode_err end
-  local bracketed
-  for _, mode in ipairs(modes.modes or {}) do
-    if mode.number == 2004 then bracketed = mode.set end
-  end
-  if not bracketed and text:find("[\r\n\t]") then
-    return nil, "This terminal needs bracketed paste for multiline or tabbed notes. Use Ctrl+C to copy."
-  end
-  local sent, send_err = rex.call("block.event", {
-    session_id = session,
-    block_id = source,
-    event = { type = "paste", payload = { text = text } },
-  })
-  if not sent then return nil, send_err end
-  local _, focus_err = rex.session.focus_block{ block_id = source }
-  return true, focus_err
-end
-
 local raw, message, expires, read_error
 local editor = ui.document { title_hint = "Unnamed", placeholder = "Write a note…" }
 local draft, discarding
@@ -130,28 +77,79 @@ local function body_of(item)
   local _, body = ui.split_document(item.text)
   return body
 end
+local icons = rex.args.icons ~= false
+local note_icon = icons and "" or "◇"
+local calendar = icons and "" or "+"
+local pencil = icons and "" or "✎"
+local function stamp(value)
+  if type(value) == "number" and value >= 0 and value < 253402300800 then
+    return os.date("%d %b %Y", math.floor(value)), os.date("%H:%M", math.floor(value))
+  end
+end
+
+-- Keep dates out of the editable text. A new note has one event until its first edit.
+local function dates(item)
+  local created, time = stamp(item.created_at)
+  local updated, changed
+  if item.updated_at ~= item.created_at then updated, changed = stamp(item.updated_at) end
+  return created, time, updated, changed
+end
+
+local list_width = 0
 local list = ui.list {
-  empty = "Alt+Space → Add Note",
+  empty = "  " .. note_icon .. "  Alt+Space → Add Note",
   format = function(item)
     local title = item.text:match("^[^\r\n]*")
-    return title:find("%S") and title or "Unnamed"
+    local created, _, updated = dates(item)
+    local detail
+    if list_width >= 32 then
+      if updated then detail = pencil .. " " .. updated
+      elseif created then detail = calendar .. " " .. created end
+      if created and updated and created ~= updated and list_width >= 58 then
+        detail = calendar .. " " .. created .. "   " .. detail
+      end
+    end
+    return {
+      label = title:find("%S") and title or "Unnamed",
+      icon = note_icon, icon_style = "accent", detail = detail,
+    }
   end,
+  search_text = function(item) return (item.text:gsub("[\r\n]+", " ")) end,
   preview = body_of,
   preview_lines = 2,
   wheel_select = true,
-  open_on_click = true,
 }
+local metadata, second_line = ui.status{}, ui.status{}
+local editing = ui.column{ editor, metadata, second_line }
+
+local function date_line(icon, label, day, clock, style, width)
+  local date = day or "—"
+  if clock and width >= 30 then date = date .. "  " .. clock end
+  local prefix = width >= 23 and " " .. icon .. " " or ""
+  return { { prefix, style }, { label .. " ", "muted" }, { date .. " ", "text" } }
+end
+
 local app = ui.app {
-  body = list,
-  keys = list_keys,
+  body = note_id and ui.label{ text = "Note unavailable", style = "muted" } or list,
+  keys = note_id and edit_keys or keys,
+  selection_value = function()
+    local item = list:current()
+    if draft or item then return draft and editor.body.value or body_of(item), "Note body is empty" end
+  end,
+  search = not note_id and list or nil,
   shortcuts = ui.edit_shortcuts(shortcuts),
   bracketed_paste = true,
   counter = function(self)
-    if not draft then return list:counter() end
+    if not note_id then return list:counter() end
+    if not draft then return "" end
     return (dirty() and "● " or "") .. editor:counter(self.width)
   end,
   hints = function()
-    if not draft then return hints end
+    if not draft then
+      if note_id then return { ui.close_hint } end
+      if not list:current() then return { { "Alt+Space", "Add Note", "accent" }, ui.close_hint } end
+      return hints
+    end
     if editor.active == editor.title then
       edit_hints[2] = { "↓", "Body", "accent" }
     elseif editor.body:at_first_row() then
@@ -164,19 +162,43 @@ local app = ui.app {
   message = function() return message or read_error end,
 }
 
-local function back()
-  draft, discarding = nil, nil
-  editor:set("")
-  app.body, app.focus, app.keys = list, list, list_keys
+function app:on_layout(w, h)
+  list_width = w
+  if not draft then return end
+  editor.title.prefix = w >= 12 and note_icon .. " " or ""
+  local created, time, updated, changed = dates(draft)
+  metadata.hidden, second_line.hidden = true, true
+  if h < 5 or w < 20 then return end
+  local stacked = updated and w < 61 and h >= 6
+  local width = updated and not stacked and w >= 47 and math.floor((w - 1) / 2) or w
+  local first = date_line(calendar, "Created", created, time, "accent", width)
+  local last = updated and date_line(pencil, "Updated", updated, changed, "special", width)
+  metadata.hidden, metadata.left, metadata.right = false, first, nil
+  if stacked then
+    second_line.hidden, second_line.left = false, last
+  elseif last and w >= 47 then
+    metadata.right = last
+  elseif last then
+    metadata.left = last
+  end
 end
 
 function list:on_open(item)
-  draft = item
-  editor:set(item.text)
-  app.body, app.focus, app.keys = editor, editor, edit_keys
+  local command = ui.relaunch{
+    source_block = rex.args.source_block or rex.block_id,
+    path = path, store = store, icons = icons, note_id = item.id,
+  }
+  local result, err = rex.session.new_split{
+    anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
+    layout = { block = {
+      flavor = "com.superlogical.terminal.shell", label = "Note editor",
+      options = { command = command },
+    } },
+  }
+  if not result then app.edit_notice = err or "Cannot open note editor" end
 end
 
-local function refresh()
+function app:on_refresh()
   read_error = nil
   local contents, err = read_notes()
   if not contents then
@@ -189,29 +211,34 @@ local function refresh()
     read_error = "Cannot read Notes JSON"
     return
   end
+  local selected
   for _, item in ipairs(data) do
     if type(item) ~= "table" or type(item.id) ~= "string" or type(item.text) ~= "string" then
       read_error = "Invalid entry in Notes JSON"
       return
     end
+    if item.id == note_id then selected = item end
   end
-  list:set_items(data)
   raw = contents
-  if draft then
-    local item = list:current()
-    if not item or item.id ~= draft.id then
-      if dirty() then
-        message = "Deleted elsewhere. Ctrl+C copies body"
-      else
-        back()
-      end
-    elseif item.text ~= draft.text then
-      if dirty() then
-        message = "Changed elsewhere. Ctrl+C copies body"
-      else
-        list:on_open(item)
-      end
+  if not note_id then
+    list:set_items(data)
+  elseif not selected then
+    if dirty() then
+      message = "Deleted elsewhere. Ctrl+C copies body"
+    else
+      self.closed = true
     end
+  elseif not draft or selected.text ~= draft.text then
+    if dirty() then
+      message = "Changed elsewhere. Ctrl+C copies body"
+    else
+      draft = selected
+      editor:set(draft.text)
+      self.body, self.focus = editing, editor
+    end
+  else
+    -- Refresh timestamps after a save without resetting the cursor or undo history.
+    draft = selected
   end
 end
 
@@ -220,7 +247,8 @@ function app:on_tick(now)
   if expires and now >= expires then
     message, expires = nil, nil
   end
-  refresh()
+  self:on_refresh()
+  if raw ~= old or read_error ~= err then self:pulse() end
   return raw ~= old or read_error ~= err or notice ~= message
 end
 
@@ -245,7 +273,7 @@ local function save()
     return false
   end
   draft = { id = draft.id, text = editor.value }
-  refresh()
+  app:refresh("change")
   return true
 end
 
@@ -254,49 +282,27 @@ function app:on_key(action)
   local confirm = discarding and expires and os.time() < expires
   discarding, message, expires = nil, nil, nil
   local item = list:current()
-  local text
-  if action == "copy" or action == "paste" then
-    text = draft and editor.body.value or (item and body_of(item))
-    if text == "" then
-      notify("Note body is empty")
-      return true
-    end
-  end
   if draft and (action == "save" or action == "quit" or action == "close") then
-    local changed = dirty()
     if save() then
-      if changed or action == "save" then notify("Saved") end
-      if action == "quit" then back() end
-      if action == "close" then self.closed = true end
+      if action == "save" then notify("Saved") else self.closed = true end
     end
   elseif draft and action == "discard" then
-    if not dirty() or confirm then
-      back()
-      refresh()
+    if not dirty() then return false end
+    if confirm then
+      editor:set(draft.text)
+      raw = nil
+      self:on_refresh()
+      if not read_error and not self.closed then notify("Changes discarded") end
     else
       discarding = true
       notify("Ctrl+X again to discard changes")
     end
   elseif draft and action == "tab" then
     editor:handle("tab")
-  elseif text and action == "copy" then
-    local result, err = rex.exec({ "/usr/bin/pbcopy" }, { stdin = text, timeout = 3 })
-    if result and result.ok then
-      notify("Copied")
-    else
-      message = err or "Cannot copy the note"
-    end
-  elseif text and action == "paste" then
-    local sent, err = paste(text)
-    if sent and not err then
-      notify("Pasted")
-    else
-      message = err
-    end
   elseif not draft and item and action == "delete" then
     local result, err = rex.exec({ "python3", store, path, "delete" }, { stdin = item.id, timeout = 5 })
     if result and result.ok then
-      refresh()
+      app:refresh("change")
       notify("Deleted")
     else
       message = err or result.stderr
@@ -307,4 +313,4 @@ function app:on_key(action)
   return true
 end
 
-app:run { id = "notes-view", app = "rex-notes" }
+app:run { id = note_id and "note-editor" or "notes-view", app = "rex-notes" }

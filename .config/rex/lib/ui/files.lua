@@ -3,20 +3,20 @@ local width, display, fit_tail, utf8_char = ui.width, ui.display, ui.fit_tail, u
 local folder_open = ""
 
 -- Use the terminal theme's ANSI colors for both light and dark themes.
-local folder = { icon = "", color = 36 }
-local generic = { icon = "", color = 39 }
-local git = { icon = "", color = 31 }
-local config = { icon = "", color = 35 }
-local lock = { icon = "", color = 33 }
+local folder = { icon = "", color = "accent" }
+local generic = { icon = "", color = "text" }
+local git = { icon = "", color = "red" }
+local config = { icon = "", color = "magenta" }
+local lock = { icon = "", color = "yellow" }
 local named_styles = {
   [".env"] = config,
   [".gitattributes"] = git,
   [".gitignore"] = git,
   [".gitmodules"] = git,
-  ["dockerfile"] = { icon = "", color = 36 },
-  ["makefile"] = { icon = "", color = 33 },
+  ["dockerfile"] = { icon = "", color = "cyan" },
+  ["makefile"] = { icon = "", color = "yellow" },
   ["package-lock.json"] = lock,
-  ["readme"] = { icon = "", color = 35 },
+  ["readme"] = { icon = "", color = "magenta" },
 }
 
 local extension_styles = {}
@@ -27,38 +27,38 @@ function ui.file_type(icon, color, extensions)
   end
 end
 
-ui.file_type("", 34, "lua")
-ui.file_type("", 32, "py pyi pyw")
-ui.file_type("", 33, "js jsx mjs cjs")
-ui.file_type("", 34, "ts tsx mts cts")
-ui.file_type("", 31, "swift")
-ui.file_type("", 31, "rs")
-ui.file_type("", 36, "go")
-ui.file_type("", 31, "java")
-ui.file_type("", 34, "c h")
-ui.file_type("", 35, "cc cpp cxx hh hpp hxx")
-ui.file_type("", 35, "cs")
-ui.file_type("", 31, "rb")
-ui.file_type("", 35, "php")
-ui.file_type("", 33, "zig")
-ui.file_type("", 35, "ex exs")
-ui.file_type("", 32, "sh bash zsh fish")
-ui.file_type("", 31, "html htm")
-ui.file_type("", 36, "css scss sass less")
-ui.file_type("", 33, "json jsonc")
+ui.file_type("", "blue", "lua")
+ui.file_type("", "green", "py pyi pyw")
+ui.file_type("", "yellow", "js jsx mjs cjs")
+ui.file_type("", "blue", "ts tsx mts cts")
+ui.file_type("", "red", "swift")
+ui.file_type("", "red", "rs")
+ui.file_type("", "cyan", "go")
+ui.file_type("", "red", "java")
+ui.file_type("", "blue", "c h")
+ui.file_type("", "magenta", "cc cpp cxx hh hpp hxx")
+ui.file_type("", "magenta", "cs")
+ui.file_type("", "red", "rb")
+ui.file_type("", "magenta", "php")
+ui.file_type("", "yellow", "zig")
+ui.file_type("", "magenta", "ex exs")
+ui.file_type("", "green", "sh bash zsh fish")
+ui.file_type("", "red", "html htm")
+ui.file_type("", "cyan", "css scss sass less")
+ui.file_type("", "yellow", "json jsonc")
 ui.file_type(config.icon, config.color, "yaml yml toml ini conf cfg")
 ui.file_type(lock.icon, lock.color, "lock")
-ui.file_type("", 36, "sql db sqlite sqlite3")
-ui.file_type("", 35, "md markdown mdx")
-ui.file_type("", 31, "pdf")
-ui.file_type("", 34, "doc docx odt")
-ui.file_type("", 32, "csv tsv xls xlsx ods")
-ui.file_type("", 31, "ppt pptx odp")
-ui.file_type("", 35, "png jpg jpeg gif svg webp avif ico heic tiff")
-ui.file_type("", 36, "mp3 wav flac m4a ogg")
-ui.file_type("", 35, "mp4 mov mkv webm avi")
-ui.file_type("", 33, "zip tar gz bz2 xz tgz 7z rar")
-ui.file_type("", 36, "ttf otf woff woff2")
+ui.file_type("", "cyan", "sql db sqlite sqlite3")
+ui.file_type("", "magenta", "md markdown mdx")
+ui.file_type("", "red", "pdf")
+ui.file_type("", "blue", "doc docx odt")
+ui.file_type("", "green", "csv tsv xls xlsx ods")
+ui.file_type("", "red", "ppt pptx odp")
+ui.file_type("", "magenta", "png jpg jpeg gif svg webp avif ico heic tiff")
+ui.file_type("", "cyan", "mp3 wav flac m4a ogg")
+ui.file_type("", "magenta", "mp4 mov mkv webm avi")
+ui.file_type("", "yellow", "zip tar gz bz2 xz tgz 7z rar")
+ui.file_type("", "cyan", "ttf otf woff woff2")
 
 function ui.file_style(entry)
   if not entry.file then return folder end
@@ -105,12 +105,13 @@ function ui.file_row(columns, row, opts)
   local icons = opts.icons ~= false
   local open = opts.expanded and not entry.file
   local name_style = opts.selected and "selected" or hidden and "muted" or entry.file and "text" or "accent"
-  local guide_style = opts.selected and "37" or "muted"
+  local guide_style = "muted"
   local icon_style = hidden and guide_style or style.color
   local icon = icons and columns >= 7 and ((open and folder_open or style.icon) .. " ") or ""
   local mark = open and (icons and "" or "⌄") or (icons and "" or "›")
   local branch = columns >= 4 and (entry.file and "  " or mark .. " ") or ""
-  local room = columns - 1 - width(branch) - width(icon)
+  local badge = columns >= 14 and opts.badge
+  local room = columns - 1 - width(branch) - width(icon) - (badge and 3 or 0)
   local guide = fit_tail(row.guide or "", room - 3)
   room = room - width(guide)
   local suffix = room >= 2 and not entry.file and "/" or ""
@@ -133,7 +134,11 @@ function ui.file_row(columns, row, opts)
   end
   parts[#parts + 1] = { label:sub(cursor) .. suffix, name_style }
   parts[#parts + 1] = { link, "special" }
-  return ui.line(columns, parts, { background = opts.selected and "selection" or nil })
+  local style = { background = opts.selected and "selection" or nil }
+  if badge then
+    return ui.line(columns - 3, parts, style) .. ui.line(3, { " ", badge }, style)
+  end
+  return ui.line(columns, parts, style)
 end
 
 local function read_dir(path, block)
@@ -145,13 +150,13 @@ local function read_dir(path, block)
 end
 
 function ui.file_view(opts)
-  local view = ui.widget(opts, { focusable = true })
+  local view = ui.widget(opts, { focusable = true, search_header = true })
   local source_block = opts.source_block
   local show_icons = opts.icons ~= false
   local path, home, root, shown, truncated
   local expanded, query = {}, nil
   local selected, top, follow_selection = 1, 1, true
-  local last_click, visible_rows = nil, 0
+  local visible_rows = 0
   local list = opts.list_dir or read_dir
 
   local function move_selection(index)
@@ -243,36 +248,35 @@ function ui.file_view(opts)
   function view:current() return shown[selected] and shown[selected].entry end
   function view:counter() return (#shown == 0 and 0 or selected) .. "/" .. #shown .. (truncated and "+" or "") end
   function view:directory() return path end
+  function view:display_path(value) return display(path_label(value, home)) end
   function view:query() return query end
+  function view:filter(text)
+    local entry = self:current()
+    query = text ~= "" and text or nil
+    filter(entry and entry.path)
+  end
   function view:load(directory) return load(directory) end
   function view:refresh()
     local entry = self:current()
     return load(path, entry and entry.path, nil, true)
   end
-  function view:draw(columns, rows, focus)
+  function view:draw(columns, rows, focus, header_width)
     local available = math.max(0, rows - 1)
     visible_rows = available
     top = ui.viewport(top, selected, #shown, available, follow_selection)
-    local search, room = "", columns
-    if query and columns >= 8 then
-      local term = fit_tail(query, math.min(28, math.floor(columns / 2) - 4))
-      search = " " .. (show_icons and "" or "⌕") .. " " .. term .. " "
-      room = columns - width(search)
-    end
+    local room = header_width or columns
     local icon = show_icons and room >= 4 and folder_open .. " " or ""
-    local label = fit_tail(display(path_label(path, home)), room - width(icon) - (search ~= "" and 1 or 0))
-    local frame = {
-      ui.line(room, { { icon, "accent" }, { label, "title" } })
-        .. ui.line(columns - room, { { search, "search" } }),
-    }
+    local label = fit_tail(self:display_path(path), room - width(icon))
+    local frame = { ui.line(room, { { icon, "accent" }, { label, "title" } }) }
     if #shown == 0 and available > 0 then
-      frame[2] = ui.line(columns, { { query and "(no matches)" or "(empty directory)", "muted" } })
+      frame[2] = ui.line(columns, { { query and "No matches" or "(empty directory)", "muted" } })
     end
     for i = top, math.min(#shown, top + available - 1) do
       local row = shown[i]
       frame[i - top + 2] = ui.file_row(columns, row, {
         selected = i == selected,
         expanded = expanded[row.entry.path],
+        badge = self.badge and self.badge(row.entry),
         icons = show_icons,
         focus = focus,
       })
@@ -280,33 +284,16 @@ function ui.file_view(opts)
     return frame
   end
 
-  function view:handle(action, value)
-    if self.disabled then return false end
-    if action == "idle" then
-      if last_click then
-        last_click.idle_ticks = last_click.idle_ticks + 1
-        if last_click.idle_ticks >= 4 then last_click = nil end
-      end
-      return false
-    end
+  function view:handle(action, value, _, click)
+    click = click or ui.item_click(self, action)
+    if self.disabled or action == "idle" then return false end
     self.message = nil
     local height = visible_rows
     if action == "click" then
-      local clicked = top + value - 2
-      if value >= 2 and value <= height + 1 and shown[clicked] then
-        local clicked_path = shown[clicked].entry.path
-        local now = os.time()
-        move_selection(clicked)
-        if last_click and clicked_path == last_click.path and now - last_click.time <= 1 then
-          action, last_click = "open", nil
-        else
-          last_click = { path = clicked_path, time = now, idle_ticks = 0 }
-        end
-      else
-        last_click = nil
-      end
-    else
-      last_click = nil
+      local index = top + value - 2
+      if value < 2 or value > height + 1 or not shown[index] then return false end
+      move_selection(index)
+      return click(self, shown[index].entry.path)
     end
 
     local row = shown[selected]
@@ -318,16 +305,8 @@ function ui.file_view(opts)
     elseif next_index then
       if action == "page_up" or action == "page_down" then top = top + next_index - selected end
       move_selection(next_index)
-    elseif action == "text" then
-      query = (query or "") .. display(value)
-      filter(target)
-    elseif action == "clear" and query then
-      query = nil
-      filter(target)
-    elseif action == "backspace" and query then
-      local remaining = query:gsub(utf8_char .. "$", "")
-      query = remaining ~= "" and remaining or nil
-      filter(target)
+    elseif ui.search_input(ui.search_field(self), action, value) then
+      return true
     elseif action == "refresh" then
       load(path, target, nil, true)
     elseif action == "source" then
@@ -365,7 +344,7 @@ function ui.file_view(opts)
         local next_row = shown[selected + 1]
         if next_row and next_row.parent == target then move_selection(selected + 1) end
       end
-    elseif action ~= "click" then
+    else
       return false
     end
     return true

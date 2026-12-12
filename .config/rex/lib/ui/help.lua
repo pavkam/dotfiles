@@ -85,32 +85,30 @@ local function header(app, w)
   local left = {}
   if title ~= "" then left = { { title, "focus" }, { "  /  ", "muted" } } end
   left[#left + 1] = { "Keyboard shortcuts", "title" }
-  local right = { { "/", "focus" }, { " Search", "muted" } }
-  if app.help_query then
-    local available = math.max(1, w - 4)
-    local query = ui.fit_tail(app.help_query, math.min(available, math.max(12, math.floor(w / 2))))
-    right = { { " / " .. query .. "▏", "search" } }
-  end
+  local right = app.guide_field.value == "" and { { "Type", "focus" }, { " to filter", "muted" } } or {}
   if ui.measure(left) + ui.measure(right) + 4 > w then left = { { title ~= "" and title or "Keys", "focus" } } end
-  if w < 19 and not app.help_query then right = { { "/", "focus" } } end
+  if w < 19 then right = {} end
   if w >= 20 then table.insert(left, 1, " ") end
   local space = math.max(0, w - ui.measure(right) - (w >= 20 and 1 or 0))
-  app.search_start = space + 1
   return ui.line(space, left) .. ui.line(w - space, right)
 end
 
 function ui.help_frame(app, w, h)
-  local lines, meta = ui.shortcuts(w, app.shortcuts, app.help_query)
+  local field = app.guide_field
+  local lines, meta = ui.shortcuts(w, app.guide_shortcuts, field.value)
   local frame = {}
-  if h >= 2 then frame[1] = header(app, w) end
+  local searching = field.value ~= "" and h >= 2
+  if h >= 2 then frame[1] = header(app, searching and w - ui.search_width(w) or w) end
   if meta.count == 0 then lines[1] = ui.line(w, { { "No matching shortcuts", "warning" } }) end
   local hints = { w >= 48 and ui.guide_hints[1] or { "F1", "Back", "special" } }
   local footer = h >= 3 and 1 or 0
   local divider = h >= 7 and 1 or 0
   local first = h >= 2 and 2 or 1
   local page = h - first + 1 - footer - divider
+  if searching then
+    hints[1], hints[2] = { "F1", "Back", "special" }, { "⌃U", "Clear", "accent" }
+  end
   local scroll = #lines > page
-  if app.help_query then hints[#hints + 1] = { "Ctrl+U", "Clear", "accent" } end
   if scroll then
     if #meta.sections > 1 then hints[#hints + 1] = { "Tab", w < 44 and "Jump" or "Section", "warning" } end
     if w >= 42 or #hints == 1 then hints[#hints + 1] = ui.guide_hints[2] end
@@ -149,25 +147,14 @@ function ui.help_frame(app, w, h)
     local foot = ui.footer(w, { hints = hints, count_width = ui.width(count) })
     ui.place_footer(frame, h, w, foot, count, divider == 1)
   end
+  if searching then return frame, ui.draw_search(app, field, frame, w) end
   return frame
 end
 
 function ui.help_key(app, key, y, x)
   if not key or key == "idle" then return false end
   if key == "quit" or key == "help" then
-    app.help_top, app.help_query, app.help_anchor = nil, nil, nil
-  elseif key == "click" and y == 1 and x >= (app.search_start or 1) then
-    if not app.help_query then
-      app.help_query, app.help_top = "", 1
-    end
-  elseif key == "text" and app.help_query then
-    app.help_query, app.help_top = app.help_query .. ui.text(y), 1
-  elseif key == "text" and y == "/" then
-    app.help_query, app.help_top = "", 1
-  elseif key == "backspace" and app.help_query then
-    app.help_query, app.help_top = app.help_query:gsub(ui.utf8_char .. "$", ""), 1
-  elseif key == "clear" or (key == "open" and app.help_query == "") then
-    app.help_query, app.help_top = nil, 1
+    app.help_top, app.guide_field, app.guide_shortcuts, app.help_anchor = nil, nil, nil, nil
   elseif key == "tab" or key == "backtab" then
     local stops = { 1 }
     for _, start in ipairs(app.help_sections or {}) do

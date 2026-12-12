@@ -1,5 +1,6 @@
 """Local, per-user address history for the Rex URL picker."""
 
+from contextlib import closing
 import ipaddress
 import json
 import os
@@ -42,7 +43,7 @@ def normalize(value):
 
 def history(path, operation, value=""):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with sqlite3.connect(path, timeout=2) as db:
+    with closing(sqlite3.connect(path, timeout=2)) as db, db:
         db.execute("PRAGMA secure_delete = ON")
         db.execute("CREATE TABLE IF NOT EXISTS urls (url TEXT UNIQUE, pinned INTEGER DEFAULT 0)")
         if operation == "add":

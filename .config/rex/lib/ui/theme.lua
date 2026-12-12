@@ -1,34 +1,45 @@
 local ui = ...
 local esc = "\27["
+-- Rex resolves these ANSI slots in the displaying terminal, including over SSH.
+ui.palette = {}
+for i, name in ipairs({ "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white" }) do
+  ui.palette[name], ui.palette["bright_" .. name] = i - 1, i + 7
+end
 local defaults = {
   text = "39",
-  muted = "90",
-  title = "1",
-  heading = "1;4",
-  help_section = "1;33",
-  accent = "36",
-  focus = "1;96",
-  success = "32",
-  warning = "33",
-  danger = "31",
-  info = "34",
-  special = "35",
-  active = "1;4;36",
-  match = "1;4;93",
-  selected = "1;97",
-  selection = "100",
-  search = "7;36",
-  cursor = "7",
-  text_selection = "30;106",
-  divider = "2;90",
-  button = "1;7;36",
+  bright = "bright_white",
+  muted = "bright_black",
+  title = { bold = true },
+  heading = { bold = true, underline = true },
+  help_section = { bold = true, fg = "yellow" },
+  accent = "cyan",
+  focus = { bold = true, fg = "bright_cyan" },
+  success = "green",
+  warning = "yellow",
+  danger = "red",
+  info = "blue",
+  special = "magenta",
+  active = { bold = true, underline = true, fg = "cyan" },
+  match = { bold = true, underline = true, fg = "bright_yellow" },
+  selected = { bold = true, fg = "bright_white" },
+  selected_muted = "white",
+  selection = { bg = "bright_black" },
+  tab_text = "black",
+  tab_background = { bg = "bright_cyan" },
+  search = { reverse = true, fg = "cyan" },
+  cursor = { reverse = true },
+  text_selection = { fg = "black", bg = "bright_cyan" },
+  divider = { dim = true, fg = "bright_black" },
+  button = { bold = true, reverse = true, fg = "cyan" },
 }
 local function color(value, background)
+  local slot = ui.palette[value]
+  if slot then return tostring((slot < 8 and 30 or 90) + slot % 8 + (background and 10 or 0)) end
   if type(value) == "number" then
     assert(value >= 0 and value <= 255 and value % 1 == 0, "Expected palette index 0..255")
     return (background and "48;5;" or "38;5;") .. value
   end
-  assert(type(value) == "string" and value:match("^#%x%x%x%x%x%x$"), "Expected #RRGGBB")
+  assert(type(value) == "string" and value:match("^#%x%x%x%x%x%x$"), "Expected a palette name, index or #RRGGBB")
   return (background and "48;2;" or "38;2;")
     .. table.concat(
       { tonumber(value:sub(2, 3), 16), tonumber(value:sub(4, 5), 16), tonumber(value:sub(6), 16) },
@@ -49,7 +60,7 @@ function ui.style(spec)
     return table.concat(codes, ";")
   end
   spec = tostring(spec or "text")
-  if spec:sub(1, 1) == "#" then return color(spec) end
+  if ui.palette[spec] or spec:sub(1, 1) == "#" then return color(spec) end
   if spec:match("^%d[%d;]*$") then return spec end
   assert(ui.theme[spec], "Unknown style " .. spec)
   return ui.theme[spec]
@@ -57,9 +68,7 @@ end
 
 function ui.set_theme(overrides)
   local theme = {}
-  for key, code in pairs(defaults) do
-    theme[key] = code
-  end
+  for key, spec in pairs(defaults) do theme[key] = ui.style(spec) end
   for key, spec in pairs(overrides or {}) do
     theme[key] = ui.style(spec)
   end
@@ -89,6 +98,13 @@ function ui.measure(spans)
   return n
 end
 
+function ui.align_offset(align, spare)
+  if spare <= 0 then return 0 end
+  if align == "right" then return spare end
+  if align == "center" then return math.floor(spare / 2) end
+  return 0
+end
+
 -- Clip before adding SGR. Pad to the entire rectangle so adjacent widgets align.
 function ui.line(columns, spans, options)
   if columns <= 0 then return "" end
@@ -101,14 +117,17 @@ function ui.line(columns, spans, options)
     local fitted = ui.fit_head(text, columns - used)
     if fitted ~= "" then
       local code = ui.style(style or opts.style)
+      -- Muted ink and the row fill share the same terminal slot.
+      if base == ui.theme.selection and (code == ui.theme.muted or code == ui.theme.divider) then
+        code = ui.theme.selected_muted
+      end
+      if opts.bold and code:match("^%d+") ~= "1" then code = "1;" .. code end
       out[#out + 1] = ui.paint(code .. (base and ";" .. base or ""), fitted)
       used = used + ui.width(fitted)
     end
     if fitted ~= text then break end
   end
-  local left = opts.align == "right" and columns - used
-    or opts.align == "center" and math.floor((columns - used) / 2)
-    or 0
+  local left = ui.align_offset(opts.align, columns - used)
   local function pad(n)
     local spaces = string.rep(" ", n)
     return base and n > 0 and esc .. base .. "m" .. spaces .. esc .. "0m" or spaces

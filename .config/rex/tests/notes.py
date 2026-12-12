@@ -5,9 +5,10 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/notes"))
-from store import update
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from plugins.notes.store import update
 
 
 class NotesTests(unittest.TestCase):
@@ -16,7 +17,8 @@ class NotesTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "notes.json"
         self.original = "First\r\nOriginal body"
-        self.note = update(self.path, "add", self.original)
+        with patch("plugins.notes.store.time.time", return_value=1700000000):
+            self.note = update(self.path, "add", self.original)
 
     def edit(self, text):
         data = {"id": self.note, "original": self.original, "text": text}
@@ -25,9 +27,28 @@ class NotesTests(unittest.TestCase):
     def test_edit_keeps_id_and_order(self):
         other = update(self.path, "add", "Newer")
         text = "Updated ✓\n\tIndented\n"
-        self.assertEqual(self.edit(text), self.note)
+        with patch("plugins.notes.store.time.time", return_value=1700100000):
+            self.assertEqual(self.edit(text), self.note)
+        newest, edited = json.loads(self.path.read_text())
+        self.assertEqual(newest["id"], other)
+        self.assertEqual(newest["text"], "Newer")
+        self.assertEqual(newest["created_at"], newest["updated_at"])
+        self.assertEqual(edited, {
+            "id": self.note, "text": text, "created_at": 1700000000, "updated_at": 1700100000,
+        })
+
+    def test_unchanged_edit_keeps_dates(self):
+        original = self.path.read_bytes()
+        self.edit(self.original)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_legacy_note_gets_only_real_update_time(self):
+        legacy = {"id": self.note, "text": self.original}
+        self.path.write_text(json.dumps([legacy]))
+        with patch("plugins.notes.store.time.time", return_value=1700100000):
+            self.edit("Edited")
         self.assertEqual(json.loads(self.path.read_text()), [
-            {"id": other, "text": "Newer"}, {"id": self.note, "text": text},
+            {"id": self.note, "text": "Edited", "updated_at": 1700100000}
         ])
 
     def test_conflicting_edit(self):

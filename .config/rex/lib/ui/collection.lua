@@ -64,8 +64,9 @@ local function cell(col, item)
   return item[col.key]
 end
 
-local function table_row(self, w, item, selected, focus)
+local function table_row(self, w, item, selected, focus, y)
   local header = item == nil
+  local bold = not header and ui.resolve(self.row_bold, item, selected)
   local background = selected and "selection" or nil
   local lines, used = {}, math.min(2, w)
   lines[1] = ui.line(
@@ -79,7 +80,7 @@ local function table_row(self, w, item, selected, focus)
       lines[#lines + 1] = ui.line(1, {}, { background = background })
       used = used + 1
     end
-    local value, style
+    local value, style, spans
     if header then
       value, style = col.title or col.key or "", "heading"
       if self.sorted == i then
@@ -90,10 +91,23 @@ local function table_row(self, w, item, selected, focus)
     else
       value = cell(col, item)
       style = ui.resolve(col.style, item, value, selected) or (selected and "selected" or "text")
-      if col.format then value = col.format(value, item, size) end
+      if col.format then
+        value = col.format(value, item, size, selected)
+        if type(value) == "table" then spans = value end
+      end
     end
-    if col.tail then value = ui.fit_tail(ui.text(value), size) end
-    lines[#lines + 1] = ui.line(size, { { value, style } }, { align = col.align, background = background })
+    local edit = self.cell_editor
+    if selected and edit and edit.column == i then
+      local field, _, caret = edit.field:draw(size, 1, focus, col.align)
+      lines[#lines + 1] = field[1]
+      edit.x, edit.y, edit.width = used + 1, y, size
+      edit.caret = caret and math.min(w, used + caret)
+    else
+      if col.tail and not spans then value = ui.fit_tail(ui.text(value), size) end
+      lines[#lines + 1] = ui.line(size, spans or { value }, {
+        style = style, align = col.align, background = background, bold = bold,
+      })
+    end
     used = used + size
   end
   lines[#lines + 1] = ui.line(w - used, {}, { background = background })
@@ -258,8 +272,38 @@ local function layout_previews(self, w, h)
   return preview
 end
 
+function view:draw_empty(lines, w, h, indent)
+  local empty = self.query ~= "" and "No matches" or self.empty or "No items"
+  if not self.center_empty and type(empty) ~= "table" then
+    lines[#lines + 1] = ui.line(w, { indent or "", { empty, "muted" } })
+    return
+  end
+  if type(empty) == "string" then empty = { text = empty } end
+  local center = { align = "center" }
+  local text = empty.short and ui.width(empty.text) > w and empty.short or empty.text
+  local art = empty.art
+  if art and #art > 0 and h >= #art + 3 then
+    for _, row in ipairs(art) do
+      if ui.width(row) > w then art = nil break end
+    end
+  else
+    art = nil
+  end
+  local height = art and #art + 2 or 1
+  local blank = string.rep(" ", w)
+  for _ = 1, math.ceil((h - height) / 2) do lines[#lines + 1] = blank end
+  lines[#lines + 1] = ui.line(w, { { text, "muted" } }, center)
+  if not art then return end
+  lines[#lines + 1] = blank
+  for _, row in ipairs(art) do
+    lines[#lines + 1] = ui.line(w, { { row, "accent" } }, center)
+  end
+end
+
 function view:draw(w, h, focus)
   local lines = {}
+  local edit = self.cell_editor
+  if edit then edit.x, edit.y, edit.caret = nil, nil, nil end
   if self.columns then
     self.widths, self.hits = measure_columns(self.columns, math.max(0, w - 2)), {}
     if h >= 2 then lines[1] = table_row(self, w, nil, false, focus) end
@@ -270,13 +314,13 @@ function view:draw(w, h, focus)
   self.preview_hits = preview and {} or nil
   if not preview then self.top = ui.viewport(self.top, self.index, #self.rows, self.visible, self.follow) end
   if #self.rows == 0 and self.visible > 0 then
-    lines[#lines + 1] = ui.line(w, { { self.query ~= "" and "No matches" or self.empty or "No items", "muted" } })
+    self:draw_empty(lines, w, self.visible)
   end
   for i = self.top, math.min(#self.rows, self.top + self.visible - 1) do
     if #lines >= h then break end
     local item, selected = self.rows[i].item, i == self.index
     if self.columns then
-      lines[#lines + 1] = table_row(self, w, item, selected, focus)
+      lines[#lines + 1] = table_row(self, w, item, selected, focus, #lines + 1)
     else
       local label = self.format and self.format(item, i) or item
       local marked
@@ -294,13 +338,37 @@ function view:draw(w, h, focus)
       end
     end
   end
+  if edit and edit.caret then return lines, edit.y, edit.caret end
   return lines
 end
-function view:handle(key, y, x)
+
+function view:edit_cell(column, field)
+  if field then
+    assert(self.columns[column] and self:current() and field.single_line)
+    self.cell_editor = { column = column, field = field }
+    self.selection = function() return field:selection() end
+    self.follow, self.draggable = true, true
+  else
+    self.cell_editor, self.selection, self.draggable = nil, nil, nil
+  end
+end
+
+function view:handle(key, y, x, click)
+  click = click or ui.item_click(self, key)
   if self.disabled then return false end
+  local edit = self.cell_editor
+  if edit then
+    if key == "click" or key == "drag" then
+      if not edit.x then return false end
+      if key == "click" and (y ~= edit.y or x < edit.x or x >= edit.x + edit.width) then return false end
+      return edit.field:handle(key, 1, x - edit.x + 1)
+    end
+    return edit.field:handle(key, y, x)
+  end
   if self.multiple and key == "text" and y == " " then return self:toggle() end
-  if self.columns and key == "text" and (y == "s" or y == "S") then
-    if y == "S" and self.sorted then return self:sort(self.sorted) end
+  if self.columns and (key == "sort_next" or key == "sort_reverse"
+    or key == "text" and (y == "s" or y == "S")) then
+    if (key == "sort_reverse" or y == "S") and self.sorted then return self:sort(self.sorted) end
     for step = 1, #self.columns do
       local i = ((self.sorted or 0) + step - 1) % #self.columns + 1
       if self.columns[i].sortable ~= false then return self:sort(i, false) end
@@ -313,13 +381,15 @@ function view:handle(key, y, x)
       end
       return false
     end
-    local index = self.top + y - self.offset - 1
-    if self.preview_hits then index = self.preview_hits[y] end
-    if not index or not self.rows[index] then return false end
+    local index
+    if self.preview_hits then index = self.preview_hits[y]
+    else index = self.top + y - self.offset - 1 end
+    local row = index and self.rows[index]
+    if not row then return false end
     self:select(index)
     if self.multiple and x >= 3 and x <= 5 then return self:toggle() end
-    if not self.open_on_click then return true end
-    key = "open"
+    if self.on_row_click and self:on_row_click(row.item, y, x) then return true end
+    return click(self, row.id)
   elseif not self.wheel_select and (key == "wheel_up" or key == "wheel_down") then
     self.top = ui.navigate(self.top, #self.rows, key)
     self.follow = false
@@ -348,5 +418,10 @@ end
 function ui.table(opts)
   assert(not opts.multiple, "Use ui.list for multiple selection")
   assert(opts.columns and #opts.columns > 0, "A table needs columns")
+  for i, col in ipairs(opts.columns) do
+    local align = col.align
+    assert(align == nil or align == "left" or align == "center" or align == "right",
+      "Column " .. i .. " alignment must be left, center or right")
+  end
   return ui.list(opts)
 end

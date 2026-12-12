@@ -6,7 +6,9 @@ local function single(opts, draw, handle)
   return ui.widget(
     opts,
     {
-      draw = function(self, w, _, focus) return { draw(self, w, focus and not self.disabled) } end,
+      draw = function(self, w, _, focus, header_width)
+        return { draw(self, header_width or w, focus and not self.disabled) }
+      end,
       handle = handle,
     }
   )
@@ -23,6 +25,7 @@ local function spans(source, self)
 end
 
 function ui.status(opts)
+  opts.search_header = true
   return single(opts, function(self, w)
     local left, right = spans(self.left, self), spans(self.right, self)
     local n = math.min(w, ui.measure(right))
@@ -51,6 +54,31 @@ function ui.progress(opts)
       { label, "title" },
     })
   end)
+end
+
+-- Oldest to newest, right-aligned. Use a fixed ceiling for comparable rows.
+local bars = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
+function ui.sparkbars(samples, width, height, ceiling)
+  local rows = {}
+  local start = math.max(1, #samples - width + 1)
+  if not ceiling then
+    ceiling = 0
+    for i = start, #samples do ceiling = math.max(ceiling, samples[i]) end
+  end
+  for row = 1, height do
+    local parts = { string.rep(" ", math.max(0, width - #samples)) }
+    local base = (height - row) * #bars
+    for i = start, #samples do
+      local level = ceiling > 0 and math.ceil(samples[i] / ceiling * height * #bars) or 0
+      parts[#parts + 1] = level > base and bars[math.min(level - base, #bars)] or row == height and "·" or " "
+    end
+    rows[row] = table.concat(parts)
+  end
+  return rows
+end
+
+function ui.sparkline(samples, width, ceiling)
+  return ui.sparkbars(samples, width, 1, ceiling)[1]
 end
 
 local function activate(key, value) return key == "open" or key == "click" or (key == "text" and value == " ") end
@@ -88,7 +116,7 @@ function ui.item_label(item)
   return ui.text(item)
 end
 
--- Keep the active choice visible in a narrow pane. Hits use cell offsets.
+-- For inline choices. Use ui.tabs for switching pages.
 function ui.selector(opts)
   local methods = { focusable = true, height = 1 }
   function methods:current() return self.items[self.index] end
@@ -147,9 +175,25 @@ function ui.text_view(opts)
   local methods = { focusable = true }
   opts.top = 1
   function methods:prepare(w)
-    local text = tostring(ui.resolve(self.text, self) or "")
+    local text = ui.resolve(self.text, self) or ""
     if self.last_text ~= text or self.last_width ~= w then
-      self.lines = ui.wrap_text(text:gsub("\r\n", "\n"), w)
+      self.styles = nil
+      if self.render then
+        self.lines = self.render(text, w)
+      elseif type(text) == "table" then
+        -- Each paragraph is plain text or {text, style}. Wrapped rows inherit its style.
+        self.lines, self.styles = {}, {}
+        for _, paragraph in ipairs(text) do
+          local styled = type(paragraph) == "table"
+          local value = styled and paragraph[1] or paragraph
+          for _, row in ipairs(ui.wrap_text(value:gsub("\r\n", "\n"), w)) do
+            self.lines[#self.lines + 1] = row
+            if styled then self.styles[#self.lines] = paragraph[2] end
+          end
+        end
+      else
+        self.lines = ui.wrap_text(tostring(text):gsub("\r\n", "\n"), w)
+      end
       self.last_text, self.last_width = text, w
     end
   end
@@ -163,7 +207,12 @@ function ui.text_view(opts)
     self.top = ui.viewport(self.top, 1, #self.lines, h, false)
     local lines = {}
     for i = self.top, math.min(#self.lines, self.top + h - 1) do
-      lines[#lines + 1] = ui.line(w, { self.lines[i] }, { style = focus and self.focus_style or self.style })
+      local row = self.lines[i]
+      if not self.render then
+        local style = self.styles and self.styles[i] or self.line_style and self.line_style(row, i)
+        row = ui.line(w, { row }, { style = style or focus and self.focus_style or self.style })
+      end
+      lines[#lines + 1] = row
     end
     return lines
   end

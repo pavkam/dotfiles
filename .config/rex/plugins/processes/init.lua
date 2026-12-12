@@ -20,7 +20,7 @@ function M.setup(opts)
       local existing = pane.find(source, blocks)
       if existing then return pane.close(ctx, source, existing) end
       if not sidebar.is_terminal(source) then error("Focus a terminal to open its process tree", 0) end
-      return pane.open(ctx, source, { source_block = source.block_id })
+      return pane.open(ctx, source, { source_block = source.block_id, icons = opts.icons ~= false })
     end,
   }
 

@@ -50,3 +50,11 @@ dofile(browser .. "/init.lua").setup{
   key = "ctrl+space>b",
   url_key = "ctrl+space>u",
 }
+
+local tasks = root .. "/plugins/tasks"
+dofile(tasks .. "/init.lua").setup{
+  ui = ui,
+  sidebar = sidebar,
+  root = tasks,
+  key = "ctrl+space>t",
+}

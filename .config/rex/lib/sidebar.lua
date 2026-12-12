@@ -39,6 +39,8 @@ function sidebar.new(opts)
 
   function pane.open(ctx, source, args, options)
     options = options or {}
+    args = args or {}
+    args.work_block = source.block_id
     local result, err = rex.session.new_split{
       anchor_id = source.block_id,
       direction = "horizontal",

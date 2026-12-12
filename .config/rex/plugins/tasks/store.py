@@ -1,0 +1,533 @@
+"""Transactional JSON API for the Rex agent task tracker."""
+import json
+import os
+import re
+import sqlite3
+import sys
+from collections import deque
+from graphlib import CycleError, TopologicalSorter
+from itertools import islice
+from pathlib import Path
+
+import coordination
+import scheduling
+import timeline
+import transport
+from task_values import event_record, fail, number, page_size
+
+CLOSED = {"done", "cancelled", "superseded"}
+STATUSES = CLOSED | {"backlog", "todo", "blocked", "in progress", "in review", "integrating"}
+KINDS = {"project", "lane", "task", "comment"}
+READS = {"get", "list", "dependencies", "revision", "history", "timeline", "event", "screen"} | coordination.READS | scheduling.READS
+PAGING = {"limit", "cursor"}
+FIELDS = {"title", "description", "color", "icon", "status", "superseded_by"}
+OPTIONS = {
+    "create": FIELDS | {"kind", "parent"}, "update": FIELDS | {"id", "version"},
+    "delete": {"id", "version"},
+    "depend": {"id", "requires"}, "undepend": {"id", "requires"},
+    "get": {"id"}, "list": PAGING | {"kind", "parent", "project", "lane", "status"},
+    "dependencies": PAGING | {"id"}, "history": PAGING | {"id"}, "event": {"id"},
+    "timeline": PAGING | {"id", "actor_event"},
+    "screen": PAGING | {"id", "tab", "since", "since_watch", "folded", "actor_event"}, "revision": set(),
+    **coordination.OPTIONS, **scheduling.OPTIONS,
+}
+
+
+def connect():
+    os.umask(0o077)
+    home = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
+    directory = home / "rex"
+    directory.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(directory / "tasks.sqlite3", timeout=5, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    migrations = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql")
+    if db.execute("PRAGMA user_version").fetchone()[0] != len(migrations):
+        try:
+            with db:
+                # Other agents may open or migrate this host's database concurrently.
+                db.execute("BEGIN IMMEDIATE")
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version > len(migrations):
+                    fail("Upgrade the Tasks plugin to read this database version")
+                for i, filename in enumerate(migrations[version:], version + 1):
+                    statement = ""
+                    for line in Path(__file__).with_name(filename).read_text().splitlines(True):
+                        statement += line
+                        if sqlite3.complete_statement(statement):
+                            db.execute(statement)
+                            statement = ""
+                    if statement.strip():
+                        fail(f"Incomplete SQL migration: {filename}")
+                    db.execute(f"PRAGMA user_version={i}")
+        except Exception:
+            db.close()
+            raise
+    return db
+
+
+def clean(value, key):
+    if not isinstance(value, str):
+        fail(f"{key} must be text")
+    if key in {"title", "agent", "icon"}:
+        value = value.strip()
+        if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value):
+            fail(f"{key} must be a single line")
+    if key in {"agent", "title"} and not value:
+        fail(f"{key} cannot be empty")
+    if key == "color" and value and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        fail("color must be #RRGGBB or empty")
+    return value
+
+
+def status(value):
+    if value == "superseeded":
+        return "superseded"
+    if value not in STATUSES:
+        fail("status must be one of " + ", ".join(sorted(STATUSES)))
+    return value
+
+
+class Tracker:
+    def __init__(self, db, block="", agent=""):
+        self.db, self.block, self.agent = db, block, agent
+
+    def item(self, item_id, kinds=KINDS, archived=False):
+        row = self.db.execute("SELECT * FROM items WHERE id=?", (number(item_id, "id"),)).fetchone()
+        if not row or row["kind"] not in kinds or (row["deleted"] and not archived):
+            fail("No matching item #" + str(item_id))
+        return dict(row)
+
+    def log(self, row, action, changes):
+        result = self.db.execute("""
+            INSERT INTO events(item, project, lane, parent, kind, action, block_id, agent, changes)
+            VALUES(?,?,?,?,?,?,?,?,?)""", (row["id"], row["project"], row["lane"], row["parent"],
+            row["kind"], action, self.block, self.agent, json.dumps(changes, ensure_ascii=False)))
+        self.db.execute("UPDATE items SET version=?, block_id=?, agent=? WHERE id=?",
+                        (result.lastrowid, self.block, self.agent, row["id"]))
+
+    def change(self, item, fields, action):
+        changes = {k: [item[k], v] for k, v in fields.items() if item[k] != v}
+        if changes:
+            setters = ", ".join(k + "=?" for k in changes)
+            self.db.execute(f"UPDATE items SET {setters} WHERE id=?",
+                            [fields[k] for k in changes] + [item["id"]])
+            self.log(item, action, changes)
+        return bool(changes)
+
+    def refresh(self, roots):
+        # Visit only the affected closure. A derived transition has the same actor
+        # and transaction as its cause, even through project and replacement chains.
+        graph = TopologicalSorter()
+        visited, pending = set(), deque(roots)
+        while pending:
+            item_id = pending.popleft()
+            if item_id in visited:
+                continue
+            visited.add(item_id)
+            graph.add(item_id)
+            for (dependent,) in self.db.execute(
+                    "SELECT DISTINCT dependent FROM inputs WHERE prerequisite=?", (item_id,)):
+                graph.add(dependent, item_id)
+                pending.append(dependent)
+        try:
+            ordered = list(graph.static_order())
+        except CycleError:
+            fail("This change creates a dependency cycle")
+        for item_id in ordered:
+            item = self.item(item_id)
+            stats = self.db.execute("""
+                SELECT count(CASE WHEN relation='child' THEN 1 END) AS total,
+                    count(CASE WHEN relation='child' AND i.effective_status IN
+                         ('done','cancelled','superseded') THEN 1 END) AS completed,
+                    count(CASE WHEN relation IN ('requires','project requires')
+                         AND i.satisfied=0 THEN 1 END) AS unmet,
+                    count(CASE WHEN relation='replacement' AND i.satisfied=0 THEN 1 END) AS waiting
+                FROM inputs JOIN items i ON i.id=prerequisite WHERE dependent=?""", (item_id,)).fetchone()
+            total, completed, unmet, waiting = stats
+            state = item["status"]
+            if item["kind"] in {"project", "lane"}:
+                state = "done" if total and total == completed else "open"
+            if unmet and (item["kind"] == "project" or state not in CLOSED):
+                state = "unmet prerequisites"
+            satisfied = state == "done" or (state == "superseded" and not waiting)
+            self.change(item, {"effective_status": state, "satisfied": int(satisfied),
+                               "total": total, "completed": completed}, "state")
+
+    def fields(self, args, item):
+        kind = item["kind"]
+        fields = {}
+        for key in FIELDS & args.keys():
+            if key in {"status", "superseded_by"}:
+                if kind != "task":
+                    fail(f"{key} applies only to tasks")
+                if key == "status":
+                    fields[key] = status(args[key])
+                else:
+                    fields[key] = self.item(args[key], {"task"})["id"]
+            else:
+                if kind == "comment" and key != "description":
+                    fail("Comments use description for the body")
+                fields[key] = clean(args[key], key)
+        if kind == "comment" and not fields.get("description", item.get("description", "")).strip():
+            fail("A comment needs a body")
+        if kind != "comment" and not fields.get("title", item.get("title", "")):
+            fail("A title is required")
+        if kind == "task":
+            state = fields.get("status", item.get("status", "backlog"))
+            if state == "superseded":
+                if not fields.get("superseded_by", item.get("superseded_by")):
+                    fail("A superseded task needs superseded_by")
+            elif "superseded_by" in fields:
+                fail("Set status to superseded when specifying superseded_by")
+            else:
+                fields["superseded_by"] = None
+        return fields
+
+    def create(self, args):
+        kind = args.get("kind")
+        if kind not in KINDS:
+            fail("Choose project, lane, task or comment")
+        data = {"kind": kind, "block_id": self.block, "agent": self.agent}
+        if kind == "project":
+            if "parent" in args:
+                fail("A project has no parent")
+        else:
+            parents = {"lane": {"project"}, "task": {"lane"}, "comment": {"project", "lane", "task"}}
+            parent = self.item(args.get("parent"), parents[kind])
+            data.update(parent=parent["id"], project=parent["project"], lane=parent["lane"])
+        if kind == "task":
+            data["status"] = "backlog"
+        data.update(self.fields(args, data))
+        if kind == "task" and data["status"] in {"in progress", "in review", "integrating"}:
+            data.update(owner_block=self.block, owner_agent=self.agent)
+        keys = ", ".join(data)
+        marks = ", ".join("?" for _ in data)
+        item_id = self.db.execute(f"INSERT INTO items({keys}) VALUES({marks})", list(data.values())).lastrowid
+        if kind in {"project", "lane"}:
+            self.db.execute(f"UPDATE items SET {kind}=? WHERE id=?", (item_id, item_id))
+        row = self.item(item_id)
+        self.log(row, "created", {k: [None, v] for k, v in row.items() if v not in ("", None, 0)})
+        if kind != "comment":
+            self.refresh([item_id])
+        return self.item(item_id)
+
+    def delete_project(self, item):
+        if item["kind"] != "project":
+            fail("Only projects can be deleted")
+        pid = item["id"]
+        # Capture external consumers before archiving removes their inputs.
+        affected = [r[0] for r in self.db.execute("""
+            SELECT DISTINCT dependent FROM inputs g
+            JOIN items req ON req.id=g.prerequisite JOIN items dep ON dep.id=g.dependent
+            WHERE req.project=? AND dep.project<>?""", (pid, pid))]
+        detached = self.db.execute("""
+            SELECT d.dependent, d.prerequisite FROM dependencies d
+            JOIN items p ON p.id=d.prerequisite JOIN items i ON i.id=d.dependent
+            WHERE p.project=? AND i.project<>? AND i.deleted=0""", (pid, pid)).fetchall()
+        for dependent, prerequisite in detached:
+            self.log(self.item(dependent), "undepend", {"requires": [prerequisite, None]})
+            self.db.execute("DELETE FROM dependencies WHERE dependent=? AND prerequisite=?",
+                            (dependent, prerequisite))
+        for row in self.db.execute("SELECT * FROM items WHERE project=? AND deleted=0 ORDER BY id", (pid,)):
+            self.change(row, {"deleted": 1}, "deleted")
+        self.refresh(affected)
+        return {"deleted": pid}
+
+    def mutate(self, op, args):
+        if op == "create":
+            return self.create(args)
+        item = self.item(args.get("id"))
+        if "version" in args and number(args["version"], "version") != item["version"]:
+            fail("Version changed. Read the item and retry")
+        if op == "delete":
+            return self.delete_project(item)
+        if op == "update":
+            if not (FIELDS & args.keys()):
+                fail("Specify a field to update")
+            fields = self.fields(args, item)
+            if "status" in fields and fields["status"] in {"todo", "backlog"}:
+                fields.update(owner_block="", owner_agent="")
+            elif fields.get("status") == "blocked" and item["status"] in CLOSED:
+                fields.update(owner_block="", owner_agent="")
+            elif fields.get("status") in {"in progress", "in review", "integrating"} and (
+                    not item["owner_block"] or item["status"] in CLOSED):
+                fields.update(owner_block=self.block, owner_agent=self.agent)
+            changed = self.change(item, fields, "updated")
+            if changed and {"status", "superseded_by"} & args.keys():
+                self.refresh([item["id"]])
+        else:
+            if item["kind"] not in {"task", "project"}:
+                fail("Dependencies belong to tasks or projects")
+            req = self.item(args.get("requires"), {item["kind"]})["id"]
+            pair = (item["id"], req)
+            if op == "depend":
+                changed = self.db.execute("INSERT OR IGNORE INTO dependencies VALUES(?,?)", pair).rowcount
+            else:
+                changed = self.db.execute("DELETE FROM dependencies WHERE dependent=? AND prerequisite=?", pair).rowcount
+            if changed:
+                self.log(item, op, {"requires": [None, req] if op == "depend" else [req, None]})
+                # Project prerequisites are also inputs of every task in that project.
+                roots = [item["id"]]
+                if item["kind"] == "project":
+                    roots.extend(r[0] for r in self.db.execute(
+                        "SELECT id FROM items WHERE project=? AND kind='task' AND deleted=0", (item["id"],)))
+                self.refresh(roots)
+        return self.item(item["id"])
+
+    def page(self, query, params, cursor_column, args, newest=False):
+        limit = page_size(args)
+        if "cursor" in args:
+            cursor = number(args["cursor"], "cursor")
+            query += f" AND {cursor_column} {'<' if newest else '>'} ?"
+            params.append(cursor)
+        query += f" ORDER BY {cursor_column} {'DESC' if newest else 'ASC'} LIMIT ?"
+        rows = [dict(row) for row in self.db.execute(query, params + [limit + 1])]
+        page = {"items": rows[:limit], "count": min(limit, len(rows))}
+        if len(rows) > limit:
+            page["next_cursor"] = rows[limit - 1]["id"]
+        return page
+
+    def listing(self, args):
+        kind = args.get("kind")
+        if kind not in KINDS:
+            fail("Specify the kind to list")
+        query, params = "SELECT * FROM items WHERE deleted=0 AND kind=?", [kind]
+        for key in ("parent", "project", "lane"):
+            if key in args:
+                query += f" AND {key}=?"
+                params.append(number(args[key], key))
+        if "status" in args:
+            value = args["status"]
+            if value == "superseeded":
+                value = "superseded"
+            if value not in STATUSES | {"open", "unmet prerequisites"}:
+                fail("Unknown status")
+            query += " AND effective_status=?"
+            params.append(value)
+        return self.page(query, params, "id", args, newest=kind == "comment")
+
+    def event_scope(self, args):
+        where, params = "", []
+        if "id" in args:
+            item = self.item(args["id"], archived=True)
+            column = item["kind"]
+            if column in {"project", "lane"}:
+                where = f" AND e.{column}=?"
+                params.append(item["id"])
+            else:
+                where = " AND (e.item=? OR e.parent=?)"
+                params.extend([item["id"], item["id"]])
+        return where, params
+
+    def history(self, args):
+        where, params = self.event_scope(args)
+        page = self.page("SELECT e.* FROM events e WHERE 1=1" + where, params, "e.id", args, newest=True)
+        page["items"] = [event_record(row) for row in page["items"]]
+        return page
+
+    def dependencies(self, args):
+        item = self.item(args.get("id"), {"project", "task"})
+        # A task can depend on another task directly and on a project via its parent.
+        return self.page("""
+            SELECT i.id,i.kind,i.title,i.effective_status,i.satisfied,g.relation
+            FROM inputs g JOIN items i ON i.id=g.prerequisite
+            WHERE g.dependent=? AND g.relation IN ('requires','project requires')""",
+            [item["id"]], "i.id", args)
+
+    def activity(self, item):
+        comments = self.db.execute("""
+            SELECT agent, substr(description,1,241) AS body FROM items
+            WHERE parent=? AND kind='comment' AND deleted=0 ORDER BY id DESC LIMIT 2""", (item["id"],))
+        excerpts = [dict(row) for row in comments]
+        for excerpt in excerpts:
+            if len(excerpt["body"]) > 240:
+                excerpt["body"] = excerpt["body"][:240]
+                excerpt["truncated"] = True
+        if excerpts:
+            item["recent_comments"] = excerpts
+        events = self.history({"id": item["id"], "limit": 2})["items"]
+        item["recent_history"] = []
+        for event in events:
+            change = event["changes"].get("effective_status") or event["changes"].get("status") or {}
+            entry = {k: event[k] for k in ("action", "kind", "item", "agent", "block_id", "at")}
+            if change.get("after"):
+                entry["status"] = change["after"]
+            item["recent_history"].append(entry)
+
+    def tree(self, args):
+        limit = page_size(args)
+        branches = clean(args.get("folded", ""), "folded")
+        folded = {number(int(s), "folded ID") for s in branches.split(",") if s}
+        path = []
+        if "cursor" in args:
+            last = self.item(args["cursor"], {"project", "lane", "task"}, archived=True)
+            path = list(dict.fromkeys(v for v in (last["project"], last["lane"], last["id"]) if v))
+
+        # Resume the three indexed sibling scans at the cursor's ancestry. A
+        # collapsed project costs one row, regardless of how many tasks it has.
+        def walk(kind, parent, route):
+            start = route[0] if route else 0
+            rows = self.db.execute("""
+                SELECT * FROM items WHERE parent IS ? AND kind=? AND deleted=0 AND id>=?
+                ORDER BY id""", (parent, kind, start))
+            for row in rows:
+                same = row["id"] == start
+                if not same:
+                    yield dict(row)
+                if kind != "task" and row["id"] not in folded:
+                    child = "lane" if kind == "project" else "task"
+                    yield from walk(child, row["id"], route[1:] if same else [])
+
+        rows = list(islice(walk("project", None, path), limit + 1))
+        result = {"items": rows[:limit], "count": min(limit, len(rows))}
+        if len(rows) > limit:
+            result["next_cursor"] = rows[limit - 1]["id"]
+        context = []
+        if rows:
+            first = rows[0]
+            for ancestor in (first["project"], first["lane"]):
+                if ancestor and ancestor != first["id"]:
+                    context.append(self.item(ancestor))
+        if context:
+            result["context"] = context
+        for item in context + result["items"]:
+            if item["parent"]:
+                sibling = self.db.execute("""
+                    SELECT 1 FROM items WHERE parent=? AND kind=? AND deleted=0 AND id>? LIMIT 1""",
+                    (item["parent"], item["kind"], item["id"])).fetchone()
+                item["last_child"] = sibling is None
+            self.activity(item)
+        return result
+
+    def read(self, op, args):
+        if op == "get":
+            item = self.item(args.get("id"))
+            if item["kind"] == "project":
+                item["coordinator"] = coordination.coordinator(self, item["id"])
+            return item
+        if op == "list":
+            return self.listing(args)
+        if op == "history":
+            return self.history(args)
+        if op == "timeline":
+            return timeline.page(self, args)
+        if op == "event":
+            row = self.db.execute("SELECT * FROM events WHERE id=?", (number(args.get("id"), "id"),)).fetchone()
+            if row is None:
+                fail("No matching history entry")
+            return event_record(row)
+        if op == "dependencies":
+            return self.dependencies(args)
+        revision = self.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+        if op == "revision":
+            return {"revision": revision}
+        _, watch_revision = coordination.watch_state(self)
+        revisions = {"revision": revision}
+        if watch_revision:
+            revisions["watch_revision"] = watch_revision
+        if args.get("since") == revision and args.get("since_watch", 0) == watch_revision:
+            return revisions
+        page = {k: args[k] for k in PAGING & args.keys()}
+        header = None
+        if "id" in args:
+            header = self.item(args["id"], archived=True)
+            if header["deleted"]:
+                return dict(revisions, deleted=True)
+            page["id"] = header["id"]
+        tab = args.get("tab", "details" if header and header["kind"] == "comment" else "work")
+        if tab == "tree" and not header:
+            result = self.tree(args)
+            coordination.mark_watches(self, result.get("context", []) + result["items"])
+        elif tab == "ready" and not header:
+            result = scheduling.ready_page(self, page)
+            coordination.mark_watches(self, result["items"])
+        elif tab in {"scopes", "conflicts"} and header:
+            result = scheduling.run(self, tab, page)
+        elif tab == "inbox" and not header:
+            result = coordination.inbox(self, page)
+        elif tab == "artifacts" and header:
+            result = coordination.artifact(self, "artifacts", page)
+        elif tab == "details" and header:
+            self.activity(header)
+            result = {}
+        elif tab == "timeline":
+            if "actor_event" in args:
+                page["actor_event"] = args["actor_event"]
+            result = timeline.page(self, page)
+        elif tab == "history":
+            result = self.history(page)
+        elif tab == "dependencies":
+            result = self.dependencies(page)
+        else:
+            if tab == "comments" and header:
+                kind = "comment"
+            elif tab == "work" and (not header or header["kind"] != "comment"):
+                kind = {"project": "lane", "lane": "task", "task": "comment"}[header["kind"]] if header else "project"
+            else:
+                fail("Unknown view")
+            if header:
+                page["parent"] = header["id"]
+            result = self.listing(dict(page, kind=kind))
+        result.update(revisions)
+        if header:
+            coordination.mark_watches(self, [header])
+            if header["kind"] == "project":
+                header["coordinator"] = coordination.coordinator(self, header["id"])
+            result["item"] = header
+        return result
+
+    def run(self, request):
+        if not isinstance(request, dict):
+            fail("Expected a JSON object")
+        args = request.copy()
+        op = args.pop("op", None)
+        if op not in OPTIONS:
+            fail("Choose an operation: " + ", ".join(sorted(OPTIONS)))
+        unknown = args.keys() - OPTIONS[op]
+        if unknown:
+            fail("Unknown field for " + op + ": " + ", ".join(sorted(unknown)))
+        if op == "wait":
+            return coordination.wait_for_inbox(self, args)
+        write = op not in READS
+        if write:
+            if not self.block.startswith("block:") or not self.block[6:]:
+                fail("A mutation needs its originating Rex block")
+            self.agent = clean(self.agent, "agent")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if op in scheduling.OPTIONS:
+                return scheduling.run(self, op, args)
+            if op in coordination.OPTIONS:
+                return coordination.run(self, op, args)
+            return self.mutate(op, args) if write else self.read(op, args)
+
+
+def local_request(block, agent, request):
+    db = connect()
+    try:
+        return Tracker(db, block, agent).run(request)
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    serving = sys.argv[1:] == ["--stdio"]
+    try:
+        request = json.load(sys.stdin)
+        if serving:
+            result = {"protocol": transport.PROTOCOL, "result": local_request(*transport.receive(request))}
+        else:
+            if not isinstance(request, dict):
+                fail("Expected a JSON object")
+            board = request.pop("board", "local")
+            block, agent = (sys.argv[1:] + ["", ""])[:2]
+            result = (local_request(block, agent, request) if board == "local"
+                      else transport.forward(board, block, agent, request))
+        print(json.dumps(result, ensure_ascii=False))
+    except (ValueError, TypeError, sqlite3.Error, OSError) as exc:
+        if serving:
+            print(json.dumps({"protocol": transport.PROTOCOL, "error": str(exc)}))
+            sys.exit(0)
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)

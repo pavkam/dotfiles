@@ -1,7 +1,8 @@
 local bundled = ...
-local ui = {}
+local launch_bundle = type(bundled) == "table" and rex.args
+local ui = { remote = not not launch_bundle }
 -- The same manifest drives local loading and remote source bundling.
-local modules = { "theme", "controls", "collection", "editor", "document", "files", "help", "app" }
+local modules = { "theme", "controls", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "app" }
 local esc = "\27"
 local clear_line = esc .. "[2K"
 local module_path = (debug.getinfo(1, "S").source:gsub("^@", ""))
@@ -195,9 +196,23 @@ function ui.footer(columns, options)
   return footer_hints(hints, columns, count_width, options.wrap)
 end
 
-function ui.divider(columns)
+-- The sweep shares the divider's cells, leaving the footer and caret in place.
+function ui.divider(columns, phase)
   local inset = columns >= 3 and 1 or 0
-  return string.rep(" ", inset) .. paint(ui.theme.divider, string.rep("─", columns - inset * 2))
+  local size = columns - inset * 2
+  local margin = string.rep(" ", inset)
+  local function track(n) return n > 0 and paint(ui.theme.divider, string.rep("─", n)) or "" end
+  if not phase or phase >= 1 then return margin .. track(size) .. margin end
+  local span = math.min(size, 14)
+  local head = 1 + math.floor(math.max(0, phase) * (span + 4))
+  local first, last = math.max(1, head - 4), math.min(head, span)
+  local parts = { margin, track(first - 1) }
+  for i = first, last do
+    local age = head - i
+    local color = age == 0 and "focus" or age <= 2 and "accent" or "info"
+    parts[#parts + 1] = paint(ui.theme[color], age < 4 and "━" or "─")
+  end
+  return table.concat(parts) .. track(size - last) .. margin
 end
 
 function ui.place_footer(frame, rows, columns, footer, counter, divider)
@@ -255,7 +270,8 @@ end
 function ui.full_screen(status, options, run)
   assert(status.id:match("^[%w_.+/-]+$") and status.app:match("^[%w_.+-]+$"), "Invalid program status")
   local saved = assert(stty("-g")):gsub("%s+$", "")
-  assert(stty("raw", "-echo", "min", "0", "time", "1"))
+  -- Some stty implementations leave IEXTEN on in raw mode, swallowing Ctrl+V as literal-next.
+  assert(stty("raw", "-iexten", "-echo", "min", "0", "time", "1"))
   io.write(esc .. "[?1049h")
   if options.kitty_keys then io.write(esc .. "[>1u") end
   if options.bracketed_paste then io.write(esc .. "[?2004h") end
@@ -381,22 +397,41 @@ function ui.wrap_words(text, width)
   return lines
 end
 
+local function bundled_command(toolkit, viewer, options)
+  -- Rex treats positional values containing slashes as script paths. Keep the
+  -- toolkit in -e and the viewer in --args, including when launching a child.
+  local fence = "="
+  while toolkit:find("]" .. fence .. "]", 1, true) do fence = fence .. "=" end
+  local bootstrap = "rex.args.toolkit = [" .. fence .. "[" .. toolkit .. "]" .. fence .. "]\n"
+    .. [[local bundle = rex.args
+local ui = assert(loadstring(bundle.toolkit, "@rex-ui"))()
+rex.args = bundle.options
+return assert(loadstring(bundle.viewer, "@viewer.lua"))(ui)]]
+  return { "rex", "do", "-e", bootstrap, "--args", assert(rex.json.encode{ viewer = viewer, options = options }) }
+end
+
 function ui.command(viewer, args, remote)
   args = args or {}
   if remote then
     -- The split runs on the terminal's host. Bundle the UI when only the client has these files.
-    local chunks = { "local ui = (function(...)", read_file(module_path), "end)({" }
+    local chunks = { "return (function(...)", read_file(module_path), "end)({" }
     for _, name in ipairs(modules) do
       chunks[#chunks + 1] = name .. " = function(...)\n" .. read_file(module_dir .. name .. ".lua") .. "\nend,"
     end
     chunks[#chunks + 1] = "})"
-    chunks[#chunks + 1] = read_file(viewer)
-    local source = table.concat(chunks, "\n")
-    return { "rex", "do", "-e", source, "--args", assert(rex.json.encode(args)) }
+    return bundled_command(table.concat(chunks, "\n"), "local ui = ...\n" .. read_file(viewer), args)
   end
   local params = { ui_path = module_path }
   for k, v in pairs(args) do params[k] = v end
   return { "rex", "do", viewer, "--args", assert(rex.json.encode(params)) }
+end
+
+-- Run the calling viewer again with a fresh set of options on the same host.
+function ui.relaunch(options)
+  options.work_block = rex.args.work_block or rex.args.source_block or options.work_block
+  if launch_bundle then return bundled_command(launch_bundle.toolkit, launch_bundle.viewer, options) end
+  local viewer = debug.getinfo(2, "S").source:gsub("^@", "")
+  return ui.command(viewer, options)
 end
 
 return ui

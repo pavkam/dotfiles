@@ -62,18 +62,15 @@ function notes.setup(opts)
       local current, blocks = source_terminal(ctx)
       local existing = pane.find(current, blocks)
       if existing then
-        -- Let the viewer save its draft before closing, just like Ctrl+Q.
-        if toggle then
-          local sent, err = rex.block.call(sidebar.terminal, "write", { block_id = existing, data = "\17" })
-          if not sent then error(err, 0) end
-          return sent
-        end
+        -- Drafts live in their own editor panes. This toggle targets the list.
+        if toggle then return pane.close(ctx, current, existing) end
         return { block_id = existing }
       end
       return pane.open(ctx, current, {
         source_block = current.block_id,
         path = path,
         store = opts.store,
+        icons = opts.icons ~= false,
       }, { focus = toggle })
     end)
     opening[tab] = nil

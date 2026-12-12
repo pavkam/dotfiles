@@ -2,7 +2,6 @@ local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/l
 local session = assert(rex.session_id, "Open Ports from a Rex tab")
 local icons = rex.args.icons ~= false
 local glyph = {
-  ports = "",
   map = "",
   tcp = "󰈀",
   udp = "󰖩",
@@ -69,9 +68,9 @@ local ss = { command = { "ss", "-H", "-lntup" }, parse = parse_ss }
 local system = rex.exec{ "uname", "-s" }
 local readers = system and system.stdout:match("^Linux") and { ss, lsof } or { lsof, ss }
 
-local function scan_listeners()
+local function scan_listeners(app)
   for _, reader in ipairs(readers) do
-    local result = rex.exec(reader.command, { timeout = 2 })
+    local result = app:exec(reader.command, { timeout = 2 })
     local empty = result and reader == lsof and result.code == 1 and result.stdout == "" and result.stderr == ""
     if result and (result.ok or empty) then
       local listeners = {}
@@ -105,259 +104,306 @@ local function failure(result, err)
   return clean(result and result.stderr ~= "" and result.stderr or err or "Rex command failed")
 end
 
-local function scan_mappings()
-  local result, err = rex.exec({ "rex", "forward", "ls", "-s", session, "--json" }, { timeout = 2 })
+local function port_of(address) return tonumber(address:match(":(%d+)$")) end
+local function canonical(address) return (address:gsub("^localhost:", "127.0.0.1:")) end
+
+local function scan_mappings(app)
+  local result, err = app:exec({ "rex", "forward", "ls", "-s", session, "--json" }, { timeout = 2 })
   if not result or not result.ok then return nil, failure(result, err) end
   local data, decode_err = rex.json.decode(result.stdout)
   if not data then return nil, failure(nil, decode_err) end
   local rows = {}
   for _, forward in ipairs(data.forwards or {}) do
     local listen, connect = clean(forward.listen), clean(forward.connect)
-    local direction = forward.direction == "local" and "Client → host" or "Host → client"
+    local remote = forward.direction == "remote"
     local state = clean(forward.state)
-    local flow = (listen ~= "" and listen or "—") .. " → " .. (connect ~= "" and connect or "—")
     rows[#rows + 1] = {
-      id = forward.block_id, state = state, listen = listen, connect = connect,
-      search = (flow .. " " .. state .. " " .. direction .. " " .. clean(forward.client_label)):lower(),
-      detail = direction .. "  ·  " .. state .. "  ·  " .. (forward.connections or 0) .. " connections",
+      id = forward.block_id, state = state, listen = listen, connect = connect, remote = remote,
+      target = remote and listen or connect, port = port_of(remote and connect or listen),
+      detail = table.concat({ remote and "Host → client" or "Client → host", listen .. " → " .. connect,
+        state, (forward.connections or 0) .. " connections", clean(forward.client_label) }, "  ·  "):gsub("  ·  $", ""),
     }
   end
   return rows
 end
 
-local edit_keys = { ["\7"] = "cancel", ["[103;5u"] = "cancel" }
-local browse_keys = { j = "down", k = "up", g = "first", G = "last", ["?"] = "help", q = "quit" }
+-- A mapping belongs to a TCP endpoint, never just to a matching port number.
+-- Keep separate rows for additional forwards and targets without a live listener.
+local function combine(listeners, mappings)
+  local rows, targets, groups = {}, {}, {}
+  for _, listener in ipairs(listeners) do
+    if listener.protocol == "TCP" then
+      targets[listener.address] = listener
+      targets[listener.target] = targets[listener.target] or listener
+    end
+  end
+  local function add(listener, mapping)
+    local row = {}
+    if listener then
+      for k, v in pairs(listener) do row[k] = v end
+      row.listener_id = listener.id
+    else
+      row.protocol = port_of(mapping.target) and "TCP" or "Unix"
+      row.address = mapping.target ~= "" and mapping.target or "—"
+      row.name = mapping.remote and "Reverse mapping" or "Mapping only"
+      row.search = row.address .. " " .. row.name
+    end
+    if mapping then
+      row.mapping, row.mapped = mapping, mapping.port
+      row.id = "forward:" .. mapping.id
+      row.detail = mapping.detail .. (row.detail and "  ·  " .. row.detail or "")
+      row.search = row.search .. " " .. mapping.detail
+    end
+    rows[#rows + 1] = row
+  end
+  for _, mapping in ipairs(mappings) do
+    local listener = targets[canonical(mapping.target)]
+    if listener then
+      local group = groups[listener] or {}
+      group[#group + 1] = mapping
+      groups[listener] = group
+    end
+  end
+  for _, listener in ipairs(listeners) do
+    local group = groups[listener]
+    if group then
+      for _, mapping in ipairs(group) do add(listener, mapping) end
+    else
+      add(listener)
+    end
+  end
+  for _, mapping in ipairs(mappings) do
+    if not targets[canonical(mapping.target)] then add(nil, mapping) end
+  end
+  return rows
+end
 
-local map_hint = { "↵", "Map", "success" }
-local unmap_hint = { "↵", "Unmap", "warning" }
-local switch_hint = { "Tab", "Switch", "accent" }
-local filter_hint = { "/", "Filter", "special" }
-local clear_hint = { "⌃U", "Clear", "special" }
-local cancel_hint = { "⌃G", "Cancel", "special" }
+local keys = {
+  ["\7"] = "cancel", ["[103;5u"] = "cancel",
+  ["\20"] = "sort_next", ["[116;5u"] = "sort_next",
+  ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
+  ["\4"] = "unmap", ["[100;5u"] = "unmap", ["[57349u"] = "delete",
+}
 local shortcuts = {
   title = "Ports",
-  { section = "View" },
-  { "Tab", "Switch between listeners and mappings" },
-  { "/", "Filter the current list" },
-  { "Ctrl+U", "Clear the filter" },
-  { "s", "Sort by the next column" },
-  { "S", "Reverse the sort order" },
-  { "Ctrl+R", "Refresh both lists" },
-  { section = "Mappings" },
-  { "Enter", "Map the selected TCP listener", alias = "m" },
-  { "Enter", "Remove the selected mapping", alias = "u" },
-  { "Ctrl+G", "Cancel the prompt" },
+  { section = "Mapped port" },
+  { "Enter", "Edit the selected TCP listener’s mapped port, then press Enter to save" },
+  { "0", "Let Rex choose a free port. A blank new mapping also uses auto." },
+  { "Backspace", "Immediately remove the selected mapping when the filter is empty" },
+  { "Delete", "Ask before removing the selected mapping when the filter is empty" },
+  { "Ctrl+D", "Remove a mapping after confirmation, even while filtering" },
+  { "Esc", "Cancel the edit or confirmation", alias = "Ctrl+G" },
   { section = "Navigation" },
-  { "↑ ↓", "Move selection", alias = "k j" },
+  { "↑ ↓", "Move selection" },
   { "PgUp PgDn", "Move one page" },
-  { "Home End", "Jump to the first or last row", alias = "g G" },
-  { "Click", "Select a row, switch tabs or sort a column" },
+  { "Home End", "Jump to the first or last row" },
+  { "Click", "Select a row or sort a column" },
+  { "Double-click", "Edit the mapped port on a TCP row" },
   { "Wheel", "Move three rows" },
+  { "Ctrl+T", "Sort by the next column" },
+  { "Ctrl+B", "Reverse the sort order" },
+  { "Ctrl+R", "Refresh listeners and mappings" },
   { section = "Pane" },
   { "Ctrl+Space → o", "Toggle Ports in this tab" },
-  { "F1", "Show or hide shortcuts", alias = "?" },
-  { "Esc", "Close Ports", alias = "q Ctrl+Q Ctrl+C" },
+  { "F1", "Show or hide shortcuts" },
+  { "Esc", "Close Ports" },
 }
 
-local data, problems = { {}, {} }, {}
-local active, scanned = 1, 0
-local filtering, form, message, pending
+local listeners, mappings, scanned = {}, {}, 0
+local form, message, pending, problem
 local function notify(text, color) message = { text, color, os.time() + 6 } end
-
-local function endpoint_label(value) return value ~= "" and value or "—" end
-
-local listener_columns = {
-  {
-    title = "Protocol",
-    key = "protocol",
-    width = 8,
-    style = function(row) return row.protocol == "TCP" and "accent" or "special" end,
-    format = function(value, _, size)
-      if size < 6 or not icons then return value end
-      return (value == "TCP" and glyph.tcp or glyph.udp) .. "  " .. value
-    end,
-  },
-  { title = "Address", key = "address", min = 5, weight = 2, tail = true },
-  {
-    title = "Process",
-    key = "name",
-    min = 6,
-    min_columns = 32,
-    style = function(_, _, on) return not on and "muted" or nil end,
-  },
+local protocol = {
+  title = "Protocol", key = "protocol", width = 8,
+  style = function(row) return row.protocol == "TCP" and "accent" or "special" end,
+  format = function(value, _, size)
+    if size < 6 or not icons or value == "Unix" then return value end
+    return (value == "TCP" and glyph.tcp or glyph.udp) .. "  " .. value
+  end,
 }
-local mapping_columns = {
-  { title = "Listen", key = "listen", min = 6, tail = true, format = endpoint_label, style = "accent" },
-  { title = "Target", key = "connect", min = 6, tail = true, format = endpoint_label },
-  {
-    title = "State",
-    key = "state",
-    width = 8,
-    style = function(row) return row.state == "active" and "success" or "warning" end,
-  },
+local address = { title = "Address", key = "address", min = 5, tail = true }
+local mapped = {
+  title = "Mapped port", width = 12, align = "right",
+  value = function(row) return row.mapped or 0 end,
+  format = function(_, row, size)
+    if form and form.remove and form.row == row then return { { "Close?", "danger" } } end
+    if pending and pending.row == row.id then return { { "…", "warning" } } end
+    if not row.mapping then return { { "—", "muted" } } end
+    local prefix = icons and size >= 9 and glyph.map .. "  " or ""
+    local value = row.mapped and tostring(row.mapped) or "Socket"
+    return { { prefix .. value, row.mapping.state == "active" and "success" or "warning" } }
+  end,
 }
 local grid = ui.table {
-  columns = listener_columns,
+  columns = { protocol, address, mapped, {
+    title = "Process", key = "name", align = "right", min = 7, min_columns = 42,
+    style = function(_, _, selected) return not selected and "bright" or nil end,
+  } },
+  row_bold = function(row) return row.mapping ~= nil end,
   wheel_select = true,
   search_text = function(row) return row.search end,
 }
-local search = ui.field {
-  prefix = "/ ",
-  hidden = true,
-  placeholder = "Filter",
-  accept = function(_, value) return #value <= 90 end,
-  on_change = function(_, value) grid:filter(value) end,
-}
-local tabs = ui.selector { items = {} }
-local names = icons and { glyph.ports .. "  Listeners", glyph.map .. "  Mappings" } or { "Listeners", "Mappings" }
-
-local function rebuild(id)
-  grid:set_items(data[active])
-  if id then grid:select_id(id) end
-end
-
-local function clear_filter()
-  filtering = false
-  search:set("")
-  grid:filter("")
-end
-
-local function switch(tab)
-  if active == tab then return end
-  active, tabs.index = tab, tab
-  clear_filter()
-  grid.columns = active == 1 and listener_columns or mapping_columns
-  grid.sorted, grid.desc = nil, nil
-  rebuild()
-  grid:select(1)
-end
-function tabs:on_change(_, index) switch(index) end
-
-local function refresh()
-  for index, scan in ipairs({ scan_listeners, scan_mappings }) do
-    local entries, err = scan()
-    if entries then data[index] = entries end
-    problems[index] = err
-  end
-  scanned = os.time()
-  if pending then
-    for _, row in ipairs(data[2]) do
-      if
-        pending.before[row.id] ~= "active"
-        and row.connect == pending.target
-        and row.state == "active"
-        and (pending.port == 0 or row.listen == "127.0.0.1:" .. pending.port)
-      then
-        pending = nil
-        switch(2)
-        notify("Mapped " .. row.listen .. " → " .. row.connect, "success")
-        rebuild(row.id)
-        return
-      end
-    end
-    if not pending.job:running() then
-      local result, err = pending.job:wait()
-      local reason = failure(result, err)
-      if reason:find("address already in use", 1, true) then
-        reason = "Port " .. pending.port .. ": address already in use"
-      end
-      pending = nil
-      notify(result and result.ok and "Mapping ended" or reason, "warning")
-    end
-  end
-  rebuild()
-end
-
 local port_field = ui.field {
-  prefix = "Port ", placeholder = "auto",
+  placeholder = "auto", style = "focus",
   accept = function(_, value) return #value <= 5 and value:match("^%d*$") end,
+  on_change = function() if form then form.error = nil end end,
 }
-local function submit()
-  local row = form.row
-  if form.kind == "unmap" then
-    local result, err = rex.exec({ "rex", "forward", "close", "-s", session, row.id }, { timeout = 3 })
-    if result and result.ok then
-      notify("Closed " .. row.listen, "success")
-    else
-      notify(failure(result, err), "warning")
-    end
-  else
-    local port = tonumber(port_field.value) or 0
-    if port > 65535 then
-      form.error = "Enter a port from 0 to 65535"
-      return
-    end
-    local listeners, scan_error = scan_listeners()
-    if not listeners then
-      form.error = scan_error
-      return
-    end
-    data[1], problems[1] = listeners, nil
-    rebuild(row.id)
-    local still_listening = false
-    for _, listener in ipairs(listeners) do
-      if listener.id == row.id then
-        still_listening = true
-        break
-      end
-    end
-    if not still_listening then
-      form = nil
-      notify("That listener closed", "warning")
-      return
-    end
-    local spec = "127.0.0.1:" .. port .. ":" .. row.target
-    local mappings, mapping_error = scan_mappings()
-    if not mappings then
-      form.error = mapping_error
-      return
-    end
-    local job, err = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L", spec }, { detach = true })
-    if job then
-      local before = {}
-      for _, mapping in ipairs(mappings) do
-        before[mapping.id] = mapping.state
-      end
-      pending = { job = job, target = row.target, port = port, before = before }
-      message = nil
-    else
-      notify(failure(nil, err), "warning")
-    end
-  end
-  form, scanned = nil, 0
+
+local function same_mapping(old, current)
+  return old.id == current.id and old.listen == current.listen and old.connect == current.connect
+    and old.remote == current.remote
 end
 
-local function start_form()
+local function close_mapping(mapping)
+  local result, err = rex.exec({ "rex", "forward", "close", "-s", session, mapping.id }, { timeout = 3 })
+  if result and result.ok then return true end
+  return false, failure(result, err)
+end
+
+local function finish_pending()
+  for _, current in ipairs(mappings) do
+    if pending.before[current.id] ~= "active" and not current.remote and current.state == "active"
+      and current.connect == pending.target and current.listen:match("^127%.0%.0%.1:%d+$")
+      and (pending.port == 0 or current.port == pending.port) then
+      -- Rex has no in-place port change. Only retire the original after the
+      -- replacement is live, and only if the original still has both endpoints.
+      local old = pending.old
+      pending = nil
+      notify("Mapped " .. current.listen .. " → " .. current.connect, "success")
+      if old and old.id ~= current.id then
+        for i, candidate in ipairs(mappings) do
+          if same_mapping(old, candidate) then
+            local ok, err = close_mapping(old)
+            if ok then table.remove(mappings, i)
+            else notify("New port active. Old mapping still open: " .. err, "warning") end
+            break
+          end
+        end
+      end
+      return "forward:" .. current.id
+    end
+  end
+  if not pending.job:running() then
+    local result, err = pending.job:wait()
+    local reason = failure(result, err)
+    if reason:find("address already in use", 1, true) then
+      reason = "Port " .. pending.port .. ": address already in use"
+    end
+    pending = nil
+    notify(result and result.ok and "Mapping ended" or reason, "warning")
+  end
+end
+
+local function refresh(app, reason)
+  if form then return end
+  if reason == "manual" then message = nil end
+  local live, listener_error = scan_listeners(app)
+  local forwards, mapping_error = scan_mappings(app)
+  listeners, mappings = live or listeners, forwards or mappings
+  scanned, problem = os.time(), listener_error or mapping_error
+  local select_id = pending and forwards and finish_pending()
+  grid:set_items(combine(listeners, mappings))
+  if select_id then grid:select_id(select_id) end
+end
+
+local function finish()
+  grid:edit_cell()
+  form = nil
+end
+
+local function can_edit(row)
+  return row.listener_id and row.protocol == "TCP" and (not row.mapping or
+    (not row.mapping.remote and row.mapping.listen:match("^127%.0%.0%.1:%d+$")))
+end
+
+local function start_form(remove)
   local row = grid:current()
   if not row then return end
-  if active == 2 then
-    form = { kind = "unmap", row = row }
-  elseif row.protocol == "UDP" then
-    notify("Rex maps TCP listeners", "warning")
-  elseif pending then
-    notify("Waiting for the current mapping", "warning")
-  else
-    port_field:set("")
-    form = { kind = "map", row = row }
+  if pending then return notify("Waiting for the current mapping", "warning") end
+  local old = row.mapping
+  if remove and not old then return end
+  if row.protocol == "UDP" then return notify("Rex maps TCP listeners", "warning") end
+  if not can_edit(row) then remove = true end
+  message, form = nil, { row = row, remove = remove }
+  if not remove then
+    port_field:set(old and tostring(old.port) or "")
+    if old then port_field:handle("select_all") end
+    grid:edit_cell(3, port_field)
   end
 end
 
-local rule = ui.rule()
+local function submit(app)
+  local row = form.row
+  local old = row.mapping
+  local port = tonumber(port_field.value) or 0
+  if not form.remove then
+    if port > 65535 then form.error = "Enter a port from 0 to 65535" return end
+    if old and port_field.value == "" then
+      grid:edit_cell()
+      form.remove = true
+      return
+    end
+    if old and port == old.port and old.state == "active" then return finish() end
+  end
+  local forwards, err = scan_mappings(app)
+  if not forwards then
+    if form.remove then
+      finish()
+      notify(err, "warning")
+    else
+      form.error = err
+    end
+    return
+  end
+  local before, found = {}, false
+  for _, mapping in ipairs(forwards) do
+    before[mapping.id] = mapping.state
+    if old and same_mapping(old, mapping) then found = true end
+  end
+  if old and not found then
+    notify("Mapping changed or closed", "warning")
+  elseif form.remove then
+    local ok, reason = close_mapping(old)
+    if ok then notify("Closed " .. old.listen, "success") else notify(reason, "warning") end
+  else
+    local live, scan_error = scan_listeners(app)
+    if not live then form.error = scan_error return end
+    local listening = false
+    for _, listener in ipairs(live) do
+      if listener.id == row.listener_id then listening = true break end
+    end
+    if not listening then
+      notify("That listener closed", "warning")
+    else
+      local target = old and old.connect or row.target
+      local spec = "127.0.0.1:" .. port .. ":" .. target
+      local job, failure_text = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L", spec }, { detach = true })
+      if not job then form.error = failure(nil, failure_text) return end
+      pending = { job = job, target = target, port = port, before = before, old = old, row = row.id }
+    end
+  end
+  finish()
+  app:refresh("mapping")
+end
+
 local detail = ui.status {}
-local prompt = ui.label { style = "focus" }
-local header = ui.row { height = 1, gap = 1, tabs, search }
+local grid_body = ui.column{ grid, detail }
+local compact_body = ui.column{ port_field, detail }
 local app = ui.app {
-  bracketed_paste = true,
-  body = ui.column { header, rule, grid, detail, prompt, port_field },
-  shortcuts = ui.edit_shortcuts(shortcuts),
-  focus = grid,
-  fit_message = ui.fit_head,
+  body = grid_body,
+  icons = icons, keys = keys, focus = grid,
+  selection_value = function()
+    if grid.cell_editor then return grid.cell_editor.field.value end
+    local row = grid:current()
+    if row and not form then return row.address ~= "—" and row.address or row.mapping and row.mapping.listen end
+  end,
+  search = function() if not form or not form.remove then return grid end end,
+  shortcuts = ui.edit_shortcuts(shortcuts), on_refresh = refresh, fit_message = ui.fit_head,
 }
 
 function app:on_tick(now)
   local changed = false
-  if now - scanned >= 2 then
-    refresh()
+  if not form and now - scanned >= 2 then
+    self:refresh("auto")
     changed = true
   end
   if message and now >= message[3] then
@@ -369,87 +415,58 @@ end
 
 function app:before_frame(w, h)
   local row = grid:current()
-  local info = problems[active] and { problems[active], "warning" }
-    or message
-    or pending and { "Mapping " .. pending.target .. "…", "accent" }
-  local mapping = form and form.kind == "map"
-  self.keys = (filtering or form) and not self.help_top and edit_keys or browse_keys
-  self.counter = not form and grid:counter() or nil
+  -- The mapped column needs 18 cells alongside protocol and address. Keep
+  -- the same edit field and caret when a resize takes that column off screen.
+  local compact = form and not form.remove and w < 18
+  self.body, self.focus = compact and compact_body or grid_body, compact and port_field or grid
+  port_field.prefix = compact and w >= 10 and "Port " or ""
+  protocol.width, protocol.title = w < 32 and 3 or 8, w < 32 and "Net" or "Protocol"
+  mapped.width, mapped.title = w < 36 and 6 or 12, w < 36 and "Mapped" or "Mapped port"
+  address.width = w >= 42 and math.min(42, math.floor(w / 3), w - 32) or nil
+  grid.empty = problem and "View unavailable" or "No listening ports"
+  self.counter = grid:counter()
   self.message = nil
-  grid.empty = problems[active] and "View unavailable"
-    or active == 1 and "No listening ports"
-    or "No mappings in this session"
-
-  search.hidden = not filtering or w < 8
-  self.focus = mapping and port_field or (not form and not search.hidden) and search or grid
-  listener_columns[1].width = w < 24 and 3 or 8
-  listener_columns[1].title = w < 24 and "Net" or "Protocol"
-  search.width = math.min(26, math.max(4, math.floor(w / 3)))
-  local available = w - (search.hidden and 0 or search.width + 1)
-  tabs.items = available < ui.width(names[1]) + ui.width(names[2]) + 3 and { "Listen", "Map" } or names
   if form then
-    self.hints = { mapping and map_hint or { "↵", "Close mapping", "danger" }, cancel_hint, ui.close_hint }
-    self.message = form.error
-    detail.left = mapping and { { ui.fit_tail("127.0.0.1 on this host → " .. form.row.target, w), "muted" } }
-      or nil
-    if not mapping then prompt.text = "Close " .. form.row.listen .. " → " .. form.row.connect .. "?" end
+    self.hints = { form.remove and { "↵", "Unmap", "danger" } or { "↵", "Save", "success" },
+      { "Esc", "Cancel", "special" } }
+    local text = form.remove and "Close " .. row.mapping.listen .. " → " .. row.mapping.connect .. "?"
+      or "Local port → " .. row.target .. "  ·  0 for automatic"
+    detail.left = { { compact and ui.fit_tail(row.target, w) or text, form.remove and "warning" or "muted" } }
+    self.message = form.error or (form.remove and h < 6 and text or nil)
   else
-    self.hints = {
-      ui.keys_hint,
-      ui.move_hint,
-      active == 1 and map_hint or unmap_hint,
-      switch_hint,
-      filtering and clear_hint or filter_hint,
-      ui.close_hint,
-    }
+    local info = message or problem and { problem, "warning" }
+      or pending and { "Mapping " .. pending.target .. "…", "accent" }
+    self.hints = { ui.keys_hint, ui.move_hint }
+    if row and row.protocol ~= "UDP" then
+      local editable = can_edit(row)
+      if editable then self.hints[#self.hints + 1] = { "↵", row.mapping and "Edit" or "Map", "success" } end
+      if row.mapping then
+        self.hints[#self.hints + 1] = { grid.query == "" and "⌫" or "⌃D", "Unmap", "warning" }
+      end
+    end
+    self.hints[#self.hints + 1] = ui.close_hint
     detail.left = info and { info } or row and { { row.detail, "muted" } } or nil
     if info and h < 7 then self.message = info[1] end
   end
 end
 
 function app:on_layout(_, height)
-  header.hidden = height < 2
-  rule.hidden = height < 5 or (form and height < 6)
-  detail.hidden = height < 4 or not detail.left
-  prompt.hidden = not form or form.kind ~= "unmap"
-  port_field.hidden = not form or form.kind ~= "map"
+  detail.hidden = height < (self.body == compact_body and 2 or 3) or not detail.left
 end
 
-function app:on_key(key, value, col)
-  if not key or key == "idle" or key == "quit" then return false end
+function app:on_key(key)
+  if not key or key == "idle" or key == "close" then return false end
   if form then
-    if key == "cancel" then
-      form = nil
-    elseif key == "open" then
-      submit()
-      if scanned == 0 then refresh() end
-    elseif form.kind == "map" then
-      if key == "click" then return false end
-      if port_field:handle(key, value, col) then form.error = nil end
-    end
+    if key == "cancel" or key == "quit" then finish()
+    elseif key == "open" then submit(self)
+    elseif not form.remove then return key == "refresh" or key == "tab" or key == "backtab" end
     return true
   end
-  if key == "tab" or key == "backtab" then
-    switch(3 - active)
-  elseif key == "refresh" then
-    message = nil
-    refresh()
-  elseif key == "open" then
-    start_form()
-  elseif filtering and key == "clear" then
-    clear_filter()
-  elseif filtering and key ~= "click" and key ~= "wheel_up" and key ~= "wheel_down" then
-    if key == "up" or key == "down" or key == "page_up" or key == "page_down" then
-      return grid:handle(key, value, col)
-    end
-    return search:handle(key, value, col)
-  elseif key == "text" and value == "/" then
-    filtering = true
-  elseif key == "text" and ((value == "m" and active == 1) or (value == "u" and active == 2)) then
-    start_form()
-  else
-    return false
-  end
+  if key == "open" then start_form(false)
+  elseif key == "backspace" or key == "delete" or key == "unmap" then
+    start_form(true)
+    if key == "backspace" and form then submit(self) end
+  else return false end
   return true
 end
 

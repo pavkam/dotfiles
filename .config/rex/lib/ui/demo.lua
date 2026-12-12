@@ -23,15 +23,8 @@ local grid = ui.table {
     { title = "Stage", key = "stage", min = 8, style = "special" },
   },
 }
-local field = ui.field {
-  prefix = "⌕ ",
-  placeholder = "Filter jobs",
-  on_change = function(_, value) grid:filter(value) end,
-  on_submit = function() app.focus = grid end,
-}
 local function reset()
   app:confirm("Clear the filter and restore the original job order?", function()
-    field:set("")
     grid.sorted = nil
     grid:filter("")
     grid:select(1)
@@ -39,34 +32,38 @@ local function reset()
     app.focus = grid
   end)
 end
-local function recolor(_, enabled)
-  ui.set_theme(enabled and {
-    accent = "#55cfea",
-    focus = { fg = "#b4eaff", bold = true },
-    active = { fg = 117, bold = true, underline = true },
-    selection = { bg = "#22455c" },
-    selected = { fg = "#ffffff", bold = true },
-    button = { bg = 117, fg = 16, bold = true },
-    success = "#77dc9d",
-    special = "#d9a6ff",
-    warning = "#ffc26e",
-  } or nil)
-end
 local controls = ui.column {
-  ui.row { height = 1, gap = 1, field, ui.button { width = 10, label = "Reset", on_press = reset } },
-  ui.rule(),
   grid,
-  ui.row { height = 1, gap = 1, ui.checkbox { width = 14, label = "Truecolor", on_change = recolor }, ui.progress {
-    value = 0.4,
-  } },
+  ui.row {
+    height = 1, gap = 1,
+    ui.button { width = 10, label = "Reset", on_press = reset },
+    ui.checkbox {
+      width = 16, label = "Bold rows",
+      on_change = function(_, enabled) grid.row_bold = enabled end,
+    },
+    ui.progress { value = 0.4 },
+  },
 }
+local slots = {}
+for name, index in pairs(ui.palette) do slots[index] = name end
+local function swatches(label, first)
+  local spans = { { label, "title" } }
+  for i = first, first + 7 do
+    spans[#spans + 1] = { "██ ", slots[i] }
+  end
+  return ui.status { left = spans }
+end
 local themes = ui.list {
   items = {
     { icon = "●", label = "Accent", icon_style = "accent", detail = "Navigation" },
+    { icon = "◎", label = "Focus", icon_style = "focus", detail = "Active control" },
+    { icon = "◆", label = "Info", icon_style = "info", detail = "Details" },
     { icon = "✓", label = "Success", icon_style = "success", detail = "Completed" },
     { icon = "▲", label = "Warning", icon_style = "warning", detail = "Attention" },
     { icon = "×", label = "Danger", icon_style = "danger", detail = "Failure" },
-    { icon = "◆", label = "Special", icon_style = "special", detail = "Shortcuts" },
+    { icon = "✦", label = "Special", icon_style = "special", detail = "Shortcuts" },
+    { icon = "●", label = "Bright", icon_style = "bright", detail = "Emphasis" },
+    { icon = "○", label = "Muted", icon_style = "muted", detail = "Secondary text" },
   },
   on_open = function(_, item) notice = item.label .. " · " .. item.detail end,
 }
@@ -75,6 +72,7 @@ local description = ui.text_view {
   style = "muted",
   focus_style = "accent",
   text = function()
+    if not themes:current() then return "" end
     local name = themes:current().icon_style
     return "Use the "
       .. name
@@ -83,10 +81,14 @@ local description = ui.text_view {
       .. '" }'
   end,
 }
-local palette = ui.column { themes, ui.rule(), description }
+local palette = ui.column {
+  swatches("  Normal  ", 0),
+  swatches("  Bright  ", 8),
+  ui.rule(), themes, ui.rule(), description,
+}
 local files, err = ui.file_view { on_open = function(_, entry) notice = entry.path end }
 local pages = { controls, palette, files or ui.label { text = err, style = "danger" } }
-local tabs = ui.selector {
+local tabs = ui.tabs {
   items = { "Jobs", "Colors", "Files" },
   on_change = function(_, item, index)
     for i, page in ipairs(pages) do
@@ -98,11 +100,11 @@ local tabs = ui.selector {
 pages[2].hidden, pages[3].hidden = true, true
 local views = { grid, themes, files }
 app = ui.app {
-  bracketed_paste = true,
+  search = function() return views[tabs.index] end,
+  on_refresh = function() if files then files:refresh() end end,
   body = ui.column {
     ui.status { left = { { "REX  ", "focus" }, { "Component gallery", "title" } }, right = { { "Lua", "special" } } },
     tabs,
-    ui.rule(),
     controls,
     palette,
     pages[3],
@@ -130,11 +132,8 @@ app = ui.app {
     { section = "Views" },
     { "↑ ↓", "Select a row or scroll the text" },
     { "Enter", "Inspect a job, choose a color or expand a folder" },
-    { "Type", "Filter jobs or files" },
-    { "Ctrl+U", "Clear the filter" },
+    { "Ctrl+R", "Refresh files and preview the footer animation" },
     { "Click a heading", "Sort by that column or reverse its order" },
-    { "s", "Sort by the next column" },
-    { "S", "Reverse the sort order" },
     { "F1", "Show or hide shortcuts" },
   },
 }

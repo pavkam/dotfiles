@@ -136,11 +136,29 @@ end
 -- The extra cell at a selected hard line break makes blank lines visible.
 local function draw_text(self, parts, start, stop, newline)
   local first, last = self:selection()
-  local function span(a, b, style)
+  local function emit(a, b, style)
     if a < b then
       local text = self.value:sub(a + 1, b)
       parts[#parts + 1] = { self.single_line and text or visible(text, self.room), style }
     end
+  end
+  local function span(a, b, style)
+    local runs = self.style_runs
+    if not runs or style or a >= b then return emit(a, b, style) end
+    -- Locate only the spans on this display row, even far into a large patch.
+    local low, high = 1, #runs
+    while low <= high do
+      local mid = math.floor((low + high) / 2)
+      if runs[mid].stop <= a then low = mid + 1 else high = mid - 1 end
+    end
+    for i = low, #runs do
+      local run = runs[i]
+      if run.start >= b then break end
+      emit(a, run.start)
+      emit(math.max(a, run.start), math.min(b, run.stop), run.style)
+      a = math.min(b, run.stop)
+    end
+    emit(a, b)
   end
   if first and last > start and first < stop then
     span(start, first)
@@ -154,7 +172,7 @@ local function draw_text(self, parts, start, stop, newline)
   end
 end
 
-local function draw_field(self, w, _, focus)
+local function draw_field(self, w, _, focus, align)
   local prefix = ui.fit_head(ui.text(self.prefix), math.max(0, w - 1))
   self.prefix_cells = ui.width(prefix)
   local parts = { { prefix, focus and "focus" or "muted" } }
@@ -182,7 +200,13 @@ local function draw_field(self, w, _, focus)
   self.view_start, self.view_width = start, w
   draw_text(self, parts, start, #self.value)
   if self.value == "" then parts[#parts + 1] = { self.placeholder, "muted" } end
-  local line = ui.line(w, parts, { style = self.disabled and "muted" or self.style or "text" })
+  -- Mouse hit testing and the caret share the rendered text's left padding.
+  if align == "center" or align == "right" then
+    local pad = ui.align_offset(align, w - ui.measure(parts))
+    self.prefix_cells = self.prefix_cells + pad
+    if caret then caret = caret + pad end
+  end
+  local line = ui.line(w, parts, { align = align, style = self.disabled and "muted" or self.style or "text" })
   return { line }, caret and 1, caret
 end
 
@@ -220,14 +244,23 @@ function editor:draw(w, h, focus)
     end
   end
   self.page = h - #lines
-  self.top = pinned + ui.viewport(self.top - pinned, current - pinned, #self.rows - pinned, self.page)
+  self.top = pinned + ui.viewport(self.top - pinned, current - pinned, #self.rows - pinned, self.page, not self.free_scroll)
   for i = self.top, math.min(#self.rows, self.top + self.page - 1) do draw_row(i) end
   return lines, cursor_row, cursor_col
 end
 
 -- Only write to the clipboard on explicit copy/cut. Send the text on stdin.
-function ui.copy_text(text)
-  local result, err = rex.exec({ "sh", "-c", [[
+function ui.copy_text(text, host)
+  host = host or rex
+  if ui.remote then
+    -- Rex forwards terminal clipboard writes to the attached client.
+    local encoded, err = host.exec({ "base64" }, { stdin = text, timeout = 3 })
+    if not encoded or not encoded.ok then return false, err or "Cannot encode clipboard text" end
+    io.write("\27]52;c;" .. encoded.stdout:gsub("%s", "") .. "\7")
+    io.flush()
+    return true
+  end
+  local result, err = host.exec({ "sh", "-c", [[
     if command -v pbcopy >/dev/null; then exec pbcopy
     elif [ -n "$WAYLAND_DISPLAY" ] && command -v wl-copy >/dev/null; then exec wl-copy
     elif command -v xclip >/dev/null; then exec xclip -selection clipboard
@@ -382,4 +415,65 @@ function ui.editor(opts)
   local widget = ui.widget(opts or {}, editor)
   widget:set(widget.value, widget.cursor)
   return widget
+end
+
+-- A read-only document of paragraphs, each a string or a list of styled spans.
+-- Selection offsets refer to the underlying text across styling and soft wraps.
+local rich = setmetatable({}, { __index = editor })
+function rich:set_content(paragraphs)
+  local chunks, runs, pos = {}, {}, 0
+  for i, paragraph in ipairs(paragraphs) do
+    if i > 1 then chunks[#chunks + 1], pos = "\n", pos + 1 end
+    for _, span in ipairs(type(paragraph) == "string" and { paragraph } or paragraph) do
+      local text, style = span, nil
+      if type(span) == "table" then text, style = span[1], span[2] end
+      chunks[#chunks + 1] = text
+      if style and #text > 0 then
+        runs[#runs + 1] = { start = pos, stop = pos + #text, style = style }
+      end
+      pos = pos + #text
+    end
+  end
+  local text = table.concat(chunks)
+  if self.value ~= text then
+    self:set(text)
+    self.free_scroll, self.show_caret = false, false
+  end
+  self.style_runs = runs
+end
+
+function rich:draw(w, h, focus)
+  return editor.draw(self, w, h, focus and self.show_caret)
+end
+
+function rich:counter(w)
+  self:prepare(w or self.width or 80)
+  return self.top .. "/" .. #self.rows
+end
+
+local scroll = { wheel_up = true, wheel_down = true, page_up = true, page_down = true }
+local mutations = { cut = true, text = true, insert = true, open = true, tab = true,
+  clear = true, backspace = true, delete = true, undo = true }
+function rich:handle(key, data, x)
+  if not key or key == "idle" or self.disabled or mutations[key] then return false end
+  self:prepare(self.width or 80)
+  if scroll[key] then
+    self.top = ui.viewport(ui.navigate(self.top, #self.rows, key, self.page), 1, #self.rows, self.page, false)
+    self.free_scroll = true
+    return true
+  end
+  if self.free_scroll and not self:selection() and key ~= "copy" then
+    local row = locate(self)
+    if row < self.top or row >= self.top + self.page then self.cursor = self.rows[self.top].start end
+  end
+  local handled, err = editor.handle(self, key, data, x)
+  if handled and key ~= "copy" then self.free_scroll, self.show_caret = false, true end
+  return handled, err
+end
+
+function ui.rich_text(opts)
+  local view = ui.widget(opts or {}, rich)
+  view.page = 1
+  view:set_content(view.paragraphs or {})
+  return view
 end
