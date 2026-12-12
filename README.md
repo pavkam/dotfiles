@@ -1,51 +1,28 @@
 # Dotfiles
 
-## For agents
+Hi! This is my terminal setup for macOS and Linux: the shell, the editor settings, the command-line tools, and a growing pile of sidebars for Rex, where I work alongside coding agents. One script installs the lot on a fresh machine.
 
-If you are an agent working in this repository, read and follow the root [AGENTS.md](AGENTS.md) before making changes.
+[![Rex with a list of agent sessions on the left, a coding agent at work in the middle, and the Agent Tasks board on the right showing a project split into lanes and tasks](docs/images/agent-tasks.png)](docs/images/agent-tasks.png)
 
-## Setup
+*Several agents sharing one project. The [Agent Tasks](#agent-tasks) board on the right shows who is working on what, what's waiting, and what's blocked. Click for full size.*
 
-These dotfiles set up Zsh with Oh My Zsh, Powerlevel10k, and `fzf`. They use stock Vim and default tmux, and provide settings for VS Code, Git, Docker, and terminal utilities such as `bat`, `htop`, and Midnight Commander.
+## What's inside
 
-The installer also sets up development tools including Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf, and [terminal-browser](https://terminal-browser.sh/). [Shared Rex configuration](.config/rex/dotfiles.lua)
+- **Shell:** Zsh with Oh My Zsh, Powerlevel10k and `fzf`, plus an optional [start menu](#start-menu) that gets you into a repository quickly.
+- **Rex:** [shared keybindings](.config/rex/dotfiles.lua), sidebars for [files and Git, processes, ports and notes](#rex-sidebars), a [task board for agents](#agent-tasks) and a [browser](#browser).
+- **Editors:** a small, plugin-free [Neovim](#neovim) setup, stock Vim, and VS Code settings.
+- **Tools:** Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf and [terminal-browser](https://terminal-browser.sh/).
+- **Everyday settings:** Git, Docker, `bat`, `htop` and Midnight Commander. tmux stays at its defaults.
 
-In Rex, press **Ctrl+Space** and then **F** for Files, **P** for Processes, or **O** for Ports. Use **F1** in any sidebar to see its shortcuts. **Ctrl+R** refreshes Files, Processes, Ports, Notes and the browser picker. A short sweep at the left of the footer divider shows refresh activity. Processes uses `ps`. Ports uses `lsof` or Linux's `ss` to list listeners.
-
-Click a row to select it. **Double-click** runs its **Enter** action, including on a second line or preview. The browser picker opens an address on a single click.
-
-Type to filter **Ports**, **Files and Git**, **Notes**, **Processes**, the current **Tasks** page or **F1** help. The query appears at the top right. **↑/↓** move through matches, **←/→** edit the query and **Enter** opens the selection. **Esc** or **Ctrl+U** clears the filter. Press **Esc** again to dismiss help or close the focused pane. Closing a detail pane returns focus to its parent.
-
-In Ports, select a TCP listener and press **Enter** to edit its **Mapped port** cell. In a pane too narrow for that column, the port field moves above the target address and keeps the value you typed. Enter a port number and press **Enter** to save, or **Esc** to cancel. Use **0** for an automatic port. With an empty filter, **Backspace** removes the selected mapping immediately. **Delete** asks for confirmation. When filtering, **Backspace** edits the query and **Ctrl+D** prompts to remove the mapping. Each forward has its own row, including mappings whose listener has stopped. Click a column heading to sort, or use **Ctrl+T** for the next column and **Ctrl+B** to reverse its order.
-
-Processes follows the foreground process and its children. Each entry takes two lines. The first shows the process and CPU usage. The second puts the command with its full executable path beside the working directory and resident memory. The chart shows up to 24 recent CPU samples. Full height represents 100% CPU, and the numeric reading can go higher. The selected process shows its local start time and elapsed time when space permits.
-
-Click either line to select the process. Click a disclosure arrow or use **←/→** to fold and expand the tree. **Enter** opens live details in a focused Rex pane below the tree, including the wrapped command, working directory, CPU time, memory, owner, terminal, parent and children. **Space** also works with an empty filter. Scroll with **↑/↓** or **PgUp/PgDn**. **Ctrl+R** refreshes immediately and **Esc** closes the details pane. In either pane, **Ctrl+X** requests TERM and **Ctrl+K** requests KILL for the selected child process. Press **y** to confirm or **n** to cancel. Processes uses `lsof` for executable paths and working directories and can fall back to `/proc` on Linux. It masks common sensitive command options, but other arguments may still be visible when sharing your screen.
-
-In a Git working tree, Files adds **Git Log**, **Worktrees** and **Branches** across the top. Click a tab or press **Tab** or **Shift+Tab**. **Ctrl+Enter** makes a selected directory the Files root. **Ctrl+G** returns to the source terminal’s directory. Outside a working tree, Files shows just the file browser.
-
-- **Files** marks changed entries and their parent folders.
-- **Git Log** shows a commit graph. **Enter** opens the commit in a pane below. **Overview** separates the message from the changed files and their line counts. Click **Diff** or press **Tab** to read the patch in that same pane. Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. **Ctrl+C** copies the selection, or the commit ID when nothing is highlighted. **Ctrl+V** sends the same text to the work pane. Each tab remembers its selection and scroll position. **Ctrl+L** in the graph loads 100 more commits.
-- **Worktrees** shows the folder, branch and commit on one line. A check marks the checkout open in Files. Worktrees at that checkout’s commit show **HEAD**. Others show a short commit ID. **Enter** opens a pane with the selected worktree as its working directory. Its tabs are **Files**, **Git Log**, and **Branches**. **Ctrl+L** opens its Rex Git Log starting at the selected commit.
-- **Branches** groups local and remote branches by name. Use **←/→** to fold or expand groups. **Enter** on a branch opens its history in a Rex Git Log pane below.
-
-Each new pane takes focus. **Esc** closes it and returns to the parent’s selection. If a filter is active, the first **Esc** clears it. Git views are read-only. Type to filter the loaded entries, **Ctrl+U** to clear, **Ctrl+Y** to copy a commit ID, path or branch name, and **Ctrl+R** to refresh.
-
-Across Files, Notes, Processes, Ports, Agent Tasks and the browser address picker, **Ctrl+C** copies the highlighted text or selected item. Files copies a full path, a branch name or a full commit SHA. Other views copy the note body, PID, listening address, task reference or URL. **Ctrl+V** copies the same value and pastes it into the terminal that opened the viewer, then focuses it for editing. You press **Enter** yourself. Nested panes remember the original terminal. If several destinations fit, type a pane label, program name or block ID in the picker and press **Enter**. The footer labels this shortcut **⌃V To pane**.
-
-On macOS, press **Alt+Space** and search for **Add Note**. Choose **Add Note…** to type the body, **Add Note from Clipboard** to use copied text, or **Add Note from Selection** to use selected terminal text. **Ctrl+Space** then **Enter** captures only the selection. All three commands ask for a title. Press **Enter** to keep **Unnamed**, type a title of your own, or press **Esc** to cancel. **Ctrl+Space** then **N** toggles Notes. Notes needs `python3` and stores notes on each machine.
-
-Notes shows up to two lines of body text under each title. A calendar marks the creation date and a pencil marks the last edit. The list shows the latest date when space is tight or both events happened on the same day. Open a note to see local dates and times. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
-
-Press **Enter** or double-click a title or preview to open the editor in a pane below Notes. The list keeps its filter and selection and updates when you save. The first line is the title. Press **↓** or click below the divider to edit the body. **↑** from the first body row returns to the title. **Enter** adds a line in the body. **Ctrl+S** saves in place, **Esc** saves and closes the editor pane, and **Ctrl+Z** undoes the last edit. With no selection, press **Ctrl+X** twice to discard edits and reload the saved note in place.
-
-In Notes, **Ctrl+C** copies the body from the list or editor, including unsaved edits. If you highlight text, it copies only that selection. An empty body leaves the clipboard unchanged. **Ctrl+P** is also available as an alias for **Ctrl+V**.
-
-In Notes, the browser address field and Ports, drag with the mouse or use **Shift+arrows** to select text. **Ctrl+A** selects the active field. **Ctrl+C** copies and **Ctrl+X** cuts. Type or paste to replace the selection. **Backspace** and **Delete** remove it. **Ctrl+Z** restores the last edit and its selection.
+There's also a cat. You can [turn it off](#start-menu), but why would you?
 
 ## Install
 
-The installer supports macOS with Homebrew, Arch-based Linux with Pacman, and Debian-based Linux with APT. Have `git` and `sudo` available before starting.
+You'll need `git` and `sudo`, and one of:
+
+- macOS with Homebrew
+- Arch-based Linux with Pacman
+- Debian-based Linux with APT
 
 ```sh
 git clone git@github.com:pavkam/dotfiles.git ~/.dotfiles
@@ -53,13 +30,27 @@ cd ~/.dotfiles
 ./install.sh
 ```
 
-Review the installer before running it. It installs missing packages and links the shared configuration. Existing files replaced by symlinks go into `~/.dotfiles.backup`, and the installer writes its log to `~/.dotfiles.log`. [Installer](install.sh)
+Have a look through [install.sh](install.sh) before you run it. It installs missing packages and links the shared configuration into your home folder. Any file it replaces with a link is moved to `~/.dotfiles.backup` first, and the log goes to `~/.dotfiles.log`.
 
-Run `./install.sh --preview` to see the seven stages with sample activity. This leaves your files and last install log alone. During installation, each completed stage shows its elapsed time. Warnings stay in the terminal and the log. Set `DOTFILES_CAT=0` to hide the cat or `NO_COLOR=1` for plain output.
+Just curious? `./install.sh --preview` plays through the seven stages with sample activity and leaves your files and last install log alone. During a real install, each stage shows how long it took, and warnings stay in both the terminal and the log. Set `NO_COLOR=1` for plain output or `DOTFILES_CAT=0` to hide the cat.
 
-The Linux upstream binaries used by the installer target x86-64 and ARM64. Leaf also requires glibc 2.35 or later on Linux.
+On Linux, the upstream binaries target x86-64 and ARM64, and Leaf needs glibc 2.35 or later.
 
-If Rex reports `module sidebars not found`, update the checkout and repair the Rex links on the machine running the Rex server.
+### Staying up to date
+
+New shells check for updates in the background, at most once a day. If there's something new, the next shell asks whether to install it:
+
+- `y` pulls the changes and reruns the installer.
+- `n` or Enter snoozes the question for two days.
+- Esc, or letting the 10-second countdown run out, asks again in the next shell.
+
+Run `dotfiles-update` to update whenever you like, or `dotfiles-update-preview` to try the prompt without changing anything.
+
+To turn the check off, set `DOTFILES_UPDATE_CHECK=0` in `~/.zshenv.local`. `DOTFILES_UPDATE_INTERVAL` and `DOTFILES_UPDATE_SNOOZE` change the timings, in seconds. The [update check](shell/update-check.zsh) only looks at `main` with an upstream, and keeps its state in `~/.local/state/dotfiles`.
+
+### If something looks off
+
+If Rex says `module sidebars not found`, update the checkout and repair the links on the machine running the Rex server:
 
 ```sh
 git -C ~/.dotfiles pull --ff-only &&
@@ -68,34 +59,174 @@ git -C ~/.dotfiles pull --ff-only &&
   rex config reload
 ```
 
-To refresh shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. This links [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and retires this checkout's obsolete `low-disk-space` links without reinstalling packages. Restart an agent session if it still lists the old name.
+If an agent can't see the shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. It links skills such as [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and retires this checkout's old `low-disk-space` links without reinstalling packages. Restart the agent session if it still lists the old name.
 
-## Agent Tasks in Rex
+## Rex sidebars
 
-For [one project across multiple Rex servers](.config/rex/plugins/tasks/README.md#work-across-rex-servers), name the hosts and the work. The agent uses `task_project` to connect the hosts, set up one shared board and return a lane and handoff for each remote agent.
+Everything starts with **Ctrl+Space**. Let go, then press:
 
-Press **Ctrl+Space** then **T** to browse projects, lanes, tasks and their history. The board updates as agents claim work, resolve prerequisites and leave comments. Registered Codex peers can queue a message directly to another pane while its user is typing. [Agent workflow](.agents/skills/rex-tasks/SKILL.md) · [Task tracker API and shortcuts](.config/rex/plugins/tasks/README.md)
+| Key | Opens |
+| --- | --- |
+| **F** | Files, with Git history, worktrees and branches |
+| **P** | Processes running in the current pane |
+| **O** | Ports, and where they're forwarded |
+| **N** | Notes (macOS) |
+| **T** | [Agent Tasks](#agent-tasks) |
+| **B** | [Browser](#browser) |
+| **U** | Another URL in a new browser tab |
 
-## Terminal Browser in Rex
+If you only remember one more key, make it **F1**. It lists the shortcuts for whichever sidebar you're in.
 
-Press **Ctrl+Space** then **B** to open the address picker. Enter a URL, domain or port such as `3000`. Press the same shortcut to hide or restore the browser with its tabs intact. Each local Rex tab gets its own browser pane.
+The sidebars share the same habits:
 
-Press **Ctrl+Space** then **U** to open another URL in a new browser tab. Type to filter history, then press **↓** and **Enter** or click a result. With the address field focused, **Ctrl+C** copies what you typed. After **↓**, it copies the highlighted URL. **Ctrl+P** toggles a pin, **Ctrl+D** removes the highlighted address, and **Ctrl+X** with no selected text asks before clearing unpinned entries. Press **F1** for help. **Esc** clears the address first, then closes the picker.
+- **Type** to filter, including on Tasks pages and in the **F1** help. Your query appears at the top right. **↑/↓** move through matches, **←/→** edit the query and **Enter** opens the selection.
+- **Click** a row to select it, or **double-click** to open it. Second lines and previews count too. The browser picker opens an address on a single click.
+- **Esc** clears the filter. Press it again to close the help or the pane and go back to where you were. New panes take focus when they open. **Ctrl+U** also clears the filter.
+- **Ctrl+C** copies the highlighted text or the selected item.
+- **Ctrl+V** copies it and pastes it into the terminal you came from, then moves you there. You still press **Enter** yourself.
+- **Ctrl+R** refreshes Files, Processes, Ports, Notes and the browser picker. A short sweep at the left of the footer divider shows it working.
 
-The [browser plugin](.config/rex/plugins/browser/init.lua) uses Python 3 and Terminal Browser. It keeps pins and the 50 most recent distinct addresses opened through the picker or `rex do browser_url url=example.org` in `${XDG_STATE_HOME:-~/.local/state}/rex/browser.sqlite3`. History is shared across local Rex tabs. It retains paths, strips queries and fragments, and rejects embedded credentials. Browsing within a page does not add entries to the picker.
+The details for each one are tucked away below.
 
-Ask an agent to “Use rex-browser to open localhost:3000 and check the sign-in form.” The shared [rex-browser skill](.agents/skills/rex-browser/SKILL.md) covers pane placement and targeting. Terminal Browser supplies its own `terminal-browser` skill for driving a page. Run `terminal-browser setup` to refresh it after adding an agent, then start a fresh agent session.
+<details>
+<summary><strong>Files and Git</strong></summary>
 
-From a Rex shell, open your app alongside the current pane and list its browser key and tab ID.
+In a Git working tree, Files adds **Git Log**, **Worktrees** and **Branches** across the top. Click a tab, or use **Tab** and **Shift+Tab**. Elsewhere you just get the file browser. The Git views are read-only.
+
+**Ctrl+Enter** makes the selected directory the root. **Ctrl+G** goes back to the source terminal's directory. **Ctrl+Y** copies a commit ID, path or branch name.
+
+- **Files** marks changed entries and their parent folders.
+- **Git Log** shows a commit graph.
+  - **Enter** opens a commit in a pane below. **Overview** has the message, changed files and line counts. Click **Diff** or press **Tab** for the patch.
+  - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. With nothing highlighted, **Ctrl+C** copies the commit ID. Each tab remembers its selection and scroll position.
+  - **Ctrl+L** in the graph loads 100 more commits.
+- **Worktrees** shows each folder, branch and commit on one line.
+  - A check marks the checkout open in Files. Worktrees at the same commit show **HEAD**. Others show a short commit ID.
+  - **Enter** opens the worktree in a pane with its own **Files**, **Git Log** and **Branches** tabs. **Ctrl+L** opens its Git Log at the selected commit.
+- **Branches** groups local and remote branches by name. **←/→** fold and expand groups. **Enter** opens a branch's history in a pane below.
+
+</details>
+
+<details>
+<summary><strong>Processes</strong></summary>
+
+This follows the foreground process and its children. Each one takes two lines: the process and its CPU usage, then the full command, working directory and resident memory. The selected process also shows when it started and how long it has been running, if there's room.
+
+The chart holds up to 24 recent CPU samples. Full height is 100%, though the number beside it can go higher.
+
+- **←/→** or a click on the arrow folds and expands the tree.
+- **Enter**, or **Space** with an empty filter, opens live details below: the wrapped command, working directory, CPU time, memory, owner, terminal, parent and children. Scroll with **↑/↓** or **PgUp/PgDn**.
+- **Ctrl+X** asks the selected child process to stop (TERM). **Ctrl+K** forces it (KILL). Both work in the tree and the details pane, and wait for **y** to confirm or **n** to cancel.
+
+It uses `ps`, plus `lsof` for executable paths and working directories, and can fall back to `/proc` on Linux. Common sensitive options are masked, but other arguments may still be visible, so take care when sharing your screen.
+
+</details>
+
+<details>
+<summary><strong>Ports</strong></summary>
+
+Select a TCP listener and press **Enter** to edit its **Mapped port**. Type a port number, or **0** for an automatic one, then **Enter** to save or **Esc** to cancel. In a narrow pane, the port field moves above the target address and keeps what you typed.
+
+To remove a mapping:
+
+- **Backspace** removes it immediately when the filter is empty. While you're filtering, it edits the query.
+- **Delete** asks first.
+- **Ctrl+D** asks first, and works while you're filtering.
+
+Each forward has its own row, even when its listener has stopped. Click a column heading to sort, or use **Ctrl+T** for the next column and **Ctrl+B** to reverse the order. Listeners come from `lsof`, or `ss` on Linux.
+
+</details>
+
+<details>
+<summary><strong>Notes</strong></summary>
+
+Notes is for macOS and needs `python3`. Notes stay on the machine where you wrote them.
+
+To add one, press **Alt+Space** and search for **Add Note**:
+
+- **Add Note…** lets you type the body.
+- **Add Note from Clipboard** uses copied text.
+- **Add Note from Selection** uses the selected terminal text. **Ctrl+Space** then **Enter** does the same.
+
+Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel.
+
+The list shows up to two lines of each note. A calendar marks when it was created and a pencil when it was last edited. If space is tight or both happened on the same day, you see the latest date. Open the note for local dates and times. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
+
+**Enter** or a double-click opens the editor below the list, which keeps its filter and selection and updates when you save. The first line is the title.
+
+- **↓**, or a click below the divider, moves from the title to the body. **↑** from the first body row goes back. **Enter** adds a line in the body.
+- **Ctrl+S** saves. **Esc** saves and closes.
+- **Ctrl+Z** undoes the last edit.
+- **Ctrl+X** twice, with nothing selected, discards your edits and reloads the saved note.
+- **Ctrl+C** copies the selection, or the whole body if nothing is highlighted, including unsaved edits. An empty body leaves the clipboard alone.
+- **Ctrl+P** does the same as **Ctrl+V**.
+
+</details>
+
+<details>
+<summary><strong>Copying, pasting and editing text</strong></summary>
+
+With nothing highlighted, **Ctrl+C** copies whatever makes sense for the selected row:
+
+| Sidebar | Copies |
+| --- | --- |
+| Files and Git | Full path, branch name or full commit SHA |
+| Notes | Note body |
+| Processes | PID |
+| Ports | Listening address |
+| Agent Tasks | Task reference |
+| Browser picker | URL |
+
+**Ctrl+V**, shown as **⌃V To pane** in the footer, sends the same value to the terminal that opened the sidebar, even from nested panes. If several terminals fit, type a pane label, program name or block ID in the picker and press **Enter**.
+
+In Notes, Ports and the browser address field, drag or use **Shift+arrows** to select text. **Ctrl+A** selects the field, **Ctrl+C** copies and **Ctrl+X** cuts. Type or paste to replace the selection, or remove it with **Backspace** or **Delete**. **Ctrl+Z** restores the last edit and its selection.
+
+</details>
+
+## Agent Tasks
+
+Running one agent is easy. With several, you need to know who's doing what. Press **Ctrl+Space** then **T** for a shared board of projects, lanes and tasks. It updates as agents claim work, clear prerequisites and leave comments, and keeps the history.
+
+Agents on different machines can share a board too. Name the [Rex hosts and the work](.config/rex/plugins/tasks/README.md#work-across-rex-servers), and your agent uses `task_project` to connect them, set up the project and return a lane and handoff for each remote agent. Registered Codex agents can also message each other directly, without disturbing whatever you're typing in that pane.
+
+Read more in the [agent workflow](.agents/skills/rex-tasks/SKILL.md) and the [board's guide and API](.config/rex/plugins/tasks/README.md).
+
+## Browser
+
+This is a real browser in a pane beside your terminal. Press **Ctrl+Space** then **B** and enter a URL, a domain or just a port, such as `3000`. The same shortcut hides it and brings it back with its tabs intact. Each local Rex tab gets its own browser pane.
+
+**Ctrl+Space** then **U** opens another URL in a new browser tab. Type to filter your history, then press **↓** and **Enter**, or click a result.
+
+You can also ask an agent: "Use rex-browser to open localhost:3000 and check the sign-in form."
+
+<details>
+<summary><strong>Picker shortcuts, history and agent setup</strong></summary>
+
+- **Ctrl+C** copies what you typed, or the highlighted URL once you've pressed **↓**.
+- **Ctrl+P** pins or unpins an address.
+- **Ctrl+D** removes the highlighted address.
+- **Ctrl+X**, with no text selected, asks before clearing everything that isn't pinned.
+- **Esc** clears the address first, then closes the picker.
+
+The [browser plugin](.config/rex/plugins/browser/init.lua) uses Python 3 and Terminal Browser. It remembers your pins and the 50 most recent addresses opened through the picker or `rex do browser_url url=example.org`, shared across local Rex tabs. Pages you reach by browsing aren't added. It keeps paths, strips queries and fragments, and rejects addresses with embedded credentials. History lives in `${XDG_STATE_HOME:-~/.local/state}/rex/browser.sqlite3`.
+
+The shared [rex-browser skill](.agents/skills/rex-browser/SKILL.md) tells agents where to put the pane and how to target it. Terminal Browser has its own `terminal-browser` skill for driving a page. After adding an agent, run `terminal-browser setup` to refresh it and start a fresh agent session.
+
+To open your app beside the current pane from a Rex shell, then list its browser key and tab ID:
 
 ```sh
 rex split -b "$REX_BLOCK" --split=right --focus=false --label media-browser -- terminal-browser open http://localhost:3000
 terminal-browser ls
 ```
 
+</details>
+
 ## Neovim
 
-Run `nvim` for the plugin-free keyboard setup. Left and Right cross line breaks. In Normal mode, Up and Down follow wrapped screen rows, and a numeric prefix moves by whole lines. Page Up and Page Down move a windowful and center the cursor.
+Run `nvim` for a plugin-free setup with familiar keys: Shift selects, Tab indents and Ctrl+S saves. Left and Right cross line breaks. In Normal mode, Up and Down follow wrapped rows, and a numeric prefix moves by whole lines. Page Up and Page Down move a windowful and center the cursor.
+
+<details>
+<summary><strong>All the keys</strong></summary>
 
 | Keys | Action |
 | --- | --- |
@@ -110,19 +241,42 @@ Run `nvim` for the plugin-free keyboard setup. Left and Right cross line breaks.
 | Ctrl+Z / Ctrl+Y in Normal mode | Undo / redo. |
 | Alt+Left / Alt+Right in Normal mode | Go back / forward in the jump list. |
 
-The installer links the [Neovim config](.config/nvim/init.lua) under `${XDG_CONFIG_HOME:-~/.config}/nvim` and backs up an existing configuration directory.
+</details>
 
-## Local configuration
+The [config](.config/nvim/init.lua) is linked under `${XDG_CONFIG_HOME:-~/.config}/nvim`. If you already have one there, the installer backs it up.
 
-| Area | Where to keep machine-specific settings |
+## Make it yours
+
+This repository holds the parts that work on any machine. Your own paths, hosts and secrets belong in local files:
+
+| For | Use |
 | --- | --- |
-| Zsh | Put environment variables and paths in `~/.zshenv.local`. Put interactive shell aliases and functions in `~/.zshrc.local`. |
-| SSH | Keep host aliases, identity settings, and credentials in your local SSH setup. The installer includes the shared defaults after your existing config. |
-| Rex | The installer adds `require("dotfiles")` to the local `init.lua`, links the shared keybindings and plugins, and generates terminfo when Rex is available. Keep host settings in `init.lua` or a private `local.lua` loaded with `require("local")`. Run `leaf rex install` on each Rex machine to add Leaf to the command palette. |
-| Agent skills | The installer links each skill in [.agents/skills](.agents/skills) into `~/.agents/skills`, `~/.claude/skills`, and, when those tools are installed, `~/.cursor/skills`, `~/.codex/skills`, `~/.gemini/skills` and `~/.config/opencode/skills`. It also links the bundled Terminal Browser skill into OpenCode if missing. Keep private or project-specific skills in those folders directly. |
-| Updates | New interactive shells check for dotfiles updates in the background, at most once a day. When there are new commits, the next shell asks at its first prompt whether to pull and rerun the installer. Press `y` to install, `n` or Enter to snooze for two days, or Esc to ask again in the next shell. The 10-second countdown defaults to asking again. Run `dotfiles-update-preview` to try the prompt with the latest local commit without changing anything. Run `dotfiles-update` to update at any time. Set `DOTFILES_UPDATE_CHECK=0` in `~/.zshenv.local` to turn the check off, or set `DOTFILES_UPDATE_INTERVAL` and `DOTFILES_UPDATE_SNOOZE` (in seconds) to change the timings. It only checks `main` with an upstream, and keeps its state in `~/.local/state/dotfiles`. [Update check](shell/update-check.zsh) |
-| Start menu | Create `~/.config/start-menu/menu.yaml` to show a launcher in new interactive shells (in Rex, new tabs only). It lists recently changed Git repositories, opened with the coding agent picked in its toggle (remembered between runs), plus your own commands. Type to fuzzy-search every repository it found. The tab closes when the agent exits (set `close_on_exit: false` to keep it). Icons need a Nerd Font. Copy [the example](shell/start-menu.example.yaml) to start. Run `start-menu` to open it by hand. Set `export DOTFILES_CAT=0` in `~/.zshenv.local` to hide the animated ASCII cat in both the launcher and update prompt. |
+| Environment variables and paths | `~/.zshenv.local` |
+| Aliases and shell functions | `~/.zshrc.local` |
+| SSH hosts, identities and credentials | Your own SSH config. The shared defaults are included after it. |
+| Rex hosts and private settings | Rex's `init.lua`, or a `local.lua` loaded with `require("local")` |
+| Private or project-specific agent skills | Your agent's own skills folder |
 
-Pyenv shims select Python versions, and Zsh activates project environments named `.venv`, `venv`, or `.virtualenv`. NVM uses the nearest `.nvmrc` or the default Node.js version. Run `nvm install` inside a project when its required version is missing.
+### Start menu
 
-On macOS, the keypad maps `8`, `4`, `2`, and `6` to Up, Left, Down, and Right. A LaunchAgent applies the mapping at login. [Key remapping](Library/LaunchAgents/com.local.KeyRemapping.plist)
+The start menu is a launcher for new shells. It lists recently changed repositories and opens them with the coding agent you pick, which it remembers for next time. Type to fuzzy-search every repository it found. You can add your own commands too.
+
+To turn it on, copy [the example](shell/start-menu.example.yaml) to `~/.config/start-menu/menu.yaml` and point it at your folders. The icons need a Nerd Font. In Rex it appears in new tabs only, and `start-menu` opens it by hand.
+
+The tab closes when the agent exits. Set `close_on_exit: false` to keep it open. To hide the animated cat here and in the update prompt, add `export DOTFILES_CAT=0` to `~/.zshenv.local`.
+
+### Rex and agent skills
+
+When Rex is available, the installer adds `require("dotfiles")` to your local `init.lua`, links the shared keybindings and plugins, and generates terminfo. Run `leaf rex install` on each Rex machine to add Leaf to the command palette.
+
+Everything in [.agents/skills](.agents/skills) is linked into `~/.agents/skills` and `~/.claude/skills`. If you have those tools installed, it's also linked into `~/.cursor/skills`, `~/.codex/skills`, `~/.gemini/skills` and `~/.config/opencode/skills`. OpenCode gets the bundled Terminal Browser skill too, if it's missing.
+
+### Python, Node.js and the keypad
+
+- **Python:** pyenv shims pick the version. Zsh activates project environments named `.venv`, `venv` or `.virtualenv`.
+- **Node.js:** NVM uses the nearest `.nvmrc`, or your default version. If a project's version is missing, run `nvm install` there.
+- **macOS keypad:** `8`, `4`, `2` and `6` act as Up, Left, Down and Right. A [LaunchAgent](Library/LaunchAgents/com.local.KeyRemapping.plist) sets this at login.
+
+## For agents
+
+If you are an agent working in this repository, read and follow the root [AGENTS.md](AGENTS.md) before making changes.
