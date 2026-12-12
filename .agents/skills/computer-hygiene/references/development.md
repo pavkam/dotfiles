@@ -4,6 +4,10 @@
 
 After the shared checks, consider idle entries in `~/.npm/_cacache`, `~/.npm/_npx`, `~/.nuget/packages`, `~/.local/share/NuGet/http-cache`, `~/.gradle/caches`, `~/go/pkg/mod`, `~/.cargo/registry` and `~/.terraform.d/plugin-cache`. Check custom cache locations and linked files. Use tool-supported cleanup when possible. A running npx service can execute directly from a hash-named cache folder. Map processes to those folders and preserve live copies.
 
+- For npx, measure each `_npx/<hash>` installation. Identify the package from its manifest and check the process command, executable, working directory and open files. Hard links can span installations. Count only blocks whose last link belongs to the removal set.
+- For NuGet, separate the HTTP download cache from the installed package tree. An older patch is a candidate when a newer patch of the same package and major/minor series is installed. Check resolved versions in `obj/project.assets.json` and `packages.lock.json`, plus explicit pins and private-feed availability. Record exact package/version directories.
+- For Go, locate the module cache via `go env GOMODCACHE`. Its `cache/download` subtree contains downloaded archives and metadata. The extracted modules and VCS checkouts have separate consumers. Yarn Berry also keeps archives and registry metadata separately.
+
 ## Installed tools
 
 For `~/.local/share/*/versions`, `~/.nvm/versions/node`, `~/.dotnet/sdk`, `~/.rubies` and Python site-packages, check command links, active executables, package dependents, project pins and rollback requirements. Older Node versions can hold the only installation of a global CLI. Check virtual environment interpreter links, including when a Homebrew Python version appears absent. Prefer uninstalling through the owning version manager. Ask before removing optional software or extensions.
@@ -24,3 +28,13 @@ Find the relevant project roots and inspect `git -C "$repo" worktree list`. For 
 - Measure inactive dependencies with `find "$project" -name node_modules -type d -prune -exec du -sk {} + | sort -rn`. Check lockfiles and reinstall cost.
 - Treat screenshots, recordings, logs, test output and shared test binaries as potential evidence or inputs to another run. Confirm the owner is done.
 - Preserve agent conversations under `~/.claude/projects`, `~/.cursor/chats` and `~/.codex/sessions`. Only consider old sessions with specific authorization. Exclude current work, agent memory and indexes. Age alone never authorizes deleting conversations.
+
+### A second pass through large test directories
+
+| Where to look | What to verify |
+| --- | --- |
+| A custom pytest base directory containing `popen-gw*/test_*<number>` | pytest-xdist can leave thousands of numbered fixture directories from a single run. Identify completed runs and check each physical fixture for recent activity, nested repos, hard links and unique test evidence. Keep an exact membership list. Recheck `*current` symlinks before removing a generated alias whose target was cleared. |
+| Type-check runs with custom `--cache-dir` paths | Look for `CACHEDIR.TAG`, Python-version subdirectories and generated mypy state. Names such as `mypy-ci` or `mypy-baseline` can hide substantial caches. A plain `mypy` directory can also be installed tooling or source. |
+| Git handoff bundles among run artifacts | Inspect advertised heads with `git bundle list-heads`. A commit object can exist locally with no durable branch or tag reaching it. Verify reachability and the intended backup or handoff before retiring a bundle. |
+
+When a deeper pass finds test trees containing already-counted bytecode or caches, subtract those bytes from the additional savings. Keep whole-folder size and incremental savings in separate columns.

@@ -23,3 +23,9 @@ Apply the shared storage checks first. Under `~/Library/Caches`, look for CocoaP
 - Treat staged OS updates, system snapshots and vendor files under `/Library/Application Support` as managed data. For example, a Logi Options+ depot may contain an installed release. Verify ownership and prefer vendor cleanup or completing the pending update.
 
 For an old-app audit use [macOS inventory](inventory.md). For development devices see [Apple development](apple-development.md).
+
+## Homebrew and bundled interpreters
+
+- Check the prefix’s `var/homebrew/tmp/.cellar` for interrupted bottle staging. Compare the staged version and receipt with the actual Cellar, `opt` and `bin` targets. Check for a current install or upgrade. When clearing confirmed archives in `~/Library/Caches/Homebrew/downloads`, inspect cache aliases pointing into that exact set.
+- A command wrapper can be a regular executable even when the app binary it launches is missing. Follow the cask’s app link and the wrapper’s final target. For Python CLIs, inspect the virtual environment interpreter and its base interpreter. A broken launcher is a repair decision with little associated disk space.
+- Bundled SDKs can retain `__pycache__` files for several Python versions. Group by the `cpython-XYZ` tag, verify a matching source file with `importlib.util.source_from_cache` and check which interpreter is in use. Keep sourceless bytecode and the actual environment.

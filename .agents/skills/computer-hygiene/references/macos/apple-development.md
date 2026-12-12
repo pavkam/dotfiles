@@ -7,6 +7,7 @@ xcrun simctl list devices
 ```
 
 - **Builds.** DerivedData contains rebuildable output and may also contain package checkouts. Check Xcode, build services, open paths, workspace identity and recent writes. Keep active builds, archives, source changes and the shared app used by test runners. A device build may use a custom path under the temporary directory.
+- **Custom output paths.** Inspect large children of the user’s `$TMPDIR` for `Build/Intermediates.noindex`, `SDKStatCaches.noindex` and `ModuleCache.noindex`. Check for `SourcePackages/checkouts` and consumers of built apps. Inspect a project’s `.build` one level down and compare paths against `git worktree list --porcelain`. A real worktree, release scripts and compiler output can all share that directory.
 - **Physical phones.** Match `xcrun devicectl list devices` against `~/Library/Developer/Xcode/iOS DeviceSupport`. Keep support for paired development devices. Keep Xcode, Command Line Tools and runtimes needed by development or tests.
 - **Simulators.** Match each directory by UDID. A shutdown device may be reserved for an imminent run. Deleting it wipes installed apps, test fixtures and settings. Obtain approval for the devices being retired. Never delete a booted device or bypass a running test.
 
