@@ -1,0 +1,65 @@
+"""Run with python3 -B tests/browser.py from the Rex directory."""
+
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/browser"))
+from history import history, normalize
+
+
+class BrowserTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "rex/browser.sqlite3"
+
+    def test_addresses(self):
+        for value, expected in [
+            ("3000", "http://localhost:3000"),
+            ("localhost:8080/login", "http://localhost:8080/login"),
+            ("127.0.0.1:9000", "http://127.0.0.1:9000"),
+            ("[::1]:80", "http://[::1]:80"),
+            ("Example.org/Path", "https://example.org/Path"),
+            ("HTTPS://localhost:8443/x?q=y#z", "https://localhost:8443/x?q=y#z"),
+            ("example.org/?u=https://other.org", "https://example.org/?u=https://other.org"),
+        ]:
+            with self.subTest(value=value):
+                self.assertEqual(normalize(value), expected)
+
+    def test_invalid(self):
+        for value in ("", "a b", "--help", "x:abc", "70000", "0", "file:///tmp/test",
+                      "https://user@example.org", "javascript:alert(1)", "https://", "a\\b"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                normalize(value)
+
+    def test_history(self):
+        addr = "https://example.org/url"
+        history(self.path, "add", addr + "?temporary=yes#fragment")
+        history(self.path, "add", "localhost:8080")
+        items = history(self.path, "add", addr + "?temporary=no")
+        self.assertEqual([item["url"] for item in items], [addr, "http://localhost:8080"])
+        self.assertNotIn(b"temporary", self.path.read_bytes())
+        self.assertNotIn(b"fragment", self.path.read_bytes())
+        history(self.path, "pin", addr)
+        history(self.path, "add", addr)
+        items = history(self.path, "add", "3000")
+        self.assertEqual(items[0], {"url": addr, "pinned": True})
+        self.assertEqual(history(self.path, "clear"), items[:1])
+        self.assertEqual(history(self.path, "remove", addr), [])
+
+    def test_bound(self):
+        history(self.path, "add", "1000")
+        history(self.path, "pin", "http://localhost:1000")
+        for port in range(1001, 1053):
+            history(self.path, "add", str(port))
+        items = history(self.path, "list")
+        self.assertEqual(len(items), 51)
+        self.assertEqual(items[1]["url"], "http://localhost:1052")
+        self.assertEqual(items[-1]["url"], "http://localhost:1003")
+        self.assertEqual(len(history(self.path, "pin", "http://localhost:1000")), 50)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,22 +1,35 @@
 local notes = {}
 
--- Native Copy replaces the pasteboard only when the terminal has a selection.
+-- Native Copy leaves the pasteboard untouched without a selection. Compare
+-- revisions so selecting the same text twice still works.
 local pasteboard = [[
-function run() {
+function run(argv) {
   ObjC.import("AppKit");
   const board = $.NSPasteboard.generalPasteboard;
+  const revision = String(board.changeCount);
+  if (argv[0] === "revision" || argv[0] === revision) {
+    return JSON.stringify({revision: revision});
+  }
   const text = ObjC.unwrap(board.stringForType($.NSPasteboardTypeString));
-  return JSON.stringify({text: text || null});
+  if (String(board.changeCount) !== revision) throw Error("Clipboard changed while reading");
+  return JSON.stringify({revision: revision, text: text || null});
 }
 ]]
 
-local function clipboard()
-  local command = { "/usr/bin/osascript", "-l", "JavaScript", "-e", pasteboard }
+local function clipboard(mode)
+  local command = { "/usr/bin/osascript", "-l", "JavaScript", "-e", pasteboard, mode }
   local result, err = rex.exec(command, { timeout = 4 })
   if not result or not result.ok then error(err or "Cannot read the Mac clipboard", 0) end
   local contents = rex.json.decode(result.stdout)
-  if not contents then error("Cannot read the Mac clipboard", 0) end
-  return contents.text
+  if not contents or not contents.revision then error("Cannot read the Mac clipboard", 0) end
+  return contents
+end
+
+local function prompt(options)
+  local text, why, detail = rex.ui.input(options)
+  if text ~= nil then return text end
+  if why == "cancelled" or why == "timeout" then return nil end
+  error(detail or "Cannot open the note input (" .. tostring(why) .. ")", 0)
 end
 
 function notes.setup(opts)
@@ -49,7 +62,12 @@ function notes.setup(opts)
       local current, blocks = source_terminal(ctx)
       local existing = pane.find(current, blocks)
       if existing then
-        if toggle then return pane.close(ctx, current, existing) end
+        -- Let the viewer save its draft before closing, just like Ctrl+Q.
+        if toggle then
+          local sent, err = rex.block.call(sidebar.terminal, "write", { block_id = existing, data = "\17" })
+          if not sent then error(err, 0) end
+          return sent
+        end
         return { block_id = existing }
       end
       return pane.open(ctx, current, {
@@ -63,18 +81,59 @@ function notes.setup(opts)
     return result
   end
 
+  local function save(ctx, source, body)
+    local title = prompt{ title = "Note Title", value = "Unnamed", confirm = "Save Note" }
+    if title == nil then return end
+    title = title:gsub("[\r\n\t]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if title == "" then title = "Unnamed" end
+    local text = title .. "\n" .. body
+    local result, err = rex.exec({ "python3", opts.store, path, "add" }, { stdin = text, timeout = 5 })
+    if not result then error(err, 0) end
+    if not result.ok then error(result.stderr, 0) end
+    local opened, open_err = pcall(ensure_pane, ctx, source, false)
+    if not opened then error("Note saved. Cannot open Notes: " .. tostring(open_err), 0) end
+    return { saved = true }
+  end
+
+  rex.action{
+    name = "add_note",
+    title = "Add Note…",
+    description = "Type a quick note in the command palette",
+    keywords = "note new input write quick capture",
+    run = function(ctx)
+      local source = source_terminal(ctx)
+      local text = prompt{ title = "Add Note", placeholder = "Type a note", confirm = "Next" }
+      if not text or not text:find("%S") then return end
+      return save(ctx, source, text)
+    end,
+  }
+
+  rex.action{
+    name = "add_note_from_clipboard",
+    title = "Add Note from Clipboard",
+    description = "Save the text currently on the Mac clipboard",
+    keywords = "note paste clipboard capture",
+    run = function(ctx)
+      local source = source_terminal(ctx)
+      local text = clipboard("read").text
+      if not text or not text:find("%S") then error("Copy some text to the clipboard first", 0) end
+      return save(ctx, source, text)
+    end,
+  }
+
   rex.action{
     name = "save_note",
-    title = "Save to Notes",
-    description = "Save the terminal selection, or clipboard text when nothing is selected",
-    keywords = "note capture copy selection clipboard",
+    title = "Add Note from Selection",
+    description = "Save selected terminal text to Notes",
+    keywords = "note capture copy selection save to notes",
     run = function(ctx)
       local source = source_terminal(ctx)
       if pane.find(source, { source }) then error("Focus the terminal beside Notes", 0) end
-      if not ctx.client_id then error("Run Save to Notes from the Rex Mac app", 0) end
+      if not ctx.client_id then error("Select text in the Rex Mac app first", 0) end
       if copying then error("A selection is already being copied", 0) end
       copying = true
       local ok, text = pcall(function()
+        local before = clipboard("revision").revision
         local result, err = rex.call("client.perform", {
           client_id = ctx.client_id,
           session_id = ctx.session_id,
@@ -83,18 +142,12 @@ function notes.setup(opts)
           timeout_ms = 3000,
         })
         if not result then error(err, 0) end
-        return clipboard()
+        return clipboard(before).text
       end)
       copying = false
       if not ok then error(text, 0) end
-      if not text or text == "" then error("Select terminal text or copy text to the clipboard first", 0) end
-
-      local result, err = rex.exec({ "python3", opts.store, path, "add" }, { stdin = text, timeout = 5 })
-      if not result then error(err, 0) end
-      if not result.ok then error(result.stderr, 0) end
-      local opened, open_err = pcall(ensure_pane, ctx, source, false)
-      if not opened then error("Note saved. Cannot open Notes: " .. tostring(open_err), 0) end
-      return { saved = true }
+      if not text or not text:find("%S") then error("Select text in the terminal first", 0) end
+      return save(ctx, source, text)
     end,
   }
 

@@ -29,6 +29,21 @@ def update(path, operation, value):
         if operation == "add":
             note_id = uuid.uuid4().hex
             notes.insert(0, {"id": note_id, "text": value})
+        elif operation == "edit":
+            edit = json.loads(value)
+            if not isinstance(edit, dict) or not all(
+                isinstance(edit.get(key), str) for key in ("id", "original", "text")
+            ):
+                raise ValueError("Invalid note edit")
+            note_id = edit["id"]
+            current = next((note for note in notes if note["id"] == note_id), None)
+            if current is None:
+                raise ValueError("Note deleted elsewhere")
+            if current["text"] != edit["original"]:
+                raise ValueError("Note changed elsewhere")
+            if not edit["text"].strip():
+                raise ValueError("Note cannot be empty")
+            current["text"] = edit["text"]
         elif operation == "delete":
             note_id = value
             notes = [note for note in notes if note["id"] != note_id]

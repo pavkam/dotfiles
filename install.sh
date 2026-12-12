@@ -40,6 +40,7 @@ NVM_INSTALL_URL="https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh
 PY_ENV_GIT_REPO="https://github.com/pyenv/pyenv.git"
 PY_ENV_VIRTUALENV_GIT_REPO="https://github.com/pyenv/pyenv-virtualenv.git"
 CLAUDE_CODE_INSTALL_URL="https://claude.ai/install.sh"
+TERMINAL_BROWSER_INSTALL_URL="https://terminal-browser.sh/install"
 LEAF_INSTALL_URL="https://leaf.dipxsy.app"
 LEAF_FORMULA="deepanshumishraa/tap/leaf"
 
@@ -154,7 +155,11 @@ function link() {
 
   local source_path=$1
   local target_path=${2:-$1}
-  local source_full="$DOTFILES_DIR/${source_path#./}"
+  local source_full
+  case "$source_path" in
+    /*) source_full=$source_path ;;
+    *) source_full="$DOTFILES_DIR/${source_path#./}" ;;
+  esac
   local target_full backup_path
   case "$target_path" in
     "$HOME"/*) target_full=$target_path; backup_path="$BACKUP_DIR/${target_path#"$HOME"/}" ;;
@@ -300,12 +305,20 @@ function configure_agent_skills() {
     [ -f "$skill/SKILL.md" ] || continue
     name=$(basename -- "$skill")
     link ".agents/skills/$name"
-    for dir in .claude .cursor .codex .config/opencode; do
+    for dir in .claude .cursor .codex .gemini .config/opencode; do
       if [ "$dir" = .claude ] || [ -d "$HOME/$dir" ]; then
         link ".agents/skills/$name" "$dir/skills/$name"
       fi
     done
   done
+
+  # Upstream manages the terminal-browser skill but omits OpenCode.
+  local browser_skill="$HOME/.agents/skills/terminal-browser"
+  local opencode_skill="$HOME/.config/opencode/skills/terminal-browser"
+  if [ -d "$HOME/.config/opencode" ] && [ -f "$browser_skill/SKILL.md" ] &&
+    [ ! -e "$opencode_skill" ] && [ ! -L "$opencode_skill" ]; then
+    link "$browser_skill" "$opencode_skill"
+  fi
 }
 
 function configure_rex() (
@@ -317,10 +330,11 @@ function configure_rex() (
     *) config="$PWD/$config" ;;
   esac
   config_dir=$(dirname -- "$config")
+  link .config/rex/lib/ui "$config_dir/lib/ui"
   link .config/rex/lib/ui.lua "$config_dir/lib/ui.lua"
   link .config/rex/lib/sidebar.lua "$config_dir/lib/sidebar.lua"
   local plugin
-  for plugin in files processes ports notes; do
+  for plugin in files processes ports notes browser; do
     link ".config/rex/plugins/$plugin" "$config_dir/plugins/$plugin"
   done
   link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
@@ -688,6 +702,12 @@ if [ -n "$DISTRO_ARCH$DISTRO_DEBIAN$DISTRO_DARWIN" ] &&
   ! command -v claude &>/dev/null && [ ! -x "$HOME/.local/bin/claude" ]; then
   roll "Installing Claude Code..."
   run_downloaded_installer "$CLAUDE_CODE_INSTALL_URL" bash || err "Failed to install Claude Code."
+fi
+
+if [ -n "$DISTRO_DARWIN$linux_arch" ] && ! command -v terminal-browser &>/dev/null &&
+  [ ! -x "${XDG_BIN_HOME:-$HOME/.local/bin}/terminal-browser" ]; then
+  roll "Installing terminal-browser..."
+  run_downloaded_installer "$TERMINAL_BROWSER_INSTALL_URL" bash </dev/null || err "Failed to install terminal-browser."
 fi
 
 # Optional dependencies

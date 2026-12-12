@@ -41,3 +41,12 @@ if pasteboard then
     key = "ctrl+space>n",
   }
 end
+
+local browser = root .. "/plugins/browser"
+dofile(browser .. "/init.lua").setup{
+  ui = ui,
+  sidebar = sidebar,
+  root = browser,
+  key = "ctrl+space>b",
+  url_key = "ctrl+space>u",
+}

@@ -1,0 +1,177 @@
+local ui = ...
+
+local function single(opts, draw, handle)
+  opts.height = opts.height or 1
+  if opts.focusable == nil then opts.focusable = handle ~= nil end
+  return ui.widget(
+    opts,
+    {
+      draw = function(self, w, _, focus) return { draw(self, w, focus and not self.disabled) } end,
+      handle = handle,
+    }
+  )
+end
+
+function ui.label(opts)
+  return single(opts, function(self, w) return ui.line(w, { ui.resolve(self.text, self) }, self) end)
+end
+
+local function spans(source, self)
+  local value = ui.resolve(source, self)
+  if type(value) == "table" then return value end
+  return { value }
+end
+
+function ui.status(opts)
+  return single(opts, function(self, w)
+    local left, right = spans(self.left, self), spans(self.right, self)
+    local n = math.min(w, ui.measure(right))
+    local gap = n > 0 and w > n and 1 or 0
+    return ui.line(w - n - gap, left, self) .. ui.line(gap, {}, self) .. ui.line(n, right, self)
+  end)
+end
+
+function ui.rule(opts)
+  return single(
+    opts or {},
+    function(self, w) return ui.line(w, { string.rep("─", w) }, { style = self.style or "divider" }) end
+  )
+end
+
+function ui.progress(opts)
+  return single(opts, function(self, w)
+    local fraction = math.max(0, math.min(1, ui.resolve(self.value, self) or 0))
+    local label = w >= 9 and self.percent ~= false and string.format(" %3d%%", math.floor(100 * fraction + 0.5))
+      or ""
+    local cells = w - #label
+    local done = math.floor(cells * fraction + 0.5)
+    return ui.line(w, {
+      { string.rep("━", done), self.style or "success" },
+      { string.rep("─", cells - done), "muted" },
+      { label, "title" },
+    })
+  end)
+end
+
+local function activate(key, value) return key == "open" or key == "click" or (key == "text" and value == " ") end
+
+function ui.button(opts)
+  return single(opts, function(self, w, focus)
+    local style = self.disabled and "muted" or focus and (self.focus_style or "button") or self.style or "accent"
+    local text = ui.text(ui.resolve(self.label, self))
+    return ui.line(w, { { "[ " .. text .. " ]", style } }, { align = "center" })
+  end, function(self, key, value)
+    if self.disabled or not activate(key, value) then return false end
+    if self.on_press then self:on_press() end
+    return true
+  end)
+end
+
+function ui.checkbox(opts)
+  opts.checked = not not opts.checked
+  return single(opts, function(self, w, focus)
+    local mark = self.checked and "[✓] " or "[ ] "
+    return ui.line(w, {
+      { mark, self.disabled and "muted" or self.checked and "success" or "muted" },
+      { ui.resolve(self.label, self), self.disabled and "muted" or focus and "active" or "text" },
+    })
+  end, function(self, key, value)
+    if self.disabled or not activate(key, value) then return false end
+    self.checked = not self.checked
+    if self.on_change then self:on_change(self.checked) end
+    return true
+  end)
+end
+
+function ui.item_label(item)
+  if type(item) == "table" then return ui.text(item.label or item.name or item.id) end
+  return ui.text(item)
+end
+
+-- Keep the active choice visible in a narrow pane. Hits use cell offsets.
+function ui.selector(opts)
+  local methods = { focusable = true, height = 1 }
+  function methods:current() return self.items[self.index] end
+  function methods:select(index)
+    if not self.items[index] or self.index == index then return end
+    self.index = index
+    if self.on_change then self:on_change(self:current(), index) end
+  end
+  function methods:draw(w, _, focus)
+    local labels, sizes, parts = {}, {}, {}
+    for i, item in ipairs(self.items) do
+      labels[i] = ui.item_label(item)
+      sizes[i] = ui.width(labels[i])
+    end
+    local first, used = self.index, sizes[self.index] or 0
+    while first > 1 and used + sizes[first - 1] + 3 <= w do
+      first, used = first - 1, used + sizes[first - 1] + 3
+    end
+    self.hits, used = {}, 0
+    for i = first, #labels do
+      if i ~= first then
+        if used + 3 + sizes[i] > w then break end
+        parts[#parts + 1], used = "   ", used + 3
+      end
+      local style = i == self.index and (focus and "search" or "active") or "muted"
+      parts[#parts + 1] = { labels[i], self.disabled and "muted" or style }
+      self.hits[i] = { used + 1, used + sizes[i] }
+      used = used + sizes[i]
+    end
+    return { ui.line(w, parts) }
+  end
+  function methods:handle(key, _, x)
+    if self.disabled or #self.items == 0 then return false end
+    if key == "click" then
+      for i, hit in pairs(self.hits) do
+        if x >= hit[1] and x <= hit[2] then self:select(i) end
+      end
+    elseif key == "first" then
+      self:select(1)
+    elseif key == "last" then
+      self:select(#self.items)
+    elseif key == "right" or key == "open" then
+      self:select(self.index % #self.items + 1)
+    elseif key == "left" then
+      self:select((self.index - 2) % #self.items + 1)
+    else
+      return false
+    end
+    return true
+  end
+  opts.index = math.max(1, math.min(opts.index or 1, #opts.items))
+  return ui.widget(opts, methods)
+end
+
+function ui.text_view(opts)
+  local methods = { focusable = true }
+  opts.top = 1
+  function methods:prepare(w)
+    local text = tostring(ui.resolve(self.text, self) or "")
+    if self.last_text ~= text or self.last_width ~= w then
+      self.lines = ui.wrap_text(text:gsub("\r\n", "\n"), w)
+      self.last_text, self.last_width = text, w
+    end
+  end
+  function methods:counter(w)
+    if w then self:prepare(w) end
+    return self.top .. "/" .. #self.lines
+  end
+  function methods:draw(w, h, focus)
+    self:prepare(w)
+    self.page = h
+    self.top = ui.viewport(self.top, 1, #self.lines, h, false)
+    local lines = {}
+    for i = self.top, math.min(#self.lines, self.top + h - 1) do
+      lines[#lines + 1] = ui.line(w, { self.lines[i] }, { style = focus and self.focus_style or self.style })
+    end
+    return lines
+  end
+  function methods:handle(key)
+    local n = ui.navigate(self.top, #self.lines, key, self.page)
+    if not n then return false end
+    self.top = ui.viewport(n, 1, #self.lines, self.page, false)
+    return true
+  end
+  return ui.widget(opts, methods)
+end

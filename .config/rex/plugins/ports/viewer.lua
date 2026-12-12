@@ -1,9 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
-local paint, fit, width = ui.paint, ui.fit_head, ui.width
 local session = assert(rex.session_id, "Open Ports from a Rex tab")
-local terminal = "com.superlogical.terminal"
-local esc = "\27"
-local csi = esc .. "["
 local icons = rex.args.icons ~= false
 local glyph = {
   ports = "",
@@ -129,436 +125,332 @@ local function scan_mappings()
   return rows
 end
 
-local keys = {
-  ["\3"] = "quit", ["\17"] = "quit", ["[99;5u"] = "quit", ["[113;5u"] = "quit",
-  ["\18"] = "refresh", ["[114;5u"] = "refresh",
-  ["\21"] = "clear", ["[117;5u"] = "clear",
-  ["\7"] = "cancel", ["[103;5u"] = "cancel",
-  ["\r"] = "enter", ["\n"] = "enter", ["[13u"] = "enter",
-  ["\t"] = "tab", ["[9u"] = "tab", ["[Z"] = "tab",
-  ["\127"] = "backspace", ["\8"] = "backspace", ["[127u"] = "backspace",
-  ["[A"] = "up", ["OA"] = "up", ["[B"] = "down", ["OB"] = "down",
-  ["[5~"] = "page_up", ["[6~"] = "page_down",
-  ["[1;9A"] = "page_up", ["[1;9B"] = "page_down",
-  ["[H"] = "home", ["OH"] = "home", ["[1~"] = "home",
-  ["[F"] = "end", ["OF"] = "end", ["[4~"] = "end",
-  ["OP"] = "help", ["[P"] = "help", ["[11~"] = "help", ["[57364u"] = "help",
-}
+local edit_keys = { ["\7"] = "cancel", ["[103;5u"] = "cancel" }
+local browse_keys = { j = "down", k = "up", g = "first", G = "last", ["?"] = "help", q = "quit" }
 
-local map_hint = { "↵", "Map", 32 }
-local unmap_hint = { "↵", "Unmap", 33 }
-local switch_hint = { "Tab", "Switch", 36 }
-local filter_hint = { "/", "Filter", 35 }
-local clear_hint = { "⌃U", "Clear", 35 }
-local cancel_hint = { "⌃G", "Cancel", 35 }
+local map_hint = { "↵", "Map", "success" }
+local unmap_hint = { "↵", "Unmap", "warning" }
+local switch_hint = { "Tab", "Switch", "accent" }
+local filter_hint = { "/", "Filter", "special" }
+local clear_hint = { "⌃U", "Clear", "special" }
+local cancel_hint = { "⌃G", "Cancel", "special" }
 local shortcuts = {
-  { "↑ / ↓ · j / k", "Move selection" },
-  { "PgUp / PgDn", "Move by a page" },
-  { "Home / End · g / G", "Jump to the first or last row" },
-  { "Click / Wheel", "Select or scroll" },
-  { "Tab", "Switch between Listeners and Mappings" },
-  { "/ · Ctrl+U", "Filter the list or clear the filter" },
-  { "Enter", "Map the selected TCP listener or remove the selected mapping" },
-  { "Ctrl+R", "Refresh listeners and mappings" },
-  { "Ctrl+G", "Cancel the mapping prompt" },
-  { "Esc / q / Ctrl+Q / Ctrl+C", "Close Ports" },
-  { "F1 / ?", "Toggle this shortcut guide" },
+  title = "Ports",
+  { section = "View" },
+  { "Tab", "Switch between listeners and mappings" },
+  { "/", "Filter the current list" },
+  { "Ctrl+U", "Clear the filter" },
+  { "s", "Sort by the next column" },
+  { "S", "Reverse the sort order" },
+  { "Ctrl+R", "Refresh both lists" },
+  { section = "Mappings" },
+  { "Enter", "Map the selected TCP listener", alias = "m" },
+  { "Enter", "Remove the selected mapping", alias = "u" },
+  { "Ctrl+G", "Cancel the prompt" },
+  { section = "Navigation" },
+  { "↑ ↓", "Move selection", alias = "k j" },
+  { "PgUp PgDn", "Move one page" },
+  { "Home End", "Jump to the first or last row", alias = "g G" },
+  { "Click", "Select a row, switch tabs or sort a column" },
+  { "Wheel", "Move three rows" },
+  { section = "Pane" },
+  { "Ctrl+Space → o", "Toggle Ports in this tab" },
+  { "F1", "Show or hide shortcuts", alias = "?" },
+  { "Esc", "Close Ports", alias = "q Ctrl+Q Ctrl+C" },
 }
 
-local read_key = ui.input(keys, { text = "ascii" })
+local data, problems = { {}, {} }, {}
+local active, scanned = 1, 0
+local filtering, form, message, pending
+local function notify(text, color) message = { text, color, os.time() + 6 } end
 
-local function view()
-  local data = { {}, {} }
-  local problems = {}
-  local active, selected, top, visible = 1, 1, 1, 0
-  local shown, previous_frame = {}, {}
-  local filter, form, message, pending
-  local rows, columns, checked, scanned = 24, 80, 0, 0
-  local first_tab_end, second_tab_start, second_tab_end = 1, 1, 1
-  local first_data_row = 3
-  local help_top, help_count
+local function endpoint_label(value) return value ~= "" and value or "—" end
 
-  local function notify(text, color)
-    message = { text, color, os.time() + 6 }
+local listener_columns = {
+  {
+    title = "Protocol",
+    key = "protocol",
+    width = 8,
+    style = function(row) return row.protocol == "TCP" and "accent" or "special" end,
+    format = function(value, _, size)
+      if size < 6 or not icons then return value end
+      return (value == "TCP" and glyph.tcp or glyph.udp) .. "  " .. value
+    end,
+  },
+  { title = "Address", key = "address", min = 5, weight = 2, tail = true },
+  {
+    title = "Process",
+    key = "name",
+    min = 6,
+    min_columns = 32,
+    style = function(_, _, on) return not on and "muted" or nil end,
+  },
+}
+local mapping_columns = {
+  { title = "Listen", key = "listen", min = 6, tail = true, format = endpoint_label, style = "accent" },
+  { title = "Target", key = "connect", min = 6, tail = true, format = endpoint_label },
+  {
+    title = "State",
+    key = "state",
+    width = 8,
+    style = function(row) return row.state == "active" and "success" or "warning" end,
+  },
+}
+local grid = ui.table {
+  columns = listener_columns,
+  wheel_select = true,
+  search_text = function(row) return row.search end,
+}
+local search = ui.field {
+  prefix = "/ ",
+  hidden = true,
+  placeholder = "Filter",
+  accept = function(_, value) return #value <= 90 end,
+  on_change = function(_, value) grid:filter(value) end,
+}
+local tabs = ui.selector { items = {} }
+local names = icons and { glyph.ports .. "  Listeners", glyph.map .. "  Mappings" } or { "Listeners", "Mappings" }
+
+local function rebuild(id)
+  grid:set_items(data[active])
+  if id then grid:select_id(id) end
+end
+
+local function clear_filter()
+  filtering = false
+  search:set("")
+  grid:filter("")
+end
+
+local function switch(tab)
+  if active == tab then return end
+  active, tabs.index = tab, tab
+  clear_filter()
+  grid.columns = active == 1 and listener_columns or mapping_columns
+  grid.sorted, grid.desc = nil, nil
+  rebuild()
+  grid:select(1)
+end
+function tabs:on_change(_, index) switch(index) end
+
+local function refresh()
+  for index, scan in ipairs({ scan_listeners, scan_mappings }) do
+    local entries, err = scan()
+    if entries then data[index] = entries end
+    problems[index] = err
   end
-
-  local function rebuild(id)
-    id = id or (shown[selected] and shown[selected].id)
-    shown = {}
-    local term = filter and filter:lower()
-    local found
-    for _, row in ipairs(data[active]) do
-      if not term or row.search:find(term, 1, true) then
-        shown[#shown + 1] = row
-        if row.id == id then found = #shown end
-      end
-    end
-    selected = found or math.max(1, math.min(selected, #shown))
-  end
-
-  local function switch(tab)
-    if active == tab then return end
-    active, selected, top, filter, shown = tab, 1, 1, nil, {}
-    rebuild()
-  end
-
-  local function refresh()
-    for index, scan in ipairs({ scan_listeners, scan_mappings }) do
-      local entries, err = scan()
-      if entries then data[index] = entries end
-      problems[index] = err
-    end
-    scanned = os.time()
-    if pending then
-      for _, row in ipairs(data[2]) do
-        if pending.before[row.id] ~= "active" and row.connect == pending.target and row.state == "active"
-          and (pending.port == 0 or row.listen == "127.0.0.1:" .. pending.port) then
-          pending = nil
-          switch(2)
-          notify("Mapped " .. row.listen .. " → " .. row.connect, "32")
-          rebuild(row.id)
-          return
-        end
-      end
-      if not pending.job:running() then
-        local result, err = pending.job:wait()
-        local reason = failure(result, err)
-        if reason:find("address already in use", 1, true) then
-          reason = "Port " .. pending.port .. ": address already in use"
-        end
+  scanned = os.time()
+  if pending then
+    for _, row in ipairs(data[2]) do
+      if
+        pending.before[row.id] ~= "active"
+        and row.connect == pending.target
+        and row.state == "active"
+        and (pending.port == 0 or row.listen == "127.0.0.1:" .. pending.port)
+      then
         pending = nil
-        notify(result and result.ok and "Mapping ended" or reason, "33")
-      end
-    end
-    rebuild()
-  end
-
-  local function submit()
-    local row = form.row
-    if form.kind == "unmap" then
-      local result, err = rex.exec({ "rex", "forward", "close", "-s", session, row.id }, { timeout = 3 })
-      if result and result.ok then
-        notify("Closed " .. row.listen, "32")
-      else
-        notify(failure(result, err), "33")
-      end
-    else
-      local port = tonumber(form.port) or 0
-      if port > 65535 then
-        form.error = "Enter a port from 0 to 65535"
+        switch(2)
+        notify("Mapped " .. row.listen .. " → " .. row.connect, "success")
+        rebuild(row.id)
         return
       end
+    end
+    if not pending.job:running() then
+      local result, err = pending.job:wait()
+      local reason = failure(result, err)
+      if reason:find("address already in use", 1, true) then
+        reason = "Port " .. pending.port .. ": address already in use"
+      end
+      pending = nil
+      notify(result and result.ok and "Mapping ended" or reason, "warning")
+    end
+  end
+  rebuild()
+end
+
+local port_field = ui.field {
+  prefix = "Port ", placeholder = "auto",
+  accept = function(_, value) return #value <= 5 and value:match("^%d*$") end,
+}
+local function submit()
+  local row = form.row
+  if form.kind == "unmap" then
+    local result, err = rex.exec({ "rex", "forward", "close", "-s", session, row.id }, { timeout = 3 })
+    if result and result.ok then
+      notify("Closed " .. row.listen, "success")
+    else
+      notify(failure(result, err), "warning")
+    end
+  else
+    local port = tonumber(port_field.value) or 0
+    if port > 65535 then
+      form.error = "Enter a port from 0 to 65535"
+      return
+    end
     local listeners, scan_error = scan_listeners()
     if not listeners then
       form.error = scan_error
-        return
-      end
+      return
+    end
     data[1], problems[1] = listeners, nil
     rebuild(row.id)
-      local still_listening = false
+    local still_listening = false
     for _, listener in ipairs(listeners) do
-        if listener.id == row.id then
-          still_listening = true
-          break
-        end
-      end
-      if not still_listening then
-        form = nil
-        notify("That listener closed", "33")
-        return
-      end
-      local spec = "127.0.0.1:" .. port .. ":" .. row.target
-      local mappings, mapping_error = scan_mappings()
-      if not mappings then
-        form.error = mapping_error
-        return
-      end
-      local job, err = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L", spec }, { detach = true })
-      if job then
-        local before = {}
-        for _, mapping in ipairs(mappings) do before[mapping.id] = mapping.state end
-        pending = { job = job, target = row.target, port = port, before = before }
-        message = nil
-      else
-        notify(failure(nil, err), "33")
+      if listener.id == row.id then
+        still_listening = true
+        break
       end
     end
-    form, scanned = nil, 0
-  end
-
-  local function start_form()
-    local row = shown[selected]
-    if not row then return end
-    if active == 2 then
-      form = { kind = "unmap", row = row }
-    elseif row.protocol == "UDP" then
-      notify("Rex maps TCP listeners", "33")
-    elseif pending then
-      notify("Waiting for the current mapping", "33")
+    if not still_listening then
+      form = nil
+      notify("That listener closed", "warning")
+      return
+    end
+    local spec = "127.0.0.1:" .. port .. ":" .. row.target
+    local mappings, mapping_error = scan_mappings()
+    if not mappings then
+      form.error = mapping_error
+      return
+    end
+    local job, err = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L", spec }, { detach = true })
+    if job then
+      local before = {}
+      for _, mapping in ipairs(mappings) do
+        before[mapping.id] = mapping.state
+      end
+      pending = { job = job, target = row.target, port = port, before = before }
+      message = nil
     else
-      form = { kind = "map", row = row, port = "" }
+      notify(failure(nil, err), "warning")
     end
   end
+  form, scanned = nil, 0
+end
 
-  local function draw_tabs(frame)
-    local tab_width, search = columns
-    if filter and columns >= 12 then
-      search = " / " .. ui.fit_tail(filter, math.min(24, math.floor(columns / 3) - 3)) .. " "
-      tab_width = columns - width(search) - 1
-    end
-    local listeners = icons and glyph.ports .. "  Listeners" or "Listeners"
-    local mappings = icons and glyph.map .. "  Mappings" or "Mappings"
-    local first = fit(listeners, tab_width)
-    local first_width = width(first)
-    local second = fit(mappings, tab_width - first_width - 3)
-    first_tab_end, second_tab_start = first_width, first_width + 4
-    second_tab_end = second_tab_start + width(second) - 1
-    frame[1] = paint(active == 1 and "1;4;36" or "90", first)
-    if second ~= "" then
-      frame[1] = frame[1] .. "   " .. paint(active == 2 and "1;4;36" or "90", second)
-    end
-    if search then
-      frame[1] = frame[1] .. ui.go_to(1, columns - width(search) + 1) .. paint("7;36", search)
-    end
-  end
-
-  local function draw_table(frame)
-    local gutter = columns >= 12 and (icons and 5 or 2) or 0
-    local gap = columns >= 35 and 2 or columns >= 5 and 1 or 0
-    local space = columns - gutter - 2 * gap
-    local left, middle
-    if active == 1 then
-      left = math.min(8, math.max(1, math.floor(space / 3)))
-      local remaining = space - left
-      local process_width = math.min(7, math.floor(remaining / 3))
-      middle = math.min(46, remaining - process_width, math.max(15, math.floor(remaining * 0.6)))
-    else
-      local state_width = math.min(8, math.floor(space / 3))
-      left = math.min(48, math.floor((space - state_width) / 2))
-      middle = math.min(48, space - state_width - left)
-    end
-    local widths = { left, middle, space - left - middle }
-    local stops = { gutter + 1, gutter + left + gap + 1, gutter + left + middle + 2 * gap + 1 }
-    local icon_column = 3
-    local spacing = string.rep(" ", gap)
-
-    local function table_line(row, cells, colors, on, icon)
-      local parts = {}
-      local selection = ui.selection
-      local background = on and selection.background or nil
-      if gutter > 0 and on then
-        parts[#parts + 1] = paint(selection.marker, "❯ ", background)
-      end
-      if gutter > 2 and icon then
-        parts[#parts + 1] = ui.go_to(row, icon_column) .. paint(colors[1], fit(icon, gutter - 2, on), background)
-      end
-      local protocol_heading = active == 1 and gutter > 2 and row == first_data_row - 1
-      for index, cell_width in ipairs(widths) do
-        local start = stops[index]
-        if index == 1 and protocol_heading then
-          cell_width = cell_width + start - icon_column
-          start = icon_column
-        end
-        local value = fit(cells[index], cell_width, on)
-        if on and index < #widths then value = value .. spacing end
-        if value ~= "" then
-          parts[#parts + 1] = ui.go_to(row, start) .. paint(colors[index], value, background)
-        end
-      end
-      parts[#parts + 1] = csi .. "0m"
-      return table.concat(parts)
-    end
-
-    if first_data_row >= 3 then
-      local headings = active == 1 and { "Protocol", "Address", "Process" } or { "Listen", "Target", "State" }
-      local header_row = first_data_row - 1
-      local style = ui.table_heading_style
-      frame[header_row] = table_line(header_row, headings, { style, style, style })
-    end
-    if #shown == 0 and visible >= 1 then
-      local empty = problems[active] and "View unavailable"
-        or filter and "No matches"
-        or active == 1 and "No listening ports" or "No mappings in this session"
-      frame[first_data_row] = paint("90", fit(string.rep(" ", gutter) .. empty, columns))
-    end
-
-    for index = top, math.min(#shown, top + visible - 1) do
-      local entry = shown[index]
-      local on = index == selected
-      local cells, colors, icon
-      if active == 1 then
-        local tcp = entry.protocol == "TCP"
-        cells = { entry.protocol, ui.fit_tail(entry.address, middle), entry.name }
-        colors = { tcp and "36" or "35", on and ui.selection.text or "39", on and "97" or "90" }
-        icon = tcp and glyph.tcp or glyph.udp
-      else
-        local listen = ui.fit_tail(entry.listen ~= "" and entry.listen or "—", left)
-        local connect = ui.fit_tail(entry.connect ~= "" and entry.connect or "—", middle)
-        cells = { listen, connect, entry.state }
-        colors = { on and ui.selection.text or "36", on and "97" or "39", entry.state == "active" and "32" or "33" }
-        icon = glyph.map
-      end
-      local row = first_data_row + index - top
-      frame[row] = table_line(row, cells, colors, on, icon)
-    end
-  end
-
-  local function draw()
-    local frame, details = {}, {}
-    local guide = help_top and ui.shortcuts(columns, shortcuts)
-    help_count = guide and #guide or 0
-    local header_rows = 1
-    if not guide then
-      if rows >= 5 then
-        header_rows = 3
-        frame[2] = ui.divider(columns)
-      elseif rows >= 4 then
-        header_rows = 2
-      end
-    end
-    first_data_row = header_rows + 1
-    local room = rows - header_rows
-    local total = guide and help_count or #shown
-    local action_hint = active == 1 and map_hint or unmap_hint
-    local hints = guide and ui.guide_hints
-      or { ui.keys_hint, ui.move_hint, action_hint, switch_hint, filter and clear_hint or filter_hint, ui.close_hint }
-    local counter_width = not guide and form and 0 or 2 * #tostring(total) + 1
-    local footer_message
-    if not guide then
-      local info = problems[active] and { problems[active], "33" } or message
-        or pending and { "Mapping " .. pending.target .. "…", "36" }
-      local row = shown[selected]
-      if form then
-        local unmap = form.kind == "unmap"
-        local prompt = unmap and ("Close " .. form.row.listen .. " → " .. form.row.connect .. "?")
-          or "Port " .. (form.port == "" and "auto" or form.port .. "▏")
-        hints = { unmap and { "↵", "Close mapping", 31 } or map_hint, cancel_hint, ui.close_hint }
-        if room >= 2 then
-          if not unmap and room >= 5 then
-            details[1] = { "127.0.0.1 on this host → " .. form.row.target, "2" }
-          end
-          details[#details + 1] = { prompt, "1;36" }
-          footer_message = form.error
-        else
-          footer_message = form.error or prompt
-        end
-      elseif info then
-        if room >= 4 then details[1] = info else footer_message = info[1] end
-      elseif row and room >= 5 then
-        details[1] = { row.detail, "2" }
-      end
-    end
-
-    local footer = room >= 1 and ui.footer(columns, {
-      hints = hints, count_width = counter_width, wrap = room >= 5,
-      message = footer_message, fit_message = fit,
-    }) or {}
-    local divider = #footer > 0 and room >= #footer + #details + 2
-    local body_end = rows - #footer - (divider and 1 or 0)
-    visible = math.max(0, body_end - header_rows - #details)
-    if guide then
-      frame[1] = paint("1;36", fit("Ports / Shortcuts", columns))
-      help_top = math.max(1, math.min(help_top, help_count - math.max(1, visible) + 1))
-      for index = help_top, math.min(help_count, help_top + visible - 1) do
-        frame[index - help_top + first_data_row] = guide[index]
-      end
-    else
-      if selected < top then top = selected end
-      if selected >= top + visible then top = selected - visible + 1 end
-      top = math.max(1, math.min(top, #shown - visible + 1))
-      draw_tabs(frame)
-      draw_table(frame)
-    end
-    for index, detail in ipairs(details) do
-      frame[body_end - #details + index] = paint(detail[2], fit(detail[1], columns))
-    end
-    local position = guide and help_top or (#shown == 0 and 0 or selected)
-    local counter = counter_width > 0 and position .. "/" .. total or nil
-    ui.place_footer(frame, rows, columns, footer, counter, divider)
-    ui.render(frame, previous_frame, rows)
-  end
-
-  local steps = { up = -1, down = 1, wheel_up = -3, wheel_down = 3 }
-  local browse_keys = { j = "down", k = "up", g = "home", G = "end", ["?"] = "help", q = "quit" }
-  local function navigate(index, total, action)
-    local step = steps[action]
-    if action == "page_up" then step = -math.max(1, visible) end
-    if action == "page_down" then step = math.max(1, visible) end
-    if action == "home" then return 1 end
-    if action == "end" then return math.max(1, total) end
-    if step then return math.max(1, math.min(index + step, total)) end
-    return index
-  end
-  local dirty = true
-  while true do
-    local now = os.time()
-    if scanned == 0 or now - scanned >= 2 then
-      refresh()
-      dirty = true
-    end
-    if message and now >= message[3] then message, dirty = nil, true end
-    if now ~= checked then
-      local size = rex.block.call(terminal, "size")
-      if size and size.rows > 0 and size.columns > 0 and (size.rows ~= rows or size.columns ~= columns) then
-        rows, columns, previous_frame, dirty = size.rows, size.columns, {}, true
-      end
-      checked = now
-    end
-    if dirty then
-      draw()
-      dirty = false
-    end
-
-    local action, value, col = read_key()
-    if action == "text" and (help_top or not (form or filter)) then
-      action = browse_keys[value] or action
-    end
-    if action == "quit" then return end
-    if action then dirty = true end
-    if action == "help" and not form then
-      help_top = not help_top and 1 or nil
-    elseif help_top then
-      help_top = navigate(help_top, help_count, action)
-    elseif form then
-      if action == "cancel" then
-        form = nil
-      elseif action == "enter" then
-        submit()
-      elseif form.kind == "map" and action == "backspace" then
-        form.port, form.error = form.port:sub(1, -2), nil
-      elseif form.kind == "map" and action == "text" and value:match("%d") and #form.port < 5 then
-        form.port, form.error = form.port .. value, nil
-      end
-    elseif action == "enter" then
-      start_form()
-    elseif action == "tab" then
-      switch(3 - active)
-    elseif action == "refresh" then
-      message, scanned = nil, 0
-    elseif action == "click" and value == 1 then
-      if col <= first_tab_end then switch(1) end
-      if col >= second_tab_start and col <= second_tab_end then switch(2) end
-    elseif action == "click" and value >= first_data_row and value < first_data_row + visible then
-      local clicked = top + value - first_data_row
-      if shown[clicked] then selected = clicked end
-    elseif action == "text" and filter then
-      if #filter < 90 then
-        filter = filter .. value
-        rebuild()
-      end
-    elseif action == "backspace" and filter then
-      filter = filter:sub(1, -2)
-      rebuild()
-    elseif action == "clear" and filter then
-      filter = nil
-      rebuild()
-    elseif action == "text" then
-      if value == "/" then filter = "" end
-      if (value == "m" and active == 1) or (value == "u" and active == 2) then start_form() end
-    else
-      selected = navigate(selected, #shown, action)
-    end
+local function start_form()
+  local row = grid:current()
+  if not row then return end
+  if active == 2 then
+    form = { kind = "unmap", row = row }
+  elseif row.protocol == "UDP" then
+    notify("Rex maps TCP listeners", "warning")
+  elseif pending then
+    notify("Waiting for the current mapping", "warning")
+  else
+    port_field:set("")
+    form = { kind = "map", row = row }
   end
 end
 
-ui.full_screen({ id = "ports-view", app = "rex-ports" }, { kitty_keys = true }, view)
+local rule = ui.rule()
+local detail = ui.status {}
+local prompt = ui.label { style = "focus" }
+local header = ui.row { height = 1, gap = 1, tabs, search }
+local app = ui.app {
+  bracketed_paste = true,
+  body = ui.column { header, rule, grid, detail, prompt, port_field },
+  shortcuts = ui.edit_shortcuts(shortcuts),
+  focus = grid,
+  fit_message = ui.fit_head,
+}
+
+function app:on_tick(now)
+  local changed = false
+  if now - scanned >= 2 then
+    refresh()
+    changed = true
+  end
+  if message and now >= message[3] then
+    message = nil
+    changed = true
+  end
+  return changed
+end
+
+function app:before_frame(w, h)
+  local row = grid:current()
+  local info = problems[active] and { problems[active], "warning" }
+    or message
+    or pending and { "Mapping " .. pending.target .. "…", "accent" }
+  local mapping = form and form.kind == "map"
+  self.keys = (filtering or form) and not self.help_top and edit_keys or browse_keys
+  self.counter = not form and grid:counter() or nil
+  self.message = nil
+  grid.empty = problems[active] and "View unavailable"
+    or active == 1 and "No listening ports"
+    or "No mappings in this session"
+
+  search.hidden = not filtering or w < 8
+  self.focus = mapping and port_field or (not form and not search.hidden) and search or grid
+  listener_columns[1].width = w < 24 and 3 or 8
+  listener_columns[1].title = w < 24 and "Net" or "Protocol"
+  search.width = math.min(26, math.max(4, math.floor(w / 3)))
+  local available = w - (search.hidden and 0 or search.width + 1)
+  tabs.items = available < ui.width(names[1]) + ui.width(names[2]) + 3 and { "Listen", "Map" } or names
+  if form then
+    self.hints = { mapping and map_hint or { "↵", "Close mapping", "danger" }, cancel_hint, ui.close_hint }
+    self.message = form.error
+    detail.left = mapping and { { ui.fit_tail("127.0.0.1 on this host → " .. form.row.target, w), "muted" } }
+      or nil
+    if not mapping then prompt.text = "Close " .. form.row.listen .. " → " .. form.row.connect .. "?" end
+  else
+    self.hints = {
+      ui.keys_hint,
+      ui.move_hint,
+      active == 1 and map_hint or unmap_hint,
+      switch_hint,
+      filtering and clear_hint or filter_hint,
+      ui.close_hint,
+    }
+    detail.left = info and { info } or row and { { row.detail, "muted" } } or nil
+    if info and h < 7 then self.message = info[1] end
+  end
+end
+
+function app:on_layout(_, height)
+  header.hidden = height < 2
+  rule.hidden = height < 5 or (form and height < 6)
+  detail.hidden = height < 4 or not detail.left
+  prompt.hidden = not form or form.kind ~= "unmap"
+  port_field.hidden = not form or form.kind ~= "map"
+end
+
+function app:on_key(key, value, col)
+  if not key or key == "idle" or key == "quit" then return false end
+  if form then
+    if key == "cancel" then
+      form = nil
+    elseif key == "open" then
+      submit()
+      if scanned == 0 then refresh() end
+    elseif form.kind == "map" then
+      if key == "click" then return false end
+      if port_field:handle(key, value, col) then form.error = nil end
+    end
+    return true
+  end
+  if key == "tab" or key == "backtab" then
+    switch(3 - active)
+  elseif key == "refresh" then
+    message = nil
+    refresh()
+  elseif key == "open" then
+    start_form()
+  elseif filtering and key == "clear" then
+    clear_filter()
+  elseif filtering and key ~= "click" and key ~= "wheel_up" and key ~= "wheel_down" then
+    if key == "up" or key == "down" or key == "page_up" or key == "page_down" then
+      return grid:handle(key, value, col)
+    end
+    return search:handle(key, value, col)
+  elseif key == "text" and value == "/" then
+    filtering = true
+  elseif key == "text" and ((value == "m" and active == 1) or (value == "u" and active == 2)) then
+    start_form()
+  else
+    return false
+  end
+  return true
+end
+
+app:run { id = "ports-view", app = "rex-ports" }

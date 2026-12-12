@@ -4,38 +4,76 @@ local source = assert(rex.args.source_block)
 local session = assert(rex.session_id)
 local path, store = assert(rex.args.path), assert(rex.args.store)
 local keys = {
-  ["\3"] = "copy", ["[99;5u"] = "copy",
-  ["\16"] = "paste", ["[112;5u"] = "paste",
-  j = "down", ["[B"] = "down", ["OB"] = "down",
-  k = "up", ["[A"] = "up", ["OA"] = "up",
-  ["[5~"] = "page_up", ["[6~"] = "page_down",
-  g = "first", ["[H"] = "first", ["OH"] = "first", ["[1~"] = "first",
-  G = "last", ["[F"] = "last", ["OF"] = "last", ["[4~"] = "last",
-  ["\r"] = "open", ["\n"] = "open", ["[13u"] = "open",
-  ["\127"] = "back", ["\8"] = "back", ["[127u"] = "back",
-  ["[3~"] = "delete", ["[57349u"] = "delete",
-  ["?"] = "help", ["OP"] = "help", ["[P"] = "help", ["[11~"] = "help", ["[57364u"] = "help",
+  ["\3"] = "copy",
+  ["[99;5u"] = "copy",
+  ["\16"] = "paste",
+  ["[112;5u"] = "paste",
+  ["[57349u"] = "delete",
+  ["\17"] = "close",
+  ["[113;5u"] = "close",
 }
-local read_input = ui.input(keys, {})
-local copy_hint = { "⌃C", "Copy", 36 }
-local paste_hint = { "⌃P", "Paste", 34 }
-local delete_hint = { "Del", "Delete", 31 }
-local hints = { ui.keys_hint, ui.move_hint, { "↵", "Open", 32 }, copy_hint, paste_hint, delete_hint, ui.close_hint }
-local detail_hints = {
-  ui.keys_hint, { "⌫", "Back", 35 }, { "↑↓", "Scroll", 36 }, copy_hint, paste_hint, delete_hint, ui.close_hint,
+local list_keys = setmetatable({
+  ["?"] = "help",
+  j = "down",
+  k = "up",
+  g = "first",
+  G = "last",
+}, { __index = keys })
+local edit_keys = setmetatable({
+  ["\19"] = "save",
+  ["[115;5u"] = "save",
+  ["[115;9u"] = "save",
+  ["\26"] = "undo",
+  ["[122;5u"] = "undo",
+  ["\24"] = "discard",
+  ["[120;5u"] = "discard",
+  ["[1;9A"] = "document_start",
+  ["[1;9B"] = "document_end",
+}, { __index = keys })
+local copy_hint = { "⌃C", "Copy", "accent" }
+local paste_hint = { "⌃P", "Paste", "info" }
+local delete_hint = { "Del", "Delete", "danger" }
+local hints =
+  { ui.keys_hint, ui.move_hint, { "↵", "Edit", "success" }, copy_hint, paste_hint, delete_hint, ui.close_hint }
+local edit_hints = {
+  ui.keys_hint,
+  { "↓", "Body", "accent" },
+  { "⌃S", "Save", "success" },
+  { "Esc", "Save & back", "accent" },
+  { "⌃Z", "Undo", "special" },
+  copy_hint,
+  paste_hint,
 }
 local shortcuts = {
-  { "Ctrl+Space then Enter", "Save the terminal selection or clipboard text" },
-  { "Ctrl+Space then n", "Toggle Notes in the current tab" },
-  { "↑ / ↓ · j / k", "Move or scroll through the expanded note" },
-  { "PgUp / PgDn · g / G", "Move a page or jump to the first or last row" },
-  { "Click / Enter", "Expand the selected note" },
-  { "Backspace", "Return from the expanded note" },
-  { "Ctrl+C", "Copy the whole note to the Mac clipboard" },
-  { "Ctrl+P", "Paste the whole note into the terminal that opened Notes" },
-  { "Delete", "Delete the selected note" },
-  { "Esc", "Close Notes" },
-  { "F1 / ?", "Toggle this shortcut guide" },
+  title = "Notes",
+  { section = "Add a note" },
+  { "Ctrl+Space → Enter", "Capture selected text, then choose a title" },
+  { "Alt+Space", "Search “Add Note” to type a note or save clipboard text" },
+  { section = "Notes" },
+  { "Enter", "Edit the selected note", alias = "Click" },
+  { "Ctrl+C", "Copy selected text or the note body" },
+  { "Ctrl+P", "Paste the body into the source terminal" },
+  { "Delete", "Delete the selected note", style = "danger" },
+  { section = "Editing" },
+  { "↓", "Move from the title to the body, even when empty" },
+  { "↑", "Return to the title from the first body row" },
+  { "Click", "Place the cursor in the title or body" },
+  { "Enter", "Insert a line break in the body" },
+  { "Ctrl+S", "Save and keep editing" },
+  { "Esc", "Save and return to the list" },
+  { "Ctrl+X twice", "Discard edits when nothing is selected", style = "danger" },
+  { "⌘V", "Insert clipboard text or replace the selection" },
+  { "Ctrl+Q", "Save and close Notes" },
+  { section = "Navigation" },
+  { "↑ ↓", "Move between notes or lines" },
+  { "PgUp PgDn", "Move one page" },
+  { "Home End", "Go to the start or end of the list or line" },
+  { "k j · g G", "Move up, down, first or last in the list" },
+  { "Wheel", "Move three rows" },
+  { section = "Pane" },
+  { "Ctrl+Space → n", "Toggle Notes in this tab" },
+  { "F1", "Show or hide shortcuts. In the list, ? also works" },
+  { "Esc", "Close Notes from the list", alias = "Ctrl+Q" },
 }
 
 local function read_notes()
@@ -84,164 +122,189 @@ local function paste(text)
   return true, focus_err
 end
 
-local function run()
-  local notes, raw, drawn = {}, nil, {}
-  local rows, columns = 24, 80
-  local selected, top, visible = 1, 1, 1
-  local detail, detail_top, help_top, line_count
-  local message, expires, read_error
-  local checked, dirty = nil, true
-
-  local function notify(text)
-    message, expires = text, os.time() + 4
-  end
-
-  local function refresh()
-    local contents, err = read_notes()
-    if not contents then
-      read_error = err
-      return
-    end
-    if contents == raw then return end
-    local data = rex.json.decode(contents)
-    if type(data) ~= "table" then
-      read_error = "Cannot read Notes JSON"
-      return
-    end
-    for _, item in ipairs(data) do
-      if type(item) ~= "table" or type(item.id) ~= "string" or type(item.text) ~= "string" then
-        read_error = "Invalid entry in Notes JSON"
-        return
-      end
-    end
-    local id = notes[selected] and notes[selected].id
-    local restored
-    for index, item in ipairs(data) do
-      if item.id == id then restored = index; break end
-    end
-    if detail and not restored then detail, detail_top = nil, nil end
-    selected = restored or math.max(1, math.min(selected, #data))
-    notes, raw = data, contents
-  end
-
-  local function draw()
-    local frame = {}
-    local item = notes[selected]
-    local lines
-    local first_row = 1
-    if help_top then
-      frame[1] = ui.paint("1", ui.fit_head("Keyboard shortcuts", columns))
-      first_row = 2
-      lines = ui.shortcuts(columns, shortcuts)
-    elseif detail and item then
-      lines = ui.wrap_text(item.text:gsub("\r\n", "\n"), columns)
-    end
-
-    line_count = lines and #lines or #notes
-    local count = (line_count == 0 and "0" or tostring(help_top or detail_top or selected)) .. "/" .. line_count
-    local footer = rows > 1 and ui.footer(columns, {
-      hints = help_top and ui.guide_hints or detail and detail_hints or hints,
-      count_width = 2 * #tostring(line_count) + 1,
-      message = not help_top and (message or read_error),
-      wrap = rows >= 5,
-    }) or {}
-    local divider = #footer > 0 and rows >= #footer + first_row + 1
-    visible = math.max(0, rows - first_row + 1 - #footer - (divider and 1 or 0))
-
-    if lines then
-      local first = math.max(1, math.min(help_top or detail_top, #lines - math.max(1, visible) + 1))
-      if help_top then help_top = first else detail_top = first end
-      for i = first, math.min(#lines, first + visible - 1) do frame[i - first + first_row] = lines[i] end
-      count = first .. "/" .. #lines
+local raw, message, expires, read_error
+local editor = ui.document { title_hint = "Unnamed", placeholder = "Write a note…" }
+local draft, discarding
+local function dirty() return draft and draft.text ~= editor.value end
+local function body_of(item)
+  local _, body = ui.split_document(item.text)
+  return body
+end
+local list = ui.list {
+  empty = "Alt+Space → Add Note",
+  format = function(item)
+    local title = item.text:match("^[^\r\n]*")
+    return title:find("%S") and title or "Unnamed"
+  end,
+  preview = body_of,
+  preview_lines = 2,
+  wheel_select = true,
+  open_on_click = true,
+}
+local app = ui.app {
+  body = list,
+  keys = list_keys,
+  shortcuts = ui.edit_shortcuts(shortcuts),
+  bracketed_paste = true,
+  counter = function(self)
+    if not draft then return list:counter() end
+    return (dirty() and "● " or "") .. editor:counter(self.width)
+  end,
+  hints = function()
+    if not draft then return hints end
+    if editor.active == editor.title then
+      edit_hints[2] = { "↓", "Body", "accent" }
+    elseif editor.body:at_first_row() then
+      edit_hints[2] = { "↑", "Title", "accent" }
     else
-      if selected < top then top = selected end
-      if selected >= top + visible then top = selected - math.max(1, visible) + 1 end
-      top = math.max(1, math.min(top, #notes - math.max(1, visible) + 1))
-      if #notes == 0 and visible > 0 then
-        frame[1] = ui.paint("90", ui.fit_head("Ctrl+Space, Enter to save text", columns))
-      end
-      for i = top, math.min(#notes, top + visible - 1) do
-        local preview = ui.display(notes[i].text:match("[^\r\n]+") or "")
-        local text = ui.fit_head("  " .. preview, columns)
-        if i == selected then
-          text = ui.paint(ui.selection.marker, "❯", ui.selection.background)
-            .. ui.paint(ui.selection.text, ui.fit_head(" " .. preview, columns - 1, true))
-        end
-        frame[i - top + 1] = text
-      end
+      edit_hints[2] = { "↵", "New line", "accent" }
     end
-    ui.place_footer(frame, rows, columns, footer, count, divider)
-    ui.render(frame, drawn, rows)
-  end
+    return edit_hints
+  end,
+  message = function() return message or read_error end,
+}
 
-  local function move(action, index, limit)
-    local page = math.max(1, visible)
-    local offsets = { up = -1, down = 1, page_up = -page, page_down = page, wheel_up = -3, wheel_down = 3 }
-    if action == "first" then return 1 end
-    if action == "last" then return math.max(1, limit) end
-    return math.max(1, math.min(index + (offsets[action] or 0), limit))
-  end
+local function back()
+  draft, discarding = nil, nil
+  editor:set("")
+  app.body, app.focus, app.keys = list, list, list_keys
+end
 
-  while true do
-    local now = os.time()
-    if expires and now >= expires then message, expires, dirty = nil, nil, true end
-    if now ~= checked then
-      checked = now
-      local previous_raw, previous_error = raw, read_error
-      read_error = nil
-      refresh()
-      dirty = dirty or raw ~= previous_raw or read_error ~= previous_error
-      local size = rex.block.call(terminal, "size")
-      if size and size.rows > 0 and size.columns > 0 and (size.rows ~= rows or size.columns ~= columns) then
-        rows, columns, drawn = size.rows, size.columns, {}
-        dirty = true
-      end
+function list:on_open(item)
+  draft = item
+  editor:set(item.text)
+  app.body, app.focus, app.keys = editor, editor, edit_keys
+end
+
+local function refresh()
+  read_error = nil
+  local contents, err = read_notes()
+  if not contents then
+    read_error = err
+    return
+  end
+  if contents == raw then return end
+  local data = rex.json.decode(contents)
+  if type(data) ~= "table" then
+    read_error = "Cannot read Notes JSON"
+    return
+  end
+  for _, item in ipairs(data) do
+    if type(item) ~= "table" or type(item.id) ~= "string" or type(item.text) ~= "string" then
+      read_error = "Invalid entry in Notes JSON"
+      return
     end
-    if dirty then draw(); dirty = false end
-    local action, row = read_input()
-    if action == "quit" then return end
-    if action then
-      dirty = true
-      message, expires = nil, nil
-      local item = notes[selected]
-      if action == "help" then
-        help_top = not help_top and 1 or nil
-      elseif help_top then
-        help_top = move(action, help_top, line_count)
-      elseif item and action == "copy" then
-        local result, err = rex.exec({ "/usr/bin/pbcopy" }, { stdin = item.text, timeout = 3 })
-        if result and result.ok then
-          notify("Copied")
-        else
-          message = err or "Cannot copy the note"
-        end
-      elseif item and action == "paste" then
-        local sent, err = paste(item.text)
-        if sent and not err then notify("Pasted") else message = err end
-      elseif item and action == "delete" then
-        local result, err = rex.exec({ "python3", store, path, "delete" }, { stdin = item.id, timeout = 5 })
-        if result and result.ok then
-          detail, detail_top = nil, nil
-          refresh()
-          message = "Deleted"
-        else
-          message = err or result.stderr
-        end
-      elseif detail then
-        if action == "back" then
-          detail, detail_top = nil, nil
-        else
-          detail_top = move(action, detail_top, line_count)
-        end
-      elseif item and action == "open" then
-        detail, detail_top = true, 1
-      elseif action == "click" and row >= 1 and row <= visible and notes[top + row - 1] then
-        selected, detail, detail_top = top + row - 1, true, 1
+  end
+  list:set_items(data)
+  raw = contents
+  if draft then
+    local item = list:current()
+    if not item or item.id ~= draft.id then
+      if dirty() then
+        message = "Deleted elsewhere. Ctrl+C copies body"
       else
-        selected = move(action, selected, #notes)
+        back()
+      end
+    elseif item.text ~= draft.text then
+      if dirty() then
+        message = "Changed elsewhere. Ctrl+C copies body"
+      else
+        list:on_open(item)
       end
     end
   end
 end
 
-ui.full_screen({ id = "notes-view", app = "rex-notes" }, { kitty_keys = true }, run)
+function app:on_tick(now)
+  local old, err, notice = raw, read_error, message
+  if expires and now >= expires then
+    message, expires = nil, nil
+  end
+  refresh()
+  return raw ~= old or read_error ~= err or notice ~= message
+end
+
+local function notify(text)
+  message, expires = text, os.time() + 4
+end
+
+local function save()
+  if not dirty() then return true end
+  if not editor.value:find("%S") then
+    message = "Empty note. Ctrl+X twice to discard"
+    return false
+  end
+  local payload, err = rex.json.encode({ id = draft.id, original = draft.text, text = editor.value })
+  if not payload then
+    message = err
+    return false
+  end
+  local result, failure = rex.exec({ "python3", store, path, "edit" }, { stdin = payload, timeout = 5 })
+  if not result or not result.ok then
+    message = failure or (result.stderr or "Cannot save note"):gsub("%s+$", "")
+    return false
+  end
+  draft = { id = draft.id, text = editor.value }
+  refresh()
+  return true
+end
+
+function app:on_key(action)
+  if not action or action == "idle" then return false end
+  local confirm = discarding and expires and os.time() < expires
+  discarding, message, expires = nil, nil, nil
+  local item = list:current()
+  local text
+  if action == "copy" or action == "paste" then
+    text = draft and editor.body.value or (item and body_of(item))
+    if text == "" then
+      notify("Note body is empty")
+      return true
+    end
+  end
+  if draft and (action == "save" or action == "quit" or action == "close") then
+    local changed = dirty()
+    if save() then
+      if changed or action == "save" then notify("Saved") end
+      if action == "quit" then back() end
+      if action == "close" then self.closed = true end
+    end
+  elseif draft and action == "discard" then
+    if not dirty() or confirm then
+      back()
+      refresh()
+    else
+      discarding = true
+      notify("Ctrl+X again to discard changes")
+    end
+  elseif draft and action == "tab" then
+    editor:handle("tab")
+  elseif text and action == "copy" then
+    local result, err = rex.exec({ "/usr/bin/pbcopy" }, { stdin = text, timeout = 3 })
+    if result and result.ok then
+      notify("Copied")
+    else
+      message = err or "Cannot copy the note"
+    end
+  elseif text and action == "paste" then
+    local sent, err = paste(text)
+    if sent and not err then
+      notify("Pasted")
+    else
+      message = err
+    end
+  elseif not draft and item and action == "delete" then
+    local result, err = rex.exec({ "python3", store, path, "delete" }, { stdin = item.id, timeout = 5 })
+    if result and result.ok then
+      refresh()
+      notify("Deleted")
+    else
+      message = err or result.stderr
+    end
+  else
+    return false
+  end
+  return true
+end
+
+app:run { id = "notes-view", app = "rex-notes" }
