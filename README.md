@@ -45,6 +45,8 @@ git -C ~/.dotfiles pull --ff-only &&
   rex config reload
 ```
 
+To refresh shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. This links [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and retires this checkout's obsolete `low-disk-space` links without reinstalling packages. Restart an agent session if it still lists the old name.
+
 ## Terminal Browser in Rex
 
 Press **Ctrl+Space** then **B** to open the address picker. Enter a URL, domain or port such as `3000`. Press the same shortcut to hide or restore the browser with its tabs intact. Each local Rex tab gets its own browser pane.

@@ -48,8 +48,8 @@ LEAF_FORMULA="deepanshumishraa/tap/leaf"
 . "$DOTFILES_DIR/shell/install-ui.sh" || exit 1
 
 # Preview and usage must not truncate the previous install log.
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != --rex-only && $1 != --preview ) ]]; then
-  printf 'Usage: %s [--rex-only | --preview]\n' "$0" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --rex-only && $1 != --skills-only && $1 != --preview ) ]]; then
+  printf 'Usage: %s [--rex-only | --skills-only | --preview]\n' "$0" >&2
   exit 2
 fi
 if [[ $1 == --preview ]]; then
@@ -57,7 +57,8 @@ if [[ $1 == --preview ]]; then
   exit $?
 fi
 
-if ! : >"$LOG_FILE"; then
+# Keep the last installation log when refreshing only skill links.
+if ! : >>"$LOG_FILE" || { [[ $1 != --skills-only ]] && ! : >"$LOG_FILE"; }; then
   printf 'Cannot write the installation log to %s.\n' "$LOG_FILE" >&2
   exit 1
 fi
@@ -300,16 +301,26 @@ function configure_ssh() (
 
 function configure_agent_skills() {
   # Shared skills live in ~/.agents/skills; agents that read their own folder get a link too.
-  local skill name dir
+  local skill name dir old_link
+  local skill_dirs=(.agents .claude .cursor .codex .gemini .config/opencode)
   for skill in "$DOTFILES_DIR"/.agents/skills/*/; do
     [ -f "$skill/SKILL.md" ] || continue
     name=$(basename -- "$skill")
-    link ".agents/skills/$name"
-    for dir in .claude .cursor .codex .gemini .config/opencode; do
-      if [ "$dir" = .claude ] || [ -d "$HOME/$dir" ]; then
+    for dir in "${skill_dirs[@]}"; do
+      if [[ $dir == .agents || $dir == .claude || -d "$HOME/$dir" ]]; then
         link ".agents/skills/$name" "$dir/skills/$name"
       fi
     done
+  done
+
+  # Retire only the old link created by this checkout, after its replacement exists.
+  for dir in "${skill_dirs[@]}"; do
+    old_link="$HOME/$dir/skills/low-disk-space"
+    if [[ -L $old_link && ! -e $old_link &&
+          $(readlink "$old_link") == "$DOTFILES_DIR/.agents/skills/low-disk-space" &&
+          "$HOME/$dir/skills/computer-hygiene" -ef "$DOTFILES_DIR/.agents/skills/computer-hygiene" ]]; then
+      run unlink "$old_link" || err "Failed to retire '$old_link'."
+    fi
   done
 
   # Upstream manages the terminal-browser skill but omits OpenCode.
@@ -396,6 +407,16 @@ function has_gui() {
   # No GUI detected
   return 1
 }
+
+if [[ $1 == --skills-only ]]; then
+  ui_stages=("Agent skills")
+  ui_start repair 'Refreshing agent skills'
+  stage
+  configure_agent_skills || err "Failed to link agent skills."
+  log 'Agent skills ready'
+  ui_finish 'Agent skills ready' 0
+  exit 0
+fi
 
 if [[ $1 == --rex-only ]]; then
   ui_stages=("Rex configuration")

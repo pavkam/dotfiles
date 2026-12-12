@@ -71,7 +71,7 @@ ui_start() {
   ui_row '' '' '  /\_/\    ,'
   ui_row "$ui_title" "$heading" ' ( o.o )  / '
   local summary="$platform  /  $ui_total stages"
-  if (( ui_total == 1 )); then summary="$platform  /  Rex"; fi
+  if (( ui_total == 1 )); then summary="$platform  /  ${ui_stages[0]% configuration}"; fi
   ui_row "$ui_blue" "$summary" '  (")(")_/  '
   if [[ $mode != repair ]]; then
     ui_row '' ''
