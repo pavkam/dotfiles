@@ -150,10 +150,12 @@ do
   eq(#runs, n + 1)
   ui.refresh_input(page, 72)
   at(72.1)
-  eq(#runs, n + 2, "A key after backoff refreshes at once")
+  eq(#runs, n + 1, "Wait for typing to pause")
+  at(72.6)
+  eq(#runs, n + 2, "A key after backoff refreshes once typing pauses")
   at(73)
   eq(#runs, n + 2)
-  at(74.1)
+  at(74.7)
   eq(#runs, n + 3, "and restores the active cadence")
   hidden = true
   at(80)
@@ -191,6 +193,80 @@ do
   ui.input, ui.full_screen, ui.render, rex, ui.auto_refresh = input, fullscreen, render, host, real
   eq(#seen >= 3, true, "The loop checks the schedule every pass")
   eq(page.refresh_state.input >= seen[1], true, "Keys reset the idle timer")
+end
+
+do
+  -- Input never loses a key: a sequence split across reads waits for its tail.
+  local queue
+  local real_read = io.read
+  io.read = function() return table.remove(queue, 1) or nil end
+  local keys = { ["[18~"] = "toggle", ["[B"] = "down", ["\9"] = "tab" }
+  local function feed(...)
+    queue = {}
+    for _, part in ipairs({ ... }) do
+      if part == false then queue[#queue + 1] = false else
+        for c in part:gmatch(".") do queue[#queue + 1] = c end
+      end
+    end
+  end
+  local function read_all(next_key, n)
+    local got = {}
+    for i = 1, n do
+      if queue[1] == false then table.remove(queue, 1) end
+      got[i] = tostring((next_key()))
+    end
+    return table.concat(got, ",")
+  end
+  local ok, err = pcall(function()
+    local next_key = ui.input(keys, { idle = "idle" })
+    -- false marks a read that returns nothing: the tail is still in flight.
+    feed("\27[1", false, "8~", "\9")
+    eq(read_all(next_key, 3), "idle,toggle,tab", "Resume a split F7 on the next read")
+    feed("\27[", false, "\27[B")
+    eq(read_all(next_key, 3), "idle,nil,down", "A new escape abandons an unfinished one")
+    feed("\27[B\27[B\9")
+    eq(read_all(next_key, 3), "down,down,tab", "Several keys in one read")
+  end)
+  io.read = real_read
+  assert(ok, err)
+end
+
+do
+  -- A viewer whose terminal is gone stops instead of spinning on instant reads.
+  local page = ui.app{ body = ui.label{ text = "x" } }
+  local reads = 0
+  local input, fullscreen, render, host = ui.input, ui.full_screen, ui.render, rex
+  rex = { block = { call = function() return { rows = 8, columns = 40 } end } }
+  ui.full_screen = function(_, _, run) run() end
+  ui.render = function() end
+  ui.input = function() return function() reads = reads + 1 assert(reads < 1000, "spinning") return "idle" end end
+  page:run()
+  ui.input, ui.full_screen, ui.render, rex = input, fullscreen, render, host
+  eq(reads, 200, "Stop after 200 instant idle reads")
+end
+
+do
+  -- Input is drawn before the next pass does any other work.
+  local events = {}
+  local page = ui.app{ body = ui.label{ text = "x" },
+    on_key = function(_, key) if key == "down" then events[#events + 1] = "key" return true end end }
+  function page:expire_notice() events[#events + 1] = "work" return false end
+  local n = 0
+  local input, fullscreen, render, host = ui.input, ui.full_screen, ui.render, rex
+  rex = { block = { call = function() return { rows = 8, columns = 40 } end }, sleep = function() end }
+  ui.full_screen = function(_, _, run) run() end
+  ui.render = function() events[#events + 1] = "render" end
+  ui.input = function()
+    return function()
+      n = n + 1
+      if n == 1 then return "down" end
+      return "quit"
+    end
+  end
+  page:run()
+  ui.input, ui.full_screen, ui.render, rex = input, fullscreen, render, host
+  local order = table.concat(events, " ")
+  eq(order:find("key render", 1, true) ~= nil, true, "Render right after the key: " .. order)
 end
 
 print("ui_motion: " .. checks .. " checks passed")

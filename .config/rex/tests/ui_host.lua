@@ -91,6 +91,12 @@ local function fake(state)
       return value
     end },
     exec = function(argv)
+      if argv[1] == "sh" then return { ok = true, stdout = state.port_out or "" } end
+      if argv[1] == "ssh" and argv[2] ~= "-G" then
+        if argv[#argv] == "'hostname'" then return { ok = true, stdout = state.remote_host or "aelita\n" } end
+        state.remote_exec = argv
+        return { ok = true, stdout = state.session_out or "" }
+      end
       execs = execs + 1
       state.last_exec = argv
       return { ok = true, stdout = state.ssh_g or "" }
@@ -180,6 +186,7 @@ do -- quoting, destinations and command shape
 
   local saved_rex = rex
   rex = nil -- no exec: no master check or private mux folder
+  host.reset()
   eq(words(assert(host.command(nil, { "ls", "-la" }))), "ls -la", "local argv is unchanged")
   eq(words(assert(host.command({ kind = "local" }, { "pwd" }))), "pwd")
   local argv = assert(host.command({ kind = "ssh", ssh = { argv = { "-F", "/rig/cfg" }, dest = "rigbox" } },
@@ -226,6 +233,102 @@ do -- quoting, destinations and command shape
   eq(host.classify({ ok = false, code = 127, stderr = "sh: 1: git: not found" }), "missing-tool")
   eq(host.classify({ ok = false, code = 1, stderr = "No such file" }), nil, "ordinary failures pass through")
   eq(host.classify(nil, "command timed out"), "timeout")
+end
+
+do -- layers: sudo, su, containers and nested sessions
+  eq(host.parse_sudo({ "sudo", "-i" }), "root")
+  eq(host.parse_sudo({ "/usr/bin/sudo", "-u", "deploy", "-s" }), "deploy")
+  eq(host.parse_sudo({ "sudo", "-upostgres", "psql" }), "postgres")
+  eq(host.parse_sudo({ "su", "-", "alice" }), "alice")
+  eq(host.parse_sudo({ "su", "-c", "id" }), "root")
+  eq(host.parse_sudo({ "vim" }), nil)
+  local c = host.parse_container({ "docker", "exec", "-it", "-u", "app", "-w", "/srv", "web", "bash" })
+  eq(c.name, "web") eq(c.user, "app") eq(c.workdir, "/srv") eq(c.engine, "docker")
+  c = host.parse_container({ "podman", "--remote", "exec", "-it", "--user=root", "db", "sh" })
+  eq(c.name, "db") eq(c.user, "root")
+  eq(host.parse_container({ "docker", "run", "-it", "alpine" }), nil, "run is not an exec into a running container")
+  eq(host.layer({ "ssh", "-J", "bastion", "inner" }).dest, "inner")
+  eq(host.layer({ "ssh", "inner", "uptime" }), nil, "a remote command is not an interactive hop")
+  eq(host.layer({ "sudo", "-i" }).user, "root")
+
+  local function record(pid, ppid, argv) return pid .. " " .. ppid .. "\0" .. table.concat(argv, "\0") .. "\0\1" end
+  local text = record(30, 20, { "sudo", "-i" }) .. record(31, 30, { "ssh", "inner" }) .. record(10, 1, { "ssh", "-p", "2", "hop" })
+  eq(host.parse_session(text).dest, "hop", "the outermost layer wins")
+  eq(host.parse_session(""), nil)
+  local _, sessions = host.parse_session(text .. "S 2\1")
+  eq(sessions, 2)
+
+  local nested = host.apply_layer({ kind = "ssh", label = "rigbox", id = "ssh:me@1.2.3.4", ssh = { dest = "rigbox" } },
+    { kind = "ssh", argv = { "-p", "2200" }, dest = "inner", label = "inner" })
+  eq(nested.chain, "rigbox › inner") eq(nested.label, "inner") eq(nested.id, "ssh:me@1.2.3.4>ssh:inner")
+  local saved_rex = rex
+  rex = nil
+  host.reset()
+  eq(words(assert(host.command(nested, { "ls", "/a b" }))),
+    [[ssh -T -oBatchMode=yes -oConnectTimeout=5 -- rigbox 'ssh' '-T' '-p' '2200' '-oBatchMode=yes' '-oConnectTimeout=5' '--' 'inner' ''\''ls'\'' '\''/a b'\''']],
+    "a nested hop runs with that hop's own ssh, quoted twice")
+  local boxed = host.apply_layer({ kind = "local", id = "local", label = "Local" },
+    host.layer({ "podman", "--remote", "exec", "-it", "--user=root", "db", "sh" }))
+  eq(boxed.kind, "container") eq(boxed.label, "db")
+  eq(words(assert(host.command(boxed, { "ls" }))), "podman exec -i -u root db ls")
+  local remote_box = host.apply_layer({ kind = "ssh", label = "h", id = "ssh:h", ssh = { dest = "h" } },
+    { kind = "container", engine = "docker", name = "web", label = "web" })
+  eq(remote_box.ssh.dest, "h")
+  eq(words(assert(host.command(remote_box, { "pwd" }))),
+    "ssh -T -oBatchMode=yes -oConnectTimeout=5 -- h 'docker' 'exec' '-i' 'web' 'pwd'")
+  rex = saved_rex
+  local su = host.apply_layer({ kind = "ssh", user = "me", label = "h", id = "ssh:me@h" }, { kind = "sudo", user = "root" })
+  eq(su.user, "root") eq(su.login_user, "me") eq(su.privileged, true) eq(su.id, "ssh:me@h", "reads keep the login identity")
+end
+
+do -- where() with layers
+  local zsh = { pid = 10, name = "zsh" }
+  local state = {
+    argv = { [20] = { "ssh", "-F", "/rig/ssh_config", "-t", "rigbox" },
+      [50] = { "docker", "exec", "-it", "-w", "/app", "web", "sh" }, [60] = { "sudo", "-u", "deploy", "-i" } },
+    process = { child = zsh, foreground = { pid = 50, name = "docker" }, ancestors = { zsh } },
+    pwd = { pwd = "file://aelita/home/me", owner = { pid = 10, name = "zsh" } },
+    title = { title = "", owner = { pid = 10, name = "zsh" } },
+    ssh_g = "user me\nhostname 127.0.0.1\nport 2299\n",
+  }
+  local rex_host = fake(state)
+  local w = host.where(rex_host, "work")
+  eq(w.kind, "container") eq(w.label, "web") eq(w.cwd, "/app") eq(w.chain, "Local › web")
+  state.process = { child = zsh, foreground = { pid = 60, name = "sudo" }, ancestors = { zsh } }
+  w = host.where(rex_host, "work")
+  eq(w.kind, "local") eq(w.user, "deploy") eq(w.privileged, true)
+
+  state.process = { child = zsh, foreground = { pid = 20, name = "ssh" }, ancestors = { zsh } }
+  state.title = { title = "me@other: /srv", owner = { pid = 20, name = "ssh" } }
+  state.port_out = "hex 1F90\n"
+  state.session_out = "70 65\0ssh\0-p\0022\0inner\0\1"
+  w = host.where(rex_host, "work")
+  eq(w.chain, "rigbox › inner") eq(w.label, "inner") eq(w.cwd, "/srv")
+  eq(state.remote_exec[#state.remote_exec], [['sh' '-c' ]] .. state.remote_exec[#state.remote_exec]:match("^'sh' '%-c' (.*)$"))
+  assert(state.remote_exec[#state.remote_exec]:find("'8080'", 1, true), "the client port reaches the remote probe")
+  state.remote_exec = nil
+  local again = host.where(rex_host, "work", w)
+  eq(again.chain, "rigbox › inner") eq(state.remote_exec, nil, "an unchanged title skips rediscovery")
+  state.title = { title = "me@other: /srv/sub", owner = { pid = 20, name = "ssh" } }
+  again = host.where(rex_host, "work", again)
+  eq(state.remote_exec, nil, "a cd on the same host waits for the discovery interval")
+  eq(again.cwd, "/srv/sub")
+  state.title = { title = "me@aelita: /tmp", owner = { pid = 20, name = "ssh" } }
+  state.session_out = ""
+  w = host.where(rex_host, "work", again)
+  eq(w.chain, nil, "leaving the nested session drops the layer") eq(w.label, "rigbox")
+  state.port_out = "" -- no socket and no master: cannot tell
+  state.title = { title = "me@other: /x", owner = { pid = 20, name = "ssh" } }
+  w = host.where(rex_host, "work", w)
+  eq(w.confidence, "outer") eq(w.chain, "rigbox › ?", "the title names another host")
+  state.title = { title = "me@aelita: /y", owner = { pid = 20, name = "ssh" } }
+  w = host.where(rex_host, "work", w)
+  eq(w.confidence, "outer") eq(w.chain, nil, "the title names the first hop")
+  state.port_out = "hex 1F90\n"
+  state.title = { title = "root@aelita: /root", owner = { pid = 20, name = "ssh" } }
+  w = host.where(rex_host, "work", w)
+  eq(w.user, "root") eq(w.login_user, "me") eq(w.privileged, true)
+  rex_host.restore()
 end
 
 do -- /proc argv reader on Linux

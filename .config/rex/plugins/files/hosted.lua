@@ -7,11 +7,13 @@ local styles = {
 }
 local function style(state) return styles[state] or "muted" end
 local status_names = { success = "✓ Passed", passed = "✓ Passed", failed = "× Failed", failure = "× Failed", opened = "Open",
-  merged = "⑂ Merged", running = "▶ Running", ["in progress"] = "▶ Running", draft = "◇ Draft" }
+  merged = "Merged", running = "▶ Running", ["in progress"] = "▶ Running", draft = "◇ Draft" }
 local function state_name(state) return status_names[state] or state:gsub("^%l", string.upper) end
 
 function M.new(ui, rex, helper, source, wrap)
   local host = {}
+  local branch_glyph = ui.glyph("branch", "unicode")
+  status_names.merged = branch_glyph .. " Merged" -- registry glyph; ⑂ lacks font coverage
 
   local function command(mode, ...)
     local argv = source and { "python3", "-c", source } or { "python3", helper }
@@ -260,7 +262,7 @@ function M.new(ui, rex, helper, source, wrap)
   function host:overview(open)
     local gh = self.project.provider == "GitHub"
     local specs = {
-      { "reviews", gh and "Pull requests" or "Merge requests", "⑂", "special", gh and "/pulls" or "/-/merge_requests" },
+      { "reviews", gh and "Pull requests" or "Merge requests", branch_glyph, "special", gh and "/pulls" or "/-/merge_requests" },
       { "issues", "Open issues", "◉", "success", gh and "/issues" or "/-/issues" },
       { "runs", gh and "Workflow runs" or "Pipelines", "▶", "accent", gh and "/actions" or "/-/pipelines" },
     }
@@ -474,7 +476,7 @@ function M.new(ui, rex, helper, source, wrap)
       end
       local branch, target = data.branch or item.branch, data.target or item.target
       if branch and target then
-        fields[#fields + 1] = { icon = "⑂", label = "Branches",
+        fields[#fields + 1] = { icon = branch_glyph, label = "Branches",
           value = { branch, { " → ", "muted" }, target } }
       end
       if item.stage and item.stage ~= "" then

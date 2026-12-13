@@ -22,6 +22,49 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  -- Confirmation: a centred card over the faint view, adjacent buttons, Cancel first.
+  local list = ui.list{ items = { "alpha", "beta" } }
+  local owner = ui.app{ body = list, focus = list, hints = { ui.keys_hint } }
+  local accepted = 0
+  local function ask()
+    owner:confirm({ "Delete install.sh?", "The file will be deleted permanently permanently permanently." },
+      function() accepted = accepted + 1 end, { verb = "Delete", danger = true })
+  end
+  ask()
+  for _, size in ipairs({ { 46, 14 }, { 90, 28 }, { 160, 14 }, { 24, 6 } }) do
+    local frame = owner:frame(size[1], size[2])
+    local text = plain(table.concat(frame, "\n"))
+    for _, line in ipairs(frame) do eq(ui.width(plain(line)), size[1]) end
+    assert(text:find("Delete install.sh?", 1, true), text)
+    assert(text:find("[ Cancel ] [ Delete ]", 1, true), "buttons sit side by side\n" .. text)
+    assert(not text:find("permane\n", 1, true), "details wrap at words")
+  end
+  local frame = owner:frame(90, 28)
+  assert(frame[1]:find(ui.theme.faint, 1, true), "the view underneath is faint")
+  assert(table.concat(frame):find(ui.theme.button, 1, true), "Cancel starts focused")
+  owner:handle("open")
+  eq(accepted, 0, "Enter on Cancel cancels")
+  eq(#owner.pages, 0)
+  ask()
+  owner:handle("quit")
+  eq(#owner.pages, 0, "Esc cancels")
+  eq(accepted, 0)
+  ask()
+  owner:frame(90, 28)
+  owner:handle("accelerator", "d")
+  eq(accepted, 1, "Alt+D runs the verb")
+  ask()
+  frame = owner:frame(90, 28)
+  for y, line in ipairs(frame) do
+    local at = plain(line):find("[ Delete ]", 1, true)
+    if at then owner:handle("click", y, ui.width(plain(line):sub(1, at - 1)) + 3) end
+  end
+  eq(accepted, 2, "clicking the verb button runs it")
+  owner:confirm("Plain question?", function() accepted = accepted + 1 end)
+  assert(plain(table.concat(owner:frame(60, 12), "\n")):find("[ OK ]", 1, true), "the two-argument form still works")
+  owner:pop()
+end
+do
   -- Footer: drop by priority, "F1 More", a two-row cap on short panes and one key notation.
   local saved_mac = ui.mac
   ui.mac = false

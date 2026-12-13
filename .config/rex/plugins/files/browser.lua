@@ -124,6 +124,7 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
     manager, panel = module("commander").new(ui, fs, ops, {
       icons = icons, start = start, open = open_entry, places = module("places").new(fs),
       panes = registry, transfer_ui = module("transfer_ui").new(ui, fs, icons),
+      preview = module("preview").new(ui, fs, { icons = icons }),
     })
   end
 end
@@ -191,10 +192,11 @@ local function git(path, ...)
   return result.stdout
 end
 
-local function icon(glyph, fallback) return icons and glyph or fallback end
-local branch_icon = icon("", "⑂")
-local folder_icon = icon("", "▸")
-local commit_icon = icon("", "●")
+-- Registry glyphs: the active set with icons on, plain Unicode without them.
+local function icon(kind) return ui.glyph(kind, not icons and "unicode" or nil) end
+local branch_icon = icon("branch")
+local folder_icon = icon("folder")
+local commit_icon = icon("commit")
 local repo, directory, message, hosted
 local function new_host()
   if not rex.json then return end
@@ -756,7 +758,7 @@ end
 local worktree_pane = rex.args.source_block == nil
 local tab_items = {
   { id = "files", label = "&Files", icon = "" },
-  { id = "log", label = "Git &Log", short = "Log", icon = "" },
+  { id = "log", label = "Git &Log", short = "Log", icon = commit_icon },
   { id = "branches", label = "&Branches", short = "Br", icon = branch_icon },
 }
 if worktree_pane and not ssh_host then

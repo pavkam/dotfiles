@@ -94,6 +94,19 @@ end
 ```
 
 The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring counter and the default ramp; Enter replays them.
+
+### Auto-refresh
+
+Declare a cadence instead of counting seconds in `on_tick`:
+
+```lua
+ui.app{ ..., auto_refresh = { every = 2, run = function(app, reason) return start_or_apply_read(app) end } }
+```
+
+- `run(app, "auto")` defaults to `on_refresh`. Return true only when data changed; the divider then pulses once. When `run` only starts a `read_async`, return false and let `done` return true.
+- It never overlaps `app.pending_read` or a running refresh, and waits until 0.5 s (`defer`) after the last key so input never queues behind a read.
+- After `idle_after` (60) seconds without input the interval becomes `idle_every`, or `every × idle_factor` (5). While the pane's window is not the one its session shows, it is `hidden_every` (30); visibility is checked every 5 s, and every second while hidden. A key or regaining visibility after a backoff refreshes at once.
+- The run loop checks it on every pass, so fractional intervals work. `ui.refresh_interval(app, clock)` returns the interval in force and `"active"`, `"idle"` or `"hidden"`.
 - A modal or an `on_key` handler that consumes `"refresh"` takes precedence. Return false to let the application handle it.
 
 ### Action feedback
@@ -145,6 +158,7 @@ local body = ui.split{
 ```
 
 - From the breakpoint up, the panes sit side by side with a one-cell rule in the `border` role and a gutter cell. The master takes `ratio` of the width, but never less than `min_master` or so much that the detail gets fewer than `min_detail` cells.
+- Set `min_side_height` to drop the detail in short panes even when they are wide.
 - Below the breakpoint, `collapse = "below"` stacks the detail under the master behind a horizontal rule. `"hidden"` drops it, and short panes drop it too. Read `split.mode` (`side`, `below` or `hidden`) when drawing.
 - `on_select` runs right away for the first selection. While the selection keeps moving it waits until the selection has rested for 120 ms (`debounce`), so arrow-key scrolling stays smooth. The app keeps drawing frames until the wait ends.
 - **Tab / Shift+Tab** move focus between focusable widgets in either pane. The master keeps its filter, selection and scroll position, and the mouse reaches both panes.
@@ -158,7 +172,7 @@ local body = ui.split{
 - The app handles terminal setup, resize, changed-line rendering, mouse routing and focus. **Tab / Shift+Tab** move focus. **Esc** returns from help, dismisses a nested page or exits the root app.
 - Use `hints` for a wrapped footer, `counter` for its right edge and `message` for a temporary warning. Each accepts a value or a function of the app. Set `shortcuts` to key and description pairs for the scrollable **F1** guide. Apps with a guide keep **F1** first, including during status messages.
 - Add raw key mappings in `keys`, for example `keys = { ["\18"] = "refresh" }`. `on_key(app, action, value, column)` runs before normal dispatch outside help. Return true to consume it. `value` holds typed text or the mouse row. Ignore idle events unless you need them.
-- `on_tick(app, now)` runs about once a second on the active page. Return true to redraw. Keep handlers quick. `app:push(another_app)` and `app:pop()` preserve underlying state. `app:confirm(question, callback)` starts on Cancel and calls the callback only after OK.
+- `on_tick(app, now)` runs about once a second on the active page. Return true to redraw. Keep handlers quick. `app:push(another_app)` and `app:pop()` preserve underlying state. `app:confirm(question, callback, { verb = "Delete", danger = true, detail = lines })` draws a centred card over the faint view: a word-wrapped question, muted detail lines and adjacent `[ Cancel ] [ Delete ]` buttons. Pass a list as `question` to give the details after the question. Cancel starts focused; Esc cancels; Alt plus the verb's letter or a click runs it. `danger` draws the verb button in `danger` and `button_danger` when focused. The verb defaults to OK.
 
 ### Accelerators
 
@@ -252,6 +266,16 @@ local where = ui.host.where(rex, rex.args.work_block)
 - Remote shells rarely send OSC 7 over ssh, so the title (`user@host: path`, as this repository's `.zshrc` sets it) is the usual source. A title path can start with `~`.
 - `sh -c 'ssh …'` wrappers resolve through the title's owner. mosh and Eternal Terminal report `kind = "ssh"` without `ssh`, since their sessions cannot be replayed.
 - The parsers are exported for tests: `parse_ssh_argv`, `parse_ssh_config`, `parse_uri` and `parse_title`. [tests/ui_host.lua](../../tests/ui_host.lua) covers them, and `tests/ssh_rig.py` starts a private sshd for live checks (`tests/screens.py --ssh rigbox`).
+
+### Layers inside a session
+
+`where` also follows what runs inside the pane: a jump host (`-J`, `ProxyJump`), a second `ssh` typed on the first host, `sudo`/`su`, and `docker`/`podman exec`.
+
+- `where.jump` comes from `ssh -G`. Commands replay it with the pane's options.
+- A nested hop or container is added to `where.via`, and `where.chain` reads `rigbox › inner`. `ui.host.command` runs through every layer: the inner hop with its own configuration and keys on the first host, then `docker exec -i`. `where.kind` becomes `"container"` for an exec, and `where.id` includes each layer.
+- `sudo`, `su` and a remote root title set `where.user` and `privileged` and keep `login_user`. Commands still run as the login user unless a plugin adds `sudo` itself.
+- To find a nested session, the toolkit reads the client's TCP port (or its ControlMaster's port) and scans `SSH_CONNECTION` in process environments on the first host. A scan costs 0.3 to 2 seconds on a busy host. It runs on the first resolve, at once when the title's user or host changes, and otherwise at most every `ui.host.discover_interval` seconds (10). Call `where` from a background read when that matters.
+- Limits: the scan needs Linux `/proc` and GNU `grep -z` on the first host. A ProxyJump client, or a master shared by several panes, cannot be attributed. `where.confidence` is then `"outer"`, and `where.chain` ends in `› ?` when the title names another host. Only one nested layer is followed.
 
 ### Run commands there
 

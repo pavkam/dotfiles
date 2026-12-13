@@ -3,7 +3,7 @@ local ui = ...
 -- Declarative auto-refresh: ui.app{ auto_refresh = { every = 2, run = fn } }.
 -- The run loop calls ui.auto_refresh(app, clock) on every pass (about ten
 -- times a second when idle), so fractional cadences work without on_tick.
-ui.refresh_defaults = { every = 2, idle_after = 60, idle_factor = 5, hidden_every = 30, hidden_check = 5 }
+ui.refresh_defaults = { every = 2, idle_after = 60, idle_factor = 5, hidden_every = 30, hidden_check = 5, defer = 0.5 }
 
 local function option(config, key)
   local value = config[key]
@@ -67,6 +67,8 @@ function ui.auto_refresh(app, clock)
   if mode == "hidden" then state.resume = nil end
   state.mode = mode
   if app.pending_read or app.refreshing then return false end
+  -- Let a burst of typing finish first, so input never waits on a refresh.
+  if clock - state.input < option(config, "defer") then return false end
   if not state.resume and clock - state.last < interval then return false end
   state.last, state.resume = clock, nil
   local run = config.run or function(self, reason) return self.on_refresh and self.on_refresh(self, reason) end

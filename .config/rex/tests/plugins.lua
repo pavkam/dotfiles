@@ -1997,9 +1997,20 @@ do
       return table.concat(lines, "\n")
     end
     has(tree_lines(project, 80), "Project #1  Rex")
-    has(tree_lines(project, 80), "0/1 lane complete")
+    has(tree_lines(project, 80), "0/1 lane")
     has(tree_lines(lane, 80), "Lane #3  Design")
-    has(tree_lines(lane, 80), "0/1 task closed")
+    has(tree_lines(lane, 80), "0/1 task")
+    -- Progress meters sit on the title row when they fit, and lane marks report state.
+    check(not tree_lines(lane, 80):find("\n", 1, true), "A wide lane row keeps its meter inline")
+    has(tree_lines(lane, 80), "◆ Lane #3")
+    has(tree_lines(lane, 40), "\n")
+    local finished = setmetatable({ completed = 1, total = 1 }, { __index = lane })
+    has(tree_lines(finished, 80), "✓ Lane #3")
+    has(tree_lines(finished, 80), "████████")
+    has(tree_lines(finished, 80), "1/1 task")
+    local empty = setmetatable({ completed = 0, total = 0 }, { __index = lane })
+    has(tree_lines(empty, 80), "◇ Lane #3  Design  · empty")
+    check(not tree_lines(empty, 80):find("yet", 1, true), "Empty lanes take no extra row")
     local sample = setmetatable({ effective_status = "unmet prerequisites",
       blocker = { id = 9, kind = "task", title = "Approve mockups", count = 2 } }, { __index = task })
     local waiting = tree_lines(sample, 80)

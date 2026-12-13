@@ -251,10 +251,12 @@ function M.new(ui, fs, ops, opts)
       return done(rows, err)
     end,
   }
-  panel.header = ui.status{ icons = opts.icons, segments = function()
+  -- The host leads the breadcrumb; the pane ID trails it, faint, so the
+  -- destination picker's IDs can still be matched to panes.
+  panel.header = ui.status{ icons = opts.icons, right = { { pane_label, "faint" } }, segments = function()
     return {
-      { text = pane_label },
-      { text = panel.loc.host or "Local" },
+      { text = panel.loc.host or "Local",
+        icon = ui.glyph(panel.loc.host and "host" or "local", opts.icons == false and "unicode" or nil) },
       { text = panel.loc.path, tail = true },
       { text = panel.branch and panel.branch(), icon = "" },
     }
@@ -807,7 +809,7 @@ function M.new(ui, fs, ops, opts)
   end
 
   local keys = { [" "] = "mark", ["[2~"] = "mark", ["[57348u"] = "mark" }
-  local hints, shortcuts, menu_items = { ui.views_hint }, { title = "Files" }, {}
+    local hints, shortcuts, menu_items = { ui.views_hint }, { title = "Files" }, {}
   -- The footer drops hints by priority as the pane narrows. Actions lists every command.
   local priorities = { actions = 1, hidden = 2, transfer_copy = 1, move = 1, mkdir = 3, root = 3, compare = 3 }
   local hidden_hint, alt_keys = nil, {}
@@ -908,16 +910,36 @@ function M.new(ui, fs, ops, opts)
   end
 
   local summary, selection = ui.status{}, ui.status{}
+  -- From 120 columns the listing shares the pane with a preview of the
+  -- selected entry; narrower or short panes keep the plain listing.
+  local listing, split = panel.list, nil
+  if opts.preview then
+    split = ui.split{ master = panel.list, detail = opts.preview.view, collapse = "hidden", min_side_height = 10,
+      on_select = function(_, e)
+        if not e then return opts.preview:show(nil) end
+        opts.preview:show(e, at(panel.loc, e.path), app, panel.badge and panel.badge(e))
+      end }
+    listing = split
+  end
   app = ui.app{
-    body = ui.column{ panel.header, panel.list, summary, selection },
+    body = ui.column{ panel.header, listing, summary, selection },
     keys = keys, focus = panel.list, search = panel.list,
     hints = hints, shortcuts = shortcuts, icons = opts.icons,
+    -- F10 lists every command in the shared palette, each with its key.
+    actions = function()
+      local out = {}
+      for _, m in ipairs(menu_items) do out[#out + 1] = { label = m.label, key = m.detail, action = m.action, icon = m.icon } end
+      return out
+    end,
     before_frame = function()
       hidden_hint.checked = panel.hidden
     end,
     on_key = handle,
     on_tick = poll_panes,
-    on_refresh = function() visit(panel.loc) end,
+    on_refresh = function()
+      visit(panel.loc)
+      if split then split.shown_key, split.shown_once = nil, nil end
+    end,
     selection_value = function()
       local e = panel.list:current()
       if e then return fs.format(at(panel.loc, e.path)) end

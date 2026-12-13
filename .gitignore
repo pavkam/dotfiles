@@ -53,6 +53,7 @@
 !/.config/rex/plugins/files/file_panes.lua
 !/.config/rex/plugins/files/find.py
 !/.config/rex/plugins/files/hosted.lua
+!/.config/rex/plugins/files/preview.lua
 !/.config/rex/plugins/files/hosted.py
 !/.config/rex/plugins/activity/
 !/.config/rex/plugins/activity/init.lua

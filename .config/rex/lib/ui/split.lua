@@ -35,7 +35,9 @@ function ui.split_mode(opts, w, h)
   local wide = order[ui.breakpoint(w, h)] >= order[opts.breakpoint or "l"]
   local rule = 1 + (opts.gutter or 1)
   local master = math.max(opts.min_master or 40, math.floor((w - rule) * (opts.ratio or 0.42)))
-  if wide and w - rule - master >= (opts.min_detail or 30) then return "side", master end
+  if wide and w - rule - master >= (opts.min_detail or 30) and h >= (opts.min_side_height or 0) then
+    return "side", master
+  end
   if (opts.collapse or "below") == "below" and h >= (opts.min_height or 12) then return "below" end
   return "hidden"
 end
@@ -89,7 +91,7 @@ local function arrange(self, w, h, app)
 end
 
 -- ui.split{ master = view, detail = widget, ratio = 0.42, min_master = 40,
---   min_detail = 30, breakpoint = "l", collapse = "below" | "hidden", gutter = 1,
+--   min_detail = 30, min_side_height = 0, breakpoint = "l", collapse = "below" | "hidden", gutter = 1,
 --   detail_height = rows or function(split, height), on_select(split, item) }
 function ui.split(opts)
   local divider = ui.widget({ glyph = opts.divider or "│", focusable = false }, rule)

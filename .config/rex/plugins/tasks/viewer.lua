@@ -23,12 +23,22 @@ local status_icons = {
 }
 local children = { project = "lanes", lane = "tasks", task = "comments" }
 local function tone(item) return colors[item.effective_status] or "muted" end
+-- A lane's mark reports its state: ◇ empty, ◆ open work, ✓ every task closed.
+local function lane_state(item)
+  if (item.total or 0) == 0 then return "empty" end
+  return item.completed >= item.total and "done" or "active"
+end
+local lane_marks = { empty = { "◇", "muted" }, active = { "◆", "accent" }, done = { "✓", "success" } }
 local function icon(item)
   if item.kind == "task" then return status_icons[item.effective_status] or icons.task end
-  return item.icon and item.icon ~= "" and item.icon or icons[item.kind]
+  if item.icon and item.icon ~= "" then return item.icon end
+  if item.kind == "lane" then return lane_marks[lane_state(item)][1] end
+  return icons[item.kind]
 end
 local function color(item)
   if item.kind == "task" then return tone(item) end
+  -- Colour means state for lanes, so their own colour is not used for the mark.
+  if item.kind == "lane" then return lane_marks[lane_state(item)][2] end
   return item.color and item.color ~= "" and item.color or "accent"
 end
 local function first_line(text) return (text or ""):match("^[^\r\n]*") end
@@ -233,10 +243,20 @@ local function task_activity(lines, item, phase, blocked, indent, width)
   if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
 end
 
-local function progress_row(item, width, label, indent)
-  local spans = ui.progress_spans(width, item.total > 0 and item.completed / item.total or 0)
+-- Done/total as a meter with an eighth-cell edge, then the count in muted ink
+-- (success once everything is closed).
+local function progress_spans(item, cells, label_width)
+  local done = item.total > 0 and item.completed >= item.total
+  local spans = ui.meter_spans(cells, item.total > 0 and item.completed / item.total or 0,
+    { style = "accent", done = "success" })
+  local label = progress_count(item)
+  if label_width then label = label .. string.rep(" ", math.max(0, label_width - ui.width(label))) end
+  spans[#spans + 1] = { "  " .. label, done and "success" or "muted" }
+  return spans
+end
+local function progress_row(item, width, indent)
+  local spans = progress_spans(item, width)
   if indent then table.insert(spans, 1, indent) end
-  spans[#spans + 1] = { "  " .. label, tone(item) }
   return spans
 end
 
@@ -272,13 +292,20 @@ local function tree_row(item, width, flat)
     local status = other_statuses[item.effective_status]
     if status then first[#first + 1] = { "  " .. status, tone(item) } end
   else
-    local unit = item.kind == "project" and "lane" or "task"
     if item.total == 0 then
-      lines[2] = { indent, { "No " .. unit .. "s yet", "muted" } }
+      first[#first + 1] = { "  · empty", "faint" }
     else
-      local steps = math.max(2, math.min(14, math.floor((width - #indent) / 3)))
-      local count = progress_count(item) .. (item.kind == "project" and " complete" or " closed")
-      lines[2] = progress_row(item, steps, count, indent)
+      -- Keep the meter on the title row, right-aligned so lanes line up, when
+      -- it fits beside the title; otherwise it takes the row below.
+      local cells, label_width = width >= 90 and 12 or 8, 11
+      local used = ui.measure(first)
+      local pad = width - used - cells - 2 - label_width
+      if pad >= 3 then
+        first[#first + 1] = string.rep(" ", pad)
+        for _, span in ipairs(progress_spans(item, cells, label_width)) do first[#first + 1] = span end
+      else
+        lines[2] = progress_row(item, math.max(4, math.min(12, math.floor((width - #indent) / 3))), indent)
+      end
     end
     if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
   end
@@ -1151,8 +1178,10 @@ function preview:layout(item, w, budget)
   local comments, history = recent_lines(item)
   local activity = table.concat(comments, "\n") .. "\0" .. table.concat(history, "\n")
   if self.item == item and self.revision == state.revision and self.description == item.description
-    and self.activity == activity and self.layout_width == w and self.budget == budget then return end
+    and self.activity == activity and self.layout_width == w and self.budget == budget
+    and self.titled == self.show_title then return end
   self.item, self.revision, self.description, self.activity = item, state.revision, item.description, activity
+  self.titled = self.show_title
   self.layout_width, self.budget = w, budget
   local fields = {
     { icon = "◐", label = "Status", value = title_case(item.effective_status), style = tone(item) },
@@ -1178,7 +1207,7 @@ function preview:layout(item, w, budget)
 
   local doc = {}
   local room = budget - 1 -- Leave a row for the divider above the preview.
-  if room > #fields then
+  if room > #fields and self.show_title ~= false then
     local id = "   " .. item.kind .. " #" .. item.id
     local glyph = icon(item) .. "  "
     local title = ui.fit_head(item.title, math.max(1, w - 1 - ui.width(glyph .. id)))
@@ -1235,7 +1264,9 @@ local function metadata(item)
   local group = item.kind ~= "task"
   local rows = {}
   if group then
-    rows[#rows + 1] = progress_row(item, 12, summary(item))
+    local bar = progress_spans(item, 12)
+    if item.effective_status ~= "open" then bar[#bar + 1] = { "  ·  " .. item.effective_status, tone(item) } end
+    rows[#rows + 1] = bar
   else
     rows[#rows + 1] = styled(icon(item) .. " " .. title_case(item.effective_status), tone(item))
     if item.priority ~= nil then rows[#rows + 1] = "Priority " .. item.priority end
@@ -1623,6 +1654,16 @@ local shortcuts = {
   { "Ctrl+K", "Mark this and earlier notifications as read for the opening pane" },
 }
 local board_body = ui.column{ tabs, records, preview_rule, preview }
+-- From the l breakpoint up, Progress shows the tree and its record side by side.
+local side_rule = ui.widget({ width = 2, focusable = false }, { draw = function(_, w, h)
+  local lines = {}
+  for i = 1, h do lines[i] = ui.line(w, { { "│", ui.theme.border and "border" or "divider" } }) end
+  return lines
+end })
+local board_wide = ui.column{ tabs, ui.row{ records, side_rule, preview } }
+local function wide_tree(page)
+  return tree_active() and page.size ~= nil and page.size:at_least("l") and (page.size.height or 0) >= 12
+end
 local inbox_heading = ui.status{}
 local inbox_reason = ui.label{ style = "info", text = function()
   local e = app:current_item(inbox)
@@ -1668,6 +1709,11 @@ function app:before_frame()
   local item = state.item
   board_body[2], record_body[3] = list, list
   self.body = state.id and record_body or list == inbox and notifications_body or board_body
+  records.width = nil
+  if not state.id and wide_tree(self) then
+    self.body = board_wide
+    records.width = math.max(48, math.floor((self.size.width - 2) * 0.5))
+  end
   heading.left = item and { { icon(item) .. "  ", color(item) }, { item.title ~= "" and item.title or "Comment", "title" } }
   local location = item and item.kind .. " #" .. item.id
   if item and item.watching then location = location .. "  ·  Watching" end
@@ -1770,6 +1816,12 @@ function app:on_layout(width, height)
     end
   end
   local item = tree_active() and self:current_item(list)
+  if item and self.body == board_wide then
+    preview.hidden, preview_rule.hidden, preview.show_title = false, true, true
+    preview:layout(item, math.max(1, width - records.width - 2), height - tabs.height + 1)
+    preview.height = nil
+    return
+  end
   preview.hidden = not item or height < 9
   preview_rule.hidden = preview.hidden
   if preview.hidden then
@@ -1781,7 +1833,11 @@ function app:on_layout(width, height)
     tree_height = tree_height + #visible.render(row.item, math.max(0, width - 2))
     if tree_height >= height then break end
   end
-  local budget = math.max(math.floor(height * 0.45 + 0.5), height - tree_height)
+  -- Stacked under the tree, the preview skips the title the selected row
+  -- already shows, and takes about a third of a tall narrow pane.
+  preview.show_title = false
+  local share = width < 60 and height >= 24 and 0.35 or 0.45
+  local budget = math.max(math.floor(height * share + 0.5), height - tree_height)
   preview:layout(item, width, budget)
 end
 

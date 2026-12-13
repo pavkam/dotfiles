@@ -39,6 +39,10 @@ local defaults = {
   ["[1;9C"] = "last",
   F1 = "help",
   F3 = "refresh",
+  -- The command palette, unless the plugin binds these keys itself.
+  F10 = "palette",
+  ["\16"] = "palette",
+  ["[112;5u"] = "palette",
 }
 
 -- Decode terminal variants once. Plugin keymaps can bind F2, F4, etc. by name.
@@ -667,6 +671,7 @@ function app:handle(key, y, x)
     return true
   end
   if key == "refresh" and self:refresh() then return true end
+  if key == "palette" then return self:palette() end
   if key == "quit" or key == "close" then
     self:end_source()
     self:cancel_read()
@@ -739,6 +744,7 @@ function app:run(status, current)
   ui.full_screen(status, options, function()
     local drawn, w, h, checked, dirty = {}, 80, 24, nil, true
     local frame, row, col, sized, deadline
+    local hangups = 0
     local function repaint(page)
       if frame and page:animate(frame, os.clock()) then ui.render(frame, drawn, h, row, col, w) end
     end
@@ -791,9 +797,21 @@ function app:run(status, current)
           if current():handle(key, y, x) then dirty = true end
         end
       else
+        local started = os.clock()
         local key, y, x = read()
+        -- A blocking read that keeps returning at once has lost its terminal:
+        -- the pane closed under the viewer. Stop instead of spinning.
+        hangups = key == "idle" and os.clock() - started < 0.005 and hangups + 1 or 0
+        if hangups >= 200 then break end
         if key and key ~= "idle" then ui.refresh_input(page, os.clock()) end
         dirty = current():handle(key, y, x)
+      end
+      -- Show the result of input now, before the next pass runs ticks, polls
+      -- or a plugin's refresh.
+      if dirty and not current().closed then
+        frame, row, col = current():frame(w, h)
+        ui.render(frame, drawn, h, row, col, w)
+        dirty = false
       end
       if page.closed or page ~= visible_page() then page.repaint = nil end
     end
@@ -817,9 +835,13 @@ function ui.app(opts)
 end
 
 -- Cut a plain line to cells [first, first + count), padding split wide characters.
+-- Private-use icons become spaces: terminals may draw them wider than one cell,
+-- which would push the card edge on rows beside an icon.
 local function slice_cells(text, first, count)
   local out, col = {}, 1
   for char in text:gmatch(ui.utf8_char) do
+    local lead, second = char:byte(1, 2)
+    if (lead == 238) or (lead == 239 and second and second <= 163) or lead == 243 or lead == 244 then char = " " end
     local size = ui.width(char)
     if col >= first + count then break end
     if col >= first and col + size <= first + count then out[#out + 1] = char
@@ -830,6 +852,194 @@ local function slice_cells(text, first, count)
   end
   local s = table.concat(out)
   return s .. string.rep(" ", math.max(0, count - ui.width(s)))
+end
+
+-- Draw content (iw cells wide) as a card centred over the faint view underneath.
+-- Returns the frame and the card's content origin for mouse translation.
+local function card_frame(under, w, h, content, cw, border)
+  local inset = border and 2 or 0
+  local iw = cw - inset * 2
+  local ch = #content + (border and 2 or 0)
+  local y0 = math.max(0, math.floor((h - ch) / 2))
+  local x0 = math.max(0, math.floor((w - cw) / 2))
+  local card = { y = y0 + (border and 1 or 0), x = x0 + inset, rows = #content, w = iw }
+  local raised = ui.theme.raised
+  local function surface(text)
+    if raised == "" then return text end
+    return "\27[" .. raised .. "m" .. text:gsub("\27%[0m", "\27[0;" .. raised .. "m") .. "\27[0m"
+  end
+  local edge = ui.theme.border_focus
+  local frame = {}
+  for r = 1, h do
+    local plain = ((under[r] or ""):gsub("\27%[[%d;]*m", ""))
+    local row = r - y0
+    if row < 1 or row > ch then
+      frame[r] = ui.paint(ui.theme.faint, slice_cells(plain, 1, w))
+    else
+      local middle
+      if border and (row == 1 or row == ch) then
+        middle = ui.paint(edge, (row == 1 and "╭" or "╰") .. string.rep("─", cw - 2) .. (row == 1 and "╮" or "╯"))
+      else
+        local line = content[row - (border and 1 or 0)] or ""
+        -- Footer rows stop at their last hint; pad every row to the card's inner width.
+        local used = ui.width((line:gsub("\27%[[%d;]*m", "")))
+        if used < iw then line = line .. string.rep(" ", iw - used) end
+        middle = border and ui.paint(edge, "│") .. surface(" " .. line .. " ") .. ui.paint(edge, "│") or surface(line)
+      end
+      local left, right = x0, w - x0 - cw
+      frame[r] = (left > 0 and ui.paint(ui.theme.faint, slice_cells(plain, 1, left)) or "") .. middle
+        .. (right > 0 and ui.paint(ui.theme.faint, slice_cells(plain, x0 + cw + 1, right)) or "")
+    end
+  end
+  return frame, card
+end
+
+-- Run a pushed dialog app as a card over its owner: frame(w, h) supplies the content,
+-- and mouse events are mapped into the card.
+local function as_card(owner, dialog, layout)
+  local inner_frame, inner_handle = dialog.frame, dialog.handle
+  local card
+  function dialog:frame(w, h)
+    local pages = owner.pages
+    local top = table.remove(pages)
+    local under = owner:frame(w, h)
+    pages[#pages + 1] = top
+    local cw, rows, border = layout(self, w, h)
+    local iw = cw - (border and 4 or 0)
+    local content, row, col = inner_frame(self, iw, rows)
+    local frame
+    frame, card = card_frame(under, w, h, content, cw, border)
+    if row and col then return frame, card.y + row, card.x + col end
+    return frame
+  end
+  function dialog:handle(key, y, x)
+    if card and type(y) == "number" and type(x) == "number"
+      and (key == "click" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
+      local cy, cx = y - card.y, x - card.x
+      if cy < 1 or cy > card.rows or cx < 1 or cx > card.w then return false end
+      return inner_handle(self, key, cy, cx)
+    end
+    return inner_handle(self, key, y, x)
+  end
+  return owner:push(dialog)
+end
+
+-- The action a footer hint runs: its own action, or what its F-key or ⌃letter is bound to.
+local function hint_action(app, hint)
+  if hint.action then return hint.action end
+  local key = tostring(hint[1] or "")
+  if key:match("^F%d+$") then return app.keys and app.keys[key] or defaults[key] end
+  local letter = ui.key_label(key):match("^⌃(%u)$")
+  if letter then
+    local raw = string.char(letter:byte() - 64)
+    return app.keys and app.keys[raw] or defaults[raw]
+  end
+  if key == "↵" or key == "Enter" then return "open" end
+end
+
+-- Commands for the palette: app.actions first, then footer hints and toggles, then
+-- shortcuts that name an action. Each is {label, key, section, action | run, enabled, reason}.
+function ui.palette_items(app)
+  local items, seen = {}, {}
+  local skip = { palette = true, help = true, quit = true, close = true }
+  local function add(item)
+    if not item.label or item.label == "" then return end
+    local id = item.action or item.label
+    if seen[id] or skip[item.action] then return end
+    seen[id] = true
+    item.id = id
+    items[#items + 1] = item
+  end
+  for _, a in ipairs(ui.resolve(app.actions, app) or {}) do
+    add { label = (ui.caption(ui.text(a.label or a[1]))), key = a.key or a[2], section = a.section or "Actions",
+      action = a.action, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon }
+  end
+  local toggles = app.option_strip and app.option_strip:option_hints() or {}
+  for _, list in ipairs({ ui.resolve(app.hints, app) or {}, toggles }) do
+    for _, hint in ipairs(list) do
+      local action = hint_action(app, hint)
+      if action then
+        local label = (ui.caption(ui.text(hint[2])))
+        if hint.checked ~= nil then label = label .. (hint.checked and " · on" or " · off") end
+        add { label = label, key = hint[1], section = "Commands", action = action }
+      end
+    end
+  end
+  local section = "Commands"
+  for _, entry in ipairs(app.shortcuts or {}) do
+    if entry.section then section = ui.text(entry.section)
+    elseif entry.action then add { label = ui.text(entry[2]), key = entry[1], section = section, action = entry.action } end
+  end
+  return items
+end
+
+-- A searchable card of the page's commands. Rows show their key so the palette teaches
+-- shortcuts. Recent commands lead an empty query. opts.title names the card.
+function app:palette(opts)
+  opts = opts or {}
+  local owner = self
+  local items = ui.palette_items(self)
+  if #items == 0 then return false end
+  owner.palette_recent = owner.palette_recent or {}
+  local rank = {}
+  for i, id in ipairs(owner.palette_recent) do rank[id] = i end
+  local groups, known, entries = {}, {}, {}
+  local function group(name)
+    if not known[name] then
+      known[name] = true
+      groups[#groups + 1] = { id = name, title = name }
+    end
+  end
+  if next(rank) then group("Recent") end
+  for _, item in ipairs(items) do
+    local enabled = item.enabled == nil or ui.resolve(item.enabled, owner)
+    item.disabled = not enabled
+    local entry = {
+      label = item.label, icon = item.icon, item = item,
+      detail = item.disabled and item.reason or ui.key_label(item.key or ""),
+      detail_style = item.disabled and "faint" or "key", style = item.disabled and "faint" or nil,
+      section = rank[item.id] and "Recent" or item.section or "Commands",
+    }
+    group(entry.section)
+    entries[#entries + 1] = entry
+  end
+  table.sort(entries, function(a, b)
+    if (a.section == "Recent") ~= (b.section == "Recent") then return a.section == "Recent" end
+    if a.section == "Recent" then return rank[a.item.id] < rank[b.item.id] end
+    return false
+  end)
+  local dialog
+  local list = ui.grouped_list {
+    items = entries, groups = groups, open_on_click = true, icons = owner.icons,
+    group_of = function(entry) return entry.section end,
+    id_of = function(entry) return entry.item.id end,
+    search_text = function(entry) return entry.label .. " " .. (entry.item.key or "") .. " " .. entry.item.section end,
+    on_open = function(_, entry)
+      local item = entry.item
+      if item.disabled then
+        dialog.edit_notice = item.reason or "Not available here"
+        return
+      end
+      owner:pop()
+      for i = #owner.palette_recent, 1, -1 do
+        if owner.palette_recent[i] == item.id then table.remove(owner.palette_recent, i) end
+      end
+      table.insert(owner.palette_recent, 1, item.id)
+      owner.palette_recent[6] = nil
+      if item.run then item.run(owner) else owner:handle(item.action) end
+    end,
+  }
+  dialog = ui.app {
+    body = ui.column { ui.status { left = { { opts.title or "Commands", "title" } } }, ui.rule(), list },
+    focus = list, search = list, close_hint = false,
+    hints = { { "↵", "Run", "key", action = "open" }, { "Esc", "Close", "key", action = "quit" } },
+  }
+  return as_card(self, dialog, function(_, w, h)
+    local cw = w < 50 and w or math.min(72, w - 4)
+    local border = h >= 10 and cw >= 24
+    local want = #entries + 2 * #groups + 5
+    return cw, math.max(1, math.min(h - (border and 2 or 0), math.max(10, want))), border
+  end) and true
 end
 
 -- A centred card over the faint view. question is a string, or a list whose first line is
@@ -866,18 +1076,13 @@ function app:confirm(question, accepted, opts)
     focus = cancel_button, close_hint = false,
     body = ui.column { copy, ui.row { height = 1, gap = 1, ui.label { text = "" }, cancel_button, verb_button } },
   }
-  local inner_frame, inner_handle = dialog.frame, dialog.handle
-  local card
-  function dialog:frame(w, h)
-    local pages = owner.pages
-    local top = table.remove(pages)
-    local under = owner:frame(w, h)
-    pages[#pages + 1] = top
+  return as_card(self, dialog, function(_, w, h)
     local cw = w < 50 and w or math.min(60, w - 4)
-    local border = cw >= 8 and h >= 5
+    -- Drop the border before the buttons stop fitting side by side.
+    local border = h >= 5 and cw - 4 >= cancel_button.width + verb_button.width + 1
     local inset = border and 2 or 0
     local iw = math.max(1, cw - inset * 2)
-    local icon = { "⚠ ", opts.danger and "danger" or "warning" }
+    local icon = { "▲ ", opts.danger and "danger" or "warning" }
     local rows = {}
     for i, part in ipairs(ui.wrap_words(ui.text(title), math.max(1, iw - 2))) do
       rows[#rows + 1] = { i == 1 and icon or "  ", { part, "title" } }
@@ -899,46 +1104,6 @@ function app:confirm(question, accepted, opts)
     local frame_rows = border and 2 or 0
     while #rows > 1 and #rows + 1 + frame_rows > h do table.remove(rows, #rows > 2 and #rows - 1 or #rows) end
     copy.rows, copy.height = rows, #rows
-    local content = inner_frame(self, iw, #rows + 1)
-    local ch = #rows + 1 + frame_rows
-    local y0 = math.max(0, math.floor((h - ch) / 2))
-    local x0 = math.max(0, math.floor((w - cw) / 2))
-    card = { y = y0 + (border and 1 or 0), x = x0 + inset, rows = #rows + 1, w = iw }
-    local raised = ui.theme.raised
-    local function surface(text)
-      if raised == "" then return text end
-      return "\27[" .. raised .. "m" .. text:gsub("\27%[0m", "\27[0;" .. raised .. "m") .. "\27[0m"
-    end
-    local edge = ui.theme.border_focus
-    local frame = {}
-    for r = 1, h do
-      local plain = ((under[r] or ""):gsub("\27%[[%d;]*m", ""))
-      local row = r - y0
-      if row < 1 or row > ch then
-        frame[r] = ui.paint(ui.theme.faint, slice_cells(plain, 1, w))
-      else
-        local middle
-        if border and (row == 1 or row == ch) then
-          middle = ui.paint(edge, (row == 1 and "╭" or "╰") .. string.rep("─", cw - 2) .. (row == 1 and "╮" or "╯"))
-        else
-          local line = content[row - (border and 1 or 0)] or string.rep(" ", iw)
-          middle = border and ui.paint(edge, "│") .. surface(" " .. line .. " ") .. ui.paint(edge, "│") or surface(line)
-        end
-        local left, right = x0, w - x0 - cw
-        frame[r] = (left > 0 and ui.paint(ui.theme.faint, slice_cells(plain, 1, left)) or "") .. middle
-          .. (right > 0 and ui.paint(ui.theme.faint, slice_cells(plain, x0 + cw + 1, right)) or "")
-      end
-    end
-    return frame
-  end
-  function dialog:handle(key, y, x)
-    if card and type(y) == "number" and type(x) == "number"
-      and (key == "click" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
-      local cy, cx = y - card.y, x - card.x
-      if cy < 1 or cy > card.rows or cx < 1 or cx > card.w then return false end
-      return inner_handle(self, key, cy, cx)
-    end
-    return inner_handle(self, key, y, x)
-  end
-  return self:push(dialog)
+    return cw, #rows + 1, border
+  end)
 end

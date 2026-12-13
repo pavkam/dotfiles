@@ -234,6 +234,224 @@ local function local_place(rex_host, block, process, evidence)
     home = process.home, fg_pid = fg.pid, evidence = evidence }
 end
 
+
+-- Layers inside a session: sudo/su, containers and a second ssh -----------------
+
+local function basename(word) return (word or ""):match("([^/]+)$") or word end
+
+-- "sudo [-u user] [-i|-s] …" and "su [-|-l] [user]" to the target user.
+function host.parse_sudo(argv)
+  local name = basename(argv[1])
+  if name == "sudo" or name == "doas" then
+    local user, i = nil, 2
+    while i <= #argv do
+      local word = argv[i]
+      if word == "-u" then user = argv[i + 1] i = i + 1
+      elseif word:match("^%-u.") then user = word:sub(3)
+      elseif word:match("^%-%-user=") then user = word:match("=(.*)$")
+      elseif word == "--" or word:sub(1, 1) ~= "-" then break end
+      i = i + 1
+    end
+    return user or "root"
+  elseif name == "su" then
+    local i = 2
+    while i <= #argv do
+      local word = argv[i]
+      if word == "-c" or word == "-s" or word == "--command" or word == "--shell" then i = i + 1
+      elseif word ~= "-" and word:sub(1, 1) ~= "-" then return word end
+      i = i + 1
+    end
+    return "root"
+  end
+end
+
+local engines = { docker = true, podman = true, nerdctl = true }
+local engine_values = { e = true, u = true, w = true, env = true, ["env-file"] = true, user = true,
+  workdir = true, ["detach-keys"] = true }
+-- "docker|podman exec [options] CONTAINER [command]" to the container.
+function host.parse_container(argv)
+  local engine = basename(argv[1])
+  if not engines[engine] then return nil end
+  local i = 2
+  while i <= #argv and argv[i]:sub(1, 1) == "-" do
+    if argv[i] == "--context" or argv[i] == "--host" or argv[i] == "--config" or argv[i] == "-H" or argv[i] == "-c" then i = i + 1 end
+    i = i + 1
+  end
+  if argv[i] ~= "exec" then return nil end
+  local result = { engine = engine }
+  i = i + 1
+  while i <= #argv do
+    local word = argv[i]
+    if word == "--" then i = i + 1 break end
+    if word:sub(1, 1) ~= "-" or word == "-" then break end
+    local key, value
+    if word:sub(1, 2) == "--" then
+      key, value = word:match("^%-%-([%w-]+)=(.*)$")
+      key = key or word:sub(3)
+      if not value and engine_values[key] then value = argv[i + 1] i = i + 1 end
+    else
+      -- Short flags bundle (-it); a value option takes the rest or the next word.
+      for at = 2, #word do
+        local letter = word:sub(at, at)
+        if engine_values[letter] then
+          key, value = letter, word:sub(at + 1)
+          if value == "" then value = argv[i + 1] i = i + 1 end
+          break
+        end
+      end
+    end
+    if key == "u" or key == "user" then result.user = value
+    elseif key == "w" or key == "workdir" then result.workdir = value end
+    i = i + 1
+  end
+  result.name = argv[i]
+  if not result.name then return nil end
+  return result
+end
+
+-- The interactive layer an argv starts, or nil: kind "ssh", "container" or "sudo".
+function host.layer(argv)
+  if not argv or not argv[1] then return nil end
+  local name = basename(argv[1])
+  if name == "ssh" then
+    local parsed = host.parse_ssh_argv(argv)
+    if parsed and #parsed.command == 0 then
+      return { kind = "ssh", argv = parsed.argv, dest = parsed.dest, label = parsed.host, user = parsed.user }
+    end
+  elseif engines[name] then
+    local container = host.parse_container(argv)
+    if container then
+      container.kind, container.label = "container", container.name
+      return container
+    end
+  else
+    local user = host.parse_sudo(argv)
+    if user then return { kind = "sudo", user = user } end
+  end
+end
+
+-- Linux reads the client's sockets from /proc, macOS asks lsof.
+local client_port_script = [=[
+if [ -d "/proc/$1/fd" ]; then
+  for f in /proc/"$1"/fd/*; do
+    l=$(readlink "$f" 2>/dev/null) || continue
+    case $l in "socket:["*)
+      i=${l#socket:[}; i=${i%]}
+      awk -v i="$i" '$10 == i { split($2, a, ":"); print "hex " a[2]; exit }' /proc/net/tcp /proc/net/tcp6 2>/dev/null ;;
+    esac
+  done | head -n 1
+else
+  lsof -nP -a -p "$1" -iTCP -Fn 2>/dev/null | sed -n 's/^n.*:\([0-9][0-9]*\)->.*/dec \1/p' | head -n 1
+fi
+]=]
+
+-- On the first hop: processes whose SSH_CONNECTION names our client port and
+-- that start another layer. Records: "pid ppid" NUL, argv words NUL, then \1.
+local session_script = [=[
+port=$1
+# One grep over every readable environment (NUL-separated records).
+for e in $(grep -lsz "^SSH_CONNECTION=[^ ]* $port " /proc/[0-9]*/environ); do
+  if :; then
+    p=${e%/environ}; p=${p#/proc/}
+    case $(cat "/proc/$p/comm" 2>/dev/null) in ssh|sudo|su|doas|docker|podman|nerdctl)
+      pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+      printf '%s %s\0' "$p" "$pp"; cat "/proc/$p/cmdline"; printf '\1' ;;
+    sh|bash|zsh|fish|dash|ksh)
+      pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+      case $(cat "/proc/$pp/comm" 2>/dev/null) in sshd*) sessions=$((sessions + 1)) ;; esac ;;
+    esac
+  fi
+done
+printf 'S %s\1' "${sessions:-0}"
+]=]
+
+-- The outermost layer in session_script output, or nil.
+function host.parse_session(text)
+  local records, by_pid = {}, {}
+  local sessions = tonumber((text or ""):match("S (%d+)\1"))
+  for record in (text or ""):gmatch("([^\1]+)\1") do
+    local pid, ppid, rest = record:match("^(%d+) (%d+)%z(.*)$")
+    if pid then
+      local argv = {}
+      for word in rest:gmatch("([^%z]*)%z") do argv[#argv + 1] = word end
+      local item = { pid = tonumber(pid), ppid = tonumber(ppid), layer = host.layer(argv) }
+      if item.layer then
+        records[#records + 1] = item
+        by_pid[item.pid] = item
+      end
+    end
+  end
+  table.sort(records, function(a, b) return a.pid < b.pid end)
+  for _, item in ipairs(records) do
+    if not by_pid[item.ppid] then return item.layer, sessions end
+  end
+  return nil, sessions
+end
+
+-- A layer started inside an ssh place's remote session (nested ssh, sudo or a
+-- container), read over the place's own connection. false when there is
+-- none; nil and a reason when it cannot tell.
+function host.discover(rex_host, place)
+  if not place.ssh or not rex_host.exec then return nil, "unsupported" end
+  local function port_of(pid)
+    local found = rex_host.exec({ "sh", "-c", client_port_script, "rex-host", tostring(pid) }, { timeout = 2 })
+    local base, digits = (found and found.ok and found.stdout or ""):match("^(%a+) (%x+)")
+    return digits and tonumber(digits, base == "hex" and 16 or 10)
+  end
+  local port, shared = port_of(place.fg_pid), false
+  if not port then
+    -- A ControlMaster client talks to its master over a Unix socket. The
+    -- master holds the TCP connection, possibly for several panes.
+    local check = { "ssh" }
+    for _, word in ipairs(place.ssh.argv or {}) do check[#check + 1] = word end
+    for _, word in ipairs({ "-oBatchMode=yes", "-O", "check", "--", place.ssh.dest }) do check[#check + 1] = word end
+    local result = rex_host.exec(check, { timeout = 2 })
+    local text = result and ((result.stdout or "") .. (result.stderr or "")) or ""
+    local master = tonumber(text:match("pid=(%d+)"))
+    port, shared = master and port_of(master), true
+  end
+  if not port then return nil, "no-port" end
+  local command = host.command({ kind = "ssh", ssh = place.ssh }, { "sh", "-c", session_script, "rex-host", tostring(port) })
+  local result = command and rex_host.exec(command, { timeout = 4 })
+  if not result or not result.ok then return nil, "remote" end
+  local layer, sessions = host.parse_session(result.stdout)
+  -- Several panes share this master: a layer may belong to another pane.
+  if shared and layer and (sessions or 0) > 1 then return nil, "shared" end
+  return layer or false
+end
+
+host.discover_interval = 10
+local hostnames = {}
+-- The first hop's short host name, read once per machine over the connection.
+function host.remote_hostname(rex_host, place)
+  if hostnames[place.id] ~= nil then return hostnames[place.id] or nil end
+  hostnames[place.id] = false
+  local command = rex_host.exec and host.command({ kind = "ssh", ssh = place.ssh }, { "hostname" })
+  local result = command and rex_host.exec(command, { timeout = 3 })
+  local name = result and result.ok and result.stdout:match("^([^.%s]+)")
+  hostnames[place.id] = name or false
+  return name
+end
+
+-- Adds a discovered or local layer to a place.
+function host.apply_layer(place, layer)
+  if not layer then return place end
+  if layer.kind == "sudo" then
+    place.login_user = place.login_user or place.user
+    place.user = layer.user
+    place.privileged = true
+    return place
+  end
+  place.via = place.via or {}
+  place.via[#place.via + 1] = layer
+  place.chain = (place.chain or place.label or "?") .. " › " .. (layer.label or "?")
+  if layer.kind == "container" then place.kind = "container" end
+  place.label = layer.label or place.label
+  if layer.kind == "container" then place.cwd, place.cwd_source = layer.workdir, layer.workdir and "exec" or "home" end
+  place.id = (place.id or place.kind) .. ">" .. layer.kind .. ":" .. (layer.user and layer.user .. "@" or "") .. (layer.label or "?")
+  return place
+end
+
 -- where = ui.host.where(rex, work_block [, previous])
 -- kind is "local", "ssh" or "unreachable". For ssh: label (the destination as
 -- typed), user, hostname, port, cwd (remote, nil when unknown: use the remote
@@ -258,12 +476,27 @@ function host.where(rex_host, block, previous)
     local owner = title and title.owner
     if owner and owner.pid and clients[owner.name or ""] then client = { pid = owner.pid, name = owner.name } end
   end
-  if not client then return local_place(rex_host, block, process, evidence) end
+  if not client then
+    local place = local_place(rex_host, block, process, evidence)
+    if at_prompt then return place end
+    -- Local sudo, su or docker exec in the foreground chain, outermost first.
+    local chain = {}
+    for _, item in ipairs(process.ancestors or {}) do table.insert(chain, 1, item) end
+    chain[#chain + 1] = fg
+    for _, item in ipairs(chain) do
+      local name = item and item.name or ""
+      if engines[name] or name == "sudo" or name == "su" or name == "doas" then
+        local layer = host.layer(host.read_argv(rex_host, item.pid))
+        if layer and layer.kind ~= "ssh" then host.apply_layer(place, layer) end
+      end
+    end
+    return place
+  end
 
   local place
-  if previous and previous.kind == "ssh" and previous.fg_pid == client.pid then
+  if previous and previous.base and previous.fg_pid == client.pid then
     place = {}
-    for key, value in pairs(previous) do place[key] = value end
+    for key, value in pairs(previous.base) do place[key] = value end
   else
     local kind = clients[client.name] or "ssh"
     local argv = host.read_argv(rex_host, client.pid)
@@ -287,19 +520,50 @@ function host.where(rex_host, block, previous)
   place.home = nil
   local cwd, source, pwd = cwd_from(rex_host, block, client.pid, "ssh")
   evidence.pwd = pwd
-  if not cwd then
-    title = title or call(rex_host, "title", block)
-    local owner = title and title.owner or {}
-    if owner.pid == client.pid or clients[owner.name or ""] then
-      local user, name, path = host.parse_title(title.title)
-      if path then cwd, source = path, "title" end
-      place.label = place.label or name
-      place.user = place.user or user
-    end
+  title = title or call(rex_host, "title", block)
+  local owner = title and title.owner or {}
+  local title_user, title_host
+  if owner.pid == client.pid or clients[owner.name or ""] then
+    local user, name, path = host.parse_title(title.title)
+    if path and not cwd then cwd, source = path, "title" end
+    title_user, title_host = user, name
+    place.label = place.label or name
+    place.user = place.user or user
   end
   evidence.title = title
-  place.cwd, place.cwd_source = cwd, source or "home"
   place.label = place.label or "SSH"
+  place.base = {}
+  for key, value in pairs(place) do if key ~= "base" then place.base[key] = value end end
+
+  -- Layers inside the session change without a new client: rediscover them
+  -- when the relayed title changes.
+  -- Discovery costs a remote process scan (0.3-2 s on a busy host), so a
+  -- changed directory rediscovers at most every host.discover_interval
+  -- seconds; a changed title host or user rediscovers at once.
+  local layers, confidence, discovered_at
+  local text, now = title and title.title, os.time()
+  local same = previous and previous.base and previous.fg_pid == client.pid
+  local identity = (title_user or "") .. "@" .. (title_host or "")
+  if same and (previous.title_text == text or (previous.title_identity == identity
+      and now - (previous.discovered_at or 0) < host.discover_interval)) then
+    layers, confidence, discovered_at = previous.layers, previous.confidence, previous.discovered_at
+  else
+    local found, why = host.discover(rex_host, place)
+    if found == nil then confidence = "outer" else layers = found and { found } or {} end
+    if found == nil and why == "unsupported" then confidence = nil end
+    discovered_at = now
+  end
+  for _, layer in ipairs(layers or {}) do host.apply_layer(place, layer) end
+  place.layers, place.confidence, place.title_text = layers, confidence, text
+  place.title_identity, place.discovered_at = identity, discovered_at
+  if confidence == "outer" and title_host and title_host ~= host.remote_hostname(rex_host, place) then
+    place.chain = place.label .. " › ?"
+  end
+  -- A remote "sudo -i" shell reports its own user in the title.
+  if title_user and place.user and title_user ~= place.user and not place.privileged then
+    place.login_user, place.user, place.privileged = place.user, title_user, title_user == "root" or nil
+  end
+  place.cwd, place.cwd_source = cwd, source or (place.cwd_source ~= "exec" and "home" or place.cwd_source)
   place.evidence = evidence
   return place
 end
@@ -423,7 +687,30 @@ function host.command(where, argv, opts)
     if type(argv[i]) ~= "string" or argv[i]:find("%z") then return nil, "Invalid command argument" end
     words[i] = argv[i]
   end
-  if not where or where.kind ~= "ssh" then return words end
+  -- Layers wrap the command innermost first: a container exec, then any
+  -- nested ssh hop (run with that hop's own configuration).
+  local via = where and where.via or {}
+  for i = #via, 1, -1 do
+    local hop, wrapped = via[i], nil
+    if hop.kind == "container" then
+      wrapped = { hop.engine or "docker", "exec", "-i" }
+      if hop.user then wrapped[#wrapped + 1] = "-u" wrapped[#wrapped + 1] = hop.user end
+      wrapped[#wrapped + 1] = hop.name
+      for _, word in ipairs(words) do wrapped[#wrapped + 1] = word end
+    elseif hop.kind == "ssh" then
+      wrapped = { "ssh", "-T" }
+      for _, word in ipairs(hop.argv or {}) do wrapped[#wrapped + 1] = word end
+      for _, word in ipairs({ "-oBatchMode=yes", "-oConnectTimeout=5", "--", hop.dest }) do wrapped[#wrapped + 1] = word end
+      local quoted = {}
+      for j, word in ipairs(words) do quoted[j] = host.quote(word) end
+      wrapped[#wrapped + 1] = table.concat(quoted, " ")
+    end
+    if wrapped then words = wrapped end
+  end
+  if not where or not where.ssh then
+    if where and where.kind == "ssh" then return nil, "This connection cannot run commands" end
+    return words
+  end
   local replay, dest = connection(where, true)
   if not dest then return nil, "This connection cannot run commands" end
   local ssh = { "ssh", opts.interactive and "-tt" or "-T" }

@@ -551,7 +551,7 @@ function ui.full_screen(status, options, run)
 end
 
 function ui.input(keys, options)
-  local pending, paste, matched
+  local pending, paste, matched, partial, partial_at
   local finish = esc .. "[201~"
   -- A polling tty returns at once, so give a split sequence a moment to arrive.
   local function more()
@@ -560,7 +560,53 @@ function ui.input(keys, options)
     rex.sleep(0.03)
     return io.read(1)
   end
+  -- Finish an escape sequence. A sequence still missing bytes is kept for the
+  -- next call instead of letting its tail arrive as typed text.
+  local function sequence_key(sequence)
+    for _ = 1, 32 do
+      local byte = more()
+      if not byte then
+        if sequence == "O" then return "accelerator", "o" end
+        partial, partial_at = sequence, os.clock()
+        return options.idle
+      end
+      if byte == esc then
+        pending = byte
+        return
+      end
+      sequence = sequence .. byte
+      if byte:match("[@-~]") then
+        if options.bracketed_paste and sequence == "[200~" then
+          paste, matched = {}, 0
+          return options.idle
+        end
+        if sequence == "[27u" then return "quit" end
+        -- CSI-u and xterm modifyOtherKeys both encode Alt as modifier 3.
+        local code = tonumber(sequence:match("^%[(%d+);3u$") or sequence:match("^%[27;3;(%d+)~$"))
+        if code and code < 128 then
+          local char = string.char(code)
+          if char:match("[A-Za-z0-9]") then return "accelerator", char:lower() end
+        end
+        local button, column, row, event = sequence:match("^%[<(%d+);(%d+);(%d+)([Mm])$")
+        if event == "m" then
+          if button == "0" then return "release", tonumber(row), tonumber(column) end
+          return
+        end
+        if button == "0" then return "click", tonumber(row), tonumber(column) end
+        if button == "32" then return "drag", tonumber(row), tonumber(column) end
+        if button == "64" then return "wheel_up", tonumber(row), tonumber(column) end
+        if button == "65" then return "wheel_down", tonumber(row), tonumber(column) end
+        return keys[sequence]
+      end
+    end
+  end
   return function()
+    if partial then
+      local sequence = partial
+      partial = nil
+      -- A tail that never arrives is dropped after half a second.
+      if os.clock() - partial_at <= 0.5 then return sequence_key(sequence) end
+    end
     if paste then
       -- A paste may span several terminal reads. Never interpret its contents as shortcuts.
       while true do
@@ -585,38 +631,7 @@ function ui.input(keys, options)
         pending = sequence
         return "quit"
       end
-      for _ = 1, 32 do
-        local byte = more()
-        if not byte then
-          if sequence == "O" then return "accelerator", "o" end
-          return
-        end
-        sequence = sequence .. byte
-        if byte:match("[@-~]") then
-          if options.bracketed_paste and sequence == "[200~" then
-            paste, matched = {}, 0
-            return options.idle
-          end
-          if sequence == "[27u" then return "quit" end
-          -- CSI-u and xterm modifyOtherKeys both encode Alt as modifier 3.
-          local code = tonumber(sequence:match("^%[(%d+);3u$") or sequence:match("^%[27;3;(%d+)~$"))
-          if code and code < 128 then
-            local char = string.char(code)
-            if char:match("[A-Za-z0-9]") then return "accelerator", char:lower() end
-          end
-          local button, column, row, event = sequence:match("^%[<(%d+);(%d+);(%d+)([Mm])$")
-          if event == "m" then
-            if button == "0" then return "release", tonumber(row), tonumber(column) end
-            return
-          end
-          if button == "0" then return "click", tonumber(row), tonumber(column) end
-          if button == "32" then return "drag", tonumber(row), tonumber(column) end
-          if button == "64" then return "wheel_up", tonumber(row), tonumber(column) end
-          if button == "65" then return "wheel_down", tonumber(row), tonumber(column) end
-          return keys[sequence]
-        end
-      end
-      return
+      return sequence_key(sequence)
     end
 
     if keys[first] then return keys[first] end
