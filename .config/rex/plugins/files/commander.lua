@@ -403,28 +403,10 @@ function M.new(ui, fs, ops, opts)
 
   -- Keep a prompt open on validation or navigation failure. The following
   -- callback runs after dismissal so it can push a confirmation or result page.
+  -- Name and path prompts are compact cards over the listing, like Delete.
   local function prompt(title, initial, placeholder, validate, accepted, help, caption, submit_label)
-    local page, field
-    local function submit()
-      local value, err = validate(field.value)
-      if not value then page:notify(err, "warning") return end
-      app:pop()
-      if accepted then accepted(value) end
-    end
-    field = ui.field{ value = initial, placeholder = placeholder, on_submit = submit }
-    field:handle("select_all")
-    page = ui.app{
-      body = ui.column{
-        ui.status{ left = {{title, "title"}} }, ui.rule(),
-        ui.label{ text = caption, style = "heading", hidden = not caption }, field,
-        ui.row{ height = 1, ui.button{ label = submit_label or "&OK", on_press = submit },
-          ui.button{ label = "&Cancel", on_press = function() app:pop() end } },
-        help and ui.text_view{ text = help, style = "muted", focusable = false },
-      },
-      focus = field, bracketed_paste = true,
-      hints = { { "↵", "Accept", "success", action = "open" }, { "Esc", "Cancel", "muted", action = "quit" } },
-    }
-    app:push(page)
+    app:prompt{ title = title, value = initial, placeholder = placeholder, validate = validate,
+      accepted = accepted, help = help, caption = caption, verb = submit_label or "&OK" }
   end
 
   local function open_files(loc, focus)
@@ -947,8 +929,8 @@ function M.new(ui, fs, ops, opts)
     elseif key == "archive" or key == "extract" then
       choose_pane(key == "extract" and "Extract to Files pane" or "Create archive in Files pane",
         function(transfer) archive_prompt(transfer, key == "extract") end)
-    elseif key == "mkdir" then name_prompt("mkdir", "Create directory")
-    elseif key == "touch" then name_prompt("touch", "Create file")
+    elseif key == "mkdir" then name_prompt("mkdir", "New folder")
+    elseif key == "touch" then name_prompt("touch", "New file")
     elseif key == "rename" then
       if entry then name_prompt("move", "Rename", entry) else self:notify("Select an item to rename", "warning") end
     elseif key == "path" then

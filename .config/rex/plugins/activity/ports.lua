@@ -280,11 +280,15 @@ local protocol = {
   title = "Protocol", key = "protocol", width = 8,
   style = function(row) return row.protocol == "TCP" and "accent" or "special" end,
   format = function(value, _, size)
-    if size < 6 or not icons or value == "Unix" then return value end
-    return (value == "TCP" and glyph.tcp or glyph.udp) .. "  " .. value
+    if not icons or value == "Unix" then return value end
+    local mark = value == "TCP" and glyph.tcp or glyph.udp
+    -- A narrow column shows the icon alone rather than both.
+    if size < 6 then return mark end
+    return mark .. "  " .. value
   end,
 }
-local address = { title = "Address", key = "address", min = 5, tail = true }
+-- Fitted to the widest address (at most 42), so the process sits beside it.
+local address = { title = "Address", key = "address", min = 5, tail = true, fit = 42 }
 local mapped = {
   title = "Mapped port", width = 12, align = "right",
   value = function(row) return row.mapped or 0 end,
@@ -299,7 +303,7 @@ local mapped = {
 }
 local grid = ui.table {
   columns = { protocol, address, mapped, {
-    title = "Process", key = "name", align = "right", min = 7, min_columns = 42,
+    title = "Process", key = "name", min = 7, min_columns = 42,
     style = function(row, _, selected)
       if not row.owned and not row.mapping then return selected and "selected_muted" or "muted" end
       return not selected and "bright" or nil
@@ -618,9 +622,8 @@ function app:before_frame(w, h)
   local compact = form and not form.remove and w < 18
   self.body, self.focus = compact and compact_body or grid_body, compact and port_field or grid
   port_field.prefix = compact and w >= 10 and "Port " or ""
-  protocol.width, protocol.title = w < 32 and 3 or 8, w < 32 and "Net" or "Protocol"
+  protocol.width, protocol.title = w < 46 and 4 or 8, w < 46 and "Net" or "Protocol"
   mapped.width, mapped.title = w < 36 and 6 or 12, w < 36 and "Mapped" or "Mapped port"
-  address.width = w >= 42 and math.min(42, math.floor(w / 3), w - 32) or nil
   grid.empty = problem and { title = "Ports unavailable", key = "F3", hint = "Retry" }
     or { title = "No listening ports", key = "F3", hint = "Refresh" }
   self.counter = grid:counter()

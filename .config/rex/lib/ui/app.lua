@@ -1192,6 +1192,45 @@ end
 -- A centred card over the faint view. question is a string, or a list whose first line is
 -- the question and the rest are details. opts: verb ("Delete"), danger, detail (lines).
 -- Cancel has the focus; Esc cancels; the verb button runs accepted.
+-- A one-field card over the page, sized like confirm: title, optional caption,
+-- the field, optional help, then Cancel and the verb on the right. validate
+-- returns the value or nil and a message (shown as a notice); accepted gets it.
+-- opts: title, value, placeholder, caption, help (string or lines), verb,
+-- validate(text), accepted(value).
+function app:prompt(opts)
+  local owner = self
+  local dialog, field
+  local function submit()
+    local value, err = field.value, nil
+    if opts.validate then value, err = opts.validate(field.value) end
+    if value == nil then dialog:notify(err or "Check the value", "warning") return end
+    owner:pop()
+    if opts.accepted then opts.accepted(value) end
+  end
+  field = ui.field { value = opts.value or "", placeholder = opts.placeholder, prefix = "› ", on_submit = submit }
+  if field.value ~= "" then field:handle("select_all") end
+  local verb = opts.verb or "&OK"
+  if not verb:find("&", 1, true) then verb = "&" .. verb end
+  local cancel_button = ui.button { label = "&Cancel", width = 10, on_press = function() owner:pop() end }
+  local verb_button = ui.button { label = verb, width = ui.width((ui.caption(verb))) + 4, on_press = submit }
+  local help = type(opts.help) == "table" and opts.help or (opts.help and { opts.help }) or {}
+  local title = ui.label { text = opts.title or "", style = "title", height = 1 }
+  local caption = ui.label { text = opts.caption or "", style = "muted", height = 1, hidden = not opts.caption }
+  local notes = ui.text_view { text = table.concat(help, "\n"), style = "muted", focusable = false,
+    height = #help, hidden = #help == 0 }
+  dialog = ui.app {
+    focus = field, close_hint = false, bracketed_paste = true,
+    body = ui.column { title, caption, field, notes,
+      ui.row { height = 1, gap = 1, ui.label { text = "" }, cancel_button, verb_button } },
+  }
+  return as_card(self, dialog, function(_, w, h)
+    local cw = w < 50 and w or math.min(64, w - 4)
+    local rows = 3 + (opts.caption and 1 or 0) + #help
+    local border = h >= rows + 2 and cw >= 24
+    return cw, math.min(h - (border and 2 or 0), rows), border
+  end) and true
+end
+
 function app:confirm(question, accepted, opts)
   opts = opts or {}
   local owner = self

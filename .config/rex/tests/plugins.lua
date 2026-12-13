@@ -374,9 +374,9 @@ do
   has(key(browser, "text", "Bea"), "Add tabs")
   check(not screen(browser):find("Merge UI", 1, true))
   local worktrees = key(browser, "tab")
-  has(worktrees:match("^[^\n]*\n[^\n]*\n([^\n]*)"), " /repo   main   HEAD ✓")
-  has(worktrees, " /mirror   Detached   HEAD")
-  has(worktrees, " /linked tree   Detached   def1def1")
+  has(worktrees:match("^[^\n]*\n[^\n]*\n([^\n]*)"), " repo  /   main   HEAD ✓")
+  has(worktrees, " mirror  /   Detached   HEAD")
+  has(worktrees, " linked tree  /   Detached   def1def1")
   has(worktrees, "⌃L Git Log")
   has(worktrees, "Locked · review")
   has(worktrees, "Prunable · folder removed")
@@ -1240,7 +1240,8 @@ do
   check(pane.hints()[1] == ui.select_hint)
   has(detail, "python3.12 ")
   has(pane.focus.value, "CPU time  1:23.45")
-  has(pane.focus.value, "Children  1\n└─ leaf")
+  -- Ancestry: the pane's root, the selected process, then its children.
+  has(pane.focus.value, "root  100\n└─ python3.12  110\n   └─ leaf  120")
   key(pane, "help")
   has(key(pane, "text", "reading"), "Select the whole document")
   key(pane, "clear")
@@ -1248,8 +1249,8 @@ do
   key(pane, "help")
   screen(pane, 92, 32)
   for _, part in ipairs({ "PID 110", "● Running", "Working directory", "/projects/demo folder/tools",
-    "Parent PID", "100  root", "CPU time", "1:23.45", "Virtual", "2.0G", "developer", "ttys003",
-    "Children", "leaf", "PID 120", "/usr/bin/python3.12 server.py --port 3000 --token …" }) do
+    "Ancestry", "root  100", "CPU time", "1:23.45", "Virtual", "2.0G", "developer", "ttys003",
+    "leaf  120", "/usr/bin/python3.12 server.py --port 3000 --token …" }) do
     has(detail, part)
   end
   check(not detail:find("example-value", 1, true))
@@ -1306,10 +1307,10 @@ do
   key(pane, "refresh")
   for _, w in ipairs({ 1, 6, 24, 70, 150, 38 }) do screen(pane, w, 9) end
   pane:handle("document_end")
-  has(screen(pane, 38, 9), "PID 120")
+  has(screen(pane, 38, 9), "leaf  120")
   child_cpu = "99.8"
   pane:handle("refresh")
-  has(screen(pane, 38, 9), "PID 120")
+  has(screen(pane, 38, 9), "leaf  120")
   check(pane.focus.cursor == #pane.focus.value)
   child_cpu = "115.2"
   child = "other"
@@ -1326,14 +1327,19 @@ do
 end
 has(key(processes, "click", 4, 3), "1/3")
 local compact = screen(processes, 36, 14)
-has(compact, "Started 01 Feb 2021")
+-- Narrow status rows keep whole segments by priority: Elapsed before Started.
+has(compact, "Elapsed 00:01")
+check(not compact:find("Elapsed 00:%d?$"), "No value is cut mid-way")
 has(compact, "4.0M")
 has(compact, "● Sleeping")
 check(not compact:find("Sampled", 1, true))
 local narrow = screen(processes, 58, 12)
 has(narrow, "Elapsed 00:01")
 has(narrow, "/usr/bin/python3.12   ")
-has(screen(processes, 80, 12), "/opt/My Tools/root   /projects/demo folder")
+-- The command row spans the record: arguments and the folder both fit at 80 cols.
+local eighty = screen(processes, 80, 12)
+has(eighty, "/opt/My Tools/root --watch files")
+has(eighty, "/projects/demo folder")
 has(screen(processes, 90, 12), "python3.12")
 screen(processes)
 detail_split = nil
@@ -1355,10 +1361,12 @@ has(key(processes, "text", "example-value"), "No matches")
 key(processes, "clear")
 check(processes:binding("\24") == "TERM" and processes:binding("\11") == "KILL")
 has(key(processes, "click", 3, 3), "1/3")
-for _ = 1, 30 do processes:refresh("auto") end
-check(#processes.focus:current().history == 24)
-has(screen(processes, 80, 14), string.rep("█", 15))
-has(screen(processes, 100, 14), string.rep("█", 19))
+for _ = 1, 70 do processes:refresh("auto") end
+check(#processes.focus:current().history == 60)
+-- Each record ends in a 12-cell braille sparkline of its CPU history.
+local function braille_cells(text) return select(2, text:gsub("\226[\160-\163][\128-\191]", "")) end
+check(braille_cells(screen(processes, 80, 14)) >= 24, "Sparklines at 80 cols")
+check(braille_cells(screen(processes, 100, 14)) >= 24, "Sparklines at 100 cols")
 screen(processes)
 
 has(key(processes, "TERM"), "Select a running descendant")
@@ -1543,7 +1551,9 @@ do
   has(frame[5], "—")
   for _, width in ipairs({ 60, 80, 130 }) do
     local heading, listener = screen(ports, width, 18):match("^[^\n]*\n[^\n]*\n([^\n]*)\n([^\n]*)")
-    check(heading:match("Process$") and listener:match("—$"), "Right-align the Process column")
+    -- Process is the flexible column beside the fitted ones: no wide gap before it.
+    check(heading:find("Process", 1, true) and not heading:find("Mapped port%s%s%s%s%s%s%s%s%s+Process"),
+      "Process sits next to the fitted columns")
   end
   key(ports, "backspace")
   check(ports:search_box() and #closed == 0, "Unmapped listeners ignore Backspace")

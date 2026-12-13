@@ -542,8 +542,39 @@ local function graph(raw, width)
   return parts
 end
 
-local function commit_rows(item, w, selected, filtered)
+-- One row per commit in wide or short panes: graph, subject and refs on the
+-- left, hash, author and age on the right. Graph link rows keep merges drawn.
+local function compact_commit_rows(item, w, selected, filtered)
+  local lane = filtered and "* " or item.graph
+  local links = filtered and {} or item.links
+  local row = graph(lane, w)
+  local date, due = ui.timestamp(item.date, { width = 10 })
+  if due then next_log_time = math.min(due, next_log_time or due) end
+  -- Fixed widths keep hash, author and age in columns down the list.
+  local author = ui.fit_head(item.author, 18)
+  author = author .. string.rep(" ", 18 - ui.width(author))
+  local age = string.rep(" ", math.max(0, 10 - ui.width(date))) .. date
+  local right = { { item.hash:sub(1, 8) .. "  ", "warning" }, { author, "accent" }, { "  " .. age, "muted" } }
+  local refs = item.refs ~= "" and ("  " .. branch_icon .. " " .. item.refs:gsub("HEAD %-> ", "HEAD → ")) or ""
+  local room = w - ui.measure(row) - ui.measure(right) - 2
+  local subject = ui.fit_head(item.subject, math.max(8, room))
+  row[#row + 1] = { subject, selected and "selected" or "title" }
+  room = room - ui.width(subject)
+  if refs ~= "" and room >= 6 then
+    refs = ui.fit_head(refs, room)
+    row[#row + 1] = { refs, "success" }
+    room = room - ui.width(refs)
+  end
+  if room > 0 then row[#row + 1] = string.rep(" ", room + 2) end
+  for _, span in ipairs(right) do row[#row + 1] = span end
+  local rows = { row }
+  for n = 1, #links do rows[#rows + 1] = graph(links[n], w) end
+  return rows
+end
+
+local function commit_rows(item, w, selected, filtered, height)
   if item.more then return ui.load_more_row("Load older commits") end
+  if w >= 110 or (height and height < 16) then return compact_commit_rows(item, w, selected, filtered) end
   local lane = filtered and "* " or item.graph
   local continuation = filtered and "  " or lane:gsub("%*", item.root and " " or "|")
   local links = filtered and {} or item.links
@@ -619,7 +650,7 @@ local function new_log_view(ref, label, limit)
   view = ui.records{
     ref = ref, label = label or "All refs", limit = limit or 100, empty = "No commits yet",
     search_text = function(item) return item.search or "" end,
-    render = function(item, w, selected, _, flat) return commit_rows(item, w, selected, flat or view.query ~= "") end,
+    render = function(item, w, selected, height, flat) return commit_rows(item, w, selected, flat or view.query ~= "", height) end,
     on_open = function(self, item)
       if item.more then more(self)
       else
@@ -786,7 +817,16 @@ local function log_view(limit)
 end
 
 local function worktree_rows(t, w, selected)
-  local path = files:display_path(t.path)
+  -- Lead with the worktree's folder name; its parent follows, muted and
+  -- shortened to ~ locally, so the part that tells worktrees apart stays.
+  local name = t.path:match("([^/]+)/*$") or t.path
+  local parent = t.path:match("^(.*)/[^/]+/*$") or ""
+  local home = not ssh_host and os.getenv("HOME")
+  if home and home ~= "" and (parent == home or parent:sub(1, #home + 1) == home .. "/") then
+    parent = "~" .. parent:sub(#home + 1)
+  end
+  if parent == "" then parent = "/" end
+  local path = name .. "  " .. parent
   local branch = t.branch and t.branch:gsub("^refs/heads/", "") or (t.bare and "Bare" or "Detached")
   local hash = t.commit_label or "No commits yet"
   local row = {}
@@ -811,7 +851,10 @@ local function worktree_rows(t, w, selected)
   if path_width < math.min(7, ui.width(path)) then
     path_width, branch_width = w - 2, w - 2
   end
-  field(folder_icon, ui.fit_tail(path, path_width), "warning", selected and "selected" or "title")
+  local shown = ui.fit_head(name, path_width)
+  field(folder_icon, shown, "warning", selected and "selected" or "title")
+  local spare = path_width - ui.width(shown) - 2
+  if spare >= 4 then row[#row + 1] = { "  " .. ui.fit_tail(parent, spare), "muted" } end
   field(branch_icon, ui.fit_tail(branch, branch_width), "accent")
   if not t.bare then field(commit_icon, hash, "warning") end
   if t.current then row[#row + 1] = { " ✓", "success" }

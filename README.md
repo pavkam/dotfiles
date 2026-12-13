@@ -155,7 +155,7 @@ This follows the foreground process and its children; the badge under the tabs n
 
 When the pane runs `ssh`, Processes follows it: the tree starts at the pane's shell on the remote machine, the badge names that machine, and signals run there. Entering or leaving ssh starts a fresh tree.
 
-The chart holds up to 24 recent CPU samples. Full height is 100%, though the number beside it can go higher.
+Each row shows the state, a CPU meter and value, resident memory and a sparkline of the last 24 samples; the details below keep up to 60. Full height is 100% of one core, though the number can go higher. The status row drops whole fields when narrow: Elapsed first, then Started, then Sampled.
 
 - **←/→** or a click on the arrow folds and expands the tree.
 - **Enter** opens a details pane below with the wrapped command, working directory, CPU time, memory, owner, terminal, parent and children. Scroll with **PgUp/PgDn** or use **Shift+arrows** or the mouse to select text. The sample stays steady while text is selected. **Ctrl+C** copies that selection or, with nothing highlighted, the PID.

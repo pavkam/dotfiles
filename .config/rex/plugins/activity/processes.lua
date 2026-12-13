@@ -111,7 +111,17 @@ local function build_snapshot(text, foreground, uid)
   if #roots == 0 then return nil, "No processes found for this user" end
   local count = 0
   for _ in pairs(reachable) do count = count + 1 end
-  return { root = root, roots = roots, reachable = reachable, count = count, sampled = os.date("%H:%M:%S") }
+  -- What runs the pane's process, top first (the multiplexer, its shell, ...),
+  -- for the Ancestry section. Eight levels at most.
+  local ancestors = {}
+  local up = scope == "pane" and root and by_pid[tostring(root.ppid)]
+  while up and #ancestors < 8 do
+    table.insert(ancestors, 1, { pid = up.pid, name = up.name })
+    if up.pid <= 1 then break end
+    up = by_pid[tostring(up.ppid)]
+  end
+  return { root = root, roots = roots, reachable = reachable, count = count, ancestors = ancestors,
+    sampled = os.date("%H:%M:%S") }
 end
 
 
@@ -371,17 +381,25 @@ local function command_row(entry, left, rails)
   return row
 end
 
-local history_size = 24
+local history_size = 60
 
 -- Each process is a single selectable record. Text, metrics and chart share
 -- two rows, including when a deep tree leaves little space.
 local tree
 local function record(entry, w, selected, height, searching)
   local count = math.min(height, 2)
-  local graph_width = w >= 40 and math.min(history_size, math.floor(w / 5)) or 0
-  local metrics = w >= 62 and 12 or w >= 24 and 8 or 0
-  local left = w - metrics - (graph_width > 0 and graph_width + 3 or 0)
   local filtered = searching or tree.query ~= ""
+  -- A fixed group follows the name: state chip, CPU meter and value, RSS and
+  -- a one-row sparkline (12 cells, 24 samples). Each part drops in narrow panes.
+  local chip = w >= 100 and 17 or w >= 70 and 11 or 0
+  local meter = w >= 56 and 8 or 0
+  local rss = w >= 30 and 7 or 0
+  local spark = w >= 44 and 12 or 0
+  local group = (chip > 0 and chip + 2 or 0) + (meter > 0 and meter + 1 or 0) + 6 + (rss > 0 and rss + 2 or 0)
+    + (spark > 0 and spark + 2 or 0)
+  -- The name column is as wide as the longest visible title, so the group
+  -- starts right after it rather than at the far edge of a wide pane.
+  local left = math.max(8, math.min(w - group, tree.title_width or w))
   local guide = filtered and "" or ui.fit_tail(entry.guide, math.max(0, left - 14))
   local folded = not filtered and collapsed[entry.identity]
   local mark = #entry.children > 0 and (folded and "▸ " or "▾ ") or "  "
@@ -389,46 +407,43 @@ local function record(entry, w, selected, height, searching)
   local icon = left >= 9 and glyph(program[1]) or ""
   local prefix = not filtered and left >= 6 and mark or ""
   entry.toggle = not filtered and #entry.children > 0 and prefix ~= "" and ui.width(guide) + 3 or nil
-  local title = {
-    { guide, "muted" }, { prefix, "accent" }, { icon, program[2] },
-  }
+  local title = { { guide, "muted" }, { prefix, "accent" }, { icon, program[2] } }
   local room = left - ui.measure(title)
   local badge = folded and "  +" .. #entry.children or ""
   local pid = "  PID " .. entry.pid
-  if w < 48 or room < #pid + #badge + 7 then pid = "" end
-  local status = state(entry.state, room >= 40 and 17 or 11, selected)
-  local available = room - #badge - #pid
-  if w < 66 or available < ui.measure(status) + 8 then status = {} end
-  local gap = #status > 0 and 2 or 0
-  local name = ui.fit_head(entry.name, math.max(1, available - ui.measure(status) - gap))
+  if w < 48 or room < #pid + #badge + math.min(ui.width(entry.name), 8) then pid = "" end
+  local name = ui.fit_head(entry.name, math.max(1, room - #badge - #pid))
   title[#title + 1] = { name, selected and "selected" or "title" }
   title[#title + 1] = { badge, "warning" }
   title[#title + 1] = { pid, "muted" }
-  title[#title + 1] = string.rep(" ", math.max(0, left - ui.measure(title) - ui.measure(status)))
-  for _, span in ipairs(status) do title[#title + 1] = span end
-
+  title[#title + 1] = string.rep(" ", math.max(0, left - ui.measure(title)))
+  if chip > 0 then
+    local status = state(entry.state, chip, selected)
+    title[#title + 1] = "  "
+    for _, span in ipairs(status) do title[#title + 1] = span end
+    title[#title + 1] = string.rep(" ", math.max(0, chip - ui.measure(status)))
+  end
+  local cpu_style = entry.cpu >= 100 and "danger" or entry.cpu >= 70 and "warning" or "accent"
+  if meter > 0 then
+    title[#title + 1] = "  "
+    for _, span in ipairs(ui.meter_spans(meter, entry.cpu / 100, { ramp = true })) do title[#title + 1] = span end
+  end
+  local value = ("%.1f%%"):format(entry.cpu)
+  title[#title + 1] = { string.rep(" ", math.max(1, 6 - #value)) .. value, cpu_style }
+  if rss > 0 then
+    local size = memory(entry.rss)
+    title[#title + 1] = { "  " .. string.rep(" ", math.max(0, rss - #size)) .. size, "special" }
+  end
+  if spark > 0 then
+    title[#title + 1] = "  "
+    for _, span in ipairs(ui.braille_spark(entry.history, spark, { ceiling = 100, style = "focus" })) do
+      title[#title + 1] = span
+    end
+  end
   local rows = { title }
   if count == 2 then
     local rails = filtered and "" or ui.fit_tail(entry.rails, ui.width(guide) + ui.width(prefix))
-    rows[2] = command_row(entry, left, rails)
-  end
-  local chart = ui.sparkbars(entry.history, graph_width, count, 100)
-  local values = { ("%.1f%%"):format(entry.cpu), memory(entry.rss) }
-  local labels = { "CPU", "RSS" }
-  local styles = { entry.cpu >= 100 and "danger" or entry.cpu >= 70 and "warning" or "accent", "special" }
-  for i, row in ipairs(rows) do
-    if metrics > 0 then
-      local pad = math.max(0, left - ui.measure(row))
-      local value = ui.fit_tail(values[i], metrics - 1)
-      local label = #labels[i] + #value + 2 <= metrics and labels[i] .. " " or ""
-      row[#row + 1] = string.rep(" ", pad + metrics - ui.width(label) - ui.width(value))
-      row[#row + 1] = { label, "muted" }
-      row[#row + 1] = { value, styles[i] }
-    end
-    if graph_width > 0 then
-      row[#row + 1] = { "  │", "muted" }
-      row[#row + 1] = { chart[i], i == 1 and "focus" or "accent" }
-    end
+    rows[2] = command_row(entry, w, rails)
   end
   return rows
 end
@@ -462,6 +477,13 @@ local function rebuild(quiet)
     end
   end
   for _, root in ipairs(snapshot and snapshot.roots or {}) do walk(root, "", "") end
+  -- Widest title (guide, arrow, icon, name, PID), at most 40 cells past the guide.
+  local widest = 0
+  for _, entry in ipairs(items) do
+    local guide = tree.query == "" and ui.width(entry.guide) or 0
+    widest = math.max(widest, guide + 4 + math.min(40, ui.width(entry.name) + #("  PID " .. entry.pid)) + 2)
+  end
+  tree.title_width = widest
   local previous = tree:current()
   if quiet then tree:quietly(tree.set_items, items) else tree:set_items(items) end
   if previous and tree:current() and tree:current().identity ~= previous.identity then tree:select(1) end
@@ -1067,43 +1089,85 @@ function read_metrics(view, entry)
   if result and result.ok then parse_metrics(result.stdout, entry) end
 end
 
-local function detail_rows(entry)
+-- The chain from the top of the pane (multiplexer, shell, ...) down to the
+-- entry, then its children: a small tree that says what runs where.
+local function ancestry_rows(snap, entry)
+  local chain, node = {}, entry
+  while node and #chain < 32 do
+    table.insert(chain, 1, node)
+    if node == (snap and snap.root) then break end
+    node = snap and snap.reachable[tostring(node.ppid)]
+  end
+  if snap and chain[1] == snap.root then
+    for i = #(snap.ancestors or {}), 1, -1 do table.insert(chain, 1, snap.ancestors[i]) end
+  end
+  local rows = {}
+  for i, item in ipairs(chain) do
+    local indent = i == 1 and "" or string.rep("   ", i - 2) .. "└─ "
+    local style = item == entry and "bright" or item == (snap and snap.root) and "accent" or "text"
+    rows[#rows + 1] = { { indent, "muted" }, { item.name or "?", style }, { "  " .. item.pid, "muted" } }
+  end
+  local depth = string.rep("   ", math.max(0, #chain - 1))
+  for i, child in ipairs(entry.children or {}) do
+    local branch = i == #entry.children and "└─ " or "├─ "
+    rows[#rows + 1] = { { depth .. branch, "muted" }, { child.name, "text" }, { "  " .. child.pid, "muted" },
+      { ("  %.1f%%"):format(child.cpu), "accent" }, { "  " .. memory(child.rss), "special" } }
+  end
+  return rows
+end
+
+-- Each fact once. opts.timing adds Started and Elapsed (the details pane has
+-- no status row); opts.columns = 2 lays sections side by side on wide panes;
+-- opts.history (a width) adds a CPU chart.
+local function detail_rows(entry, snap, opts)
+  opts = opts or {}
   local function heading(icon, label)
     return { { glyph(icon), "accent" }, { label, "heading" } }
   end
   local function field(icon, label, value, style)
     return { icon = icons and icon or "", label = label, value = value or "—", style = style }
   end
-  local parent = tostring(entry.ppid) .. (entry.parent_name and "  " .. entry.parent_name or "")
-  local children = {}
-  for i, child in ipairs(entry.children) do
-    local branch = i == #entry.children and "└─ " or "├─ "
-    children[i] = { { branch, "muted" }, { child.name, "bright" }, { "  PID " .. child.pid, "muted" },
-      { ("  %.1f%%"):format(child.cpu), "accent" }, { "  " .. memory(child.rss), "special" } }
+  local resources = {
+    field("◷", "CPU time", entry.cpu_time), field("▤", "Resident", memory(entry.rss), "special"),
+    field("▥", "Virtual", entry.virtual),
+  }
+  if opts.timing then
+    -- The details pane has no process row above it: CPU belongs here too.
+    table.insert(resources, 1, field("", "CPU", ("%.1f%%"):format(entry.cpu), "focus"))
+    resources[#resources + 1] = field("◴", "Started", start_time(entry.started))
+    resources[#resources + 1] = field("◷", "Elapsed", entry.age)
   end
-  return ui.detail_document{ sections = {
+  local status = states[entry.state:sub(1, 1)] or { entry.state }
+  local identity = {
+    field("", "Process group", entry.group), field("♙", "Owner", entry.owner),
+    field("▣", "Terminal", entry.tty), field("↕", "Nice", entry.nice),
+  }
+  if opts.timing or opts.state then
+    table.insert(identity, 1, field("●", "State", status[1] .. "  " .. entry.state, status[2]))
+  end
+  local sections = {
     { title = heading("", "Command line"), paragraphs = { entry.args or entry.executable or "Unavailable" } },
     { title = heading("", "Working directory"), paragraphs = { { { entry.cwd or "Unavailable", "warning" } } } },
-    { title = heading("", "Resources"), fields = {
-      field("", "CPU", ("%.1f%%"):format(entry.cpu), "focus"), field("◷", "CPU time", entry.cpu_time),
-      field("▤", "Resident", memory(entry.rss), "special"), field("▥", "Virtual", entry.virtual),
-      field("◴", "Started", start_time(entry.started)), field("◷", "Elapsed", entry.age),
-    } },
-    { title = heading("", "Process tree"), fields = {
-      field("●", "State", (states[entry.state:sub(1, 1)] or { entry.state })[1] .. "  " .. entry.state,
-        (states[entry.state:sub(1, 1)] or {})[2]),
-      field("↑", "Parent PID", parent), field("", "Process group", entry.group),
-      field("♙", "Owner", entry.owner), field("▣", "Terminal", entry.tty),
-      field("↕", "Nice", entry.nice), field("", "Children", #entry.children),
-    }, paragraphs = children },
-  } }
+    { title = heading("", "Process"), fields = identity },
+    { title = heading("", "Resources"), fields = resources },
+    { title = heading("", "Ancestry"), paragraphs = ancestry_rows(snap, entry) },
+  }
+  if opts.history and #(entry.history or {}) > 1 then
+    local rows = {}
+    for _, line in ipairs(ui.sparkbars(entry.history, opts.history, opts.chart_rows or 4, 100)) do
+      rows[#rows + 1] = { { line, "focus" } }
+    end
+    rows[#rows + 1] = { { ("last %d samples · full height is 100%% of one core"):format(#entry.history), "muted" } }
+    sections[#sections + 1] = { title = heading("", "CPU history"), paragraphs = rows }
+  end
+  return ui.detail_document{ columns = opts.columns, sections = sections }
 end
 
 local function process_details()
   local pid = tonumber(rex.args.detail_pid)
   local header, rule = ui.status{ icons = icons }, ui.rule()
   local body = ui.rich_text{ word_wrap = true }
-  local latest, displayed = {}, nil
+  local latest, displayed, latest_snapshot, displayed_wide = {}, nil, nil, nil
   local last_poll = 0
   local root, unavailable
   local bindings = with_signals{}
@@ -1129,16 +1193,18 @@ local function process_details()
       end
       entry.sampled = live.sampled
       root, unavailable = live.root, nil
-      latest = entry
+      latest, latest_snapshot = entry, live
     end,
     -- Every 2 s, slower when idle or hidden, and never mid-typing.
     auto_refresh = { every = 2, idle_after = 15, run = function(self) self:refresh("auto") return true end },
     before_frame = function(self, w, h)
       self.message = signal_footer(self, bindings, w, h) or message or unavailable
       -- Keep the displayed snapshot under the pointer stable until copying is finished.
-      if latest ~= displayed and latest.pid and not body:selection() and not self.grab then
-        body:set_content(detail_rows(latest), true)
-        displayed = latest
+      local wide = w >= 120
+      if (latest ~= displayed or wide ~= displayed_wide) and latest.pid and not body:selection() and not self.grab then
+        body:set_content(detail_rows(latest, latest_snapshot, { timing = true, columns = wide and 2 or nil,
+          history = wide and math.min(60, math.floor(w / 2) - 8) or nil }), true)
+        displayed, displayed_wide = latest, wide
       end
       local entry = displayed or latest
       local program = entry.pid and program_for(entry) or generic
@@ -1211,11 +1277,18 @@ function app:on_layout(w, h)
   info_title.height = spare >= 12 and 2 or 1
   tree.height = inline and needed or nil
   if inline then
-    info_title.detail = "PID " .. entry.pid .. (w >= 50 and "  ·  ↵ live pane" or "")
+    -- The row above already shows the PID; Started and Elapsed live in the status row.
+    info_title.detail = w >= 50 and "↵ live pane" or ""
+    local wide = w >= 120
     local key = table.concat({ entry.identity, entry.sampled or snapshot.sampled, entry.owner or "",
-      entry.cwd or "", entry.args or "" }, "\0")
+      entry.cwd or "", entry.args or "", wide and "wide" or "" }, "\0")
     if key ~= shown_info and not info:selection() and not self.grab then
-      info:set_content(detail_rows(entry), shown_info and shown_info:sub(1, #entry.identity) == entry.identity)
+      -- Two columns of facts take about 16 rows; the chart takes what is left.
+      -- The row shows the state from 66 columns; narrower panes keep it here.
+      info:set_content(detail_rows(entry, snapshot, { columns = wide and 2 or nil, state = w < 66,
+        history = wide and math.min(60, math.floor(w / 2) - 8) or nil,
+        chart_rows = math.max(4, math.min(16, room - needed - 22)) }),
+        shown_info and shown_info:sub(1, #entry.identity) == entry.identity)
       shown_info = key
     end
   end
@@ -1227,15 +1300,23 @@ function app:on_layout(w, h)
     summary.right = state(entry.state, w >= 32 and 17 or 11)
   end
   if not timing.hidden then
-    timing.left = { { glyph(""), "accent" }, { w >= 32 and "Started " or "", "muted" },
-      { start_time(entry.started), "text" } }
-    if w >= 48 then
-      timing.left[#timing.left + 1] = { "   Elapsed ", "muted" }
-      timing.left[#timing.left + 1] = { entry.age, "text" }
+    -- Whole segments by priority (Elapsed, Started, Sampled); never cut a value.
+    local started = { { glyph(""), "accent" }, { w >= 32 and "Started " or "", "muted" }, { start_time(entry.started), "text" } }
+    local elapsed = { { "Elapsed ", "muted" }, { entry.age, "text" } }
+    local sampled = { { glyph(""), "accent" }, { "Sampled ", "muted" }, { (entry.sampled or snapshot.sampled) .. " ", "text" } }
+    local room = w - 2
+    local use_elapsed = ui.measure(elapsed) <= room
+    if use_elapsed then room = room - ui.measure(elapsed) - 3 end
+    local use_started = ui.measure(started) <= room
+    if use_started then room = room - ui.measure(started) - 3 end
+    local use_sampled = ui.measure(sampled) <= room
+    timing.left = {}
+    if use_started then for _, span in ipairs(started) do timing.left[#timing.left + 1] = span end end
+    if use_elapsed then
+      timing.left[#timing.left + 1] = use_started and "   " or " "
+      for _, span in ipairs(elapsed) do timing.left[#timing.left + 1] = span end
     end
-    timing.right = w >= 70 and {
-      { glyph(""), "accent" }, { "Sampled ", "muted" }, { (entry.sampled or snapshot.sampled) .. " ", "text" },
-    } or nil
+    timing.right = use_sampled and sampled or nil
   end
 end
 
