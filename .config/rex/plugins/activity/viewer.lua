@@ -63,6 +63,21 @@ local function count_text(n)
   return ((n < 10 and u > 1) and "%.1f%s" or "%.0f%s"):format(n, units[u])
 end
 
+-- Command lines can carry secrets. Cut everything after the first option
+-- that looks like one, and the credentials in a URL.
+local function mask_args(line)
+  line = line:gsub("(://)[^/%s]+@", "%1…@")
+  for pos, word in line:lower():gmatch("()([%w_%-]+)") do
+    local key = word:gsub("[-_]", "")
+    if key:match("password$") or key:match("passwd$") or key:match("secret$") or key:match("token$")
+      or key:match("apikey$") or key:match("authorization$") or key:match("cookie$")
+      or key == "bearer" or key == "auth" or key == "key" then
+      return line:sub(1, pos + #word - 1) .. " …"
+    end
+  end
+  return line
+end
+
 local function percent_text(fraction) return ("%.0f%%"):format((fraction or 0) * 100) end
 
 local function uptime_text(s)
@@ -132,6 +147,12 @@ if [ "$(uname -s)" = Linux ] && [ -r /proc/stat ]; then
   if [ "$2" = 1 ]; then
     echo @@lconn
     ss -tanpH 2>/dev/null | head -n 400 | tr -s ' '
+  fi
+  # Wide panes ($3 = 1) also show each process's user and command line, cut
+  # short so the round's output stays small.
+  if [ "$3" = 1 ]; then
+    echo @@pargs
+    ps -eo pid=,user=,args= 2>/dev/null | cut -c1-200
   fi
   exit 0
 fi
@@ -286,7 +307,7 @@ function parse.conn(lines, s)
       local name, pid = rest:match("^%d+%s+%d+%s+%d+%s+%d+%s+(.-):(%d+)%s")
       s.connections[#s.connections + 1] = {
         protocol = proto, ["local"] = endpoint(here), remote = endpoint(there), state = state,
-        process = name or "?", pid = tonumber(pid) or 0,
+        process = name, pid = tonumber(pid) or 0,
       }
     end
   end
@@ -469,13 +490,25 @@ local function parse_linux(found, s)
     end
   end
   s.tasks, s.threads, s.top = #s.processes, threads, true
+  -- "pid user args" from wide panes, joined to the processes by PID.
+  local extra = {}
+  for _, line in ipairs(found.pargs or {}) do
+    local pid, user, args = line:match("^%s*(%d+)%s+(%S+)%s*(.*)$")
+    if pid then extra[pid] = { user = user, args = args } end
+  end
+  if next(extra) then
+    for _, p in ipairs(s.processes) do
+      local more = extra[tostring(p.pid)]
+      if more then p.user, p.args = more.user, mask_args(more.args) end
+    end
+  end
   for _, line in ipairs(found.lconn or {}) do
     local f = words(line)
     if f[5] then
       local state = f[1] == "ESTAB" and "ESTABLISHED" or f[1]
       local name, pid = line:match('users:%(%("([^"]*)",pid=(%d+)')
       s.connections[#s.connections + 1] = { protocol = "tcp", ["local"] = f[4], remote = f[5]:gsub("^%*:%*$", ""),
-        state = state, process = name or "?", pid = tonumber(pid) or 0 }
+        state = state, process = name, pid = tonumber(pid) or 0 }
     end
   end
   linux_previous = { cpu = cpu, cores = cores, procs = procs }
@@ -701,7 +734,8 @@ local function poll()
   end
   if sampler.paused or sampler.unsupported then return changed end
   if not sampler.job and due(sampler.started) then
-    local argv = { "/bin/sh", "-c", script, "rex-activity", tostring(interval), network and "1" or "0" }
+    local argv = { "/bin/sh", "-c", script, "rex-activity", tostring(interval), network and "1" or "0",
+      sampler.wide and "1" or "0" }
     local started, err
     if type(rex.exec) == "table" and rex.exec.start then
       started, err = rex.exec.start(argv, { timeout = 30 })
@@ -1008,12 +1042,15 @@ local procs = ui.table{
   search_text = function(p) return p.name .. " " .. p.pid end,
   empty = { text = "Waiting for the first sample", short = "Measuring" }, center_empty = true,
   columns = {
-    { title = "Process", key = "name", min = 10, weight = 3,
+    { title = "Process", key = "name", min = 10, weight = 2,
       style = function(_, _, selected) return selected and "selected" or "bright" end },
-    { title = "CPU %", key = "cpu", width = 6, align = "right", sort_key = "cpu",
+    -- Numbers take their widest value; the names and commands share the rest.
+    { title = "PID", key = "pid", fit = 8, align = "right", sort_key = "pid",
+      style = function(_, _, selected) return selected and "selected_muted" or "muted" end },
+    { title = "CPU %", key = "cpu", fit = 7, align = "right", sort_key = "cpu",
       format = function(v) return ("%.1f"):format(v) end,
       style = function(_, v, selected) return v >= 50 and "danger" or v >= 5 and (selected and "selected" or "text") or "muted" end },
-    { title = "Memory", key = "footprint", width = 8, align = "right", sort_key = "footprint",
+    { title = "Memory", key = "footprint", fit = 9, align = "right", sort_key = "footprint",
       format = function(v) return size_text(v, 1024) end },
     { title = "Cycles/s", key = "cycles", width = 9, align = "right", sort_key = "cycles", min_columns = 44,
       format = function(v, _, _, selected) if v <= 0 then return none(selected) end return count_text(v) end },
@@ -1024,7 +1061,10 @@ local procs = ui.table{
         if not p.has_net or p.net <= 0 then return none(selected) end
         return { { "↓ " .. size_text(p.net_in) .. "  ↑ " .. size_text(p.net_out), "accent" } }
       end },
-    { title = "PID", key = "pid", width = 6, align = "right", sort_key = "pid", min_columns = 86,
+    { title = "User", key = "user", fit = 12, sort_key = "user", min_columns = 120,
+      format = function(v, _, _, selected) if not v then return none(selected) end return v end },
+    { title = "Command", key = "args", min = 20, weight = 4, sortable = false, min_columns = 140,
+      format = function(v, _, _, selected) if not v then return none(selected) end return v end,
       style = function(_, _, selected) return selected and "selected_muted" or "muted" end },
   },
   on_open = function(_, p) open_process(p.pid) end,
@@ -1042,12 +1082,15 @@ if system == "Linux" then
     if key == "cycles" or key == "ipc" or key == "net" then table.remove(procs.columns, i) end
   end
 end
-procs:sort(2, true)
+-- Default to CPU, wherever the platform's columns put it.
+local cpu_column = 1
+for i, column in ipairs(procs.columns) do if column.sort_key == "cpu" then cpu_column = i end end
+procs:sort(cpu_column, true)
 
 local procs_title = ui.section{
   title = "Processes",
   detail = function()
-    local col = procs.columns[procs.sorted or 2]
+    local col = procs.columns[procs.sorted or cpu_column]
     return #procs.rows .. "  ·  by " .. (sort_names[col.sort_key] or col.title:lower())
   end,
 }
@@ -1056,7 +1099,10 @@ local conns = ui.list{
   items = {}, wheel_select = true, center_empty = true,
   empty = { text = network and "No established connections visible" or "Connections disabled", short = "None" },
   format = function(c)
-    return { label = c.process, detail = c["local"] .. "  →  " .. c.remote .. "   " .. c.protocol, icon = "●", icon_style = "success" }
+    -- Another user's socket has no visible owner without root: a muted dash.
+    return { label = c.process or "—", style = not c.process and "muted" or nil,
+      detail = c["local"] .. "  →  " .. c.remote .. "   " .. c.protocol, icon = "●",
+      icon_style = c.process and "success" or "muted" }
   end,
   id_of = function(c) return c.pid .. " " .. c["local"] .. " " .. c.remote end,
   on_open = function(_, c) if c.pid > 0 then open_process(c.pid) end end,
@@ -1726,8 +1772,16 @@ app = ui.app{
     overview[3] = wide and wide_cards or grid_cards
     -- Tall panes give the plots more rows instead of leaving card bodies short.
     local card_height = wide and clamp(math.floor(room * 0.32), 6, 13) or clamp(math.floor(room * 0.4), 10, 14)
-    -- Until the first sample lands, a skeleton holds the cards' place.
-    if not rates then overview[3] = cards_loader end
+    -- Until the first sample lands, skeletons hold the cards' and the table's place,
+    -- shaped like the cards (four across, or two by two).
+    if not rates then
+      overview[3] = cards_loader
+      local across = wide and 4 or 2
+      local column = math.floor((w - 2) / across)
+      cards_loader.columns = {}
+      for i = 1, across do cards_loader.columns[i] = column end
+    end
+    procs.loading = not rates
     overview[3].height = card_height
     overview[3].hidden = room < 12
     if not wide then
@@ -1765,9 +1819,9 @@ app = ui.app{
         or key == "click" or key == "wheel_up" or key == "wheel_down" then pinned = true end
     end
     if active == "overview" and (key == "sort_next" or key == "sort_reverse") then
-      if key == "sort_reverse" then return procs:sort(procs.sorted or 2) end
-      local nexts = { 2, 3, 4, 5, 6, 7, 1 }
-      local column = nexts[procs.sorted or 1] or 2
+      if key == "sort_reverse" then return procs:sort(procs.sorted or cpu_column) end
+      local column = (procs.sorted or 1) % #procs.columns + 1
+      while procs.columns[column].sortable == false do column = column % #procs.columns + 1 end
       procs:sort(column, column ~= 1)
       return true
     end

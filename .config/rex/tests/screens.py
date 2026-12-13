@@ -196,12 +196,9 @@ def cell_grid(fragment):
                 # Nerd Font icons live in the Private Use Areas: draw them from the
                 # cell's left edge in the Mono symbols font, as terminals do.
                 icon = 0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000
-                font = "font-family:'Symbols Nerd Font Mono';" if icon else ""
+                font = "font-family:'Symbols Nerd Font Mono';font-size:0.85em;" if icon else ""
                 width = 2 if wide else 1
-                # An icon followed by a blank cell may draw across both, as in a terminal.
-                if icon and i + 1 < len(chars) and chars[i + 1] == " ":
-                    width, skip = 2, True
-                out.append('<span style="display:inline-block;width:%dch;%s">%s</span>'
+                out.append('<span style="display:inline-block;width:%dch;height:1lh;line-height:inherit;vertical-align:top;overflow:visible;%s">%s</span>'
                            % (width, font, html.escape(ch, quote=False)))
         return "".join(out)
     return "".join(part if part.startswith("<") else cells(part)
@@ -240,6 +237,7 @@ def main():
     p.add_argument("--interval", type=int, default=200, help="ms between frames")
     p.add_argument("--cwd", default=os.getcwd(), help="working directory of the source shell")
     p.add_argument("--host", default=None, help="Rex server (label or ssh:// address) to run on")
+    p.add_argument("--rigrex", action="store_true", help="run on the sandboxed rig Rex server (ssh_rig.py rex-start)")
     p.add_argument("--ssh", default=None, metavar="ALIAS", help="enter ssh_rig.py host ALIAS (rigbox) in the source shell first")
     p.add_argument("--remote-cwd", default=None, help="directory of the remote shell with --ssh")
     p.add_argument("--out", default=".tmp/screens", help="output directory")
@@ -250,6 +248,11 @@ def main():
     p.add_argument("--burst-key", default="", metavar="KEY", help="key typed after the first burst capture (f3, enter, tab, ctrl+r)")
     p.add_argument("--burst-seconds", type=float, default=2.5, help="longest burst in seconds")
     a = p.parse_args()
+    if a.rigrex:
+        # A second, sandboxed Rex server reached over the rig's ssh.
+        import ssh_rig
+        a.host = ssh_rig.rex_start()
+        os.environ["PATH"] = ssh_rig.REX_BIN + os.pathsep + os.environ.get("PATH", "")
     if a.plugin == "lint":
         # screens.py lint --out DIR checks earlier captures without opening a pane.
         paths = sorted(os.path.join(a.out, n) for n in os.listdir(a.out) if n.endswith(".txt"))

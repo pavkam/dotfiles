@@ -49,6 +49,31 @@ function ui.notify(app, text, options)
   return notice
 end
 
+-- Plain words for raw ssh failures, newlines and URL-encoded CR/LF folded into one line.
+-- "alex@rigbox: Permission denied (publickey)." becomes "Can't reach rigbox: key rejected".
+local ssh_reasons = {
+  { "Permission denied", "key rejected" }, { "Too many authentication failures", "key rejected" },
+  { "Host key verification failed", "host key changed or unknown" },
+  { "banner exchange", "timed out" }, { "timed out", "timed out" }, { "Connection refused", "connection refused" },
+  { "Could not resolve hostname", "unknown host" }, { "Name or service not known", "unknown host" },
+  { "No route to host", "unreachable" }, { "Network is unreachable", "unreachable" },
+  { "Connection closed by", "connection closed" }, { "Connection reset", "connection reset" },
+}
+function ui.readable_error(text)
+  text = tostring(text or "")
+  text = text:gsub("%%0[Dd]%%0[Aa]", " "):gsub("%%0[AaDd]", " "):gsub("[\r\n]+", " "):gsub("%s%s+", " ")
+  text = text:match("^%s*(.-)%s*$")
+  for _, entry in ipairs(ssh_reasons) do
+    if text:find(entry[1], 1, true) then
+      local host = text:match("[%w._-]+@([%w._-]+):") or text:match("Connection to ([%w._:-]+) ")
+        or text:match("hostname ([%w._-]+)") or text:match("host ([%w._-]+)")
+      host = host and host:gsub(":%d+$", "")
+      return (host and ("Can't reach " .. host .. ": ") or "Can't connect: ") .. entry[2]
+    end
+  end
+  return text
+end
+
 -- Returns true when the notice changed and the frame needs a redraw.
 function ui.expire_notice(app, now)
   local notice = app.notice
@@ -70,7 +95,7 @@ function ui.notice_message(app)
   if not notice then return end
   local kind = kinds[notice.kind]
   local icon = kind.icon or spinner[notice.frame or 1]
-  local text = icon .. " " .. notice.text
+  local text = icon .. " " .. (notice.kind == "error" and ui.readable_error(notice.text) or notice.text)
   if notice.action then
     text = text .. " · " .. key_caption(notice.action.key) .. " " .. (notice.action.label or "Undo")
   end

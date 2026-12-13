@@ -30,13 +30,16 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks, guid
   local n = ui.width(right)
   local background = selected and (focus == false and "selection_inactive" or "selection") or nil
   if n > 0 and n + 7 <= columns then
-    return ui.line(columns - n - 1, parts, { background = background })
+    -- detail_end pulls the detail in from the pane edge, next to the labels.
+    local stop = meta.detail_end and math.max(n + 7, math.min(columns, meta.detail_end)) or columns
+    return ui.line(stop - n - 1, parts, { background = background })
       .. ui.line(1, {}, { background = background })
       .. ui.line(
         n,
         { { right, meta.detail_style or (selected and "selected" or "muted") } },
         { background = background }
       )
+      .. (stop < columns and ui.line(columns - stop, {}, { background = background }) or "")
   end
   return ui.line(columns, parts, { background = background })
 end
@@ -742,11 +745,51 @@ local function group_layout(sections, index, h)
   return sections
 end
 
+-- dense_groups: a heading row and its rows, no blank under headings. Rows are
+-- water-filled by group size; a blank separates groups only when all fit whole.
+local function dense_layout(sections, index, h)
+  local n, active = #sections, sections[#sections]
+  for _, section in ipairs(sections) do
+    if index > section.start and index <= section.start + section.count then active = section end
+    section.gap = false
+  end
+  if h < 2 * n then
+    active.height = math.max(1, h)
+    return { active }
+  end
+  local wants, full = {}, 0
+  for i, section in ipairs(sections) do
+    wants[i] = math.max(1, section.count)
+    full = full + wants[i]
+  end
+  if h >= n + full + (n - 1) then
+    for i, section in ipairs(sections) do section.height, section.gap = 1 + wants[i], i > 1 end
+    return sections
+  end
+  -- Water-fill the rows left after one heading each: small groups show whole,
+  -- large ones share what remains evenly.
+  local budget, order = h - n, {}
+  for i = 1, n do order[i] = i end
+  table.sort(order, function(a, b) return wants[a] < wants[b] end)
+  local give = {}
+  for k, i in ipairs(order) do
+    local level = math.floor(budget / (n - k + 1))
+    give[i] = math.max(1, math.min(wants[i], level))
+    budget = budget - give[i]
+  end
+  for k = #order, 1, -1 do
+    local i = order[k]
+    while budget > 0 and give[i] < wants[i] do give[i], budget = give[i] + 1, budget - 1 end
+  end
+  for i, section in ipairs(sections) do section.height = 1 + give[i] end
+  return sections
+end
+
 -- Draw one group: heading, optional blank, then its rows or its empty message.
 local function draw_section(self, section, w, height, focus, lines, hits)
   local group = section.group
   local blank = string.rep(" ", w)
-  local capacity = math.max(1, height - 2)
+  local capacity = math.max(1, height - (self.dense_groups and 1 or 2))
   local selected = self.index - section.start
   local active = selected >= 1 and selected <= section.count
   local top, last
@@ -764,7 +807,7 @@ local function draw_section(self, section, w, height, focus, lines, hits)
       inset = w > 1 and " " or "", icon = self.icons ~= false and group.icon or nil,
       detail = hidden > 0 and ("+" .. hidden .. " more") or nil,
     })
-    if height >= 3 then lines[#lines + 1] = blank end
+    if height >= 3 and not self.dense_groups then lines[#lines + 1] = blank end
   end
   if section.count == 0 then
     local state = ui.empty_state(group.empty, "", self)
@@ -816,6 +859,13 @@ local function draw_groups(self, w, h, focus)
         if i < n then parts[#parts + 1] = string.rep(" ", gap) end
       end
       lines[row] = table.concat(parts)
+    end
+    return lines
+  end
+  if self.dense_groups then
+    for _, section in ipairs(dense_layout(self.sections, self.index, h)) do
+      if section.gap then lines[#lines + 1] = blank end
+      draw_section(self, section, w, section.height, focus, lines, self.preview_hits)
     end
     return lines
   end

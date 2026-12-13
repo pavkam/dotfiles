@@ -6,6 +6,8 @@ local board = rex.args.board
 -- A plain ssh pane opens the board in its remote repository (see init.lua).
 local pane_remote = type(rex.args.repository) == "table"
 local remote = (board and board ~= "local") or pane_remote
+-- Set when the opener pane moved to another machine after this board opened.
+local moved
 local route = {}
 
 local colors = {
@@ -65,15 +67,46 @@ end
 local function named_pane(name)
   return name and name ~= "" and name ~= "shell" and name ~= "terminal"
 end
-local function pane_actor(agent, name)
-  if not named_pane(name) or name == agent then return agent end
-  local role = (agent or ""):gsub(" %(board%)$", "")
-  if role == name or role == "" or role == "shell" or role == "agent" or role == "terminal" then return name end
-  return name .. " · " .. role
+-- Labels of this session's blocks, refreshed at most every 5 s, so a generic
+-- agent ("shell") can be named by its pane label instead of a long title.
+local block_labels, block_labels_at = {}, -math.huge
+local function block_label(block)
+  if not block or block == "" then return end
+  local now = os.time()
+  if now - block_labels_at >= 5 and rex.session and rex.session.list_blocks then
+    block_labels_at, block_labels = now, {}
+    local listed = rex.session.list_blocks{}
+    for _, entry in ipairs(listed and listed.blocks or {}) do
+      if entry.block_id and entry.label and entry.label ~= "" then block_labels[entry.block_id] = entry.label end
+    end
+  end
+  return block_labels[(block:gsub("@[^@]+$", ""))]
 end
-local function actor(item) return pane_actor(item.agent, item.pane_name) end
+local generic_roles = { [""] = true, shell = true, agent = true, terminal = true }
+-- A short name for a person or agent: its agent label, else its pane label, else
+-- a pane name of at most 20 cells. The full pane name stays in record details.
+local function pane_actor(agent, name, block)
+  local role = (agent or ""):gsub(" %(board%)$", "")
+  if not generic_roles[role] then
+    if named_pane(name) and name ~= role and ui.width(name) <= 20 then return name .. " · " .. role end
+    return role
+  end
+  local label = block_label(block)
+  if named_pane(label) and not generic_roles[label] then return label end
+  if not named_pane(name) then return agent end
+  if ui.width(name) <= 20 then return name end
+  -- Cut a long pane title at a word boundary rather than mid-word.
+  local short = ""
+  for word in name:gmatch("%S+") do
+    local next_short = short == "" and word or short .. " " .. word
+    if ui.width(next_short) > 20 then break end
+    short = next_short
+  end
+  return short ~= "" and short or ui.fit_head(name, 20)
+end
+local function actor(item) return pane_actor(item.agent, item.pane_name, item.block_id) end
 local function author(item) return person(actor(item), item.block_id) end
-local function owner_name(item) return pane_actor(item.owner_agent, item.owner_pane_name) end
+local function owner_name(item) return pane_actor(item.owner_agent, item.owner_pane_name, item.owner_block) end
 local function owner(item) return person(owner_name(item), item.owner_block) end
 local function contact(item)
   return named_pane(item.pane_name) and author(item) or author(item) .. "  ·  " .. item.block_id
@@ -269,13 +302,14 @@ end
 
 -- Done/total as a meter with an eighth-cell edge, then the count in muted ink
 -- (success once everything is closed).
-local function progress_spans(item, cells, label_width)
+local function progress_spans(item, cells, label_width, compact)
   local completed, total, label = item.completed, item.total, progress_count(item)
   local tasks_done, tasks = project_tasks(item)
   if tasks_done then
     completed, total = tasks_done, tasks
     label = ("%d/%d %s"):format(tasks_done, tasks, tasks == 1 and "task" or "tasks")
   end
+  if compact then label = completed .. "/" .. total end
   local done = total > 0 and completed >= total
   local spans = ui.meter_spans(cells, total > 0 and completed / total or 0, { style = "accent", done = "success" })
   if label_width then label = label .. string.rep(" ", math.max(0, label_width - ui.width(label))) end
@@ -303,17 +337,24 @@ local function tree_row(item, width, flat)
   if item.kind == "task" and item.icon and item.icon ~= "" then
     first[#first + 1] = { item.icon .. " ", item.color ~= "" and item.color or "accent" }
   end
+  -- Narrow rows drop the kind word (the mark already says it) and keep the number.
+  local narrow = width < 60
   local kind = tree_kinds[item.kind]
-  first[#first + 1] = { kind .. (width >= 48 and " #" .. item.id or "") .. "  ", "muted" }
+  first[#first + 1] = { narrow and "#" .. item.id .. " " or kind .. (width >= 48 and " #" .. item.id or "") .. "  ", "muted" }
   -- From 60 columns a task keeps quiet right-aligned columns, status then
   -- priority ("P90"), and its title gives way first.
   local columns = item.kind == "task" and width >= 60
   local column_width = 2 + 10 + 1 + 4
   local title = item.title
+  -- A narrow row keeps a top-band priority (P80 and up) at its right edge.
+  local urgent = narrow and item.kind == "task" and (item.priority or 0) >= 80 and "P" .. item.priority or nil
   if columns then
     title = ui.fit_head(title, math.max(8, width - ui.measure(first) - column_width - (item.watching and 12 or 0)))
+  elseif urgent then
+    title = ui.fit_head(title, math.max(8, width - ui.measure(first) - ui.width(urgent) - 1))
   end
   first[#first + 1] = { title, item.kind == "task" and "text" or "title" }
+  local title_span = first[#first]
   if item.watching then first[#first + 1] = { "  ◉ Watching", "info" } end
   local lines = { first }
   local indent = string.rep(" ", ui.width(guide) + ui.width(icon(item)) + (item.kind == "task" and 1 or 3))
@@ -327,6 +368,9 @@ local function tree_row(item, width, flat)
       first[#first + 1] = string.rep(" ", math.max(2, pad))
       first[#first + 1] = { ui.fit_head(status or "", 10) .. string.rep(" ", 10 - ui.width(ui.fit_head(status or "", 10))), tone(item) }
       first[#first + 1] = { " " .. string.rep(" ", 4 - math.min(4, ui.width(priority))) .. priority, "muted" }
+    elseif urgent then
+      first[#first + 1] = string.rep(" ", math.max(1, width - ui.measure(first) - ui.width(urgent)))
+      first[#first + 1] = { urgent, "muted" }
     elseif status then
       first[#first + 1] = { "  " .. status, tone(item) }
     end
@@ -343,9 +387,23 @@ local function tree_row(item, width, flat)
       local cells, label_width = width >= 90 and 12 or 8, 11
       local used = ui.measure(first)
       local pad = width - used - cells - 2 - label_width
-      if pad >= 3 then
+      local compact
+      if pad < 3 then
+        -- Narrow: a 6-cell meter and a bare count stay on the title row; the
+        -- title gives way down to 8 cells before the meter takes its own row.
+        local tasks_done, tasks = project_tasks(item)
+        local count = (tasks_done or item.completed) .. "/" .. (tasks or item.total)
+        cells, label_width = 6, ui.width(count)
+        local room = width - (used - ui.width(title_span[1])) - cells - 2 - label_width - 2
+        if room >= 8 then
+          title_span[1] = ui.fit_head(title_span[1], room)
+          used, compact = ui.measure(first), true
+          pad = width - used - cells - 2 - label_width
+        end
+      end
+      if pad >= 2 then
         first[#first + 1] = string.rep(" ", pad)
-        for _, span in ipairs(progress_spans(item, cells, label_width)) do first[#first + 1] = span end
+        for _, span in ipairs(progress_spans(item, cells, label_width, compact)) do first[#first + 1] = span end
       else
         lines[2] = progress_row(item, math.max(4, math.min(12, math.floor((width - #indent) / 3))), indent)
       end
@@ -1772,7 +1830,7 @@ local shortcuts = {
   { "Double-click", "Open the record in a pane below" },
   { "F9", "Move between the list and its selectable preview" },
   { "F3", "Refresh immediately" },
-  { "F5", "From a pane inside ssh, open this machine's board instead" },
+  { "F5", "From a pane inside ssh, open this machine's board instead; after the pane moves, open its board" },
   { "Esc", "Close the pane" },
   { section = "Progress" },
   { "← →", "Fold or expand a branch, or move to its parent or first child" },
@@ -2007,7 +2065,7 @@ function app:on_layout(width, height)
   -- Stacked under the tree, the preview skips the title the selected row
   -- already shows, and takes about a third of a tall narrow pane.
   preview.show_title = false
-  local share = width < 60 and height >= 24 and 0.35 or 0.45
+  local share = width < 60 and height >= 24 and 0.3 or 0.45
   local budget = math.max(math.floor(height * share + 0.5), height - tree_height)
   preview:layout(item, width, budget)
 end
@@ -2130,10 +2188,12 @@ function app:on_key(key)
     return key ~= "accelerator" and key ~= "click" and key ~= "refresh" and key ~= "quit" and key ~= "close" and key ~= "idle"
   end
   if key == "refresh" and not self.refresh then return load_page() end
-  if key == "local_board" and pane_remote then
-    -- Hand over to this machine's board for the same pane, then close.
-    local result, err = rex.exec({ "rex", "do", "-b", rex.args.source_block or rex.block_id, "open_tasks", "local_board=true" },
-      { timeout = 15 })
+  if key == "local_board" and (pane_remote or moved) then
+    -- Hand over to the board for where the pane is now (or this machine's
+    -- board from an ssh pane), then close.
+    local argv = { "rex", "do", "-b", rex.args.source_block or rex.block_id, "open_tasks" }
+    if not (moved and moved.kind == "ssh") then argv[#argv + 1] = "local_board=true" end
+    local result, err = rex.exec(argv, { timeout = 15 })
     if result and result.ok then self.closed = true
     else self.edit_notice = (result and result.stderr ~= "" and result.stderr:match("[^\n]+")) or err or "Cannot open the local board" end
     return true
@@ -2219,4 +2279,19 @@ state = { id = rex.args.record_id, kind = rex.args.record_kind, project = rex.ar
 configure_tabs()
 load_page()
 local root_status = rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"
+-- Follow the opener pane: when it enters or leaves ssh, say so and offer its
+-- board on F5. The open board stays until the user switches.
+if not state.id and board == "local" and ui.host and ui.host.follow and rex.args.source_block then
+  ui.host.follow(app, { block = rex.args.source_block, interval = 2, on_change = function(self, where)
+    local here = pane_remote and rex.args.repository.id or "local"
+    local there = where.kind == "local" and "local" or (where.kind == "ssh" and where.ssh and not where.via and where.id) or nil
+    moved = there and there ~= here and where or nil
+    if moved then
+      self.edit_notice = (moved.kind == "local" and "The pane is back on this machine"
+        or "The pane is now on " .. (ui.host.label(moved) or moved.label)) .. " · F5 Open its board"
+    else
+      self.edit_notice = nil
+    end
+  end })
+end
 app:run{ id = state.id and "tasks-record" or rex.args.status_id or root_status, app = "rex-tasks" }

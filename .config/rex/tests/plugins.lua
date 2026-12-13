@@ -1097,7 +1097,7 @@ local function process(pid, parent, cmd)
   return ("%d %d %s 4096 501 %s 00:01 Mon Feb  1 01:02:03 2021 %s\n"):format(pid, parent, usage, status, cmd)
 end
 local detail_split, split_failure
-local remote_calls = {}
+local remote_calls, remote_down = {}, false
 local process_host
 process_host = {
   session = { new_split = function(opts)
@@ -1119,6 +1119,7 @@ process_host = {
       -- A pane on another machine: the pass and signals run through ssh.
       local words = cmd[#cmd]
       remote_calls[#remote_calls + 1] = words
+      if remote_down then return { ok = false, code = 255, stdout = "", stderr = "alex@rigbox: Permission denied (publickey).\n" } end
       if not words:find("'activity-pass'", 1, true) then return { ok = true, stdout = "" } end
       local pass = process_host.exec({ "/bin/sh", "-c", "", "activity-pass", "pane", "100", "", "", "", "100" })
       return { ok = true, stdout = pass.stdout .. "\n@@root\n100\n@@uid\n501\n" }
@@ -1422,6 +1423,17 @@ do
   end
   check(killed_remotely, "Signals run on the far machine")
   check(not screen(scoped, 30, 20):find("  · This", 1, true), "Narrow panes drop the empty host badge")
+
+  -- When the far machine refuses, the stale tree goes and the reason and retry show.
+  remote_down = true
+  scoped:refresh("manual")
+  local refused = screen(scoped, 90, 30)
+  has(refused, "rigbox: Sign in with ssh")
+  has(refused, "F3 Retry")
+  check(not refused:find("python3.12", 1, true), "No stale remote tree after a failed refresh")
+  remote_down = false
+  scoped:refresh("manual")
+  has(screen(scoped, 90, 40), "This pane · root · 3 processes")
 end
 
 -- All forward operations are simulated. No real listeners or tunnels are changed.
@@ -2039,7 +2051,9 @@ do
     screen(board, 125, 18)
     local before = history.widths
     local wide = screen(board, 165, 18)
-    has(wide, "Release preparation and verification · Planner")
+    -- A long pane title stays in the record; the Agent column names the agent.
+    has(wide, "Planner")
+    check(not wide:find("Release preparation and verification", 1, true), "History shows the short agent name")
     check(wide:match("Host\n") and wide:match("builder\n"), "Align the Host heading and values at the right edge")
     for i, size in ipairs(before) do
       check(history.widths[i] == size + (i == 4 and 40 or 0), "Only Agent grows with the History pane")
@@ -2087,7 +2101,8 @@ do
     -- Progress meters sit on the title row when they fit, and lane marks report state.
     check(not tree_lines(lane, 80):find("\n", 1, true), "A wide lane row keeps its meter inline")
     has(tree_lines(lane, 80), "◆ Lane #3")
-    has(tree_lines(lane, 40), "\n")
+    check(not tree_lines(lane, 40):find("\n", 1, true), "A narrow lane keeps a compact meter on its title row")
+    has(tree_lines(lane, 40), "#3 Design")
     local finished = setmetatable({ completed = 1, total = 1 }, { __index = lane })
     has(tree_lines(finished, 80), "✓ Lane #3")
     has(tree_lines(finished, 80), "████████")
@@ -2151,7 +2166,7 @@ do
   task.recent_comments[1].body = "Narrow layout ready\nChecked the footer."
   board.pulse_start = nil -- Compare the layout with the refresh animation at rest.
   local compact = screen(board, 44, 14)
-  has(compact, "└─ ◎ Task  Review")
+  has(compact, "└─ ◎ #4 Review")
   has(compact, "Description line 1")
   has(compact, "Narrow layout ready")
   has(compact, "task #4 updated")
@@ -3170,11 +3185,12 @@ do
 
   -- Sorting: metrics sort largest first, Ctrl+B reverses, the name sorts A–Z.
   local procs = activity.body[5]
-  check(procs.sorted == 2 and procs.desc, "Default sort is CPU, largest first")
+  local function sorted_by() return procs.columns[procs.sorted].sort_key end
+  check(sorted_by() == "cpu" and procs.desc, "Default sort is CPU, largest first")
   key(activity, activity:binding("\20"))
-  check(procs.sorted == 3 and procs.desc and procs:current().pid == 501, "Memory, largest first")
+  check(sorted_by() == "footprint" and procs.desc and procs:current().pid == 501, "Memory, largest first")
   key(activity, activity:binding("\2"))
-  check(procs.sorted == 3 and not procs.desc, "Ctrl+B reverses")
+  check(sorted_by() == "footprint" and not procs.desc, "Ctrl+B reverses")
   has(screen(activity, 80, 18), "by memory")
   key(activity, activity:binding("\2"))
   key(activity, "first")
@@ -3292,6 +3308,8 @@ do
       "@@diskstats", ("sda %d %d"):format(1000 * n, 2000 * n),
       "@@df", "Filesystem 1024-blocks Used Available Capacity Mounted on", "/dev/sda 100000000 35000000 65000000 35% /",
       "@@pstat", ("100 1 %d 1 10 1000 builder"):format(50 * n), ("110 100 %d 2 20 2000 server"):format(10 * n),
+      "@@lconn", 'ESTAB 0 0 10.0.0.2:5000 1.2.3.4:443 users:(("curl",pid=110,fd=3))',
+      "ESTAB 0 0 10.0.0.2:22 5.6.7.8:5555",
     }, "\n") .. "\n"
   end
   local dash_host = fake_host(linux_round, "Linux")
@@ -3314,6 +3332,9 @@ do
   check(not grid:find("IPC", 1, true), "Processes skip empty Cycles and IPC columns on Linux")
   local wide = screen(board, 180, 48)
   check(wide:match("CPU[^\n]+Memory[^\n]+Network[^\n]+Disk"), "Four cards in one row on wide panes")
+  -- Connections name their owner, or show a muted dash for another user's socket.
+  has(wide, "curl")
+  check(wide:match("● —[^\n]*5%.6%.7%.8:5555"), "A hidden connection owner reads as a dash")
   local short = screen(board, 160, 14)
   check(short:match("\nCPU[^\n]+Mem[^\n]+Load"), "Short panes keep one row of gauges")
   has(short, "builder")

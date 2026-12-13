@@ -228,11 +228,18 @@ function M.new(ui, fs, ops, opts)
     local style = ui.file_style{ file = not entry.is_dir, name = entry.name }
     local badge = panel.badge and panel.badge(entry)
     local size = not entry.is_dir and entry.size and size_label(entry.size)
+    local detail = badge and (badge[1] .. (size and "  " .. size or "")) or size
+    -- Wide panes without a preview add the modified time in aligned columns
+    -- and pull them in next to the names (detail_end).
+    local wide = panel.wide_list and not recursive
+    if wide and panel.with_time then
+      local when = entry.mtime and os.date("%Y-%m-%d %H:%M", entry.mtime) or ""
+      detail = ("%s%9s  %s"):format(badge and (badge[1] .. " ") or "  ", size or "", when)
+    end
     return {
       label = name .. (entry.is_dir and "/" or "") .. (entry.kind == "link" and " ↗" or ""),
       icon = opts.icons ~= false and style.icon or nil, icon_style = style.color,
-      detail = badge and (badge[1] .. (size and "  " .. size or "")) or size,
-      detail_style = badge and badge[2],
+      detail = detail, detail_style = badge and badge[2], detail_end = wide and panel.detail_end or nil,
       style = entry.is_dir and "accent" or nil,
     }
   end
@@ -970,7 +977,7 @@ function M.new(ui, fs, ops, opts)
   end
   app = ui.app{
     body = ui.column{ panel.header, listing, summary, selection },
-    keys = keys, focus = panel.list, search = panel.list,
+    keys = keys, focus = panel.list, search = panel.list, copy_label = "Copy path",
     hints = hints, shortcuts = shortcuts, icons = opts.icons,
     -- F10 lists every command in the shared palette, each with its key.
     actions = function()
@@ -987,6 +994,19 @@ function M.new(ui, fs, ops, opts)
     before_frame = function(_, w)
       hidden_hint.checked = panel.hidden
       panel.header_width = w
+      -- A wide list keeps its details near the names; without the preview it
+      -- also shows the modified time.
+      panel.wide_list = w >= 80
+      panel.with_time = not (split and split.mode == "side")
+      if panel.wide_list then
+        local longest = 0
+        for _, row in ipairs(panel.list.rows or {}) do
+          local e = row.item
+          local cells = ui.width(e.guide or "") + ui.width(e.name or "") + (e.is_dir and 1 or 0) + (e.kind == "link" and 2 or 0)
+          if cells > longest then longest = cells end
+        end
+        panel.detail_end = longest + 4 + (opts.icons ~= false and 2 or 0) + 4 + (panel.with_time and 29 or 12)
+      end
     end,
     on_key = handle,
     on_tick = poll_panes,

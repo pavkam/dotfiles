@@ -146,7 +146,8 @@ end
 local copy_hint = { "⌃C", "Copy", "accent", priority = 3 }
 local paste_hint = { "⌃V", "Send", "info", priority = 3 }
 
-function ui.selection_hints(hints, width)
+-- label names what ⌃C copies when the view has its own Copy (Files: "Copy path").
+function ui.selection_hints(hints, width, label)
   local result, primary = {}, nil
   for i, hint in ipairs(hints) do
     result[i] = hint
@@ -158,7 +159,7 @@ function ui.selection_hints(hints, width)
     primary = primary and 1 or 0
   end
   local after = primary or #result
-  table.insert(result, after + 1, copy_hint)
+  table.insert(result, after + 1, label and { "⌃C", label, "accent", priority = 3 } or copy_hint)
   table.insert(result, after + 2, paste_hint)
   return result
 end

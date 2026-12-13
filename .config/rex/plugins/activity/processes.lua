@@ -443,23 +443,31 @@ export LC_ALL=C
 # interactive shell under sshd whose SSH_CONNECTION carries the local
 # client's port ($2), else the newest such shell. Our own connection and
 # shells without a terminal never qualify. $7 breaks ties by directory, and
-# $8, the session chosen last time, wins while it qualifies.
+# $8, the session chosen last time, wins while it qualifies. In a container
+# ($10 = any) the shell's parent may be anything.
 if [ "$1" = session ]; then
   matches=
   if [ -n "$2" ] && [ -d /proc/self ]; then
     matches=$(grep -lsz "^SSH_CONNECTION=[^ ]* $2 " /proc/[0-9]*/environ 2>/dev/null | sed 's#^/proc/##; s#/environ$##' | tr '\n' ,)
   fi
-  candidates=$(ps -eo pid=,ppid=,uid=,tty=,etimes=,comm= 2>/dev/null | awk -v self="$$" -v me="$(id -u)" -v matches=",$matches," '
+  lines=$(ps -eo pid=,ppid=,uid=,tty=,etimes=,comm= 2>/dev/null | awk -v self="$$" -v me="$(id -u)" -v matches=",$matches," -v any="${10}" '
     { parent[$1] = $2; uid[$1] = $3; tty[$1] = $4; age[$1] = $5; name[$1] = $6; order[NR] = $1 }
     END {
       for (p = self; (p in parent) && p > 1; p = parent[p]) mine[p] = 1
       for (i = 1; i <= NR; i++) {
         p = order[i]
         if ((p in mine) || uid[p] != me || tty[p] == "?") continue
-        if (name[p] !~ /^-?(sh|bash|zsh|dash|ksh|fish)$/ || name[parent[p]] !~ /^sshd/) continue
+        if (name[p] !~ /^-?(sh|bash|zsh|dash|ksh|fish)$/) continue
+        if (any == "" && name[parent[p]] !~ /^sshd/) continue
         print (index(matches, "," p ",") > 0 ? 1 : 0), -age[p], p
       }
-    }' | sort -k1,1nr -k2,2nr | awk '{ print $3 }')
+    }')
+  # A shared ControlMaster carries several panes: trust the port only when it
+  # matches a single session ($9 = shared).
+  if [ "$9" = shared ] && [ "$(printf '%s\n' "$lines" | grep -c '^1 ')" -gt 1 ]; then
+    lines=$(printf '%s\n' "$lines" | sed 's/^1 /0 /')
+  fi
+  candidates=$(printf '%s\n' "$lines" | sort -k1,1nr -k2,2nr | awk 'NF { print $3 }')
   # Keep the session chosen before ($8) while it still qualifies.
   root=
   for p in $candidates; do
@@ -537,12 +545,19 @@ local function remote(where)
 end
 
 -- The local ssh client's TCP port identifies the pane's session on the far side.
+-- A container has no ssh client port, and a failed lookup is retried after
+-- ten seconds. Returns the port (or "") and whether a ControlMaster shares it.
 local ports_of, remote_root = {}, nil
 local function client_port(where)
-  if not ui.host.client_port then return "" end
+  if not ui.host.client_port or where.kind == "container" then return "", false end
   local key = (where.id or "") .. " " .. tostring(where.fg_pid)
-  if ports_of[key] == nil then ports_of[key] = ui.host.client_port(rex, where) or false end
-  return ports_of[key] and tostring(ports_of[key]) or ""
+  local known = ports_of[key]
+  if not known or (not known.port and os.time() - known.at >= 10) then
+    local port, shared = ui.host.client_port(rex, where)
+    known = { port = port, shared = shared, at = os.time() }
+    ports_of[key] = known
+  end
+  return known.port and tostring(known.port) or "", known.shared
 end
 
 -- Arguments for one pass: on this host rooted at the pane's foreground
@@ -552,8 +567,11 @@ local function pass_command(where, metrics, known, again)
   local base = { "/bin/sh", "-c", pass_script, "activity-pass" }
   local function add(...) for _, word in ipairs({ ... }) do base[#base + 1] = tostring(word or "") end end
   if where then
-    add(scope == "all" and "all" or "session", scope == "all" and "" or client_port(where), "", known, again,
-      metrics, where.cwd, remote_root and remote_root.id == where.id and remote_root.pid or "")
+    local port, shared = "", false
+    if scope ~= "all" then port, shared = client_port(where) end
+    add(scope == "all" and "all" or "session", port, "", known, again, metrics, where.cwd,
+      remote_root and remote_root.id == where.id and remote_root.pid or "", shared and "shared" or "",
+      where.kind == "container" and "any" or "")
     return ui.host.command(where, base), false
   end
   local foreground, problem = source_foreground()
@@ -623,8 +641,15 @@ local function refresh(app, reason)
   end
   app:read_async(argv, { timeout = where and 8 or 4, stdin = "" }, function(result, err)
     if not result or not result.ok then
-      if not snapshot then
-        tree.empty = pass_failure(where, result, err)
+      local problem = pass_failure(where, result, err)
+      if where then
+        -- Never leave a stale remote tree up: name the machine, the reason and the retry.
+        snapshot = nil
+        tree.empty = { title = (ui.host.label(where) or "Remote host") .. ": " .. problem,
+          short = "Unreachable", key = "F3", hint = "Retry" }
+        rebuild()
+      elseif not snapshot then
+        tree.empty = problem
         rebuild()
       end
       return true

@@ -412,7 +412,8 @@ function ui.skeleton_line(w, row, columns, band)
     if n <= 0 then break end
     bar(n)
     x, used = x + n, used + n
-    local gap = math.min(columns and columns[i] and math.max(1, columns[i] - n) or 2, w - used)
+    -- Table rows put one cell between columns; keep bars under their headings.
+    local gap = math.min(columns and columns[i] and math.max(1, columns[i] - n + 1) or 2, w - used)
     if gap > 0 then
       parts[#parts + 1] = string.rep(" ", gap)
       x, used = x + gap, used + gap
@@ -529,7 +530,7 @@ function app:frame(w, h)
     local focus = field or self.focus
     local selected = focus and type(focus.selection) == "function" and focus:selection()
     local value = selected or self:selected_value()
-    if value and value ~= "" then hints = ui.selection_hints(hints or {}, w) end
+    if value and value ~= "" then hints = ui.selection_hints(hints or {}, w, self.copy_label) end
   end
   -- Keep a filtered row in place while its cell owns the keyboard and caret.
   local editing = self.focus and self.focus.cell_editor
@@ -563,7 +564,7 @@ function app:frame(w, h)
       end
     end
   end
-  local divider = #footer > 0 and h - #footer >= 3
+  local divider = #footer > 0 and h - #footer >= 3 and self.footer_divider ~= false
   local height = h - #footer - (divider and 1 or 0)
   local header = self.body.axis == "height" and self.body[1] or self.body
   local inline = searching and (header.search_header or source and header == source.provider.input)
@@ -928,13 +929,10 @@ function ui.app(opts)
 end
 
 -- Cut a plain line to cells [first, first + count), padding split wide characters.
--- Private-use icons become spaces: terminals may draw them wider than one cell,
--- which would push the card edge on rows beside an icon.
+-- Glyphs, icons included, keep their cells so the background never shifts under a card.
 local function slice_cells(text, first, count)
   local out, col = {}, 1
   for char in text:gmatch(ui.utf8_char) do
-    local lead, second = char:byte(1, 2)
-    if (lead == 238) or (lead == 239 and second and second <= 163) or lead == 243 or lead == 244 then char = " " end
     local size = ui.width(char)
     if col >= first + count then break end
     if col >= first and col + size <= first + count then out[#out + 1] = char
@@ -949,7 +947,7 @@ end
 
 -- Draw content (iw cells wide) as a card centred over the faint view underneath.
 -- Returns the frame and the card's content origin for mouse translation.
-local function card_frame(under, w, h, content, cw, border)
+local function card_frame(under, w, h, content, cw, border, title)
   local inset = border and 2 or 0
   local iw = cw - inset * 2
   local ch = #content + (border and 2 or 0)
@@ -957,9 +955,17 @@ local function card_frame(under, w, h, content, cw, border)
   local x0 = math.max(0, math.floor((w - cw) / 2))
   local card = { y = y0 + (border and 1 or 0), x = x0 + inset, rows = #content, w = iw }
   local raised = ui.theme.raised
+  -- Keep the card fill under every cell: re-add it after each code that does not set a background.
   local function surface(text)
     if raised == "" then return text end
-    return "\27[" .. raised .. "m" .. text:gsub("\27%[0m", "\27[0;" .. raised .. "m") .. "\27[0m"
+    local body = text:gsub("\27%[([%d;]*)m", function(codes)
+      for token in (codes .. ";"):gmatch("(%d*);") do
+        local n = tonumber(token)
+        if n and ((n >= 40 and n <= 49) or (n >= 100 and n <= 107)) then return nil end
+      end
+      return "\27[" .. (codes == "" and "0" or codes) .. ";" .. raised .. "m"
+    end)
+    return "\27[" .. raised .. "m" .. body .. "\27[0m"
   end
   local edge = ui.theme.border_focus
   local frame = {}
@@ -970,7 +976,12 @@ local function card_frame(under, w, h, content, cw, border)
       frame[r] = ui.paint(ui.theme.faint, slice_cells(plain, 1, w))
     else
       local middle
-      if border and (row == 1 or row == ch) then
+      if border and row == 1 and title and cw >= 12 then
+        -- The card's title sits in its top border, so it costs no row.
+        local label = ui.fit_head(ui.text(title), cw - 7)
+        middle = ui.paint(edge, "╭─ ") .. ui.paint(ui.theme.help_section, label)
+          .. ui.paint(edge, " " .. string.rep("─", cw - 5 - ui.width(label)) .. "╮")
+      elseif border and (row == 1 or row == ch) then
         middle = ui.paint(edge, (row == 1 and "╭" or "╰") .. string.rep("─", cw - 2) .. (row == 1 and "╮" or "╯"))
       else
         local line = content[row - (border and 1 or 0)] or ""
@@ -1002,7 +1013,7 @@ local function as_card(owner, dialog, layout)
     local iw = cw - (border and 4 or 0)
     local content, row, col = inner_frame(self, iw, rows)
     local frame
-    frame, card = card_frame(under, w, h, content, cw, border)
+    frame, card = card_frame(under, w, h, content, cw, border, self.card_title)
     if row and col then return frame, card.y + row, card.x + col end
     return frame
   end
@@ -1107,6 +1118,8 @@ function app:palette(opts)
   end)
   local dialog
   local list = ui.grouped_list {
+    -- Commands fill the card; headings take one row and gaps appear only when every group fits.
+    dense_groups = true,
     items = entries, groups = groups, open_on_click = true, icons = owner.icons,
     group_of = function(entry) return entry.section end,
     id_of = function(entry) return entry.item.id end,
@@ -1127,7 +1140,7 @@ function app:palette(opts)
     end,
   }
   dialog = ui.app {
-    body = ui.column { ui.status { left = { { opts.title or "Commands", "title" } } }, ui.rule(), list },
+    body = list, card_title = opts.title or "Commands", footer_divider = false,
     focus = list, search = list, close_hint = false,
     hints = { { "↵", "Run", "key", action = "open" }, { "Esc", "Close", "key", action = "quit" } },
   }
@@ -1135,7 +1148,7 @@ function app:palette(opts)
     local cw = w < 50 and w or math.min(72, w - 4)
     local border = h >= 10 and cw >= 24
     -- Each group takes a heading and two spacing rows (group_layout).
-    local want = #entries + 3 * #groups + 5
+    local want = #entries + 2 * #groups + 2
     return cw, math.max(1, math.min(h - (border and 2 or 0), math.max(10, want))), border
   end) and true
 end

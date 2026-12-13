@@ -490,4 +490,23 @@ do
   while ui.values_moving() and os.clock() < settle do end
 end
 
+do
+  -- Skeleton bars start under their column headings.
+  local grid = ui.table{ items = {}, columns = { { title = "Proto", key = "p", width = 8 }, { title = "Address", key = "a", width = 20 },
+    { title = "Port", key = "m", width = 10 }, { title = "Process", key = "n" } } }
+  local page = ui.app{ body = grid, focus = grid, hints = { ui.close_hint } }
+  page.loading = true
+  local lines = page:frame(70, 12)
+  local heading = plain(lines[1])
+  for row = 2, 6 do
+    local cells = {}
+    for char in plain(lines[row]):gmatch(ui.utf8_char) do cells[#cells + 1] = char end
+    for _, title in ipairs({ "Proto", "Address", "Port", "Process" }) do
+      local x = heading:find(title, 1, true)
+      eq(cells[x], "▂", "A skeleton bar starts under " .. title .. " on row " .. row)
+      eq(cells[x - 1], " ", "and the cell before it is a gap")
+    end
+  end
+end
+
 print("ui_motion: " .. checks .. " checks passed")

@@ -396,12 +396,16 @@ local function refresh(app, reason)
   if form then return end
   if reason == "auto" and app.pending_read then return end
   if reason == "manual" then notify(nil) end
-  scanned = os.time()
   local where = remote(app.where)
   app:read_async(scan_command(where), { timeout = where and 8 or 4, stdin = "" }, function(result, err)
       if form then return false end
       if not result or not result.ok then
         local _, message = where and ui.host.classify(result, err)
+        if where then
+          -- Never keep another machine's stale listeners: name it and the reason.
+          listeners, mappings = {}, {}
+          message = (ui.host.label(where) or "Remote host") .. ": " .. (message or failure(result, err))
+        end
         apply_scan(nil, message or failure(result, err), nil, nil)
         return true
       end
@@ -518,7 +522,12 @@ local mine_box = tabs and ui.checkbox {
 }
 if tabs and options.tab_options then
   options.tab_options.ports = { mine_box }
+  local scanning = ui.spinner and ui.spinner("braille")
   options.tab_badges.ports = function(available)
+    -- No count before the first scan answers: a zero would be a guess.
+    if scanned == 0 then
+      return { { (scanning and scanning:frame(os.clock()) .. " " or "") .. "Scanning…", "muted" } }
+    end
     local hidden = 0
     for _, row in ipairs(listeners) do if not row.owned then hidden = hidden + 1 end end
     local total = #listeners
@@ -664,7 +673,8 @@ local work_block = rex.args.source_block or rex.args.work_block
 if options.shared and options.shared.where then app.where = options.shared.where() end
 if work_block and ui.host and ui.host.follow then
   ui.host.follow(app, { block = work_block, interval = 2, on_change = function(self)
-    listeners, mappings = {}, {}
+    -- Another machine: its listeners are unknown until its first scan answers.
+    listeners, mappings, scanned = {}, {}, 0
     grid:set_items({})
     self:refresh("host")
   end })

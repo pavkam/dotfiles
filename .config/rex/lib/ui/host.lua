@@ -956,7 +956,11 @@ function host.follow(app, opts)
     last = now
     local previous = self.where
     local where = resolve(previous)
+    -- A pane that cannot be read (closed, or a test double) keeps the last
+    -- place unless the plugin asks to hear about it.
+    if where.kind == "unreachable" and not opts.unreachable then return dirty end
     self.where = where
+    if previous and previous.kind == "unreachable" and not opts.unreachable then return dirty end
     if previous and where.id ~= previous.id then
       if self.pulse then self:pulse() end
       if self.notify then

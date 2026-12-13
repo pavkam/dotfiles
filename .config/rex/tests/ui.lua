@@ -1221,6 +1221,17 @@ do
 end
 
 do
+  -- detail_end pulls a row's detail in next to its label; ⌃C can name what it copies.
+  local row = plain(ui.list_row(80, { label = "notes.txt", detail = "2.0 KiB", detail_end = 30 }, false, true))
+  eq(ui.width(row), 80)
+  eq(row:find("2.0 KiB", 1, true) + 6, 30, "the detail ends at detail_end")
+  eq(plain(ui.list_row(20, { label = "a", detail = "2.0 KiB", detail_end = 60 }, false, true)):find("2.0 KiB", 1, true) + 6, 20,
+    "detail_end never pushes past the row")
+  local labelled = ui.selection_hints({}, 80, "Copy path")
+  eq(labelled[1][2], "Copy path")
+  eq(ui.selection_hints({}, 80)[1][2], "Copy")
+end
+do
   -- Groups share rows in proportion to their size, and a group that cannot
   -- show every row says how many are out of view on its heading.
   local items = {}
