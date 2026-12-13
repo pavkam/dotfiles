@@ -604,7 +604,13 @@ do
   -- Groups use the shared section heading: title, then a rule to the edge.
   has(groups, " Pinned ─")
   has(groups, " Recent ─")
-  check(groups:match("Pinned [^\n]*\n *\n  No pinned addresses yet"), "Align empty pins below their heading")
+  check(groups:match("Pinned [^\n]*\n *\n  No pinned addresses · F2 Pin selected"), "Align empty pins below their heading")
+  key(picker, "text", "zzz-none")
+  local none = screen(picker, 60, 18)
+  has(none, "No saved address matches “zzz-none”")
+  has(none, "↵ Open zzz-none · Esc Clear filter")
+  has(screen(picker, 30, 18), "No matches")
+  key(picker, "clear")
   check(picker:selection_value() == "https://example.org/1")
   local field = picker.focus
   key(picker, "text", "example")
@@ -653,8 +659,8 @@ do
   addresses:set_items({ { url = "https://example.org/2" }, { url = chosen } })
   check(addresses:current().url == chosen and addresses.index == 2, "Follow the selected URL when it moves to Recent")
   addresses:set_items({})
-  has(screen(picker, 48, 18), "No recent addresses yet")
-  has(table.concat(addresses:draw(32, 2, true)), "No recent addresses yet")
+  has(screen(picker, 48, 18), "No recent addresses")
+  has(table.concat(addresses:draw(32, 2, true)), "No recent addresses")
 end
 
 local created, changed, saved_at = 1700000000, 1700100000, 1700300000
@@ -1399,7 +1405,9 @@ do
   has(frame[3], "Protocol")
   has(frame[3], "Mapped port")
   has(screen(ports), "Unknown process ")
-  has(key(ports, "text", "no-such-process"), "\n" .. string.rep(" ", 35) .. "No matches")
+  local none = key(ports, "text", "no-such-process")
+  has(none, "No matches for “no-such-process”")
+  has(none, "Esc Clear filter")
   key(ports, "clear")
   local function right_edge(line, label)
     local plain = line:gsub("\27%[[%d;]*m", "")
@@ -2427,7 +2435,7 @@ do
   check(not screen(board):find("Build log", 1, true), "Never substitute a different attachment after removal")
   close_child()
   has(tick(), "No matches")
-  centered("No matches", 80, 22)
+  centered(ui.empty_state(board.focus.empty, board.focus.query, board.focus).title, 80, 22)
   key(board, "clear")
   show_tab("dependencies")
   centered("No dependencies", 80, 22)
@@ -2981,7 +2989,8 @@ do
   check(first:match("\n *\nCONNECTIONS ─"), "Separate the connection list from the process table")
   has(first, "─ 1 established  ·  1 listening\n")
   has(screen(activity, 24, 48), "CONNECTIONS " .. string.rep("─", 12))
-  local shallow = screen(activity, 60, 13)
+  -- Short panes use a two-row footer, so 11 rows is as shallow as 13 rows used to be.
+  local shallow = screen(activity, 60, 11)
   has(shallow, "PROCESSES ─")
   check(not shallow:match("\n *\nPROCESSES ─"), "A shallow overview spends its rows on processes")
   has(first, "192.168.1.2:59529  →  104.18.4.104:443")
@@ -3097,7 +3106,7 @@ do
   shortcut("\16", "[112;5u", "pause")
   local paused = screen(activity, 140, 36)
   for _, hint in ipairs({ "F1 Help", "Tab Views", "F8 Focus", "F7 [ ] Legend", "F6 New pattern", "F5 [ ] Sampling",
-    "F3 Refresh", "⎋ Close" }) do has(paused, hint) end
+    "F3 Refresh", ui.close_hint[1] .. " Close" }) do has(paused, hint) end
   key(activity, activity:binding("[15~"))
   for _, w in ipairs({ 1, 9, 24, 60, 104, 105, 200 }) do
     for _, h in ipairs({ 1, 3, 8, 20, 40 }) do

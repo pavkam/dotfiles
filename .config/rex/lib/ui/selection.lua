@@ -143,8 +143,8 @@ function ui.copy_selection(app, focus, send)
     hints = { { "↵", "Paste", "success" }, ui.move_hint, { "Esc", "Cancel", "muted" } } })
 end
 
-local copy_hint = { "⌃C", "Copy", "accent" }
-local paste_hint = { "⌃V", "Send", "info" }
+local copy_hint = { "⌃C", "Copy", "accent", priority = 3 }
+local paste_hint = { "⌃V", "Send", "info", priority = 3 }
 
 function ui.selection_hints(hints, width)
   local result, primary = {}, nil

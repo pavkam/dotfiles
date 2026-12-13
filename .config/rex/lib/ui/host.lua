@@ -382,11 +382,11 @@ function host.mux_dir()
   return runtime.mux_dir or nil
 end
 
-local function connection(where)
+local function connection(where, port_last)
   local ssh = where.ssh or {}
   local words = {}
   for _, word in ipairs(ssh.argv or {}) do words[#words + 1] = word end
-  if ssh.port then
+  if ssh.port and not port_last then
     words[#words + 1] = "-p"
     words[#words + 1] = tostring(ssh.port)
   end
@@ -424,7 +424,7 @@ function host.command(where, argv, opts)
     words[i] = argv[i]
   end
   if not where or where.kind ~= "ssh" then return words end
-  local replay, dest = connection(where)
+  local replay, dest = connection(where, true)
   if not dest then return nil, "This connection cannot run commands" end
   local ssh = { "ssh", opts.interactive and "-tt" or "-T" }
   for _, word in ipairs(replay) do ssh[#ssh + 1] = word end
@@ -439,6 +439,10 @@ function host.command(where, argv, opts)
         ssh[#ssh + 1] = "-oControlPersist=600"
       end
     end
+  end
+  if where.ssh.port then
+    ssh[#ssh + 1] = "-p"
+    ssh[#ssh + 1] = tostring(where.ssh.port)
   end
   ssh[#ssh + 1] = "--"
   ssh[#ssh + 1] = dest

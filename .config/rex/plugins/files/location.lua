@@ -1,52 +1,20 @@
 -- Local and SSH files share the same argv and metadata protocol.
 local fs = {}
 
-local function ipv6(address)
-  local ipv4 = address:match(":(%d+%.%d+%.%d+%.%d+)$")
-  if ipv4 then
-    for octet in ipv4:gmatch("%d+") do
-      if #octet > 3 or tonumber(octet) > 255 then return false end
-    end
-    address = address:sub(1, -#ipv4 - 1) .. "0:0"
-  end
-  local left, right = address:match("^(.-)::(.*)$")
-  local groups = 0
-  for _, side in ipairs({ left or address, right }) do
-    if side ~= "" then
-      for part in (side .. ":"):gmatch("([^:]*):") do
-        if not part:match("^%x%x?%x?%x?$") then return false end
-        groups = groups + 1
-      end
-    end
-  end
-  return (right ~= nil and groups < 8) or (right == nil and groups == 8)
+-- The toolkit's host layer validates SSH authorities and builds ssh argv.
+-- Viewers pass the toolkit when loading this module; standalone loads (tests)
+-- read host.lua next to it in the checkout.
+local toolkit = ...
+local host = type(toolkit) == "table" and toolkit.host
+if not host then
+  local here = debug.getinfo(1, "S").source:gsub("^@", "")
+  local holder = {}
+  assert(loadfile((here:gsub("plugins/files/location%.lua$", "lib/ui/host.lua"))))(holder)
+  host = holder.host
 end
-
 -- Keep the URI authority in the location. OpenSSH receives the port as an
 -- option and an IPv6 literal without URI brackets in its destination operand.
-local function ssh_destination(authority)
-  if type(authority) ~= "string" then return nil end
-  local user, hostport = authority:match("^([^@]+)@(.+)$")
-  if user and not user:match("^[%w_][%w_.+-]*$") then return nil end
-  hostport = hostport or authority
-  local address, suffix
-  if hostport:sub(1, 1) == "[" then
-    address, suffix = hostport:match("^%[([^%]]+)%](.*)$")
-    if not address then return nil end
-    local ip, zone = address:match("^([^%%]+)%%25([%w_.-]+)$")
-    if not ipv6(ip or address) then return nil end
-    if zone then address = ip .. "%" .. zone end
-  else
-    address, suffix = hostport:match("^([%w_][%w_.-]*)(.*)$")
-    if not address then return nil end
-  end
-  local port
-  if suffix ~= "" then
-    port = suffix:match("^:(%d+)$")
-    if not port or #port > 5 or tonumber(port) < 1 or tonumber(port) > 65535 then return nil end
-  end
-  return (user and user .. "@" or "") .. address, port
-end
+local ssh_destination = host.destination
 
 local function valid_location(loc)
   return type(loc) == "table" and type(loc.path) == "string"
@@ -72,36 +40,15 @@ local function printable(text)
   end))
 end
 
-local function quote(arg)
-  return "'" .. arg:gsub("'", "'\\''") .. "'"
-end
-
 -- loc selects the host. Callers pass the paths their command needs explicitly.
 function fs.command(loc, argv, interactive)
   if not valid_location(loc) then return nil, "Invalid file location" end
-  if type(argv) ~= "table" or type(argv[1]) ~= "string" or argv[1] == "" then
-    return nil, "Missing command"
+  local where
+  if loc.host then
+    local dest, port = ssh_destination(loc.host)
+    where = { kind = "ssh", ssh = { dest = dest, port = port } }
   end
-  local words = {}
-  for i = 1, #argv do
-    if type(argv[i]) ~= "string" or argv[i]:find("%z") then return nil, "Invalid command argument" end
-    words[i] = loc.host and quote(argv[i]) or argv[i]
-  end
-  if not loc.host then return words end
-  local ssh = { "ssh", interactive and "-tt" or "-T" }
-  if not interactive then
-    ssh[#ssh + 1] = "-oBatchMode=yes"
-    ssh[#ssh + 1] = "-oConnectTimeout=8"
-  end
-  local dest, port = ssh_destination(loc.host)
-  if port then
-    ssh[#ssh + 1] = "-p"
-    ssh[#ssh + 1] = port
-  end
-  ssh[#ssh + 1] = "--"
-  ssh[#ssh + 1] = dest
-  ssh[#ssh + 1] = table.concat(words, " ")
-  return ssh
+  return host.command(where, argv, { interactive = interactive, connect_timeout = 8 })
 end
 
 local function command_output(name, result, failure)

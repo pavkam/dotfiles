@@ -259,3 +259,56 @@ function ui.resolve(value, ...)
 end
 
 function ui.widget(options, methods) return setmetatable(options or {}, { __index = methods }) end
+
+-- Icon registry: one vocabulary of kinds in three sets. Nerd Font glyphs need a
+-- patched font; unicode uses symbols that DejaVu Sans Mono and most terminal
+-- fonts carry; ascii works anywhere. Every glyph is exactly one cell, so text
+-- after an icon never jitters. Plugins choose a set with ui.set_icons.
+local function encode(code)
+  if code < 0x80 then return string.char(code) end
+  if code < 0x800 then return string.char(0xC0 + math.floor(code / 64), 0x80 + code % 64) end
+  return string.char(0xE0 + math.floor(code / 4096), 0x80 + math.floor(code / 64) % 64, 0x80 + code % 64)
+end
+local icon_sets = { nerd = 1, unicode = 2, ascii = 3 }
+ui.icons = {}
+-- kind = { nerd, unicode, ascii }; a number is a Nerd Font codepoint.
+function ui.register_icon(kind, nerd, unicode, ascii)
+  local glyphs = { type(nerd) == "number" and encode(nerd) or nerd, unicode, ascii }
+  for _, glyph in ipairs(glyphs) do assert(ui.width(glyph) == 1, "Icon " .. kind .. " must be one cell wide") end
+  ui.icons[kind] = glyphs
+end
+for kind, glyphs in pairs({
+  project = { 0xF503, "◈", "#" }, lane = { 0xF0DB, "◇", "=" }, task = { 0xF0AE, "▪", "-" },
+  comment = { 0xF075, "›", ">" }, progress = { 0xF0E8, "⊞", "+" }, repo = { 0xF401, "⊟", "R" },
+  branch = { 0xE725, "⋎", "Y" }, commit = { 0xF417, "●", "o" }, folder = { 0xF07B, "▸", "/" },
+  folder_open = { 0xF07C, "▾", "/" }, file = { 0xF016, "▫", "-" }, process = { 0xF489, "⚙", ">" },
+  port = { 0xF1E6, "⇄", ":" }, host = { 0xF233, "⌂", "@" }, ["local"] = { 0xF109, "⌂", "~" },
+  remote = { 0xF233, "⇅", "@" }, pin = { 0xF08D, "✦", "*" }, history = { 0xF1DA, "↻", "h" },
+  time = { 0xF017, "◷", "t" }, notification = { 0xF0E0, "✉", "!" }, ready = { 0xF10C, "○", "o" },
+  success = { 0xF00C, "✓", "+" }, warning = { 0xF071, "▲", "!" }, error = { 0xF057, "✗", "x" },
+  info = { 0xF05A, "◉", "i" }, refresh = { 0xF021, "↻", "r" }, close = { 0xF00D, "×", "x" },
+  search = { 0xF002, "⌕", "/" }, help = { 0xF059, "?", "?" },
+}) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3]) end
+
+local icon_set
+-- "nerd", "unicode" or "ascii". A plugin's boolean icons option maps true to
+-- nerd and false to unicode. REX_UI_ICONS overrides the default (nerd).
+function ui.set_icons(set)
+  if set == true then set = "nerd" elseif set == false then set = "unicode" end
+  assert(set == nil or icon_sets[set], "Expected an icon set: nerd, unicode or ascii")
+  icon_set = set
+end
+function ui.icon_set()
+  if icon_set then return icon_set end
+  local forced = os and os.getenv and os.getenv("REX_UI_ICONS")
+  return icon_sets[forced or ""] and forced or "nerd"
+end
+
+-- The bare one-cell glyph for a kind, from the current set or the one given.
+function ui.glyph(kind, set)
+  local glyphs = assert(ui.icons[kind], "Unknown icon " .. tostring(kind))
+  return glyphs[icon_sets[set or ui.icon_set()] or 1]
+end
+
+-- The glyph followed by a space, ready to precede a label.
+function ui.icon(kind, set) return ui.glyph(kind, set) .. " " end

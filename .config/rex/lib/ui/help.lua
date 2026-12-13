@@ -18,13 +18,15 @@ function ui.shortcuts(w, shortcuts, query)
       section = ui.text(item.section)
     else
       local row = {
-        ui.text(item[1]),
+        ui.key_label(item[1]),
         ui.text(item[2]),
-        alias = item.alias and ui.text(item.alias),
+        alias = item.alias and ui.key_label(item.alias),
         style = item.style,
         section = section,
       }
-      local words = table.concat({ row[1], row.alias or "", row[2], section or "" }, " ")
+      -- Match both the written key ("Ctrl+U") and its displayed form ("⌃U").
+      local words = table.concat({ ui.text(item[1]), row[1], ui.text(item.alias or ""), row.alias or "", row[2],
+        section or "" }, " ")
       if words:lower():find(needle, 1, true) then
         row.keys = binding(row)
         widest = math.max(widest, ui.measure(row.keys))

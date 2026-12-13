@@ -71,8 +71,8 @@ local function helper_dir()
   return (rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua"):gsub("lib/ui%.lua$", "plugins/files/")
 end
 local function module(name)
-  if sources then return assert(loadstring(sources[name], "@" .. name .. ".lua"))() end
-  return dofile(helper_dir() .. name .. ".lua")
+  if sources then return assert(loadstring(sources[name], "@" .. name .. ".lua"))(ui) end
+  return assert(loadfile(helper_dir() .. name .. ".lua"))(ui)
 end
 local function location(path) return { host = ssh_host, path = path } end
 local function relaunch(options)

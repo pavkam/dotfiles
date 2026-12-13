@@ -455,7 +455,8 @@ function app:before_frame(w, h)
   protocol.width, protocol.title = w < 32 and 3 or 8, w < 32 and "Net" or "Protocol"
   mapped.width, mapped.title = w < 36 and 6 or 12, w < 36 and "Mapped" or "Mapped port"
   address.width = w >= 42 and math.min(42, math.floor(w / 3), w - 32) or nil
-  grid.empty = problem and "View unavailable" or "No listening ports"
+  grid.empty = problem and { title = "Ports unavailable", key = "F3", hint = "Retry" }
+    or { title = "No listening ports", key = "F3", hint = "Refresh" }
   self.counter = grid:counter()
   self.message, detail.left, detail.segments = nil, nil, nil
   if form then

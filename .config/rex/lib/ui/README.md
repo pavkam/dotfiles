@@ -70,6 +70,30 @@ screen:run()
 Animate cells, not layouts. A widget that moves defines `overlay(lines, now, box)`. After each layout the app hands it a fresh copy of the lines its `draw` returned. The overlay edits them in place for time `now` (`os.clock()` seconds) and returns true while it is still moving. The app rebuilds only the rows that changed, from the cached frame, without calling `draw` or any data callback. Keep an overlay under 2 ms at 180x48.
 
 While the divider sweep or any overlay is moving, `app:animating()` is true and the run loop draws at 30 fps (`ui.frame_seconds`): it polls the terminal, sleeps to the next frame deadline, drains queued keys and sends one `"idle"` event per frame. When everything settles it blocks on input again, so an idle app does no frame work. The pane size is checked every 50 ms, so a resize re-layouts within about 100 ms.
+
+### Motion
+
+`lib/ui/motion.lua` holds the shared timing so plugins stop hand-rolling it. Times are `os.clock()` seconds, the clock overlays receive.
+
+- `ui.motion` duration tokens: `fast` 0.12 (navigation), `base` 0.2, `slow` 0.35 (fills), `glow` 1.2 (change highlights), `toast` 3.5. Use ease-out for entrances and linear only for spinners.
+- `ui.ease.linear`, `out_cubic`, `in_out_cubic`, `out_back` and `out_expo` map 0..1 to 0..1 and clamp their input.
+- `ui.tween{ from, to, duration, ease, on_done }` has `:value(now)`, `:settled(now)` and `:retarget(to, now)`, which continues from the current value without a jump. `on_done` runs once.
+- `ui.spring(value, half_life)` smooths toward `:set(target)`, closing half the distance every `half_life` seconds. Use it for counters and live readings.
+- `ui.ramp(roles, steps)` returns cached SGR strings for `ui.paint` that step through theme roles (default `focus → accent → info → muted → divider`), so fades follow the terminal palette over SSH. Two `#rrggbb` ends blend on truecolor terminals. A theme change rebuilds ramps.
+- `ui.spinner(kind)` (`braille`, `dots`, `line`) picks `:frame(now)` from the wall clock, so dropped frames never slow it.
+- `app:play(item)` counts a tween, spring or anything with `settled(now)` as motion until it settles. Read its value in an overlay; set `item.redraw = true` only when `draw` reads it, which relayouts every frame.
+- Reduced motion: `REX_UI_MOTION=off` or `ui.set_motion(false)` makes tweens and springs return their targets and spinners hold a still glyph. Screenshots and tests can force it.
+
+```lua
+local width = ui.tween{ from = 0, to = 1, duration = ui.motion.slow }
+function bar:overlay(lines, now, box)
+  lines[1] = ui.line(box.w, ui.progress_spans(box.w, width:value(now)))
+  return not width:settled(now)
+end
+-- On new data: app:play(width:retarget(new_value, os.clock()))
+```
+
+The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring counter and the default ramp; Enter replays them.
 - A modal or an `on_key` handler that consumes `"refresh"` takes precedence. Return false to let the application handle it.
 
 ### Action feedback
@@ -90,6 +114,18 @@ app:notify("Moved 2 files to Trash", { kind = "success",
 - An `action` adds its key and label after the text, for example `· ⌃Z Undo`. The key works while the notice shows. Name a control key as `Ctrl+Z`.
 - Write the text as the outcome, with counts, for example "Copied 3 files". End an error with the recovery step.
 - The run loop calls `app:expire_notice(now)`, which expires the notice and advances the spinner. `app.notice_moving` is true while a progress notice animates.
+
+### Empty states
+
+Tell the user what to do next when a list, table, tree or group has nothing to show. Set `empty` on the collection, or on a `ui.grouped_list` group, to a string or to a table:
+
+```lua
+empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" }
+```
+
+- The title is drawn muted. The key and hint go on the next line, or after the title for a group heading. Add more steps as `actions = { { "↵", "Open" }, { "Esc", "Clear filter" } }`. Steps that don't fit are left off whole. `short` replaces a title that is too wide, and `art` still works with `center_empty`.
+- A filter with no hits reads "No matches for “query”" with **Esc Clear filter**. To offer a better next step, pass a function `empty(view, query)` that returns the state. Esc is appended when it is missing. [Terminal Browser](../../plugins/browser/viewer.lua) offers to open the typed text.
+- Start with a plain verb, keep it under 60 characters, and don't blame the user. `ui.empty_state(spec, query, view)` returns the resolved state for custom drawing.
 
 ## Compose the screen
 
@@ -187,6 +223,21 @@ local where = ui.host.where(rex, rex.args.work_block)
 - Remote shells rarely send OSC 7 over ssh, so the title (`user@host: path`, as this repository's `.zshrc` sets it) is the usual source. A title path can start with `~`.
 - `sh -c 'ssh …'` wrappers resolve through the title's owner. mosh and Eternal Terminal report `kind = "ssh"` without `ssh`, since their sessions cannot be replayed.
 - The parsers are exported for tests: `parse_ssh_argv`, `parse_ssh_config`, `parse_uri` and `parse_title`. [tests/ui_host.lua](../../tests/ui_host.lua) covers them, and `tests/ssh_rig.py` starts a private sshd for live checks (`tests/screens.py --ssh rigbox`).
+
+### Run commands there
+
+```lua
+local argv = ui.host.command(where, { "git", "-C", where.cwd or ".", "status", "--short" })
+app:read_async(argv, { timeout = 8 }, function(result, err)
+  local reason, message = ui.host.classify(result, err) -- "auth", "refused", …
+end, true)
+```
+
+- `ui.host.command(where, argv, opts)` returns argv unchanged for a local pane. Over SSH it replays the pane's options, sets `BatchMode` and a 5 s `ConnectTimeout`, and quotes each word for the remote shell. NUL bytes are rejected. `opts.interactive` allocates a terminal and allows prompts, for an editor pane. `opts.mux = false` opens a plain connection.
+- Reads reuse one connection. When `ssh -O check` finds a live master in the user's own configuration (checked once a minute), commands ride it, so hosts that need a password or a security key work after the user signs in once in the pane. Otherwise the toolkit keeps a private master for 10 minutes in `$XDG_RUNTIME_DIR/rex-ssh-<uid>`. On the rig a second call takes about a tenth of the first.
+- A master serves every login to the same user, host and port, whatever key the pane used.
+- `ui.host.exec` and `ui.host.start` wrap `rex.exec` and `rex.exec.start`. `ui.host.script(where, source, args, { interpreter = "python3" })` sends helper source inline (`sh -c` by default), so the other machine needs no install.
+- `ui.host.classify(result, err)` names an SSH failure: `auth`, `hostkey`, `timeout`, `refused`, `resolve`, `unreachable` or `missing-tool`, plus a short message for the footer. `ui.host.exec` stores both on the result. `ui.host.destination(authority)` validates a URI authority, and `ui.host.quote(word)` quotes one shell word.
 
 | Constructor | Options and behavior |
 | --- | --- |

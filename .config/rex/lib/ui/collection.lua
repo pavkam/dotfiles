@@ -320,15 +320,60 @@ local function layout_previews(self, w, h)
   return preview
 end
 
+-- An empty state is a string, { title, short, hint, key, actions, art }, or a
+-- function(view, query) returning either. A filter with no hits always names
+-- the query and offers Esc to clear it.
+function ui.empty_state(spec, query, view)
+  query = query or ""
+  if type(spec) == "function" then spec = spec(view, query)
+  elseif query ~= "" then spec = nil end
+  if query ~= "" and not spec then
+    local shown = ui.fit_head(query:gsub("%s+", " "), 24)
+    spec = { title = "No matches for “" .. shown .. "”", short = "No matches" }
+  end
+  if type(spec) ~= "table" then spec = { title = spec or "No items" } end
+  local state = { title = spec.title or spec.text or "No items", short = spec.short, art = spec.art, actions = {} }
+  if spec.hint then state.actions[1] = { spec.key, spec.hint } end
+  for _, action in ipairs(spec.actions or {}) do state.actions[#state.actions + 1] = action end
+  if query ~= "" then
+    local has_clear
+    for _, action in ipairs(state.actions) do has_clear = has_clear or action[1] == "Esc" end
+    if not has_clear then state.actions[#state.actions + 1] = { "Esc", "Clear filter" } end
+  end
+  return state
+end
+
+-- The next-step line: keys in the key role, labels muted, joined by dots.
+-- Actions that don't fit are left off rather than clipped mid-word.
+function ui.empty_actions(actions, w)
+  local spans, used = {}, 0
+  for _, action in ipairs(actions) do
+    local key, label = action[1], action[2]
+    local size = (key and ui.width(key) + 1 or 0) + ui.width(label) + (used > 0 and 3 or 0)
+    if used + size > w then break end
+    if used > 0 then spans[#spans + 1] = { " · ", "muted" } end
+    if key then spans[#spans + 1] = { key .. " ", ui.theme.key and "key" or "accent" } end
+    spans[#spans + 1] = { label, "muted" }
+    used = used + size
+  end
+  return spans, used
+end
+
 function view:draw_empty(lines, w, h, indent)
-  local empty = self.query ~= "" and "No matches" or self.empty or "No items"
-  if not self.center_empty and type(empty) ~= "table" then
-    lines[#lines + 1] = ui.line(w, { indent or "", { empty, "muted" } })
+  local state = ui.empty_state(self.empty, self.query, self)
+  local hint = #state.actions > 0 and h >= 2 and ui.empty_actions(state.actions, w - #(indent or "")) or {}
+  if not self.center_empty and not state.art then
+    local text = state.short and ui.width(state.title) > w - #(indent or "") and state.short or state.title
+    lines[#lines + 1] = ui.line(w, { indent or "", { text, "muted" } })
+    if #hint > 0 then
+      table.insert(hint, 1, indent or "")
+      lines[#lines + 1] = ui.line(w, hint)
+    end
     return
   end
-  if type(empty) == "string" then empty = { text = empty } end
+  local empty = state
   local center = { align = "center" }
-  local text = empty.short and ui.width(empty.text) > w and empty.short or empty.text
+  local text = empty.short and ui.width(empty.title) > w and empty.short or empty.title
   local art = empty.art
   if art and #art > 0 and h >= #art + 3 then
     for _, row in ipairs(art) do
@@ -337,10 +382,13 @@ function view:draw_empty(lines, w, h, indent)
   else
     art = nil
   end
-  local height = art and #art + 2 or 1
+  local height = (art and #art + 2 or 1) + (#hint > 0 and 1 or 0)
   local blank = string.rep(" ", w)
-  for _ = 1, math.ceil((h - height) / 2) do lines[#lines + 1] = blank end
+  -- Keep the title on the middle row; the next step hangs below it.
+  local pad = art and math.ceil((h - height) / 2) or math.min(math.ceil((h - 1) / 2), h - height)
+  for _ = 1, pad do lines[#lines + 1] = blank end
   lines[#lines + 1] = ui.line(w, { { text, "muted" } }, center)
+  if #hint > 0 then lines[#lines + 1] = ui.line(w, hint, center) end
   if not art then return end
   lines[#lines + 1] = blank
   for _, row in ipairs(art) do
@@ -517,7 +565,14 @@ local function draw_groups(self, w, h, focus)
       if height >= 3 then lines[#lines + 1] = blank end
     end
     if section.count == 0 then
-      lines[#lines + 1] = ui.line(w, { "  ", { group.empty or "No items", "muted" } })
+      local state = ui.empty_state(group.empty, "", self)
+      local row = { "  ", { state.title, "muted" } }
+      local spans = ui.empty_actions(state.actions, w - 5 - ui.width(state.title))
+      if #spans > 0 then
+        row[#row + 1] = { " · ", "muted" }
+        for _, span in ipairs(spans) do row[#row + 1] = span end
+      end
+      lines[#lines + 1] = ui.line(w, row)
     else
       local capacity = math.max(1, height - 2)
       local selected = self.index - section.start

@@ -22,6 +22,40 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  -- Footer: drop by priority, "F1 More", a two-row cap on short panes and one key notation.
+  local saved_mac = ui.mac
+  ui.mac = false
+  eq(ui.key_label("Ctrl+Space → B"), "⌃Space → B")
+  eq(ui.key_label("Enter"), "↵")
+  eq(ui.key_label("⎋"), "Esc")
+  eq(ui.key_label("Alt+H"), "Alt+H")
+  ui.mac = true
+  eq(ui.key_label("Alt+H"), "⌥H")
+  ui.mac = false
+  local hints = { ui.keys_hint, { "F2", "Path" }, ui.refresh_hint, { "F4", "Edit" }, { "F8", "Delete", "danger" },
+    { "⌃C", "Copy", priority = 3 }, { "⌃V", "Send", priority = 3 }, { "/", "Search", reminder = true }, ui.close_hint }
+  local narrow = plain(table.concat(ui.footer(46, { hints = hints, wrap = true, height = 14, max_lines = 13 }), "\n"))
+  assert(narrow:find("F1 More", 1, true), narrow)
+  assert(narrow:find("F3 Refresh", 1, true) and narrow:find("Esc Close", 1, true), narrow)
+  assert(not narrow:find("/ Search", 1, true), "optional hints go first")
+  local tight = plain(table.concat(ui.footer(36, { hints = hints, wrap = true, height = 14, max_lines = 13 }), "\n"))
+  assert(not tight:find("Send", 1, true) and tight:find("F8 Delete", 1, true) and tight:find("Esc Close", 1, true), tight)
+  assert(not narrow:find("…", 1, true), narrow)
+  eq(#ui.footer(30, { hints = hints, wrap = true, height = 14, max_lines = 13 }), 2, "short panes cap the footer at two rows")
+  eq(#ui.footer(30, { hints = hints, wrap = true, height = 30, max_lines = 29 }), 3)
+  local wide = plain(ui.footer(200, { hints = hints, wrap = true, height = 14 })[1])
+  assert(wide:find("F1 Help", 1, true) and wide:find("⌃V Send", 1, true), wide)
+  -- Root screens gain Esc Close; pushed pages and opted-out apps do not.
+  local root = ui.app{ body = ui.label{ text = "x" }, hints = { ui.keys_hint } }
+  assert(plain(table.concat(root:frame(60, 6), "\n")):find("Esc Close", 1, true))
+  local page = root:push(ui.app{ body = ui.label{ text = "y" }, hints = { ui.keys_hint } })
+  assert(not plain(table.concat(root:frame(60, 6), "\n")):find("Esc Close", 1, true))
+  root:pop()
+  root.close_hint = false
+  assert(not plain(table.concat(root:frame(60, 6), "\n")):find("Esc Close", 1, true))
+  ui.mac = saved_mac
+end
+do
   -- Design tokens: colour tiers, one key ink, one section style, no underlined headings.
   local saved = ui.color_depth()
   ui.set_color_depth(16)
@@ -44,7 +78,7 @@ do
   assert(row:find(ui.paint(ui.theme.key, "F1"), 1, true), "F1 uses the key ink")
   assert(row:find(ui.paint(ui.theme.key, "Tab"), 1, true), "every key shares the key ink")
   assert(row:find(ui.paint("1;" .. ui.theme.danger, "F8"), 1, true), "destructive keys keep danger")
-  assert(row:find(ui.paint(ui.theme.key, "⎋"), 1, true), "Close is not destructive")
+  assert(row:find(ui.paint(ui.theme.key, "Esc"), 1, true), "Close is not destructive")
   local heading = plain(ui.section_line(20, "Pinned", { inset = " ", detail = "2" }))
   eq(heading, " Pinned ────────── 2")
   eq(ui.width(heading), 20)
@@ -719,7 +753,7 @@ end
 do
   local finished = { "F7", "&Finished", "accent", checked = true, action = "toggle_finished" }
   local panel = ui.app{
-    body = ui.label{ text = "Board" }, counter = "2/10", shortcuts = { { "F1", "Help" } },
+    body = ui.label{ text = "Board" }, counter = "2/10", shortcuts = { { "F1", "Help" } }, close_hint = false,
     hints = { { "F10", "Build" }, finished, { "F2", "Save" }, { "Tab", "Views" },
       { "↵", "Open" }, { "/", "Filter" }, { "F3", "Refresh" } },
     on_key = function(_, key)
@@ -730,20 +764,21 @@ do
     local at = assert(line:find(label, 1, true), line)
     return ui.width(line:sub(1, at - 1)) + 1
   end
-  local frame = panel:frame(42, 12)
-  eq(panel.footer_offset, 9)
-  local first, second, third = plain(frame[10]), plain(frame[11]), plain(frame[12])
+  -- Short panes cap the footer at two rows, so use a tall one for three.
+  local frame = panel:frame(42, 24)
+  eq(panel.footer_offset, 21)
+  local first, second, third = plain(frame[22]), plain(frame[23]), plain(frame[24])
   eq(col(first, "F1"), col(second, "F7"))
   eq(col(second, "F7"), col(third, "↵"))
   eq(col(first, "F2"), col(second, "F10"))
   eq(col(second, "F10"), col(third, "/"))
   eq(col(first, "F3"), col(second, "Tab"))
   eq(third:sub(-4), "2/10")
-  eq(panel:handle("click", 11, col(second, "Finished") + 7), true)
+  eq(panel:handle("click", 23, col(second, "Finished") + 7), true)
   eq(finished.checked, false)
-  eq(panel:handle("release", 11, 1), false)
-  eq(panel:handle("click", 11, col(second, "•")), false)
-  eq(panel:handle("click", 12, 42), false)
+  eq(panel:handle("release", 23, 1), false)
+  eq(panel:handle("click", 23, col(second, "•")), false)
+  eq(panel:handle("click", 24, 42), false)
   eq(finished.checked, false)
   frame = panel:frame(128, 12)
   eq(panel.footer_offset, 11)
@@ -1373,9 +1408,10 @@ viewer:draw(10, 2)
 viewer:handle("last")
 eq(viewer.top, 3)
 local progress = ui.progress { value = 0.675 }
-eq(plain(ui.line(4, ui.progress_spans(4, 0.999))), "━━━─")
-eq(plain(ui.line(4, ui.progress_spans(4, 1))), "━━━━")
-eq(plain(ui.progress{ value = 0.999 }:draw(12, 1)[1]), "━━━━━━─  99%")
+eq(plain(ui.line(4, ui.progress_spans(4, 0.999))), "███▉")
+eq(plain(ui.line(4, ui.progress_spans(4, 1))), "████")
+eq(plain(ui.line(4, ui.progress_spans(4, 0))), "────", "an empty progress bar keeps its track")
+eq(plain(ui.progress{ value = 0.999 }:draw(12, 1)[1]), "██████▉  99%")
 for _, w in ipairs({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 20, 33, 60, 120 }) do
   for _, node in ipairs({ status, field, viewer, check, select, button, files, grid, list, progress, ui.rule() }) do
     fits(node, w, 4)
@@ -1525,8 +1561,9 @@ do
   local frame = panel:frame(80, 14)
   assert(plain(frame[14]):find("F1 Help • Type to filter", 1, true))
   local wrapped = ui.footer(17, { hints = panel.hints, wrap = true, count_width = 3 })
-  eq(plain(wrapped[1]), "F1 Help • ↑↓ Move")
-  eq(plain(wrapped[2]), "⎋ Close")
+  eq(plain(wrapped[1]), "F1 Help")
+  eq(plain(wrapped[2]), "↑↓ Move")
+  eq(plain(wrapped[3]), "Esc Close")
   eq(panel:binding("q"), nil)
   eq(panel:binding("j"), nil)
   for _, raw in ipairs({ "\17", "[113;5u", "\3", "[99;5u" }) do eq(panel:binding(raw), nil) end
@@ -1949,6 +1986,34 @@ do
   eq(plain(ui.line(2, ui.braille_spark({}, 2))), "  ")
 end
 
+do
+  -- Empty states name the next step; a filter with no hits names the query.
+  local state = ui.empty_state({ title = "No tasks", key = "F2", hint = "Add a task" }, "")
+  eq(state.title, "No tasks")
+  eq(#state.actions, 1)
+  state = ui.empty_state("No tasks", "x  y")
+  eq(state.title, "No matches for “x y”")
+  eq(state.actions[1][1], "Esc")
+  state = ui.empty_state(function(_, q) return { title = "Open " .. q, key = "↵", hint = "Open" } end, "3000")
+  eq(state.title, "Open 3000")
+  eq(#state.actions, 2, "a custom filtered state still offers Esc")
+  local list = ui.list{ items = { "alpha" }, empty = { title = "No items", key = "F2", hint = "Add one" } }
+  list:set_items({})
+  local lines = list:draw(30, 4, false)
+  eq(plain(lines[1]), "No items" .. string.rep(" ", 22))
+  eq(plain(lines[2]), "F2 Add one" .. string.rep(" ", 20))
+  local centered = ui.list{ items = {}, center_empty = true }
+  centered:filter("zzz")
+  local rows = {}
+  for i, row in ipairs(centered:draw(40, 6, false)) do rows[i] = plain(row) end
+  local text = table.concat(rows, "\n")
+  assert(text:find("No matches for “zzz”", 1, true), text)
+  assert(text:find("Esc Clear filter", 1, true), text)
+  for _, w in ipairs({ 4, 12, 26, 60 }) do fits(centered, w, 6) fits(list, w, 3) end
+  local spans, used = ui.empty_actions({ { "↵", "Open localhost:3000" }, { "Esc", "Clear filter" } }, 24)
+  eq(used, 21, "actions that don't fit are left off")
+  eq(#spans, 2)
+end
 do
   -- Action feedback: kinds, expiry, footer height, error dismissal and undo.
   local clock = 100

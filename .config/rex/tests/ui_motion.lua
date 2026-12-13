@@ -1,0 +1,196 @@
+-- Motion primitives. Run under Rex, Lua 5.1+ or LuaJIT, without a terminal.
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
+local ui = dofile(root .. "/lib/ui.lua")
+local checks = 0
+local function eq(actual, expected, context)
+  checks = checks + 1
+  assert(actual == expected, (context or "check") .. " expected " .. tostring(expected) .. ", got " .. tostring(actual))
+end
+local function near(actual, expected, context)
+  eq(math.abs(actual - expected) < 1e-9, true, (context or "near") .. " " .. tostring(actual) .. " vs " .. tostring(expected))
+end
+local function plain(line) return (line:gsub("\27%[[%d;]*m", "")) end
+ui.set_motion(true)
+
+for name, ease in pairs(ui.ease) do
+  near(ease(0), 0, name .. "(0)")
+  near(ease(1), 1, name .. "(1)")
+  near(ease(-1), 0, name .. " clamps below")
+  near(ease(2), 1, name .. " clamps above")
+end
+eq(ui.ease.out_cubic(0.5) > 0.5, true, "Ease-out moves fast first")
+eq(ui.ease.out_back(0.8) > 1, true, "Back easing overshoots")
+
+do
+  local done = 0
+  local t = ui.tween{ from = 0, to = 10, duration = 1, ease = "linear", start = 0, on_done = function() done = done + 1 end }
+  near(t:value(0), 0)
+  near(t:value(0.5), 5)
+  eq(t:settled(0.5), false)
+  eq(done, 0)
+  t:retarget(20, 0.5)
+  near(t:value(0.5), 5, "Retarget continues from the current value")
+  near(t:value(1.5), 20)
+  eq(t:settled(1.5), true)
+  eq(t:settled(2), true)
+  eq(done, 1, "on_done runs once")
+  t:retarget(20, 3)
+  eq(t:settled(3), true, "Retargeting to the same settled value stays settled")
+end
+
+do
+  local s = ui.spring(0, 0.1)
+  s:set(100, 0)
+  near(s:value(0.1), 50, "Half the distance per half-life")
+  near(s:value(0.2), 75)
+  eq(s:settled(0.3), false)
+  eq(s:settled(5), true, "A spring snaps to its target once close")
+  eq(s:value(5), 100)
+end
+
+do
+  local ramp = ui.ramp()
+  eq(#ramp, 5)
+  eq(ramp[1], ui.theme.focus)
+  eq(ui.ramp(), ramp, "Ramps are cached")
+  local long = ui.ramp({ "focus", "muted" }, 4)
+  eq(long[1], ui.theme.focus)
+  eq(long[2], ui.theme.focus)
+  eq(long[4], ui.theme.muted)
+  ui.set_theme(ui.theme_overrides)
+  eq(ui.ramp() ~= ramp, true, "A theme change rebuilds ramps")
+  local depth = ui.color_depth()
+  ui.set_color_depth(24)
+  local blend = ui.ramp({ "#000000", "#ff8000" }, 3)
+  eq(blend[1], "38;2;0;0;0")
+  eq(blend[2], "38;2;128;64;0")
+  eq(blend[3], "38;2;255;128;0")
+  ui.set_color_depth(depth)
+end
+
+do
+  local spin = ui.spinner("braille", 0.1)
+  eq(spin:frame(0), "⠋")
+  eq(spin:frame(0.15), "⠙")
+  eq(spin:frame(1.05), "⠋", "Spinners follow the clock")
+  eq(ui.width(ui.spinner("line"):frame(0)), 1)
+end
+
+do
+  ui.set_motion(false)
+  local t = ui.tween{ from = 0, to = 10, duration = 1, start = 0 }
+  eq(t:value(0), 10, "Reduced motion jumps to the end")
+  eq(t:settled(0), true)
+  local s = ui.spring(0, 1)
+  s:set(5, 0)
+  eq(s:value(0), 5)
+  eq(ui.spinner("braille"):frame(0.3), "⠿", "Reduced motion holds spinners still")
+  ui.set_motion(true)
+end
+
+do
+  -- A played tween keeps the page animating until it settles.
+  local page = ui.app{ body = ui.label{ text = "x" }, hints = { ui.close_hint } }
+  local frame = page:frame(20, 6)
+  eq(page:animating(), false)
+  local t = page:play(ui.tween{ from = 0, to = 1, duration = 1, start = 0 })
+  eq(page:play(t), t, "Playing twice registers once")
+  page:animate(frame, 0.5)
+  eq(page:animating(), true)
+  eq(page.needs_frame, nil, "Overlay-driven tweens need no relayout")
+  page:animate(frame, 2)
+  eq(page:animating(), false)
+  eq(#page.playing, 0)
+  local r = page:play(ui.tween{ from = 0, to = 1, duration = 1, start = 0 })
+  r.redraw = true
+  page:animate(frame, 0.5)
+  eq(page.needs_frame, true, "A redraw tween asks the loop for a frame")
+  page.needs_frame = nil
+  page:animate(frame, 2)
+  eq(page.needs_frame, true, "and one last frame at its end value")
+  eq(plain(frame[1]):sub(1, 1), "x")
+end
+
+do
+  -- Auto-refresh cadence on a fake clock.
+  local runs, hidden, changed = {}, false, true
+  local page = ui.app{ body = ui.label{ text = "x" }, auto_refresh = {
+    every = 2, idle_after = 60, idle_every = 10, hidden_every = 30,
+    hidden = function() return hidden end,
+    run = function(_, reason) runs[#runs + 1] = reason return changed end,
+  } }
+  local function at(t) return ui.auto_refresh(page, t) end
+  eq(at(0), false, "No refresh on the first pass")
+  eq(at(1.9), false)
+  eq(at(2), true, "Refresh every 2 s while active")
+  eq(runs[1], "auto")
+  eq(page.pulse_start ~= nil, true, "Changed data pulses the divider")
+  page.pulse_start = nil
+  changed = false
+  eq(at(4), false, "Unchanged data reports no change")
+  eq(page.pulse_start, nil, "and does not pulse")
+  eq(#runs, 2)
+  page.pending_read = { job = {} }
+  at(6.5)
+  eq(#runs, 2, "Never overlap a pending read")
+  page.pending_read = nil
+  at(6.6)
+  eq(#runs, 3, "Run once the read finishes")
+  page.refreshing = true
+  at(9)
+  eq(#runs, 3, "Never overlap a running refresh")
+  page.refreshing = nil
+  -- No input since 0: idle after 60 s stretches the cadence to 10 s.
+  at(61)
+  local n = #runs
+  eq(select(2, ui.refresh_interval(page, 62)), "idle")
+  at(65)
+  eq(#runs, n, "Idle backoff")
+  at(71)
+  eq(#runs, n + 1)
+  ui.refresh_input(page, 72)
+  at(72.1)
+  eq(#runs, n + 2, "A key after backoff refreshes at once")
+  at(73)
+  eq(#runs, n + 2)
+  at(74.1)
+  eq(#runs, n + 3, "and restores the active cadence")
+  hidden = true
+  at(80)
+  eq(select(2, ui.refresh_interval(page, 80)), "hidden")
+  n = #runs
+  at(100)
+  eq(#runs, n, "Hidden backoff")
+  at(110.5)
+  eq(#runs, n + 1)
+  hidden = false
+  at(112)
+  eq(#runs, n + 2, "Becoming visible refreshes at once")
+  eq(ui.refresh_input(ui.app{ body = ui.label{ text = "" } }, 1), nil, "Input on a page without a schedule is harmless")
+end
+
+do
+  -- The run loop drives the schedule and records input.
+  local page = ui.app{ body = ui.label{ text = "x" }, auto_refresh = { every = 0.2, run = function() return false end } }
+  local passes, seen = 0, {}
+  local input, fullscreen, render, host = ui.input, ui.full_screen, ui.render, rex
+  rex = { block = { call = function() return { rows = 8, columns = 40 } end } }
+  ui.full_screen = function(_, _, run) run() end
+  ui.render = function() end
+  local real = ui.auto_refresh
+  ui.auto_refresh = function(app, clock) seen[#seen + 1] = clock return real(app, clock) end
+  ui.input = function()
+    return function()
+      passes = passes + 1
+      if passes == 2 then return "down" end
+      if passes > 3 then return "quit" end
+      return "idle"
+    end
+  end
+  page:run()
+  ui.input, ui.full_screen, ui.render, rex, ui.auto_refresh = input, fullscreen, render, host, real
+  eq(#seen >= 3, true, "The loop checks the schedule every pass")
+  eq(page.refresh_state.input >= seen[1], true, "Keys reset the idle timer")
+end
+
+print("ui_motion: " .. checks .. " checks passed")

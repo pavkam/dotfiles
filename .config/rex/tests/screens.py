@@ -9,6 +9,8 @@ with headless Chromium.
   screens.py tasks --keys tab,tab --frames 6 --interval 250
   screens.py files --host ssh://devbox --cwd /srv
   screens.py files --ssh rigbox --remote-cwd /tmp --sizes 90x28
+  screens.py tasks --lint          # also report glyphs the fonts lack
+  screens.py lint --out DIR        # lint earlier .txt captures only
 
 --ssh ALIAS starts the user-space sshd rig (ssh_rig.py), types
 `ssh -F <rig>/ssh_config -t ALIAS` into the source shell, waits until the
@@ -68,6 +70,40 @@ def enter_ssh(session, shell, alias, remote_cwd, config, server):
     print("warning: the remote shell reported neither OSC 7 nor a title", file=sys.stderr)
 
 
+# The font stack render() uses; the lint reports codepoints none of them covers.
+FONT_STACK = ("DejaVu Sans Mono", "Symbols Nerd Font Mono", "Symbols Nerd Font", "Noto Color Emoji")
+_coverage = {}
+
+
+def covered(char):
+    """True when a font in FONT_STACK has the glyph, None without fontconfig."""
+    code = ord(char)
+    if code not in _coverage:
+        out = subprocess.run(["fc-list", f":charset={code:x}", "family"], capture_output=True, text=True)
+        families = {f.strip() for line in out.stdout.splitlines() for f in line.split(",")}
+        _coverage[code] = any(f in families for f in FONT_STACK)
+    return _coverage[code]
+
+
+def lint(path):
+    """Print path:row:col for each glyph the screenshot fonts lack. Returns the count."""
+    if not shutil.which("fc-list"):
+        print(f"{path}: fontconfig not found, glyph lint skipped", file=sys.stderr)
+        return 0
+    found = 0
+    with open(path, encoding="utf-8") as f:
+        for row, line in enumerate(f, 1):
+            for col, char in enumerate(line.rstrip("\n"), 1):
+                code = ord(char)
+                # ASCII, joiners and variation selectors never need a glyph of their own.
+                if code < 0x80 or code in (0x200D, 0xFE0E, 0xFE0F) or not char.isprintable():
+                    continue
+                if not covered(char):
+                    found += 1
+                    print(f"{path}:{row}:{col}: missing glyph U+{code:04X} {char}")
+    return found
+
+
 def render(fragment, cols, rows, png, chromium):
     width = int(cols * FONT_PX * CHAR_W + 2 * PAD) + 1
     height = int(rows * FONT_PX * LINE_H + 2 * PAD) + 1
@@ -103,7 +139,14 @@ def main():
     p.add_argument("--out", default=".tmp/screens", help="output directory")
     p.add_argument("--name", default=None, help="file name prefix")
     p.add_argument("--keep", action="store_true", help="leave the session open")
+    p.add_argument("--lint", action="store_true", help="report captured glyphs that the screenshot fonts lack")
     a = p.parse_args()
+    if a.plugin == "lint":
+        # screens.py lint --out DIR checks earlier captures without opening a pane.
+        paths = sorted(os.path.join(a.out, n) for n in os.listdir(a.out) if n.endswith(".txt"))
+        missing = sum(lint(path) for path in paths)
+        print(f"{missing} missing glyph(s) in {len(paths)} capture(s)")
+        return
 
     chromium = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
     if not chromium:
@@ -167,8 +210,11 @@ def main():
             else:
                 outputs.extend(frames)
             text = rex("capture", "-s", session, "-b", target, "--trim", server=a.host)
-            with open(os.path.join(a.out, f"{name}-{cols}x{rows}.txt"), "w") as f:
+            capture = os.path.join(a.out, f"{name}-{cols}x{rows}.txt")
+            with open(capture, "w") as f:
                 f.write(text)
+            if a.lint:
+                lint(capture)
     finally:
         if session and not a.keep:
             rex("kill", session, server=a.host, check=False)

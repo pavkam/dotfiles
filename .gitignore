@@ -12,6 +12,7 @@
 /.config/rex/tests/*
 !/.config/rex/tests/ui.lua
 !/.config/rex/tests/plugins.lua
+!/.config/rex/tests/ui_motion.lua
 !/.config/rex/tests/browser.py
 !/.config/rex/tests/screens.py
 !/.config/rex/tests/ssh_rig.py

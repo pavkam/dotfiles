@@ -91,9 +91,9 @@ local function filled_units(width, fraction)
   return math.max(0, math.min(width - 1, math.floor(width * fraction + 0.5)))
 end
 
+-- A progress bar is a meter in the success colour (charts.lua).
 function ui.progress_spans(width, fraction, style)
-  local filled = filled_units(width, fraction)
-  return { { string.rep("━", filled), style or "success" }, { string.rep("─", width - filled), "divider" } }
+  return ui.meter_spans(width, fraction, { style = style or "success" })
 end
 
 function ui.progress(opts)

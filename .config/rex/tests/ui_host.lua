@@ -167,6 +167,67 @@ do -- where(): local, ssh with OSC 7, title fallback, wrapper, exit
   rex_host.restore()
 end
 
+do -- quoting, destinations and command shape
+  eq(host.quote("a b"), "'a b'")
+  eq(host.quote("it's"), [['it'\''s']])
+  eq(host.quote(""), "''")
+  eq(host.quote("x\0y"), nil, "NUL is rejected")
+  local dest, port = host.destination("me@[fe80::1%25eth0]:2200")
+  eq(dest, "me@fe80::1%eth0") eq(port, "2200")
+  eq(host.destination("-oProxyCommand=x"), nil)
+  eq(host.destination("host:99999"), nil)
+  eq(host.destination("bad user@host"), nil)
+
+  local saved_rex = rex
+  rex = nil -- no exec: no master check or private mux folder
+  eq(words(assert(host.command(nil, { "ls", "-la" }))), "ls -la", "local argv is unchanged")
+  eq(words(assert(host.command({ kind = "local" }, { "pwd" }))), "pwd")
+  local argv = assert(host.command({ kind = "ssh", ssh = { argv = { "-F", "/rig/cfg" }, dest = "rigbox" } },
+    { "cat", "/tmp/my file" }))
+  eq(words(argv), "ssh -T -F /rig/cfg -oBatchMode=yes -oConnectTimeout=5 -- rigbox 'cat' '/tmp/my file'")
+  argv = assert(host.command({ kind = "ssh", ssh = { dest = "box", port = "2200" } }, { "vim" }, { interactive = true }))
+  eq(words(argv), "ssh -tt -p 2200 -- box 'vim'", "interactive allows prompts")
+  argv = assert(host.command({ kind = "ssh", ssh = { dest = "box", port = "2200" } }, { "ls" }))
+  eq(words(argv), "ssh -T -oBatchMode=yes -oConnectTimeout=5 -p 2200 -- box 'ls'", "the port stays next to the destination")
+  eq(select(2, host.command({ kind = "ssh", ssh = { dest = "b" } }, { "a", "b\0" })), "Invalid command argument")
+  eq(select(2, host.command(nil, {})), "Missing command")
+  eq(select(2, host.command({ kind = "ssh" }, { "true" })), "This connection cannot run commands")
+  argv = assert(host.script({ kind = "ssh", ssh = { dest = "b" } }, 'echo "$1"', { "x y" }))
+  eq(argv[#argv], [['sh' '-c' 'echo "$1"' 'rex-host' 'x y']])
+  eq(words(assert(host.script(nil, "print(1)", nil, { interpreter = "python3" }))), "python3 -c print(1)")
+
+  -- With exec: a live user master wins, otherwise the private mux folder.
+  local calls = {}
+  rex = { exec = function(cmd)
+    calls[#calls + 1] = table.concat(cmd, " ")
+    if cmd[1] == "id" then return { ok = true, stdout = "1001\n" } end
+    if cmd[1] == "sh" then return { ok = true, stdout = "" } end
+    return { ok = cmd[#cmd] == "live", code = 255, stdout = "" }
+  end }
+  host.reset()
+  argv = host.command({ kind = "ssh", ssh = { dest = "cold" } }, { "true" })
+  assert(words(argv):find("-oControlMaster=auto -oControlPath=", 1, true), "private master")
+  assert(words(argv):find("/rex-ssh-1001/%C -oControlPersist=600", 1, true))
+  argv = host.command({ kind = "ssh", ssh = { dest = "live" } }, { "true" })
+  eq(words(argv):find("ControlPath", 1, true), nil, "the user's live master is reused")
+  local before = #calls
+  host.command({ kind = "ssh", ssh = { dest = "live" } }, { "true" })
+  eq(#calls, before, "master checks are cached")
+  eq(words(host.command({ kind = "ssh", ssh = { dest = "cold" } }, { "true" }, { mux = false })):find("Control", 1, true), nil)
+  rex = saved_rex
+  host.reset()
+
+  eq(host.classify({ ok = true }), nil)
+  eq(host.classify({ ok = false, code = 255, stderr = "alex@127.0.0.1: Permission denied (publickey)." }), "auth")
+  eq(host.classify({ ok = false, code = 255, stderr = "Host key verification failed." }), "hostkey")
+  eq(host.classify({ ok = false, code = 255, stderr = "ssh: connect to host 127.0.0.1 port 1: Connection refused" }), "refused")
+  eq(host.classify({ ok = false, code = 255, stderr = "ssh: connect to host x port 22: Connection timed out" }), "timeout")
+  eq(host.classify({ ok = false, code = 255, stderr = "ssh: Could not resolve hostname nope: Name or service not known" }), "resolve")
+  eq(host.classify({ ok = false, code = 127, stderr = "sh: 1: git: not found" }), "missing-tool")
+  eq(host.classify({ ok = false, code = 1, stderr = "No such file" }), nil, "ordinary failures pass through")
+  eq(host.classify(nil, "command timed out"), "timeout")
+end
+
 do -- /proc argv reader on Linux
   local file = io.open("/proc/self/cmdline", "rb")
   if file then

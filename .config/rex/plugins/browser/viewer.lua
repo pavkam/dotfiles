@@ -14,9 +14,15 @@ end
 local list = ui.grouped_list{
   icons = icons, open_on_click = true, center_empty = true,
   groups = {
-    { id = "pinned", title = "Pinned", empty = "No pinned addresses yet" },
-    { id = "recent", title = "Recent", empty = "No recent addresses yet" },
+    { id = "pinned", title = "Pinned", empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" } },
+    { id = "recent", title = "Recent", empty = { title = "No recent addresses", hint = "Type a URL or port" } },
   },
+  -- The field doubles as an address bar, so a filter with no hits can still open.
+  empty = function(_, query)
+    if query == "" then return { title = "No addresses yet", hint = "Type a port, URL or host" } end
+    local shown = ui.fit_head(query, 24)
+    return { title = "No saved address matches “" .. shown .. "”", short = "No matches", key = "↵", hint = "Open " .. shown }
+  end,
   group_of = function(item) return item.pinned and "pinned" or "recent" end,
   id_of = function(item) return item.url end,
   search_text = function(item) return item.url end,

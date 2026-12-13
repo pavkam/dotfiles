@@ -207,6 +207,7 @@ end
 
 -- A nested page owns its actions and focus until dismissed.
 function app:push(page)
+  page.is_page = true
   self.pages[#self.pages + 1] = page
   return page
 end
@@ -251,6 +252,17 @@ end
 -- moving. Returns whether any cell changed; app:animating() reports motion.
 function app:animate(frame, now)
   local changed, active = sweep(self, frame, now)
+  local playing = self.playing
+  for i = #(playing or {}), 1, -1 do
+    local item = playing[i]
+    if item:settled(now) then
+      table.remove(playing, i)
+      if item.redraw then self.needs_frame = true end
+    else
+      active = true
+      if item.redraw then self.needs_frame = true end
+    end
+  end
   for _, box in ipairs(self.help_top and {} or self.overlays or {}) do
     local lines = {}
     for i = 1, box.h do lines[i] = box.lines[i] end
@@ -268,6 +280,19 @@ function app:animate(frame, now)
   end
   self.motion_active = active
   return changed
+end
+
+-- Count a tween, spring or anything with settled(now) as motion on this page
+-- until it settles. Set item.redraw when draw() reads its value, so each frame
+-- relayouts; an overlay that reads it needs no redraw.
+function app:play(item)
+  self.playing = self.playing or {}
+  for _, playing in ipairs(self.playing) do
+    if playing == item then return item end
+  end
+  self.playing[#self.playing + 1] = item
+  self.motion_active = true
+  return item
 end
 
 -- True while the visible page has something in motion, so the run loop
@@ -396,6 +421,7 @@ function app:frame(w, h)
   local notice = not self.edit_notice and ui.notice_message(self)
   local message = self.edit_notice or notice or ui.resolve(self.message, self)
   local hints = ui.resolve(self.hints, self)
+  if hints and #hints > 0 and not self.is_page and self.close_hint ~= false then hints = ui.with_close_hint(hints) end
   local field, view = self:search_box()
   local source = self.source
   if source then
@@ -428,14 +454,14 @@ function app:frame(w, h)
       hints = hints or {}, help = self.shortcuts ~= nil, count_width = ui.width(counter), message = message,
       toggles = toggles,
       accelerators = self.footer_accelerators, hits = self.footer_hits,
-      wrap = h >= 4, max_lines = h - 1, fit_message = self.fit_message,
+      wrap = h >= 4, max_lines = h - 1, height = h, fit_message = self.fit_message,
     })
     if notice and message == notice then
       self.footer_accelerators, self.footer_hits = {}, {}
       footer = ui.notice_footer(w, {
         hints = hints or {}, help = self.shortcuts ~= nil, count_width = ui.width(counter),
         toggles = toggles, accelerators = self.footer_accelerators, hits = self.footer_hits,
-        wrap = h >= 4, max_lines = h - 1, fit_message = self.fit_message,
+        wrap = h >= 4, max_lines = h - 1, height = h, fit_message = self.fit_message,
       }, notice)
     end
   end
@@ -728,10 +754,12 @@ function app:run(status, current)
         checked = now
         if page.on_tick and page:on_tick(now) then dirty = true end
       end
+      if page.auto_refresh and ui.auto_refresh(page, clock) then dirty = true end
       if page.expire_notice and page:expire_notice(clock) then dirty = true end
       if page.source and not page.help_top and page:poll_source(clock) then dirty = true end
       if page.pending_read and page:poll_read() then dirty = true end
       if current().closed then break end
+      if page.needs_frame then page.needs_frame, dirty = nil, true end
       if dirty then
         frame, row, col = current():frame(w, h)
         ui.render(frame, drawn, h, row, col, w)
@@ -756,10 +784,13 @@ function app:run(status, current)
           if current().closed then break end
           local key, y, x = read()
           if key == "idle" then break end
+          if key then ui.refresh_input(page, os.clock()) end
           if current():handle(key, y, x) then dirty = true end
         end
       else
-        dirty = current():handle(read())
+        local key, y, x = read()
+        if key and key ~= "idle" then ui.refresh_input(page, os.clock()) end
+        dirty = current():handle(key, y, x)
       end
       if page.closed or page ~= visible_page() then page.repaint = nil end
     end
