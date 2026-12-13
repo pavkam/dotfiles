@@ -214,27 +214,48 @@ function ui.tree(opts)
     if node.children and not opts.search_branches then return "" end
     return search(node)
   end
-  opts.render_leaf = render
-  opts.render = function(node, width, selected)
-    local guide = ui.fit_tail(node.guide, math.max(0, width - 8))
-    if node.children then
-      local line = opts.render_branch and opts.render_branch(node, selected)
-        or { { node.icon and node.icon .. " " or "", "warning" }, { node.label, "title" },
-          { "  " .. #node.children, "muted" } }
-      table.insert(line, 1, { folded(node) and "▸ " or "▾ ", "accent" })
-      table.insert(line, 1, { guide, "muted" })
-      node.disclosure_x = ui.width(guide) + 3
-      return { line }
+  -- Single-line trees share list icons, right-aligned details and mark gutters.
+  local view
+  if opts.format then
+    view = ui.list(opts)
+    function view:source_results(options)
+      options.format = opts.format
+      return ui.list(options)
     end
-    local rows = render(node, width - ui.width(guide), selected)
-    local continuation = ui.fit_tail(node.rails, ui.width(guide))
-    for i, row in ipairs(rows) do
-      table.insert(row, 1, { i == 1 and guide or continuation, "muted" })
+    function view.draw_item(node, w, selected, focus)
+      local label = opts.format(node)
+      local gutter = view.multiple and (view.compact_marks and 2 or 4) or 0
+      local guide = ui.fit_tail(node.guide, math.max(0, w - gutter - 10))
+      node.disclosure_x = 3 + gutter + ui.width(guide)
+      local prefix = guide .. (node.children and (folded(node) and "▸ " or "▾ ") or "  ")
+      local marked
+      if view.multiple then marked = view.marked[node.id] == true end
+      return ui.list_row(w, label, selected, focus, marked, view.compact_marks, prefix)
     end
-    return rows
+  else
+    opts.render_leaf = render
+    opts.render = function(node, width, selected)
+      local guide = ui.fit_tail(node.guide, math.max(0, width - 8))
+      if node.children then
+        local line = opts.render_branch and opts.render_branch(node, selected)
+          or { { node.icon and node.icon .. " " or "", "warning" }, { node.label, "title" },
+            { "  " .. #node.children, "muted" } }
+        table.insert(line, 1, { folded(node) and "▸ " or "▾ ", "accent" })
+        table.insert(line, 1, { guide, "muted" })
+        node.disclosure_x = ui.width(guide) + 3
+        return { line }
+      end
+      local rows = render(node, width - ui.width(guide), selected)
+      local continuation = ui.fit_tail(node.rails, ui.width(guide))
+      for i, row in ipairs(rows) do
+        table.insert(row, 1, { i == 1 and guide or continuation, "muted" })
+      end
+      return rows
+    end
+    view = ui.records(opts)
   end
-  local view = ui.records(opts)
-  function view:set_roots(nodes)
+  function view:set_roots(nodes, reset_folds)
+    if reset_folds then collapsed = {} end
     roots, parents = nodes, {}
     local items = {}
     local function visit(children, parent, rails)
@@ -252,7 +273,9 @@ function ui.tree(opts)
       end
     end
     visit(roots, nil, "")
+    local marks = self.marked
     self:set_items(items)
+    if self.multiple then self.marked = marks end
   end
   function view:filter(text)
     self.query, self.follow = text, true
@@ -270,10 +293,14 @@ function ui.tree(opts)
       else collapsed[node.id] = not folded(node) end
       self:set_roots(roots)
       self:select_id(node.id)
-      if not folded(node) and opts.on_expand then opts.on_expand(self, node) end
+      if not folded(node) and opts.on_expand and opts.on_expand(self, node) == false then
+        collapsed[node.id] = true
+        self:set_roots(roots)
+      end
     elseif open then open(self, node) end
   end
   function view:is_expanded(node) return not folded(node) end
+  function view:collapse(node) collapsed[node.id] = true end
   local row_click = opts.on_row_click
   function view:on_row_click(node, y, x)
     if node.children and x == node.disclosure_x then

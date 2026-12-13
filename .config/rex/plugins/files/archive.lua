@@ -83,12 +83,16 @@ function M.attach(fs, ops)
     if not dir or not (dst.path:match("%.tar%.gz$") or dst.path:match("%.tgz$")) then
       return nil, "Choose files and a .tar.gz or .tgz destination"
     end
-    local names = {}
     for _, src in ipairs(sources) do
-      if src.host ~= first.host or parent(src.path) ~= dir then
-        return nil, "Choose entries from one directory"
+      if src.host ~= first.host then return nil, "Choose entries from one host" end
+      while dir ~= "/" and src.path:sub(1, #dir + 1) ~= dir .. "/" do
+        dir = parent(dir)
       end
-      names[#names + 1] = "./" .. src.path:match("[^/]+$")
+    end
+    local names = {}
+    local prefix = dir:gsub("/$", "") .. "/"
+    for _, src in ipairs(sources) do
+      names[#names + 1] = "./" .. src.path:sub(#prefix + 1)
     end
     return staged(first, nil, function(stage)
       local archive = sub(stage, "files.tar.gz")

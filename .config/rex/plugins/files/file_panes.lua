@@ -47,10 +47,7 @@ function M.opener(ui, fs, host, split, relaunch)
     local cwd = not loc.host and (loc.path:match("^(.*)/[^/]+$") or "/") or nil
     if cwd == "" then cwd = "/" end
     local argv, interactive, err
-    if action == "tree" then
-      cwd, label = not loc.host and loc.path or nil, "Files & Git"
-      argv = relaunch{ tree = true, path = loc.path, ssh_host = loc.host, source_block = host.args.source_block or host.block_id }
-    elseif action == "info" then
+    if action == "info" then
       label = "Properties · " .. label
       argv = relaunch{ file_detail = "info", address = fs.format(loc) }
     elseif action == "edit" or action == "preview" then

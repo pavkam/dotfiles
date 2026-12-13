@@ -92,11 +92,11 @@ The details for each one are tucked away below.
 <details>
 <summary><strong>Files and Git</strong></summary>
 
-**Ctrl+Space → F** opens the tabbed Files pane. **Files** is the directory listing. **Tree** shows the expandable hierarchy. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter.
+**Ctrl+Space → F** opens the tabbed Files pane. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter.
 
-**Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **Enter** enters a folder or previews a file, **F4** edits it and **Ctrl+G** opens its properties.
+**Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **Enter** toggles a folder or previews a file. **→** expands a folder or selects its first child. **←** folds it or selects its parent. **Ctrl+Enter** makes a folder the root, and **Backspace** goes up one directory. **F4** edits a file and **Ctrl+G** shows its properties.
 
-Marked entries have a yellow check beside the name. The status bar shows directory counts and the combined size of its immediate regular files. It also shows the current entry or the number and file size of marked entries, including marks hidden by a filter.
+Marked entries have a yellow check beside the name. The status bar shows directory counts and the combined size of its immediate regular files. It also shows the current entry or the number and file size of marked entries, including marks inside folded folders or hidden by a filter.
 
 Use **F2** to enter a path on the active host, an SSH address such as `ssh://user@alias/path`, or `file:///path` to return to the Rex server's filesystem. An SSH address without a path opens the remote home directory. OpenSSH uses the viewer host's SSH configuration, known hosts and agent or key authentication. Directory browsing and transfers use noninteractive SSH. For a remote preview, the manager streams a temporary copy to Leaf on the viewer host and removes it when the pane closes. A built-in text and hex reader shows the first 32 KiB when Leaf is unavailable. **F4** edits the original file on its host.
 
@@ -109,17 +109,17 @@ Use **F2** to enter a path on the active host, an SSH address such as `ssh://use
 | **Type / /** | Filter the listing or find paths recursively. |
 | **Ctrl+S / Alt+H** | Sort by name, size or time, or toggle hidden entries. |
 | **Ctrl+Y / Ctrl+D** | Revisit directory history or open the saved directory hotlist. |
-| **F9** | Switch to the Tree tab for the active directory. |
+| **F9** | Use the selected folder as the root. |
 | **F10** | Open all actions, including Copy As, permissions, symbolic links and archive creation or extraction. |
 | **F11** | Choose a Files pane to compare against. Mark differences by name, kind, size and modification time. |
 
 Transfers stream through `tar` using Bash. Moves between filesystems or hosts verify the copy with `sha256sum` or `shasum` before removing the source. Archive creation writes a gzip-compressed tar file. Extraction writes to a new directory and uses the destination host's tar program. With `bsdtar`, ZIP files can be extracted there too. The Files manager stores saved directories on the viewer host under `${XDG_STATE_HOME:-~/.local/state}/rex/files/places`.
 
-The **Open Files Tree & Git** palette action opens the same tabbed pane on **Tree**. The Git views are read-only.
+The **Open Files Tree & Git** palette action also opens **Files**. The Git views are read-only.
 
-**Ctrl+Enter** makes the selected directory the root. **Ctrl+G** goes back to the source terminal's directory. **Ctrl+Y** copies a commit ID, path or branch name.
+**Ctrl+Y** in the Git views copies a commit ID, path or branch name.
 
-- **Files** marks changed entries and their parent folders. **F4** opens a file in your editor. **F7** shows or hides dotfiles and hidden folders in the tree and path search. Press **/** to find paths recursively under the current directory.
+- **Files** shows Git status badges on changed entries and their parent folders.
 - **Git Log** shows a commit graph. Use **/** to search commit messages on the active ref or across all refs.
   - **Enter** opens a commit in a pane below. **Overview** has the message, changed files and line counts. Click **Diff** or press **Tab** for the patch.
   - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. With nothing highlighted, **Ctrl+C** copies the commit ID. Each tab remembers its selection and scroll position.

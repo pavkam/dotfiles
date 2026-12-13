@@ -20,8 +20,6 @@ assert(open("preview", ssh, file))
 assert(not last.cwd and last.command[1] == "sh" and last.command[5] == "report.txt" and last.command[6] == "ssh")
 assert(open("edit", ssh, file))
 assert(last.interactive and last.command[1] == "ssh" and last.command[2] == "-tt")
-assert(open("tree", ssh))
-assert(last.command[4].ssh_host == ssh.host and last.command[4].path == ssh.path and last.command[4].tree)
 assert(open("info", ssh, file) and last.command[4].address == fs.format(ssh))
 local non_utf8 = { host = ssh.host, path = "/file" .. string.char(255) }
 assert(open("info", non_utf8, file) and fs.parse(last.command[4].address).path == non_utf8.path)

@@ -283,7 +283,7 @@ local function deliver(t, id, kind, from, to)
   return redraw
 end
 
--- Directory Tab chooses which Rex pane receives the next keystroke. Path fields
+-- Alt+W chooses which Rex pane receives the next keystroke. Path fields
 -- and confirmation buttons retain their ordinary, local Tab behavior.
 do
   local t = fixture()
@@ -296,15 +296,15 @@ do
   eq(format(t.targets[server_id].loc), "ssh://user@box/src")
   eq(app.focus:current().name, "sub")
   eq(app.focus:counter(), "1/3")
-  press(t.apps[t.focused], "\t")
+  t.apps[t.focused]:handle("accelerator", "w")
   choose(app, server_id)
-  eq(t.focused, server_id, "Tab requests native keyboard focus for the selected ID")
+  eq(t.focused, server_id, "Alt+W requests native keyboard focus for the selected ID")
   press(t.apps[t.focused], " ")
   eq(peer.focus:selected_items()[1].name, "b")
   eq(#app.focus:selected_items(), 0, "Marks stay in the addressed pane")
-  press(t.apps[t.focused], "[Z")
+  t.apps[t.focused]:handle("accelerator", "w")
   choose(peer, work_id)
-  eq(t.focused, work_id, "Shift+Tab can focus any pane")
+  eq(t.focused, work_id, "Alt+W can focus any pane")
   press(app, "F2")
   frame(app)
   local field = page(app).focus
@@ -316,12 +316,29 @@ do
   app:handle("quit")
   frame(app)
   press(app, "[C")
+  eq(app.focus:current().name, "sub")
+  eq(format(t.targets[work_id].loc), "/src", "Expanding in place preserves the published root")
+  press(app, "[C")
   eq(app.focus:current().name, "deep")
-  eq(format(t.targets[work_id].loc), "/src/sub", "Entering a directory publishes it")
-  eq(peer.focus:selected_items()[1].name, "b", "Navigating one pane preserves peer marks")
+  press(app, " ")
   press(app, "[D")
-  eq(format(t.targets[work_id].loc), "/src", "Parent navigation publishes it")
+  select_item(app, "deep")
+  press(app, "[D")
+  eq(app.focus:current().name, "sub")
+  press(app, "[D")
+  eq(#app.focus.rows, 3)
+  eq(app.focus:selected_items()[1].path, "/src/sub/deep", "Folded child stays marked")
+  press(app, "\r")
+  select_item(app, "deep")
+  press(app, " ")
+  select_item(app, "sub")
+  press(app, "[13;5u")
+  eq(format(t.targets[work_id].loc), "/src/sub", "Root here publishes the new directory")
+  eq(peer.focus:selected_items()[1].name, "b")
+  app:handle("backspace")
+  eq(format(t.targets[work_id].loc), "/src")
   eq(app.focus:current().name, "sub", "Up restores departed directory selection")
+  frame(app)
   local list
   for _, box in ipairs(app.boxes) do
     if box.node == app.focus then list = box end
@@ -346,14 +363,11 @@ do
   eq(t.opened[2][1], "edit")
   press(app, "\7")
   eq(t.opened[3][1], "info")
-  click_action(app, "tree")
-  eq(t.opened[4][2], "/src", "Tree opens the panel directory")
   path(app, "ssh://user@box/src")
   eq(app.focus:current().name, "b")
   eq(#app.focus:selected_items(), 0, "Same path on another host clears marks")
   press(app, "F9")
-  eq(t.opened[5][1], "tree")
-  eq(t.opened[5][2], "ssh://user@box/src", "Tree passes through the active SSH authority")
+  assert(app.edit_notice:find("folder"))
   press(app, "\3")
   eq(t.clipboard, "ssh://user@box/src/b")
   press(app, "F3")
@@ -370,8 +384,43 @@ do
   eq(app.focus:current().name, "sub", "Unreachable path keeps listing")
   path(app, "/alias")
   eq(format(t.targets[work_id].loc), "/src", "Publish the resolved location")
-  click_action(app, "tree")
-  eq(t.opened[6][2], "/src", "Location returned by list")
+  click_action(app, "root")
+  eq(format(t.targets[work_id].loc), "/src/sub")
+end
+
+-- Both the disclosure arrow and all file operations use the selected tree row.
+for _, width in ipairs({ 37, 100 }) do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app, width, 18)
+  for _, box in ipairs(app.boxes) do
+    if box.node == app.focus then
+      app:handle("click", box.y, box.x + 4)
+      break
+    end
+  end
+  select_item(app, "deep")
+  press(app, "\3")
+  eq(t.clipboard, "/src/sub/deep")
+  press(app, "\5")
+  frame(app)
+  app:handle("insert", "renamed")
+  enter(app)
+  accept(app)
+  eq(t.writes[1].to, "/src/sub/renamed", "Rename stays inside the expanded folder")
+  eq(app.focus:current().path, "/src/sub/renamed")
+  press(app, " ")
+  select_item(app, "sub")
+  press(app, " ")
+  select_item(app, "sub")
+  press(app, "[D")
+  press(app, "F5")
+  choose(app, out_id)
+  check_paths(app, 1, "/src/sub", "/out/sub")
+  frame(app)
+  app:handle("accelerator", "o")
+  eq(#t.writes, 2, "The recursive transfer includes its marked child once")
+  eq(#app.focus:selected_items(), 0, "A completed recursive transfer clears the included child mark")
 end
 
 -- A partial copy clears successes, keeps failures marked and names each failure.
@@ -448,7 +497,7 @@ end
 do
   local t = fixture()
   local sender, dest = t.apps[other_work_id], t.apps[mirror_id]
-  press(t.apps[t.focused], "\t")
+  t.apps[t.focused]:handle("accelerator", "w")
   choose(t.apps[t.focused], other_work_id)
   eq(t.apps[t.focused], sender)
   select_item(sender, "a")
@@ -498,10 +547,10 @@ do
   assert(frame(app):find(".hidden", 1, true))
   app:handle("text", "a")
   eq(app.focus:current().name, "a")
-  press(app, "\t")
+  app:handle("accelerator", "w")
   choose(app, server_id)
   eq(t.apps[t.focused].focus.query, "", "Other pane has an independent filter")
-  press(t.apps[t.focused], "\t")
+  t.apps[t.focused]:handle("accelerator", "w")
   choose(t.apps[t.focused], work_id)
   eq(app.focus.query, "a")
   app:handle("quit")
@@ -545,7 +594,7 @@ do
   end
   press(app, "F1")
   frame(app, 36, 8)
-  app:handle("insert", "tree")
+  app:handle("insert", "root")
   assert(frame(app):find("F9"))
   press(app, "F1")
   press(app, "F10")
@@ -973,6 +1022,7 @@ do
   enter(app)
   eq(t.opened[1][2], "ssh://user@box/src/nested/new.lua")
   press(app, "\t")
+  app:handle("accelerator", "w")
   choose(app, other_work_id)
   eq(app.source, nil)
   eq(requests[2].done(nil, "late failure"), false)
@@ -997,7 +1047,7 @@ do
   frame(origin, 60, 10)
   local top, current = origin.focus.top, origin.focus:current()
   assert(top > 1, "Page Down scrolled the origin listing")
-  press(origin, "\t")
+  origin:handle("accelerator", "w")
   choose(origin, other_work_id)
   eq(receiver.focus.top, 1)
   press(receiver, "F10")
@@ -1162,16 +1212,15 @@ for _, icons in ipairs({ true, false }) do
     assert(prefix, "Missing action or shortcut: " .. item.label .. " " .. item.detail)
     eq(prefix:find("%S") ~= nil, icons, "Rendered icon for " .. item.label)
   end
-  app:handle("insert", "tReE")
-  eq(menu:current().label, "Tree")
+  app:handle("insert", "rOot")
+  eq(menu:current().label, "Root here")
   app:handle("select_all")
   app:handle("insert", "F9")
   eq(#menu.rows, 1, "F10 can find an action by shortcut")
-  eq(menu:current().label, "Tree")
+  eq(menu:current().label, "Root here")
   assert(frame(app, 37, 12):find("F9", 1, true))
   enter(app)
-  eq(t.opened[1][1], "tree")
-  eq(t.opened[1][2], "/src")
+  eq(t.targets[work_id].loc.path, "/src/sub")
 end
 
 -- Identical pane labels, locations and eight-character ID suffixes still give
@@ -1233,9 +1282,12 @@ do
   assert(frame(app, 37, 12):find("Commander actions", 1, true))
   app:handle("quit")
   press(app, "F9")
-  eq(t.opened[#t.opened][1], "tree", "Compact footer keeps all shortcuts")
+  assert(app.edit_notice:find("folder"), "Compact footer keeps Root here binding")
+  select_item(app, "sub")
+  press(app, "F9")
+  eq(t.targets[work_id].loc.path, "/src/sub")
   local wide = frame(app, 140, 24)
-  for _, label in ipairs({ "F4 Edit", "F7 Mkdir", "F8 Delete", "F9 Tree", "F11 Compare" }) do
+  for _, label in ipairs({ "F4 Edit", "F7 Mkdir", "F8 Delete", "F9 Root here", "F11 Compare" }) do
     assert(wide:find(label, 1, true), "Missing expanded command " .. label)
   end
 end

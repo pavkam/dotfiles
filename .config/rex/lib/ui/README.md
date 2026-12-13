@@ -348,6 +348,8 @@ local branches = ui.tree{
 
 Call `tree:set_roots(nodes)` to refresh. Give each node a unique ID. Groups have a `children` array and handle Enter themselves. Leaves use `render`, `search_text` and `on_open`. Filtering lists matching leaves and keeps the expansion state for when the filter clears.
 
+For a single-line tree, supply `format(node)` with the same label, icon and detail fields as `ui.list`. Use `multiple = true, compact_marks = true` for a two-cell mark gutter. The disclosure arrow toggles the folder and the gutter toggles its mark. Set `collapsed = true` on a lazy branch and load children in `on_expand`. Return false when loading fails to fold the branch again. Pass true as the second argument of `set_roots` when changing to a new tree with its own fold state.
+
 ### Files and other directory providers
 
 ```lua

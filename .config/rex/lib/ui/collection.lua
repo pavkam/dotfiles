@@ -15,7 +15,7 @@ function ui.viewport(top, index, count, height, follow)
   return clamp(top, count - height + 1)
 end
 
-function ui.list_row(columns, item, selected, focus, marked, compact_marks)
+function ui.list_row(columns, item, selected, focus, marked, compact_marks, guide)
   local label = ui.item_label(item)
   local meta = type(item) == "table" and item or {}
   local parts = { { selected and "❯ " or "  ", focus == false and "muted" or "focus" } }
@@ -23,6 +23,7 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks)
     if compact_marks then parts[#parts + 1] = { marked and "✓ " or "  ", "warning" }
     else parts[#parts + 1] = { marked and "[✓] " or "[ ] ", marked and "success" or "muted" } end
   end
+  if guide then parts[#parts + 1] = { guide, "muted" } end
   if meta.icon then parts[#parts + 1] = { meta.icon .. " ", meta.icon_style or "accent" } end
   parts[#parts + 1] = { label, compact_marks and marked and "warning" or meta.style or (selected and "selected" or "text") }
   local right = meta.detail and ui.text(meta.detail) or ""
