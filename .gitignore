@@ -39,6 +39,7 @@
 !/.config/rex/tests/files_actions.lua
 !/.config/rex/tests/activity_actions.lua
 !/.config/rex/tests/notes_actions.lua
+!/.config/rex/tests/notes_routing.lua
 !/.config/rex/tests/files_archive.lua
 !/.config/rex/tests/notes.py
 !/.config/rex/tests/tasks.py

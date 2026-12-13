@@ -302,6 +302,25 @@ function fs.search(loc, query, show_hidden)
   return scan(loc, "search", query, show_hidden)
 end
 
+-- List in the background so a large or slow directory never holds back the
+-- first frame. done(entries, err, loc) runs when the listing arrives.
+function fs.list_async(page, loc, done)
+  local argv, err = scan_argv(loc, "list")
+  if not argv then return done(nil, err) end
+  local limit = loc.host and 20 or 30
+  local started = os.time()
+  local command = assert(fs.command(loc, argv))
+  return page:read_async(command, { timeout = limit }, function(result, failure)
+    local data, problem = command_output(command[1], result, failure)
+    if not data and os.time() - started >= limit - 1 then
+      problem = ("Listing timed out after %d s · F3 to retry"):format(limit)
+    end
+    local entries, scan_err = decode_scan(loc, data, problem)
+    if not entries then return done(nil, scan_err) end
+    return done(entries, nil, loc)
+  end, true)
+end
+
 function fs.search_async(page, loc, query, show_hidden, done)
   local argv, err = scan_argv(loc, "search", query, show_hidden)
   if not argv then return done(nil, err) end

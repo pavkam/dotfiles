@@ -141,10 +141,24 @@ end
 local home = os.getenv("HOME")
 local function parse_files(text)
   local paths, executables, pid, descriptor = {}, {}
+  local link
   for _, piece in ipairs(ui.lines(text, "\0")) do
     piece = piece:gsub("^\n", "")
     local field, value = piece:sub(1, 1), piece:sub(2)
-    if field == "p" then pid, descriptor = value, nil
+    local link_pid, link_kind = piece:match("^q/proc/(%d+)/(%a+)$")
+    if link_pid then
+      link = { link_pid, link_kind }
+    elseif link then
+      -- The target after a "q/proc/PID/cwd|exe" record from find.
+      local target = piece
+      if link[2] == "cwd" then
+        if home and (target == home or target:sub(1, #home + 1) == home .. "/") then target = "~" .. target:sub(#home + 1) end
+        paths[link[1]] = ui.text(target)
+      else
+        executables[link[1]] = ui.text(target)
+      end
+      link = nil
+    elseif field == "p" then pid, descriptor = value, nil
     elseif field == "f" then descriptor = value
     elseif pid and field == "n" and value:sub(1, 1) == "/" then
       if descriptor == "cwd" then
@@ -165,7 +179,7 @@ end
 local function files_read(text)
   local read = {}
   for _, piece in ipairs(ui.lines(text, "\0")) do
-    local pid = piece:match("^\n?p(%d+)$")
+    local pid = piece:match("^\n?p(%d+)$") or piece:match("^q/proc/(%d+)/")
     if pid then read[pid] = true end
   end
   return read
@@ -491,10 +505,35 @@ if [ "$1" = session ]; then
 elif [ "$1" = all ] && [ -z "$3" ]; then
   set -- all "$2" "$(id -u)" "$4" "$5" "$6"
 fi
-table=$(/bin/ps -axww -o pid= -o ppid= -o pcpu= -o rss= -o uid= -o stat= -o etime= -o lstart= -o comm=) || exit 1
-printf '%s\n@@args\n' "$table"
-/bin/ps -axww -o pid= -o lstart= -o args=
+fields="-o pid= -o ppid= -o pcpu= -o rss= -o uid= -o stat= -o etime= -o lstart= -o comm="
+if [ "$1" = pane ] && [ -n "$2" ]; then
+  # The pane's tree is small: list only PIDs and parents for every process,
+  # then read the full fields and command lines for the tree and the chain
+  # above it (for Ancestry).
+  wanted=$(/bin/ps -axo pid= -o ppid= 2>/dev/null | awk -v root="$2" '
+    { parent[$1] = $2; order[NR] = $1 }
+    END {
+      want[root] = 1
+      for (changed = 1; changed; ) {
+        changed = 0
+        for (i = 1; i <= NR; i++) { p = order[i]; if (!(p in want) && (parent[p] in want)) { want[p] = 1; changed = 1 } }
+      }
+      for (p = parent[root]; p != "" && p > 0 && n < 8; p = parent[p]) { want[p] = 1; n++ }
+      sep = ""
+      for (p in want) { printf "%s%s", sep, p; sep = "," }
+    }')
+  table=$(/bin/ps -ww $fields -p "$wanted" 2>/dev/null)
+  printf '%s\n@@args\n' "$table"
+  /bin/ps -ww -o pid= -o lstart= -o args= -p "$wanted" 2>/dev/null
+else
+  table=$(/bin/ps -axww $fields) || exit 1
+  printf '%s\n@@args\n' "$table"
+  /bin/ps -axww -o pid= -o lstart= -o args=
+fi
 printf '\n@@files\n'
+if [ -n "$wanted" ]; then
+  pids=$wanted${5:+,$5}
+else
 pids=$(printf '%s\n' "$table" | awk -v mode="$1" -v root="$2" -v uid="$3" -v skip=",$4," -v extra="$5" '
   { parent[$1] = $2; owner[$1] = $5; order[NR] = $1 }
   END {
@@ -512,16 +551,16 @@ pids=$(printf '%s\n' "$table" | awk -v mode="$1" -v root="$2" -v uid="$3" -v ski
     sep = ""
     for (p in want) if (p != "") { printf "%s%s", sep, p; sep = "," }
   }')
+fi
 if [ -n "$pids" ]; then
   if [ -d /proc/self ]; then
+    # One find reads every folder and executable link: "q/proc/PID/cwd" NUL
+    # target NUL. Links of other users' processes are skipped.
+    links=
     IFS=,
-    for pid in $pids; do
-      printf 'p%s\0fcwd\0n' "$pid"
-      readlink -z "/proc/$pid/cwd" 2>/dev/null || printf '\0'
-      printf 'ftxt\0n'
-      readlink -z "/proc/$pid/exe" 2>/dev/null || printf '\0'
-    done
+    for pid in $pids; do links="$links /proc/$pid/cwd /proc/$pid/exe"; done
     unset IFS
+    find $links -maxdepth 0 -printf 'q%p\0%l\0' 2>/dev/null
   else
     lsof -nP -a -p "$pids" -d cwd,txt -F0pfn 2>/dev/null
   fi
@@ -530,7 +569,8 @@ printf '\n@@metrics\n'
 if [ -n "$6" ]; then
   /bin/ps -p "$6" -ww -o lstart= -o user= -o pgid= -o nice= -o vsz= -o time= -o tty=
 fi
-printf '\n@@root\n%s\n@@uid\n%s\n' "$2" "$(id -u)"
+printf '\n@@root\n%s\n' "$2"
+[ -n "$3" ] && printf '@@uid\n%s\n' "$3"
 exit 0
 ]=]
 
@@ -546,6 +586,7 @@ local function pass_sections(text)
 end
 
 local read_metrics, parse_metrics
+local last_shape, redraw_due
 
 -- The machine the work pane is on, when that is not this host.
 local function remote(where)
@@ -688,6 +729,16 @@ local function refresh(app, reason)
     local current = tree:current()
     local shown = metrics_pid or tostring((parts.root or ""):match("%d+") or (foreground and foreground.pid) or "")
     if current and tostring(current.pid) == shown then parse_metrics(parts.metrics or "", current) end
+    -- A routine sample redraws on the next tick without the divider sweep;
+    -- the sweep marks a different set of processes or a changed state.
+    local shape = {}
+    for _, item in ipairs(tree.items or {}) do shape[#shape + 1] = item.identity .. item.state:sub(1, 1) end
+    shape = table.concat(shape, "\n")
+    if reason == "auto" and shape == last_shape then
+      redraw_due = true
+      return false
+    end
+    last_shape = shape
     return true
   end, reason ~= "auto")
 end
@@ -859,7 +910,20 @@ app = ui.app {
   kitty_keys = false,
   on_refresh = refresh,
   -- The pass only starts a read. Its completion redraws and pulses the divider.
-  auto_refresh = { every = 2, run = function(self) refresh(self, "auto") return false end },
+  -- Draw a quiet sample at the next tick.
+  on_tick = function()
+    if redraw_due then
+      redraw_due = false
+      return true
+    end
+  end,
+  -- Back off after 15 s without input: an idle pane refreshes every 10 s.
+  auto_refresh = { every = 2, idle_after = 15, run = function(self)
+    local state = self.refresh_state
+    if follow_opts then follow_opts.interval = state and state.mode ~= "active" and 10 or 2 end
+    refresh(self, "auto")
+    return false
+  end },
   fit_message = ui.fit_head,
 }
 
@@ -867,13 +931,18 @@ app = ui.app {
 -- pane's remote session; entering or leaving ssh starts a fresh tree.
 -- Other Activity tabs start from the same answer.
 if options.shared then options.shared.where = function() return app.where end end
+-- Re-resolving the machine costs a few process calls: every 2 s while
+-- someone works in the pane, every 10 s once the refresh has backed off.
+local follow_opts
 if source_block and ui.host and ui.host.follow then
-  ui.host.follow(app, { block = source_block, interval = 2, on_change = function(self)
+  follow_opts = { block = source_block, interval = 2 }
+  follow_opts.on_change = function(self)
     snapshot, collapsed, message = nil, {}, nil
     tree.empty = "Reading " .. (ui.host.label(self.where) or "the host") .. "…"
     rebuild()
     self:refresh("host")
-  end })
+  end
+  ui.host.follow(app, follow_opts)
 end
 
 local function start_time(value)
@@ -964,7 +1033,7 @@ local function process_details()
       latest = entry
     end,
     -- Every 2 s, slower when idle or hidden, and never mid-typing.
-    auto_refresh = { every = 2, run = function(self) self:refresh("auto") return true end },
+    auto_refresh = { every = 2, idle_after = 15, run = function(self) self:refresh("auto") return true end },
     before_frame = function(self, w, h)
       self.message = signal_footer(self, bindings, w, h) or message or unavailable
       -- Keep the displayed snapshot under the pointer stable until copying is finished.

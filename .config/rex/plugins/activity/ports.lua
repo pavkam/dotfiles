@@ -559,6 +559,7 @@ if tabs and options.tab_options then
   end
 end
 
+local follow_opts
 local detail = ui.status{ icons = icons }
 local grid_body = ui.column{ tabs, grid, detail }
 local compact_body = ui.column{ tabs, port_field, detail }
@@ -574,7 +575,13 @@ app = ui.app {
   shortcuts = ui.edit_shortcuts(shortcuts), on_refresh = refresh, fit_message = ui.fit_head,
   option_strip = mine_box and tabs or nil,
   -- The scan only starts a read; its completion redraws and pulses the divider.
-  auto_refresh = { every = 2, run = function(self) refresh(self, "auto") return false end },
+  auto_refresh = { every = 2, idle_after = 15, run = function(self)
+    -- Follow the pane's machine every 2 s while in use, every 10 s once idle or hidden.
+    local state = self.refresh_state
+    if follow_opts then follow_opts.interval = state and state.mode ~= "active" and 10 or 2 end
+    refresh(self, "auto")
+    return false
+  end },
 }
 
 grid.source_search = {
@@ -675,12 +682,13 @@ local work_block = rex.args.source_block or rex.args.work_block
 -- Start from the machine the Processes tab already resolved, if any.
 if options.shared and options.shared.where then app.where = options.shared.where() end
 if work_block and ui.host and ui.host.follow then
-  ui.host.follow(app, { block = work_block, interval = 2, on_change = function(self)
+  follow_opts = { block = work_block, interval = 2, on_change = function(self)
     -- Another machine: its listeners are unknown until its first scan answers.
     listeners, mappings, scanned = {}, {}, 0
     grid:set_items({})
     self:refresh("host")
-  end })
+  end }
+  ui.host.follow(app, follow_opts)
 end
 
 app:refresh("initial")

@@ -331,13 +331,18 @@ function view:overlay(lines, now, box)
   local changed = self.changed_at
   if not changed or next(changed) == nil then return false end
   local map, glow, active = self.line_rows or self.preview_hits, ui.motion.glow, false
+  -- The glow changes colour only at its steps, so report when the next one is due
+  -- and let the run loop sleep until then instead of drawing every frame.
+  local codes, next_at = glow_codes(), nil
   for line, i in pairs(map or {}) do
     local row = self.rows[i]
     local at = row and changed[key(row.id)]
     if at and now - at < glow and lines[line] then
       active = true
-      local codes = glow_codes()
-      local code = codes[math.floor((now - at) / glow * #codes) + 1]
+      local step = math.floor((now - at) / glow * #codes)
+      local due = at + (step + 1) * glow / #codes
+      if not next_at or due < next_at then next_at = due end
+      local code = codes[step + 1]
       -- The selected row keeps its selection colours.
       if i ~= self.index and code and code ~= "" then lines[line] = tint(lines[line], code) end
     end
@@ -345,7 +350,7 @@ function view:overlay(lines, now, box)
   for k, at in pairs(changed) do
     if now - at >= glow then changed[k], self.changed_ids[k] = nil, nil end
   end
-  return active
+  return active and next_at or false
 end
 
 -- Rebuild only when data, filter or sort changes. Leave the source array alone.

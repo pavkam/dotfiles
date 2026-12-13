@@ -69,7 +69,7 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 | --- | --- |
 | **F** | Open a Files pane for local or SSH directories |
 | **A** | Toggle Activity |
-| **N** | Notes (macOS) |
+| **N** | Notes |
 | **T** | [Agent Tasks](#agent-tasks) |
 | **B** | [Browser](#browser) |
 | **U** | Another URL in a new browser tab |
@@ -182,13 +182,13 @@ Your own listeners come first. Sockets of other users show **—** as their proc
 <details>
 <summary><strong>Notes</strong></summary>
 
-Notes is for macOS and needs `python3`. Notes stay on the machine where you wrote them.
+Notes works on macOS and Linux and needs `python3`. When the Rex hosts share a [Tasks master](#agent-tasks), every host reads and writes the notes kept there, so the list is the same wherever you open it. Otherwise notes stay on the machine where you wrote them.
 
 To add one, press **Alt+Space** and search for **Add Note**:
 
 - **Add Note…** lets you type the body.
-- **Add Note from Clipboard** uses copied text.
-- **Add Note from Selection** uses the selected terminal text. **Ctrl+Space** then **Enter** does the same.
+- **Add Note from Clipboard** uses copied text: the system clipboard where there is one, otherwise the last text a program in the pane copied.
+- **Add Note from Selection** uses the text you last selected with the mouse in the terminal. **Ctrl+Space** then **Enter** does the same. It works from any client and on any server, because the terminal reports the selection itself.
 
 Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel.
 
@@ -252,7 +252,7 @@ You can also ask an agent: "Use rex-browser to open localhost:3000 and check the
 
 The [browser plugin](.config/rex/plugins/browser/init.lua) uses Python 3 and Terminal Browser. It remembers your pins and the 50 most recent addresses opened through the picker or `rex do browser_url url=example.org`, shared across local Rex tabs. Pages you reach by browsing aren't added. It keeps paths, strips queries and fragments, and rejects addresses with embedded credentials. History lives in `${XDG_STATE_HOME:-~/.local/state}/rex/browser.sqlite3`.
 
-The [notes skill](.agents/skills/notes/SKILL.md) lets agents save and look up your Rex Notes on the Mac. The [activity skill](.agents/skills/activity/SKILL.md) lets agents read processes and listening ports on a pane's machine and stop their own processes after confirming. The [files skill](.agents/skills/files/SKILL.md) lets agents list, inspect, copy and move files on the machine a pane is on, local or over ssh, and reveal a file in a Files pane for you.
+The [notes skill](.agents/skills/notes/SKILL.md) lets agents save and look up your Rex Notes. The [activity skill](.agents/skills/activity/SKILL.md) lets agents read processes and listening ports on a pane's machine and stop their own processes after confirming. The [files skill](.agents/skills/files/SKILL.md) lets agents list, inspect, copy and move files on the machine a pane is on, local or over ssh, and reveal a file in a Files pane for you.
 
 The shared [rex-browser skill](.agents/skills/rex-browser/SKILL.md) tells agents where to put the pane and how to target it. The installer automatically sets up Terminal Browser’s bundled `terminal-browser` skill for driving a page. After adding an agent, run `terminal-browser setup` to refresh it and start a fresh agent session.
 

@@ -22,6 +22,21 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  -- A change glow only changes at its colour steps, so the loop wakes per step, not per frame.
+  local list = ui.list{ items = { { id = "a", label = "alpha" } }, id_of = function(i) return i.id end,
+    format = function(i) return { label = i.label } end, highlight_changes = function(i) return i.label end }
+  local page = ui.app{ body = list, focus = list, hints = { ui.keys_hint } }
+  local frame = page:frame(40, 6)
+  list:set_items({ { id = "a", label = "alpha changed" } })
+  frame = page:frame(40, 6)
+  local start = os.clock()
+  page:animate(frame, start)
+  assert(page.motion_active, "a glowing row is motion")
+  eq(page.motion_full, false, "the glow alone never asks for full frame rate")
+  assert(type(page.motion_next) == "number" and page.motion_next > start, "the next glow step is scheduled")
+  assert(page.motion_next - start <= ui.motion.glow / 2 + 0.01, "steps come well within the glow duration")
+end
+do
   -- Errors read as plain words, decode CR/LF and keep every footer row.
   eq(ui.readable_error("Check the board.%0D%0Aalex@127.0.0.1: Permission denied (publickey)."),
     "Can't reach 127.0.0.1: authentication failed (key rejected)")

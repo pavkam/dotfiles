@@ -3251,8 +3251,8 @@ do
   local rendered = screen(activity, 140, 48)
   local before_socket = assert(rendered:match("^(.-)192%.168%.1%.2:59529  →"))
   local _, newline_count = before_socket:gsub("\n", "")
-  -- A full dashboard render runs between the clicks; on a busy host it can use more CPU
-  -- time than a real double click allows, so widen the window for this check.
+  -- A full dashboard render runs between the clicks; on a busy host it can take longer
+  -- than a real double click allows, so widen the window for this check.
   local window = ui.double_click_seconds
   ui.double_click_seconds = 10
   for _ = 1, 2 do
@@ -3423,9 +3423,14 @@ do
     if argv[1] == "python3" and argv[3] == "normalize" then return { ok = true, stdout = "url" } end
     return { ok = true, stdout = "addresses" }
   end })
+  local same = false
   function exec.start(argv)
     started = argv
-    local out = "@@ss\nLISTEN 0 5 0.0.0.0:8765 0.0.0.0:* users:((\"python3\",pid=42,fd=3))\n"
+    if same then
+      return { running = function() return false end, wait = function() return { ok = true, stdout = "@@same\n" } end,
+        kill = function() end }
+    end
+    local out = "@@ports 0.0.0.0:8765 \n@@ss\nLISTEN 0 5 0.0.0.0:8765 0.0.0.0:* users:((\"python3\",pid=42,fd=3))\n"
       .. "LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\n"
       .. "LISTEN 0 5 192.168.1.5:9000 0.0.0.0:* users:((\"lan\",pid=7,fd=3))\n"
       .. "LISTEN 0 5 [::1]:3000 [::]:* users:((\"node\",pid=9,fd=20))\n"
@@ -3448,6 +3453,13 @@ do
   key(picker, "text", "2")
   key(picker, "text", "2")
   has(screen(picker, 90, 28), "22     sshd")
+  -- An unchanged port set skips the owner lookup and keeps the rows.
+  key(picker, "clear")
+  same = true
+  picker.auto_refresh.run(picker)
+  for _ = 1, 10 do picker.auto_refresh.run(picker) picker:poll_read() end
+  check(started[#started] == "0.0.0.0:8765 ", "the scan passes the last port set")
+  has(screen(picker, 90, 28), "8765   python3")
 end
 -- Browser picks up history written by another pane: the store's change counter moves, the list re-reads and keeps the filter.
 do

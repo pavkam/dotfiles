@@ -500,6 +500,7 @@ function M.new(ui, fs, ops, opts)
       local target = current_target(source, destination)
       if target then picked({ source = source, destination = snapshot_target(target) }) end
     end
+    local here = own and { window_id = own.window_id, session_id = own.session_id } or nil
     transfer_ui.pick(app, title, choices, select_target, function()
       prompt(title, "", "Directory or ssh://host/path", function(value)
         local loc, parse_error = fs.parse(value, source.loc)
@@ -511,7 +512,7 @@ function M.new(ui, fs, ops, opts)
         local id = open_files(loc, focus_new == true)
         if id and not focus_new then await_directory(id, loc, select_target) end
       end, { "From  " .. fs.format(source.loc) }, "Directory for the new Files pane", "&Open pane")
-    end)
+    end, here)
   end
 
   local function refresh_after_write(jobs, method)
@@ -1017,13 +1018,19 @@ function M.new(ui, fs, ops, opts)
       panel.wide_list = w >= 80
       panel.with_time = not (split and split.mode == "side")
       if panel.wide_list then
-        local longest = 0
-        for _, row in ipairs(panel.list.rows or {}) do
-          local e = row.item
-          local cells = ui.width(e.guide or "") + ui.width(e.name or "") + (e.is_dir and 1 or 0) + (e.kind == "link" and 2 or 0)
-          if cells > longest then longest = cells end
+        -- Measure the names only when the rows change, not on every frame:
+        -- a busy directory can hold thousands of entries.
+        local rows = panel.list.rows or {}
+        if rows ~= panel.measured_rows or #rows ~= panel.measured_count then
+          local longest = 0
+          for _, row in ipairs(rows) do
+            local e = row.item
+            local cells = ui.width(e.guide or "") + ui.width(e.name or "") + (e.is_dir and 1 or 0) + (e.kind == "link" and 2 or 0)
+            if cells > longest then longest = cells end
+          end
+          panel.measured_rows, panel.measured_count, panel.longest_name = rows, #rows, longest
         end
-        panel.detail_end = longest + 4 + (opts.icons ~= false and 2 or 0) + 4 + (panel.with_time and 29 or 12)
+        panel.detail_end = panel.longest_name + 4 + (opts.icons ~= false and 2 or 0) + 4 + (panel.with_time and 29 or 12)
       end
     end,
     on_key = handle,
@@ -1039,9 +1046,23 @@ function M.new(ui, fs, ops, opts)
       local clock = os.clock()
       opts.watch:set(panel.loc.host, paths, clock)
       local mode = self.refresh_state and self.refresh_state.mode
-      local changed = opts.watch:poll(clock, mode == "idle" and 10 or mode == "hidden" and 30 or 2)
-      if not changed then return false end
+      -- Big directories are checked less often, and a re-list waits at least
+      -- ten times as long as the last one took, so a busy folder such as
+      -- /tmp cannot keep the pane re-listing.
+      local big = #(panel.entries or {}) > 2000
+      local every = mode == "hidden" and 30 or mode == "idle" and 10 or (big and 8 or 2)
+      local changed = opts.watch:poll(clock, every)
+      if changed then panel.watch_pending = changed end
+      if not panel.watch_pending or (panel.watch_rest and clock < panel.watch_rest) then return false end
+      changed, panel.watch_pending = panel.watch_pending, nil
+      local started = os.clock()
       load(panel.loc)
+      -- A big folder that keeps changing (/tmp) re-lists at most every 30 s or
+      -- more; F3 still reads it at once.
+      local entries = #(panel.entries or {})
+      local rest = math.max(1, 10 * (os.clock() - started), entries > 2000 and math.max(30, entries / 200) or 0)
+      panel.watch_rest = os.clock() + rest
+      opts.watch:hold(panel.watch_rest)
       if panel.on_watch then panel.on_watch(changed) end
       return true
     end } or nil,
@@ -1057,15 +1078,17 @@ function M.new(ui, fs, ops, opts)
       summary.hidden = h < 3 or self.source ~= nil
       selection.hidden = true
       if summary.hidden then return end
-      local shown = panel.visible_roots
+      -- Before the first listing arrives (it loads in the background) there are no counts yet.
+      local shown = panel.visible_roots or 0
       if panel.list.query ~= "" then
         shown = 0
         for _, row in ipairs(panel.list.rows) do
           if not row.item.parent_id then shown = shown + 1 end
         end
       end
-      local directory = panel.counts and (panel.counts .. " · " .. panel.size) or "Directory unavailable"
-      if shown < panel.count then directory = directory .. " · " .. shown .. " shown" end
+      local directory = panel.counts and (panel.counts .. " · " .. panel.size)
+        or (self.loading and "Reading " .. fs.format(panel.loc) .. "…" or "Directory unavailable")
+      if shown < (panel.count or 0) then directory = directory .. " · " .. shown .. " shown" end
       local left = { { directory, "muted" } }
       local entry = panel.list:current()
       local right = {}
@@ -1085,8 +1108,31 @@ function M.new(ui, fs, ops, opts)
       else summary.left, summary.right = left, right end
     end,
   }
-  -- files_reveal opens at a file's directory with the file selected.
-  visit(panel.loc, opts.select)
+  -- files_reveal opens at a file's directory with the file selected. List the
+  -- first location in the background: the pane draws at once with a skeleton
+  -- under its headings, even when the directory is large or remote.
+  if fs.list_async then
+    local start = panel.loc
+    -- Skeleton rows hold the list's place until the first listing lands.
+    panel.list.received, panel.list.loading = nil, true
+    fs.list_async(app, start, function(items, err, resolved)
+      panel.list.loading = nil
+      if not same(panel.loc, start) then return false end
+      if not items then
+        panel.entries, panel.list.empty = {}, failure_state(start, err)
+        panel.counts, panel.count = nil, 0
+        populate(false, true)
+        app:notify(err, "warning")
+        return true
+      end
+      local warning = show_listing(resolved or start, items)
+      if opts.select then panel.list:select_id(opts.select) end
+      if warning then app:notify(warning, "warning") end
+      return true
+    end)
+  else
+    visit(panel.loc, opts.select)
+  end
   -- Re-root from outside (the work pane moved to another machine).
   panel.visit = visit
   return app, panel

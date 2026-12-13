@@ -33,6 +33,7 @@ function M.new(ui, fs, rex, opts)
   local function start(clock)
     stop_job()
     if #w.paths == 0 or not starter then return end
+    w.next_start = (clock or 0) + 1
     if w.mode == "inotify" then
       local argv = { "inotifywait", "-q", "-t", "60", "-e", events, "--format", "%w" }
       for _, path in ipairs(w.paths) do argv[#argv + 1] = path end
@@ -63,6 +64,15 @@ function M.new(ui, fs, rex, opts)
     self.key, self.paths = "", {}
   end
 
+  -- Start no new watch job before clock until (a busy folder rests between
+  -- re-lists). A change during the hold ends the running job; it restarts
+  -- once the hold is over.
+  function w:hold(until_clock) self.hold_until = until_clock end
+  -- Never respawn the watcher more than once a second, even before a hold.
+  local function held(clock)
+    return (w.hold_until and clock < w.hold_until) or (w.next_start and clock < w.next_start)
+  end
+
   -- Returns the set of changed paths once their debounce has passed.
   -- interval scales the stat cadence (the app's idle and hidden backoff).
   function w:poll(clock, interval)
@@ -81,7 +91,7 @@ function M.new(ui, fs, rex, opts)
           -- inotifywait failed (limits, permissions): fall back to mtimes.
           self.mode = "stat"
         end
-        start(clock)
+        if held(clock) then self.restart = true else start(clock) end
       else
         local mtimes = {}
         for line in ((result and result.ok and result.stdout) or ""):gmatch("[^\n]+") do mtimes[#mtimes + 1] = line end
@@ -97,7 +107,11 @@ function M.new(ui, fs, rex, opts)
         self.last_stat = clock
       end
     end
-    if self.mode == "stat" and not self.job and #self.paths > 0
+    if self.restart and not held(clock) and not self.job then
+      self.restart = nil
+      start(clock)
+    end
+    if self.mode == "stat" and not self.job and #self.paths > 0 and not held(clock)
         and (not self.last_stat or clock - self.last_stat >= (interval or every)) then
       start(clock)
     end

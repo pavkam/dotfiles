@@ -94,6 +94,12 @@ function M.new(host, fs, ui, open)
     if #ids == 0 then return {} end
     local response, err = host.call("target.resolve", { kinds = { "block" }, queries = ids })
     if not response then return nil, err end
+    -- Session names tell otherwise identical panes apart in the pickers.
+    local session_names = {}
+    local listing = host.call("session.list", {})
+    for _, session in ipairs(listing and listing.sessions or {}) do
+      session_names[session.session_id] = session.label
+    end
     local items = {}
     for _, row in ipairs(response.results or {}) do
       local block = row.target
@@ -103,7 +109,7 @@ function M.new(host, fs, ui, open)
         local loc = saved and fs.parse(saved.address)
         if loc then
           items[#items + 1] = { id = block.block_id, label = block.label, loc = loc, session_id = block.session_id,
-            window_id = block.window_id, work_block = saved.work_block }
+            window_id = block.window_id, work_block = saved.work_block, session_name = session_names[block.session_id] }
         end
       end
     end

@@ -678,7 +678,7 @@ local function ingest(s, at)
   previous, previous_at, rates = s, at, r
 end
 
-local sampler = { paused = false }
+local sampler = { paused = false, input = os.clock() }
 
 -- Collect a finished job without blocking. Returns the result, or nil and
 -- "running" while the job is still working.
@@ -773,7 +773,15 @@ local function poll()
   end
   if sampler.paused or sampler.unsupported then return changed end
   -- Over SSH sample every two seconds at most: one batched pass per round.
-  if not sampler.job and due(sampler.started, where and math.max(2, interval) or nil) then
+  -- After 15 s without keys sample five times less often, and every
+  -- 30 s while the pane's window is not the one on screen.
+  local every = where and math.max(2, interval) or interval
+  if os.clock() - (sampler.input or 0) >= 15 then every = every * 5 end
+  if not sampler.hidden_at or os.clock() - sampler.hidden_at >= 5 then
+    sampler.hidden_at, sampler.hidden = os.clock(), ui.pane_hidden and ui.pane_hidden() or false
+  end
+  if sampler.hidden then every = math.max(every, 30) end
+  if not sampler.job and due(sampler.started, every) then
     local argv = { "/bin/sh", "-c", script, "rex-activity", tostring(interval), network and "1" or "0",
       sampler.wide and "1" or "0" }
     if where then argv = ui.host.command(where, argv) end
@@ -1716,9 +1724,9 @@ function switch(index)
     local page = load_tab(active, tabs, navigate, system)
     local tick = page.on_tick
     function page:on_tick(now)
-      -- Keep the macOS dashboard current while viewing its process tree or ports.
-      if sampler.started then update()
-      elseif tools.ports and self ~= tools.ports then tools.ports:poll_mapping(now) end
+      -- The dashboard samples only while one of its tabs is on screen, so the
+      -- Processes and Ports tabs cost only their own refresh.
+      if tools.ports and self ~= tools.ports then tools.ports:poll_mapping(now) end
       if tick then return tick(self, now) end
     end
     tools[active] = page
@@ -1882,6 +1890,7 @@ app = ui.app{
     procs.height = show_conns and math.floor(self.height * 0.75) - above_table or nil
   end,
   on_key = function(self, key, value, x)
+    if key ~= "idle" then sampler.input = os.clock() end
     if key == "idle" then
       local changed = update()
       if active == "wall" and not sampler.paused then

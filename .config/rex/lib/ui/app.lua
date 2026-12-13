@@ -277,10 +277,19 @@ function app:animate(frame, now)
       if item.redraw then self.needs_frame = true end
     end
   end
+  -- Overlays return true to animate at the frame rate, or the os.clock time of their next
+  -- visual change (a stepped glow), so the loop can sleep until then.
+  local full, next_at = active, nil
   for _, box in ipairs(self.help_top and {} or self.overlays or {}) do
     local lines = {}
     for i = 1, box.h do lines[i] = box.lines[i] end
-    if box.node:overlay(lines, now, box) then active = true end
+    local moving = box.node:overlay(lines, now, box)
+    if type(moving) == "number" then
+      active = true
+      if not next_at or moving < next_at then next_at = moving end
+    elseif moving then
+      active, full = true, true
+    end
     for i = 1, box.h do
       if lines[i] ~= box.shown[i] then
         if box.shown == box.lines then
@@ -293,6 +302,7 @@ function app:animate(frame, now)
     end
   end
   self.motion_active = active
+  self.motion_full, self.motion_next = full, not full and next_at or nil
   return changed
 end
 
@@ -607,7 +617,7 @@ end
 -- Only an entity hit calls the returned function, after selecting its row.
 -- The app owns the pair so another widget or an intervening action cancels it.
 -- Standalone widgets use the same dispatcher with themselves as the owner.
--- Two clicks on one row within this much CPU time count as a double click.
+-- Two clicks on one row within this many seconds (os.clock is wall time in Rex) count as a double click.
 ui.double_click_seconds = ui.double_click_seconds or 0.4
 function ui.item_click(owner, key)
   if not key or key == "idle" or key == "release" then return end
@@ -863,7 +873,7 @@ function app:run(status, current)
       local page = visible_page()
       local clock, now = os.clock(), os.time()
       -- The size call is cheap. Idle passes come every ui.idle_tenths, so check on each one;
-      -- in frame mode check every ui.size_interval of CPU time.
+      -- in frame mode check every ui.size_interval seconds.
       if not sized or not deadline or clock - sized >= ui.size_interval then
         sized = clock
         local size = rex.block.call("com.superlogical.terminal", "size")
@@ -898,6 +908,10 @@ function app:run(status, current)
       if deadline then
         -- Frame mode: sleep to the next frame deadline, then drain queued input.
         deadline = math.max(deadline + ui.frame_seconds, os.clock())
+        -- Stepped motion only (a change glow): wake at its next step, not every frame.
+        if page.motion_next and not page.motion_full and not page.notice_moving then
+          deadline = math.max(deadline, math.min(page.motion_next, os.clock() + 0.25))
+        end
         local wait = deadline - os.clock()
         if wait > 0 and rex.sleep then rex.sleep(wait) end
         dirty = current():handle("idle") or false

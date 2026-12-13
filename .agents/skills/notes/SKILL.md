@@ -1,13 +1,13 @@
 ---
 name: notes
-description: Save, find and read the user's Rex Notes, the shared quick-capture list shown in the Notes pane. Use to keep a snippet, command or finding for the user, or to look one up. Notes runs on the user's Mac.
+description: Save, find and read the user's Rex Notes, the shared quick-capture list shown in the Notes pane. Use to keep a snippet, command or finding for the user, or to look one up.
 ---
 
 # Notes in Rex
 
 Notes are short texts whose first line is the title; the Notes pane lists them
-newest first. Results are JSON. Notes is loaded on the Mac, so call it on the
-Rex server there.
+newest first. Every Rex host sees the same list when a Tasks master is set up.
+Results are JSON. Target your own verified block (`$REX_BLOCK`).
 
 ```sh
 notes() { rex do -b "$REX_BLOCK" "notes_$1" --json "${@:2}"; }

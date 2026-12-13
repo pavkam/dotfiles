@@ -97,6 +97,10 @@ end
 local listen_script = [=[
 export LC_ALL=C
 if command -v ss >/dev/null 2>&1; then
+  # Cheap pass first: when the listening ports match the last scan, skip the owner lookup.
+  ports=$(ss -H -ltn 2>/dev/null | awk '{print $4}' | sort | tr '\n' ' ')
+  if [ -n "$1" ] && [ "$ports" = "$1" ]; then echo @@same; exit 0; fi
+  echo "@@ports $ports"
   out=$(ss -H -ltnp 2>/dev/null); echo @@ss; printf '%s\n' "$out"
   # Thread names ("MainThread") hide the program: list each owner's command line too.
   pids=$(printf '%s\n' "$out" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | paste -sd, -)
@@ -163,6 +167,8 @@ local function parse_listeners(text)
 end
 local history_items, listening_items = {}, {}
 local listen_error, listen_scan
+-- The last scan's listening sockets; the scan skips the costly owner lookup while they match.
+local listen_ports
 local function with_fallback(items)
   if items then
     history_items = {}
@@ -304,6 +310,7 @@ function app:on_refresh(reason)
   update("list")
   if reason ~= "initial" and listen_scan then
     if self.cancel_read then self:cancel_read() end
+    listen_ports = nil -- F3 always re-reads owners
     listen_scan(self)
   end
 end
@@ -453,8 +460,8 @@ end
 
 local function scan_listeners(self)
   if self.pending_read or type(rex.exec) ~= "table" or not rex.exec.start then return false end
-  local argv = ui.host and ui.host.script(listen_place, listen_script, {}, { name = "rex-listening" })
-    or { "sh", "-c", listen_script, "rex-listening" }
+  local argv = ui.host and ui.host.script(listen_place, listen_script, { listen_ports or "" }, { name = "rex-listening" })
+    or { "sh", "-c", listen_script, "rex-listening", listen_ports or "" }
   if not argv then return false end
   self:read_async(argv, { timeout = 8 }, function(result, err)
     if not result or not result.ok then
@@ -472,8 +479,16 @@ local function scan_listeners(self)
       list:set_items(with_fallback())
       return changed
     end
+    local stdout = result.stdout or ""
+    if stdout:find("^@@same") then
+      local changed = listen_error ~= nil
+      listen_error = nil
+      if changed then listening_heading() list:set_items(with_fallback()) end
+      return changed
+    end
+    listen_ports = stdout:match("@@ports ([^\n]*)")
     listen_error = nil
-    listening_items = parse_listeners(result.stdout or "")
+    listening_items = parse_listeners(stdout)
     listening_heading()
     list:set_items(with_fallback())
     return true
@@ -487,7 +502,7 @@ local ticks = 0
 app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
   ticks = ticks + 1
   local changed = check_history(self)
-  if ticks % 5 == 1 then scan_listeners(self) end
+  if ticks % 10 == 1 then scan_listeners(self) end
   return changed
 end }
 function field:on_submit(text)
@@ -519,7 +534,7 @@ if ui.host and ui.host.follow and args.work_block then
   ui.host.follow(app, { block = args.work_block, on_change = function(self, where)
     listen_place = where
     place = (where.kind == "ssh" and where.ssh and not where.via) and where or nil
-    tunnels, listening_items = {}, {}
+    tunnels, listening_items, listen_ports = {}, {}, nil
     list:set_items(with_fallback())
     -- A read still running for the old machine must not refill Listening.
     if self.cancel_read then self:cancel_read() end

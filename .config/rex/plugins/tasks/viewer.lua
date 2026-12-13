@@ -1170,7 +1170,9 @@ local live_reads = true
 local function fetch(view, request, foreground, apply)
   if not foreground and view.pending_read then return false end
   if live_reads and not foreground and request.since and type(rex.exec) == "table" and rex.exec.start then
-    request.timeout = 12
+    -- A long wait costs one store process per 50 s on an unchanged board; any
+    -- change still returns at once.
+    request.timeout = 50
   end
   local argv, opts = command(request, true)
   local started = view:read_async(argv, opts, function(result, err)

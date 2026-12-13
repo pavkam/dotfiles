@@ -41,10 +41,10 @@ local function local_request(block, agent, request, pane)
     while (waiting and result.count==0) or (polling and result.revision==request.since
         and (op=="revision" or (result.watch_revision or 0)==(request.since_watch or 0))) do
       if os.time()>=deadline then result=read(); break end
-      -- Wait cheaply: block on the board directory (at most 2 s, so a change
-      -- just before the watch starts is still seen soon), else back off from
-      -- 0.15 s to 1 s while nothing changes.
-      if not system.wait_change(path,math.min(2,deadline-os.time())) then
+      -- Wait cheaply: block on the board directory (at most 5 s, so a change in
+      -- the moment before the watch starts is still seen soon), else back off
+      -- from 0.15 s to 1 s while nothing changes.
+      if not system.wait_change(path,math.min(5,deadline-os.time())) then
         system.sleep(pause)
         pause=math.min(1,pause*2)
       end

@@ -113,9 +113,43 @@ local function read_comment(text)
     fail("Unterminated comment front matter")
 end
 
-local function fingerprint(row, data)
-    return json.array({sha256.sum(data), row.kind, row.project or json.null, row.lane or json.null,
+local function fingerprint(row, data, digest)
+    return json.array({digest or sha256.sum(data), row.kind, row.project or json.null, row.lane or json.null,
         row.parent or json.null, row.title})
+end
+
+-- SHA-256 of many strings with one sha256sum (or shasum) process instead of the
+-- pure-Lua digest per item, which dominated every board read. Returns nil when
+-- neither tool exists, and callers fall back to sha256.sum.
+local hasher
+local function batch_digests(strings)
+    if #strings < 8 then return nil end
+    if hasher == nil then
+        hasher = (os.execute("command -v sha256sum >/dev/null 2>&1") == true and {"sha256sum"})
+            or (os.execute("command -v shasum >/dev/null 2>&1") == true and {"shasum", "-a", "256"}) or false
+    end
+    if not hasher then return nil end
+    local names, argv = {}, {}
+    for _, word in ipairs(hasher) do argv[#argv + 1] = word end
+    local ok, out = pcall(function()
+        for i, text in ipairs(strings) do
+            local name = os.tmpname()
+            names[i] = name
+            local file = assert(io.open(name, "wb"))
+            file:write(text)
+            file:close()
+            argv[#argv + 1] = name
+        end
+        return system.run(argv)
+    end)
+    for _, name in ipairs(names) do os.remove(name) end
+    if not ok or not out then return nil end
+    local digests, i = {}, 0
+    for hex in out:gmatch("(%x+)%s+[^\n]*\n") do
+        i = i + 1
+        digests[i] = hex
+    end
+    return i == #strings and digests or nil
 end
 
 local function same_fingerprint(a, b)
@@ -318,6 +352,7 @@ local function load(db, entries)
         end
     end
 
+    local pending_digests = {} -- {key, row, document}, hashed together after loading
     local function read_item(path, id, kind, parent)
         if db.items[id] then fail(("Duplicate item ID #%d at %s/%s"):format(id, db.path, path)) end
         local text = read_file(db, entries, path)
@@ -330,7 +365,7 @@ local function load(db, entries)
         row.lane = kind == "lane" and id or (parent and parent.lane)
         local original = document(row)
         db.items[id], disk.paths[id], disk.documents[id] = row, path, original
-        disk.fingerprints[tostring(id)] = fingerprint(row, original)
+        pending_digests[#pending_digests + 1] = {tostring(id), row, original}
         return row
     end
 
@@ -345,6 +380,12 @@ local function load(db, entries)
     for _, path in ipairs(comments) do
         local dir, name = path:match("^(.*)/comments/(%d+)%.md$")
         read_item(path, id_number(name), "comment", assert(parents[dir]))
+    end
+    local documents = {}
+    for i, pending in ipairs(pending_digests) do documents[i] = pending[3] end
+    local digests = batch_digests(documents)
+    for i, pending in ipairs(pending_digests) do
+        disk.fingerprints[pending[1]] = fingerprint(pending[2], pending[3], digests and digests[i])
     end
 
     db.revision = math.max(disk.last_event, db.state.event_floor or 0)

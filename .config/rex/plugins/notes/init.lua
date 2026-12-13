@@ -112,15 +112,19 @@ function notes.setup(opts)
     return ok and type(value) == "table" and value or nil
   end
   local function master_dest()
+    -- opts.master names the store host directly (false keeps it local).
+    if opts.master ~= nil then return opts.master or nil end
     local env = os.getenv("REX_TASKS_MASTER")
     if env and env ~= "" then return env end
     local home = os.getenv("HOME") or ""
-    local state = (os.getenv("XDG_STATE_HOME") or (home .. "/.local/state")) .. "/rex/tasks"
+    local state = opts.tasks_state or ((os.getenv("XDG_STATE_HOME") or (home .. "/.local/state")) .. "/rex/tasks")
     if read_json(state .. "/master.json") then return nil end -- this host is the master
-    local config = read_json((os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")) .. "/rex/task-boards.json")
+    local config = read_json(opts.tasks_config or ((os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")) .. "/rex/task-boards.json"))
     if config and config.master then return config.master end
+    -- Discovery caches { checked, master = { dest, label, via }, none, hosts }.
     local route = read_json(state .. "/route.json")
-    return route and type(route.dest) == "string" and route.dest or nil
+    local found = route and not route.none and type(route.master) == "table" and route.master.dest
+    return type(found) == "string" and found ~= "" and found or nil
   end
   -- argv prefix for store.py; append the operation. remote names the master.
   local function store_place()
@@ -281,7 +285,11 @@ function notes.setup(opts)
   local agent
   local function call(method)
     return function(_, args)
-      agent = agent or assert(loadfile(here .. "/agent.lua"))().new(store_exec, rex.json.decode)
+      if not agent then
+        local loaded = loadfile(here .. "/agent.lua")
+          or loadfile(((opts.store or ""):match("^(.*)/") or ".") .. "/agent.lua")
+        agent = assert(loaded, "Notes needs agent.lua beside init.lua")().new(store_exec, rex.json.decode)
+      end
       local result, err = agent[method](args or {})
       if not result then error(err or "Notes request failed", 0) end
       return result

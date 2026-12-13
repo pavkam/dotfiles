@@ -48,6 +48,18 @@ check(jobs[6].argv[1] == "via", "Fall back to mtimes when inotify fails")
 w:stop()
 check(jobs[6].killed, "Stop kills the job")
 
+-- A hold keeps a busy folder from respawning the watcher after every event.
+local h, hjobs = fake(true)
+h:set(nil, { "/busy" }, 0)
+h:hold(10)
+hjobs[1]:finish({ ok = true, stdout = "/busy\n" })
+h:poll(1)
+check(#hjobs == 1, "No restart during the hold")
+h:poll(5)
+check(#hjobs == 1, "Still held")
+h:poll(11)
+check(#hjobs == 2 and hjobs[2].alive, "Restart once the hold ends")
+
 -- SSH or no inotify: compare mtimes on the location's host every interval.
 local s, sjobs, commands = fake(false)
 s:set("box", { "/w", "/w/a" }, 0)

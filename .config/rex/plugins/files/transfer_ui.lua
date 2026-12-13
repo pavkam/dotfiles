@@ -51,23 +51,46 @@ function M.new(ui, fs, icons)
     return fs.format(loc)
   end
 
-  function transfer.pick(app, title, targets, on_pick, on_new)
+  -- here = { window_id, session_id } of the pane asking. Nearer panes first.
+  local function where(pane, here)
+    if here and pane.window_id and pane.window_id == here.window_id then return "This tab", 1 end
+    if here and pane.session_id and pane.session_id == here.session_id then return "This session", 2 end
+    return pane.session_name or "Other session", 3
+  end
+
+  function transfer.pick(app, title, targets, on_pick, on_new, here)
     local ids = pane_ids(targets)
     picked_ids[app] = nil
     if #targets == 0 then return on_new() end
+    local ordered = {}
+    for i, pane in ipairs(targets) do ordered[i] = pane end
+    table.sort(ordered, function(a, b)
+      local _, ra = where(a, here)
+      local _, rb = where(b, here)
+      if ra ~= rb then return ra < rb end
+      return (a.loc.path or "") < (b.loc.path or "")
+    end)
+    targets = ordered
     local columns = {
       { title = "Directory", min = 6, tail = true, style = "title", value = function(pane) return path_text(pane.loc) end },
       { title = "Host", min = 5, fit = 22, value = function(pane)
         return (icons ~= false and host_icon(pane.loc) .. " " or "") .. host_name(pane.loc)
       end, style = function(pane) return host_style(pane.loc) end },
       { title = "Block", min = 9, fit = 37, style = "info", value = function(pane) return ids[pane.id] end },
-      { title = "Pane", min = 4, fit = 24, value = pane_name },
+      { title = "Where", min = 4, fit = 30, value = function(pane)
+        -- A custom pane name leads; the default one only repeats the folder.
+        local name, directory = pane_name(pane), ui.display(pane.loc.path:match("[^/]+$") or "/")
+        local place = where(pane, here)
+        if name ~= "" and name ~= directory then return name .. " · " .. place end
+        return place
+      end,
+        style = function(pane) return select(2, where(pane, here)) == 1 and "success" or "muted" end },
     }
     local panes = ui.table{
       items = targets, columns = columns, center_empty = true, open_on_click = true,
       search_text = function(pane)
         return table.concat({ pane.id, ids[pane.id], pane.label, host_name(pane.loc),
-          pane.loc.path, fs.format(pane.loc) }, " ")
+          pane.loc.path, fs.format(pane.loc), (where(pane, here)) }, " ")
       end,
       on_open = function(_, pane)
         picked_ids[app] = { [pane.id] = ids[pane.id] }
@@ -95,7 +118,7 @@ function M.new(ui, fs, icons)
         end
       end,
       on_layout = function(page, w, h)
-        columns[2].fit, columns[4].fit = math.min(22, math.floor(w / 4)), math.min(24, math.floor(w / 5))
+        columns[2].fit, columns[4].fit = math.min(22, math.floor(w / 4)), math.min(30, math.floor(w / 4))
         heading.hidden, page.body[2].hidden = h < 4, h < 6
       end,
       hints = { { "↵", "Choose", "success", action = "open" }, { "Tab", "Switch", "accent" },
