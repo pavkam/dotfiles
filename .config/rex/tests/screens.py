@@ -8,8 +8,17 @@ with headless Chromium.
   screens.py activity --sizes 60x20,120x36,200x56 --out .tmp/screens
   screens.py tasks --keys tab,tab --frames 6 --interval 250
   screens.py files --host ssh://devbox --cwd /srv
+  screens.py files --ssh rigbox --remote-cwd /tmp --sizes 90x28
+
+--ssh ALIAS starts the user-space sshd rig (ssh_rig.py), types
+`ssh -F <rig>/ssh_config -t ALIAS` into the source shell, waits until the
+pane's foreground process is ssh and the remote shell has reported its
+directory, then opens the plugin. The rig stops afterwards unless another run
+still uses it. Aliases: rigbox, rigplain, rigjump (see ssh_rig.py).
 """
-import argparse, html, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, html, json, os, shlex, shutil, subprocess, sys, tempfile, time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 ACTIONS = {
     "activity": "open_activity", "files": "open_files", "tree": "open_files_tree",
@@ -35,6 +44,28 @@ def capture_html(session, block, server):
     raw = rex("block", "call", "-s", session, "-b", block, "format",
               json.dumps({"format": "html", "extra_palette": True}), server=server)
     return json.loads(raw)["content"]
+
+
+def enter_ssh(session, shell, alias, remote_cwd, config, server):
+    """Run plain ssh in the source shell and wait for the remote shell."""
+    remote = (f"cd {shlex.quote(remote_cwd)} && " if remote_cwd else "") + 'exec "$SHELL" -l'
+    command = f"ssh -F {shlex.quote(config)} -t {alias} {shlex.quote(remote)}"
+    rex("send", "-s", session, "-b", shell, command, server=server)
+    time.sleep(0.3)
+    rex("send-key", "-s", session, "-b", shell, "enter", server=server)
+    foreground = False
+    for _ in range(80):
+        call = lambda m: json.loads(rex("block", "call", "-s", session, "-b", shell, m,
+                                        server=server, check=False) or "{}")
+        if not foreground:
+            foreground = (call("process").get("foreground") or {}).get("name") == "ssh"
+        elif "ssh" in ((call("pwd").get("owner") or {}).get("name"),
+                       (call("title").get("owner") or {}).get("name")):
+            return  # the remote shell reported its directory (OSC 7) or title
+        time.sleep(0.25)
+    if not foreground:
+        raise SystemExit(f"ssh {alias} did not start in the source shell")
+    print("warning: the remote shell reported neither OSC 7 nor a title", file=sys.stderr)
 
 
 def render(fragment, cols, rows, png, chromium):
@@ -67,6 +98,8 @@ def main():
     p.add_argument("--interval", type=int, default=200, help="ms between frames")
     p.add_argument("--cwd", default=os.getcwd(), help="working directory of the source shell")
     p.add_argument("--host", default=None, help="Rex server (label or ssh:// address) to run on")
+    p.add_argument("--ssh", default=None, metavar="ALIAS", help="enter ssh_rig.py host ALIAS (rigbox) in the source shell first")
+    p.add_argument("--remote-cwd", default=None, help="directory of the remote shell with --ssh")
     p.add_argument("--out", default=".tmp/screens", help="output directory")
     p.add_argument("--name", default=None, help="file name prefix")
     p.add_argument("--keep", action="store_true", help="leave the session open")
@@ -78,12 +111,23 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     action = ACTIONS.get(a.plugin, a.plugin)
     name = a.name or a.plugin
-    created = json.loads(rex("new", f"screens-{name}", "-c", a.cwd, "--json", server=a.host))
-    session = created["session_id"]
-    shell = created["initial_windows"][0]["block_ids"][0]
+    rig = None
+    if a.ssh:
+        if a.host:
+            raise SystemExit("--ssh uses the local rig; drop --host")
+        import ssh_rig
+        rig = ssh_rig
+        config = rig.acquire()
+    session = None
     outputs = []
     try:
+        created = json.loads(rex("new", f"screens-{name}", "-c", a.cwd, "--env", "START_MENU_DONE=1",
+                                 "--json", server=a.host))
+        session = created["session_id"]
+        shell = created["initial_windows"][0]["block_ids"][0]
         time.sleep(0.8)
+        if rig:
+            enter_ssh(session, shell, a.ssh, a.remote_cwd, config, a.host)
         before = blocks(session, a.host)
         rex("do", "-s", session, "-b", shell, action, server=a.host, timeout=60)
         target = None
@@ -126,8 +170,10 @@ def main():
             with open(os.path.join(a.out, f"{name}-{cols}x{rows}.txt"), "w") as f:
                 f.write(text)
     finally:
-        if not a.keep:
+        if session and not a.keep:
             rex("kill", session, server=a.host, check=False)
+        if rig and not a.keep:
+            rig.release()
     print("\n".join(os.path.abspath(o) for o in outputs))
 
 
