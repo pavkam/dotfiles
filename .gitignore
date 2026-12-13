@@ -39,6 +39,9 @@
 !/.config/rex/plugins/ports/
 !/.config/rex/plugins/ports/init.lua
 !/.config/rex/plugins/ports/viewer.lua
+!/.config/rex/plugins/activity/
+!/.config/rex/plugins/activity/init.lua
+!/.config/rex/plugins/activity/viewer.lua
 !/.config/rex/plugins/notes/
 !/.config/rex/plugins/notes/init.lua
 !/.config/rex/plugins/notes/store.py

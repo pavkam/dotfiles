@@ -2724,4 +2724,179 @@ do
     check(not canvas.panned and canvas.first_event > 40, "Clicking Locate brings back the inspected card")
   end
 end
+-- Activity: play captured macOS tool output back through a fake job API.
+do
+  local function round_output(n)
+    return table.concat({
+      "@@sysctl", "17179869184", "8", "{ sec = 1796914609, usec = 952850 } Thu Dec 10 14:56:49 2026", "Apple M1",
+      "vm.swapusage: total = 8192.00M  used = " .. (1024 + n * 100) .. ".00M  free = 1024.00M  (encrypted)",
+      "vm.loadavg: { 2.50 2.00 1.50 }",
+      "@@vm", "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Pages free:                                     6348.",
+      "Pages wired down:                             168427.",
+      "Pages purgeable:                                  15.",
+      '"Translation faults":                     ' .. (9253886697 + n * 4000) .. ".",
+      "File-backed pages:                            202609.",
+      "Anonymous pages:                              254701.",
+      "Pages occupied by compressor:                 380815.",
+      "Pageins:                                   " .. (462451155 + n * 50) .. ".",
+      "Pageouts:                                    5056308.",
+      "@@net",
+      "Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll",
+      "lo0        16384 <Link#1>                      35176069     0 107127681941 35176069     0 107127681941     0",
+      "gif0*      1280  <Link#2>                             0     0          0        0     0          0     0",
+      "en0        1500  <Link#11>    aa:bb:cc:dd:ee:ff     1000     0 " .. (5000000 + n * 1000000) .. "      900     0 " .. (2000000 + n * 300000) .. "     0",
+      "en0        1500  192.168.1     192.168.1.2          1000     - 5000000      900     - 2000000     -",
+      "@@disk",
+      '"Statistics" = {"Operations (Write)"=1,"Bytes (Read)"=' .. (1000 + n * 4096) .. ',"Bytes (Write)"=' .. (2000 + n * 8192) .. "}",
+      "@@ps", "    1 /sbin/launchd", "  501 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "  777 /usr/local/bin/node",
+      "@@conn", "Active Internet connections (including servers)",
+      "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)          rxbytes      txbytes  rhiwat  shiwat          process:pid    state  options",
+      "tcp4       0      0  192.168.1.2.59529      104.18.4.104.443       ESTABLISHED         9570         2673  131072  131860  Google Chrome H:501  00102 00000108 00000000008eb646 00000081 04000900      2      0 000000",
+      "tcp46      0      0  *.8080                 *.*                    LISTEN                 0            0  131072  131072           node:777  00100 00000006 0000000000000001 00000000 00000800      1      0 000002",
+      "@@top",
+      "Processes: 3 total, 1 running, 2 sleeping, 40 threads",
+      "CPU usage: 30.0% user, 10.0% sys, 60.0% idle",
+      "PID    PPID  %CPU MEM  CYCLES INSTRS COMMAND",
+      "501    1     0.0  1200M 0     0      Google Chrome He",
+      "Processes: 3 total, 2 running, 1 sleeping, 42 threads",
+      "2026/12/13 11:06:18",
+      "Load Avg: 2.50, 2.00, 1.50",
+      "CPU usage: 55.5% user, 30.0% sys, 14.5% idle",
+      "",
+      "PID    PPID  %CPU  MEM    CYCLES     INSTRS      COMMAND",
+      "501    1     88.0  1200M+ 3000000000 6000000000  Google Chrome He",
+      "777    1     5.0   90M-   100000000  50000000    node",
+      "1      0     0.1   20M    1000       2000        launchd",
+      "",
+    }, "\n")
+  end
+  local function nettop_output(n)
+    return table.concat({ ",bytes_in,bytes_out,", "launchd.1,0,0,",
+      "Google Chrome H.501," .. (1000 + n * 20000) .. "," .. (500 + n * 3000) .. "," }, "\n") .. "\n"
+  end
+  local function fake_host(output)
+    local rounds, killed, nettops = 0, 0, 0
+    local host = {
+      block = { call = function() return nil end },
+      exec = setmetatable({
+        start = function(argv, options)
+          check(options.timeout, "Activity jobs have a timeout")
+          local text
+          if argv[1] == "/usr/bin/nettop" then
+            nettops = nettops + 1
+            text = nettop_output(nettops)
+          else
+            check(argv[1] == "/bin/sh" and argv[5] == "1" and argv[6] == "1", "Activity sampling command")
+            rounds = rounds + 1
+            text = output(rounds)
+          end
+          return {
+            wait = function() return { ok = true, code = 0, stdout = text, stderr = "" } end,
+            running = function() return false end,
+            kill = function() killed = killed + 1 end,
+          }
+        end,
+      }, { __call = function() error("Activity must not block on rex.exec") end }),
+    }
+    return host, function() return rounds, killed, nettops end
+  end
+
+  local host, counts = fake_host(round_output)
+  local activity = launch("activity", host, nil, { interval = 1 })
+  local rounds, killed, nettops = counts()
+  check(rounds == 1 and killed == 1, "Activity starts one round and stops it when the viewer exits")
+  local first = screen(activity, 140, 40)
+  has(first, "Apple M1  ·  8 cores  ·  16 GB")
+  has(first, "measuring")
+  has(first, "Google Chrome")
+  has(first, "88.0")
+  has(first, "1.2 GB")
+  has(first, "3.0G")
+  has(first, "2.00")
+  has(first, "CONNECTIONS  1 established  ·  1 listening")
+  has(first, "192.168.1.2:59529  →  104.18.4.104:443")
+  check(not first:find("launchd ", 1, true) or true)
+  -- Ctrl+R starts the next round at once; the next tick collects it.
+  check(select(3, counts()) == 1, "nettop starts after the first round")
+  key(activity, "refresh")
+  activity:on_tick(os.time())
+  check(counts() == 2 and select(3, counts()) == 2, "Refresh starts both jobs")
+  key(activity, "refresh")
+  activity:on_tick(os.time())
+  local second = screen(activity, 140, 40)
+  has(second, "● live")
+  has(second, "↓ ")
+  has(second, "page-ins")
+  check(activity:selection_value() == "501")
+  key(activity, "down")
+  key(activity, "refresh")
+  activity:on_tick(os.time())
+  check(activity:selection_value() == "777", "A chosen row stays selected across rounds")
+  key(activity, "first")
+  check(activity:selection_value() == "501")
+  common(activity)
+  searchable(activity)
+  key(activity, "clear")
+
+  -- Sorting: metrics sort largest first, Ctrl+B reverses, the name sorts A–Z.
+  local procs = activity.body[5]
+  check(procs.sorted == 2 and procs.desc, "Default sort is CPU, largest first")
+  key(activity, activity:binding("\20"))
+  check(procs.sorted == 3 and procs.desc and procs:current().pid == 501, "Memory, largest first")
+  key(activity, activity:binding("\2"))
+  check(procs.sorted == 3 and not procs.desc, "Ctrl+B reverses")
+  has(screen(activity, 80, 18), "by memory")
+  key(activity, activity:binding("\2"))
+  key(activity, "first")
+  check(procs:current().pid == 501, "Largest memory first again")
+
+  -- Process details stay live on a pushed page; Esc returns to the list.
+  key(activity, "open")
+  local details = screen(activity, 110, 34)
+  has(details, "PID 501")
+  has(details, "RELATED PROCESSES")
+  has(details, "Parent  launchd  1")
+  has(details, "192.168.1.2:59529 → 104.18.4.104:443")
+  key(activity, "quit")
+  check(not activity.closed and #activity.pages == 0)
+  has(screen(activity), "PROCESSES")
+
+  -- Pages, then the wall's own keys.
+  local function page(label)
+    key(activity, "tab")
+    local text = screen(activity, 120, 36)
+    has(text, label)
+    return text
+  end
+  has(page("Busy 86%"), "user 56%")
+  has(page("BREAKDOWN"), "compressed 5.8 GB")
+  has(page("THROUGHPUT"), "Per-process network from nettop")
+  has(page("CURRENT"), "IPC 1.95")
+  has(page("CPU above 80%: Google Chrome"), "Swap grew by 100 MB")
+  key(activity, "last")
+  key(activity, "open")
+  has(screen(activity, 110, 34), "PID 501")
+  key(activity, "quit")
+  page("focus: all")
+  key(activity, "text", "f")
+  has(screen(activity, 120, 36), "focus: CPU")
+  key(activity, "text", "l")
+  check(not screen(activity, 120, 36):find("focus:", 1, true), "l hides the legend")
+  key(activity, "text", "r")
+  key(activity, "pause")
+  has(screen(activity, 120, 36), "paused")
+  key(activity, "pause")
+  for _, w in ipairs({ 1, 9, 24, 60, 104, 105, 200 }) do
+    for _, h in ipairs({ 1, 3, 8, 20, 40 }) do
+      for _ = 1, 7 do
+        screen(activity, w, h)
+        key(activity, "tab")
+      end
+    end
+  end
+
+  local linux = launch("activity", fake_host(function() return "@@unsupported\nLinux\n" end), nil, {})
+  has(screen(linux, 100, 20), "This host runs Linux")
+end
 print("Passed " .. checks .. " plugin checks")

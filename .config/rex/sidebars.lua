@@ -42,6 +42,14 @@ if pasteboard then
   }
 end
 
+local activity = root .. "/plugins/activity"
+dofile(activity .. "/init.lua").setup{
+  ui = ui,
+  sidebar = sidebar,
+  viewer = activity .. "/viewer.lua",
+  key = "ctrl+space>a",
+}
+
 local browser = root .. "/plugins/browser"
 dofile(browser .. "/init.lua").setup{
   ui = ui,

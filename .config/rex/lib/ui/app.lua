@@ -125,6 +125,8 @@ local function layout(node, boxes, x, y, w, h)
   end
 end
 
+ui.layout = layout
+
 local reader = {}
 local app = ui.widget({}, reader)
 local function draw_body(self, frame, w, h, top, header_width)

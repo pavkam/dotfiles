@@ -131,7 +131,7 @@ end,
 - Set `counter = true` when the root widget provides `:counter()`. A wrapped text view counts visible-width lines and updates its position after a resize. For a composite screen, supply a counter function.
 - Set `wheel_select = true` on a list or table to move the selection as the wheel scrolls. By default the wheel only scrolls the viewport.
 - A table column accepts `min_columns` to hide it and all following columns below a total table width. A formatter receives `(value, item, cell_width, selected)` and may return text or an array of styled spans. A style function receives `(item, value, selected)`. Set `row_bold(item, selected)` on the table to emphasize an entire row while preserving each cell’s colors.
-- [Processes](../../plugins/processes/viewer.lua) uses multiline records and a shared CPU chart to keep a process and its details together. [Ports](../../plugins/ports/viewer.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui.relaunch` to open a multiline editor below the list. The editor reads the note by ID and the list refreshes independently.
+- [Processes](../../plugins/processes/viewer.lua) uses multiline records and a shared CPU chart to keep a process and its details together. [Ports](../../plugins/ports/viewer.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui.relaunch` to open a multiline editor below the list. The editor reads the note by ID and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `rex.exec.start` so slow commands never block input.
 
 ## Choose a control
 
@@ -163,6 +163,13 @@ end,
 | `ui.tree` | Nested records with stable IDs, expandable groups and a filter that searches hidden leaves |
 | `ui.table` | List navigation with responsive columns, aligned values, per-cell styles and stable sorting |
 | `ui.file_view` | Expandable file browser with lazy loading, directory navigation, fuzzy filtering and an optional right-aligned `badge(entry)` returning a styled span |
+| `ui.card` | Rounded panel with `title` and optional `right` spans in its top border and any widget tree as `body`. Set `on_press(card)` to make the whole card a button for clicks and Enter; a focused card highlights its border |
+| `ui.plot` | Braille time series, newest sample at the right edge, two samples per cell. `series` is a list or function returning `{values=, style=, fill=}`. Filled series shade below the line in a dim version of their style. All series share `ceiling` or the visible peak, never below `min_ceiling`. NaN leaves a gap |
+| `ui.chip_grid` | Grid of filled chips from `chips`, a list or function returning `{label=, fill=, ink=}`. `columns` is a number or `function(width, count)`; set `chip_width` instead for fixed-size chips that fill rows from the left. Optional `on_press` |
+| `ui.chip(label, fill, width, ink)` | Spans for one chip: half-block caps around a centered label on a filled background. `fill` is a palette name, index or `#RRGGBB`, since theme roles cannot become backgrounds. `ui.chip_ink(fill)` picks black or bright white ink |
+| `ui.legend(items, style)` | Spans for `{label, fill}` pairs, each drawn as a colored square and its label |
+| `ui.proportion(amounts, count)` | Splits `count` cells between amounts and returns each cell's part index, for strips and chip grids |
+| `ui.compose(node, w, h)` | Lays out a widget tree in a rectangle and returns its rows, as cards do for their bodies |
 
 The [Browser picker](../../plugins/browser/viewer.lua) lists Pinned and Recent in the order given by
 `groups`. Items keep their input order within each group. Arrow keys and the mouse wheel move one

@@ -1353,6 +1353,7 @@ if rex then
     "plugins/tasks/viewer.lua",
     "plugins/processes/viewer.lua",
     "plugins/ports/viewer.lua",
+    "plugins/activity/viewer.lua",
     "lib/ui/demo.lua",
   }) do
     local options = { name = "sample", work_block = "work" }
@@ -1598,6 +1599,60 @@ do
   app:handle("quit")
   eq(jobs[4].killed, true)
   eq(#app.pages, 0)
+end
+
+-- Charts: chips, chip grids, braille plots and cards.
+do
+  eq(ui.chip_ink("green"), "black")
+  eq(ui.chip_ink("red"), "bright_white")
+  eq(ui.chip_ink("bright_black"), "bright_white")
+  local pill = ui.chip("42", "green", 5)
+  eq(ui.measure(pill), 5)
+  eq(plain(ui.line(5, pill)), "▐42 ▌")
+  eq(plain(ui.line(1, ui.chip("x", "red", 1))), "█")
+  eq(#ui.chip("x", "red", 0), 0)
+  eq(plain(ui.line(6, ui.chip("toolong", "red", 6))), "▐too…▌")
+  local cells = ui.proportion({ 1, 1, 2 }, 4)
+  eq(table.concat(cells, ","), "1,2,3,3")
+  eq(table.concat(ui.proportion({ 0, 0 }, 2), ","), "2,2")
+  eq(plain(ui.line(20, ui.legend({ { "app", "red" }, { "free", "bright_black" } }))), "■ app  ■ free       ")
+
+  local grid = ui.chip_grid{ chips = { { label = "1", fill = "red" }, { label = "2", fill = "green" }, { label = "3", fill = "cyan" } }, columns = 2 }
+  for _, size in ipairs({ { 1, 1 }, { 3, 2 }, { 9, 2 }, { 20, 5 } }) do fits(grid, size[1], size[2]) end
+  local rows = grid:draw(9, 4)
+  eq(plain(rows[1]), "         ")
+  eq(plain(rows[2]), "▐1 ▌ ▐2 ▌")
+  eq(plain(rows[3]), "▐3 ▌     ")
+  local fixed = ui.chip_grid{ chip_width = 4, center = false, chips = { { label = "9", fill = "red" } } }
+  eq(plain(fixed:draw(14, 1)[1]), "▐9 ▌          ")
+  eq(#ui.chip_grid{ chips = {} }:draw(5, 3), 3)
+
+  local chart = ui.plot{ series = { { values = { 0, 1, 2, 3 }, style = "red", fill = true } }, ceiling = 3 }
+  for _, size in ipairs({ { 1, 1 }, { 2, 1 }, { 8, 3 }, { 30, 10 } }) do fits(chart, size[1], size[2]) end
+  local drawn = chart:draw(2, 1)
+  eq(plain(drawn[1]), "⣠⣾")
+  eq(plain(ui.plot{ series = { { values = {} } } }:draw(3, 1)[1]), "   ")
+  eq(plain(ui.plot{ series = { { values = { 0 / 0, 1 } } } }:draw(1, 1)[1]), "⠈")
+  -- Newest samples sit at the right edge and older ones scroll off the left.
+  eq(plain(ui.plot{ series = { { values = { 9, 9, 9, 0, 0 } } }, ceiling = 9 }:draw(1, 1)[1]), "⣀")
+  assert(chart:draw(2, 3)[3]:find("\27%[2;31m"), "Filled areas use a dim version of the series style")
+
+  local pressed = 0
+  local card = ui.card{ title = "CPU  42%", right = { { "live", "muted" } }, on_press = function() pressed = pressed + 1 end,
+    body = ui.column{ chart, ui.label{ text = "load 1.0", height = 1 } } }
+  for _, w in ipairs({ 1, 3, 5, 6, 8, 12, 20, 40 }) do
+    for _, h in ipairs({ 1, 2, 3, 5, 9 }) do fits(card, w, h) end
+  end
+  local box = card:draw(24, 5, false)
+  eq(plain(box[1]), "╭─ CPU  42% ──── live ─╮")
+  eq(plain(box[4]), "│ load 1.0             │")
+  eq(plain(box[5]), "╰──────────────────────╯")
+  eq(plain(card:draw(14, 3, false)[1]), "╭─ CPU  42% ─╮")
+  assert(card:draw(24, 5, true)[1]:find(ui.theme.focus, 1, true), "A focused card highlights its border")
+  assert(card.focusable and card:handle("click") and card:handle("open"))
+  eq(pressed, 2)
+  assert(not ui.card{ title = "x", body = ui.label{ text = "" } }.focusable, "Cards without an action stay out of focus order")
+  eq(#ui.compose(ui.column{ ui.label{ text = "a" } }, 0, 2), 2)
 end
 
 print("Passed " .. checks .. " UI checks")
