@@ -1,5 +1,5 @@
 ---
-name: rex-tasks
+name: projects
 description: Plan multi-step builds in Rex as projects, lanes and tasks. Use when starting or continuing tracked work in Rex, claiming work for an agent, coordinating agents on multiple Rex servers, recording a handoff, or inspecting dependencies and progress.
 ---
 

@@ -59,7 +59,7 @@ git -C ~/.dotfiles pull --ff-only &&
   rex config reload
 ```
 
-If an agent can't see the shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. It links skills such as [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and retires this checkout's old `low-disk-space` links without reinstalling packages. Restart the agent session if it still lists the old name.
+If an agent can't see the shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. It links skills such as [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and retires this checkout's old `low-disk-space` and `rex-tasks` links without reinstalling packages. Restart the agent session if it still lists the old name.
 
 ## Rex sidebars
 
@@ -231,7 +231,7 @@ Press **Ctrl+Space** then **T** to open the directory’s projects, lanes and ta
 
 Agents on different machines can share a board too. Name the [Rex hosts and the work](.config/rex/plugins/tasks/README.md#work-across-rex-servers), and your agent uses `task_project` to connect them, set up the project and return a lane and handoff for each remote agent. Registered Codex agents can also message each other directly, without disturbing whatever you're typing in that pane.
 
-Read more in the [agent workflow](.agents/skills/rex-tasks/SKILL.md) and the [board's guide and API](.config/rex/plugins/tasks/README.md).
+Read more in the [projects skill](.agents/skills/projects/SKILL.md) and the [board's guide and API](.config/rex/plugins/tasks/README.md).
 
 ## Browser
 

@@ -335,14 +335,19 @@ function configure_agent_skills() {
     done
   done
 
-  # Retire only the old link created by this checkout, after its replacement exists.
-  for dir in "${skill_dirs[@]}"; do
-    old_link="$HOME/$dir/skills/low-disk-space"
-    if [[ -L $old_link && ! -e $old_link &&
-          $(readlink "$old_link") == "$DOTFILES_DIR/.agents/skills/low-disk-space" &&
-          "$HOME/$dir/skills/computer-hygiene" -ef "$DOTFILES_DIR/.agents/skills/computer-hygiene" ]]; then
-      run unlink "$old_link" || err "Failed to retire '$old_link'."
-    fi
+  # Retire only renamed skills' old links created by this checkout, after their replacements exist.
+  local renamed old new
+  local renamed_skills=(low-disk-space:computer-hygiene rex-tasks:projects)
+  for renamed in "${renamed_skills[@]}"; do
+    old=${renamed%%:*} new=${renamed#*:}
+    for dir in "${skill_dirs[@]}"; do
+      old_link="$HOME/$dir/skills/$old"
+      if [[ -L $old_link && ! -e $old_link &&
+            $(readlink "$old_link") == "$DOTFILES_DIR/.agents/skills/$old" &&
+            "$HOME/$dir/skills/$new" -ef "$DOTFILES_DIR/.agents/skills/$new" ]]; then
+        run unlink "$old_link" || err "Failed to retire '$old_link'."
+      fi
+    done
   done
 
   # Upstream manages the terminal-browser skill but omits OpenCode.
