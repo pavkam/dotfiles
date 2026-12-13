@@ -98,16 +98,20 @@ function ui.tabs(opts)
     local w = available - inset - reserved
     local names, positions, total, padding = {}, {}, 0, 2
     self.hits = {}
-    for mode = 1, 5 do
+    -- Modes: icon and label, label, icon and short label, a tighter icon and
+    -- short label, short label, then the active label with icons for the rest.
+    for mode = 1, 6 do
       total = 0
       for i, item in ipairs(self.items) do
         local meta = type(item) == "table" and item or {}
         local icon = self.icons ~= false and meta.icon
         local label, at = ui.caption(ui.item_label(item), mode > 2 and meta.short)
-        if mode == 5 and i ~= self.index then
+        if mode == 6 and i ~= self.index then
           label, at = collapsed_tab(label, at, icon)
         elseif icon and (mode == 1 or mode == 3) then
           label, at = icon .. "  " .. label, at and at + #icon + 2
+        elseif icon and mode == 4 then
+          label, at = icon .. " " .. label, at and at + #icon + 1
         end
         names[i], positions[i] = label, at
         total = total + ui.width(label)

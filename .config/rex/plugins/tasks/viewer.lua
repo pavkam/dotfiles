@@ -1329,7 +1329,7 @@ local function configure_tabs(keep_list)
   end
   if kind then add("details", "&Details", "Det", "≡") end
   if not kind then
-    add("tree", "&Progress", nil, "⑂")
+    add("tree", "&Progress", "Prog", "⑂")
   elseif kind ~= "comment" then
     local name = ({ project = "&Lanes", lane = "Tas&ks", task = "&Comments" })[kind]
     add("work", name, nil, "▦")
@@ -1577,6 +1577,11 @@ local function comment(target)
   app:push(form)
 end
 
+-- Enter on a Progress row moves into its preview when that shows the record.
+local function focuses_details(page)
+  return tree_active() and page.focus == list and not preview.hidden and list:current() ~= nil
+end
+
 local keys = {
   F4 = "comment", F7 = "toggle_finished", F9 = "preview",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
@@ -1586,22 +1591,32 @@ local keys = {
   ["[57349u"] = "delete",
 }
 local shortcuts = {
-  title = "Agent Tasks", { "Enter", "Open the selected record below", alias = "Double-click" },
-  { "Tab / Shift+Tab", "Switch tabs" }, { "Drag / Shift+arrows", "Select text in Details" }, { "↑ ↓", "Select an item and preview its activity" },
-  { "F9", "Move between Progress or Timeline and its selectable text preview" },
-  { "F7", "Show or hide finished work in Progress, Lanes and Tasks" },
+  title = "Agent Tasks",
+  { section = "Navigate" },
+  { "Tab / Shift+Tab", "Switch tabs" },
+  { "↑ ↓", "Select an item and preview its activity" },
+  { "Enter", "Open the selected record in a pane below; in Progress, focus its details first" },
+  { "Double-click", "Open the record in a pane below" },
+  { "F9", "Move between the list and its selectable preview" },
+  { "F3", "Refresh immediately" },
+  { "Esc", "Close the pane" },
+  { section = "Progress" },
   { "← →", "Fold or expand a branch, or move to its parent or first child" },
+  { "F7", "Show or hide finished work in Progress, Lanes and Tasks" },
+  { section = "Records" },
   { "F4", "Comment on this project, lane or task", alias = "Ctrl+O" },
   { "Ctrl+W", "Watch or unwatch the selected tree item or the open record" },
-  { "Ctrl+K", "Mark this and earlier notifications as read for the opening pane" },
-  { "Drag / Shift+arrows", "Pan Timeline across time and agents" },
-  { "Wheel / Ctrl+L", "Pan through time / locate the selected Timeline event" },
-  { "← → / ↑ ↓", "In Timeline, move through events or between agents" },
-  { "Ctrl+G", "Follow the selected Timeline agent, or show everyone" },
-  { "Ctrl+Enter", "Open the work item from Timeline or Notifications, or the changed record from History" },
+  { "Drag / Shift+arrows", "Select text in Details and previews" },
   { "Ctrl+T / Ctrl+B", "Sort loaded rows by the next column or reverse the order (notifications stay oldest first)" },
-  { "Delete", "Delete the selected or open project" }, { "F3", "Refresh immediately" },
-  { "Esc", "Close the pane" },
+  { "Delete", "Delete the selected or open project", style = "danger" },
+  { section = "Timeline" },
+  { "Drag / Shift+arrows", "Pan across time and agents" },
+  { "Wheel / Ctrl+L", "Pan through time / locate the selected event" },
+  { "← → / ↑ ↓", "Move through events or between agents" },
+  { "Ctrl+G", "Follow the selected agent, or show everyone" },
+  { "Ctrl+Enter", "Open the work item from Timeline or Notifications, or the changed record from History" },
+  { section = "Notifications" },
+  { "Ctrl+K", "Mark this and earlier notifications as read for the opening pane" },
 }
 local board_body = ui.column{ tabs, records, preview_rule, preview }
 local inbox_heading = ui.status{}
@@ -1673,7 +1688,9 @@ function app:before_frame()
   self.message = failure
   self.hints = { ui.keys_hint, ui.views_hint, ui.refresh_hint }
   if reading then self.hints[#self.hints + 1] = ui.select_hint end
-  if not reading and list:current() then self.hints[#self.hints + 1] = { "↵", "Open", "success" } end
+  if not reading and list:current() then
+    self.hints[#self.hints + 1] = { "↵", focuses_details(self) and "Focus details" or "Open", "success" }
+  end
   local target = tree_active() and list:current() or (state.id and item)
   if target and target.kind ~= "comment" then
     self.hints[#self.hints + 1] = { "F4", "Comment", "info" }
@@ -1696,6 +1713,9 @@ function app:before_frame()
   if (tree_active() or list == timeline) and not preview.hidden then
     self.hints[#self.hints + 1] = { "F9", self.focus == preview and (tree_active() and "Tree" or "Graph") or "Preview", "info" }
   end
+  -- Mark the divider when the preview has focus, since its text has no cursor.
+  preview_rule.style = self.focus == preview and "focus" or nil
+  preview_rule.badge = self.focus == preview and { { "Details", "focus" } } or nil
   self.hints[#self.hints + 1] = { "Esc", "Close", "muted" }
   local empty = state.tab == "work" and (children[state.kind] or "projects") or state.tab
   if lists_work() and not finished.checked then
@@ -1857,6 +1877,17 @@ end
 local pan_keys = { ["[1;2D"] = "pan_left", ["[1;2C"] = "pan_right",
   ["[1;2A"] = "pan_up", ["[1;2B"] = "pan_down", ["\12"] = "locate", ["[108;5u"] = "locate" }
 local app_binding = app.binding
+-- A double-click arrives as "open" from inside the click; it opens the record
+-- directly, while the Enter key first moves into the Progress preview.
+local app_handle, clicking = app.handle, false
+function app:handle(key, y, x)
+  if key ~= "click" then return app_handle(self, key, y, x) end
+  clicking = true
+  local ok, handled = pcall(app_handle, self, key, y, x)
+  clicking = false
+  if not ok then error(handled, 0) end
+  return handled
+end
 function app:binding(raw)
   if self.focus == timeline and #self.pages == 0 and not self.source and not self.help_top and pan_keys[raw] then return pan_keys[raw] end
   return app_binding(self, raw)
@@ -1872,7 +1903,15 @@ function app:on_key(key)
     self.focus = self.focus == preview and list or preview
     return true
   end
+  -- In Progress the preview already shows the record, so Enter moves into it
+  -- first; the next Enter (or a double-click on the row) opens the record pane.
+  if key == "open" and not clicking and focuses_details(self) then
+    self.focus = preview
+    return true
+  end
   if self.focus == preview and key == "open" and list:current() then
+    -- Return to the tree, so coming back from the record pane continues there.
+    if tree_active() then self.focus = list end
     list:on_open(list:current())
     return true
   end

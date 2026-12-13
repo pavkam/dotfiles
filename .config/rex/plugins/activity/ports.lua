@@ -219,8 +219,10 @@ local shortcuts = {
 }
 
 local listeners, mappings, scanned = {}, {}, 0
-local form, message, pending, problem
-local function notify(text, color) message = { text, color, os.time() + 6 } end
+local form, pending, problem, app
+local function notify(text, kind)
+  if app then app:notify(text, kind) end
+end
 local protocol = {
   title = "Protocol", key = "protocol", width = 8,
   style = function(row) return row.protocol == "TCP" and "accent" or "special" end,
@@ -298,13 +300,13 @@ local function finish_pending()
       reason = "Port " .. pending.port .. ": address already in use"
     end
     pending = nil
-    notify(result and result.ok and "Mapping ended" or reason, "warning")
+    if result and result.ok then notify("Mapping ended", "success") else notify(reason, "warning") end
   end
 end
 
 local function refresh(app, reason)
   if form then return end
-  if reason == "manual" then message = nil end
+  if reason == "manual" then notify(nil) end
   local live, listener_error = scan_listeners(app)
   local forwards, mapping_error = scan_mappings(app)
   listeners, mappings = live or listeners, forwards or mappings
@@ -332,7 +334,8 @@ local function start_form(remove)
   if remove and not old then return end
   if row.protocol == "UDP" then return notify("Rex maps TCP listeners", "warning") end
   if not can_edit(row) then remove = true end
-  message, form = nil, { row = row, remove = remove }
+  notify(nil)
+  form = { row = row, remove = remove }
   if not remove then
     port_field:set(old and tostring(old.port) or "")
     if old then port_field:handle("select_all") end
@@ -397,7 +400,7 @@ end
 local detail = ui.status{ icons = icons }
 local grid_body = ui.column{ tabs, grid, detail }
 local compact_body = ui.column{ tabs, port_field, detail }
-local app = ui.app {
+app = ui.app {
   body = grid_body,
   icons = icons, keys = keys, focus = grid,
   selection_value = function()
@@ -439,10 +442,6 @@ function app:on_tick(now)
     self:refresh("auto")
     changed = true
   end
-  if message and now >= message[3] then
-    message = nil
-    changed = true
-  end
   return changed
 end
 
@@ -467,7 +466,7 @@ function app:before_frame(w, h)
     detail.left = { { compact and ui.fit_tail(row.target, w) or text, form.remove and "warning" or "muted" } }
     self.message = form.error or (form.remove and h < 6 and text or nil)
   else
-    local info = message or problem and { problem, "warning" }
+    local info = problem and { problem, "warning" }
       or pending and { "Mapping " .. pending.target .. "…", "accent" }
     self.hints = { ui.keys_hint, ui.views_hint, ui.move_hint }
     if row and row.protocol ~= "UDP" then

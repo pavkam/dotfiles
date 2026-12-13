@@ -1,10 +1,10 @@
 local ui = ...
 
 local function binding(row)
-  local spans = { { row[1], row.style or "focus" } }
+  local spans = { { row[1], row.style or "key" } }
   if row.alias then
     spans[2] = { " · ", "muted" }
-    spans[3] = { row.alias, "accent" }
+    spans[3] = { row.alias, row.style or "key" }
   end
   return spans
 end
@@ -47,13 +47,7 @@ function ui.shortcuts(w, shortcuts, query)
     if row.section ~= last_section then
       last_section = row.section
       meta.sections[#meta.sections + 1] = #lines + 1
-      local label = (w >= 20 and " " or "") .. last_section .. "  "
-      append(
-        ui.line(
-          w,
-          { { label, "help_section" }, { string.rep("─", math.max(0, w - ui.width(label) - 1)), "divider" } }
-        )
-      )
+      append(ui.section_line(w, last_section, { inset = w >= 20 and " " or "" }))
     end
     local indent = string.rep(" ", inset)
     if ui.measure(row.keys) <= key_width and room - key_width - gap >= 13 then
@@ -68,7 +62,7 @@ function ui.shortcuts(w, shortcuts, query)
         append(indent .. ui.line(room, row.keys))
       else
         for _, part in ipairs(ui.wrap_words(key, room)) do
-          append(indent .. ui.line(room, { { part, row.style or "focus" } }))
+          append(indent .. ui.line(room, { { part, row.style or "key" } }))
         end
       end
       local offset = w >= 8 and inset + 2 or 0
@@ -100,19 +94,19 @@ function ui.help_frame(app, w, h)
   local searching = field.value ~= "" and h >= 2
   if h >= 2 then frame[1] = header(app, searching and w - ui.search_width(w) or w) end
   if meta.count == 0 then lines[1] = ui.line(w, { { "No matching shortcuts", "warning" } }) end
-  local hints = { w >= 48 and ui.guide_hints[1] or { "F1", "Back", "special" } }
+  local hints = { w >= 48 and ui.guide_hints[1] or { "F1", "Back", "key" } }
   local footer = h >= 3 and 1 or 0
   local divider = h >= 7 and 1 or 0
   local first = h >= 2 and 2 or 1
   local page = h - first + 1 - footer - divider
   if searching then
-    hints[1], hints[2] = { "F1", "Back", "special" }, { "⌃U", "Clear", "accent" }
+    hints[1], hints[2] = { "F1", "Back", "key" }, { "⌃U", "Clear", "key" }
   end
   local scroll = #lines > page
   if scroll then
-    if #meta.sections > 1 then hints[#hints + 1] = { "Tab", w < 44 and "Jump" or "Section", "warning" } end
+    if #meta.sections > 1 then hints[#hints + 1] = { "Tab", w < 44 and "Jump" or "Section", "key" } end
     if w >= 42 or #hints == 1 then hints[#hints + 1] = ui.guide_hints[2] end
-    if w >= 64 then hints[#hints + 1] = { "PgUp/PgDn", "Page", "accent" } end
+    if w >= 64 then hints[#hints + 1] = { "PgUp/PgDn", "Page", "key" } end
   end
   -- Keep the same shortcut in view when a resize changes word wrapping.
   if app.help_width and app.help_width ~= w and app.help_anchor and app.help_top > 1 then

@@ -10,6 +10,8 @@ local function open_process_pane(pid, options)
   }
 end
 
+-- Pages register tab-row controls and a divider badge for their tab.
+local tab_options, tab_badges = {}, {}
 local function load_tab(name, tabs, navigate, system)
   local modules = rex.args.activity_modules
   local chunk
@@ -19,7 +21,9 @@ local function load_tab(name, tabs, navigate, system)
     local path = debug.getinfo(1, "S").source:gsub("^@", "")
     chunk = assert(loadfile((path:match("^(.*[/])") or "") .. name .. ".lua"))
   end
-  return chunk(ui, rex, tabs, navigate, { open_process = open_process_pane, system = system })
+  return chunk(ui, rex, tabs, navigate, {
+    open_process = open_process_pane, system = system, tab_options = tab_options, tab_badges = tab_badges,
+  })
 end
 
 if rex.args.detail_pid then
@@ -526,7 +530,17 @@ local app, tabs, switch, open_process, update
 local host = rex.exec({ "uname", "-s" }, { timeout = 2 })
 local system = host and host.ok and host.stdout:match("%S+")
 local pages, page_index = {}, {}
-tabs = ui.tabs{ focusable = false, items = {} }
+local function active_tab(strip)
+  local item = strip.items[strip.index or 1]
+  return item and item.id
+end
+tabs = ui.tabs{ focusable = false, items = {},
+  divider_badge = function(available)
+    local badge = tab_badges[active_tab(tabs)]
+    return badge and badge(available)
+  end,
+}
+tabs.options = function(strip) return tab_options[active_tab(strip)] end
 for _, item in ipairs({
   { id = "overview", label = "&Overview", short = "Ovw" },
   { id = "processes", label = "P&rocesses", short = "Tree" }, { id = "ports", label = "&Ports" },

@@ -1,0 +1,120 @@
+local ui = ...
+
+-- One short-lived notice per app, drawn in the footer's message slot. The
+-- run loop calls app:expire_notice(now) and the frame asks ui.notice_message.
+local kinds = {
+  success = { icon = "✓", style = "success", ttl = 4 },
+  info = { icon = "ℹ", style = "info", ttl = 4 },
+  warning = { icon = "⚠", style = "warning", ttl = 6 },
+  error = { icon = "✗", style = "danger" },
+  progress = { style = "accent" },
+}
+local spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+
+-- Wall-clock seconds for expiry; tests replace it.
+ui.notice_clock = function() return os.time() end
+
+-- Raw input for the common modifier names used in an action's key label.
+local function action_keys(label)
+  local letter = label:match("^Ctrl%+(%a)$") or label:match("^⌃(%a)$")
+  if letter then
+    local byte = letter:lower():byte()
+    return { [string.char(byte - 96)] = true, ["[" .. byte .. ";5u"] = true }
+  end
+  return { [label] = true }
+end
+
+local function key_caption(label)
+  return (label:gsub("^Ctrl%+(%a)$", "⌃%1"))
+end
+
+-- text nil clears the notice. options: kind, ttl (seconds, false to keep),
+-- action = { key = "Ctrl+Z", label = "Undo", run = function(app) end }.
+function ui.notify(app, text, options)
+  if not text or text == "" then
+    app.notice, app.notice_moving = nil, nil
+    return
+  end
+  local opts = type(options) == "string" and { kind = options } or options or {}
+  local kind = kinds[opts.kind] and opts.kind or "info"
+  local ttl = opts.ttl
+  if ttl == nil then ttl = kinds[kind].ttl end
+  if opts.action then assert(opts.action.key and opts.action.run, "A notice action needs a key and run") end
+  local notice = {
+    text = tostring(text), kind = kind, action = opts.action,
+    keys = opts.action and action_keys(opts.action.key),
+    expires = ttl and ui.notice_clock() + ttl or nil,
+  }
+  app.notice, app.notice_moving = notice, kind == "progress"
+  return notice
+end
+
+-- Returns true when the notice changed and the frame needs a redraw.
+function ui.expire_notice(app, now)
+  local notice = app.notice
+  if not notice then return false end
+  if notice.expires and ui.notice_clock() >= notice.expires then
+    app.notice, app.notice_moving = nil, nil
+    return true
+  end
+  if notice.kind == "progress" then
+    local frame = math.floor((now or os.clock()) * 10) % #spinner + 1
+    if frame ~= notice.frame then notice.frame = frame return true end
+  end
+  return false
+end
+
+-- The footer message for the active notice: { text = ..., style = ... }.
+function ui.notice_message(app)
+  local notice = app.notice
+  if not notice then return end
+  local kind = kinds[notice.kind]
+  local icon = kind.icon or spinner[notice.frame or 1]
+  local text = icon .. " " .. notice.text
+  if notice.action then
+    text = text .. " · " .. key_caption(notice.action.key) .. " " .. (notice.action.label or "Undo")
+  end
+  return { text = text, style = kind.style }
+end
+
+-- Keep the footer height while a notice shows: the regular hints keep their
+-- rows and the notice replaces the last one. A one-row footer keeps F1.
+function ui.notice_footer(columns, options, message)
+  local hits, accelerators = options.hits or {}, options.accelerators or {}
+  options.hits, options.accelerators = {}, {}
+  local base = ui.footer(columns, options)
+  if #base <= 1 then
+    options.hits, options.accelerators, options.message, options.wrap = hits, accelerators, message, false
+    options.fit_message = ui.fit_head
+    return ui.footer(columns, options)
+  end
+  for _, hit in ipairs(options.hits) do
+    if hit.row < #base then hits[#hits + 1] = hit end
+  end
+  for key, action in pairs(options.accelerators) do accelerators[key] = action end
+  local available = columns - (options.count_width or 0) - ((options.count_width or 0) > 0 and 1 or 0)
+  base[#base] = ui.line(math.max(0, available), { { ui.fit_head(message.text, available), message.style } })
+  return base
+end
+
+-- The action name for a notice's key, checked before the app's own keys.
+function ui.notice_binding(app, raw)
+  local notice = app.notice
+  if notice and notice.keys and notice.keys[raw] then return "notice_action" end
+end
+
+-- Runs the notice action. Any other key dismisses the notice, so the hints
+-- under it return once the user moves on; progress stays until replaced.
+function ui.notice_handle(app, key)
+  local notice = app.notice
+  if not notice or key == nil or key == "idle" then return false end
+  if key == "notice_action" then
+    app.notice, app.notice_moving = nil, nil
+    if notice.action then notice.action.run(app) end
+    return true
+  end
+  if key ~= "release" and key ~= "drag" and notice.kind ~= "progress" then
+    app.notice, app.notice_moving = nil, nil
+  end
+  return false
+end

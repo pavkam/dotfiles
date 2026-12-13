@@ -144,6 +144,9 @@ local function draw_body(self, frame, w, h, top, header_width)
   local cursor_row, cursor_col
   if not ui.resolve(self.body.hidden, self.body) then layout(self.body, boxes, 1, top, w, h) end
   self.focus_order, self.boxes = {}, boxes
+  -- Overlays repaint a widget's own lines between layouts; the segments rebuild
+  -- just the rows they touch.
+  self.overlays, self.segments, self.composed = {}, {}, {}
   local found = false
   for _, box in ipairs(boxes) do
     local node = box.node
@@ -170,14 +173,36 @@ local function draw_body(self, frame, w, h, top, header_width)
     if focused and row and col then
       cursor_row, cursor_col = box.y + row - 1, box.x + col - 1
     end
+    box.lines, box.shown = lines, lines
+    if node.overlay then self.overlays[#self.overlays + 1] = box end
     for i = 1, box.h do
       local row = box.y + i - 1
-      local gap = box.x - (positions[row] or 1)
-      frame[row] = (frame[row] or "") .. string.rep(" ", gap) .. (lines[i] or string.rep(" ", box.w))
+      local pad = string.rep(" ", box.x - (positions[row] or 1))
+      frame[row] = (frame[row] or "") .. pad .. (lines[i] or string.rep(" ", box.w))
       positions[row] = box.x + box.w
+      local segments = self.segments[row] or {}
+      self.segments[row] = segments
+      segments[#segments + 1] = { pad = pad, box = box, index = i }
     end
   end
+  for row in pairs(self.segments) do self.composed[row] = frame[row] end
   return cursor_row, cursor_col
+end
+
+-- Rebuild one body row from its boxes. Rows that the search bar or another
+-- pass rewrote after layout keep their content until the next frame.
+local function recompose(self, frame, row)
+  local segments = self.segments and self.segments[row]
+  if not segments or frame[row] ~= self.composed[row] then return false end
+  local parts = {}
+  for i, segment in ipairs(segments) do
+    local box = segment.box
+    parts[i] = segment.pad .. (box.shown[segment.index] or string.rep(" ", box.w))
+  end
+  local line = table.concat(parts)
+  if line == frame[row] then return false end
+  frame[row], self.composed[row] = line, line
+  return true
 end
 
 -- A nested page owns its actions and focus until dismissed.
@@ -195,25 +220,62 @@ end
 -- Rex exposes a high-resolution elapsed clock. Finish the current pass after
 -- short reads, and keep sweeping if the refresh spans more than one pass.
 local sweep_seconds = 0.65
+-- Animation runs at 30 fps and only while something moves.
+ui.frame_seconds = 1 / 30
+ui.size_interval = 0.05
 function app:pulse()
   self.pulse_start = os.clock()
   if self.repaint then self:repaint() end
 end
 
-function app:animate(frame, now)
+local function sweep(self, frame, now)
   local busy = self.refreshing or self.loading or (self.source and self.source.pending_read) or ui.resolve(self.busy, self)
   if not self.pulse_start then
-    if not busy then return false end
+    if not busy then return false, false end
     self.pulse_start = now
   end
   local phase = (now - self.pulse_start) / sweep_seconds
   if phase >= 1 and not busy then self.pulse_start = nil end
   local row = self.divider_row
-  if not row or self.help_top then return false end
+  if not row or self.help_top then return false, false end
   local line = ui.divider(self.width, self.pulse_start and phase % 1)
-  if frame[row] == line then return false end
+  local active = self.pulse_start ~= nil
+  if frame[row] == line then return false, active end
   frame[row] = line
-  return true
+  return true, active
+end
+
+-- Patch the cached frame for everything in motion: the divider sweep, then
+-- each drawn widget with an overlay(lines, now, box) method. An overlay edits
+-- a fresh copy of the lines its draw returned and reports whether it is still
+-- moving. Returns whether any cell changed; app:animating() reports motion.
+function app:animate(frame, now)
+  local changed, active = sweep(self, frame, now)
+  for _, box in ipairs(self.help_top and {} or self.overlays or {}) do
+    local lines = {}
+    for i = 1, box.h do lines[i] = box.lines[i] end
+    if box.node:overlay(lines, now, box) then active = true end
+    for i = 1, box.h do
+      if lines[i] ~= box.shown[i] then
+        if box.shown == box.lines then
+          box.shown = {}
+          for j = 1, box.h do box.shown[j] = box.lines[j] end
+        end
+        box.shown[i] = lines[i]
+        if recompose(self, frame, box.y + i - 1) then changed = true end
+      end
+    end
+  end
+  self.motion_active = active
+  return changed
+end
+
+-- True while the visible page has something in motion, so the run loop
+-- draws at the frame rate instead of waiting for input.
+function app:animating()
+  local page = self.pages[#self.pages]
+  if page then return page:animating() end
+  return self.motion_active == true
 end
 
 function app:refresh(reason)
@@ -331,7 +393,8 @@ function app:frame(w, h)
   if self.before_frame then self:before_frame(w, h) end
   if self.help_top then return ui.help_frame(self, w, h) end
   local counter = self.counter == true and self.body:counter(w) or ui.text(ui.resolve(self.counter, self))
-  local message = self.edit_notice or ui.resolve(self.message, self)
+  local notice = not self.edit_notice and ui.notice_message(self)
+  local message = self.edit_notice or notice or ui.resolve(self.message, self)
   local hints = ui.resolve(self.hints, self)
   local field, view = self:search_box()
   local source = self.source
@@ -367,6 +430,14 @@ function app:frame(w, h)
       accelerators = self.footer_accelerators, hits = self.footer_hits,
       wrap = h >= 4, max_lines = h - 1, fit_message = self.fit_message,
     })
+    if notice and message == notice then
+      self.footer_accelerators, self.footer_hits = {}, {}
+      footer = ui.notice_footer(w, {
+        hints = hints or {}, help = self.shortcuts ~= nil, count_width = ui.width(counter),
+        toggles = toggles, accelerators = self.footer_accelerators, hits = self.footer_hits,
+        wrap = h >= 4, max_lines = h - 1, fit_message = self.fit_message,
+      }, notice)
+    end
   end
   local divider = #footer > 0 and h - #footer >= 3
   local height = h - #footer - (divider and 1 or 0)
@@ -491,12 +562,14 @@ function app:handle(key, y, x)
     return false
   end
   if key and key ~= "idle" then self.grab, self.edit_notice = nil, nil end
+  if ui.notice_handle(self, key) then return true end
   if ui.search_input(field, key, y, x, self.source and not self.help_top) then return true end
   local focus = field or self.focus
   if (key == "copy" or key == "cut") and focus and type(focus.selection) == "function"
     and focus:selection() then
     local ok, err = focus:handle(key)
-    self.edit_notice = ok and (key == "copy" and "Copied" or "Cut") or err
+    if ok then self:notify(key == "copy" and "Copied" or "Cut", "success")
+    else self:notify(err or "Cannot copy selection", "error") end
     return true
   end
   if self.help_top then
@@ -596,6 +669,8 @@ function app:handle(key, y, x)
 end
 
 function app:binding(raw)
+  local notice_action = ui.notice_binding(self, raw)
+  if notice_action and not self.help_top then return notice_action end
   local field = self:search_box()
   local key = function_keys[raw] or raw
   local action = self.keys and (self.keys[key] or self.keys[raw])
@@ -634,38 +709,69 @@ function app:run(status, current)
   local read = ui.input(keys, options)
   ui.full_screen(status, options, function()
     local drawn, w, h, checked, dirty = {}, 80, 24, nil, true
-    local frame, row, col
+    local frame, row, col, sized, deadline
     local function repaint(page)
       if frame and page:animate(frame, os.clock()) then ui.render(frame, drawn, h, row, col, w) end
     end
     while not current().closed do
       local page = visible_page()
-      local now = os.time()
-      if now ~= checked then
-        checked = now
+      local clock, now = os.clock(), os.time()
+      -- The size call is cheap; poll it often so a resize re-layouts promptly.
+      if not sized or clock - sized >= ui.size_interval then
+        sized = clock
         local size = rex.block.call("com.superlogical.terminal", "size")
         if size and size.columns > 0 and size.rows > 0 and (size.columns ~= w or size.rows ~= h) then
           w, h, drawn, dirty, frame = size.columns, size.rows, {}, true, nil
         end
+      end
+      if now ~= checked then
+        checked = now
         if page.on_tick and page:on_tick(now) then dirty = true end
       end
-      if page.source and not page.help_top and page:poll_source(os.clock()) then dirty = true end
+      if page.expire_notice and page:expire_notice(clock) then dirty = true end
+      if page.source and not page.help_top and page:poll_source(clock) then dirty = true end
       if page.pending_read and page:poll_read() then dirty = true end
       if current().closed then break end
       if dirty then
         frame, row, col = current():frame(w, h)
         ui.render(frame, drawn, h, row, col, w)
-      elseif page.pulse_start or page.busy or page.loading then
+      elseif page.pulse_start or page.busy or page.loading or page.motion_active or page.notice_moving then
         repaint(page)
       end
       page.repaint = repaint
-      dirty = current():handle(read())
+      local animating = frame ~= nil and (page:animating() or page.notice_moving == true)
+      if animating ~= (deadline ~= nil) then
+        -- One tty change per transition: poll input while frames run, block on it when idle.
+        ui.input_wait(animating and 0 or 1)
+        options.patient = animating or nil
+        deadline = animating and os.clock() or nil
+      end
+      if deadline then
+        -- Frame mode: sleep to the next frame deadline, then drain queued input.
+        deadline = math.max(deadline + ui.frame_seconds, os.clock())
+        local wait = deadline - os.clock()
+        if wait > 0 and rex.sleep then rex.sleep(wait) end
+        dirty = current():handle("idle") or false
+        for _ = 1, 64 do
+          if current().closed then break end
+          local key, y, x = read()
+          if key == "idle" then break end
+          if current():handle(key, y, x) then dirty = true end
+        end
+      else
+        dirty = current():handle(read())
+      end
       if page.closed or page ~= visible_page() then page.repaint = nil end
     end
+    if deadline then ui.input_wait(1) end
     current():end_source()
     current():cancel_read()
   end)
 end
+
+-- Show action feedback in the footer: see ui.notify in notify.lua.
+function app:notify(text, options) return ui.notify(self, text, options) end
+function app:expire_notice(now) return ui.expire_notice(self, now) end
 
 function ui.app(opts)
   assert(opts.body, "An app needs a body")
@@ -691,6 +797,6 @@ function app:confirm(question, accepted)
       ui.text_view { text = question, focus_style = "accent" },
       ui.row { height = 1, cancel_button, ui.button { label = "&OK", on_press = accept } },
     },
-    hints = { { "Tab", "Choose", "accent" }, { "↵", "Select", "success" }, { "Esc", "Cancel", "danger" } },
+    hints = { { "Tab", "Choose", "accent" }, { "↵", "Select", "success" }, { "Esc", "Cancel", "key" } },
   })
 end

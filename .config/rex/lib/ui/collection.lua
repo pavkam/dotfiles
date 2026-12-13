@@ -106,7 +106,7 @@ local function table_row(self, w, item, selected, focus, y)
     end
     local value, style, spans
     if header then
-      value, style = col.title or col.key or "", "heading"
+      value, style = col.title or col.key or "", "table_heading"
       if self.sorted == i then
         value = (self.desc and "↓" or "↑") .. value
         style = "active"
@@ -512,8 +512,8 @@ local function draw_groups(self, w, h, focus)
     local group, height = section.group, section.height
     if n > 1 then lines[#lines + 1] = blank end
     if height >= 2 then
-      local inset = w > 1 and " " or ""
-      lines[#lines + 1] = inset .. ui.statusline(w - #inset, { { text = group.title, icon = group.icon } }, self.icons)
+      lines[#lines + 1] = ui.section_line(w, group.title,
+        { inset = w > 1 and " " or "", icon = self.icons ~= false and group.icon or nil })
       if height >= 3 then lines[#lines + 1] = blank end
     end
     if section.count == 0 then

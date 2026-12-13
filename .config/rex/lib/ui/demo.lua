@@ -32,8 +32,20 @@ local function reset()
     app.focus = grid
   end)
 end
+local load = { 3, 5, 4, 8, 12, 9, 15, 22, 18, 30, 26, 41, 38, 52, 47, 63, 58, 71, 66, 84, 78, 92, 70, 55 }
 local controls = ui.column {
   grid,
+  ui.section { title = "Meters and sparklines" },
+  ui.gauge { height = 1, label = "Build", label_width = 7, value = 0.62, done = "success" },
+  ui.gauge { height = 1, label = "CPU", label_width = 7, value = 0.83, ramp = true },
+  ui.gauge { height = 1, label = "Done", label_width = 7, value = 1, done = "success", detail = "7/7" },
+  ui.status { left = function()
+    local spans = { { "Load    ", "muted" } }
+    for _, s in ipairs(ui.spark_spans(load, 24, { ceiling = 100, ramp = true })) do spans[#spans + 1] = s end
+    spans[#spans + 1] = "  "
+    for _, s in ipairs(ui.braille_spark(load, 12, { ceiling = 100, ramp = true })) do spans[#spans + 1] = s end
+    return spans
+  end },
   ui.row {
     height = 1, gap = 1,
     ui.button { width = 10, label = "Reset", on_press = reset },
@@ -53,6 +65,28 @@ local function swatches(label, first)
   end
   return ui.status { left = spans }
 end
+-- Data ramps, surfaces and the colour tier. Cycle the tier to compare 16, 256 and truecolor.
+local function ramp(label, prefix, count)
+  local spans = { { label, "title" } }
+  for i = 1, count do spans[#spans + 1] = { "██ ", prefix .. i } end
+  return ui.status { left = spans }
+end
+local depths = { 16, 256, 24 }
+local function depth_label() return "Tier " .. (ui.color_depth() == 24 and "truecolor" or ui.color_depth()) end
+local depth_button = ui.button {
+  width = 18, label = depth_label,
+  on_press = function()
+    local now = ui.color_depth()
+    local next_depth = depths[1]
+    for i, d in ipairs(depths) do if d == now then next_depth = depths[i % #depths + 1] end end
+    ui.set_color_depth(next_depth)
+  end,
+}
+local surfaces = ui.status { left = function()
+  return { { "  Raised  ", "title" }, { " Card ", "raised", opaque = true }, "  ",
+    { "Inactive", "selection_inactive" }, "  ", { "Border ─", "border" }, "  ", { "Faint", "faint" },
+    "  ", { "Key", "key" } }
+end }
 local themes = ui.list {
   items = {
     { icon = "●", label = "Accent", icon_style = "accent", detail = "Navigation" },
@@ -64,6 +98,12 @@ local themes = ui.list {
     { icon = "✦", label = "Special", icon_style = "special", detail = "Shortcuts" },
     { icon = "●", label = "Bright", icon_style = "bright", detail = "Emphasis" },
     { icon = "○", label = "Muted", icon_style = "muted", detail = "Secondary text" },
+    { icon = "·", label = "Faint", icon_style = "faint", detail = "Tertiary text" },
+    { icon = "F1", label = "Key", icon_style = "key", detail = "Footer and help keys" },
+    { icon = "─", label = "Border", icon_style = "border", detail = "Card and panel edges" },
+    { icon = "─", label = "Border focus", icon_style = "border_focus", detail = "Focused panel edge" },
+    { icon = "▇", label = "Chart 1–4", icon_style = "chart_3", detail = "Sequential load ramp" },
+    { icon = "■", label = "Series 1–6", icon_style = "series_2", detail = "Categorical data" },
   },
   on_open = function(_, item) notice = item.label .. " · " .. item.detail end,
 }
@@ -84,6 +124,10 @@ local description = ui.text_view {
 local palette = ui.column {
   swatches("  Normal  ", 0),
   swatches("  Bright  ", 8),
+  ramp("  Ramp    ", "chart_", 4),
+  ramp("  Series  ", "series_", 6),
+  surfaces,
+  ui.row { height = 1, gap = 1, ui.label { width = 10, text = "" }, depth_button },
   ui.rule(), themes, ui.rule(), description,
 }
 local files, err = ui.file_view { on_open = function(_, entry) notice = entry.path end }

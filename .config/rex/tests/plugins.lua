@@ -601,8 +601,9 @@ do
   key(picker, "clear")
   common(picker)
   local groups = screen(picker, 48, 18)
-  has(groups, "  Pinned ")
-  has(groups, "  Recent ")
+  -- Groups use the shared section heading: title, then a rule to the edge.
+  has(groups, " Pinned ─")
+  has(groups, " Recent ─")
   check(groups:match("Pinned [^\n]*\n *\n  No pinned addresses yet"), "Align empty pins below their heading")
   check(picker:selection_value() == "https://example.org/1")
   local field = picker.focus
@@ -1043,7 +1044,7 @@ local no_dirs, procfs = false, false
 local function process(pid, parent, cmd)
   local usage = pid == 110 and child_cpu or "2.1"
   local status = pid == 110 and "R+" or "S"
-  return ("%d %d %s 4096 %s 00:01 Mon Feb  1 01:02:03 2021 %s\n"):format(pid, parent, usage, status, cmd)
+  return ("%d %d %s 4096 501 %s 00:01 Mon Feb  1 01:02:03 2021 %s\n"):format(pid, parent, usage, status, cmd)
 end
 local detail_split, split_failure
 local process_host = {
@@ -1055,6 +1056,7 @@ local process_host = {
   block = { call = function() return { foreground = { pid = 100 } } end },
   exec = function(cmd)
     if cmd[1] == "uname" then return { ok = true, stdout = "Linux" } end
+    if cmd[1] == "id" then return { ok = true, stdout = "501\n" } end
     if cmd[1] == "lsof" then
       assert(cmd[7] == "cwd,txt" and cmd[8] == "-F0pfn")
       if procfs then return nil end
@@ -1067,7 +1069,7 @@ local process_host = {
     end
     assert(cmd[1] == "/bin/ps", "unexpected command")
     if cmd[2] == "-p" then
-      check(cmd[3] == "110")
+      check(cmd[3] == "100" or cmd[3] == "110" or cmd[3] == "120")
       return { ok = true, stdout = " Mon Feb  1 01:02:03 2021 developer 100 0 2097152 1:23.45 ttys003\n" }
     end
     if cmd[2] == "-ww" then
@@ -1304,6 +1306,32 @@ has(key(processes, "left"), "2/3")
 key(processes, "TERM")
 screen(processes, 9, 6)
 has(key(processes, "confirm"), "Widen the pane")
+
+do
+  -- The divider names the scope, F7 switches to every process the user owns,
+  -- and a short tree hands its spare rows to the selected process.
+  local scoped = launch("activity", process_host)
+  local tall = screen(scoped, 90, 40)
+  has(tall, "This pane · root · 3 processes")
+  has(tall, "[ ] All processes")
+  has(tall, "Details ")
+  has(tall, "Working directory")
+  has(tall, "/projects/demo folder")
+  has(tall, "Sampled")
+  check(not screen(scoped, 90, 12):find("Working directory", 1, true), "Short panes keep the tree only")
+  check(scoped:binding("F7") == "toggle_all" or scoped.keys.F7 == "toggle_all")
+  local all = key(scoped, "toggle_all")
+  has(all, "[✓] All processes")
+  has(screen(scoped, 90, 40), "All processes · ")
+  has(screen(scoped, 90, 40), "3 processes")
+  has(key(scoped, "down"), "2/3")
+  has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
+  key(scoped, "cancel")
+  has(key(scoped, "first"), "1/3")
+  has(key(scoped, "TERM"), "Select a running descendant")
+  has(key(scoped, "toggle_all"), "[ ] All processes")
+  has(screen(scoped, 90, 40), "This pane · root")
+end
 
 -- All forward operations are simulated. No real listeners or tunnels are changed.
 do
@@ -1659,8 +1687,13 @@ do
     check(request.folded == "1" and not request.id)
     key(board, "down")
     check(board.focus:current() == other)
+    -- Enter moves into the record preview first; the next Enter opens the pane.
+    key(board, "open")
+    check(not split and board.focus ~= board.body[2] and board.focus.selection, "Enter focuses the Progress preview")
+    has(screen(board, 100, 35), "Details")
     key(board, "open")
     check(split.layout.block.options.command[4].record_id == other.id)
+    check(board.focus:current() == other, "Opening from the preview returns to the tree")
     split = nil
     key(board, "tab")
     check(request.tab == "history" and not request.id)
@@ -1684,6 +1717,7 @@ do
       key(board, "click", row, 10)
     else
       key(board, action or "open")
+      if not split and not action and board.focus ~= board.body[2] then key(board, "open") end
     end
     local block = assert(split).layout.block
     local args = block.options.command[4]
@@ -1808,7 +1842,7 @@ do
     local at = assert(line:find(text, 1, true), line)
     return ui.width(line:sub(1, at - 1)) + 1
   end
-  for _, pair in ipairs({ { "F1", "/ Search" }, { "F3", "Tab Views" }, { "F4", "↵ Open" },
+  for _, pair in ipairs({ { "F1", "/ Search" }, { "F3", "Tab Views" }, { "F4", "↵ Focus details" },
     { "F7", "⌃C Copy" }, { "F9", "⌃V Send" }, { "⌃W", "Esc Close" } }) do
     check(column(commands, pair[1]) == column(navigation, pair[2]), bar)
   end
@@ -1841,6 +1875,7 @@ do
   has(key(board, "text", "toolkit"), "1/1")
   has(screen(board), "Rex")
   split_error = "Cannot allocate pane"
+  has(key(board, "open"), "Details")
   has(key(board, "open"), split_error)
   check(board.focus:current() == project and board:search_box().value == "toolkit")
   split_error = nil

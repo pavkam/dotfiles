@@ -195,7 +195,7 @@ local function icon(glyph, fallback) return icons and glyph or fallback end
 local branch_icon = icon("", "⑂")
 local folder_icon = icon("", "▸")
 local commit_icon = icon("", "●")
-local repo, directory, message, expires, hosted
+local repo, directory, message, hosted
 local function new_host()
   if not rex.json then return end
   local dir = helper_dir()
@@ -213,8 +213,14 @@ local function new_host()
   return module.new(ui, rex, dir .. "hosted.py", source, wrap)
 end
 local active, pages, badges = "files", {}, {}
-local function notice(text)
-  message, expires = text, os.time() + 4
+-- Feedback goes to the visible page's shared notice. message keeps the last
+-- text for callers that return it as an error.
+local early
+local function notice(text, kind)
+  if not text then return end
+  message = text
+  local page = manager and active == "files" and manager or app
+  if page and page.notify then page:notify(text, kind or "error") else early = { text, kind or "error" } end
 end
 local function read(...)
   local result, err = git(repo.root, ...)
@@ -275,14 +281,19 @@ end
 local function copy(value)
   if not value then return end
   local ok, err = ui.copy_text(value)
-  notice(ok and "Copied" or err)
+  notice(ok and "Copied" or err, ok and "success" or "error")
 end
 
 local next_log_time
 local function expire_notice(_, now)
   local updated = hosted and hosted:poll()
   if next_log_time and now >= next_log_time then next_log_time, updated = nil, true end
-  if message and now >= expires then message = nil return true end
+  if early and app then
+    local text, kind = early[1], early[2]
+    early = nil
+    app:notify(text, kind)
+    return true
+  end
   return updated
 end
 
@@ -311,7 +322,7 @@ local function open_hosted(item)
 end
 
 local function open_related(items, sha, branch, subject, commit_refs)
-  if #items == 0 then return notice("No related activity in the loaded results") end
+  if #items == 0 then return notice("No related activity in the loaded results", "info") end
   open_hosted({ kind = "group", section = "related", title = "Related · " .. (branch or sha:sub(1, 8)),
     sha = sha, branch = branch, subject = subject, commit_refs = commit_refs, items = items })
 end
@@ -473,7 +484,7 @@ if rex.args.commit_id then
       return list
     end,
     counter = function(self) return view:counter(self.width) end,
-    message = function() return message end, busy = hosted_busy, on_refresh = refresh_commit,
+    busy = hosted_busy, on_refresh = refresh_commit,
     on_tick = function(self, now)
       local dirty = expire_notice(self, now)
       if document and view == overview and (overview_dirty or (next_date and now >= next_date))
@@ -645,7 +656,7 @@ if rex.args.log_ref then
   app = ui.app{
     body = ui.column{ heading, view }, focus = view, keys = keys, icons = icons,
     search = view, counter = function() return view:counter() end,
-    message = function() return message end, busy = hosted_busy, on_tick = expire_notice,
+    busy = hosted_busy, on_tick = expire_notice,
     hints = function()
       local item = view:current()
       local list = { { "↵", item and item.more and "Load more" or "Details ↓", "success" }, ui.move_hint,
@@ -808,7 +819,7 @@ local function worktree_rows(t, w, selected)
 end
 
 local function open_worktree_log(t)
-  if not t.HEAD then return notice("This worktree has no commit to show") end
+  if not t.HEAD then return notice("This worktree has no commit to show", "info") end
   -- Use the shared repository so a missing worktree folder can still show its commit.
   open_log(t.HEAD, t.commit_label)
 end
@@ -1100,7 +1111,7 @@ app = ui.app{
     return ssh_host and item.path and fs.format(location(item.path)) or item.path
   end,
   counter = function() return (pages[active] or files):counter() end,
-  message = function() return message or active == "files" and files.message or nil end,
+  message = function() return active == "files" and files.message or nil end,
   busy = hosted_busy, on_tick = expire_notice, on_refresh = refresh,
   before_frame = function()
     if not manager and directory ~= files:directory() then

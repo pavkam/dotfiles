@@ -1,0 +1,527 @@
+local ui = ...
+
+-- Which machine a work pane is on. A local Rex terminal running plain ssh
+-- still reports the local shell's directory through list_dir, so the resolver
+-- reads the pane's process chain, the ssh argv and the remote shell's OSC 7 or
+-- title instead. It runs in the viewer, on the terminal's Rex host.
+local host = {}
+ui.host = host
+
+local terminal = "com.superlogical.terminal"
+local clients = { ssh = "ssh", autossh = "ssh", ["mosh-client"] = "mosh", mosh = "mosh", et = "et" }
+local shells = { sh = true, bash = true, zsh = true, fish = true, dash = true, nu = true, pwsh = true, ksh = true }
+
+-- OpenSSH's getopt string. Options followed by ":" take a value.
+local ssh_options = "46AaCfGgKkMNnqsTtVvXxYyB:b:c:D:E:e:F:I:i:J:L:l:m:O:o:P:p:Q:R:S:W:w:"
+local takes_value, known = {}, {}
+for letter, colon in ssh_options:gmatch("(%w)(:?)") do
+  known[letter] = true
+  takes_value[letter] = colon == ":"
+end
+-- Options that change what a session does rather than how it connects.
+local dropped = { t = true, T = true, N = true, f = true, n = true, s = true, G = true, V = true, v = true,
+  M = true, X = true, Y = true, L = true, R = true, D = true, W = true, O = true, Q = true, E = true,
+  e = true, w = true }
+
+local function split_dest(dest)
+  local user, rest = nil, dest
+  local scheme = rest:match("^ssh://(.*)$")
+  if scheme then rest = scheme:gsub("/.*$", "") end
+  local at = rest:match("^.*()@")
+  if at then user, rest = rest:sub(1, at - 1), rest:sub(at + 1) end
+  local name, port = rest:match("^%[([^%]]+)%]:?(%d*)$")
+  if not name then
+    if scheme then name, port = rest:match("^([^:]+):?(%d*)$") end
+    name = name or rest
+  end
+  return user, name, tonumber(port ~= "" and port or nil)
+end
+
+-- Parses an ssh command line. Returns nil for "ssh -V" and other argv without
+-- a destination. opts holds the connection options to replay, in order.
+function host.parse_ssh_argv(argv)
+  local opts, index, dest, parsed = {}, 2, nil, { user = nil, port = nil, config = nil, jump = nil }
+  local values = {}
+  while index <= #argv do
+    local word = argv[index]
+    if dest == nil and word == "--" then
+      dest = argv[index + 1]
+      index = index + 2
+      break
+    elseif word:sub(1, 1) == "-" and #word > 1 then
+      local at = 2
+      while at <= #word do
+        local letter = word:sub(at, at)
+        if not known[letter] then return nil end
+        if takes_value[letter] then
+          local value = word:sub(at + 1)
+          if value == "" then
+            index = index + 1
+            value = argv[index]
+            if value == nil then return nil end
+          end
+          values[#values + 1] = { letter, value }
+          if not dropped[letter] then
+            opts[#opts + 1] = "-" .. letter
+            opts[#opts + 1] = value
+          end
+          break
+        end
+        values[#values + 1] = { letter }
+        if not dropped[letter] then opts[#opts + 1] = "-" .. letter end
+        at = at + 1
+      end
+      index = index + 1
+    elseif dest == nil then
+      dest = word
+      index = index + 1
+    else
+      break
+    end
+  end
+  if not dest or dest == "" then return nil end
+  local command = {}
+  for i = index, #argv do command[#command + 1] = argv[i] end
+  local user, name, port = split_dest(dest)
+  for _, pair in ipairs(values) do
+    local letter, value = pair[1], pair[2]
+    if letter == "l" then user = user or value
+    elseif letter == "p" then port = port or tonumber(value)
+    elseif letter == "F" then parsed.config = value
+    elseif letter == "J" then parsed.jump = value
+    elseif letter == "o" then
+      local key, rest = value:match("^%s*(%a+)%s*[=%s]%s*(.-)%s*$")
+      key = key and key:lower()
+      if key == "user" then user = user or rest
+      elseif key == "port" then port = port or tonumber(rest)
+      elseif key == "proxyjump" then parsed.jump = parsed.jump or rest end
+    end
+  end
+  parsed.user, parsed.port, parsed.host, parsed.dest = user, port, name, dest
+  parsed.argv, parsed.command = opts, command
+  return parsed
+end
+
+-- Client argv as a list of ssh words: unwraps autossh and "kitten ssh".
+local function client_argv(name, argv)
+  if name == "kitten" or name == "kitty" then
+    if argv[2] ~= "ssh" then return nil end
+    local words = { "ssh" }
+    for i = 3, #argv do words[#words + 1] = argv[i] end
+    return words
+  elseif name == "autossh" then
+    local words, i = { "ssh" }, 2
+    while i <= #argv do
+      if argv[i] == "-M" then i = i + 1
+      elseif not argv[i]:match("^%-M%d") then words[#words + 1] = argv[i] end
+      i = i + 1
+    end
+    return words
+  end
+  return argv
+end
+
+-- Parses "ssh -G" output into lowercase keys. Repeated keys such as
+-- identityfile become lists under the same key with an "s" suffix.
+function host.parse_ssh_config(text)
+  local config = {}
+  for line in (text or ""):gmatch("[^\n]+") do
+    local key, value = line:match("^(%S+)%s+(.-)%s*$")
+    if key then
+      key = key:lower()
+      if config[key] == nil then config[key] = value end
+      local list = config[key .. "s"]
+      if type(list) ~= "table" then list = {} config[key .. "s"] = list end
+      list[#list + 1] = value
+    end
+  end
+  return config
+end
+
+local function unescape(text)
+  return (text:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
+end
+
+-- "file://host/path" from OSC 7 to host, path. Percent escapes are decoded.
+function host.parse_uri(uri)
+  if type(uri) ~= "string" then return nil end
+  local authority, path = uri:match("^file://([^/]*)(/.*)$")
+  if not authority then return nil end
+  return unescape(authority), unescape(path)
+end
+
+-- "user@host: path", "user@host:path" or "host:path" from a shell title.
+function host.parse_title(title)
+  if type(title) ~= "string" then return nil end
+  local user, name, path = title:match("^%s*([%w._-]+)@([%w._-]+):%s*([~/].-)%s*$")
+  if not user then
+    name, path = title:match("^%s*([%w._-]+):%s*([~/].-)%s*$")
+  end
+  if not name then return nil end
+  return user, name, path
+end
+
+-- Reads a process's argv. Linux reads /proc, other systems ask ps (which
+-- cannot preserve spaces inside arguments).
+function host.read_argv(rex_host, pid)
+  local file = io and io.open and io.open("/proc/" .. tonumber(pid) .. "/cmdline", "rb")
+  if file then
+    local raw = file:read("*a") or ""
+    file:close()
+    local argv = {}
+    for word in raw:gmatch("([^%z]*)%z") do argv[#argv + 1] = word end
+    if #argv > 0 then return argv end
+  end
+  local result = rex_host.exec and rex_host.exec({ "ps", "-ww", "-o", "args=", "-p", tostring(pid) }, { timeout = 2 })
+  if not result or not result.ok then return nil end
+  local argv = {}
+  for word in result.stdout:gmatch("%S+") do argv[#argv + 1] = word end
+  return #argv > 0 and argv or nil
+end
+
+local resolved = {}
+-- Resolves hostname, user, port and controlpath through the pane's own options.
+function host.resolve(rex_host, parsed)
+  local key = table.concat(parsed.argv, "\0") .. "\0" .. parsed.dest
+  if resolved[key] ~= nil then return resolved[key] or nil end
+  local argv = { "ssh", "-G" }
+  for _, word in ipairs(parsed.argv) do argv[#argv + 1] = word end
+  argv[#argv + 1] = "--"
+  argv[#argv + 1] = parsed.dest
+  local result = rex_host.exec and rex_host.exec(argv, { timeout = 3 })
+  local config = result and result.ok and host.parse_ssh_config(result.stdout) or nil
+  resolved[key] = config or false
+  return config
+end
+
+local function call(rex_host, method, block)
+  local ok, result = pcall(rex_host.block.call, terminal, method, { block_id = block })
+  if ok then return result end
+end
+
+local function client_of(process)
+  local chain = { process.foreground }
+  for _, item in ipairs(process.ancestors or {}) do chain[#chain + 1] = item end
+  local found
+  for _, item in ipairs(chain) do
+    local name = item and item.name
+    if name and (clients[name] or name == "kitten" or name == "kitty") then found = item end
+  end
+  return found
+end
+
+local function cwd_from(rex_host, block, pid, kind)
+  local pwd = call(rex_host, "pwd", block)
+  local owner = pwd and pwd.owner or {}
+  if pwd and pwd.pwd and (owner.pid == pid or (kind == "ssh" and clients[owner.name or ""])) then
+    local _, path = host.parse_uri(pwd.pwd)
+    if path then return path, "osc7", pwd end
+  end
+  return nil, nil, pwd
+end
+
+local function local_place(rex_host, block, process, evidence)
+  local fg = process.foreground or process.child or {}
+  local pwd = call(rex_host, "pwd", block)
+  local _, path = host.parse_uri(pwd and pwd.pwd)
+  local source = path and "osc7"
+  evidence.pwd = pwd
+  if not path then
+    local listing = call(rex_host, "list_dir", block)
+    path, source = listing and listing.path, listing and "list_dir"
+  end
+  return { kind = "local", id = "local", label = "Local", cwd = path, cwd_source = source,
+    home = process.home, fg_pid = fg.pid, evidence = evidence }
+end
+
+-- where = ui.host.where(rex, work_block [, previous])
+-- kind is "local", "ssh" or "unreachable". For ssh: label (the destination as
+-- typed), user, hostname, port, cwd (remote, nil when unknown: use the remote
+-- home), cwd_source ("osc7", "title" or "home"), ssh = { argv, dest } to replay
+-- the pane's connection options (nil for mosh and et), fg_pid and evidence.
+function host.where(rex_host, block, previous)
+  rex_host = rex_host or rex
+  if not block then return { kind = "unreachable", id = "unreachable", label = "No pane", reason = "no work pane" } end
+  local process = call(rex_host, "process", block)
+  if not process or not (process.foreground or process.child) then
+    return { kind = "unreachable", id = "unreachable", label = "Pane closed", reason = "the work pane is gone" }
+  end
+  local evidence = { process = process }
+  local fg = process.foreground or process.child
+  local client = client_of(process)
+  local title
+  local at_prompt = shells[fg.name or ""] and fg.pid == (process.child or fg).pid
+  if not client and not at_prompt then
+    -- A wrapper such as "sh -c 'ssh …'" leads the foreground group. The ssh
+    -- client still owns the title it relays from the remote shell.
+    title = call(rex_host, "title", block)
+    local owner = title and title.owner
+    if owner and owner.pid and clients[owner.name or ""] then client = { pid = owner.pid, name = owner.name } end
+  end
+  if not client then return local_place(rex_host, block, process, evidence) end
+
+  local place
+  if previous and previous.kind == "ssh" and previous.fg_pid == client.pid then
+    place = {}
+    for key, value in pairs(previous) do place[key] = value end
+  else
+    local kind = clients[client.name] or "ssh"
+    local argv = host.read_argv(rex_host, client.pid)
+    local parsed = argv and host.parse_ssh_argv(client_argv(client.name, argv) or {})
+    place = { kind = "ssh", fg_pid = client.pid, client = client.name }
+    if parsed and kind == "ssh" then
+      local config = host.resolve(rex_host, parsed) or {}
+      place.user = config.user or parsed.user
+      place.hostname = config.hostname or parsed.host
+      place.port = tonumber(config.port) or parsed.port or 22
+      place.controlpath = config.controlpath ~= "none" and config.controlpath or nil
+      place.jump = parsed.jump or (config.proxyjump ~= "none" and config.proxyjump or nil)
+      place.ssh = { argv = parsed.argv, dest = parsed.dest }
+      place.label = parsed.host
+    elseif parsed then
+      place.label, place.user = parsed.host, parsed.user
+    end
+    place.id = "ssh:" .. (place.user and place.user .. "@" or "") .. (place.hostname or place.label or "?")
+      .. (place.port and place.port ~= 22 and ":" .. place.port or "")
+  end
+  place.home = nil
+  local cwd, source, pwd = cwd_from(rex_host, block, client.pid, "ssh")
+  evidence.pwd = pwd
+  if not cwd then
+    title = title or call(rex_host, "title", block)
+    local owner = title and title.owner or {}
+    if owner.pid == client.pid or clients[owner.name or ""] then
+      local user, name, path = host.parse_title(title.title)
+      if path then cwd, source = path, "title" end
+      place.label = place.label or name
+      place.user = place.user or user
+    end
+  end
+  evidence.title = title
+  place.cwd, place.cwd_source = cwd, source or "home"
+  place.label = place.label or "SSH"
+  place.evidence = evidence
+  return place
+end
+
+-- Running commands on the resolved machine ------------------------------------
+
+local function ipv6(address)
+  local ipv4 = address:match(":(%d+%.%d+%.%d+%.%d+)$")
+  if ipv4 then
+    for octet in ipv4:gmatch("%d+") do
+      if #octet > 3 or tonumber(octet) > 255 then return false end
+    end
+    address = address:sub(1, -#ipv4 - 1) .. "0:0"
+  end
+  local left, right = address:match("^(.-)::(.*)$")
+  local groups = 0
+  for _, side in ipairs({ left or address, right }) do
+    if side ~= "" then
+      for part in (side .. ":"):gmatch("([^:]*):") do
+        if not part:match("^%x%x?%x?%x?$") then return false end
+        groups = groups + 1
+      end
+    end
+  end
+  return (right ~= nil and groups < 8) or (right == nil and groups == 8)
+end
+
+-- "user@host:port" or "user@[v6%25zone]:port" (a URI authority) to the
+-- OpenSSH destination operand and port. nil for anything ssh could read as an
+-- option or that is not a plain host name.
+function host.destination(authority)
+  if type(authority) ~= "string" then return nil end
+  local user, hostport = authority:match("^([^@]+)@(.+)$")
+  if user and not user:match("^[%w_][%w_.+-]*$") then return nil end
+  hostport = hostport or authority
+  local address, suffix
+  if hostport:sub(1, 1) == "[" then
+    address, suffix = hostport:match("^%[([^%]]+)%](.*)$")
+    if not address then return nil end
+    local ip, zone = address:match("^([^%%]+)%%25([%w_.-]+)$")
+    if not ipv6(ip or address) then return nil end
+    if zone then address = ip .. "%" .. zone end
+  else
+    address, suffix = hostport:match("^([%w_][%w_.-]*)(.*)$")
+    if not address then return nil end
+  end
+  local port
+  if suffix ~= "" then
+    port = suffix:match("^:(%d+)$")
+    if not port or #port > 5 or tonumber(port) < 1 or tonumber(port) > 65535 then return nil end
+  end
+  return (user and user .. "@" or "") .. address, port
+end
+
+-- One POSIX shell word. The remote login shell joins ssh's command words.
+function host.quote(word)
+  if type(word) ~= "string" or word:find("%z") then return nil, "Invalid command argument" end
+  return "'" .. word:gsub("'", "'\\''") .. "'"
+end
+
+local runtime = { masters = {}, mux_dir = nil }
+host.master_ttl = 60
+
+local function exec_available() return type(rex) == "table" and rex.exec ~= nil end
+
+-- A private ControlPath folder for viewer connections, created once.
+function host.mux_dir()
+  if runtime.mux_dir ~= nil then return runtime.mux_dir or nil end
+  runtime.mux_dir = false
+  if not exec_available() then return nil end
+  local id = rex.exec({ "id", "-u" }, { timeout = 2 })
+  local uid = id and id.ok and id.stdout:match("%d+")
+  if not uid then return nil end
+  local base = os.getenv("XDG_RUNTIME_DIR") or os.getenv("TMPDIR") or "/tmp"
+  local dir = base:gsub("/+$", "") .. "/rex-ssh-" .. uid
+  -- Unix socket paths stop near 104 bytes. %C expands to 40 characters.
+  if #dir + 41 > 100 then dir = "/tmp/rex-ssh-" .. uid end
+  local made = rex.exec({ "sh", "-c", 'umask 077 && mkdir -p "$1" && chmod 700 "$1"', "rex-ssh", dir }, { timeout = 2 })
+  if made and made.ok then runtime.mux_dir = dir end
+  return runtime.mux_dir or nil
+end
+
+local function connection(where)
+  local ssh = where.ssh or {}
+  local words = {}
+  for _, word in ipairs(ssh.argv or {}) do words[#words + 1] = word end
+  if ssh.port then
+    words[#words + 1] = "-p"
+    words[#words + 1] = tostring(ssh.port)
+  end
+  return words, ssh.dest
+end
+
+-- True when the user's own configuration has a live master for this
+-- destination. Viewers then ride that authenticated session (2FA, passwords).
+function host.user_master(where, now)
+  local words, dest = connection(where)
+  if not dest or not exec_available() then return false end
+  local key = table.concat(words, "\0") .. "\0" .. dest
+  now = now or os.time()
+  local cached = runtime.masters[key]
+  if cached and now - cached.at < host.master_ttl then return cached.live end
+  local argv = { "ssh" }
+  for _, word in ipairs(words) do argv[#argv + 1] = word end
+  for _, word in ipairs({ "-oBatchMode=yes", "-O", "check", "--", dest }) do argv[#argv + 1] = word end
+  local result = rex.exec(argv, { timeout = 2 })
+  local live = result and result.ok or false
+  runtime.masters[key] = { at = now, live = live }
+  return live
+end
+
+-- argv to run on where's machine. Local argv is returned as given. SSH
+-- replays the pane's options, never prompts (BatchMode) and multiplexes
+-- through the user's live master or a private one. opts.interactive allocates
+-- a terminal and allows prompts; opts.mux = false opens a plain connection.
+function host.command(where, argv, opts)
+  opts = opts or {}
+  if type(argv) ~= "table" or type(argv[1]) ~= "string" or argv[1] == "" then return nil, "Missing command" end
+  local words = {}
+  for i = 1, #argv do
+    if type(argv[i]) ~= "string" or argv[i]:find("%z") then return nil, "Invalid command argument" end
+    words[i] = argv[i]
+  end
+  if not where or where.kind ~= "ssh" then return words end
+  local replay, dest = connection(where)
+  if not dest then return nil, "This connection cannot run commands" end
+  local ssh = { "ssh", opts.interactive and "-tt" or "-T" }
+  for _, word in ipairs(replay) do ssh[#ssh + 1] = word end
+  if not opts.interactive then
+    ssh[#ssh + 1] = "-oBatchMode=yes"
+    ssh[#ssh + 1] = "-oConnectTimeout=" .. tostring(opts.connect_timeout or 5)
+    if opts.mux ~= false and where.mux ~= false and not host.user_master(where) then
+      local dir = host.mux_dir()
+      if dir then
+        ssh[#ssh + 1] = "-oControlMaster=auto"
+        ssh[#ssh + 1] = "-oControlPath=" .. dir .. "/%C"
+        ssh[#ssh + 1] = "-oControlPersist=600"
+      end
+    end
+  end
+  ssh[#ssh + 1] = "--"
+  ssh[#ssh + 1] = dest
+  for i = 1, #words do words[i] = host.quote(words[i]) end
+  ssh[#ssh + 1] = table.concat(words, " ")
+  return ssh
+end
+
+-- Ships helper source inline so the other machine needs no install:
+-- interpreter "sh" (default) runs sh -c source, others run interpreter -c.
+function host.script(where, source, args, opts)
+  opts = opts or {}
+  local interpreter = opts.interpreter or "sh"
+  local argv = { interpreter, "-c", source }
+  if interpreter == "sh" then argv[4] = opts.name or "rex-host" end
+  for _, word in ipairs(args or {}) do argv[#argv + 1] = word end
+  return host.command(where, argv, opts)
+end
+
+local reasons = {
+  { "auth", { "Permission denied", "Too many authentication failures", "no matching host key type" } },
+  { "hostkey", { "Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED", "No ED25519 host key is known",
+    "host key is known for" } },
+  { "timeout", { "timed out", "Connection timed out", "Operation timed out" } },
+  { "refused", { "Connection refused" } },
+  { "resolve", { "Could not resolve hostname", "Name or service not known", "nodename nor servname" } },
+  { "unreachable", { "No route to host", "Network is unreachable", "Connection closed by", "Connection reset" } },
+}
+local messages = {
+  auth = "Sign in with ssh in the pane first; viewers never ask for passwords",
+  hostkey = "The host key is unknown or changed; connect once with ssh to check it",
+  timeout = "The host did not answer in time",
+  refused = "The host refused the SSH connection",
+  resolve = "The host name does not resolve",
+  unreachable = "The host is unreachable",
+  ["missing-tool"] = "A required program is missing on that machine",
+}
+
+-- Failure reason for an exec result: auth, hostkey, timeout, refused,
+-- resolve, unreachable or missing-tool, with a short message. nil on success.
+function host.classify(result, err)
+  if result and result.ok then return nil end
+  local text = ((result and result.stderr) or "") .. "\n" .. tostring(err or "")
+  local code = result and result.code
+  if code == 255 or code == nil then
+    for _, entry in ipairs(reasons) do
+      for _, needle in ipairs(entry[2]) do
+        if text:find(needle, 1, true) then return entry[1], messages[entry[1]] end
+      end
+    end
+    if code == nil and text:lower():find("timeout", 1, true) then return "timeout", messages.timeout end
+  end
+  if code == 127 or text:find("command not found", 1, true) then
+    return "missing-tool", messages["missing-tool"]
+  end
+end
+
+-- rex.exec on where's machine. A failed result carries reason and message.
+function host.exec(where, argv, opts)
+  opts = opts or {}
+  local command, problem = host.command(where, argv, opts)
+  if not command then return nil, problem end
+  local result, err = rex.exec(command, opts)
+  local reason, message = host.classify(result, err)
+  if result and reason then result.reason, result.message = reason, message end
+  return result, err, reason
+end
+
+-- rex.exec.start on where's machine. Classify the finished result with
+-- ui.host.classify. app:exec and app:read_async accept host.command argv too.
+function host.start(where, argv, opts)
+  local command, problem = host.command(where, argv, opts)
+  if not command then return nil, problem end
+  return rex.exec.start(command, opts)
+end
+
+-- Forget cached masters and the mux folder (tests and F3 retries).
+function host.reset()
+  runtime.masters, runtime.mux_dir = {}, nil
+end
+
+-- True when two results point at the same machine and directory.
+function host.same(a, b)
+  if not a or not b then return a == b end
+  return a.kind == b.kind and a.id == b.id and a.cwd == b.cwd
+end

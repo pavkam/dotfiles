@@ -64,7 +64,32 @@ screen:run()
 - For a slow read, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. Use this only for replaceable reads, since cancelling a process cannot undo a write.
 - Keep existing content visible when refreshing the same tab. A first read can leave the content area blank. Plugins that manage concurrent requests can set `busy = function() return pending end` on the app to drive the same divider for active work.
 - For quiet polling, omit `foreground` and skip a scheduled poll while `self.pending_read` is set. Returning true from `done` pulses the divider. A synchronous change detector can call `self:pulse()` when it sees new data.
+
+### Animation
+
+Animate cells, not layouts. A widget that moves defines `overlay(lines, now, box)`. After each layout the app hands it a fresh copy of the lines its `draw` returned. The overlay edits them in place for time `now` (`os.clock()` seconds) and returns true while it is still moving. The app rebuilds only the rows that changed, from the cached frame, without calling `draw` or any data callback. Keep an overlay under 2 ms at 180x48.
+
+While the divider sweep or any overlay is moving, `app:animating()` is true and the run loop draws at 30 fps (`ui.frame_seconds`): it polls the terminal, sleeps to the next frame deadline, drains queued keys and sends one `"idle"` event per frame. When everything settles it blocks on input again, so an idle app does no frame work. The pane size is checked every 50 ms, so a resize re-layouts within about 100 ms.
 - A modal or an `on_key` handler that consumes `"refresh"` takes precedence. Return false to let the application handle it.
+
+### Action feedback
+
+Confirm an action in the pane that started it with `app:notify(text, options)`. The notice replaces the last footer row, so the footer keeps its height and the hints above stay put. A one-row footer keeps **F1** in front of it.
+
+```lua
+app:notify("Copied ~/.dotfiles/install.sh", "success")
+app:notify("Cannot read Git data · F3 to retry", "error")
+app:notify("Copying 3 files", { kind = "progress" })
+app:notify("Moved 2 files to Trash", { kind = "success",
+  action = { key = "Ctrl+Z", label = "Undo", run = function(page) restore() end } })
+```
+
+- `kind` is `success` ✓, `info` ℹ, `warning` ⚠, `error` ✗ or `progress` with a spinner. Each uses the role of the same name, with `danger` for errors and `accent` for progress.
+- Success and info notices expire after 4 seconds, warnings after 6, and errors don't time out. Pass `ttl` in seconds to change this, or `ttl = false` to keep a notice until it is replaced.
+- The next key dismisses any notice except progress, so the hints come back once the user moves on. A progress notice stays until another notice replaces it. Call `app:notify(nil)` to clear it.
+- An `action` adds its key and label after the text, for example `· ⌃Z Undo`. The key works while the notice shows. Name a control key as `Ctrl+Z`.
+- Write the text as the outcome, with counts, for example "Copied 3 files". End an error with the recovery step.
+- The run loop calls `app:expire_notice(now)`, which expires the notice and advances the spinner. `app.notice_moving` is true while a progress notice animates.
 
 ## Compose the screen
 
@@ -101,7 +126,7 @@ local shortcuts = {
 }
 ```
 
-Pass this table as `shortcuts` to `ui.app`. In help, type to filter by key, alias, section or description. **Ctrl+U** or **Esc** clears the query. **Tab / Shift+Tab** move between sections when the list scrolls. **F1** returns to the underlying view with its filter intact. The `help_section` theme role controls section headings.
+Pass this table as `shortcuts` to `ui.app`. In help, type to filter by key, alias, section or description. **Ctrl+U** or **Esc** clears the query. **Tab / Shift+Tab** move between sections when the list scrolls. **F1** returns to the underlying view with its filter intact. Section headings use the shared section style and the `help_section` role. Keys use the `key` role.
 
 ### Type to filter
 
@@ -145,7 +170,23 @@ end,
 - A table column accepts `min_columns` to hide it and all following columns below a total table width. A formatter receives `(value, item, cell_width, selected)` and may return text or an array of styled spans. A style function receives `(item, value, selected)`. Set `row_bold(item, selected)` on the table to emphasize an entire row while preserving each cell’s colors.
 - Activity’s [Processes tab](../../plugins/activity/processes.lua) uses multiline records and a shared CPU chart to keep a process and its details together. Its [Ports tab](../../plugins/activity/ports.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui.relaunch` to open a multiline editor below the list. The editor reads the note by ID and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `rex.exec.start` so slow commands never block input.
 
-## Choose a control
+## Find the work pane's machine
+
+A local Rex terminal that runs plain `ssh host` still reports the local shell's directory through `list_dir`. Use `ui.host.where(rex, work_block, previous)` to decide which machine and directory a plugin should show. It reads the pane's process chain, replays the client's own ssh options through `ssh -G`, and takes the remote directory from OSC 7 or the remote shell's title when the ssh client owns them.
+
+```lua
+local where = ui.host.where(rex, rex.args.work_block)
+-- where.kind: "local", "ssh" or "unreachable"
+-- where.label: "Local", or the destination as typed ("rigbox", "devbox")
+-- where.cwd: the directory on that machine; nil when unknown (use the remote home)
+-- where.ssh: { argv = replayable options such as -F/-J/-p/-o, dest = "rigbox" }
+```
+
+- `id` is a stable key per machine (`local`, `ssh:user@hostname:port`), `cwd_source` is `osc7`, `title`, `list_dir` or `home`, and `hostname`, `user`, `port`, `controlpath` and `jump` come from `ssh -G`.
+- Pass the previous result to reuse its parsed client while the same ssh process runs. A repeat costs the pane's `process` call plus a `pwd` or `title` read. `ui.host.same(a, b)` tells whether the machine or directory changed.
+- Remote shells rarely send OSC 7 over ssh, so the title (`user@host: path`, as this repository's `.zshrc` sets it) is the usual source. A title path can start with `~`.
+- `sh -c 'ssh …'` wrappers resolve through the title's owner. mosh and Eternal Terminal report `kind = "ssh"` without `ssh`, since their sessions cannot be replayed.
+- The parsers are exported for tests: `parse_ssh_argv`, `parse_ssh_config`, `parse_uri` and `parse_title`. [tests/ui_host.lua](../../tests/ui_host.lua) covers them, and `tests/ssh_rig.py` starts a private sshd for live checks (`tests/screens.py --ssh rigbox`).
 
 | Constructor | Options and behavior |
 | --- | --- |
@@ -157,6 +198,12 @@ end,
 | `ui.sparkline(samples, width, ceiling)` | Fixed-width text for a row of nonnegative measurements, oldest first. Omit the ceiling to scale to the visible peak. |
 | `ui.progress` | `value` fraction or function, `style`, optional `percent = false` |
 | `ui.progress_spans(width, fraction, style)` | The same progress bar embedded in a table row, tree or selectable document. The bar fills its last cell when the work finishes. |
+| `ui.meter_spans(width, fraction, opts)` | A bar with 1/8-cell precision on a faint track (`░` on 16-colour terminals), for table rows, trees and documents. `style` colours the fill (accent), `ramp = true` colours it by value from `chart_1` to `chart_4`, `done` styles a full bar (for example `"success"`), and `track = false` leaves the rest blank. Any value above zero shows at least an eighth, and only 1 fills the last cell. |
+| `ui.meter` | One-row widget over `meter_spans`: `value` fraction or function, `ramp`, `style`, `done`, optional `percent = true` |
+| `ui.gauge_spans(width, fraction, opts)` / `ui.gauge` | Label, bracketed meter and value in one row, `CPU ▕████▍     ▏ 42%`. `label`, `value` text (the percent by default; `detail` on the widget, which may be a function of the fraction), `label_width` and `value_width` align a stack of gauges, plus the meter options. Brackets go below 12 cells and the label below 8, so the bar and value survive in a 46-column sidebar. |
+| `ui.spark_spans(samples, width, opts)` | A styled sparkline, oldest first and right-anchored, that never draws past `width`. `ceiling` fixes the scale, `ramp = true` colours each bar by its level, otherwise `style` |
+| `ui.braille_spark(samples, width, opts)` | A one-row braille line with two samples per cell, newest at the right edge. Takes the same `ceiling`, `ramp` and `style` options. |
+| `ui.ramp_style(fraction)` | The theme role (`chart_1` … `chart_4`) for a value on the low-to-high load ramp. |
 | `ui.button` | `label`, `style`, `focus_style`, `on_press(button)`. Enter, Space or click |
 | `ui.checkbox` | `label`, `checked`, `on_change(box, checked)` |
 | `ui.selector` | Inline choices with `items`, `index`, `on_change(selector, item, index)`, `:select(i)` and `:current()` |
@@ -369,10 +416,18 @@ Use shared roles for plugin UI. Rex resolves their ANSI colors against the activ
 
 | Purpose | Roles |
 | --- | --- |
-| Text and structure | `text`, `bright`, `muted`, `title`, `heading`, `divider` |
-| Interaction | `accent`, `accelerator`, `focus`, `active`, `button`, `search`, `match` |
+| Text and structure | `text`, `bright`, `muted`, `faint`, `title`, `heading`, `table_heading`, `help_section`, `divider` |
+| Surfaces and lines | `raised` (panels, cards, dialogs), `border`, `border_focus` |
+| Interaction | `accent`, `key`, `accelerator`, `focus`, `active`, `button`, `search`, `match` |
 | Status | `success`, `warning`, `danger`, `info`, `special` |
-| Selection | `selected`, `selected_muted`, `selection`, `tab_text`, `tab_background`, `text_selection`, `cursor` |
+| Selection | `selected`, `selected_muted`, `selection`, `selection_inactive`, `tab_text`, `tab_background`, `text_selection`, `cursor` |
+| Data | `chart_1`–`chart_4` (sequential load, low to high), `series_1`–`series_6` (categorical) |
+
+Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Footer and help keys all use `key`. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
+
+Section headings share one style: `ui.section`, `ui.grouped_list` group titles, `ui.detail_document` section titles and Help all draw a bold title with a rule to the right edge. Call `ui.section_line(width, title, {inset=, icon=, detail=})` to draw one in a custom widget. Keep Powerline segments for location breadcrumbs.
+
+Roles can name a richer variant per colour tier: `{ fg = "black", fg256 = 236, fg24 = "#303030" }`, and the same with `bg256` and `bg24`. `ui.color_depth()` returns 16, 256 or 24 from `REX_COLOR_DEPTH`, `COLORTERM` and `TERM`. Panes on 16-colour terminals keep the plain `fg` and `bg`, so `raised` has no fill there and should sit inside a `border`. `ui.set_color_depth(n)` forces a tier and rebuilds the theme; pass nil to detect it again. The gallery's Colors tab cycles the tiers.
 
 For artwork like file icons, `ui.palette` maps `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` and their `bright_` variants to slots 0–15. Use the names as styles or in `fg` and `bg`. Numeric styles are raw ANSI SGR codes. Only numeric `fg` and `bg` fields take palette indexes. Reserve explicit hex colors for user-provided data.
 

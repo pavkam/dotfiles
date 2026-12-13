@@ -101,8 +101,13 @@ function ui.copy_selection(app, focus, send)
   text = tostring(text)
   local host = app.host or rex
   local copied, copy_err = ui.copy_text(text, host)
+  if not send then
+    -- Name what was copied; the footer trims a long value.
+    if copied then app:notify("Copied " .. (text:match("^[^\r\n]*") or ""), "success")
+    else app:notify(copy_err or "Cannot copy selection", "error") end
+    return
+  end
   app.edit_notice = copied and "Copied" or copy_err
-  if not send then return end
 
   local function finish(id)
     local sent, err = paste(host, id, text)

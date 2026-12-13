@@ -4,29 +4,46 @@ local source_block = rex.args.source_block or rex.args.work_block
 local icons = rex.args.icons ~= false
 local function glyph(icon) return icons and icon .. " " or "" end
 local ps = {
-  "/bin/ps", "-axww", "-o", "pid=", "-o", "ppid=", "-o", "pcpu=", "-o", "rss=",
+  "/bin/ps", "-axww", "-o", "pid=", "-o", "ppid=", "-o", "pcpu=", "-o", "rss=", "-o", "uid=",
   "-o", "stat=", "-o", "etime=", "-o", "lstart=", "-o", "comm=",
 }
+-- "pane" follows the source terminal's foreground process. "all" lists every
+-- process the viewer's user owns as a forest, busiest branches first.
+local scope = rex.args.scope == "all" and "all" or "pane"
+local own_uid
+local function read_uid()
+  if own_uid == nil then
+    local id = rex.exec({ "id", "-u" }, { timeout = 2 })
+    own_uid = id and id.ok and tonumber(id.stdout:match("%d+")) or false
+  end
+  return own_uid or nil
+end
 
 local function sample(app)
-  if not source_block then return nil, "Open Activity from a terminal to see its process tree" end
-  local source = rex.block.call(terminal, "process", { block_id = source_block })
-  if not source then return nil, "Source terminal unavailable" end
-  local foreground = source.foreground or source.child
-  if not foreground then return nil, "Waiting for a process in the source terminal" end
+  local foreground, source
+  if source_block then
+    source = rex.block.call(terminal, "process", { block_id = source_block })
+    foreground = source and (source.foreground or source.child)
+  end
+  if scope == "pane" then
+    if not source_block then return nil, "Open Activity from a terminal to see its process tree" end
+    if not source then return nil, "Source terminal unavailable" end
+    if not foreground then return nil, "Waiting for a process in the source terminal" end
+  end
 
   local result = app:exec(ps, { env = { LC_ALL = "C" }, timeout = 2 })
   if not result or not result.ok then return nil, "Could not read the host's process table" end
 
   local by_pid, children = {}, {}
   for line in result.stdout:gmatch("[^\n]+") do
-    local pid, ppid, cpu, rss, state, age, started, command = line:match(
-      "^%s*(%d+)%s+(%d+)%s+([%d.]+)%s+(%d+)%s+(%S+)%s+(%S+)%s+"
+    local pid, ppid, cpu, rss, uid, state, age, started, command = line:match(
+      "^%s*(%d+)%s+(%d+)%s+([%d.]+)%s+(%d+)%s+(%d+)%s+(%S+)%s+(%S+)%s+"
         .. "(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
     if pid then
       pid, ppid = tonumber(pid), tonumber(ppid)
       local entry = {
-        pid = pid, ppid = ppid, cpu = tonumber(cpu), rss = tonumber(rss), state = state, age = age,
+        pid = pid, ppid = ppid, cpu = tonumber(cpu), rss = tonumber(rss), uid = tonumber(uid),
+        state = state, age = age,
         started = started, name = command:match("[^/]+$") or command,
         executable = command:sub(1, 1) == "/" and ui.text(command) or nil,
         identity = pid .. " " .. started .. " " .. command,
@@ -37,24 +54,61 @@ local function sample(app)
     end
   end
 
-  local root = by_pid[foreground.pid]
-  if not root then return nil, "Waiting for the foreground process" end
+  local root = foreground and by_pid[foreground.pid]
+  if scope == "pane" and not root then return nil, "Waiting for the foreground process" end
 
   local reachable = {}
+  local function owned(entry) return scope == "pane" or entry.uid == own_uid end
   local function attach(entry)
     reachable[entry.pid] = entry
     entry.parent_name = by_pid[entry.ppid] and by_pid[entry.ppid].name
     entry.children = {}
     for _, child in ipairs(children[entry.pid] or {}) do
-      if not reachable[child.pid] then
+      if not reachable[child.pid] and owned(child) then
         entry.children[#entry.children + 1] = child
         attach(child)
       end
     end
     table.sort(entry.children, function(a, b) return a.pid < b.pid end)
   end
-  attach(root)
-  return { root = root, reachable = reachable, sampled = os.date("%H:%M:%S") }
+  local roots = {}
+  if scope == "pane" then
+    roots[1] = root
+  else
+    if not read_uid() then return nil, "Could not determine the current user" end
+    for _, entry in pairs(by_pid) do
+      local parent = by_pid[entry.ppid]
+      if owned(entry) and (not parent or not owned(parent) or parent == entry) then roots[#roots + 1] = entry end
+    end
+    table.sort(roots, function(a, b) return a.pid < b.pid end)
+  end
+  for _, entry in ipairs(roots) do attach(entry) end
+  if #roots == 0 then return nil, "No processes found for this user" end
+  local count = 0
+  for _ in pairs(reachable) do count = count + 1 end
+  return { root = root, roots = roots, reachable = reachable, count = count, sampled = os.date("%H:%M:%S") }
+end
+
+-- Mean of the latest samples for a branch, so the busiest branches rise
+-- without reordering the list on every refresh.
+local function rank_branches(entries)
+  local function load(entry)
+    local history, sum, count = entry.history or {}, 0, 0
+    for i = math.max(1, #history - 4), #history do sum, count = sum + history[i], count + 1 end
+    local total = count > 0 and sum / count or entry.cpu
+    for _, child in ipairs(entry.children) do total = total + load(child) end
+    entry.load = total
+    return total
+  end
+  local function order(list)
+    table.sort(list, function(a, b)
+      if math.abs(a.load - b.load) >= 0.5 then return a.load > b.load end
+      return a.pid < b.pid
+    end)
+    for _, entry in ipairs(list) do order(entry.children) end
+  end
+  for _, entry in ipairs(entries) do load(entry) end
+  order(entries)
 end
 
 -- ps flattens argv. Once a sensitive option appears, omit the remainder
@@ -80,10 +134,12 @@ local function details(app, entries)
   local ids = {}
   for pid in pairs(entries) do ids[#ids + 1] = tostring(pid) end
   local pids = table.concat(ids, ",")
-  local files = app:exec({ "lsof", "-nP", "-a", "-p", pids, "-d", "cwd,txt", "-F0pfn" }, { timeout = 2 })
-  if not files then
+  local function open_files()
+    return app:exec({ "lsof", "-nP", "-a", "-p", pids, "-d", "cwd,txt", "-F0pfn" }, { timeout = 2 })
+  end
+  local function procfs()
     -- Minimal Linux hosts may have procfs but no lsof.
-    files = app:exec({ "sh", "-c", [[
+    local result = app:exec({ "sh", "-c", [[
       [ -d /proc/self ] || exit 1
       IFS=,
       for pid in $1; do
@@ -93,7 +149,11 @@ local function details(app, entries)
         readlink -z "/proc/$pid/exe" 2>/dev/null || printf '\0'
       done
     ]], "process-files", pids }, { timeout = 2 })
+    return result and result.ok and result or nil
   end
+  -- lsof scans every open file of each process, so a long list reads procfs first.
+  local files
+  if #ids > 16 then files = procfs() or open_files() else files = open_files() or procfs() end
   local paths, executables, pid, descriptor = {}, {}
   for field, value in (files and files.stdout or ""):gmatch("([pfn])([^%z]*)%z") do
     if field == "p" then pid, descriptor = tonumber(value), nil
@@ -144,7 +204,7 @@ local function with_signals(bindings)
   bindings["\11"], bindings["[107;5u"] = "KILL", "KILL"
   return bindings
 end
-local keys = with_signals{}
+local keys = with_signals{ F7 = "toggle_all" }
 local confirm_keys = { ["\25"] = "confirm", ["[121;5u"] = "confirm" }
 local term_hint = { "⌃X", "TERM", "warning" }
 local kill_hint = { "⌃K", "KILL", "danger" }
@@ -169,7 +229,10 @@ local shortcuts = {
   { "Double-click", "Open details from either line of a process" },
   { "Wheel", "Move three rows" },
   { "F3", "Refresh the process tree" },
+  { "F7", "Switch between this pane's processes and all of your processes" },
   { section = "Reading the tree" },
+  { "Scope", "The badge under the tabs names the scope and counts its processes. All processes lists every process you own, busiest branches first." },
+  { "Details", "When the tree leaves room, the selected process's details fill the space below it." },
   { "Command", "The second line shows the executable path and arguments. Enter shows the wrapped command." },
   { "Folder", "The folder beside the command is the working directory." },
   { "CPU", "Up to 24 recent samples. The full chart height is 100% CPU. The number can exceed 100%." },
@@ -325,7 +388,7 @@ local function rebuild()
       walk(child, rails .. (last and "└─" or "├─"), rails .. (last and "  " or "│ "))
     end
   end
-  if snapshot then walk(snapshot.root, "", "") end
+  for _, root in ipairs(snapshot and snapshot.roots or {}) do walk(root, "", "") end
   local previous = tree:current()
   tree:set_items(items)
   if previous and tree:current() and tree:current().identity ~= previous.identity then tree:select(1) end
@@ -336,11 +399,12 @@ function tree:filter(text)
   rebuild()
 end
 
+local read_metrics
 local function refresh(app)
   local previous = snapshot
+  local selected = tree:current()
   snapshot, tree.empty = sample(app)
-  if snapshot then details(app, snapshot.reachable) end
-  local retained = {}
+  local retained, lookup = {}, {}
   for pid, entry in pairs(snapshot and snapshot.reachable or {}) do
     local old = previous and previous.reachable[pid]
     local same = old and old.identity == entry.identity
@@ -348,14 +412,32 @@ local function refresh(app)
     if #entry.history == history_size then table.remove(entry.history, 1) end
     entry.history[#entry.history + 1] = entry.cpu
     if #entry.children > 0 then retained[entry.identity] = collapsed[entry.identity] end
+    -- The full list can hold hundreds of processes. Read the command and folder
+    -- once per process, and keep the selected one current.
+    if same and scope == "all" and old.args then
+      entry.args, entry.cwd, entry.executable = old.args, old.cwd, old.executable
+    end
+    if scope == "pane" or not entry.args or (selected and selected.identity == entry.identity) then
+      lookup[pid] = entry
+    end
+  end
+  if snapshot then
+    details(app, lookup)
+    if scope == "all" then rank_branches(snapshot.roots) end
   end
   collapsed = retained
   rebuild()
+  local current = tree:current()
+  if current and (tree.visible or 0) > 0 then read_metrics(app, current) end
   return true
 end
 
+-- The pane's own foreground process is never a target. The full list also
+-- requires the process to belong to the current user.
 local function can_signal(entry, root)
-  return root and entry and entry ~= root and entry.pid > 1 and entry.state:sub(1, 1) ~= "Z"
+  if not entry or entry == root or entry.pid <= 1 or entry.state:sub(1, 1) == "Z" then return false end
+  if scope == "all" then return own_uid and entry.uid == own_uid end
+  return root ~= nil
 end
 
 local function process_hints(entry, root, details)
@@ -443,9 +525,49 @@ end
 
 local summary, timing = ui.status {}, ui.status {}
 local notice = ui.label { style = "warning" }
-local app = ui.app {
-  body = ui.column { tabs, tree, summary, timing, notice },
+-- A short tree leaves room for the selected process's details below it.
+local info_title = ui.section { title = "Details", height = 2, hidden = true }
+local info = ui.rich_text { word_wrap = true, hidden = true }
+local app
+local scope_box = tabs and ui.checkbox {
+  label = "&All processes", short = "All", shortcut = "F7", action = "toggle_all", checked = scope == "all",
+  on_change = function(_, checked)
+    scope, collapsed, message = checked and "all" or "pane", {}, nil
+    tree.source_search.title = checked and "All processes" or "Foreground processes"
+    app:refresh("scope")
+  end,
+}
+
+local function count_text(n, noun)
+  return ("%d %s%s"):format(n, noun, n == 1 and "" or "es")
+end
+local function scope_badge(available)
+  local n = snapshot and snapshot.count or 0
+  local name = scope == "all" and "All processes" or "This pane"
+  local choices = scope == "all" and {
+    { { name, "accent" }, { " · " .. (os.getenv("USER") or "you") .. " · " .. count_text(n, "process"), "text" } },
+    { { name, "accent" }, { " · " .. n, "text" } },
+    { { "All", "accent" }, { " · " .. n, "text" } },
+  } or {
+    { { name, "accent" }, { " · " .. (snapshot and snapshot.root and snapshot.root.name .. " · " or "")
+      .. count_text(n, "process"), "text" } },
+    { { name, "accent" }, { " · " .. count_text(n, "process"), "text" } },
+    { { "Pane", "accent" }, { " · " .. n, "text" } },
+  }
+  if not snapshot then return nil end
+  for _, spans in ipairs(choices) do
+    if ui.measure(spans) <= available then return spans end
+  end
+end
+if tabs and options.tab_options then
+  options.tab_options.processes = { scope_box }
+  options.tab_badges.processes = scope_badge
+end
+
+app = ui.app {
+  body = ui.column { tabs, tree, info_title, info, summary, timing, notice },
   keys = keys,
+  option_strip = scope_box and tabs or nil,
   shortcuts = shortcuts,
   icons = icons,
   search = function() if not pending then return tree end end,
@@ -466,7 +588,7 @@ local function start_time(value)
   return ("%02d %s %s  %s"):format(tonumber(day), month, year, clock)
 end
 
-local function read_metrics(view, entry)
+function read_metrics(view, entry)
   local result = view:exec({
     "/bin/ps", "-p", tostring(entry.pid), "-ww", "-o", "lstart=", "-o", "user=", "-o", "pgid=",
     "-o", "nice=", "-o", "vsz=", "-o", "time=", "-o", "tty=",
@@ -503,9 +625,11 @@ local function detail_rows(entry)
       field("◴", "Started", start_time(entry.started)), field("◷", "Elapsed", entry.age),
     } },
     { title = heading("", "Process tree"), fields = {
-      field("↑", "Parent PID", parent), field("⑂", "Process group", entry.group),
+      field("●", "State", (states[entry.state:sub(1, 1)] or { entry.state })[1] .. "  " .. entry.state,
+        (states[entry.state:sub(1, 1)] or {})[2]),
+      field("↑", "Parent PID", parent), field("", "Process group", entry.group),
       field("♙", "Owner", entry.owner), field("▣", "Terminal", entry.tty),
-      field("↕", "Nice", entry.nice), field("⑂", "Children", #entry.children),
+      field("↕", "Nice", entry.nice), field("", "Children", #entry.children),
     }, paragraphs = children },
   } }
 end
@@ -576,6 +700,7 @@ local function inspect(entry)
   -- Pass only the identity to the new pane. Read the masked command on its own host.
   local result, err = options.open_process(entry.pid, {
     source_block = source_block, detail_pid = entry.pid, detail_identity = entry.identity, icons = icons,
+    scope = scope,
   })
   if not result then
     message = err or "Cannot open process details"
@@ -584,7 +709,7 @@ local function inspect(entry)
 end
 
 tree.source_search = {
-  title = "Foreground processes",
+  title = scope == "all" and "All processes" or "Foreground processes",
   label = function(item) return item.pid .. "  " .. item.name end,
   copy = function(item) return tostring(item.pid) end, open = inspect,
   run = function(_, query, _, done)
@@ -610,10 +735,28 @@ function app:before_frame(w, h)
   self.message = signal_footer(self, keys, w, h) or (notice.hidden and message)
 end
 
+local shown_info
 function app:on_layout(w, h)
   local entry = self:current_item(tree)
   local room = h - (tabs.hidden and 0 or tabs.height) - (notice.hidden and 0 or 1)
-  summary.hidden = not entry or w >= 68 or room < 4
+  -- Records take two rows each. Give leftover space to the selected process.
+  local needed = 2 * #tree.rows
+  -- Keep the timing row, which shows when the data was sampled.
+  local spare = room - needed - 1
+  local inline = entry and w >= 30 and spare >= 6
+  info.hidden, info_title.hidden = not inline, not inline
+  info_title.height = spare >= 12 and 2 or 1
+  tree.height = inline and needed or nil
+  if inline then
+    info_title.detail = "PID " .. entry.pid .. (w >= 50 and "  ·  ↵ live pane" or "")
+    local key = table.concat({ entry.identity, entry.sampled or snapshot.sampled, entry.owner or "",
+      entry.cwd or "", entry.args or "" }, "\0")
+    if key ~= shown_info and not info:selection() and not self.grab then
+      info:set_content(detail_rows(entry), shown_info and shown_info:sub(1, #entry.identity) == entry.identity)
+      shown_info = key
+    end
+  end
+  summary.hidden = inline or not entry or w >= 68 or room < 4
   timing.hidden = not entry or w < 24 or room < (summary.hidden and 4 or 5)
   if not entry then return end
   if not summary.hidden then

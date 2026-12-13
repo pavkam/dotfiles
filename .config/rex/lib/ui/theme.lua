@@ -10,8 +10,30 @@ local defaults = {
   bright = "bright_white",
   muted = "bright_black",
   title = { bold = true },
-  heading = { bold = true, underline = true },
-  help_section = { bold = true, fg = "yellow" },
+  -- Underline is reserved for accelerators and links.
+  heading = { bold = true },
+  table_heading = { bold = true, fg = "bright_black" },
+  help_section = { bold = true },
+  faint = { dim = true, fg = "bright_black" },
+  -- Panels, cards and dialogs. 16-colour terminals get no fill and rely on a border.
+  raised = { bg256 = 236 },
+  selection_inactive = { bg = "black", bg256 = 235 },
+  border = { dim = true, fg = "bright_black" },
+  border_focus = "cyan",
+  -- Footer and help key ink. Only destructive keys use danger instead.
+  key = { bold = true, fg = "cyan" },
+  -- Sequential load ramp, low to high.
+  chart_1 = { dim = true, fg = "cyan" },
+  chart_2 = "cyan",
+  chart_3 = "yellow",
+  chart_4 = "red",
+  -- Categorical series.
+  series_1 = "cyan",
+  series_2 = "magenta",
+  series_3 = "yellow",
+  series_4 = "green",
+  series_5 = "blue",
+  series_6 = "bright_red",
   accent = "cyan",
   accelerator = { bold = true, underline = true, fg = "bright_yellow", bg = "black" },
   focus = { bold = true, fg = "bright_cyan" },
@@ -48,6 +70,28 @@ local function color(value, background)
     )
 end
 
+-- 16, 256 or 24 (truecolor). REX_COLOR_DEPTH overrides the terminal's own report.
+local depth
+function ui.color_depth()
+  if depth then return depth end
+  local getenv = os and os.getenv or function() end
+  local forced = tonumber(getenv("REX_COLOR_DEPTH") or "")
+  local colorterm, term = (getenv("COLORTERM") or ""):lower(), (getenv("TERM") or ""):lower()
+  if forced == 16 or forced == 256 or forced == 24 then depth = forced
+  elseif colorterm == "truecolor" or colorterm == "24bit" or term:find("direct", 1, true) then depth = 24
+  elseif term:find("256color", 1, true) then depth = 256
+  else depth = 16 end
+  return depth
+end
+
+-- Pick the richest variant the terminal supports: fg24, then fg256, then fg.
+local function tier(spec, key)
+  local d = ui.color_depth()
+  if d == 24 and spec[key .. "24"] ~= nil then return spec[key .. "24"] end
+  if d ~= 16 and spec[key .. "256"] ~= nil then return spec[key .. "256"] end
+  return spec[key]
+end
+
 -- Only trusted style codes reach SGR. Widget data is always plain text.
 function ui.style(spec)
   if type(spec) == "table" then
@@ -56,8 +100,9 @@ function ui.style(spec)
     if spec.dim then codes[#codes + 1] = "2" end
     if spec.underline then codes[#codes + 1] = "4" end
     if spec.reverse then codes[#codes + 1] = "7" end
-    if spec.fg then codes[#codes + 1] = color(spec.fg) end
-    if spec.bg then codes[#codes + 1] = color(spec.bg, true) end
+    local fg, bg = tier(spec, "fg"), tier(spec, "bg")
+    if fg then codes[#codes + 1] = color(fg) end
+    if bg then codes[#codes + 1] = color(bg, true) end
     return table.concat(codes, ";")
   end
   spec = tostring(spec or "text")
@@ -71,7 +116,15 @@ local status_backgrounds = { "tab_background", "selection" }
 local status_inks = { "tab_text", "selected" }
 local status_fills = {}
 
+-- Pass 16, 256 or 24 to force a colour tier (nil detects it again), then rebuild the theme.
+function ui.set_color_depth(value, overrides)
+  assert(value == nil or value == 16 or value == 256 or value == 24, "Expected a colour depth of 16, 256 or 24")
+  depth = value
+  ui.set_theme(overrides or ui.theme_overrides)
+end
+
 function ui.set_theme(overrides)
+  ui.theme_overrides = overrides
   local theme = {}
   for key, spec in pairs(defaults) do theme[key] = ui.style(spec) end
   for key, spec in pairs(overrides or {}) do
@@ -84,7 +137,7 @@ function ui.set_theme(overrides)
   end
   ui.selection = { background = theme.selection, marker = theme.focus, text = theme.selected,
     edge = status_fills[2] and color(status_fills[2]) or theme.muted }
-  ui.table_heading_style = theme.heading
+  ui.table_heading_style = theme.table_heading
 end
 ui.set_theme()
 

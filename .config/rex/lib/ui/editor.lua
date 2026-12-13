@@ -231,6 +231,11 @@ function editor:draw_row(i, w, caret)
     start = row.arrow_at
   end
   draw_text(self, parts, start, row.stop, not row.soft, row.room)
+  -- Section headings extend to the edge with the shared rule. It is not part of the text.
+  if self.rule_lines and self.rule_lines[row.line] and not row.soft then
+    local room = w - ui.measure(parts) - 1
+    if room > 0 then parts[#parts + 1] = { " " .. string.rep("─", room), "divider" } end
+  end
   local col = caret and not self:selection() and math.min(w, column(self, row) + 1) or nil
   return ui.line(w, parts, { style = style }), col
 end
@@ -482,7 +487,7 @@ function ui.detail_document(spec)
     if (section.fields and #section.fields > 0) or (section.paragraphs and #section.paragraphs > 0) then
       separate()
       if rows.sections then rows.sections[#rows + 1] = true end
-      heading(section.title, "heading")
+      if section.title and section.title ~= "" then rows[#rows + 1] = { section_heading = section.title } end
       if section.fields and #section.fields > 0 then rows[#rows + 1] = ui.field_list(section.fields) end
       for _, paragraph in ipairs(section.paragraphs or {}) do rows[#rows + 1] = paragraph end
     end
@@ -561,7 +566,7 @@ end
 
 function rich:set_content(paragraphs, keep_position)
   local chunks, runs, fields, pos, lines = {}, {}, {}, 0, 0
-  local starts = {}
+  local starts, rules = {}, {}
   local function paragraph(spans)
     if lines > 0 then chunks[#chunks + 1], pos = "\n", pos + 1 end
     lines = lines + 1
@@ -612,6 +617,10 @@ function rich:set_content(paragraphs, keep_position)
         field.stop = pos
         fields[#fields + 1] = field
       end
+    elseif type(block) == "table" and block.section_heading then
+      rules[#rules + 1] = lines > 0 and pos + 1 or pos
+      paragraph(type(block.section_heading) == "string" and { { block.section_heading, "help_section" } }
+        or block.section_heading)
     else paragraph(block) end
   end
   local text = table.concat(chunks)
@@ -632,6 +641,12 @@ function rich:set_content(paragraphs, keep_position)
     self.fields, self.rows = fields, nil
   end
   self.style_runs, self.section_starts, self.mapped_rows = runs, starts, nil
+  -- Map heading offsets to buffer lines; a paragraph may span several lines.
+  self.rule_lines = {}
+  for _, start in ipairs(rules) do
+    local _, newlines = text:sub(1, start):gsub("\n", "")
+    self.rule_lines[newlines + 1] = true
+  end
 end
 
 local column_gap = 4

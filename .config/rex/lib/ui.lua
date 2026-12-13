@@ -2,7 +2,7 @@ local bundled = ...
 local launch_bundle = type(bundled) == "table" and rex.args
 local ui = { remote = not not launch_bundle }
 -- The same manifest drives local loading and remote source bundling.
-local modules = { "theme", "controls", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "app", "charts" }
+local modules = { "theme", "controls", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "app", "charts", "host" }
 local esc = "\27"
 local module_path = (debug.getinfo(1, "S").source:gsub("^@", ""))
 
@@ -99,7 +99,6 @@ local roomy_separator = "  •  "
 local hint_separator_width = width(hint_separator)
 local extra_gap = width(roomy_separator) - hint_separator_width
 local single_row_hints = 8
-
 -- Measure terminal cells once. Painting and mouse hits use the same column starts.
 local function footer_group(hint, columns, order, options, dense)
   local key = display(hint[1])
@@ -110,11 +109,8 @@ local function footer_group(hint, columns, order, options, dense)
     options.accelerators[letter] = hint.action
   end
   local prefix = key
-  local ink = hint[3]
-  if dense and ink ~= "danger" and ink ~= "warning" then
-    ink = (number or hint.checked ~= nil) and "accent" or "info"
-  end
-  local key_style = "1;" .. ui.style(ink)
+  -- Every key shares one ink. Only destructive keys keep danger.
+  local key_style = hint[3] == "danger" and "1;" .. ui.theme.danger or ui.theme.key
   local styled = paint(key_style, key)
   if hint.checked ~= nil then
     local mark = hint.checked and "[✓]" or "[ ]"
@@ -223,7 +219,7 @@ local function footer_hints(hints, columns, options, count_width, max_rows)
     end
   end
   if #lines == 0 then
-    if hints[1] and hints[1][1] == "F1" and columns >= 2 then return { paint(ui.theme.special, "F1") } end
+    if hints[1] and hints[1][1] == "F1" and columns >= 2 then return { paint(ui.theme.key, "F1") } end
     return { more and limit > 0 and paint(ui.theme.muted, "…") or "" }
   end
   if more then lines[#lines] = lines[#lines] .. paint(ui.theme.muted, " …") end
@@ -299,14 +295,14 @@ for _, name in ipairs(modules) do
   local load_module = type(bundled) == "table" and bundled[name] or assert(loadfile(module_dir .. name .. ".lua"))
   load_module(ui)
 end
-ui.views_hint = { "Tab", "Views", "accent" }
-ui.details_hint = { "↵", "Details ↓", "success" }
-ui.refresh_hint = { "F3", "Refresh", "info" }
-ui.move_hint = { "↑↓", "Move", "accent", reminder = true }
-ui.tree_hint = { "←→", "Tree", "accent", reminder = true }
-ui.keys_hint = { "F1", "Help", "special" }
-ui.close_hint = { "⎋", "Close", "danger" }
-ui.guide_hints = { { "F1 / Esc", "Back", "special" }, { "↑↓", "Scroll", "accent" } }
+ui.views_hint = { "Tab", "Views", "key" }
+ui.details_hint = { "↵", "Details ↓", "key" }
+ui.refresh_hint = { "F3", "Refresh", "key" }
+ui.move_hint = { "↑↓", "Move", "key", reminder = true }
+ui.tree_hint = { "←→", "Tree", "key", reminder = true }
+ui.keys_hint = { "F1", "Help", "key" }
+ui.close_hint = { "⎋", "Close", "key" }
+ui.guide_hints = { { "F1 / Esc", "Back", "key" }, { "↑↓", "Scroll", "key" } }
 
 -- Plan the footer first so the caller can size its scrollable viewport.
 function ui.footer(columns, options)
@@ -326,11 +322,14 @@ function ui.footer(columns, options)
   local max_rows = options.wrap and math.min(3, options.max_lines or 3) or 1
   if help and columns < 2 then return { "" } end
   if help and available < 2 and not (options.wrap and #hints > 1) then
-    return { paint(ui.theme.special, "F1") }
+    return { paint(ui.theme.key, "F1") }
   end
   if options.message then
     local fit_message = options.fit_message or fit_tail
-    local text = display(options.message)
+    -- A message is text in the warning color, or { text = ..., style = role }.
+    local styled = type(options.message) == "table"
+    local text = display(styled and options.message.text or options.message)
+    local tone = ui.theme[styled and options.message.style or "warning"] or ui.theme.warning
     if options.wrap then
       local actions = options.help and { ui.keys_hint } or {}
       for _, hint in ipairs(hints) do
@@ -338,24 +337,24 @@ function ui.footer(columns, options)
       end
       if #actions > (options.help and 1 or 0) then
         local lines = footer_hints(actions, columns, options, 0, math.max(1, max_rows - 1))
-        lines[#lines + 1] = paint(ui.theme.warning, fit_message(text, available))
+        lines[#lines + 1] = paint(tone, fit_message(text, available))
         return lines
       end
     end
     local prefix = ""
     if help then
-      prefix = paint("1;" .. ui.theme.special, "F1")
+      prefix = paint(ui.theme.key, "F1")
       if width(text) + 9 <= available then
         prefix, available = prefix .. " Help  ", available - 9
       elseif options.wrap and width(text) + 4 > available then
-        return { prefix .. (columns >= 7 and " Help" or ""), paint(ui.theme.warning, fit_message(text, available)) }
+        return { prefix .. (columns >= 7 and " Help" or ""), paint(tone, fit_message(text, available)) }
       elseif available >= 5 then
         prefix, available = prefix .. "  ", available - 4
       else
-        return { ui.line(columns, { { "F1", "special" } }) }
+        return { ui.line(columns, { { "F1", "key" } }) }
       end
     end
-    return { prefix .. paint(ui.theme.warning, fit_message(text, available)) }
+    return { prefix .. paint(tone, fit_message(text, available)) }
   end
   return footer_hints(hints, columns, options, count_width, max_rows)
 end
@@ -446,6 +445,12 @@ local function stty(...)
   return result.stdout
 end
 
+-- Set how long a read waits for input, in tenths of a second. 0 polls.
+function ui.input_wait(tenths)
+  if type(rex) ~= "table" or not rex.exec then return end
+  return stty("min", "0", "time", tostring(tenths))
+end
+
 function ui.full_screen(status, options, run)
   assert(status.id:match("^[%w_.+/-]+$") and status.app:match("^[%w_.+-]+$"), "Invalid program status")
   local saved = assert(stty("-g")):gsub("%s+$", "")
@@ -471,6 +476,13 @@ end
 function ui.input(keys, options)
   local pending, paste, matched
   local finish = esc .. "[201~"
+  -- A polling tty returns at once, so give a split sequence a moment to arrive.
+  local function more()
+    local byte = io.read(1)
+    if byte or not options.patient or not rex.sleep then return byte end
+    rex.sleep(0.03)
+    return io.read(1)
+  end
   return function()
     if paste then
       -- A paste may span several terminal reads. Never interpret its contents as shortcuts.
@@ -490,14 +502,14 @@ function ui.input(keys, options)
     pending = nil
     if not first then return options.idle end
     if first == esc then
-      local sequence = io.read(1)
+      local sequence = more()
       if sequence ~= "[" and sequence ~= "O" then
         if sequence and sequence:match("^[A-Za-z0-9]$") then return "accelerator", sequence:lower() end
         pending = sequence
         return "quit"
       end
       for _ = 1, 32 do
-        local byte = io.read(1)
+        local byte = more()
         if not byte then
           if sequence == "O" then return "accelerator", "o" end
           return
@@ -538,7 +550,7 @@ function ui.input(keys, options)
     local remaining = lead < 224 and 1 or (lead < 240 and 2 or 3)
     local chars = { first }
     for index = 1, remaining do
-      local byte = io.read(1)
+      local byte = more()
       if not byte or not byte:match("[\128-\191]") then
         pending = byte
         return

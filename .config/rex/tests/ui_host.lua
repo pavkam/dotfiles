@@ -1,0 +1,183 @@
+-- ui.host: parsing and where() with a fake Rex host. Runs under Rex, Lua 5.1+ or LuaJIT.
+-- With REX_SSH_RIG_CONFIG set, under rex do, also resolves a live pane: see the end.
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
+local ui = dofile(root .. "/lib/ui.lua")
+if not ui.host then assert(loadfile(root .. "/lib/ui/host.lua"))(ui) end
+local host = ui.host
+local checks = 0
+local function eq(actual, expected, context)
+  checks = checks + 1
+  assert(actual == expected,
+    (context or "check") .. " expected " .. tostring(expected) .. ", got " .. tostring(actual))
+end
+local function words(list) return table.concat(list, " ") end
+
+do -- argv parsing
+  local p = host.parse_ssh_argv({ "ssh", "-F", "/tmp/cfg", "-t", "rigbox", "cd /tmp; exec zsh -l" })
+  eq(p.dest, "rigbox")
+  eq(p.host, "rigbox")
+  eq(words(p.argv), "-F /tmp/cfg", "-t and the remote command are dropped")
+  eq(words(p.command), "cd /tmp; exec zsh -l")
+  eq(p.config, "/tmp/cfg")
+
+  p = host.parse_ssh_argv({ "ssh", "-p2222", "-J", "bastion", "-oUser=deploy", "-o", "Port 9", "-i", "k", "box" })
+  eq(p.port, 2222, "-p wins over -o Port")
+  eq(p.user, "deploy")
+  eq(p.jump, "bastion")
+  eq(words(p.argv), "-p 2222 -J bastion -o User=deploy -o Port 9 -i k")
+
+  p = host.parse_ssh_argv({ "ssh", "-qtA", "-L", "8080:localhost:80", "--", "alice@[::1]", "uptime" })
+  eq(p.user, "alice")
+  eq(p.host, "::1")
+  eq(words(p.argv), "-q -A", "forwards and -t are dropped, bundled flags split")
+  eq(words(p.command), "uptime")
+
+  p = host.parse_ssh_argv({ "ssh", "bob@devbox", "-p", "2200" })
+  eq(p.user, "bob")
+  eq(p.port, 2200, "options after the destination")
+  eq(words(p.argv), "-p 2200")
+
+  p = host.parse_ssh_argv({ "ssh", "ssh://carol@[fe80::1]:2022" })
+  eq(p.user, "carol")
+  eq(p.host, "fe80::1")
+  eq(p.port, 2022)
+  p = host.parse_ssh_argv({ "ssh", "ssh://dave@example.org:23/ignored" })
+  eq(p.host, "example.org")
+  eq(p.port, 23)
+
+  p = host.parse_ssh_argv({ "ssh", "-l", "erin", "web", "-t", "top" })
+  eq(p.user, "erin")
+  eq(words(p.command), "top", "OpenSSH reads options after the destination too")
+  p = host.parse_ssh_argv({ "ssh", "web", "ls", "-la" })
+  eq(words(p.command), "ls -la", "words after the command belong to it")
+
+  eq(host.parse_ssh_argv({ "ssh", "-V" }), nil)
+  eq(host.parse_ssh_argv({ "ssh", "-Z", "box" }), nil, "an unknown option is not ssh")
+  eq(host.parse_ssh_argv({ "ssh", "-p" }), nil, "a missing option value")
+end
+
+do -- ssh -G, OSC 7 and titles
+  local config = host.parse_ssh_config("user alex\nhostname 127.0.0.1\nport 2299\nidentityfile ~/.ssh/a\nidentityfile ~/.ssh/b\ncontrolpath none\n")
+  eq(config.hostname, "127.0.0.1")
+  eq(config.port, "2299")
+  eq(config.identityfile, "~/.ssh/a")
+  eq(#config.identityfiles, 2)
+
+  local name, path = host.parse_uri("file://aelita/tmp/My%20Dir/%C3%A9")
+  eq(name, "aelita")
+  eq(path, "/tmp/My Dir/é")
+  eq(select(2, host.parse_uri("file:///srv")), "/srv")
+  eq(host.parse_uri("http://x/y"), nil)
+
+  local user, box, cwd = host.parse_title("alex@aelita: /tmp")
+  eq(user, "alex") eq(box, "aelita") eq(cwd, "/tmp")
+  user, box, cwd = host.parse_title("alex@aelita:~/.dotfiles")
+  eq(cwd, "~/.dotfiles")
+  user, box, cwd = host.parse_title("web-1:/var/log ")
+  eq(user, nil) eq(box, "web-1") eq(cwd, "/var/log")
+  eq(host.parse_title("vim README.md"), nil)
+end
+
+-- A fake Rex host: block methods answer from tables, exec answers ssh -G.
+local function fake(state)
+  local execs = 0
+  local saved = host.read_argv
+  host.read_argv = function(_, pid) return state.argv[pid] end
+  return {
+    block = { call = function(_, method, args)
+      assert(args.block_id == "work")
+      local value = state[method]
+      if type(value) == "function" then return value() end
+      return value
+    end },
+    exec = function(argv)
+      execs = execs + 1
+      state.last_exec = argv
+      return { ok = true, stdout = state.ssh_g or "" }
+    end,
+    count = function() return execs end,
+    restore = function() host.read_argv = saved end,
+  }
+end
+
+do -- where(): local, ssh with OSC 7, title fallback, wrapper, exit
+  local zsh = { pid = 10, name = "zsh" }
+  local state = {
+    argv = { [20] = { "ssh", "-F", "/rig/ssh_config", "-t", "rigbox" } },
+    process = { child = zsh, foreground = zsh, home = "/home/me" },
+    pwd = { pwd = "file://aelita/home/me/src", owner = { pid = 10, name = "zsh" } },
+    title = { title = "me@aelita:~/src", owner = { pid = 10, name = "zsh" } },
+    list_dir = { path = "/home/me/src" },
+    ssh_g = "user me\nhostname 127.0.0.1\nport 2299\ncontrolpath /rig/cm-abc\nproxyjump none\n",
+  }
+  local rex_host = fake(state)
+  local w = host.where(rex_host, "work")
+  eq(w.kind, "local") eq(w.cwd, "/home/me/src") eq(w.cwd_source, "osc7")
+  state.pwd = {}
+  eq(host.where(rex_host, "work").cwd_source, "list_dir")
+
+  local ssh = { pid = 20, name = "ssh" }
+  state.process = { child = zsh, foreground = ssh, ancestors = { zsh } }
+  state.pwd = { pwd = "file://aelita/home/me/src", owner = { pid = 10, name = "zsh" } }
+  state.title = { title = "me@aelita:/tmp", owner = { pid = 20, name = "ssh" } }
+  w = host.where(rex_host, "work")
+  eq(w.kind, "ssh") eq(w.label, "rigbox") eq(w.hostname, "127.0.0.1") eq(w.port, 2299)
+  eq(w.id, "ssh:me@127.0.0.1:2299")
+  eq(w.cwd, "/tmp", "the local shell's pwd is ignored")
+  eq(w.cwd_source, "title")
+  eq(w.controlpath, "/rig/cm-abc")
+  eq(w.jump, nil)
+  eq(words(w.ssh.argv), "-F /rig/ssh_config")
+  eq(words(state.last_exec), "ssh -G -F /rig/ssh_config -- rigbox")
+  eq(rex_host.count(), 1)
+
+  state.pwd = { pwd = "file://aelita/srv/app", owner = { pid = 20, name = "ssh" } }
+  local again = host.where(rex_host, "work", w)
+  eq(again.cwd, "/srv/app") eq(again.cwd_source, "osc7")
+  eq(rex_host.count(), 1, "the previous result and the cache avoid ssh -G")
+  eq(host.same(w, again), false)
+  eq(host.same(again, host.where(rex_host, "work", again)), true)
+
+  state.title = { title = "", owner = { pid = 20, name = "ssh" } }
+  state.pwd = {}
+  w = host.where(rex_host, "work")
+  eq(w.cwd, nil) eq(w.cwd_source, "home")
+
+  -- sh -c 'ssh …' leads the foreground group; the title owner names the client.
+  state.argv[30] = { "ssh", "web" }
+  state.process = { child = zsh, foreground = { pid = 29, name = "dash" }, ancestors = { zsh } }
+  state.title = { title = "deploy@web: /var/www", owner = { pid = 30, name = "ssh" } }
+  state.ssh_g = "user deploy\nhostname web.internal\nport 22\n"
+  w = host.where(rex_host, "work")
+  eq(w.kind, "ssh") eq(w.label, "web") eq(w.id, "ssh:deploy@web.internal") eq(w.cwd, "/var/www")
+
+  state.argv[40] = { "mosh-client", "-#", "box", "|", "10.0.0.1", "60001" }
+  state.process = { child = zsh, foreground = { pid = 40, name = "mosh-client" }, ancestors = { zsh } }
+  state.title = { title = "me@box: /", owner = { pid = 40, name = "mosh-client" } }
+  w = host.where(rex_host, "work")
+  eq(w.kind, "ssh") eq(w.ssh, nil, "mosh cannot be replayed") eq(w.label, "box") eq(w.cwd, "/")
+
+  state.process = { child = zsh, foreground = zsh }
+  state.pwd = { pwd = "file://aelita/home/me", owner = { pid = 10, name = "zsh" } }
+  eq(host.where(rex_host, "work").kind, "local", "exit returns to local")
+
+  state.process = nil
+  eq(host.where(rex_host, "work").kind, "unreachable")
+  eq(host.where(rex_host, nil).kind, "unreachable")
+  rex_host.restore()
+end
+
+do -- /proc argv reader on Linux
+  local file = io.open("/proc/self/cmdline", "rb")
+  if file then
+    file:close()
+    local stat = io.open("/proc/self/stat")
+    local pid = tonumber((stat:read("*l") or ""):match("^(%d+)"))
+    stat:close()
+    local argv = host.read_argv({}, pid)
+    eq(type(argv), "table", "read_argv returns a list")
+    eq(#argv > 0, true)
+  end
+end
+
+print("Passed " .. checks .. " host checks")

@@ -281,3 +281,194 @@ function ui.card(opts)
   end
   return ui.widget(opts, methods)
 end
+
+-- Data visualisation: meters, gauges and sparklines with 1/8-cell precision.
+-- Ramped values take chart_1 (low) to chart_4 (high) from the theme, so the
+-- colour reports magnitude rather than role.
+local eighths = { "▏", "▎", "▍", "▌", "▋", "▊", "▉" }
+local ramp_roles = { "chart_1", "chart_2", "chart_3", "chart_4" }
+
+local function clamp01(v)
+  if not finite(v) then return 0 end
+  return math.max(0, math.min(1, v))
+end
+
+-- Theme role for a fraction 0..1 of the sequential load ramp.
+function ui.ramp_style(fraction)
+  local role = ramp_roles[math.min(#ramp_roles, math.floor(clamp01(fraction) * #ramp_roles) + 1)]
+  return ui.theme[role] and role or "accent"
+end
+
+-- The track is a faint rule; 16-colour terminals cannot dim reliably, so they
+-- get a light shade that still reads as empty space.
+function ui.meter_track()
+  return ui.color_depth() <= 16 and "░" or "─"
+end
+
+-- Bar spans for a table row, tree or document. opts.style colours the fill
+-- (default accent), opts.ramp colours it by value, opts.done colours a full
+-- bar (for example "success" for finished work), opts.track = false leaves
+-- the empty part blank. Any value above zero shows at least an eighth, and
+-- the bar fills its last cell only at 1.
+function ui.meter_spans(width, fraction, opts)
+  opts = opts or {}
+  width = math.max(0, math.floor(width or 0))
+  if width == 0 then return {} end
+  local f = clamp01(fraction)
+  local total = width * 8
+  local units = f >= 1 and total or math.floor(f * total + 0.5)
+  if f > 0 and units == 0 then units = 1 end
+  if f < 1 and units >= total then units = total - 1 end
+  local full, part = math.floor(units / 8), units % 8
+  local style = (f >= 1 and opts.done) or (opts.ramp and ui.ramp_style(f)) or opts.style or "accent"
+  local spans = {}
+  local bar = string.rep("█", full) .. (part > 0 and eighths[part] or "")
+  if bar ~= "" then spans[1] = { bar, style } end
+  local rest = width - full - (part > 0 and 1 or 0)
+  if rest > 0 then
+    spans[#spans + 1] = opts.track == false and string.rep(" ", rest)
+      or { string.rep(ui.meter_track(), rest), opts.track_style or "faint" }
+  end
+  return spans
+end
+
+local function percent(fraction)
+  return string.format("%d%%", math.floor(clamp01(fraction) * 100 + 0.5))
+end
+
+-- A labelled bar: "CPU ▕████▍     ▏ 42%". label sits left in label_width
+-- cells (default: its own width), value is the right text (default the
+-- percent). Brackets are dropped below 12 cells, the label below 8, so the bar
+-- and value survive in narrow sidebars.
+function ui.gauge_spans(width, fraction, opts)
+  opts = opts or {}
+  local value = opts.value
+  if value == nil then value = percent(fraction) end
+  value = ui.text(value)
+  local label = opts.label and ui.text(opts.label) or ""
+  local spans = {}
+  local label_width = opts.label_width or ui.width(label)
+  local value_width = opts.value_width or ui.width(value)
+  if width < 8 then label_width = 0 end
+  local brackets = width >= 12 and opts.brackets ~= false
+  local room = width - (label_width > 0 and label_width + 1 or 0) - (value_width > 0 and value_width + 1 or 0)
+    - (brackets and 2 or 0)
+  if room < 1 then value_width, room = 0, room + ui.width(value) + 1 end
+  if label_width > 0 then
+    spans[#spans + 1] = { ui.fit_head(label, label_width) .. string.rep(" ", label_width - math.min(label_width, ui.width(label))) .. " ",
+      opts.label_style or "muted" }
+  end
+  room = math.max(0, width - ui.measure(spans) - (value_width > 0 and value_width + 1 or 0) - (brackets and 2 or 0))
+  if brackets then spans[#spans + 1] = { "▕", "faint" } end
+  for _, span in ipairs(ui.meter_spans(room, fraction, { style = opts.style, ramp = opts.ramp, done = opts.done,
+    track = not brackets and opts.track })) do spans[#spans + 1] = span end
+  if brackets then spans[#spans + 1] = { "▏", "faint" } end
+  if value_width > 0 then
+    local text = ui.fit_head(value, value_width)
+    spans[#spans + 1] = { " " .. string.rep(" ", value_width - ui.width(text)) .. text, opts.value_style or "title" }
+  end
+  return spans
+end
+
+local function single_row(opts, render)
+  return ui.widget(opts, { focusable = false, draw = function(self, w, h)
+    local lines = { ui.line(w, render(self, w)) }
+    for i = 2, h do lines[i] = ui.line(w, {}) end
+    return lines
+  end })
+end
+
+-- ui.meter{ value = fraction or function, ramp, style, done, percent = true }
+function ui.meter(opts)
+  return single_row(opts, function(self, w)
+    local f = ui.resolve(self.value, self) or 0
+    local label = self.percent and w >= 9 and " " .. string.format("%4s", percent(f)) or ""
+    local spans = ui.meter_spans(w - ui.width(label), f, self)
+    if label ~= "" then spans[#spans + 1] = { label, "title" } end
+    return spans
+  end)
+end
+
+-- ui.gauge{ label, value = fraction or function, detail = text or function, ramp, ... }
+function ui.gauge(opts)
+  return single_row(opts, function(self, w)
+    local f = ui.resolve(self.value, self) or 0
+    return ui.gauge_spans(w, f, { label = ui.resolve(self.label, self), value = ui.resolve(self.detail, self, f),
+      label_width = self.label_width, value_width = self.value_width, ramp = self.ramp, style = self.style,
+      done = self.done, brackets = self.brackets })
+  end)
+end
+
+-- Sparkline spans, oldest first and right-anchored: never wider than width.
+-- opts.ceiling fixes the scale, opts.ramp colours each bar by its level,
+-- opts.style colours the line otherwise.
+local levels = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
+function ui.spark_spans(samples, width, opts)
+  opts = opts or {}
+  width = math.max(0, math.floor(width or 0))
+  samples = samples or {}
+  local start = math.max(1, #samples - width + 1)
+  local ceiling = opts.ceiling
+  if not ceiling then
+    ceiling = 0
+    for i = start, #samples do if finite(samples[i]) then ceiling = math.max(ceiling, samples[i]) end end
+  end
+  local spans = {}
+  local pad = width - (#samples - start + 1)
+  if pad > 0 then spans[1] = string.rep(" ", pad) end
+  for i = start, #samples do
+    local v = finite(samples[i]) and math.max(0, samples[i]) or 0
+    local f = ceiling > 0 and math.min(1, v / ceiling) or 0
+    local level = math.ceil(f * #levels)
+    if level == 0 then spans[#spans + 1] = { "·", "faint" }
+    else spans[#spans + 1] = { levels[level], opts.ramp and ui.ramp_style(f) or opts.style or "accent" } end
+  end
+  return spans
+end
+
+-- A one-row braille line, two samples per cell, newest at the right edge.
+-- Each cell takes the ramp colour of its higher sample when opts.ramp is set.
+function ui.braille_spark(samples, width, opts)
+  opts = opts or {}
+  width = math.max(0, math.floor(width or 0))
+  samples = samples or {}
+  local columns = width * 2
+  local first = math.max(1, #samples - columns + 1)
+  local ceiling = opts.ceiling
+  if not ceiling then
+    ceiling = 0
+    for i = first, #samples do if finite(samples[i]) then ceiling = math.max(ceiling, samples[i]) end end
+  end
+  local offset = columns - (#samples - first + 1)
+  local bits, peak = {}, {}
+  local previous
+  for i = first, #samples do
+    local x = offset + i - first
+    local cell = math.floor(x / 2) + 1
+    local v = samples[i]
+    if finite(v) then
+      local f = ceiling > 0 and math.max(0, math.min(1, v / ceiling)) or 0
+      local y = math.floor(f * 3 + 0.5)
+      local from, to = y, y
+      if previous then from, to = math.min(previous, y), math.max(previous, y) end
+      for dot = from, to do
+        local bit = dot_bits[x % 2 + 1][dot + 1]
+        local have = bits[cell] or 0
+        if math.floor(have / bit) % 2 == 0 then bits[cell] = have + bit end
+      end
+      peak[cell] = math.max(peak[cell] or 0, f)
+      previous = y
+    else
+      previous = nil
+    end
+  end
+  local spans = {}
+  for cell = 1, width do
+    if bits[cell] then
+      spans[#spans + 1] = { braille(bits[cell]), opts.ramp and ui.ramp_style(peak[cell]) or opts.style or "accent" }
+    else
+      spans[#spans + 1] = " "
+    end
+  end
+  return spans
+end

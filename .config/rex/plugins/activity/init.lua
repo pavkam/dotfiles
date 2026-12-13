@@ -30,7 +30,7 @@ function M.setup(opts)
   rex.action{
     name = "open_activity",
     title = "Toggle Activity",
-    description = "Monitor the host, inspect the terminal’s process tree and manage port forwards",
+    description = "Inspect the terminal’s process tree or all your processes and manage port forwards; on macOS also monitor CPU, memory and network",
     keywords = "activity monitor cpu memory network cycles ports forwarding ipc processes connections wall dashboard top",
     run = toggle,
   }

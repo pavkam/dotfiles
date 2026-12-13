@@ -22,6 +22,37 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  -- Design tokens: colour tiers, one key ink, one section style, no underlined headings.
+  local saved = ui.color_depth()
+  ui.set_color_depth(16)
+  eq(ui.theme.raised, "", "raised has no fill on 16 colours")
+  eq(ui.style{ fg = "cyan", fg256 = 45, fg24 = "#00d7ff" }, "36")
+  ui.set_color_depth(256)
+  eq(ui.theme.raised, "48;5;236")
+  eq(ui.style{ fg = "cyan", fg256 = 45, fg24 = "#00d7ff" }, "38;5;45")
+  ui.set_color_depth(24)
+  eq(ui.style{ fg = "cyan", fg256 = 45, fg24 = "#00d7ff" }, "38;2;0;215;255")
+  eq(ui.style{ bg = "black", bg256 = 235 }, "48;5;235", "truecolor falls back to the 256 variant")
+  ui.set_color_depth(saved)
+  for _, role in ipairs({ "faint", "raised", "selection_inactive", "border", "border_focus", "key", "table_heading",
+    "chart_1", "chart_2", "chart_3", "chart_4", "series_1", "series_6" }) do
+    assert(ui.theme[role], "missing role " .. role)
+  end
+  assert(not ui.theme.heading:find("4"), "headings are not underlined")
+  eq(ui.table_heading_style, ui.theme.table_heading)
+  local row = ui.footer(80, { hints = { ui.keys_hint, { "Tab", "Views", "info" }, { "F8", "Delete", "danger" }, ui.close_hint } })[1]
+  assert(row:find(ui.paint(ui.theme.key, "F1"), 1, true), "F1 uses the key ink")
+  assert(row:find(ui.paint(ui.theme.key, "Tab"), 1, true), "every key shares the key ink")
+  assert(row:find(ui.paint("1;" .. ui.theme.danger, "F8"), 1, true), "destructive keys keep danger")
+  assert(row:find(ui.paint(ui.theme.key, "⎋"), 1, true), "Close is not destructive")
+  local heading = plain(ui.section_line(20, "Pinned", { inset = " ", detail = "2" }))
+  eq(heading, " Pinned ────────── 2")
+  eq(ui.width(heading), 20)
+  eq(plain(ui.section{ title = "Pinned" }:draw(12, 1)[1]), "Pinned ─────")
+  local group = ui.grouped_list{ items = { "a" }, groups = { { id = "g", title = "Group" } }, group_of = function() return "g" end }
+  eq(plain(group:draw(12, 3, true)[1]), " Group ─────")
+end
+do
   local bytes = "\27p\27P\27[112;3u\27[27;3;112~\27" .. "4p\27OP\27[1;4D\27[200~x\27p\27[201~\27"
   local offset, read = 0, io.read
   io.read = function()
@@ -117,6 +148,71 @@ do
   eq(table.concat(drawn, ", "), "Dashboard, Listening ports", "Draw the controller that receives input")
   eq(ports.closed, true)
   eq(dashboard.closed, nil)
+end
+do
+  -- Overlays patch only their own cells, and the page stops animating when they settle.
+  local glow = ui.widget({ focusable = true }, {
+    draw = function(_, w, h)
+      local lines = {}
+      for i = 1, h do lines[i] = ("row " .. i .. string.rep(" ", w)):sub(1, w) end
+      return lines
+    end,
+    overlay = function(_, lines, now)
+      if now >= 1 then return false end
+      lines[2] = ("glow" .. string.rep(" ", 40)):sub(1, #lines[2])
+      return true
+    end,
+  })
+  local side = ui.label{ text = "side", width = 10 }
+  local page = ui.app{ body = ui.row{ side, glow }, hints = { ui.close_hint } }
+  local frame = page:frame(30, 8)
+  local still = {}
+  for i = 1, 8 do still[i] = frame[i] end
+  eq(plain(frame[2]):sub(11, 14), "glow", "A full frame includes the overlay")
+  eq(page:animating(), true)
+  local fresh = page:frame(30, 8)
+  eq(page:animate(fresh, 2), true, "A settled overlay restores its drawn cells")
+  eq(plain(fresh[2]):sub(1, 20), "          row 2     ")
+  eq(page:animating(), false)
+  for i = 1, 8 do
+    if i ~= 2 then eq(fresh[i], still[i]) end
+  end
+  eq(page:animate(fresh, 3), false, "An idle overlay pass changes nothing")
+  eq(page:animate(fresh, 0.5), true)
+  eq(plain(fresh[2]):sub(11, 14), "glow")
+  fresh[2] = "rewritten"
+  page:animate(fresh, 2)
+  eq(fresh[2], "rewritten", "Leave rows rewritten after layout to the next frame")
+  local child = page:push(ui.app{ body = ui.label{ text = "child" } })
+  child:frame(30, 8)
+  eq(page:animating(), false, "A nested page reports its own motion")
+  page:pop()
+end
+do
+  -- The run loop polls input at the frame rate only while something moves.
+  local waits, renders, n = {}, 0, 0
+  local moving = ui.widget({}, {
+    draw = function(_, w, h) local t = {} for i = 1, h do t[i] = string.rep(" ", w) end return t end,
+    overlay = function() return n < 3 end,
+  })
+  local page = ui.app{ body = moving }
+  local input, fullscreen, render, host, wait = ui.input, ui.full_screen, ui.render, rex, ui.input_wait
+  local fake = { block = { call = function() return { rows = 8, columns = 40 } end }, sleep = function() end }
+  rex = fake
+  ui.full_screen = function(_, _, run) run() end
+  ui.input_wait = function(t) waits[#waits + 1] = t end
+  ui.input = function()
+    return function()
+      n = n + 1
+      if n > 6 then return "quit" end
+      return "idle"
+    end
+  end
+  ui.render = function() renders = renders + 1 end
+  page:run()
+  ui.input, ui.full_screen, ui.render, rex, ui.input_wait = input, fullscreen, render, host, wait
+  eq(table.concat(waits, ","), "0,1", "Enter frame mode once and leave it when settled")
+  eq(page.closed, true)
 end
 do
   local rows = { "Go [ci] passed", "Go tests failed" }
@@ -407,8 +503,9 @@ do
   eq(reader.value, expected)
   local frame = app:frame(101, 28)
   local wide = plain(table.concat(frame, "\n"))
-  eq(wide:match("Steps +Output") ~= nil, true)
-  eq(wide:match("Artifacts +Notes") ~= nil, true)
+  -- Section headings carry the shared rule to the edge of their column.
+  eq(wide:match("Steps ─[^\n]- Output ─") ~= nil, true)
+  eq(wide:match("Artifacts ─[^\n]- Notes ─") ~= nil, true)
   eq(wide:match("Archive the run") ~= nil, true)
   local y, col
   for i, line in ipairs(frame) do
@@ -492,7 +589,8 @@ for _, control in ipairs({ ui.field { prefix = "› " }, ui.editor {} }) do
   stroke("\26")
   control.on_copy = function() return false, "Unavailable" end
   stroke("\24")
-  eq(panel.edit_notice, "Unavailable")
+  eq(panel.notice.text, "Unavailable")
+  eq(panel.notice.kind, "error")
   eq(control:selected_text(), copied)
   panel:handle("backspace")
   eq(control.value, "")
@@ -1797,6 +1895,122 @@ do
   eq(pressed, 2)
   assert(not ui.card{ title = "x", body = ui.label{ text = "" } }.focusable, "Cards without an action stay out of focus order")
   eq(#ui.compose(ui.column{ ui.label{ text = "a" } }, 0, 2), 2)
+end
+
+-- Data visualisation: eighth-block meters, gauges, ramped and braille sparklines.
+do
+  local function units(spans)
+    local text, n = plain(ui.line(ui.measure(spans), spans)), 0
+    for ch in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+      if ch == "█" then n = n + 8 else
+        for i, e in ipairs({ "▏", "▎", "▍", "▌", "▋", "▊", "▉" }) do if ch == e then n = n + i end end
+      end
+    end
+    return n
+  end
+  for w = 1, 10 do
+    eq(ui.measure(ui.meter_spans(w, 0)), w, "meter width at 0")
+    eq(units(ui.meter_spans(w, 0)), 0, "empty meter")
+    eq(ui.measure(ui.meter_spans(w, 1 / 16)), w, "meter width at 1/16")
+    eq(units(ui.meter_spans(w, 1 / 16)), math.max(1, math.floor(w / 2 + 0.5)), "meter at 1/16, width " .. w)
+    eq(ui.measure(ui.meter_spans(w, 0.5)), w, "meter width at 1/2")
+    eq(units(ui.meter_spans(w, 0.5)), w * 4, "meter at 1/2, width " .. w)
+    eq(units(ui.meter_spans(w, 1)), w * 8, "full meter")
+    eq(units(ui.meter_spans(w, 0.999)), w * 8 - 1, "an unfinished meter keeps its last eighth open")
+  end
+  eq(#ui.meter_spans(0, 0.5), 0)
+  eq(units(ui.meter_spans(4, 0 / 0)), 0, "NaN draws an empty meter")
+  eq(plain(ui.line(10, ui.meter_spans(10, 0.5))), "█████─────")
+  eq(plain(ui.line(4, ui.meter_spans(4, 0.25, { track = false }))), "█   ")
+  eq(ui.ramp_style(0), "chart_1")
+  eq(ui.ramp_style(0.5), "chart_3")
+  eq(ui.ramp_style(1), "chart_4")
+  assert(ui.line(4, ui.meter_spans(4, 0.9, { ramp = true })):find(ui.theme.chart_4, 1, true), "ramp colours high values")
+  assert(ui.line(4, ui.meter_spans(4, 1, { done = "success" })):find(ui.theme.success, 1, true), "done styles a full bar")
+  local saved = ui.color_depth()
+  ui.set_color_depth(16)
+  eq(plain(ui.line(4, ui.meter_spans(4, 0))), "░░░░", "16-colour terminals shade the track")
+  ui.set_color_depth(saved)
+
+  eq(plain(ui.line(30, ui.gauge_spans(30, 0.42, { label = "CPU" }))), "CPU ▕████████▍           ▏ 42%")
+  for w = 1, 40 do eq(ui.measure(ui.gauge_spans(w, 0.42, { label = "Memory", value = "3.2 GB" })) <= w, true, "gauge fits " .. w) end
+  eq(plain(ui.line(10, ui.gauge_spans(10, 0.42, { label = "CPU" }))), "CPU ▉─ 42%")
+  local gauge = ui.gauge{ label = "CPU", value = function() return 0.5 end, ramp = true }
+  local meter = ui.meter{ value = 0.3, percent = true }
+  for _, size in ipairs({ { 1, 1 }, { 5, 1 }, { 12, 2 }, { 46, 1 }, { 90, 3 } }) do fits(gauge, size[1], size[2]); fits(meter, size[1], size[2]) end
+  eq(plain(meter:draw(20, 1)[1]), "████▌──────────  30%")
+
+  eq(plain(ui.line(6, ui.spark_spans({ 0, 1, 2, 4 }, 6))), "  ·▂▄█")
+  eq(ui.measure(ui.spark_spans({ 1, 2, 3, 4, 5, 6, 7, 8 }, 3)), 3, "sparklines drop old samples instead of overflowing")
+  eq(plain(ui.line(3, ui.spark_spans({ 9, 1, 2 }, 2, { ceiling = 2 }))), "▄█ ")
+  assert(ui.line(2, ui.spark_spans({ 1, 10 }, 2, { ramp = true })):find(ui.theme.chart_4, 1, true))
+  eq(ui.measure(ui.braille_spark({ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, 3)), 3)
+  eq(plain(ui.line(2, ui.braille_spark({ 0, 3 }, 2, { ceiling = 3 }))), " ⣸", "the rise connects to the previous sample")
+  eq(plain(ui.line(2, ui.braille_spark({}, 2))), "  ")
+end
+
+do
+  -- Action feedback: kinds, expiry, footer height, error dismissal and undo.
+  local clock = 100
+  local saved_clock = ui.notice_clock
+  ui.notice_clock = function() return clock end
+  local list = ui.list{ items = { "a", "b", "c", "d", "e", "f" } }
+  local hints = {}
+  for i = 1, 9 do hints[i] = { "F" .. (i + 1), "Action" .. i, "accent" } end
+  local page = ui.app{ body = list, focus = list, hints = hints, shortcuts = { { "F1", "Help" } } }
+  local function footer(w, h)
+    local frame = page:frame(w, h)
+    local rows = {}
+    for i = 1, #frame do rows[i] = plain(frame[i]) end
+    return rows
+  end
+  local before = footer(46, 12)
+  local undone = 0
+  page:notify("Copied install.sh", { kind = "success",
+    action = { key = "Ctrl+Z", label = "Undo", run = function() undone = undone + 1 end } })
+  local after = footer(46, 12)
+  eq(#after, #before, "notice keeps the frame height")
+  local last = after[#after]
+  assert(last:find("✓ Copied install.sh · ⌃Z Undo", 1, true), last)
+  eq(after[#after - 1] ~= "", true, "hints keep the rows above the notice")
+  assert(page:frame(46, 12)[12]:find(ui.theme.success, 1, true), "success notices use the success role")
+  for w = 8, 50, 7 do for _, row in ipairs(page:frame(w, 6)) do assert(ui.width(plain(row)) <= w) end end
+  eq(page:binding("\26"), "notice_action")
+  eq(page:binding("[122;5u"), "notice_action")
+  assert(page:handle("notice_action"))
+  eq(undone, 1)
+  eq(page.notice, nil, "the action dismisses its notice")
+  eq(page:binding("\26"), nil)
+  page:notify("Saved", "success")
+  eq(page:expire_notice(0), false)
+  clock = 104
+  eq(page:expire_notice(0), true, "success notices expire after four seconds")
+  eq(page.notice, nil)
+  page:notify("Cannot copy · F3 to retry", "error")
+  clock = 1000
+  eq(page:expire_notice(0), false, "errors stay until the next key")
+  assert(footer(46, 12)[12]:find("✗ Cannot copy", 1, true))
+  page:handle("down")
+  eq(page.notice, nil, "the next key dismisses an error")
+  page:notify("Saved", "success")
+  page:handle("release")
+  eq(page.notice ~= nil, true, "a mouse release keeps the notice")
+  page:handle("down")
+  eq(page.notice, nil, "the next key dismisses any notice")
+  page:notify("Copying 3 files", { kind = "progress" })
+  page:handle("down")
+  eq(page.notice ~= nil, true, "progress survives keys")
+  eq(page.notice_moving, true)
+  page:expire_notice(0)
+  local first = footer(46, 12)[12]
+  eq(page:expire_notice(0.15), true, "the progress spinner advances")
+  assert(footer(46, 12)[12] ~= first)
+  page:notify("Copied 3 files", "success")
+  eq(page.notice_moving, false, "a replacement ends the progress state")
+  page:notify(nil)
+  eq(page.notice, nil)
+  eq(page.notice_moving, nil)
+  ui.notice_clock = saved_clock
 end
 
 print("Passed " .. checks .. " UI checks")

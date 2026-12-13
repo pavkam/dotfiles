@@ -37,21 +37,33 @@ function ui.status(opts)
   end)
 end
 
+-- The one section heading style: bold title, a rule to the edge and optional muted detail.
+-- Sections, grouped lists, detail documents and Help share it. Powerline segments are for locations only.
+function ui.section_line(w, title, opts)
+  opts = opts or {}
+  local inset = opts.inset or ""
+  local icon = ui.text(opts.icon)
+  local lead = icon ~= "" and ui.width(icon) + 1 or 0
+  title = ui.text(title)
+  local detail = ui.text(opts.detail)
+  local room = w - ui.width(inset) - lead - ui.width(title) - 1
+  local detail_width = ui.width(detail)
+  local show_detail = detail_width > 0 and room >= detail_width + 2
+  local rule_width = show_detail and room - detail_width - 1 or room
+  local spans = { inset }
+  if icon ~= "" then spans[#spans + 1] = { icon .. " ", opts.icon_style or "accent" } end
+  spans[#spans + 1] = { title, opts.style or "help_section" }
+  spans[#spans + 1] = { " " .. string.rep("─", math.max(0, rule_width)), "divider" }
+  spans[#spans + 1] = { show_detail and " " .. detail or "", "muted" }
+  return ui.line(w, spans)
+end
+
 function ui.section(opts)
   local function draw(self, w, h, _, header_width)
     w, h = header_width or w, h or self.height
-    local title = ui.text(self.title)
-    local detail = ui.text(ui.resolve(self.detail, self))
-    local room = w - ui.width(title) - 1
-    local detail_width = ui.width(detail)
-    local show_detail = detail_width > 0 and room >= detail_width + 2
-    local rule_width = show_detail and room - detail_width - 1 or room
     local lines = {}
     for row = 1, h - 1 do lines[row] = string.rep(" ", w) end
-    lines[h] = ui.line(w, {
-      { title, "title" }, { " " .. string.rep("─", math.max(0, rule_width)), "divider" },
-      { show_detail and " " .. detail or "", "muted" },
-    })
+    lines[h] = ui.section_line(w, self.title, { detail = ui.resolve(self.detail, self) })
     return lines
   end
   return ui.widget(opts, { height = 1, draw = draw })
