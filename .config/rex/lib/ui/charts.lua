@@ -164,6 +164,18 @@ function ui.plot(opts)
     end
     for index, s in ipairs(series) do
       local values = s.values or {}
+      -- stretch: a history shorter than the plot spans its full width, resampled
+      -- linearly, so a fresh plot is never a sliver at one edge.
+      if self.stretch and #values >= 1 and #values < columns then
+        local n, wide = #values, {}
+        for x = 0, columns - 1 do
+          local t = n == 1 and 0 or x / (columns - 1) * (n - 1)
+          local i = math.floor(t)
+          local a, b = values[i + 1], values[math.min(n, i + 2)]
+          wide[x + 1] = (finite(a) and finite(b)) and a + (b - a) * (t - i) or a
+        end
+        values = wide
+      end
       local first = math.max(1, #values - columns + 1)
       local offset = columns - (#values - first + 1)
       local previous

@@ -660,6 +660,8 @@ end
 
 -- Follow the work pane onto the machine it is on.
 local work_block = rex.args.source_block or rex.args.work_block
+-- Start from the machine the Processes tab already resolved, if any.
+if options.shared and options.shared.where then app.where = options.shared.where() end
 if work_block and ui.host and ui.host.follow then
   ui.host.follow(app, { block = work_block, interval = 2, on_change = function(self)
     listeners, mappings = {}, {}

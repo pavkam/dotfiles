@@ -12,6 +12,8 @@ end
 
 -- Pages register tab-row controls and a divider badge for their tab.
 local tab_options, tab_badges = {}, {}
+-- State the tabs share, such as the machine the work pane is on.
+local shared = {}
 local function load_tab(name, tabs, navigate, system)
   local modules = rex.args.activity_modules
   local chunk
@@ -23,6 +25,7 @@ local function load_tab(name, tabs, navigate, system)
   end
   return chunk(ui, rex, tabs, navigate, {
     open_process = open_process_pane, system = system, tab_options = tab_options, tab_badges = tab_badges,
+    shared = shared,
   })
 end
 
@@ -87,6 +90,21 @@ if [ "$(uname -s)" = Linux ] && [ -r /proc/stat ]; then
   echo "page $(getconf PAGESIZE 2>/dev/null || echo 4096)"
   echo "host $(uname -n) $(uname -r)"
   sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo | head -n 1 | sed 's/^/model /'
+  # A first reading 100 ms earlier lets the very first round report rates.
+  echo @@lstat0
+  grep -E '^cpu' /proc/stat
+  echo @@netdev0
+  cat /proc/net/dev
+  echo @@diskstats0
+  awk '$3 ~ /^([shv]d[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ { print $3, $6, $10 }' /proc/diskstats
+  echo @@pstat0
+  awk '{
+    s = $0; last = 0
+    while ((k = index(substr(s, last + 1), ")")) > 0) last += k
+    n = split(substr(s, last + 2), f, " ")
+    if (f[2] != 2 && $1 != 2) print $1, f[20], f[12] + f[13]
+  }' /proc/[0-9]*/stat 2>/dev/null
+  sleep 0.1 2>/dev/null
   echo @@lstat
   grep -E '^(cpu|procs_running|btime)' /proc/stat
   echo @@meminfo
@@ -152,7 +170,7 @@ end
 local function sections(text)
   local out, current = {}, nil
   for _, line in ipairs(ui.lines(text, "\n", true)) do
-    local name = line:match("^@@(%a+)$")
+    local name = line:match("^@@([%a_][%w_]*)$")
     if name then
       current = {}
       out[name] = current
@@ -329,19 +347,35 @@ local function parse_linux(found, s)
   s.host, s.kernel = (info.host or ""):match("^(%S+)%s*(%S*)")
 
   -- Busy time includes steal, so a crowded virtual machine shows its real headroom.
-  local previous, cpu, cores = linux_previous, nil, {}
-  for _, line in ipairs(found.lstat or {}) do
-    local f = words(line)
-    if f[1] and f[1]:match("^cpu%d*$") then
-      local n = {}
-      for i = 2, 9 do n[i - 1] = tonumber(f[i]) or 0 end
-      local idle = n[4] + n[5]
-      local total = 0
-      for _, v in ipairs(n) do total = total + v end
-      local reading = { total = total, idle = idle, user = n[1] + n[2], sys = n[3] + n[6] + n[7] }
-      if f[1] == "cpu" then cpu = reading else cores[#cores + 1] = reading end
-    elseif f[1] == "btime" then s.boot_time = tonumber(f[2]) or 0
-    elseif f[1] == "procs_running" then s.running = tonumber(f[2]) or 0 end
+  local function read_stat(lines)
+    local total_cpu, per_core = nil, {}
+    for _, line in ipairs(lines or {}) do
+      local f = words(line)
+      if f[1] and f[1]:match("^cpu%d*$") then
+        local n = {}
+        for i = 2, 9 do n[i - 1] = tonumber(f[i]) or 0 end
+        local idle = n[4] + n[5]
+        local total = 0
+        for _, v in ipairs(n) do total = total + v end
+        local reading = { total = total, idle = idle, user = n[1] + n[2], sys = n[3] + n[6] + n[7] }
+        if f[1] == "cpu" then total_cpu = reading else per_core[#per_core + 1] = reading end
+      elseif f[1] == "btime" then s.boot_time = tonumber(f[2]) or 0
+      elseif f[1] == "procs_running" then s.running = tonumber(f[2]) or 0 end
+    end
+    return total_cpu, per_core
+  end
+  local previous = linux_previous
+  local cpu, cores = read_stat(found.lstat)
+  -- The first round has no earlier sample; the reading taken 100 ms before stands in.
+  if not previous.cpu and found.lstat0 then
+    local cpu0, cores0 = read_stat(found.lstat0)
+    -- "pid start ticks" from the same earlier moment, for per-process shares.
+    local procs0 = {}
+    for _, line in ipairs(found.pstat0 or {}) do
+      local pid, start, ticks = line:match("^(%d+) (%d+) (%d+)$")
+      if pid then procs0[pid .. " " .. start] = tonumber(ticks) end
+    end
+    previous = { cpu = cpu0, cores = cores0, procs = procs0 }
   end
   local function share(now, before)
     local dt = before and now.total - before.total or 0
@@ -381,20 +415,35 @@ local function parse_linux(found, s)
   local a, b, c = ((found.loadavg or {})[1] or ""):match("^([%d.]+) ([%d.]+) ([%d.]+)")
   if a then s.load = { tonumber(a), tonumber(b), tonumber(c) } end
 
-  for _, line in ipairs(found.netdev or {}) do
-    local name, rest = line:match("^%s*([^:%s]+):%s*(.*)$")
-    if name then
-      local f = words(rest)
-      s.interfaces[#s.interfaces + 1] = { name = name, up = true, loopback = name == "lo",
-        in_bytes = tonumber(f[1]) or 0, out_bytes = tonumber(f[9]) or 0 }
+  local function read_interfaces(lines)
+    local list = {}
+    for _, line in ipairs(lines or {}) do
+      local name, rest = line:match("^%s*([^:%s]+):%s*(.*)$")
+      if name then
+        local f = words(rest)
+        list[#list + 1] = { name = name, up = true, loopback = name == "lo",
+          in_bytes = tonumber(f[1]) or 0, out_bytes = tonumber(f[9]) or 0 }
+      end
     end
+    return list
   end
-
   -- "name sectors_read sectors_written" for whole disks, so partitions are not counted twice.
-  for _, line in ipairs(found.diskstats or {}) do
-    local f = words(line)
-    s.disk_read = s.disk_read + (tonumber(f[2]) or 0) * 512
-    s.disk_written = s.disk_written + (tonumber(f[3]) or 0) * 512
+  local function read_disks(lines)
+    local read, written = 0, 0
+    for _, line in ipairs(lines or {}) do
+      local f = words(line)
+      read = read + (tonumber(f[2]) or 0) * 512
+      written = written + (tonumber(f[3]) or 0) * 512
+    end
+    return read, written
+  end
+  s.interfaces = read_interfaces(found.netdev)
+  s.disk_read, s.disk_written = read_disks(found.diskstats)
+  -- Readings from 100 ms earlier, so the first round already has network and disk rates.
+  if found.netdev0 then
+    local read0, written0 = read_disks(found.diskstats0)
+    s.warm = { dt = 0.1, interfaces = read_interfaces(found.netdev0), disk_read = read0, disk_written = written0,
+      memory = s.memory }
   end
   local df = words((found.df or {})[2] or "")
   if df[2] then s.disk_root = { total = (tonumber(df[2]) or 0) * 1024, used = (tonumber(df[3]) or 0) * 1024 } end
@@ -517,15 +566,17 @@ local function ingest(s, at)
     if c.state == "ESTABLISHED" then r.established = r.established + 1
     elseif c.state == "LISTEN" then r.listening = r.listening + 1 end
   end
-  local dt = r.interval
-  if previous and dt > 0 then
-    local pm = previous.memory
+  local dt, base = r.interval, previous
+  -- Without an earlier round, use the readings the sampler took 100 ms before.
+  if not (base and dt > 0) and s.warm then base, dt = s.warm, s.warm.dt end
+  if base and dt > 0 then
+    local pm = base.memory
     r.pageins = moved(s.memory.pageins, pm.pageins) / dt
     r.faults = moved(s.memory.faults, pm.faults) / dt
-    r.disk_read = moved(s.disk_read, previous.disk_read) / dt
-    r.disk_write = moved(s.disk_written, previous.disk_written) / dt
+    r.disk_read = moved(s.disk_read, base.disk_read) / dt
+    r.disk_write = moved(s.disk_written, base.disk_written) / dt
     local before = {}
-    for _, i in ipairs(previous.interfaces) do before[i.name] = i end
+    for _, i in ipairs(base.interfaces) do before[i.name] = i end
     for _, i in ipairs(s.interfaces) do
       local old = before[i.name]
       if i.up and not i.loopback and old then
@@ -578,7 +629,7 @@ local function ingest(s, at)
   push(hist.samples, r.cpu)
   push(hist.cycles, r.cycles)
   push(hist.ipc, r.ipc)
-  if previous and dt > 0 then
+  if base and dt > 0 then
     push(hist.rx, r.rx)
     push(hist.tx, r.tx)
     push(hist.pageins, r.pageins)
@@ -702,6 +753,8 @@ end
 local function plot(series, opts)
   opts = opts or {}
   opts.series = series
+  -- Fresh histories span the whole plot instead of a sliver at the right edge.
+  if opts.stretch == nil then opts.stretch = true end
   return ui.plot(opts)
 end
 
@@ -907,6 +960,7 @@ end, nil, ui.column{
 }, "cycles")
 local fourth_card = system == "Linux" and disk_card or cyc_card
 local wide_cards = ui.row{ gap = 1, cpu_card, mem_card, net_card, fourth_card }
+local cards_loader = ui.loader{}
 local grid_cards = ui.column{ ui.row{ gap = 1, cpu_card, mem_card }, ui.row{ gap = 1, net_card, fourth_card } }
 
 -- Narrow and short panes: one gauge per resource, filled with eased meters.
@@ -1670,7 +1724,10 @@ app = ui.app{
       return
     end
     overview[3] = wide and wide_cards or grid_cards
-    local card_height = wide and clamp(math.floor(room * 0.32), 6, 10) or clamp(math.floor(room * 0.4), 10, 14)
+    -- Tall panes give the plots more rows instead of leaving card bodies short.
+    local card_height = wide and clamp(math.floor(room * 0.32), 6, 13) or clamp(math.floor(room * 0.4), 10, 14)
+    -- Until the first sample lands, a skeleton holds the cards' place.
+    if not rates then overview[3] = cards_loader end
     overview[3].height = card_height
     overview[3].hidden = room < 12
     if not wide then

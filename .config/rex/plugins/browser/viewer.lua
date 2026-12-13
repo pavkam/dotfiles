@@ -395,6 +395,19 @@ function app:on_key(action, value)
   return true
 end
 
+-- Follow the work pane between machines: badge, Open row, tunnels and listeners.
+if ui.host and ui.host.follow and args.work_block then
+  ui.host.follow(app, { block = args.work_block, on_change = function(self, where)
+    listen_place = where
+    place = (where.kind == "ssh" and where.ssh and not where.via) and where or nil
+    tunnels, listening_items = {}, {}
+    list:set_items(with_fallback())
+    -- A read still running for the old machine must not refill Listening.
+    if self.cancel_read then self:cancel_read() end
+    scan_listeners(self)
+  end })
+end
+
 if args.url and args.url ~= "" then open(args.url) end
 if not app.closed then
   app:refresh("initial")

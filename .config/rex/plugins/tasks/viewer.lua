@@ -191,6 +191,7 @@ local project_tasks -- Defined once the tree collection exists.
 -- Lane totals per project from a background list read, for trees whose lanes
 -- are not all loaded yet: project id -> { completed, total, lanes }.
 local lane_totals, lane_totals_revision, lane_job = {}, nil, nil
+local lane_titles = {} -- lane id -> title, from the same background read
 local function progress_count(item)
   local units = children[item.kind]
   return ("%d/%d %s"):format(item.completed, item.total, item.total == 1 and units:sub(1, -2) or units)
@@ -430,13 +431,14 @@ local function event_change(event)
   return change and change.after and (event.action .. " → " .. change.after) or event.action
 end
 local history_kinds = icons
+-- One-cell glyphs only: a double-width icon would shift every column after it.
 local history_actions = {
-  created = { "+", "success" }, updated = { "", "info" }, deleted = { "", "danger" },
+  created = { "+", "success" }, updated = { "✎", "info" }, deleted = { "✗", "danger" },
   state = { "↻", "info" }, claimed = { "●", "focus" }, prioritized = { "↑", "warning" },
-  coordinator = { "◎", "special" }, depend = { "", "accent" }, undepend = { "", "muted" },
-  attached = { "", "accent" }, ["artifact updated"] = { "◆", "info" }, detached = { "", "muted" },
+  coordinator = { "◎", "special" }, depend = { "⇢", "accent" }, undepend = { "⇠", "muted" },
+  attached = { "⊕", "accent" }, ["artifact updated"] = { "◆", "info" }, detached = { "⊖", "muted" },
   scope = { "▤", "accent" }, unscope = { "▤", "muted" },
-  ["delivery reminder"] = { "", "warning" }, ["reminder scheduled"] = { "◷", "info" },
+  ["delivery reminder"] = { "✉", "warning" }, ["reminder scheduled"] = { "◷", "info" },
   ["reminder cancelled"] = { "×", "muted" },
 }
 local function history_subject(label, event, width)
@@ -821,7 +823,8 @@ function timeline:draw(w, h)
     local index = n + 1 - rank
     local e = self.rows[index].item
     local x, y = pos(index)
-    if axis > 0 then text_at(x, 2, e.at:sub(12, 19), "muted") end
+    -- Only whole tick labels: a time cut by the pane edge reads as a wrong time.
+    if axis > 0 and x >= 1 and x + 7 <= plot then text_at(x, 2, e.at:sub(12, 19), "muted") end
     draw_card(index, e, x, y)
   end
   if axis > 0 then
@@ -946,14 +949,23 @@ function timeline:source_results(opts)
   return results
 end
 
-local inbox = event_table({ text = "No unread notifications. In Progress, use Ctrl+W to watch a project, lane or task.",
-  short = "No unread notifications" }, true)
+local inbox = event_table({ title = "No unread notifications", short = "No unread notifications",
+  actions = { { "⌃W", "Watch work in Progress" } } }, true)
+-- Lane names come from the Progress rows already loaded; unknown lanes keep their number.
+local function lane_name(task)
+  for _, row in ipairs(records.items or {}) do
+    if row.kind == "lane" and row.id == task.lane then return row.title end
+  end
+  return lane_titles[task.lane] or "Lane #" .. tostring(task.lane)
+end
 local ready = ui.table{
-  wheel_select = true, center_empty = true, empty = "No tasks ready to claim",
+  wheel_select = true, center_empty = true,
+  empty = { title = "No tasks ready to claim", actions = { { "Tab", "Progress shows what is blocked" } } },
   columns = {
-    { title = "Ready to claim", key = "title", min = 12, weight = 3 },
-    { title = "Priority", key = "priority", min = 8, style = "accent" },
-    { title = "Project / lane", value = function(t) return "#" .. t.project .. " / #" .. t.lane end, min = 14 },
+    { title = "Ready to claim", key = "title", min = 12, weight = 4 },
+    { title = "Lane", value = lane_name, min = 8, fit = 28, style = "accent" },
+    { title = "Pri", value = function(t) return t.priority and t.priority ~= 0 and "P" .. t.priority or "" end,
+      width = 4, align = "right", style = "muted" },
   },
 }
 local scopes = ui.table{
@@ -1008,6 +1020,7 @@ local function poll_lane_totals()
     if not data or type(data.items) ~= "table" then return false end
     local totals = {}
     for _, lane in ipairs(data.items) do
+      lane_titles[lane.id] = lane.title
       local entry = totals[lane.parent] or { completed = 0, total = 0, lanes = 0 }
       entry.completed, entry.total = entry.completed + (lane.completed or 0), entry.total + (lane.total or 0)
       entry.lanes = entry.lanes + 1
@@ -1017,9 +1030,15 @@ local function poll_lane_totals()
     return true
   end
   -- Remote boards would pay an SSH round trip per revision; they keep lane counts.
-  if remote or not tree_active() or state.id or not state.revision or lane_totals_revision == state.revision then return false end
+  local on_ready = state.tab == "ready"
+  if remote or not (tree_active() or on_ready) or state.id or not state.revision or lane_totals_revision == state.revision then return false end
   if type(rex.exec) ~= "table" or not rex.exec.start then return false end
   local wanted = false
+  if on_ready then
+    for _, task in ipairs(ready.items or {}) do
+      if not lane_titles[task.lane] then wanted = true break end
+    end
+  end
   for _, row in ipairs(records.items or {}) do
     if row.kind == "project" and row.total > 0 then
       local lanes = 0
@@ -1704,9 +1723,15 @@ local function comment(target)
   if target.kind == "comment" then return end
   local parent = target.id
   local editor = ui.editor{ value = "", word_wrap = true }
+  local heading = ui.status{
+    left = { { icon(target) .. "  ", color(target) }, { "Comment on ", "muted" }, { target.title, "title" } },
+    right = { { target.kind .. " #" .. target.id, "muted" } },
+  }
   local form = ui.app{
     selection_value = function() return editor.value end,
-    body = ui.column{ ui.label{ text = "Comment on " .. target.title, style = "title" }, ui.rule(), editor },
+    body = ui.column{ heading, ui.rule(), ui.label{ height = 1, style = "muted", text = function()
+      return editor.value == "" and "Note for the agents · F2 posts · Esc cancels" or ""
+    end }, editor },
     focus = editor, bracketed_paste = true, keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
     hints = { { "F2", "Post", "success" }, { "Esc", "Cancel", "muted" } },
     shortcuts = ui.edit_shortcuts{ title = "Comment", { "F2", "Post comment", alias = "Ctrl+S" }, { "Esc", "Cancel" } },
@@ -1831,6 +1856,18 @@ app = ui.app{
 function app:before_frame()
   local item = state.item
   board_body[2], record_body[3] = list, list
+  -- Show the Host column only when a loaded row was made on another machine.
+  if list == history or list == inbox then
+    local stamped = false
+    for _, event in ipairs(list.items or {}) do
+      if machine(event.block_id) then stamped = true break end
+    end
+    local host_column = list.columns and list.columns[#list.columns]
+    if host_column and host_column.title == "Host" then
+      host_column.base_min_columns = host_column.base_min_columns or host_column.min_columns
+      host_column.min_columns = stamped and host_column.base_min_columns or math.huge
+    end
+  end
   self.body = state.id and record_body or list == inbox and notifications_body or board_body
   records.width = nil
   if not state.id and wide_tree(self) then

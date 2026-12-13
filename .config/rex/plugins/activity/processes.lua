@@ -832,6 +832,8 @@ app = ui.app {
 
 -- Follow the work pane onto the machine it is on. Over SSH the tree shows the
 -- pane's remote session; entering or leaving ssh starts a fresh tree.
+-- Other Activity tabs start from the same answer.
+if options.shared then options.shared.where = function() return app.where end end
 if source_block and ui.host and ui.host.follow then
   ui.host.follow(app, { block = source_block, interval = 2, on_change = function(self)
     snapshot, collapsed, message = nil, {}, nil

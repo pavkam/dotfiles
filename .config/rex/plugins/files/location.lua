@@ -59,12 +59,35 @@ function fs.command(loc, argv, interactive)
     local dest, port = ssh_destination(loc.host)
     where = { kind = "ssh", ssh = { dest = dest, port = port, argv = fs.ssh_options[loc.host] } }
   end
-  return host.command(where, argv, { interactive = interactive, connect_timeout = 8 })
+  return host.command(where, argv, { interactive = interactive, connect_timeout = 5 })
+end
+
+-- A Files location for a ui.host place: the local cwd, or the remote shell's
+-- directory on a plain ssh host (title paths may start with ~). The pane's
+-- ssh options are kept for that authority. nil and a message otherwise.
+function fs.locate(where)
+  if not where then return nil, "No work pane" end
+  if where.kind == "local" then
+    if where.cwd and where.cwd:sub(1, 1) == "/" then return { path = where.cwd } end
+    return nil, "The pane's directory is unknown"
+  end
+  if where.kind ~= "ssh" or not where.ssh or where.via or not host.destination(where.ssh.dest) then
+    return nil, "Files cannot browse " .. tostring(where.chain or where.label)
+  end
+  local result, problem = host.exec(where, { "sh", "-c",
+    'case $1 in "~") set -- "$HOME" ;; "~/"*) set -- "$HOME/${1#??}" ;; esac; '
+      .. 'CDPATH= cd -P -- "${1:-$HOME}" 2>/dev/null || cd; pwd -P', "rex-files", where.cwd or "" }, { timeout = 10 })
+  local path = result and result.ok and result.stdout:match("^(/[^\n]*)")
+  if not path then return nil, (result and result.message) or problem or "Cannot reach " .. where.label end
+  fs.use_ssh_options(where.ssh.dest, where.ssh.argv)
+  return { host = where.ssh.dest, path = path }
 end
 
 local function command_output(name, result, failure)
   if result and result.ok then return result.stdout end
-  local detail = failure or (result and result.stderr)
+  -- SSH failures read as a next step, not as ssh's own stderr.
+  local reason, message = host.classify(result, failure)
+  local detail = reason and message or failure or (result and result.stderr)
   if not detail or detail == "" then
     detail = name .. " failed" .. (result and result.code and " (exit " .. result.code .. ")" or "")
   end
@@ -157,7 +180,13 @@ local batch = [[
 export LC_ALL=C
 flag=$1 fields=$2
 shift 2
+# Entries can vanish between find and stat (busy /tmp); skip them.
+for f do
+  shift
+  if [ -e "$f" ] || [ -L "$f" ]; then set -- "$@" "$f"; fi
+done
 count=$# bytes=0
+if [ "$count" -eq 0 ]; then printf '0 0\n'; exit 0; fi
 rows=$(stat "$flag" "$fields" "$@") || exit 1
 while IFS= read -r row; do
   dir=0
@@ -177,6 +206,7 @@ cd "$1" || exit 1
 batch=$2
 exec 3>&1
 printf 'files\0'
+errors=$(mktemp 2>/dev/null || echo "/tmp/rex-files-scan.$$")
 totals=$(
   if [ "$3" = list ]; then
     find . ! -name . -prune -exec sh -c "$batch" sh "$flag" "$fields" {} +
@@ -184,8 +214,14 @@ totals=$(
     if [ "$5" = hidden ]; then prune=.git; else prune='.*'; fi
     find . ! -name . -name "$prune" -prune -o ! -name . -ipath "$4" \
       -exec sh -c "$batch" sh "$flag" "$fields" {} +
-  fi
-) || exit 1
+  fi 2>"$errors"
+)
+status=$?
+# Entries that vanished mid-scan are not a failed listing; anything else is.
+if [ "$status" -ne 0 ] && grep -qv 'No such file or directory' "$errors"; then
+  cat "$errors" >&2; rm -f "$errors"; exit 1
+fi
+rm -f "$errors"
 set -- $totals
 count=0 bytes=0
 while [ "$#" -gt 0 ]; do
@@ -246,7 +282,8 @@ end
 local function scan(loc, action, query, hidden)
   local argv, err = scan_argv(loc, action, query, hidden)
   if not argv then return nil, err end
-  return decode_scan(loc, fs.run(loc, argv))
+  -- A remote host that stops answering reads as a timeout, not a hang.
+  return decode_scan(loc, fs.run(loc, argv, { timeout = loc.host and action == "list" and 8 or 30 }))
 end
 
 function fs.list(loc)
@@ -278,7 +315,7 @@ if [ -L "$1" ]; then readlink -n "$1" || exit 1; fi
 
 function fs.info(loc)
   if not valid_location(loc) then return nil, "Invalid file location" end
-  local data, err = fs.run(loc, { "sh", "-c", info_script, "sh", loc.path })
+  local data, err = fs.run(loc, { "sh", "-c", info_script, "sh", loc.path }, { timeout = loc.host and 8 or 30 })
   if not data then return nil, err end
   local split = data:find("\0", 1, true)
   local entry, uid, gid = metadata(split and data:sub(1, split - 1) or "")

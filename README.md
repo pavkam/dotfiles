@@ -151,7 +151,9 @@ On Linux, Activity opens on **Processes** and also offers **Ports**.
 
 #### Processes
 
-This follows the foreground process and its children. Each one takes two lines: the process and its CPU usage, then the full command, working directory and resident memory. The selected process also shows when it started and how long it has been running, if there's room.
+This follows the foreground process and its children; the badge under the tabs names the scope and counts its processes. **F7** (**Alt+A**) switches to **All processes**, every process you own, busiest branches first. Each one takes two lines: the process and its CPU usage, then the full command, working directory and resident memory. When the tree is short, the selected process's details fill the space below it.
+
+When the pane runs `ssh`, Processes follows it: the tree starts at the pane's shell on the remote machine, the badge names that machine, and signals run there. Entering or leaving ssh starts a fresh tree.
 
 The chart holds up to 24 recent CPU samples. Full height is 100%, though the number beside it can go higher.
 
@@ -159,7 +161,7 @@ The chart holds up to 24 recent CPU samples. Full height is 100%, though the num
 - **Enter** opens a details pane below with the wrapped command, working directory, CPU time, memory, owner, terminal, parent and children. Scroll with **PgUp/PgDn** or use **Shift+arrows** or the mouse to select text. The sample stays steady while text is selected. **Ctrl+C** copies that selection or, with nothing highlighted, the PID.
 - **Ctrl+X** asks the selected child process to stop (TERM). **Ctrl+K** forces it (KILL). Both work in the tree and the details pane, and wait for **Ctrl+Y** to confirm or **Esc** to cancel.
 
-It uses `ps`, plus `lsof` for executable paths and working directories, and can fall back to `/proc` on Linux. Common sensitive options are masked, but other arguments may still be visible, so take care when sharing your screen.
+Each refresh is one background pass of `ps` with `/proc` on Linux, or `lsof` elsewhere, for executable paths and working directories, run on whichever machine the pane is on. Common sensitive options are masked, but other arguments may still be visible, so take care when sharing your screen.
 
 #### Ports
 
@@ -172,6 +174,8 @@ To remove a mapping:
 - **Ctrl+D** asks first, and works while you're filtering.
 
 Each forward has its own row, even when its listener has stopped. Click a column heading to sort, or use **Ctrl+T** for the next column and **Ctrl+B** to reverse the order. Listeners come from `lsof`, or `ss` on Linux.
+
+Your own listeners come first. Sockets of other users show **—** as their process, because reading their owner needs sudo; the badge counts them. **F7** (**Alt+I**) shows only your listeners and mappings. In an ssh pane, Ports lists the remote machine's listeners; mapping them is not available yet.
 
 </details>
 

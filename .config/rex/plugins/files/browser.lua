@@ -1267,6 +1267,30 @@ if manager then
   end
   panel.badge = function(entry) return badges[entry.path] end
   panel.branch = function() return repo and repo.head end
+  -- Follow the work pane onto another machine. Re-root only while the pane
+  -- still shows the place it last followed; a folder the user chose stays.
+  local work_block = rex.args.work_block or source_block
+  if work_block and ui.host and ui.host.follow and fs.locate then
+    local followed, home = panel.loc, not panel.loc.host and panel.loc or nil
+    local function reroot(page, where)
+      if followed and (panel.loc.host ~= followed.host or panel.loc.path ~= followed.path) then return end
+      local loc, err = fs.locate(where)
+      -- Right after exit the local shell may not have reported its directory
+      -- yet; go back to the local folder Files last showed.
+      if not loc and where and where.kind == "local" then loc = home end
+      if not loc then return page:notify(err, "warning") end
+      panel.visit(loc)
+      -- Remember the location as the panel resolved it, so the next change
+      -- compares like with like.
+      followed = panel.loc
+      if not panel.loc.host then home = panel.loc end
+    end
+    -- A cd in the work pane moves the listing too, under the same rule.
+    ui.host.follow(manager, { block = work_block, on_change = reroot, on_cwd = reroot })
+    -- If the pane was already remote but Files opened locally, catch up once.
+    local now = manager.where
+    if now and now.kind ~= "local" and now.kind ~= "unreachable" and not panel.loc.host then reroot(manager, now) end
+  end
   -- Watched changes refresh Git badges at most every five seconds.
   local watch_git_at
   panel.on_watch = function()

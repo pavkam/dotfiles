@@ -706,6 +706,8 @@ end
 
 local created, changed, saved_at = 1700000000, 1700100000, 1700300000
 local function note_date(v) return os.date("!%Y-%m-%d", v) end
+-- Notes re-reads its store on the auto-refresh pass; the scheduler pulses the divider on a change.
+local function reread(app) if app.auto_refresh.run(app) then app:pulse() end return app end
 local notes = {
   { id = "a", text = "first\ncontinued", created_at = created, updated_at = changed },
   { id = "b", text = "second" },
@@ -790,11 +792,11 @@ local filtered = open_note("a", notes_list:binding("[57367u"))
 key(filtered, "discard")
 check(not filtered.closed)
 key(filtered, "quit")
-check(filtered.closed and notes_list.body:current().id == "a")
+check(filtered.closed and notes_list.body[1]:current().id == "a")
 has(screen(notes_list), "  CONTINUED")
 key(notes_list, "clear")
 notes_list.pulse_start = nil
-notes_list:on_tick(os.time())
+reread(notes_list)
 check(not notes_list.pulse_start, "Unchanged notes should not flash")
 key(notes_list, "refresh")
 check(notes_list.pulse_start)
@@ -858,7 +860,8 @@ key(notes_app, "document_start")
 key(notes_app, "text", "A ")
 key(notes_app, "quit")
 check(notes_app.closed and not notes_list.closed)
-notes_list:on_tick(os.time())
+-- The list re-reads the store on its auto-refresh pass, not on every tick.
+notes_list.auto_refresh.run(notes_list)
 local updated = screen(notes_list)
 has(updated, "A first")
 has(updated, "\n    jk?G")
@@ -871,13 +874,13 @@ notes_app = open_note("b")
 has(screen(notes_app), "Created —")
 notes, revision = { { id = "b", text = "Title\nsecond edited" } }, revision + 1
 notes_app.pulse_start = nil
-notes_app:on_tick(os.time())
+reread(notes_app)
 check(notes_app.pulse_start)
 has(screen(notes_app), "second edited")
 key(notes_app, "last")
 key(notes_app, "text", " locally")
 notes, revision = { { id = "b", text = "other edit" } }, revision + 1
-notes_app:on_tick(os.time())
+reread(notes_app)
 has(screen(notes_app), "second edited locally")
 has(key(notes_app, "quit"), "Edit conflict")
 key(notes_app, "copy")
@@ -887,14 +890,14 @@ key(notes_app, "discard")
 check(not notes_app.closed and notes_app.focus.value == "other edit")
 key(notes_app, "quit")
 check(notes_app.closed and not notes_list.closed and not split)
-notes_list:on_tick(os.time())
+reread(notes_list)
 has(screen(notes_list), "other edit")
 has(key(notes_list, "delete"), "Deleted")
 check(deleted == "b")
 has(screen(notes_list), "0/0")
 has(screen(notes_list), "Add Note")
 notes, revision = { { id = "c", text = "Title", created_at = created, updated_at = created } }, revision + 1
-notes_list:on_tick(os.time())
+reread(notes_list)
 has(screen(notes_list), " " .. note_date(created))
 notes_app = open_note("c")
 local fresh = screen(notes_app)
@@ -938,26 +941,26 @@ has(key(notes_app, "accelerator", "s"), "Saved")
 check(not notes_app.closed and notes[1].text == "Title\nbody")
 key(notes_app, "quit")
 check(notes_app.closed and notes[1].text == "Title\nbody")
-notes_list:on_tick(os.time())
+reread(notes_list)
 has(screen(notes_list), "    body")
 local clean, dirty = open_note("c"), open_note("c")
 screen(dirty)
 key(dirty, "text", "draft ")
 key(notes_list, "delete")
-clean:on_tick(os.time())
-dirty:on_tick(os.time())
+reread(clean)
+reread(dirty)
 check(clean.closed and not dirty.closed and not notes_list.closed)
 has(screen(dirty), "draft body")
 has(screen(dirty), "Deleted elsewhere")
 check(not split, "Refreshing an editor must not open another pane")
 
 notes, revision = { { id = "d", text = "Same day", created_at = created, updated_at = created + 300 } }, revision + 1
-notes_list:on_tick(created + 360)
+notes_list:on_tick(created + 360) reread(notes_list)
 local same_day = screen(notes_list, 80, 16)
 has(same_day, " 1m ago")
 check(not same_day:find("", 1, true))
 local same_day_editor = open_note("d")
-same_day_editor:on_tick(created + 360)
+same_day_editor:on_tick(created + 360) reread(same_day_editor)
 local metadata = screen(same_day_editor)
 has(metadata, "Created 6m ago")
 has(metadata, "Updated 1m ago")
@@ -1094,6 +1097,7 @@ local function process(pid, parent, cmd)
   return ("%d %d %s 4096 501 %s 00:01 Mon Feb  1 01:02:03 2021 %s\n"):format(pid, parent, usage, status, cmd)
 end
 local detail_split, split_failure
+local remote_calls = {}
 local process_host
 process_host = {
   session = { new_split = function(opts)
@@ -1110,6 +1114,14 @@ process_host = {
       if procfs then return nil end
       return { ok = not no_dirs, stdout = no_dirs and "" or
         "p100\0\nfcwd\0n/projects/demo folder\0\nftxt\0n/opt/My Tools/root\0\nftxt\0n/usr/lib/dyld\0\np110\0\nfcwd\0n/projects/demo folder/tools\0\n" }
+    end
+    if cmd[1] == "ssh" then
+      -- A pane on another machine: the pass and signals run through ssh.
+      local words = cmd[#cmd]
+      remote_calls[#remote_calls + 1] = words
+      if not words:find("'activity-pass'", 1, true) then return { ok = true, stdout = "" } end
+      local pass = process_host.exec({ "/bin/sh", "-c", "", "activity-pass", "pane", "100", "", "", "", "100" })
+      return { ok = true, stdout = pass.stdout .. "\n@@root\n100\n@@uid\n501\n" }
     end
     if cmd[1] == "/bin/sh" and cmd[4] == "activity-pass" then
       -- The viewer's single refresh pass, assembled from the commands it replaces.
@@ -1392,6 +1404,24 @@ do
   has(key(scoped, "TERM"), "Select a running descendant")
   has(key(scoped, "toggle_all"), "[ ] All processes")
   has(screen(scoped, 90, 40), "This pane · root")
+
+  -- Over SSH one pass runs on the far machine, rooted at the pane's session,
+  -- the badge names the machine and signals run there too.
+  scoped.where = { kind = "ssh", id = "ssh:rigbox", label = "rigbox", ssh = { argv = {}, dest = "rigbox" } }
+  scoped:refresh("host")
+  local far = screen(scoped, 90, 40)
+  has(far, "rigbox")
+  has(far, "This pane · root · 3 processes")
+  check(remote_calls[#remote_calls]:find("'session'", 1, true), "The remote pass finds the pane's session")
+  key(scoped, "down")
+  has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
+  has(key(scoped, scoped:binding("\25")), "Sent TERM to PID 110")
+  local killed_remotely = false
+  for _, words in ipairs(remote_calls) do
+    if words == "'kill' '-TERM' '110'" then killed_remotely = true end
+  end
+  check(killed_remotely, "Signals run on the far machine")
+  check(not screen(scoped, 30, 20):find("  · This", 1, true), "Narrow panes drop the empty host badge")
 end
 
 -- All forward operations are simulated. No real listeners or tunnels are changed.
@@ -2002,7 +2032,7 @@ do
     rows[1].pane_name, rows[1].block_id = "Release preparation and verification", "block:writer@builder"
     history:set_items(rows)
     local frame = screen(board, 110, 18)
-    for _, label in ipairs({ "› comment #51", " deleted", "◇ lane #20", "○ state → open", " attached", "▤ scope" }) do
+    for _, label in ipairs({ "› comment #51", "✗ deleted", "◇ lane #20", "○ state → open", "⊕ attached", "▤ scope" }) do
       has(frame, label)
     end
     has(screen(board, 12, 15), "› #51")
@@ -2546,9 +2576,11 @@ do
   later.project, later.lane, later.priority = project.id, lane.id, -2
   by_id[urgent.id], by_id[later.id], feeds.ready = urgent, later, { urgent, later }
   revision = revision + 1
-  has(tick(), "Priority")
+  has(tick(), "Pri")
   check(board.focus:current() == urgent)
-  has(screen(board), "#1 / #3")
+  -- Ready names the lane from the loaded Progress rows and shows compact priorities.
+  has(screen(board), "Design")
+  has(screen(board), "P5")
   check_sizes()
   has(open_child(), "Priority 5")
   close_child()
@@ -3244,6 +3276,47 @@ do
   key(linux, "tab")
   has(screen(linux_page(), 100, 20), "No listening ports")
   check(linux_tabs:current().id == "ports" and linux_counts() == 0)
+
+  -- Linux Overview: /proc counters feed the dashboard, laid out by pane size.
+  local function linux_round(n)
+    local cpu = function(name, busy) return ("%s %d 0 %d %d 0 0 0 0"):format(name, busy * n, 10 * n, 200 * n) end
+    return table.concat({
+      "@@linux", "cpus 4", "tick 100", "page 4096", "host box 6.8.0", "model Test CPU",
+      "@@lstat", cpu("cpu", 400), cpu("cpu0", 100), cpu("cpu1", 50), cpu("cpu2", 150), cpu("cpu3", 100),
+      "procs_running 2", "btime 1700000000",
+      "@@meminfo", "MemTotal:       16000000 kB", "MemFree:         4000000 kB", "MemAvailable:    9000000 kB",
+      "Buffers:          500000 kB", "Cached:          4000000 kB", "SwapTotal:       2000000 kB", "SwapFree:        1500000 kB",
+      "@@vmstat", "pgmajfault " .. 10 * n, "pgfault " .. 1000 * n,
+      "@@loadavg", "1.50 1.00 0.50 2/100 123",
+      "@@netdev", "Inter-|   Receive", " face |bytes", ("  eth0: %d 0 0 0 0 0 0 0 %d 0 0 0 0 0 0 0"):format(100000 * n, 50000 * n),
+      "@@diskstats", ("sda %d %d"):format(1000 * n, 2000 * n),
+      "@@df", "Filesystem 1024-blocks Used Available Capacity Mounted on", "/dev/sda 100000000 35000000 65000000 35% /",
+      "@@pstat", ("100 1 %d 1 10 1000 builder"):format(50 * n), ("110 100 %d 2 20 2000 server"):format(10 * n),
+    }, "\n") .. "\n"
+  end
+  local dash_host = fake_host(linux_round, "Linux")
+  local dash, dash_page = launch("activity", dash_host, nil, { interval = 1, source_block = "fixture" })
+  key(dash_page(), "tab")
+  key(dash_page(), "tab")
+  check(dash.body[1]:current().id == "overview", "Overview follows Ports on Linux")
+  local board = dash_page()
+  for _ = 1, 3 do board:on_tick(os.time()) board:handle("idle") end
+  local narrow = screen(board, 46, 40)
+  has(narrow, "Swap")
+  has(narrow, "Load")
+  has(narrow, "CPU history")
+  check(not narrow:find("Cycles", 1, true), "No cycle counters on Linux")
+  local grid = screen(board, 90, 28)
+  -- Layout only: rates need a second round a real second later.
+  has(grid, "Disk")
+  has(grid, "Memory")
+  check(not grid:find("Cycles", 1, true) and not grid:find("nettop", 1, true), "Linux cards hide macOS-only readings")
+  check(not grid:find("IPC", 1, true), "Processes skip empty Cycles and IPC columns on Linux")
+  local wide = screen(board, 180, 48)
+  check(wide:match("CPU[^\n]+Memory[^\n]+Network[^\n]+Disk"), "Four cards in one row on wide panes")
+  local short = screen(board, 160, 14)
+  check(short:match("\nCPU[^\n]+Mem[^\n]+Load"), "Short panes keep one row of gauges")
+  has(short, "builder")
 end
 -- Browser lists listening servers on the work pane's machine, hides system ports and opens with Enter.
 do

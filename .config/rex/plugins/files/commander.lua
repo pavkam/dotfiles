@@ -1048,6 +1048,8 @@ function M.new(ui, fs, ops, opts)
     end,
   }
   visit(panel.loc)
+  -- Re-root from outside (the work pane moved to another machine).
+  panel.visit = visit
   return app, panel
 end
 

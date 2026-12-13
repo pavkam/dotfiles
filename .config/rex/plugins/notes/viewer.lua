@@ -19,9 +19,10 @@ local edit_keys = setmetatable({
   ["[1;9A"] = "document_start",
   ["[1;9B"] = "document_end",
 }, { __index = keys })
-local delete_hint = { "Del", "Delete", "danger" }
-local hints =
-  { ui.keys_hint, ui.move_hint, { "F4", "&Edit", "success", action = "open" }, delete_hint, ui.refresh_hint, ui.close_hint }
+local delete_hint = { "Del", "Delete", "danger", action = "delete" }
+-- Edit is the primary action; Delete gives way before it on narrow footers.
+local hints = { ui.keys_hint, ui.move_hint, { "F4", "&Edit", "success", action = "open", priority = 1 }, delete_hint,
+  ui.refresh_hint, ui.close_hint }
 local edit_hints = {
   ui.keys_hint,
   { "↓", "Body", "accent" },
@@ -105,7 +106,9 @@ end
 
 local list_width = 0
 local list = ui.list {
-  empty = "  " .. note_icon .. "  Alt+Space → Add Note",
+  empty = { title = "No notes yet", key = "Alt+Space", hint = "Add Note" },
+  -- New and edited notes glow once when another pane or the capture action writes them.
+  highlight_changes = function(item) return tostring(item.updated_at) .. "\0" .. item.text end,
   format = function(item)
     local title = item.text:match("^[^\r\n]*")
     local created, updated = dates(item)
@@ -129,12 +132,27 @@ local list = ui.list {
 local metadata, second_line = ui.status{ icons = icons }, ui.status{ icons = icons }
 local editing = ui.column{ editor, metadata, second_line }
 
+-- Wide panes show the selected note beside the list; narrow ones keep the two-line previews.
+local preview = ui.rich_text{ paragraphs = {}, word_wrap = true }
+local browse = ui.split{
+  master = list, detail = preview, ratio = 0.42, min_master = 36, min_detail = 30, breakpoint = "l",
+  collapse = "hidden",
+  on_select = function(_, item)
+    if not item then preview:set_content({}) return end
+    local title, body = ui.split_document(item.text)
+    local paragraphs = { { { title:find("%S") and title or "Unnamed", "title" } }, "" }
+    for line in ((body or "") .. "\n"):gmatch("(.-)\r?\n") do paragraphs[#paragraphs + 1] = line end
+    preview:set_content(paragraphs)
+  end,
+}
+
 local function date_segment(icon, label, value, width)
   return { text = label .. " " .. stamp(value, width - #label - 1), icon = icon }
 end
 
 local app = ui.app {
-  body = note_id and ui.label{ text = "Note unavailable", style = "muted" } or list,
+  body = note_id and ui.label{ text = "Note unavailable", style = "muted" } or browse,
+  focus = not note_id and list or nil,
   keys = note_id and edit_keys or keys,
   selection_value = function()
     local item = list:current()
@@ -151,7 +169,7 @@ local app = ui.app {
   hints = function()
     if not draft then
       if note_id then return { ui.close_hint } end
-      if not list:current() then return { { "Alt+Space", "Add Note", "accent" }, ui.close_hint } end
+      if not list:current() then return { { "Alt+Space", "Add Note", "accent", priority = 1 }, ui.close_hint } end
       return hints
     end
     if editor.active == editor.title then
@@ -168,6 +186,10 @@ local app = ui.app {
 
 function app:on_layout(w, h)
   list_width, next_change = w, nil
+  -- The preview pane replaces the in-list previews when it is beside the list.
+  local mode, master = ui.split_mode(browse, w, h)
+  list.preview = mode ~= "side" and body_of or nil
+  if mode == "side" then list_width = master end
   if not draft then return end
   editor.title.prefix = w >= 12 and note_icon .. " " or ""
   local created, updated = dates(draft)
@@ -256,19 +278,27 @@ list.source_search = {
   end,
 }
 
+-- Relative times ("5m ago") change on the minute without reading the store.
 function app:on_tick(now)
   display_time = now
-  local old, err, notice = raw, read_error, message
-  if expires and now >= expires then
-    message, expires = nil, nil
+  if raw == nil and not read_error then
+    self:on_refresh()
+    return true
   end
-  self:on_refresh()
-  if raw ~= old or read_error ~= err then self:pulse() end
-  return raw ~= old or read_error ~= err or notice ~= message or (next_change and now >= next_change) or false
+  return (next_change and now >= next_change) or false
 end
 
-local function notify(text)
-  message, expires = text, os.time() + 4
+-- Re-read the store about once a second while active, less often when idle or hidden.
+app.auto_refresh = { every = 1, run = function(self)
+  local old, err = raw, read_error
+  self:on_refresh()
+  return raw ~= old or read_error ~= err
+end }
+
+-- Notices: success and info expire; a warning holds the discard confirmation window.
+local function notify(text, kind)
+  expires = os.time() + 4
+  app:notify(text, { kind = kind or "success", ttl = 4 })
 end
 
 local function save()
@@ -310,7 +340,7 @@ function app:on_key(action)
       if not read_error and not self.closed then notify("Changes discarded") end
     else
       discarding = true
-      notify("Ctrl+X again to discard changes")
+      notify("Ctrl+X again to discard changes", "warning")
     end
   elseif draft and action == "tab" then
     editor:handle("tab")
@@ -318,7 +348,8 @@ function app:on_key(action)
     local result, err = rex.exec({ "python3", store, path, "delete" }, { stdin = item.id, timeout = 5 })
     if result and result.ok then
       app:refresh("change")
-      notify("Deleted")
+      local title = item.text:match("^[^\r\n]*")
+      notify("Deleted " .. (title:find("%S") and "“" .. ui.fit_head(title, 30) .. "”" or "note"))
     else
       message = err or result.stderr
     end
@@ -328,4 +359,22 @@ function app:on_key(action)
   return true
 end
 
+-- F10 lists the commands with their keys.
+app.actions = function()
+  if note_id then
+    return { { label = "&Save", key = "F2", action = "save", section = "Note" },
+      { label = "Discard changes", key = "Ctrl+X", action = "discard", section = "Note" } }
+  end
+  local some = function() return list:current() ~= nil end
+  return {
+    { label = "&Edit note", key = "F4", action = "open", section = "Note", enabled = some, reason = "No note selected" },
+    { label = "Send to work pane", key = "Ctrl+P", action = "paste_work", section = "Note", enabled = some,
+      reason = "No note selected" },
+    { label = "Delete note", key = "Del", action = "delete", section = "Note", enabled = some, reason = "No note selected" },
+    { label = "Refresh", key = "F3", action = "refresh", section = "Notes" },
+  }
+end
+
+-- Show the notes (or the note being edited) on the first frame.
+app:on_refresh()
 app:run { id = note_id and "note-editor" or "notes-view", app = "rex-notes" }

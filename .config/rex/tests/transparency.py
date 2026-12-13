@@ -12,7 +12,8 @@ Cases
   follow    open locally, then ssh in the source pane (badge/data should flip)
   back      continue from follow: exit ssh (flips back to local)
   down      ssh in, open, then pause the rig sshd: a refresh must time out, not hang
-  auth      ssh in, open, drop the key and every master: a refresh shows an auth error
+  auth      ssh rigplain (no master), open, drop the key and the private masters:
+            a refresh shows an auth error while the pane stays in ssh
 
   transparency.py --plugins files,activity --cases local,ssh --sizes 90x28
 """
@@ -79,12 +80,12 @@ def rig_pids():
     return found
 
 
-def exit_masters(config):
+def exit_private_masters(config):
+    """Close the toolkit's private masters (not the pane's own session)."""
     uid = os.getuid()
     base = os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TMPDIR") or "/tmp"
     private = "%s/rex-ssh-%d/%%C" % (base.rstrip("/"), uid)
     for alias in ("rigbox", "rigplain"):
-        subprocess.run(["ssh", "-F", config, "-O", "exit", alias], capture_output=True, timeout=10)
         subprocess.run(["ssh", "-F", config, "-o", "ControlPath=" + private, "-O", "exit", alias],
                        capture_output=True, timeout=10)
 
@@ -120,7 +121,7 @@ def flags(case, texts):
     found = []
     joined = "\n".join(texts.values())
     remote = case in REMOTE
-    if remote and "rigbox" not in joined and "rigjump" not in joined:
+    if remote and not any(n in joined for n in ("rigbox", "rigjump", "rigplain")):
         found.append("no rig badge or label")
     header = "\n".join("\n".join(t.split("\n")[:4]) for t in texts.values())
     if case in ("ssh", "repo", "jump", "follow") and "Local" in header:
@@ -142,8 +143,12 @@ def run_case(plugin, case, a, config, chromium):
     note, stopped = "", []
     try:
         time.sleep(0.8)
-        if case in ("ssh", "down", "auth"):
+        if case in ("ssh", "down"):
             enter_rig(session, shell, config, "/tmp")
+        elif case == "auth":
+            # rigplain has no ControlMaster, so plugin reads need their own
+            # (private) master and must authenticate again.
+            enter_rig(session, shell, config, "/tmp", "rigplain")
         elif case == "repo":
             enter_rig(session, shell, config, REPO)
         elif case == "jump":
@@ -164,16 +169,17 @@ def run_case(plugin, case, a, config, chromium):
                 note += "; exited ssh"
         elif case == "down":
             stopped = rig_pids()
+            # Pausing sshd freezes every connection, like a network loss: the
+            # pane stays in ssh and reads must time out instead of hanging.
             for pid in stopped:
                 os.kill(pid, signal.SIGSTOP)
-            exit_masters(config)
             started = time.time()
             rex("send-key", "-s", session, "-b", target, "f3")
-            time.sleep(7)
+            time.sleep(10)
             note = "sshd paused; F3 sent; input check %s" % (
                 "ok" if rex("send-key", "-s", session, "-b", target, "down", check=False) is not None else "failed")
         elif case == "auth":
-            exit_masters(config)
+            exit_private_masters(config)
             keys = os.path.join(ssh_rig.DIR, "authorized_keys")
             os.rename(keys, keys + ".off")
             stopped = ["keys"]
