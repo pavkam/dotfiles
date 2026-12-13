@@ -403,3 +403,10 @@ rex do "$PWD/.config/rex/tests/ui.lua"
 rex do "$PWD/.config/rex/tests/plugins.lua"
 luajit .config/rex/tests/ui.lua
 ```
+
+Check a reader at several pane sizes with the [screenshot tool](../../tests/screens.py). It opens the plugin through its Rex action in a throwaway session, resizes the pane to each size and saves a PNG and the plain text beside it. `--keys` presses keys first, and `--frames` records an animated GIF. Rendering needs Chromium and a Nerd Font symbols font.
+
+```sh
+python3 .config/rex/tests/screens.py files --sizes 46x40,90x28,180x48 --out .tmp/screens
+python3 .config/rex/tests/screens.py tasks --keys tab --frames 8 --interval 120
+```
