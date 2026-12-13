@@ -22,6 +22,99 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  -- Selected rows keep coloured text legible: WCAG contrast against the truecolor selection
+  -- fill with the Tomorrow Night palette Rex ships (bg #1d1f21). Text roles ≥4.5:1, status ≥3:1.
+  local function lum(hex)
+    local c = {}
+    for i, at in ipairs({ 2, 4, 6 }) do
+      local v = tonumber(hex:sub(at, at + 1), 16) / 255
+      c[i] = v <= 0.03928 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4
+    end
+    return 0.2126 * c[1] + 0.7152 * c[2] + 0.0722 * c[3]
+  end
+  local function contrast(a, b)
+    local x, y = lum(a), lum(b)
+    return (math.max(x, y) + 0.05) / (math.min(x, y) + 0.05)
+  end
+  local saved = ui.color_depth()
+  ui.set_color_depth(24)
+  local fill = "#" .. ui.theme.selection:match("^48;2;(%d+);(%d+);(%d+)$") and string.format("#%02x%02x%02x",
+    ui.theme.selection:match("^48;2;(%d+);(%d+);(%d+)$")) or nil
+  assert(fill, "the truecolor selection is an RGB fill: " .. ui.theme.selection)
+  local inks = { text = "#c5c8c6", selected = "#ffffff", accent = "#8abeb7", success = "#b5bd68",
+    warning = "#f0c674", info = "#81a2be", special = "#b294bb", selected_muted = "#c5c8c6" }
+  for role, ink in pairs(inks) do
+    assert(contrast(ink, fill) >= 4.5, role .. " on the selection " .. contrast(ink, fill))
+  end
+  assert(contrast("#cc6666", fill) >= 3, "danger on the selection")
+  assert(ui.theme.selection ~= ui.theme.selection_inactive, "an unfocused view uses a dimmer band")
+  ui.set_color_depth(saved)
+  local muted = ui.line(10, { { "path", "muted" } }, { background = "selection_inactive" })
+  assert(muted:find(ui.theme.selected_muted, 1, true), "muted text is promoted on any selection band")
+  local list = ui.list{ items = { "a" } }
+  assert(list:draw(10, 1, false)[1]:find(ui.theme.selection_inactive, 1, true), "an unfocused list dims its selection")
+  assert(list:draw(10, 1, true)[1]:find(ui.theme.selection, 1, true))
+end
+do
+  -- Command palette: F10 lists the page's commands with their keys; type to filter, Enter runs.
+  local list = ui.list{ items = { "alpha", "beta" } }
+  local ran = {}
+  local page = ui.app{
+    body = list, focus = list, search = list, keys = { F4 = "edit", F8 = "remove", ["\2"] = "bold" },
+    hints = { ui.keys_hint, ui.refresh_hint, { "F4", "Edit" }, { "F8", "Delete", "danger" }, { "⌃B", "Bold" } },
+    shortcuts = { { section = "Files" }, { "Ctrl+N", "New folder", action = "mkdir" } },
+    actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = function() ran[#ran + 1] = "archive" end },
+      { label = "Share", section = "Files", action = "share", enabled = function() return false end, reason = "Needs a remote" } },
+    on_key = function(_, key) if key ~= "idle" then ran[#ran + 1] = key end end,
+  }
+  page:frame(90, 28)
+  eq(page:binding("[21~"), "palette", "F10 opens the palette when the plugin leaves it free")
+  assert(page:handle("palette"))
+  eq(#page.pages, 1)
+  local text = plain(table.concat(page:frame(90, 28), "\n"))
+  for _, want in ipairs({ "Archive", "Delete", "Edit", "Bold", "⌃B", "New folder", "⌃N", "Refresh", "Needs a remote" }) do
+    assert(text:find(want, 1, true), want .. "\n" .. text)
+  end
+  local inside = {}
+  for line in text:gmatch("[^\n]+") do inside[#inside + 1] = line:match("│(.*)│") end
+  assert(not table.concat(inside, "\n"):find("Help", 1, true), "Help is not a palette command")
+  for _, size in ipairs({ { 46, 40 }, { 90, 28 }, { 160, 14 }, { 30, 8 } }) do
+    for _, line in ipairs(page:frame(size[1], size[2])) do eq(ui.width(plain(line)), size[1]) end
+  end
+  for ch in ("del"):gmatch(".") do page:handle("text", ch) end
+  page:frame(90, 28)
+  eq(page.pages[1].focus:current().label, "Delete", "typing filters by label")
+  page:handle("open")
+  eq(#page.pages, 0)
+  eq(ran[#ran], "remove", "Enter runs the command's action")
+  page:handle("palette")
+  local first = plain(table.concat(page:frame(90, 28), "\n"))
+  assert(first:find("Recent", 1, true) and first:find("Recent[^\n]*\n[^\n]*\n?[^\n]*Delete"), "recent commands lead\n" .. first)
+  for ch in ("share"):gmatch(".") do page:handle("text", ch) end
+  page:frame(90, 28)
+  page:handle("open")
+  eq(#page.pages, 1, "a disabled command stays in the palette")
+  page:handle("quit")
+  page:handle("quit")
+  eq(#page.pages, 0, "Esc clears the query, then closes")
+  local bound = ui.app{ body = list, focus = list, keys = { ["\16"] = "pin" }, hints = { ui.keys_hint } }
+  eq(bound:binding("\16"), "pin", "a plugin's own Ctrl+P wins")
+  eq(bound:binding("[21~"), "palette")
+end
+do
+  -- ui.lines splits with plain finds: no pattern characters, empty pieces on request.
+  local parts = ui.lines("a.b\n\n%c\n")
+  eq(#parts, 2, "lines count")
+  eq(parts[2], "%c", "lines keep pattern characters")
+  eq(#ui.lines("a\n\nb", nil, true), 3, "lines keep empty")
+  eq(#ui.lines("x\n", nil, true), 2, "lines keep a trailing empty piece")
+  local fields = ui.lines("p1\0fcwd\0n/tmp\0", "\0")
+  eq(#fields, 3, "lines split NUL fields")
+  eq(fields[3], "n/tmp")
+  eq(#ui.lines(""), 0, "lines of empty text")
+  eq(#ui.lines(nil), 0, "lines of nil")
+end
+do
   -- Confirmation: a centred card over the faint view, adjacent buttons, Cancel first.
   local list = ui.list{ items = { "alpha", "beta" } }
   local owner = ui.app{ body = list, focus = list, hints = { ui.keys_hint } }
@@ -105,7 +198,7 @@ do
   eq(ui.theme.raised, "", "raised has no fill on 16 colours")
   eq(ui.style{ fg = "cyan", fg256 = 45, fg24 = "#00d7ff" }, "36")
   ui.set_color_depth(256)
-  eq(ui.theme.raised, "48;5;236")
+  eq(ui.theme.raised, "48;5;235")
   eq(ui.style{ fg = "cyan", fg256 = 45, fg24 = "#00d7ff" }, "38;5;45")
   ui.set_color_depth(24)
   eq(ui.style{ fg = "cyan", fg256 = 45, fg24 = "#00d7ff" }, "38;2;0;215;255")
@@ -228,6 +321,8 @@ do
 end
 do
   -- Overlays patch only their own cells, and the page stops animating when they settle.
+  -- Times are relative to a far deadline: os.clock() can be anywhere when suites run in parallel.
+  local settle = os.clock() + 1000
   local glow = ui.widget({ focusable = true }, {
     draw = function(_, w, h)
       local lines = {}
@@ -235,7 +330,7 @@ do
       return lines
     end,
     overlay = function(_, lines, now)
-      if now >= 1 then return false end
+      if now >= settle then return false end
       lines[2] = ("glow" .. string.rep(" ", 40)):sub(1, #lines[2])
       return true
     end,
@@ -248,17 +343,17 @@ do
   eq(plain(frame[2]):sub(11, 14), "glow", "A full frame includes the overlay")
   eq(page:animating(), true)
   local fresh = page:frame(30, 8)
-  eq(page:animate(fresh, 2), true, "A settled overlay restores its drawn cells")
+  eq(page:animate(fresh, settle + 1), true, "A settled overlay restores its drawn cells")
   eq(plain(fresh[2]):sub(1, 20), "          row 2     ")
   eq(page:animating(), false)
   for i = 1, 8 do
     if i ~= 2 then eq(fresh[i], still[i]) end
   end
-  eq(page:animate(fresh, 3), false, "An idle overlay pass changes nothing")
-  eq(page:animate(fresh, 0.5), true)
+  eq(page:animate(fresh, settle + 2), false, "An idle overlay pass changes nothing")
+  eq(page:animate(fresh, settle - 1), true)
   eq(plain(fresh[2]):sub(11, 14), "glow")
   fresh[2] = "rewritten"
-  page:animate(fresh, 2)
+  page:animate(fresh, settle + 1)
   eq(fresh[2], "rewritten", "Leave rows rewritten after layout to the next frame")
   local child = page:push(ui.app{ body = ui.label{ text = "child" } })
   child:frame(30, 8)
@@ -357,7 +452,7 @@ do
   eq(ui.style("accent"), ui.style("cyan"))
   eq(ui.style("text_selection"), ui.style { fg = "black", bg = "bright_cyan" })
   for _, role in ipairs({ "muted", "divider" }) do
-    eq(ui.line(1, { { "│", role } }, { background = "selection" }), ui.paint("37;100", "│"))
+    eq(ui.line(1, { { "│", role } }, { background = "selection" }), ui.paint("37;" .. ui.theme.selection, "│"))
     eq(ui.line(1, { { "│", role } }), ui.paint(ui.style(role), "│"))
   end
   eq(pcall(ui.style, { fg = "unknown" }), false)
@@ -377,8 +472,9 @@ eq(plain(ui.line(5, { "a\27[2J" })), "a?[2J")
 ui.set_theme { selection = { bg = 27 }, accent = "#88ff44" }
 eq(ui.selection.background, "48;5;27")
 eq(ui.style("accent"), "38;2;136;255;68")
-ui.set_theme()
-eq(ui.selection.background, "100")
+ui.set_color_depth(16, {})
+eq(ui.selection.background, "100", "16-colour terminals keep the grey selection")
+ui.set_color_depth(nil, {})
 
 local calls = 0
 local button = ui.button { label = "Save", on_press = function() calls = calls + 1 end }
@@ -1249,7 +1345,7 @@ do
   }
   local line = table_view:draw(24, 3, true)[2]
   eq(plain(line):sub(1, #"❯ ▾ shell"), "❯ ▾ shell")
-  eq(line:find("\27[36;100m", 1, true) ~= nil, true)
+  eq(line:find("\27[36;" .. ui.theme.selection .. "m", 1, true) ~= nil, true)
   fits(table_view, 4, 2)
 end
 
@@ -1434,7 +1530,8 @@ do
   local row = bar:draw(48)[1]
   eq(plain(row):find("  main  界面  src  init.lua ", 1, true), 1)
   eq(plain(row):sub(-3), "3/4")
-  eq(row:find(ui.paint(ui.style{ fg = "bright_cyan", bg = "bright_black" }, ""), 1, true) ~= nil, true)
+  -- The join takes the tab fill as ink and the selection fill (tier-dependent) as background.
+  eq(row:find(ui.paint(ui.style{ fg = "bright_cyan" } .. ";" .. ui.theme.selection, ""), 1, true) ~= nil, true)
   ui.set_theme{ tab_background = { bg = 27 }, selection = { bg = "#010203" } }
   eq(bar:draw(48)[1]:find(ui.paint(ui.style{ fg = 27, bg = "#010203" }, ""), 1, true) ~= nil, true)
   ui.set_theme()
@@ -1453,7 +1550,8 @@ eq(viewer.top, 3)
 local progress = ui.progress { value = 0.675 }
 eq(plain(ui.line(4, ui.progress_spans(4, 0.999))), "███▉")
 eq(plain(ui.line(4, ui.progress_spans(4, 1))), "████")
-eq(plain(ui.line(4, ui.progress_spans(4, 0))), "────", "an empty progress bar keeps its track")
+eq(plain(ui.line(4, ui.progress_spans(4, 0))), ui.color_depth() <= 16 and "░░░░" or "────",
+  "an empty progress bar keeps its track")
 eq(plain(ui.progress{ value = 0.999 }:draw(12, 1)[1]), "██████▉  99%")
 for _, w in ipairs({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 20, 33, 60, 120 }) do
   for _, node in ipairs({ status, field, viewer, check, select, button, files, grid, list, progress, ui.rule() }) do
@@ -1489,7 +1587,7 @@ do
   local ruled = route:draw(22, 2)[2]
   eq(plain(ruled), string.rep("─", 8) .. " SSH  host ")
   eq(ruled:find(ui.paint(ui.style{ fg = "bright_cyan" }, ""), 1, true) ~= nil, true)
-  eq(ruled:find(ui.paint(ui.style{ fg = "bright_black" }, ""), 1, true) ~= nil, true)
+  eq(ruled:find(ui.paint(ui.selection.edge, ""), 1, true) ~= nil, true)
   local fallback = ui.rule{ icons = false, segments = { { text = "SSH", icon = "x" }, { text = "host" } } }
   eq(plain(fallback:draw(22, 1)[1]), string.rep("─", 8) .. "‹ SSH › host ›")
   for width = 0, 25 do fits(fallback, width, 1) end
@@ -2163,10 +2261,14 @@ do
     action = { key = "Ctrl+Z", label = "Undo", run = function() undone = undone + 1 end } })
   local after = footer(46, 12)
   eq(#after, #before, "notice keeps the frame height")
-  local last = after[#after]
-  assert(last:find("✓ Copied install.sh · ⌃Z Undo", 1, true), last)
-  eq(after[#after - 1] ~= "", true, "hints keep the rows above the notice")
-  assert(page:frame(46, 12)[12]:find(ui.theme.success, 1, true), "success notices use the success role")
+  local divider = page.divider_row
+  assert(after[divider]:find("✓ Copied install.sh · ⌃Z Undo", 1, true), after[divider])
+  assert(after[divider]:find("─", 1, true), "the notice rides on the divider")
+  for i = divider + 1, 12 do eq(after[i], before[i], "footer row " .. i .. " is unchanged") end
+  assert(page:frame(46, 12)[divider]:find(ui.theme.success, 1, true), "success notices use the success role")
+  -- Too short for a divider: the notice borrows the last footer row instead.
+  local short = page:frame(46, 3)
+  assert(plain(short[#short]):find("Copied", 1, true), "short panes still show the notice")
   for w = 8, 50, 7 do for _, row in ipairs(page:frame(w, 6)) do assert(ui.width(plain(row)) <= w) end end
   eq(page:binding("\26"), "notice_action")
   eq(page:binding("[122;5u"), "notice_action")
@@ -2182,7 +2284,7 @@ do
   page:notify("Cannot copy · F3 to retry", "error")
   clock = 1000
   eq(page:expire_notice(0), false, "errors stay until the next key")
-  assert(footer(46, 12)[12]:find("✗ Cannot copy", 1, true))
+  assert(footer(46, 12)[page.divider_row]:find("✗ Cannot copy", 1, true))
   page:handle("down")
   eq(page.notice, nil, "the next key dismisses an error")
   page:notify("Saved", "success")
@@ -2195,9 +2297,9 @@ do
   eq(page.notice ~= nil, true, "progress survives keys")
   eq(page.notice_moving, true)
   page:expire_notice(0)
-  local first = footer(46, 12)[12]
+  local first = footer(46, 12)[page.divider_row]
   eq(page:expire_notice(0.15), true, "the progress spinner advances")
-  assert(footer(46, 12)[12] ~= first)
+  assert(footer(46, 12)[page.divider_row] ~= first)
   page:notify("Copied 3 files", "success")
   eq(page.notice_moving, false, "a replacement ends the progress state")
   page:notify(nil)

@@ -35,43 +35,110 @@ function ui.shortcuts(w, shortcuts, query)
     end
   end
 
-  local lines, meta = {}, { sections = {}, entries = {}, count = #matches }
-  local inset = w >= 50 and 3 or w >= 20 and 1 or 0
-  local room = math.max(1, w - inset)
-  local key_width = math.min(widest, w < 48 and 10 or math.floor(room * 0.42))
-  local gap = w >= 50 and 3 or 2
-  local last_section
-  for number, row in ipairs(matches) do
-    local function append(text)
-      lines[#lines + 1] = text
-      meta.entries[#lines] = number
-    end
-    if row.section ~= last_section then
-      last_section = row.section
-      meta.sections[#meta.sections + 1] = #lines + 1
-      append(ui.section_line(w, last_section, { inset = w >= 20 and " " or "" }))
-    end
+  local meta = { sections = {}, entries = {}, count = #matches }
+  local function pad(text, n)
+    local used = ui.width((text:gsub("\27%[[%d;]*m", "")))
+    return used < n and text .. string.rep(" ", n - used) or text
+  end
+  -- Lay out whole sections in one column colw cells wide. Keys longer than the key
+  -- column (at most 16 cells) wrap inside it, beside the first line of their description.
+  local function column(rows, colw)
+    local out, entries, starts = {}, {}, {}
+    local inset = colw >= 50 and 3 or colw >= 20 and 1 or 0
+    local room = math.max(1, colw - inset)
+    local key_width = math.max(1, math.min(widest, colw < 48 and 10 or 16, math.floor(room * 0.42)))
+    local gap = colw >= 50 and 3 or 2
+    local desc = room - key_width - gap
     local indent = string.rep(" ", inset)
-    if ui.measure(row.keys) <= key_width and room - key_width - gap >= 13 then
-      local details = ui.wrap_words(row[2], room - key_width - gap)
-      append(indent .. ui.line(key_width, row.keys) .. string.rep(" ", gap) .. details[1])
-      for i = 2, #details do
-        append(string.rep(" ", inset + key_width + gap) .. details[i])
+    local last
+    for _, row in ipairs(rows) do
+      local function append(text)
+        out[#out + 1] = pad(text, colw)
+        entries[#out] = row.number
       end
-    else
+      if row.section ~= last then
+        last = row.section
+        starts[#starts + 1] = #out + 1
+        append(ui.section_line(colw, last, { inset = colw >= 20 and " " or "" }))
+      end
       local key = row[1] .. (row.alias and " · " .. row.alias or "")
-      if ui.width(key) <= room then
-        append(indent .. ui.line(room, row.keys))
+      if desc >= 13 then
+        local keys = { row.keys }
+        if ui.measure(row.keys) > key_width then
+          keys = {}
+          for _, part in ipairs(ui.wrap_words(key, key_width)) do keys[#keys + 1] = { { part, row.style or "key" } } end
+        end
+        local details = ui.wrap_words(row[2], desc)
+        for i = 1, math.max(#keys, #details) do
+          local cell = keys[i] and ui.line(key_width, keys[i]) or string.rep(" ", key_width)
+          append(indent .. cell .. string.rep(" ", gap) .. (details[i] or ""))
+        end
       else
-        for _, part in ipairs(ui.wrap_words(key, room)) do
-          append(indent .. ui.line(room, { { part, row.style or "key" } }))
+        if ui.width(key) <= room then
+          append(indent .. ui.line(room, row.keys))
+        else
+          for _, part in ipairs(ui.wrap_words(key, room)) do
+            append(indent .. ui.line(room, { { part, row.style or "key" } }))
+          end
+        end
+        local offset = colw >= 8 and inset + 2 or 0
+        for _, part in ipairs(ui.wrap_words(row[2], math.max(1, colw - offset))) do
+          append(string.rep(" ", offset) .. part)
         end
       end
-      local offset = w >= 8 and inset + 2 or 0
-      for _, part in ipairs(ui.wrap_words(row[2], math.max(1, w - offset))) do
-        append(string.rep(" ", offset) .. part)
+    end
+    return out, entries, starts
+  end
+
+  local groups = {}
+  for number, row in ipairs(matches) do
+    row.number = number
+    if not groups[#groups] or groups[#groups].section ~= row.section then
+      groups[#groups + 1] = { section = row.section, rows = {} }
+    end
+    table.insert(groups[#groups].rows, row)
+  end
+  local lines = {}
+  if w >= 120 and #groups >= 2 then
+    -- Wide panes: two balanced columns of whole sections with a 4-cell gutter, centred.
+    local colw = math.min(76, math.floor((w - 4) / 2))
+    local heights, total = {}, 0
+    for i, group in ipairs(groups) do
+      heights[i] = #column(group.rows, colw)
+      total = total + heights[i]
+    end
+    local split, best, sum = 1, math.huge, 0
+    for k = 1, #groups - 1 do
+      sum = sum + heights[k]
+      local tallest = math.max(sum, total - sum)
+      if tallest < best then split, best = k, tallest end
+    end
+    local left_rows, right_rows = {}, {}
+    for i, group in ipairs(groups) do
+      for _, row in ipairs(group.rows) do table.insert(i <= split and left_rows or right_rows, row) end
+    end
+    local left, left_entries, left_starts = column(left_rows, colw)
+    local right, right_entries, right_starts = column(right_rows, colw)
+    local margin = string.rep(" ", math.floor((w - colw * 2 - 4) / 2))
+    local blank = string.rep(" ", colw)
+    for i = 1, math.max(#left, #right) do
+      lines[i] = pad(margin .. (left[i] or blank) .. "    " .. (right[i] or blank), w)
+      meta.entries[i] = left_entries[i] or right_entries[i]
+    end
+    local seen = {}
+    for _, list in ipairs({ left_starts, right_starts }) do
+      for _, start in ipairs(list) do
+        if not seen[start] then seen[start] = true meta.sections[#meta.sections + 1] = start end
       end
     end
+    table.sort(meta.sections)
+  else
+    -- One section on a wide pane stays readable at 96 columns, centred.
+    local colw = w >= 120 and 96 or w
+    local margin = string.rep(" ", math.floor((w - colw) / 2))
+    local out, entries, starts = column(matches, colw)
+    for i, line in ipairs(out) do lines[i] = margin ~= "" and pad(margin .. line, w) or line end
+    meta.entries, meta.sections = entries, starts
   end
   return lines, meta
 end

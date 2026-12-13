@@ -37,7 +37,7 @@ end
 
 local function build_snapshot(text, foreground)
   local by_pid, children = {}, {}
-  for line in text:gmatch("[^\n]+") do
+  for _, line in ipairs(ui.lines(text)) do
     local pid, ppid, cpu, rss, uid, state, age, started, command = line:match(
       "^%s*(%d+)%s+(%d+)%s+([%d.]+)%s+(%d+)%s+(%d+)%s+(%S+)%s+(%S+)%s+"
         .. "(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
@@ -142,7 +142,9 @@ end
 local home = os.getenv("HOME")
 local function parse_files(text)
   local paths, executables, pid, descriptor = {}, {}
-  for field, value in text:gmatch("([pfn])([^%z]*)%z") do
+  for _, piece in ipairs(ui.lines(text, "\0")) do
+    piece = piece:gsub("^\n", "")
+    local field, value = piece:sub(1, 1), piece:sub(2)
     if field == "p" then pid, descriptor = tonumber(value), nil
     elseif field == "f" then descriptor = value
     elseif pid and field == "n" and value:sub(1, 1) == "/" then
@@ -163,14 +165,17 @@ end
 -- Every listed process yields a "p" record, including one whose files cannot be read.
 local function files_read(text)
   local read = {}
-  for pid in ("\0" .. text):gmatch("[%z\n]p(%d+)%z") do read[tonumber(pid)] = true end
+  for _, piece in ipairs(ui.lines(text, "\0")) do
+    local pid = piece:match("^\n?p(%d+)$")
+    if pid then read[tonumber(pid)] = true end
+  end
   return read
 end
 
 -- Apply "pid lstart args" lines to matching entries. Folders and executables
 -- replace earlier values only for the processes whose files were read.
 local function apply_args(text, entries, paths, executables, read)
-  for line in text:gmatch("[^\n]+") do
+  for _, line in ipairs(ui.lines(text)) do
     local id, started, command = line:match("^%s*(%d+)%s+(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
     local entry = entries[tonumber(id)]
     if entry and entry.started == started then
@@ -480,10 +485,11 @@ exit 0
 local function pass_sections(text)
   local out, at, name = {}, 1, "table"
   while true do
-    local s, e, following = text:find("\n@@(%a+)\n", at)
-    if not s then out[name] = text:sub(at) return out end
+    local s = text:find("\n@@", at, true)
+    local e = s and text:find("\n", s + 3, true)
+    if not e then out[name] = text:sub(at) return out end
     out[name] = text:sub(at, s)
-    name, at = following, e + 1
+    name, at = text:sub(s + 3, e - 1), e + 1
   end
 end
 
@@ -692,7 +698,8 @@ app = ui.app {
   hints = function() return process_hints(tree:current(), snapshot and snapshot.root) end,
   kitty_keys = false,
   on_refresh = refresh,
-  on_tick = function(self) return self:refresh("auto") end,
+  -- The pass only starts a read. Its completion redraws and pulses the divider.
+  auto_refresh = { every = 2, run = function(self) refresh(self, "auto") return false end },
   fit_message = ui.fit_head,
 }
 
@@ -907,4 +914,5 @@ function app:on_key(key, y, x)
   return true
 end
 
+app:refresh("initial")
 return app

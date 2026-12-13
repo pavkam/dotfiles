@@ -11,6 +11,12 @@ local function eq(actual, expected, context)
     (context or "check") .. " expected " .. tostring(expected) .. ", got " .. tostring(actual))
 end
 local function words(list) return table.concat(list, " ") end
+local function plainline(line) return (line:gsub("\27%[[%d;]*m", "")) end
+local function fits(node, w, h)
+  local lines = node:draw(w, h, true)
+  assert(#lines <= h, "too many rows")
+  for _, line in ipairs(lines) do eq(ui.width(plainline(line)), w, plainline(line)) end
+end
 
 do -- argv parsing
   local p = host.parse_ssh_argv({ "ssh", "-F", "/tmp/cfg", "-t", "rigbox", "cd /tmp; exec zsh -l" })
@@ -329,6 +335,47 @@ do -- where() with layers
   w = host.where(rex_host, "work", w)
   eq(w.user, "root") eq(w.login_user, "me") eq(w.privileged, true)
   rex_host.restore()
+end
+
+do -- badge and follow
+  local plain = function(spans) return spans and spans[1][1] or nil end
+  local here = { kind = "local", id = "local", label = "Local" }
+  local box = { kind = "ssh", id = "ssh:me@1.2.3.4", label = "rigbox" }
+  local nested = { kind = "ssh", id = "x", label = "inner", chain = "rigbox › inner" }
+  eq(host.label(here), "Local")
+  eq(host.label(box, 30), nil, "hidden below 40 columns")
+  eq(host.label(nested, 180), "rigbox › inner")
+  eq(host.label(nested, 46), "inner", "narrow panes keep the innermost name")
+  eq(host.label({ kind = "ssh", id = "y", label = "web", user = "root", privileged = true }, 90), "root@web")
+  eq(host.label({ kind = "local", id = "rex:devbox", label = "devbox", rex = true }), "devbox")
+  for _, width in ipairs({ 46, 90, 180 }) do
+    local spans = host.badge(nested, width, false)
+    assert(ui.width(plain(spans)) <= math.max(8, math.floor(width / 4)) + 4, "badge fits " .. width)
+    local rule = ui.rule{ badge = function(w) return host.badge(nested, w, false) end }
+    fits(rule, width, 1)
+  end
+  eq(host.badge(box, 30), nil)
+  eq(host.segment(box, 90, false).style, "accent")
+  eq(host.segment(here, 90, false).style, "success")
+  eq(host.segment({ kind = "unreachable", id = "u", label = "Pane closed" }, 90, false).style, "warning")
+  eq(plain(host.badge({ kind = "ssh", id = "z", label = "rigbox", confidence = "outer" }, 90, false)), " ⌂ rigbox ? ")
+
+  -- follow(): resolve on tick, notify and reload on a machine change.
+  local places, at = { here, here, box, box, here }, 0
+  local saved = host.where
+  host.where = function() at = at + 1 return places[math.min(at, #places)] end
+  local events, changes = {}, 0
+  local app = { pulse = function() events[#events + 1] = "pulse" end,
+    notify = function(_, text) events[#events + 1] = text end,
+    on_tick = function() return false end }
+  eq(host.follow(app, { block = "work", on_change = function(_, w, p) changes = changes + 1 end }).id, "local")
+  eq(app:on_tick(10), false, "same machine")
+  eq(app:on_tick(10), false, "at most once per interval")
+  eq(app:on_tick(11), true, "ssh into rigbox")
+  eq(app.where.label, "rigbox") eq(changes, 1) eq(events[1], "pulse") eq(events[2], "Now on rigbox")
+  eq(app:on_tick(12), false)
+  eq(app:on_tick(13), true) eq(events[4], "Back on Local") eq(changes, 2)
+  host.where = saved
 end
 
 do -- /proc argv reader on Linux

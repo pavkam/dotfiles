@@ -50,6 +50,8 @@ local function char_width(char)
 end
 
 local function width(text)
+  -- Plain ASCII is one cell per byte; skip the per-character walk.
+  if not text:find("[\128-\255]") then return #text end
   local cells = 0
   for char in text:gmatch(utf8_char) do cells = cells + char_width(char) end
   return cells
@@ -72,7 +74,29 @@ local function go_to(row, column)
   return esc .. "[" .. row .. ";" .. column .. "H"
 end
 
+-- Split text at a separator (newline by default) with plain finds. Pattern
+-- iterators such as gmatch copy the whole subject at each step on some Lua
+-- hosts, so parse large command output with this. Empty pieces are skipped
+-- unless keep_empty is set.
+function ui.lines(text, separator, keep_empty)
+  separator = separator or "\n"
+  local out, at, size, step = {}, 1, #(text or ""), #separator
+  while at <= size do
+    local stop = text:find(separator, at, true)
+    local piece = text:sub(at, (stop or size + 1) - 1)
+    if keep_empty or piece ~= "" then out[#out + 1] = piece end
+    if not stop then break end
+    at = stop + step
+  end
+  if keep_empty and size > 0 and text:sub(-step) == separator then out[#out + 1] = "" end
+  return out
+end
+
 function ui.fit_head(text, columns, pad)
+  if not text:find("[\128-\255]") then
+    if #text > columns then text = columns > 0 and text:sub(1, columns - 1) .. "…" or "" end
+    return text .. (pad and string.rep(" ", math.max(0, columns - #text)) or "")
+  end
   local parts, widths, cells = {}, {}, 0
   for char in text:gmatch(utf8_char) do
     local size = char_width(char)

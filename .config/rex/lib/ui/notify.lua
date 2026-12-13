@@ -97,6 +97,20 @@ function ui.notice_footer(columns, options, message)
   return base
 end
 
+-- The divider row with the notice inset at its left: " ✓ Copied … ────".
+function ui.notice_divider(columns, message)
+  local inset = columns >= 3 and 1 or 0
+  local room = columns - inset * 2
+  local text = ui.fit_head(message.text, math.max(0, room - 2))
+  local used = ui.width(text)
+  local spans = { string.rep(" ", inset), { text, message.style } }
+  if room - used >= 2 then
+    spans[#spans + 1] = " "
+    spans[#spans + 1] = { string.rep("─", room - used - 1), "divider" }
+  end
+  return ui.line(columns, spans)
+end
+
 -- The action name for a notice's key, checked before the app's own keys.
 function ui.notice_binding(app, raw)
   local notice = app.notice

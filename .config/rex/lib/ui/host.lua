@@ -220,6 +220,16 @@ local function cwd_from(rex_host, block, pid, kind)
   return nil, nil, pwd
 end
 
+local local_name
+-- This machine's short host name, read once.
+function host.local_name(rex_host)
+  if local_name == nil then
+    local result = rex_host and rex_host.exec and rex_host.exec({ "hostname" }, { timeout = 2 })
+    local_name = result and result.ok and result.stdout:match("^([^.%s]+)") or "Rex host"
+  end
+  return local_name
+end
+
 local function local_place(rex_host, block, process, evidence)
   local fg = process.foreground or process.child or {}
   local pwd = call(rex_host, "pwd", block)
@@ -230,8 +240,11 @@ local function local_place(rex_host, block, process, evidence)
     local listing = call(rex_host, "list_dir", block)
     path, source = listing and listing.path, listing and "list_dir"
   end
-  return { kind = "local", id = "local", label = "Local", cwd = path, cwd_source = source,
+  local place = { kind = "local", id = "local", label = "Local", cwd = path, cwd_source = source,
     home = process.home, fg_pid = fg.pid, evidence = evidence }
+  -- A viewer bundled onto another Rex host names that host.
+  if ui.remote then place.rex, place.label, place.id = true, host.local_name(rex_host), "rex:" .. host.local_name(rex_host) end
+  return place
 end
 
 
@@ -457,7 +470,8 @@ end
 -- typed), user, hostname, port, cwd (remote, nil when unknown: use the remote
 -- home), cwd_source ("osc7", "title" or "home"), ssh = { argv, dest } to replay
 -- the pane's connection options (nil for mosh and et), fg_pid and evidence.
-function host.where(rex_host, block, previous)
+function host.where(rex_host, block, previous, opts)
+  opts = opts or {}
   rex_host = rex_host or rex
   if not block then return { kind = "unreachable", id = "unreachable", label = "No pane", reason = "no work pane" } end
   local process = call(rex_host, "process", block)
@@ -548,7 +562,9 @@ function host.where(rex_host, block, previous)
       and now - (previous.discovered_at or 0) < host.discover_interval)) then
     layers, confidence, discovered_at = previous.layers, previous.confidence, previous.discovered_at
   else
-    local found, why = host.discover(rex_host, place)
+    local found, why
+    if opts.discover == false then found, why = nil, "unsupported"
+    else found, why = host.discover(rex_host, place) end
     if found == nil then confidence = "outer" else layers = found and { found } or {} end
     if found == nil and why == "unsupported" then confidence = nil end
     discovered_at = now
@@ -809,6 +825,88 @@ end
 -- Forget cached masters and the mux folder (tests and F3 retries).
 function host.reset()
   runtime.masters, runtime.mux_dir = {}, nil
+end
+
+-- One host badge for every plugin -------------------------------------------
+
+-- Standalone loads (Files' location.lua in tests) have no theme.
+if ui.register_icon then ui.register_icon("rex_host", 0xF0E7, "ϟ", "!") end
+local badge_styles = { ["local"] = "success", ssh = "accent", container = "special", rex = "info", unreachable = "warning" }
+local badge_icons = { ["local"] = "local", ssh = "host", container = "remote", rex = "rex_host", unreachable = "warning" }
+
+-- Short text for a place: "Local", "rigbox", "rigbox › inner", "root@web".
+-- Narrow widths fall back to the innermost name; below host.badge_min
+-- columns the badge is hidden (nil).
+host.badge_min = 40
+function host.label(where, width)
+  if not where then return nil end
+  if width and width < host.badge_min then return nil end
+  local name = where.label or "?"
+  if where.kind == "local" and not where.privileged and not where.rex then name = "Local" end
+  local user = where.privileged and where.user and where.user .. "@" or ""
+  local full = user .. (where.chain or name)
+  local budget = width and math.max(8, math.floor(width / 4)) or math.huge
+  if ui.width(full) <= budget then return full end
+  local short = user .. name
+  if ui.width(short) <= budget then return short end
+  return ui.fit_head(name, budget)
+end
+
+-- A Powerline segment for ui.status, ui.rule or tab divider segments.
+function host.segment(where, width, icons)
+  local text = host.label(where, width)
+  if not text then return nil end
+  local kind = where.kind == "local" and where.rex and "rex" or where.kind
+  return { text = text, icon = ui.glyph(badge_icons[kind] or "host", icons == false and "unicode" or nil),
+    style = badge_styles[kind] or "accent" }
+end
+
+-- Styled spans for a rule badge or tab divider badge.
+function host.badge(where, width, icons)
+  local segment = host.segment(where, width, icons)
+  if not segment then return nil end
+  local text = (segment.icon and segment.icon .. " " or "") .. segment.text
+  if where.confidence == "outer" then text = text .. " ?" end
+  return { { " " .. text .. " ", segment.style } }
+end
+
+-- Keeps app.where on the work pane's machine. Each tick resolves cheaply
+-- (no nested-layer scan unless opts.layers). When the machine changes it
+-- pulses the divider, shows "Now on rigbox" / "Back on Local" and calls
+-- on_change(app, where, previous). A changed directory on the same machine
+-- calls on_cwd(app, where, previous) when given.
+function host.follow(app, opts)
+  opts = opts or {}
+  local rex_host = opts.rex or rex
+  local resolve = function(previous)
+    return host.where(rex_host, opts.block, previous, { discover = opts.layers == true })
+  end
+  app.where = app.where or resolve()
+  local tick, last = app.on_tick, 0
+  app.on_tick = function(self, now)
+    local dirty = tick and tick(self, now) or false
+    now = now or os.time()
+    if now - last < (opts.interval or 1) then return dirty end
+    last = now
+    local previous = self.where
+    local where = resolve(previous)
+    self.where = where
+    if previous and where.id ~= previous.id then
+      if self.pulse then self:pulse() end
+      if self.notify then
+        local text = where.kind == "unreachable" and "Lost the work pane" or
+          ((where.kind == "local" and "Back on " or "Now on ") .. (host.label(where) or where.label or "?"))
+        self:notify(text, { kind = where.kind == "unreachable" and "warning" or "info", ttl = 3 })
+      end
+      if opts.on_change then opts.on_change(self, where, previous) end
+      return true
+    elseif previous and where.cwd ~= previous.cwd and opts.on_cwd then
+      opts.on_cwd(self, where, previous)
+      return true
+    end
+    return dirty
+  end
+  return app.where
 end
 
 -- True when two results point at the same machine and directory.

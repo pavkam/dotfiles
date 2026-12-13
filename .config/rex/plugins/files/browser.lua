@@ -82,6 +82,8 @@ local function relaunch(options)
     options.path = nil
   end
   if not options.file_detail then options.hosted_bundle = bundle end
+  -- Child panes on the same SSH host replay the work pane's ssh options.
+  if options.ssh_host and fs and fs.ssh_options then options.ssh_options = fs.ssh_options[options.ssh_host] end
   if options.manager then
     options.manager_bundle = sources
   elseif sources and (options.file_detail or options.ssh_host) then
@@ -95,6 +97,7 @@ end
 local fs, open_entry, open_directory, manager, panel
 if rex.args.manager or rex.args.file_detail or ssh_host then
   fs = module("location")
+  if ssh_host then fs.use_ssh_options(ssh_host, rex.args.ssh_options) end
   local panes = module("file_panes")
   if rex.args.file_detail then return panes.detail(ui, fs, rex.args) end
   open_entry = panes.opener(ui, fs, rex, split_below, relaunch)
@@ -190,6 +193,37 @@ local function git(path, ...)
     return nil, err or (result.stderr or ""):match("[^\r\n]+") or "Git command failed"
   end
   return result.stdout
+end
+
+-- git show arguments for a commit summary. NULs separate commit fields from
+-- Git's file statistics, even if the message contains tabs, newlines, or text
+-- that looks like a diff.
+local function show_args(id)
+  return { "show", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes",
+    "--format=%H%x00%an%x00%at%x00%B%x00", "--diff-merges=first-parent",
+    "--numstat", "--shortstat", "--summary", id, "--" }
+end
+
+-- Returns sha, author, date, body, changed-file fields and summary paragraphs.
+local function parse_commit(raw)
+  local sha, author, date, body, stats = raw:match("^([^%z]+)%z([^%z]*)%z([^%z]*)%z([^%z]*)%z(.*)$")
+  if not sha then return end
+  body = body:gsub("\r\n", "\n"):gsub("\n+$", "")
+  local files, summary = {}, {}
+  for line in stats:gmatch("[^\r\n]+") do
+    local added, removed, path = line:match("^([%d-]+)\t([%d-]+)\t(.+)$")
+    if path then
+      local delta = added == "-" and { { "Binary", "muted" } }
+        or { { "+" .. added, "success" }, "  ", { "−" .. removed, "danger" } }
+      local glyph = ui.file_style{ file = true, name = path:match("[^/]+$") or path }
+      files[#files + 1] = { icon = icons and glyph.icon or "", icon_style = glyph.color,
+        label = path, label_style = "text", value = delta }
+    else
+      summary[#summary + 1] = { { line:gsub("^ ", ""), "muted" } }
+    end
+  end
+  if #files == 0 and #summary == 0 then summary[1] = { { "No files changed", "muted" } } end
+  return sha, author, date, body, files, summary
 end
 
 -- Registry glyphs: the active set with icons on, plain Unicode without them.
@@ -389,15 +423,10 @@ if rex.args.commit_id then
     return ui.detail_document(document)
   end
   local function load_overview()
-    -- NULs separate commit fields from Git's file statistics, even if the
-    -- message contains tabs, newlines, or text that looks like a diff.
-    local raw = read("show", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes",
-      "--format=%H%x00%an%x00%at%x00%B%x00", "--diff-merges=first-parent",
-      "--numstat", "--shortstat", "--summary", id, "--")
+    local raw = read((table.unpack or unpack)(show_args(id)))
     if not raw then return end
-    local sha, author, date, body, stats = raw:match("^([^%z]+)%z([^%z]*)%z([^%z]*)%z([^%z]*)%z(.*)$")
+    local sha, author, date, body, files, summary = parse_commit(raw)
     if not sha then notice("Cannot read commit details") return end
-    body = body:gsub("\r\n", "\n"):gsub("\n+$", "")
     if hosted then
       local refs = hosted:issue_refs(body)
       commit_refs = table.concat(refs, ",", 1, math.min(8, #refs))
@@ -410,20 +439,6 @@ if rex.args.commit_id then
       links_section = { title = hosted.project.provider }
       sections[#sections + 1] = links_section
     end
-    local files, summary = {}, {}
-    for line in stats:gmatch("[^\r\n]+") do
-      local added, removed, path = line:match("^([%d-]+)\t([%d-]+)\t(.+)$")
-      if path then
-        local delta = added == "-" and { { "Binary", "muted" } }
-          or { { "+" .. added, "success" }, "  ", { "−" .. removed, "danger" } }
-        local glyph = ui.file_style{ file = true, name = path:match("[^/]+$") or path }
-        files[#files + 1] = { icon = icons and glyph.icon or "", icon_style = glyph.color,
-          label = path, label_style = "text", value = delta }
-      else
-        summary[#summary + 1] = { { line:gsub("^ ", ""), "muted" } }
-      end
-    end
-    if #files == 0 and #summary == 0 then summary[1] = { { "No files changed", "muted" } } end
     sections[#sections + 1] = { title = "Changed files", fields = files, paragraphs = summary }
     authored, date_field = tonumber(date) or date, { icon = "◷", label = "Date" }
     document = { fields = { { icon = commit_icon, label = "Commit", value = sha },
@@ -1016,6 +1031,65 @@ local function hosted_view()
   return view
 end
 local factories = { log = log_view, worktrees = worktree_view, branches = branch_view, hosted = hosted_view }
+
+-- From 120 columns Git Log and Branches show the selected commit or branch
+-- beside the list; Enter still opens the full view in a pane below.
+local detail_view = ui.rich_text{ paragraphs = {}, word_wrap = true }
+local detail_token
+local function detail_rows(item, result, err)
+  if not result or not result.ok then
+    return { { { err or (result and result.stderr ~= "" and result.stderr) or "Cannot read Git data", "warning" } } }
+  end
+  if active == "branches" then
+    local rows = { { { branch_icon .. " ", "accent" }, { item.name or item.label or "", "title" } }, "" }
+    for line in result.stdout:gmatch("[^\n]+") do
+      local hash, subject, age = line:match("^([^%z]*)%z([^%z]*)%z(.*)$")
+      if hash then
+        rows[#rows + 1] = { { hash .. "  ", "warning" }, subject, { "  " .. (ui.timestamp(tonumber(age) or age)), "faint" } }
+      end
+    end
+    if #rows == 2 then rows[3] = { { "No commits", "muted" } } end
+    return rows
+  end
+  local sha, author, date, body, files, summary = parse_commit(result.stdout)
+  if not sha then return { { { "Cannot read commit details", "warning" } } } end
+  local title, rest = body:match("^([^\n]*)\n?(.*)$")
+  local paragraphs = { { { title ~= "" and title or "(No commit subject)", "title" } } }
+  if rest ~= "" then paragraphs[#paragraphs + 1] = rest end
+  return ui.detail_document{
+    fields = { { icon = commit_icon, label = "Commit", value = sha:sub(1, 12) },
+      { icon = "♙", label = "Author", value = author },
+      { icon = "◷", label = "Date", value = (ui.timestamp(tonumber(date) or date)) } },
+    sections = { { title = "Message", paragraphs = paragraphs },
+      { title = "Changed files", fields = files, paragraphs = summary } },
+  }
+end
+local function show_detail(item)
+  local token = {}
+  detail_token = token
+  if not item or item.more or item.children or not repo then return detail_view:set_content({}) end
+  local argv
+  if active == "log" and item.id then argv = git_command(repo.root, (table.unpack or unpack)(show_args(item.id)))
+  elseif active == "branches" and (item.id or item.name) then
+    argv = git_command(repo.root, "log", "--no-color", "-n", "20", "--format=%h%x00%s%x00%at", item.id or item.name, "--")
+  end
+  if not argv then return detail_view:set_content({}) end
+  if app.source then return detail_view:set_content({ { { "Details return when the search ends", "faint" } } }) end
+  app:read_async(argv, { timeout = 5 }, function(result, err)
+    if detail_token ~= token then return false end
+    detail_view:set_content(detail_rows(item, result, err))
+    return true
+  end)
+end
+local splits = setmetatable({}, { __mode = "k" })
+local function with_detail(view)
+  if active ~= "log" and active ~= "branches" then return view end
+  local split = splits[view] or ui.split{ master = view, detail = detail_view, collapse = "hidden",
+    min_side_height = 10, on_select = function(_, item) show_detail(item) end }
+  splits[view] = split
+  split.shown_key, split.shown_once = nil, nil
+  return split
+end
 local function update_tabs()
   local provider = hosted and hosted.project and hosted.project.provider
   tab_items[hosted_index] = provider and { id = "hosted", label = "&" .. provider, icon = provider == "GitHub" and "" or "" } or nil
@@ -1043,7 +1117,8 @@ local function switch(index)
   elseif active ~= "files" and provider then hosted:activity() end
   app.focus = view
   tabs.options = view.tab_options
-  app.body = not manager and not repo and files or active == "files" and ui.column{ tabs, files } or ui.column{ tabs, header, view }
+  app.body = not manager and not repo and files or active == "files" and ui.column{ tabs, files }
+    or ui.column{ tabs, header, with_detail(view) }
   app.shortcuts = (repo or manager) and repo_help or shortcuts
 end
 tabs.on_change = function(_, _, index) switch(index) end

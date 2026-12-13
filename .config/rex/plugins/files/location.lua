@@ -40,13 +40,24 @@ local function printable(text)
   end))
 end
 
+-- ssh options a work pane used for an authority (-F, -J, -i, -o …). Files
+-- opened from a pane running plain ssh replay them for that host only.
+fs.ssh_options = {}
+function fs.use_ssh_options(authority, argv)
+  if type(authority) ~= "string" or type(argv) ~= "table" then return end
+  for _, word in ipairs(argv) do
+    if type(word) ~= "string" or word:find("%z") then return end
+  end
+  fs.ssh_options[authority] = argv
+end
+
 -- loc selects the host. Callers pass the paths their command needs explicitly.
 function fs.command(loc, argv, interactive)
   if not valid_location(loc) then return nil, "Invalid file location" end
   local where
   if loc.host then
     local dest, port = ssh_destination(loc.host)
-    where = { kind = "ssh", ssh = { dest = dest, port = port } }
+    where = { kind = "ssh", ssh = { dest = dest, port = port, argv = fs.ssh_options[loc.host] } }
   end
   return host.command(where, argv, { interactive = interactive, connect_timeout = 8 })
 end

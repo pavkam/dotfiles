@@ -275,24 +275,45 @@ function editor:draw(w, h, focus)
 end
 
 -- Only write to the clipboard on explicit copy/cut. Send the text on stdin.
+local b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+function ui.base64(text)
+  local out = {}
+  for i = 1, #text, 3 do
+    local a, b, c = text:byte(i, i + 2)
+    local n = a * 65536 + (b or 0) * 256 + (c or 0)
+    local chars = {}
+    for k = 3, 0, -1 do
+      local index = math.floor(n / 64 ^ k) % 64 + 1
+      chars[#chars + 1] = b64:sub(index, index)
+    end
+    if not b then chars[3], chars[4] = "=", "=" elseif not c then chars[4] = "=" end
+    out[#out + 1] = table.concat(chars)
+  end
+  return table.concat(out)
+end
+
+-- Rex forwards OSC 52 clipboard writes to the attached client.
+local function terminal_clipboard(text)
+  io.write("\27]52;c;" .. ui.base64(text) .. "\7")
+  io.flush()
+  return true
+end
+
 function ui.copy_text(text, host)
   host = host or rex
-  if ui.remote then
-    -- Rex forwards terminal clipboard writes to the attached client.
-    local encoded, err = host.exec({ "base64" }, { stdin = text, timeout = 3 })
-    if not encoded or not encoded.ok then return false, err or "Cannot encode clipboard text" end
-    io.write("\27]52;c;" .. encoded.stdout:gsub("%s", "") .. "\7")
-    io.flush()
-    return true
-  end
+  if ui.remote then return terminal_clipboard(text) end
   local result, err = host.exec({ "sh", "-c", [[
     if command -v pbcopy >/dev/null; then exec pbcopy
     elif [ -n "$WAYLAND_DISPLAY" ] && command -v wl-copy >/dev/null; then exec wl-copy
-    elif command -v xclip >/dev/null; then exec xclip -selection clipboard
-    else exec xsel --clipboard --input; fi
+    elif [ -n "$DISPLAY" ] && command -v xclip >/dev/null; then exec xclip -selection clipboard
+    elif [ -n "$DISPLAY" ] && command -v xsel >/dev/null; then exec xsel --clipboard --input
+    else exit 127; fi
   ]] }, { stdin = text, timeout = 3 })
   if result and result.ok then return true end
-  return false, err or "Cannot copy selection"
+  -- Without a working desktop clipboard (a headless or SSH-only host), the
+  -- viewer still runs in a Rex pane, so the terminal clipboard always works.
+  if result or not err then return terminal_clipboard(text) end
+  return false, err
 end
 
 -- Shared help keeps selection shortcuts consistent across all editable views.

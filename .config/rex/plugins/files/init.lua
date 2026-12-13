@@ -32,6 +32,23 @@ function M.setup(opts)
     -- differ from the viewer process's cwd. Resolve it on the viewer host.
     if sidebar.has_status(source.block_id, { id = "files-directory", app = "rex-files" }) then
       args.start_from = source.block_id
+    elseif opts.ui.host then
+      -- A pane running plain ssh still lists the local shell's directory.
+      -- Open the remote machine at the remote shell's directory instead.
+      local host = opts.ui.host
+      local where = host.where(rex, source.block_id)
+      if where.kind == "ssh" and where.ssh and not where.via and host.destination(where.ssh.dest) then
+        local cwd = where.cwd or ""
+        local result, problem = host.exec(where, { "sh", "-c",
+          'case $1 in "~") set -- "$HOME" ;; "~/"*) set -- "$HOME/${1#??}" ;; esac; '
+            .. 'CDPATH= cd -P -- "${1:-$HOME}" 2>/dev/null || cd; pwd -P', "rex-files", cwd }, { timeout = 10 })
+        local path = result and result.ok and result.stdout:match("^(/[^\n]*)")
+        if not path then
+          error("Cannot open " .. where.label .. ": " .. ((result and result.message) or problem
+            or (result and result.stderr) or "SSH failed"), 0)
+        end
+        args.ssh_host, args.ssh_options, args.path = where.ssh.dest, where.ssh.argv, path
+      end
     end
     if ctx.server then
       local function read(name)

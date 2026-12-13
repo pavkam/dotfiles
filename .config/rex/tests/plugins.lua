@@ -46,6 +46,8 @@ end
 
 local function screen(app, w, h)
   w, h = w or 80, h or 18
+  -- Like the run loop, deliver a finished background read before drawing.
+  if app.pending_read and app.poll_read then app:poll_read() end
   local lines = app:frame(w, h)
   for i = 1, h do
     lines[i] = (lines[i] or ""):gsub("\27%[[%d;]*m", "")
@@ -153,6 +155,24 @@ common(files)
 searchable(files)
 has(key(files, "text", "ml"), "main.lua")
 check(files:selection_value() == "/src/main.lua")
+do
+  -- With no text selected, Ctrl+C copies the row's path and says so on the divider.
+  local copied
+  files.host.exec = function(_, opts) copied = opts.stdin return { ok = true } end
+  local shown = key(files, "copy")
+  check(copied == "/src/main.lua", "Ctrl+C with no text selection copies the row's path")
+  has(shown, "✓ Copied /src/main.lua")
+  has(shown, "⌃U Clear")
+  -- Without a desktop clipboard tool the terminal's OSC 52 clipboard takes over.
+  files.host.exec = function() return { ok = false, code = 127 } end
+  local write, sent = io.write, ""
+  io.write = function(...) sent = sent .. table.concat({ ... }) end
+  local fallback = key(files, "copy")
+  io.write = write
+  has(fallback, "✓ Copied /src/main.lua")
+  check(sent:find("\27]52;c;" .. ui.base64("/src/main.lua"), 1, true), "OSC 52 clipboard fallback")
+  files.host.exec = nil
+end
 has(key(files, "help"), "Navigation")
 has(key(files, "text", "edit"), "F4")
 has(key(files, "quit"), "Keyboard shortcuts")
@@ -1172,7 +1192,7 @@ key(processes, "refresh")
 has(key(processes, "click", 6, 9), "2/3")
 check(not detail_split)
 key(processes, "release", 6, 9)
-processes:on_tick(os.time())
+processes:refresh("auto")
 screen(processes)
 key(processes, "click", 5, 9)
 check(detail_split.layout.block.options.command[4].detail_pid == 110, "Open the same process across a refresh")
@@ -1319,7 +1339,7 @@ has(key(processes, "text", "example-value"), "No matches")
 key(processes, "clear")
 check(processes:binding("\24") == "TERM" and processes:binding("\11") == "KILL")
 has(key(processes, "click", 3, 3), "1/3")
-for _ = 1, 30 do processes:on_tick(os.time()) end
+for _ = 1, 30 do processes:refresh("auto") end
 check(#processes.focus:current().history == 24)
 has(screen(processes, 80, 14), string.rep("█", 15))
 has(screen(processes, 100, 14), string.rep("█", 19))
@@ -1336,7 +1356,7 @@ key(processes, "cancel")
 key(processes, "KILL")
 child = "replaced"
 has(key(processes, "confirm"), "Process changed or exited")
-processes:on_tick(os.time())
+processes:refresh("auto")
 has(screen(processes), "1/3")
 check(#processes.focus.items[2].history == 1, "A replacement process must start a fresh history")
 has(key(processes, "wheel_down", 4, 2), "3/3")
@@ -1400,6 +1420,13 @@ do
     return { ok = true, stdout = "fixture" }
   end })
   function exec.start(argv, opts)
+    if argv[1] == "/bin/sh" and argv[4] == "activity-ports" then
+      -- The scan pass, answered from the same fixtures and already finished.
+      local listing = exec({ "ss" })
+      local forwards = exec({ "rex", "forward", "ls", "-s", argv[6], "--json" })
+      local result = { ok = true, stdout = "@@ss\n" .. listing.stdout .. "\n@@forwards\n" .. forwards.stdout .. "\n" }
+      return { running = function() return false end, wait = function() return result end, kill = function() end }
+    end
     assert(argv[3] == "new" and argv[6] == "-L" and opts.detach)
     started[#started + 1] = argv[7]
     local port = tonumber(argv[7]:match("^127%.0%.0%.1:(%d+):127%.0%.0%.1:8000$"))
@@ -1418,7 +1445,8 @@ do
   screen(tree)
   tree:handle("accelerator", "p")
   local ports = current_tab()
-  ports:on_tick(os.time())
+  ports:poll_read()
+  ports:refresh("auto")
   check(source_results(ports, "8000"):selection_value() == "0.0.0.0:8000")
   has(screen(ports), "Mapped port")
   key(ports, "open")
@@ -1436,7 +1464,14 @@ do
   local frame = ports:frame(80, 18)
   has(frame[3], "Protocol")
   has(frame[3], "Mapped port")
-  has(screen(ports), "Unknown process ")
+  local owners = screen(ports)
+  has(owners, "2 listeners · 2 owners hidden")
+  has(owners, "Owner hidden: another user's process (needs sudo)")
+  check(not owners:find("Unknown process", 1, true), "Hidden owners read as a muted dash, not a name")
+  has(key(ports, "toggle_mine"), "[✓] Mine only")
+  check(#grid.rows == 0, "Mine only hides listeners of other users")
+  has(key(ports, "toggle_mine"), "[ ] Mine only")
+  check(#grid.rows == 2)
   local none = key(ports, "text", "no-such-process")
   has(none, "No matches for “no-such-process”")
   has(none, "Esc Clear filter")
@@ -1450,10 +1485,10 @@ do
   right_edge(frame[4], "—")
   has(frame[4], "0.0.0.0:8000")
   check(ports:selection_value() == "0.0.0.0:8000")
-  has(frame[5], "\27[97mUnknown process")
+  has(frame[5], "—")
   for _, width in ipairs({ 60, 80, 130 }) do
     local heading, listener = screen(ports, width, 18):match("^[^\n]*\n[^\n]*\n([^\n]*)\n([^\n]*)")
-    check(heading:match("Process$") and listener:match("Unknown process$"), "Right-align the Process column")
+    check(heading:match("Process$") and listener:match("—$"), "Right-align the Process column")
   end
   key(ports, "backspace")
   check(ports:search_box() and #closed == 0, "Unmapped listeners ignore Backspace")
@@ -1521,7 +1556,8 @@ do
   key(ports, "release", 4, x + 4)
   check(grid.cell_editor.field:selected_text() == "9999")
   key(ports, "click", 5, x)
-  ports:on_tick(os.time() + 5)
+  ports:poll_read()
+  ports:refresh("auto")
   check(grid.index == 1 and grid.cell_editor.field.value == "9999")
   key(ports, "quit")
   check(not grid.cell_editor and not ports.closed and #started == 0)
@@ -1530,9 +1566,9 @@ do
   check(#grid.rows == 2 and grid:current().mapped == 49152)
   local selected = ports:frame(80, 18)[4]
   right_edge(selected, "49152")
-  has(selected, "\27[1;36;100m󰈀  TCP")
-  has(selected, "\27[1;32;100m  49152")
-  has(selected, "\27[1;97;100mUnknown process")
+  has(selected, "\27[1;36;" .. ui.theme.selection .. "m󰈀  TCP")
+  has(selected, "\27[1;32;" .. ui.theme.selection .. "m  49152")
+  has(selected, "\27[1;97;" .. ui.theme.selection .. "m—")
   key(ports, "refresh")
   local info = screen(ports, 120, 18)
   has(info, "Client → host ")
@@ -1545,7 +1581,7 @@ do
   has(mapped, "\27[1;36m󰈀  TCP")
   has(mapped, "\27[1;39m0.0.0.0:8000")
   has(mapped, "\27[1;32m  49152")
-  has(mapped, "\27[1;97mUnknown process")
+  has(mapped, "\27[1;97m—")
   key(ports, "up")
   has(key(ports, "text", "49152"), "1/1")
   has(key(ports, "backspace"), "⌃D Unmap")
@@ -1997,7 +2033,9 @@ do
       return table.concat(lines, "\n")
     end
     has(tree_lines(project, 80), "Project #1  Rex")
-    has(tree_lines(project, 80), "0/1 lane")
+    -- With every lane loaded the project meter counts their tasks; otherwise lanes.
+    has(tree_lines(project, 80), "0/1 task")
+    has(tree_lines(setmetatable({ total = 2 }, { __index = project }), 80), "0/2 lanes")
     has(tree_lines(lane, 80), "Lane #3  Design")
     has(tree_lines(lane, 80), "0/1 task")
     -- Progress meters sit on the title row when they fit, and lane marks report state.
@@ -2985,6 +3023,11 @@ do
           if argv[1] == "/usr/bin/nettop" then
             nettops = nettops + 1
             text = nettop_output(nettops)
+          elseif argv[4] == "activity-pass" then
+            text = ""
+          elseif argv[4] == "activity-ports" then
+            -- Ports' background scan: lsof found no listeners, Rex has no forwards.
+            text = "@@lsof\n\n@@forwards\n{\"forwards\":[]}\n"
           else
             check(argv[1] == "/bin/sh" and argv[5] == "1" and argv[6] == "1", "Activity sampling command")
             rounds = rounds + 1

@@ -13,6 +13,8 @@
 !/.config/rex/tests/ui.lua
 !/.config/rex/tests/plugins.lua
 !/.config/rex/tests/ui_motion.lua
+!/.config/rex/tests/ui_bench.lua
+!/.config/rex/tests/burst.lua
 !/.config/rex/tests/browser.py
 !/.config/rex/tests/screens.py
 !/.config/rex/tests/ssh_rig.py
@@ -26,6 +28,7 @@
 !/.config/rex/tests/files_operations.lua
 !/.config/rex/tests/files_replace.lua
 !/.config/rex/tests/files_panes.lua
+!/.config/rex/tests/files_preview.lua
 !/.config/rex/tests/files_archive.lua
 !/.config/rex/tests/notes.py
 !/.config/rex/tests/tasks.py

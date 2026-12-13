@@ -28,7 +28,7 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks, guid
   parts[#parts + 1] = { label, compact_marks and marked and "warning" or meta.style or (selected and "selected" or "text") }
   local right = meta.detail and ui.text(meta.detail) or ""
   local n = ui.width(right)
-  local background = selected and "selection" or nil
+  local background = selected and (focus == false and "selection_inactive" or "selection") or nil
   if n > 0 and n + 7 <= columns then
     return ui.line(columns - n - 1, parts, { background = background })
       .. ui.line(1, {}, { background = background })
@@ -91,7 +91,7 @@ local function table_row(self, w, item, selected, focus, y)
   end
   local header = item == nil
   local bold = not header and ui.resolve(self.row_bold, item, selected)
-  local background = selected and "selection" or nil
+  local background = selected and (focus and "selection" or "selection_inactive") or nil
   local lines, used = {}, math.min(2, w)
   lines[1] = ui.line(
     used,
@@ -205,8 +205,108 @@ local function group_rows(self)
   end
 end
 
+-- Change highlight. Rows whose signature differs from the last refresh glow
+-- and fade over ui.motion.glow. Background steps run richest-tier first.
+local glow_cache = {}
+local function glow_codes()
+  local depth = ui.color_depth()
+  if glow_cache[depth] then return glow_cache[depth] end
+  local codes
+  if depth == 24 then
+    -- A teal glow easing into a faint surface, then the row's own colours.
+    local from, to = { 29, 74, 92 }, { 37, 43, 47 }
+    codes = {}
+    for i = 0, 11 do
+      local t = i / 11
+      local function mix(n) return math.floor(from[n] + (to[n] - from[n]) * t + 0.5) end
+      codes[#codes + 1] = ("48;2;%d;%d;%d"):format(mix(1), mix(2), mix(3))
+    end
+  elseif depth == 256 then
+    codes = { "48;5;24", "48;5;239", "48;5;238", "48;5;237", "48;5;236" }
+  else
+    codes = { "44", "100" }
+  end
+  glow_cache[depth] = codes
+  return codes
+end
+
+local function signature_of(self, item)
+  if type(self.highlight_changes) == "function" then return self.highlight_changes(item) end
+  if self.columns then
+    local parts = {}
+    for i, col in ipairs(self.columns) do parts[i] = ui.text(cell(col, item)) end
+    return table.concat(parts, "\31")
+  end
+  if type(item) == "table" then return ui.item_label(item) .. "\31" .. ui.text(item.detail) end
+  return tostring(item)
+end
+
+-- Remember every row seen, so folding, filtering or sorting never looks new.
+local function note_changes(self, items)
+  local seen, quiet = self.signatures, self.quiet or not ui.motion_enabled()
+  -- The first rows a view receives are its baseline, even after an empty start.
+  if seen and next(seen) == nil then seen = nil end
+  local now = os.clock()
+  self.changed_at = self.changed_at or {}
+  self.signatures = seen or {}
+  for _, item in ipairs(items) do
+    local id = identity(self, item)
+    local signature = signature_of(self, item)
+    if seen and not quiet and seen[id] ~= signature then self.changed_at[id] = now end
+    self.signatures[id] = signature
+  end
+end
+
+-- Run a set_items without marking anything, for navigation and view changes.
+function view:quietly(fn, ...)
+  local was = self.quiet
+  self.quiet = true
+  local ok, err = pcall(fn, self, ...)
+  self.quiet = was
+  if not ok then error(err, 0) end
+end
+
+-- IDs of rows still glowing, for a "3 new" badge.
+function view:changed_rows(now)
+  now = now or os.clock()
+  local ids = {}
+  for id, at in pairs(self.changed_at or {}) do
+    if now - at < ui.motion.glow then ids[#ids + 1] = id end
+  end
+  return ids
+end
+
+local function tint(line, code)
+  return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
+end
+
+function view:overlay(lines, now)
+  local changed = self.changed_at
+  if not changed or next(changed) == nil then return false end
+  local map, glow, active = self.line_rows or self.preview_hits, ui.motion.glow, false
+  for line, i in pairs(map or {}) do
+    local row = self.rows[i]
+    local at = row and changed[row.id]
+    if at and now - at < glow and lines[line] then
+      active = true
+      local codes = glow_codes()
+      local code = codes[math.floor((now - at) / glow * #codes) + 1]
+      -- The selected row keeps its selection colours.
+      if i ~= self.index and code and code ~= "" then lines[line] = tint(lines[line], code) end
+    end
+  end
+  for id, at in pairs(changed) do
+    if now - at >= glow then changed[id] = nil end
+  end
+  return active
+end
+
 -- Rebuild only when data, filter or sort changes. Leave the source array alone.
 function view:set_items(items)
+  if self.highlight_changes then
+    if rawget(self, "overlay") == false then self.overlay = nil end
+    note_changes(self, items)
+  end
   local prior = self.rows[self.index]
   local keep = prior and prior.id
   local retained = {}
@@ -263,13 +363,13 @@ function view:set_items(items)
 end
 function view:filter(query)
   self.query, self.follow = ui.text(query), true
-  self:set_items(self.items)
+  self:quietly(self.set_items, self.items)
 end
 function view:sort(i, desc)
   if not self.columns[i] or self.columns[i].sortable == false then return false end
   if desc == nil then desc = self.sorted == i and not self.desc end
   self.sorted, self.desc, self.follow = i, desc, true
-  self:set_items(self.items)
+  self:quietly(self.set_items, self.items)
   return true
 end
 local function preview_lines(text, width, limit)
@@ -424,12 +524,15 @@ function view:draw(w, h, focus)
   if #self.rows == 0 and self.visible > 0 then
     self:draw_empty(lines, w, self.visible)
   end
+  self.line_rows = {}
   for i = self.top, math.min(#self.rows, self.top + self.visible - 1) do
     if #lines >= h then break end
     if self.columns then
       lines[#lines + 1] = table_row(self, w, self.rows[i].item, i == self.index, focus, #lines + 1)
+      self.line_rows[#lines] = i
     else
       lines[#lines + 1] = list_line(self, i, w, focus)
+      self.line_rows[#lines] = i
       if preview then
         self.preview_hits[#lines] = i
         local parts = preview(i)
@@ -513,6 +616,8 @@ end
 
 function ui.list(opts)
   ui.widget(opts, view)
+  -- Only views that highlight changes take part in the animation layer.
+  if not opts.highlight_changes then opts.overlay = false end
   opts.marked = {}
   opts.rows, opts.index, opts.top, opts.query = {}, opts.index or 1, 1, opts.query or ""
   opts:set_items(opts.items or {})

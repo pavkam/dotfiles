@@ -134,7 +134,7 @@ function ui.file_row(columns, row, opts)
   end
   parts[#parts + 1] = { label:sub(cursor) .. suffix, name_style }
   parts[#parts + 1] = { link, "special" }
-  local style = { background = opts.selected and "selection" or nil }
+  local style = { background = opts.selected and (opts.focus == false and "selection_inactive" or "selection") or nil }
   if badge then
     return ui.line(columns - 3, parts, style) .. ui.line(3, { " ", badge }, style)
   end

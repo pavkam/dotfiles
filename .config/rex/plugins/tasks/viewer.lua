@@ -168,6 +168,10 @@ local function attribution(item)
   return "Updated by", actor(item), item.block_id, item.pane_name
 end
 
+local project_tasks -- Defined once the tree collection exists.
+-- Lane totals per project from a background list read, for trees whose lanes
+-- are not all loaded yet: project id -> { completed, total, lanes }.
+local lane_totals, lane_totals_revision, lane_job = {}, nil, nil
 local function progress_count(item)
   local units = children[item.kind]
   return ("%d/%d %s"):format(item.completed, item.total, item.total == 1 and units:sub(1, -2) or units)
@@ -246,10 +250,14 @@ end
 -- Done/total as a meter with an eighth-cell edge, then the count in muted ink
 -- (success once everything is closed).
 local function progress_spans(item, cells, label_width)
-  local done = item.total > 0 and item.completed >= item.total
-  local spans = ui.meter_spans(cells, item.total > 0 and item.completed / item.total or 0,
-    { style = "accent", done = "success" })
-  local label = progress_count(item)
+  local completed, total, label = item.completed, item.total, progress_count(item)
+  local tasks_done, tasks = project_tasks(item)
+  if tasks_done then
+    completed, total = tasks_done, tasks
+    label = ("%d/%d %s"):format(tasks_done, tasks, tasks == 1 and "task" or "tasks")
+  end
+  local done = total > 0 and completed >= total
+  local spans = ui.meter_spans(cells, total > 0 and completed / total or 0, { style = "accent", done = "success" })
   if label_width then label = label .. string.rep(" ", math.max(0, label_width - ui.width(label))) end
   spans[#spans + 1] = { "  " .. label, done and "success" or "muted" }
   return spans
@@ -361,6 +369,20 @@ local records = ui.records{
     return { first, second }
   end,
 }
+-- A project stores lane counts only. When every lane is loaded in the tree,
+-- weight its progress by their tasks so closed work shows before a lane ends.
+function project_tasks(item)
+  if item.kind ~= "project" then return end
+  local lanes, completed, total = 0, 0, 0
+  for _, row in ipairs(records.items or {}) do
+    if row.kind == "lane" and row.parent == item.id then
+      lanes, completed, total = lanes + 1, completed + (row.completed or 0), total + (row.total or 0)
+    end
+  end
+  if lanes == item.total and total > 0 then return completed, total end
+  local known = lane_totals[item.id]
+  if known and known.lanes == item.total and known.total > 0 then return known.completed, known.total end
+end
 local function event_item(event) return event.kind .. " #" .. event.item end
 local function event_change(event)
   local change = event.changes.effective_status or event.changes.status
@@ -478,7 +500,12 @@ local function event_table(empty, watched)
     watched and change or subject, watched and subject or change,
     { title = "When", key = "at", min = 8, weight = 2,
       format = function(at, _, width) return event_time(at, { width = width }) end },
-    { title = "Agent", value = actor, min = 6, min_columns = 42, style = "info" },
+    { title = "Agent", value = actor, min = 6, min_columns = 42, style = "info",
+      -- Pane labels share an "agent-" prefix; drop it before truncating a narrow cell.
+      format = function(name, _, width)
+        if ui.width(name) > width and name:match("^agent%-.") then return name:sub(7) end
+        return name
+      end },
     { title = "Host", value = function(e) return machine(e.block_id) or "" end, min = 12, min_columns = 64, align = "right",
       style = function(e) local _, style = machine(e.block_id) return style or "muted" end },
   }
@@ -490,7 +517,7 @@ local function event_table(empty, watched)
   else
     subject.min, subject.fit = 8, 22
     change.min, change.fit = 8, 32
-    columns[3].min, columns[3].fit = 10, 23
+    columns[3].min, columns[3].fit = 8, 23
     columns[4].min = 11
     columns[5].min, columns[5].fit = 7, 26
   end
@@ -928,7 +955,45 @@ local function command(request, viewer, source_label)
   return argv, { stdin = assert(rex.json.encode(request)), timeout = (remote and 16 or 8) + (request.timeout or 0) }
 end
 
-local function decode(result, err)
+local decode
+-- Refresh lane_totals once per board revision without blocking input: start
+-- the read, then collect it on a later tick.
+local function poll_lane_totals()
+  if lane_job then
+    if lane_job:running() then return false end
+    local data = decode(lane_job:wait())
+    lane_job = nil
+    if not data or type(data.items) ~= "table" then return false end
+    local totals = {}
+    for _, lane in ipairs(data.items) do
+      local entry = totals[lane.parent] or { completed = 0, total = 0, lanes = 0 }
+      entry.completed, entry.total = entry.completed + (lane.completed or 0), entry.total + (lane.total or 0)
+      entry.lanes = entry.lanes + 1
+      totals[lane.parent] = entry
+    end
+    lane_totals = totals
+    return true
+  end
+  -- Remote boards would pay an SSH round trip per revision; they keep lane counts.
+  if remote or not tree_active() or state.id or not state.revision or lane_totals_revision == state.revision then return false end
+  if type(rex.exec) ~= "table" or not rex.exec.start then return false end
+  local wanted = false
+  for _, row in ipairs(records.items or {}) do
+    if row.kind == "project" and row.total > 0 then
+      local lanes = 0
+      for _, other in ipairs(records.items) do
+        if other.kind == "lane" and other.parent == row.id then lanes = lanes + 1 end
+      end
+      if lanes < row.total then wanted = true break end
+    end
+  end
+  if not wanted then return false end
+  lane_totals_revision = state.revision
+  local argv, opts = command({ op = "list", kind = "lane", limit = 100 }, true)
+  lane_job = rex.exec.start(argv, opts)
+  return false
+end
+function decode(result, err)
   if not result or not result.ok then
     return nil, first_line(err or (result and result.stderr)) or "Tracker unavailable"
   end
@@ -1187,7 +1252,10 @@ function preview:layout(item, w, budget)
     { icon = "◐", label = "Status", value = title_case(item.effective_status), style = tone(item) },
   }
   if item.kind == "project" or item.kind == "lane" then
-    fields[#fields + 1] = { icon = "◴", label = "Progress", value = progress_count(item) }
+    local tasks_done, tasks = project_tasks(item)
+    local value = progress_count(item)
+    if tasks_done then value = value .. "  ·  " .. tasks_done .. "/" .. tasks .. " tasks" end
+    fields[#fields + 1] = { icon = "◴", label = "Progress", value = value }
   end
   local function add(glyph, label, value, empty)
     local span = field_text(value, empty)
@@ -1657,7 +1725,9 @@ local board_body = ui.column{ tabs, records, preview_rule, preview }
 -- From the l breakpoint up, Progress shows the tree and its record side by side.
 local side_rule = ui.widget({ width = 2, focusable = false }, { draw = function(_, w, h)
   local lines = {}
-  for i = 1, h do lines[i] = ui.line(w, { { "│", ui.theme.border and "border" or "divider" } }) end
+  -- The rule takes the focus colour while the record beside it has focus.
+  local style = app and app.focus == preview and "focus" or ui.theme.border and "border" or "divider"
+  for i = 1, h do lines[i] = ui.line(w, { { "│", style } }) end
   return lines
 end })
 local board_wide = ui.column{ tabs, ui.row{ records, side_rule, preview } }
@@ -1697,6 +1767,7 @@ app = ui.app{
   on_tick = function(_, now)
     local expired = expire_notice(now)
     local fetched = (now - last_poll >= 1 and load_page{ quiet = true }) or expired
+    fetched = poll_lane_totals() or fetched
     if now < next_time_change then return fetched end
     local reader = state.tab == "details" and details or list == timeline and preview
     if reader and reader:selection() then return fetched end

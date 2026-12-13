@@ -253,7 +253,7 @@ function M.new(ui, fs, ops, opts)
   }
   -- The host leads the breadcrumb; the pane ID trails it, faint, so the
   -- destination picker's IDs can still be matched to panes.
-  panel.header = ui.status{ icons = opts.icons, right = { { pane_label, "faint" } }, segments = function()
+  panel.header = ui.status{ icons = opts.icons, segments = function()
     return {
       { text = panel.loc.host or "Local",
         icon = ui.glyph(panel.loc.host and "host" or "local", opts.icons == false and "unicode" or nil) },
@@ -903,7 +903,7 @@ function M.new(ui, fs, ops, opts)
       elseif key == "edit" and entry.is_dir then self.edit_notice = "Select a file to edit"
       else open_pane(key, at(panel.loc, entry.path), entry) end
     elseif key == "actions" then
-      picker("Commander actions", menu_items, function(item) self:handle(item.action) end)
+      self:palette{ title = "Commander actions" }
     elseif key == "find" then self:handle("text", "/")
     else return false end
     return true
@@ -931,8 +931,11 @@ function M.new(ui, fs, ops, opts)
       for _, m in ipairs(menu_items) do out[#out + 1] = { label = m.label, key = m.detail, action = m.action, icon = m.icon } end
       return out
     end,
-    before_frame = function()
+    before_frame = function(_, w)
       hidden_hint.checked = panel.hidden
+      -- Keep a margin from the edge, where wide icons can push the last cells
+      -- out of view; narrow panes give the space to the path instead.
+      panel.header.right = w >= 70 and { { pane_label, "faint" }, "  " } or nil
     end,
     on_key = handle,
     on_tick = poll_panes,

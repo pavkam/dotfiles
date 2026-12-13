@@ -1199,11 +1199,13 @@ for _, icons in ipairs({ true, false }) do
   local app = t.apps[work_id]
   press(app, "F10")
   local menu = page(app).focus
-  local display = frame(app, 100, #menu.items + 8)
-  for _, item in ipairs(menu.items) do
-    local prefix
-    for line in display:gmatch("[^\n]+") do
-      local start = line:find(item.label, 1, true)
+  local display = frame(app, 100, #menu.items + 20)
+  for _, entry in ipairs(menu.items) do
+    -- The palette card frames each row; read the text between its borders.
+    local item, prefix = { label = entry.label, detail = ui.key_label(entry.item.key) }
+    for framed in display:gmatch("[^\n]+") do
+      local line = framed:match("│(.*)│")
+      local start = line and line:find(item.label, 1, true)
       if start and line:match("(%S+)%s*$") == item.detail then
         prefix = line:sub(1, start - 1):gsub("❯", "")
         break

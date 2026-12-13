@@ -245,7 +245,7 @@ local function sweep(self, frame, now)
   if phase >= 1 and not busy then self.pulse_start = nil end
   local row = self.divider_row
   if not row or self.help_top then return false, false end
-  local line = ui.divider(self.width, self.pulse_start and phase % 1)
+  local line = self.notice_line or ui.divider(self.width, self.pulse_start and phase % 1)
   local active = self.pulse_start ~= nil
   if frame[row] == line then return false, active end
   frame[row] = line
@@ -463,13 +463,23 @@ function app:frame(w, h)
       accelerators = self.footer_accelerators, hits = self.footer_hits,
       wrap = h >= 4, max_lines = h - 1, height = h, fit_message = self.fit_message,
     })
+    -- A notice rides on the divider when there is one, so every footer hint
+    -- stays put; only panes too short for a divider lend it a footer row.
     if notice and message == notice then
-      self.footer_accelerators, self.footer_hits = {}, {}
-      footer = ui.notice_footer(w, {
-        hints = hints or {}, help = self.shortcuts ~= nil, count_width = ui.width(counter),
-        toggles = toggles, accelerators = self.footer_accelerators, hits = self.footer_hits,
+      local shown = notice
+      local plan = {
+        hints = hints or {}, help = self.shortcuts ~= nil, count_width = ui.width(counter), toggles = toggles,
         wrap = h >= 4, max_lines = h - 1, height = h, fit_message = self.fit_message,
-      }, notice)
+      }
+      self.footer_accelerators, self.footer_hits = {}, {}
+      plan.accelerators, plan.hits = self.footer_accelerators, self.footer_hits
+      footer = ui.footer(w, plan)
+      if h - #footer < 3 then
+        notice = nil
+        self.footer_accelerators, self.footer_hits = {}, {}
+        plan.accelerators, plan.hits = self.footer_accelerators, self.footer_hits
+        footer = ui.notice_footer(w, plan, shown)
+      end
     end
   end
   local divider = #footer > 0 and h - #footer >= 3
@@ -492,6 +502,8 @@ function app:frame(w, h)
   ui.place_footer(frame, h, w, footer, counter, divider)
   self.footer_offset = h - #footer
   self.divider_row = divider and h - #footer or nil
+  self.notice_line = divider and notice and ui.notice_divider(w, notice) or nil
+  if self.notice_line then frame[self.divider_row] = self.notice_line end
   self:animate(frame, os.clock())
   return frame, row, col
 end
@@ -897,6 +909,7 @@ end
 -- Run a pushed dialog app as a card over its owner: frame(w, h) supplies the content,
 -- and mouse events are mapped into the card.
 local function as_card(owner, dialog, layout)
+  dialog.is_card = true
   local inner_frame, inner_handle = dialog.frame, dialog.handle
   local card
   function dialog:frame(w, h)
@@ -945,7 +958,8 @@ function ui.palette_items(app)
   local function add(item)
     if not item.label or item.label == "" then return end
     local id = item.action or item.label
-    if seen[id] or skip[item.action] then return end
+    -- F10 opens the palette, so it never lists itself.
+    if seen[id] or skip[item.action] or ui.key_label(item.key or "") == "F10" then return end
     seen[id] = true
     item.id = id
     items[#items + 1] = item
@@ -961,11 +975,11 @@ function ui.palette_items(app)
       if action then
         local label = (ui.caption(ui.text(hint[2])))
         if hint.checked ~= nil then label = label .. (hint.checked and " · on" or " · off") end
-        add { label = label, key = hint[1], section = "Commands", action = action }
+        add { label = label, key = hint[1], section = "Current view", action = action }
       end
     end
   end
-  local section = "Commands"
+  local section = "Current view"
   for _, entry in ipairs(app.shortcuts or {}) do
     if entry.section then section = ui.text(entry.section)
     elseif entry.action then add { label = ui.text(entry[2]), key = entry[1], section = section, action = entry.action } end
@@ -977,6 +991,8 @@ end
 -- shortcuts. Recent commands lead an empty query. opts.title names the card.
 function app:palette(opts)
   opts = opts or {}
+  -- Cards (the palette itself, confirmations) never open a palette of their own.
+  if self.is_card then return false end
   local owner = self
   local items = ui.palette_items(self)
   if #items == 0 then return false end
@@ -998,7 +1014,7 @@ function app:palette(opts)
       label = item.label, icon = item.icon, item = item,
       detail = item.disabled and item.reason or ui.key_label(item.key or ""),
       detail_style = item.disabled and "faint" or "key", style = item.disabled and "faint" or nil,
-      section = rank[item.id] and "Recent" or item.section or "Commands",
+      section = rank[item.id] and "Recent" or item.section or "Current view",
     }
     group(entry.section)
     entries[#entries + 1] = entry

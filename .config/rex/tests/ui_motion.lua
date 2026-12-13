@@ -269,4 +269,50 @@ do
   eq(order:find("key render", 1, true) ~= nil, true, "Render right after the key: " .. order)
 end
 
+do
+  -- Change highlight: changed and new rows glow, view changes never do.
+  local function rows(n) local t = {} for i = 1, n do t[i] = { id = i, name = "row " .. i, n = i } end return t end
+  local items = rows(4)
+  local grid = ui.table{ items = items, highlight_changes = true,
+    columns = { { title = "Name", key = "name" }, { title = "N", key = "n", width = 4 } } }
+  eq(#grid:changed_rows(), 0, "The first load marks nothing")
+  local page = ui.app{ body = grid, focus = grid }
+  local base = page:frame(30, 8)
+  eq(page:animating(), false)
+  local fresh = rows(5)
+  fresh[3].name = "row three"
+  grid:set_items(fresh)
+  local ids = grid:changed_rows()
+  table.sort(ids)
+  eq(table.concat(ids, ","), "3,5", "A changed and a new row glow")
+  local frame = page:frame(30, 8)
+  eq(page:animating(), true)
+  local tinted = frame[4]
+  eq(tinted ~= base[4], true, "The changed row is tinted")
+  eq(plain(tinted), plain(page:frame(30, 8)[4]), "Tinting changes colour, not text")
+  eq(frame[2] == base[2], true, "The selected first row keeps its selection colours")
+  page:animate(frame, os.clock() + ui.motion.glow + 0.1)
+  eq(page:animating(), false, "The glow settles")
+  eq(#grid:changed_rows(), 0, "and the marks expire")
+  grid:filter("row")
+  grid:filter("")
+  grid:sort(2, true)
+  eq(#grid:changed_rows(), 0, "Filter and sort changes do not glow")
+  ui.set_motion(false)
+  local again = rows(5)
+  again[1].name = "first"
+  grid:set_items(again)
+  eq(#grid:changed_rows(), 0, "No highlight with reduced motion")
+  ui.set_motion(true)
+  local plain_list = ui.list{ items = { "a" } }
+  eq(plain_list.overlay, false, "Views without highlight_changes stay out of the animation layer")
+  -- Trees: unfolding reveals rows without marking them.
+  local tree = ui.tree{ format = function(n) return { label = n.label } end, highlight_changes = function(n) return n.label end }
+  tree:set_roots({ { id = "a", label = "A", collapsed = true, children = { { id = "a1", label = "A1" } } } })
+  tree:on_open(tree:current())
+  eq(#tree:changed_rows(), 0, "Unfolding is not a change")
+  tree:set_roots({ { id = "a", label = "A", children = { { id = "a1", label = "A1 edited" } } } })
+  eq(tree:changed_rows()[1], "a1", "A refreshed leaf glows")
+end
+
 print("ui_motion: " .. checks .. " checks passed")

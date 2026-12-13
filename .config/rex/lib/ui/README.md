@@ -95,6 +95,15 @@ end
 
 The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring counter and the default ramp; Enter replays them.
 
+### Change highlight
+
+Set `highlight_changes = true` on a list, table, tree or records view, or pass a `signature(item)` function that returns a string. Each `set_items` compares rows by ID with every row seen before, and new or changed rows fade from a teal glow to the row's own colours over `ui.motion.glow` (12 steps on truecolor, 5 on 256 colours, 2 on 16). The tint is an overlay on the cached frame, so the glow costs no relayout. The selected row keeps its selection colours.
+
+- The first rows a view receives are the baseline. Filtering, sorting and folding a tree never glow; wrap other view-only rebuilds in `view:quietly(view.set_items, items)`.
+- `view:changed_rows()` lists the IDs still glowing, for a "3 new" badge. Removed rows simply disappear.
+- The default signature joins a table's cell texts, or a list item's label and detail. Pass a function for records and trees whose rows render more than that.
+- Reduced motion turns the highlight off.
+
 ### Auto-refresh
 
 Declare a cadence instead of counting seconds in `on_tick`:
@@ -182,6 +191,12 @@ Mark a letter or digit in a button, checkbox, selector choice or tab label with 
 
 Choose a unique accelerator per page. The full label defines the key at every pane width. A plain `short` caption underlines the same letter when present. Options belong to their current tab, and a dialog owns its own accelerators. To show a marked label elsewhere as plain text, use the first result of `ui.caption(label)`.
 
+### Command palette
+
+**F10** opens a searchable card of the active page's commands, grouped by section, each with its key on the right. **Ctrl+P** opens it too unless the plugin binds Ctrl+P itself. Type to filter by label, key or section, **Enter** runs, **Esc** clears the query and then closes. Recently used commands lead an empty query. Call `app:palette{ title = "Actions" }` to open it from your own key.
+
+Commands come from `actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = fn | action = "archive", enabled = fn, reason = "Needs a remote" } }` (a list or a function of the app), then from footer hints whose key is bound to an action, then from `shortcuts` entries that carry `action`. Disabled commands stay listed, dimmed, with their reason. Help, Close and F10 itself are never listed.
+
 ### Footer hints
 
 A hint is `{ key, label, ink }`. Every key shares the `key` ink; give `"danger"` only for a destructive key. Write keys naturally: `ui.key_label` shows `Ctrl+X` as `⌃X`, `Enter` as `↵`, `⎋` as `Esc`, and `Alt+X` as `⌥X` on macOS only, in footers and in F1. Set `ui.mac` to override the platform guess.
@@ -266,6 +281,16 @@ local where = ui.host.where(rex, rex.args.work_block)
 - Remote shells rarely send OSC 7 over ssh, so the title (`user@host: path`, as this repository's `.zshrc` sets it) is the usual source. A title path can start with `~`.
 - `sh -c 'ssh …'` wrappers resolve through the title's owner. mosh and Eternal Terminal report `kind = "ssh"` without `ssh`, since their sessions cannot be replayed.
 - The parsers are exported for tests: `parse_ssh_argv`, `parse_ssh_config`, `parse_uri` and `parse_title`. [tests/ui_host.lua](../../tests/ui_host.lua) covers them, and `tests/ssh_rig.py` starts a private sshd for live checks (`tests/screens.py --ssh rigbox`).
+
+### Show it and follow it
+
+```lua
+ui.host.follow(app, { block = rex.args.work_block, on_change = function(app, where) reload(where) end })
+header.segments = function(_, w) return { ui.host.segment(app.where, w), { text = app.where.cwd or "~", tail = true } } end
+```
+
+- `ui.host.segment(where, width, icons)` is one Powerline segment for `ui.status`, `ui.rule` or tab divider segments. Put it first, in the same place in every plugin. `ui.host.badge(where, width, icons)` returns the same badge as spans for a rule or divider badge. Local, SSH, a container, another Rex host and an unreachable pane each have their own icon and color. The text shortens to the innermost name in narrow panes and hides below `ui.host.badge_min` (40) columns. `ui.host.label(where, width)` gives the bare text.
+- `ui.host.follow(app, opts)` sets `app.where` and resolves it again on each tick, at most once per `opts.interval` seconds (1). When the machine changes, the divider pulses, a 3 second notice says "Now on rigbox" or "Back on Local", and `on_change(app, where, previous)` reloads the data. `on_cwd` handles a changed directory on the same machine. `app.host` remains the Rex host table. Following skips the nested-layer scan unless `opts.layers = true`.
 
 ### Layers inside a session
 
@@ -564,6 +589,10 @@ luajit .config/rex/tests/ui.lua
 ```
 
 Check a reader at several pane sizes with the [screenshot tool](../../tests/screens.py). It opens the plugin through its Rex action in a throwaway session, resizes the pane to each size and saves a PNG and the plain text beside it. `--keys` presses keys first, and `--frames` records an animated GIF. Rendering needs Chromium and a Nerd Font symbols font.
+
+To see motion, use `--burst N --burst-key KEY` (for example `screens.py files --burst 30 --burst-key f3 --sizes 90x28`). It captures inside Rex every few milliseconds, types the key after the first capture and keeps up to N distinct screens. It writes a PNG for each, a GIF with the measured delays and `<name>-<size>-timeline.txt` with each frame's offset and changed rows. A colour-only change, such as a change glow, still counts as a frame.
+
+`rex do "$PWD/.config/rex/tests/ui_bench.lua"` times full frames, selection moves and the animated overlay path for a 500-row table, a tree, records and a long text view at 46x40, 90x28 and 180x48, and checks that an idle app draws nothing for two seconds. It fails when a median exceeds its budget: 25 ms per frame or move, 2 ms per overlay pass.
 
 ```sh
 python3 .config/rex/tests/screens.py files --sizes 46x40,90x28,180x48 --out .tmp/screens

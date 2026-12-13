@@ -192,7 +192,8 @@ function ui.records(opts)
           if active and type(span) == "table" and span[2] == "muted" then span = { span[1], "text" } end
           parts[#parts + 1] = span
         end
-        lines[#lines + 1] = ui.line(w, parts, { background = active and "selection" or nil })
+        lines[#lines + 1] = ui.line(w, parts,
+          { background = active and (focused and "selection" or "selection_inactive") or nil })
         self.preview_hits[#lines] = i
       end
       self.visible = i - self.top + 1
@@ -283,10 +284,13 @@ function ui.tree(opts)
   end
   function view:filter(text)
     self.query, self.follow = text, true
-    self:set_roots(roots)
+    self:quietly(self.set_roots, roots)
   end
   function view:on_open(node)
     if node.children then
+      -- Folding and unfolding reveal rows; they are not changes.
+      local was = self.quiet
+      self.quiet = true
       if self.query ~= "" and opts.search_branches then
         local id = node.id
         while id do
@@ -301,6 +305,7 @@ function ui.tree(opts)
         collapsed[node.id] = true
         self:set_roots(roots)
       end
+      self.quiet = was
     elseif open then open(self, node) end
   end
   function view:is_expanded(node) return not folded(node) end

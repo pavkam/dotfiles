@@ -114,7 +114,7 @@ end
 
 local function sections(text)
   local out, current = {}, nil
-  for line in (text .. "\n"):gmatch("(.-)\n") do
+  for _, line in ipairs(ui.lines(text, "\n", true)) do
     local name = line:match("^@@(%a+)$")
     if name then
       current = {}
@@ -205,7 +205,7 @@ end
 -- "name.pid,bytes_in,bytes_out,". Names may contain dots and commas.
 local function parse_nettop(text)
   local net, found = {}, false
-  for line in text:gmatch("[^\n]+") do
+  for _, line in ipairs(ui.lines(text)) do
     local who, read, written = line:match("^(.+),(%d+),(%d+),$")
     local pid = who and tonumber(who:match("%.(%d+)$"))
     if pid then
@@ -1283,7 +1283,7 @@ function switch(index)
       -- Keep the macOS dashboard current while viewing its process tree or ports.
       if sampler.started then update()
       elseif tools.ports and self ~= tools.ports then tools.ports:poll_mapping(now) end
-      return tick(self, now)
+      if tick then return tick(self, now) end
     end
     tools[active] = page
   end

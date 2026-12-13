@@ -16,8 +16,9 @@ local defaults = {
   help_section = { bold = true },
   faint = { dim = true, fg = "bright_black" },
   -- Panels, cards and dialogs. 16-colour terminals get no fill and rely on a border.
-  raised = { bg256 = 236 },
-  selection_inactive = { bg = "black", bg256 = 235 },
+  raised = { bg256 = 235, bg24 = "#25272a" },
+  -- The selected row of a view without focus: dimmer, so the focused view stands out.
+  selection_inactive = { bg = "black", bg256 = 236, bg24 = "#272b2d" },
   border = { dim = true, fg = "bright_black" },
   border_focus = "cyan",
   -- Footer and help key ink. Only destructive keys use danger instead.
@@ -46,7 +47,9 @@ local defaults = {
   match = { bold = true, underline = true, fg = "bright_yellow" },
   selected = { bold = true, fg = "bright_white" },
   selected_muted = "white",
-  selection = { bg = "bright_black" },
+  -- The selected row: an accent tint on 256-colour and truecolor terminals, grey on 16.
+  -- 15% cyan over a dark background keeps every text role legible (see tests/ui.lua).
+  selection = { bg = "bright_black", bg256 = 237, bg24 = "#2d3738" },
   tab_text = "black",
   tab_background = { bg = "bright_cyan" },
   search = { reverse = true, fg = "cyan" },
@@ -135,7 +138,7 @@ function ui.set_theme(overrides)
   ui.theme = theme
   for i, role in ipairs(status_backgrounds) do
     local spec = (overrides or {})[role] or defaults[role]
-    status_fills[i] = type(spec) == "table" and spec.bg or nil
+    status_fills[i] = type(spec) == "table" and tier(spec, "bg") or nil
   end
   ui.selection = { background = theme.selection, marker = theme.focus, text = theme.selected,
     edge = status_fills[2] and color(status_fills[2]) or theme.muted }
@@ -238,7 +241,8 @@ function ui.line(columns, spans, options)
     if fitted ~= "" then
       local code = ui.style(style or opts.style)
       -- Muted ink and the row fill share the same terminal slot.
-      if base == ui.theme.selection and (code == ui.theme.muted or code == ui.theme.divider) then
+      if (base == ui.theme.selection or base == ui.theme.selection_inactive)
+        and (code == ui.theme.muted or code == ui.theme.divider or code == ui.theme.faint) then
         code = ui.theme.selected_muted
       end
       if opts.bold and code:match("^%d+") ~= "1" then code = "1;" .. code end

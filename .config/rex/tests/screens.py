@@ -11,12 +11,19 @@ with headless Chromium.
   screens.py files --ssh rigbox --remote-cwd /tmp --sizes 90x28
   screens.py tasks --lint          # also report glyphs the fonts lack
   screens.py lint --out DIR        # lint earlier .txt captures only
+  screens.py files --burst 30 --burst-key f3 --sizes 90x28   # motion with real timings
 
 --ssh ALIAS starts the user-space sshd rig (ssh_rig.py), types
 `ssh -F <rig>/ssh_config -t ALIAS` into the source shell, waits until the
 pane's foreground process is ssh and the remote shell has reported its
 directory, then opens the plugin. The rig stops afterwards unless another run
 still uses it. Aliases: rigbox, rigplain, rigjump (see ssh_rig.py).
+
+--burst N captures up to N distinct screens in a tight loop (burst.lua, about
+4 ms per capture inside Rex), typing --burst-key after the first one, for at
+most --burst-seconds. Only screens that differ are kept. Each becomes a PNG,
+the set an animated GIF with the measured delays, and <name>-<size>-timeline.txt
+lists every frame's offset in ms with the rows that changed.
 """
 import argparse, html, json, os, shlex, shutil, subprocess, sys, tempfile, time
 
@@ -27,6 +34,72 @@ ACTIONS = {
     "tasks": "open_tasks", "browser": "toggle_browser", "notes": "open_notes",
 }
 FONT_PX, CHAR_W, LINE_H, PAD = 14, 0.6021, 1.2, 10
+HERE = os.path.dirname(os.path.realpath(__file__))
+# Bytes a terminal sends for rex send-key names, for keys typed inside a burst.
+KEY_BYTES = {
+    "enter": "\r", "tab": "\t", "esc": "\x1b", "escape": "\x1b", "space": " ", "backspace": "\x7f",
+    "up": "\x1b[A", "down": "\x1b[B", "right": "\x1b[C", "left": "\x1b[D",
+    "home": "\x1b[H", "end": "\x1b[F", "pageup": "\x1b[5~", "pagedown": "\x1b[6~",
+    "f1": "\x1bOP", "f2": "\x1bOQ", "f3": "\x1bOR", "f4": "\x1bOS", "f5": "\x1b[15~",
+    "f6": "\x1b[17~", "f7": "\x1b[18~", "f8": "\x1b[19~", "f9": "\x1b[20~", "f10": "\x1b[21~",
+    "f11": "\x1b[23~", "f12": "\x1b[24~",
+}
+
+
+def key_bytes(name):
+    name = name.lower()
+    if name.startswith("ctrl+") and len(name) == 6:
+        return chr(ord(name[5]) & 31)
+    if name in KEY_BYTES:
+        return KEY_BYTES[name]
+    if len(name) == 1:
+        return name
+    raise SystemExit(f"--burst-key {name}: unknown key")
+
+
+def burst(session, target, server, a, base, cols, rows, chromium):
+    """Capture distinct frames around one key press and render them with real timings."""
+    log = base + "-burst.jsonl"
+    args = {"block": target, "out": os.path.abspath(log), "frames": a.burst,
+            "seconds": a.burst_seconds, "data": key_bytes(a.burst_key) if a.burst_key else ""}
+    rex("do", "-s", session, "-b", target, os.path.join(HERE, "burst.lua"), "--args", json.dumps(args),
+        server=server, timeout=a.burst_seconds + 30)
+    with open(log) as f:
+        frames = [json.loads(line) for line in f if line.strip()]
+    if not frames:
+        raise SystemExit("burst captured nothing")
+    pngs, lines, previous = [], [], None
+    for i, frame in enumerate(frames):
+        png = f"{base}-b{i:02d}.png"
+        render(frame["html"], cols, rows, png, chromium)
+        pngs.append(png)
+        rows_now = frame["text"].split("\n")
+        changed = [str(r + 1) for r, line in enumerate(rows_now)
+                   if previous is None or r >= len(previous) or previous[r] != line]
+        if previous is None:
+            what = "first"
+        else:
+            what = "rows " + ",".join(changed) if changed else "colour only"
+        lines.append(f"{frame['ms']:6d} ms  {what}")
+        previous = rows_now
+    gaps = [b["ms"] - f["ms"] for f, b in zip(frames, frames[1:])]
+    span = (frames[-1]["ms"] - frames[0]["ms"]) / 1000
+    summary = f"{len(frames)} distinct frames over {span:.2f} s"
+    if gaps:
+        summary += f", median gap {sorted(gaps)[len(gaps) // 2]} ms"
+    with open(base + "-timeline.txt", "w") as f:
+        f.write(summary + "\n" + "\n".join(lines) + "\n")
+    outputs = [base + "-timeline.txt"]
+    if len(pngs) > 1 and shutil.which("convert"):
+        cmd = ["convert", "-loop", "0"]
+        for png, delay in zip(pngs, gaps + [100]):
+            cmd += ["-delay", str(max(2, round(delay / 10))), png]
+        subprocess.run(cmd + [base + ".gif"], check=True)
+        outputs.append(base + ".gif")
+    else:
+        outputs.extend(pngs)
+    print(summary, file=sys.stderr)
+    return outputs
 
 
 def rex(*args, server=None, check=True, timeout=30):
@@ -128,6 +201,7 @@ def main():
     p.add_argument("--sizes", default="56x18,90x28,140x40,220x56", help="COLSxROWS list")
     p.add_argument("--keys", default="", help="comma-separated rex send-key names sent after opening")
     p.add_argument("--text", default="", help="text typed after the keys")
+    p.add_argument("--per-size", action="store_true", help="send --keys and --text again at every size")
     p.add_argument("--wait", type=float, default=2.5, help="seconds to let the view load")
     p.add_argument("--settle", type=float, default=2.0, help="seconds to let a resize redraw")
     p.add_argument("--frames", type=int, default=1, help="frames per size; >1 makes a GIF")
@@ -140,6 +214,9 @@ def main():
     p.add_argument("--name", default=None, help="file name prefix")
     p.add_argument("--keep", action="store_true", help="leave the session open")
     p.add_argument("--lint", action="store_true", help="report captured glyphs that the screenshot fonts lack")
+    p.add_argument("--burst", type=int, default=0, metavar="N", help="keep up to N distinct frames from a tight capture loop")
+    p.add_argument("--burst-key", default="", metavar="KEY", help="key typed after the first burst capture (f3, enter, tab, ctrl+r)")
+    p.add_argument("--burst-seconds", type=float, default=2.5, help="longest burst in seconds")
     a = p.parse_args()
     if a.plugin == "lint":
         # screens.py lint --out DIR checks earlier captures without opening a pane.
@@ -183,7 +260,7 @@ def main():
         if not target:
             raise SystemExit(f"{action} opened no pane")
         time.sleep(a.wait)
-        for size in a.sizes.split(","):
+        for index, size in enumerate(a.sizes.split(",")):
             cols, rows = (int(v) for v in size.lower().split("x"))
             rex("block", "call", "-s", session, "-b", target, "resize",
                 json.dumps({"columns": cols, "rows": rows}), server=a.host)
@@ -196,13 +273,19 @@ def main():
                     break
                 previous = screen
                 time.sleep(0.5)
-            for key in filter(None, a.keys.split(",")):
-                rex("send-key", "-s", session, "-b", target, key, server=a.host)
-                time.sleep(0.35)
-            if a.text:
-                rex("send", "-s", session, "-b", target, a.text, server=a.host)
-                time.sleep(0.5)
+            # Keys and text set up the state once; later sizes reuse it unless --per-size.
+            if index == 0 or a.per_size:
+                for key in filter(None, a.keys.split(",")):
+                    rex("send-key", "-s", session, "-b", target, key, server=a.host)
+                    time.sleep(0.35)
+                if a.text:
+                    rex("send", "-s", session, "-b", target, a.text, server=a.host)
+                    time.sleep(0.5)
             time.sleep(0.4)
+            if a.burst:
+                outputs.extend(burst(session, target, a.host, a, os.path.join(a.out, f"{name}-{cols}x{rows}"),
+                                     cols, rows, chromium))
+                continue
             frames = []
             for i in range(a.frames):
                 png = os.path.join(a.out, f"{name}-{cols}x{rows}" + (f"-f{i:02d}" if a.frames > 1 else "") + ".png")

@@ -38,7 +38,7 @@ end
 
 local function parse_lsof(output, listeners)
   local pid, name, family, protocol
-  for raw in output:gmatch("[^%z]+") do
+  for _, raw in ipairs(ui.lines(output, "\0")) do
     local field = raw:gsub("^\n", "")
     local key, value = field:sub(1, 1), field:sub(2)
     if key == "p" then pid, name, family, protocol = value, nil, nil, nil end
@@ -53,7 +53,7 @@ local function parse_lsof(output, listeners)
 end
 
 local function parse_ss(output, listeners)
-  for line in output:gmatch("[^\n]+") do
+  for _, line in ipairs(ui.lines(output)) do
     local protocol, address, processes = line:match("^(%S+)%s+%S+%s+%d+%s+%d+%s+(%S+)%s+%S+%s*(.*)$")
     if protocol then
       local owners = {}
@@ -68,6 +68,34 @@ local lsof = { command = { "lsof", "-nP", "-w", "+c", "0", "-iTCP", "-sTCP:LISTE
 local ss = { command = { "ss", "-H", "-lntup" }, parse = parse_ss }
 local readers = options.system == "Linux" and { ss, lsof } or { lsof, ss }
 
+-- Sockets of other users show no owner without root. Mark them as hidden
+-- instead of naming an unknown process on every row, and list the user's
+-- own listeners first.
+local function listener_rows(listeners)
+  local rows = {}
+  for _, row in pairs(listeners) do
+    local names, processes, seen = {}, {}, {}
+    for pid, name in pairs(row.owners) do
+      if name == "" then name = "PID " .. pid end
+      if not seen[name] then names[#names + 1], seen[name] = name, true end
+      processes[#processes + 1] = name .. " (" .. pid .. ")"
+    end
+    table.sort(names)
+    table.sort(processes)
+    row.owned = #names > 0
+    row.name = row.owned and table.concat(names, ", ") or "—"
+    row.detail = row.owned and table.concat(processes, "  ·  ") or nil
+    row.search = (row.id .. " " .. (row.detail or "")):lower()
+    rows[#rows + 1] = row
+  end
+  table.sort(rows, function(a, b)
+    if a.owned ~= b.owned then return a.owned end
+    if a.port ~= b.port then return a.port < b.port end
+    return a.id < b.id
+  end)
+  return rows
+end
+
 local function scan_listeners(app)
   for _, reader in ipairs(readers) do
     local result = app:exec(reader.command, { timeout = 2 })
@@ -75,26 +103,7 @@ local function scan_listeners(app)
     if result and (result.ok or empty) then
       local listeners = {}
       reader.parse(result.stdout, listeners)
-      local rows = {}
-      for _, row in pairs(listeners) do
-        local names, processes, seen = {}, {}, {}
-        for pid, name in pairs(row.owners) do
-          if name == "" then name = "PID " .. pid end
-          if not seen[name] then names[#names + 1], seen[name] = name, true end
-          processes[#processes + 1] = name .. " (" .. pid .. ")"
-        end
-        table.sort(names)
-        table.sort(processes)
-        row.name = #names > 0 and table.concat(names, ", ") or "Unknown process"
-        row.detail = #processes > 0 and table.concat(processes, "  ·  ") or row.name
-        row.search = (row.id .. " " .. row.detail):lower()
-        rows[#rows + 1] = row
-      end
-      table.sort(rows, function(a, b)
-        if a.port ~= b.port then return a.port < b.port end
-        return a.id < b.id
-      end)
-      return rows
+      return listener_rows(listeners)
     end
   end
   return nil, "Can't read host listeners. Check lsof or ss."
@@ -107,10 +116,8 @@ end
 local function port_of(address) return tonumber(address:match(":(%d+)$")) end
 local function canonical(address) return (address:gsub("^localhost:", "127.0.0.1:")) end
 
-local function scan_mappings(app)
-  local result, err = app:exec({ "rex", "forward", "ls", "-s", session, "--json" }, { timeout = 2 })
-  if not result or not result.ok then return nil, failure(result, err) end
-  local data, decode_err = rex.json.decode(result.stdout)
+local function mapping_rows(text)
+  local data, decode_err = rex.json.decode(text)
   if not data then return nil, failure(nil, decode_err) end
   local rows = {}
   for _, forward in ipairs(data.forwards or {}) do
@@ -123,6 +130,43 @@ local function scan_mappings(app)
     }
   end
   return rows
+end
+
+local function scan_mappings(app)
+  local result, err = app:exec({ "rex", "forward", "ls", "-s", session, "--json" }, { timeout = 2 })
+  if not result or not result.ok then return nil, failure(result, err) end
+  return mapping_rows(result.stdout)
+end
+
+-- One background pass reads the listeners and Rex's forwards, so input never
+-- waits on ss, lsof or the rex CLI. Arguments: system name, session.
+local scan_script = [=[
+export LC_ALL=C
+if [ "$1" = Linux ] && command -v ss >/dev/null 2>&1; then
+  echo @@ss; ss -H -lntup 2>/dev/null
+elif command -v lsof >/dev/null 2>&1; then
+  echo @@lsof; lsof -nP -w +c 0 -iTCP -sTCP:LISTEN -iUDP -F0pcnPt 2>/dev/null
+elif command -v ss >/dev/null 2>&1; then
+  echo @@ss; ss -H -lntup 2>/dev/null
+fi
+if out=$(rex forward ls -s "$2" --json 2>&1); then
+  printf '\n@@forwards\n%s\n' "$out"
+else
+  printf '\n@@forwarderror\n%s\n' "$out"
+fi
+exit 0
+]=]
+
+local function scan_sections(text)
+  local out, at, name = {}, 1, nil
+  while true do
+    local s = text:find("@@", at, true)
+    while s and s > 1 and text:sub(s - 1, s - 1) ~= "\n" do s = text:find("@@", s + 2, true) end
+    local e = s and text:find("\n", s + 2, true)
+    if name then out[name] = text:sub(at, s and s - 1 or nil) end
+    if not e then return out end
+    name, at = text:sub(s + 2, e - 1), e + 1
+  end
 end
 
 -- A mapping belongs to a TCP endpoint, never just to a matching port number.
@@ -159,7 +203,10 @@ local function combine(listeners, mappings)
       for _, segment in ipairs(row.segments) do row.search = row.search .. " " .. segment.text end
     end
     row.segments = row.segments or {}
-    if row.detail then row.segments[#row.segments + 1] = { text = row.detail, icon = glyph.process } end
+    if row.detail then row.segments[#row.segments + 1] = { text = row.detail, icon = glyph.process }
+    elseif listener and not listener.owned and not mapping then
+      row.segments[#row.segments + 1] = { text = "Owner hidden: another user's process (needs sudo)", style = "muted" }
+    end
     rows[#rows + 1] = row
   end
   for _, mapping in ipairs(mappings) do
@@ -185,7 +232,7 @@ local function combine(listeners, mappings)
 end
 
 local keys = {
-  F4 = "edit_mapping", F2 = "save_mapping",
+  F4 = "edit_mapping", F2 = "save_mapping", F7 = "toggle_mine",
   ["\7"] = "cancel", ["[103;5u"] = "cancel",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next",
   ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
@@ -211,6 +258,9 @@ local shortcuts = {
   { "Ctrl+T", "Sort by the next column" },
   { "Ctrl+B", "Reverse the sort order" },
   { "F3", "Refresh listeners and mappings" },
+  { "F7", "Show only your own listeners and Rex mappings", alias = "Alt+I" },
+  { section = "Owners" },
+  { "—", "The listener belongs to another user. Its owner needs sudo to read, so it is hidden." },
   { section = "Pane" },
   { "Tab Shift+Tab", "Switch Activity tabs" },
   { "Ctrl+Space → A", "Toggle Activity in this tab" },
@@ -247,7 +297,10 @@ local mapped = {
 local grid = ui.table {
   columns = { protocol, address, mapped, {
     title = "Process", key = "name", align = "right", min = 7, min_columns = 42,
-    style = function(_, _, selected) return not selected and "bright" or nil end,
+    style = function(row, _, selected)
+      if not row.owned and not row.mapping then return selected and "selected_muted" or "muted" end
+      return not selected and "bright" or nil
+    end,
   } },
   row_bold = function(row) return row.mapping ~= nil end,
   wheel_select = true, center_empty = true,
@@ -304,16 +357,55 @@ local function finish_pending()
   end
 end
 
-local function refresh(app, reason)
-  if form then return end
-  if reason == "manual" then notify(nil) end
-  local live, listener_error = scan_listeners(app)
-  local forwards, mapping_error = scan_mappings(app)
+local mine_only = false
+local function visible_rows()
+  local rows = combine(listeners, mappings)
+  if not mine_only then return rows end
+  local kept = {}
+  for _, row in ipairs(rows) do
+    if row.owned or row.mapping then kept[#kept + 1] = row end
+  end
+  return kept
+end
+
+local function apply_scan(live, listener_error, forwards, mapping_error)
   listeners, mappings = live or listeners, forwards or mappings
   scanned, problem = os.time(), listener_error or mapping_error
   local select_id = pending and forwards and finish_pending()
-  grid:set_items(combine(listeners, mappings))
+  grid:set_items(visible_rows())
   if select_id then grid:select_id(select_id) end
+end
+
+local function refresh(app, reason)
+  if form then return end
+  if reason == "auto" and app.pending_read then return end
+  if reason == "manual" then notify(nil) end
+  scanned = os.time()
+  app:read_async({ "/bin/sh", "-c", scan_script, "activity-ports", options.system or "", session },
+    { timeout = 4, stdin = "" }, function(result, err)
+      if form then return false end
+      if not result or not result.ok then
+        apply_scan(nil, failure(result, err), nil, nil)
+        return true
+      end
+      local parts = scan_sections(result.stdout or "")
+      local live, listener_error
+      if parts.ss or parts.lsof then
+        local found = {}
+        if parts.ss then parse_ss(parts.ss, found) else parse_lsof(parts.lsof, found) end
+        live = listener_rows(found)
+      else
+        listener_error = "Can't read host listeners. Check lsof or ss."
+      end
+      local forwards, mapping_error
+      if parts.forwards then
+        forwards, mapping_error = mapping_rows(parts.forwards)
+      else
+        mapping_error = clean(parts.forwarderror ~= "" and parts.forwarderror or "Rex command failed")
+      end
+      apply_scan(live, listener_error, forwards, mapping_error)
+      return true
+    end, reason ~= "auto")
 end
 
 local function finish()
@@ -397,6 +489,31 @@ local function submit(app)
   app:refresh("mapping")
 end
 
+local mine_box = tabs and ui.checkbox {
+  label = "M&ine only", short = "Mine", shortcut = "F7", action = "toggle_mine",
+  on_change = function(_, checked)
+    mine_only = checked
+    grid:set_items(visible_rows())
+  end,
+}
+if tabs and options.tab_options then
+  options.tab_options.ports = { mine_box }
+  options.tab_badges.ports = function(available)
+    local hidden = 0
+    for _, row in ipairs(listeners) do if not row.owned then hidden = hidden + 1 end end
+    local total = #listeners
+    local choices = {
+      { { total .. (total == 1 and " listener" or " listeners"), "accent" },
+        { hidden > 0 and " · " .. hidden .. " owners hidden" or "", "text" } },
+      { { total .. " listeners", "accent" }, { hidden > 0 and " · " .. hidden .. " hidden" or "", "text" } },
+      { { tostring(total), "accent" } },
+    }
+    for _, spans in ipairs(choices) do
+      if ui.measure(spans) <= available then return spans end
+    end
+  end
+end
+
 local detail = ui.status{ icons = icons }
 local grid_body = ui.column{ tabs, grid, detail }
 local compact_body = ui.column{ tabs, port_field, detail }
@@ -410,6 +527,9 @@ app = ui.app {
   end,
   search = function() if not form or not form.remove then return grid end end,
   shortcuts = ui.edit_shortcuts(shortcuts), on_refresh = refresh, fit_message = ui.fit_head,
+  option_strip = mine_box and tabs or nil,
+  -- The scan only starts a read; its completion redraws and pulses the divider.
+  auto_refresh = { every = 2, run = function(self) refresh(self, "auto") return false end },
 }
 
 grid.source_search = {
@@ -436,14 +556,6 @@ grid.source_search = {
   end,
 }
 
-function app:on_tick(now)
-  local changed = false
-  if not form and now - scanned >= 2 then
-    self:refresh("auto")
-    changed = true
-  end
-  return changed
-end
 
 function app:before_frame(w, h)
   local row = self:current_item(grid)
@@ -511,4 +623,5 @@ function app:poll_mapping(now)
   if pending and now - scanned >= 2 then self:refresh("auto") end
 end
 
+app:refresh("initial")
 return app
