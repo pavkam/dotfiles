@@ -293,6 +293,13 @@ local function tint(line, code)
   return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
 end
 
+-- The change glow for one rendered row, age seconds after the change; nil once it has faded.
+function ui.glow_line(line, age)
+  if age < 0 or age >= ui.motion.glow then return nil end
+  local codes = glow_codes()
+  return tint(line, codes[math.floor(age / ui.motion.glow * #codes) + 1])
+end
+
 function view:overlay(lines, now, box)
   if self.skeleton_rows then
     if not ui.motion_enabled() then return false end

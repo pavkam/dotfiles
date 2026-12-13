@@ -509,4 +509,43 @@ do
   end
 end
 
+do
+  -- Files tree: a refresh glows changed and new entries; expanding and navigating stay quiet.
+  local dirs = {
+    ["/r"] = { { name = "a.txt", file = true, size = 1 }, { name = "b.txt", file = true, size = 2 }, { name = "sub" } },
+    ["/r/sub"] = { { name = "c.txt", file = true, size = 3 } },
+    ["/other"] = { { name = "z.txt", file = true, size = 9 } },
+  }
+  local function list_dir(path)
+    local p = path == "" and "/r" or path
+    local entries = {}
+    for i, e in ipairs(dirs[p] or {}) do entries[i] = { name = e.name, file = e.file, size = e.size } end
+    return { status = "ok", path = p, home = "/home", entries = entries }
+  end
+  local tree = assert(ui.file_view{ path = "/r", list_dir = list_dir, icons = false })
+  local page = ui.app{ body = tree, focus = tree, hints = { ui.close_hint } }
+  local frame = page:frame(60, 10)
+  eq(page:animating(), false, "The first listing is quiet")
+  tree:handle("last")
+  tree:handle("open") -- expand sub: c.txt appears quietly
+  frame = page:frame(60, 10)
+  eq(page:animating(), false, "Expanding a folder is not a change")
+  dirs["/r"][2].size = 20
+  table.insert(dirs["/r"], { name = "new.txt", file = true, size = 5 })
+  tree:handle("first")
+  tree:refresh()
+  frame = page:frame(60, 10)
+  eq(page:animating(), true, "A refresh glows the changed and new entries")
+  local changed, plain_rows = 0, 0
+  for i = 2, 7 do
+    if frame[i] and frame[i]:find("48;", 1, true) or (frame[i] or ""):find("\27%[44m") or (frame[i] or ""):find("\27%[100m") then changed = changed + 1 end
+  end
+  eq(changed >= 2, true, "Two rows carry the glow tint (" .. changed .. ")")
+  page:animate(frame, os.clock() + ui.motion.glow + 0.1)
+  eq(page:animating(), false, "The glow fades")
+  tree:load("/other")
+  page:frame(60, 10)
+  eq(page:animating(), false, "A new location starts quiet")
+end
+
 print("ui_motion: " .. checks .. " checks passed")

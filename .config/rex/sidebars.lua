@@ -11,20 +11,17 @@ dofile(files .. "/init.lua").setup{
   key = "ctrl+space>f",
 }
 
--- Notes uses the Mac client's Copy action and the macOS pasteboard.
-local pasteboard = io.open("/usr/bin/pbcopy", "r")
-if pasteboard then
-  pasteboard:close()
-  local notes = root .. "/plugins/notes"
-  dofile(notes .. "/init.lua").setup{
-    ui = ui,
-    sidebar = sidebar,
-    viewer = notes .. "/viewer.lua",
-    store = notes .. "/store.py",
-    capture_key = "ctrl+space>enter",
-    key = "ctrl+space>n",
-  }
-end
+-- Notes works on every platform: selections come from the terminal itself,
+-- and the store follows the Tasks master when one is known.
+local notes = root .. "/plugins/notes"
+dofile(notes .. "/init.lua").setup{
+  ui = ui,
+  sidebar = sidebar,
+  viewer = notes .. "/viewer.lua",
+  store = notes .. "/store.py",
+  capture_key = "ctrl+space>enter",
+  key = "ctrl+space>n",
+}
 
 local activity = root .. "/plugins/activity"
 dofile(activity .. "/init.lua").setup{

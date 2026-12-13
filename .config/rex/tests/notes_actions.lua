@@ -5,7 +5,9 @@ local checks = 0
 local function check(ok, msg) checks = checks + 1 assert(ok, msg) end
 local dir = assert(rex.exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")
 local path = dir .. "/notes.json"
-local api = dofile(root .. "/plugins/notes/agent.lua").new(path, root .. "/plugins/notes/store.py", rex.exec, rex.json.decode)
+local store = root .. "/plugins/notes/store.py"
+local function run(op, stdin) return rex.exec({ "python3", store, path, op }, { stdin = stdin or "", timeout = 5 }) end
+local api = dofile(root .. "/plugins/notes/agent.lua").new(run, rex.json.decode)
 check(api.list({}).count == 0, "No file means no notes")
 check(not api.add({ text = "  " }), "Refuse an empty note")
 local first = api.add({ title = "Deploy\tsteps", text = "1. build\n2. ship" })

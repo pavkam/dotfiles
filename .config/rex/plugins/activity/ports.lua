@@ -306,6 +306,8 @@ local grid = ui.table {
     end,
   } },
   row_bold = function(row) return row.mapping ~= nil end,
+  -- New or changed listeners and mappings glow once (rows keyed by string IDs).
+  highlight_changes = true,
   wheel_select = true, center_empty = true,
   search_text = function(row) return row.search end,
 }
@@ -517,7 +519,8 @@ local mine_box = tabs and ui.checkbox {
   label = "M&ine only", short = "Mine", shortcut = "F7", action = "toggle_mine",
   on_change = function(_, checked)
     mine_only = checked
-    grid:set_items(visible_rows())
+    -- Showing fewer rows is not a change in the data: no glow.
+    grid:quietly(grid.set_items, visible_rows())
   end,
 }
 if tabs and options.tab_options then

@@ -35,16 +35,24 @@ local function local_request(block, agent, request, pane)
   local function stamp() return system.read(path.."/.board.json") end
   local deadline=os.time()+(type(seconds)=="number" and seconds or 0)
   local previous=(waiting or polling) and seconds>0 and stamp()
+  local pause=0.15
   local result=read()
   if (waiting or (polling and request.since~=nil)) and seconds>0 then
     while (waiting and result.count==0) or (polling and result.revision==request.since
         and (op=="revision" or (result.watch_revision or 0)==(request.since_watch or 0))) do
       if os.time()>=deadline then result=read(); break end
-      system.sleep(0.15)
+      -- Wait cheaply: block on the board directory (at most 2 s, so a change
+      -- just before the watch starts is still seen soon), else back off from
+      -- 0.15 s to 1 s while nothing changes.
+      if not system.wait_change(path,math.min(2,deadline-os.time())) then
+        system.sleep(pause)
+        pause=math.min(1,pause*2)
+      end
       local current=stamp()
       if current~=previous then
         previous=current
         result=read()
+        pause=0.15
       end
     end
   end
@@ -108,17 +116,30 @@ system.cli(function()
       local copy={}
       for key,value in pairs(request) do copy[key]=value end
       local routed,problem=transport.forward_master(master,identity,block,agent,copy,viewer,pane)
-      if routed then return routed end
-      assert(not require("engine").is_write(request.op),
-        "Board on "..master.label.." is unreachable; nothing was changed. "..(problem or ""))
-      request.timeout=nil
-      local result=local_request(block,agent,request,pane)
-      result.read_only=true
-      if viewer then
-        result.route={origin=transport.hostname(),host=master.label,master=master.label,read_only=true,
-          last_sync=transport.last_sync(identity.key)}
+      -- A discovered master may have moved: probe again once before going read-only.
+      if not routed and master.via=="hosts" then
+        local found,discovery=pcall(require,"discovery")
+        local again=found and discovery.reprobe and discovery.reprobe() or nil
+        if again and again.dest=="self" then master=nil
+        elseif again then
+          master,copy=again,{}
+          for key,value in pairs(request) do copy[key]=value end
+          routed,problem=transport.forward_master(master,identity,block,agent,copy,viewer,pane)
+        end
       end
-      return result
+      if routed then return routed end
+      if master then
+        assert(not require("engine").is_write(request.op),
+          "Board on "..master.label.." is unreachable; nothing was changed. "..(problem or ""))
+        request.timeout=nil
+        local result=local_request(block,agent,request,pane)
+        result.read_only=true
+        if viewer then
+          result.route={origin=transport.hostname(),host=master.label,master=master.label,read_only=true,
+            last_sync=transport.last_sync(identity.key)}
+        end
+        return result
+      end
     end
   end
   local result=local_request(block,agent,request,pane)

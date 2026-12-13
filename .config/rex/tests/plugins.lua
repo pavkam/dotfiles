@@ -1026,7 +1026,7 @@ do
   local file = assert(io.open(root .. "/plugins/notes/init.lua"))
   local plugin = assert((loadstring or load)("local rex = ...\n" .. file:read("*a"), "@notes"))(host)
   file:close()
-  plugin.setup{ sidebar = sidebar, store = "store", capture_key = "capture", key = "toggle" }
+  plugin.setup{ sidebar = sidebar, store = "store", capture_key = "capture", key = "toggle", mac = true }
   check(bindings.capture == "save_note" and bindings.toggle == "open_notes")
   local capture = actions[bindings.capture]
   local ok, err = pcall(capture, ctx)
@@ -1380,6 +1380,16 @@ has(key(processes, "left"), "2/3")
 key(processes, "TERM")
 screen(processes, 9, 6)
 has(key(processes, "confirm"), "Widen the pane")
+do
+  -- A process whose kind of load changes glows once; the raw CPU number alone doesn't.
+  local tree_view = processes.focus
+  child_cpu = "2.0"
+  processes:refresh("auto")
+  local glowing = tree_view.changed_rows and tree_view:changed_rows() or {}
+  check(not ui.motion_enabled() or #glowing > 0, "A changed CPU level highlights the row")
+  child_cpu = "115.2"
+  processes:refresh("auto")
+end
 
 do
   -- The divider names the scope, F7 switches to every process the user owns,
@@ -3241,11 +3251,16 @@ do
   local rendered = screen(activity, 140, 48)
   local before_socket = assert(rendered:match("^(.-)192%.168%.1%.2:59529  →"))
   local _, newline_count = before_socket:gsub("\n", "")
+  -- A full dashboard render runs between the clicks; on a busy host it can use more CPU
+  -- time than a real double click allows, so widen the window for this check.
+  local window = ui.double_click_seconds
+  ui.double_click_seconds = 10
   for _ = 1, 2 do
     activity:handle("click", newline_count + 1, 4)
     activity:handle("release", newline_count + 1, 4)
     screen(activity, 140, 48)
   end
+  ui.double_click_seconds = window
   check(#splits == 2, "Double-click a connection to inspect its owning PID")
   assert_split(501)
 

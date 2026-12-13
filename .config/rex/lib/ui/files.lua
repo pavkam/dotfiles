@@ -187,6 +187,21 @@ function ui.file_view(opts)
     return result
   end
 
+  -- Change glow: rows whose name, size or time differ after a refresh. A new
+  -- location starts a fresh baseline; rows revealed by expanding are quiet.
+  local signatures, changed_at = nil, {}
+  local function note_changes(refresh)
+    local baseline = signatures ~= nil
+    signatures = signatures or {}
+    local now = os.clock()
+    for _, row in ipairs(shown) do
+      local e = row.entry
+      local signature = e.name .. "\31" .. tostring(e.size or "") .. "\31" .. tostring(e.mtime or e.modified or "")
+      if refresh and baseline and signatures[e.path] ~= signature and ui.motion_enabled() then changed_at[e.path] = now end
+      signatures[e.path] = signature
+    end
+  end
+
   local function filter(select_path, refresh)
     shown, truncated = {}, false
     local needle = query and query:lower()
@@ -231,6 +246,7 @@ function ui.file_view(opts)
     end
 
     walk(root, 0, nil, "")
+    note_changes(refresh)
     local previous_top = top
     selected, top, follow_selection = 1, 1, true
     for index, row in ipairs(shown) do
@@ -248,6 +264,7 @@ function ui.file_view(opts)
     view.message = nil
     if not refresh then
       expanded, query, top = {}, nil, 1
+      signatures, changed_at = nil, {}
     end
     filter(select_path, refresh)
     return true
@@ -303,6 +320,26 @@ function ui.file_view(opts)
       frame[i - top + 2] = draw_row(shown[i], columns, i == selected, focus)
     end
     return frame
+  end
+
+  function view:overlay(lines, now)
+    if next(changed_at) == nil then return false end
+    local active = false
+    for i = top, math.min(#shown, top + visible_rows - 1) do
+      local at = changed_at[shown[i].entry.path]
+      local line = lines[i - top + 2]
+      if at and line then
+        local glowing = ui.glow_line(line, now - at)
+        if glowing then
+          active = true
+          if i ~= selected then lines[i - top + 2] = glowing end
+        end
+      end
+    end
+    for p, at in pairs(changed_at) do
+      if now - at >= ui.motion.glow then changed_at[p] = nil end
+    end
+    return active
   end
 
   function view:handle(action, value, _, click)

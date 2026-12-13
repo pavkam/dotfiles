@@ -664,8 +664,9 @@ function host.mux_dir()
   if not uid then return nil end
   local base = os.getenv("XDG_RUNTIME_DIR") or os.getenv("TMPDIR") or "/tmp"
   local dir = base:gsub("/+$", "") .. "/rex-ssh-" .. uid
-  -- Unix socket paths stop near 104 bytes. %C expands to 40 characters.
-  if #dir + 41 > 100 then dir = "/tmp/rex-ssh-" .. uid end
+  -- Unix socket paths stop near 104 bytes. %C expands to 40 characters and
+  -- ssh appends a 17-character suffix while it creates a master.
+  if #dir + 41 + 18 > 100 then dir = "/tmp/rex-ssh-" .. uid end
   local made = rex.exec({ "sh", "-c", 'umask 077 && mkdir -p "$1" && chmod 700 "$1"', "rex-ssh", dir }, { timeout = 2 })
   if made and made.ok then runtime.mux_dir = dir end
   return runtime.mux_dir or nil

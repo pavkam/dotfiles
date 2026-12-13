@@ -72,6 +72,18 @@ function M.sleep(seconds)
   os.execute(("sleep %.3f"):format(seconds))
 end
 
+-- Blocks until something in dir changes or up to seconds pass, with one
+-- inotifywait process instead of a sleep process every few hundred ms.
+-- Returns false without waiting when inotifywait is unavailable.
+local inotify
+function M.wait_change(dir, seconds)
+  if inotify == nil then inotify = os.execute("command -v inotifywait >/dev/null 2>&1") == true end
+  if not inotify or seconds < 1 then return false end
+  os.execute(("inotifywait -qq -t %d -e close_write -e moved_to -e create -e delete %s >/dev/null 2>&1")
+    :format(math.floor(seconds), M.quote(dir)))
+  return true
+end
+
 local darwin = (M.run({ "uname", "-s" }) or ""):match("Darwin") ~= nil
 local sync = "sync"
 if darwin then

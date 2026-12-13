@@ -407,9 +407,17 @@ tree = ui.records {
   end,
   render = record, whole_records = true, wheel_select = true, center_empty = true,
   id_of = function(entry) return entry.identity end,
+  -- Glow when something a row shows changes in kind: its state, a coarse CPU
+  -- level, its children or its command and folder. Raw CPU moves every sample.
+  highlight_changes = function(entry)
+    local cpu = entry.cpu or 0
+    local level = cpu >= 50 and "high" or cpu >= 10 and "busy" or cpu >= 1 and "low" or "idle"
+    return table.concat({ entry.state:sub(1, 1), level, #entry.children, entry.args or "", entry.cwd or "" }, "\0")
+  end,
 }
 
-local function rebuild()
+-- quiet: a view-only rebuild (filter, fold) that must not glow.
+local function rebuild(quiet)
   local items = {}
   local function walk(entry, guide, rails)
     entry.guide = guide
@@ -423,13 +431,13 @@ local function rebuild()
   end
   for _, root in ipairs(snapshot and snapshot.roots or {}) do walk(root, "", "") end
   local previous = tree:current()
-  tree:set_items(items)
+  if quiet then tree:quietly(tree.set_items, items) else tree:set_items(items) end
   if previous and tree:current() and tree:current().identity ~= previous.identity then tree:select(1) end
 end
 
 function tree:filter(text)
   self.query, self.follow = text, true
-  rebuild()
+  rebuild(true)
 end
 
 -- One background pass reads the process table, every command line, the
@@ -687,7 +695,7 @@ end
 -- The pane's own foreground process is never a target. The full list also
 -- requires the process to belong to the current user.
 local function can_signal(entry, root)
-  if not entry or entry == root or entry.pid <= 1 or entry.state:sub(1, 1) == "Z" then return false end
+  if not entry or not entry.pid or entry == root or entry.pid <= 1 or entry.state:sub(1, 1) == "Z" then return false end
   if scope == "all" then return own_uid and entry.uid == own_uid end
   return root ~= nil
 end
@@ -763,7 +771,7 @@ local function navigate(entry, key)
   local closed = collapsed[entry.identity]
   if #entry.children > 0 and (key == "toggle" or (key == "right" and closed) or (key == "left" and not closed)) then
     collapsed[entry.identity] = not closed or nil
-    rebuild()
+    rebuild(true)
   elseif key == "left" then
     local parent = snapshot.reachable[tostring(entry.ppid)]
     if parent then tree:select_id(parent.identity) end
@@ -955,9 +963,8 @@ local function process_details()
       root, unavailable = live.root, nil
       latest = entry
     end,
-    on_tick = function(self, now)
-      if now - last_poll >= 2 then return self:refresh("auto") end
-    end,
+    -- Every 2 s, slower when idle or hidden, and never mid-typing.
+    auto_refresh = { every = 2, run = function(self) self:refresh("auto") return true end },
     before_frame = function(self, w, h)
       self.message = signal_footer(self, bindings, w, h) or message or unavailable
       -- Keep the displayed snapshot under the pointer stable until copying is finished.
@@ -979,6 +986,7 @@ local function process_details()
     end,
   }
   if source_block and ui.host and ui.host.follow then ui.host.follow(viewer, { block = source_block, interval = 2 }) end
+  viewer:refresh("initial")
   return viewer
 end
 

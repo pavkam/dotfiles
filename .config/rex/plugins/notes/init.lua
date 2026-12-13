@@ -25,6 +25,32 @@ local function clipboard(mode)
   return contents
 end
 
+-- The clipboard on this machine: the Mac pasteboard, Wayland or X11. nil when
+-- there is none (a headless Linux server), so callers can fall back.
+local mac_override
+local function on_mac()
+  if mac_override ~= nil then return mac_override end
+  local file = io.open("/usr/bin/osascript", "r")
+  if file then file:close() end
+  return file ~= nil
+end
+
+local function system_clipboard()
+  if on_mac() then
+    local ok, contents = pcall(clipboard, "read")
+    if ok then return contents.text end
+    return nil, contents
+  end
+  local result = rex.exec({ "sh", "-c", [[
+    if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then exec wl-paste --no-newline
+    elif [ -n "$DISPLAY" ] && command -v xclip >/dev/null; then exec xclip -selection clipboard -o
+    elif [ -n "$DISPLAY" ] && command -v xsel >/dev/null; then exec xsel --clipboard --output
+    else exit 127; fi
+  ]] }, { timeout = 4 })
+  if result and result.ok then return result.stdout end
+  return nil, "No clipboard on this host"
+end
+
 local function prompt(options)
   local text, why, detail = rex.ui.input(options)
   if text ~= nil then return text end
@@ -33,6 +59,8 @@ local function prompt(options)
 end
 
 function notes.setup(opts)
+  -- opts.mac forces the pasteboard path on or off (tests); otherwise detected.
+  mac_override = opts.mac
   local sidebar = opts.sidebar
   local pane = sidebar.new{
     ui = opts.ui,
@@ -47,8 +75,84 @@ function notes.setup(opts)
   local opening = {}
   local copying = false
 
+  -- Each terminal's last mouse selection and last program copy (OSC 52), as
+  -- the terminal reports them. Capture needs no OS clipboard on any platform.
+  local recent = { selection = {}, copy = {} }
+  local function remember(kind)
+    return function(_, event)
+      if type(event) ~= "table" or not event.block_id then return end
+      recent[kind][event.block_id] = { text = event.text, id = event.id, at = os.time() }
+    end
+  end
+  if rex.on then
+    pcall(rex.on, "terminal.selection_copied", remember("selection"))
+    pcall(rex.on, "terminal.clipboard_written", remember("copy"))
+  end
+  local function recalled(kind, block_id, max_age)
+    local entry = recent[kind][block_id]
+    if not entry or os.time() - entry.at > (max_age or 900) then return nil end
+    if entry.text then return entry.text end
+    if entry.id then
+      local method = kind == "selection" and "blob_read" or "clipboard_read"
+      local read = rex.block.call("com.superlogical.terminal", method, { block_id = block_id, id = entry.id })
+      return read and (read.text or read.data)
+    end
+  end
+
+  -- One Notes store for every host: the Tasks master when one is known,
+  -- otherwise this machine. The master is read from the same settings and
+  -- cache Tasks uses; Notes never probes hosts itself.
+  local store_source
+  local function read_json(file_path)
+    local file = io.open(file_path, "r")
+    if not file then return nil end
+    local text = file:read("*a")
+    file:close()
+    local ok, value = pcall(rex.json.decode, text)
+    return ok and type(value) == "table" and value or nil
+  end
+  local function master_dest()
+    local env = os.getenv("REX_TASKS_MASTER")
+    if env and env ~= "" then return env end
+    local home = os.getenv("HOME") or ""
+    local state = (os.getenv("XDG_STATE_HOME") or (home .. "/.local/state")) .. "/rex/tasks"
+    if read_json(state .. "/master.json") then return nil end -- this host is the master
+    local config = read_json((os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")) .. "/rex/task-boards.json")
+    if config and config.master then return config.master end
+    local route = read_json(state .. "/route.json")
+    return route and type(route.dest) == "string" and route.dest or nil
+  end
+  -- argv prefix for store.py; append the operation. remote names the master.
+  local function store_place()
+    local dest = master_dest()
+    local host = opts.ui and opts.ui.host
+    if dest and host and host.destination then
+      dest = dest:gsub("^ssh://", "")
+      local destination, port = host.destination(dest)
+      if destination then
+        if not store_source then
+          local file = io.open(opts.store, "r")
+          store_source = file and file:read("*a")
+          if file then file:close() end
+        end
+        if store_source then
+          local prefix = host.command({ kind = "ssh", ssh = { dest = destination, port = port } },
+            { "python3", "-c", store_source, "default" }, { connect_timeout = 5 })
+          if prefix then return prefix, dest end
+        end
+      end
+    end
+    return { "python3", opts.store, path }, nil
+  end
+  local function store_exec(op, stdin)
+    local prefix = store_place()
+    local argv = {}
+    for i, word in ipairs(prefix) do argv[i] = word end
+    argv[#argv + 1] = op
+    return rex.exec(argv, { stdin = stdin or "", timeout = 10 })
+  end
+
   local function source_terminal(ctx)
-    if ctx.server then error("Notes is available in local Rex tabs on this Mac", 0) end
     local source, blocks = sidebar.source(ctx, "Focus a terminal in a tab to open Notes")
     if not sidebar.is_terminal(source) then error("Focus a terminal in a tab to open Notes", 0) end
     return source, blocks
@@ -66,10 +170,13 @@ function notes.setup(opts)
         if toggle then return pane.close(ctx, current, existing) end
         return { block_id = existing }
       end
+      local prefix, remote = store_place()
       return pane.open(ctx, current, {
         source_block = current.block_id,
         path = path,
         store = opts.store,
+        store_cmd = remote and prefix or nil,
+        store_host = remote,
         icons = opts.icons ~= false,
       }, { focus = toggle })
     end)
@@ -84,7 +191,7 @@ function notes.setup(opts)
     title = title:gsub("[\r\n\t]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
     if title == "" then title = "Unnamed" end
     local text = title .. "\n" .. body
-    local result, err = rex.exec({ "python3", opts.store, path, "add" }, { stdin = text, timeout = 5 })
+    local result, err = store_exec("add", text)
     if not result then error(err, 0) end
     if not result.ok then error(result.stderr, 0) end
     local opened, open_err = pcall(ensure_pane, ctx, source, false)
@@ -108,12 +215,13 @@ function notes.setup(opts)
   rex.action{
     name = "add_note_from_clipboard",
     title = "Add Note from Clipboard",
-    description = "Save the text currently on the Mac clipboard",
+    description = "Save the text on this machine's clipboard, or the last text a program copied in the pane",
     keywords = "note paste clipboard capture",
     run = function(ctx)
       local source = source_terminal(ctx)
-      local text = clipboard("read").text
-      if not text or not text:find("%S") then error("Copy some text to the clipboard first", 0) end
+      local text = system_clipboard()
+      if not text or not text:find("%S") then text = recalled("copy", source.block_id) end
+      if not text or not text:find("%S") then error("Copy some text first, or use Add Note from Selection", 0) end
       return save(ctx, source, text)
     end,
   }
@@ -126,7 +234,14 @@ function notes.setup(opts)
     run = function(ctx)
       local source = source_terminal(ctx)
       if pane.find(source, { source }) then error("Focus the terminal beside Notes", 0) end
-      if not ctx.client_id then error("Select text in the Rex Mac app first", 0) end
+      -- The terminal reports each finished mouse selection, on any platform.
+      local selected = recalled("selection", source.block_id)
+      if selected and selected:find("%S") then return save(ctx, source, selected) end
+      -- Keyboard selections (copy mode) reach only the client's clipboard,
+      -- which this machine can read on a Mac.
+      if not ctx.client_id or not on_mac() then
+        error("Select text in the terminal with the mouse first", 0)
+      end
       if copying then error("A selection is already being copied", 0) end
       copying = true
       local ok, text = pcall(function()
@@ -166,7 +281,7 @@ function notes.setup(opts)
   local agent
   local function call(method)
     return function(_, args)
-      agent = agent or assert(loadfile(here .. "/agent.lua"))().new(path, opts.store, rex.exec, rex.json.decode)
+      agent = agent or assert(loadfile(here .. "/agent.lua"))().new(store_exec, rex.json.decode)
       local result, err = agent[method](args or {})
       if not result then error(err or "Notes request failed", 0) end
       return result

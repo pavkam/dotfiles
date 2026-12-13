@@ -60,7 +60,25 @@ local shortcuts = {
   { "Esc", "Close Notes from the list" },
 }
 
+-- On another host the store lives on the Tasks master; store_cmd is the argv
+-- prefix that runs store.py there (append the operation).
+local store_cmd = rex.args.store_cmd
+local function store_run(op, stdin)
+  if not store_cmd then
+    return rex.exec({ "python3", store, path, op }, { stdin = stdin or "", timeout = 5 })
+  end
+  local argv = {}
+  for i, word in ipairs(store_cmd) do argv[i] = word end
+  argv[#argv + 1] = op
+  return rex.exec(argv, { stdin = stdin or "", timeout = 10 })
+end
+
 local function read_notes()
+  if store_cmd then
+    local result, err = store_run("list")
+    if result and result.ok then return result.stdout end
+    return nil, err or (result and result.stderr ~= "" and result.stderr) or "Cannot reach the Notes host"
+  end
   local file, err, code = io.open(path, "r")
   if not file then
     -- Rex's Lua runtime can report the generic IO error number for missing files.
@@ -212,7 +230,7 @@ end
 function list:on_open(item)
   local command = ui.relaunch{
     source_block = rex.args.source_block or rex.block_id,
-    path = path, store = store, icons = icons, note_id = item.id,
+    path = path, store = store, store_cmd = store_cmd, store_host = rex.args.store_host, icons = icons, note_id = item.id,
   }
   local result, err = rex.session.new_split{
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
@@ -289,7 +307,7 @@ function app:on_tick(now)
 end
 
 -- Re-read the store about once a second while active, less often when idle or hidden.
-app.auto_refresh = { every = 1, run = function(self)
+app.auto_refresh = { every = store_cmd and 3 or 1, run = function(self)
   local old, err = raw, read_error
   self:on_refresh()
   return raw ~= old or read_error ~= err
@@ -312,7 +330,7 @@ local function save()
     message = err
     return false
   end
-  local result, failure = rex.exec({ "python3", store, path, "edit" }, { stdin = payload, timeout = 5 })
+  local result, failure = store_run("edit", payload)
   if not result or not result.ok then
     message = failure or (result.stderr or "Cannot save note"):gsub("%s+$", "")
     return false
@@ -345,7 +363,7 @@ function app:on_key(action)
   elseif draft and action == "tab" then
     editor:handle("tab")
   elseif not draft and item and action == "delete" then
-    local result, err = rex.exec({ "python3", store, path, "delete" }, { stdin = item.id, timeout = 5 })
+    local result, err = store_run("delete", item.id)
     if result and result.ok then
       app:refresh("change")
       local title = item.text:match("^[^\r\n]*")

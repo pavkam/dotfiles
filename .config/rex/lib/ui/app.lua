@@ -607,6 +607,8 @@ end
 -- Only an entity hit calls the returned function, after selecting its row.
 -- The app owns the pair so another widget or an intervening action cancels it.
 -- Standalone widgets use the same dispatcher with themselves as the owner.
+-- Two clicks on one row within this much CPU time count as a double click.
+ui.double_click_seconds = ui.double_click_seconds or 0.4
 function ui.item_click(owner, key)
   if not key or key == "idle" or key == "release" then return end
   local previous = owner.last_click
@@ -614,7 +616,8 @@ function ui.item_click(owner, key)
   if key ~= "click" then return end
   local now = os.clock()
   return function(view, id)
-    local double = previous and previous.view == view and previous.id == id and now - previous.time <= 0.4
+    local double = previous and previous.view == view and previous.id == id
+      and now - previous.time <= ui.double_click_seconds
     -- Single-click views have already opened the item on the first press.
     if (double and not view.open_on_click) or (not double and view.open_on_click) then
       owner:handle(owner.binding and owner:binding("\r") or "open")
@@ -859,8 +862,9 @@ function app:run(status, current)
     while not current().closed do
       local page = visible_page()
       local clock, now = os.clock(), os.time()
-      -- The size call is cheap; poll it often so a resize re-layouts promptly.
-      if not sized or clock - sized >= ui.size_interval then
+      -- The size call is cheap. Idle passes come every ui.idle_tenths, so check on each one;
+      -- in frame mode check every ui.size_interval of CPU time.
+      if not sized or not deadline or clock - sized >= ui.size_interval then
         sized = clock
         local size = rex.block.call("com.superlogical.terminal", "size")
         if size and size.columns > 0 and size.rows > 0 and (size.columns ~= w or size.rows ~= h) then
@@ -931,7 +935,7 @@ end
 
 -- Idle passes wake every ui.idle_tenths of a second when no input arrives: ticks,
 -- auto-refresh, notices and resizes are checked then. Keys still arrive at once.
-ui.idle_tenths = ui.idle_tenths or 1
+ui.idle_tenths = ui.idle_tenths or 3
 
 -- Show action feedback in the footer: see ui.notify in notify.lua.
 function app:notify(text, options) return ui.notify(self, text, options) end

@@ -70,9 +70,26 @@ def update(path, operation, value):
         return note_id
 
 
+def default_path():
+    """The Notes file on this machine, so a remote host resolves its own home."""
+    data = os.getenv("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return Path(data) / "rex" / "notes.json"
+
+
+def read(path):
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "[]"
+
+
 if __name__ == "__main__":
     try:
         path, operation = sys.argv[1:]
-        print(update(Path(path), operation, sys.stdin.buffer.read().decode("utf-8")))
+        path = default_path() if path == "default" else Path(path)
+        if operation == "list":
+            sys.stdout.write(read(path))
+        else:
+            print(update(path, operation, sys.stdin.buffer.read().decode("utf-8")))
     except (OSError, ValueError) as error:
         sys.exit(f"Cannot update Notes: {error}")
