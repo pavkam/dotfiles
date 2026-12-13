@@ -35,7 +35,7 @@ def mark_watches(t, rows):
 
 def set_watch(t, item, enabled, since=None):
     if enabled:
-        latest = t.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+        latest = t.db.execute("SELECT revision FROM board_revision").fetchone()[0]
         start = latest if since is None else since
         if type(start) is not int or not 0 <= start <= latest:
             fail("since must be a committed event cursor from zero through the current revision")
@@ -155,7 +155,7 @@ def wait_for_revision(t, args, include_watches):
     while True:
         version = t.db.execute("PRAGMA data_version").fetchone()[0]
         if last_version != version:
-            revision = t.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+            revision = t.db.execute("SELECT revision FROM board_revision").fetchone()[0]
             if revision != since or (include_watches and watch_state(t)[1] != args.get("since_watch", 0)):
                 return
             last_version = version

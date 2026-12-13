@@ -5,7 +5,7 @@ description: Plan multi-step builds in Rex as projects, lanes and tasks. Use whe
 
 # Agent Tasks in Rex
 
-Use the `task_tracker` action from the working agent's verified Rex block.
+Use the `task_tracker` action from the working agent's verified Rex block in the project’s Git checkout. All of its linked worktrees use the main checkout’s `.tasks/` board. Pass `repository=/path/to/checkout` when targeting a different checkout. Item IDs are local to that board.
 Pass `-b "$REX_BLOCK"` explicitly. With a detached tool runner, use the full
 block ID verified against the conversation. Rex otherwise targets the focused
 pane, which may belong to someone else.

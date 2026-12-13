@@ -22,7 +22,8 @@ class DeliveryTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        env = patch.dict(os.environ, XDG_STATE_HOME=root.name)
+        subprocess.run(["git", "init", "-q", root.name], check=True)
+        env = patch.dict(os.environ, REX_TASK_REPOSITORY=root.name, XDG_STATE_HOME=root.name)
         env.start()
         self.addCleanup(env.stop)
         self.db = connect()
@@ -36,6 +37,19 @@ class DeliveryTests(unittest.TestCase):
 
     def schedule(self, **args):
         return self.lead.run(dict(op="remind", project=self.project, description="Post the delivery link", **args))
+
+    def test_timer_uses_the_scheduled_repository(self):
+        self.schedule(delay=180)
+        database = self.db.execute("PRAGMA database_list").fetchone()[2]
+        with patch("reminders.subprocess.Popen") as start:
+            reminders.ensure_clock(self.db)
+        self.assertEqual(start.call_args.args[0][-1], database)
+        with tempfile.TemporaryDirectory() as elsewhere:
+            result = subprocess.run([sys.executable, reminders.__file__, "--tick", database],
+                                    cwd=elsewhere, env=dict(os.environ, REX_TASK_REPOSITORY=elsewhere),
+                                    capture_output=True, text=True, check=True)
+            self.assertGreater(json.loads(result.stdout)["delay"], 0)
+            self.assertFalse((Path(elsewhere) / ".tasks").exists())
 
     def test_deadline_inbox_ack_and_queue_receipt(self):
         reminder = self.schedule(delay=0)

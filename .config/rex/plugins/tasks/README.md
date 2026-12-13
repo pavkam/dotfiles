@@ -1,7 +1,7 @@
 # Agent Tasks
 
 Press **Ctrl+Space**, then **T**, or choose **Toggle Agent Tasks** from the Rex
-palette. **Projects** lists active projects first, with a description and lane progress for each.
+palette. **Projects** lists the current Git repository’s active projects first, with a description and lane progress for each.
 Newer projects appear first within active and finished work.
 Type to filter, then press **Enter** or double-click a project to work in it.
 The same pane switches to **Progress**. Its divider names the project, and
@@ -258,7 +258,7 @@ location. Review the actual output before marking the task done.
 
 ## Work across Rex servers
 
-Start on the coordinating machine. Pick the remote labels from `rex hosts list`.
+Start in the project checkout on the coordinating machine. Pick the remote labels from `rex hosts list`.
 The calling machine is already included. For example, with two saved SSH hosts
 named Builder and Reviewer, run
 
@@ -277,7 +277,7 @@ open board visible. Use a distinct title for a new project.
 
 Rex Tasks must be installed on each server. The caller needs noninteractive SSH
 access to the selected hosts, and all participants must be able to reach one
-of those hosts over SSH with verified host keys. The command checks the Rex
+of those hosts over SSH with verified host keys. The authority needs the project checkout at the same home-relative path, or pass `repository` with the checkout path on the authority. The command checks the Rex
 server identities and tries eligible hosts in alphabetical order. An existing
 project stays on its original host. If no common route works, setup stops
 before creating a project. It never falls back to a private local project.
@@ -297,7 +297,8 @@ a worker reachable as `build-worker` can use the `shared` board on `plan-host`.
 ```json
 {
   "origin": "build-worker",
-  "boards": { "shared": "plan-host" }
+  "boards": { "shared": "plan-host" },
+  "repositories": { "shared": "~/src/game" }
 }
 ```
 
@@ -305,7 +306,7 @@ Use distinct origin aliases that peers can resolve in their SSH config. Verify
 the authority's host key and set up noninteractive SSH access. To use a dedicated
 SSH config, set the optional top-level `ssh_config` to its absolute or `~/` path.
 The SSH account on the authority needs Python 3.9+, the installed plugin, and
-the same Rex state directory as the account running the project's local board.
+access to the same Git checkout as the account running the project’s local board. The optional `repositories` entry resolves on the SSH host. Without it, Tasks uses the calling checkout’s home-relative path.
 All participants with SSH access to that account can edit its boards.
 On the authority use the usual local tracker. On a worker, select the board
 on each call, including when opening a viewer.
@@ -374,7 +375,17 @@ prerequisites are satisfied. Adding or reopening work updates the totals.
 Claims, state transitions, comments, edits and deletion retain the timestamp,
 actor, pane name, Rex block ID and field changes in the same transaction.
 
-Python 3.9+ stores the board on the Rex host at
-`${XDG_STATE_HOME:-~/.local/state}/rex/tasks.sqlite3`. The database stays
-local to that host across Rex restarts. Use the recorded block ID with
-`rex block inspect <block-id> --json` to locate a contributor's live pane.
+## Repository storage and upgrades
+
+Tasks stores projects, items, history, attachments, watches and reminders together at `.tasks/tasks.sqlite3` in the main Git checkout. A subdirectory or linked worktree opens the same board. Other repositories have independent project lists and IDs. The database directory creates its own `.gitignore` on first use. The Lua viewer keeps the repository it opened when navigating to details or searching. From outside the checkout, pass `repository=/path/to/repo` to `open_tasks` or `task_tracker`.
+
+Before upgrading an existing host board, finish pending writes and close older Tasks clients or reload Rex. List the projects, including archived ones, and assign each project ID to its checkout in a single migration. Projects with dependencies on each other belong in the same repository. The migration copies into empty repository boards, checks the records and foreign keys, and retires the old database in the same SQLite transaction.
+
+```sh
+tasks_plugin="${XDG_CONFIG_HOME:-$HOME/.config}/rex/plugins/tasks"
+python3 "$tasks_plugin/migrate.py" --list
+python3 "$tasks_plugin/migrate.py" --to ~/src/game 3 8 --to ~/src/tools 1
+rex config reload
+```
+
+The example IDs are placeholders. The migration defaults to `${XDG_STATE_HOME:-~/.local/state}/rex/tasks.sqlite3`. Pass `--source` to migrate a different file. The retired file is an empty marker for older plugin versions. Host-level Codex contacts and SSH route settings remain available to all repositories.

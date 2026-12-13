@@ -16,14 +16,15 @@ class SharedProjectTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.env = dict(os.environ, PATH=tmp.name + os.pathsep + os.environ["PATH"], ROOT=tmp.name,
-                        PYTHONDONTWRITEBYTECODE="1", MACHINE="desk", HOME=str(self.root / "desk"),
+                        REX_TASK_REPOSITORY=str(self.root / "desk/game"), PYTHONDONTWRITEBYTECODE="1", MACHINE="desk", HOME=str(self.root / "desk"),
                         XDG_STATE_HOME=str(self.root / "desk/state"), XDG_CONFIG_HOME=str(self.root / "desk/config"))
         self.args = dict(hosts="Builder,Review", instance="desk", title="Review 'quotes' and $HOME",
                          inventory=[{"label": name.title(), "endpoints": ["ssh://" + name]}
                                     for name in ("builder", "review")])
         for host in ("desk", "builder", "review"):
+            subprocess.run(["git", "init", "-q", str(self.root / host / "game")], check=True)
             directory = self.root / host / "config/rex/plugins"
             directory.mkdir(parents=True)
             (directory / "tasks").symlink_to(PLUGIN)
@@ -61,7 +62,7 @@ exec /bin/sh -c "$2"
     def api(self, who, op, **kw):
         host = who["host"] if who["host"] != "local" else "desk"
         home = self.root / host.lower()
-        env = dict(self.env, MACHINE=home.name, HOME=str(home), XDG_STATE_HOME=str(home / "state"),
+        env = dict(self.env, MACHINE=home.name, HOME=str(home), REX_TASK_REPOSITORY=str(home / "game"), XDG_STATE_HOME=str(home / "state"),
                    XDG_CONFIG_HOME=str(home / "config"))
         run = subprocess.run([sys.executable, str(PLUGIN / "store.py"), BLOCK if host == "desk" else OTHER, host],
                              input=json.dumps(dict(board=who["board"], op=op, **kw)), text=True,
@@ -75,9 +76,9 @@ exec /bin/sh -c "$2"
         desk, builder, review = p["participants"]
         self.assertTrue(p["created"])
         self.assertEqual(p["authority"], "Builder")
-        self.assertEqual([x["board"] for x in p["participants"]], ["builder", "local", "builder"])
+        self.assertEqual([x["board"] for x in p["participants"]], [p["board"], "local", p["board"]])
         self.assertIn("board=local", builder["handoff"])
-        self.assertIn("board=builder", review["handoff"])
+        self.assertIn("board=" + p["board"], review["handoff"])
         self.assertIn(f"project={p['id']} lane={review['lane']}", review["handoff"])
         self.assertEqual(self.api(review, "brief", project=p["id"])["count"], 3)
         self.api(review, "watch", id=p["id"])
@@ -102,13 +103,22 @@ exec /bin/sh -c "$2"
         (self.root / "review-no-builder").touch()
         p = self.project()
         self.assertEqual(p["authority"], "Review")
-        self.assertEqual(json.loads(path.read_text()), dict(boards={"other": "example", "review": "review"},
-                                                           origin="desktop", extra=True))
+        self.assertEqual(json.loads(path.read_text()), dict(boards={"other": "example", p["board"]: "review"},
+                            repositories={p["board"]: str(self.root / "review/game")}, origin="desktop", extra=True))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         (self.root / "review-no-builder").unlink()
         (self.root / "builder-no-review").touch()
         self.project(error="No shared board")
         self.assertEqual(self.api({"host": "Builder", "board": "local"}, "list", kind="project")["count"], 0)
+
+    def test_two_checkouts_on_one_authority(self):
+        first = self.project(hosts="Builder")
+        subprocess.run(["git", "init", "-q", str(self.root / "builder/another")], check=True)
+        other = self.project(hosts="Builder", repository="~/another", title="Second project")
+        self.assertNotEqual(first["board"], other["board"])
+        for project in (first, other):
+            rows = self.api(project["participants"][0], "list", kind="project")["items"]
+            self.assertEqual([item["title"] for item in rows], [project["title"]])
 
     def test_failure_before_create(self):
         self.project(hosts="Missing", error="rex hosts list")

@@ -10,6 +10,7 @@ import tempfile
 from contextlib import closing
 
 import coordination
+import repository as repos
 from store import Tracker, clean, connect
 from task_values import fail
 from transport import BLOCK, alias
@@ -57,10 +58,10 @@ def ssh(dest, command, data=None, config=None, timeout=15):
         fail(f"Expected a Tasks response from {dest}. Check the noninteractive SSH environment")
 
 
-def connect_board(board, dest, instance, save, origin=None):
+def connect_board(board, dest, instance, save, origin=None, repository=None, fallback_board=None):
     """Test the worker's actual route. Never repoint a board or replace private settings."""
     config = settings(origin)
-    target = config["boards"].get(board, dest)
+    target = config["boards"].get(board, config["boards"].get(fallback_board, dest))
     if not save:
         identity = ssh(target, 'PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" rex whoami --json',
                        config=config)
@@ -77,10 +78,14 @@ def connect_board(board, dest, instance, save, origin=None):
         if board in config["boards"]:
             if config["boards"][board] != dest:
                 fail(f"Board {board} changed during setup")
-        else:
+        bindings = config.setdefault("repositories", {})
+        if board in bindings and bindings[board] != repository:
+            fail(f"Board {board} already targets another repository")
+        if config["boards"].get(board) != dest or bindings.get(board) != repository:
             if path.is_symlink():
                 fail("Cannot automatically edit a symlinked task-boards.json")
             config["boards"][board] = dest
+            bindings[board] = repository
             with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
                 try:
                     json.dump(config, tmp, indent=2)
@@ -97,17 +102,25 @@ def find_project(db, title):
         "SELECT id FROM items WHERE kind='project' AND deleted=0 AND title=? LIMIT 2", (title,))]
 
 
-def inspect_host(title):
+def inspect_host(title, repository):
     if not any(action["name"] == "task_tracker" for action in rex_json("actions")["actions"]):
         fail("Install Rex Tasks and reload Rex config on this host")
-    with closing(connect()) as db:
-        return {"instance": rex_json("whoami")["instance_id"], "projects": find_project(db, title)}
+    result = {"instance": rex_json("whoami")["instance_id"], "projects": [], "repository": None}
+    try:
+        path = repos.database(repository)
+    except ValueError:
+        return result
+    result["repository"] = str(path.parent.parent)
+    if path.exists():
+        with closing(connect(path)) as db:
+            result["projects"] = find_project(db, title)
+    return result
 
 
-def start_project(title, description, hosts, block, origin, agent, pane_name=""):
+def start_project(title, description, hosts, block, origin, agent, repository, pane_name=""):
     if not BLOCK.fullmatch(block):
         fail("Expected the coordinator's full Rex block ID")
-    with closing(connect()) as db, db:
+    with closing(connect(repos.database(repository))) as db, db:
         db.execute("BEGIN IMMEDIATE")
         tracker = Tracker(db, f"{block}@{alias(origin)}", clean(agent, "agent"))
         # The setup helper also runs against older installed stores on remote hosts.

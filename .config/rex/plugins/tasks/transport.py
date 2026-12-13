@@ -3,6 +3,8 @@ import json
 import os
 import re
 import subprocess
+
+import repository
 from pathlib import Path
 
 from task_values import fail
@@ -36,7 +38,10 @@ def route(board):
         if not isinstance(ssh_config, str) or not Path(ssh_config).expanduser().is_absolute():
             fail("ssh_config must be an absolute path or start with ~/")
         ssh_config = str(Path(ssh_config).expanduser())
-    return alias(settings["boards"][board]), alias(settings.get("origin")), ssh_config
+    repositories = settings.get("repositories", {})
+    if not isinstance(repositories, dict):
+        fail("Expected repositories to map board aliases to authority checkouts")
+    return alias(settings["boards"][board]), alias(settings.get("origin")), ssh_config, repositories.get(board)
 
 
 def qualify_contacts(value, host):
@@ -58,7 +63,10 @@ def qualify_contacts(value, host):
 
 
 def forward(board, block, agent, request, *, viewer=False, pane_name=""):
-    host, origin, ssh_config = route(board)
+    host, origin, ssh_config, target = route(board)
+    request = request.copy()
+    directory = request.pop("directory", None)
+    request["repository"] = request.get("repository") or target or repository.portable(directory)
     if not BLOCK.fullmatch(block):
         fail("Remote requests need the calling pane's full Rex block ID")
     envelope = {"protocol": PROTOCOL, "origin": origin, "block": block, "agent": agent, "request": request}
@@ -104,4 +112,6 @@ def receive(envelope):
     request = envelope.get("request")
     if not isinstance(request, dict) or "board" in request:
         fail("A peer request must target this authority directly")
+    if not request.get("repository"):
+        fail("Set the authority repository on the calling host or upgrade its Tasks plugin")
     return f"{block}@{origin}", envelope.get("agent"), request, envelope.get("pane_name", "")

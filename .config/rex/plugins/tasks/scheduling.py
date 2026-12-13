@@ -76,7 +76,7 @@ def ready_rows(tracker, args, limit):
 def ready_page(tracker, args):
     """The board can omit the project to see all ready work on this Rex host."""
     limit = page_size(args)
-    revision = tracker.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+    revision = tracker.db.execute("SELECT revision FROM board_revision").fetchone()[0]
     if "revision" in args and (type(args["revision"]) is not int or args["revision"] != revision):
         fail("Queue revision changed. Restart at the first page")
     rows = ready_rows(tracker, args, limit + 1)

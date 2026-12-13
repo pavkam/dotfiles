@@ -18,7 +18,8 @@ class TrackerTests(unittest.TestCase):
     def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        env = patch.dict(os.environ, XDG_STATE_HOME=home.name)
+        subprocess.run(["git", "init", "-q", home.name], check=True)
+        env = patch.dict(os.environ, REX_TASK_REPOSITORY=home.name, XDG_STATE_HOME=home.name)
         env.start()
         self.addCleanup(env.stop)
         self.db = connect()

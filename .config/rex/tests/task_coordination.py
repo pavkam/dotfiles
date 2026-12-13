@@ -4,6 +4,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import subprocess
 import unittest
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +20,8 @@ class CoordinationTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = patch.dict(os.environ, XDG_STATE_HOME=tmp.name)
+        subprocess.run(["git", "init", "-q", tmp.name], check=True)
+        env = patch.dict(os.environ, REX_TASK_REPOSITORY=tmp.name, XDG_STATE_HOME=tmp.name)
         env.start()
         self.addCleanup(env.stop)
         self.db = connect()
@@ -174,8 +176,9 @@ class CoordinationTests(unittest.TestCase):
 
 class UpgradeTests(unittest.TestCase):
     def test_failed_migration_rolls_back_schema_and_version(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, XDG_STATE_HOME=root):
-            directory = Path(root) / "rex"
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, REX_TASK_REPOSITORY=root):
+            subprocess.run(["git", "init", "-q", root], check=True)
+            directory = Path(root) / ".tasks"
             directory.mkdir()
             with closing(sqlite3.connect(directory / "tasks.sqlite3")) as db:
                 db.executescript((PLUGIN / "schema.sql").read_text())
@@ -189,8 +192,9 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT local_data FROM artifacts").fetchone()[0], "keep")
 
     def test_v1_readers_upgrade_atomically_and_keep_history(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, XDG_STATE_HOME=root):
-            directory = Path(root) / "rex"
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, REX_TASK_REPOSITORY=root):
+            subprocess.run(["git", "init", "-q", root], check=True)
+            directory = Path(root) / ".tasks"
             directory.mkdir()
             db = sqlite3.connect(directory / "tasks.sqlite3")
             db.executescript((PLUGIN / "schema.sql").read_text())
@@ -213,7 +217,7 @@ class UpgradeTests(unittest.TestCase):
                     con.close()
 
             with ThreadPoolExecutor(max_workers=5) as pool:
-                self.assertEqual(set(pool.map(reader, range(10))), {7})
+                self.assertEqual(set(pool.map(reader, range(10))), {8})
 
 
 if __name__ == "__main__":

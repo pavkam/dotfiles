@@ -87,3 +87,8 @@
 /.zshrc.local
 # Editor state with machine-specific paths; keep it local.
 /.config/Cursor/
+/.tasks/
+!/.config/rex/plugins/tasks/repository.py
+!/.config/rex/plugins/tasks/repository.sql
+!/.config/rex/plugins/tasks/migrate.py
+!/.config/rex/tests/task_repository.py

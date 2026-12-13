@@ -223,7 +223,7 @@ In Notes, Ports and the browser address field, drag or use **Shift+arrows** to s
 
 ## Agent Tasks
 
-Press **Ctrl+Space** then **T** to browse projects. Select one and press **Enter** to follow its lanes, tasks and activity in the same pane. **Esc** returns to the project list. Two work panes can follow different projects on the same board.
+Press **Ctrl+Space** then **T** in a Git checkout to browse that repository’s projects. Linked worktrees share the main checkout’s ignored `.tasks/tasks.sqlite3`. Select one and press **Enter** to follow its lanes, tasks and activity in the same pane. **Esc** returns to the project list. Two work panes can follow different projects on the same board.
 
 Agents on different machines can share a board too. Name the [Rex hosts and the work](.config/rex/plugins/tasks/README.md#work-across-rex-servers), and your agent uses `task_project` to connect them, set up the project and return a lane and handoff for each remote agent. Registered Codex agents can also message each other directly, without disturbing whatever you're typing in that pane.
 

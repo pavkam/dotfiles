@@ -5,12 +5,14 @@ import re
 import sqlite3
 import sys
 from collections import deque
+from contextlib import closing
 from graphlib import CycleError, TopologicalSorter
 from itertools import islice
 from pathlib import Path
 
 import coordination
 import reminders
+import repository
 import scheduling
 import timeline
 import transport
@@ -41,37 +43,48 @@ OPTIONS = {
 }
 
 
-def connect():
+MIGRATIONS = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql", "pane_names.sql",
+              "reminders.sql", "project_inbox.sql", "repository.sql")
+
+
+def upgrade(db, migrations=MIGRATIONS):
+    # The caller holds the write transaction, including when a migration moves data.
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > len(migrations):
+        fail("Upgrade the Tasks plugin to read this database version")
+    for i, filename in enumerate(migrations[version:], version + 1):
+        statement = ""
+        for line in Path(__file__).with_name(filename).read_text().splitlines(True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                db.execute(statement)
+                statement = ""
+        if statement.strip():
+            fail(f"Incomplete SQL migration: {filename}")
+        db.execute(f"PRAGMA user_version={i}")
+
+
+def connect(path=None, *, migrating=False):
     os.umask(0o077)
-    home = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
-    directory = home / "rex"
-    directory.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(directory / "tasks.sqlite3", timeout=5, isolation_level=None)
+    path = path if path is not None else repository.database()
+    repository.prepare(path)
+    db = sqlite3.connect(path, timeout=5, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
-    migrations = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql", "pane_names.sql", "reminders.sql",
-                  "project_inbox.sql")
-    if db.execute("PRAGMA user_version").fetchone()[0] != len(migrations):
-        try:
+    try:
+        if db.execute("PRAGMA user_version").fetchone()[0] != len(MIGRATIONS):
             with db:
-                # Other agents may open or migrate this host's database concurrently.
                 db.execute("BEGIN IMMEDIATE")
-                version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version > len(migrations):
-                    fail("Upgrade the Tasks plugin to read this database version")
-                for i, filename in enumerate(migrations[version:], version + 1):
-                    statement = ""
-                    for line in Path(__file__).with_name(filename).read_text().splitlines(True):
-                        statement += line
-                        if sqlite3.complete_statement(statement):
-                            db.execute(statement)
-                            statement = ""
-                    if statement.strip():
-                        fail(f"Incomplete SQL migration: {filename}")
-                    db.execute(f"PRAGMA user_version={i}")
-        except Exception:
-            db.close()
-            raise
+                upgrade(db)
+        legacy = repository.legacy()
+        if not migrating and path != legacy and legacy.is_file() and not db.execute("SELECT 1 FROM items LIMIT 1").fetchone():
+            with closing(sqlite3.connect(legacy.as_uri() + "?mode=ro", uri=True)) as previous:
+                has_items = previous.execute("SELECT 1 FROM sqlite_master WHERE name='items'").fetchone()
+                if has_items and previous.execute("SELECT 1 FROM items LIMIT 1").fetchone():
+                    fail("Found an existing host board. Run the Tasks plugin’s migrate.py --list and assign its projects to repositories")
+    except Exception:
+        db.close()
+        raise
     return db
 
 
@@ -114,8 +127,8 @@ class Tracker:
 
     def log(self, row, action, changes):
         result = self.db.execute("""
-            INSERT INTO events(item, project, lane, parent, kind, action, block_id, agent, pane_name, changes)
-            VALUES(?,?,?,?,?,?,?,?,?,?)""", (row["id"], row["project"], row["lane"], row["parent"],
+            INSERT INTO events(id,item, project, lane, parent, kind, action, block_id, agent, pane_name, changes)
+            VALUES((SELECT revision+1 FROM board_revision),?,?,?,?,?,?,?,?,?,?)""", (row["id"], row["project"], row["lane"], row["parent"],
             row["kind"], action, self.block, self.agent, self.pane_name, json.dumps(changes, ensure_ascii=False)))
         self.db.execute("UPDATE items SET version=?, block_id=?, agent=?, pane_name=? WHERE id=?",
                         (result.lastrowid, self.block, self.agent, self.pane_name, row["id"]))
@@ -217,7 +230,10 @@ class Tracker:
             data.update(owner_block=self.block, owner_agent=self.agent, owner_pane_name=self.pane_name)
         keys = ", ".join(data)
         marks = ", ".join("?" for _ in data)
-        item_id = self.db.execute(f"INSERT INTO items({keys}) VALUES({marks})", list(data.values())).lastrowid
+        item_id = self.db.execute(f"""
+            INSERT INTO items(id,{keys})
+            SELECT max(item_floor,(SELECT coalesce(max(id),0) FROM items))+1,{marks}
+            FROM legacy_cursors""", list(data.values())).lastrowid
         if kind in {"project", "lane"}:
             self.db.execute(f"UPDATE items SET {kind}=? WHERE id=?", (item_id, item_id))
         row = self.item(item_id)
@@ -517,11 +533,11 @@ class Tracker:
                 fail("No matching history entry")
             event = event_record(row)
             if args.get("live"):
-                event["revision"] = self.db.execute("SELECT max(id) FROM events").fetchone()[0]
+                event["revision"] = self.db.execute("SELECT revision FROM board_revision").fetchone()[0]
             return event
         if op == "dependencies":
             return self.dependencies(args)
-        revision = self.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+        revision = self.db.execute("SELECT revision FROM board_revision").fetchone()[0]
         revisions = {"revision": revision}
         since = args.get("since")
         if since is not None and (type(since) is not int or since < 0):
@@ -628,7 +644,11 @@ class Tracker:
 
 
 def local_request(block, agent, request, pane_name=""):
-    db = connect()
+    if not isinstance(request, dict):
+        fail("Expected a JSON object")
+    directory = request.pop("directory", None)
+    directory = request.pop("repository", None) or directory
+    db = connect(repository.database(directory))
     try:
         tracker = Tracker(db, block, agent, pane_name)
         op = request.get("op") if isinstance(request, dict) else None
@@ -656,6 +676,9 @@ if __name__ == "__main__":
             block, agent = (sys.argv[1:] + ["", ""])[:2]
             viewer = sys.argv[3:] == ["--viewer"]
             if board == "local":
+                # Viewers opened before repository routing still send their original source block.
+                if not request.get("repository") and not request.get("directory") and agent.endswith(" (board)") and transport.BLOCK.fullmatch(block):
+                    request["directory"] = repository.pane_directory(block)
                 result = local_request(block, agent, request, pane_name)
                 if viewer:
                     import socket

@@ -161,18 +161,18 @@ def ensure_clock(db, schedule_changed=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        subprocess.Popen([sys.executable, __file__, "--clock", str(lock.fileno())],
+        subprocess.Popen([sys.executable, __file__, "--clock", str(lock.fileno()), str(database)],
                          pass_fds=(lock.fileno(),), start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def clock(db, fd):
-    state = str(Path(db.execute("PRAGMA database_list").fetchone()[2]).parents[1])
+    database = Path(db.execute("PRAGMA database_list").fetchone()[2])
     while True:
         try:
             subprocess.run([rex_binary(), "do", str(ROOT / "reminder_timer.lua"), "--fail-fast", "--args",
-                            json.dumps({"python": sys.executable, "script": __file__, "state": state,
-                                        "signal": str(Path(state) / "rex/tasks.clock")})],
+                            json.dumps({"python": sys.executable, "script": __file__, "database": str(database),
+                                        "signal": str(database.with_suffix(".clock"))})],
                            check=True)
         except (OSError, subprocess.CalledProcessError):
             # Headless or restarting Rex: publish to Inbox even while direct delivery is unavailable.
@@ -193,9 +193,8 @@ def clock(db, fd):
 if __name__ == "__main__":
     from store import connect
     if sys.argv[1] == "--tick":
-        os.environ["XDG_STATE_HOME"] = sys.argv[2]
-        with closing(connect()) as database:
+        with closing(connect(Path(sys.argv[2]))) as database:
             print(json.dumps({"delay": tick(database)}))
     elif sys.argv[1] == "--clock":
-        with closing(connect()) as database:
+        with closing(connect(Path(sys.argv[3]))) as database:
             clock(database, int(sys.argv[2]))

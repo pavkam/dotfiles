@@ -1010,6 +1010,7 @@ do
   local actions, sent, argv, title = {}, nil, nil, "Review queue"
   local host = { action = function(a) actions[a.name] = a.run end, bind = function() end,
     block = { call = function(_, method, args)
+      if method == "list_dir" then return { status = "ok", path = "/checkout" } end
       check(method == "title" and args.block_id == source.block_id)
       return { title = title }
     end },
@@ -1026,6 +1027,7 @@ do
   local function claim()
     actions.task_tracker({}, { op = "claim", project = 1, agent = "Reviewer" })
     check(argv[3] == source.block_id and argv[4] == "Reviewer")
+    check(sent.directory == "/checkout")
     return sent.pane_name
   end
   check(claim() == "Review queue")

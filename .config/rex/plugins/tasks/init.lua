@@ -5,6 +5,12 @@ function tasks.setup(opts)
   local panes = {}
   local store = opts.root .. "/store.py"
 
+  local function directory(source)
+    local listing, err = rex.block.call(sidebar.terminal, "list_dir", { block_id = source.block_id, limit = 1 })
+    if not listing or listing.status ~= "ok" then error(err or "Cannot locate the calling pane’s directory", 0) end
+    return listing.path
+  end
+
   -- Rex accepts up to 32 bytes per component of a program status ID.
   local function board_status(board)
     if #board <= 32 then return "tasks-view/" .. board .. "/" end
@@ -21,7 +27,7 @@ function tasks.setup(opts)
     local project = args and args.project
     if project and project < 1 then error("Choose a positive project ID", 0) end
     local base = board_status(board)
-    if not project and not keep_open then
+    if not project and not keep_open and not (args and args.repository) then
       local reports = rex.block.call(sidebar.terminal, "program_status", { block_id = source.block_id })
       for _, record in ipairs(reports and reports.records or {}) do
         local id = record.id or ""
@@ -36,8 +42,13 @@ function tasks.setup(opts)
         end
       end
     end
+    local cwd = directory(source)
+    local resolved, problem = rex.exec({ "python3", opts.root .. "/repository.py", board, cwd,
+      args and args.repository or "" })
+    if not resolved or not resolved.ok then error(problem or (resolved and resolved.stderr) or "Cannot locate task repository", 0) end
+    local target = assert(rex.json.decode(resolved.stdout))
     local opener = source.block_id:gsub("^block:", ""):gsub("%-", "")
-    local status_id = base .. opener .. (project and "/" .. project or "")
+    local status_id = base .. opener .. "/" .. target.key .. (project and "/" .. project or "")
     local pane = panes[status_id]
     if not pane then
       pane = sidebar.new{
@@ -54,15 +65,15 @@ function tasks.setup(opts)
     end
     return pane.open(ctx, source, { store = store, board = board, project = project, project_title = args and args.title,
       status_id = status_id, source_block = source.block_id,
-      source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
-      { focus = not keep_open })
+      repository = target.repository, source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
+      { focus = not keep_open, cwd = board == "local" and target.repository or cwd })
   end
 
   rex.action{
     name = "open_tasks", title = "Toggle Agent Tasks",
     description = "Browse agent projects, lanes and tasks",
     keywords = "work tasks agents tracker project board",
-    args = { board = "string?", project = "integer?" },
+    args = { board = "string?", project = "integer?", repository = "string?" },
     run = function(ctx, args)
       return show_board(ctx, args)
     end,
@@ -72,9 +83,10 @@ function tasks.setup(opts)
   rex.action{
     name = "task_project", title = "Start a shared Tasks project",
     description = "Connect Rex hosts, create or resume one project and open the board",
-    args = { hosts = "string", title = "string", description = "string?", agent = "string?", open = "boolean?" },
+    args = { repository = "string?", hosts = "string", title = "string", description = "string?", agent = "string?", open = "boolean?" },
     run = function(ctx, args)
       local source = sidebar.source(ctx, "Target the coordinating agent's pane")
+      args.directory = directory(source)
       args.pane_name = opts.ui.pane_name(rex, source)
       -- The GUI server can have a different PATH from a terminal.
       local inventory, problem = rex.call("hosts.list", {})
@@ -123,7 +135,7 @@ function tasks.setup(opts)
     name = "task_tracker", title = "Agent Tasks API",
     description = "Read or update the tracker from an agent's Rex block",
     args = {
-      op = "string", board = "string?", kind = "string?", id = "integer?", parent = "integer?",
+      op = "string", repository = "string?", board = "string?", kind = "string?", id = "integer?", parent = "integer?",
       title = "string?", description = "string?", status = "string?", color = "string?", icon = "string?",
       requires = "integer?", superseded_by = "integer?", project = "integer?", lane = "integer?",
       limit = "integer?", cursor = "integer?", version = "integer?", agent = "string?",
@@ -136,6 +148,7 @@ function tasks.setup(opts)
       local source = sidebar.source(ctx, "Target the calling agent's Rex block")
       local actor = args.agent or source.label or "agent"
       args.agent = nil
+      args.directory = directory(source)
       args.pane_name = opts.ui.pane_name(rex, source)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0
       local timeout = 8 + math.max(0, math.min(wait, 60))

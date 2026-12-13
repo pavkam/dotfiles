@@ -902,6 +902,7 @@ local tabs = ui.tabs{ items = {}, divider_segments = board_location, icons = rex
 local heading = ui.status{}
 
 local function command(request, viewer, source_label)
+  request.directory, request.repository = rex.args.directory, rex.args.repository
   request.board = board
   local argv = { "python3", store, rex.args.source_block or rex.block_id,
     (source_label or rex.args.source_label or "Agent Tasks") .. " (board)" }
@@ -1366,6 +1367,7 @@ end
 
 local function open_pane(label, options)
   options.store = store
+  options.directory, options.repository = rex.args.directory, rex.args.repository
   options.board = rex.args.board
   options.icons = rex.args.icons
   options.source_block = rex.args.source_block or rex.block_id

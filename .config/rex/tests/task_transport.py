@@ -22,12 +22,14 @@ class TransportTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        checkout = self.root / "checkout"
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
         config = self.root / "config/rex"
         config.mkdir(parents=True)
         (config / "task-boards.json").write_text(json.dumps({"origin": "worker", "boards": {"team": "hub"}}))
         self.env = dict(os.environ, XDG_CONFIG_HOME=str(config.parent),
                         XDG_STATE_HOME=str(self.root / "worker"), AUTHORITY=str(self.root / "hub"),
-                        STORE=str(PLUGIN / "store.py"), PYTHON=sys.executable,
+                        REX_TASK_REPOSITORY=str(checkout), STORE=str(PLUGIN / "store.py"), PYTHON=sys.executable,
                         PATH=tmp.name + os.pathsep + os.environ["PATH"])
         # Exercise both actual entry points with independent state directories.
         ssh = self.root / "ssh"

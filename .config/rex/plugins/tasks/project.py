@@ -1,4 +1,5 @@
 """Set up an agent project from a comma-separated list of saved Rex hosts."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -8,6 +9,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import participant
+import repository
 from store import clean
 from task_values import fail
 from transport import alias
@@ -63,7 +65,8 @@ def setup(block, args):
         fail("Start the project from a Rex pane")
     title = clean(args["title"], "title")
     hosts = resolve_hosts(args["hosts"], args["inventory"])
-    info = parallel(hosts, lambda name: remote(hosts[name], "inspect", title=title))
+    checkout = args.get("repository") or repository.portable(args.get("directory"))
+    info = parallel(hosts, lambda name: remote(hosts[name], "inspect", title=title, repository=checkout))
     instances = {v["instance"] for v in info.values()}
     if len(instances) != len(hosts) or args["instance"] in instances:
         fail("Each participant must be a different Rex server. The calling server is included automatically")
@@ -74,17 +77,23 @@ def setup(block, args):
     def route(name, save=False):
         data = dict(board=board, dest=routes[name]["target"] if save else hosts[hub],
                     origin=routes[name]["origin"] if save else hosts.get(name),
-                    instance=info[hub]["instance"], save=save)
+                    instance=info[hub]["instance"], save=save, repository=info[hub]["repository"], fallback_board=host_board)
         if name == "Coordinator":
             return participant.connect_board(**data)
         return remote(hosts[name], "route", **data)
 
     errors = []
     # Use the same order even when two coordinators list the hosts differently.
-    for hub in existing or sorted(hosts, key=str.casefold):
+    candidates = [name for name in hosts if info[name]["repository"]]
+    if not candidates:
+        fail(f"No participant has a Git checkout at {checkout}. Specify repository on the authority")
+    for hub in existing or sorted(candidates, key=str.casefold):
         board = re.sub(r"[^a-z0-9_.-]+", "-", hub.lower()).strip("-.")
         if not board or board == "local" or len(board) > 128:
             fail(f"Choose a short Rex label for {hub}")
+        host_board = board
+        digest = hashlib.sha256(info[hub]["repository"].encode()).hexdigest()[:12]
+        board = f"{board[:115]}-{digest}"
         workers = ["Coordinator"] + [name for name in hosts if name != hub]
         try:
             routes = parallel(workers, route)
@@ -99,7 +108,7 @@ def setup(block, args):
     parallel(workers, lambda name: route(name, save=True))
     names = ["Coordinator", *hosts]
     result = remote(hosts[hub], "start", title=title, description=args.get("description", ""),
-                    hosts=names, block=block, origin=routes["Coordinator"]["origin"],
+                    repository=info[hub]["repository"], hosts=names, block=block, origin=routes["Coordinator"]["origin"],
                     agent=args.get("agent", "Coordinator"), pane_name=args.get("pane_name", ""))
     result.update(board=board, authority=hub, title=title)
     result["participants"] = []
@@ -108,9 +117,12 @@ def setup(block, args):
         lane = result["lanes"][name]
         row = dict(host="local" if name == "Coordinator" else name, board=target,
                    project=result["id"], lane=lane)
+        if name == hub:
+            row["repository"] = info[hub]["repository"]
         if name != "Coordinator":
+            location = " Start in checkout " + row["repository"] + "." if name == hub else ""
             row["handoff"] = (
-                f"Use Rex Tasks from your own pane on {name}. Include board={target} on every task_tracker call. "
+                f"Use Rex Tasks from your own pane on {name}. Include board={target} on every task_tracker call.{location} "
                 f"Run op=watch id={result['id']} since=0, then op=claim project={result['id']} lane={lane}. "
                 "Work only on the returned task. Post results or blockers there and update its status. "
                 "If nothing is ready, check prerequisites and the inbox.")
