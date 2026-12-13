@@ -19,7 +19,9 @@ local function read_uid()
   return own_uid or nil
 end
 
-local function sample(app)
+-- The source terminal's foreground process, or nil and the reason the pane
+-- scope cannot show a tree.
+local function source_foreground()
   local foreground, source
   if source_block then
     source = rex.block.call(terminal, "process", { block_id = source_block })
@@ -30,12 +32,12 @@ local function sample(app)
     if not source then return nil, "Source terminal unavailable" end
     if not foreground then return nil, "Waiting for a process in the source terminal" end
   end
+  return foreground or false
+end
 
-  local result = app:exec(ps, { env = { LC_ALL = "C" }, timeout = 2 })
-  if not result or not result.ok then return nil, "Could not read the host's process table" end
-
+local function build_snapshot(text, foreground)
   local by_pid, children = {}, {}
-  for line in result.stdout:gmatch("[^\n]+") do
+  for line in text:gmatch("[^\n]+") do
     local pid, ppid, cpu, rss, uid, state, age, started, command = line:match(
       "^%s*(%d+)%s+(%d+)%s+([%d.]+)%s+(%d+)%s+(%d+)%s+(%S+)%s+(%S+)%s+"
         .. "(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
@@ -89,6 +91,14 @@ local function sample(app)
   return { root = root, roots = roots, reachable = reachable, count = count, sampled = os.date("%H:%M:%S") }
 end
 
+local function sample(app)
+  local foreground, err = source_foreground()
+  if foreground == nil then return nil, err end
+  local result = app:exec(ps, { env = { LC_ALL = "C" }, timeout = 2 })
+  if not result or not result.ok then return nil, "Could not read the host's process table" end
+  return build_snapshot(result.stdout, foreground or nil)
+end
+
 -- Mean of the latest samples for a branch, so the busiest branches rise
 -- without reordering the list on every refresh.
 local function rank_branches(entries)
@@ -130,6 +140,58 @@ end
 -- Batch lookups for this tree only. No arguments or directories are needed
 -- for the separate process-identity check before a signal.
 local home = os.getenv("HOME")
+local function parse_files(text)
+  local paths, executables, pid, descriptor = {}, {}
+  for field, value in text:gmatch("([pfn])([^%z]*)%z") do
+    if field == "p" then pid, descriptor = tonumber(value), nil
+    elseif field == "f" then descriptor = value
+    elseif pid and field == "n" and value:sub(1, 1) == "/" then
+      if descriptor == "cwd" then
+        if home and (value == home or value:sub(1, #home + 1) == home .. "/") then
+          value = "~" .. value:sub(#home + 1)
+        end
+        paths[pid] = ui.text(value)
+      elseif descriptor == "txt" and not executables[pid] then
+        -- macOS also reports loaded libraries as subsequent txt records.
+        executables[pid] = ui.text(value)
+      end
+    end
+  end
+  return paths, executables
+end
+
+-- Every listed process yields a "p" record, including one whose files cannot be read.
+local function files_read(text)
+  local read = {}
+  for pid in ("\0" .. text):gmatch("[%z\n]p(%d+)%z") do read[tonumber(pid)] = true end
+  return read
+end
+
+-- Apply "pid lstart args" lines to matching entries. Folders and executables
+-- replace earlier values only for the processes whose files were read.
+local function apply_args(text, entries, paths, executables, read)
+  for line in text:gmatch("[^\n]+") do
+    local id, started, command = line:match("^%s*(%d+)%s+(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
+    local entry = entries[tonumber(id)]
+    if entry and entry.started == started then
+      if not read or read[entry.pid] then entry.cwd = paths[entry.pid] end
+      local path = entry.executable or executables[entry.pid] or entry.binary
+      entry.binary = path
+      -- Keep an absolute invocation intact. For short names use the executable
+      -- from the host, even if argv[0] was replaced with a process title.
+      local first = command:match("^%S+")
+      if path and command:sub(1, 1) ~= "/" then
+        local name = first:gsub("^%-", ""):match("[^/]+$")
+        local suffix = name == entry.name and command:sub(#first + 1) or " " .. command
+        entry.args = path .. display_command(suffix)
+      else
+        entry.args = display_command(command)
+      end
+      entry.executable = path and entry.args:sub(1, #path) == path and path or entry.args:match("^%S+")
+    end
+  end
+end
+
 local function details(app, entries)
   local ids = {}
   for pid in pairs(entries) do ids[#ids + 1] = tostring(pid) end
@@ -151,46 +213,13 @@ local function details(app, entries)
     ]], "process-files", pids }, { timeout = 2 })
     return result and result.ok and result or nil
   end
-  -- lsof scans every open file of each process, so a long list reads procfs first.
-  local files
-  if #ids > 16 then files = procfs() or open_files() else files = open_files() or procfs() end
-  local paths, executables, pid, descriptor = {}, {}
-  for field, value in (files and files.stdout or ""):gmatch("([pfn])([^%z]*)%z") do
-    if field == "p" then pid, descriptor = tonumber(value), nil
-    elseif field == "f" then descriptor = value
-    elseif pid and field == "n" and value:sub(1, 1) == "/" then
-      if descriptor == "cwd" then
-        if home and (value == home or value:sub(1, #home + 1) == home .. "/") then
-          value = "~" .. value:sub(#home + 1)
-        end
-        paths[pid] = ui.text(value)
-      elseif descriptor == "txt" and not executables[pid] then
-        -- macOS also reports loaded libraries as subsequent txt records.
-        executables[pid] = ui.text(value)
-      end
-    end
-  end
+  -- lsof scans every open file of each process (most of a second even for
+  -- one), so read procfs wherever it exists.
+  local files = procfs() or open_files()
+  local paths, executables = parse_files(files and files.stdout or "")
   local args = app:exec({ "/bin/ps", "-ww", "-p", pids, "-o", "pid=", "-o", "lstart=", "-o", "args=" },
     { env = { LC_ALL = "C" }, timeout = 2 })
-  for line in (args and args.stdout or ""):gmatch("[^\n]+") do
-    local id, started, command = line:match("^%s*(%d+)%s+(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
-    local entry = entries[tonumber(id)]
-    if entry and entry.started == started then
-      entry.cwd = paths[entry.pid]
-      local path = entry.executable or executables[entry.pid]
-      -- Keep an absolute invocation intact. For short names use the executable
-      -- from the host, even if argv[0] was replaced with a process title.
-      local first = command:match("^%S+")
-      if path and command:sub(1, 1) ~= "/" then
-        local name = first:gsub("^%-", ""):match("[^/]+$")
-        local suffix = name == entry.name and command:sub(#first + 1) or " " .. command
-        entry.args = path .. display_command(suffix)
-      else
-        entry.args = display_command(command)
-      end
-      entry.executable = path and entry.args:sub(1, #path) == path and path or entry.args:match("^%S+")
-    end
-  end
+  apply_args(args and args.stdout or "", entries, paths, executables)
 end
 
 local function memory(kib)
@@ -399,37 +428,122 @@ function tree:filter(text)
   rebuild()
 end
 
-local read_metrics
-local function refresh(app)
-  local previous = snapshot
+-- One background pass reads the process table, every command line, the
+-- folders and executables of the processes that need them, and the selected
+-- process's metrics, so input never waits on ps, procfs or lsof.
+-- Arguments: scope, tree root PID, user ID, PIDs already read, PIDs to
+-- reread, metrics PID.
+local pass_script = [=[
+export LC_ALL=C
+table=$(/bin/ps -axww -o pid= -o ppid= -o pcpu= -o rss= -o uid= -o stat= -o etime= -o lstart= -o comm=) || exit 1
+printf '%s\n@@args\n' "$table"
+/bin/ps -axww -o pid= -o lstart= -o args=
+printf '\n@@files\n'
+pids=$(printf '%s\n' "$table" | awk -v mode="$1" -v root="$2" -v uid="$3" -v skip=",$4," -v extra="$5" '
+  { parent[$1] = $2; owner[$1] = $5; order[NR] = $1 }
+  END {
+    if (mode == "pane") {
+      want[root] = 1
+      for (changed = 1; changed; ) {
+        changed = 0
+        for (i = 1; i <= NR; i++) { p = order[i]; if (!(p in want) && (parent[p] in want)) { want[p] = 1; changed = 1 } }
+      }
+    } else {
+      for (i = 1; i <= NR; i++) { p = order[i]; if (owner[p] == uid && index(skip, "," p ",") == 0) want[p] = 1 }
+    }
+    n = split(extra, more, ",")
+    for (i = 1; i <= n; i++) if (more[i] != "") want[more[i]] = 1
+    sep = ""
+    for (p in want) if (p != "") { printf "%s%s", sep, p; sep = "," }
+  }')
+if [ -n "$pids" ]; then
+  if [ -d /proc/self ]; then
+    IFS=,
+    for pid in $pids; do
+      printf 'p%s\0fcwd\0n' "$pid"
+      readlink -z "/proc/$pid/cwd" 2>/dev/null || printf '\0'
+      printf 'ftxt\0n'
+      readlink -z "/proc/$pid/exe" 2>/dev/null || printf '\0'
+    done
+    unset IFS
+  else
+    lsof -nP -a -p "$pids" -d cwd,txt -F0pfn 2>/dev/null
+  fi
+fi
+printf '\n@@metrics\n'
+if [ -n "$6" ]; then
+  /bin/ps -p "$6" -ww -o lstart= -o user= -o pgid= -o nice= -o vsz= -o time= -o tty=
+fi
+exit 0
+]=]
+
+local function pass_sections(text)
+  local out, at, name = {}, 1, "table"
+  while true do
+    local s, e, following = text:find("\n@@(%a+)\n", at)
+    if not s then out[name] = text:sub(at) return out end
+    out[name] = text:sub(at, s)
+    name, at = following, e + 1
+  end
+end
+
+local read_metrics, parse_metrics
+local function refresh(app, reason)
+  -- A scheduled pass never piles up behind a slow one.
+  if reason == "auto" and app.pending_read then return false end
+  local foreground, problem = source_foreground()
+  if foreground == nil then
+    snapshot, tree.empty = nil, problem
+    rebuild()
+    return true
+  end
   local selected = tree:current()
-  snapshot, tree.empty = sample(app)
-  local retained, lookup = {}, {}
-  for pid, entry in pairs(snapshot and snapshot.reachable or {}) do
-    local old = previous and previous.reachable[pid]
-    local same = old and old.identity == entry.identity
-    entry.history = same and old.history or {}
-    if #entry.history == history_size then table.remove(entry.history, 1) end
-    entry.history[#entry.history + 1] = entry.cpu
-    if #entry.children > 0 then retained[entry.identity] = collapsed[entry.identity] end
-    -- The full list can hold hundreds of processes. Read the command and folder
-    -- once per process, and keep the selected one current.
-    if same and scope == "all" and old.args then
-      entry.args, entry.cwd, entry.executable = old.args, old.cwd, old.executable
-    end
-    if scope == "pane" or not entry.args or (selected and selected.identity == entry.identity) then
-      lookup[pid] = entry
+  local root = foreground and foreground.pid or ""
+  local known, again = {}, {}
+  if scope == "all" then
+    for pid, entry in pairs(snapshot and snapshot.reachable or {}) do
+      if entry.files_read then known[#known + 1] = tostring(pid) end
     end
   end
-  if snapshot then
-    details(app, lookup)
-    if scope == "all" then rank_branches(snapshot.roots) end
-  end
-  collapsed = retained
-  rebuild()
-  local current = tree:current()
-  if current and (tree.visible or 0) > 0 then read_metrics(app, current) end
-  return true
+  if selected then again[1] = tostring(selected.pid) end
+  local metrics_pid = selected and tostring(selected.pid) or tostring(root)
+  local argv = { "/bin/sh", "-c", pass_script, "activity-pass", scope, tostring(root),
+    tostring(scope == "all" and read_uid() or ""), table.concat(known, ","), table.concat(again, ","), metrics_pid }
+  app:read_async(argv, { timeout = 4, stdin = "" }, function(result)
+    if not result or not result.ok then
+      if not snapshot then
+        tree.empty = "Could not read the host's process table"
+        rebuild()
+      end
+      return true
+    end
+    local parts = pass_sections(result.stdout or "")
+    local previous = snapshot
+    snapshot, tree.empty = build_snapshot(parts.table or "", foreground or nil)
+    local files = parts.files or ""
+    local read = files_read(files)
+    local retained = {}
+    for pid, entry in pairs(snapshot and snapshot.reachable or {}) do
+      local old = previous and previous.reachable[pid]
+      local same = old and old.identity == entry.identity
+      entry.history = same and old.history or {}
+      if #entry.history == history_size then table.remove(entry.history, 1) end
+      entry.history[#entry.history + 1] = entry.cpu
+      if #entry.children > 0 then retained[entry.identity] = collapsed[entry.identity] end
+      if same then entry.cwd, entry.binary, entry.files_read = old.cwd, old.binary, old.files_read end
+      if read[pid] then entry.files_read = true end
+    end
+    if snapshot then
+      local paths, executables = parse_files(files)
+      apply_args(parts.args or "", snapshot.reachable, paths, executables, read)
+      if scope == "all" then rank_branches(snapshot.roots) end
+    end
+    collapsed = retained
+    rebuild()
+    local current = tree:current()
+    if current and tostring(current.pid) == metrics_pid then parse_metrics(parts.metrics or "", current) end
+    return true
+  end, reason ~= "auto")
 end
 
 -- The pane's own foreground process is never a target. The full list also
@@ -588,18 +702,21 @@ local function start_time(value)
   return ("%02d %s %s  %s"):format(tonumber(day), month, year, clock)
 end
 
-function read_metrics(view, entry)
-  local result = view:exec({
-    "/bin/ps", "-p", tostring(entry.pid), "-ww", "-o", "lstart=", "-o", "user=", "-o", "pgid=",
-    "-o", "nice=", "-o", "vsz=", "-o", "time=", "-o", "tty=",
-  }, { env = { LC_ALL = "C" }, timeout = 2 })
-  if not result or not result.ok then return end
-  local started, user, group, nice, vsz, cpu_time, tty = result.stdout:match(
+function parse_metrics(text, entry)
+  local started, user, group, nice, vsz, cpu_time, tty = text:match(
     "^%s*(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(%S+)%s+(%d+)%s+(%S+)%s+(%d+)%s+(%S+)%s+(%S+)")
   if started ~= entry.started then return end
   entry.owner, entry.group, entry.nice = user, group, nice
   entry.virtual, entry.cpu_time = memory(tonumber(vsz)), cpu_time
   entry.tty = tty:match("^%?+$") and "None" or tty
+end
+
+function read_metrics(view, entry)
+  local result = view:exec({
+    "/bin/ps", "-p", tostring(entry.pid), "-ww", "-o", "lstart=", "-o", "user=", "-o", "pgid=",
+    "-o", "nice=", "-o", "vsz=", "-o", "time=", "-o", "tty=",
+  }, { env = { LC_ALL = "C" }, timeout = 2 })
+  if result and result.ok then parse_metrics(result.stdout, entry) end
 end
 
 local function detail_rows(entry)

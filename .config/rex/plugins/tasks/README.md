@@ -24,6 +24,10 @@ The badge at the right end of the tab divider shows where the pane runs and
 where the board lives. Native event, artifact and file-scope readers show the
 same badge above their text.
 For a shared board, follow the **SSH** arrow from the laptop to the server.
+When the pane that opens the board is running plain `ssh host`, Agent Tasks
+opens the board of the repository the remote shell is in and reads it over the
+pane's own SSH options. The badge then shows **This pane** with an **SSH** arrow to that host.
+The remote machine needs Lua and this plugin installed. An explicit `board=` alias still wins.
 The server name is the SSH destination. The board alias appears in parentheses
 when it differs and space permits. A focused project keeps its name visible first.
 When the route fits, narrow panes prioritize the destination hostname over the

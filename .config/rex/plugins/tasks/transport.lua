@@ -108,6 +108,32 @@ function M.forward(board, block, agent, request, viewer, pane)
   return reply.result
 end
 
+-- A board in the repository a plain ssh pane is in. target comes from the
+-- Rex action: path on that machine, host label, and the full ssh argv
+-- (the pane's options) that runs this store with --stdio there.
+function M.forward_pane(target, block, agent, request, viewer, pane)
+  assert(type(target.path) == "string" and target.path:sub(1, 1) == "/", "Expected a remote repository path")
+  assert(type(target.command) == "table" and target.command[1] == "ssh", "Expected an ssh command")
+  assert(system.block(block), "Remote requests need the calling pane's full Rex block ID")
+  local host = assert(type(target.host) == "string" and target.host:match("^[%w][%w_.:%-]*$") and target.host,
+    "Invalid SSH host label")
+  request.repository, request.directory = target.path, nil
+  local envelope = { protocol=M.protocol, origin=M.settings().origin, block=block, agent=agent, request=request, pane_name=pane }
+  local wait = request.timeout
+  if wait == nil then wait = request.op == "wait" and 15 or 0 end
+  assert(math.type(wait) == "integer" and wait >= 0 and wait <= 60, "timeout must be 0 through 60 seconds")
+  local out, err = system.run(target.command, json.encode(envelope), wait + 12)
+  assert(out, "SSH to " .. host .. " failed. Check the board before retrying a write. " .. (err or ""))
+  local ok, reply = pcall(json.decode, out)
+  assert(ok and type(reply) == "table", "Invalid Tasks reply from " .. host .. ". Install the Tasks plugin there.")
+  assert(reply.protocol==M.protocol,"Incompatible Tasks protocol on " .. host)
+  assert(not reply.error, reply.error)
+  assert(type(reply.result)=="table","Incomplete Tasks reply from " .. host)
+  qualify(reply.result,host)
+  if viewer then reply.result.route={origin=M.hostname(),host=host,pane=true} end
+  return reply.result
+end
+
 function M.receive(e, run)
   assert(type(e)=="table" and (e.protocol==1 or e.protocol==M.protocol),"Unsupported Tasks transport protocol")
   assert(system.block(e.block),"Remote requests need a full originating Rex block ID")

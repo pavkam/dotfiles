@@ -94,8 +94,10 @@ function ui.column(children)
 end
 
 -- Resolve sizes before drawing. Mouse routing and focus use the same rectangles.
-local function layout(node, boxes, x, y, w, h)
+local function layout(node, boxes, x, y, w, h, app)
   if w < 1 or h < 1 then return end
+  -- Containers such as ui.split choose their axis and sizes for this box.
+  if node.arrange then node:arrange(w, h, app) end
   if not node.axis then
     boxes[#boxes + 1] = { node = node, x = x, y = y, w = w, h = h }
     return
@@ -124,7 +126,7 @@ local function layout(node, boxes, x, y, w, h)
       free, weight = free - size, weight - share
     end
     size = math.min(space, size)
-    layout(child, boxes, x, y, horizontal and size or w, horizontal and h or size)
+    layout(child, boxes, x, y, horizontal and size or w, horizontal and h or size, app)
     if horizontal then
       x = x + size + gap
     else
@@ -142,7 +144,7 @@ local app = ui.widget({}, reader)
 local function draw_body(self, frame, w, h, top, header_width)
   local boxes, positions = {}, {}
   local cursor_row, cursor_col
-  if not ui.resolve(self.body.hidden, self.body) then layout(self.body, boxes, 1, top, w, h) end
+  if not ui.resolve(self.body.hidden, self.body) then layout(self.body, boxes, 1, top, w, h, self) end
   self.focus_order, self.boxes = {}, boxes
   -- Overlays repaint a widget's own lines between layouts; the segments rebuild
   -- just the rows they touch.
@@ -415,6 +417,7 @@ function app:frame(w, h)
   self.divider_row, self.search_x = nil, nil
   if w < 1 or h < 1 then return frame end
   self.width, self.height = w, h
+  self.size = ui.size(w, h)
   if self.before_frame then self:before_frame(w, h) end
   if self.help_top then return ui.help_frame(self, w, h) end
   local counter = self.counter == true and self.body:counter(w) or ui.text(ui.resolve(self.counter, self))
@@ -813,21 +816,129 @@ function ui.app(opts)
   return ui.widget(opts, app)
 end
 
-function app:confirm(question, accepted)
-  local function cancel() self:pop() end
-  local cancel_button = ui.button { label = "&Cancel", on_press = cancel }
-  local function accept()
-    self:pop()
-    accepted()
+-- Cut a plain line to cells [first, first + count), padding split wide characters.
+local function slice_cells(text, first, count)
+  local out, col = {}, 1
+  for char in text:gmatch(ui.utf8_char) do
+    local size = ui.width(char)
+    if col >= first + count then break end
+    if col >= first and col + size <= first + count then out[#out + 1] = char
+    elseif col + size > first and col < first + count then
+      out[#out + 1] = string.rep(" ", math.min(col + size, first + count) - math.max(col, first))
+    end
+    col = col + size
   end
-  return self:push(ui.app {
-    focus = cancel_button,
-    body = ui.column {
-      ui.label { text = "Confirm", style = "warning" },
-      ui.rule(),
-      ui.text_view { text = question, focus_style = "accent" },
-      ui.row { height = 1, cancel_button, ui.button { label = "&OK", on_press = accept } },
-    },
-    hints = { { "Tab", "Choose", "accent" }, { "↵", "Select", "success" }, { "Esc", "Cancel", "key" } },
+  local s = table.concat(out)
+  return s .. string.rep(" ", math.max(0, count - ui.width(s)))
+end
+
+-- A centred card over the faint view. question is a string, or a list whose first line is
+-- the question and the rest are details. opts: verb ("Delete"), danger, detail (lines).
+-- Cancel has the focus; Esc cancels; the verb button runs accepted.
+function app:confirm(question, accepted, opts)
+  opts = opts or {}
+  local owner = self
+  local lines = type(question) == "table" and question or { question }
+  local title, detail = lines[1] or "", {}
+  for i = 2, #lines do detail[#detail + 1] = lines[i] end
+  for _, line in ipairs(opts.detail or {}) do detail[#detail + 1] = line end
+  local verb = opts.verb or "OK"
+  if not verb:find("&", 1, true) then
+    verb = verb:sub(1, 1):lower() == "c" and #verb > 1 and verb:sub(1, 1) .. "&" .. verb:sub(2) or "&" .. verb
+  end
+  local cancel_button = ui.button { label = "&Cancel", width = 10, on_press = function() owner:pop() end }
+  local verb_button = ui.button {
+    label = verb, width = ui.width((ui.caption(verb))) + 4,
+    style = opts.danger and "danger" or "accent", focus_style = opts.danger and "button_danger" or "button",
+    on_press = function()
+      owner:pop()
+      accepted()
+    end,
+  }
+  local copy = ui.widget({ height = 1, rows = {} }, {
+    draw = function(self, w)
+      local out = {}
+      for i, row in ipairs(self.rows) do out[i] = ui.line(w, row) end
+      return out
+    end,
   })
+  local dialog = ui.app {
+    focus = cancel_button, close_hint = false,
+    body = ui.column { copy, ui.row { height = 1, gap = 1, ui.label { text = "" }, cancel_button, verb_button } },
+  }
+  local inner_frame, inner_handle = dialog.frame, dialog.handle
+  local card
+  function dialog:frame(w, h)
+    local pages = owner.pages
+    local top = table.remove(pages)
+    local under = owner:frame(w, h)
+    pages[#pages + 1] = top
+    local cw = w < 50 and w or math.min(60, w - 4)
+    local border = cw >= 8 and h >= 5
+    local inset = border and 2 or 0
+    local iw = math.max(1, cw - inset * 2)
+    local icon = { "⚠ ", opts.danger and "danger" or "warning" }
+    local rows = {}
+    for i, part in ipairs(ui.wrap_words(ui.text(title), math.max(1, iw - 2))) do
+      rows[#rows + 1] = { i == 1 and icon or "  ", { part, "title" } }
+    end
+    local body = {}
+    for _, line in ipairs(detail) do
+      if type(line) == "table" then body[#body + 1] = line
+      else
+        local text = ui.text(line)
+        -- Keep a line that fits exactly as written, including aligned spacing.
+        local parts = ui.width(text) <= iw and { text } or ui.wrap_words(text, iw)
+        for _, part in ipairs(parts) do body[#body + 1] = { { part, "muted" } } end
+      end
+    end
+    if #body > 0 then rows[#rows + 1] = {} end
+    for _, row in ipairs(body) do rows[#rows + 1] = row end
+    rows[#rows + 1] = {}
+    -- On short panes keep the question and the buttons, dropping details from the end.
+    local frame_rows = border and 2 or 0
+    while #rows > 1 and #rows + 1 + frame_rows > h do table.remove(rows, #rows > 2 and #rows - 1 or #rows) end
+    copy.rows, copy.height = rows, #rows
+    local content = inner_frame(self, iw, #rows + 1)
+    local ch = #rows + 1 + frame_rows
+    local y0 = math.max(0, math.floor((h - ch) / 2))
+    local x0 = math.max(0, math.floor((w - cw) / 2))
+    card = { y = y0 + (border and 1 or 0), x = x0 + inset, rows = #rows + 1, w = iw }
+    local raised = ui.theme.raised
+    local function surface(text)
+      if raised == "" then return text end
+      return "\27[" .. raised .. "m" .. text:gsub("\27%[0m", "\27[0;" .. raised .. "m") .. "\27[0m"
+    end
+    local edge = ui.theme.border_focus
+    local frame = {}
+    for r = 1, h do
+      local plain = ((under[r] or ""):gsub("\27%[[%d;]*m", ""))
+      local row = r - y0
+      if row < 1 or row > ch then
+        frame[r] = ui.paint(ui.theme.faint, slice_cells(plain, 1, w))
+      else
+        local middle
+        if border and (row == 1 or row == ch) then
+          middle = ui.paint(edge, (row == 1 and "╭" or "╰") .. string.rep("─", cw - 2) .. (row == 1 and "╮" or "╯"))
+        else
+          local line = content[row - (border and 1 or 0)] or string.rep(" ", iw)
+          middle = border and ui.paint(edge, "│") .. surface(" " .. line .. " ") .. ui.paint(edge, "│") or surface(line)
+        end
+        local left, right = x0, w - x0 - cw
+        frame[r] = (left > 0 and ui.paint(ui.theme.faint, slice_cells(plain, 1, left)) or "") .. middle
+          .. (right > 0 and ui.paint(ui.theme.faint, slice_cells(plain, x0 + cw + 1, right)) or "")
+      end
+    end
+    return frame
+  end
+  function dialog:handle(key, y, x)
+    if card and type(y) == "number" and type(x) == "number"
+      and (key == "click" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
+      local cy, cx = y - card.y, x - card.x
+      if cy < 1 or cy > card.rows or cx < 1 or cx > card.w then return false end
+      return inner_handle(self, key, cy, cx)
+    end
+    return inner_handle(self, key, y, x)
+  end
+  return self:push(dialog)
 end

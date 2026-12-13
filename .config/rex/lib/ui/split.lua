@@ -1,0 +1,102 @@
+local ui = ...
+
+-- Breakpoints by pane width: xs < 60, m 60-119, l 120-199, xl >= 200.
+-- short (< 16 rows) and tall (>= 40 rows) describe the height.
+local order = { xs = 1, m = 2, l = 3, xl = 4 }
+function ui.breakpoint(w, h)
+  local name = w >= 200 and "xl" or w >= 120 and "l" or w >= 60 and "m" or "xs"
+  return name, (h or 24) < 16, (h or 24) >= 40
+end
+
+-- A size record for app.size: name, short, tall, width, height, and at_least(name).
+function ui.size(w, h)
+  local name, short, tall = ui.breakpoint(w, h)
+  return { name = name, short = short, tall = tall, width = w, height = h,
+    at_least = function(self, other) return order[self.name] >= (order[other] or 1) end }
+end
+
+local rule = {}
+function rule:draw(w, h)
+  local style = ui.theme.border and "border" or "divider"
+  local lines = {}
+  if self.vertical then
+    for i = 1, h do lines[i] = ui.line(w, { { self.glyph, style } }) end
+  else
+    local inset = w >= 3 and 1 or 0
+    lines[1] = ui.line(w, { string.rep(" ", inset), { string.rep("─", w - inset * 2), style } })
+    for i = 2, h do lines[i] = string.rep(" ", w) end
+  end
+  return lines
+end
+
+-- Side by side from the breakpoint up; below it the detail goes under the
+-- master (collapse = "below") or disappears (collapse = "hidden").
+function ui.split_mode(opts, w, h)
+  local wide = order[ui.breakpoint(w, h)] >= order[opts.breakpoint or "l"]
+  local rule = 1 + (opts.gutter or 1)
+  local master = math.max(opts.min_master or 40, math.floor((w - rule) * (opts.ratio or 0.42)))
+  if wide and w - rule - master >= (opts.min_detail or 30) then return "side", master end
+  if (opts.collapse or "below") == "below" and h >= (opts.min_height or 12) then return "below" end
+  return "hidden"
+end
+
+local function selection_key(item)
+  if type(item) == "table" then return item.id or item.path or item end
+  return item
+end
+
+-- Arrange runs at layout time with the box size, before children are placed.
+local function arrange(self, w, h, app)
+  local master, divider, detail = self[1], self[2], self[3]
+  local mode, master_width = ui.split_mode(self, w, h)
+  self.mode = mode
+  master.width, master.height = nil, nil
+  detail.width, detail.height = nil, nil
+  divider.hidden, detail.hidden = mode == "hidden", mode == "hidden"
+  if mode == "side" then
+    self.axis = "width"
+    master.width, divider.width, divider.height = master_width, 1 + (self.gutter or 1), nil
+    divider.vertical = true
+  else
+    self.axis = "height"
+    divider.width, divider.height, divider.vertical = nil, 1, false
+    local size = self.detail_height
+    if type(size) == "function" then size = size(self, h) end
+    detail.height = math.max(1, math.min(h - 4, size or math.floor(h * 0.45)))
+  end
+  if mode == "hidden" or not self.on_select then return end
+  local current = master.current and master:current() or nil
+  local key = selection_key(current)
+  if key == self.shown_key and self.shown_once then return end
+  local now = os.clock()
+  local function show()
+    self.shown_key, self.shown_once, self.due = key, true, nil
+    self.on_select(self, master.current and master:current() or nil)
+  end
+  -- Show the first selection at once. While the selection keeps moving, wait
+  -- until it rests for the debounce delay so arrow-key scrolling stays smooth.
+  if not self.shown_once or not app or not app.play then return show() end
+  if self.wanted == key and self.due then return end
+  self.wanted, self.due = key, now + (self.debounce or 0.12)
+  if self.timer then return end
+  self.timer = app:play({ redraw = true, settled = function(_, clock)
+    if not self.due then self.timer = nil return true end
+    if (clock or os.clock()) < self.due then return false end
+    self.timer = nil
+    show()
+    return true
+  end })
+end
+
+-- ui.split{ master = view, detail = widget, ratio = 0.42, min_master = 40,
+--   min_detail = 30, breakpoint = "l", collapse = "below" | "hidden", gutter = 1,
+--   detail_height = rows or function(split, height), on_select(split, item) }
+function ui.split(opts)
+  local divider = ui.widget({ glyph = opts.divider or "│", focusable = false }, rule)
+  local node = { opts.master, divider, opts.detail, axis = "width" }
+  for k, v in pairs(opts) do
+    if k ~= "master" and k ~= "detail" then node[k] = v end
+  end
+  node.master, node.detail, node.divider, node.arrange = opts.master, opts.detail, divider, arrange
+  return node
+end

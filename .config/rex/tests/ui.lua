@@ -42,7 +42,7 @@ do
   assert(not tight:find("Send", 1, true) and tight:find("F8 Delete", 1, true) and tight:find("Esc Close", 1, true), tight)
   assert(not narrow:find("…", 1, true), narrow)
   eq(#ui.footer(30, { hints = hints, wrap = true, height = 14, max_lines = 13 }), 2, "short panes cap the footer at two rows")
-  eq(#ui.footer(30, { hints = hints, wrap = true, height = 30, max_lines = 29 }), 3)
+  eq(#ui.footer(30, { hints = hints, wrap = true, height = 30, max_lines = 29 }), 2, "every pane caps optional hints at two rows")
   local wide = plain(ui.footer(200, { hints = hints, wrap = true, height = 14 })[1])
   assert(wide:find("F1 Help", 1, true) and wide:find("⌃V Send", 1, true), wide)
   -- Root screens gain Esc Close; pushed pages and opted-out apps do not.
@@ -754,8 +754,8 @@ do
   local finished = { "F7", "&Finished", "accent", checked = true, action = "toggle_finished" }
   local panel = ui.app{
     body = ui.label{ text = "Board" }, counter = "2/10", shortcuts = { { "F1", "Help" } }, close_hint = false,
-    hints = { { "F10", "Build" }, finished, { "F2", "Save" }, { "Tab", "Views" },
-      { "↵", "Open" }, { "/", "Filter" }, { "F3", "Refresh" } },
+    hints = { { "F10", "Build", priority = 1 }, finished, { "F2", "Save", priority = 1 }, { "Tab", "Views", priority = 1 },
+      { "↵", "Open" }, { "/", "Filter", priority = 1 }, { "F3", "Refresh" } },
     on_key = function(_, key)
       if key == "toggle_finished" then finished.checked = not finished.checked return true end
     end,
@@ -1561,9 +1561,10 @@ do
   local frame = panel:frame(80, 14)
   assert(plain(frame[14]):find("F1 Help • Type to filter", 1, true))
   local wrapped = ui.footer(17, { hints = panel.hints, wrap = true, count_width = 3 })
-  eq(plain(wrapped[1]), "F1 Help")
-  eq(plain(wrapped[2]), "↑↓ Move")
-  eq(plain(wrapped[3]), "Esc Close")
+  -- Two rows at most: the optional Move reminder gives way and Help reads "More".
+  eq(#wrapped, 2)
+  eq(plain(wrapped[1]), "F1 More")
+  eq(plain(wrapped[2]), "Esc Close")
   eq(panel:binding("q"), nil)
   eq(panel:binding("j"), nil)
   for _, raw in ipairs({ "\17", "[113;5u", "\3", "[99;5u" }) do eq(panel:binding(raw), nil) end
@@ -1986,6 +1987,90 @@ do
   eq(plain(ui.line(2, ui.braille_spark({}, 2))), "  ")
 end
 
+do
+  -- Breakpoints and the master-detail split.
+  eq((ui.breakpoint(46, 40)), "xs")
+  eq((ui.breakpoint(90, 28)), "m")
+  eq((ui.breakpoint(120, 28)), "l")
+  eq((ui.breakpoint(220, 50)), "xl")
+  local _, short = ui.breakpoint(160, 14)
+  local _, _, tall = ui.breakpoint(180, 48)
+  eq(short, true)
+  eq(tall, true)
+  local items = {}
+  for i = 1, 30 do items[i] = { id = "f" .. i, label = "file " .. i } end
+  local master = ui.list{ items = items, format = function(item) return { label = item.label } end }
+  local shown = {}
+  local detail = ui.text_view{ text = function() return shown[#shown] and shown[#shown].label or "" end }
+  local split = ui.split{ master = master, detail = detail,
+    on_select = function(_, item) shown[#shown + 1] = item end }
+  local page = ui.app{ body = split, focus = master, hints = { ui.close_hint } }
+  local function box_of(node)
+    for _, box in ipairs(page.boxes) do if box.node == node then return box end end
+  end
+  for _, case in ipairs({ { 46, 40, "below" }, { 90, 28, "below" }, { 120, 28, "side" }, { 180, 48, "side" },
+    { 220, 50, "side" }, { 160, 14, "side" }, { 90, 10, "hidden" } }) do
+    local w, h, mode = case[1], case[2], case[3]
+    local frame = page:frame(w, h)
+    eq(split.mode, mode, w .. "x" .. h)
+    eq(#frame, h)
+    for i, line in ipairs(frame) do
+      local cells = ui.width(plain(line))
+      assert(cells == w or (i > (page.footer_offset or h) - 1 and cells <= w), w .. "x" .. h .. " row " .. i)
+    end
+    local m, d = box_of(master), box_of(detail)
+    if mode == "side" then
+      eq(m.y, d.y)
+      eq(d.x, m.x + m.w + 2, "a rule and a gutter cell separate the panes")
+      assert(m.w >= 40 and d.w >= 30)
+      eq(m.w, math.max(40, math.floor((w - 2) * 0.42)))
+      assert(plain(frame[m.y]):sub(m.w + 1):find("│", 1, true), "vertical rule")
+    elseif mode == "below" then
+      eq(m.x, d.x)
+      eq(d.y, m.y + m.h + 1)
+      eq(m.w, w)
+    else
+      eq(d, nil, "hidden detail takes no space")
+      eq(m.h > 0, true)
+    end
+  end
+  eq(page.size.name, "m")
+  eq(page.size:at_least("m"), true)
+  eq(page.size:at_least("l"), false)
+  eq(shown[1].id, "f1", "the first selection shows at once")
+  page:frame(180, 48)
+  page:handle("down")
+  page:frame(180, 48)
+  page:handle("down")
+  page:frame(180, 48)
+  eq(#shown, 1, "the detail waits while the selection moves")
+  assert(page:animating(), "the pending update keeps frames running")
+  local clock = os.clock()
+  page:animate(page:frame(180, 48), clock + 0.05)
+  eq(#shown, 1)
+  page:animate(page:frame(180, 48), clock + 0.5)
+  eq(#shown, 2)
+  eq(shown[2].id, "f3", "only the resting selection shows")
+  page:frame(180, 48)
+  eq(#shown, 2)
+  -- Tab moves focus between the panes when the detail can take it.
+  local editor = ui.list{ items = { "a" } }
+  local split2 = ui.split{ master = ui.list{ items = { "x", "y" } }, detail = editor }
+  local page2 = ui.app{ body = split2 }
+  page2:frame(180, 30)
+  local first = page2.focus
+  page2:handle("tab")
+  eq(page2.focus, editor)
+  page2:handle("tab")
+  eq(page2.focus, first)
+  -- A hidden collapse drops the detail below the breakpoint.
+  local split3 = ui.split{ master = ui.list{ items = { "x" } }, detail = ui.label{ text = "d" }, collapse = "hidden" }
+  local page3 = ui.app{ body = split3 }
+  page3:frame(90, 28)
+  eq(split3.mode, "hidden")
+  page3:frame(140, 28)
+  eq(split3.mode, "side")
+end
 do
   -- Empty states name the next step; a filter with no hits names the query.
   local state = ui.empty_state({ title = "No tasks", key = "F2", hint = "Add a task" }, "")

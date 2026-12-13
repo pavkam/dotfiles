@@ -608,7 +608,7 @@ do
   key(picker, "text", "zzz-none")
   local none = screen(picker, 60, 18)
   has(none, "No saved address matches “zzz-none”")
-  has(none, "↵ Open zzz-none · Esc Clear filter")
+  has(none, "Type a port, URL or host · Esc Clear filter")
   has(screen(picker, 30, 18), "No matches")
   key(picker, "clear")
   check(picker:selection_value() == "https://example.org/1")
@@ -627,8 +627,10 @@ do
   local chosen
   key(picker, "text", "absent.invalid")
   local no_matches = screen(picker, 32, 10)
+  has(no_matches, "↗ Open absent.invalid")
   has(no_matches, "↵ Open")
-  has(no_matches, "\n" .. string.rep(" ", 11) .. "No matches")
+  check(picker:selection_value() == "absent.invalid", "The field still copies its typed value")
+  check(picker.body[3]:current().url == "https://absent.invalid", "A typed host is offered as an Open row")
   check(not no_matches:find("F2 [ ] Pinned", 1, true) and not no_matches:find("⌃D Remove", 1, true))
   key(picker, "quit")
   local addresses = picker.body[3]
@@ -650,6 +652,22 @@ do
   check(picker.focus == field and field:selected_text() == "example", "Ctrl+A edits the query from history")
   key(picker, "insert", "3000")
   check(field.value == "3000")
+  local port_row = picker.body[3]:current()
+  check(port_row.fallback and port_row.text == "3000" and port_row.url == "http://localhost:3000",
+    "A bare port selects the Open localhost row")
+  has(screen(picker, 46, 12), "↗ Open localhost:3000")
+  key(picker, "clear")
+  key(picker, "text", "localhost:8080/api")
+  check(picker.body[3]:current().url == "http://localhost:8080/api", "Local hosts open over HTTP")
+  key(picker, "clear")
+  key(picker, "text", "two words")
+  check(not picker.body[3]:current(), "Free text gets no Open row")
+  has(screen(picker, 60, 12), "No saved address matches “two words”")
+  key(picker, "clear")
+  key(picker, "text", "99999")
+  check(not picker.body[3]:current(), "Ports past 65535 get no Open row")
+  key(picker, "clear")
+  key(picker, "insert", "3000")
   key(picker, "quit")
   local filtered = key(picker, "text", "pinned")
   check(not filtered:find("Recent", 1, true), "Hide groups with no matching addresses")
@@ -1053,7 +1071,8 @@ local function process(pid, parent, cmd)
   return ("%d %d %s 4096 501 %s 00:01 Mon Feb  1 01:02:03 2021 %s\n"):format(pid, parent, usage, status, cmd)
 end
 local detail_split, split_failure
-local process_host = {
+local process_host
+process_host = {
   session = { new_split = function(opts)
     if split_failure then return nil, split_failure end
     detail_split = opts
@@ -1069,7 +1088,20 @@ local process_host = {
       return { ok = not no_dirs, stdout = no_dirs and "" or
         "p100\0\nfcwd\0n/projects/demo folder\0\nftxt\0n/opt/My Tools/root\0\nftxt\0n/usr/lib/dyld\0\np110\0\nfcwd\0n/projects/demo folder/tools\0\n" }
     end
-    if cmd[1] == "sh" and procfs then
+    if cmd[1] == "/bin/sh" and cmd[4] == "activity-pass" then
+      -- The viewer's single refresh pass, assembled from the commands it replaces.
+      local function run(argv)
+        local result = process_host.exec(argv)
+        return result and result.ok and result.stdout or ""
+      end
+      local files = procfs and run({ "sh", "-c", "/proc/$pid/exe" })
+        or run({ "lsof", "-nP", "-a", "-p", "100,110,120", "-d", "cwd,txt", "-F0pfn" })
+      local metrics = cmd[10] ~= "" and run({ "/bin/ps", "-p", cmd[10] }) or ""
+      return { ok = true, stdout = run({ "/bin/ps", "-axww" }) .. "\n@@args\n" .. run({ "/bin/ps", "-ww" })
+        .. "\n@@files\n" .. files .. "\n@@metrics\n" .. metrics }
+    end
+    if cmd[1] == "sh" then
+      if not procfs then return { ok = false, stdout = "" } end
       assert(cmd[3]:find("/proc/$pid/exe", 1, true))
       return { ok = true, stdout = "p100\0fcwd\0n/projects/demo\0ftxt\0n/usr/local/bin/root\0" }
     end
@@ -1896,8 +1928,8 @@ do
   for _, text in ipairs({ "Item", "Change", "When", "Agent", "updated → done", "2026-01-02 12:34:56" }) do
     has(log, text)
   end
-  has(log, " task #4")
-  has(log, " project #1")
+  has(log, "▪ task #4")
+  has(log, "◈ project #1")
   has(log, "✓ updated → done")
   has(log, "+ created")
   do
@@ -1918,10 +1950,10 @@ do
     rows[1].pane_name, rows[1].block_id = "Release preparation and verification", "block:writer@builder"
     history:set_items(rows)
     local frame = screen(board, 110, 18)
-    for _, label in ipairs({ " comment #51", " deleted", "⑂ lane #20", "○ state → open", " attached", "▤ scope" }) do
+    for _, label in ipairs({ "› comment #51", " deleted", "◇ lane #20", "○ state → open", " attached", "▤ scope" }) do
       has(frame, label)
     end
-    has(screen(board, 12, 15), " #51")
+    has(screen(board, 12, 15), "› #51")
     screen(board, 125, 18)
     local before = history.widths
     local wide = screen(board, 165, 18)
@@ -1991,9 +2023,9 @@ do
   end
   local value_column = property_column("≡ Description", "Check the small pane")
   check(property_column("◐ Status", "In review") == value_column)
-  check(property_column(" Comments", "Narrow layout ready") == value_column)
+  check(property_column("› Comments", "Narrow layout ready") == value_column)
   check(property_column("↻ History", "task #4 updated") == value_column)
-  check(preview:match("Check the small pane[^\n]*\n *\n Comments"))
+  check(preview:match("Check the small pane[^\n]*\n *\n› Comments"))
   check(preview:match("Narrow layout ready[^\n]*\n *\n↻ History"))
   for _, entity in ipairs({ project, lane }) do
     board.focus:select_id(entity.id)

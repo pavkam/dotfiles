@@ -11,9 +11,38 @@ local function history(op, value)
   return rex.json.decode(result.stdout)
 end
 
+-- Typed text that looks like an address gets an Open row above the history,
+-- so a bare port or host is one Enter away even when nothing matches.
+local typed = ""
+local function fallback(text)
+  text = text:match("^%s*(.-)%s*$")
+  if text == "" or text:find("%s") then return end
+  local port = text:match("^:?(%d+)$")
+  if port then
+    local n = tonumber(port)
+    if n < 1 or n > 65535 then return end
+    return { fallback = true, text = port, url = "http://localhost:" .. port, label = "Open localhost:" .. port }
+  end
+  local scheme = text:match("^(%a[%w+.-]*)://")
+  if scheme and scheme ~= "http" and scheme ~= "https" then return end
+  local host = (text:gsub("^%a[%w+.-]*://", "")):match("^([^/:?#]+)")
+  if not host or not (scheme or host:find(".", 1, true) or host == "localhost" or text:find("^[%w.-]+:%d+")) then return end
+  local local_host = host == "localhost" or host:match("%.local$") or host:match("^127%.") or host:match("^192%.168%.") or host:match("^10%.")
+  local url = scheme and text or ((local_host and "http://" or "https://") .. text)
+  return { fallback = true, text = text, url = url, label = "Open " .. text }
+end
+local function with_fallback(items)
+  local merged = { fallback(typed) }
+  for _, item in ipairs(items) do
+    if not item.fallback then merged[#merged + 1] = item end
+  end
+  return merged
+end
+
 local list = ui.grouped_list{
   icons = icons, open_on_click = true, center_empty = true,
   groups = {
+    { id = "open", title = "Open", optional = true },
     { id = "pinned", title = "Pinned", empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" } },
     { id = "recent", title = "Recent", empty = { title = "No recent addresses", hint = "Type a URL or port" } },
   },
@@ -21,12 +50,16 @@ local list = ui.grouped_list{
   empty = function(_, query)
     if query == "" then return { title = "No addresses yet", hint = "Type a port, URL or host" } end
     local shown = ui.fit_head(query, 24)
-    return { title = "No saved address matches “" .. shown .. "”", short = "No matches", key = "↵", hint = "Open " .. shown }
+    return { title = "No saved address matches “" .. shown .. "”", short = "No matches", hint = "Type a port, URL or host" }
   end,
-  group_of = function(item) return item.pinned and "pinned" or "recent" end,
-  id_of = function(item) return item.url end,
-  search_text = function(item) return item.url end,
+  group_of = function(item) return item.fallback and "open" or item.pinned and "pinned" or "recent" end,
+  id_of = function(item) return item.fallback and "open:" .. item.url or item.url end,
+  -- The Open row always matches the text it was made from.
+  search_text = function(item) return item.fallback and typed or item.url end,
   format = function(item)
+    if item.fallback then
+      return { label = item.label, icon = icons and "↗" or nil, icon_style = "success", detail = "↵", detail_style = "key" }
+    end
     return {
       label = item.url, icon = icons and (item.pinned and "★" or "↗") or nil,
       icon_style = item.pinned and "warning" or "accent",
@@ -37,6 +70,13 @@ local list = ui.grouped_list{
 local field = ui.search_field(list, {
   prefix = "  › ", placeholder = "URL, port or filter…", select_first = true,
 })
+local filter_changed = field.on_change
+function field:on_change(value)
+  typed = value
+  list:set_items(with_fallback(list.items))
+  filter_changed(self, value)
+end
+local history_hint = { "/", "Search history", "info", short = "Search" }
 app = ui.app {
   icons = icons,
   bracketed_paste = true,
@@ -56,9 +96,9 @@ app = ui.app {
   },
   hints = function()
     local item = list:current()
-    local hints = (field.value == "" or app.focus == list) and { ui.source_hint } or {}
+    local hints = (field.value == "" or app.focus == list) and { history_hint } or {}
     if item or field.value ~= "" then hints[#hints + 1] = { "↵", "Open", "success" } end
-    if item then
+    if item and not item.fallback then
       hints[#hints + 1] = ui.move_hint
       hints[#hints + 1] = { "F2", "&Pinned", "warning", checked = not not item.pinned, action = "pin" }
       hints[#hints + 1] = { "⌃D", "Remove", "danger" }
@@ -97,7 +137,7 @@ end
 
 local function update(op, value)
   local items = history(op, value)
-  if items then list:set_items(items) end
+  if items then list:set_items(with_fallback(items)) end
 end
 
 function app:on_refresh() update("list") end
@@ -151,7 +191,7 @@ function app.source_search()
   }
 end
 
-function list:on_open(item) open(item.url) end
+function list:on_open(item) open(item.fallback and item.text or item.url) end
 function field:on_submit(text)
   if text ~= "" then open(text) elseif list:current() then open(list:current().url) end
 end
@@ -162,7 +202,7 @@ function app:on_key(action, value)
   local item = list:current()
   if action == "forget" then
     self:confirm("Clear recent addresses? Pinned addresses will stay.", function() update("clear") end)
-  elseif item and (action == "pin" or action == "remove") then
+  elseif item and not item.fallback and (action == "pin" or action == "remove") then
     update(action, item.url)
   elseif action == "down" and self.focus == field and item then
     self.focus = list

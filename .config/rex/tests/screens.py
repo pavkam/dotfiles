@@ -188,6 +188,14 @@ def main():
             rex("block", "call", "-s", session, "-b", target, "resize",
                 json.dumps({"columns": cols, "rows": rows}), server=a.host)
             time.sleep(a.settle)
+            # Wait until a redraw at the new size has settled, up to 3 s more.
+            previous = None
+            for _ in range(6):
+                screen = rex("capture", "-s", session, "-b", target, "--trim", server=a.host)
+                if screen == previous:
+                    break
+                previous = screen
+                time.sleep(0.5)
             for key in filter(None, a.keys.split(",")):
                 rex("send-key", "-s", session, "-b", target, key, server=a.host)
                 time.sleep(0.35)

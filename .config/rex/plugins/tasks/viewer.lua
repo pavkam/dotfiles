@@ -3,7 +3,9 @@ local store = assert(rex.args.store)
 local app, state, failure
 local last_poll = 0
 local board = rex.args.board
-local remote = board and board ~= "local"
+-- A plain ssh pane opens the board in its remote repository (see init.lua).
+local pane_remote = type(rex.args.repository) == "table"
+local remote = (board and board ~= "local") or pane_remote
 local route = {}
 
 local colors = {
@@ -11,7 +13,9 @@ local colors = {
   ["in progress"] = "focus", ["in review"] = "special", integrating = "info",
   blocked = "danger", ["unmet prerequisites"] = "warning",
 }
-local icons = { project = "◈", lane = "◇", task = "▪", comment = "›" }
+-- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
+local function glyph(kind) return ui.glyph(kind, "unicode") end
+local icons = { project = glyph("project"), lane = glyph("lane"), task = glyph("task"), comment = glyph("comment") }
 local status_icons = {
   backlog = "·", todo = "○", blocked = "⊘", ["unmet prerequisites"] = "◷",
   ["in progress"] = "◐", ["in review"] = "◎", integrating = "⇄",
@@ -112,7 +116,7 @@ local function board_route(width)
     local route_width = ui.width(origin) + ui.width(destination) + 3
     if route_width <= width then
       local alias = "  (" .. board .. ")"
-      if host ~= board and route_width + ui.width(alias) <= width then destination = destination .. alias end
+      if not pane_remote and host ~= board and route_width + ui.width(alias) <= width then destination = destination .. alias end
       return { { text = origin, icon = laptop:match("%S+") }, { text = destination, icon = icon } }
     end
   end
@@ -335,7 +339,7 @@ local function event_change(event)
   local change = event.changes.effective_status or event.changes.status
   return change and change.after and (event.action .. " → " .. change.after) or event.action
 end
-local history_kinds = { project = "", lane = "⑂", task = "", comment = "" }
+local history_kinds = icons
 local history_actions = {
   created = { "+", "success" }, updated = { "", "info" }, deleted = { "", "danger" },
   state = { "↻", "info" }, claimed = { "●", "focus" }, prioritized = { "↑", "warning" },
@@ -956,9 +960,9 @@ local function parent_label(item)
 end
 
 local field_icons = { effective_status = "◐", status = "◐", satisfied = "✓", completed = "✓",
-  total = "Σ", priority = "↑", requires = "⇢", parent = "⑂", project = "◈", lane = "◇",
+  total = "Σ", priority = "↑", requires = "⇢", parent = "⊢", project = icons.project, lane = icons.lane,
   block_id = "▣", owner_block = "▣", agent = "♙", owner_agent = "♙", pane_name = "▣",
-  owner_pane_name = "▣", title = "≡", location = "↗", path = "⌁", repo = "⑂", artifact = "◆" }
+  owner_pane_name = "▣", title = "≡", location = "↗", path = "⌁", repo = glyph("repo"), artifact = "◆" }
 local function event_document(event, pane)
   local changes = event.changes
   local created = event.action == "created"
@@ -1097,7 +1101,7 @@ if rex.args.entry_id then
           sections = { { title = "Description", paragraphs = entry.description ~= "" and { entry.description } or nil } } }
       else
         document = { title = label, fields = { { icon = "⌁", label = "File or directory", value = entry.path },
-          { icon = "⑂", label = "Repository", value = entry.repo } } }
+          { icon = glyph("repo"), label = "Repository", value = entry.repo } } }
       end
       body:set_content(ui.detail_document(document), true)
       return true
@@ -1169,7 +1173,7 @@ function preview:layout(item, w, budget)
     description = description:sub(1, stop) .. "…"
   end
   add("≡", "Description", description, "No description")
-  add("", "Comments", table.concat(comments, "\n"), "No comments yet")
+  add(icons.comment, "Comments", table.concat(comments, "\n"), "No comments yet")
   add("↻", "History", table.concat(history, "\n"), "No changes yet")
 
   local doc = {}
@@ -1329,7 +1333,7 @@ local function configure_tabs(keep_list)
   end
   if kind then add("details", "&Details", "Det", "≡") end
   if not kind then
-    add("tree", "&Progress", "Prog", "⑂")
+    add("tree", "&Progress", "Prog", glyph("progress"))
   elseif kind ~= "comment" then
     local name = ({ project = "&Lanes", lane = "Tas&ks", task = "&Comments" })[kind]
     add("work", name, nil, "▦")
@@ -1342,11 +1346,11 @@ local function configure_tabs(keep_list)
   end
   if kind and kind ~= "comment" then add("artifacts", "&Artifacts", "Art", "⌁") end
   if kind and kind ~= "comment" then add("timeline", "&Timeline", "Time", "◷") end
-  add("history", "&History", "Hist", "↻")
+  add("history", "&History", "Hist", glyph("history"))
   if not kind then
-    add("timeline", "&Timeline", "Time", "◷")
-    add("inbox", "&Notifications", "Notif", "✉")
-    add("ready", "&Ready", nil, "○")
+    add("timeline", "&Timeline", "Time", glyph("time"))
+    add("inbox", "&Notifications", "Notif", glyph("notification"))
+    add("ready", "&Ready", nil, glyph("ready"))
   end
   tabs.items = items
 end

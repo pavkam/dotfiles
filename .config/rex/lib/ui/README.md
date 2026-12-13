@@ -127,6 +127,29 @@ empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" }
 - A filter with no hits reads "No matches for “query”" with **Esc Clear filter**. To offer a better next step, pass a function `empty(view, query)` that returns the state. Esc is appended when it is missing. [Terminal Browser](../../plugins/browser/viewer.lua) offers to open the typed text.
 - Start with a plain verb, keep it under 60 characters, and don't blame the user. `ui.empty_state(spec, query, view)` returns the resolved state for custom drawing.
 
+### Wide panes
+
+`ui.breakpoint(w, h)` names the pane width: `xs` below 60 columns, `m` up to 119, `l` from 120 and `xl` from 200. Its second and third results are `short` (under 16 rows) and `tall` (40 rows or more). The app sets `app.size` before `before_frame` and `on_layout` run, with `name`, `short`, `tall`, `width`, `height` and `size:at_least("l")`.
+
+Use `ui.split` to keep a list and its details together instead of stretching one list across a wide pane:
+
+```lua
+local preview = ui.rich_text{ paragraphs = {} }
+local body = ui.split{
+  master = files, detail = preview,
+  ratio = 0.42, min_master = 40, min_detail = 30, breakpoint = "l",
+  collapse = "below",            -- or "hidden" to keep Enter opening a child pane
+  detail_height = 12,            -- rows when stacked; a function(split, height) also works
+  on_select = function(split, item) preview:set_content(describe(item)) end,
+}
+```
+
+- From the breakpoint up, the panes sit side by side with a one-cell rule in the `border` role and a gutter cell. The master takes `ratio` of the width, but never less than `min_master` or so much that the detail gets fewer than `min_detail` cells.
+- Below the breakpoint, `collapse = "below"` stacks the detail under the master behind a horizontal rule. `"hidden"` drops it, and short panes drop it too. Read `split.mode` (`side`, `below` or `hidden`) when drawing.
+- `on_select` runs right away for the first selection. While the selection keeps moving it waits until the selection has rested for 120 ms (`debounce`), so arrow-key scrolling stays smooth. The app keeps drawing frames until the wait ends.
+- **Tab / Shift+Tab** move focus between focusable widgets in either pane. The master keeps its filter, selection and scroll position, and the mouse reaches both panes.
+- Any container can do the same: give it `arrange(self, w, h, app)`. The layout calls it with the container's box size before placing children. The **Split** tab in the [gallery](demo.lua) shows the split at any pane size.
+
 ## Compose the screen
 
 - `ui.column{...}` stacks children and `ui.row{...}` places them side by side. Set `gap` in cells. A column reads each child's `height`, a row reads its `width`. Unsized children share the rest using positive `weight` values, default 1. Give a row of buttons `height = 1`.
@@ -144,6 +167,12 @@ The shared `accelerator` role draws the marked character in bold, underlined bri
 Mark a letter or digit in a button, checkbox, selector choice or tab label with `&`. For example, `label = "P&rocesses"` underlines the **r**, and **Alt+R** selects Processes from anywhere on the active page. Use `&&` for a literal ampersand, as in `"Save && &close"`. Plain letters still reach the active editor or filter.
 
 Choose a unique accelerator per page. The full label defines the key at every pane width. A plain `short` caption underlines the same letter when present. Options belong to their current tab, and a dialog owns its own accelerators. To show a marked label elsewhere as plain text, use the first result of `ui.caption(label)`.
+
+### Footer hints
+
+A hint is `{ key, label, ink }`. Every key shares the `key` ink; give `"danger"` only for a destructive key. Write keys naturally: `ui.key_label` shows `Ctrl+X` as `⌃X`, `Enter` as `↵`, `⎋` as `Esc`, and `Alt+X` as `⌥X` on macOS only, in footers and in F1. Set `ui.mac` to override the platform guess.
+
+Set `priority` from 1 (essential) to 3 (optional). Help, Esc, F3, ↵ and checkboxes default to 1, reminders and the clipboard hints to 3, everything else to 2. When the footer does not fit, it drops the highest number first, the later hint on a tie, and shows `F1 More` in place of `F1 Help`. The footer takes at most two rows; essential hints may take a third before any of them is dropped. Root screens add `Esc Close` unless a hint already uses Esc; set `close_hint = false` on an app whose Esc does something else.
 
 For a footer hint, supply the action that its normal key invokes, for example `{ "F2", "&Save", "success", action = "save" }`. The footer then offers both **F2** and **Alt+S**. Hints without an action display their text literally.
 
@@ -267,7 +296,7 @@ end, true)
 | `ui.document` | Fixed title field, divider and word-wrapped multiline body. Pass `value`, `title_hint`, `placeholder`, `on_change(document, text)` and `on_copy(document, text)`. Use `:set(text)` to open another document |
 | `ui.split_document(text)` | Returns the title, body and first line ending. A single line gives an empty body and no separator. Additional line breaks stay in the body |
 | `ui.list` | Items may be strings or records with `label`, `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
-| `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. Return a group ID from `group_of(item)`. |
+| `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. An `optional` group shows only when it has items. Return a group ID from `group_of(item)`. |
 | `ui.tabs` | Compact tabs with per-item `label`, `short` and `icon`, per-tab controls, optional `divider_badge` or `divider_segments`, and `on_change(tabs, item, index)`. Set the app’s `option_strip` to show checkbox shortcuts in its bottom action bar. |
 | `ui.records` | List navigation with multiline styled rows from `render(item, width, selected, viewport_height)` |
 | `ui.load_more_row(label, err)` | Renders an inline paging action in a record list or tree. The label defaults to **↓ Load more**. An optional error appears below the action so the user can retry. |

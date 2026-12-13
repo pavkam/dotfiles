@@ -24,13 +24,13 @@ local grid = ui.table {
   },
 }
 local function reset()
-  app:confirm("Clear the filter and restore the original job order?", function()
+  app:confirm({ "Reset the job view?", "Clears the filter and restores the original order." }, function()
     grid.sorted = nil
     grid:filter("")
     grid:select(1)
     notice = "View reset"
     app.focus = grid
-  end)
+  end, { verb = "Reset" })
 end
 local load = { 3, 5, 4, 8, 12, 9, 15, 22, 18, 30, 26, 41, 38, 52, 47, 63, 58, 71, 66, 84, 78, 92, 70, 55 }
 local controls = ui.column {
@@ -180,21 +180,40 @@ local motion_page = ui.widget({ focusable = true, hidden = true }, {
     return true
   end,
 })
-local pages = { controls, palette, files or ui.label { text = err, style = "danger" }, motion_page }
+-- Master-detail: side by side from the l breakpoint (120 columns), below it under the list.
+local split_list = ui.list {
+  items = jobs, id_of = function(job) return job.name end,
+  format = function(job) return { label = job.name, icon = "●", icon_style = colors[job.state], detail = job.state } end,
+}
+local split_job, split_page
+local split_detail = ui.text_view { text = function()
+  local job = split_job
+  if not job then return "" end
+  return {
+    { job.name, "title" }, { job.stage .. " · " .. job.state .. " · " .. job.seconds .. "s", colors[job.state] }, "",
+    { "Layout: " .. (split_page.mode or "") .. ". Panes sit side by side from 120 columns and stack below that.", "muted" },
+    { "Tab moves between the list and this pane. The detail waits 120 ms while the selection moves.", "muted" },
+  }
+end }
+split_page = ui.split {
+  master = split_list, detail = split_detail, hidden = true,
+  on_select = function(_, job) split_job = job end,
+}
+local pages = { controls, palette, files or ui.label { text = err, style = "danger" }, motion_page, split_page }
 local tabs = ui.tabs {
-  items = { "Jobs", "Colors", "Files", "Motion" },
+  items = { "Jobs", "Colors", "Files", "Motion", "Split" },
   on_change = function(_, item, index)
     for i, page in ipairs(pages) do
       page.hidden = i ~= index
     end
     notice = ({ "Click a heading to sort", "Select a role to see its style", "Type to filter · Enter to open",
-      "Press Enter to replay the motion samples" })[index]
+      "Press Enter to replay the motion samples", "Resize the pane to see the split adapt" })[index]
     app.on_refresh = index == 3 and files and function() files:refresh() end or nil
     app.pulse_start = nil
   end,
 }
 pages[2].hidden, pages[3].hidden = true, true
-local views = { grid, themes, files }
+local views = { grid, themes, files, nil, split_list }
 app = ui.app {
   search = function() return views[tabs.index] end,
   body = ui.column {
@@ -204,6 +223,7 @@ app = ui.app {
     palette,
     pages[3],
     motion_page,
+    split_page,
     ui.status { left = function() return { { notice, "accent" } } end },
   },
   hints = {

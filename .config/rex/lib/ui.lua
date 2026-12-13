@@ -2,7 +2,7 @@ local bundled = ...
 local launch_bundle = type(bundled) == "table" and rex.args
 local ui = { remote = not not launch_bundle }
 -- The same manifest drives local loading and remote source bundling.
-local modules = { "theme", "motion", "refresh", "controls", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "app", "charts", "host" }
+local modules = { "theme", "motion", "refresh", "controls", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "split", "app", "charts", "host" }
 local esc = "\27"
 local module_path = (debug.getinfo(1, "S").source:gsub("^@", ""))
 
@@ -394,9 +394,8 @@ function ui.footer(columns, options)
   end
   local available = columns - count_width - (count_width > 0 and 1 or 0)
   local help = hints[1] and hints[1][1]:match("^F1%f[%W]")
-  -- Two footer rows at most on short panes, three otherwise.
-  local cap = options.height and options.height < 24 and 2 or 3
-  local max_rows = options.wrap and math.min(cap, options.max_lines or 3) or 1
+  -- Two footer rows at most; only essential hints may take a third.
+  local max_rows = options.wrap and math.min(2, options.max_lines or 3) or 1
   local spare_rows = options.wrap and math.min(3, options.max_lines or 3) or 1
   if help and columns < 2 then return { "" } end
   if help and available < 2 and not (options.wrap and #hints > 1) then

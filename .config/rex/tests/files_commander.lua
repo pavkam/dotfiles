@@ -1272,7 +1272,8 @@ do
   frame(app, 41, 12)
   press(app, " ")
   local narrow = frame(app, 41, 12)
-  for _, label in ipairs({ "F2 Path", "F5 Copy", "F6 Move", "F10 Actions", "Hidden" }) do
+  -- Priorities keep Refresh, Copy, Move, Actions and Close; the rest are one F10 away.
+  for _, label in ipairs({ "F3 Refresh", "F5 Copy", "F6 Move", "F10 Actions", "Esc Close" }) do
     assert(narrow:find(label, 1, true), "Missing compact command " .. label .. "\n" .. narrow)
   end
   click_action(app, "actions", 41, 12)

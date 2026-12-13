@@ -198,7 +198,7 @@ local function group_rows(self)
   self.rows, self.sections, self.preview_hits = {}, {}, {}
   for _, group in ipairs(self.groups) do
     local bucket = buckets[group.id]
-    if #bucket > 0 or (self.query == "" and not self.hide_empty_groups) then
+    if #bucket > 0 or (self.query == "" and not self.hide_empty_groups and not group.optional) then
       self.sections[#self.sections + 1] = { group = group, start = #self.rows, count = #bucket }
       for _, row in ipairs(bucket) do self.rows[#self.rows + 1] = row end
     end

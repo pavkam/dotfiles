@@ -22,6 +22,41 @@ function tasks.setup(opts)
     return listing.path
   end
 
+  -- A local pane running plain ssh still lists the local shell's directory.
+  -- Resolve the repository on the remote machine instead, from its cwd, and
+  -- route board reads through the pane's own ssh options.
+  local remote_root = [=[
+    case $1 in "~") set -- "$HOME" ;; "~/"*) set -- "$HOME/${1#\~/}" ;; "") set -- "$HOME" ;; esac
+    CDPATH= cd -P -- "$1" || exit 1
+    base=$(pwd -P)
+    while :; do
+      if [ -d .tasks ]; then pwd -P; exit; fi
+      [ -e .git ] && break
+      [ "$(pwd -P)" = / ] && { printf '%s\n' "$base"; exit; }
+      cd .. || exit 1
+    done
+    git -C "$base" worktree list --porcelain | sed -n '1s/^worktree //p'
+  ]=]
+  local remote_store = 'export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; '
+    .. 'exec lua "${XDG_CONFIG_HOME:-$HOME/.config}/rex/plugins/tasks/store.lua" --stdio'
+  local function remote_target(source, explicit)
+    local host = opts.ui.host
+    local where = host and host.where(rex, source.block_id)
+    if not where or where.kind ~= "ssh" or not where.ssh then return end
+    local root = explicit
+    if not root then
+      local result, err, reason = host.exec(where, { "sh", "-c", remote_root, "rex-tasks", where.cwd or "" }, { timeout = 10 })
+      if not result or not result.ok then
+        error("Cannot read the repository on " .. where.label .. ": " .. ((result and result.message) or err
+          or (result and result.stderr) or reason or "SSH failed"), 0)
+      end
+      root = result.stdout:match("^(/[^\n]*)")
+      if not root then error("Cannot read the repository on " .. where.label, 0) end
+    end
+    return { path = root, host = where.label, id = where.id,
+      command = assert(host.command(where, { "sh", "-c", remote_store })) }
+  end
+
   -- Rex accepts up to 32 bytes per component of a program status ID.
   local function board_status(board)
     if #board <= 32 then return "tasks-view/" .. board .. "/" end
@@ -53,10 +88,18 @@ function tasks.setup(opts)
       end
     end
     local cwd = directory(source)
-    local resolved, problem = rex.exec({ interpreter(), store, "--resolve", board, cwd,
-      args and args.repository or "" })
-    if not resolved or not resolved.ok then error(problem or (resolved and resolved.stderr) or "Cannot locate task repository", 0) end
-    local target = assert(rex.json.decode(resolved.stdout))
+    local target
+    local remote = board == "local" and remote_target(source, args and args.repository)
+    if remote then
+      local digest, err = rex.exec({ interpreter(), store, "--digest", remote.id .. ":" .. remote.path })
+      if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
+      target = { repository = remote, key = assert(rex.json.decode(digest.stdout)).digest:sub(1, 24) }
+    else
+      local resolved, problem = rex.exec({ interpreter(), store, "--resolve", board, cwd,
+        args and args.repository or "" })
+      if not resolved or not resolved.ok then error(problem or (resolved and resolved.stderr) or "Cannot locate task repository", 0) end
+      target = assert(rex.json.decode(resolved.stdout))
+    end
     local opener = source.block_id:gsub("^block:", ""):gsub("%-", "")
     local status_id = base .. opener .. "/" .. target.key .. (project and "/" .. project or "")
     local pane = panes[status_id]
@@ -76,7 +119,7 @@ function tasks.setup(opts)
     return pane.open(ctx, source, { lua = interpreter(), store = store, board = board, project = project, project_title = args and args.title,
       status_id = status_id, source_block = source.block_id,
       repository = target.repository, source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
-      { focus = not keep_open, cwd = board == "local" and target.repository or cwd })
+      { focus = not keep_open, cwd = board == "local" and not remote and target.repository or cwd })
   end
 
   rex.action{

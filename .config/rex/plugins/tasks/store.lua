@@ -87,6 +87,9 @@ system.cli(function()
   request.board,request.pane_name=nil,nil
   local block,agent,viewer=arg[1] or "",arg[2] or "",arg[3]=="--viewer"
   if board~="local" then return transport.forward(board,block,agent,request,viewer,pane) end
+  if type(request.repository)=="table" then
+    return transport.forward_pane(request.repository,block,agent,request,viewer,pane)
+  end
   if viewer and agent:match(" %(board%)$") and not request.repository and not request.directory and system.block(block) then
     local data=system.run({"rex","do","-b",block,"com.superlogical.terminal.list_dir","limit=1","--json"})
     local listing=data and json.decode(data)

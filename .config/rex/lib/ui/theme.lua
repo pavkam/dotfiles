@@ -54,6 +54,8 @@ local defaults = {
   text_selection = { fg = "black", bg = "bright_cyan" },
   divider = { dim = true, fg = "bright_black" },
   button = { bold = true, reverse = true, fg = "cyan" },
+  -- A focused destructive button in a confirmation.
+  button_danger = { bold = true, reverse = true, fg = "red" },
 }
 local function color(value, background)
   local slot = ui.palette[value]

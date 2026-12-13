@@ -591,7 +591,34 @@ function M.new(ui, fs, ops, opts)
     local question = { title .. " " .. count .. "?" }
     if method == "chmod" then question[1] = "Set mode " .. jobs[1].mode .. " on " .. count .. "?" end
     if method == "symlink" then question[1] = "Create this symbolic link?" end
-    if method == "remove" then question[#question + 1] = "Directories and their contents will be permanently deleted." end
+    local verbs = { chmod = "Apply", symlink = "Create" }
+    local confirm_opts = { verb = verbs[method] or title, danger = method == "remove" or method == "replace" }
+    if method == "remove" then
+      -- Name what goes: one item by name, up to five paths with ~ for home, folders only when selected.
+      local home = os.getenv and os.getenv("HOME")
+      local function shown(loc)
+        local text = ui.display(fs.format(loc))
+        if home and home ~= "" and text:sub(1, #home + 1) == home .. "/" then text = "~" .. text:sub(#home + 1) end
+        return text
+      end
+      local folders = 0
+      for _, job in ipairs(jobs) do if job.directory then folders = folders + 1 end end
+      local name = jobs[1].from.path:match("([^/]+)/*$") or jobs[1].from.path
+      question = { #jobs == 1 and "Delete " .. ui.display(name) .. "?" or "Delete " .. count .. "?" }
+      if folders > 0 then
+        question[#question + 1] = (folders == 1 and #jobs == 1 and "This folder and everything in it"
+          or "Folders and everything in them") .. " will be deleted permanently."
+      else
+        question[#question + 1] = #jobs == 1 and "The file will be deleted permanently." or "The files will be deleted permanently."
+      end
+      question[#question + 1] = ""
+      for i, job in ipairs(jobs) do
+        if i > 5 then question[#question + 1] = "+" .. (#jobs - 5) .. " more" break end
+        question[#question + 1] = (job.directory and "▸ " or "  ") .. shown(job.from)
+      end
+      app:confirm(question, execute, confirm_opts)
+      return
+    end
     for _, job in ipairs(jobs) do
       local line = ui.display(fs.format(job.from))
       if method == "symlink" then
@@ -602,7 +629,7 @@ function M.new(ui, fs, ops, opts)
       end
       question[#question + 1] = job.directory and "Directory · " .. line or line
     end
-    app:confirm(question, execute)
+    app:confirm(question, execute, confirm_opts)
   end
 
   local function marked_or_current()
@@ -781,8 +808,8 @@ function M.new(ui, fs, ops, opts)
 
   local keys = { [" "] = "mark", ["[2~"] = "mark", ["[57348u"] = "mark" }
   local hints, shortcuts, menu_items = { ui.views_hint }, { title = "Files" }, {}
-  local compact_hints, menu_hints = { ui.views_hint }, {}
-  local compact_actions = { path = true, transfer_copy = true, move = true, actions = true, hidden = true }
+  -- The footer drops hints by priority as the pane narrows. Actions lists every command.
+  local priorities = { actions = 1, hidden = 2, transfer_copy = 1, move = 1, mkdir = 3, root = 3, compare = 3 }
   local hidden_hint, alt_keys = nil, {}
   for _, c in ipairs(commands) do
     local key, label, action = c[1], c[2], c[3]
@@ -802,11 +829,10 @@ function M.new(ui, fs, ops, opts)
     end
     shortcuts[#shortcuts + 1] = { key, c[4] }
     if fkey or action == "hidden" then
-      local hint = { key, label, action == "remove" and "danger" or "accent", action = action }
+      local hint = { key, label, action == "remove" and "danger" or "accent", action = action,
+        priority = priorities[action] }
       if action == "hidden" then hidden_hint = hint end
       hints[#hints + 1] = hint
-      if compact_actions[action] then compact_hints[#compact_hints + 1] = hint end
-      if action == "actions" or action == "hidden" then menu_hints[#menu_hints + 1] = hint end
     end
   end
   shortcuts[#shortcuts + 1] = { "↑ ↓ / PgUp PgDn", "Move the selection" }
@@ -886,10 +912,7 @@ function M.new(ui, fs, ops, opts)
     body = ui.column{ panel.header, panel.list, summary, selection },
     keys = keys, focus = panel.list, search = panel.list,
     hints = hints, shortcuts = shortcuts, icons = opts.icons,
-    before_frame = function(self, w)
-      if w < 40 then self.hints = menu_hints
-      elseif w < 60 then self.hints = compact_hints
-      else self.hints = hints end
+    before_frame = function()
       hidden_hint.checked = panel.hidden
     end,
     on_key = handle,
