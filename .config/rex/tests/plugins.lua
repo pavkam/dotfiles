@@ -9,11 +9,11 @@ end
 local function has(screen, text) check(screen:find(text, 1, true), "Missing " .. text .. " in\n" .. screen) end
 
 local function launch(name, host, filesystem, args)
-  local file =
-    assert(io.open(root .. "/plugins/" .. name .. (name == "files" and "/browser.lua" or "/viewer.lua")))
+  local path = root .. "/plugins/" .. name .. (name == "files" and "/browser.lua" or "/viewer.lua")
+  local file = assert(io.open(path))
   local source = file:read("*a")
   file:close()
-  local app
+  local app, current
   local facade = setmetatable({}, { __index = ui })
   function facade.relaunch(options) return { "rex", "do", name, options } end
   function facade.file_view(opts)
@@ -26,18 +26,22 @@ local function launch(name, host, filesystem, args)
     opts.host = host
     app = ui.app(opts)
     function app:exec(...) return host.exec(...) end
-    function app:run(status) self.status = status end
+    function app:run(status, active)
+      current = active or function() return self end
+      app = current()
+      app.status = status
+    end
     return app
   end
   host.args = args or { source_block = "fixture", path = name == "notes" and "notes" or nil, store = "store" }
   host.session_id, host.block_id = "test", "viewer"
   local compile = loadstring or load
-  assert(compile("local ui, rex, io = ...\n" .. source, "@" .. name))(facade, host, filesystem)
+  assert(compile("local ui, rex, io = ...\n" .. source, "@" .. path))(facade, host, filesystem)
   local expected = host.args.commit_id and "rex-commit" or host.args.log_ref and "rex-git-log" or "rex-" .. name
   check(app.status.app == expected, name)
   if app.on_tick then app:on_tick(os.time()) end
   check(not app:binding("\17") and not app:binding("[113;5u"), "Ctrl+Q must not dismiss " .. name)
-  return app
+  return app, current
 end
 
 local function screen(app, w, h)
@@ -52,6 +56,20 @@ end
 local function key(app, action, y, x)
   app:handle(action, y, x)
   return screen(app)
+end
+local function footer(app, w, h)
+  local lines = app:frame(w, h)
+  return table.concat(lines, "\n", assert(app.divider_row) + 1, h):gsub("\27%[[%d;]*m", "")
+end
+local function click_footer(app, label, w, h)
+  w, h = w or 80, h or 18
+  local frame = app:frame(w, h)
+  for y = app.footer_offset + 1, h do
+    local line = frame[y]:gsub("\27%[[%d;]*m", "")
+    local at = line:find(label, 1, true)
+    if at then return key(app, "click", y, ui.width(line:sub(1, at - 1)) + 1) end
+  end
+  error("Missing footer control: " .. label)
 end
 local function source_results(app, query)
   key(app, "text", "/")
@@ -136,11 +154,29 @@ searchable(files)
 has(key(files, "text", "ml"), "main.lua")
 check(files:selection_value() == "/src/main.lua")
 has(key(files, "help"), "Navigation")
-has(key(files, "text", "edit"), "Ctrl+E")
+has(key(files, "text", "edit"), "F4")
 has(key(files, "quit"), "Keyboard shortcuts")
 has(key(files, "quit"), "main.lua")
 check(files.body:query() == "ml")
 has(key(files, "clear"), "2/2")
+do
+  local hidden_files = launch("files", { block = { call = function(_, _, args)
+    if args.path == "/src/.private" then
+      return { status = "ok", path = args.path, entries = { { name = "nested.txt", file = true } } }
+    end
+    return { status = "ok", path = "/src", entries = {
+      { name = ".private" }, { name = ".env", file = true }, { name = "visible.txt", file = true } } }
+  end } })
+  has(footer(hidden_files, 35, 14), "F7 [✓] Hidden")
+  has(key(hidden_files, "right"), "nested.txt")
+  key(hidden_files, hidden_files:binding("[18~"))
+  has(footer(hidden_files, 35, 14), "F7 [ ] Hidden")
+  check(hidden_files:selection_value() == "/src/visible.txt" and hidden_files.focus:counter() == "1/1")
+  key(hidden_files, "text", ".env")
+  has(footer(hidden_files, 35, 14), "F7 [ ] Hidden")
+  key(hidden_files, hidden_files:binding("[57370u"))
+  check(hidden_files:selection_value() == "/src/.env")
+end
 
 do
   local commands, scoped, empty, long = {}, false, false, false
@@ -225,11 +261,11 @@ do
     return child, args
   end
   has(screen(browser), "Git Log")
-  has(browser:frame(80, 18)[1], "\27[30;106m  Files")
+  has(browser:frame(80, 18)[1], ui.paint(ui.theme.accelerator, "F"))
   has(browser:frame(80, 18)[2], string.rep("─", 80))
   has(screen(browser), " M ")
   check(#commands == 3, "Git pages should load on demand")
-  has(key(browser, "tab"), "HEAD → main")
+  has(key(browser, "accelerator", "l"), "HEAD → main")
   searchable(browser)
   has(screen(browser), "│╲")
   local detail, commit_args = open_child(browser)
@@ -449,7 +485,7 @@ do
   local hosted = launch("files", hosted_host, nil, { source_block = "fixture", ui_path = root .. "/lib/ui.lua" })
   local function refresh_reads(expected)
     reads = {}
-    key(hosted, "refresh")
+    key(hosted, hosted:binding("OR"))
     for name, n in pairs(expected) do check(reads[name] == n, "Expected active read: " .. name) end
     for name in pairs(reads) do check(expected[name], "Refreshed an inactive source: " .. name) end
   end
@@ -467,27 +503,27 @@ do
   local tree = hosted.focus
   local strip = screen(hosted):match("^[^\n]+")
   has(strip, "GitHub")
-  has(strip, "[✓] Merged (F2) [✓] Closed (F3)")
+  check(not strip:find("Merged", 1, true) and not strip:find("Closed", 1, true))
   check(hosted.body[3] == tree, "The tree should sit directly below the repository header")
-  has(key(hosted, hosted:binding("OQ")), "[ ] Merged (F2)")
-  local closed_x = ui.width(strip:sub(1, assert(strip:find("[✓] Closed", 1, true)) - 1)) + 1
-  has(key(hosted, "click", 1, closed_x), "[ ] Closed (F3)")
+  has(key(hosted, hosted:binding("[18~")), "F7 [ ] Merged")
+  has(click_footer(hosted, "[✓] Closed"), "F8 [ ] Closed")
+  for _, w in ipairs({ 20, 32, 100 }) do
+    local bar = footer(hosted, w, 16)
+    has(bar, "F7 [ ] Merged")
+    has(bar, "F8 [ ] Closed")
+  end
   check(hosted.focus == tree)
-  has(screen(hosted, 20, 15):match("^[^\n]+"), "[ ] M [ ] C")
-  has(screen(hosted, 32, 15):match("^[^\n]+"), "[ ] Merged [ ] Closed")
   has(key(hosted, "text", "filter"):match("^[^\n]+"), "filter")
-  local option = hosted.body[1].option_boxes[2]
-  check(option.x + option.w <= hosted.search_x)
-  hosted:handle("click", 1, option.x + option.w - 1)
+  click_footer(hosted, "Closed")
   has(screen(hosted), "[✓] Closed")
   check(tree.query == "filter" and hosted.focus == tree)
   key(hosted, "text", "/")
   local search = assert(hosted.source)
   has(screen(hosted), "All activity")
   local revision = search.revision
-  option = hosted.body[1].option_boxes[2]
-  key(hosted, "click", 1, option.x + option.w - 1)
+  click_footer(hosted, "F8")
   check(hosted.source == search and search.revision > revision and search.field.value == "filter")
+  has(footer(hosted, 40, 16), "F8 [ ] Closed")
   check(hosted.focus == tree and #hosted.pages == 0)
   key(hosted, "quit")
   key(hosted, "clear")
@@ -506,9 +542,9 @@ do
   refresh_reads({ ["for-each-ref"] = 1 })
   key(hosted, "tab")
   check(hosted.focus == tree)
-  has(screen(hosted), "[ ] Closed (F3)")
-  has(key(hosted, hosted:binding("[57366u")), "[✓] Closed (F3)")
-  has(key(hosted, hosted:binding("[12~")), "[✓] Merged (F2)")
+  has(screen(hosted), "F8 [ ] Closed")
+  has(key(hosted, hosted:binding("[57371u")), "F8 [✓] Closed")
+  has(key(hosted, hosted:binding("[57370u")), "F7 [✓] Merged")
   key(hosted, "tab")
   key(hosted, "tab")
   check(hosted.focus == log_view)
@@ -534,9 +570,13 @@ end
 
 -- The browser picker keeps its query and editing focus while reloading history.
 do
-  local visits = 0
+  local visits, pinned_url = 0, nil
   local picker = launch("browser", {
     exec = function(argv, opts)
+      if argv[3] == "pin" then
+        pinned_url = opts.stdin
+        return { ok = true, stdout = "addresses" }
+      end
       if argv[3] == "search" then
         check(opts.stdin == "deep/path")
         return { ok = true, stdout = "matches" }
@@ -551,6 +591,8 @@ do
     end },
   })
   has(screen(picker), "example.org/1")
+  key(picker, "accelerator", "p")
+  check(pinned_url == "https://example.org/1")
   check(source_results(picker, "deep/path"):selection_value() == "https://example.org/deep/path")
   key(picker, "quit")
   key(picker, "text", "https:")
@@ -580,7 +622,7 @@ do
   local no_matches = screen(picker, 32, 10)
   has(no_matches, "↵ Open")
   has(no_matches, "\n" .. string.rep(" ", 11) .. "No matches")
-  check(not no_matches:find("⌃P Pin", 1, true) and not no_matches:find("⌃D Remove", 1, true))
+  check(not no_matches:find("F2 [ ] Pinned", 1, true) and not no_matches:find("⌃D Remove", 1, true))
   key(picker, "quit")
   local addresses = picker.body[3]
   function addresses:on_open(item) chosen = item.url end
@@ -696,7 +738,7 @@ has(key(notes_list, "text", "CONTINUED"), "1/1")
 split_error = "Cannot split here"
 has(key(notes_list, "open"), split_error)
 split_error = nil
-local filtered = open_note("a")
+local filtered = open_note("a", notes_list:binding("[57367u"))
 key(filtered, "discard")
 check(not filtered.closed)
 key(filtered, "quit")
@@ -722,7 +764,7 @@ check(not split, "Clicking a preview selects the note")
 local notes_app = open_note("a", "click")
 local opened = screen(notes_app)
 has(opened, "  first" .. string.rep(" ", 72) .. "\n" .. string.rep("─", 80) .. "\n continued")
-has(opened, "F1 Keys  ↑ Title")
+has(opened, "↑ Title")
 has(opened, "Created " .. note_date(created))
 has(opened, "Updated " .. note_date(changed))
 has(opened, os.date("!%H:%M:%S UTC", changed))
@@ -760,7 +802,7 @@ blocks = {
 }
 has(key(notes_app, notes_app:binding("\22")), "Copied and pasted")
 check(pasted == copied)
-has(key(notes_app, "save"), "Saved")
+has(key(notes_app, notes_app:binding("OQ")), "Saved")
 has(screen(notes_app), "Updated " .. note_date(saved_at))
 has(screen(notes_app), "Created " .. note_date(created))
 check(notes[1].text == "first\njk?G\ncontinued")
@@ -808,7 +850,7 @@ notes_list:on_tick(os.time())
 has(screen(notes_list), " " .. note_date(created))
 notes_app = open_note("c")
 local fresh = screen(notes_app)
-has(fresh, "F1 Keys  ↓ Body")
+has(fresh, "↓ Body")
 has(fresh, "Created " .. note_date(created))
 check(not fresh:find("Updated", 1, true))
 
@@ -825,7 +867,7 @@ for _, pane in ipairs({ notes_list, notes_app }) do
   has(screen(pane), marker .. note_date(created))
   check(not pane:on_tick(created + 86401))
 end
-has(key(notes_app, "down"), "F1 Keys  ↑ Title")
+has(key(notes_app, "down"), "↑ Title")
 check(notes_app.focus.value == "Title")
 key(notes_app, "up")
 key(notes_app, "open")
@@ -844,6 +886,8 @@ check(notes_app.focus.value == "Title\nbody" and notes[1].text == "Title")
 key(notes_app, "help")
 key(notes_app, "quit")
 check(not notes_app.closed and notes[1].text == "Title")
+has(key(notes_app, "accelerator", "s"), "Saved")
+check(not notes_app.closed and notes[1].text == "Title\nbody")
 key(notes_app, "quit")
 check(notes_app.closed and notes[1].text == "Title\nbody")
 notes_list:on_tick(os.time())
@@ -1007,6 +1051,7 @@ local process_host = {
   end },
   block = { call = function() return { foreground = { pid = 100 } } end },
   exec = function(cmd)
+    if cmd[1] == "uname" then return { ok = true, stdout = "Linux" } end
     if cmd[1] == "lsof" then
       assert(cmd[7] == "cwd,txt" and cmd[8] == "-F0pfn")
       if procfs then return nil end
@@ -1031,7 +1076,7 @@ local process_host = {
     return { ok = true, stdout = process(100, 1, "root") .. process(110, 100, "/usr/bin/" .. child) .. process(120, 110, "leaf") }
   end,
 }
-local processes = launch("processes", process_host)
+local processes = launch("activity", process_host)
 check(source_results(processes, "server.py"):selection_value() == "110")
 key(processes, "quit")
 common(processes)
@@ -1044,12 +1089,12 @@ has(screen(processes), "Elapsed")
 local wide = screen(processes, 150, 18)
 local rows = processes:frame(150, 18)
 local function plain_row(i) return (rows[i]:gsub("\27%[[%d;]*m", "")) end
-has(plain_row(2), "/opt/My Tools/root --watch files")
-has(plain_row(2), " /projects/demo folder")
-has(plain_row(3), " python3.12")
-has(plain_row(4), "/usr/bin/python3.12 server.py --port 3000 --token …")
-has(plain_row(4), " /projects/demo folder/tools")
-has(plain_row(5), "leaf")
+has(plain_row(4), "/opt/My Tools/root --watch files")
+has(plain_row(4), " /projects/demo folder")
+has(plain_row(5), " python3.12")
+has(plain_row(6), "/usr/bin/python3.12 server.py --port 3000 --token …")
+has(plain_row(6), " /projects/demo folder/tools")
+has(plain_row(7), "leaf")
 check(not wide:find("dyld", 1, true))
 for i = 1, 6 do check(processes.focus.preview_hits[i] == math.ceil(i / 2)) end
 check(not processes.focus.preview_hits[7])
@@ -1081,12 +1126,12 @@ key(processes, "refresh")
 has(screen(processes, 150, 18), "/usr/local/bin/root --watch files   /projects/demo")
 procfs = false
 key(processes, "refresh")
-has(key(processes, "click", 4, 9), "2/3")
+has(key(processes, "click", 6, 9), "2/3")
 check(not detail_split)
-key(processes, "release", 4, 9)
+key(processes, "release", 6, 9)
 processes:on_tick(os.time())
 screen(processes)
-key(processes, "click", 3, 9)
+key(processes, "click", 5, 9)
 check(detail_split.layout.block.options.command[4].detail_pid == 110, "Open the same process across a refresh")
 detail_split = nil
 do
@@ -1099,7 +1144,7 @@ do
   check(params.detail_pid == 110 and params.source_block == "fixture" and params.detail_identity == processes.focus:current().identity)
   check(not params.args and not params.cwd and #processes.pages == 0)
   local sent = {}
-  local pane = launch("processes", {
+  local pane = launch("activity", {
     block = process_host.block,
     exec = function(cmd)
       if cmd[1] ~= "/bin/kill" then return process_host.exec(cmd) end
@@ -1158,16 +1203,20 @@ do
   has(detail, "⌃K KILL")
   check(pane:binding("\24") == "TERM" and pane:binding("[120;5u") == "TERM")
   check(pane:binding("\11") == "KILL" and pane:binding("[107;5u") == "KILL")
-  has(key(pane, pane:binding("\24")), "y Send TERM to 110")
+  has(key(pane, pane:binding("\24")), "⌃Y Send TERM to 110")
   key(pane, pane:binding("\22"))
-  key(pane, pane:binding("y"))
+  key(pane, pane:binding("\25"))
   check(#sent == 0, "Copy-to-pane cannot leave an invisible signal confirmation armed")
   key(pane, pane:binding("\24"))
-  key(pane, pane:binding("n"))
+  key(pane, "quit")
   check(#sent == 0)
+  key(pane, "TERM")
+  check(not pane:binding("y") and not pane:binding("n"))
+  key(pane, "text", "y")
+  check(#sent == 0, "Typing never confirms a signal")
   for _, signal in ipairs({ "TERM", "KILL" }) do
-    has(key(pane, signal), "y Send " .. signal .. " to 110")
-    has(key(pane, pane:binding("y")), "Sent " .. signal .. " to PID 110")
+    has(key(pane, signal), "⌃Y Send " .. signal .. " to 110")
+    has(key(pane, pane:binding("\25")), "Sent " .. signal .. " to PID 110")
     check(sent[#sent] == "/bin/kill -" .. signal .. " 110")
   end
   key(pane, "KILL")
@@ -1186,7 +1235,7 @@ do
   child_cpu = "115.2"
   child = "other"
   has(key(pane, "refresh"), "Process exited or changed")
-  check(not key(pane, "TERM"):find("y Send", 1, true))
+  check(not key(pane, "TERM"):find("⌃Y Send", 1, true))
   check(#sent == 2)
   check(not screen(pane, 92, 32):find("other", 1, true))
   child = "python3.12"
@@ -1196,22 +1245,22 @@ do
   has(key(processes, "open"), "Split unavailable")
   split_failure = nil
 end
-has(key(processes, "click", 2, 3), "1/3")
+has(key(processes, "click", 4, 3), "1/3")
 local compact = screen(processes, 36, 14)
 has(compact, "Started 01 Feb 2021")
 has(compact, "4.0M")
 has(compact, "● Sleeping")
 check(not compact:find("Sampled", 1, true))
-local narrow = screen(processes, 58, 10)
+local narrow = screen(processes, 58, 12)
 has(narrow, "Elapsed 00:01")
 has(narrow, "/usr/bin/python3.12   ")
-has(screen(processes, 80, 10), "/opt/My Tools/root   /projects/demo folder")
-has(screen(processes, 90, 10), "python3.12")
+has(screen(processes, 80, 12), "/opt/My Tools/root   /projects/demo folder")
+has(screen(processes, 90, 12), "python3.12")
 screen(processes)
 detail_split = nil
-has(key(processes, "click", 1, 3), "▸  root  +1")
-has(key(processes, "click", 1, 3), "1/3")
-has(key(processes, "click", 1, 3), "1/1")
+has(key(processes, "click", 3, 3), "▸  root  +1")
+has(key(processes, "click", 3, 3), "1/3")
+has(key(processes, "click", 3, 3), "1/1")
 check(not detail_split, "Disclosure clicks only toggle the tree")
 has(key(processes, "refresh"), "1/1")
 has(key(processes, "text", "/usr/bin/"), "1/1")
@@ -1226,7 +1275,7 @@ has(key(processes, "quit"), "▸  root  +1")
 has(key(processes, "text", "example-value"), "No matches")
 key(processes, "clear")
 check(processes:binding("\24") == "TERM" and processes:binding("\11") == "KILL")
-has(key(processes, "click", 1, 3), "1/3")
+has(key(processes, "click", 3, 3), "1/3")
 for _ = 1, 30 do processes:on_tick(os.time()) end
 check(#processes.focus:current().history == 24)
 has(screen(processes, 80, 14), string.rep("█", 15))
@@ -1237,9 +1286,9 @@ has(key(processes, "TERM"), "Select a running descendant")
 has(key(processes, "right"), "2/3")
 has(key(processes, "left"), "2/2")
 has(key(processes, "right"), "2/3")
-has(key(processes, "TERM"), "y Send TERM to 110")
+has(key(processes, "TERM"), "⌃Y Send TERM to 110")
 key(processes, "idle")
-has(screen(processes), "y Send TERM")
+has(screen(processes), "⌃Y Send TERM")
 key(processes, "cancel")
 key(processes, "KILL")
 child = "replaced"
@@ -1247,7 +1296,7 @@ has(key(processes, "confirm"), "Process changed or exited")
 processes:on_tick(os.time())
 has(screen(processes), "1/3")
 check(#processes.focus.items[2].history == 1, "A replacement process must start a fresh history")
-has(key(processes, "wheel_down", 2, 2), "3/3")
+has(key(processes, "wheel_down", 4, 2), "3/3")
 has(key(processes, "left"), "2/3")
 key(processes, "TERM")
 screen(processes, 9, 6)
@@ -1294,13 +1343,19 @@ do
       wait = function() return { ok = false, stderr = "address already in use" } end,
     }
   end
-  local ports = launch("ports", {
+  local tree, current_tab = launch("activity", {
     exec = exec, json = { decode = function() return { forwards = forwards } end },
-  })
+  }, nil, {})
+  screen(tree)
+  tree:handle("accelerator", "p")
+  local ports = current_tab()
+  ports:on_tick(os.time())
   check(source_results(ports, "8000"):selection_value() == "0.0.0.0:8000")
   has(screen(ports), "Mapped port")
   key(ports, "open")
   check(not ports.closed and not ports.source and ports.focus.cell_editor)
+  key(ports, "accelerator", "r")
+  check(current_tab() == ports and ports.focus.cell_editor, "Editing a port keeps the form in control")
   key(ports, "quit")
   common(ports)
   searchable(ports)
@@ -1310,8 +1365,8 @@ do
   key(ports, "refresh")
   check(ports.pulse_start, "Manual ports refresh")
   local frame = ports:frame(80, 18)
-  has(frame[1], "Protocol")
-  has(frame[1], "Mapped port")
+  has(frame[3], "Protocol")
+  has(frame[3], "Mapped port")
   has(screen(ports), "Unknown process ")
   has(key(ports, "text", "no-such-process"), "\n" .. string.rep(" ", 35) .. "No matches")
   key(ports, "clear")
@@ -1320,13 +1375,13 @@ do
     local _, last = plain:find(label, 1, true)
     check(last and ui.width(plain:sub(1, last)) == grid.hits[3][2], "Right-align " .. label)
   end
-  right_edge(frame[1], "Mapped port")
-  right_edge(frame[2], "—")
-  has(frame[2], "0.0.0.0:8000")
+  right_edge(frame[3], "Mapped port")
+  right_edge(frame[4], "—")
+  has(frame[4], "0.0.0.0:8000")
   check(ports:selection_value() == "0.0.0.0:8000")
-  has(frame[3], "\27[97mUnknown process")
+  has(frame[5], "\27[97mUnknown process")
   for _, width in ipairs({ 60, 80, 130 }) do
-    local heading, listener = screen(ports, width, 18):match("^([^\n]*)\n([^\n]*)")
+    local heading, listener = screen(ports, width, 18):match("^[^\n]*\n[^\n]*\n([^\n]*)\n([^\n]*)")
     check(heading:match("Process$") and listener:match("Unknown process$"), "Right-align the Process column")
   end
   key(ports, "backspace")
@@ -1335,8 +1390,8 @@ do
   has(key(ports, "text", "8001"), "1/1")
   local filtered = ports:frame(80, 18)
   has(filtered[1], "8001")
-  has(filtered[2], "Mapped port")
-  has(filtered[3], "UDP")
+  has(filtered[3], "Mapped port")
+  has(filtered[4], "UDP")
   has(screen(ports, 18, 10), "8001")
   has(key(ports, "help"), "Keyboard shortcuts")
   has(key(ports, "help"), "8001")
@@ -1344,22 +1399,22 @@ do
   key(ports, "clear")
   key(ports, "first")
   key(ports, "text", "8000")
-  key(ports, "click", 3, 8)
+  key(ports, "click", 4, 8)
   check(not grid.cell_editor)
-  key(ports, "release", 3, 8)
-  key(ports, "click", 3, 8)
+  key(ports, "release", 4, 8)
+  key(ports, "click", 4, 8)
   check(grid.cell_editor and #started == 0, "Double-click enters the filtered row editor")
   key(ports, "text", "7")
   local editing, edit_y, edit_x = ports:frame(80, 18)
   has(editing[1], "8000")
-  has(editing[3], "0.0.0.0:8000")
-  check(edit_y == 3 and edit_x == grid.hits[3][2] + 1, "Keep the caret after the right-aligned value")
-  right_edge(editing[3], "7")
+  has(editing[4], "0.0.0.0:8000")
+  check(edit_y == 4 and edit_x == grid.hits[3][2] + 1, "Keep the caret after the right-aligned value")
+  right_edge(editing[4], "7")
   check(grid.query == "8000" and grid.cell_editor.field.value == "7")
   for _, w in ipairs({ 9, 17, 18, 27, 42, 65 }) do screen(ports, w, 10) end
   local compact, compact_y, compact_x = ports:frame(14, 8)
-  has(compact[1], "Port ")
-  check(compact_y == 1 and compact_x and ports.focus == grid.cell_editor.field)
+  has(compact[3], "Port ")
+  check(compact_y == 3 and compact_x and ports.focus == grid.cell_editor.field)
   ports:handle("text", "3")
   check(grid.cell_editor.field.value == "73" and grid.query == "8000")
   screen(ports)
@@ -1371,14 +1426,14 @@ do
   check(grid.cell_editor and ports.focus == grid.cell_editor.field, "Start editing with the mapped column hidden")
   key(ports, "cancel")
   key(ports, "clear")
-  key(ports, "open")
+  key(ports, ports:binding("OS"))
   check(not ports:search_box(), "The inline field owns typed input")
   local lines, y, x = ports:frame(80, 18)
-  has(lines[2], "auto")
-  right_edge(lines[2], "auto")
-  check(y == 2 and x == grid.hits[3][2] - 3, "Start the caret at the aligned placeholder")
+  has(lines[4], "auto")
+  right_edge(lines[4], "auto")
+  check(y == 4 and x == grid.hits[3][2] - 3, "Start the caret at the aligned placeholder")
   key(ports, "insert", "99999")
-  has(key(ports, "open"), "65535")
+  has(key(ports, ports:binding("[57365u")), "65535")
   key(ports, "select_all")
   key(ports, "insert", "bad")
   check(grid.cell_editor.field.value == "99999")
@@ -1386,15 +1441,15 @@ do
   key(ports, "undo")
   key(ports, "right")
   key(ports, "backspace")
-  has(ports:frame(80, 18)[2], "9999")
-  key(ports, "click", 2, x)
-  key(ports, "release", 2, x)
-  key(ports, "click", 2, x)
+  has(ports:frame(80, 18)[4], "9999")
+  key(ports, "click", 4, x)
+  key(ports, "release", 4, x)
+  key(ports, "click", 4, x)
   check(grid.cell_editor and #started == 0, "Double-click inside an editor never submits")
-  key(ports, "drag", 2, x + 4)
-  key(ports, "release", 2, x + 4)
+  key(ports, "drag", 4, x + 4)
+  key(ports, "release", 4, x + 4)
   check(grid.cell_editor.field:selected_text() == "9999")
-  key(ports, "click", 3, x)
+  key(ports, "click", 5, x)
   ports:on_tick(os.time() + 5)
   check(grid.index == 1 and grid.cell_editor.field.value == "9999")
   key(ports, "quit")
@@ -1402,7 +1457,7 @@ do
   key(ports, "open")
   has(key(ports, "open"), "49152")
   check(#grid.rows == 2 and grid:current().mapped == 49152)
-  local selected = ports:frame(80, 18)[2]
+  local selected = ports:frame(80, 18)[4]
   right_edge(selected, "49152")
   has(selected, "\27[1;36;100m󰈀  TCP")
   has(selected, "\27[1;32;100m  49152")
@@ -1415,7 +1470,7 @@ do
   check(not key(ports, "open"):find("Client → host", 1, true), "The port editor replaces the mapping status")
   has(key(ports, "cancel"), "Client → host")
   key(ports, "down")
-  local mapped = ports:frame(80, 18)[2]
+  local mapped = ports:frame(80, 18)[4]
   has(mapped, "\27[1;36m󰈀  TCP")
   has(mapped, "\27[1;39m0.0.0.0:8000")
   has(mapped, "\27[1;32m  49152")
@@ -1505,6 +1560,7 @@ do
   }
   local function reply()
     if request.op == "search" then
+      if request.tab == "projects" then return { items = { other } } end
       if request.tab == "timeline" then
         check(request.query == "task")
         if request.cursor then return { items = { contributions[2] } } end
@@ -1545,12 +1601,16 @@ do
       data.items = rows
       return data
     end
-    local rows = { project, lane, task, other }
-    if request.folded == "1" then rows = { project, other } end
-    if request.folded == "3" then rows = { project, lane, other } end
-    if request.tab == "history" then
+    local rows = { project, lane, task }
+    if request.folded == "1" then rows = { project } end
+    if request.folded == "3" then rows = { project, lane } end
+    if request.tab == "projects" then
+      rows = { project, other }
+    elseif request.tab == "history" then
       rows = events
-    elseif request.id then
+    elseif request.tab == "tree" and request.id == other.id then
+      rows = { other }
+    elseif request.id and request.tab ~= "tree" then
       rows = {}
       if request.tab == "work" then
         for _, child in ipairs(by_id) do
@@ -1559,7 +1619,7 @@ do
       end
     elseif paged and not request.folded then
       if request.cursor == lane.id then
-        data.context, data.items = { project, lane }, { task, other }
+        data.context, data.items = { project, lane }, { task }
       else
         data.items, data.next_cursor = { project, lane }, lane.id
       end
@@ -1588,6 +1648,38 @@ do
     return app
   end
   local board = start({ store = "store", source_block = "fixture", source_label = "Planner" })
+  do
+    local picker = screen(board, 38, 16)
+    has(picker, "Projects")
+    has(picker, "Website")
+    check(not picker:find("Design", 1, true))
+    check(board:selection_value() == "project #1 Rex")
+    key(board, "text", "Content")
+    local sibling = start({ store = "store", source_block = "another" })
+    screen(sibling)
+    key(sibling, "open")
+    check(request.tab == "tree" and request.id == project.id)
+    key(board, "click", 3, 7)
+    key(board, "release", 3, 7)
+    key(board, "click", 3, 7)
+    check(request.tab == "tree" and request.id == other.id and not split)
+    has(screen(board), "Website")
+    check(not screen(board):find("Design", 1, true))
+    has(screen(sibling), "Design")
+    check(not screen(sibling):find("Website", 1, true))
+    key(board, "tab")
+    check(request.id == other.id and request.tab == "history")
+    key(board, "quit")
+    check(board.focus:current() == other and board:search_box().value == "Content")
+    key(board, "clear")
+    source_results(board, "Website")
+    key(board, "open")
+    check(not board.source and request.id == other.id and request.tab == "tree")
+    key(board, "quit")
+    key(board, "first")
+    key(board, "open")
+    check(request.id == project.id and request.tab == "tree")
+  end
   local page = source_results(board, "unloaded")
   has(page:selection_value(), "#500  A result from the board")
   has(screen(board, 92, 24), "◎ Task #500")
@@ -1720,10 +1812,41 @@ do
     os.time = real_time
     table.remove(events)
   end
-  board = start({ store = "store", board = "shared", source_block = "fixture", source_label = "Planner" })
+  board = start({ store = "store", board = "shared", project = project.id, source_block = "fixture", source_label = "Planner" })
   check(request.board == "shared" and board.status.id == "tasks-view-shared")
+  local bar = footer(board, 132, 24)
+  local commands, navigation = bar:match("^([^\n]+)\n([^\n]+)$")
+  check(commands and navigation, bar)
+  has(commands, "F7 [✓] Finished")
+  local function column(line, text)
+    local at = assert(line:find(text, 1, true), line)
+    return ui.width(line:sub(1, at - 1)) + 1
+  end
+  for _, pair in ipairs({ { "F1", "/ Search" }, { "F3", "Tab Views" }, { "F4", "↵ Open" },
+    { "F7", "⌃C Copy" }, { "F9", "⌃V Send" }, { "⌃W", "Esc Close" } }) do
+    check(column(commands, pair[1]) == column(navigation, pair[2]), bar)
+  end
+  has(commands, "  •  ")
+  check(not bar:find("to filter", 1, true) and not bar:find("Fold", 1, true))
+  check(not board:handle("click", board.footer_offset + 1, column(commands, "•") + 1))
+  click_footer(board, "[✓] Finished")
+  has(screen(board), "[ ] Finished")
+  has(footer(board, 32, 16), "F7 [ ] Finished")
+  check(request.tab == "tree" and request.hide_finished and board.focus:current() == project)
+  local filtered = source_results(board, "unloaded")
+  check(request.op == "search" and request.hide_finished)
+  key(board, board:binding("[18~"))
+  board:poll_source(assert(filtered.due))
+  check(request.op == "search" and not request.hide_finished)
+  key(board, "quit")
+  screen(board, 12, 16)
+  key(board, board:binding("[57370u"))
+  check(request.tab == "tree" and request.hide_finished, "F7 works even when the checkbox cannot fit")
   open_child()
   check(request.board == "shared" and split.layout.block.options.command[4].board == "shared")
+  check(not request.hide_finished and split.layout.block.options.command[4].hide_finished)
+  has(key(board, "tab"), "[ ] Finished")
+  check(request.tab == "work" and request.hide_finished)
   close_child()
   board = local_board
   has(screen(board):match("^[^\n]*"), "Progress")
@@ -1794,10 +1917,12 @@ do
   close_child()
   for _, width in ipairs({ 12, 32, 50 }) do screen(board, width, 10) end
   key(board, "backtab")
-  has(key(board, "left"), "1/2")
-  has(key(board, "right"), "1/4")
-  has(key(board, "right"), "lane #3")
-  has(key(board, "right"), "task #4")
+  has(key(board, "left"), "1/1")
+  has(key(board, "right"), "1/3")
+  key(board, "right")
+  check(board.focus:current() == lane)
+  key(board, "right")
+  check(board.focus:current() == task)
   local preview = screen(board, 80, 24)
   has(preview, "└─ ◎ Task #4  Review")
   has(preview, "In review · Owner Planner")
@@ -1851,7 +1976,7 @@ do
   end
   board.focus:select_id(task.id)
   local original = task.description
-  key(board, board:binding("[17~"))
+  key(board, board:binding("[20~"))
   check(not board:search_box() and board.focus.draggable)
   key(board, "select_all")
   local copied = board.focus:selected_text()
@@ -1862,7 +1987,7 @@ do
   key(board, board:binding("[1;6C"))
   check(board.focus:selected_text())
   copy_highlight(board, board.focus:selected_text())
-  key(board, board:binding("[17~"))
+  key(board, board:binding("[20~"))
   check(board.focus:current() == task and board:search_box())
   local paragraphs = {}
   for i = 1, 16 do paragraphs[i] = "Description line " .. i end
@@ -1879,7 +2004,7 @@ do
   has(tall, "Description line 16")
   has(tall, "Checked the footer.")
   has(tall, "task #4 updated")
-  has(tall, "Website") -- Lending spare space still leaves every tree row visible.
+  check(not tall:find("Website", 1, true))
   check(screen(board, 44, 14) == compact, "Resizing back should restore the compact preview")
   task.description = original
   has(open_child(), "Recent comments")
@@ -1893,7 +2018,7 @@ do
       check(request.id == record.id and request.tab == tabs.items[i].key)
       check(frame[1] == header, "Switching tabs moved or changed the record heading")
       check(frame[2]:match("^%s*$"), "Leave a blank row between the record title and tabs")
-      has(frame[3], tabs.items[i].label)
+      has(frame[3]:gsub("\27%[[%d;]*m", ""), ui.caption(tabs.items[i].label))
       has(frame[4], "─")
       if request.tab == "details" then has(table.concat(frame, "\n"), record.description) end
       check(not frame[1]:find(record.description, 1, true))
@@ -1914,12 +2039,13 @@ do
   key(board, "backtab")
   has(key(board, "backtab"), "Change")
   check(request.id == task.id and request.tab == "history")
-  has(close_child(), "task #4")
+  close_child()
+  check(board.focus:current() == task)
   key(board, "left")
-  has(key(board, "left"), "2/3")
+  has(key(board, "left"), "2/2")
   has(open_child(), "Approve the mockups")
   check_record_tabs(lane)
-  has(close_child(), "2/3")
+  has(close_child(), "2/2")
   key(board, "left")
   local lane_change = { action = "state", kind = "lane", item = lane.id, status = "done",
     agent = event.agent, block_id = event.block_id, at = "2026-01-02T12:34:56.009Z" }
@@ -1959,21 +2085,25 @@ do
   board:handle("document_end")
   has(screen(board, 30, 10), "Task #4")
   board:handle("document_start")
-  has(close_child(), "1/3")
+  has(close_child(), "1/2")
   paged = true
   key(board, "right")
   key(board, "right")
-  has(key(board, "down"), "task #4")
-  check(board.focus:current() == task and #board.focus.rows == 4, "Join the tree without repeating ancestor context")
+  key(board, "down")
+  check(board.focus:current() == task)
+  check(board.focus:current() == task and #board.focus.rows == 3, "Join the tree without repeating ancestor context")
   open_child()
   has(screen(board, 80, 28), "Recent history")
-  has(close_child(), "3/4")
-  has(key(board, "left"), "lane #3")
-  has(key(board, "left"), "2/3")
+  has(close_child(), "3/3")
+  key(board, "left")
+  check(board.focus:current() == lane)
+  has(key(board, "left"), "2/2")
   check(not screen(board):find("⌃P ⌃N", 1, true))
   for _, size in ipairs({ { 15, 5 }, { 32, 12 }, { 80, 24 } }) do screen(board, size[1], size[2]) end
   other.description = ""
+  key(board, "quit")
   key(board, "last")
+  key(board, "open")
   local function check_placeholders()
     local frame = table.concat(board:frame(80, 32), "\n")
     for _, label in ipairs({ "No description", "No comments yet", "No changes yet" }) do
@@ -2028,7 +2158,7 @@ do
     return screen(board)
   end
   paged = false
-  board = start({ store = "store", source_block = "fixture", source_label = "Planner" })
+  board = start({ store = "store", project = project.id, source_block = "fixture", source_label = "Planner" })
   screen(board)
   has(show_tab("timeline"), "Previously claimed by Planner")
   has(screen(board, 100, 25), "2026-01-02 UTC")
@@ -2056,12 +2186,12 @@ do
   local caption_box
   for _, box in ipairs(board.boxes) do if box.node.draggable and box.node ~= graph then caption_box = box end end
   check(caption_box and caption_box.node.value:find("Previously claimed by Planner", 1, true))
-  key(board, board:binding("[17~"))
+  key(board, board:binding("[20~"))
   check(board.focus == caption_box.node and not board:search_box())
   key(board, "select_all")
   copy_highlight(board, caption_box.node.value)
   check(graph:current().id == 2)
-  key(board, board:binding("[57369u"))
+  key(board, board:binding("[57372u"))
   check(board.focus == graph and board:search_box())
   screen(board, 100, 25)
   local function point(id)
@@ -2201,7 +2331,7 @@ do
   close_child()
   for _, record in ipairs({ project, lane, task }) do
     board.focus:select_id(record.id)
-    has(key(board, board:binding("\23")), "Unwatch")
+    has(key(board, board:binding("\23")), "⌃W [✓] Watch")
     has(screen(board), "Watching")
     check(record.watching and board.focus:current() == record)
     key(board, board:binding("[119;5u"))
@@ -2210,7 +2340,7 @@ do
   task.priority = -2
   has(open_child(), "Priority -2")
   has(key(board, "watch"):match("^[^\n]+"), "Watching")
-  has(key(board, "watch"), "⌃W Watch")
+  has(key(board, "watch"), "⌃W [ ] Watch")
   has(show_tab("scopes"), "No file scopes declared")
   centered("No file scopes declared", 100, 28)
   centered("No file scopes declared", 42, 12)
@@ -2379,13 +2509,13 @@ do
     app:poll_read()
     return screen(app, 105, 22)
   end
-  local board = launch("tasks", host, nil, { store = "store", board = "team" })
+  local board = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
   local function check_reader_refresh(items, revision)
     -- The user can enter a caption and start selecting after the poll starts.
     local list = board.focus
     board:on_tick(os.time() + 5)
     check(jobs[#jobs].request.since == revision and not board.loading)
-    board:handle(board:binding("[17~"))
+    board:handle(board:binding("[20~"))
     screen(board, 105, 22)
     local reader = board.focus
     check(reader ~= list and not board:search_box())
@@ -2404,7 +2534,7 @@ do
     board:handle(board:binding("\3"))
     check(copied == selected, "A quiet refresh preserved the exact highlighted text")
     reader.on_copy = nil
-    board:handle(board:binding("[17~"))
+    board:handle(board:binding("[20~"))
     check(board.focus == list)
   end
   local function waiting(view, frame, tab)
@@ -2483,7 +2613,7 @@ do
     local narrow = screen(board, 40, 22)
     has(narrow, "Claim held by Builder")
     has(narrow, "Blocked by task #9")
-    board:handle(board:binding("[17~"))
+    board:handle(board:binding("[20~"))
     board:handle("select_right")
     local reader = board.focus
     local selection = reader:selected_text()
@@ -2493,8 +2623,8 @@ do
     board:poll_read()
     screen(board, 40, 22)
     check(board.focus == reader and reader:selected_text() == selection,
-      "An owner and blocker both fit above the narrow preview and its F6 selection survives refresh")
-    board:handle(board:binding("[17~"))
+      "An owner and blocker both fit above the narrow preview and its F9 selection survives refresh")
+    board:handle(board:binding("[20~"))
   end
   has(key(board, "text", "hub.cloud"), "1/1")
   key(board, "clear")
@@ -2504,7 +2634,7 @@ do
   jobs[#jobs].result = { ok = false, stderr = "Offline" }
   board:poll_read()
   has(screen(board), "Offline")
-  has(screen(board), "Ctrl+R to retry")
+  has(screen(board), "F3 to retry")
   key(board, "refresh")
   check(board.loading)
   has(reply(board, { revision = 4, items = { project, task } }), "Publish a revision")
@@ -2522,8 +2652,8 @@ do
   has(reply(record, { item = task, items = {}, revision = 4 }), "No comments")
   check(not record.loading and record.focus ~= record.body[2])
   do
-    local tree = launch("tasks", host, nil, { store = "store", board = "team" })
-    local open = { revision = 4, items = { project, task } }
+    local tree = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
+    local open = { revision = 4, item = project, items = { project, task } }
     local closed = { revision = 4, items = { project } }
     reply(tree, open)
     local function content()
@@ -2557,19 +2687,18 @@ do
     has(reply(tree, open), "Publish a revision")
     local remote_badge = tree:frame(104, 23)[2]:gsub("\27%[[%d;]*m", "")
     has(remote_badge, "This pane")
-    check(remote_badge:sub(1, #"───") == "───" and remote_badge:match(" .*mac  .*SSH → hub%.cloud.*%(team%) $"),
-      "The tab divider carries the full SSH route on the right")
+    check(remote_badge:match("Cross%-host .*mac .*SSH → hub%.cloud.*%(team%)"),
+      "The tab divider identifies the project and its SSH route: " .. remote_badge)
     local narrow_badge = tree:frame(13, 23)[2]:gsub("\27%[[%d;]*m", "")
-    check(narrow_badge == " hub.cloud", "Both tips fit alongside the full SSH destination")
-    check(tree:frame(9, 23)[2]:gsub("\27%[[%d;]*m", "") == "hub.cloud", "The hostname takes priority over both tips")
+    has(narrow_badge, "Cross-host")
     tree:on_tick(os.time() + 2)
     reply(tree, { revision = open.revision + 1, items = open.items,
       activity = { summary = "Claimed task", subject_id = 4, agent = "Builder" } })
     has(tree:frame(104, 23)[2], "Claimed task #4")
     check(tree:frame(13, 23)[2]:gsub("\27%[[%d;]*m", "") == narrow_badge,
-      "A live activity notice preserves the SSH destination in narrow panes")
+      "A live activity notice preserves the project in narrow panes")
 
-    local long = launch("tasks", host, nil, { store = "store", board = "team" })
+    local long = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
     local function deliver(revision)
       local request = jobs[#jobs].request
       local cursor = request.cursor or 0
@@ -2775,7 +2904,7 @@ do
     return table.concat({ ",bytes_in,bytes_out,", "launchd.1,0,0,",
       "Google Chrome H.501," .. (1000 + n * 20000) .. "," .. (500 + n * 3000) .. "," }, "\n") .. "\n"
   end
-  local function fake_host(output)
+  local function fake_host(output, system)
     local rounds, killed, nettops = 0, 0, 0
     local host = {
       block = { call = function() return nil end },
@@ -2797,13 +2926,25 @@ do
             kill = function() killed = killed + 1 end,
           }
         end,
-      }, { __call = function() error("Activity must not block on rex.exec") end }),
+      }, { __call = function(_, argv)
+        if argv[1] == "uname" then return { ok = true, stdout = system or "Darwin" } end
+        if argv[1] == "lsof" or argv[1] == "ss" then return { ok = true, stdout = "" } end
+        if argv[1] == "rex" then return { ok = true, stdout = "{}" } end
+        error("Unexpected synchronous Activity read: " .. argv[1])
+      end }),
+      json = { decode = function() return {} end },
     }
     return host, function() return rounds, killed, nettops end
   end
 
   local host, counts = fake_host(round_output)
-  local activity = launch("activity", host, nil, { interval = 1 })
+  local splits, split_error = {}, nil
+  host.session = { new_split = function(spec)
+    if split_error then return nil, split_error end
+    splits[#splits + 1] = spec
+    return { block_ids = { "detail" } }
+  end }
+  local activity, current = launch("activity", host, nil, { interval = 1, source_block = "fixture" })
   local rounds, killed, nettops = counts()
   check(rounds == 1 and killed == 1, "Activity starts one round and stops it when the viewer exits")
   local first = screen(activity, 140, 40)
@@ -2814,7 +2955,16 @@ do
   has(first, "1.2 GB")
   has(first, "3.0G")
   has(first, "2.00")
-  has(first, "CONNECTIONS  1 established  ·  1 listening")
+  has(first, "PROCESSES ─")
+  has(first, "─ 3  ·  by CPU\n")
+  has(first, "CONNECTIONS ─")
+  check(first:match("\n *\nPROCESSES ─"), "Separate the process table from the metric cards")
+  check(first:match("\n *\nCONNECTIONS ─"), "Separate the connection list from the process table")
+  has(first, "─ 1 established  ·  1 listening\n")
+  has(screen(activity, 24, 48), "CONNECTIONS " .. string.rep("─", 12))
+  local shallow = screen(activity, 60, 13)
+  has(shallow, "PROCESSES ─")
+  check(not shallow:match("\n *\nPROCESSES ─"), "A shallow overview spends its rows on processes")
   has(first, "192.168.1.2:59529  →  104.18.4.104:443")
   check(not first:find("launchd ", 1, true) or true)
   -- Ctrl+R starts the next round at once; the next tick collects it.
@@ -2851,24 +3001,56 @@ do
   key(activity, "first")
   check(procs:current().pid == 501, "Largest memory first again")
 
-  -- Process details stay live on a pushed page; Esc returns to the list.
+  -- The overview keeps its filter and row when Enter or double-click opens a child.
+  key(activity, "text", "Chrome")
+  screen(activity, 140, 48)
+  local function assert_split(pid)
+    local split = splits[#splits]
+    check(split.anchor_id == "viewer" and split.direction == "vertical" and split.side == "after" and split.focus)
+    local command = split.layout.block.options.command
+    check(split.layout.block.label:find(tostring(pid), 1, true) and command[3] == "activity")
+    check(command[4].metrics_pid == pid and #activity.pages == 0 and not activity.closed)
+    return command[4]
+  end
   key(activity, "open")
-  local details = screen(activity, 110, 34)
+  check(#splits == 1 and activity.focus == procs and procs.query == "Chrome")
+  local args = assert_split(501)
+  check(#args.history.cpu > 0 and args.history.network[1] == false)
+  local child = launch("activity", fake_host(round_output), nil, args)
+  local details = screen(child, 110, 34)
+  check(child.status.id == "process-metrics" and child:selection_value() == "501")
   has(details, "PID 501")
   has(details, "RELATED PROCESSES")
   has(details, "Parent  launchd  1")
   has(details, "192.168.1.2:59529 → 104.18.4.104:443")
-  key(activity, "quit")
-  check(not activity.closed and #activity.pages == 0)
-  has(screen(activity), "PROCESSES")
+  has(key(child, child:binding("[112;5u")), "F5 [ ] Sampling")
+  key(child, "quit")
+  check(child.closed and not activity.closed and activity:selection_value() == "501" and procs.query == "Chrome")
+  split_error = "Split unavailable"
+  has(key(activity, "open"), "Split unavailable")
+  split_error = nil
+  key(activity, "clear")
+  local rendered = screen(activity, 140, 48)
+  local before_socket = assert(rendered:match("^(.-)192%.168%.1%.2:59529  →"))
+  local _, newline_count = before_socket:gsub("\n", "")
+  for _ = 1, 2 do
+    activity:handle("click", newline_count + 1, 4)
+    activity:handle("release", newline_count + 1, 4)
+    screen(activity, 140, 48)
+  end
+  check(#splits == 2, "Double-click a connection to inspect its owning PID")
+  assert_split(501)
 
   -- Pages, then the wall's own keys.
   local function page(label)
-    key(activity, "tab")
-    local text = screen(activity, 120, 36)
+    key(current(), "tab")
+    if current() ~= activity then current():on_tick(os.time()) end
+    local text = screen(current(), 120, 36)
     has(text, label)
     return text
   end
+  page("Source terminal unavailable")
+  page("No listening ports")
   has(page("Busy 86%"), "user 56%")
   has(page("BREAKDOWN"), "compressed 5.8 GB")
   has(page("THROUGHPUT"), "Per-process network from nettop")
@@ -2876,27 +3058,43 @@ do
   has(page("CPU above 80%: Google Chrome"), "Swap grew by 100 MB")
   key(activity, "last")
   key(activity, "open")
-  has(screen(activity, 110, 34), "PID 501")
-  key(activity, "quit")
+  check(#splits == 3)
+  assert_split(501)
   page("focus: all")
-  key(activity, "text", "f")
+  for _, letter in ipairs({ "f", "l", "r" }) do
+    check(not activity:binding(letter))
+    check(not activity:handle("text", letter))
+  end
+  has(screen(activity, 120, 36), "focus: all")
+  local function shortcut(raw, extended, action)
+    check(activity:binding(raw) == action and activity:binding(extended) == action)
+    key(activity, activity:binding(raw))
+  end
+  shortcut("\6", "[102;5u", "wall_focus")
   has(screen(activity, 120, 36), "focus: CPU")
-  key(activity, "text", "l")
-  check(not screen(activity, 120, 36):find("focus:", 1, true), "l hides the legend")
-  key(activity, "text", "r")
-  key(activity, "pause")
-  has(screen(activity, 120, 36), "paused")
-  key(activity, "pause")
+  shortcut("\12", "[108;5u", "wall_legend")
+  check(not screen(activity, 120, 36):find("focus:", 1, true))
+  shortcut("\14", "[110;5u", "wall_reroll")
+  shortcut("\16", "[112;5u", "pause")
+  local paused = screen(activity, 140, 36)
+  for _, hint in ipairs({ "F1 Help", "Tab Views", "F8 Focus", "F7 [ ] Legend", "F6 New pattern", "F5 [ ] Sampling",
+    "F3 Refresh", "⎋ Close" }) do has(paused, hint) end
+  key(activity, activity:binding("[15~"))
   for _, w in ipairs({ 1, 9, 24, 60, 104, 105, 200 }) do
     for _, h in ipairs({ 1, 3, 8, 20, 40 }) do
-      for _ = 1, 7 do
-        screen(activity, w, h)
-        key(activity, "tab")
+      for _ = 1, 9 do
+        screen(current(), w, h)
+        key(current(), "tab")
       end
     end
   end
 
-  local linux = launch("activity", fake_host(function() return "@@unsupported\nLinux\n" end), nil, {})
-  has(screen(linux, 100, 20), "This host runs Linux")
+  local linux_host, linux_counts = fake_host(function() error("macOS sampler on Linux") end, "Linux")
+  local linux, linux_page = launch("activity", linux_host, nil, {})
+  local linux_tabs = linux.body[1]
+  check(#linux_tabs.items == 2 and linux_tabs:current().id == "processes")
+  key(linux, "tab")
+  has(screen(linux_page(), 100, 20), "No listening ports")
+  check(linux_tabs:current().id == "ports" and linux_counts() == 0)
 end
 print("Passed " .. checks .. " plugin checks")

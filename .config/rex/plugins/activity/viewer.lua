@@ -1,10 +1,38 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
+local function open_process_pane(pid, options)
+  options.activity_modules = rex.args.activity_modules
+  return rex.session.new_split{
+    anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
+    layout = { block = {
+      flavor = "com.superlogical.terminal.shell", label = "Process details · " .. pid,
+      options = { command = ui.relaunch(options) },
+    } },
+  }
+end
+
+local function load_tab(name, tabs, navigate, system)
+  local modules = rex.args.activity_modules
+  local chunk
+  if modules then
+    chunk = assert(loadstring(modules[name], "@" .. name .. ".lua"))
+  else
+    local path = debug.getinfo(1, "S").source:gsub("^@", "")
+    chunk = assert(loadfile((path:match("^(.*[/])") or "") .. name .. ".lua"))
+  end
+  return chunk(ui, rex, tabs, navigate, { open_process = open_process_pane, system = system })
+end
+
+if rex.args.detail_pid then
+  return load_tab("processes"):run{ id = "process-details", app = "rex-activity" }
+end
+
 -- A live activity monitor for macOS: CPU, memory, network, CPU cycles,
 -- processes and connections, plus an animated wall that follows the load.
 -- Every reading comes from stock tools run as background jobs, so the pane
 -- keeps responding while top takes its one-second sample.
 local interval = math.max(1, math.min(60, tonumber(rex.args.interval) or 1))
 local network = rex.args.network ~= false
+local metrics_pid = tonumber(rex.args.metrics_pid)
 local history_size = 120
 local unpack = table.unpack or unpack
 
@@ -74,6 +102,11 @@ echo @@top
 ]]
 
 local nettop_argv = { "/usr/bin/nettop", "-P", "-L", "1", "-J", "bytes_in,bytes_out", "-x" }
+if metrics_pid then
+  nettop_argv[#nettop_argv + 1] = "-p"
+  nettop_argv[#nettop_argv + 1] = tostring(metrics_pid)
+end
+
 
 local function sections(text)
   local out, current = {}, nil
@@ -260,6 +293,14 @@ local function moved(now, before) return (now and before and now >= before) and 
 
 local rates, previous, previous_at
 local process_history = {}
+-- JSON has no NaN. A false network sample represents a gap in the chart.
+if metrics_pid and rex.args.history then
+  local history = rex.args.history
+  for i, value in ipairs(history.network) do
+    if value == false then history.network[i] = 0 / 0 end
+  end
+  process_history[metrics_pid] = history
+end
 -- Per-process network bytes a second, from the two latest nettop readings.
 local net_rates, net_previous, net_previous_at = nil, nil, nil
 
@@ -482,15 +523,24 @@ local function faint(text) return { { text, "muted" } } end
 -- Pages -------------------------------------------------------------------
 
 local app, tabs, switch, open_process, update
-local pages = { "overview", "cpu", "memory", "network", "cycles", "events", "wall" }
-local page_index = { overview = 1, cpu = 2, memory = 3, network = 4, cycles = 5, events = 6, wall = 7 }
-local active = "overview"
-
-tabs = ui.tabs{ focusable = false, items = {
-  { label = "Overview", short = "All" }, { label = "CPU" }, { label = "Memory", short = "Mem" },
-  { label = "Network", short = "Net" }, { label = "Cycles", short = "Cyc" }, { label = "Events", short = "Ev" },
-  { label = "Wall" },
-} }
+local host = rex.exec({ "uname", "-s" }, { timeout = 2 })
+local system = host and host.ok and host.stdout:match("%S+")
+local pages, page_index = {}, {}
+tabs = ui.tabs{ focusable = false, items = {} }
+for _, item in ipairs({
+  { id = "overview", label = "&Overview", short = "Ovw" },
+  { id = "processes", label = "P&rocesses", short = "Tree" }, { id = "ports", label = "&Ports" },
+  { id = "cpu", label = "&CPU" }, { id = "memory", label = "&Memory", short = "Mem" },
+  { id = "network", label = "&Network", short = "Net" }, { id = "cycles", label = "C&ycles", short = "Cyc" },
+  { id = "events", label = "&Events", short = "Ev" }, { id = "wall", label = "&Wall" },
+}) do
+  if not system or system == "Darwin" or item.id == "processes" or item.id == "ports" then
+    tabs.items[#tabs.items + 1] = item
+    pages[#pages + 1] = item.id
+    page_index[item.id] = #pages
+  end
+end
+local active = pages[1]
 
 local header = ui.status{
   left = function()
@@ -617,6 +667,8 @@ local wide_cards = ui.row{ gap = 1, cpu_card, mem_card, net_card, cyc_card }
 local grid_cards = ui.column{ ui.row{ gap = 1, cpu_card, mem_card }, ui.row{ gap = 1, net_card, cyc_card } }
 
 -- Processes
+-- Follow the top-ranked process until the user picks one; Home resumes following.
+local pinned = false
 local sort_names = { cpu = "CPU", footprint = "memory", cycles = "cycles", ipc = "IPC", net = "network", pid = "PID" }
 local function none(selected) return { { "–", selected and "selected_muted" or "muted" } } end
 local procs = ui.table{
@@ -654,10 +706,11 @@ function procs:sort(i, desc)
 end
 procs:sort(2, true)
 
-local procs_title = ui.status{
-  left = function()
+local procs_title = ui.section{
+  title = "PROCESSES",
+  detail = function()
     local col = procs.columns[procs.sorted or 2]
-    return { { "PROCESSES", "title" }, { "  " .. #procs.rows .. "  ·  by " .. (sort_names[col.sort_key] or col.title:lower()), "muted" } }
+    return #procs.rows .. "  ·  by " .. (sort_names[col.sort_key] or col.title:lower())
   end,
 }
 
@@ -670,15 +723,14 @@ local conns = ui.list{
   id_of = function(c) return c.pid .. " " .. c["local"] .. " " .. c.remote end,
   on_open = function(_, c) if c.pid > 0 then open_process(c.pid) end end,
 }
-local conns_title = ui.status{
-  left = function()
-    if not rates then return { { "CONNECTIONS", "title" } } end
-    return { { "CONNECTIONS", "title" }, { ("  %d established  ·  %d listening"):format(rates.established, rates.listening), "muted" } }
+local conns_title = ui.section{
+  title = "CONNECTIONS", height = 2,
+  detail = function()
+    if rates then return ("%d established  ·  %d listening"):format(rates.established, rates.listening) end
   end,
 }
 
 local overview = ui.column{ tabs, header, wide_cards, procs_title, procs, conns_title, conns }
-overview[5].weight = 2
 
 -- Detail pages
 local function stats(title, lines, height)
@@ -923,6 +975,7 @@ local function reroll()
 end
 
 local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+local ln10 = math.log(10)
 
 -- Ease towards the latest reading so the wall never jumps.
 local function advance_wall(now)
@@ -947,8 +1000,8 @@ local function advance_wall(now)
     end
   end
   local m, total = rates.memory, math.max(1, rates.memory.total)
-  local net = clamp(math.log10(1 + rates.rx + rates.tx) / 7, 0, 1)
-  local cycles = clamp(math.log10(1 + rates.cycles) / 10.5, 0, 1)
+  local net = clamp(math.log(1 + rates.rx + rates.tx) / (7 * ln10), 0, 1)
+  local cycles = clamp(math.log(1 + rates.cycles) / (10.5 * ln10), 0, 1)
   local churn = clamp(rates.pageins / 200 + rates.faults / 40000 + (rates.disk_read + rates.disk_write) / 20e6, 0, 1)
   local load = clamp(rates.load[1] / math.max(1, rates.logical_cpus), 0, 1.5)
   local targets = {
@@ -1041,7 +1094,10 @@ local wall_summary = ui.status{
 }
 local wall_page = ui.column{ tabs, wall, wall_legend, wall_summary }
 
-local bodies = { overview, cpu_page, mem_page, net_page, cycles_page, events_page, wall_page }
+local bodies = { overview = overview, cpu = cpu_page, memory = mem_page, network = net_page,
+  cycles = cycles_page, events = events_page, wall = wall_page }
+local tools = {}
+local function current_app() return tools[active] or app end
 
 -- Process detail ----------------------------------------------------------
 
@@ -1052,12 +1108,39 @@ local function find_process(pid)
 end
 
 local keys = {
-  [" "] = "pause",
+  F5 = "pause", F6 = "wall_reroll", F7 = "wall_legend", F8 = "wall_focus",
+  ["\16"] = "pause", ["[112;5u"] = "pause",
+  ["\6"] = "wall_focus", ["[102;5u"] = "wall_focus",
+  ["\12"] = "wall_legend", ["[108;5u"] = "wall_legend",
+  ["\14"] = "wall_reroll", ["[110;5u"] = "wall_reroll",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next",
   ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
 }
 
 function open_process(pid)
+  local options = { metrics_pid = pid, interval = interval, network = network }
+  local h = process_history[pid]
+  if h then
+    local traffic = {}
+    for i, value in ipairs(h.network) do traffic[i] = value == value and value or false end
+    options.history = { cpu = h.cpu, memory = h.memory, network = traffic }
+  end
+  local result, err = open_process_pane(pid, options)
+  if not result then app.edit_notice = err or "Cannot open process details"
+  elseif app.focus == procs then pinned = true end
+end
+
+local function pause_hint()
+  return { "F5", "Sampling", "warning", checked = not sampler.paused, action = "pause" }
+end
+
+local function refresh_sample()
+  if sampler.job then return end
+  sampler.started, sampler.net_started, sampler.paused = nil, nil, false
+  poll()
+end
+
+local function process_metrics(pid)
   local function history(key)
     return function()
       local h = process_history[pid]
@@ -1070,13 +1153,14 @@ function open_process(pid)
       return { { p and p.name or "Process", "title" }, { "  PID " .. pid, "muted" } }
     end,
     right = function()
+      if not rates then return faint("measuring") end
       if not find_process(pid) then return { { "exited", "warning" } } end
       return sampler.paused and { { "paused", "warning" } } or { { "● ", "success" }, { "live", "muted" } }
     end,
   }
   local summary = stats("PROCESS", function()
     local p = find_process(pid)
-    if not p then return { faint("This process is no longer visible.") } end
+    if not p then return { faint(rates and "This process is no longer visible." or "Measuring…") } end
     return {
       { { ("CPU %.1f%%"):format(p.cpu), "danger" }, { "  ·  memory " .. size_text(p.footprint, 1024), "text" } },
       { { p.cycles > 0 and (count_text(p.cycles) .. " cycles/s  ·  IPC " .. ("%.2f"):format(p.ipc)) or "No cycles counted this sample", "text" } },
@@ -1110,7 +1194,7 @@ function open_process(pid)
   local scale = function(format)
     return function(peak, n) return span_text(n) .. "  ·  peak " .. format(peak) end
   end
-  local page = ui.app{
+  return ui.app{
     body = ui.column{
       header_line, ui.rule(), summary,
       ui.row{ gap = 1,
@@ -1122,18 +1206,21 @@ function open_process(pid)
         ui.column{ related, sockets },
       },
     },
-    keys = { [" "] = "pause" },
-    hints = { { "⎋", "Back", "danger" }, { "␣", "Pause", "warning" } },
+    keys = { F5 = "pause", ["\16"] = "pause", ["[112;5u"] = "pause" },
+    hints = function() return { ui.keys_hint, pause_hint(), ui.refresh_hint, ui.close_hint } end,
+    message = function() return sampler.problem end,
+    on_refresh = refresh_sample,
     shortcuts = {
       title = "Process",
-      { "Esc", "Return to the dashboard" },
-      { "Space", "Pause or resume sampling" },
+      { "Esc", "Close this details pane" },
+      { "F5", "Pause or resume sampling", alias = "Ctrl+P" },
+      { "F3", "Refresh process metrics" },
       { "Ctrl+C", "Copy the PID" },
     },
     selection_value = function() return tostring(pid) end,
-    on_tick = function() return update() end,
-    on_key = function(self, key)
-      if key == "idle" then return update() end
+    on_tick = poll,
+    on_key = function(_, key)
+      if key == "idle" then return poll() end
       if key == "pause" then
         sampler.paused = not sampler.paused
         return true
@@ -1141,21 +1228,54 @@ function open_process(pid)
       return false
     end,
   }
-  app:push(page)
+end
+
+local function run_sampled(viewer, id, current)
+  local ok, err = pcall(viewer.run, viewer, { id = id, app = "rex-activity" }, current)
+  if sampler.job then sampler.job:kill() end
+  if sampler.net_job then sampler.net_job:kill() end
+  if not ok then error(err, 0) end
+end
+
+if metrics_pid then
+  poll()
+  return run_sampled(process_metrics(metrics_pid), "process-metrics")
 end
 
 -- Application -------------------------------------------------------------
 
+local function navigate(key, y, x)
+  if key == "tab" or key == "backtab" or (key == "click" and y <= tabs.height) then
+    tabs:handle(key, y, x)
+    return true
+  end
+  return false
+end
+
 function switch(index)
-  tabs.index = index
-  active = pages[index]
-  app.body = bodies[index]
-  app.focus = active == "overview" and procs or active == "events" and event_list or nil
+  local previous = current_app()
+  previous:end_source()
+  previous.grab, previous.edit_notice = nil, nil
+
+  tabs.index, active = index, pages[index]
+  if bodies[active] then
+    app.body = bodies[active]
+    app.focus = active == "overview" and procs or active == "events" and event_list or nil
+    update()
+  elseif not tools[active] then
+    local page = load_tab(active, tabs, navigate, system)
+    local tick = page.on_tick
+    function page:on_tick(now)
+      -- Keep the macOS dashboard current while viewing its process tree or ports.
+      if sampler.started then update()
+      elseif tools.ports and self ~= tools.ports then tools.ports:poll_mapping(now) end
+      return tick(self, now)
+    end
+    tools[active] = page
+  end
 end
 tabs.on_change = function(_, _, index) switch(index) end
 
--- Follow the top of the ranking until the user picks a row; Home resumes following.
-local pinned = false
 local function refresh_views()
   if not rates then return end
   procs:set_items(rates.processes)
@@ -1171,6 +1291,7 @@ local function refresh_views()
 end
 
 function update()
+  if tools.ports and active ~= "ports" then tools.ports:poll_mapping(os.time()) end
   if poll() then
     refresh_views()
     return true
@@ -1181,27 +1302,27 @@ end
 local shortcuts = {
   title = "Terminal Activity",
   { section = "Pages" },
-  { "Tab Shift+Tab", "Switch between Overview, CPU, Memory, Network, Cycles, Events and Wall" },
+  { "Tab Shift+Tab", "Switch Activity tabs" },
   { "Click", "Open a card's page, a tab or a process" },
   { section = "Processes" },
   { "↑ ↓", "Select a process. The list follows the busiest process until you move" },
   { "Home", "Follow the busiest process again" },
-  { "Enter", "Open live process details", alias = "Double-click" },
+  { "Enter", "Open live process details in a pane below", alias = "Double-click" },
   { "Type", "Filter processes by name or PID" },
   { "Ctrl+T", "Sort by the next column" },
   { "Ctrl+B", "Reverse the sort" },
   { "Click heading", "Sort by that column, again to reverse" },
   { "Ctrl+C", "Copy the selected PID" },
   { section = "Wall" },
-  { "f", "Change focus: all, CPU, memory, network" },
-  { "l", "Show or hide the legend" },
-  { "r", "Reroll the wall's pattern" },
+  { "F8", "Cycle through all, CPU, memory and network", alias = "Ctrl+F" },
+  { "F7", "Show or hide the legend", alias = "Ctrl+L" },
+  { "F6", "Generate a new wall pattern", alias = "Ctrl+N" },
   { section = "Pane" },
-  { "Space", "Pause or resume sampling", alias = "when the filter is empty" },
-  { "Ctrl+R", "Sample now" },
-  { "Ctrl+Space → a", "Toggle Activity in this tab" },
+  { "F5", "Pause or resume sampling", alias = "Ctrl+P" },
+  { "F3", "Sample now" },
+  { "Ctrl+Space → A", "Toggle Activity in this tab" },
   { "F1", "Show or hide shortcuts" },
-  { "Esc", "Clear the filter, leave a process, or close Activity" },
+  { "Esc", "Clear the filter or close Activity" },
   { section = "Reading" },
   { "CPU card", "One chip per sample, newest last. Coral is 50% or more, dim is under 8%." },
   { "Cycles", "CPU cycles and instructions retired, summed over processes top can read" },
@@ -1215,9 +1336,9 @@ app = ui.app{
   keys = keys,
   shortcuts = shortcuts,
   search = function() if active == "overview" then return procs end end,
-  selection_value = function()
-    local item = active == "overview" and procs:current()
-    if item then return tostring(item.pid) end
+  selection_value = function(self)
+    local item = self.focus and self.focus.current and self.focus:current()
+    if item and item.pid and (self.focus == procs or item.pid > 0) then return tostring(item.pid) end
   end,
   counter = function()
     if active == "overview" then return procs:counter() end
@@ -1227,30 +1348,25 @@ app = ui.app{
     return sampler.problem
   end,
   fit_message = ui.fit_head,
-  hints = function()
-    local hints = { { "⇥", "Pages", "accent" } }
-    if active == "overview" then
-      hints[#hints + 1] = { "↵", "Process", "success" }
-      hints[#hints + 1] = { "⌃T", "Sort", "accent" }
-    elseif active == "events" then
-      hints[#hints + 1] = { "↵", "Process", "success" }
+  hints = function(self)
+    local hints = { ui.keys_hint, ui.views_hint }
+    if active == "overview" or active == "events" then
+      if self:selection_value() then hints[#hints + 1] = ui.details_hint end
+      hints[#hints + 1] = ui.move_hint
+      if active == "overview" and self.focus == procs then hints[#hints + 1] = { "⌃T", "Sort", "accent" } end
     elseif active == "wall" then
-      hints[#hints + 1] = { "f", "Focus", "accent" }
-      hints[#hints + 1] = { "l", "Legend", "accent" }
-      hints[#hints + 1] = { "r", "Reroll", "accent" }
+      hints[#hints + 1] = { "F7", "Legend", "accent", checked = wall_state.legend, action = "wall_legend" }
+      hints[#hints + 1] = { "F8", "Focus", "accent" }
+      hints[#hints + 1] = { "F6", "New pattern", "accent" }
     end
-    hints[#hints + 1] = { "␣", sampler.paused and "Resume" or "Pause", "warning" }
+    hints[#hints + 1] = pause_hint()
+    hints[#hints + 1] = ui.refresh_hint
     hints[#hints + 1] = ui.close_hint
     return hints
   end,
-  on_refresh = function()
-    if sampler.job then return end
-    sampler.started, sampler.net_started = nil, nil
-    sampler.paused = false
-    update()
-  end,
+  on_refresh = refresh_sample,
   on_tick = function() return update() end,
-  on_layout = function(_, w, h)
+  on_layout = function(self, w, h)
     if active ~= "overview" then return end
     local wide = w >= 105
     overview[3] = wide and wide_cards or grid_cards
@@ -1261,9 +1377,16 @@ app = ui.app{
     if not wide then
       grid_cards[1].height = math.floor(card_height / 2)
     end
-    local show_conns = h >= 36
+    -- Allow for the divider and up to three footer rows at this pane height.
+    local show_conns = self.height >= 40
     conns.hidden, conns_title.hidden = not show_conns, not show_conns
     header.hidden = h < 10
+    -- Leave room for the table header and at least three processes before adding a gap.
+    local table_room = room - (overview[3].hidden and 0 or card_height)
+    procs_title.height = not header.hidden and table_room >= 5 and 2 or 1
+    -- Anchor Connections in the bottom quarter so a wrapping footer cannot move a row between clicks.
+    local above_table = tabs.height + header.height + card_height + procs_title.height
+    procs.height = show_conns and math.floor(self.height * 0.75) - above_table or nil
   end,
   on_key = function(self, key, value, x)
     if key == "idle" then
@@ -1274,11 +1397,7 @@ app = ui.app{
       end
       return changed
     end
-    if key == "tab" or key == "backtab" or (key == "click" and value <= 2 and not tabs.hidden) then
-      if key == "click" and value == 2 then return true end
-      tabs:handle(key, value, x)
-      return true
-    end
+    if navigate(key, value, x) then return true end
     if key == "pause" then
       sampler.paused = not sampler.paused
       wall_state.last_frame = os.clock()
@@ -1296,10 +1415,10 @@ app = ui.app{
       procs:sort(column, column ~= 1)
       return true
     end
-    if active == "wall" and key == "text" then
-      if value == "f" then wall_state.focus = (wall_state.focus + 1) % 4
-      elseif value == "l" then wall_state.legend = not wall_state.legend
-      elseif value == "r" then reroll()
+    if active == "wall" then
+      if key == "wall_focus" then wall_state.focus = (wall_state.focus + 1) % 4
+      elseif key == "wall_legend" then wall_state.legend = not wall_state.legend
+      elseif key == "wall_reroll" then reroll()
       else return false end
       return true
     end
@@ -1307,8 +1426,5 @@ app = ui.app{
   end,
 }
 
-update()
-local ok, err = pcall(app.run, app, { id = "activity", app = "rex-activity" })
-if sampler.job then sampler.job:kill() end
-if sampler.net_job then sampler.net_job:kill() end
-if not ok then error(err, 0) end
+switch(1)
+run_sampled(app, "activity", current_app)

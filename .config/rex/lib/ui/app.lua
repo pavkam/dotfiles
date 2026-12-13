@@ -37,11 +37,21 @@ local defaults = {
   ["OF"] = "last",
   ["[4~"] = "last",
   ["[1;9C"] = "last",
-  ["OP"] = "help",
-  ["[P"] = "help",
-  ["[11~"] = "help",
-  ["[57364u"] = "help",
+  F1 = "help",
+  F3 = "refresh",
 }
+
+-- Decode terminal variants once. Plugin keymaps can bind F2, F4, etc. by name.
+local function_keys = {}
+for n, code in ipairs({ 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24 }) do
+  local key = "F" .. n
+  function_keys["[" .. code .. "~"] = key
+  function_keys["[" .. (57363 + n) .. "u"] = key
+  if n <= 4 then
+    local letter = string.char(79 + n)
+    function_keys["O" .. letter], function_keys["[" .. letter] = key, key
+  end
+end
 
 -- Kitty's disambiguated keys and the legacy control bytes used by other terminals.
 local editing = {
@@ -314,6 +324,7 @@ function app:frame(w, h)
   local page = self.pages[#self.pages]
   if page then return page:frame(w, h) end
   local frame = {}
+  self.footer_accelerators, self.footer_hits, self.footer_offset = {}, {}, nil
   self.divider_row, self.search_x = nil, nil
   if w < 1 or h < 1 then return frame end
   self.width, self.height = w, h
@@ -326,7 +337,7 @@ function app:frame(w, h)
   local source = self.source
   if source then
     if source.display or source.due or source.pending_read then counter = source:counter() end
-    message = self.edit_notice or (source.message and (source.message .. " · Ctrl+R to retry"))
+    message = self.edit_notice or (source.message and (source.message .. " · F3 to retry"))
     hints = { { "/", source.provider.title, "info" } }
     if source.ready and source.results:current() then
       hints[#hints + 1] = ui.move_hint
@@ -348,10 +359,13 @@ function app:frame(w, h)
   if editing then field = self.focus.search_field end
   local searching = field and (field.value ~= "" or source)
   local footer = {}
-  if h > 1 and (hints or message or counter ~= "") then
+  local toggles = self.option_strip and self.option_strip:option_hints()
+  if h > 1 and (hints or (toggles and #toggles > 0) or message or counter ~= "") then
     footer = ui.footer(w, {
       hints = hints or {}, help = self.shortcuts ~= nil, count_width = ui.width(counter), message = message,
-      wrap = h >= 4, fit_message = self.fit_message,
+      toggles = toggles,
+      accelerators = self.footer_accelerators, hits = self.footer_hits,
+      wrap = h >= 4, max_lines = h - 1, fit_message = self.fit_message,
     })
   end
   local divider = #footer > 0 and h - #footer >= 3
@@ -372,6 +386,7 @@ function app:frame(w, h)
   end
   if self.counter == true and not source then counter = self.body:counter() end
   ui.place_footer(frame, h, w, footer, counter, divider)
+  self.footer_offset = h - #footer
   self.divider_row = divider and h - #footer or nil
   self:animate(frame, os.clock())
   return frame, row, col
@@ -403,6 +418,14 @@ local function box_at(boxes, y, x)
   end
 end
 
+local function accelerate(self, letter)
+  for _, box in ipairs(self.boxes or {}) do
+    -- Source search takes over the body but leaves the tab strip interactive.
+    if (not self.source or box.node.activate_option) and ui.accelerate(box.node, letter) then return true end
+  end
+  return false
+end
+
 function app:handle(key, y, x)
   local click = ui.item_click(self, key)
   local page = self.pages[#self.pages]
@@ -413,6 +436,19 @@ function app:handle(key, y, x)
       return true
     end
     return changed
+  end
+  if key == "accelerator" and not self.help_top and self.footer_accelerators and self.footer_accelerators[y] then
+    key, y = self.footer_accelerators[y], nil
+  end
+  if key == "click" and not self.help_top and self.footer_offset and y > self.footer_offset then
+    self.grab, self.search_drag = nil, nil
+    for _, hit in ipairs(self.footer_hits) do
+      if hit.row == y - self.footer_offset and x >= hit.first and x <= hit.last then
+        local action = hit.action or self:binding(hit.key)
+        return action and self:handle(action) or false
+      end
+    end
+    return false
   end
   local field, view = self:search_box()
   if not self.help_top then
@@ -479,8 +515,10 @@ function app:handle(key, y, x)
     }
     return true
   end
+  if self.option_strip and self.option_strip:activate_option(key) then return true end
   local source = self.source
   if source then
+    if key == "accelerator" then return accelerate(self, y) end
     if key == "refresh" then
       if source.retry_more and source.cursor then
         source:load(true)
@@ -521,6 +559,7 @@ function app:handle(key, y, x)
     return true
   end
   if self.on_key and self:on_key(key, y, x) then return true end
+  if key == "accelerator" then return accelerate(self, y) end
   if self.selection_value and (key == "copy" or key == "paste_work") then
     ui.copy_selection(self, focus, key == "paste_work")
     return true
@@ -558,7 +597,8 @@ end
 
 function app:binding(raw)
   local field = self:search_box()
-  local action = self.keys and self.keys[raw]
+  local key = function_keys[raw] or raw
+  local action = self.keys and (self.keys[key] or self.keys[raw])
   if field then
     if raw == " " and field.value == "" and not self.help_top and not self.source then return action end
     if #raw == 1 and raw:byte() >= 32 and raw:byte() < 127 then return nil end
@@ -568,21 +608,25 @@ function app:binding(raw)
       if edit then return edit end
     end
   end
-  if self.help_top then return defaults[raw] end
+  if self.help_top then return defaults[key] end
   if self.selection_value or self.source then
     if raw == "\3" or raw == "[99;5u" then return "copy" end
     if raw == "\22" or raw == "[118;5u" then return "paste_work" end
   end
-  return ui.edit_key(self.focus, raw) or action or defaults[raw]
+  return ui.edit_key(self.focus, raw) or action or defaults[key]
 end
 
-function app:run(status)
+function app:run(status, current)
   status = status or { id = "view", app = "rex-ui" }
+  current = current or function() return self end
+  local function visible_page()
+    local page = current()
+    while #page.pages > 0 do page = page.pages[#page.pages] end
+    return page
+  end
   local keys = setmetatable({}, {
     __index = function(_, raw)
-      local page = self
-      while #page.pages > 0 do page = page.pages[#page.pages] end
-      return page:binding(raw)
+      return visible_page():binding(raw)
     end,
   })
   local options = { idle = "idle", text = "utf8", kitty_keys = self.kitty_keys ~= false,
@@ -594,9 +638,8 @@ function app:run(status)
     local function repaint(page)
       if frame and page:animate(frame, os.clock()) then ui.render(frame, drawn, h, row, col, w) end
     end
-    while not self.closed do
-      local page = self
-      while #page.pages > 0 do page = page.pages[#page.pages] end
+    while not current().closed do
+      local page = visible_page()
       local now = os.time()
       if now ~= checked then
         checked = now
@@ -608,24 +651,25 @@ function app:run(status)
       end
       if page.source and not page.help_top and page:poll_source(os.clock()) then dirty = true end
       if page.pending_read and page:poll_read() then dirty = true end
-      if self.closed then break end
+      if current().closed then break end
       if dirty then
-        frame, row, col = self:frame(w, h)
+        frame, row, col = current():frame(w, h)
         ui.render(frame, drawn, h, row, col, w)
       elseif page.pulse_start or page.busy or page.loading then
         repaint(page)
       end
       page.repaint = repaint
-      dirty = self:handle(read())
-      if page.closed or #page.pages > 0 then page.repaint = nil end
+      dirty = current():handle(read())
+      if page.closed or page ~= visible_page() then page.repaint = nil end
     end
-    self:end_source()
-    self:cancel_read()
+    current():end_source()
+    current():cancel_read()
   end)
 end
 
 function ui.app(opts)
   assert(opts.body, "An app needs a body")
+  if opts.option_strip then opts.option_strip.footer_options = true end
   if opts.selection_value then opts.shortcuts = opts.shortcuts or {} end
   if opts.search or opts.shortcuts then opts.bracketed_paste = true end
   opts.boxes, opts.focus_order, opts.pages = {}, {}, {}
@@ -634,7 +678,7 @@ end
 
 function app:confirm(question, accepted)
   local function cancel() self:pop() end
-  local cancel_button = ui.button { label = "Cancel", on_press = cancel }
+  local cancel_button = ui.button { label = "&Cancel", on_press = cancel }
   local function accept()
     self:pop()
     accepted()
@@ -645,7 +689,7 @@ function app:confirm(question, accepted)
       ui.label { text = "Confirm", style = "warning" },
       ui.rule(),
       ui.text_view { text = question, focus_style = "accent" },
-      ui.row { height = 1, cancel_button, ui.button { label = "OK", on_press = accept } },
+      ui.row { height = 1, cancel_button, ui.button { label = "&OK", on_press = accept } },
     },
     hints = { { "Tab", "Choose", "accent" }, { "↵", "Select", "success" }, { "Esc", "Cancel", "danger" } },
   })

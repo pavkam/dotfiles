@@ -37,6 +37,26 @@ function ui.status(opts)
   end)
 end
 
+function ui.section(opts)
+  local function draw(self, w, h, _, header_width)
+    w, h = header_width or w, h or self.height
+    local title = ui.text(self.title)
+    local detail = ui.text(ui.resolve(self.detail, self))
+    local room = w - ui.width(title) - 1
+    local detail_width = ui.width(detail)
+    local show_detail = detail_width > 0 and room >= detail_width + 2
+    local rule_width = show_detail and room - detail_width - 1 or room
+    local lines = {}
+    for row = 1, h - 1 do lines[row] = string.rep(" ", w) end
+    lines[h] = ui.line(w, {
+      { title, "title" }, { " " .. string.rep("─", math.max(0, rule_width)), "divider" },
+      { show_detail and " " .. detail or "", "muted" },
+    })
+    return lines
+  end
+  return ui.widget(opts, { height = 1, draw = draw })
+end
+
 function ui.rule(opts)
   return single(opts or {}, function(self, w)
     local style = self.style or "divider"
@@ -103,11 +123,51 @@ end
 
 local function activate(key, value) return key == "open" or key == "click" or (key == "text" and value == " ") end
 
+-- Return the display text, byte position of the underline, and the Alt key.
+function ui.caption(label, short)
+  local position, key, removed = nil, nil, 0
+  local text = ui.text(label):gsub("()&([&A-Za-z0-9])", function(at, char)
+    if char ~= "&" then
+      if key then return "&" .. char end
+      position, key = at - removed, char:lower()
+    end
+    removed = removed + 1
+    return char
+  end)
+  if short then
+    text = ui.text(short)
+    position = key and text:lower():find(key, 1, true)
+  end
+  return text, position, key
+end
+
+function ui.caption_spans(text, at, style, parts)
+  parts = parts or {}
+  if at then
+    parts[#parts + 1] = { text:sub(1, at - 1), style }
+    parts[#parts + 1] = { text:sub(at, at), "accelerator", opaque = true }
+    text = text:sub(at + 1)
+  end
+  parts[#parts + 1] = { text, style }
+  return parts
+end
+
+function ui.accelerate(control, letter)
+  return control.accelerate and not control.disabled and not ui.resolve(control.hidden, control)
+    and control:accelerate(letter) or false
+end
+
+local function press_caption(self, letter)
+  local _, _, key = ui.caption(ui.resolve(self.label, self))
+  return key == letter and self:handle("open")
+end
+
 function ui.button(opts)
+  opts.accelerate = press_caption
   return single(opts, function(self, w, focus)
     local style = self.disabled and "muted" or focus and (self.focus_style or "button") or self.style or "accent"
-    local text = ui.text(ui.resolve(self.label, self))
-    return ui.line(w, { { "[ " .. text .. " ]", style } }, { align = "center" })
+    local text, at = ui.caption(ui.resolve(self.label, self))
+    return ui.line(w, ui.caption_spans("[ " .. text .. " ]", not self.disabled and at and at + 2, style), { align = "center" })
   end, function(self, key, value)
     if self.disabled or not activate(key, value) then return false end
     if self.on_press then self:on_press() end
@@ -117,22 +177,23 @@ end
 
 function ui.checkbox(opts)
   opts.checked = not not opts.checked
+  opts.accelerate = press_caption
   local function caption(self, mode)
-    local label = mode == "short" and self.short or self.label
-    return ui.text(ui.resolve(label, self))
+    return ui.caption(ui.resolve(self.label, self), mode == "short" and ui.resolve(self.short, self))
   end
   local function hint(self)
     return self.shortcut and (" (" .. self.shortcut .. ")") or ""
   end
   local box = single(opts, function(self, w, focus)
     local mark = self.checked and "[✓] " or "[ ] "
-    local label, key = caption(self), hint(self)
+    local label, at = caption(self)
+    local key = hint(self)
     if 4 + ui.width(label .. key) > w then key = "" end
-    if 4 + ui.width(label) > w then label = caption(self, "short") end
-    return ui.line(w, {
-      { mark, self.disabled and "muted" or self.checked and "success" or "muted" },
-      { label, self.disabled and "muted" or focus and "active" or "text" }, { key, "muted" },
-    })
+    if 4 + ui.width(label) > w then label, at = caption(self, "short") end
+    local parts = { { mark, self.disabled and "muted" or self.checked and "success" or "muted" } }
+    ui.caption_spans(label, not self.disabled and at, self.disabled and "muted" or focus and "active" or "text", parts)
+    parts[#parts + 1] = { key, "muted" }
+    return ui.line(w, parts)
   end, function(self, key, value)
     if self.disabled or not activate(key, value) then return false end
     self.checked = not self.checked
@@ -159,10 +220,17 @@ function ui.selector(opts)
     self.index = index
     if self.on_change then self:on_change(self:current(), index) end
   end
-  function methods:draw(w, _, focus)
-    local labels, sizes, parts = {}, {}, {}
+  function methods:accelerate(letter)
     for i, item in ipairs(self.items) do
-      labels[i] = ui.item_label(item)
+      local _, _, key = ui.caption(ui.item_label(item))
+      if key == letter then self:select(i) return true end
+    end
+    return false
+  end
+  function methods:draw(w, _, focus)
+    local labels, positions, sizes, parts = {}, {}, {}, {}
+    for i, item in ipairs(self.items) do
+      labels[i], positions[i] = ui.caption(ui.item_label(item))
       sizes[i] = ui.width(labels[i])
     end
     local first, used = self.index, sizes[self.index] or 0
@@ -176,7 +244,7 @@ function ui.selector(opts)
         parts[#parts + 1], used = "   ", used + 3
       end
       local style = i == self.index and (focus and "search" or "active") or "muted"
-      parts[#parts + 1] = { labels[i], self.disabled and "muted" or style }
+      ui.caption_spans(labels[i], not self.disabled and positions[i], self.disabled and "muted" or style, parts)
       self.hits[i] = { used + 1, used + sizes[i] }
       used = used + sizes[i]
     end

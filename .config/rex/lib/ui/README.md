@@ -6,7 +6,7 @@ From a shell **inside Rex**, run the interactive [gallery](demo.lua).
 rex do ~/.config/rex/lib/ui/demo.lua
 ```
 
-Use **←/→** on the tab strip for Jobs, Colors and Files. **Tab** moves into the page. Try filtering jobs, clicking column headings, toggling bold rows and opening the Reset dialog. Files browses the current directory. Opening a file in the gallery only shows its path. Press **Ctrl+R** to refresh files and see the animation at the left end of the footer divider.
+Use **←/→** on the tab strip for Jobs, Colors and Files. **Tab** moves into the page. Try filtering jobs, clicking column headings, toggling bold rows and opening the Reset dialog. Files browses the current directory. Opening a file in the gallery only shows its path. Press **F3** to refresh files and see the animation at the left end of the footer divider.
 
 ## Build a viewer
 
@@ -40,14 +40,16 @@ app:run{ id = "targets-view", app = "rex-targets" }
 
 Use `ui.app` for each plugin screen. Give it a body and footer content. The application sizes the body, reserves the divider and footer, keeps **F1** first, and draws the counter at the right edge. The same layout handles help, resize, nested pages and refresh feedback.
 
-Set `on_refresh` to refresh the active tab on **Ctrl+R**. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
+Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4 = "edit" }`. The toolkit decodes legacy and Kitty terminal sequences. F1 opens Help, F2 saves, F3 refreshes, F4 edits, F5 runs and F6 builds or generates. Use F7/F8 for visibility, Tab/Shift+Tab for tabs, arrows for navigation, Enter to open and Esc to dismiss.
+
+Set `on_refresh` to refresh the active tab on **F3**. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
 
 ```lua
 local view = ui.text_view{ text = "" }
 local screen = ui.app{
   body = view,
-  hints = { { "⌃R", "Refresh", "accent" }, ui.close_hint },
-  shortcuts = { { "Ctrl+R", "Refresh working tree status" } },
+  hints = { { "F3", "Refresh", "accent" }, ui.close_hint },
+  shortcuts = { { "F3", "Refresh working tree status" } },
   on_refresh = function(self, reason)
     local result, err = self:exec({ "git", "--no-optional-locks", "status", "--short" }, { timeout = 3 })
     view.text = result and result.ok and result.stdout or err or "Status unavailable"
@@ -57,7 +59,7 @@ screen:refresh("initial")
 screen:run()
 ```
 
-- `screen:refresh()` invokes the same callback as **Ctrl+R**, with reason `"manual"`. Use `self:refresh("auto")` from `on_tick` for periodic refreshes. Return true to redraw after updating data.
+- `screen:refresh()` invokes the same callback as **F3**, with reason `"manual"`. Use `self:refresh("auto")` from `on_tick` for periodic refreshes. Return true to redraw after updating data.
 - In the callback, use `self:exec(argv, options)` for external commands. It runs the command once and repaints the divider between timed waits. Command timeouts still apply. Input resumes when the callback returns.
 - For a slow read, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. Use this only for replaceable reads, since cancelling a process cannot undo a write.
 - Keep existing content visible when refreshing the same tab. A first read can leave the content area blank. Plugins that manage concurrent requests can set `busy = function() return pending end` on the app to drive the same divider for active work.
@@ -73,6 +75,16 @@ screen:run()
 - Use `hints` for a wrapped footer, `counter` for its right edge and `message` for a temporary warning. Each accepts a value or a function of the app. Set `shortcuts` to key and description pairs for the scrollable **F1** guide. Apps with a guide keep **F1** first, including during status messages.
 - Add raw key mappings in `keys`, for example `keys = { ["\18"] = "refresh" }`. `on_key(app, action, value, column)` runs before normal dispatch outside help. Return true to consume it. `value` holds typed text or the mouse row. Ignore idle events unless you need them.
 - `on_tick(app, now)` runs about once a second on the active page. Return true to redraw. Keep handlers quick. `app:push(another_app)` and `app:pop()` preserve underlying state. `app:confirm(question, callback)` starts on Cancel and calls the callback only after OK.
+
+### Accelerators
+
+The shared `accelerator` role draws the marked character in bold, underlined bright yellow on black, including on the selected tab and in footer hints.
+
+Mark a letter or digit in a button, checkbox, selector choice or tab label with `&`. For example, `label = "P&rocesses"` underlines the **r**, and **Alt+R** selects Processes from anywhere on the active page. Use `&&` for a literal ampersand, as in `"Save && &close"`. Plain letters still reach the active editor or filter.
+
+Choose a unique accelerator per page. The full label defines the key at every pane width. A plain `short` caption underlines the same letter when present. Options belong to their current tab, and a dialog owns its own accelerators. To show a marked label elsewhere as plain text, use the first result of `ui.caption(label)`.
+
+For a footer hint, supply the action that its normal key invokes, for example `{ "F2", "&Save", "success", action = "save" }`. The footer then offers both **F2** and **Alt+S**. Hints without an action display their text literally.
 
 ### Shortcut guides
 
@@ -101,7 +113,7 @@ For a permanent input with its own submit action, use `ui.search_field(list, { p
 
 ### Source search
 
-Set `view.source_search` to a provider or a function returning one for the current selection. A picker with its own input can use `app.source_search`, set `view` to the results collection and `input` to its header field, and return nil while editing an address. The shared field searches after 250 ms without edits. Results appear in the current collection's space, alongside its tabs and controls. Enter opens the selected result, Ctrl+R retries a read, and Esc cancels it and restores the local filter and selection. Return the same item fields that the normal view draws. Search reuses its row formatter, icons, colors, previews and table columns. Tree matches use the leaf renderer without ancestor guides. A record renderer receives `(item, width, selected, height, flat)`, with `flat` true for source matches. A custom layout can implement `view:source_results(opts)` to create its own results widget with independent selection and scroll state. Supply `copy(item)` for the clipboard value, or `label(item)` for a plain text label. Use a stable `id` on paged results.
+Set `view.source_search` to a provider or a function returning one for the current selection. A picker with its own input can use `app.source_search`, set `view` to the results collection and `input` to its header field, and return nil while editing an address. The shared field searches after 250 ms without edits. Results appear in the current collection's space, alongside its tabs and controls. Enter opens the selected result, F3 retries a read, and Esc cancels it and restores the local filter and selection. Return the same item fields that the normal view draws. Search reuses its row formatter, icons, colors, previews and table columns. Tree matches use the leaf renderer without ancestor guides. A record renderer receives `(item, width, selected, height, flat)`, with `flat` true for source matches. A custom layout can implement `view:source_results(opts)` to create its own results widget with independent selection and scroll state. Supply `copy(item)` for the clipboard value, or `label(item)` for a plain text label. Use a stable `id` on paged results.
 
 ```lua
 view.source_search = {
@@ -131,7 +143,7 @@ end,
 - Set `counter = true` when the root widget provides `:counter()`. A wrapped text view counts visible-width lines and updates its position after a resize. For a composite screen, supply a counter function.
 - Set `wheel_select = true` on a list or table to move the selection as the wheel scrolls. By default the wheel only scrolls the viewport.
 - A table column accepts `min_columns` to hide it and all following columns below a total table width. A formatter receives `(value, item, cell_width, selected)` and may return text or an array of styled spans. A style function receives `(item, value, selected)`. Set `row_bold(item, selected)` on the table to emphasize an entire row while preserving each cell’s colors.
-- [Processes](../../plugins/processes/viewer.lua) uses multiline records and a shared CPU chart to keep a process and its details together. [Ports](../../plugins/ports/viewer.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui.relaunch` to open a multiline editor below the list. The editor reads the note by ID and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `rex.exec.start` so slow commands never block input.
+- Activity’s [Processes tab](../../plugins/activity/processes.lua) uses multiline records and a shared CPU chart to keep a process and its details together. Its [Ports tab](../../plugins/activity/ports.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui.relaunch` to open a multiline editor below the list. The editor reads the note by ID and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `rex.exec.start` so slow commands never block input.
 
 ## Choose a control
 
@@ -140,6 +152,7 @@ end,
 | `ui.label` | `text` string or function, `style`, `align` left, center or right |
 | `ui.status` | `left` and `right` strings, span arrays or functions. For a segmented left side, pass `segments` as a list or a function returning one. The right side takes priority |
 | `ui.rule()` | Horizontal divider with optional `style`. Supply `badge` for styled spans or `segments` for a right-aligned Powerline strip. Either can be a function of available width. |
+| `ui.section` | A horizontal rule connects the `title` to optional right-aligned `detail` text when it fits. Pass a function for live detail. The heading uses one row by default. Set `height = 2` for a blank row above it. |
 | `ui.sparkbars(samples, width, height, ceiling)` | Returns a list of chart rows, top first, with eight vertical levels per cell. Pass a fixed ceiling to compare charts. |
 | `ui.sparkline(samples, width, ceiling)` | Fixed-width text for a row of nonnegative measurements, oldest first. Omit the ceiling to scale to the visible peak. |
 | `ui.progress` | `value` fraction or function, `style`, optional `percent = false` |
@@ -157,7 +170,7 @@ end,
 | `ui.split_document(text)` | Returns the title, body and first line ending. A single line gives an empty body and no separator. Additional line breaks stay in the body |
 | `ui.list` | Items may be strings or records with `label`, `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
 | `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. Return a group ID from `group_of(item)`. |
-| `ui.tabs` | Compact tabs with per-item `label`, `short` and `icon`, right-aligned `options`, optional `divider_badge` or `divider_segments`, and `on_change(tabs, item, index)` |
+| `ui.tabs` | Compact tabs with per-item `label`, `short` and `icon`, per-tab controls, optional `divider_badge` or `divider_segments`, and `on_change(tabs, item, index)`. Set the app’s `option_strip` to show checkbox shortcuts in its bottom action bar. |
 | `ui.records` | List navigation with multiline styled rows from `render(item, width, selected, viewport_height)` |
 | `ui.load_more_row(label, err)` | Renders an inline paging action in a record list or tree. The label defaults to **↓ Load more**. An optional error appears below the action so the user can retry. |
 | `ui.tree` | Nested records with stable IDs, expandable groups and a filter that searches hidden leaves |
@@ -229,7 +242,7 @@ In `ui.rich_text`, the arrows move the cursor, **Shift+arrows** extend the selec
 
 Both `ui.field` and `ui.editor` use the same selection and undo logic. Hold **Shift** with arrows, Home, End or Page Up/Down to select. **Alt+Shift+←/→** selects by word and **Ctrl+A** selects all. **Ctrl+C** copies, **Ctrl+X** cuts, and **Backspace** or **Delete** removes the selection. Typing or pasting replaces it. **Ctrl+Z** restores both the text and the selection. With no selection, the app keeps its own copy and cut bindings. Command-key equivalents work when the client forwards them.
 
-Set `selection_value = function(app) ... end` on a viewer to enable **Ctrl+C** and **Ctrl+V**. Return the selected item's plain-text value, or nil and an optional empty-state message. Highlighted text in a field takes precedence. The footer shows **⌃C Copy** and **⌃V To pane** when the view has a value to copy. The same callback supplies the value during rendering and on keypress, so it should only read the current selection. **Ctrl+V** copies and sends a Rex paste event to the work pane in the same tab. The sidebar launcher records the opening block in `work_block`, and `ui.relaunch` passes it to child viewers. If it is unavailable, the viewer prefers a sole agent, then a sole shell, and offers a chooser when several destinations fit. The chooser filters by pane label, program name or block ID.
+Set `selection_value = function(app) ... end` on a viewer to enable **Ctrl+C** and **Ctrl+V**. Return the selected item's plain-text value, or nil and an optional empty-state message. Highlighted text in a field takes precedence. The footer shows **⌃C Copy** and **⌃V Send** when the view has a value to copy. The same callback supplies the value during rendering and on keypress, so it should only read the current selection. **Ctrl+V** copies and sends a Rex paste event to the work pane in the same tab. The sidebar launcher records the opening block in `work_block`, and `ui.relaunch` passes it to child viewers. If it is unavailable, the viewer prefers a sole agent, then a sole shell, and offers a chooser when several destinations fit. The chooser filters by pane label, program name or block ID.
 
 Use `bracketed_paste = true` on the app to paste as one undoable edit. Fields turn pasted line breaks and tabs into spaces. The optional `accept(widget, proposed_value)` callback validates the entire result before changing the value. Pass `shortcuts = ui.edit_shortcuts{ ... }` to include the shared F1 section.
 
@@ -263,6 +276,8 @@ Both support `:current()`, `:select(i)`, `:counter()`, `:filter(text)`, and `:se
 
 For a checklist set `multiple = true` on a list. Space or a click on the checkbox toggles the current item. `on_toggle(view, item, marked)` receives changes. `:selected_items()` includes marked items hidden by the filter, in source order.
 
+Set `compact_marks = true` on a multiple-selection list for a two-cell mark gutter. A marked row shows a yellow check and filename. Clicking either gutter cell toggles the mark.
+
 ```lua
 local grid = ui.table{
   items = { { id = "sync", name = "Sync", state = "Done", ms = 120 } },
@@ -285,23 +300,24 @@ Set `fit = 24` to size a column to its heading and formatted values on the
 filtered page, up to 24 cells. The table reserves each visible column’s minimum
 width first. Flexible columns share the space left after fitted and fixed columns.
 
-Call `grid:edit_cell(column_index, field)` with a `ui.field` to edit the selected row in place. The table handles caret placement, mouse selection and keyboard editing. The app keeps an existing filter visible while the cell owns input. Keep the rows stable during the edit, handle Enter and Esc in the controller, then call `grid:edit_cell()` to finish. The controller decides when to commit the value. See [Ports](../../plugins/ports/viewer.lua).
+Call `grid:edit_cell(column_index, field)` with a `ui.field` to edit the selected row in place. The table handles caret placement, mouse selection and keyboard editing. The app keeps an existing filter visible while the cell owns input. Keep the rows stable during the edit, handle Enter and Esc in the controller, then call `grid:edit_cell()` to finish. The controller decides when to commit the value. See [Ports](../../plugins/activity/ports.lua).
 
 ### Tabs, records and trees
 
 Use `ui.tabs` for every plugin that switches pages. Pass strings or items with `label`, `short` and `icon`. Each tab uses its label width plus two cells of padding on each side. The padding shrinks to one cell on narrow screens. The strip leaves an unfilled cell at the pane edge when space permits. Only the active tab uses `tab_background` and `tab_text`. The remaining space and the divider below the tabs do not switch pages.
 
+When tabs have independent app controllers, pass a function returning the current controller as the second argument to `:run(status, current)`. The active controller owns its filters, dialogs and input.
+
 Place the strip directly above the view. It includes a divider when allocated two rows. Use `search` on the application to keep the same filter display across tabs.
 
 Left and right switch tabs when focused. To keep keyboard focus on the content, forward `tab`, `backtab` and clicks in the strip to `tabs:handle(action, row, column)` from the app’s `on_key`. See the [Files controller](../../plugins/files/browser.lua).
 
-Pass one-line controls in `options` to place them at the right edge of the tab row. Supply a list, or
-a function of the tab strip that returns the controls for the current tab. An active search field
-occupies the far right, with options immediately to its left.
+Pass tab-specific controls in `options`. Buttons use the tab row and checkbox shortcuts use the bottom action bar. Supply a list, or
+a function of the tab strip that returns the controls for the current tab. An active search field occupies the far right of the tab row.
 
 ```lua
 local merged = ui.checkbox{
-  label = "Merged", short = "M", shortcut = "F2", action = "toggle_merged",
+  label = "Merged", short = "M", shortcut = "F7", action = "toggle_merged",
   checked = true, on_change = function(_, checked) set_show_merged(checked) end,
 }
 local tabs = ui.tabs{
@@ -310,11 +326,10 @@ local tabs = ui.tabs{
 }
 ```
 
-Checkboxes measure their own labels. Other controls can specify a fixed cell `width`.
-As space shrinks, checkboxes drop the shortcut hint, then use their `short` label.
-If the controls and active tab still cannot fit together, the strip shows just the navigation.
-Bind the shortcut to the control’s `action` in the app. When the content has keyboard focus,
-call `tabs:activate_option(action)` from `on_key` to keep the shortcut available at every width.
+Header buttons can specify a fixed cell `width`. The bottom bar sorts F keys numerically and balances actions across up to three aligned rows. Crowded bars put function keys and checkboxes first. When a movement or typing shortcut is already in F1, mark its hint `reminder = true` to omit it from a crowded bar. Use `short` for a shorter caption there.
+
+Click the key, checkbox or caption, or press the shortcut. For a toggle owned directly by a view, add `checked` and `action` to its footer hint, for example `{ "F7", "&Legend", "accent", checked = show_legend, action = "toggle_legend" }`.
+Bind the shortcut to the control’s `action` in the app and pass `option_strip = tabs`. This keeps checkbox shortcuts active throughout the view and shows their state in the footer, including while searching.
 
 `ui.records` uses the list API. Return an array of rows from `render`, each an array of spans. The widget draws the selection marker and measures the viewport in rows. Use `whole_records = true` to leave a partial record off the bottom. Keep the rendered height within the viewport height passed to `render`. A click anywhere on a record selects it. Double-click or press Enter to open it.
 
@@ -344,7 +359,7 @@ local files = assert(ui.file_view{
 
 The default provider uses Rex's terminal `list_dir` method. Pass `path` for a different root and `icons = false` for plain chevrons. A custom `list_dir(path, block_id)` returns `{status="ok", path="/root", entries={{name="src"}, {name="main.lua", file=true}}}` or `nil, reason`. Return fresh entries since the view adds paths, labels and sorts them. Optional fields include `home`, `truncated` and `entry.symlink`.
 
-Set `search = files` on the app to fuzzy-match entries in loaded, expanded folders. **←/→** collapse or expand, **Enter** previews through your callback, **Backspace** goes up or deletes a query character, **Ctrl+U** clears, **Ctrl+R** refreshes. Call `:directory()`, `:current()`, `:load(path)`, `:refresh()`, `:counter()` or `:query()`. Surface `view.message` through the app footer. The [Files plugin](../../plugins/files/browser.lua) maps edit and source actions and supplies its own Leaf and editor callbacks.
+Set `search = files` on the app to fuzzy-match entries in loaded, expanded folders. **←/→** collapse or expand, **Enter** previews through your callback, **Backspace** goes up or deletes a query character, **Ctrl+U** clears, **F3** refreshes. Call `:directory()`, `:current()`, `:load(path)`, `:refresh()`, `:counter()` or `:query()`. Surface `view.message` through the app footer. The [Files plugin](../../plugins/files/browser.lua) maps edit and source actions and supplies its own Leaf and editor callbacks.
 
 ## Color and custom drawing
 
@@ -353,7 +368,7 @@ Use shared roles for plugin UI. Rex resolves their ANSI colors against the activ
 | Purpose | Roles |
 | --- | --- |
 | Text and structure | `text`, `bright`, `muted`, `title`, `heading`, `divider` |
-| Interaction | `accent`, `focus`, `active`, `button`, `search`, `match` |
+| Interaction | `accent`, `accelerator`, `focus`, `active`, `button`, `search`, `match` |
 | Status | `success`, `warning`, `danger`, `info`, `special` |
 | Selection | `selected`, `selected_muted`, `selection`, `tab_text`, `tab_background`, `text_selection`, `cursor` |
 

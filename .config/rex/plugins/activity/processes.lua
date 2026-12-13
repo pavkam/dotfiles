@@ -1,6 +1,6 @@
-local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
+local ui, rex, tabs, navigate_tabs, options = ...
 local terminal = "com.superlogical.terminal"
-local source_block = assert(rex.args.source_block, "Open this viewer with Toggle Processes")
+local source_block = rex.args.source_block or rex.args.work_block
 local icons = rex.args.icons ~= false
 local function glyph(icon) return icons and icon .. " " or "" end
 local ps = {
@@ -9,6 +9,7 @@ local ps = {
 }
 
 local function sample(app)
+  if not source_block then return nil, "Open Activity from a terminal to see its process tree" end
   local source = rex.block.call(terminal, "process", { block_id = source_block })
   if not source then return nil, "Source terminal unavailable" end
   local foreground = source.foreground or source.child
@@ -143,16 +144,16 @@ local function with_signals(bindings)
   bindings["\11"], bindings["[107;5u"] = "KILL", "KILL"
   return bindings
 end
-local keys = with_signals{ [" "] = "open" }
-local confirm_keys = { y = "confirm", n = "cancel" }
+local keys = with_signals{}
+local confirm_keys = { ["\25"] = "confirm", ["[121;5u"] = "confirm" }
 local term_hint = { "⌃X", "TERM", "warning" }
 local kill_hint = { "⌃K", "KILL", "danger" }
 local signal_help = {
   { section = "Signals" },
   { "Ctrl+X", "Request termination of a child process (TERM)", style = "warning" },
   { "Ctrl+K", "Force a child process to stop (KILL)", style = "danger" },
-  { "y", "Confirm the pending signal" },
-  { "n", "Cancel the pending signal" },
+  { "Ctrl+Y", "Confirm the pending signal" },
+  { "Esc", "Cancel the pending signal" },
 }
 
 local shortcuts = {
@@ -161,13 +162,13 @@ local shortcuts = {
   { "↑ ↓", "Select a process" },
   { "←", "Collapse a branch or go to its parent" },
   { "→", "Expand a branch or go to its first child" },
-  { "Enter", "Open live details below the tree", alias = "Space when unfiltered" },
+  { "Enter", "Open live details below the tree" },
   { "PgUp PgDn", "Move one page" },
   { "Home End", "Jump to the first or last process" },
   { "Click", "Select a process or toggle its disclosure arrow" },
   { "Double-click", "Open details from either line of a process" },
   { "Wheel", "Move three rows" },
-  { "Ctrl+R", "Refresh the process tree" },
+  { "F3", "Refresh the process tree" },
   { section = "Reading the tree" },
   { "Command", "The second line shows the executable path and arguments. Enter shows the wrapped command." },
   { "Folder", "The folder beside the command is the working directory." },
@@ -176,16 +177,17 @@ local shortcuts = {
   { "Started", "Local start time of the selected process" },
   { "Sampled", "Time of the latest successful refresh" },
   { section = "Pane" },
-  { "Ctrl+Space → p", "Toggle Processes in this tab" },
+  { "Tab Shift+Tab", "Switch Activity tabs" },
+  { "Ctrl+Space → A", "Toggle Activity in this tab" },
   { "F1", "Show or hide shortcuts" },
-  { "Esc", "Close Processes" },
+  { "Esc", "Close Activity" },
   (table.unpack or unpack)(signal_help),
 }
 
 local function signal_prompt(target, columns)
-  local prompt = ("y Send %s to %d  n Cancel"):format(target.signal, target.pid)
-  if #prompt <= columns then return prompt end
-  return ("y %s %d  n Cancel"):format(target.signal, target.pid)
+  local prompt = ("⌃Y Send %s to %d  Esc Cancel"):format(target.signal, target.pid)
+  if ui.width(prompt) <= columns then return prompt end
+  return ("⌃Y %s %d  Esc Cancel"):format(target.signal, target.pid)
 end
 
 local snapshot, message, pending
@@ -357,17 +359,16 @@ local function can_signal(entry, root)
 end
 
 local function process_hints(entry, root, details)
-  local hints = { details and ui.select_hint or ui.move_hint }
-  if details then
-    hints[#hints + 1] = { "⌃R", "Refresh", "accent" }
-  elseif entry then
-    hints[#hints + 1] = { "↵", "Details", "accent" }
+  local hints = details and { ui.select_hint } or { ui.views_hint, ui.move_hint }
+  if not details and entry then
+    hints[#hints + 1] = ui.details_hint
     if #entry.children > 0 or entry ~= root then hints[#hints + 1] = ui.tree_hint end
   end
   if can_signal(entry, root) then
     hints[#hints + 1] = term_hint
     hints[#hints + 1] = kill_hint
   end
+  hints[#hints + 1] = ui.refresh_hint
   hints[#hints + 1] = ui.close_hint
   return hints
 end
@@ -402,7 +403,7 @@ local function signal_key(self, key, entry, root)
     local target = pending
     pending = nil
     if key == "confirm" then
-      if self.height > 1 and #signal_prompt(target, self.prompt_width) <= self.prompt_width then
+      if self.height > 1 and ui.width(signal_prompt(target, self.prompt_width)) <= self.prompt_width then
         send_signal(self, target)
       else
         message = "Widen the pane to confirm"
@@ -443,7 +444,7 @@ end
 local summary, timing = ui.status {}, ui.status {}
 local notice = ui.label { style = "warning" }
 local app = ui.app {
-  body = ui.column { tree, summary, timing, notice },
+  body = ui.column { tabs, tree, summary, timing, notice },
   keys = keys,
   shortcuts = shortcuts,
   icons = icons,
@@ -509,7 +510,7 @@ local function detail_rows(entry)
   } }
 end
 
-local function run_details()
+local function process_details()
   local pid = tonumber(rex.args.detail_pid)
   local header, rule = ui.status{ icons = icons }, ui.rule()
   local body = ui.rich_text{ word_wrap = true }
@@ -525,7 +526,7 @@ local function run_details()
     on_key = function(self, key) return signal_key(self, key, latest, root) end,
     shortcuts = ui.reader_shortcuts{
       title = "Process details",
-      { "Ctrl+R", "Refresh the selected process now" },
+      { "F3", "Refresh the selected process now" },
       (table.unpack or unpack)(signal_help),
     },
     on_refresh = function(self)
@@ -566,23 +567,16 @@ local function run_details()
       rule.hidden = h < 7
     end,
   }
-  viewer:run{ id = "process-details", app = "rex-processes" }
+  return viewer
 end
 
-if rex.args.detail_pid then return run_details() end
+if rex.args.detail_pid then return process_details() end
 
 local function inspect(entry)
   -- Pass only the identity to the new pane. Read the masked command on its own host.
-  local command = ui.relaunch{
+  local result, err = options.open_process(entry.pid, {
     source_block = source_block, detail_pid = entry.pid, detail_identity = entry.identity, icons = icons,
-  }
-  local result, err = rex.session.new_split{
-    anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
-    layout = { block = {
-      flavor = terminal .. ".shell", label = "Process details · " .. entry.pid,
-      options = { command = command },
-    } },
-  }
+  })
   if not result then
     message = err or "Cannot open process details"
     return nil, message
@@ -618,7 +612,7 @@ end
 
 function app:on_layout(w, h)
   local entry = self:current_item(tree)
-  local room = h - (notice.hidden and 0 or 1)
+  local room = h - (tabs.hidden and 0 or tabs.height) - (notice.hidden and 0 or 1)
   summary.hidden = not entry or w >= 68 or room < 4
   timing.hidden = not entry or w < 24 or room < (summary.hidden and 4 or 5)
   if not entry then return end
@@ -639,9 +633,10 @@ function app:on_layout(w, h)
   end
 end
 
-function app:on_key(key)
+function app:on_key(key, y, x)
   local entry = tree:current()
   if signal_key(self, key, (tree.visible or 0) > 0 and entry, snapshot and snapshot.root) then return true end
+  if navigate_tabs(key, y, x) then return true end
   if entry and key == "open" then
     inspect(entry)
   elseif entry and (key == "left" or key == "right") then
@@ -652,4 +647,4 @@ function app:on_key(key)
   return true
 end
 
-app:run { id = "process-tree", app = "rex-processes" }
+return app

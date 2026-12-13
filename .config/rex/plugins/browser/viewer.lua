@@ -43,6 +43,7 @@ app = ui.app {
   focus = field, message = function() return message end,
   counter = function() return list:counter() end,
   keys = {
+    F2 = "pin", F5 = "open",
     ["\16"] = "pin", ["[112;5u"] = "pin",
     ["\4"] = "remove", ["[100;5u"] = "remove",
     ["\24"] = "forget", ["[120;5u"] = "forget",
@@ -53,24 +54,25 @@ app = ui.app {
     if item or field.value ~= "" then hints[#hints + 1] = { "↵", "Open", "success" } end
     if item then
       hints[#hints + 1] = ui.move_hint
-      hints[#hints + 1] = { "⌃P", item.pinned and "Unpin" or "Pin", "warning" }
+      hints[#hints + 1] = { "F2", "&Pinned", "warning", checked = not not item.pinned, action = "pin" }
       hints[#hints + 1] = { "⌃D", "Remove", "danger" }
     end
+    hints[#hints + 1] = ui.refresh_hint
     hints[#hints + 1] = field.value ~= "" and { "Esc", "Clear", "special" } or ui.close_hint
     return hints
   end,
   shortcuts = ui.edit_shortcuts {
     title = "Terminal Browser",
     { section = "Addresses" },
-    { "Enter", "Open a URL, domain or port (3000 opens localhost)" },
+    { "Enter", "Open a URL, domain or port (3000 opens localhost)", alias = "F5" },
     { "↓ / Tab", "Choose a filtered address, then Enter to open" },
     { "↑ ↓", "Move through history, or click an address to open" },
     { "Ctrl+U", "Clear the address field" },
     { section = "History" },
-    { "Ctrl+P", "Pin or unpin the highlighted address" },
+    { "F2", "Pin or unpin the highlighted address", alias = "Ctrl+P" },
     { "Ctrl+D", "Remove the highlighted address", style = "danger" },
     { "Ctrl+X", "With no selection, clear recent addresses and keep pins", style = "danger" },
-    { "Ctrl+R", "Refresh history from other Rex tabs" },
+    { "F3", "Refresh history from other Rex tabs" },
     { section = "Pane" },
     { "Ctrl+Space → B", "Show or hide this tab's browser" },
     { "Ctrl+Space → U", "Open the address picker" },

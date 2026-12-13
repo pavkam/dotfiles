@@ -15,13 +15,16 @@ function ui.viewport(top, index, count, height, follow)
   return clamp(top, count - height + 1)
 end
 
-function ui.list_row(columns, item, selected, focus, marked)
+function ui.list_row(columns, item, selected, focus, marked, compact_marks)
   local label = ui.item_label(item)
   local meta = type(item) == "table" and item or {}
   local parts = { { selected and "❯ " or "  ", focus == false and "muted" or "focus" } }
-  if marked ~= nil then parts[#parts + 1] = { marked and "[✓] " or "[ ] ", marked and "success" or "muted" } end
+  if marked ~= nil then
+    if compact_marks then parts[#parts + 1] = { marked and "✓ " or "  ", "warning" }
+    else parts[#parts + 1] = { marked and "[✓] " or "[ ] ", marked and "success" or "muted" } end
+  end
   if meta.icon then parts[#parts + 1] = { meta.icon .. " ", meta.icon_style or "accent" } end
-  parts[#parts + 1] = { label, meta.style or (selected and "selected" or "text") }
+  parts[#parts + 1] = { label, compact_marks and marked and "warning" or meta.style or (selected and "selected" or "text") }
   local right = meta.detail and ui.text(meta.detail) or ""
   local n = ui.width(right)
   local background = selected and "selection" or nil
@@ -353,7 +356,7 @@ local function list_line(self, i, w, focus)
     or self.format and self.format(row.item, i) or row.item
   local marked
   if self.multiple then marked = self.marked[row.id] == true end
-  return ui.list_row(w, label, i == self.index, focus, marked)
+  return ui.list_row(w, label, i == self.index, focus, marked, self.compact_marks)
 end
 
 function view:draw(w, h, focus)
@@ -439,7 +442,7 @@ function view:handle(key, y, x, click)
     local row = index and self.rows[index]
     if not row then return false end
     self:select(index)
-    if self.multiple and x >= 3 and x <= 5 then return self:toggle() end
+    if self.multiple and x >= 3 and x <= (self.compact_marks and 4 or 5) then return self:toggle() end
     if self.on_row_click and self:on_row_click(row.item, y, x) then return true end
     return click(self, row.id)
   elseif not self.wheel_select and (key == "wheel_up" or key == "wheel_down") then

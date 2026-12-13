@@ -2,11 +2,13 @@ local ui = ui or dofile(rex.args.ui_path)
 local path, store = assert(rex.args.path), assert(rex.args.store)
 local note_id = rex.args.note_id
 local keys = {
+  F4 = "open",
   ["\16"] = "paste_work",
   ["[112;5u"] = "paste_work",
   ["[57349u"] = "delete",
 }
 local edit_keys = setmetatable({
+  F2 = "save", F4 = false,
   ["\19"] = "save",
   ["[115;5u"] = "save",
   ["[115;9u"] = "save",
@@ -19,11 +21,11 @@ local edit_keys = setmetatable({
 }, { __index = keys })
 local delete_hint = { "Del", "Delete", "danger" }
 local hints =
-  { ui.keys_hint, ui.move_hint, { "↵", "Edit", "success" }, delete_hint, ui.close_hint }
+  { ui.keys_hint, ui.move_hint, { "F4", "&Edit", "success", action = "open" }, delete_hint, ui.refresh_hint, ui.close_hint }
 local edit_hints = {
   ui.keys_hint,
   { "↓", "Body", "accent" },
-  { "⌃S", "Save", "success" },
+  { "F2", "&Save", "success", action = "save" },
   { "Esc", "Save & close", "accent" },
   { "⌃Z", "Undo", "special" },
 }
@@ -33,16 +35,16 @@ local shortcuts = {
   { "Ctrl+Space → Enter", "Capture selected text, then choose a title" },
   { "Alt+Space", "Search “Add Note” to type a note or save clipboard text" },
   { section = "Notes" },
-  { "Enter", "Edit in a pane below the list", alias = "Double-click" },
+  { "F4", "Edit in a pane below the list", alias = "Enter / Double-click" },
   { "Ctrl+P", "Copy and paste into the work pane", alias = "Ctrl+V" },
   { "Delete", "Delete the selected note with an empty filter", style = "danger" },
-  { "Ctrl+R", "Refresh notes and keep unsaved edits" },
+  { "F3", "Refresh notes and keep unsaved edits" },
   { section = "Editing" },
   { "↓", "Move from the title to the body, even when empty" },
   { "↑", "Return to the title from the first body row" },
   { "Click", "Place the cursor in the title or body" },
   { "Enter", "Insert a line break in the body" },
-  { "Ctrl+S", "Save and keep editing" },
+  { "F2", "Save and keep editing", alias = "Ctrl+S" },
   { "Esc", "Save and close the editor pane" },
   { "Ctrl+X twice", "Discard edits when nothing is selected", style = "danger" },
   { "⌘V", "Insert clipboard text or replace the selection" },

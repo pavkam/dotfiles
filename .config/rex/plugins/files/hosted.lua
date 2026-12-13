@@ -10,14 +10,14 @@ local status_names = { success = "✓ Passed", passed = "✓ Passed", failed = "
   merged = "⑂ Merged", running = "▶ Running", ["in progress"] = "▶ Running", draft = "◇ Draft" }
 local function state_name(state) return status_names[state] or state:gsub("^%l", string.upper) end
 
-function M.new(ui, rex, helper, source)
+function M.new(ui, rex, helper, source, wrap)
   local host = {}
 
   local function command(mode, ...)
     local argv = source and { "python3", "-c", source } or { "python3", helper }
     argv[#argv + 1] = mode
     for _, value in ipairs({...}) do argv[#argv + 1] = tostring(value) end
-    return argv
+    return wrap and wrap(argv) or argv
   end
 
   local function decode(result)
@@ -25,7 +25,7 @@ function M.new(ui, rex, helper, source)
       local ok, data = pcall(rex.json.decode, result.stdout)
       if ok and type(data) == "table" then return data end
     end
-    return { error = "Provider request failed. Press Ctrl+R to retry." }
+    return { error = "Provider request failed. Press F3 to retry." }
   end
 
   function host:detect(root, branch)
@@ -574,7 +574,7 @@ function M.new(ui, rex, helper, source)
       body = ui.column{ header, ui.status{ left = context }, view }
     end
     local shortcuts = { title = label, { "Ctrl+O", "Open the selected page in the browser" },
-      { "Ctrl+R", "Refresh details" } }
+      { "F3", "Refresh details" } }
     if list then shortcuts[#shortcuts + 1] = { "Esc", "Close this pane" } else ui.reader_shortcuts(shortcuts) end
     local app = ui.app{
       body = body,

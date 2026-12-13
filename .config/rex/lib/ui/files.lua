@@ -151,6 +151,7 @@ end
 
 function ui.file_view(opts)
   local view = ui.widget(opts, { focusable = true, search_header = true })
+  view.show_hidden = opts.show_hidden ~= false
   local source_block = opts.source_block
   local show_icons = opts.icons ~= false
   local path, home, root, shown, truncated
@@ -197,8 +198,15 @@ function ui.file_view(opts)
     end
     local function walk(directory, depth, parent, rails)
       truncated = truncated or directory.truncated
-      for index, entry in ipairs(directory.entries) do
-        local last_sibling = index == #directory.entries
+      local entries = directory.entries
+      if not view.show_hidden then
+        entries = {}
+        for _, entry in ipairs(directory.entries) do
+          if entry.name:sub(1, 1) ~= "." then entries[#entries + 1] = entry end
+        end
+      end
+      for index, entry in ipairs(entries) do
+        local last_sibling = index == #entries
         local matches = needle and fuzzy_match(entry.label, needle, letters)
         if not needle or matches then
           local guide = ""
@@ -250,6 +258,11 @@ function ui.file_view(opts)
   function view:directory() return path end
   function view:display_path(value) return display(path_label(value, home)) end
   function view:query() return query end
+  function view:set_show_hidden(show)
+    local entry = self:current()
+    self.show_hidden = show
+    filter(entry and entry.path)
+  end
   function view:filter(text)
     local entry = self:current()
     query = text ~= "" and text or nil

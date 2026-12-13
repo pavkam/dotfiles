@@ -1,10 +1,17 @@
 local ui = ...
 
+local function collapsed_tab(label, at, icon)
+  if icon then return icon end
+  if at then return label:sub(at, at), 1 end
+  return label:match(ui.utf8_char) or ""
+end
+
 -- Reserve room for tab navigation before placing complete one-line controls at the right.
 local function fit_options(tabs, controls, room)
   local boxes = {}
   for _, control in ipairs(controls or {}) do
-    if not ui.resolve(control.hidden, control) then
+    local in_footer = tabs.footer_options and control.checked ~= nil and control.shortcut
+    if not in_footer and not ui.resolve(control.hidden, control) then
       assert(control.width or control.preferred_width, "A tab option needs a width or preferred_width method")
       boxes[#boxes + 1] = { control = control }
     end
@@ -13,9 +20,9 @@ local function fit_options(tabs, controls, room)
   local navigation, active = 0, 0
   for i, item in ipairs(tabs.items) do
     local meta = type(item) == "table" and item or {}
-    local label = meta.short or ui.item_label(item)
+    local label, at = ui.caption(ui.item_label(item), meta.short)
     if i == tabs.index then active = ui.width(label)
-    else label = (tabs.icons ~= false and meta.icon) or label:match(ui.utf8_char) or "" end
+    else label = collapsed_tab(label, at, tabs.icons ~= false and meta.icon) end
     navigation = navigation + ui.width(label) + 2
   end
   local function measure(mode)
@@ -41,7 +48,24 @@ function ui.tabs(opts)
   local tabs = ui.selector(opts)
   local divider = ui.rule{ badge = opts.divider_badge, segments = opts.divider_segments, icons = opts.icons }
   tabs.height, tabs.search_header = 2, true
-  local handle = tabs.handle
+  local handle, select_accelerator = tabs.handle, tabs.accelerate
+  function tabs:accelerate(letter)
+    if select_accelerator(self, letter) then return true end
+    for _, control in ipairs(ui.resolve(self.options, self) or {}) do
+      if ui.accelerate(control, letter) then return true end
+    end
+    return false
+  end
+  function tabs:option_hints()
+    local hints = {}
+    for _, control in ipairs(ui.resolve(self.options, self) or {}) do
+      if control.checked ~= nil and control.shortcut and not self.disabled and not control.disabled and not ui.resolve(control.hidden, control) then
+        local label = ui.text(ui.resolve(control.label, control))
+        hints[#hints + 1] = { control.shortcut, label, "accent", checked = control.checked, action = control.action }
+      end
+    end
+    return hints
+  end
   function tabs:activate_option(action)
     if self.disabled or not action then return false end
     for _, control in ipairs(ui.resolve(self.options, self) or {}) do
@@ -72,17 +96,20 @@ function ui.tabs(opts)
     local boxes, reserved = fit_options(self, ui.resolve(self.options, self), available - inset)
     self.option_boxes, self.drawn_index = boxes, self.index
     local w = available - inset - reserved
-    local names, total, padding = {}, 0, 2
+    local names, positions, total, padding = {}, {}, 0, 2
     self.hits = {}
     for mode = 1, 5 do
       total = 0
       for i, item in ipairs(self.items) do
         local meta = type(item) == "table" and item or {}
         local icon = self.icons ~= false and meta.icon
-        local label = mode > 2 and meta.short or ui.item_label(item)
-        if mode == 5 and i ~= self.index then label = icon or label:match(ui.utf8_char) or ""
-        elseif icon and (mode == 1 or mode == 3) then label = icon .. "  " .. label end
-        names[i] = label
+        local label, at = ui.caption(ui.item_label(item), mode > 2 and meta.short)
+        if mode == 5 and i ~= self.index then
+          label, at = collapsed_tab(label, at, icon)
+        elseif icon and (mode == 1 or mode == 3) then
+          label, at = icon .. "  " .. label, at and at + #icon + 2
+        end
+        names[i], positions[i] = label, at
         total = total + ui.width(label)
       end
       padding = total + 4 * #names <= w and 2 or 1
@@ -94,8 +121,9 @@ function ui.tabs(opts)
       if w > 0 and (total <= w or i == self.index) then
         local size = math.min(w, ui.width(name) + 2 * padding)
         local active = i == self.index and not self.disabled
-        bar[#bar + 1] = ui.line(size, { name }, {
-          align = "center", style = active and "tab_text" or "muted",
+        local style = active and "tab_text" or "muted"
+        bar[#bar + 1] = ui.line(size, ui.caption_spans(name, not self.disabled and positions[i], style), {
+          align = "center",
           background = active and "tab_background" or nil,
         })
         self.hits[i] = { inset + used + 1, inset + used + size }

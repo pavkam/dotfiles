@@ -9,7 +9,7 @@ PAGING = {"limit", "cursor"}
 READS = {"watches", "inbox", "wait", "artifacts", "brief"}
 OPTIONS = {
     "watch": {"id", "since"}, "unwatch": {"id"}, "watches": PAGING,
-    "inbox": PAGING, "wait": PAGING | {"timeout"}, "ack": {"cursor"},
+    "inbox": PAGING, "wait": PAGING | {"timeout"}, "ack": {"cursor", "project"},
     "attach": {"id", "location", "kind", "title", "description", "version"},
     "detach": {"id", "artifact", "version"}, "artifacts": {"id"} | PAGING,
     "coordinate": {"id", "version"}, "uncoordinate": {"id", "version"},
@@ -63,10 +63,17 @@ def inbox(t, args):
     if not t.block:
         fail("An inbox needs an originating Rex block")
     acknowledged, _ = watch_state(t)
+    # Global reads also respect work acknowledged inside individual projects.
+    unread = """ AND NOT EXISTS (SELECT 1 FROM project_read_positions p
+        WHERE p.block_id=? AND p.project=e.project AND p.acknowledged>=e.id)"""
+    params = [t.block]
+    if "project" in args:
+        unread += " AND e.project=?"
+        params.append(args["project"])
     first = t.db.execute("SELECT min(starts_after) FROM watches WHERE block_id=?", (t.block,)).fetchone()[0]
     if first is None:
         page = t.page("""SELECT e.* FROM reminder_deliveries d JOIN events e ON e.id=d.event
-            WHERE d.block_id=? AND d.event>?""", [t.block, acknowledged], "d.event", args)
+            WHERE d.block_id=? AND d.event>?""" + unread, [t.block, acknowledged, *params], "d.event", args)
     else:
         # Seek straight to the first watch or unread direct delivery.
         delivery = t.db.execute("""SELECT min(event) FROM reminder_deliveries
@@ -74,7 +81,7 @@ def inbox(t, args):
         floor = max(acknowledged, first)
         if delivery is not None:
             floor = min(floor, delivery - 1)
-        page = t.page("SELECT e.* " + ELIGIBLE, [floor, t.block, t.block], "e.id", args)
+        page = t.page("SELECT e.* " + ELIGIBLE + unread, [floor, t.block, t.block, *params], "e.id", args)
     page["items"] = [event_record(row) for row in page["items"]]
     page["acknowledged"] = acknowledged
     return page
@@ -115,11 +122,24 @@ def notification_page(t, args):
 def acknowledge(t, args):
     cursor = number(args.get("cursor"), "cursor")
     current, _ = watch_state(t)
+    project = None
+    if "project" in args:
+        project = t.item(args["project"], {"project"})["id"]
+        row = t.db.execute("SELECT acknowledged FROM project_read_positions WHERE block_id=? AND project=?",
+                           (t.block, project)).fetchone()
+        if row:
+            current = max(current, row[0])
     if cursor <= current:
         return {"acknowledged": current}
-    if not t.db.execute("SELECT 1 " + ELIGIBLE + " AND e.id=?", (current, t.block, t.block, cursor)).fetchone():
+    row = t.db.execute("SELECT e.project " + ELIGIBLE + " AND e.id=?", (current, t.block, t.block, cursor)).fetchone()
+    if not row or (project is not None and row[0] != project):
         fail("Acknowledge a matching inbox event ID")
-    t.db.execute("UPDATE watchers SET acknowledged=?,revision=revision+1 WHERE block_id=?", (cursor, t.block))
+    if project is None:
+        t.db.execute("UPDATE watchers SET acknowledged=?,revision=revision+1 WHERE block_id=?", (cursor, t.block))
+    else:
+        t.db.execute("""INSERT INTO project_read_positions(block_id,project,acknowledged) VALUES(?,?,?)
+            ON CONFLICT(block_id,project) DO UPDATE SET acknowledged=excluded.acknowledged""", (t.block, project, cursor))
+        t.db.execute("UPDATE watchers SET revision=revision+1 WHERE block_id=?", (t.block,))
     return {"acknowledged": cursor}
 
 

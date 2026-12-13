@@ -5,25 +5,55 @@ function tasks.setup(opts)
   local panes = {}
   local store = opts.root .. "/store.py"
 
+  -- Rex accepts up to 32 bytes per component of a program status ID.
+  local function board_status(board)
+    if #board <= 32 then return "tasks-view/" .. board .. "/" end
+    local digest, err = rex.exec({ "python3", "-c",
+      "import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:30])", board })
+    if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
+    return "tasks-view-h/" .. digest.stdout:match("^%x+") .. "/"
+  end
+
   local function show_board(ctx, args, keep_open)
     local board = args and args.board or "local"
     if #board > 128 or not board:match("^[%w][%w_.%-]*$") then error("Invalid task board name", 0) end
-    local pane = panes[board]
+    local source, blocks = sidebar.source(ctx, "Focus a pane to open Agent Tasks")
+    local project = args and args.project
+    if project and project < 1 then error("Choose a positive project ID", 0) end
+    local base = board_status(board)
+    if not project and not keep_open then
+      local reports = rex.block.call(sidebar.terminal, "program_status", { block_id = source.block_id })
+      for _, record in ipairs(reports and reports.records or {}) do
+        local id = record.id or ""
+        if record.app == "rex-tasks" and (id:sub(1, #base) == base or
+          (not (args and args.board) and id:match("^tasks%-view"))) then
+          local process = rex.block.call(sidebar.terminal, "process", { block_id = source.block_id })
+          local foreground = process and process.foreground
+          if foreground and record.owner and foreground.name == "rex" and foreground.pid == record.owner.pid then
+            assert(rex.call("block.close", { session_id = ctx.session_id, block_id = source.block_id }))
+            return { closed = source.block_id }
+          end
+        end
+      end
+    end
+    local opener = source.block_id:gsub("^block:", ""):gsub("%-", "")
+    local status_id = base .. opener .. (project and "/" .. project or "")
+    local pane = panes[status_id]
     if not pane then
       pane = sidebar.new{
         ui = opts.ui, viewer = opts.root .. "/viewer.lua",
-        status = { id = board == "local" and "tasks-view" or "tasks-view-" .. board, app = "rex-tasks" },
+        status = { id = status_id, app = "rex-tasks" },
         label = board == "local" and "Agent Tasks" or "Agent Tasks · " .. board, ratio = 0.58,
       }
-      panes[board] = pane
+      panes[status_id] = pane
     end
-    local source, blocks = sidebar.source(ctx, "Focus a pane to open Agent Tasks")
     local existing = pane.find(source, blocks)
     if existing then
       if keep_open then return { block_id = existing } end
       return pane.close(ctx, source, existing)
     end
-    return pane.open(ctx, source, { store = store, board = board, source_block = source.block_id,
+    return pane.open(ctx, source, { store = store, board = board, project = project, project_title = args and args.title,
+      status_id = status_id, source_block = source.block_id,
       source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
       { focus = not keep_open })
   end
@@ -32,7 +62,7 @@ function tasks.setup(opts)
     name = "open_tasks", title = "Toggle Agent Tasks",
     description = "Browse agent projects, lanes and tasks",
     keywords = "work tasks agents tracker project board",
-    args = { board = "string?" },
+    args = { board = "string?", project = "integer?" },
     run = function(ctx, args)
       return show_board(ctx, args)
     end,
@@ -57,7 +87,7 @@ function tasks.setup(opts)
       local project = assert(rex.json.decode(result.stdout))
       if args.open ~= false then
         -- An unavailable split must never turn a successful project creation into an ambiguous failure.
-        local ok, pane = pcall(show_board, ctx, project, true)
+        local ok, pane = pcall(show_board, ctx, { board = project.board, project = project.id, title = project.title }, true)
         if ok and pane then
           project.viewer = pane.block_id or (pane.block_ids and pane.block_ids[1])
         else
@@ -98,6 +128,7 @@ function tasks.setup(opts)
       requires = "integer?", superseded_by = "integer?", project = "integer?", lane = "integer?",
       limit = "integer?", cursor = "integer?", version = "integer?", agent = "string?",
       query = "string?", tab = "string?", live = "boolean?", since = "integer?", since_watch = "integer?", folded = "string?", actor_event = "integer?",
+      hide_finished = "boolean?",
       due = "string?", delay = "integer?", location = "string?", artifact = "integer?", timeout = "integer?",
       priority = "integer?", repo = "string?", path = "string?", revision = "integer?",
     },

@@ -4,7 +4,7 @@ local agents = { codex = true, claude = true, opencode = true, gemini = true, ai
   copilot = true, crush = true, pi = true, vibe = true }
 local shells = { sh = true, bash = true, zsh = true, fish = true, dash = true, nu = true, pwsh = true }
 local viewers = { ["rex-files"] = true, ["rex-git-log"] = true, ["rex-commit"] = true, ["rex-tasks"] = true,
-  ["rex-ports"] = true, ["rex-processes"] = true, ["rex-browser"] = true, ["rex-notes"] = true, ["rex-ui"] = true }
+  ["rex-activity"] = true, ["rex-browser"] = true, ["rex-notes"] = true, ["rex-ui"] = true }
 
 -- Named blocks keep their Rex label. Default shell blocks show the foreground program's terminal title.
 function ui.pane_name(host, block)
@@ -139,13 +139,13 @@ function ui.copy_selection(app, focus, send)
 end
 
 local copy_hint = { "⌃C", "Copy", "accent" }
-local paste_hint = { "⌃V", "To pane", "info" }
+local paste_hint = { "⌃V", "Send", "info" }
 
 function ui.selection_hints(hints, width)
   local result, primary = {}, nil
   for i, hint in ipairs(hints) do
     result[i] = hint
-    if not primary and (hint[1] == "↵" or hint[1] == "⌃S") then primary = i end
+    if not primary and (hint[1] == "↵" or hint[1] == "F2" or hint[1] == "F4") then primary = i end
   end
   -- Keep the primary action and the destination shortcut visible in narrow panes.
   if width < 50 then
@@ -163,6 +163,6 @@ function ui.selection_shortcuts(source)
   for _, row in ipairs(source) do result[#result + 1] = row end
   result[#result + 1] = { section = "Selection" }
   result[#result + 1] = { "Ctrl+C", "Copy highlighted text or the selected item" }
-  result[#result + 1] = { "Ctrl+V", "Copy and paste into the work pane" }
+  result[#result + 1] = { "Ctrl+V", "Copy the selection and paste it into the work pane" }
   return result
 end

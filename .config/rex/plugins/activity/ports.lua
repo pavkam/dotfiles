@@ -1,4 +1,4 @@
-local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
+local ui, rex, tabs, navigate_tabs, options = ...
 local session = assert(rex.session_id, "Open Ports from a Rex tab")
 local icons = rex.args.icons ~= false
 local glyph = {
@@ -66,8 +66,7 @@ end
 local lsof = { command = { "lsof", "-nP", "-w", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-iUDP", "-F0pcnPt" },
   parse = parse_lsof }
 local ss = { command = { "ss", "-H", "-lntup" }, parse = parse_ss }
-local system = rex.exec{ "uname", "-s" }
-local readers = system and system.stdout:match("^Linux") and { ss, lsof } or { lsof, ss }
+local readers = options.system == "Linux" and { ss, lsof } or { lsof, ss }
 
 local function scan_listeners(app)
   for _, reader in ipairs(readers) do
@@ -186,6 +185,7 @@ local function combine(listeners, mappings)
 end
 
 local keys = {
+  F4 = "edit_mapping", F2 = "save_mapping",
   ["\7"] = "cancel", ["[103;5u"] = "cancel",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next",
   ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
@@ -194,7 +194,8 @@ local keys = {
 local shortcuts = {
   title = "Ports",
   { section = "Mapped port" },
-  { "Enter", "Edit the selected TCP listener’s mapped port, then press Enter to save" },
+  { "F4", "Edit the selected TCP listener’s mapped port", alias = "Enter" },
+  { "F2", "Save the mapped port", alias = "Enter" },
   { "0", "Let Rex choose a free port. A blank new mapping also uses auto." },
   { "Backspace", "Immediately remove the selected mapping when the filter is empty" },
   { "Delete", "Ask before removing the selected mapping when the filter is empty" },
@@ -209,11 +210,12 @@ local shortcuts = {
   { "Wheel", "Move three rows" },
   { "Ctrl+T", "Sort by the next column" },
   { "Ctrl+B", "Reverse the sort order" },
-  { "Ctrl+R", "Refresh listeners and mappings" },
+  { "F3", "Refresh listeners and mappings" },
   { section = "Pane" },
-  { "Ctrl+Space → o", "Toggle Ports in this tab" },
+  { "Tab Shift+Tab", "Switch Activity tabs" },
+  { "Ctrl+Space → A", "Toggle Activity in this tab" },
   { "F1", "Show or hide shortcuts" },
-  { "Esc", "Close Ports" },
+  { "Esc", "Close Activity" },
 }
 
 local listeners, mappings, scanned = {}, {}, 0
@@ -393,8 +395,8 @@ local function submit(app)
 end
 
 local detail = ui.status{ icons = icons }
-local grid_body = ui.column{ grid, detail }
-local compact_body = ui.column{ port_field, detail }
+local grid_body = ui.column{ tabs, grid, detail }
+local compact_body = ui.column{ tabs, port_field, detail }
 local app = ui.app {
   body = grid_body,
   icons = icons, keys = keys, focus = grid,
@@ -458,7 +460,7 @@ function app:before_frame(w, h)
   self.counter = grid:counter()
   self.message, detail.left, detail.segments = nil, nil, nil
   if form then
-    self.hints = { form.remove and { "↵", "Unmap", "danger" } or { "↵", "Save", "success" },
+    self.hints = { form.remove and { "↵", "Unmap", "danger" } or { "F2", "Save", "success" },
       { "Esc", "Cancel", "special" } }
     local text = form.remove and "Close " .. row.mapping.listen .. " → " .. row.mapping.connect .. "?"
       or "Local port → " .. row.target .. "  ·  0 for automatic"
@@ -467,14 +469,15 @@ function app:before_frame(w, h)
   else
     local info = message or problem and { problem, "warning" }
       or pending and { "Mapping " .. pending.target .. "…", "accent" }
-    self.hints = { ui.keys_hint, ui.move_hint }
+    self.hints = { ui.keys_hint, ui.views_hint, ui.move_hint }
     if row and row.protocol ~= "UDP" then
       local editable = can_edit(row)
-      if editable then self.hints[#self.hints + 1] = { "↵", row.mapping and "Edit" or "Map", "success" } end
+      if editable then self.hints[#self.hints + 1] = { "F4", row.mapping and "Edit" or "Map", "success" } end
       if row.mapping then
         self.hints[#self.hints + 1] = { grid.query == "" and "⌫" or "⌃D", "Unmap", "warning" }
       end
     end
+    self.hints[#self.hints + 1] = ui.refresh_hint
     self.hints[#self.hints + 1] = ui.close_hint
     if info then detail.left = { info }
     elseif row then detail.segments = row.segments end
@@ -483,18 +486,19 @@ function app:before_frame(w, h)
 end
 
 function app:on_layout(_, height)
-  detail.hidden = height < (self.body == compact_body and 2 or 3) or not (detail.left or detail.segments)
+  detail.hidden = height - (tabs.hidden and 0 or tabs.height) < (self.body == compact_body and 2 or 3) or not (detail.left or detail.segments)
 end
 
-function app:on_key(key)
+function app:on_key(key, y, x)
   if not key or key == "idle" or key == "close" then return false end
   if form then
     if key == "cancel" or key == "quit" then finish()
-    elseif key == "open" then submit(self)
-    elseif not form.remove then return key == "refresh" or key == "tab" or key == "backtab" end
+    elseif key == "open" or (key == "save_mapping" and not form.remove) then submit(self)
+    elseif not form.remove then return key == "refresh" or key == "tab" or key == "backtab" or key == "accelerator" end
     return true
   end
-  if key == "open" then start_form(false)
+  if navigate_tabs(key, y, x) then return true end
+  if key == "open" or key == "edit_mapping" then start_form(false)
   elseif key == "backspace" or key == "delete" or key == "unmap" then
     start_form(true)
     if key == "backspace" and form then submit(self) end
@@ -502,4 +506,9 @@ function app:on_key(key)
   return true
 end
 
-app:run { id = "ports-view", app = "rex-ports" }
+-- Finish replacing a forward even if its owner has moved to another tab.
+function app:poll_mapping(now)
+  if pending and now - scanned >= 2 then self:refresh("auto") end
+end
+
+return app

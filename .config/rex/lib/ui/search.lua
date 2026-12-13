@@ -36,9 +36,13 @@ end
 
 function ui.search_hints(hints, searching, empty, source)
   if searching and empty then
-    return { { "Esc", "Clear filter", "special" }, source and ui.source_hint or nil }
+    local result = { { "Esc", "Clear filter", "special" }, source and ui.source_hint or nil }
+    for _, hint in ipairs(hints) do
+      if hint.checked ~= nil then result[#result + 1] = hint end
+    end
+    return result
   end
-  local result = { searching and { "⌃U", "Clear", "special" } or { "Type", "to filter", "accent" } }
+  local result = { searching and { "⌃U", "Clear", "special" } or { "Type", "to filter", "accent", reminder = true } }
   if source then result[#result + 1] = ui.source_hint end
   for _, hint in ipairs(hints) do
     local key = hint[1]
@@ -78,7 +82,7 @@ function ui.search_shortcuts(source)
   return shortcuts
 end
 
-ui.source_hint = { "/", "Search source", "info" }
+ui.source_hint = { "/", "Search source", "info", short = "Search" }
 
 function ui.source_shortcuts(shortcuts, active)
   local result = { title = shortcuts.title }
@@ -86,7 +90,7 @@ function ui.source_shortcuts(shortcuts, active)
   if active then
     result[#result + 1] = { section = "Source search" }
     result[#result + 1] = { "Type", "Update matches after a short pause" }
-    result[#result + 1] = { "Ctrl+R", "Retry the source search" }
+    result[#result + 1] = { "F3", "Retry the source search" }
     result[#result + 1] = { "Esc", "End source search and restore the list" }
   else
     result[#result + 1] = { "/", "Search the data source using the current filter" }

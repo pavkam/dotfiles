@@ -213,7 +213,7 @@ class UpgradeTests(unittest.TestCase):
                     con.close()
 
             with ThreadPoolExecutor(max_workers=5) as pool:
-                self.assertEqual(set(pool.map(reader, range(10))), {6})
+                self.assertEqual(set(pool.map(reader, range(10))), {7})
 
 
 if __name__ == "__main__":

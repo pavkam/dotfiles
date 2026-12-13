@@ -13,6 +13,7 @@ local defaults = {
   heading = { bold = true, underline = true },
   help_section = { bold = true, fg = "yellow" },
   accent = "cyan",
+  accelerator = { bold = true, underline = true, fg = "bright_yellow", bg = "black" },
   focus = { bold = true, fg = "bright_cyan" },
   success = "green",
   warning = "yellow",
@@ -92,9 +93,9 @@ function ui.text(value)
   return ui.display(tostring(value))
 end
 
--- A span is {text, style}. Plain strings are also accepted.
+-- An opaque span keeps its own background inside a filled row.
 local function unpack_span(span)
-  if type(span) == "table" then return ui.text(span[1]), span[2] end
+  if type(span) == "table" then return ui.text(span[1]), span[2], span.opaque end
   return ui.text(span)
 end
 
@@ -177,7 +178,7 @@ function ui.line(columns, spans, options)
   local out, used = {}, 0
   for _, span in ipairs(spans) do
     if used >= columns then break end
-    local text, style = unpack_span(span)
+    local text, style, opaque = unpack_span(span)
     local fitted = ui.fit_head(text, columns - used)
     if fitted ~= "" then
       local code = ui.style(style or opts.style)
@@ -186,7 +187,7 @@ function ui.line(columns, spans, options)
         code = ui.theme.selected_muted
       end
       if opts.bold and code:match("^%d+") ~= "1" then code = "1;" .. code end
-      out[#out + 1] = ui.paint(code .. (base and ";" .. base or ""), fitted)
+      out[#out + 1] = ui.paint(code .. (base and not opaque and ";" .. base or ""), fitted)
       used = used + ui.width(fitted)
     end
     if fitted ~= text then break end

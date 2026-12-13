@@ -22,6 +22,103 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  local bytes = "\27p\27P\27[112;3u\27[27;3;112~\27" .. "4p\27OP\27[1;4D\27[200~x\27p\27[201~\27"
+  local offset, read = 0, io.read
+  io.read = function()
+    offset = offset + 1
+    if offset <= #bytes then return bytes:sub(offset, offset) end
+  end
+  local next_key = ui.input({ OP = "help", ["[1;4D"] = "select_word_left" },
+    { text = "utf8", idle = "idle", bracketed_paste = true })
+  local function expect(action, value)
+    local key, text = next_key()
+    eq(key, action)
+    eq(text, value)
+  end
+  for _ = 1, 4 do expect("accelerator", "p") end
+  expect("accelerator", "4")
+  expect("text", "p")
+  expect("help")
+  expect("select_word_left")
+  expect("idle")
+  expect("insert", "x\27p")
+  expect("quit")
+  io.read = read
+end
+do
+  local text, at, letter = ui.caption("魚 && Chips &2 &")
+  eq(text, "魚 & Chips 2 &")
+  eq(at, text:find("2", 1, true))
+  eq(letter, "2")
+  local toggled, accepted = 0, 0
+  local option = ui.checkbox{ label = "&Hidden", shortcut = "F7", action = "show_hidden", on_change = function() toggled = toggled + 1 end }
+  local tabs = ui.tabs{ focusable = false, items = { "&Files", "Git &Log" },
+    options = function(self) if self.index == 1 then return { option } end end }
+  local app = ui.app{ body = tabs, option_strip = tabs, shortcuts = { { "F1", "Help" } },
+    hints = { { "F2", "&Save", "success", action = "save" } },
+    on_key = function(_, key) if key == "save" then accepted = accepted + 1 return true end end }
+  for _, width in ipairs({ 14, 80 }) do
+    local lines = app:frame(width, 8)
+    eq(plain(lines[1]):find("&", 1, true), nil)
+    eq(ui.width(plain(lines[1])), width)
+    eq(lines[1]:find(ui.paint(ui.theme.accelerator, "F"), 1, true) ~= nil, true, "Active tab accelerator")
+    if width == 80 then
+      for _, letter in ipairs({ "L", "H", "S" }) do
+        eq(table.concat(lines):find(ui.paint(ui.theme.accelerator, letter), 1, true) ~= nil, true, "Accelerator " .. letter)
+      end
+    end
+    eq(app:handle("accelerator", "h"), true)
+    eq(app:handle("accelerator", "l"), true)
+    eq(tabs.index, 2)
+    app:frame(width, 8)
+    eq(app:handle("accelerator", "h"), false, "Inactive tab option")
+    app:handle("accelerator", "f")
+  end
+  eq(toggled, 2)
+  option.disabled = true
+  eq(option:draw(20, 1)[1]:find(ui.paint(ui.theme.accelerator, "H"), 1, true), nil)
+  eq(app:handle("accelerator", "h"), false)
+  option.disabled, option.hidden = false, true
+  eq(app:handle("accelerator", "h"), false)
+  app:handle("accelerator", "s")
+  eq(accepted, 1)
+  app:handle("help")
+  app:frame(50, 8)
+  app:handle("accelerator", "l")
+  eq(tabs.index, 1)
+  app:handle("help")
+  app:confirm("Proceed?", function() accepted = accepted + 1 end)
+  app:frame(50, 8)
+  app:handle("accelerator", "s")
+  eq(accepted, 1, "Dialog owns accelerators")
+  app:handle("accelerator", "o")
+  eq(#app.pages, 0)
+  eq(accepted, 2)
+end
+do
+  local dashboard = ui.app{ body = ui.label{ text = "Dashboard" } }
+  local ports = ui.app{ body = ui.label{ text = "Listening ports" } }
+  local current, drawn = dashboard, {}
+  function dashboard:on_key(key)
+    if key == "tab" then current = ports return true end
+  end
+  local input, fullscreen, render, host = ui.input, ui.full_screen, ui.render, rex
+  if not host then rex = { block = { call = function() return { rows = 8, columns = 40 } end } } end
+  ui.full_screen = function(_, _, run) run() end
+  ui.input = function(keys)
+    return function()
+      if #drawn == 1 then return keys["\9"] end
+      return "quit"
+    end
+  end
+  ui.render = function(frame) drawn[#drawn + 1] = plain(frame[1]):match("^%s*(.-)%s*$") end
+  dashboard:run(nil, function() return current end)
+  ui.input, ui.full_screen, ui.render, rex = input, fullscreen, render, host
+  eq(table.concat(drawn, ", "), "Dashboard, Listening ports", "Draw the controller that receives input")
+  eq(ports.closed, true)
+  eq(dashboard.closed, nil)
+end
+do
   local rows = { "Go [ci] passed", "Go tests failed" }
   local function text(value) return value end
   eq(ui.match_items(rows, "  PASSED   [ci] go ", text)[1], rows[1])
@@ -520,13 +617,64 @@ for _, notice in ipairs({ false, "Saved", "An error that takes more than one lin
   end
 end
 
+-- The same measured columns drive rendering and hit testing across wraps and resizes.
+do
+  local finished = { "F7", "&Finished", "accent", checked = true, action = "toggle_finished" }
+  local panel = ui.app{
+    body = ui.label{ text = "Board" }, counter = "2/10", shortcuts = { { "F1", "Help" } },
+    hints = { { "F10", "Build" }, finished, { "F2", "Save" }, { "Tab", "Views" },
+      { "↵", "Open" }, { "/", "Filter" }, { "F3", "Refresh" } },
+    on_key = function(_, key)
+      if key == "toggle_finished" then finished.checked = not finished.checked return true end
+    end,
+  }
+  local function col(line, label)
+    local at = assert(line:find(label, 1, true), line)
+    return ui.width(line:sub(1, at - 1)) + 1
+  end
+  local frame = panel:frame(42, 12)
+  eq(panel.footer_offset, 9)
+  local first, second, third = plain(frame[10]), plain(frame[11]), plain(frame[12])
+  eq(col(first, "F1"), col(second, "F7"))
+  eq(col(second, "F7"), col(third, "↵"))
+  eq(col(first, "F2"), col(second, "F10"))
+  eq(col(second, "F10"), col(third, "/"))
+  eq(col(first, "F3"), col(second, "Tab"))
+  eq(third:sub(-4), "2/10")
+  eq(panel:handle("click", 11, col(second, "Finished") + 7), true)
+  eq(finished.checked, false)
+  eq(panel:handle("release", 11, 1), false)
+  eq(panel:handle("click", 11, col(second, "•")), false)
+  eq(panel:handle("click", 12, 42), false)
+  eq(finished.checked, false)
+  frame = panel:frame(128, 12)
+  eq(panel.footer_offset, 11)
+  eq(panel:handle("click", 11, 1), false)
+  eq(panel:handle("click", 12, col(plain(frame[12]), "[ ]")), true)
+  eq(finished.checked, true)
+  panel.message = "Updated"
+  frame = panel:frame(42, 12)
+  eq(panel:handle("click", 11, col(plain(frame[11]), "[✓]")), true)
+  eq(finished.checked, false)
+  panel.message = nil
+  frame = panel:frame(14, 12)
+  local last = plain(frame[12])
+  eq(last:find("F7 [ ]", 1, true), 1)
+  eq(last:sub(-4), "2/10")
+  eq(panel:handle("click", 12, 1), true)
+  eq(finished.checked, true)
+  local empty_filter = ui.search_hints(panel.hints, true, true)
+  eq(empty_filter[1][1], "Esc")
+  eq(empty_filter[2], finished)
+end
+
 -- Refresh shares the footer rule. No layout, caret, or data work per animation step.
 do
   local calls, layouts, reason = 0, 0
   local field = ui.field{ value = "Keep editing" }
   local panel = ui.app{
     body = field, hints = { ui.keys_hint, ui.close_hint }, counter = "3/7",
-    shortcuts = { { "Ctrl+R", "Refresh" } },
+    shortcuts = { { "F3", "Refresh" } },
     before_frame = function() layouts = layouts + 1 end,
     on_refresh = function(self, why)
       eq(self.refreshing, true)
@@ -536,7 +684,8 @@ do
   local still, row, col = panel:frame(42, 8)
   local divider = panel.divider_row
   eq(divider, 7)
-  eq(panel:handle("refresh"), true)
+  for _, raw in ipairs({ "OR", "[R", "[13~", "[57366u", "\18" }) do eq(panel:binding(raw), "refresh") end
+  eq(panel:handle(panel:binding("[13~")), true)
   eq(reason, "manual")
   local start = panel.pulse_start
   local frame, r, c = panel:frame(42, 8)
@@ -1203,42 +1352,35 @@ do
   for _, w in ipairs({ 1, 5, 8, 12, 16, 46 }) do fits(tabs, w, 2) end
 
   local changes = 0
-  local option = ui.checkbox{ label = "Merged", short = "M", shortcut = "F2", action = "merged",
+  local option = ui.checkbox{ label = "Merged", short = "M", shortcut = "F7", action = "merged",
     on_change = function() changes = changes + 1 end }
   local button = ui.button{ width = 5, label = "+", disabled = true }
   local options = ui.tabs{
     items = { "Files", "界面" }, index = 2,
     options = function(self) if self.index == 2 then return { option, button } end end,
   }
+  local panel = ui.app{ body = options, option_strip = options, keys = { F7 = "merged" } }
   local line = plain(options:draw(64, 2)[1])
-  eq(line:sub(-#"[ ] Merged (F2) [ + ] "), "[ ] Merged (F2) [ + ] ")
-  local box = options.option_boxes[1]
-  eq(box.x, 64 - ui.width("[ ] Merged (F2) [ + ] ") + 1)
-  options:handle("click", 2, box.x)
-  options:handle("click", 1, box.x - 1)
-  eq(changes, 0)
-  options:handle("click", 1, box.x + box.w - 1)
+  eq(line:find("Merged", 1, true), nil)
+  eq(#options.option_boxes, 1)
+  eq(options.option_boxes[1].control, button)
+  local bar = plain(panel:frame(64, 8)[8])
+  local x = assert(bar:find("F7 [ ] Merged", 1, true))
+  eq(panel:handle("click", 8, x + 3), true)
   eq(option.checked, true)
   eq(changes, 1)
   eq(options.index, 2)
-  eq(options:handle("click", 1, options.option_boxes[2].x), false)
-  eq(options:handle("merged"), true)
+  eq(panel:handle(panel:binding("[18~")), true)
   eq(option.checked, false)
   local limited = options:draw(64, 2, false, 36)
   eq(ui.width(plain(limited[1])), 36)
   eq(ui.width(plain(limited[2])), 64)
-  eq(options.option_boxes[2].x + button.width, 36)
-  options:handle("click", 1, 42) -- inline search owns these cells
-  eq(changes, 2)
   for width = 0, 65 do fits(options, width, 2) end
-  options:draw(5, 1)
-  eq(#options.option_boxes, 0)
-  eq(options:activate_option("merged"), true)
-  button.hidden = true
-  eq(plain(options:draw(24, 1)[1]):match("%[✓%] Merged $") ~= nil, true)
   options:handle("tab")
-  eq(#options:draw(64, 2), 2)
-  eq(#options.option_boxes, 0)
+  panel:frame(64, 8)
+  eq(panel.footer_offset, 8)
+  panel:handle("click", 8, x + 3)
+  eq(changes, 2)
   eq(options:activate_option("merged"), false)
 
   local tree = ui.tree{
@@ -1283,7 +1425,10 @@ do
     shortcuts = { { "Enter", "Open" } }, hints = { ui.keys_hint, ui.move_hint, ui.close_hint },
   }
   local frame = panel:frame(80, 14)
-  assert(plain(frame[14]):find("F1 Keys  Type to filter", 1, true))
+  assert(plain(frame[14]):find("F1 Help • Type to filter", 1, true))
+  local wrapped = ui.footer(17, { hints = panel.hints, wrap = true, count_width = 3 })
+  eq(plain(wrapped[1]), "F1 Help • ↑↓ Move")
+  eq(plain(wrapped[2]), "⎋ Close")
   eq(panel:binding("q"), nil)
   eq(panel:binding("j"), nil)
   for _, raw in ipairs({ "\17", "[113;5u", "\3", "[99;5u" }) do eq(panel:binding(raw), nil) end
@@ -1351,8 +1496,6 @@ if rex then
     "plugins/browser/viewer.lua",
     "plugins/notes/viewer.lua",
     "plugins/tasks/viewer.lua",
-    "plugins/processes/viewer.lua",
-    "plugins/ports/viewer.lua",
     "plugins/activity/viewer.lua",
     "lib/ui/demo.lua",
   }) do
@@ -1414,6 +1557,7 @@ do
   local value = "/src/with spaces"
   local field = ui.field{ value = "filter" }
   local view = ui.app{ body = field, focus = field, host = host, selection_value = function() return value end }
+  eq(plain(view:frame(80, 8)[8]), "F1 Help • ⌃C Copy • ⌃V Send")
   local function press(raw) view:handle(view:binding(raw)) end
   press("\3")
   eq(copied, value)

@@ -86,14 +86,14 @@ local function pane_field(item)
 end
 
 local notice, notice_until
-local function board_location(width)
+local function board_route(width)
   local host = remote and (route.host or board) or route.origin
   local label = remote and "SSH" or "Local board"
   local icon = (remote and server or laptop):match("%S+")
   local location = host and (label .. "  " .. host)
   -- Budget for both tips and the segment join. The renderer spends any
   -- remaining cells on icons and padding after the labels fit.
-  if notice then
+  if notice and not (state and state.tab == "projects") then
     local room = location and width - ui.width(location) - 3 or width
     if room >= 18 or not remote then
       local show_location = location and room >= 18
@@ -120,6 +120,17 @@ local function board_location(width)
     return { { text = label, icon = icon }, { text = host } }
   end
   return { { text = host, icon = icon } }
+end
+local function board_location(width)
+  if not state or not state.project then return board_route(width) end
+  local title = state.project_title or ("Project #" .. state.project)
+  local label = ui.fit_head(title, math.max(1, width - 2))
+  local segments = { { text = label, icon = "◈" } }
+  local room = width - ui.width(label) - 6
+  if room >= 18 then
+    for _, segment in ipairs(board_route(room) or {}) do segments[#segments + 1] = segment end
+  end
+  return segments
 end
 local function expire_notice(now)
   if notice_until and now >= notice_until then
@@ -165,6 +176,14 @@ local function row_parts(item)
 end
 
 local function tree_active() return state and state.tab == "tree" end
+local function lists_work()
+  return state.tab == "projects" or tree_active() or (state.tab == "work" and (state.kind == "project" or state.kind == "lane"))
+end
+local finished = ui.checkbox{ label = "&Finished", short = "Fin", shortcut = "F7",
+  action = "toggle_finished", checked = not rex.args.hide_finished }
+local function has_children(item)
+  return item.kind ~= "task" and item.total > (finished.checked and 0 or item.completed)
+end
 
 local tree_kinds = { project = "Project", lane = "Lane", task = "Task" }
 local task_phases = { ["in progress"] = "In progress", ["in review"] = "In review",
@@ -226,7 +245,7 @@ local function tree_row(item, width, flat)
   end
   local first = { { guide, "divider" } }
   if not flat and item.kind ~= "task" then
-    first[#first + 1] = { item.total == 0 and "  " or item.folded and "▸ " or "▾ ", "muted" }
+    first[#first + 1] = { not has_children(item) and "  " or item.folded and "▸ " or "▾ ", "muted" }
   end
   first[#first + 1] = { icon(item) .. " ", color(item) }
   if item.kind == "task" and item.icon and item.icon ~= "" then
@@ -862,10 +881,24 @@ local artifacts = ui.table{
     { title = "Added by", value = author, min = 8 },
   },
 }
-local collections = { timeline = timeline, history = history, inbox = inbox, ready = ready, scopes = scopes,
+local projects = ui.records{
+  wheel_select = true, whole_records = true, center_empty = true,
+  search_text = function(item) return item.title .. " #" .. item.id .. " " .. (item.description or "") end,
+  render = function(item, width)
+    local lines = { { { icon(item) .. "  ", color(item) }, { item.title, "title" },
+      { "  #" .. item.id, "muted" } } }
+    local detail = first_line(item.description)
+    if detail ~= "" then lines[#lines + 1] = { "   ", { detail, "text" } } end
+    lines[#lines + 1] = item.total == 0 and { "   ", { "No lanes yet", "muted" } }
+      or progress_row(item, math.min(12, math.floor(width / 4)), summary(item), "   ")
+    return lines
+  end,
+}
+local collections = { projects = projects, timeline = timeline, history = history, inbox = inbox, ready = ready, scopes = scopes,
   conflicts = conflicts, artifacts = artifacts }
 local list = records
-local tabs = ui.tabs{ items = {}, divider_segments = board_location, icons = rex.args.icons }
+local tabs = ui.tabs{ items = {}, divider_segments = board_location, icons = rex.args.icons,
+  options = function() if lists_work() then return { finished } end end }
 local heading = ui.status{}
 
 local function command(request, viewer, source_label)
@@ -1289,41 +1322,44 @@ local function describe(item, keep_position)
   } }, keep_position)
 end
 
-local function select_list()
+local function select_list(keep_list)
   list = collections[state.tab] or records
-  list:set_items({})
-  list:filter("")
+  if not keep_list then
+    list:set_items({})
+    list:filter("")
+  end
   state.next_cursor, state.revision, state.watch_revision = nil, nil, nil
   state.advance, state.more_error, state.fold_request = nil, nil, nil
 end
-local function configure_tabs()
-  select_list()
+local function configure_tabs(keep_list)
+  select_list(keep_list)
   local kind = state.kind
   local items = {}
   local function add(key, label, short, glyph)
     items[#items + 1] = { key = key, label = label, short = short, icon = glyph }
     if key == state.tab then tabs.index = #items end
   end
-  if kind then add("details", "Details", "Info", "≡") end
+  if kind then add("details", "&Details", "Det", "≡") end
   if not kind then
-    add("tree", "Progress", "Progress", "⑂")
+    if state.project then add("tree", "&Progress", nil, "⑂")
+    else add("projects", "&Projects", nil, "◈") end
   elseif kind ~= "comment" then
-    local name = ({ project = "Lanes", lane = "Tasks", task = "Comments" })[kind]
-    add("work", name, name, "▦")
+    local name = ({ project = "&Lanes", lane = "Tas&ks", task = "&Comments" })[kind]
+    add("work", name, nil, "▦")
   end
-  if kind == "project" or kind == "lane" then add("comments", "Comments", "Chat", "›") end
-  if kind == "project" or kind == "task" then add("dependencies", "Prerequisites", "Deps", "⇢") end
+  if kind == "project" or kind == "lane" then add("comments", "&Comments", "Chat", "›") end
+  if kind == "project" or kind == "task" then add("dependencies", "&Prerequisites", "Deps", "⇢") end
   if kind == "task" then
-    add("scopes", "File scopes", "Files", "▤")
-    add("conflicts", "Conflicts", "Held", "⊘")
+    add("scopes", "File &scopes", "Files", "▤")
+    add("conflicts", "Co&nflicts", "Conf", "⊘")
   end
-  if kind and kind ~= "comment" then add("artifacts", "Artifacts", "Art", "⌁") end
-  if kind and kind ~= "comment" then add("timeline", "Timeline", "Time", "◷") end
-  add("history", "History", "Log", "↻")
+  if kind and kind ~= "comment" then add("artifacts", "&Artifacts", "Art", "⌁") end
+  if kind and kind ~= "comment" then add("timeline", "&Timeline", "Time", "◷") end
+  add("history", "&History", "Hist", "↻")
   if not kind then
-    add("timeline", "Timeline", "Time", "◷")
-    add("inbox", "Notifications", "Updates", "✉")
-    add("ready", "Ready", "Ready", "○")
+    add("timeline", "&Timeline", "Time", "◷")
+    add("inbox", "&Notifications", "Notif", "✉")
+    add("ready", "&Ready", nil, "○")
   end
   tabs.items = items
 end
@@ -1346,7 +1382,7 @@ end
 function records:on_open(item)
   local label = title_case(item.kind) .. " #" .. item.id
   if item.title and item.title ~= "" then label = label .. " · " .. ui.fit_head(item.title, 48) end
-  open_pane(label, { record_id = item.id, record_kind = item.kind })
+  open_pane(label, { record_id = item.id, record_kind = item.kind, hide_finished = not finished.checked or nil })
 end
 function history:on_open(item)
   open_pane("History #" .. item.id .. " · " .. event_item(item), { event_id = item.id })
@@ -1378,10 +1414,11 @@ end
 
 local function board_search()
   return {
-    title = "Board · " .. tabs:current().label, label = source_label,
+    title = (state.project_title or "Board") .. " · " .. ui.caption(tabs:current().label), label = source_label,
     open = function(item) list:on_open(item) end,
     run = function(page, query, cursor, done)
-      local argv, opts = command({ op = "search", id = state.id, tab = state.tab, actor_event = state.actor_event,
+      local argv, opts = command({ op = "search", id = state.id or state.project, tab = state.tab, actor_event = state.actor_event,
+        hide_finished = lists_work() and not finished.checked or nil,
         query = query, cursor = cursor, limit = 100 }, true)
       return ui.read_search_json(page, argv, opts, done)
     end,
@@ -1395,6 +1432,7 @@ local function waiting_for_page()
 end
 
 local batch_size = 25
+local change_scope
 
 -- Refresh the loaded prefix as one snapshot. A continuation normally reads only
 -- the next batch. If the board changed between reads, rebuild from the start.
@@ -1409,7 +1447,7 @@ local function load_page(options)
   local check_anchor = not fold and not options.after
   local function failed(err)
     if extend then state.more_error = true end
-    if not fold and not extend and not quiet then
+    if not extend and not quiet and (not fold or not state.keep_content) then
       state.unavailable, state.revision = true, nil
     end
     state.fold_request, state.advance, failure = nil, nil, err or "Cannot read task tracker"
@@ -1422,7 +1460,8 @@ local function load_page(options)
     if not extend then state.advance = nil end
   end
   local function read(cursor, probe)
-    local request = { op = "screen", id = state.id, tab = state.tab,
+    local request = { op = "screen", id = state.id or state.project, tab = state.tab,
+      hide_finished = lists_work() and not finished.checked or nil,
       limit = math.min(100, target - #items), cursor = cursor,
       actor_event = state.tab == "timeline" and state.actor_event or nil,
       since = probe and state.revision or nil, since_watch = probe and state.watch_revision or nil }
@@ -1433,7 +1472,10 @@ local function load_page(options)
     end
     return fetch(app, request, not quiet, function(data, err)
       if not data then return failed(err) end
-      if data.deleted then app.closed = true return true end
+      if data.deleted then
+        if state.project and not rex.args.project then change_scope(nil) else app.closed = true end
+        return true
+      end
       if probe and data.revision == state.revision and data.watch_revision == state.watch_revision then
         local recovered = failure ~= nil
         failure, state.more_error = nil, nil
@@ -1465,6 +1507,7 @@ local function load_page(options)
 
       state.revision, state.watch_revision = data.revision, data.watch_revision
       state.item, state.next_cursor = data.item, data.next_cursor
+      if state.project and data.item then state.project_title = data.item.title end
       state.fold_request, state.more_error, state.unavailable, failure = nil, nil, nil, nil
       if tree_active() then
         -- Each continuation repeats its ancestors in context. Our prefix already contains them.
@@ -1501,6 +1544,24 @@ local function load_page(options)
   return read(nil, quiet)
 end
 
+change_scope = function(project, title)
+  app:end_source()
+  notice, notice_until = nil, nil
+  state = { project = project, project_title = title, tab = project and "tree" or "projects", folded = {} }
+  configure_tabs(not project)
+  app.focus = list
+  load_page()
+end
+function projects:on_open(item)
+  self:select_id(item.id)
+  change_scope(item.id, item.title)
+end
+
+function finished:on_change()
+  load_page{ fold = state.fold_request }
+  if app.source then app.source:schedule() end
+end
+
 local function load_more()
   if state.next_cursor and not app.loading and not state.unavailable then
     return load_page{ keep_content = true, extend = true }
@@ -1524,8 +1585,9 @@ local function comment(target)
   local form = ui.app{
     selection_value = function() return editor.value end,
     body = ui.column{ ui.label{ text = "Comment on " .. target.title, style = "title" }, ui.rule(), editor },
-    focus = editor, bracketed_paste = true, keys = { ["\19"] = "save", ["[115;5u"] = "save" },
-    hints = { { "⌃S", "Post", "success" }, { "Esc", "Cancel", "muted" } },
+    focus = editor, bracketed_paste = true, keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
+    hints = { { "F2", "Post", "success" }, { "Esc", "Cancel", "muted" } },
+    shortcuts = ui.edit_shortcuts{ title = "Comment", { "F2", "Post comment", alias = "Ctrl+S" }, { "Esc", "Cancel" } },
   }
   function form:on_key(key)
     if key ~= "save" then return false end
@@ -1542,7 +1604,7 @@ local function comment(target)
 end
 
 local keys = {
-  ["[17~"] = "preview", ["[57369u"] = "preview",
+  F4 = "comment", F7 = "toggle_finished", F9 = "preview",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
   ["\15"] = "comment", ["[111;5u"] = "comment",
   ["\23"] = "watch", ["[119;5u"] = "watch", ["\11"] = "ack", ["[107;5u"] = "ack",
@@ -1550,11 +1612,12 @@ local keys = {
   ["[57349u"] = "delete",
 }
 local shortcuts = {
-  title = "Agent Tasks", { "Enter", "Open the selection in a pane below", alias = "Double-click" },
+  title = "Agent Tasks", { "Enter", "Enter a project from Projects, or open the selected record below", alias = "Double-click" },
   { "Tab / Shift+Tab", "Switch tabs" }, { "Drag / Shift+arrows", "Select text in Details" }, { "↑ ↓", "Select an item and preview its activity" },
-  { "F6", "Move between Progress or Timeline and its selectable text preview" },
+  { "F9", "Move between Progress or Timeline and its selectable text preview" },
+  { "F7", "Show or hide finished work in Progress, Lanes and Tasks" },
   { "← →", "Fold or expand a branch, or move to its parent or first child" },
-  { "Ctrl+O", "Comment on this project, lane or task" },
+  { "F4", "Comment on this project, lane or task", alias = "Ctrl+O" },
   { "Ctrl+W", "Watch or unwatch the selected tree item or the open record" },
   { "Ctrl+K", "Mark this and earlier notifications as read for the opening pane" },
   { "Drag / Shift+arrows", "Pan Timeline across time and agents" },
@@ -1563,8 +1626,8 @@ local shortcuts = {
   { "Ctrl+G", "Follow the selected Timeline agent, or show everyone" },
   { "Ctrl+Enter", "Open the work item from Timeline or Notifications, or the changed record from History" },
   { "Ctrl+T / Ctrl+B", "Sort loaded rows by the next column or reverse the order (notifications stay oldest first)" },
-  { "Delete", "Delete the selected or open project" }, { "Ctrl+R", "Refresh immediately" },
-  { "Esc", "Close this pane" },
+  { "Delete", "Delete the selected or open project" }, { "F3", "Refresh immediately" },
+  { "Esc", "Return to Projects, or close the pane at its starting view" },
 }
 local board_body = ui.column{ tabs, records, preview_rule, preview }
 local inbox_heading = ui.status{}
@@ -1578,7 +1641,7 @@ local loader = ui.loader{}
 local board_loading = ui.column{ tabs, loader }
 local record_loading = ui.column{ heading, tabs, loader }
 local unavailable = ui.list{ focusable = false, center_empty = true,
-  empty = { text = "⚠  Board unavailable  ·  Ctrl+R to retry", short = "⚠  Ctrl+R to retry" } }
+  empty = { text = "⚠  Board unavailable  ·  F3 to retry", short = "⚠  F3 to retry" } }
 app = ui.app{
   body = board_body,
   selection_value = function()
@@ -1594,7 +1657,7 @@ app = ui.app{
     if item.kind == "comment" then return item.description end
     return (item.kind or "task") .. " #" .. item.id .. " " .. (item.title or "")
   end,
-  focus = list, keys = keys, shortcuts = shortcuts,
+  focus = list, keys = keys, shortcuts = shortcuts, option_strip = tabs,
   search = function(self) if state.tab ~= "details" and self.focus ~= preview and not waiting_for_page() and not state.unavailable then return list end end,
   on_refresh = function() load_page{ keep_content = true } end,
   on_tick = function(_, now)
@@ -1624,7 +1687,8 @@ function app:before_frame()
     board_loading[2], record_loading[3] = content, content
     self.body = state.id and record_loading or board_loading
     self.focus, self.counter, self.message = tabs, nil, failure
-    self.hints = { ui.keys_hint, { "Tab", "Views", "accent" }, ui.close_hint }
+    self.hints = { ui.keys_hint, ui.views_hint, ui.refresh_hint,
+      state.project and not rex.args.project and { "Esc", "Projects", "muted" } or ui.close_hint }
     return
   end
   local reading = state.tab == "details"
@@ -1633,12 +1697,13 @@ function app:before_frame()
   elseif self.focus ~= preview or (not tree_active() and list ~= timeline) then self.focus = list end
   self.counter = not reading and (list:counter() .. (state.next_cursor and "+" or "")) or nil
   self.message = failure
-  self.hints = { ui.keys_hint, { "Tab", "Views", "accent" } }
+  self.hints = { ui.keys_hint, ui.views_hint, ui.refresh_hint }
   if reading then self.hints[#self.hints + 1] = ui.select_hint end
-  if not reading and list:current() then self.hints[#self.hints + 1] = { "↵", "Open", "success" } end
-  local target = tree_active() and list:current() or item
+  if not reading and list:current() then self.hints[#self.hints + 1] = { "↵", list == projects and "Enter project" or "Open", "success" } end
+  local target = (tree_active() or list == projects) and list:current() or (state.id and item)
   if target and target.kind ~= "comment" then
-    self.hints[#self.hints + 1] = { "⌃W", target.watching and "Unwatch" or "Watch", "info" }
+    self.hints[#self.hints + 1] = { "F4", "Comment", "info" }
+    self.hints[#self.hints + 1] = { "⌃W", "Watch", "info", checked = not not target.watching, action = "watch" }
   end
   if list == inbox and list:current() then self.hints[#self.hints + 1] = { "⌃K", "Mark read through here", "info" } end
   if list == timeline and (list:current() or state.actor_event) then
@@ -1648,17 +1713,23 @@ function app:before_frame()
       self.hints[#self.hints + 1] = { "← →", "Events", "accent" }
       self.hints[#self.hints + 1] = { "↑ ↓", "Agents", "accent" }
     end
-    self.hints[#self.hints + 1] = { "⌃G", state.actor_name and ("All · following " .. state.actor_name) or "Follow agent", "info" }
+    self.hints[#self.hints + 1] = { "⌃G", state.actor_name and ("Follow " .. state.actor_name) or "Follow agent", "info",
+      checked = state.actor_event ~= nil, action = "timeline_actor" }
   end
   if tree_active() then
-    self.hints[#self.hints + 1] = self.focus == preview and ui.select_hint or { "← →", "Fold", "accent" }
+    self.hints[#self.hints + 1] = self.focus == preview and ui.select_hint or { "← →", "Fold", "accent", reminder = true }
   end
   if (tree_active() or list == timeline) and not preview.hidden then
-    self.hints[#self.hints + 1] = { "F6", self.focus == preview and (tree_active() and "Tree" or "Graph") or "Preview", "info" }
+    self.hints[#self.hints + 1] = { "F9", self.focus == preview and (tree_active() and "Tree" or "Graph") or "Preview", "info" }
   end
-  self.hints[#self.hints + 1] = { "Esc", "Close", "muted" }
+  self.hints[#self.hints + 1] = { "Esc", state.project and not rex.args.project and "Projects" or "Close", "muted" }
   local empty = state.tab == "work" and (children[state.kind] or "projects") or state.tab
-  records.empty = tree_active() and "No projects" or "No " .. empty
+  if lists_work() and not finished.checked then
+    records.empty = tree_active() and "No unfinished work" or "No unfinished " .. empty
+  else
+    records.empty = tree_active() and "No work" or "No " .. empty
+  end
+  projects.empty = finished.checked and "No projects" or "No unfinished projects"
 end
 
 function app:on_layout(width, height)
@@ -1761,7 +1832,7 @@ for _, widget in pairs(collections) do continue_at_edge(widget) end
 local function move_in_tree(key)
   local item = list:current()
   if not item then return true end
-  local branch = item.kind ~= "task" and item.total > 0
+  local branch = has_children(item)
   local requested = state.fold_request or state.folded
   if branch and ((key == "left" and not requested[item.id]) or (key == "right" and requested[item.id])) then
     local fold = {}
@@ -1783,7 +1854,7 @@ local function move_in_tree(key)
 end
 
 function records:on_row_click(item, y, x)
-  if not tree_active() or item.kind == "task" or item.total == 0 or self.preview_hits[y - 1] == self.index then
+  if not tree_active() or not has_children(item) or self.preview_hits[y - 1] == self.index then
     return false
   end
   local arrow = item.kind == "lane" and 6 or 3
@@ -1819,9 +1890,10 @@ function app:binding(raw)
 end
 
 function app:on_key(key)
+  if key == "quit" and state.project and not rex.args.project then change_scope(nil) return true end
   if waiting_for_page() or state.unavailable then
-    if key == "tab" or key == "backtab" or key == "right" or key == "left" then return tabs:handle(key) end
-    return key ~= "click" and key ~= "refresh" and key ~= "quit" and key ~= "close" and key ~= "idle"
+    if key == "tab" or key == "backtab" then return tabs:handle(key) end
+    return key ~= "accelerator" and key ~= "click" and key ~= "refresh" and key ~= "quit" and key ~= "close" and key ~= "idle"
   end
   if key == "refresh" and not self.refresh then return load_page() end
   if key == "preview" and not preview.hidden then
@@ -1840,9 +1912,8 @@ function app:on_key(key)
     if self.focus == preview then return false end
     return timeline:handle(key)
   end
-  if key == "tab" or (state.tab ~= "details" and key == "right") then return tabs:handle("right") end
-  if key == "backtab" or (state.tab ~= "details" and key == "left") then return tabs:handle("left") end
-  local target = tree_active() and list:current() or state.item
+  if key == "tab" or key == "backtab" then return tabs:handle(key) end
+  local target = (tree_active() or list == projects) and list:current() or (state.id and state.item)
   if key == "comment" and target then comment(target) return true end
   if key == "watch" and target and target.kind ~= "comment" then
     local result, err = call({ op = target.watching and "unwatch" or "watch", id = target.id })
@@ -1851,8 +1922,9 @@ function app:on_key(key)
   end
   if key == "ack" and list == inbox and list:current() then
     local id = list:current().id
-    self:confirm("Mark this notification and all earlier updates as read for this pane?\nIncludes updates hidden by the filter.", function()
-      local result, err = call({ op = "ack", cursor = id })
+    local scope = state.project and " in this project" or ""
+    self:confirm("Mark this notification and all earlier updates" .. scope .. " as read for this pane?\nIncludes updates hidden by the filter.", function()
+      local result, err = call({ op = "ack", cursor = id, project = state.project })
       if not result then self.edit_notice = err return end
       load_page{ after = first_row }
     end)
@@ -1891,9 +1963,10 @@ function app:on_key(key)
   return false
 end
 
-state = { id = rex.args.record_id, kind = rex.args.record_kind, tab = rex.args.record_id and "details" or "tree",
-  folded = {} }
+state = { id = rex.args.record_id, kind = rex.args.record_kind, project = rex.args.project,
+  project_title = rex.args.project_title,
+  tab = rex.args.record_id and "details" or rex.args.project and "tree" or "projects", folded = {} }
 configure_tabs()
 load_page()
 local root_status = rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"
-app:run{ id = state.id and "tasks-record" or root_status, app = "rex-tasks" }
+app:run{ id = state.id and "tasks-record" or rex.args.status_id or root_status, app = "rex-tasks" }

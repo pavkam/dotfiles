@@ -17,6 +17,8 @@ import transport
 from task_values import event_record, fail, number, page_size
 
 CLOSED = {"done", "cancelled", "superseded"}
+CLOSED_SQL = "(" + ", ".join(f"'{value}'" for value in sorted(CLOSED)) + ")"
+UNFINISHED_SQL = f"effective_status NOT IN {CLOSED_SQL}"
 STATUSES = CLOSED | {"backlog", "todo", "blocked", "in progress", "in review", "integrating"}
 KINDS = {"project", "lane", "task", "comment"}
 PREREQUISITES = """
@@ -32,8 +34,8 @@ OPTIONS = {
     "get": {"id"}, "list": PAGING | {"kind", "parent", "project", "lane", "status"},
     "dependencies": PAGING | {"id"}, "history": PAGING | {"id"}, "event": {"id", "live"},
     "timeline": PAGING | {"id", "actor_event"},
-    "search": PAGING | {"id", "tab", "actor_event", "query"},
-    "screen": PAGING | {"id", "tab", "since", "since_watch", "folded", "actor_event", "timeout"},
+    "search": PAGING | {"id", "tab", "actor_event", "query", "hide_finished"},
+    "screen": PAGING | {"id", "tab", "since", "since_watch", "folded", "actor_event", "timeout", "hide_finished"},
     "revision": {"id", "since", "timeout"},
     **coordination.OPTIONS, **scheduling.OPTIONS, **reminders.OPTIONS,
 }
@@ -47,7 +49,8 @@ def connect():
     db = sqlite3.connect(directory / "tasks.sqlite3", timeout=5, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
-    migrations = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql", "pane_names.sql", "reminders.sql")
+    migrations = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql", "pane_names.sql", "reminders.sql",
+                  "project_inbox.sql")
     if db.execute("PRAGMA user_version").fetchone()[0] != len(migrations):
         try:
             with db:
@@ -148,10 +151,9 @@ class Tracker:
             fail("This change creates a dependency cycle")
         for item_id in ordered:
             item = self.item(item_id)
-            stats = self.db.execute("""
+            stats = self.db.execute(f"""
                 SELECT count(CASE WHEN relation='child' THEN 1 END) AS total,
-                    count(CASE WHEN relation='child' AND i.effective_status IN
-                         ('done','cancelled','superseded') THEN 1 END) AS completed,
+                    count(CASE WHEN relation='child' AND i.effective_status IN {CLOSED_SQL} THEN 1 END) AS completed,
                     count(CASE WHEN relation IN ('requires','project requires')
                          AND i.satisfied=0 THEN 1 END) AS unmet,
                     count(CASE WHEN relation='replacement' AND i.satisfied=0 THEN 1 END) AS waiting
@@ -306,6 +308,8 @@ class Tracker:
         if kind not in KINDS:
             fail("Specify the kind to list")
         query, params = "SELECT * FROM items WHERE deleted=0 AND kind=?", [kind]
+        if kind != "comment" and args.get("hide_finished"):
+            query += " AND " + UNFINISHED_SQL
         for key in ("parent", "project", "lane"):
             if key in args:
                 query += f" AND {key}=?"
@@ -319,6 +323,27 @@ class Tracker:
             query += " AND effective_status=?"
             params.append(value)
         return self.page(query, params, "id", args, newest=kind == "comment")
+
+    def projects(self, args):
+        # Browse active projects first, newest first within each group.
+        closed = f"(effective_status IN {CLOSED_SQL})"
+        where = ["kind='project'", "deleted=0"]
+        params = []
+        if args.get("hide_finished"):
+            where.append(UNFINISHED_SQL)
+        if "cursor" in args:
+            last = self.item(args["cursor"], {"project"}, archived=True)
+            where.append(f"({closed}, -id) > (?, ?)")
+            params.extend([last["effective_status"] in CLOSED, -last["id"]])
+        limit = page_size(args)
+        rows = [dict(r) for r in self.db.execute(f"""
+            SELECT * FROM items WHERE {' AND '.join(where)}
+            ORDER BY {closed}, id DESC LIMIT ?""", [*params, limit + 1])]
+        page = {"items": rows[:limit], "count": min(limit, len(rows))}
+        if len(rows) > limit:
+            page["next_cursor"] = rows[limit - 1]["id"]
+        coordination.mark_watches(self, page["items"])
+        return page
 
     def event_scope(self, args):
         where, params = "", []
@@ -365,22 +390,27 @@ class Tracker:
                 entry["status"] = change["after"]
             item["recent_history"].append(entry)
 
-    def tree(self, args):
+    def tree(self, args, project=None):
         limit = page_size(args)
         branches = clean(args.get("folded", ""), "folded")
         folded = {number(int(s), "folded ID") for s in branches.split(",") if s}
+        visibility = " AND " + UNFINISHED_SQL if args.get("hide_finished") else ""
         path = []
         if "cursor" in args:
             last = self.item(args["cursor"], {"project", "lane", "task"}, archived=True)
+            if project is not None and last["project"] != project:
+                fail("Cursor belongs to another project")
             path = list(dict.fromkeys(v for v in (last["project"], last["lane"], last["id"]) if v))
 
         # Resume the three indexed sibling scans at the cursor's ancestry. A
         # collapsed project costs one row, regardless of how many tasks it has.
         def walk(kind, parent, route):
             start = route[0] if route else 0
-            rows = self.db.execute("""
-                SELECT * FROM items WHERE parent IS ? AND kind=? AND deleted=0 AND id>=?
-                ORDER BY id""", (parent, kind, start))
+            scoped = kind == "project" and project is not None
+            rows = self.db.execute(f"""
+                SELECT * FROM items WHERE parent IS ? AND kind=? AND deleted=0 AND id>=?{visibility}
+                {"AND id=?" if scoped else ""} ORDER BY id""",
+                (parent, kind, start, project) if scoped else (parent, kind, start))
             for row in rows:
                 same = row["id"] == start
                 if not same:
@@ -404,8 +434,8 @@ class Tracker:
         for item in context + result["items"]:
             self.tree_properties(item)
             if item["parent"]:
-                sibling = self.db.execute("""
-                    SELECT 1 FROM items WHERE parent=? AND kind=? AND deleted=0 AND id>? LIMIT 1""",
+                sibling = self.db.execute(f"""
+                    SELECT 1 FROM items WHERE parent=? AND kind=? AND deleted=0 AND id>?{visibility} LIMIT 1""",
                     (item["parent"], item["kind"], item["id"])).fetchone()
                 item["last_child"] = sibling is None
         return result
@@ -427,12 +457,21 @@ class Tracker:
         needle = clean(args.get("query"), "query").strip().casefold()
         if not needle:
             fail("Enter a search query")
-        if args.get("tab") == "tree" and "id" not in args:
+        if args.get("tab") == "tree":
             # The board search includes folded work and comments. Match before paging.
             self.db.create_function("contains_text", 1, lambda value: needle in str(value or "").casefold())
-            result = self.page("""SELECT * FROM items WHERE deleted=0 AND contains_text(
+            visibility = ""
+            if args.get("hide_finished"):
+                # Comments follow the visibility of the work item they belong to.
+                visibility = f""" AND {UNFINISHED_SQL} AND (kind!='comment' OR EXISTS (
+                    SELECT 1 FROM items parent WHERE parent.id=items.parent AND {UNFINISHED_SQL}))"""
+            params = []
+            if "id" in args:
+                params.append(self.item(args["id"], {"project"})["id"])
+                visibility += " AND project=?"
+            result = self.page(f"""SELECT * FROM items WHERE deleted=0{visibility} AND contains_text(
                 kind || ' #' || id || ' ' || title || ' ' || description || ' ' || effective_status || ' ' ||
-                agent || ' ' || owner_agent || ' ' || pane_name || ' ' || owner_pane_name)""", [], "id", args)
+                agent || ' ' || owner_agent || ' ' || pane_name || ' ' || owner_pane_name)""", params, "id", args)
             for item in result["items"]:
                 self.tree_properties(item)
             coordination.mark_watches(self, result["items"])
@@ -508,15 +547,22 @@ class Tracker:
                 return dict(revisions, deleted=True)
             page["id"] = header["id"]
         tab = args.get("tab", "details" if header and header["kind"] == "comment" else "work")
-        if tab == "tree" and not header:
-            result = self.tree(args)
+        project_view = not header or header["kind"] == "project"
+        if tab == "projects" and not header:
+            result = self.projects(args)
+        elif tab == "tree" and project_view:
+            result = self.tree(args, header["id"] if header else None)
             coordination.mark_watches(self, result.get("context", []) + result["items"])
-        elif tab == "ready" and not header:
+        elif tab == "ready" and project_view:
+            if header:
+                page["project"] = header["id"]
             result = scheduling.ready_page(self, page)
             coordination.mark_watches(self, result["items"])
         elif tab in {"scopes", "conflicts"} and header:
             result = scheduling.run(self, tab, page)
-        elif tab == "inbox" and not header:
+        elif tab == "inbox" and project_view:
+            if header:
+                page["project"] = header["id"]
             result = coordination.notification_page(self, page)
         elif tab == "artifacts" and header:
             result = coordination.artifact(self, "artifacts", page)
@@ -540,7 +586,7 @@ class Tracker:
                 fail("Unknown view")
             if header:
                 page["parent"] = header["id"]
-            result = self.listing(dict(page, kind=kind))
+            result = self.listing(dict(page, kind=kind, hide_finished=args.get("hide_finished")))
         result.update(revisions)
         if header:
             coordination.mark_watches(self, [header])
@@ -559,6 +605,8 @@ class Tracker:
         unknown = args.keys() - OPTIONS[op]
         if unknown:
             fail("Unknown field for " + op + ": " + ", ".join(sorted(unknown)))
+        if "hide_finished" in args and type(args["hide_finished"]) is not bool:
+            fail("hide_finished must be a boolean")
         if op == "wait":
             return coordination.wait_for_inbox(self, args)
         if op in {"screen", "revision"} and "timeout" in args:

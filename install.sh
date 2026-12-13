@@ -365,11 +365,22 @@ function configure_rex() (
   link .config/rex/lib/ui.lua "$config_dir/lib/ui.lua"
   link .config/rex/lib/sidebar.lua "$config_dir/lib/sidebar.lua"
   local plugin
-  for plugin in files processes ports notes browser tasks activity; do
+  for plugin in files notes browser tasks activity; do
     link ".config/rex/plugins/$plugin" "$config_dir/plugins/$plugin"
+  done
+  for plugin in processes ports; do
+    local old_link="$config_dir/plugins/$plugin"
+    if [[ -L $old_link && $(readlink "$old_link") == "$DOTFILES_DIR/.config/rex/plugins/$plugin" ]]; then
+      run unlink "$old_link" || err "Failed to retire '$old_link'."
+    fi
   done
   link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
   link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
+
+  if [[ $(uname -s) == Darwin ]] && ! defaults read com.superlogical.rex Workspace.terminalOptionKeyBehavior >/dev/null 2>&1; then
+    run defaults write com.superlogical.rex Workspace.terminalOptionKeyBehavior -string leftActsAsAlt ||
+      warn "Could not set Left Option to send Alt in Rex. See '$LOG_FILE'."
+  fi
 
   if ! grep -Fxq 'require("dotfiles")' "$config" 2>/dev/null; then
     if [ -e "$config" ] && [ ! -f "$config" ]; then

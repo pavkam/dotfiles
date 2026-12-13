@@ -33,6 +33,11 @@ class FindTests(unittest.TestCase):
             self.assertFalse(link["file"])
             self.assertFalse(rows[-1]["symlink"])
             self.assertEqual(page(tmp, "nothing here", 0), {"items": []})
+            (root / "visible").touch()
+            (root / ".secret").touch()
+            visible = page(tmp, "", 0, show_hidden=False)
+            self.assertEqual([r["label"] for r in visible["items"]], ["visible"])
+            self.assertNotIn("next_cursor", visible)
 
 
 if __name__ == "__main__":

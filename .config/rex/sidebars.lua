@@ -11,22 +11,6 @@ dofile(files .. "/init.lua").setup{
   key = "ctrl+space>f",
 }
 
-local processes = root .. "/plugins/processes"
-dofile(processes .. "/init.lua").setup{
-  ui = ui,
-  sidebar = sidebar,
-  viewer = processes .. "/viewer.lua",
-  key = "ctrl+space>p",
-}
-
-local ports = root .. "/plugins/ports"
-dofile(ports .. "/init.lua").setup{
-  ui = ui,
-  sidebar = sidebar,
-  viewer = ports .. "/viewer.lua",
-  key = "ctrl+space>o",
-}
-
 -- Notes uses the Mac client's Copy action and the macOS pasteboard.
 local pasteboard = io.open("/usr/bin/pbcopy", "r")
 if pasteboard then

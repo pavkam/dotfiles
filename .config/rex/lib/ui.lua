@@ -94,48 +94,139 @@ function ui.fit_head(text, columns, pad)
   return table.concat(parts) .. (pad and string.rep(" ", math.max(0, columns - cells)) or "")
 end
 
-local function footer_hints(hints, columns, count_width, can_wrap)
-  local groups, full_width = {}, 0
-  for index, hint in ipairs(hints) do
-    local key = paint("1;" .. ui.style(hint[3]), display(hint[1]))
-    local key_width = width(display(hint[1]))
-    local label = " " .. display(hint[2])
-    groups[index] = { text = key .. label, width = key_width + width(label), key = key, key_width = key_width }
-    full_width = full_width + groups[index].width + (index == 1 and 0 or 2)
-  end
+local hint_separator = " • "
+local roomy_separator = "  •  "
+local hint_separator_width = width(hint_separator)
+local extra_gap = width(roomy_separator) - hint_separator_width
+local single_row_hints = 8
 
-  local next_group = 1
-  local function pack(limit, last_group)
-    local parts, lengths, used = {}, {}, 0
-    while next_group <= last_group do
-      local group = groups[next_group]
-      local text, length = group.text, group.width
-      if #parts == 0 and length > limit then text, length = group.key, group.key_width end
-      local spacing = #parts > 0 and 2 or 0
-      if used + spacing + length > limit then break end
-      parts[#parts + 1], lengths[#lengths + 1] = text, spacing + length
-      used, next_group = used + spacing + length, next_group + 1
-    end
-    return parts, lengths, used
+-- Measure terminal cells once. Painting and mouse hits use the same column starts.
+local function footer_group(hint, columns, order, options, dense)
+  local key = display(hint[1])
+  local number = tonumber(key:match("^F(%d+)$"))
+  local label, at, letter = display((dense and hint.short) or hint[2])
+  if hint.action then label, at, letter = ui.caption(label) end
+  if letter and options.accelerators and not options.accelerators[letter] then
+    options.accelerators[letter] = hint.action
   end
+  local prefix = key
+  local ink = hint[3]
+  if dense and ink ~= "danger" and ink ~= "warning" then
+    ink = (number or hint.checked ~= nil) and "accent" or "info"
+  end
+  local key_style = "1;" .. ui.style(ink)
+  local styled = paint(key_style, key)
+  if hint.checked ~= nil then
+    local mark = hint.checked and "[✓]" or "[ ]"
+    prefix = key .. " " .. mark
+    styled = styled .. " " .. paint(ui.style(hint.checked and "success" or "muted"), mark)
+  end
+  local cells = width(prefix)
+  local room = columns - cells - 1
+  if room > 0 then
+    label = ui.fit_head(label, room)
+    cells = cells + 1 + width(label)
+    if at and label:sub(at, at):lower() == letter then
+      label = label:sub(1, at - 1) .. paint(ui.theme.accelerator, label:sub(at, at)) .. label:sub(at + 1)
+    end
+    styled = styled .. " " .. label
+  elseif cells > columns then
+    prefix = ui.fit_head(key, columns)
+    styled, cells = paint(key_style, prefix), width(prefix)
+  end
+  return { text = styled, width = cells, hint = hint, order = order, number = number }
+end
 
-  local lines, final_limit = {}, math.max(0, columns - count_width - (count_width > 0 and 1 or 0))
-  if can_wrap and full_width > final_limit and #groups > 1 then
-    local first = pack(columns, #groups - 1)
-    if #first > 0 then lines[1] = table.concat(first, "  ") end
+local function footer_columns(groups, across, columns, last_limit, dense)
+  local widths, starts = {}, { 1 }
+  for i, group in ipairs(groups) do
+    local col = (i - 1) % across + 1
+    widths[col] = math.max(widths[col] or 0, group.width)
   end
-  local last, lengths, used = pack(final_limit, #groups)
-  if next_group <= #groups and final_limit > 0 then
-    while #last > 1 and used + 2 > final_limit do
-      used = used - table.remove(lengths)
-      table.remove(last)
+  for col = 2, across do starts[col] = starts[col - 1] + widths[col - 1] + hint_separator_width end
+  local roomy = dense and across > 1
+  for i, group in ipairs(groups) do
+    local col = (i - 1) % across + 1
+    local limit = i == #groups and last_limit or columns
+    local spare = limit - (starts[col] + group.width - 1)
+    if spare < 0 then return end
+    if spare < extra_gap * (col - 1) then roomy = false end
+  end
+  if roomy then
+    for col = 2, across do starts[col] = starts[col] + extra_gap * (col - 1) end
+  end
+  return starts, roomy and roomy_separator or hint_separator
+end
+
+local function footer_grid(groups, columns, last_limit, max_rows, dense)
+  local n = #groups
+  -- Within the fewest readable rows, try the most even split first (e.g. 6 + 6).
+  local first = dense and n > single_row_hints and math.min(2, max_rows) or 1
+  for rows = first, math.min(n, max_rows) do
+    local most = rows == 1 and n or math.floor((n - 1) / (rows - 1))
+    for across = math.ceil(n / rows), most do
+      local starts, separator = footer_columns(groups, across, columns, last_limit, dense)
+      if starts then return across, starts, separator end
     end
   end
-  local last_line = table.concat(last, "  ")
-  if next_group <= #groups and used + (#last > 0 and 2 or 1) <= final_limit then
-    last_line = last_line .. (#last > 0 and " " or "") .. paint(ui.theme.muted, "…")
+end
+
+local function footer_hints(hints, columns, options, count_width, max_rows)
+  local dense = options.help and #hints > single_row_hints
+  local groups = {}
+  for i, hint in ipairs(hints) do
+    if not (dense and hint.reminder and hint.checked == nil) then
+      groups[#groups + 1] = footer_group(hint, columns, i, options, dense)
+    end
   end
-  lines[#lines + 1] = last_line
+  table.sort(groups, function(a, b)
+    if a.number ~= b.number then return (a.number or math.huge) < (b.number or math.huge) end
+    if dense and (a.hint.checked ~= nil) ~= (b.hint.checked ~= nil) then return a.hint.checked ~= nil end
+    return a.order < b.order
+  end)
+  local limit = math.max(0, columns - count_width - (count_width > 0 and 1 or 0))
+  local across, starts, gap, more
+  while #groups > 0 do
+    across, starts, gap = footer_grid(groups, columns, limit - (more and 2 or 0), max_rows, dense)
+    if across then break end
+    -- Keep Help and stateful controls visible when secondary hints have to give way.
+    local drop = #groups
+    while drop > 1 and groups[drop].hint.checked ~= nil do drop = drop - 1 end
+    if groups[drop].number == 1 then drop = #groups end
+    if groups[drop].hint.checked ~= nil then
+      -- Give the last checkbox the space otherwise used for its caption or the overflow mark.
+      local last = groups[#groups]
+      if last.width > limit and limit >= width(display(last.hint[1])) + 4 then
+        groups[#groups] = footer_group(last.hint, limit, last.order, options, dense)
+      end
+      across, starts, gap = footer_grid(groups, columns, limit, max_rows, dense)
+      if across then more = false break end
+    end
+    table.remove(groups, drop)
+    more = true
+  end
+  local lines, used = {}, 0
+  local separator = paint(ui.theme.muted, gap or hint_separator)
+  local gap_width = width(gap or hint_separator)
+  for i, group in ipairs(groups) do
+    local col = (i - 1) % across + 1
+    if col == 1 then lines[#lines + 1], used = "", 0 end
+    local row, x = #lines, starts[col]
+    if col > 1 then
+      lines[row] = lines[row] .. string.rep(" ", x - used - 1 - gap_width) .. separator
+    end
+    lines[row] = lines[row] .. group.text
+    used = x + group.width - 1
+    if options.hits and (group.hint.action or group.number) then
+      options.hits[#options.hits + 1] = { row = row, first = x, last = used,
+        action = group.hint.action, key = group.hint[1] }
+    end
+  end
+  if #lines == 0 then
+    if hints[1] and hints[1][1] == "F1" and columns >= 2 then return { paint(ui.theme.special, "F1") } end
+    return { more and limit > 0 and paint(ui.theme.muted, "…") or "" }
+  end
+  if more then lines[#lines] = lines[#lines] .. paint(ui.theme.muted, " …") end
   return lines
 end
 
@@ -208,9 +299,12 @@ for _, name in ipairs(modules) do
   local load_module = type(bundled) == "table" and bundled[name] or assert(loadfile(module_dir .. name .. ".lua"))
   load_module(ui)
 end
-ui.move_hint = { "↑↓", "Move", "accent" }
-ui.tree_hint = { "←→", "Tree", "accent" }
-ui.keys_hint = { "F1", "Keys", "special" }
+ui.views_hint = { "Tab", "Views", "accent" }
+ui.details_hint = { "↵", "Details ↓", "success" }
+ui.refresh_hint = { "F3", "Refresh", "info" }
+ui.move_hint = { "↑↓", "Move", "accent", reminder = true }
+ui.tree_hint = { "←→", "Tree", "accent", reminder = true }
+ui.keys_hint = { "F1", "Help", "special" }
 ui.close_hint = { "⎋", "Close", "danger" }
 ui.guide_hints = { { "F1 / Esc", "Back", "special" }, { "↑↓", "Scroll", "accent" } }
 
@@ -218,15 +312,18 @@ ui.guide_hints = { { "F1 / Esc", "Back", "special" }, { "↑↓", "Scroll", "acc
 function ui.footer(columns, options)
   local count_width = options.count_width or 0
   local hints = options.hints or {}
-  if options.help and hints[1] ~= ui.keys_hint then
-    local ordered = { ui.keys_hint }
+  local toggles = options.toggles or {}
+  if (options.help and hints[1] ~= ui.keys_hint) or #toggles > 0 then
+    local ordered = options.help and { ui.keys_hint } or {}
+    for _, hint in ipairs(toggles) do ordered[#ordered + 1] = hint end
     for _, hint in ipairs(hints) do
-      if hint[1] ~= "F1" then ordered[#ordered + 1] = hint end
+      if not options.help or hint[1] ~= "F1" then ordered[#ordered + 1] = hint end
     end
     hints = ordered
   end
   local available = columns - count_width - (count_width > 0 and 1 or 0)
-  local help = hints[1] and hints[1][1]:sub(1, 2) == "F1"
+  local help = hints[1] and hints[1][1]:match("^F1%f[%W]")
+  local max_rows = options.wrap and math.min(3, options.max_lines or 3) or 1
   if help and columns < 2 then return { "" } end
   if help and available < 2 and not (options.wrap and #hints > 1) then
     return { paint(ui.theme.special, "F1") }
@@ -234,13 +331,24 @@ function ui.footer(columns, options)
   if options.message then
     local fit_message = options.fit_message or fit_tail
     local text = display(options.message)
+    if options.wrap then
+      local actions = options.help and { ui.keys_hint } or {}
+      for _, hint in ipairs(hints) do
+        if hint.checked ~= nil then actions[#actions + 1] = hint end
+      end
+      if #actions > (options.help and 1 or 0) then
+        local lines = footer_hints(actions, columns, options, 0, math.max(1, max_rows - 1))
+        lines[#lines + 1] = paint(ui.theme.warning, fit_message(text, available))
+        return lines
+      end
+    end
     local prefix = ""
     if help then
       prefix = paint("1;" .. ui.theme.special, "F1")
       if width(text) + 9 <= available then
-        prefix, available = prefix .. " Keys  ", available - 9
+        prefix, available = prefix .. " Help  ", available - 9
       elseif options.wrap and width(text) + 4 > available then
-        return { prefix .. (columns >= 7 and " Keys" or ""), paint(ui.theme.warning, fit_message(text, available)) }
+        return { prefix .. (columns >= 7 and " Help" or ""), paint(ui.theme.warning, fit_message(text, available)) }
       elseif available >= 5 then
         prefix, available = prefix .. "  ", available - 4
       else
@@ -249,7 +357,7 @@ function ui.footer(columns, options)
     end
     return { prefix .. paint(ui.theme.warning, fit_message(text, available)) }
   end
-  return footer_hints(hints, columns, count_width, options.wrap)
+  return footer_hints(hints, columns, options, count_width, max_rows)
 end
 
 -- The sweep shares the divider's cells, leaving the footer and caret in place.
@@ -350,6 +458,7 @@ function ui.full_screen(status, options, run)
   io.write(esc .. "]7501;id=" .. status.id .. ":state=idle:app=" .. status.app .. "\7")
   io.flush()
   local ok, err = pcall(run)
+  io.write(esc .. "]7501;state=clear:id=" .. status.id .. "\7")
   if options.bracketed_paste then io.write(esc .. "[?2004l") end
   io.write(esc .. "[0m" .. esc .. "[?1006l" .. esc .. "[?1002l" .. esc .. "[?7h" .. esc .. "[?25h")
   if options.kitty_keys then io.write(esc .. "[<u") end
@@ -383,12 +492,16 @@ function ui.input(keys, options)
     if first == esc then
       local sequence = io.read(1)
       if sequence ~= "[" and sequence ~= "O" then
+        if sequence and sequence:match("^[A-Za-z0-9]$") then return "accelerator", sequence:lower() end
         pending = sequence
         return "quit"
       end
       for _ = 1, 32 do
         local byte = io.read(1)
-        if not byte then return end
+        if not byte then
+          if sequence == "O" then return "accelerator", "o" end
+          return
+        end
         sequence = sequence .. byte
         if byte:match("[@-~]") then
           if options.bracketed_paste and sequence == "[200~" then
@@ -396,6 +509,12 @@ function ui.input(keys, options)
             return options.idle
           end
           if sequence == "[27u" then return "quit" end
+          -- CSI-u and xterm modifyOtherKeys both encode Alt as modifier 3.
+          local code = tonumber(sequence:match("^%[(%d+);3u$") or sequence:match("^%[27;3;(%d+)~$"))
+          if code and code < 128 then
+            local char = string.char(code)
+            if char:match("[A-Za-z0-9]") then return "accelerator", char:lower() end
+          end
           local button, column, row, event = sequence:match("^%[<(%d+);(%d+);(%d+)([Mm])$")
           if event == "m" then
             if button == "0" then return "release", tonumber(row), tonumber(column) end

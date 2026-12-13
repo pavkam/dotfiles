@@ -1,7 +1,5 @@
 local M = {}
 
--- Toggle a live activity monitor beside the focused pane. The viewer runs on
--- the pane's host and reads that Mac's counters.
 function M.setup(opts)
   local sidebar = opts.sidebar
   local pane = sidebar.new{
@@ -12,19 +10,30 @@ function M.setup(opts)
     ratio = opts.ratio or 0.62,
   }
 
+  local function toggle(ctx)
+    local source, blocks = sidebar.source(ctx, "Focus a pane to open Activity")
+    local existing = pane.find(source, blocks)
+    if existing then return pane.close(ctx, source, existing) end
+    local args = { source_block = source.block_id, icons = opts.icons ~= false,
+      interval = opts.interval, network = opts.network ~= false }
+    if ctx.server then
+      args.activity_modules = {}
+      for _, name in ipairs({ "processes", "ports" }) do
+        local file = assert(io.open(opts.viewer:gsub("viewer%.lua$", name .. ".lua"), "r"))
+        args.activity_modules[name] = file:read("*a")
+        file:close()
+      end
+    end
+    return pane.open(ctx, source, args)
+  end
+
   rex.action{
     name = "open_activity",
     title = "Toggle Activity",
-    description = "Toggle a live monitor of CPU, memory, network, CPU cycles and processes",
-    keywords = "activity monitor cpu memory network cycles ipc processes connections wall dashboard top",
-    run = function(ctx)
-      local source, blocks = sidebar.source(ctx, "Focus a pane to open Activity")
-      local existing = pane.find(source, blocks)
-      if existing then return pane.close(ctx, source, existing) end
-      return pane.open(ctx, source, { interval = opts.interval, network = opts.network ~= false })
-    end,
+    description = "Monitor the host, inspect the terminal’s process tree and manage port forwards",
+    keywords = "activity monitor cpu memory network cycles ports forwarding ipc processes connections wall dashboard top",
+    run = toggle,
   }
-
   rex.bind(opts.key or "ctrl+space>a", "open_activity")
 end
 

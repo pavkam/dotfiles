@@ -65,6 +65,53 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(ids[-2:], [wanted, comment])
         self.assertEqual(len(ids), 3)
 
+    def test_project_workspace_scopes_pages_search_activity_and_acknowledgements(self):
+        other = self.create("project", "Other")
+        other_lane = self.create("lane", "Elsewhere", other)
+        self.api("watch", id=self.project)
+        self.api("watch", id=other)
+        outside = self.task("needle outside", other_lane, status="todo")
+        inside = self.task("needle inside", status="todo")
+        note = self.api("create", kind="comment", parent=inside, description="needle comment")["id"]
+
+        def pages(op, **args):
+            rows = []
+            while True:
+                page = self.api(op, limit=1, **args)
+                rows.extend(page["items"])
+                if "next_cursor" not in page:
+                    return rows
+                args["cursor"] = page["next_cursor"]
+
+        finished = self.create("project", "Finished")
+        closed_lane = self.create("lane", "Delivered", finished)
+        self.task("Closed task", closed_lane, status="done")
+        self.assertEqual([r["id"] for r in pages("screen", tab="projects")], [other, self.project, finished])
+        self.assertEqual([r["id"] for r in pages("screen", tab="projects", hide_finished=True)], [other, self.project])
+        self.assertEqual(pages("search", tab="projects", query="needle"), [])
+        view = {"id": self.project}
+        self.assertEqual([r["id"] for r in pages("screen", tab="tree", **view)], [self.project, self.lane, inside])
+        self.assertEqual([r["id"] for r in pages("screen", tab="tree", folded=str(self.lane), **view)],
+                         [self.project, self.lane])
+        self.assertEqual([r["id"] for r in pages("search", tab="tree", query="needle", **view)], [inside, note])
+        self.assertEqual([r["id"] for r in pages("screen", tab="ready", **view)], [inside])
+        for tab in ("timeline", "history", "inbox"):
+            events = pages("screen", tab=tab, **view)
+            self.assertTrue(events)
+            self.assertEqual({e["project"] for e in events}, {self.project})
+        with self.assertRaisesRegex(ValueError, "another project"):
+            self.api("screen", tab="tree", cursor=outside, **view)
+        before = self.api("screen", tab="tree", **view)
+        self.task("Outside activity", other_lane)
+        self.assertNotIn("activity", self.api("screen", tab="tree", since=before["revision"], **view))
+        outside_before = pages("screen", tab="inbox", id=other)
+        cursor = pages("screen", tab="inbox", **view)[-1]["id"]
+        self.api("ack", project=self.project, cursor=cursor)
+        self.assertFalse(pages("screen", tab="inbox", **view))
+        self.assertEqual(pages("screen", tab="inbox"), outside_before)
+        self.api("ack", cursor=outside_before[-1]["id"])
+        self.assertFalse(pages("screen", tab="inbox", id=other))
+
     def test_timeline_attributes_handoffs_and_contributions_at_the_time_they_happened(self):
         self.tracker.pane_name = "Index build"
         task = self.task("Build index", status="todo")
@@ -270,6 +317,43 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(visible(folded=str(self.project)), [self.project, second])
         self.api("delete", id=self.project)
         self.assertEqual(visible(cursor=build), [second])
+
+    def test_hide_finished_work_before_paging_and_searching(self):
+        review = self.task("Check build", status="in review")
+        done = self.task("Check release", status="done")
+        self.task("Check obsolete build", status="superseded", superseded_by=review)
+        closed_lane = self.create("lane", "Check docs", self.project)
+        self.task("Check manual", closed_lane, status="cancelled")
+        closed_project = self.create("project", "Check archive")
+        archive = self.create("lane", "Archive", closed_project)
+        self.task("Check archived work", archive, status="done")
+        empty = self.create("project", "Check new project")
+        for parent in (done, closed_lane, closed_project):
+            self.api("create", kind="comment", parent=parent, description="Check closed comment")
+        comment = self.api("create", kind="comment", parent=review, description="Check review comment")["id"]
+
+        def pages(op, **args):
+            rows = []
+            while True:
+                page = self.api(op, hide_finished=True, limit=1, **args)
+                rows.extend(page["items"])
+                if "next_cursor" not in page:
+                    return rows
+                args["cursor"] = page["next_cursor"]
+
+        tree = pages("screen", tab="tree")
+        self.assertEqual([r["id"] for r in tree], [self.project, self.lane, review, empty])
+        self.assertTrue(tree[1]["last_child"] and tree[2]["last_child"])
+        self.assertEqual((tree[1]["completed"], tree[1]["total"]), (2, 3))
+        self.assertEqual([r["id"] for r in pages("screen", tab="tree", folded=str(self.project))],
+                         [self.project, empty])
+        self.assertEqual([r["id"] for r in pages("screen", tab="work", id=self.lane)], [review])
+        self.assertEqual([r["id"] for r in pages("search", tab="tree", query="check")], [review, empty, comment])
+        self.assertEqual([r["id"] for r in pages("search", tab="work", id=self.lane, query="check")], [review])
+        self.api("update", id=review, status="done")
+        self.assertEqual([r["id"] for r in pages("screen", tab="tree")], [empty])
+        self.assertEqual(pages("screen", tab="work", id=self.lane), [])
+        self.assertIn(done, [r["id"] for r in self.api("screen", tab="tree")["items"]])
 
     def test_progress_names_current_blockers_and_preserves_the_claim(self):
         upstream = self.create("project", "Upstream")

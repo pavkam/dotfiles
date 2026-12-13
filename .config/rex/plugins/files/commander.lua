@@ -1,0 +1,852 @@
+-- Each native Rex pane owns one listing. Only locations and notifications cross panes.
+local M = {}
+
+local function at(loc, path) return { host = loc.host, path = path } end
+local function child(loc, name) return at(loc, loc.path:gsub("/$", "") .. "/" .. name) end
+local function parent(loc)
+  local path = loc.path:match("^(.*)/[^/]+$")
+  return at(loc, path and path ~= "" and path or "/")
+end
+local function same(a, b) return a.host == b.host and a.path == b.path end
+local function by_name(a, b)
+  local x, y = a.name:lower(), b.name:lower()
+  if x == y then return a.name < b.name end
+  return x < y
+end
+
+local sorts = {
+  { label = "Name · A to Z" }, { label = "Name · Z to A", reverse = true },
+  { label = "Size · largest first", field = "size", reverse = true },
+  { label = "Size · smallest first", field = "size" },
+  { label = "Modified · newest first", field = "mtime", reverse = true },
+  { label = "Modified · oldest first", field = "mtime" },
+}
+
+local function sort_entries(items, order)
+  table.sort(items, function(a, b)
+    if a.is_dir ~= b.is_dir then return a.is_dir end
+    if order.field then
+      local x, y = a[order.field] or 0, b[order.field] or 0
+      if x ~= y then
+        if order.reverse then return x > y end
+        return x < y
+      end
+    elseif order.reverse then return by_name(b, a) end
+    return by_name(a, b)
+  end)
+end
+
+local function size_label(bytes)
+  for _, unit in ipairs({ "B", "KiB", "MiB", "GiB", "TiB", "PiB" }) do
+    if bytes < 1024 or unit == "PiB" then
+      return (bytes % 1 == 0 and "%.0f %s" or "%.1f %s"):format(bytes, unit)
+    end
+    bytes = bytes / 1024
+  end
+end
+
+-- Sum immediate regular files. Folders and links are never traversed for a status line.
+local function totals(entries)
+  local dirs, files, links, other, bytes = 0, 0, 0, 0, 0
+  for _, e in pairs(entries) do
+    if e.kind == "directory" then dirs = dirs + 1
+    elseif e.kind == "file" then files, bytes = files + 1, bytes + e.size
+    elseif e.kind == "link" then links = links + 1
+    else other = other + 1 end
+  end
+  local function quantity(n, unit) return n .. " " .. unit .. (n == 1 and "" or "s") end
+  local parts = { quantity(dirs, "folder"), quantity(files, "file") }
+  if links > 0 then parts[#parts + 1] = quantity(links, "link") end
+  if other > 0 then parts[#parts + 1] = other .. " other" end
+  return table.concat(parts, " · "), dirs + files + links + other, size_label(bytes), files
+end
+
+-- The list only sees displayed dotfiles. Keep the panel's full selection so
+-- toggling visibility and typing a filter cannot change an already marked batch.
+local function populate(p)
+  local items, retained = {}, {}
+  for _, entry in ipairs(p.entries) do
+    if p.marks[entry.path] then retained[entry.path] = entry end
+    if p.hidden or entry.name:sub(1, 1) ~= "." then items[#items + 1] = entry end
+  end
+  sort_entries(items, p.order)
+  p.list:set_items(items)
+  p.marks, p.list.marked = retained, {}
+  for path in pairs(retained) do p.list.marked[path] = true end
+end
+
+local commands = {
+  { "F2", "Path", "path", "Open a path on this pane’s host, ssh://user@alias/path or file:///path", "" },
+  { "F3", "Refresh", "refresh", "Read the active directory again", "" },
+  { "F4", "Edit", "edit", "Open the selected file in an editor", "" },
+  { "F5", "Copy", "transfer_copy", "Copy marked items or the current item to a Files pane you choose", "" },
+  { "F6", "Move", "move", "Move marked items or the current item to a Files pane you choose", "" },
+  { "F7", "Mkdir", "mkdir", "Create a directory", "󰉗" },
+  { "F8", "Delete", "remove", "Delete marked items or the current item, including directory contents", "" },
+  { "F9", "Tree", "tree", "Show the directory tree", "" },
+  { "F10", "Actions", "actions", "Choose a command" },
+  { "F11", "Compare", "compare", "Mark visible differences by name, kind, size and modification time in this pane and a Files pane you choose", "" },
+  { "Ctrl+D", "Hotlist", "hotlist", "Save and revisit local or SSH directories", "" },
+  { "Alt+A", "Create archive", "archive", "Pack marked items or the current item into a new .tar.gz", "" },
+  { "Alt+C", "Copy As", "copy_as", "Copy one item to an exact destination path under a new name", "" },
+  { "Alt+R", "Replace file", "replace", "Copy over existing files or links of the same name in a Files pane you choose", "" },
+  { "Alt+X", "Extract archive", "extract", "Unpack one selected archive into a new directory", "" },
+  { "Alt+P", "Permissions", "chmod", "Set an octal mode on marked items or the current item", "" },
+  { "Alt+L", "Create symlink", "symlink", "Create a symbolic link to the current item on the same host", "" },
+  { "Ctrl+E", "Rename", "rename", "Rename the current item", "" },
+  { "Alt+N", "New Files pane", "new_pane", "Open a Files pane at this directory", "" },
+  { "Ctrl+N", "New file", "touch", "Create an empty file", "" },
+  { "Ctrl+G", "Info", "info", "Inspect the selected item", "" },
+  { "Ctrl+S", "Sort", "sort", "Choose name, size or modification time and direction", "" },
+  { "Ctrl+Y", "History", "history", "Revisit a directory in this pane", "" },
+  { "/", "Find", "find", "Find names recursively under this directory", "" },
+  { "Alt+H", "Hidden", "hidden", "Show or hide dotfiles in this pane", "" },
+  { "Space", "Mark", "mark", "Toggle a mark and advance (Insert also works)", "" },
+  { "Alt+W", "Switch pane", "switch_pane", "Choose a Files pane to focus", "" },
+  { "←", "Parent", "parent", "Open the parent directory (Backspace also works)", "" },
+  { "↵", "Open", "open", "Open the directory or preview the file", "" },
+}
+
+function M.new(ui, fs, ops, opts)
+  local app, published
+  local panes, transfer_ui, hotlist = opts.panes, opts.transfer_ui, {}
+  local pane_label = panes and ("#" .. panes.id:sub(-8)) or "Files"
+  local panel = { loc = opts.start, entries = {}, history = {}, marks = {}, order = sorts[1], hidden = false }
+
+  local function remember(loc)
+    for i, item in ipairs(panel.history) do
+      if same(item.loc, loc) then table.remove(panel.history, i) break end
+    end
+    table.insert(panel.history, 1, { label = fs.format(loc), loc = loc })
+  end
+
+  local function show_listing(loc, entries)
+    local changed = not same(panel.loc, loc)
+    if changed then
+      panel.marks = {}
+      panel.list:filter("")
+    end
+    panel.loc, panel.entries, panel.list.empty = loc, entries, "Empty directory"
+    panel.counts, panel.count, panel.size = totals(entries)
+    populate(panel)
+    if changed then panel.list:select(1) end
+    remember(loc)
+    if panes and (not published or not same(published, loc)) then
+      local ok, err = panes.publish(loc)
+      if not ok then
+        published = nil
+        return err or "Could not publish this Files pane’s directory"
+      end
+      published = loc
+    end
+  end
+
+  local function load(loc, select_path)
+    local items, err, resolved = fs.list(loc)
+    if not items then
+      if same(panel.loc, loc) then
+        panel.entries, panel.list.empty = {}, err or "Cannot read directory"
+        panel.counts, panel.count = nil, 0
+        populate(panel)
+      end
+      return nil, err or "Cannot read directory"
+    end
+    local warning = show_listing(resolved or loc, items)
+    if select_path then panel.list:select_id(select_path) end
+    return true, warning
+  end
+
+  local function visit(loc, select_path)
+    local ok, err = load(loc, select_path)
+    app.edit_notice = err
+    return ok, err
+  end
+
+  local function open_pane(action, loc, entry)
+    local ok, err = opts.open(action, loc, entry)
+    app.edit_notice = err
+    return ok, err
+  end
+
+  local function open_entry(entry)
+    if entry.is_dir then
+      local ok, err = visit(at(panel.loc, entry.path))
+      if ok then app:end_source() end
+      return ok, err
+    end
+    return open_pane("preview", at(panel.loc, entry.path), entry)
+  end
+
+  local function item_label(entry, recursive)
+    local name = entry.name
+    if recursive then
+      local root = panel.loc.path:gsub("/$", "")
+      name = entry.path:sub(#root + 2)
+    end
+    local style = ui.file_style{ file = not entry.is_dir, name = entry.name }
+    local badge = panel.badge and panel.badge(entry)
+    local size = not entry.is_dir and entry.size and size_label(entry.size)
+    return {
+      label = name .. (entry.is_dir and "/" or "") .. (entry.kind == "link" and " ↗" or ""),
+      icon = opts.icons ~= false and style.icon or nil, icon_style = style.color,
+      detail = badge and (badge[1] .. (size and "  " .. size or "")) or size,
+      detail_style = badge and badge[2],
+      style = entry.is_dir and "accent" or nil,
+    }
+  end
+
+  panel.list = ui.list{
+    multiple = true, compact_marks = true, id_of = function(e) return e.path end, search_text = function(e) return e.name end,
+    format = function(e) return item_label(e) end,
+    on_open = function(_, e) open_entry(e) end,
+    on_toggle = function(_, e, marked) panel.marks[e.path] = marked and e or nil end,
+  }
+  function panel.list:selected_items()
+    local items = {}
+    for _, e in pairs(panel.marks) do items[#items + 1] = e end
+    sort_entries(items, panel.order)
+    return items
+  end
+  function panel.list:source_results(options)
+    options.format = function(e) return item_label(e, true) end
+    return ui.list(options)
+  end
+  panel.list.source_search = {
+    title = "Find recursively",
+    copy = function(e) return fs.format(at(panel.loc, e.path)) end,
+    open = function(e) return open_entry(e) end,
+    run = function(page, query, cursor, done)
+      if fs.search_async then return fs.search_async(page, panel.loc, query, panel.hidden, done) end
+      local rows, err = fs.search(panel.loc, query, panel.hidden)
+      return done(rows, err)
+    end,
+  }
+  panel.header = ui.status{ icons = opts.icons, segments = function()
+    return {
+      { text = pane_label },
+      { text = panel.loc.host or "Local" },
+      { text = panel.loc.path, tail = true },
+      { text = panel.branch and panel.branch(), icon = "" },
+    }
+  end }
+
+  local function picker(title, items, picked, index)
+    local list = ui.list{
+      items = items, index = index, open_on_click = true,
+      search_text = function(item) return item.label .. " " .. (item.detail or "") end,
+      on_open = function(_, item) app:pop() picked(item) end,
+    }
+    app:push(ui.app{
+      body = ui.column{ ui.status{ left = {{title, "title"}} }, ui.rule(), list },
+      focus = list, search = list,
+      hints = { { "↵", "Choose", "success", action = "open" }, { "Esc", "Back", "muted", action = "quit" } },
+    })
+  end
+
+  local function show_hotlist()
+    local page, read_error
+    if opts.places then
+      local saved, err = opts.places.read()
+      if saved then
+        hotlist = {}
+        for i, item in ipairs(saved) do hotlist[i] = item end
+      else
+        read_error = err or "Could not read the directory hotlist"
+      end
+    end
+    local list = ui.list{
+      items = hotlist, empty = "Press F2 to save this directory", open_on_click = true,
+      on_open = function(_, item)
+        local ok, err = visit(item.loc)
+        if ok then app:pop() else page.edit_notice = err end
+      end,
+    }
+    page = ui.app{
+      body = ui.column{ ui.status{ left = {{"Directory hotlist", "title"}} }, ui.rule(), list },
+      focus = list, search = list, keys = { F2 = "add", F8 = "forget" }, edit_notice = read_error,
+      hints = {
+        { "F2", "Add current", "accent", action = "add" }, { "F8", "Remove bookmark", "warning", action = "forget" },
+        { "↵", "Visit", "success", action = "open" }, { "Esc", "Back", "muted", action = "quit" },
+      },
+      on_key = function(self, key)
+        if key ~= "add" and key ~= "forget" then return false end
+        local adding, selected = key == "add", list:current()
+        local loc = adding and panel.loc or selected and selected.loc
+        if not loc then return true end
+        if opts.places then
+          local ok, err = opts.places.set(loc, adding)
+          if not ok then
+            self.edit_notice = err or "Could not update the directory hotlist"
+            return true
+          end
+        end
+        if adding then
+          list:filter("")
+          for _, item in ipairs(hotlist) do
+            if same(item.loc, loc) then
+              list:select_id(item)
+              self.edit_notice = "Already in the hotlist"
+              return true
+            end
+          end
+          local item = { label = fs.format(loc), loc = loc }
+          hotlist[#hotlist + 1] = item
+          list:set_items(hotlist)
+          list:select_id(item)
+        else
+          for i, item in ipairs(hotlist) do
+            if item == selected then table.remove(hotlist, i) break end
+          end
+          list:set_items(hotlist)
+        end
+        return true
+      end,
+    }
+    app:push(page)
+  end
+
+  -- Keep a prompt open on validation or navigation failure. The following
+  -- callback runs after dismissal so it can push a confirmation or result page.
+  local function prompt(title, initial, placeholder, validate, accepted, help, caption, submit_label)
+    local page, field
+    local function submit()
+      local value, err = validate(field.value)
+      if not value then page.edit_notice = err return end
+      app:pop()
+      if accepted then accepted(value) end
+    end
+    field = ui.field{ value = initial, placeholder = placeholder, on_submit = submit }
+    field:handle("select_all")
+    page = ui.app{
+      body = ui.column{
+        ui.status{ left = {{title, "title"}} }, ui.rule(),
+        ui.label{ text = caption, style = "heading", hidden = not caption }, field,
+        ui.row{ height = 1, ui.button{ label = submit_label or "&OK", on_press = submit },
+          ui.button{ label = "&Cancel", on_press = function() app:pop() end } },
+        help and ui.text_view{ text = help, style = "muted", focusable = false },
+      },
+      focus = field, bracketed_paste = true,
+      hints = { { "↵", "Accept", "success", action = "open" }, { "Esc", "Cancel", "muted", action = "quit" } },
+    }
+    app:push(page)
+  end
+
+  local function open_files(loc, focus)
+    if not panes then app.edit_notice = "Files pane registry unavailable" return end
+    local id, err = panes.open(loc, focus)
+    if not id then app.edit_notice = err or "Could not open the Files pane" end
+    return id
+  end
+
+  -- A picker or confirmation may stay open while another pane navigates.
+  local function current_target(source, destination)
+    if not same(panel.loc, source.loc) then
+      app.edit_notice = "Source directory changed. Choose the Files pane again."
+      return
+    end
+    local target, err = panes.get(destination.id)
+    if not target then
+      app.edit_notice = err or "The selected Files pane is unavailable"
+    elseif target.id ~= destination.id or not same(target.loc, destination.loc) then
+      app.edit_notice = "The selected Files pane changed directory. Choose a pane again."
+    else
+      return target
+    end
+  end
+
+  local function snapshot_target(target)
+    local copy = {}
+    for key, value in pairs(target) do copy[key] = value end
+    copy.loc = at(target.loc, target.loc.path)
+    return copy
+  end
+
+  -- The native split can return before its viewer has read the directory over SSH.
+  local function await_directory(id, loc, ready)
+    local destination = { id = id, loc = loc }
+    if panes.get(id) then ready(destination) return end
+    local deadline = os.time() + 60
+    app:push(ui.app{
+      body = ui.column{
+        ui.status{ left = {{"Opening Files pane", "title"}} },
+        ui.label{ text = fs.format(loc) },
+        ui.row{ height = 1, ui.button{ label = "&Cancel", on_press = function() app:pop() end } },
+      },
+      hints = { { "Esc", "Cancel", "muted", action = "quit" } },
+      on_tick = function(_, now)
+        local target, err = panes.get(id)
+        if target then
+          app:pop()
+          ready(destination)
+          return true
+        elseif now >= deadline then
+          app:pop()
+          app.edit_notice = err or "The new Files pane did not publish its directory"
+          return true
+        end
+        return false
+      end,
+    })
+  end
+
+  local function choose_pane(title, picked, focus_new)
+    if not panes then app.edit_notice = "Files pane registry unavailable" return end
+    local targets, err = panes.list()
+    if not targets then app.edit_notice = err or "Could not list Files panes" return end
+    local own = panes.get(panes.id)
+    local source = { id = panes.id, label = own and own.label or panes.label or "Files",
+      loc = at(panel.loc, panel.loc.path) }
+    -- Preserve the exact ID and location the user saw, including when the
+    -- registry updates its own target records in place while a dialog is open.
+    local choices = {}
+    for i, target in ipairs(targets) do choices[i] = snapshot_target(target) end
+    local function select_target(destination)
+      local target = current_target(source, destination)
+      if target then picked({ source = source, destination = snapshot_target(target) }) end
+    end
+    transfer_ui.pick(app, title, choices, select_target, function()
+      prompt(title, "", "Directory or ssh://host/path", function(value)
+        local loc, parse_error = fs.parse(value, source.loc)
+        if not loc then return nil, parse_error end
+        local entries, read_error, resolved = fs.list(loc)
+        if not entries then return nil, read_error or "Cannot read directory" end
+        return resolved or loc
+      end, function(loc)
+        local id = open_files(loc, focus_new == true)
+        if id and not focus_new then await_directory(id, loc, select_target) end
+      end, { "From  " .. fs.format(source.loc) }, "Directory for the new Files pane", "&Open pane")
+    end)
+  end
+
+  local function refresh_after_write(jobs, method)
+    local errors = {}
+    local _, err = load(panel.loc)
+    if err then errors[#errors + 1] = fs.format(panel.loc) .. " · " .. err end
+    if not panes then return errors end
+    local targets, list_error = panes.list()
+    if not targets then
+      errors[#errors + 1] = list_error or "Could not list Files panes for refresh"
+      return errors
+    end
+    local touched = {}
+    for _, job in ipairs(jobs) do
+      if job.to then touched[fs.format(parent(job.to))] = true end
+      if not job.to or method == "move" then touched[fs.format(parent(job.from))] = true end
+    end
+    for _, target in ipairs(targets) do
+      if touched[fs.format(target.loc)] then
+        local ok, failure = panes.notify(target.id, "refresh", panel.loc, target.loc)
+        if not ok then errors[#errors + 1] = failure or "Could not refresh " .. target.label end
+      end
+    end
+    return errors
+  end
+
+  local function compare(other_id, other, notify)
+    -- Read both snapshots before touching the local listing or its marks.
+    local items, err, resolved = fs.list(panel.loc)
+    if not items then
+      app.edit_notice = fs.format(panel.loc) .. " · " .. (err or "Cannot compare directory")
+      return true
+    end
+    local theirs, failure = fs.list(other)
+    if not theirs then
+      app.edit_notice = fs.format(other) .. " · " .. (failure or "Cannot compare directory")
+      return true
+    end
+    -- A directory read can wait on SSH long enough for the chosen pane to move.
+    local current = panes.get(other_id)
+    if not current or current.id ~= other_id or not same(current.loc, other) then
+      if notify then app.edit_notice = "The selected Files pane changed. Choose a pane again." end
+      return notify
+    end
+    local neighbors = {}
+    for _, entry in ipairs(theirs) do neighbors[entry.name] = entry end
+    local warning = show_listing(resolved or panel.loc, items)
+    local count = 0
+    panel.marks, panel.list.marked = {}, {}
+    for _, row in ipairs(panel.list.rows) do
+      local e = row.item
+      local match = neighbors[e.name]
+      if not match or e.kind ~= match.kind or e.size ~= match.size or e.mtime ~= match.mtime then
+        panel.marks[e.path], panel.list.marked[e.path] = e, true
+        count = count + 1
+      end
+    end
+    if notify then
+      local ok, err = panes.notify(other_id, "compare", panel.loc, other)
+      if not ok then warning = err or "Could not notify the selected Files pane" end
+    end
+    app.edit_notice = warning or ("Differences marked · %d"):format(count)
+    return true
+  end
+
+  local function poll_panes()
+    local event = panes and panes.poll()
+    if not event then return false end
+    if event.kind == "refresh" then
+      visit(panel.loc)
+    elseif event.kind == "compare" and same(panel.loc, event.to) then
+      -- Either pane may have navigated while this request waited in the queue.
+      local sender = panes.get(event.source_id)
+      if not sender or sender.id ~= event.source_id or not same(sender.loc, event.from) then return false end
+      return compare(event.source_id, event.from, false)
+    else return false end
+    return true
+  end
+
+  local function report(summary, errors)
+    if #errors == 0 then
+      app.edit_notice = summary
+    else
+      app:push(ui.app{
+        body = ui.column{ ui.status{ left = {{summary, "warning"}} }, ui.rule(), ui.text_view{ text = errors } },
+        hints = { { "Esc", "Back", "muted", action = "quit" } },
+      })
+    end
+  end
+
+  -- Snapshot the exact source and destination of every item in the question.
+  -- Only successful items lose their marks, so a retry targets the remainder.
+  local function confirm_jobs(title, method, jobs, select_after, transfer)
+    if transfer and not current_target(transfer.source, transfer.destination) then return end
+    local function execute()
+      if transfer and not current_target(transfer.source, transfer.destination) then return end
+      local errors, completed, first_failed = {}, 0, nil
+      for _, job in ipairs(jobs) do
+        local ok, err = ops[method](job.from, job.mode or job.to)
+        if ok then
+          completed = completed + 1
+          if method ~= "symlink" then panel.marks[job.from.path] = nil end
+        else
+          first_failed = first_failed or job.from.path
+          if method == "copy" and err and err:find("already exists", 1, true) then
+            err = err .. ". Use Copy As or Replace file in F10 Actions."
+          end
+          errors[#errors + 1] = ui.display(fs.format(job.from)) .. " · " .. ui.display(err or "Operation failed")
+        end
+      end
+      local summary = ("%s · %d of %d completed"):format(title, completed, #jobs)
+      local refresh_errors = refresh_after_write(jobs, method)
+      if first_failed or select_after then panel.list:select_id(first_failed or select_after) end
+      for _, err in ipairs(refresh_errors) do errors[#errors + 1] = "Refresh · " .. ui.display(err) end
+      report(summary, errors)
+    end
+    if transfer and (method == "copy" or method == "move" or method == "replace") then
+      transfer_ui.confirm(app, { title = title, source = transfer.source, destination = transfer.destination,
+        jobs = jobs, icons = opts.icons }, execute)
+      return
+    end
+    local count = #jobs .. (#jobs == 1 and " item" or " items")
+    local question = { title .. " " .. count .. "?" }
+    if method == "chmod" then question[1] = "Set mode " .. jobs[1].mode .. " on " .. count .. "?" end
+    if method == "symlink" then question[1] = "Create this symbolic link?" end
+    if method == "remove" then question[#question + 1] = "Directories and their contents will be permanently deleted." end
+    for _, job in ipairs(jobs) do
+      local line = ui.display(fs.format(job.from))
+      if method == "symlink" then
+        question[#question + 1] = "New link  " .. ui.display(fs.format(job.to))
+        line = "Target    " .. line
+      elseif job.to then
+        line = line .. "  →  " .. ui.display(fs.format(job.to))
+      end
+      question[#question + 1] = job.directory and "Directory · " .. line or line
+    end
+    app:confirm(question, execute)
+  end
+
+  local function marked_or_current()
+    local entries = panel.list:selected_items()
+    if #entries == 0 then entries = { panel.list:current() } end
+    if #entries == 0 then app.edit_notice = "Select or mark an item first" return nil end
+    return entries
+  end
+
+  local function batch(method, title, transfer)
+    local entries = marked_or_current()
+    if not entries then return end
+    if transfer and same(transfer.source.loc, transfer.destination.loc) then
+      app.edit_notice = "Source and destination are the same directory. Choose another pane or use Copy As."
+      return
+    end
+    local jobs = {}
+    for _, e in ipairs(entries) do
+      if method == "replace" and e.kind ~= "file" and e.kind ~= "link" then
+        app.edit_notice = "Choose regular files or symbolic links to replace"
+        return
+      end
+      jobs[#jobs + 1] = { from = at(panel.loc, e.path), directory = e.kind == "directory",
+        to = transfer and child(transfer.destination.loc, e.name) or nil }
+    end
+    confirm_jobs(title, method, jobs, nil, transfer)
+  end
+
+  local function permissions()
+    local entries = marked_or_current()
+    if not entries then return end
+    local details = { "Enter a three- or four-digit Unix mode, for example 0640.", "" }
+    for _, e in ipairs(entries) do
+      details[#details + 1] = e.mode .. "  " .. ui.display(fs.format(at(panel.loc, e.path)))
+    end
+    prompt("Permissions", "", "Octal mode", function(text)
+      if not text:match("^[0-7][0-7][0-7][0-7]?$") then return nil, "Enter three or four octal digits (0–7)" end
+      return text
+    end, function(mode)
+      local jobs = {}
+      for i, e in ipairs(entries) do
+        jobs[i] = { from = at(panel.loc, e.path), directory = e.kind == "directory", mode = mode }
+      end
+      confirm_jobs("Permissions", "chmod", jobs)
+    end, details)
+  end
+
+  local function create_symlink()
+    local entry = panel.list:current()
+    if not entry then app.edit_notice = "Select a target for the link" return end
+    local target = at(panel.loc, entry.path)
+    local base, name = panel.loc, entry.name .. ".link"
+    prompt("Create symlink", fs.format(child(base, name)), "New link path", function(text)
+      local link, err = fs.parse(text, base)
+      if not link then return nil, err end
+      if link.host ~= target.host then return nil, "Choose a link path on the target’s host" end
+      if link.path == "/" or same(link, target) then return nil, "Choose a new name for the link" end
+      return link
+    end, function(link)
+      confirm_jobs("Create symlink", "symlink", { { from = target, to = link } })
+    end, "The new link will point to " .. ui.display(fs.format(target)))
+  end
+
+  local function copy_as(transfer)
+    local entries = marked_or_current()
+    if not entries then return end
+    -- After a partial batch, a single failed mark can be outside the filter.
+    -- With multiple marks, the cursor picks which individual copy to rename.
+    local e = #entries == 1 and entries[1] or panel.list:current()
+    if not e then app.edit_notice = "Select the item to copy under a new name" return end
+    local src, base = at(panel.loc, e.path), transfer.destination.loc
+    prompt("Copy As", fs.format(child(base, e.name)), "New destination path", function(text)
+      local dest, err = fs.parse(text, base)
+      if not dest then return nil, err end
+      if dest.path == "/" or same(dest, src) then return nil, "Choose a new destination name" end
+      return dest
+    end, function(dest)
+      confirm_jobs("Copy", "copy", { { from = src, to = dest, directory = e.kind == "directory" } }, nil, transfer)
+    end, "Enter the full destination path or a name relative to the selected pane. Existing destinations are preserved.")
+  end
+
+  local function archive_prompt(transfer, extracting)
+    local entries = marked_or_current()
+    if not entries then return end
+    local first = entries[1]
+    if extracting and (#entries ~= 1 or first.is_dir or first.kind ~= "file" and first.kind ~= "link") then
+      app.edit_notice = "Select a single archive file to extract"
+      return
+    end
+    local sources = {}
+    for i, e in ipairs(entries) do sources[i] = at(panel.loc, e.path) end
+    local title, name
+    if extracting then
+      title = "Extract archive"
+      name = first.name:match("^(.+)%.tar%.[^.]+$") or first.name:match("^(.+)%.[^.]+$") or first.name .. ".unpacked"
+      if name == "." or name == ".." then name = first.name .. ".unpacked" end
+    else
+      title = "Create archive"
+      name = (#entries == 1 and first.name or panel.loc.path:match("[^/]+$") or "archive") .. ".tar.gz"
+    end
+    local base = transfer.destination.loc
+    local function validate(text)
+      local dest, err = fs.parse(text, base)
+      if not dest then return nil, err end
+      if dest.path == "/" then return nil, "Enter a new destination name" end
+      if not extracting and not dest.path:match("%.tar%.gz$") and not dest.path:match("%.tgz$") then
+        return nil, "Use a .tar.gz or .tgz archive name"
+      end
+      return dest
+    end
+    prompt(title, fs.format(child(base, name)), "New destination", validate, function(dest)
+      if extracting then
+        confirm_jobs(title, "extract", { { from = sources[1], to = dest } }, nil, transfer)
+        return
+      end
+      if not current_target(transfer.source, transfer.destination) then return end
+      local question = { "Create " .. ui.display(fs.format(dest)) .. "?", "", "Include:" }
+      for _, src in ipairs(sources) do question[#question + 1] = ui.display(fs.format(src)) end
+      app:confirm(question, function()
+        if not current_target(transfer.source, transfer.destination) then return end
+        local ok, err = ops.archive(sources, dest)
+        if ok then
+          for _, src in ipairs(sources) do panel.marks[src.path] = nil end
+        end
+        local errors = refresh_after_write({ { to = dest } }, "archive")
+        if not ok then table.insert(errors, 1, ui.display(err or "Could not create archive")) end
+        report(ok and "Created " .. fs.format(dest) or "Create archive failed", errors)
+      end)
+    end, extracting and "Enter a new directory for the extracted files." or "Enter a new .tar.gz or .tgz archive path.")
+  end
+
+  local function name_prompt(method, title, entry)
+    local function validate(name)
+      if name == "" or name == "." or name == ".." or name:find("/", 1, true) then
+        return nil, "Enter one file or directory name"
+      end
+      if entry and name == entry.name then return nil, "Enter a different name" end
+      return child(panel.loc, name)
+    end
+    prompt(title, entry and entry.name or "", "Name", validate, function(dest)
+      local job = entry and { from = at(panel.loc, entry.path), to = dest } or { from = dest }
+      confirm_jobs(title, method, { job }, dest.path)
+    end)
+  end
+
+  local keys = { [" "] = "mark", ["[2~"] = "mark", ["[57348u"] = "mark" }
+  local hints, shortcuts, menu_items = { ui.views_hint }, { title = "Files" }, {}
+  local compact_hints, menu_hints = { ui.views_hint }, {}
+  local compact_actions = { path = true, transfer_copy = true, move = true, actions = true, hidden = true }
+  local hidden_hint, alt_keys = nil, {}
+  for _, c in ipairs(commands) do
+    local key, label, action = c[1], c[2], c[3]
+    local fkey = key:match("^F%d+$")
+    if fkey then keys[key] = action end
+    local alt = key:match("^Alt%+(%u)$")
+    if alt then alt_keys[alt:lower()] = action end
+    local ctrl = key:match("^Ctrl%+(%u)$")
+    if ctrl then
+      keys[string.char(ctrl:byte() - 64)] = action
+      keys["[" .. ctrl:lower():byte() .. ";5u"] = action
+    end
+    if action ~= "actions" then
+      menu_items[#menu_items + 1] = {
+        label = label, detail = key, action = action, icon = opts.icons ~= false and c[5] or nil,
+      }
+    end
+    shortcuts[#shortcuts + 1] = { key, c[4] }
+    if fkey or action == "hidden" then
+      local hint = { key, label, action == "remove" and "danger" or "accent", action = action }
+      if action == "hidden" then hidden_hint = hint end
+      hints[#hints + 1] = hint
+      if compact_actions[action] then compact_hints[#compact_hints + 1] = hint end
+      if action == "actions" or action == "hidden" then menu_hints[#menu_hints + 1] = hint end
+    end
+  end
+  shortcuts[#shortcuts + 1] = { "↑ ↓ / PgUp PgDn", "Move the selection" }
+  shortcuts[#shortcuts + 1] = { "Tab / Shift+Tab", "Switch views" }
+  shortcuts[#shortcuts + 1] = { "→", "Enter a directory" }
+  shortcuts[#shortcuts + 1] = { "Marks", "Marked items stay in the batch when hidden or filtered" }
+  shortcuts[#shortcuts + 1] = { "Esc", "Dismiss or close Commander" }
+
+  local function handle(self, key, y)
+    if key == "accelerator" then key = alt_keys[y] or key end
+    local entry = panel.list:current()
+    if key == "switch_pane" or key == "tab" or key == "backtab" then
+      choose_pane("Focus Files pane", function(transfer)
+        local ok, err = panes.focus(transfer.destination.id)
+        if not ok then self.edit_notice = err or "Could not focus the selected Files pane" end
+      end, true)
+    elseif key == "new_pane" then open_files(panel.loc, true)
+    elseif key == "parent" or key == "left" or key == "backspace" then
+      if panel.loc.path ~= "/" then visit(parent(panel.loc), panel.loc.path) end
+    elseif key == "right" then
+      if entry and entry.is_dir then open_entry(entry) end
+    elseif key == "mark" then
+      if panel.list:toggle() then panel.list:handle("down") end
+    elseif key == "transfer_copy" or key == "replace" or key == "move" then
+      local method = key == "transfer_copy" and "copy" or key
+      local title = method:gsub("^%l", string.upper)
+      choose_pane(title .. " to Files pane", function(transfer) batch(method, title, transfer) end)
+    elseif key == "copy_as" then choose_pane("Copy As to Files pane", copy_as)
+    elseif key == "remove" then batch("remove", "Delete")
+    elseif key == "chmod" then permissions()
+    elseif key == "symlink" then create_symlink()
+    elseif key == "compare" then
+      choose_pane("Compare with Files pane", function(transfer)
+        compare(transfer.destination.id, transfer.destination.loc, true)
+      end)
+    elseif key == "hotlist" then show_hotlist()
+    elseif key == "archive" or key == "extract" then
+      choose_pane(key == "extract" and "Extract to Files pane" or "Create archive in Files pane",
+        function(transfer) archive_prompt(transfer, key == "extract") end)
+    elseif key == "mkdir" then name_prompt("mkdir", "Create directory")
+    elseif key == "touch" then name_prompt("touch", "Create file")
+    elseif key == "rename" then
+      if entry then name_prompt("move", "Rename", entry) else self.edit_notice = "Select an item to rename" end
+    elseif key == "path" then
+      prompt("Open directory", fs.format(panel.loc), "Path or SSH address", function(value)
+        local loc, err = fs.parse(value, panel.loc)
+        if not loc then return nil, err end
+        return visit(loc)
+      end, nil, {
+        "/path opens on this pane’s host. Use file:///path for the Rex server.",
+        "ssh://user@alias/path opens a remote directory. Add a port after the host, as in ssh://alias:2222/path.",
+        "Use brackets for IPv6, as in ssh://user@[::1]:2222/path.",
+        "ssh://alias opens the remote home. ssh://alias/ opens the remote root.",
+      })
+    elseif key == "history" then
+      picker("Directory history", panel.history, function(item) visit(item.loc) end)
+    elseif key == "sort" then
+      local index
+      for i, order in ipairs(sorts) do if panel.order == order then index = i end end
+      picker("Sort directories and files", sorts, function(order) panel.order = order populate(panel) end, index)
+    elseif key == "hidden" then
+      panel.hidden = not panel.hidden
+      populate(panel)
+    elseif key == "tree" then open_pane("tree", panel.loc)
+    elseif key == "edit" or key == "info" then
+      if not entry then self.edit_notice = "Select an item first"
+      elseif key == "edit" and entry.is_dir then self.edit_notice = "Select a file to edit"
+      else open_pane(key, at(panel.loc, entry.path), entry) end
+    elseif key == "actions" then
+      picker("Commander actions", menu_items, function(item) self:handle(item.action) end)
+    elseif key == "find" then self:handle("text", "/")
+    else return false end
+    return true
+  end
+
+  local summary, selection = ui.status{}, ui.status{}
+  app = ui.app{
+    body = ui.column{ panel.header, panel.list, summary, selection },
+    keys = keys, focus = panel.list, search = panel.list,
+    hints = hints, shortcuts = shortcuts, icons = opts.icons,
+    before_frame = function(self, w)
+      if w < 40 then self.hints = menu_hints
+      elseif w < 60 then self.hints = compact_hints
+      else self.hints = hints end
+      hidden_hint.checked = panel.hidden
+    end,
+    on_key = handle,
+    on_tick = poll_panes,
+    on_refresh = function() visit(panel.loc) end,
+    selection_value = function()
+      local e = panel.list:current()
+      if e then return fs.format(at(panel.loc, e.path)) end
+    end,
+    on_layout = function(self, w, h)
+      summary.hidden = h < 3 or self.source ~= nil
+      selection.hidden = true
+      if summary.hidden then return end
+      local shown = #panel.list.rows
+      local directory = panel.counts and (panel.counts .. " · " .. panel.size) or "Directory unavailable"
+      if shown < panel.count then directory = directory .. " · " .. shown .. " shown" end
+      local left = { { directory, "muted" } }
+      local entry = panel.list:current()
+      local right = {}
+      if next(panel.marks) then
+        local _, count, size, files = totals(panel.marks)
+        right = { { "✓ " .. count .. " marked", "warning" }, { files > 0 and " · " .. size .. " in files" or "", "muted" } }
+      elseif entry then
+        right = { { ui.display(entry.name), "title" },
+          { " · " .. (entry.kind == "file" and size_label(entry.size) or entry.kind), "muted" } }
+      end
+      local stack = #right > 0 and ui.measure(left) + 3 + ui.measure(right) > w
+      if stack and h >= 5 then
+        selection.hidden, selection.left = false, right
+        summary.left, summary.right = left, nil
+      elseif stack then
+        summary.left, summary.right = right, nil
+      else summary.left, summary.right = left, right end
+    end,
+  }
+  visit(panel.loc)
+  return app, panel, visit
+end
+
+return M

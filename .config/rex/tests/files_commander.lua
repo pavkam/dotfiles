@@ -1,0 +1,1267 @@
+-- Exercise the actual toolkit frame, bindings, click targets and dialogs with
+-- deterministic I/O. Run with lua .config/rex/tests/files_commander.lua.
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
+local ui = dofile(root .. "/lib/ui.lua")
+local commander = dofile(root .. "/plugins/files/commander.lua")
+local transfer_ui = dofile(root .. "/plugins/files/transfer_ui.lua")
+local checks = 0
+local function eq(a, b, context)
+  checks = checks + 1
+  assert(a == b, ("%s: expected %s, got %s"):format(context or "check", tostring(b), tostring(a)))
+end
+local function format(loc) return (loc.host and "ssh://" .. loc.host or "") .. loc.path end
+local function entry(path, kind, size)
+  return { path = path, name = path:match("[^/]+$"), kind = kind or "file", is_dir = kind == "directory",
+    size = size or 0, mtime = size or 0, mode = kind == "directory" and "drwx------" or "-rw-------" }
+end
+
+local function snapshot(record)
+  local result = {}
+  for key, value in pairs(record) do result[key] = value end
+  return result
+end
+
+local function block_id(n)
+  local suffix = n == 2 and "deadbeef" or "cafefeed"
+  return ("block:00000000-0000-7000-8000-%04x%s"):format(n, suffix)
+end
+local work_id, out_id, other_work_id = block_id(1), block_id(2), block_id(3)
+local server_id, mirror_id = block_id(4), block_id(5)
+
+local function fixture(opts)
+  opts = opts or {}
+  local ctx = { opened = {}, writes = {}, reads = {}, search = {}, chmod_failures = {} }
+  local src = "/src"
+  local dirs = {
+    ["/src"] = { entry("/src/b", "file", 7), entry("/src/a", "file", 3),
+      entry("/src/sub", "directory"), entry("/src/.hidden") },
+    ["/src/sub"] = { entry("/src/sub/deep") },
+    ["/out"] = {},
+    ["/"] = { entry("/src", "directory") },
+    ["ssh://user@box/src"] = { entry("/src/b", "file", 99) },
+  }
+  ctx.dirs = dirs
+  local fs = { format = format }
+  ctx.fs = fs
+  function fs.parse(value, base)
+    local host, path = value:match("^ssh://([^/]+)(/.*)$")
+    if host then return { host = host, path = path } end
+    local local_path = value:match("^file://(/.*)$")
+    if local_path then return { path = local_path } end
+    if value == "" then return nil, "Enter a path" end
+    return { host = base.host, path = value:sub(1, 1) == "/" and value or base.path .. "/" .. value }
+  end
+  function fs.list(loc)
+    local key = format(loc)
+    ctx.reads[#ctx.reads + 1] = key
+    local items = dirs[key == "/alias" and src or key]
+    if not items then return nil, "Directory unavailable" end
+    local listing = {}
+    for i, item in ipairs(items) do listing[i] = snapshot(item) end
+    return listing, nil, key == "/alias" and { path = src } or nil
+  end
+  function fs.search(loc, query, hidden)
+    ctx.search = { format(loc), query, hidden }
+    return { dirs["/src/sub"][1] }
+  end
+  local function lookup(loc)
+    local parent = loc.path:match("^(.*)/") or ""
+    local items = assert(dirs[format{ host = loc.host, path = parent ~= "" and parent or "/" }])
+    for i, item in ipairs(items) do if item.path == loc.path then return items, i end end
+    return items
+  end
+  local ops = {}
+  function ops.chmod(loc, mode)
+    local path = format(loc)
+    ctx.writes[#ctx.writes + 1] = { action = "chmod", from = path, mode = mode }
+    if ctx.chmod_failures[path] then return nil, ctx.chmod_failures[path] end
+    local items, index = lookup(loc)
+    items[index].mode = mode
+    return true
+  end
+  function ops.symlink(target, link)
+    assert(target.host == link.host)
+    ctx.writes[#ctx.writes + 1] = { action = "symlink", from = format(target), to = format(link) }
+    local items, index = lookup(link)
+    if index then return nil, "Destination exists" end
+    items[#items + 1] = entry(link.path, "link")
+    return true
+  end
+  function ops.archive(sources, dest)
+    local paths = {}
+    for i, loc in ipairs(sources) do paths[i] = format(loc) end
+    ctx.writes[#ctx.writes + 1] = { action = "archive", paths = paths, to = format(dest) }
+    local items, existing = lookup(dest)
+    if existing then return nil, "Destination exists" end
+    items[#items + 1] = entry(dest.path)
+    return true
+  end
+  function ops.extract(src_loc, dest)
+    ctx.writes[#ctx.writes + 1] = { action = "extract", from = format(src_loc), to = format(dest) }
+    local items, existing = lookup(dest)
+    if existing then return nil, "Destination exists" end
+    items[#items + 1] = entry(dest.path, "directory")
+    return true
+  end
+  for _, name in ipairs({ "copy", "replace", "move", "remove", "mkdir", "touch" }) do
+    ops[name] = function(from, to)
+      local call = { action = name, from = format(from), to = to and format(to) }
+      ctx.writes[#ctx.writes + 1] = call
+      local source, index = lookup(from)
+      if name == "touch" or name == "mkdir" then
+        if index then return nil, "Destination exists" end
+        source[#source + 1] = entry(from.path, name == "mkdir" and "directory" or "file")
+        return true
+      end
+      assert(index, "Missing source")
+      if to then
+        local target, existing = lookup(to)
+        if name == "replace" and not existing then return nil, "Destination missing" end
+        if existing and name ~= "replace" then return nil, "Destination exists" end
+        target[existing or #target + 1] = entry(to.path, source[index].kind, source[index].size)
+      end
+      if name == "move" or name == "remove" then table.remove(source, index) end
+      return true
+    end
+  end
+  ctx.apps, ctx.targets, ctx.inbox, ctx.order = {}, {}, {}, {}
+  ctx.focused, ctx.new_panes = work_id, {}
+  local function get(id)
+    local target = ctx.targets[id]
+    if not target or not target.loc then return nil, "Files pane unavailable" end
+    local copy = snapshot(target)
+    copy.loc = snapshot(target.loc)
+    return copy
+  end
+  local function instance(label, start, window)
+    local id = block_id(#ctx.order + 1)
+    ctx.order[#ctx.order + 1] = id
+    ctx.inbox[id] = {}
+    ctx.targets[id] = { id = id, label = label, session_id = "session:test", window_id = window }
+    local panes = {
+      id = id, get = get,
+      list = function()
+        local targets = {}
+        for _, candidate in ipairs(ctx.order) do
+          if candidate ~= id and ctx.targets[candidate] then targets[#targets + 1] = get(candidate) end
+        end
+        return targets
+      end,
+      publish = function(loc)
+        ctx.targets[id].loc = snapshot(loc)
+        return true
+      end,
+      focus = function(target)
+        if not ctx.targets[target] then return nil, "Files pane unavailable" end
+        ctx.focused = target
+        return true
+      end,
+      open = function(loc, focus)
+        local new_id = instance("Files", snapshot(loc), window)
+        ctx.new_panes[#ctx.new_panes + 1] = { id = new_id, loc = snapshot(loc), focus = focus }
+        if focus then ctx.focused = new_id end
+        return new_id
+      end,
+      notify = function(target, kind, from, to)
+        if not ctx.targets[target] then return nil, "Files pane unavailable" end
+        local queue = ctx.inbox[target]
+        queue[#queue + 1] = { source_id = id, kind = kind, from = snapshot(from), to = snapshot(to) }
+        return true
+      end,
+      poll = function() return table.remove(ctx.inbox[id], 1) end,
+    }
+    local icons = opts.icons == true
+    local app = commander.new(ui, fs, ops, {
+      start = start, panes = panes, transfer_ui = transfer_ui.new(ui, fs, icons), icons = icons, places = opts.places,
+      open = function(action, loc, item)
+        ctx.opened[#ctx.opened + 1] = { action, format(loc), item }
+        return true
+      end,
+    })
+    app.host = { exec = function(_, request)
+      ctx.clipboard = request.stdin
+      return { ok = true }
+    end }
+    ctx.apps[id] = app
+    return id
+  end
+  function ctx.close(id)
+    ctx.apps[id], ctx.targets[id], ctx.inbox[id] = nil, nil, nil
+  end
+  local starts = {
+    { "Workspace", { path = src } }, { "Exports", { path = "/out" } }, { "Workspace", { path = src } },
+    { "Files", { host = "user@box", path = src } }, { "Files", { host = "user@box", path = src } },
+  }
+  for i = 1, opts.count or #starts do
+    instance(starts[i][1], starts[i][2], i < 4 and "window:work" or "window:remote")
+  end
+  return ctx
+end
+
+local function frame(app, width, height)
+  local rows = app:frame(width or 100, height or 23)
+  for i = 1, height or 23 do
+    rows[i] = (rows[i] or ""):gsub("\27%[[%d;]*m", "")
+    assert(ui.width(rows[i]) <= (width or 100), "Row extends outside the pane: " .. rows[i])
+    assert(not rows[i]:find("\27", 1, true), "Unexpected escape sequence")
+  end
+  return table.concat(rows, "\n")
+end
+local function page(app) return app.pages[#app.pages] or app end
+local function press(app, raw)
+  local action = assert(page(app):binding(raw), "No binding for " .. raw)
+  app:handle(action)
+end
+local function enter(app) frame(app) press(app, "\r") end
+local function choose(app, query)
+  assert(page(app) ~= app, "Destination picker must open before selecting " .. query)
+  frame(app)
+  app:handle("insert", query)
+  eq(#page(app).focus.rows, 1, "Unique picker match for " .. query)
+  enter(app)
+end
+local function path(app, value)
+  press(app, "F2")
+  frame(app)
+  app:handle("insert", value)
+  enter(app)
+end
+local function accept(app)
+  frame(app)
+  press(app, "\t")
+  enter(app)
+end
+local function check_paths(app, index, from, to)
+  frame(app)
+  app:handle("first")
+  for _ = 2, index do press(app, "[B") end
+  enter(app)
+  local detail = frame(app)
+  local addresses, role = {}
+  for line in detail:gmatch("[^\n]+") do
+    local trimmed = line:match("^%s*(.-)%s*$")
+    local label, host = trimmed:match("^(%a+)%s+(%S+)$")
+    if label == "Source" or label == "Destination" then
+      role, addresses[label] = label, host == "Local" and "" or "ssh://" .. host
+    elseif role then
+      addresses[role], role = addresses[role] .. trimmed, nil
+    end
+  end
+  eq(addresses.Source, from, "Exact source displayed for job " .. index)
+  eq(addresses.Destination, to, "Exact destination displayed for job " .. index)
+  eq(page(app):selected_value(), to, "Path detail copies the full destination")
+  app:handle("quit")
+end
+local function select_item(app, name)
+  assert(app.focus, "No list focus")
+  for i, row in ipairs(app.focus.rows) do
+    if row.item.name == name then app.focus:select(i) return end
+  end
+  error("Missing visible item " .. name)
+end
+local function click_action(app, action, width, height)
+  frame(app, width, height)
+  for _, hit in ipairs(app.footer_hits) do
+    if hit.action == action then
+      app:handle("click", app.footer_offset + hit.row, hit.first)
+      return
+    end
+  end
+  error("No footer button for " .. action)
+end
+
+local function deliver(t, id, kind, from, to)
+  local queue = t.inbox[id]
+  local event = assert(queue[1], "Missing " .. kind .. " for the " .. id)
+  eq(event.kind, kind)
+  eq(format(event.from), from)
+  eq(format(event.to), to)
+  local before = #queue
+  t.now = (t.now or os.time()) + 1
+  local redraw = t.apps[id]:on_tick(t.now)
+  eq(#queue, before - 1, "Receiver polled its own endpoint")
+  return redraw
+end
+
+-- Directory Tab chooses which Rex pane receives the next keystroke. Path fields
+-- and confirmation buttons retain their ordinary, local Tab behavior.
+do
+  local t = fixture()
+  local app, peer = t.apps[work_id], t.apps[server_id]
+  for _, id in ipairs(t.order) do
+    assert(frame(t.apps[id]):match("^[^\n]*" .. id:sub(-8)), "Identify each Files pane in its header")
+  end
+  eq(table.concat(t.reads, " "), "/src /out /src ssh://user@box/src ssh://user@box/src", "Five independent startups")
+  eq(format(t.targets[work_id].loc), "/src")
+  eq(format(t.targets[server_id].loc), "ssh://user@box/src")
+  eq(app.focus:current().name, "sub")
+  eq(app.focus:counter(), "1/3")
+  press(t.apps[t.focused], "\t")
+  choose(app, server_id)
+  eq(t.focused, server_id, "Tab requests native keyboard focus for the selected ID")
+  press(t.apps[t.focused], " ")
+  eq(peer.focus:selected_items()[1].name, "b")
+  eq(#app.focus:selected_items(), 0, "Marks stay in the addressed pane")
+  press(t.apps[t.focused], "[Z")
+  choose(peer, work_id)
+  eq(t.focused, work_id, "Shift+Tab can focus any pane")
+  press(app, "F2")
+  frame(app)
+  local field = page(app).focus
+  press(app, "\t")
+  assert(page(app).focus ~= field, "Tab moves from the path field to its button")
+  press(app, "[Z")
+  eq(page(app).focus, field, "Shift+Tab returns to the field")
+  eq(t.focused, work_id, "Field navigation retains native focus")
+  app:handle("quit")
+  frame(app)
+  press(app, "[C")
+  eq(app.focus:current().name, "deep")
+  eq(format(t.targets[work_id].loc), "/src/sub", "Entering a directory publishes it")
+  eq(peer.focus:selected_items()[1].name, "b", "Navigating one pane preserves peer marks")
+  press(app, "[D")
+  eq(format(t.targets[work_id].loc), "/src", "Parent navigation publishes it")
+  eq(app.focus:current().name, "sub", "Up restores departed directory selection")
+  local list
+  for _, box in ipairs(app.boxes) do
+    if box.node == app.focus then list = box end
+  end
+  assert(list, "Listing must receive mouse events")
+  app:handle("click", list.y + 1, list.x + 8)
+  eq(app.focus:current().name, "a")
+  app:handle("click", list.y + 1, list.x + 8)
+  eq(t.opened[1][1], "preview", "Double-click runs Enter")
+  eq(t.opened[1][2], "/src/a")
+  app:handle("click", list.y + 1, list.x + 2)
+  eq(#app.focus:selected_items(), 1, "Click two-cell mark gutter")
+  local marked_frame = frame(app)
+  assert(marked_frame:find("✓ ", 1, true) and marked_frame:find("1 marked · 3 B in files", 1, true))
+  assert(marked_frame:find("1 folder · 3 files · 10 B · 3 shown", 1, true))
+  assert(not marked_frame:match("\n[^\n]*%[✓%][^\n]* a "))
+  app:handle("click", list.y + 1, list.x + 4)
+  eq(#app.focus:selected_items(), 1, "Click on the file icon leaves the mark intact")
+  press(app, "\3")
+  eq(t.clipboard, "/src/a")
+  press(app, "F4")
+  eq(t.opened[2][1], "edit")
+  press(app, "\7")
+  eq(t.opened[3][1], "info")
+  click_action(app, "tree")
+  eq(t.opened[4][2], "/src", "Tree opens the panel directory")
+  path(app, "ssh://user@box/src")
+  eq(app.focus:current().name, "b")
+  eq(#app.focus:selected_items(), 0, "Same path on another host clears marks")
+  press(app, "F9")
+  eq(t.opened[5][1], "tree")
+  eq(t.opened[5][2], "ssh://user@box/src", "Tree passes through the active SSH authority")
+  press(app, "\3")
+  eq(t.clipboard, "ssh://user@box/src/b")
+  press(app, "F3")
+  eq(t.reads[#t.reads], "ssh://user@box/src")
+  press(app, "\25")
+  frame(app)
+  press(app, "[B")
+  enter(app)
+  eq(app.focus:counter(), "1/3", "History returns to local location")
+  path(app, "/missing")
+  assert(page(app).edit_notice:find("unavailable"))
+  eq(format(t.targets[work_id].loc), "/src", "Failed navigation keeps the published location")
+  app:handle("quit")
+  eq(app.focus:current().name, "sub", "Unreachable path keeps listing")
+  path(app, "/alias")
+  eq(format(t.targets[work_id].loc), "/src", "Publish the resolved location")
+  click_action(app, "tree")
+  eq(t.opened[6][2], "/src", "Location returned by list")
+end
+
+-- A partial copy clears successes, keeps failures marked and names each failure.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app)
+  press(app, "[B")
+  press(app, " ")
+  press(app, "[2~")
+  eq(#app.focus:selected_items(), 2)
+  click_action(app, "transfer_copy")
+  choose(app, server_id)
+  check_paths(app, 1, "/src/a", "ssh://user@box/src/a")
+  eq(#t.writes, 0)
+  app:handle("quit")
+  eq(#t.writes, 0, "Escape cancels copy after reviewing paths")
+  press(app, "F5")
+  choose(app, server_id)
+  accept(app)
+  eq(#t.writes, 2)
+  eq(t.writes[1].to, "ssh://user@box/src/a")
+  eq(#t.apps[server_id].focus.rows, 1, "Destination pane waits for its refresh event")
+  eq(#t.inbox[mirror_id], 1, "Every view of the destination directory receives a refresh")
+  eq(#t.inbox[other_work_id], 0, "Copy leaves other views of the source directory alone")
+  eq(#t.inbox[out_id], 0, "No refresh to an unrelated pane")
+  assert(deliver(t, server_id, "refresh", "/src", "ssh://user@box/src"), "Redraw after receiving a refresh")
+  eq(#t.apps[server_id].focus.rows, 2, "Partial copy refreshes the destination")
+  eq(t.apps[server_id].focus.rows[1].item.name, "a")
+  local report = frame(app)
+  assert(report:find("1 of 2 completed") and report:find("/src/b · Destination exists", 1, true))
+  eq(t.dirs["ssh://user@box/src"][1].size, 99)
+  app:handle("quit")
+  eq(#app.focus:selected_items(), 1)
+  eq(app.focus:selected_items()[1].name, "b")
+  press(app, "F8")
+  app:handle("quit")
+  eq(#t.writes, 2, "Esc cancels deletion")
+  press(app, "F8")
+  accept(app)
+  eq(t.writes[3].from, "/src/b")
+  eq(#app.focus:selected_items(), 0)
+  press(app, "F6")
+  choose(app, server_id)
+  assert(frame(app):find("Move 1 item"))
+  accept(app)
+  eq(t.writes[4].action, "move")
+  eq(t.writes[4].to, "ssh://user@box/src/a")
+  assert(frame(app):find("0 of 1 completed"))
+end
+
+-- A destination can move or close after the picker opens and again after the
+-- confirmation opens. A second pane showing the same directory is never a substitute.
+for _, change in ipairs({ "navigate", "close" }) do
+  for _, stage in ipairs({ "picker", "confirmation" }) do
+    local t = fixture()
+    local app = t.apps[other_work_id]
+    select_item(app, "a")
+    press(app, " ")
+    press(app, "F6")
+    if stage == "confirmation" then choose(app, mirror_id) end
+    if change == "close" then t.close(mirror_id) else path(t.apps[mirror_id], "file:///out") end
+    if stage == "picker" then choose(app, mirror_id) else accept(app) end
+    eq(#t.writes, 0, "Do not write after destination " .. change .. " during " .. stage)
+    eq(page(app), app)
+    assert(app.edit_notice and app.edit_notice:lower():find("pane"), "Explain the stale destination")
+    eq(app.focus:selected_items()[1].name, "a")
+    eq(#t.inbox[server_id], 0, "Same-label, same-directory pane did not receive this transfer")
+  end
+end
+
+-- Pick any recipient by full ID. A successful move refreshes every pane at
+-- either touched location. A queued refresh follows its receiver's navigation.
+do
+  local t = fixture()
+  local sender, dest = t.apps[other_work_id], t.apps[mirror_id]
+  press(t.apps[t.focused], "\t")
+  choose(t.apps[t.focused], other_work_id)
+  eq(t.apps[t.focused], sender)
+  select_item(sender, "a")
+  press(sender, "F6")
+  choose(sender, mirror_id)
+  accept(sender)
+  eq(t.writes[1].action, "move")
+  eq(t.writes[1].from, "/src/a")
+  eq(t.writes[1].to, "ssh://user@box/src/a")
+  eq(#sender.focus.rows, 2)
+  eq(#t.inbox[out_id], 0, "Unrelated directory received no refresh")
+  eq(#t.inbox[other_work_id], 0, "Origin refreshed locally")
+  for _, id in ipairs({ work_id, server_id, mirror_id }) do
+    eq(#t.inbox[id], 1, "One refresh per affected pane")
+    eq(t.inbox[id][1].source_id, other_work_id)
+  end
+  path(dest, "file:///src/sub")
+  t.dirs["/src/sub"][2] = entry("/src/sub/just-arrived")
+  deliver(t, mirror_id, "refresh", "/src", "ssh://user@box/src")
+  eq(t.reads[#t.reads], "/src/sub")
+  eq(dest.focus.rows[2].item.name, "just-arrived")
+end
+
+-- A compare is sent to the chosen duplicate, even if its twin shares the
+-- exact label and location. A closed sender invalidates the pending event.
+do
+  local t = fixture()
+  local sender, dest = t.apps[other_work_id], t.apps[mirror_id]
+  press(sender, "F11")
+  choose(sender, mirror_id)
+  eq(#t.inbox[server_id], 0)
+  eq(t.inbox[mirror_id][1].source_id, other_work_id)
+  press(dest, " ")
+  t.close(other_work_id)
+  local reads = #t.reads
+  eq(deliver(t, mirror_id, "compare", "/src", "ssh://user@box/src"), false)
+  eq(#t.reads, reads, "Closed sender cannot be replaced by the pane still at /src")
+  eq(dest.focus:selected_items()[1].name, "b")
+end
+
+-- Editing prompts, single-item commands, sort, filtering and recursive results.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app)
+  app:handle("accelerator", "h")
+  assert(frame(app):find(".hidden", 1, true))
+  app:handle("text", "a")
+  eq(app.focus:current().name, "a")
+  press(app, "\t")
+  choose(app, server_id)
+  eq(t.apps[t.focused].focus.query, "", "Other pane has an independent filter")
+  press(t.apps[t.focused], "\t")
+  choose(t.apps[t.focused], work_id)
+  eq(app.focus.query, "a")
+  app:handle("quit")
+  eq(app.focus.query, "")
+  app:handle("text", "/")
+  app:handle("insert", "deep")
+  app:poll_source(math.huge)
+  assert(frame(app):find("sub/deep", 1, true))
+  eq(t.search[1], "/src")
+  eq(t.search[2], "deep")
+  eq(t.search[3], true)
+  press(app, "\r")
+  eq(t.opened[1][2], "/src/sub/deep")
+  app:handle("quit")
+  press(app, "\19")
+  frame(app)
+  press(app, "[B")
+  press(app, "[B")
+  enter(app)
+  eq(app.focus.rows[2].item.name, "b", "Size descending after directories")
+  select_item(app, "a")
+  press(app, "\5")
+  frame(app)
+  app:handle("insert", "../other")
+  enter(app)
+  assert(page(app).edit_notice:find("one file"))
+  page(app).focus:handle("select_all")
+  app:handle("insert", "quoted name'")
+  enter(app)
+  eq(#t.writes, 0)
+  accept(app)
+  eq(t.writes[1].to, "/src/quoted name'")
+  for _, item in ipairs({ { "\14", "touch", "fresh" }, { "F7", "mkdir", "folder" } }) do
+    press(app, item[1])
+    frame(app)
+    app:handle("insert", item[3])
+    enter(app)
+    accept(app)
+    eq(t.writes[#t.writes].action, item[2])
+    eq(t.writes[#t.writes].from, "/src/" .. item[3])
+  end
+  press(app, "F1")
+  frame(app, 36, 8)
+  app:handle("insert", "tree")
+  assert(frame(app):find("F9"))
+  press(app, "F1")
+  press(app, "F10")
+  frame(app)
+  app:handle("insert", "History")
+  enter(app)
+  assert(frame(app):find("Directory history"))
+end
+
+-- Quick compare fetches fresh metadata on both hosts. Failed reads keep the
+-- previous marks. A filter on one side never makes a hidden match look absent.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  local remote = t.dirs["ssh://user@box/src"]
+  remote[#remote + 1] = entry("/src/sub", "file") -- kind differs
+  remote[#remote + 1] = entry("/src/a", "file", 3)
+  remote[#remote + 1] = entry("/src/only-remote", "file")
+  frame(app)
+  press(app, "F11")
+  choose(app, server_id)
+  eq(#app.focus:selected_items(), 2, "Kind and size differences")
+  eq(app.focus:selected_items()[1].name, "sub")
+  eq(app.focus:selected_items()[2].name, "b")
+  assert(app.edit_notice:find("Differences marked · 2", 1, true))
+  eq(#t.apps[server_id].focus:selected_items(), 0, "Peer marks change on its own tick")
+  assert(deliver(t, server_id, "compare", "/src", "ssh://user@box/src"), "Redraw the receiver's compare marks")
+  eq(#t.apps[server_id].focus:selected_items(), 3, "Receiver includes the remote-only file")
+  assert(t.apps[server_id].edit_notice:find("Differences marked · 3", 1, true))
+  t.apps[server_id]:handle("text", "only-remote")
+  remote[3].mtime = 42
+  press(app, "F11")
+  choose(app, server_id)
+  eq(#app.focus:selected_items(), 3, "Timestamp-only difference")
+  deliver(t, server_id, "compare", "/src", "ssh://user@box/src")
+  eq(#t.apps[server_id].focus:selected_items(), 1, "Receiver marks only its own visible rows")
+  eq(t.apps[server_id].focus:selected_items()[1].name, "only-remote")
+  remote[3].mtime = 3
+  press(app, "F11")
+  choose(app, server_id)
+  eq(#app.focus:selected_items(), 2, "A receiver's filter never hides a matching file from the sender")
+  deliver(t, server_id, "compare", "/src", "ssh://user@box/src")
+  t.dirs["ssh://user@box/src"] = nil
+  press(app, "F11")
+  choose(app, server_id)
+  assert(app.edit_notice:find("unavailable"))
+  eq(#app.focus:selected_items(), 2, "Failed peer read preserves sender marks")
+  eq(#t.apps[server_id].focus:selected_items(), 1)
+  eq(#t.inbox[server_id], 0, "A failed comparison does not notify the peer")
+  eq(#t.inbox[work_id], 0, "Receiver never echoes compare events")
+
+  t.dirs["ssh://user@box/src"] = remote
+  press(app, "F11")
+  choose(app, server_id)
+  t.dirs["ssh://user@box/src/sub"] = { entry("/src/sub/another"), entry("/src/sub/deep") }
+  path(t.apps[server_id], "/src/sub")
+  select_item(t.apps[server_id], "deep")
+  press(t.apps[server_id], " ")
+  local reads = #t.reads
+  eq(deliver(t, server_id, "compare", "/src", "ssh://user@box/src"), false, "Ignore the old destination")
+  eq(#t.reads, reads, "A stale destination needs no directory reads")
+  eq(#t.apps[server_id].focus:selected_items(), 1, "Stale comparison must leave the new directory's marks intact")
+  eq(t.apps[server_id].focus:selected_items()[1].name, "deep")
+end
+
+-- An event's destination includes the host, even when the two paths match.
+do
+  local t = fixture()
+  local origin, receiver = t.apps[work_id], t.apps[server_id]
+  press(origin, "F11")
+  choose(origin, server_id)
+  path(receiver, "file:///src")
+  select_item(receiver, "a")
+  press(receiver, " ")
+  deliver(t, server_id, "compare", "/src", "ssh://user@box/src")
+  eq(receiver.focus:selected_items()[1].name, "a", "A new host invalidates the queued compare")
+end
+
+-- A delayed compare is valid only for the original pair of locations. Moving
+-- the sender to another path or host discards it before either directory read.
+for _, destination in ipairs({ "/src/sub", "ssh://user@box/src" }) do
+  local t = fixture()
+  t.dirs["/src/sub"] = { entry("/src/sub/b", "file", 99) }
+  press(t.apps[server_id], " ")
+  press(t.apps[work_id], "F11")
+  choose(t.apps[work_id], server_id)
+  path(t.apps[work_id], destination)
+  local reads = #t.reads
+  eq(deliver(t, server_id, "compare", "/src", "ssh://user@box/src"), false, "Ignore the old sender")
+  eq(#t.reads, reads, "A stale sender needs no directory reads")
+  eq(#t.apps[server_id].focus:selected_items(), 1)
+  eq(t.apps[server_id].focus:selected_items()[1].name, "b", "Keep the receiver's original mark")
+  eq(#t.inbox[work_id], 0, "A discarded event sends no reply")
+end
+
+-- The hotlist belongs to one view, and remembers the location's host.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app)
+  press(app, "\4")
+  press(app, "F2")
+  press(app, "F2")
+  eq(#page(app).focus.items, 1, "Deduplicate current bookmark")
+  app:handle("quit")
+  path(app, "ssh://user@box/src")
+  press(app, "\4")
+  press(app, "F2")
+  eq(#page(app).focus.items, 2, "Both hosts can bookmark /src")
+  app:handle("quit")
+  path(app, "file:///src")
+  press(app, "\4")
+  frame(app)
+  press(app, "[B")
+  enter(app)
+  eq(app:selected_value(), "ssh://user@box/src/b")
+  press(app, "\4")
+  press(app, "F8")
+  eq(#page(app).focus.items, 1)
+  eq(#t.writes, 0, "Removing a bookmark leaves the directory alone")
+  local fresh = t.apps[server_id]
+  frame(fresh)
+  press(fresh, "\4")
+  eq(#page(fresh).focus.items, 0, "Independent view")
+end
+
+-- Persistent bookmarks are shared on the next open. A failed read keeps the
+-- cached records; a failed write keeps the active filter and selected row.
+do
+  local remote = { label = "Remote source", loc = { host = "user@box", path = "/src" } }
+  local cached, reads, writes = { remote }, 0, {}
+  local read_error, write_error
+  local places = {
+    read = function()
+      reads = reads + 1
+      if read_error then return nil, read_error end
+      return cached
+    end,
+    set = function(loc, saved)
+      writes[#writes + 1] = { path = format(loc), saved = saved }
+      if write_error then return nil, write_error end
+      for i, item in ipairs(cached) do
+        if format(item.loc) == format(loc) then
+          if not saved then table.remove(cached, i) end
+          return true
+        end
+      end
+      if saved then cached[#cached + 1] = { label = format(loc), loc = loc } end
+      return true
+    end,
+  }
+  local t = fixture{ places = places }
+  local app = t.apps[work_id]
+  frame(app)
+  eq(reads, 0, "Storage is lazy")
+  press(app, "\4")
+  eq(reads, 1)
+  eq(page(app).focus:current().label, "Remote source")
+  app:handle("insert", "Remote")
+  write_error = "Bookmark storage unavailable"
+  press(app, "F2")
+  eq(page(app).focus.query, "Remote")
+  eq(#page(app).focus.items, 1)
+  assert(frame(app):find(write_error, 1, true))
+  press(app, "F8")
+  eq(#page(app).focus.items, 1)
+  eq(page(app).focus:current().label, "Remote source")
+  eq(writes[2].path, "ssh://user@box/src")
+  eq(writes[2].saved, false)
+  assert(frame(app):find(write_error, 1, true))
+  write_error = nil
+  press(app, "F2")
+  eq(#page(app).focus.items, 2)
+  eq(page(app).focus:current().label, "/src")
+  eq(writes[3].saved, true)
+  eq(writes[3].path, "/src")
+  app:handle("quit")
+
+  local peer = t.apps[server_id]
+  frame(peer)
+  press(peer, "\4")
+  eq(#page(peer).focus.items, 2, "Second view reads the saved bookmark")
+  press(peer, "F8")
+  eq(#page(peer).focus.items, 1)
+  read_error = "Bookmarks could not be read"
+  press(app, "\4")
+  eq(#page(app).focus.items, 2, "Read failure preserves both cached entries")
+  assert(frame(app):find(read_error, 1, true))
+  app:handle("quit")
+  read_error = nil
+  press(app, "\4")
+  eq(#page(app).focus.items, 1, "Reopening sees peer removal")
+  eq(page(app).focus:current().label, "/src")
+  eq(reads, 4, "Exactly one read per hotlist opening")
+end
+
+-- Archive destinations can be edited across hosts. The backend sees raw typed
+-- locations after confirmation, and an archive collision preserves its marks.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app)
+  select_item(app, "a")
+  press(app, " ")
+  press(app, " ")
+  app:handle("accelerator", "x")
+  choose(app, server_id)
+  assert(app.edit_notice:find("single archive"))
+  app:handle("accelerator", "a")
+  choose(app, server_id)
+  eq(page(app).focus.value, "ssh://user@box/src/src.tar.gz")
+  enter(app)
+  assert(frame(app):find("/src/a", 1, true))
+  enter(app)
+  eq(#t.writes, 0, "Cancel is the default")
+  app:handle("accelerator", "a")
+  choose(app, server_id)
+  enter(app)
+  accept(app)
+  eq(t.writes[1].action, "archive")
+  eq(table.concat(t.writes[1].paths, " "), "/src/a /src/b")
+  eq(t.writes[1].to, "ssh://user@box/src/src.tar.gz")
+  deliver(t, server_id, "refresh", "/src", "ssh://user@box/src")
+  eq(#app.focus:selected_items(), 0)
+  select_item(app, "a")
+  press(app, " ")
+  app:handle("archive")
+  choose(app, server_id)
+  eq(page(app).focus.value, "ssh://user@box/src/a.tar.gz")
+  app:handle("insert", "src.tar.gz")
+  enter(app)
+  accept(app)
+  assert(frame(app):find("Destination exists", 1, true))
+  app:handle("quit")
+  eq(#app.focus:selected_items(), 1, "Failed archive retains mark")
+  local peer = t.apps[server_id]
+  select_item(peer, "src.tar.gz")
+  peer:handle("accelerator", "x")
+  choose(peer, work_id)
+  eq(page(peer).focus.value, "/src/src")
+  peer:handle("insert", "ssh://user@box/src/unpacked here")
+  enter(peer)
+  assert(frame(peer):find("ssh://user@box/src/unpacked here", 1, true))
+  accept(peer)
+  eq(t.writes[3].from, "ssh://user@box/src/src.tar.gz")
+  eq(t.writes[3].to, "ssh://user@box/src/unpacked here")
+  eq(t.writes[3].action, "extract")
+end
+
+-- Hidden and filtered marks survive refresh. The count, confirmation rows and
+-- actual copy jobs agree. Copy As retries the one remaining conflicting name.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app)
+  app:handle("accelerator", "h")
+  select_item(app, ".hidden")
+  press(app, " ")
+  select_item(app, "sub")
+  press(app, " ")
+  select_item(app, "b")
+  press(app, " ")
+  app:handle("accelerator", "h")
+  app:handle("insert", "nothing matches")
+  press(app, "F3")
+  assert(frame(app, 35, 16):find("3 marked · 7 B in files", 1, true))
+  eq(#app.focus:selected_items(), 3)
+  press(app, "F5")
+  choose(app, server_id)
+  local question = frame(app)
+  assert(question:find("Copy 3 items", 1, true) and question:find("sub/", 1, true), question)
+  for i, name in ipairs({ "sub", ".hidden", "b" }) do
+    check_paths(app, i, "/src/" .. name, "ssh://user@box/src/" .. name)
+  end
+  frame(app)
+  app:handle("accelerator", "o")
+  eq(#t.writes, 3)
+  eq(t.writes[1].to, "ssh://user@box/src/sub")
+  eq(t.writes[2].to, "ssh://user@box/src/.hidden")
+  eq(t.writes[3].to, "ssh://user@box/src/b")
+  app:handle("quit")
+  assert(frame(app):find("1 marked · 7 B in files", 1, true))
+  app:handle("accelerator", "c")
+  choose(app, server_id)
+  eq(page(app).focus.value, "ssh://user@box/src/b")
+  app:handle("insert", "b copy")
+  enter(app)
+  assert(frame(app):find("b → b copy", 1, true))
+  check_paths(app, 1, "/src/b", "ssh://user@box/src/b copy")
+  frame(app)
+  app:handle("accelerator", "o")
+  eq(#t.writes, 4)
+  eq(t.writes[4].from, "/src/b")
+  eq(t.writes[4].to, "ssh://user@box/src/b copy")
+  eq(t.dirs["ssh://user@box/src"][1].size, 99, "Original destination remains intact")
+  assert(not frame(app):find(" marked", 1, true))
+end
+
+-- A permission batch takes one octal string, names every target before
+-- writing, and retains the failed mark. The same form handles a single retry.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app)
+  select_item(app, "a")
+  press(app, " ")
+  press(app, " ")
+  press(app, "F10")
+  frame(app)
+  app:handle("insert", "Permissions")
+  enter(app)
+  assert(frame(app):find("-rw-------  /src/a", 1, true))
+  app:handle("insert", "0788")
+  enter(app)
+  assert(frame(app):find("octal digits", 1, true))
+  eq(#t.writes, 0)
+  page(app).focus:handle("select_all")
+  app:handle("insert", "0640")
+  enter(app)
+  local question = frame(app)
+  assert(question:find("Set mode 0640 on 2 items?", 1, true))
+  assert(question:find("/src/a", 1, true) and question:find("/src/b", 1, true))
+  enter(app)
+  eq(#t.writes, 0, "Cancel leaves modes untouched")
+  t.chmod_failures["/src/b"] = "Permission denied"
+  app:handle("accelerator", "p")
+  app:handle("insert", "0640")
+  enter(app)
+  accept(app)
+  eq(#t.writes, 2, "One mode for both marked items")
+  eq(t.writes[1].from, "/src/a")
+  eq(t.writes[1].mode, "0640", "Preserve octal string")
+  assert(frame(app):find("/src/b · Permission denied", 1, true))
+  app:handle("quit")
+  eq(app.focus:selected_items()[1].name, "b")
+  t.chmod_failures["/src/b"] = nil
+  app:handle("accelerator", "p")
+  app:handle("insert", "600")
+  enter(app)
+  accept(app)
+  eq(t.writes[3].from, "/src/b")
+  eq(t.writes[3].mode, "600")
+  eq(#app.focus:selected_items(), 0)
+end
+
+-- Symlink uses the current row even with marks. Its default is on the
+-- target's host, and the confirmation distinguishes new link and target.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app)
+  select_item(app, "b")
+  press(app, " ")
+  select_item(app, "a")
+  press(app, "F10")
+  frame(app)
+  app:handle("insert", "Create symlink")
+  enter(app)
+  eq(page(app).focus.value, "/src/a.link")
+  app:handle("insert", "ssh://user@box/src/nope")
+  enter(app)
+  assert(frame(app):find("target’s host", 1, true))
+  eq(#t.writes, 0)
+  page(app).focus:handle("select_all")
+  app:handle("insert", "/src/sub/link name")
+  enter(app)
+  local question = frame(app)
+  assert(question:find("New link  /src/sub/link name", 1, true))
+  assert(question:find("Target    /src/a", 1, true))
+  eq(#t.writes, 0)
+  accept(app)
+  eq(t.writes[1].action, "symlink")
+  eq(t.writes[1].to, "/src/sub/link name")
+  eq(t.writes[1].from, "/src/a")
+  eq(app.focus:selected_items()[1].name, "b", "Keep the existing batch selection")
+  app = t.apps[server_id]
+  path(app, "ssh://user@box/src")
+  app:handle("accelerator", "l")
+  eq(page(app).focus.value, "ssh://user@box/src/b.link")
+  enter(app)
+  accept(app)
+  eq(t.writes[2].from, "ssh://user@box/src/b")
+  eq(t.writes[2].to, "ssh://user@box/src/b.link")
+end
+
+-- Both panes can search concurrently. Each search page rejects late callbacks
+-- after a query changes or the page closes, independent of the other pane.
+do
+  local t = fixture()
+  local app, requests = t.apps[work_id], {}
+  function t.fs.search_async(search_page, loc, query, hidden, done)
+    requests[#requests + 1] = { page = search_page, loc = format(loc), query = query, hidden = hidden, done = done }
+  end
+  frame(app)
+  path(app, "ssh://user@box/src")
+  app:handle("accelerator", "h")
+  app:handle("text", "/")
+  app:handle("insert", "old")
+  app:poll_source(math.huge)
+  eq(requests[1].page, app.source)
+  eq(type(requests[1].page.read_async), "function")
+  eq(requests[1].loc, "ssh://user@box/src")
+  eq(requests[1].query, "old")
+  eq(requests[1].hidden, true)
+  app:handle("select_all")
+  app:handle("insert", "new")
+  app:poll_source(math.huge)
+  eq(requests[2].query, "new")
+  local peer = t.apps[other_work_id]
+  frame(peer)
+  peer:handle("text", "/")
+  peer:handle("insert", "local")
+  peer:poll_source(math.huge)
+  eq(requests[3].loc, "/src")
+  eq(requests[3].hidden, false)
+  local other_match = entry("/src/local")
+  eq(requests[3].done({ other_match }), true)
+  local match = entry("/src/nested/new.lua", "link", 42)
+  eq(requests[2].done({ match }), true)
+  eq(requests[1].done({ entry("/src/late") }), false)
+  local rows = frame(app)
+  assert(rows:find("nested/new.lua ↗", 1, true) and rows:find("42 B", 1, true))
+  eq(app.source:current(), match)
+  eq(#t.search, 0, "Async provider bypasses synchronous search")
+  enter(app)
+  eq(t.opened[1][2], "ssh://user@box/src/nested/new.lua")
+  press(app, "\t")
+  choose(app, other_work_id)
+  eq(app.source, nil)
+  eq(requests[2].done(nil, "late failure"), false)
+  eq(peer.source:current(), other_match, "Late responses cannot replace peer search results")
+  enter(peer)
+  eq(t.opened[2][2], "/src/local")
+end
+
+-- A Rex focus change can leave a picker or an asynchronous search open in
+-- the other pane. Navigation in either view preserves the other's viewport.
+do
+  local t = fixture()
+  for i = 1, 40 do
+    table.insert(t.dirs["/src"], entry(("/src/row-%02d"):format(i)))
+  end
+  local origin, receiver = t.apps[work_id], t.apps[other_work_id]
+  press(origin, "F3")
+  press(receiver, "F3")
+  frame(origin, 60, 10)
+  frame(receiver, 60, 10)
+  press(origin, "[6~")
+  frame(origin, 60, 10)
+  local top, current = origin.focus.top, origin.focus:current()
+  assert(top > 1, "Page Down scrolled the origin listing")
+  press(origin, "\t")
+  choose(origin, other_work_id)
+  eq(receiver.focus.top, 1)
+  press(receiver, "F10")
+  receiver:handle("insert", "History")
+  eq(page(receiver).focus:current().label, "History")
+  origin:handle("text", "/")
+  origin:handle("insert", "deep")
+  origin:poll_source(math.huge)
+  eq(origin.source:current().name, "deep")
+  eq(receiver.source, nil)
+  eq(page(receiver).focus.query, "History", "Peer picker keeps its filter and selection")
+  origin:handle("quit")
+  eq(origin.focus.top, top)
+  eq(origin.focus:current(), current)
+end
+
+-- Even with a single available destination the picker is explicit. Cancel
+-- preserves the exact source cursor, marks, filter and filesystem.
+for _, key in ipairs({ "F5", "F6" }) do
+  local t = fixture{ count = 2 }
+  local app = t.apps[work_id]
+  app:handle("insert", "a")
+  select_item(app, "a")
+  press(app, "[2~")
+  press(app, key)
+  local picker = frame(app)
+  assert(picker:find("Exports", 1, true) and picker:find("Open new", 1, true), picker)
+  enter(app) -- choose the only existing pane
+  enter(app) -- default Cancel
+  eq(page(app), app, "Cancel returns directly to the directory")
+  eq(app.focus:current().name, "a")
+  eq(app.focus:selected_items()[1].name, "a")
+  eq(app.focus.query, "a")
+  eq(#t.writes, 0)
+  press(app, key)
+  app:handle("quit")
+  eq(page(app), app, "Escape cancels the picker")
+  eq(#t.writes, 0)
+end
+
+-- When no destinations exist, a transfer can open a new background Files
+-- pane, validate its path, and operate on the returned identity. Alt+N opens
+-- an independent, focused pane at the current directory.
+do
+  local t = fixture{ count = 1 }
+  local app = t.apps[work_id]
+  select_item(app, "a")
+  press(app, "F5")
+  assert(frame(app):find("Directory for the new Files pane", 1, true))
+  eq(page(app).focus.value, "", "Start directly in the destination field when there are no peers")
+  app:handle("insert", "/missing")
+  enter(app)
+  assert(page(app).edit_notice:find("unavailable"))
+  eq(#t.new_panes, 0, "Validate the directory before opening a native pane")
+  page(app).focus:handle("select_all")
+  app:handle("insert", "/out")
+  enter(app)
+  local opened = assert(t.new_panes[1])
+  eq(opened.focus, false)
+  eq(t.focused, work_id)
+  eq(format(t.targets[opened.id].loc), "/out")
+  accept(app)
+  eq(t.writes[1].to, "/out/a")
+  eq(t.inbox[opened.id][1].source_id, work_id)
+  press(app, " ")
+  app:handle("accelerator", "n")
+  local focused = assert(t.new_panes[2])
+  eq(focused.focus, true)
+  eq(t.focused, focused.id)
+  eq(format(t.targets[focused.id].loc), "/src")
+  eq(#t.apps[focused.id].focus:selected_items(), 0, "New directory view starts with its own marks")
+end
+
+-- Creating another pane at an already listed directory binds the transfer
+-- to its returned ID, even if the older pane closes before confirmation.
+do
+  local t = fixture()
+  local app = t.apps[other_work_id]
+  select_item(app, "b")
+  press(app, "F5")
+  frame(app)
+  app:handle("insert", "Exports")
+  eq(#page(app).focus.rows, 1)
+  local choices = page(app).focus
+  press(app, "\t")
+  local new_button = page(app).focus
+  assert(new_button ~= choices)
+  press(app, "[Z")
+  eq(page(app).focus, choices)
+  press(app, "[B")
+  eq(page(app).focus, new_button, "Down from the final filtered match focuses Open new Files pane")
+  enter(app)
+  app:handle("insert", "/out")
+  enter(app)
+  local opened = assert(t.new_panes[1])
+  eq(opened.focus, false)
+  local question = frame(app)
+  assert(question:find("#" .. opened.id:sub(-9), 1, true), "Confirm the newly opened pane's ID")
+  t.close(out_id)
+  accept(app)
+  eq(t.writes[1].from, "/src/b")
+  eq(t.writes[1].to, "/out/b")
+  eq(t.inbox[opened.id][1].source_id, other_work_id)
+end
+
+-- A different pane at exactly the same host/path is useful for navigation,
+-- but copy, move and replace refuse a source that would overwrite itself.
+for _, key in ipairs({ "F5", "F6", "replace" }) do
+  local t = fixture()
+  local app = t.apps[work_id]
+  select_item(app, "a")
+  if key == "replace" then app:handle("accelerator", "r") else press(app, key) end
+  choose(app, other_work_id)
+  eq(page(app), app, "Reject identical paths before showing a confirmation")
+  assert(app.edit_notice:find("same", 1, true))
+  eq(#t.writes, 0)
+end
+
+-- Replace requires acceptance and targets the chosen host. The original
+-- source survives, and other panes at the modified directory refresh.
+do
+  local t = fixture()
+  local app = t.apps[other_work_id]
+  select_item(app, "b")
+  press(app, " ")
+  app:handle("accelerator", "r")
+  choose(app, mirror_id)
+  local question = frame(app, 47, 14)
+  assert(question:find("Replace", 1, true) and question:find("Cancel", 1, true), question)
+  enter(app)
+  eq(#t.writes, 0, "Replace defaults to Cancel")
+  eq(app.focus:selected_items()[1].name, "b")
+  app:handle("accelerator", "r")
+  choose(app, mirror_id)
+  accept(app)
+  eq(t.writes[1].action, "replace")
+  eq(t.writes[1].from, "/src/b")
+  eq(t.writes[1].to, "ssh://user@box/src/b")
+  eq(t.dirs["ssh://user@box/src"][1].size, 7)
+  eq(t.dirs["/src"][1].size, 7)
+  eq(#t.inbox[server_id], 1)
+  eq(#t.inbox[mirror_id], 1)
+end
+
+-- Every F10 row retains its label and shortcut with icons on or off. Search
+-- matches both fields, and Enter runs the action in the pane owning the menu.
+for _, icons in ipairs({ true, false }) do
+  local t = fixture{ icons = icons }
+  local app = t.apps[work_id]
+  press(app, "F10")
+  local menu = page(app).focus
+  local display = frame(app, 100, #menu.items + 8)
+  for _, item in ipairs(menu.items) do
+    local prefix
+    for line in display:gmatch("[^\n]+") do
+      local start = line:find(item.label, 1, true)
+      if start and line:match("(%S+)%s*$") == item.detail then
+        prefix = line:sub(1, start - 1):gsub("❯", "")
+        break
+      end
+    end
+    assert(prefix, "Missing action or shortcut: " .. item.label .. " " .. item.detail)
+    eq(prefix:find("%S") ~= nil, icons, "Rendered icon for " .. item.label)
+  end
+  app:handle("insert", "tReE")
+  eq(menu:current().label, "Tree")
+  app:handle("select_all")
+  app:handle("insert", "F9")
+  eq(#menu.rows, 1, "F10 can find an action by shortcut")
+  eq(menu:current().label, "Tree")
+  assert(frame(app, 37, 12):find("F9", 1, true))
+  enter(app)
+  eq(t.opened[1][1], "tree")
+  eq(t.opened[1][2], "/src")
+end
+
+-- Identical pane labels, locations and eight-character ID suffixes still give
+-- distinct visible choices. The toolbar, destination table and confirmation
+-- buttons all work with the mouse in a narrow or wide pane.
+for _, size in ipairs({ { 42, false }, { 110, true } }) do
+  local width, icons = size[1], size[2]
+  local t = fixture{ icons = icons }
+  local app = t.apps[work_id]
+  select_item(app, "a")
+  click_action(app, "transfer_copy", width, 16)
+  local picker = frame(app, width, 16)
+  eq(picker:find("", 1, true) ~= nil, icons, "Picker respects the host icon setting")
+  local choices = page(app).focus
+  eq(#choices.rows, 4, "Picker omits only its own pane")
+  for _, row in ipairs(choices.rows) do
+    local id = row.item.id
+    local visible = "#" .. id:sub(id == out_id and -8 or -9)
+    assert(id ~= work_id and picker:find(visible, 1, true), picker)
+  end
+  app:handle("insert", "user@box")
+  frame(app, width, 16)
+  eq(#choices.rows, 2, "Search by host includes both matching Files panes")
+  local row
+  for i, choice in ipairs(choices.rows) do if choice.item.id == mirror_id then row = i end end
+  assert(row, "Find the chosen duplicate")
+  for _, box in ipairs(page(app).boxes) do
+    if box.node == choices then app:handle("click", box.y + row, box.x + 1) break end
+  end
+  local confirmation = frame(app, width, 16)
+  assert(confirmation:find("Copy 1 item", 1, true), confirmation)
+  assert(confirmation:find("#" .. work_id:sub(-9), 1, true) and confirmation:find("#" .. mirror_id:sub(-9), 1, true), confirmation)
+  eq(confirmation:find("", 1, true) ~= nil, icons, "Confirmation respects the host icon setting")
+  eq(confirmation:find(ui.file_style{ file = true, name = "a" }.icon, 1, true) ~= nil, icons, "Manifest file icon")
+  for _, box in ipairs(page(app).boxes) do
+    if box.node.label and ui.caption(box.node.label) == "Copy" then
+      app:handle("click", box.y, box.x + 1)
+      break
+    end
+  end
+  eq(t.writes[1].to, "ssh://user@box/src/a", "Clicked the transfer button")
+end
+
+-- A mouse-only user can reach the full menu from a narrow pane, even with
+-- marks taking up footer space. Menu-only footer entries retain key bindings.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  frame(app, 41, 12)
+  press(app, " ")
+  local narrow = frame(app, 41, 12)
+  for _, label in ipairs({ "F2 Path", "F5 Copy", "F6 Move", "F10 Actions", "Hidden" }) do
+    assert(narrow:find(label, 1, true), "Missing compact command " .. label .. "\n" .. narrow)
+  end
+  click_action(app, "actions", 41, 12)
+  assert(frame(app, 41, 12):find("Commander actions", 1, true))
+  app:handle("quit")
+  click_action(app, "actions", 37, 12)
+  assert(frame(app, 37, 12):find("Commander actions", 1, true))
+  app:handle("quit")
+  press(app, "F9")
+  eq(t.opened[#t.opened][1], "tree", "Compact footer keeps all shortcuts")
+  local wide = frame(app, 140, 24)
+  for _, label in ipairs({ "F4 Edit", "F7 Mkdir", "F8 Delete", "F9 Tree", "F11 Compare" }) do
+    assert(wide:find(label, 1, true), "Missing expanded command " .. label)
+  end
+end
+
+-- The directory and its authority fill their own pane at every width.
+do
+  local t = fixture()
+  local deep = "/a/long/shared/team/directory/that/overflows/both/panels/exports"
+  local east, west = "dev@east:2202", "dev@[::1]:2202"
+  t.dirs["ssh://" .. east .. deep] = { entry(deep .. "/east-file") }
+  t.dirs["ssh://" .. west .. deep] = { entry(deep .. "/west-file") }
+  path(t.apps[work_id], "ssh://" .. east .. deep)
+  path(t.apps[server_id], "ssh://" .. west .. deep)
+  local function check_listing(app, host, filename, other_host, other_file)
+    for _, width in ipairs({ 37, 80, 140 }) do
+      local display = frame(app, width, 12)
+      local header = display:match("^[^\n]*")
+      assert(header:find(host, 1, true) and header:find("exports", 1, true), header)
+      assert(display:find(filename, 1, true), display)
+      eq(#app.focus.rows, 1, "Exactly one entry in the directory listing at width " .. width)
+      eq(display:find(other_host, 1, true), nil, "No peer authority in this pane")
+      eq(display:find(other_file, 1, true), nil, "No peer entries in this pane")
+    end
+  end
+  check_listing(t.apps[work_id], east, "east-file", west, "west-file")
+  check_listing(t.apps[server_id], west, "west-file", east, "east-file")
+end
+
+print(("Commander UI passed (%d checks plus frame and dialog assertions)"):format(checks))

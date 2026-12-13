@@ -67,7 +67,8 @@ work. Never create a local substitute or a copy per host.
 - Workers post progress, blockers, evidence and completion on the claimed task.
   The coordinator follows the project inbox, verifies results, and releases
   coordination at completion. Direct peer messages are optional.
-- Reopen with `rex do -b "$REX_BLOCK" open_tasks board="$board"`. To use the
+- Reopen the participant’s project with `rex do -b "$REX_BLOCK" open_tasks board="$board" project="$project"`.
+  Omit `project` to browse the project picker. To use the
   tracker examples below for shared work, set `board` from this host's row
   and use the following helper.
 

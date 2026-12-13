@@ -133,7 +133,7 @@ app = ui.app {
     { section = "Views" },
     { "↑ ↓", "Select a row or scroll the text" },
     { "Enter", "Inspect a job, choose a color or expand a folder" },
-    { "Ctrl+R", "Refresh files and preview the footer animation" },
+    { "F3", "Refresh files and preview the footer animation" },
     { "Click a heading", "Sort by that column or reverse its order" },
     { "F1", "Show or hide shortcuts" },
   },
