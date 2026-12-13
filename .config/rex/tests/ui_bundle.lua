@@ -1,0 +1,50 @@
+-- Remote bundles: run with rex do. A viewer bundled by ui.command(..., true)
+-- finds every file of its plugin through ui.plugin_dir() on a host without them.
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
+local ui = dofile(root .. "/lib/ui.lua")
+local checks = 0
+local function check(ok, message) checks = checks + 1 assert(ok, message) end
+
+local made = assert(rex.exec({ "mktemp", "-d" }))
+local temp = made.stdout:match("^(%S+)")
+local plugin = temp .. "/plugin/"
+assert(rex.exec({ "mkdir", "-p", plugin, temp .. "/home" }))
+local function put(path, text) local f = assert(io.open(path, "w")) f:write(text) f:close() end
+put(plugin .. "init.lua", "error('init.lua runs on the client only')")
+put(plugin .. "helper.lua", "return { answer = 42 }")
+put(plugin .. "tool.py", "print('hi')")
+put(plugin .. "notes.txt", "not part of the bundle")
+put(plugin .. "viewer.lua", [[
+local dir = ui.plugin_dir()
+local helper = dofile(dir .. "helper.lua")
+local f = assert(io.open(rex.args.out, "w"))
+f:write(dir, "\n", tostring(helper.answer), "\n", tostring(io.open(dir .. "tool.py") ~= nil), "\n",
+  tostring(io.open(dir .. "init.lua") ~= nil), "\n", tostring(io.open(dir .. "notes.txt") ~= nil), "\n",
+  tostring(ui.remote), "\n")
+f:close()
+]])
+
+local out = temp .. "/out.txt"
+local command = ui.command(plugin .. "viewer.lua", { out = out }, true)
+check(command[1] == "rex" and command[3] == "-e", "A remote command bootstraps through rex do -e")
+-- Run it as the remote host would, with a HOME that has no ~/.config/rex.
+local result = rex.exec(command, { env = { HOME = temp .. "/home", XDG_CACHE_HOME = "" }, timeout = 30 })
+check(result and result.ok, "The bundle runs: " .. tostring(result and (result.stderr ~= "" and result.stderr or result.stdout)))
+local f = assert(io.open(out))
+local lines = {}
+for line in f:lines() do lines[#lines + 1] = line end
+f:close()
+check(lines[1]:find(temp .. "/home/.cache/rex/plugins/", 1, true) == 1, "Files land in the host's cache: " .. lines[1])
+check(lines[2] == "42", "Sibling Lua modules load from ui.plugin_dir()")
+check(lines[3] == "true", "Python helpers travel too")
+check(lines[4] == "false", "init.lua stays on the client")
+check(lines[5] == "false", "Only Lua and Python files are bundled")
+check(lines[6] == "true", "The bundled toolkit knows it runs remotely")
+
+-- Locally the viewer's own directory is the plugin directory.
+local local_command = ui.command(plugin .. "viewer.lua", { out = out })
+check(local_command[3] == plugin .. "viewer.lua", "Local commands run the viewer in place")
+check(rex.json.decode(local_command[5]).plugin_dir == plugin, "and pass its directory")
+
+rex.exec({ "rm", "-rf", temp })
+print("ui_bundle: " .. checks .. " checks passed")

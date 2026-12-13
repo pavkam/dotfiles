@@ -185,6 +185,56 @@ function tasks.setup(opts)
   rex.action{ name = "task_message", title = "Queue a message for a Codex peer",
     args = { message = "string" }, run = peer }
 
+  -- Agent-to-agent messages across hosts (see messages.lua).
+  -- Loaded on first use, next to this file when opts.root is relative (tests).
+  local messages_module
+  local function messages()
+    if not messages_module then
+      local loaded = loadfile(opts.root .. "/messages.lua")
+      if not loaded then
+        local here = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/")
+        loaded = here and loadfile(here .. "/messages.lua")
+      end
+      messages_module = assert(loaded, "Agent messages need tasks/messages.lua")()
+    end
+    return messages_module
+  end
+  local function codex_queue(block_id, text)
+    local reports = rex.block.call(sidebar.terminal, "program_status", { block_id = block_id })
+    for _, record in ipairs(reports and reports.records or {}) do
+      if (record.effective_app or record.app) == "codex" and record.owner and record.owner.pid then
+        local result = rex.exec({ interpreter(), store, "--peer", block_id, tostring(record.owner.pid), "codex" },
+          { stdin = assert(rex.json.encode({ message = text })), timeout = 8 })
+        return result and result.ok
+      end
+    end
+  end
+  rex.action{
+    name = "agent_message", title = "Message an agent",
+    description = "Send a message to an agent pane by label or block ID, on this or another Rex host",
+    keywords = "agent message send notify peer handoff",
+    args = { to = "string?", message = "string?", from = "string?", from_block = "string?", flush = "boolean?" },
+    run = function(ctx, args)
+      if args.flush then return { delivered = messages().flush(true, codex_queue), pending = #messages().pending() } end
+      local source = ctx.block_id and sidebar.source(ctx, "Target the sending agent's Rex block")
+      local from_block = args.from_block or (source and source.block_id
+        and (source.block_id .. "@" .. messages().origin()) or nil)
+      local receipt = messages().send({
+        to = args.to, message = args.message, codex = codex_queue,
+        from = args.from or (source and source.label) or "agent", from_block = from_block,
+        rows = function()
+          if not source then return {} end
+          local result = rex.exec({ interpreter(), store, source.block_id, "agent_message" }, { timeout = 10,
+            stdin = assert(rex.json.encode({ op = "list", kind = "task", directory = directory(source) })) })
+          local ok, reply = pcall(rex.json.decode, result and result.ok and result.stdout or "")
+          return ok and reply and reply.items or {}
+        end,
+      })
+      messages().flush(false, codex_queue)
+      return receipt
+    end,
+  }
+
   rex.action{
     name = "task_tracker", title = "Agent Tasks API",
     description = "Read or update the tracker from an agent's Rex block",
@@ -202,6 +252,8 @@ function tasks.setup(opts)
       local source = sidebar.source(ctx, "Target the calling agent's Rex block")
       local actor = args.agent or source.label or "agent"
       args.agent = nil
+      -- Retry held agent messages while agents are active (at most every 15 s).
+      pcall(function() messages().flush(false, codex_queue) end)
       args.directory = directory(source)
       args.pane_name = opts.ui.pane_name(rex, source)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0

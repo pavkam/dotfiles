@@ -283,7 +283,13 @@ local function scan(loc, action, query, hidden)
   local argv, err = scan_argv(loc, action, query, hidden)
   if not argv then return nil, err end
   -- A remote host that stops answering reads as a timeout, not a hang.
-  return decode_scan(loc, fs.run(loc, argv, { timeout = loc.host and action == "list" and 8 or 30 }))
+  local limit = loc.host and action == "list" and 20 or 30
+  local started = os.time()
+  local data, err = fs.run(loc, argv, { timeout = limit })
+  if not data and os.time() - started >= limit - 1 then
+    err = ("Listing timed out after %d s · F3 to retry"):format(limit)
+  end
+  return decode_scan(loc, data, err)
 end
 
 function fs.list(loc)

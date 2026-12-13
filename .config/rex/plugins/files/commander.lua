@@ -1067,7 +1067,8 @@ function M.new(ui, fs, ops, opts)
       else summary.left, summary.right = left, right end
     end,
   }
-  visit(panel.loc)
+  -- files_reveal opens at a file's directory with the file selected.
+  visit(panel.loc, opts.select)
   -- Re-root from outside (the work pane moved to another machine).
   panel.visit = visit
   return app, panel

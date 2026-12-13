@@ -547,6 +547,20 @@ function app:frame(w, h)
     })
     -- A notice rides on the divider when there is one, so every footer hint
     -- stays put; only panes too short for a divider lend it a footer row.
+    -- Plain messages (errors, warnings) do the same, cut at the end, never the start.
+    if message and not (notice and message == notice) then
+      local styled = type(message) == "table"
+      local where = self.where
+      local text = ui.readable_error(styled and message.text or message,
+        where and where.kind ~= "local" and ui.host and ui.host.label(where) or nil)
+      local retry = self.on_refresh and (text:find("^Can't ") or (styled and message.style == "danger"))
+        and not text:find("F3", 1, true) and " · F3 Retry" or ""
+      -- Shorten the message itself so the retry key always stays in view.
+      local room = math.max(8, w - 6 - ui.width(retry))
+      if ui.width(text) > room then text = ui.fit_head(text, room) end
+      notice = { text = "⚠ " .. text .. retry, style = styled and message.style or "warning" }
+      message = notice
+    end
     if notice and message == notice then
       local shown = notice
       local plan = {

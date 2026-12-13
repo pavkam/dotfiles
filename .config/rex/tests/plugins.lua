@@ -1794,6 +1794,18 @@ do
     has(frame, "F5 Open local board")
     has(screen(remote_board, 46, 20), "F3 Refresh")
   end
+  do
+    -- A board routed to the master host names it; an unreachable master reads as read-only.
+    local master_host = { exec = function() return { ok = true, stdout = "board" } end,
+      json = { encode = function(args) return args.op end, decode = function()
+        return { revision = 1, items = {}, route = { origin = "mac", host = "aelita", master = "aelita",
+          read_only = true, last_sync = "2026-12-13T14:02:00Z" } } end } }
+    local routed = launch("tasks", master_host, nil, { store = "store", source_block = "fixture" })
+    local frame = screen(routed, 100, 20)
+    has(frame, "Board on aelita")
+    has(frame, "read-only since 14:02")
+    check(not frame:find("This pane", 1, true), "The master badge replaces the local route")
+  end
   local split, split_error
   local parents = {}
   local function start(options)
@@ -3320,6 +3332,14 @@ do
   local board = dash_page()
   for _ = 1, 3 do board:on_tick(os.time()) board:handle("idle") end
   local narrow = screen(board, 46, 40)
+  has(narrow, "Procs  Ports")
+  check(not narrow:find("Tree", 1, true), "Narrow tabs abbreviate Processes, never rename it")
+  has(screen(board, 90, 28), "box")
+  local readings = {}
+  for _, entry in ipairs(board.shortcuts or {}) do readings[#readings + 1] = entry[2] or "" end
+  readings = table.concat(readings, "\n")
+  has(readings, "/proc/meminfo")
+  check(not readings:find("Activity Monitor", 1, true), "Linux help skips macOS readings")
   has(narrow, "Swap")
   has(narrow, "Load")
   has(narrow, "CPU history")
@@ -3404,6 +3424,40 @@ do
   has(text, "from-another-pane")
   check(picker.focus.value == "example", "the filter survives a live history refresh")
   check(#picker.body[3]:changed_rows() >= 1, "new history rows glow")
+end
+-- Browser keeps Listening rows after a failed refresh, dims them and names the reason; F10 has real commands.
+do
+  local fail = false
+  local exec = setmetatable({}, { __call = function() return { ok = true, stdout = "addresses" } end })
+  function exec.start(argv)
+    local out = "@@ss\nLISTEN 0 5 0.0.0.0:8765 0.0.0.0:* users:((\"MainThread\",pid=42,fd=3))\n"
+      .. "LISTEN 0 5 0.0.0.0:9100 0.0.0.0:*\n@@ps\n   42 /usr/bin/python3 -m http.server\n"
+    local result = fail and { ok = false, code = 255, stdout = "", stderr = "alex@127.0.0.1: Permission denied (publickey)." }
+      or { ok = true, stdout = argv[3] == "stamp" and "1 1" or out }
+    return { running = function() return false end, wait = function() return result end, kill = function() end }
+  end
+  local picker = launch("browser", { exec = exec, json = { decode = function() return {} end } })
+  picker:poll_read()
+  local text = screen(picker, 90, 28)
+  has(text, "8765   python3")
+  check(not text:find("MainThread", 1, true), "thread names resolve to the program")
+  has(text, "9100   —")
+  has(text, "another user's process")
+  fail = true
+  key(picker, "refresh")
+  picker:poll_read()
+  text = screen(picker, 90, 28)
+  has(text, "Can't reach 127.0.0.1: authentication failed")
+  has(text, "F3 Retry")
+  has(text, "8765   python3")
+  check(picker.body[3]:current() ~= nil, "stale rows stay selectable")
+  key(picker, "palette")
+  local card = screen(picker, 90, 28)
+  local count = 0
+  for _, name in ipairs({ "Open", "Pin", "Copy URL", "Remove from recent", "Clear recent", "external browser", "Refresh" }) do
+    if card:find(name, 1, true) then count = count + 1 end
+  end
+  check(count >= 5, "the palette lists the picker's commands")
 end
 -- Headings use sentence case (#133): flag section, card and title-span text with an all-caps
 -- word of four or more letters. Acronyms such as CPU, IPC, PID and TCP are short enough to pass.

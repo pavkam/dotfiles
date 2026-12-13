@@ -252,6 +252,8 @@ You can also ask an agent: "Use rex-browser to open localhost:3000 and check the
 
 The [browser plugin](.config/rex/plugins/browser/init.lua) uses Python 3 and Terminal Browser. It remembers your pins and the 50 most recent addresses opened through the picker or `rex do browser_url url=example.org`, shared across local Rex tabs. Pages you reach by browsing aren't added. It keeps paths, strips queries and fragments, and rejects addresses with embedded credentials. History lives in `${XDG_STATE_HOME:-~/.local/state}/rex/browser.sqlite3`.
 
+The [files skill](.agents/skills/files/SKILL.md) lets agents list, inspect, copy and move files on the machine a pane is on, local or over ssh, and reveal a file in a Files pane for you.
+
 The shared [rex-browser skill](.agents/skills/rex-browser/SKILL.md) tells agents where to put the pane and how to target it. The installer automatically sets up Terminal Browser’s bundled `terminal-browser` skill for driving a page. After adding an agent, run `terminal-browser setup` to refresh it and start a fresh agent session.
 
 To open your app beside the current pane from a Rex shell, then list its browser key and tab ID:

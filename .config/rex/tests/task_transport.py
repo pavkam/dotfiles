@@ -155,5 +155,93 @@ class TransportTests(unittest.TestCase):
             peer("11", message="hello")
 
 
+
+class MasterTests(unittest.TestCase):
+    """One master host holds the boards; clones on other hosts route to it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        git = ["git", "-c", "user.name=Test", "-c", "user.email=user@example.invalid", "-c", "commit.gpgsign=false"]
+        self.checkout = self.root / "home/src/game"
+        subprocess.run([*git, "init", "-q", str(self.checkout)], check=True)
+        subprocess.run([*git, "-C", str(self.checkout), "commit", "--allow-empty", "-qm", "root"], check=True)
+        subprocess.run([*git, "-C", str(self.checkout), "remote", "add", "origin", "git@github.com:Org/Game.git"], check=True)
+        self.clone = self.root / "home/elsewhere/game"
+        subprocess.run([*git, "clone", "-q", str(self.checkout), str(self.clone)], check=True)
+        subprocess.run([*git, "-C", str(self.clone), "remote", "set-url", "origin", "https://github.com/Org/Game"], check=True)
+        config = self.root / "config/rex"
+        config.mkdir(parents=True)
+        (config / "task-boards.json").write_text(json.dumps({"origin": "worker", "boards": {}}))
+        master = self.root / "master"
+        self.env = dict(os.environ, HOME=str(self.root / "home"), XDG_CONFIG_HOME=str(config.parent),
+                        XDG_STATE_HOME=str(self.root / "worker"), XDG_DATA_HOME=str(self.root / "worker-data"),
+                        REX_TASKS_MASTER="hub", MASTER=str(master), STORE=str(PLUGIN / "store.lua"),
+                        PATH=tmp.name + os.pathsep + os.environ["PATH"])
+        # The master has its own home (no checkout there), state and data.
+        self.ssh = self.root / "ssh"
+        self.ssh.write_text('#!/bin/sh\nexport HOME="$MASTER/home" XDG_STATE_HOME="$MASTER/state" '
+                            'XDG_DATA_HOME="$MASTER/data"\nunset REX_TASKS_MASTER\nexec lua "$STORE" --stdio\n')
+        self.ssh.chmod(0o700)
+
+    def cli(self, request, directory=None, viewer=False, check=True):
+        request = dict(request, repository=str(directory or self.checkout))
+        run = subprocess.run([*STORE, BLOCK, "Worker", *(["--viewer"] if viewer else [])],
+                             input=json.dumps(request), capture_output=True, text=True, env=self.env)
+        if check:
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+        return run
+
+    def test_clones_on_other_hosts_share_the_master_board(self):
+        project = self.cli({"op": "create", "kind": "project", "title": "Shared"})["id"]
+        self.assertFalse((self.checkout / ".tasks").exists(), "the worker's checkout holds no board")
+        held = list((self.root / "master/data/rex/tasks/boards").glob("*/.tasks"))
+        self.assertEqual(len(held), 1, "the master keeps a board for a repository it has no checkout of")
+        listed = self.cli({"op": "list", "kind": "project"}, directory=self.clone)
+        self.assertEqual([p["id"] for p in listed["items"]], [project], "a clone elsewhere sees the same board")
+        lane = self.cli({"op": "create", "kind": "lane", "parent": project, "title": "Work"})["id"]
+        self.cli({"op": "create", "kind": "task", "parent": lane, "title": "Claim me", "status": "todo"})
+        self.assertTrue(self.cli({"op": "claim", "project": project})["claimed"])
+        self.assertFalse(self.cli({"op": "claim", "project": project}, directory=self.clone)["claimed"],
+                         "claims conflict across hosts on the master's transaction")
+        task = self.cli({"op": "list", "kind": "task", "project": project})["items"][0]
+        self.assertEqual(task["owner_block"], BLOCK + "@worker", "the master records the claimer's own host")
+        route = self.cli({"op": "screen", "tab": "tree"}, viewer=True)["route"]
+        self.assertEqual((route["master"], route["host"]), ("hub", "hub"))
+        self.assertNotIn("read_only", route)
+
+    def test_unreachable_master_is_read_only_and_never_writes_locally(self):
+        self.cli({"op": "create", "kind": "project", "title": "Synced"})
+        self.ssh.write_text("#!/bin/sh\nexit 255\n")
+        screen = self.cli({"op": "screen", "tab": "tree"}, viewer=True)
+        self.assertTrue(screen["read_only"])
+        self.assertTrue(screen["route"]["read_only"])
+        self.assertRegex(screen["route"]["last_sync"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        failed = self.cli({"op": "create", "kind": "project", "title": "Lost"}, check=False)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("unreachable; nothing was changed", failed.stderr)
+        self.assertFalse((self.checkout / ".tasks").exists(), "a failed write never creates a local board")
+
+    def test_master_itself_and_path_boards_stay_local(self):
+        local = dict(self.env, REX_TASKS_MASTER="self")
+        run = subprocess.run([*STORE, BLOCK, "Worker"], capture_output=True, text=True, env=local,
+                             input=json.dumps({"op": "create", "kind": "project", "title": "Here",
+                                               "repository": str(self.checkout)}))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue((self.checkout / ".tasks").exists())
+        plain = self.root / "home/notes"
+        plain.mkdir()
+        self.cli({"op": "create", "kind": "project", "title": "Folder"}, directory=plain)
+        self.assertTrue((plain / ".tasks").exists(), "a folder without git keeps its own board")
+
+    def test_protocol_three_needs_an_identity_and_two_still_works(self):
+        base = {"origin": "worker", "block": BLOCK, "agent": "Peer",
+                "request": {"op": "revision", "repository": str(self.checkout)}}
+        master_env = dict(self.env, XDG_STATE_HOME=str(self.root / "m2"))
+        self.assertIn("error", invoke([*STORE, "--stdio"], dict(base, protocol=3), env=master_env))
+        self.assertEqual(invoke([*STORE, "--stdio"], dict(base, protocol=2), env=master_env)["protocol"], 2)
+
 if __name__ == "__main__":
     unittest.main()

@@ -95,5 +95,72 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(t.run(dict(op="list", kind="project"))["count"], 1)
 
 
+
+IDENTITY = """
+package.path = arg[1] .. "/?.lua;" .. package.path
+local repository = require("repository")
+if arg[2] == "normalize" then
+  for line in io.lines() do print(repository.normalize_origin(line) or "nil") end
+else
+  local id = repository.identity(arg[3])
+  print(id.key) print(id.origin or "nil") print(id.root or "nil") print(id.path)
+end
+"""
+
+
+def lua_identity(*args, stdin=""):
+    script = Path(tempfile.mkstemp(suffix=".lua")[1])
+    script.write_text(IDENTITY)
+    try:
+        run = subprocess.run(["lua", str(script), str(PLUGIN), *args], input=stdin,
+                             text=True, capture_output=True, check=True)
+    finally:
+        script.unlink()
+    return run.stdout.splitlines()
+
+
+class IdentityTests(unittest.TestCase):
+    """Clones of one repository on any host resolve to the same board key."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=user@example.invalid",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def test_origin_forms_normalize_to_one_name(self):
+        same = ["git@GitHub.com:Org/Repo.git", "ssh://git@github.com:22/Org/Repo",
+                "https://user:secret@github.com/Org/Repo/", "https://github.com/Org/Repo.git",
+                "ssh://github.com/Org//Repo.git/"]
+        self.assertEqual(set(lua_identity("normalize", stdin="\n".join(same) + "\n")), {"github.com/Org/Repo"})
+        cases = {"git@host:~/repo.git": "host/repo", "/srv/git/x.git": "file:/srv/git/x",
+                 "file:///srv/git/x.git/": "file:/srv/git/x", "   ": "nil"}
+        self.assertEqual(lua_identity("normalize", stdin="\n".join(cases) + "\n"), list(cases.values()))
+        self.assertNotIn("secret", "".join(lua_identity("normalize", stdin=same[2] + "\n")))
+
+    def test_clones_worktrees_and_fallbacks_share_or_split_keys(self):
+        main = self.base / "main"
+        self.git("init", "-q", str(main))
+        self.git("-C", str(main), "commit", "--allow-empty", "-qm", "root")
+        self.git("-C", str(main), "remote", "add", "origin", "git@github.com:Org/Game.git")
+        clone = self.base / "elsewhere" / "game"
+        self.git("clone", "-q", str(main), str(clone))
+        self.git("-C", str(clone), "remote", "set-url", "origin", "https://github.com/Org/Game")
+        linked = self.base / "linked"
+        self.git("-C", str(main), "worktree", "add", "--detach", "-q", str(linked))
+        key, origin, root, _ = lua_identity("identity", str(main))
+        self.assertEqual(origin, "github.com/Org/Game")
+        self.assertTrue(key == f"git:github.com/Org/Game#{root}" and len(root) == 40)
+        self.assertEqual(lua_identity("identity", str(clone))[0], key, "a clone elsewhere shares the board")
+        self.assertEqual(lua_identity("identity", str(linked))[0], key, "a worktree shares the board")
+        self.git("-C", str(clone), "remote", "remove", "origin")
+        self.assertEqual(lua_identity("identity", str(clone))[0], f"root:{root}", "no origin falls back to the root commit")
+        plain = self.base / "plain"
+        plain.mkdir()
+        self.assertTrue(lua_identity("identity", str(plain))[0].startswith("path:"), "no git keeps the path board")
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,9 +9,9 @@ changes ~/.ssh. Work panes reach it with `ssh -F <dir>/ssh_config -t rigbox`.
   ssh_rig.py stop     stop sshd and the rig's ControlMaster sockets
   ssh_rig.py env      print shell exports (eval "$(ssh_rig.py env)")
   ssh_rig.py status   print running or stopped; exit 1 when stopped
-  ssh_rig.py rex-start  also start "rigrex", a sandboxed second Rex server
-  ssh_rig.py rex-stop   stop the rigrex server and its sshd
-  ssh_rig.py rex ARGS…  run "rex -S ssh://rigrex ARGS…" with the rig's ssh
+  ssh_rig.py rex-start [NAME]   start a sandboxed Rex server: rigrex (default) or rigmac
+  ssh_rig.py rex-stop [NAME]    stop one, or every, sandboxed Rex server
+  ssh_rig.py rex [NAME] ARGS…   run "rex -S ssh://NAME ARGS…" with the rig's ssh
 
 rigrex runs this checkout's Rex config (dotfiles.lua, lib, plugins) under
 <rig>/rex/home and <rig>/rex/run. Reach it with PATH=<rig>/bin:$PATH (an ssh
@@ -25,6 +25,9 @@ Host aliases in the ssh_config:
   rigauth   wrong client key: authentication fails (BatchMode, no prompt)
   rigdown   a closed port: connection refused
   rigrex    the rigrex sshd (port + 1): sessions run the sandboxed Rex server
+  rigmac    a second sandboxed Rex server (port + 2), e.g. a stand-in client
+  rigauthbox  its own sshd and key file (port + 3); auth_start() returns the key
+            file that auth-failure tests may rename without affecting others
 
 The rig lives in <repo>/.tmp/sshrig, or $REX_SSH_RIG. $REX_SSH_RIG_PORT picks
 the port (default 2299). Sessions on the rig get REX_RIG=1 and
@@ -34,7 +37,7 @@ really ran over SSH and the remote shell skips the start menu.
 Library use (screens.py): acquire() starts the rig and registers the calling
 process; release() stops it once no registered process remains alive.
 """
-import os, shutil, signal, socket, subprocess, sys, time
+import json, os, shutil, signal, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(os.path.join(HERE, "..", "..", ".."))
@@ -156,6 +159,8 @@ def start():
 
 def stop(quiet=False):
     rex_stop(quiet=True)
+    subprocess.run(["pkill", "-f", f"sshd -f {path('sshd_authbox_config')}"], capture_output=True)
+    subprocess.run(["pkill", "-f", f"sshd -f {path('sshd_rex_config')}"], capture_output=True)  # older rigs
     if os.path.exists(CONFIG):
         for alias in ("rigbox",):
             subprocess.run(["ssh", "-F", CONFIG, "-O", "exit", alias], capture_output=True, timeout=10)
@@ -179,49 +184,113 @@ def stop(quiet=False):
         print("stopped")
 
 
-def rex_env():
-    """Environment of the sandboxed Rex server's sessions."""
+SANDBOXES = {"rigrex": 1, "rigmac": 2}  # name: port offset
+AUTH_OFFSET = 3  # rigauthbox: its own sshd and key file, for auth-failure tests
+
+
+def auth_start():
+    """A private sshd whose key file tests may remove without affecting others."""
+    start()
+    keys = path("authorized_keys_authbox")
+    if not os.path.exists(keys) and not os.path.exists(keys + ".off"):
+        shutil.copyfile(path("client_ed25519.pub"), keys)
+        os.chmod(keys, 0o600)
+    with open(path("sshd_authbox_config"), "w") as f:
+        f.write(open(path("sshd_config")).read()
+                .replace(f"Port {PORT}\n", f"Port {PORT + AUTH_OFFSET}\n")
+                .replace(path("sshd.pid"), path("sshd-authbox.pid"))
+                .replace(path("authorized_keys"), keys))
+    with open(path("host_ed25519.pub")) as f:
+        key = " ".join(f.read().split()[:2])
+    known = open(path("known_hosts")).read()
+    if f"[127.0.0.1]:{PORT + AUTH_OFFSET} " not in known:
+        with open(path("known_hosts"), "a") as f:
+            f.write(f"[127.0.0.1]:{PORT + AUTH_OFFSET} {key}\n")
+    if "Host rigauthbox\n" not in open(CONFIG).read():
+        with open(CONFIG, "a") as f:
+            f.write(f"\nHost rigauthbox\n  HostName 127.0.0.1\n  Port {PORT + AUTH_OFFSET}\n"
+                    f"  User {os.environ.get('USER', '')}\n  IdentityFile {path('client_ed25519')}\n"
+                    f"  IdentitiesOnly yes\n  UserKnownHostsFile {path('known_hosts')}\n"
+                    f"  StrictHostKeyChecking yes\n  BatchMode yes\n  ConnectTimeout 5\n  ControlPath none\n")
+    try:
+        with open(path("sshd-authbox.pid")) as f:
+            os.kill(int(f.read().strip()), 0)
+    except (OSError, ValueError):
+        subprocess.run([SSHD, "-f", path("sshd_authbox_config"), "-E", path("sshd-authbox.log")], check=True)
+        time.sleep(0.3)
+    return keys
+
+
+def sandbox(name="rigrex"):
+    if name not in SANDBOXES:
+        raise SystemExit(f"Unknown rig Rex server {name}; choose {', '.join(SANDBOXES)}")
+    base = REX_DIR if name == "rigrex" else os.path.join(DIR, name)
+    return {"name": name, "port": PORT + SANDBOXES[name], "dir": base, "home": os.path.join(base, "home"),
+            "run": os.path.join(base, "run"), "config": path(f"sshd_{name}_config"), "pid": path(f"sshd-{name}.pid"),
+            "address": "ssh://" + name}
+
+
+def rex_env(name="rigrex"):
+    """Environment of a sandboxed Rex server's sessions."""
+    box = sandbox(name)
     return {
-        "HOME": REX_HOME, "XDG_RUNTIME_DIR": REX_RUN, "XDG_CONFIG_HOME": os.path.join(REX_HOME, ".config"),
-        "XDG_STATE_HOME": os.path.join(REX_HOME, ".local", "state"), "XDG_DATA_HOME": os.path.join(REX_HOME, ".local", "share"),
+        "HOME": box["home"], "XDG_RUNTIME_DIR": box["run"], "XDG_CONFIG_HOME": os.path.join(box["home"], ".config"),
+        "XDG_STATE_HOME": os.path.join(box["home"], ".local", "state"),
+        "XDG_DATA_HOME": os.path.join(box["home"], ".local", "share"),
         "REX_RIG": "1", "START_MENU_DONE": "1",
     }
 
 
-def write_rex_files():
-    # The rigrex sshd (port + 1) shares the host key; older rigs lack its line.
+def write_rex_files(name="rigrex"):
+    box = sandbox(name)
+    # Sandbox sshds share the host key; older rigs lack their known_hosts lines.
     with open(path("host_ed25519.pub")) as f:
         key = " ".join(f.read().split()[:2])
     known = open(path("known_hosts")).read() if os.path.exists(path("known_hosts")) else ""
-    if f"[127.0.0.1]:{PORT + 1} " not in known:
-        with open(path("known_hosts"), "a") as f:
-            f.write(f"[127.0.0.1]:{PORT + 1} {key}\n")
-    for folder in (REX_HOME, REX_RUN, REX_BIN, os.path.join(REX_HOME, ".config", "rex")):
+    with open(path("known_hosts"), "a") as f:
+        for other in SANDBOXES.values():
+            if f"[127.0.0.1]:{PORT + other} " not in known:
+                f.write(f"[127.0.0.1]:{PORT + other} {key}\n")
+    config_text = open(CONFIG).read()
+    with open(CONFIG, "a") as f:
+        for other, offset in SANDBOXES.items():
+            if f"Host {other}\n" not in config_text:
+                f.write(f"\nHost {other}\n  HostName 127.0.0.1\n  Port {PORT + offset}\n  User {os.environ.get('USER', '')}\n"
+                        f"  IdentityFile {path('client_ed25519')}\n  IdentitiesOnly yes\n"
+                        f"  UserKnownHostsFile {path('known_hosts')}\n  StrictHostKeyChecking yes\n  BatchMode yes\n"
+                        f"  ConnectTimeout 5\n  ControlPath none\n")
+    rex_config = os.path.join(box["home"], ".config", "rex")
+    for folder in (box["home"], box["run"], REX_BIN, rex_config, os.path.join(box["home"], ".ssh")):
         os.makedirs(folder, mode=0o700, exist_ok=True)
-    os.chmod(REX_RUN, 0o700)
-    config = os.path.join(REX_HOME, ".config", "rex")
-    for name in ("dotfiles.lua", "sidebars.lua", "lib", "plugins"):
-        link = os.path.join(config, name)
+    os.chmod(box["run"], 0o700)
+    for item in ("dotfiles.lua", "sidebars.lua", "lib", "plugins"):
+        link = os.path.join(rex_config, item)
         if not os.path.islink(link):
-            os.symlink(os.path.join(CHECKOUT_REX, name), link)
-    with open(os.path.join(config, "init.lua"), "w") as f:
+            os.symlink(os.path.join(CHECKOUT_REX, item), link)
+    with open(os.path.join(rex_config, "init.lua"), "w") as f:
         f.write('-- Sandboxed rig server: the shared dotfiles config only.\nrequire("dotfiles")\n')
+    # Tasks names this host in qualified block IDs (block:…@origin).
+    with open(os.path.join(rex_config, "task-boards.json"), "w") as f:
+        json.dump({"origin": name, "boards": {}}, f)
+    # The sandbox's own ssh reaches the other sandboxes by name.
+    shutil.copyfile(CONFIG, os.path.join(box["home"], ".ssh", "config"))
+    os.chmod(os.path.join(box["home"], ".ssh", "config"), 0o600)
     wrapper = os.path.join(REX_BIN, "ssh")
     real = shutil.which("ssh", path=os.environ.get("PATH", "").replace(REX_BIN, "")) or "/usr/bin/ssh"
     with open(wrapper, "w") as f:
         f.write(f"#!/bin/sh\n# The rig's private ssh_config for rex -S ssh://rigrex.\nexec {real} -F {CONFIG} \"$@\"\n")
     os.chmod(wrapper, 0o755)
-    env = " ".join(f"{k}={v}" for k, v in rex_env().items())
-    with open(path("sshd_rex_config"), "w") as f:
+    env = " ".join(f"{k}={v}" for k, v in rex_env(name).items())
+    with open(box["config"], "w") as f:
         f.write(open(path("sshd_config")).read()
-                .replace(f"Port {PORT}\n", f"Port {PORT + 1}\n")
-                .replace(path("sshd.pid"), path("sshd-rex.pid"))
+                .replace(f"Port {PORT}\n", f"Port {box['port']}\n")
+                .replace(path("sshd.pid"), box["pid"])
                 .replace("SetEnv REX_RIG=1 START_MENU_DONE=1", "SetEnv " + env))
 
 
-def rex_pid():
+def rex_pid(name="rigrex"):
     try:
-        with open(path("sshd-rex.pid")) as f:
+        with open(sandbox(name)["pid"]) as f:
             value = int(f.read().strip())
         os.kill(value, 0)
         return value
@@ -229,52 +298,56 @@ def rex_pid():
         return None
 
 
-def rex_cli(*args):
-    """argv and env to run rex against rigrex from this machine."""
+def rex_cli(*args, name="rigrex"):
+    """argv and env to run rex against a sandbox server from this machine."""
     env = dict(os.environ, PATH=REX_BIN + os.pathsep + os.environ.get("PATH", ""))
-    return ["rex", "-S", REX_ADDRESS] + list(args), env
+    return ["rex", "-S", sandbox(name)["address"]] + list(args), env
 
 
-def rex(*args, timeout=60):
-    argv, env = rex_cli(*args)
+def rex(*args, timeout=60, name="rigrex"):
+    argv, env = rex_cli(*args, name=name)
     return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
 
 
-def rex_start():
+def rex_start(name="rigrex"):
     start()
-    write_rex_files()
-    if not rex_pid():
-        subprocess.run([SSHD, "-f", path("sshd_rex_config"), "-E", path("sshd-rex.log")], check=True)
+    box = sandbox(name)
+    write_rex_files(name)
+    if not rex_pid(name):
+        subprocess.run([SSHD, "-f", box["config"], "-E", path(f"sshd-{name}.log")], check=True)
     for _ in range(50):
-        if rex_pid():
+        if rex_pid(name):
             break
         time.sleep(0.1)
     os.makedirs(users_dir(), exist_ok=True)
-    open(os.path.join(users_dir(), "rex-server"), "w").close()
-    result = rex("ls", "--json")
+    open(os.path.join(users_dir(), "rex-" + name), "w").close()
+    result = rex("ls", "--json", name=name)
     if result.returncode:
-        raise SystemExit(f"rigrex did not answer: {result.stderr.strip() or result.stdout.strip()}")
-    return REX_ADDRESS
+        raise SystemExit(f"{name} did not answer: {result.stderr.strip() or result.stdout.strip()}")
+    return box["address"]
 
 
-def rex_stop(quiet=False):
-    if rex_pid() or os.path.isdir(REX_RUN):
-        env = dict(os.environ, **rex_env())
-        subprocess.run(["rex", "server", "stop"], env=env, capture_output=True, timeout=20)
-    value = rex_pid()
-    if value:
-        os.kill(value, signal.SIGTERM)
-        for _ in range(30):
-            if not rex_pid():
-                break
-            time.sleep(0.1)
-    subprocess.run(["pkill", "-f", f"sshd -f {path('sshd_rex_config')}"], capture_output=True)
-    try:
-        os.unlink(os.path.join(users_dir(), "rex-server"))
-    except OSError:
-        pass
-    if not quiet:
-        print("rigrex stopped")
+def rex_stop(quiet=False, name=None):
+    for each in ([name] if name else list(SANDBOXES)):
+        box = sandbox(each)
+        if rex_pid(each) or os.path.isdir(box["run"]):
+            subprocess.run(["rex", "server", "stop"], env=dict(os.environ, **rex_env(each)),
+                           capture_output=True, timeout=20)
+        value = rex_pid(each)
+        if value:
+            os.kill(value, signal.SIGTERM)
+            for _ in range(30):
+                if not rex_pid(each):
+                    break
+                time.sleep(0.1)
+        subprocess.run(["pkill", "-f", f"sshd -f {box['config']}"], capture_output=True)
+        for marker in ("rex-" + each, "rex-server"):
+            try:
+                os.unlink(os.path.join(users_dir(), marker))
+            except OSError:
+                pass
+        if not quiet:
+            print(f"{each} stopped")
 
 
 def users_dir():
@@ -298,7 +371,7 @@ def release():
     except OSError:
         pass
     for name in os.listdir(users_dir()):
-        if name == "rex-server":
+        if name.startswith("rex-"):
             return  # rex-start keeps the rig until rex-stop
         try:
             os.kill(int(name), 0)
@@ -320,14 +393,17 @@ def main():
         if os.path.exists(os.path.join(REX_BIN, "ssh")):
             print(f"export PATH={REX_BIN}:$PATH\nexport REX_RIG_SERVER={REX_ADDRESS}")
     elif command == "rex-start":
-        print(rex_start())
+        print(rex_start(sys.argv[2] if len(sys.argv) > 2 else "rigrex"))
     elif command == "rex-stop":
-        rex_stop()
-        release_marker = os.path.join(users_dir(), "rex-server")
-        if not os.path.exists(release_marker):
+        rex_stop(name=sys.argv[2] if len(sys.argv) > 2 else None)
+        if not any(n.startswith("rex-") for n in (os.listdir(users_dir()) if os.path.isdir(users_dir()) else [])):
             release()
     elif command == "rex":
-        result = rex(*sys.argv[2:])
+        args = sys.argv[2:]
+        name = "rigrex"
+        if args and args[0] in SANDBOXES:
+            name, args = args[0], args[1:]
+        result = rex(*args, name=name)
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)
         sys.exit(result.returncode)

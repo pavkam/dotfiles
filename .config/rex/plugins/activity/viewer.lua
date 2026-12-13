@@ -1,6 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
 local function open_process_pane(pid, options)
-  options.activity_modules = rex.args.activity_modules
   return rex.session.new_split{
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
     layout = { block = {
@@ -15,14 +14,8 @@ local tab_options, tab_badges = {}, {}
 -- State the tabs share, such as the machine the work pane is on.
 local shared = {}
 local function load_tab(name, tabs, navigate, system)
-  local modules = rex.args.activity_modules
-  local chunk
-  if modules then
-    chunk = assert(loadstring(modules[name], "@" .. name .. ".lua"))
-  else
-    local path = debug.getinfo(1, "S").source:gsub("^@", "")
-    chunk = assert(loadfile((path:match("^(.*[/])") or "") .. name .. ".lua"))
-  end
+  -- On another Rex host the plugin's files arrive with the bundle (ui.command).
+  local chunk = assert(loadfile(ui.plugin_dir() .. name .. ".lua"))
   return chunk(ui, rex, tabs, navigate, {
     open_process = open_process_pane, system = system, tab_options = tab_options, tab_badges = tab_badges,
     shared = shared,
@@ -811,9 +804,30 @@ tabs = ui.tabs{ focusable = false, items = {},
   end,
 }
 tabs.options = function(strip) return tab_options[active_tab(strip)] end
+
+-- The dashboard tabs measure the machine Activity runs on. Name it, and say so
+-- when the work pane is on another machine.
+local function machine_badge(available)
+  local name = rates and rates.host and rates.host ~= "" and rates.host or "This machine"
+  local where = shared.where and shared.where()
+  local far = where and where.kind ~= "local" and where.kind ~= "unreachable"
+    and (ui.host.label(where, 40) or where.label)
+  local choices = {}
+  if far then
+    choices[#choices + 1] = { { name, "accent" }, { " · this machine, not " .. far, "muted" } }
+    choices[#choices + 1] = { { name, "accent" }, { " · not " .. far, "muted" } }
+  end
+  choices[#choices + 1] = { { name, "accent" } }
+  for _, spans in ipairs(choices) do
+    if ui.measure(spans) <= available then return spans end
+  end
+end
+for _, id in ipairs({ "overview", "cpu", "memory", "network", "cycles", "events", "wall" }) do
+  tab_badges[id] = machine_badge
+end
 local tab_items = {
   { id = "overview", label = "&Overview", short = "Ovw" },
-  { id = "processes", label = "P&rocesses", short = "Tree" }, { id = "ports", label = "&Ports" },
+  { id = "processes", label = "P&rocesses", short = "Procs" }, { id = "ports", label = "&Ports" },
   { id = "cpu", label = "&CPU" }, { id = "memory", label = "&Memory", short = "Mem" },
   { id = "network", label = "&Network", short = "Net" }, { id = "cycles", label = "C&ycles", short = "Cyc" },
   { id = "events", label = "&Events", short = "Ev" }, { id = "wall", label = "&Wall" },
@@ -1042,7 +1056,7 @@ local procs = ui.table{
   search_text = function(p) return p.name .. " " .. p.pid end,
   empty = { text = "Waiting for the first sample", short = "Measuring" }, center_empty = true,
   columns = {
-    { title = "Process", key = "name", min = 10, weight = 2,
+    { title = "Process", key = "name", min = 10, weight = 1,
       style = function(_, _, selected) return selected and "selected" or "bright" end },
     -- Numbers take their widest value; the names and commands share the rest.
     { title = "PID", key = "pid", fit = 8, align = "right", sort_key = "pid",
@@ -1110,7 +1124,12 @@ local conns = ui.list{
 local conns_title = ui.section{
   title = "Connections", height = 2,
   detail = function()
-    if rates then return ("%d established  ·  %d listening"):format(rates.established, rates.listening) end
+    if not rates then return end
+    local hidden = 0
+    for _, c in ipairs(conns.items or {}) do if not c.process then hidden = hidden + 1 end end
+    local text = ("%d established  ·  %d listening"):format(rates.established, rates.listening)
+    if hidden > 0 then text = text .. ("  ·  %d owners hidden (needs root)"):format(hidden) end
+    return text
   end,
 }
 
@@ -1708,10 +1727,17 @@ local shortcuts = {
   { "F1", "Show or hide shortcuts" },
   { "Esc", "Clear the filter or close Activity" },
   { section = "Reading" },
-  { "CPU card", "One chip per sample, newest last. Coral is 50% or more, dim is under 8%." },
-  { "Cycles", "CPU cycles and instructions retired, summed over processes top can read" },
-  { "Memory", "app, wired, compressed, cached and free, as Activity Monitor counts them" },
-  { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB" },
+  { "Machine", "Overview, CPU, Memory, Network, Events and Wall measure the machine Activity runs on, named in the badge" },
+  (table.unpack or unpack)(system == "Linux" and {
+    { "CPU", "Busy share from /proc/stat, including steal time on virtual machines" },
+    { "Memory", "used, cached and free from /proc/meminfo" },
+    { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB" },
+  } or {
+    { "CPU card", "One chip per sample, newest last. Coral is 50% or more, dim is under 8%." },
+    { "Cycles", "CPU cycles and instructions retired, summed over processes top can read" },
+    { "Memory", "app, wired, compressed, cached and free, as Activity Monitor counts them" },
+    { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB" },
+  }),
 }
 
 app = ui.app{
@@ -1752,6 +1778,8 @@ app = ui.app{
   on_tick = function() return update() end,
   on_layout = function(self, w, h)
     if active ~= "overview" then return end
+    -- Only wide panes read users and command lines, for the extra columns.
+    sampler.wide = w >= 120
     local wide = w >= 105
     local room = h - 4
     local mode = overview_mode(w, h)

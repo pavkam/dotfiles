@@ -22,6 +22,23 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  -- Errors read as plain words, decode CR/LF and keep every footer row.
+  eq(ui.readable_error("Check the board.%0D%0Aalex@127.0.0.1: Permission denied (publickey)."),
+    "Can't reach 127.0.0.1: authentication failed (key rejected)")
+  eq(ui.readable_error("Connection timed out during banner exchange%0D%0AConnection to rigbox port 2299 timed out", "rigbox"),
+    "Can't reach rigbox: timed out")
+  eq(ui.readable_error("line one\r\nline two"), "line one line two")
+  local list = ui.list{ items = { "a" } }
+  local page = ui.app{ body = list, focus = list, hints = { ui.keys_hint, ui.refresh_hint }, on_refresh = function() end,
+    message = function() return "alex@127.0.0.1: Permission denied (publickey)." end }
+  local frame = page:frame(60, 10)
+  local text = {}
+  for i, line in ipairs(frame) do text[i] = plain(line) end
+  assert(text[9]:find("Can't reach 127.0.0.1: authentication", 1, true), "the error rides on the divider: " .. text[9])
+  assert(text[9]:find("F3 Retry", 1, true), "it offers the retry key")
+  assert(text[10]:find("F1 Help", 1, true) and text[10]:find("F3 Refresh", 1, true), "the footer keeps its keys")
+end
+do
   -- Grouped lists put each group in its own column from group_columns cells.
   local grouped = ui.grouped_list{
     items = { { id = "a", g = "one" }, { id = "b", g = "two" }, { id = "c", g = "two" } },

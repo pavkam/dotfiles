@@ -1,0 +1,244 @@
+-- Agent-to-agent messages across Rex hosts: address an agent by label or
+-- block, deliver without clobbering a draft, hold while it is unreachable,
+-- and return a receipt (delivered, queued, held or failed).
+local M = {}
+
+local terminal = "com.superlogical.terminal"
+local hold_for = 24 * 3600
+local retry_every = 15
+
+local function state_path()
+  local base = os.getenv("XDG_STATE_HOME") or ((os.getenv("HOME") or ".") .. "/.local/state")
+  return base .. "/rex/tasks/outbox.json"
+end
+
+local function read_json(path)
+  local file = io.open(path, "r")
+  if not file then return nil end
+  local text = file:read("*a")
+  file:close()
+  local ok, value = pcall(rex.json.decode, text)
+  return ok and value or nil
+end
+
+local function write_json(path, value)
+  rex.exec({ "mkdir", "-p", (path:gsub("/[^/]*$", "")) }, { timeout = 3 })
+  local tmp = path .. ".tmp"
+  local file = assert(io.open(tmp, "w"))
+  file:write(assert(rex.json.encode(value)))
+  file:close()
+  assert(os.rename(tmp, path))
+end
+
+-- This host's name in qualified block IDs (block:…@origin), as the Tasks
+-- transport writes it: rex/task-boards.json "origin", else the short hostname.
+function M.origin()
+  local config = (os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or ".") .. "/.config")) .. "/rex/task-boards.json"
+  local settings = read_json(config)
+  if settings and type(settings.origin) == "string" and settings.origin ~= "" then return settings.origin end
+  local result = rex.exec({ "hostname" }, { timeout = 2 })
+  return result and result.ok and result.stdout:match("^([^.%s]+)"):lower() or "localhost"
+end
+
+-- "block:ID@host" or "block:ID" to block, host (nil when local).
+function M.split(target)
+  local block, host = target:match("^(block:[%w%-]+)@([%w][%w_.:%-]*)$")
+  if block then return block, host end
+  if target:match("^block:[%w%-]+$") then return target end
+end
+
+local function blocks()
+  local sessions = rex.call("session.list", {}) or {}
+  local found = {}
+  for _, session in ipairs(sessions.sessions or {}) do
+    -- Listing blocks needs this connection attached to the session.
+    pcall(rex.call, "session.attach", { session_id = session.session_id })
+    local ok, listed = pcall(rex.call, "session.list_blocks", { session_id = session.session_id })
+    listed = ok and listed or {}
+    for _, block in ipairs(listed.blocks or {}) do
+      block.session_id = block.session_id or session.session_id
+      found[#found + 1] = block
+    end
+  end
+  return found
+end
+
+local function find_block(id)
+  for _, block in ipairs(blocks()) do
+    if block.block_id == id then return block end
+  end
+end
+
+-- A label on this server, across sessions. Several matches are an error.
+function M.local_label(label)
+  local matches = {}
+  for _, block in ipairs(blocks()) do
+    if block.label == label then matches[#matches + 1] = block end
+  end
+  if #matches == 1 then return matches[1] end
+  if #matches > 1 then return nil, "Several panes are labelled " .. label end
+end
+
+-- The newest board row naming label (agent, owner or pane name) gives its block.
+function M.board_label(rows, label)
+  local best, version
+  for _, row in ipairs(rows or {}) do
+    for _, pair in ipairs({ { row.agent, row.block_id }, { row.owner_agent, row.owner_block },
+        { row.pane_name, row.block_id }, { row.owner_pane_name, row.owner_block } }) do
+      if pair[1] == label and type(pair[2]) == "string" and pair[2]:match("^block:") then
+        if not version or (row.version or 0) > version then best, version = pair[2], row.version or 0 end
+      end
+    end
+  end
+  return best
+end
+
+-- Claude Code shows the input on the row that starts with ❯. Text there that
+-- is not a placeholder is the user's draft.
+local placeholders = { "^Press up to edit queued messages", '^Try "', "^Type a message", "^$" }
+function M.has_draft(screen)
+  local rows = {}
+  for line in (screen or ""):gmatch("[^\n]+") do rows[#rows + 1] = line end
+  for i = #rows, math.max(1, #rows - 12), -1 do
+    local text = rows[i]:match("^%s*[│|]?%s*❯[%s\194\160]*(.-)%s*[│|]?%s*$")
+    if text then
+      text = text:gsub("\194\160", " "):match("^%s*(.-)%s*$")
+      for _, pattern in ipairs(placeholders) do
+        if text:find(pattern) then return false end
+      end
+      return true
+    end
+  end
+  return false
+end
+
+local function format_message(message, from, from_block)
+  return ("[%s%s] %s"):format(from or "agent", from_block and " " .. from_block or "", message)
+end
+
+-- Delivery to a pane on this server.
+function M.deliver_local(block_id, message, from, from_block, codex)
+  local block = find_block(block_id)
+  if not block then return { status = "failed", reason = "No such pane on this host", block = block_id } end
+  local status = rex.block.call(terminal, "program_status", { block_id = block_id }) or {}
+  local app, state
+  for _, record in ipairs(status.records or {}) do
+    local name = record.effective_app or record.app
+    if name == "claude-code" or name == "codex" then app, state = name, record.state end
+  end
+  if app == "codex" and codex then
+    local ok, result = pcall(codex, block_id, format_message(message, from, from_block))
+    if ok and result then return { status = "queued", block = block_id, app = app } end
+    return { status = "failed", block = block_id, reason = "Codex queue unavailable" }
+  end
+  if app ~= "claude-code" then
+    return { status = "failed", block = block_id, reason = "The pane is not running an agent" }
+  end
+  local screen = rex.block.call(terminal, "format", { block_id = block_id, format = "text" })
+  if M.has_draft(screen and screen.content) then
+    return { status = "held", block = block_id, reason = "A draft is in progress" }
+  end
+  local ok, err = pcall(rex.call, "block.event", { session_id = block.session_id, block_id = block_id,
+    event = { type = "paste", payload = { text = format_message(message, from, from_block) } } })
+  if not ok then return { status = "failed", block = block_id, reason = tostring(err) } end
+  rex.block.call(terminal, "write", { block_id = block_id, data = "\r" })
+  return { status = state == "working" and "queued" or "delivered", block = block_id, app = app }
+end
+
+-- The Rex address of another host: its label in this server's host list,
+-- else an ssh:// address of the same name.
+local function address(host)
+  local listed = rex.call("hosts.list", {}) or {}
+  for _, entry in ipairs(listed.hosts or {}) do
+    if entry.label == host then return host end
+  end
+  return "ssh://" .. host
+end
+
+function M.deliver_remote(block_id, host, message, from, from_block)
+  local argv = { "rex", "--timeout", "20s", "-S", address(host), "do", "--json", "agent_message",
+    "to=" .. block_id, "message=" .. message, "from=" .. (from or "agent") }
+  if from_block then argv[#argv + 1] = "from_block=" .. from_block end
+  local result, err = rex.exec(argv, { timeout = 30 })
+  if not result or not result.ok then
+    return { status = "held", block = block_id, host = host,
+      reason = ((result and result.stderr or err or ""):match("[^\n]+") or "Host unreachable") }
+  end
+  local ok, receipt = pcall(rex.json.decode, result.stdout)
+  receipt = ok and type(receipt) == "table" and receipt or { status = "delivered" }
+  receipt.host = receipt.host or host
+  return receipt
+end
+
+local function hold(item, receipt)
+  local path = state_path()
+  local outbox = read_json(path) or { items = {} }
+  item.id = item.id or (os.time() .. "-" .. math.random(100000, 999999))
+  item.held_at = item.held_at or os.time()
+  item.reason = receipt.reason
+  outbox.items[#outbox.items + 1] = item
+  write_json(path, outbox)
+  receipt.id = item.id
+  return receipt
+end
+
+-- Sends one message. opts: to, message, from, from_block, rows (board rows
+-- for label lookup), codex (queue function), no_hold.
+function M.send(opts)
+  local to, message = opts.to, opts.message
+  if type(to) ~= "string" or to == "" then return { status = "failed", reason = "Choose a recipient (to=)" } end
+  if type(message) ~= "string" or message == "" then return { status = "failed", reason = "Write a message" } end
+  local block, host = M.split(to)
+  if not block then
+    local pane, problem = M.local_label(to)
+    if pane then block = pane.block_id
+    elseif problem then return { status = "failed", reason = problem }
+    else
+      local qualified = M.board_label(type(opts.rows) == "function" and opts.rows() or opts.rows, to)
+      if not qualified then return { status = "failed", reason = "No pane or board contact named " .. to } end
+      block, host = M.split(qualified)
+    end
+  end
+  if host and host == M.origin() then host = nil end
+  local receipt = host and M.deliver_remote(block, host, message, opts.from, opts.from_block)
+    or M.deliver_local(block, message, opts.from, opts.from_block, opts.codex)
+  receipt.to = to
+  if receipt.status == "held" and not opts.no_hold then
+    return hold({ to = block .. (host and "@" .. host or ""), message = message, from = opts.from,
+      from_block = opts.from_block }, receipt)
+  end
+  return receipt
+end
+
+local last_flush = 0
+-- Retries held messages, at most every 15 s unless forced. Returns receipts.
+function M.flush(force, codex)
+  local now = os.time()
+  if not force and now - last_flush < retry_every then return {} end
+  last_flush = now
+  local path = state_path()
+  local outbox = read_json(path)
+  if not outbox or not outbox.items or #outbox.items == 0 then return {} end
+  local keep, receipts = {}, {}
+  for _, item in ipairs(outbox.items) do
+    local receipt = M.send({ to = item.to, message = item.message, from = item.from, from_block = item.from_block,
+      codex = codex, no_hold = true })
+    receipt.id = item.id
+    if receipt.status == "held" and now - (item.held_at or now) < hold_for then
+      item.reason = receipt.reason
+      keep[#keep + 1] = item
+    elseif receipt.status ~= "held" then
+      receipts[#receipts + 1] = receipt
+    end
+  end
+  outbox.items = keep
+  write_json(path, outbox)
+  return receipts
+end
+
+function M.pending()
+  local outbox = read_json(state_path())
+  return outbox and outbox.items or {}
+end
+
+return M

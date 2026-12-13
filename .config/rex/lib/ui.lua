@@ -728,11 +728,12 @@ for i = 1, rex.args.parts do parts[i] = rex.args["part" .. i]:sub(2, -2) end
 local bundle = assert(rex.json.decode(table.concat(parts)))
 rex.args = bundle
 local ui = assert(loadstring(bundle.toolkit, "@rex-ui"))()
+ui.plugin_files = bundle.files
 rex.args = bundle.options
 return assert(loadstring(bundle.viewer, "@viewer.lua"))(ui)]]
 
-local function bundled_command(toolkit, viewer, options)
-  local payload = assert(rex.json.encode{ toolkit = toolkit, viewer = viewer, options = options })
+local function bundled_command(toolkit, viewer, options, files)
+  local payload = assert(rex.json.encode{ toolkit = toolkit, viewer = viewer, options = options, files = files })
   -- Keep the first positional argument path-free for Rex's script detection.
   local command = { "rex", "do", "-e", bootstrap, "" }
   local start, count = 1, 0
@@ -749,26 +750,95 @@ local function bundled_command(toolkit, viewer, options)
   return command
 end
 
-function ui.command(viewer, args, remote)
+-- A plugin is its viewer plus every Lua and Python file beside it, except the
+-- client-side init.lua. names overrides the automatic list.
+local function plugin_files(viewer, names)
+  local dir = viewer:match("^(.*/)") or "./"
+  if not names then
+    names = {}
+    local listing = rex.exec({ "sh", "-c", 'cd "$1" && ls -1', "rex-ui", dir }, { timeout = 5 })
+    for name in ((listing and listing.ok and listing.stdout) or ""):gmatch("[^\n]+") do
+      if (name:match("%.lua$") or name:match("%.py$")) and name ~= "init.lua" and dir .. name ~= viewer then
+        names[#names + 1] = name
+      end
+    end
+  end
+  local files = {}
+  for _, name in ipairs(names) do files[name] = read_file(dir .. name) end
+  return files
+end
+
+-- remote: the split runs on the terminal's Rex host, which may lack these
+-- files. Bundle the toolkit, the viewer and the plugin's other files.
+-- opts.files lists plugin files by name instead of taking the whole directory.
+function ui.command(viewer, args, remote, opts)
   args = args or {}
   if remote then
-    -- The split runs on the terminal's host. Bundle the UI when only the client has these files.
     local chunks = { "return (function(...)", read_file(module_path), "end)({" }
     for _, name in ipairs(modules) do
       chunks[#chunks + 1] = name .. " = function(...)\n" .. read_file(module_dir .. name .. ".lua") .. "\nend,"
     end
     chunks[#chunks + 1] = "})"
-    return bundled_command(table.concat(chunks, "\n"), "local ui = ...\n" .. read_file(viewer), args)
+    return bundled_command(table.concat(chunks, "\n"), "local ui = ...\n" .. read_file(viewer), args,
+      plugin_files(viewer, opts and opts.files))
   end
-  local params = { ui_path = module_path }
+  local params = { ui_path = module_path, plugin_dir = viewer:match("^(.*/)") }
   for k, v in pairs(args) do params[k] = v end
   return { "rex", "do", viewer, "--args", assert(rex.json.encode(params)) }
 end
 
--- Run the calling viewer again with a fresh set of options on the same host.
+-- The directory holding the plugin's files on this host. A bundled viewer
+-- writes its files once into a cache directory named by their content, so
+-- loadfile, dofile and helper processes (lua, python3) work as they do locally.
+local plugin_cache
+function ui.plugin_dir()
+  if not ui.plugin_files then
+    if rex.args and rex.args.plugin_dir then return rex.args.plugin_dir end
+    -- The first caller defined in a file outside the toolkit, past tail calls.
+    for level = 2, 12 do
+      local info = debug.getinfo(level, "S")
+      if not info then break end
+      local source = info.source or ""
+      if source:sub(1, 1) == "@" and not source:find("/lib/ui", 1, true) then
+        return source:sub(2):match("^(.*/)") or "./"
+      end
+    end
+    return "./"
+  end
+  if plugin_cache then return plugin_cache end
+  local names = {}
+  for name in pairs(ui.plugin_files) do names[#names + 1] = name end
+  table.sort(names)
+  local hash = 7
+  for _, name in ipairs(names) do
+    for _, text in ipairs({ name, ui.plugin_files[name] }) do
+      for i = 1, #text do hash = (hash * 31 + text:byte(i)) % 2147483629 end
+    end
+  end
+  local home = os.getenv("HOME") or "/tmp"
+  local dir = (os.getenv("XDG_CACHE_HOME") or home .. "/.cache") .. ("/rex/plugins/%08x/"):format(hash)
+  local made = rex.exec({ "mkdir", "-p", dir }, { timeout = 5 })
+  if not made or not made.ok then error("Cannot write plugin files to " .. dir, 0) end
+  for _, name in ipairs(names) do
+    local path = dir .. name
+    local existing = io.open(path, "r")
+    local same = existing and existing:read("*a") == ui.plugin_files[name]
+    if existing then existing:close() end
+    if not same then
+      local file = assert(io.open(path, "w"))
+      file:write(ui.plugin_files[name])
+      file:close()
+    end
+  end
+  plugin_cache = dir
+  return dir
+end
+
 function ui.relaunch(options)
   options.work_block = rex.args.work_block or rex.args.source_block or options.work_block
-  if launch_bundle then return bundled_command(launch_bundle.toolkit, launch_bundle.viewer, options) end
+  if launch_bundle then
+    return bundled_command(launch_bundle.toolkit, launch_bundle.viewer, options, launch_bundle.files)
+  end
   local viewer = debug.getinfo(2, "S").source:gsub("^@", "")
   return ui.command(viewer, options)
 end

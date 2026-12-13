@@ -52,14 +52,16 @@ end
 -- Plain words for raw ssh failures, newlines and URL-encoded CR/LF folded into one line.
 -- "alex@rigbox: Permission denied (publickey)." becomes "Can't reach rigbox: key rejected".
 local ssh_reasons = {
-  { "Permission denied", "key rejected" }, { "Too many authentication failures", "key rejected" },
+  { "Permission denied", "authentication failed (key rejected)" },
+  { "Too many authentication failures", "authentication failed (too many keys)" },
   { "Host key verification failed", "host key changed or unknown" },
   { "banner exchange", "timed out" }, { "timed out", "timed out" }, { "Connection refused", "connection refused" },
   { "Could not resolve hostname", "unknown host" }, { "Name or service not known", "unknown host" },
   { "No route to host", "unreachable" }, { "Network is unreachable", "unreachable" },
   { "Connection closed by", "connection closed" }, { "Connection reset", "connection reset" },
 }
-function ui.readable_error(text)
+-- label, when given, names the machine (the pane's own host label) instead of the address in the text.
+function ui.readable_error(text, label)
   text = tostring(text or "")
   text = text:gsub("%%0[Dd]%%0[Aa]", " "):gsub("%%0[AaDd]", " "):gsub("[\r\n]+", " "):gsub("%s%s+", " ")
   text = text:match("^%s*(.-)%s*$")
@@ -67,7 +69,7 @@ function ui.readable_error(text)
     if text:find(entry[1], 1, true) then
       local host = text:match("[%w._-]+@([%w._-]+):") or text:match("Connection to ([%w._:-]+) ")
         or text:match("hostname ([%w._-]+)") or text:match("host ([%w._-]+)")
-      host = host and host:gsub(":%d+$", "")
+      host = label or (host and host:gsub(":%d+$", ""))
       return (host and ("Can't reach " .. host .. ": ") or "Can't connect: ") .. entry[2]
     end
   end

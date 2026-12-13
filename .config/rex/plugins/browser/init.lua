@@ -34,7 +34,6 @@ function browser.setup(opts)
   end
 
   local function run(ctx, toggle, url)
-    if ctx.server then error("Open Terminal Browser in a local Rex tab", 0) end
     local source, blocks = sidebar.source(ctx, "Focus a terminal to open the browser")
     local current = picker.find(source, blocks)
     if current then

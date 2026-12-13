@@ -16,21 +16,14 @@ function M.setup(opts)
     if existing then return pane.close(ctx, source, existing) end
     local args = { source_block = source.block_id, icons = opts.icons ~= false,
       interval = opts.interval, network = opts.network ~= false }
-    if ctx.server then
-      args.activity_modules = {}
-      for _, name in ipairs({ "processes", "ports" }) do
-        local file = assert(io.open(opts.viewer:gsub("viewer%.lua$", name .. ".lua"), "r"))
-        args.activity_modules[name] = file:read("*a")
-        file:close()
-      end
-    end
+    -- ui.command bundles processes.lua and ports.lua for another Rex host.
     return pane.open(ctx, source, args)
   end
 
   rex.action{
     name = "open_activity",
     title = "Toggle Activity",
-    description = "Inspect the terminal’s process tree or all your processes and manage port forwards; on macOS also monitor CPU, memory and network",
+    description = "Inspect the terminal’s process tree or all your processes, manage port forwards, and monitor CPU, memory and network",
     keywords = "activity monitor cpu memory network cycles ports forwarding ipc processes connections wall dashboard top",
     run = toggle,
   }

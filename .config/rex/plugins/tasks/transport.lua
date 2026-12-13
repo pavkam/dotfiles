@@ -135,11 +135,129 @@ function M.forward_pane(target, block, agent, request, viewer, pane)
 end
 
 function M.receive(e, run)
-  assert(type(e)=="table" and (e.protocol==1 or e.protocol==M.protocol),"Unsupported Tasks transport protocol")
+  assert(type(e)=="table" and (e.protocol==1 or e.protocol==M.protocol or e.protocol==M.master_protocol),"Unsupported Tasks transport protocol")
+  if e.protocol==M.master_protocol and type(e.request)=="table" then
+    e.request.repository=M.board_for(e.identity,e.request.repository)
+  end
   assert(system.block(e.block),"Remote requests need a full originating Rex block ID")
   assert(type(e.request)=="table" and e.request~=json.null and not json.is_array(e.request) and e.request.board==nil,"A peer request must target this authority directly")
   assert(type(e.request.repository)=="string" and e.request.repository~="","Set the authority repository on the calling host")
   return run(e.block.."@"..M.alias(e.origin),e.agent,e.request,e.pane_name or "")
+end
+
+-- Cross-host boards with one master (protocol 3). Additive: aliases and the
+-- protocol 2 forward above are unchanged. The master holds every board; other
+-- hosts send their repository identity and the master picks the board.
+M.master_protocol = 3
+local function state_dir()
+  return (os.getenv("XDG_STATE_HOME") or (assert(os.getenv("HOME")) .. "/.local/state")) .. "/rex/tasks"
+end
+local function data_dir()
+  return (os.getenv("XDG_DATA_HOME") or (assert(os.getenv("HOME")) .. "/.local/share")) .. "/rex/tasks"
+end
+local function destination(value)
+  return type(value) == "string" and #value <= 255 and value:match("^[%w][%w_.@%-]*$") and value or nil
+end
+
+-- { dest = ssh destination, label = display name, via = "env"|"config"|... } or nil.
+-- REX_TASKS_MASTER wins, then "master" in the private task-boards.json, then
+-- discovery.lua when installed. A host names itself with the master's name or "self".
+function M.master()
+  local env = os.getenv("REX_TASKS_MASTER")
+  if env and env ~= "" then
+    return { dest = assert(destination(env), "Invalid REX_TASKS_MASTER"), label = env, via = "env" }
+  end
+  local text = system.read(M.config_path())
+  if text then
+    local ok, config = pcall(json.decode, text)
+    if ok and type(config) == "table" and config.master then
+      return { dest = assert(destination(config.master), "Invalid master in rex/task-boards.json"),
+        label = config.master, via = "config", config = config }
+    end
+  end
+  local present, discovery = pcall(require, "discovery")
+  if present and type(discovery) == "table" and discovery.discover_master then
+    local ok, found = pcall(discovery.discover_master)
+    if ok and type(found) == "table" and destination(found.dest) then return found end
+  end
+end
+
+function M.is_master(master)
+  if not master then return true end
+  local name = (master.dest or ""):gsub("^.*@", ""):lower()
+  return name == "self" or name == "localhost" or name == M.hostname():lower()
+    or name == (M.settings().origin or ""):lower()
+end
+
+-- Last successful read from the master per board, for the read-only notice.
+local function sync_path() return state_dir() .. "/master-sync.json" end
+local function remember_sync(key)
+  local text = system.read(sync_path())
+  local ok, data = pcall(json.decode, text or "{}")
+  if not ok or type(data) ~= "table" then data = {} end
+  data[key] = os.date("!%Y-%m-%dT%H:%M:%SZ")
+  system.run({ "mkdir", "-p", state_dir() })
+  pcall(system.atomic, sync_path(), json.encode(data))
+end
+function M.last_sync(key)
+  local ok, data = pcall(json.decode, system.read(sync_path()) or "{}")
+  return ok and type(data) == "table" and data[key] or nil
+end
+
+-- Send a request to the master. Returns the result, or nil and a reason when
+-- the master can't be reached (the caller decides between read-only and error).
+function M.forward_master(master, identity, block, agent, request, viewer, pane)
+  assert(system.block(block), "Remote requests need the calling pane's full Rex block ID")
+  request.repository, request.directory = identity.path, nil
+  local envelope = { protocol = M.master_protocol, origin = M.settings().origin, block = block, agent = agent,
+    request = request, pane_name = pane, identity = identity }
+  local wait = request.timeout
+  if wait == nil then wait = request.op == "wait" and 15 or 0 end
+  assert(math.type(wait) == "integer" and wait >= 0 and wait <= 60, "timeout must be 0 through 60 seconds")
+  local args = { "ssh" }
+  local config = master.config or M.settings()
+  if config.ssh_config then args[#args + 1] = "-F"; args[#args + 1] = system.expand(config.ssh_config) end
+  for _, v in ipairs({ "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5",
+      "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "--", master.dest,
+      remote_env .. "exec lua " .. plugin .. " --stdio" }) do args[#args + 1] = v end
+  local out, err = system.run(args, json.encode(envelope), wait + 12)
+  if not out then return nil, err or "SSH failed" end
+  local ok, reply = pcall(json.decode, out)
+  if not ok or type(reply) ~= "table" then return nil, "Invalid Tasks reply from " .. master.label end
+  assert(reply.protocol == M.master_protocol, "The master " .. master.label .. " runs an older Tasks plugin")
+  assert(not reply.error, reply.error)
+  assert(type(reply.result) == "table", "Incomplete Tasks reply from " .. master.label)
+  qualify(reply.result, master.dest)
+  remember_sync(identity.key)
+  if viewer then reply.result.route = { origin = M.hostname(), host = master.label, master = master.label } end
+  return reply.result
+end
+
+-- On the master: the board directory for an identity. Registered boards win;
+-- then the caller's home-relative checkout when it is the same repository;
+-- then a master-held directory, so repositories without a checkout still work.
+function M.board_for(identity, path)
+  assert(type(identity) == "table" and type(identity.key) == "string" and identity.key ~= "", "Missing board identity")
+  if identity.key:sub(1, 5) == "path:" then return path end
+  local registry_path = state_dir() .. "/boards.json"
+  local ok, registry = pcall(json.decode, system.read(registry_path) or "{}")
+  if not ok or type(registry) ~= "table" then registry = {} end
+  local known = registry[identity.key]
+  if type(known) == "string" and system.run({ "test", "-d", known }) then return known end
+  local dir
+  if type(path) == "string" and path ~= "" then
+    local candidate = system.expand(path)
+    local same, found = pcall(repository.identity, candidate)
+    if same and found.key == identity.key then dir = repository.root(candidate) end
+  end
+  if not dir then
+    dir = data_dir() .. "/boards/" .. require("sha256").sum(identity.key):sub(1, 24)
+    assert(system.run({ "mkdir", "-p", dir .. "/.tasks" }), "Cannot create the board directory on the master")
+  end
+  registry[identity.key] = dir
+  assert(system.run({ "mkdir", "-p", state_dir() }), "Cannot create the Tasks state directory on the master")
+  system.lock(registry_path, function() system.atomic(registry_path, json.encode(registry)) end)
+  return dir
 end
 
 return M

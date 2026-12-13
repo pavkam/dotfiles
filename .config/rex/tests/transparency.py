@@ -85,7 +85,7 @@ def exit_private_masters(config):
     uid = os.getuid()
     base = os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TMPDIR") or "/tmp"
     private = "%s/rex-ssh-%d/%%C" % (base.rstrip("/"), uid)
-    for alias in ("rigbox", "rigplain"):
+    for alias in ("rigbox", "rigplain", "rigauthbox"):
         subprocess.run(["ssh", "-F", config, "-o", "ControlPath=" + private, "-O", "exit", alias],
                        capture_output=True, timeout=10)
 
@@ -121,7 +121,7 @@ def flags(case, texts):
     found = []
     joined = "\n".join(texts.values())
     remote = case in REMOTE
-    if remote and not any(n in joined for n in ("rigbox", "rigjump", "rigplain")):
+    if remote and not any(n in joined for n in ("rigbox", "rigjump", "rigplain", "rigauthbox")):
         found.append("no rig badge or label")
     header = "\n".join("\n".join(t.split("\n")[:4]) for t in texts.values())
     if case in ("ssh", "repo", "jump", "follow") and "Local" in header:
@@ -146,9 +146,10 @@ def run_case(plugin, case, a, config, chromium):
         if case in ("ssh", "down"):
             enter_rig(session, shell, config, "/tmp")
         elif case == "auth":
-            # rigplain has no ControlMaster, so plugin reads need their own
-            # (private) master and must authenticate again.
-            enter_rig(session, shell, config, "/tmp", "rigplain")
+            # rigauthbox has its own sshd and key file and no ControlMaster, so
+            # plugin reads must authenticate again and other rig users are unaffected.
+            ssh_rig.auth_start()
+            enter_rig(session, shell, config, "/tmp", "rigauthbox")
         elif case == "repo":
             enter_rig(session, shell, config, REPO)
         elif case == "jump":
@@ -175,12 +176,12 @@ def run_case(plugin, case, a, config, chromium):
                 os.kill(pid, signal.SIGSTOP)
             started = time.time()
             rex("send-key", "-s", session, "-b", target, "f3")
-            time.sleep(10)
+            time.sleep(22)  # remote listings time out after 20 s
             note = "sshd paused; F3 sent; input check %s" % (
                 "ok" if rex("send-key", "-s", session, "-b", target, "down", check=False) is not None else "failed")
         elif case == "auth":
             exit_private_masters(config)
-            keys = os.path.join(ssh_rig.DIR, "authorized_keys")
+            keys = os.path.join(ssh_rig.DIR, "authorized_keys_authbox")
             os.rename(keys, keys + ".off")
             stopped = ["keys"]
             rex("send-key", "-s", session, "-b", target, "f3")
@@ -191,7 +192,7 @@ def run_case(plugin, case, a, config, chromium):
     finally:
         for pid in stopped:
             if pid == "keys":
-                keys = os.path.join(ssh_rig.DIR, "authorized_keys")
+                keys = os.path.join(ssh_rig.DIR, "authorized_keys_authbox")
                 if os.path.exists(keys + ".off"):
                     os.rename(keys + ".off", keys)
             else:

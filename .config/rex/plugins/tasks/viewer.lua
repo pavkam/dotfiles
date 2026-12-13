@@ -1,5 +1,12 @@
 local ui = ui or dofile(rex.args.ui_path)
-local store = assert(rex.args.store)
+-- On another Rex host (a bundled viewer), the client's paths mean nothing:
+-- run this host's copy of store.lua with this host's Lua.
+local store = ui.plugin_files and ui.plugin_dir() .. "store.lua" or assert(rex.args.store)
+if ui.plugin_files then
+  local found = rex.exec({ "/bin/sh", "-c",
+    'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"; command -v lua' }, { timeout = 5 })
+  rex.args.lua = found and found.ok and found.stdout:match("^(/[^\n]+)") or "lua"
+end
 local app, state, failure
 local last_poll = 0
 local board = rex.args.board
@@ -158,6 +165,18 @@ local function board_route(width)
       return segments
     end
   end
+  -- A board routed to the master host (#275) names that host; this host may be
+  -- anything. route.master and route.read_only come from the store's reply.
+  if route.master and route.master ~= route.origin and ui.host and ui.host.segment then
+    local segment = ui.host.segment({ kind = "ssh", label = "Board on " .. route.master }, math.max(width * 2, 80), rex.args.icons)
+    if segment then
+      if route.read_only then
+        segment.style = "warning"
+        if ui.width(segment.text) + 14 <= width then return { segment, { text = "read-only" } } end
+      end
+      return { segment }
+    end
+  end
   -- A pane inside ssh works on that machine: name it and the board folder there,
   -- instead of calling the local host "This pane".
   local place = pane_remote and rex.args.repository
@@ -197,6 +216,14 @@ local function board_location(width)
     for _, segment in ipairs(board_route(room) or {}) do segments[#segments + 1] = segment end
   end
   return segments
+end
+-- While the master is unreachable the store answers from the clone's copy:
+-- say so, and when it was last in sync, instead of failing every read.
+local function read_only_message()
+  if not route.read_only then return end
+  local since = type(route.last_sync) == "string" and route.last_sync:match("T(%d%d:%d%d)") or nil
+  return "Board on " .. (route.master or "the master host") .. " is unreachable · read-only"
+    .. (since and " since " .. since or "") .. " · F3 Retry"
 end
 local function expire_notice(now)
   if notice_until and now >= notice_until then
@@ -1953,7 +1980,7 @@ function app:before_frame()
   if reading then self.focus = details
   elseif self.focus ~= preview or (not tree_active() and list ~= timeline) then self.focus = list end
   self.counter = not reading and (list:counter() .. (state.next_cursor and "+" or "")) or nil
-  self.message = failure
+  self.message = failure or read_only_message()
   self.hints = { ui.keys_hint, ui.views_hint, ui.refresh_hint }
   if reading then self.hints[#self.hints + 1] = ui.select_hint end
   if not reading and list:current() then

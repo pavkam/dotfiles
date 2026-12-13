@@ -74,6 +74,7 @@ system.cli(function()
     local ok,result=pcall(function()
       local e=object()
       if e.protocol==1 then version=1 end
+      if e.protocol==transport.master_protocol then version=transport.master_protocol end
       return transport.receive(e,local_request)
     end)
     if ok then return {protocol=version,result=result} end
@@ -95,6 +96,30 @@ system.cli(function()
     local listing=data and json.decode(data)
     assert(listing and listing.status=="ok" and listing.path,"Reopen the Tasks pane from its directory")
     request.directory=listing.path
+  end
+  -- With a master host (REX_TASKS_MASTER, the private config or discovery),
+  -- every host but the master uses the master's board for this repository.
+  -- Unreachable: reads come from this checkout's copy, marked read-only, and
+  -- writes fail before anything changes.
+  local master=transport.master()
+  if master and not transport.is_master(master) then
+    local identity=repository.identity(request.repository or request.directory)
+    if identity.key:sub(1,5)~="path:" then
+      local copy={}
+      for key,value in pairs(request) do copy[key]=value end
+      local routed,problem=transport.forward_master(master,identity,block,agent,copy,viewer,pane)
+      if routed then return routed end
+      assert(not require("engine").is_write(request.op),
+        "Board on "..master.label.." is unreachable; nothing was changed. "..(problem or ""))
+      request.timeout=nil
+      local result=local_request(block,agent,request,pane)
+      result.read_only=true
+      if viewer then
+        result.route={origin=transport.hostname(),host=master.label,master=master.label,read_only=true,
+          last_sync=transport.last_sync(identity.key)}
+      end
+      return result
+    end
   end
   local result=local_request(block,agent,request,pane)
   if viewer then result.route={origin=transport.hostname()} end

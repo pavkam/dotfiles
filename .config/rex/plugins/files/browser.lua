@@ -65,13 +65,10 @@ local function split_below(anchor, directory, label, command, interactive)
 end
 
 local icons = rex.args.icons ~= false
-local bundle, sources = rex.args.hosted_bundle, rex.args.manager_bundle
 local ssh_host = rex.args.ssh_host
-local function helper_dir()
-  return (rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua"):gsub("lib/ui%.lua$", "plugins/files/")
-end
+-- Files' modules and helpers, here or in the bundle cache on another Rex host.
+local function helper_dir() return ui.plugin_dir() end
 local function module(name)
-  if sources then return assert(loadstring(sources[name], "@" .. name .. ".lua"))(ui) end
   return assert(loadfile(helper_dir() .. name .. ".lua"))(ui)
 end
 local function location(path) return { host = ssh_host, path = path } end
@@ -81,14 +78,8 @@ local function relaunch(options)
     options.path_hex = options.path:gsub(".", function(byte) return ("%02x"):format(byte:byte()) end)
     options.path = nil
   end
-  if not options.file_detail then options.hosted_bundle = bundle end
   -- Child panes on the same SSH host replay the work pane's ssh options.
   if options.ssh_host and fs and fs.ssh_options then options.ssh_options = fs.ssh_options[options.ssh_host] end
-  if options.manager then
-    options.manager_bundle = sources
-  elseif sources and (options.file_detail or options.ssh_host) then
-    options.manager_bundle = { location = sources.location, file_panes = sources.file_panes }
-  end
   -- relaunch uses its caller's source file as the local viewer path. Keep
   -- this frame even when a nested widget asks for a child pane.
   local command = ui.relaunch(options)
@@ -125,7 +116,7 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
     end
     ssh_host = start.host
     manager, panel = module("commander").new(ui, fs, ops, {
-      icons = icons, start = start, open = open_entry, places = module("places").new(fs),
+      icons = icons, start = start, select = rex.args.select, open = open_entry, places = module("places").new(fs),
       panes = registry, transfer_ui = module("transfer_ui").new(ui, fs, icons),
       preview = module("preview").new(ui, fs, { icons = icons }),
       watch = module("watch").new(ui, fs, rex),
@@ -236,8 +227,8 @@ local repo, directory, message, hosted
 local function new_host()
   if not rex.json then return end
   local dir = helper_dir()
-  local module = bundle and assert(loadstring(bundle.lua, "@hosted.lua"))() or dofile(dir .. "hosted.lua")
-  local source = bundle and bundle.py
+  local module = dofile(dir .. "hosted.lua")
+  local source
   local wrap
   if ssh_host then
     if not source then
@@ -756,7 +747,7 @@ else
           return done(tree_entries(entries))
         end)
       end
-      local argv = bundle and bundle.find and { "python3", "-c", bundle.find } or { "python3", helper_dir() .. "find.py" }
+      local argv = { "python3", helper_dir() .. "find.py" }
       argv[#argv + 1] = files:directory()
       argv[#argv + 1] = query
       argv[#argv + 1] = tostring(cursor or 0)

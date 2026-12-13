@@ -1,5 +1,7 @@
 local ui = ui or dofile(rex.args.ui_path)
 local args = rex.args
+-- On another Rex host the history helper arrives with the bundle (ui.command).
+if ui.plugin_files then args.history = ui.plugin_dir() .. "history.py" end
 local icons = args.icons ~= false
 local app, message
 -- A work pane running plain ssh: loopback addresses mean that machine, so
@@ -94,7 +96,11 @@ local function quiet(item)
 end
 local listen_script = [=[
 export LC_ALL=C
-if command -v ss >/dev/null 2>&1; then echo @@ss; ss -H -ltnp 2>/dev/null
+if command -v ss >/dev/null 2>&1; then
+  out=$(ss -H -ltnp 2>/dev/null); echo @@ss; printf '%s\n' "$out"
+  # Thread names ("MainThread") hide the program: list each owner's command line too.
+  pids=$(printf '%s\n' "$out" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | paste -sd, -)
+  [ -n "$pids" ] && { echo @@ps; ps -o pid=,args= -p "$pids" 2>/dev/null; }
 elif command -v lsof >/dev/null 2>&1; then echo @@lsof; lsof -nP -w +c 0 -iTCP -sTCP:LISTEN -F0pcn 2>/dev/null
 fi
 exit 0
@@ -106,20 +112,24 @@ local function reachable(hostname)
 end
 -- Parse ss -H -ltnp or lsof -F0pcn output into one item per port.
 local function parse_listeners(text)
-  local ports, mode, name = {}, nil, nil
-  local function add(socket, owner)
+  local ports, mode, name, programs = {}, nil, nil, {}
+  local function add(socket, owner, pid)
     local hostname, port = (socket or ""):match("^(.*):(%d+)$")
     port = tonumber(port)
     if not port or port == 0 or not reachable(hostname) then return end
-    local item = ports[port] or { port = port, names = {} }
+    local item = ports[port] or { port = port, names = {}, pids = {} }
     if owner and owner ~= "" then item.names[owner] = true end
+    if pid then item.pids[pid] = owner end
     ports[port] = item
   end
   for line in (text .. "\n"):gmatch("(.-)\n") do
-    if line == "@@ss" or line == "@@lsof" then mode = line:sub(3)
+    if line == "@@ss" or line == "@@lsof" or line == "@@ps" then mode = line:sub(3)
+    elseif mode == "ps" then
+      local pid, argv0 = line:match("^%s*(%d+)%s+(%S+)")
+      if pid then programs[pid] = argv0:match("([^/]+)$") end
     elseif mode == "ss" then
       local socket, rest = line:match("^%S+%s+%d+%s+%d+%s+(%S+)%s+%S+%s*(.*)$")
-      if socket then add(socket, rest:match('"([^"]*)"')) end
+      if socket then add(socket, rest:match('"([^"]*)"'), rest:match("pid=(%d+)")) end
     elseif mode == "lsof" then
       for field in line:gmatch("[^%z]+") do
         local key, value = field:sub(1, 1), field:sub(2)
@@ -129,6 +139,11 @@ local function parse_listeners(text)
   end
   local items = {}
   for port, item in pairs(ports) do
+    -- Prefer the program each owner runs over its thread or process title.
+    for pid, owner in pairs(item.pids) do
+      local program = programs[pid]
+      if program and program ~= owner then item.names[owner or ""] = nil item.names[program] = true end
+    end
     local names = {}
     for owner in pairs(item.names) do names[#names + 1] = ui.display(owner) end
     table.sort(names)
@@ -146,6 +161,7 @@ local function parse_listeners(text)
   return items
 end
 local history_items, listening_items = {}, {}
+local listen_error, listen_scan
 local function with_fallback(items)
   if items then
     history_items = {}
@@ -193,9 +209,11 @@ local list = ui.grouped_list{
       return { label = item.label, icon = icons and "↗" or nil, icon_style = "success", detail = "↵", detail_style = "key" }
     end
     if item.listening then
-      -- Pad ports to five digits so process names line up.
-      return { label = ("%-5d"):format(item.port) .. (item.name ~= "" and "  " .. item.name or ""), icon = icons and "●" or nil,
-        icon_style = "success", detail = item.url, detail_style = "muted" }
+      -- Pad ports to five digits so process names line up; a dash marks an owner we may not see.
+      -- After a failed refresh the rows stay selectable but dim, without the live dot.
+      return { label = ("%-5d"):format(item.port) .. "  " .. (item.name ~= "" and item.name or "—"),
+        icon = icons and (listen_error and "○" or "●") or nil, icon_style = listen_error and "faint" or "success",
+        style = (listen_error or item.name == "") and "faint" or nil, detail = item.url, detail_style = "muted" }
     end
     return {
       label = item.url, icon = icons and (item.pinned and "★" or "↗") or nil,
@@ -280,7 +298,14 @@ local function update(op, value)
   if items then list:set_items(with_fallback(items)) end
 end
 
-function app:on_refresh() update("list") end
+-- F3 re-reads history and retries the listener scan at once.
+function app:on_refresh(reason)
+  update("list")
+  if reason ~= "initial" and listen_scan then
+    if self.cancel_read then self:cancel_read() end
+    listen_scan(self)
+  end
+end
 
 local function launch(url)
   if args.target then
@@ -309,9 +334,20 @@ local function launch(url)
   }
 end
 
+local browser_installed
 local function open(text)
   local url = history("normalize", text)
   if not url then return end
+  -- The browser runs on this pane's host, which may be another Rex host.
+  if browser_installed == nil then
+    local found = rex.exec({ "/bin/sh", "-c", "command -v terminal-browser" }, { timeout = 3 })
+    browser_installed = found and found.ok or false
+  end
+  if not browser_installed then
+    local name = rex.exec({ "hostname" }, { timeout = 2 })
+    message = "Install terminal-browser on " .. (name and name.ok and name.stdout:match("^(%S+)") or "this host")
+    return
+  end
   local target, problem = through_tunnel(url)
   if not target then message = problem return end
   local ok, err = launch(target)
@@ -333,6 +369,46 @@ function app.source_search()
   }
 end
 
+-- F10 lists what the picker can do with the highlighted address.
+app.actions = function()
+  local item = list:current()
+  local saved = item and not item.fallback and not item.listening
+  local function need(ok, reason) return function() return ok end, reason end
+  local some = item ~= nil
+  local function open_with(command)
+    return function()
+      local it = list:current()
+      if not it then return end
+      local result, err = rex.exec({ command, it.url }, { timeout = 5 })
+      if not result or not result.ok then message = err or (result and result.stderr) or "Cannot open " .. it.url end
+    end
+  end
+  local local_name = (ui.host and ui.host.local_name and "this machine") or "this machine"
+  local actions = {
+    { label = "Open", key = "Enter", section = "Address", enabled = need(some, "Type or choose an address"),
+      run = function() local it = list:current() if it then open(it.fallback and it.text or it.url) end end },
+    { label = item and item.pinned and "Unpin" or "Pin", key = "F2", action = "pin", section = "Address",
+      enabled = need(saved, "Only saved addresses can be pinned") },
+    { label = "Copy URL", key = "Ctrl+C", action = "copy", section = "Address", enabled = need(some, "No address selected") },
+    { label = "Remove from recent", key = "Ctrl+D", action = "remove", section = "History",
+      enabled = need(saved, "Only saved addresses can be removed") },
+    { label = "Clear recent addresses", key = "Ctrl+X", action = "forget", section = "History" },
+    { label = "Open in external browser", section = "Address", enabled = need(some, "No address selected"),
+      run = open_with(ui.mac and "open" or "xdg-open") },
+    { label = "Open on " .. local_name, section = "Address",
+      enabled = need(place ~= nil and some, "The work pane already runs on this machine"),
+      run = function()
+        local it = list:current()
+        if not it then return end
+        -- Skip the tunnel: open the address as this machine sees it.
+        local ok, err = launch(it.url)
+        if not ok then message = err elseif history("add", it.url) then app.closed = true end
+      end },
+    { label = "Refresh history and listeners", key = "F3", action = "refresh", section = "Picker" },
+  }
+  return actions
+end
+
 function list:on_open(item) open(item.fallback and item.text or item.url) end
 
 -- History written by other panes: a cheap stamp, re-read only when it changes.
@@ -351,19 +427,50 @@ local function check_history(self)
 end
 
 -- Quiet background scan; needs an asynchronous exec so input never waits on ss or ssh.
+-- The Listening heading carries a failed refresh and the dash legend, so rows keep their place.
+local function listening_heading()
+  for _, group in ipairs(list.groups) do
+    if group.id == "listening" then
+      local hidden = false
+      for _, item in ipairs(listening_items) do hidden = hidden or item.name == "" end
+      group.title = listen_error and ("Listening  ⚠ " .. listen_error .. " · F3 Retry")
+        or ("Listening" .. (hidden and "  · — another user's process" or ""))
+      group.optional = not listen_error
+      group.empty = listen_error and { title = "No listeners read yet" } or nil
+    end
+  end
+end
+
 local function scan_listeners(self)
   if self.pending_read or type(rex.exec) ~= "table" or not rex.exec.start then return false end
   local argv = ui.host and ui.host.script(listen_place, listen_script, {}, { name = "rex-listening" })
     or { "sh", "-c", listen_script, "rex-listening" }
   if not argv then return false end
-  self:read_async(argv, { timeout = 5 }, function(result)
-    if not result or not result.ok then return false end
+  self:read_async(argv, { timeout = 8 }, function(result, err)
+    if not result or not result.ok then
+      local label = listen_place and listen_place.kind ~= "local" and ui.host.label(listen_place) or nil
+      local reason = ui.readable_error((result and result.stderr ~= "" and result.stderr) or err or "no answer", label)
+      if not reason:find("^Can't ") then
+        -- No stderr usually means the connection hung until the read gave up.
+        local silent = not result or result.code == nil or (result.stderr or "") == ""
+        reason = silent and ("Can't reach " .. (label or "the work pane's machine") .. ": no answer (timed out)")
+          or ("Can't read listeners" .. (label and " on " .. label or ""))
+      end
+      local changed = listen_error ~= reason
+      listen_error = reason
+      listening_heading()
+      list:set_items(with_fallback())
+      return changed
+    end
+    listen_error = nil
     listening_items = parse_listeners(result.stdout or "")
+    listening_heading()
     list:set_items(with_fallback())
     return true
   end)
   return false
 end
+listen_scan = scan_listeners
 -- One background read at a time: the history stamp every second, listeners every third.
 local ticks = 0
 app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
