@@ -61,6 +61,18 @@ local function totals(entries)
   return table.concat(parts, " · "), dirs + files + links + other, size_label(bytes), files
 end
 
+-- One intent per command; the F10 palette and the F1 guide share the grouping.
+local sections = { "Navigate", "Create", "Transfer", "Change", "View" }
+local section_of = {
+  path = "Navigate", open = "Navigate", parent = "Navigate", history = "Navigate", hotlist = "Navigate",
+  root = "Navigate", find = "Navigate", switch_pane = "Navigate",
+  touch = "Create", mkdir = "Create", symlink = "Create", archive = "Create",
+  transfer_copy = "Transfer", move = "Transfer", copy_as = "Transfer", replace = "Transfer", compare = "Transfer",
+  mark = "Transfer",
+  edit = "Change", rename = "Change", chmod = "Change", remove = "Change", extract = "Change",
+  refresh = "View", info = "View", sort = "View", hidden = "View", new_pane = "View",
+}
+
 local commands = {
   { "F2", "Path", "path", "Open a path on this pane’s host, ssh://user@alias/path or file:///path", "" },
   { "F3", "Refresh", "refresh", "Read the active directory again", "" },
@@ -148,7 +160,10 @@ function M.new(ui, fs, ops, opts)
     end
     panel.loc, panel.entries, panel.list.empty = loc, entries, "Empty directory"
     panel.counts, panel.count, panel.size = totals(entries)
+    -- A new location is not a change; only a refresh of the same one glows.
+    panel.list.quiet = changed or nil
     local warning = populate(not changed, changed)
+    panel.list.quiet = nil
     if changed then panel.list:select(1) end
     remember(loc)
     if panes and (not published or not same(published, loc)) then
@@ -237,6 +252,10 @@ function M.new(ui, fs, ops, opts)
     on_open = function(_, e) open_entry(e) end,
     on_toggle = function(_, e, marked) panel.marks[e.path] = marked and e or nil end,
   }
+  -- New or modified entries glow once after a refresh (ui.motion.glow).
+  panel.list.highlight_changes = function(e)
+    return (e.kind or "") .. ":" .. tostring(e.size) .. ":" .. tostring(e.mtime) .. ":" .. (e.mode or "")
+  end
   function panel.list:selected_items()
     local items = {}
     for _, e in pairs(panel.marks) do items[#items + 1] = e end
@@ -850,7 +869,7 @@ function M.new(ui, fs, ops, opts)
         label = label, detail = key, action = action, icon = opts.icons ~= false and c[5] or nil,
       }
     end
-    shortcuts[#shortcuts + 1] = { key, c[4] }
+    if action == "actions" then shortcuts[#shortcuts + 1] = { key, c[4] } end
     if fkey or action == "hidden" then
       local hint = { key, label, action == "remove" and "danger" or "accent", action = action,
         priority = priorities[action], short = c[6] }
@@ -858,6 +877,13 @@ function M.new(ui, fs, ops, opts)
       hints[#hints + 1] = hint
     end
   end
+  for _, name in ipairs(sections) do
+    shortcuts[#shortcuts + 1] = { section = name }
+    for _, c in ipairs(commands) do
+      if section_of[c[3]] == name then shortcuts[#shortcuts + 1] = { c[1], c[4] } end
+    end
+  end
+  shortcuts[#shortcuts + 1] = { section = "Keys" }
   shortcuts[#shortcuts + 1] = { "↑ ↓ / PgUp PgDn", "Move the selection" }
   shortcuts[#shortcuts + 1] = { "Tab / Shift+Tab", "Switch views" }
   shortcuts[#shortcuts + 1] = { "← / →", "Collapse or select the parent / expand or select the first child" }
@@ -924,7 +950,7 @@ function M.new(ui, fs, ops, opts)
       elseif key == "edit" and entry.is_dir then self:notify("Select a file to edit", "warning")
       else open_pane(key, at(panel.loc, entry.path), entry) end
     elseif key == "actions" then
-      self:palette{ title = "Actions" }
+      self:palette{ title = "Files" }
     elseif key == "find" then self:handle("text", "/")
     else return false end
     return true
@@ -958,6 +984,23 @@ function M.new(ui, fs, ops, opts)
     end,
     on_key = handle,
     on_tick = poll_panes,
+    -- Check the directory watcher about five times a second; the scheduler
+    -- backs off when idle or hidden. Re-list in place when something changed.
+    auto_refresh = opts.watch and { every = 0.1, run = function(self)
+      local busy = self.source or #self.pages > 0 or panel.list.query ~= ""
+      if busy then return false end
+      local paths = { panel.loc.path }
+      for path in pairs(panel.children) do paths[#paths + 1] = path end
+      table.sort(paths, function(a, b) return #a < #b or (#a == #b and a < b) end)
+      local clock = os.clock()
+      opts.watch:set(panel.loc.host, paths, clock)
+      local mode = self.refresh_state and self.refresh_state.mode
+      local changed = opts.watch:poll(clock, mode == "idle" and 10 or mode == "hidden" and 30 or 2)
+      if not changed then return false end
+      load(panel.loc)
+      if panel.on_watch then panel.on_watch(changed) end
+      return true
+    end } or nil,
     on_refresh = function()
       visit(panel.loc)
       if split then split.shown_key, split.shown_once = nil, nil end

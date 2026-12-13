@@ -639,7 +639,7 @@ local cpu_card = card(function() return "CPU  " .. percent_text(rates and rates.
 }, "cpu")
 
 local mem_card = card(function()
-  return "MEMORY  " .. (rates and size_text(rates.memory.used, 1024) .. " used" or "")
+  return "Memory  " .. (rates and size_text(rates.memory.used, 1024) .. " used" or "")
 end, nil, ui.column{
   mem_chips,
   rows_view(function(w)
@@ -659,7 +659,7 @@ local function throughput()
   return { { "↓ " .. size_text(rates.rx) .. "/s", "accent" }, { "   ↑ " .. size_text(rates.tx) .. "/s", "danger" } }
 end
 
-local net_card = card("NETWORK", nil, ui.column{
+local net_card = card("Network", nil, ui.column{
   rows_view(function() return { throughput() } end, { height = 1 }),
   plot(function() return { { values = hist.rx, style = "cyan", fill = true }, { values = hist.tx, style = "red", fill = true } } end),
   rows_view(function()
@@ -671,7 +671,7 @@ local net_card = card("NETWORK", nil, ui.column{
   end, { height = 1 }),
 }, "network")
 
-local cyc_card = card("CYCLES", nil, ui.column{
+local cyc_card = card("Cycles", nil, ui.column{
   rows_view(function()
     if not rates then return {} end
     return { { { count_text(rates.cycles) .. " cycles/s", "danger" }, { ("   IPC %.2f"):format(rates.ipc), "text" } } }
@@ -697,18 +697,18 @@ local procs = ui.table{
   search_text = function(p) return p.name .. " " .. p.pid end,
   empty = { text = "Waiting for the first sample", short = "Measuring" }, center_empty = true,
   columns = {
-    { title = "PROCESS", key = "name", min = 10, weight = 3,
+    { title = "Process", key = "name", min = 10, weight = 3,
       style = function(_, _, selected) return selected and "selected" or "bright" end },
     { title = "CPU %", key = "cpu", width = 6, align = "right", sort_key = "cpu",
       format = function(v) return ("%.1f"):format(v) end,
       style = function(_, v, selected) return v >= 50 and "danger" or v >= 5 and (selected and "selected" or "text") or "muted" end },
-    { title = "MEMORY", key = "footprint", width = 8, align = "right", sort_key = "footprint",
+    { title = "Memory", key = "footprint", width = 8, align = "right", sort_key = "footprint",
       format = function(v) return size_text(v, 1024) end },
-    { title = "CYCLES/S", key = "cycles", width = 9, align = "right", sort_key = "cycles", min_columns = 44,
+    { title = "Cycles/s", key = "cycles", width = 9, align = "right", sort_key = "cycles", min_columns = 44,
       format = function(v, _, _, selected) if v <= 0 then return none(selected) end return count_text(v) end },
     { title = "IPC", key = "ipc", width = 5, align = "right", sort_key = "ipc", min_columns = 54,
       format = function(v, _, _, selected) if v <= 0 then return none(selected) end return ("%.2f"):format(v) end },
-    { title = "NET/S", key = "net", width = 19, align = "right", sort_key = "net", min_columns = 76,
+    { title = "Net/s", key = "net", width = 19, align = "right", sort_key = "net", min_columns = 76,
       format = function(_, p, _, selected)
         if not p.has_net or p.net <= 0 then return none(selected) end
         return { { "↓ " .. size_text(p.net_in) .. "  ↑ " .. size_text(p.net_out), "accent" } }
@@ -727,7 +727,7 @@ end
 procs:sort(2, true)
 
 local procs_title = ui.section{
-  title = "PROCESSES",
+  title = "Processes",
   detail = function()
     local col = procs.columns[procs.sorted or 2]
     return #procs.rows .. "  ·  by " .. (sort_names[col.sort_key] or col.title:lower())
@@ -744,7 +744,7 @@ local conns = ui.list{
   on_open = function(_, c) if c.pid > 0 then open_process(c.pid) end end,
 }
 local conns_title = ui.section{
-  title = "CONNECTIONS", height = 2,
+  title = "Connections", height = 2,
   detail = function()
     if rates then return ("%d established  ·  %d listening"):format(rates.established, rates.listening) end
   end,
@@ -799,10 +799,10 @@ local cpu_page = ui.column{
       faint(("%d processes  ·  %d running  ·  %d threads"):format(rates.tasks, rates.running, rates.threads)),
     }
   end, 5),
-  chart_card("CPU ACTIVITY", function()
+  chart_card("CPU activity", function()
     return { { values = hist.cpu, style = "red", fill = true }, { values = hist.sys, style = "yellow" } }
   end, function(_, n) return "red busy · yellow system  ·  0–100%  ·  " .. span_text(n) end, { ceiling = 1 }),
-  stats("BUSIEST PROCESSES", function()
+  stats("Busiest processes", function()
     local lines = leaders("cpu", function(p) return ("%.1f%%"):format(p.cpu) end)()
     lines[#lines + 1] = faint("System-wide CPU. macOS reports per-core load only to native code.")
     return lines
@@ -811,7 +811,7 @@ local cpu_page = ui.column{
 
 local mem_page = ui.column{
   tabs,
-  stats("BREAKDOWN", function(w)
+  stats("Breakdown", function(w)
     if not rates then return { faint("Measuring…") } end
     local m = rates.memory
     local strip = {}
@@ -827,14 +827,14 @@ local mem_page = ui.column{
         { "free " .. size_text(m.free, 1024) }, { "   swap " .. size_text(m.swap_used, 1024) .. " of " .. size_text(m.swap_total, 1024), "muted" } },
     }
   end, 5),
-  chart_card("PAGE-INS / SECOND", function() return { { values = hist.pageins, style = "red", fill = true } } end,
+  chart_card("Page-ins / second", function() return { { values = hist.pageins, style = "red", fill = true } } end,
     function(peak, n) return span_text(n) .. "  ·  auto scale from 0  ·  peak " .. count_text(peak) end),
-  stats("LARGEST PROCESSES", leaders("footprint", function(p) return size_text(p.footprint, 1024) end), 7),
+  stats("Largest processes", leaders("footprint", function(p) return size_text(p.footprint, 1024) end), 7),
 }
 
 local net_page = ui.column{
   tabs,
-  stats("THROUGHPUT", function()
+  stats("Throughput", function()
     if not rates then return { faint("Measuring…") } end
     return {
       { { "Download " .. size_text(rates.rx) .. "/s", "accent" }, { "  ·  ", "muted" }, { "upload " .. size_text(rates.tx) .. "/s", "danger" } },
@@ -843,12 +843,12 @@ local net_page = ui.column{
     }
   end, 4),
   ui.row{ gap = 1,
-    chart_card("DOWNLOAD / SECOND", function() return { { values = hist.rx, style = "cyan", fill = true } } end,
+    chart_card("Download / second", function() return { { values = hist.rx, style = "cyan", fill = true } } end,
       function(peak, n) return span_text(n) .. "  ·  peak " .. size_text(peak) .. "/s" end),
-    chart_card("UPLOAD / SECOND", function() return { { values = hist.tx, style = "red", fill = true } } end,
+    chart_card("Upload / second", function() return { { values = hist.tx, style = "red", fill = true } } end,
       function(peak, n) return span_text(n) .. "  ·  peak " .. size_text(peak) .. "/s" end),
   },
-  stats("INTERFACES", function()
+  stats("Interfaces", function()
     local lines = {}
     for _, i in ipairs(rates and rates.interfaces or {}) do
       lines[#lines + 1] = { { i.name, "bright" }, { "  ↓ " .. size_text(i["in"]) .. "/s  ↑ " .. size_text(i.out) .. "/s", "muted" } }
@@ -860,7 +860,7 @@ local net_page = ui.column{
 
 local cycles_page = ui.column{
   tabs,
-  stats("CURRENT", function()
+  stats("Current", function()
     if not rates then return { faint("Measuring…") } end
     return {
       { { count_text(rates.cycles) .. " cycles/s", "danger" }, { ("  ·  IPC %.2f  ·  %s instructions/s"):format(rates.ipc, count_text(rates.instructions)) } },
@@ -868,12 +868,12 @@ local cycles_page = ui.column{
       faint("Summed from readable process counters"),
     }
   end, 5),
-  chart_card("CYCLES / SECOND", function() return { { values = hist.cycles, style = "red", fill = true } } end,
+  chart_card("Cycles / second", function() return { { values = hist.cycles, style = "red", fill = true } } end,
     function(peak, n) return span_text(n) .. "  ·  peak " .. count_text(peak) end),
   ui.row{ gap = 1,
-    chart_card("INSTRUCTIONS PER CYCLE", function() return { { values = hist.ipc, style = "cyan", fill = true } } end,
+    chart_card("Instructions per cycle", function() return { { values = hist.ipc, style = "cyan", fill = true } } end,
       function(peak, n) return span_text(n) .. "  ·  peak " .. ("%.2f"):format(peak) end),
-    chart_card("DISK / SECOND", function()
+    chart_card("Disk / second", function()
       return { { values = hist.disk_read, style = "cyan", fill = true }, { values = hist.disk_write, style = "magenta" } }
     end, function(_, n) return "cyan read · magenta write  ·  " .. span_text(n) end),
   },
@@ -892,7 +892,7 @@ local event_list = ui.list{
 }
 local events_page = ui.column{
   tabs,
-  ui.status{ left = { { "ACTIVITY EVENTS", "title" }, { "  ·  Enter opens the process involved", "muted" } } },
+  ui.status{ left = { { "Activity events", "title" }, { "  ·  Enter opens the process involved", "muted" } } },
   event_list,
   rows_view(function() return { faint("CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB") } end, { height = 1 }),
 }
@@ -1178,7 +1178,7 @@ local function process_metrics(pid)
       return sampler.paused and { { "paused", "warning" } } or { { "● ", "success" }, { "live", "muted" } }
     end,
   }
-  local summary = stats("PROCESS", function()
+  local summary = stats("Process", function()
     local p = find_process(pid)
     if not p then return { faint(rates and "This process is no longer visible." or "Measuring…") } end
     return {
@@ -1188,7 +1188,7 @@ local function process_metrics(pid)
         or faint(network and "Per-process network unavailable" or "Process network disabled"),
     }
   end, 5)
-  local related = stats("RELATED PROCESSES", function()
+  local related = stats("Related processes", function()
     local p = find_process(pid)
     local lines = {}
     for _, other in ipairs(rates and rates.processes or {}) do
@@ -1201,7 +1201,7 @@ local function process_metrics(pid)
     if #lines == 0 then lines[1] = faint("No visible parent or child processes") end
     return lines
   end)
-  local sockets = stats("CONNECTIONS", function()
+  local sockets = stats("Connections", function()
     local lines = {}
     for _, c in ipairs(rates and rates.connections or {}) do
       if c.pid == pid and c.remote ~= "" and #lines < 6 then
@@ -1219,10 +1219,10 @@ local function process_metrics(pid)
       header_line, ui.rule(), summary,
       ui.row{ gap = 1,
         chart_card("CPU %", history("cpu"), scale(function(v) return ("%.1f%%"):format(v) end), { min_ceiling = 1 }),
-        chart_card("MEMORY", history("memory"), scale(function(v) return size_text(v, 1024) end)),
+        chart_card("Memory", history("memory"), scale(function(v) return size_text(v, 1024) end)),
       },
       ui.row{ gap = 1,
-        chart_card("NETWORK / S", history("network"), scale(function(v) return size_text(v) .. "/s" end)),
+        chart_card("Network/s", history("network"), scale(function(v) return size_text(v) .. "/s" end)),
         ui.column{ related, sockets },
       },
     },

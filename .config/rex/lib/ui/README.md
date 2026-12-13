@@ -95,6 +95,13 @@ end
 
 The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring counter and the default ramp; Enter replays them.
 
+### Loading states
+
+- `ui.loader{ rows = n, columns = { widths… } }` is the body for a first read: skeleton bars shaped like the content, with a highlight band sweeping left to right every 1.2 s as an overlay. Swap it for the real view when the data arrives.
+- A list, table or tree with no rows draws the same skeleton under its real headings while its page's foreground read runs (`read_async(..., true)` sets `app.loading`), or while `view.loading` is true. Content replaces it in place.
+- While a page is busy (`busy`, `loading`, `refreshing` or a pending source read), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
+- Reduced motion keeps skeletons still and the spinner on a fixed glyph. `ui.skeleton_line(w, row, columns, band)` draws one placeholder row for custom views.
+
 ### Change highlight
 
 Set `highlight_changes = true` on a list, table, tree or records view, or pass a `signature(item)` function that returns a string. Each `set_items` compares rows by ID with every row seen before, and new or changed rows fade from a teal glow to the row's own colours over `ui.motion.glow` (12 steps on truecolor, 5 on 256 colours, 2 on 16). The tint is an overlay on the cached frame, so the glow costs no relayout. The selected row keeps its selection colours.
@@ -444,7 +451,7 @@ A click selects a row. **Double-click** runs the same action as **Enter**, inclu
 
 A custom row control can return true from `on_row_click(view, item, row, column)` to consume the click. Processes and Tasks use this for disclosure arrows. Table headers, checkboxes and inline editors already handle their own clicks. For a custom widget, the app passes a fourth argument to `:handle(key, row, column, click)` on mouse presses. Select the item and return `click(self, stable_id)` to use the shared behavior. Forward this argument when wrapping a widget’s handler.
 
-Set `center_empty = true` on a list, table, or record list to center its empty message and filtered “No matches” message in the available rows below any headings. For a shorter label or optional drawing, pass `empty = { text = "No mappings in this session", short = "No mappings", art = { "--[=  =]--" } }`. This form centers the message and drawing together. The drawing appears only when every row fits.
+Empty lists, tables, trees and record lists centre their message and next step in the rows below any headings; a body of four rows or fewer puts it on the first row instead. Set `center_empty = false` to keep it on the first row. For a shorter label or optional drawing, pass `empty = { text = "No mappings in this session", short = "No mappings", art = { "--[=  =]--" } }`. This form centers the message and drawing together. The drawing appears only when every row fits.
 
 For a multiline list, pass `preview = function(item) return item.body end` to `ui.list`. The default `preview_lines = 2` shows up to two muted, indented rows. Long text wraps, blank lines are skipped, and a click on a preview selects the same item as its title. Call `:set_items(items)` after changing preview text.
 

@@ -72,10 +72,67 @@ local function through_tunnel(url)
   end
   return ("%s://localhost:%d%s"):format(scheme, local_port, rest)
 end
+-- TCP listeners on the work pane's machine (over its ssh connection for an ssh pane),
+-- read in the background while the picker is open. System ports stay hidden unless typed.
+local listen_place = ui.host and args.work_block and ui.host.where(rex, args.work_block, nil, { discover = false })
+local system_ports = { [22] = true, [25] = true, [53] = true, [111] = true, [143] = true, [587] = true,
+  [631] = true, [993] = true }
+local listen_script = [=[
+export LC_ALL=C
+if command -v ss >/dev/null 2>&1; then echo @@ss; ss -H -ltnp 2>/dev/null
+elif command -v lsof >/dev/null 2>&1; then echo @@lsof; lsof -nP -w +c 0 -iTCP -sTCP:LISTEN -F0pcn 2>/dev/null
+fi
+exit 0
+]=]
+local function reachable(hostname)
+  hostname = hostname:gsub("^%[(.*)%]$", "%1")
+  return hostname == "*" or hostname == "0.0.0.0" or hostname == "::" or hostname == "::1"
+    or hostname:match("^127%.") ~= nil or hostname == "localhost"
+end
+-- Parse ss -H -ltnp or lsof -F0pcn output into one item per port.
+local function parse_listeners(text)
+  local ports, mode, name = {}, nil, nil
+  local function add(socket, owner)
+    local hostname, port = (socket or ""):match("^(.*):(%d+)$")
+    port = tonumber(port)
+    if not port or port == 0 or not reachable(hostname) then return end
+    local item = ports[port] or { port = port, names = {} }
+    if owner and owner ~= "" then item.names[owner] = true end
+    ports[port] = item
+  end
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    if line == "@@ss" or line == "@@lsof" then mode = line:sub(3)
+    elseif mode == "ss" then
+      local socket, rest = line:match("^%S+%s+%d+%s+%d+%s+(%S+)%s+%S+%s*(.*)$")
+      if socket then add(socket, rest:match('"([^"]*)"')) end
+    elseif mode == "lsof" then
+      for field in line:gmatch("[^%z]+") do
+        local key, value = field:sub(1, 1), field:sub(2)
+        if key == "p" then name = nil elseif key == "c" then name = value elseif key == "n" then add(value, name) end
+      end
+    end
+  end
+  local items = {}
+  for port, item in pairs(ports) do
+    local names = {}
+    for owner in pairs(item.names) do names[#names + 1] = ui.display(owner) end
+    table.sort(names)
+    local scheme = (port == 443 or port == 8443) and "https" or "http"
+    items[#items + 1] = { listening = true, port = port, name = table.concat(names, ", "),
+      url = scheme .. "://localhost:" .. port }
+  end
+  table.sort(items, function(a, b) return a.port < b.port end)
+  return items
+end
+local history_items, listening_items = {}, {}
 local function with_fallback(items)
+  if items then history_items = items end
   local merged = { fallback(typed) }
-  for _, item in ipairs(items) do
-    if not item.fallback then merged[#merged + 1] = item end
+  for _, item in ipairs(listening_items) do
+    if typed ~= "" or not system_ports[item.port] then merged[#merged + 1] = item end
+  end
+  for _, item in ipairs(history_items) do
+    if not item.fallback and not item.listening then merged[#merged + 1] = item end
   end
   return merged
 end
@@ -85,6 +142,7 @@ local list = ui.grouped_list{
   groups = {
     { id = "open", title = "Open", optional = true },
     { id = "pinned", title = "Pinned", empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" } },
+    { id = "listening", title = "Listening", optional = true },
     { id = "recent", title = "Recent", empty = { title = "No recent addresses", hint = "Type a URL or port" } },
   },
   -- The field doubles as an address bar, so a filter with no hits can still open.
@@ -93,13 +151,22 @@ local list = ui.grouped_list{
     local shown = ui.fit_head(query, 24)
     return { title = "No saved address matches “" .. shown .. "”", short = "No matches", hint = "Type a port, URL or host" }
   end,
-  group_of = function(item) return item.fallback and "open" or item.pinned and "pinned" or "recent" end,
-  id_of = function(item) return item.fallback and "open:" .. item.url or item.url end,
+  group_of = function(item)
+    return item.fallback and "open" or item.listening and "listening" or item.pinned and "pinned" or "recent"
+  end,
+  id_of = function(item) return (item.fallback and "open:" or item.listening and "listen:" or "") .. item.url end,
   -- The Open row always matches the text it was made from.
-  search_text = function(item) return item.fallback and typed or item.url end,
+  search_text = function(item)
+    if item.listening then return item.port .. " " .. item.name .. " " .. item.url end
+    return item.fallback and typed or item.url
+  end,
   format = function(item)
     if item.fallback then
       return { label = item.label, icon = icons and "↗" or nil, icon_style = "success", detail = "↵", detail_style = "key" }
+    end
+    if item.listening then
+      return { label = item.port .. (item.name ~= "" and "  " .. item.name or ""), icon = icons and "●" or nil,
+        icon_style = "success", detail = item.url, detail_style = "muted" }
     end
     return {
       label = item.url, icon = icons and (item.pinned and "★" or "↗") or nil,
@@ -128,7 +195,7 @@ app = ui.app {
   end,
   body = ui.column{ field, ui.rule{ badge = function(w) return place and ui.host.badge(place, w, icons) end }, list },
   focus = field, message = function() return message end,
-  counter = function() return list:counter() end,
+  counter = function() return #list.rows > 0 and list:counter() or nil end,
   keys = {
     F2 = "pin", F5 = "open",
     ["\16"] = "pin", ["[112;5u"] = "pin",
@@ -139,7 +206,7 @@ app = ui.app {
     local item = list:current()
     local hints = (field.value == "" or app.focus == list) and { history_hint } or {}
     if item or field.value ~= "" then hints[#hints + 1] = { "↵", "Open", "success" } end
-    if item and not item.fallback then
+    if item and not item.fallback and not item.listening then
       hints[#hints + 1] = ui.move_hint
       hints[#hints + 1] = { "F2", "&Pinned", "warning", checked = not not item.pinned, action = "pin" }
       hints[#hints + 1] = { "⌃D", "Remove", "danger" }
@@ -153,6 +220,7 @@ app = ui.app {
     { section = "Addresses" },
     { "Enter", "Open a URL, domain or port (3000 opens localhost)", alias = "F5" },
     { "SSH", "From a pane running ssh, localhost addresses open on that machine through an SSH forward" },
+    { "Listening", "Servers listening on the work pane's machine, refreshed while the picker is open" },
     { "↓ / Tab", "Choose a filtered address, then Enter to open" },
     { "↑ ↓", "Move through history, or click an address to open" },
     { "Ctrl+U", "Clear the address field" },
@@ -236,6 +304,22 @@ function app.source_search()
 end
 
 function list:on_open(item) open(item.fallback and item.text or item.url) end
+
+-- Quiet background scan; needs an asynchronous exec so input never waits on ss or ssh.
+local function scan_listeners(self)
+  if self.pending_read or type(rex.exec) ~= "table" or not rex.exec.start then return false end
+  local argv = ui.host and ui.host.script(listen_place, listen_script, {}, { name = "rex-listening" })
+    or { "sh", "-c", listen_script, "rex-listening" }
+  if not argv then return false end
+  self:read_async(argv, { timeout = 5 }, function(result)
+    if not result or not result.ok then return false end
+    listening_items = parse_listeners(result.stdout or "")
+    list:set_items(with_fallback())
+    return true
+  end)
+  return false
+end
+app.auto_refresh = { every = 3, run = scan_listeners }
 function field:on_submit(text)
   if text ~= "" then open(text) elseif list:current() then open(list:current().url) end
 end
@@ -246,7 +330,7 @@ function app:on_key(action, value)
   local item = list:current()
   if action == "forget" then
     self:confirm("Clear recent addresses? Pinned addresses will stay.", function() update("clear") end)
-  elseif item and not item.fallback and (action == "pin" or action == "remove") then
+  elseif item and not item.fallback and not item.listening and (action == "pin" or action == "remove") then
     update(action, item.url)
   elseif action == "down" and self.focus == field and item then
     self.focus = list
@@ -263,5 +347,6 @@ end
 if args.url and args.url ~= "" then open(args.url) end
 if not app.closed then
   app:refresh("initial")
+  scan_listeners(app)
   app:run{ id = "browser-picker", app = "rex-browser" }
 end

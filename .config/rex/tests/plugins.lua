@@ -267,8 +267,11 @@ do
   local browser = launch("files", host)
   local function open_child(parent, action)
     parent.pulse_start = nil -- Compare the parent with its refresh animation at rest.
+    ui.set_motion(false) -- and with tab slides and eased scrolls settled.
     local previous, n = screen(parent), #splits
-    check(key(parent, action or "open") == previous, "Opening a child changed the parent view")
+    local unchanged = key(parent, action or "open") == previous
+    ui.set_motion(true)
+    check(unchanged, "Opening a child changed the parent view")
     check(#splits == n + 1)
     local split = splits[#splits]
     check(split.anchor_id == "viewer" and split.direction == "vertical" and split.side == "after" and split.focus)
@@ -1736,6 +1739,19 @@ do
   end
   task.recent_comments = { { agent = "Builder", body = "Narrow layout ready" } }
   task.recent_history = { event }
+  do
+    -- A pane inside ssh names its machine and folder, and an empty board says where it looked.
+    local empty_host = { exec = function() return { ok = true, stdout = "board" } end,
+      json = { encode = function(args) return args.op end, decode = function() return { revision = 1, items = {} } end } }
+    local remote_board = launch("tasks", empty_host, nil, { store = "store", source_block = "fixture",
+      repository = { host = "rigbox", path = "/tmp", id = "ssh:rigbox" } })
+    local frame = screen(remote_board, 90, 20)
+    has(frame, "No Rex Tasks board in rigbox:/tmp")
+    has(frame, "rigbox")
+    check(not frame:find("This pane", 1, true), "A remote pane never calls the local host its own")
+    has(frame, "F5 Open local board")
+    has(screen(remote_board, 46, 20), "F3 Refresh")
+  end
   local split, split_error
   local parents = {}
   local function start(options)
@@ -2914,8 +2930,11 @@ do
     local_view:poll_read()
     local badge = local_view:frame(80, 16)[2]
     check(badge:gsub("\27%[[%d;]*m", ""):match("  Local board  workstation $"))
+    ui.set_motion(false) -- Compare the rule with the tab-strip slide settled.
     local_view:handle("tab")
-    check(local_view:frame(80, 16)[2] == badge, "Tabs and foreground reads share one stable board badge")
+    local stable = local_view:frame(80, 16)[2] == badge
+    ui.set_motion(true)
+    check(stable, "Tabs and foreground reads share one stable board badge")
     reply(local_view, { revision = 1, items = {} })
     local_view:on_tick(os.time() + 2)
     check(jobs[#jobs].request.since == 1 and jobs[#jobs].request.timeout > 0 and not local_view.loading)
@@ -3082,17 +3101,17 @@ do
   has(first, "1.2 GB")
   has(first, "3.0G")
   has(first, "2.00")
-  has(first, "PROCESSES ─")
+  has(first, "Processes ─")
   has(first, "─ 3  ·  by CPU\n")
-  has(first, "CONNECTIONS ─")
-  check(first:match("\n *\nPROCESSES ─"), "Separate the process table from the metric cards")
-  check(first:match("\n *\nCONNECTIONS ─"), "Separate the connection list from the process table")
+  has(first, "Connections ─")
+  check(first:match("\n *\nProcesses ─"), "Separate the process table from the metric cards")
+  check(first:match("\n *\nConnections ─"), "Separate the connection list from the process table")
   has(first, "─ 1 established  ·  1 listening\n")
-  has(screen(activity, 24, 48), "CONNECTIONS " .. string.rep("─", 12))
+  has(screen(activity, 24, 48), "Connections " .. string.rep("─", 12))
   -- Short panes use a two-row footer, so 11 rows is as shallow as 13 rows used to be.
   local shallow = screen(activity, 60, 11)
-  has(shallow, "PROCESSES ─")
-  check(not shallow:match("\n *\nPROCESSES ─"), "A shallow overview spends its rows on processes")
+  has(shallow, "Processes ─")
+  check(not shallow:match("\n *\nProcesses ─"), "A shallow overview spends its rows on processes")
   has(first, "192.168.1.2:59529  →  104.18.4.104:443")
   check(not first:find("launchd ", 1, true) or true)
   -- Ctrl+R starts the next round at once; the next tick collects it.
@@ -3148,7 +3167,7 @@ do
   local details = screen(child, 110, 34)
   check(child.status.id == "process-metrics" and child:selection_value() == "501")
   has(details, "PID 501")
-  has(details, "RELATED PROCESSES")
+  has(details, "Related processes")
   has(details, "Parent  launchd  1")
   has(details, "192.168.1.2:59529 → 104.18.4.104:443")
   has(key(child, child:binding("[112;5u")), "F5 [ ] Sampling")
@@ -3180,9 +3199,9 @@ do
   page("Source terminal unavailable")
   page("No listening ports")
   has(page("Busy 86%"), "user 56%")
-  has(page("BREAKDOWN"), "compressed 5.8 GB")
-  has(page("THROUGHPUT"), "Per-process network from nettop")
-  has(page("CURRENT"), "IPC 1.95")
+  has(page("Breakdown"), "compressed 5.8 GB")
+  has(page("Throughput"), "Per-process network from nettop")
+  has(page("Current"), "IPC 1.95")
   has(page("CPU above 80%: Google Chrome"), "Swap grew by 100 MB")
   key(activity, "last")
   key(activity, "open")
@@ -3224,5 +3243,36 @@ do
   key(linux, "tab")
   has(screen(linux_page(), 100, 20), "No listening ports")
   check(linux_tabs:current().id == "ports" and linux_counts() == 0)
+end
+-- Headings use sentence case (#133): flag section, card and title-span text with an all-caps
+-- word of four or more letters. Acronyms such as CPU, IPC, PID and TCP are short enough to pass.
+do
+  local allowed = { HTTP = true, HTTPS = true, JSON = true, UUID = true }
+  local patterns = {
+    "ui%.section%s*{%s*title%s*=%s*\"([^\"]+)\"", "ui%.card%s*{%s*title%s*=%s*\"([^\"]+)\"",
+    "stats%(%s*\"([^\"]+)\"", "chart_card%(%s*\"([^\"]+)\"", "{%s*\"([^\"]+)\"%s*,%s*\"title\"%s*}",
+  }
+  local found = {}
+  for _, name in ipairs({ "activity/viewer.lua", "activity/processes.lua", "activity/ports.lua", "browser/viewer.lua",
+    "files/browser.lua", "files/commander.lua", "files/hosted.lua", "files/transfer_ui.lua", "tasks/viewer.lua" }) do
+    local file = io.open(root .. "/plugins/" .. name)
+    if file then
+      local n = 0
+      for line in file:lines() do
+        n = n + 1
+        for _, pattern in ipairs(patterns) do
+          for text in line:gmatch(pattern) do
+            for word in text:gmatch("%a+") do
+              if #word >= 4 and word == word:upper() and not allowed[word] then
+                found[#found + 1] = name .. ":" .. n .. ": " .. text
+              end
+            end
+          end
+        end
+      end
+      file:close()
+    end
+  end
+  check(#found == 0, "All-caps headings (use sentence case):\n" .. table.concat(found, "\n"))
 end
 print("Passed " .. checks .. " plugin checks")

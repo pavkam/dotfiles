@@ -89,7 +89,7 @@ function tasks.setup(opts)
     end
     local cwd = directory(source)
     local target
-    local remote = board == "local" and remote_target(source, args and args.repository)
+    local remote = board == "local" and not (args and args.local_board) and remote_target(source, args and args.repository)
     if remote then
       local digest, err = rex.exec({ interpreter(), store, "--digest", remote.id .. ":" .. remote.path })
       if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
@@ -126,7 +126,8 @@ function tasks.setup(opts)
     name = "open_tasks", title = "Toggle Agent Tasks",
     description = "Browse agent projects, lanes and tasks",
     keywords = "work tasks agents tracker project board",
-    args = { board = "string?", project = "integer?", repository = "string?" },
+    -- local_board = true opens this machine's board even from a pane in ssh.
+    args = { board = "string?", project = "integer?", repository = "string?", local_board = "boolean?" },
     run = function(ctx, args)
       return show_board(ctx, args)
     end,

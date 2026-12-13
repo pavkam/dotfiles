@@ -107,16 +107,33 @@ local function board_route(width)
   local location = host and (label .. "  " .. host)
   -- Budget for both tips and the segment join. The renderer spends any
   -- remaining cells on icons and padding after the labels fit.
-  if notice then
-    local room = location and width - ui.width(location) - 3 or width
+  -- The activity ribbon is secondary to the board badge: changed rows already
+  -- glow, so narrow panes skip it, and wider ones cap it at 40% of the header
+  -- with a gap before the badge.
+  if notice and width >= 60 then
+    local room = location and width - ui.width(location) - 5 or width
+    room = math.min(room, math.floor(width * 0.4))
     if room >= 18 or not remote then
       local show_location = location and room >= 18
-      if not show_location then room = width end
+      if not show_location then room = math.floor(width * 0.4) end
       local message = notice.byline
       if room >= ui.width(message) + 10 and notice.title ~= "" then message = message .. " · " .. notice.title end
       local segments = { { text = ui.fit_head(message, room) } }
       if show_location then segments[2] = { text = location, icon = icon } end
       return segments
+    end
+  end
+  -- A pane inside ssh works on that machine: name it and the board folder there,
+  -- instead of calling the local host "This pane".
+  local place = pane_remote and rex.args.repository
+  if place and ui.host and ui.host.segment then
+    local segment = ui.host.segment({ kind = "ssh", label = place.host, id = place.id }, math.max(width * 2, 80), rex.args.icons)
+    if segment then
+      local folder = place.path or ""
+      if ui.width(segment.text) + ui.width(folder) + 6 <= width then
+        return { segment, { text = folder, tail = true } }
+      end
+      return { segment }
     end
   end
   if not host then return end
@@ -1697,7 +1714,7 @@ local function focuses_details(page)
 end
 
 local keys = {
-  F4 = "comment", F7 = "toggle_finished", F9 = "preview",
+  F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F9 = "preview",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
   ["\15"] = "comment", ["[111;5u"] = "comment",
   ["\23"] = "watch", ["[119;5u"] = "watch", ["\11"] = "ack", ["[107;5u"] = "ack",
@@ -1713,6 +1730,7 @@ local shortcuts = {
   { "Double-click", "Open the record in a pane below" },
   { "F9", "Move between the list and its selectable preview" },
   { "F3", "Refresh immediately" },
+  { "F5", "From a pane inside ssh, open this machine's board instead" },
   { "Esc", "Close the pane" },
   { section = "Progress" },
   { "← →", "Fold or expand a branch, or move to its parent or first child" },
@@ -1857,9 +1875,20 @@ function app:before_frame()
   self.hints[#self.hints + 1] = { "Esc", "Close", "muted" }
   local empty = state.tab == "work" and (children[state.kind] or "projects") or state.tab
   if lists_work() and not finished.checked then
-    records.empty = tree_active() and "No unfinished work" or "No unfinished " .. empty
+    records.empty = tree_active() and { title = "No unfinished work", key = "F7", hint = "Show finished" }
+      or "No unfinished " .. empty
+  elseif tree_active() then
+    -- Name the board that was searched and what makes one appear.
+    local place = pane_remote and rex.args.repository
+    local where = place and (place.host .. ":" .. (place.path or "")) or nil
+    records.empty = {
+      title = where and "No Rex Tasks board in " .. where or "No projects on this board yet",
+      short = where and "No board on " .. place.host or "No projects yet",
+      actions = place and { { "F3", "Refresh" }, { "F5", "Open local board" }, { nil, "Agents start one with op=create kind=project" } }
+        or { { "F3", "Refresh" }, { nil, "Agents start one with op=create kind=project" } },
+    }
   else
-    records.empty = tree_active() and "No work" or "No " .. empty
+    records.empty = "No " .. empty
   end
 end
 
@@ -2047,6 +2076,14 @@ function app:on_key(key)
     return key ~= "accelerator" and key ~= "click" and key ~= "refresh" and key ~= "quit" and key ~= "close" and key ~= "idle"
   end
   if key == "refresh" and not self.refresh then return load_page() end
+  if key == "local_board" and pane_remote then
+    -- Hand over to this machine's board for the same pane, then close.
+    local result, err = rex.exec({ "rex", "do", "-b", rex.args.source_block or rex.block_id, "open_tasks", "local_board=true" },
+      { timeout = 15 })
+    if result and result.ok then self.closed = true
+    else self.edit_notice = (result and result.stderr ~= "" and result.stderr:match("[^\n]+")) or err or "Cannot open the local board" end
+    return true
+  end
   if key == "preview" and not preview.hidden then
     self.focus = self.focus == preview and list or preview
     return true

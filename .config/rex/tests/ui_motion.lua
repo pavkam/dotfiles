@@ -337,6 +337,11 @@ do
   list_page.loading = true
   local lines = list_page:frame(40, 10)
   eq(plain(lines[2]):find("▂", 1, true) ~= nil, true, "An empty view shows a skeleton during its page's first read")
+  local shown = ui.table{ items = {}, columns = { { title = "Name", key = "name" } }, empty = "Nothing here" }
+  shown:set_items({})
+  local refresh_page = ui.app{ body = shown, focus = shown, hints = { ui.close_hint } }
+  refresh_page.loading = true
+  eq(table.concat(refresh_page:frame(40, 10), "\n"):find("▂", 1, true), nil, "A refresh keeps an empty result instead of a skeleton")
   eq(plain(lines[1]):find("Name", 1, true) ~= nil, true, "under its real column headings")
   eq(list_page:animating(), true)
   list_page.loading = nil
@@ -383,6 +388,64 @@ do
   eq(grid:is_marked(3000000 + 5 * 997), true, "is_marked takes the original ID")
   eq(#grid:selected_items(), 1, "The mark survives a refresh")
   eq(elapsed < 1, true, "PID-keyed refreshes stay fast (" .. elapsed .. " s)")
+end
+
+do
+  -- Navigation motion: splice, tab underline slide, eased page scroll.
+  local styled = ui.paint(ui.theme.muted, "ab") .. ui.paint(ui.theme.accent, "cdef") .. "gh"
+  local spliced = ui.splice(styled, 3, 5, "XYZ")
+  eq(plain(spliced), "abXYZfgh", "Splice replaces exactly the cells asked for")
+  eq(spliced:find(ui.theme.accent .. "m", 1, true) ~= nil, true, "and keeps the style after the cut")
+  eq(plain(ui.splice("───界──", 4, 5, "━━")), "───━━──", "Wide cells count as two")
+  eq(ui.width(plain(ui.splice("────────────", 4, 17, string.rep("━", 14)))), 12, "A splice never extends the line")
+  eq(ui.splice("abc", 5, 8, "x"), "abc", "A patch past the end changes nothing")
+
+  local tabs = ui.tabs{ items = { "One", "Two", "Three" } }
+  local page = ui.app{ body = ui.column{ tabs, ui.label{ text = "body" } }, hints = { ui.close_hint } }
+  local rest = page:frame(60, 10)
+  eq(page:animating(), false)
+  tabs:handle("right")
+  local f = page:frame(60, 10)
+  eq(page:animating(), true, "A tab change slides the underline")
+  local start = tabs.slide.start
+  page:animate(f, start + ui.motion.fast / 2)
+  eq(plain(f[2]):find("━", 1, true) ~= nil, true, "The accent segment is on the rule mid-slide")
+  page:animate(f, start + ui.motion.fast + 0.01)
+  eq(page:animating(), false)
+  eq(plain(f[2]), plain(rest[2]), "The rule is back to rest after the slide")
+
+  local items = {}
+  for i = 1, 200 do items[i] = { id = i, name = "row " .. i } end
+  local grid = ui.table{ items = items, columns = { { title = "Name", key = "name" } } }
+  local list_page = ui.app{ body = grid, focus = grid, hints = { ui.close_hint } }
+  list_page:frame(40, 12)
+  grid:handle("page_down") -- the first page key only moves to the bottom of this page
+  local before = list_page:frame(40, 12)
+  grid:handle("page_down")
+  local target = grid.index
+  local after = list_page:frame(40, 12)
+  eq(grid.index, target, "The selection lands at once")
+  eq(list_page:animating(), true, "The viewport eases")
+  local final_top = grid.top
+  local s = grid.scroll.start
+  local mid = {}
+  for i = 1, 12 do mid[i] = after[i] end
+  list_page:animate(mid, s + ui.motion.fast / 3)
+  eq(plain(mid[3]) ~= plain(before[3]) and plain(mid[3]) ~= plain(after[3]), true, "Mid-scroll shows rows in between")
+  eq(grid.top, final_top, "Hit testing already uses the final viewport")
+  list_page:animate(mid, s + ui.motion.fast + 0.01)
+  eq(list_page:animating(), false)
+  eq(plain(mid[3]):match("row (%d+)"), tostring(final_top + 1), "The scroll settles on the final rows")
+  grid:handle("down")
+  list_page:frame(40, 12)
+  eq(list_page:animating(), false, "Single-row moves do not animate")
+  ui.set_motion(false)
+  grid:handle("page_down")
+  list_page:frame(40, 12)
+  tabs:handle("right")
+  page:frame(60, 10)
+  eq(list_page:animating() or page:animating(), false, "Reduced motion: no scroll or slide")
+  ui.set_motion(true)
 end
 
 print("ui_motion: " .. checks .. " checks passed")

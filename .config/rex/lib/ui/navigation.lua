@@ -144,7 +144,38 @@ function ui.tabs(opts)
     if #boxes > 0 then bar[#bar + 1] = " " end
     local lines = { table.concat(bar) }
     if (h or self.height) > 1 then lines[2] = divider:draw(columns)[1] end
+    -- A tab change slides an accent segment from the old tab to the new one.
+    local from, to = self.slide_hits and self.slide_index and self.slide_hits[self.slide_index], self.hits[self.index]
+    if self.slide_index and self.slide_index ~= self.index and from and to and ui.motion_enabled() then
+      self.slide = { from = from, to = to, start = os.clock(), width = columns }
+    end
+    self.slide_index, self.slide_hits = self.index, self.hits
     return lines
+  end
+  function tabs:overlay(lines, now, box)
+    local slide = self.slide
+    if not slide or not lines[2] then return false end
+    if not ui.motion_enabled() then
+      self.slide = nil
+      return false
+    end
+    -- A resize mid-slide moves every tab; drop the slide rather than draw stale positions.
+    if slide.width ~= box.w then
+      self.slide = nil
+      return false
+    end
+    local t = (now - slide.start) / ui.motion.fast
+    if t >= 1 then
+      self.slide = nil
+      return false
+    end
+    local e = ui.ease.out_cubic(t)
+    local first = math.floor(slide.from[1] + (slide.to[1] - slide.from[1]) * e + 0.5)
+    local last = math.floor(slide.from[2] + (slide.to[2] - slide.from[2]) * e + 0.5)
+    if last >= first then
+      lines[2] = ui.splice(lines[2], first, last, ui.paint(ui.theme.accent, string.rep("━", last - first + 1)))
+    end
+    return true
   end
   return tabs
 end

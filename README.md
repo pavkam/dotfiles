@@ -92,9 +92,9 @@ The details for each one are tucked away below.
 <details>
 <summary><strong>Files and Git</strong></summary>
 
-**Ctrl+Space → F** opens the tabbed Files pane. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. In a pane 120 columns or wider, a preview beside the list shows the selected file’s first lines or a folder’s contents, with size, date and permissions. The header starts with the host, and the pane’s short block ID sits at its right end.
+**Ctrl+Space → F** opens the tabbed Files pane. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. In a pane 120 columns or wider, a preview beside the list shows the selected file’s first lines or a folder’s contents, with size, date and permissions. The header starts with the host and shortens a long path from the middle.
 
-**Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **Enter** toggles a folder or previews a file. **→** expands a folder or selects its first child. **←** folds it or selects its parent. **Ctrl+Enter** makes a folder the root, and **Backspace** goes up one directory. **F4** edits a file and **Ctrl+G** shows its properties.
+**Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **Enter** toggles a folder or previews a file. **→** expands a folder or selects its first child. **←** folds it or selects its parent. **Ctrl+Enter** makes a folder the root, and **Backspace** goes up one directory. **F4** edits a file and **Ctrl+G** shows its details. Each action confirms itself on the line above the footer, for example “Previewing install.sh →” or “Copied /home/…/docs”.
 
 Marked entries have a yellow check beside the name. The status bar shows directory counts and the combined size of its immediate regular files. It also shows the current entry or the number and file size of marked entries, including marks inside folded folders or hidden by a filter.
 
@@ -104,7 +104,7 @@ Use **F2** to enter a path on the active host, an SSH address such as `ssh://use
 | --- | --- |
 | **Space / Insert** | Mark an entry and advance. File operations use the marks or the current entry. |
 | **F5 / F6** | Copy or move marked items or the current entry. Pick a destination by its Rex label, block ID, host or directory, or open a new Files pane. Review the selection and destination before confirming. For an existing name, choose **Copy As** or **Replace file** in Actions. |
-| **F7 / F8** | Make a directory or delete selected entries and their contents. |
+| **F7 / F8** | Create a new folder, or delete selected entries and their contents. |
 | **Ctrl+N / Ctrl+E** | Create a file or rename the current entry. |
 | **Type / /** | Filter the listing or find paths recursively. |
 | **Ctrl+S / Alt+H** | Sort by name, size or time, or toggle hidden entries. |

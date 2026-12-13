@@ -59,7 +59,7 @@ function M.setup(opts)
       end
       args.hosted_bundle = { lua = read("hosted.lua"), py = read("hosted.py"), find = read("find.py") }
       args.manager_bundle = {}
-      for _, name in ipairs({ "location", "operations", "archive", "commander", "file_panes", "places", "directory_panes", "transfer_ui", "preview" }) do
+      for _, name in ipairs({ "location", "operations", "archive", "commander", "file_panes", "places", "directory_panes", "transfer_ui", "preview", "watch" }) do
         args.manager_bundle[name] = read(name .. ".lua")
       end
     end

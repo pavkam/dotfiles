@@ -173,3 +173,37 @@ function ui.spinner(kind, interval)
     end,
   }
 end
+
+-- Replace the cells first..last of a styled line with text, keeping the styles
+-- on either side. For overlays that draw over part of a rendered row.
+function ui.splice(line, first, last, text)
+  -- Never extend a line: clip the patch to the cells the line has.
+  local cells = ui.width((line:gsub("\27%[[%d;]*m", "")))
+  if first > cells or last < first then return line end
+  if last > cells then
+    text = ui.fit_head((text:gsub("\27%[[%d;]*m", "")), cells - first + 1)
+    last = cells
+  end
+  local before, after, col, i, n = {}, {}, 1, 1, #line
+  local active, resumed = "", false
+  while i <= n do
+    local s, e = line:find("^\27%[[%d;]*m", i)
+    if s then
+      local code = line:sub(s, e)
+      active = code
+      if col < first then before[#before + 1] = code elseif col > last then after[#after + 1] = code end
+      i = e + 1
+    else
+      local char = line:match(ui.utf8_char, i) or line:sub(i, i)
+      if col < first then
+        before[#before + 1] = char
+      elseif col > last then
+        if not resumed then after[#after + 1], resumed = active, true end
+        after[#after + 1] = char
+      end
+      col = col + ui.width(char)
+      i = i + #char
+    end
+  end
+  return table.concat(before) .. "\27[0m" .. text .. table.concat(after)
+end

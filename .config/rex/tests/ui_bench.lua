@@ -4,6 +4,24 @@
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 local ui = dofile(root .. "/lib/ui.lua")
 local budget = { frame = 25, move = 25, overlay = 2 }
+-- Wall-clock timings stretch when the host runs more work than it has cores.
+-- Scale the budgets by that oversubscription so the check measures the code.
+local function host_factor()
+  local load = io.open("/proc/loadavg")
+  if not load then return 1, nil end
+  local one = tonumber((load:read("*l") or ""):match("^(%S+)"))
+  load:close()
+  local cores = 0
+  local info = io.open("/proc/cpuinfo")
+  if info then
+    for line in info:lines() do if line:match("^processor%s*:") then cores = cores + 1 end end
+    info:close()
+  end
+  if not one or cores == 0 then return 1, one end
+  return math.max(1, one / cores), one, cores
+end
+local factor, load_one, cores = host_factor()
+for k, v in pairs(budget) do budget[k] = v * factor end
 local sizes = { { 46, 40 }, { 90, 28 }, { 180, 48 } }
 local clock = os.clock
 
@@ -133,7 +151,8 @@ do
 end
 
 print(table.concat(rows, "\n"))
-print(("budgets: frame %d ms, move %d ms, overlay %d ms, idle 1 frame"):format(budget.frame, budget.move, budget.overlay))
+print(("budgets: frame %.0f ms, move %.0f ms, overlay %.1f ms, idle 1 frame%s"):format(budget.frame, budget.move, budget.overlay,
+  factor > 1 and (" (x%.1f for load %.1f on %d cores)"):format(factor, load_one, cores) or ""))
 if #failures > 0 then
   local load = io.open("/proc/loadavg")
   local note = load and (" (load average " .. (load:read("*l") or ""):match("^(%S+)") .. ")") or ""

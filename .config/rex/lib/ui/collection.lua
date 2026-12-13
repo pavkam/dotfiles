@@ -284,6 +284,8 @@ function view:changed_rows(now)
   return ids
 end
 
+local list_line -- defined with the drawing code below
+
 local function tint(line, code)
   return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
 end
@@ -296,6 +298,25 @@ function view:overlay(lines, now, box)
       lines[self.offset + i] = ui.skeleton_line(box.w, i, self.columns and self.widths, band)
     end
     return true
+  end
+  local scroll = self.scroll
+  if scroll then
+    local t = (now - scroll.start) / ui.motion.fast
+    if t >= 1 or self.top ~= scroll.to or not ui.motion_enabled() then
+      self.scroll = nil
+    else
+      local top = math.floor(scroll.from + (scroll.to - scroll.from) * ui.ease.out_cubic(t) + 0.5)
+      for k = 0, self.visible - 1 do
+        local i, y = top + k, self.offset + k + 1
+        if self.rows[i] then
+          lines[y] = self.columns and table_row(self, self.drawn_w, self.rows[i].item, i == self.index, self.drawn_focus, y)
+            or list_line(self, i, self.drawn_w, self.drawn_focus)
+        elseif lines[y] then
+          lines[y] = string.rep(" ", self.drawn_w)
+        end
+      end
+      return true
+    end
   end
   local changed = self.changed_at
   if not changed or next(changed) == nil then return false end
@@ -319,6 +340,7 @@ end
 
 -- Rebuild only when data, filter or sort changes. Leave the source array alone.
 function view:set_items(items)
+  if self.constructed then self.received = true end
   if self.highlight_changes then
     if rawget(self, "overlay") == false then self.overlay = nil end
     note_changes(self, items)
@@ -478,7 +500,9 @@ end
 function view:draw_empty(lines, w, h, indent)
   local state = ui.empty_state(self.empty, self.query, self)
   local hint = #state.actions > 0 and h >= 2 and ui.empty_actions(state.actions, w - #(indent or "")) or {}
-  if not self.center_empty and not state.art then
+  -- One placement everywhere: centred in the body, or on the first row of a shallow body (4 rows or fewer).
+  -- Set center_empty = false to keep a view's message on its first row, or true to centre even then.
+  if (self.center_empty == false or (h <= 4 and not self.center_empty)) and not state.art then
     local text = state.short and ui.width(state.title) > w - #(indent or "") and state.short or state.title
     lines[#lines + 1] = ui.line(w, { indent or "", { text, "muted" } })
     if #hint > 0 then
@@ -512,7 +536,7 @@ function view:draw_empty(lines, w, h, indent)
   end
 end
 
-local function list_line(self, i, w, focus)
+function list_line(self, i, w, focus)
   local row = self.rows[i]
   if self.draw_item and row.item ~= self.more_item then
     return self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
@@ -537,11 +561,21 @@ function view:draw(w, h, focus)
   local preview = self.preview and not self.columns and layout_previews(self, w, h)
   self.preview_hits = preview and {} or nil
   if not preview then self.top = ui.viewport(self.top, self.index, #self.rows, self.visible, self.follow) end
-  local loading = #self.rows == 0 and (self.loading or self.page_loading) and self.visible > 0
+  local from = self.scroll_from
+  self.scroll_from = nil
+  if from and not preview and math.abs(from - self.top) > 1 and ui.motion_enabled() then
+    self.scroll = { from = from, to = self.top, start = os.clock() }
+  elseif from then
+    self.scroll = nil
+  end
+  self.drawn_w, self.drawn_focus = w, focus
+  -- Only a first read shows a skeleton; a refresh keeps what the view already showed.
+  local loading = #self.rows == 0 and not self.received and (self.loading or self.page_loading) and self.visible > 0
   self.skeleton_rows = loading and self.visible or nil
-  -- The shimmer runs as an overlay, so opted-out views join the layer while loading.
-  if loading and rawget(self, "overlay") == false then self.overlay, self.overlay_borrowed = nil, true
-  elseif not loading and self.overlay_borrowed then self.overlay, self.overlay_borrowed = false, nil end
+  -- Shimmer and scroll easing run as overlays, so opted-out views join the layer only then.
+  local moving = loading or self.scroll
+  if moving and rawget(self, "overlay") == false then self.overlay, self.overlay_borrowed = nil, true
+  elseif not moving and self.overlay_borrowed then self.overlay, self.overlay_borrowed = false, nil end
   if loading then
     local band = ui.shimmer_band(w, os.clock())
     for i = 1, self.visible do lines[#lines + 1] = ui.skeleton_line(w, i, self.columns and self.widths, band) end
@@ -584,9 +618,12 @@ function view:edit_cell(column, field)
   end
 end
 
+local jumps = { page_up = true, page_down = true, first = true, last = true, wheel_up = true, wheel_down = true }
 function view:handle(key, y, x, click)
   click = click or ui.item_click(self, key)
   if self.disabled then return false end
+  -- Page and wheel jumps ease the viewport; the selection lands at once.
+  if jumps[key] then self.scroll_from = self.top end
   local edit = self.cell_editor
   if edit then
     if key == "click" or key == "drag" then
@@ -645,6 +682,8 @@ function ui.list(opts)
   opts.marked = {}
   opts.rows, opts.index, opts.top, opts.query = {}, opts.index or 1, 1, opts.query or ""
   opts:set_items(opts.items or {})
+  -- Items given up front count as received; later set_items calls always do.
+  opts.received, opts.constructed = opts.items ~= nil and #opts.items > 0 or nil, true
   opts.top = 1
   return opts
 end

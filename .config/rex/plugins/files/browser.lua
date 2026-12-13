@@ -128,6 +128,7 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
       icons = icons, start = start, open = open_entry, places = module("places").new(fs),
       panes = registry, transfer_ui = module("transfer_ui").new(ui, fs, icons),
       preview = module("preview").new(ui, fs, { icons = icons }),
+      watch = module("watch").new(ui, fs, rex),
     })
   end
 end
@@ -1266,6 +1267,12 @@ if manager then
   end
   panel.badge = function(entry) return badges[entry.path] end
   panel.branch = function() return repo and repo.head end
+  -- Watched changes refresh Git badges at most every five seconds.
+  local watch_git_at
+  panel.on_watch = function()
+    local now = os.clock()
+    if not watch_git_at or now - watch_git_at >= 5 then watch_git_at, directory = now, nil end
+  end
   update_directory_context()
   switch(1)
   local tick = app.on_tick

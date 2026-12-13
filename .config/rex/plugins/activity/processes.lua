@@ -35,7 +35,8 @@ local function source_foreground()
   return foreground or false
 end
 
-local function build_snapshot(text, foreground)
+local function build_snapshot(text, foreground, uid)
+  uid = uid or own_uid
   local by_pid, children = {}, {}
   for _, line in ipairs(ui.lines(text)) do
     local pid, ppid, cpu, rss, uid, state, age, started, command = line:match(
@@ -63,7 +64,7 @@ local function build_snapshot(text, foreground)
   if scope == "pane" and not root then return nil, "Waiting for the foreground process" end
 
   local reachable = {}
-  local function owned(entry) return scope == "pane" or entry.uid == own_uid end
+  local function owned(entry) return scope == "pane" or entry.uid == uid end
   local function attach(entry)
     reachable[entry.key] = entry
     local parent = by_pid[tostring(entry.ppid)]
@@ -81,7 +82,8 @@ local function build_snapshot(text, foreground)
   if scope == "pane" then
     roots[1] = root
   else
-    if not read_uid() then return nil, "Could not determine the current user" end
+    if not uid and not read_uid() then return nil, "Could not determine the current user" end
+    uid = uid or own_uid
     for _, entry in pairs(by_pid) do
       local parent = by_pid[tostring(entry.ppid)]
       if owned(entry) and (not parent or not owned(parent) or parent == entry) then roots[#roots + 1] = entry end
@@ -95,13 +97,6 @@ local function build_snapshot(text, foreground)
   return { root = root, roots = roots, reachable = reachable, count = count, sampled = os.date("%H:%M:%S") }
 end
 
-local function sample(app)
-  local foreground, err = source_foreground()
-  if foreground == nil then return nil, err end
-  local result = app:exec(ps, { env = { LC_ALL = "C" }, timeout = 2 })
-  if not result or not result.ok then return nil, "Could not read the host's process table" end
-  return build_snapshot(result.stdout, foreground or nil)
-end
 
 -- Mean of the latest samples for a branch, so the busiest branches rise
 -- without reordering the list on every refresh.
@@ -444,6 +439,42 @@ end
 -- reread, metrics PID.
 local pass_script = [=[
 export LC_ALL=C
+# Over SSH ("session"), root the tree at the pane's own session: an
+# interactive shell under sshd whose SSH_CONNECTION carries the local
+# client's port ($2), else the newest such shell. Our own connection and
+# shells without a terminal never qualify. $7 breaks ties by directory, and
+# $8, the session chosen last time, wins while it qualifies.
+if [ "$1" = session ]; then
+  matches=
+  if [ -n "$2" ] && [ -d /proc/self ]; then
+    matches=$(grep -lsz "^SSH_CONNECTION=[^ ]* $2 " /proc/[0-9]*/environ 2>/dev/null | sed 's#^/proc/##; s#/environ$##' | tr '\n' ,)
+  fi
+  candidates=$(ps -eo pid=,ppid=,uid=,tty=,etimes=,comm= 2>/dev/null | awk -v self="$$" -v me="$(id -u)" -v matches=",$matches," '
+    { parent[$1] = $2; uid[$1] = $3; tty[$1] = $4; age[$1] = $5; name[$1] = $6; order[NR] = $1 }
+    END {
+      for (p = self; (p in parent) && p > 1; p = parent[p]) mine[p] = 1
+      for (i = 1; i <= NR; i++) {
+        p = order[i]
+        if ((p in mine) || uid[p] != me || tty[p] == "?") continue
+        if (name[p] !~ /^-?(sh|bash|zsh|dash|ksh|fish)$/ || name[parent[p]] !~ /^sshd/) continue
+        print (index(matches, "," p ",") > 0 ? 1 : 0), -age[p], p
+      }
+    }' | sort -k1,1nr -k2,2nr | awk '{ print $3 }')
+  # Keep the session chosen before ($8) while it still qualifies.
+  root=
+  for p in $candidates; do
+    if [ "$p" = "$8" ]; then root=$p; break; fi
+  done
+  if [ -z "$root" ]; then
+    for p in $candidates; do
+      [ -z "$root" ] && root=$p
+      if [ -n "$7" ] && [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$7" ]; then root=$p; break; fi
+    done
+  fi
+  set -- pane "$root" "$3" "$4" "$5" "${6:-$root}"
+elif [ "$1" = all ] && [ -z "$3" ]; then
+  set -- all "$2" "$(id -u)" "$4" "$5" "$6"
+fi
 table=$(/bin/ps -axww -o pid= -o ppid= -o pcpu= -o rss= -o uid= -o stat= -o etime= -o lstart= -o comm=) || exit 1
 printf '%s\n@@args\n' "$table"
 /bin/ps -axww -o pid= -o lstart= -o args=
@@ -483,6 +514,7 @@ printf '\n@@metrics\n'
 if [ -n "$6" ]; then
   /bin/ps -p "$6" -ww -o lstart= -o user= -o pgid= -o nice= -o vsz= -o time= -o tty=
 fi
+printf '\n@@root\n%s\n@@uid\n%s\n' "$2" "$(id -u)"
 exit 0
 ]=]
 
@@ -498,17 +530,83 @@ local function pass_sections(text)
 end
 
 local read_metrics, parse_metrics
+
+-- The machine the work pane is on, when that is not this host.
+local function remote(where)
+  return where and where.kind ~= "local" and where.kind ~= "unreachable" and where or nil
+end
+
+-- The local ssh client's TCP port identifies the pane's session on the far side.
+local ports_of, remote_root = {}, nil
+local function client_port(where)
+  if not ui.host.client_port then return "" end
+  local key = (where.id or "") .. " " .. tostring(where.fg_pid)
+  if ports_of[key] == nil then ports_of[key] = ui.host.client_port(rex, where) or false end
+  return ports_of[key] and tostring(ports_of[key]) or ""
+end
+
+-- Arguments for one pass: on this host rooted at the pane's foreground
+-- process, over SSH at the pane's remote session. Returns argv, the local
+-- foreground process (false when remote), or nil and a reason.
+local function pass_command(where, metrics, known, again)
+  local base = { "/bin/sh", "-c", pass_script, "activity-pass" }
+  local function add(...) for _, word in ipairs({ ... }) do base[#base + 1] = tostring(word or "") end end
+  if where then
+    add(scope == "all" and "all" or "session", scope == "all" and "" or client_port(where), "", known, again,
+      metrics, where.cwd, remote_root and remote_root.id == where.id and remote_root.pid or "")
+    return ui.host.command(where, base), false
+  end
+  local foreground, problem = source_foreground()
+  if foreground == nil then return nil, problem end
+  local root = foreground and foreground.pid or ""
+  add(scope, root, scope == "all" and read_uid() or "", known, again, metrics or root)
+  return base, foreground
+end
+
+local function pass_failure(where, result, err)
+  if where then
+    local _, message = ui.host.classify(result, err)
+    if message then return message end
+  end
+  return "Could not read the host's process table"
+end
+
+-- Parse a pass into a snapshot with commands, folders and metrics applied.
+local function pass_snapshot(text, foreground, where)
+  local parts = pass_sections(text or "")
+  if where then
+    local root = tonumber((parts.root or ""):match("%d+"))
+    if not root then return nil, "No interactive shell found on " .. (ui.host.label(where) or "that host"), parts end
+    if scope ~= "all" then remote_root = { id = where.id, pid = root } end
+    foreground = { pid = root }
+  end
+  local fresh, problem = build_snapshot(parts.table or "", foreground or nil, tonumber((parts.uid or ""):match("%d+")))
+  return fresh, problem, parts
+end
+
+-- A fresh snapshot read at once, for signals, details and search.
+local function sample(app, metrics)
+  local where = remote(app.where)
+  local argv, foreground = pass_command(where, metrics and tostring(metrics) or nil, "", "")
+  if not argv then return nil, foreground end
+  local result, err = app:exec(argv, { timeout = where and 8 or 4 })
+  if not result or not result.ok then return nil, pass_failure(where, result, err) end
+  local fresh, problem, parts = pass_snapshot(result.stdout, foreground, where)
+  if fresh then
+    local files = parts.files or ""
+    local paths, executables = parse_files(files)
+    apply_args(parts.args or "", fresh.reachable, paths, executables, files_read(files))
+    local entry = metrics and fresh.reachable[tostring(metrics)]
+    if entry then parse_metrics(parts.metrics or "", entry) end
+  end
+  return fresh, problem
+end
+
 local function refresh(app, reason)
   -- A scheduled pass never piles up behind a slow one.
   if reason == "auto" and app.pending_read then return false end
-  local foreground, problem = source_foreground()
-  if foreground == nil then
-    snapshot, tree.empty = nil, problem
-    rebuild()
-    return true
-  end
+  local where = remote(app.where)
   local selected = tree:current()
-  local root = foreground and foreground.pid or ""
   local known, again = {}, {}
   if scope == "all" then
     for pid, entry in pairs(snapshot and snapshot.reachable or {}) do
@@ -516,20 +614,24 @@ local function refresh(app, reason)
     end
   end
   if selected then again[1] = tostring(selected.pid) end
-  local metrics_pid = selected and tostring(selected.pid) or tostring(root)
-  local argv = { "/bin/sh", "-c", pass_script, "activity-pass", scope, tostring(root),
-    tostring(scope == "all" and read_uid() or ""), table.concat(known, ","), table.concat(again, ","), metrics_pid }
-  app:read_async(argv, { timeout = 4, stdin = "" }, function(result)
+  local metrics_pid = selected and tostring(selected.pid) or nil
+  local argv, foreground = pass_command(where, metrics_pid, table.concat(known, ","), table.concat(again, ","))
+  if not argv then
+    snapshot, tree.empty = nil, foreground
+    rebuild()
+    return true
+  end
+  app:read_async(argv, { timeout = where and 8 or 4, stdin = "" }, function(result, err)
     if not result or not result.ok then
       if not snapshot then
-        tree.empty = "Could not read the host's process table"
+        tree.empty = pass_failure(where, result, err)
         rebuild()
       end
       return true
     end
-    local parts = pass_sections(result.stdout or "")
     local previous = snapshot
-    snapshot, tree.empty = build_snapshot(parts.table or "", foreground or nil)
+    local parts
+    snapshot, tree.empty, parts = pass_snapshot(result.stdout, foreground, where)
     local files = parts.files or ""
     local read = files_read(files)
     local retained = {}
@@ -551,7 +653,8 @@ local function refresh(app, reason)
     collapsed = retained
     rebuild()
     local current = tree:current()
-    if current and tostring(current.pid) == metrics_pid then parse_metrics(parts.metrics or "", current) end
+    local shown = metrics_pid or tostring((parts.root or ""):match("%d+") or (foreground and foreground.pid) or "")
+    if current and tostring(current.pid) == shown then parse_metrics(parts.metrics or "", current) end
     return true
   end, reason ~= "auto")
 end
@@ -587,7 +690,11 @@ local function send_signal(app, target)
     message = "Process changed or exited"
     return
   end
-  local result, err = rex.exec { "/bin/kill", "-" .. target.signal, tostring(entry.pid) }
+  local where = remote(app.where)
+  local kill = { "/bin/kill", "-" .. target.signal, tostring(entry.pid) }
+  -- The remote login shell runs its own kill, wherever the binary lives.
+  if where then kill = ui.host.command(where, { "kill", "-" .. target.signal, tostring(entry.pid) }) end
+  local result, err = rex.exec(kill, { timeout = where and 8 or 3 })
   if result and result.ok then
     message = ("Sent %s to PID %d"):format(target.signal, entry.pid)
     app:refresh("signal")
@@ -665,7 +772,21 @@ local scope_box = tabs and ui.checkbox {
 local function count_text(n, noun)
   return ("%d %s%s"):format(n, noun, n == 1 and "" or "es")
 end
+local scope_spans
 local function scope_badge(available)
+  -- A remote pane leads with the machine's badge, then the scope.
+  local where = app and remote(app.where)
+  if not where then return scope_spans(available) end
+  local host = ui.host.badge(where, math.max(0, available - 12), icons) or {}
+  local rest = scope_spans(available - ui.measure(host) - 3)
+  if not rest then return #host > 0 and host or nil end
+  local spans = {}
+  for _, span in ipairs(host) do spans[#spans + 1] = span end
+  spans[#spans + 1] = { " · ", "muted" }
+  for _, span in ipairs(rest) do spans[#spans + 1] = span end
+  return spans
+end
+function scope_spans(available)
   local n = snapshot and snapshot.count or 0
   local name = scope == "all" and "All processes" or "This pane"
   local choices = scope == "all" and {
@@ -706,6 +827,17 @@ app = ui.app {
   auto_refresh = { every = 2, run = function(self) refresh(self, "auto") return false end },
   fit_message = ui.fit_head,
 }
+
+-- Follow the work pane onto the machine it is on. Over SSH the tree shows the
+-- pane's remote session; entering or leaving ssh starts a fresh tree.
+if source_block and ui.host and ui.host.follow then
+  ui.host.follow(app, { block = source_block, interval = 2, on_change = function(self)
+    snapshot, collapsed, message = nil, {}, nil
+    tree.empty = "Reading " .. (ui.host.label(self.where) or "the host") .. "…"
+    rebuild()
+    self:refresh("host")
+  end })
+end
 
 local function start_time(value)
   local month, day, clock, year = value:match("^%a+%s+(%a+)%s+(%d+)%s+(%S+)%s+(%d+)$")
@@ -783,15 +915,13 @@ local function process_details()
     },
     on_refresh = function(self)
       last_poll = os.time()
-      local live, err = sample(self)
+      local live, err = sample(self, pid)
       local entry = live and live.reachable[tostring(pid)]
       if not entry or entry.identity ~= rex.args.detail_identity then
         root, pending = nil, nil
         unavailable = err or "Process exited or changed"
         return
       end
-      details(self, { [entry.key] = entry })
-      read_metrics(self, entry)
       entry.sampled = live.sampled
       root, unavailable = live.root, nil
       latest = entry
@@ -819,6 +949,7 @@ local function process_details()
       rule.hidden = h < 7
     end,
   }
+  if source_block and ui.host and ui.host.follow then ui.host.follow(viewer, { block = source_block, interval = 2 }) end
   return viewer
 end
 
@@ -843,7 +974,6 @@ tree.source_search = {
   run = function(_, query, _, done)
     local live, err = sample(app)
     if not live then return done(nil, err) end
-    details(app, live.reachable)
     local rows = {}
     for pid, entry in pairs(live.reachable) do
       local prior = snapshot and snapshot.reachable[pid]

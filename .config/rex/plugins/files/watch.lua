@@ -1,0 +1,114 @@
+-- Watch the directories a Files pane shows and report which ones changed.
+-- Local Linux uses a one-shot inotifywait job that exits on the first event;
+-- other hosts and SSH locations compare directory mtimes every few seconds.
+-- Nothing blocks input: every command runs as a background job.
+local M = {}
+local events = "create,delete,move,modify,attrib"
+local stat_script = [[
+for p; do
+  stat -c '%Y' "$p" 2>/dev/null || stat -f '%m' "$p" 2>/dev/null || echo -
+done
+]]
+
+function M.new(ui, fs, rex, opts)
+  opts = opts or {}
+  local limit, debounce, every = opts.limit or 32, opts.debounce or 0.15, opts.every or 2
+  local w = { paths = {}, key = "", mode = nil, changed = {}, due = nil }
+  local starter = opts.start or (type(rex.exec) == "table" and rex.exec.start)
+  local inotify_ok
+
+  local function has_inotify()
+    if inotify_ok == nil then
+      local result = rex.exec({ "sh", "-c", "command -v inotifywait" }, { timeout = 3 })
+      inotify_ok = result and result.ok or false
+    end
+    return inotify_ok
+  end
+
+  local function stop_job()
+    if w.job and w.job:running() then w.job:kill() end
+    w.job = nil
+  end
+
+  local function start(clock)
+    stop_job()
+    if #w.paths == 0 or not starter then return end
+    if w.mode == "inotify" then
+      local argv = { "inotifywait", "-q", "-t", "60", "-e", events, "--format", "%w" }
+      for _, path in ipairs(w.paths) do argv[#argv + 1] = path end
+      w.job = starter(argv, { timeout = 65 })
+    else
+      local argv = { "sh", "-c", stat_script, "sh" }
+      for _, path in ipairs(w.paths) do argv[#argv + 1] = path end
+      local command = fs.command({ host = w.host, path = w.paths[1] }, argv)
+      w.job = command and starter(command, { timeout = 10 })
+      w.stat_started = clock
+    end
+  end
+
+  -- Watch these paths on host (nil for local). Restarts only when they change.
+  function w:set(host, paths, clock)
+    local list = {}
+    for i = 1, math.min(limit, #paths) do list[i] = paths[i] end
+    local key = (host or "") .. "\0" .. table.concat(list, "\0")
+    if key == self.key and self.job then return end
+    self.key, self.host, self.paths, self.mtimes = key, host, list, nil
+    self.mode = (not host and has_inotify()) and "inotify" or "stat"
+    self.last_stat = nil
+    start(clock or os.clock())
+  end
+
+  function w:stop()
+    stop_job()
+    self.key, self.paths = "", {}
+  end
+
+  -- Returns the set of changed paths once their debounce has passed.
+  -- interval scales the stat cadence (the app's idle and hidden backoff).
+  function w:poll(clock, interval)
+    clock = clock or os.clock()
+    local job = self.job
+    if job and not job:running() then
+      local result = job:wait()
+      self.job = nil
+      if self.mode == "inotify" then
+        if result and result.ok then
+          local path = (result.stdout or ""):match("^([^\n]*)") or ""
+          path = path:gsub("/$", "")
+          self.changed[path ~= "" and path or self.paths[1]] = true
+          self.due = self.due or clock + debounce
+        elseif not result or result.code ~= 2 then
+          -- inotifywait failed (limits, permissions): fall back to mtimes.
+          self.mode = "stat"
+        end
+        start(clock)
+      else
+        local mtimes = {}
+        for line in ((result and result.ok and result.stdout) or ""):gmatch("[^\n]+") do mtimes[#mtimes + 1] = line end
+        if self.mtimes and #mtimes == #self.paths then
+          for i, path in ipairs(self.paths) do
+            if mtimes[i] ~= self.mtimes[i] then
+              self.changed[path] = true
+              self.due = self.due or clock + debounce
+            end
+          end
+        end
+        if #mtimes == #self.paths then self.mtimes = mtimes end
+        self.last_stat = clock
+      end
+    end
+    if self.mode == "stat" and not self.job and #self.paths > 0
+        and (not self.last_stat or clock - self.last_stat >= (interval or every)) then
+      start(clock)
+    end
+    if self.due and clock >= self.due then
+      local changed = self.changed
+      self.changed, self.due = {}, nil
+      return changed
+    end
+  end
+
+  return w
+end
+
+return M

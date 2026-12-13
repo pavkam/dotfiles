@@ -1446,7 +1446,15 @@ do
   eq(plain(short[4]), "     Nothing here     ")
   eq(#short, 4)
   empty:filter("missing")
-  eq(plain(empty:draw(22, 15)[2]):sub(1, 10), "No matches")
+  -- A filter with no hits uses the same centred placement as any empty view.
+  local missing = empty:draw(22, 15)
+  local at
+  for i, row in ipairs(missing) do if plain(row):find("No matches", 1, true) then at = i end end
+  assert(at and at >= 6 and at <= 9, "the no-match title sits mid-body")
+  assert(plain(missing[at + 1] or ""):find("Esc Clear filter", 1, true), "it names the next step")
+  local shallow = ui.list{ items = {} }
+  shallow:filter("zz")
+  eq(plain(shallow:draw(30, 3)[1]):match("^%s*(.-)%s*$"):sub(1, 10), "No matches", "very shallow bodies use the first row")
 end
 
 local opened, reads = nil, 0

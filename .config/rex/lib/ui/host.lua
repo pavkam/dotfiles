@@ -404,25 +404,34 @@ end
 -- A layer started inside an ssh place's remote session (nested ssh, sudo or a
 -- container), read over the place's own connection. false when there is
 -- none; nil and a reason when it cannot tell.
-function host.discover(rex_host, place)
-  if not place.ssh or not rex_host.exec then return nil, "unsupported" end
+-- The TCP port of the pane's ssh client, or of its ControlMaster when the
+-- client is a mux client (then shared = true: the connection may carry other
+-- panes' sessions). Remote shells see it in SSH_CONNECTION. nil when unknown.
+function host.client_port(rex_host, place)
+  rex_host = rex_host or rex
+  if not place or not place.ssh or not place.fg_pid or not rex_host.exec then return nil end
   local function port_of(pid)
     local found = rex_host.exec({ "sh", "-c", client_port_script, "rex-host", tostring(pid) }, { timeout = 2 })
     local base, digits = (found and found.ok and found.stdout or ""):match("^(%a+) (%x+)")
     return digits and tonumber(digits, base == "hex" and 16 or 10)
   end
-  local port, shared = port_of(place.fg_pid), false
-  if not port then
-    -- A ControlMaster client talks to its master over a Unix socket. The
-    -- master holds the TCP connection, possibly for several panes.
-    local check = { "ssh" }
-    for _, word in ipairs(place.ssh.argv or {}) do check[#check + 1] = word end
-    for _, word in ipairs({ "-oBatchMode=yes", "-O", "check", "--", place.ssh.dest }) do check[#check + 1] = word end
-    local result = rex_host.exec(check, { timeout = 2 })
-    local text = result and ((result.stdout or "") .. (result.stderr or "")) or ""
-    local master = tonumber(text:match("pid=(%d+)"))
-    port, shared = master and port_of(master), true
-  end
+  local port = port_of(place.fg_pid)
+  if port then return port, false end
+  -- A ControlMaster client talks to its master over a Unix socket. The
+  -- master holds the TCP connection, possibly for several panes.
+  local check = { "ssh" }
+  for _, word in ipairs(place.ssh.argv or {}) do check[#check + 1] = word end
+  for _, word in ipairs({ "-oBatchMode=yes", "-O", "check", "--", place.ssh.dest }) do check[#check + 1] = word end
+  local result = rex_host.exec(check, { timeout = 2 })
+  local text = result and ((result.stdout or "") .. (result.stderr or "")) or ""
+  local master = tonumber(text:match("pid=(%d+)"))
+  port = master and port_of(master)
+  if port then return port, true end
+end
+
+function host.discover(rex_host, place)
+  if not place.ssh or not rex_host.exec then return nil, "unsupported" end
+  local port, shared = host.client_port(rex_host, place)
   if not port then return nil, "no-port" end
   local command = host.command({ kind = "ssh", ssh = place.ssh }, { "sh", "-c", session_script, "rex-host", tostring(port) })
   local result = command and rex_host.exec(command, { timeout = 4 })

@@ -382,7 +382,11 @@ local shimmer = { "text", "muted", "border" }
 function ui.skeleton_line(w, row, columns, band)
   local widths = {}
   if columns and #columns > 0 then
-    for i, size in ipairs(columns) do widths[i] = math.max(2, math.floor(size * (0.45 + ((row * 7 + i * 3) % 5) / 10))) end
+    for i, size in ipairs(columns) do
+      -- Bars look like text: a share of the column, never longer than a long name.
+      local share = math.floor(size * (0.45 + ((row * 7 + i * 3) % 5) / 10))
+      widths[i] = math.max(2, math.min(share, 16 + (row * 11 + i * 5) % 19))
+    end
   else
     widths = { 6 + (row * 7) % 13, 4 + (row * 5) % 9, 10 + (row * 11) % 17 }
   end
