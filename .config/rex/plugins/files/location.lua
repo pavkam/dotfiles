@@ -180,14 +180,19 @@ local batch = [[
 export LC_ALL=C
 flag=$1 fields=$2
 shift 2
-# Entries can vanish between find and stat (busy /tmp); skip them.
-for f do
-  shift
-  if [ -e "$f" ] || [ -L "$f" ]; then set -- "$@" "$f"; fi
-done
+# One stat for the whole batch. Only when an entry vanished between find and
+# stat (busy /tmp) rebuild the list without it; that loop is quadratic, so it
+# must not run on every batch.
+if ! rows=$(stat "$flag" "$fields" "$@" 2>/dev/null); then
+  for f do
+    shift
+    if [ -e "$f" ] || [ -L "$f" ]; then set -- "$@" "$f"; fi
+  done
+  if [ "$#" -eq 0 ]; then printf '0 0\n'; exit 0; fi
+  rows=$(stat "$flag" "$fields" "$@") || exit 1
+fi
 count=$# bytes=0
 if [ "$count" -eq 0 ]; then printf '0 0\n'; exit 0; fi
-rows=$(stat "$flag" "$fields" "$@") || exit 1
 while IFS= read -r row; do
   dir=0
   if [ -d "$1" ]; then dir=1; fi

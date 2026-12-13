@@ -1720,7 +1720,9 @@ local function load_page(options)
       hide_finished = lists_work() and not finished.checked or nil,
       limit = math.min(100, target - #items), cursor = cursor,
       actor_event = state.tab == "timeline" and state.actor_event or nil,
-      since = probe and state.revision or nil, since_watch = probe and state.watch_revision or nil }
+      since = probe and state.revision or nil, since_watch = probe and state.watch_revision or nil,
+      -- Only stores that returned a stamp understand it.
+      stamp = probe and state.stamp or nil }
     if tree_active() and next(folded) then
       local ids = {}
       for id in pairs(folded) do ids[#ids + 1] = tostring(id) end
@@ -1732,6 +1734,7 @@ local function load_page(options)
         app.closed = true
         return true
       end
+      if data.stamp then state.stamp = data.stamp end
       if probe and data.revision == state.revision and data.watch_revision == state.watch_revision then
         local recovered = failure ~= nil
         failure, state.more_error = nil, nil

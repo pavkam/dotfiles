@@ -24,6 +24,7 @@
 !/.config/rex/tests/transparency.py
 !/.config/rex/tests/fake_agent.py
 !/.config/rex/tests/task_messages_e2e.py
+!/.config/rex/tests/task_messages_master_e2e.py
 !/.config/rex/tests/task_discovery_e2e.py
 !/.config/rex/tests/files_hosted.lua
 !/.config/rex/tests/files_hosted.py

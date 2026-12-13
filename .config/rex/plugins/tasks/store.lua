@@ -36,7 +36,13 @@ local function local_request(block, agent, request, pane)
   local deadline=os.time()+(type(seconds)=="number" and seconds or 0)
   local previous=(waiting or polling) and seconds>0 and stamp()
   local pause=0.15
-  local result=read()
+  -- A poll that carries the digest of the board it last saw skips the first
+  -- full read while the board is unchanged; a change or the deadline reads.
+  local seen=request.stamp
+  request.stamp=nil
+  local unchanged=polling and seconds>0 and request.since~=nil and type(seen)=="string"
+    and seen==system.file_digest(path.."/.board.json")
+  local result=unchanged and {revision=request.since,watch_revision=request.since_watch} or read()
   if (waiting or (polling and request.since~=nil)) and seconds>0 then
     while (waiting and result.count==0) or (polling and result.revision==request.since
         and (op=="revision" or (result.watch_revision or 0)==(request.since_watch or 0))) do
@@ -57,6 +63,7 @@ local function local_request(block, agent, request, pane)
     end
   end
   if waiting then result.timed_out=result.count==0 end
+  if polling and seconds>0 then result.stamp=system.file_digest(path.."/.board.json") end
   if not (waiting or polling) then
     reminders.ensure_clock(path,op=="remind" or op=="cancel_reminder" or op=="delete")
   end

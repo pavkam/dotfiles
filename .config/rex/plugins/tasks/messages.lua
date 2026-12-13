@@ -180,6 +180,91 @@ function M.deliver_remote(block_id, host, message, from, from_block)
   return receipt
 end
 
+-- The Tasks master's ssh destination when this host is not the master
+-- (REX_TASKS_MASTER, the private task-boards.json, or discovery's cache).
+function M.master()
+  local env = os.getenv("REX_TASKS_MASTER")
+  if env and env ~= "" then return env end
+  local home = os.getenv("HOME") or "."
+  local state = (os.getenv("XDG_STATE_HOME") or (home .. "/.local/state")) .. "/rex/tasks"
+  if read_json(state .. "/master.json") then return nil end -- this host is the master
+  local config = read_json((os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")) .. "/rex/task-boards.json")
+  if config and type(config.master) == "string" and config.master ~= "" then return config.master end
+  local route = read_json(state .. "/route.json")
+  if route and not route.none and type(route.master) == "table" and type(route.master.dest) == "string"
+      and route.master.dest ~= "self" then
+    return route.master.dest
+  end
+end
+
+local function on_master(master, args, timeout)
+  local address = master:match("^ssh://") and master or ("ssh://" .. master)
+  local argv = { "rex", "--timeout", "20s", "-S", address, "do", "--json", "agent_message" }
+  for _, word in ipairs(args) do argv[#argv + 1] = word end
+  local result, err = rex.exec(argv, { timeout = timeout or 30 })
+  if not result or not result.ok then return nil, (result and result.stderr or err or ""):match("[^\n]+") end
+  local ok, reply = pcall(rex.json.decode, result.stdout)
+  return ok and type(reply) == "table" and reply or nil, "Invalid reply from the master"
+end
+
+-- Hands a message this host cannot deliver to the master, which retries it
+-- and keeps it for the target host to pull.
+function M.via_master(item)
+  local master = M.master()
+  if not master then return nil end
+  local args = { "to=" .. item.to, "message=" .. item.message, "from=" .. (item.from or "agent"), "hold_here=true" }
+  if item.from_block then args[#args + 1] = "from_block=" .. item.from_block end
+  local receipt = on_master(master, args, 40)
+  if not receipt or receipt.status == "failed" then return nil end
+  if receipt.status == "held" then receipt.held_on = master end
+  return receipt
+end
+
+-- On the master: removes and returns held messages addressed to host.
+function M.pull(host)
+  local path = state_path()
+  local outbox = read_json(path) or { items = {} }
+  local keep, taken = {}, {}
+  for _, item in ipairs(outbox.items or {}) do
+    local _, target = M.split(item.to or "")
+    if target == host then taken[#taken + 1] = item else keep[#keep + 1] = item end
+  end
+  if #taken > 0 then
+    outbox.items = keep
+    write_json(path, outbox)
+  end
+  return taken
+end
+
+local last_collect = 0
+-- On another host: fetches messages the master holds for this host and
+-- delivers them here (at most every 30 s unless forced). Returns receipts.
+function M.collect(force, codex)
+  local now = os.time()
+  if not force and now - last_collect < 30 then return {} end
+  last_collect = now
+  local master = M.master()
+  if not master then return {} end
+  local reply = on_master(master, { "pull=" .. M.origin() }, 20)
+  local receipts = {}
+  for _, item in ipairs(reply and reply.items or {}) do
+    local block = M.split(item.to or "")
+    if block then
+      local receipt = M.deliver_local(block, item.message, item.from, item.from_block, codex)
+      receipt.id, receipt.to = item.id, item.to
+      if receipt.status == "held" then
+        local path = state_path()
+        local outbox = read_json(path) or { items = {} }
+        item.to, item.held_at = block, item.held_at or now
+        outbox.items[#outbox.items + 1] = item
+        write_json(path, outbox)
+      end
+      receipts[#receipts + 1] = receipt
+    end
+  end
+  return receipts
+end
+
 local function hold(item, receipt)
   local path = state_path()
   local outbox = read_json(path) or { items = {} }
@@ -213,9 +298,20 @@ function M.send(opts)
   local receipt = host and M.deliver_remote(block, host, message, opts.from, opts.from_block)
     or M.deliver_local(block, message, opts.from, opts.from_block, opts.codex)
   receipt.to = to
+  local item = { to = block .. (host and "@" .. host or ""), message = message, from = opts.from,
+    from_block = opts.from_block }
+  -- A host this machine cannot reach may be reachable from the master, and
+  -- its agents poll the master: hand the message over instead of keeping it.
+  if receipt.status == "held" and host and not opts.hold_here and not opts.no_master then
+    local relayed = M.via_master(item)
+    if relayed then
+      relayed.to = to
+      return relayed
+    end
+  end
   if receipt.status == "held" and not opts.no_hold then
-    return hold({ to = block .. (host and "@" .. host or ""), message = message, from = opts.from,
-      from_block = opts.from_block }, receipt)
+    item.hold_here = opts.hold_here
+    return hold(item, receipt)
   end
   return receipt
 end
@@ -232,7 +328,7 @@ function M.flush(force, codex)
   local keep, receipts = {}, {}
   for _, item in ipairs(outbox.items) do
     local receipt = M.send({ to = item.to, message = item.message, from = item.from, from_block = item.from_block,
-      codex = codex, no_hold = true })
+      codex = codex, no_hold = true, hold_here = item.hold_here })
     receipt.id = item.id
     if receipt.status == "held" and now - (item.held_at or now) < hold_for then
       item.reason = receipt.reason

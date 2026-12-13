@@ -35,6 +35,15 @@ local function source_foreground()
   return foreground or false
 end
 
+-- ps's lstart text for a start time read from /proc as an epoch, so both
+-- passes name a process the same way: "Sat Dec 13 19:06:03 2026".
+local day_names = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }
+local month_names = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+local function lstart_of(epoch)
+  local t = os.date("*t", tonumber(epoch))
+  return ("%s %s %2d %02d:%02d:%02d %d"):format(day_names[t.wday], month_names[t.month], t.day, t.hour, t.min, t.sec, t.year)
+end
+
 local function build_snapshot(text, foreground, uid)
   uid = uid or own_uid
   local by_pid, children = {}, {}
@@ -42,11 +51,19 @@ local function build_snapshot(text, foreground, uid)
     local pid, ppid, cpu, rss, uid, state, age, started, command = line:match(
       "^%s*(%d+)%s+(%d+)%s+([%d.]+)%s+(%d+)%s+(%d+)%s+(%S+)%s+(%S+)%s+"
         .. "(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
+    local epoch
+    if not pid then
+      -- The /proc pass gives the start as "@epoch".
+      pid, ppid, cpu, rss, uid, state, age, epoch, command = line:match(
+        "^%s*(%d+)%s+(%d+)%s+([%d.]+)%s+(%d+)%s+(%d+)%s+(%S+)%s+(%S+)%s+@(%d+)%s+(.+)$")
+      started = epoch and lstart_of(epoch)
+    end
     if pid then
       local key, parent_key = pid, ppid
       pid, ppid = tonumber(pid), tonumber(ppid)
       local entry = {
         key = key, pid = pid, ppid = ppid, cpu = tonumber(cpu), rss = tonumber(rss), uid = tonumber(uid),
+        epoch = epoch and true or nil,
         state = state, age = age,
         started = started, name = command:match("[^/]+$") or command,
         executable = command:sub(1, 1) == "/" and ui.text(command) or nil,
@@ -191,7 +208,8 @@ local function apply_args(text, entries, paths, executables, read)
   for _, line in ipairs(ui.lines(text)) do
     local id, started, command = line:match("^%s*(%d+)%s+(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
     local entry = id and entries[id]
-    if entry and entry.started == started then
+    -- /proc rows carry an exact start; ps prints it in its own time zone.
+    if entry and (entry.started == started or entry.epoch) then
       if not read or read[entry.key] then entry.cwd = paths[entry.key] end
       local path = entry.executable or executables[entry.key] or entry.binary
       entry.binary = path
@@ -506,7 +524,76 @@ elif [ "$1" = all ] && [ -z "$3" ]; then
   set -- all "$2" "$(id -u)" "$4" "$5" "$6"
 fi
 fields="-o pid= -o ppid= -o pcpu= -o rss= -o uid= -o stat= -o etime= -o lstart= -o comm="
-if [ "$1" = pane ] && [ -n "$2" ]; then
+if [ "$1" = pane ] && [ -n "$2" ] && [ -r /proc/self/stat ]; then
+  # Linux: one awk reads every /proc/PID/stat (no ps), walks the pane's tree
+  # and the chain above it (for Ancestry), and prints rows in ps's column
+  # order with the start time as "@epoch". Extra lines: "=" the PIDs shown,
+  # "+" the PIDs whose command line and folder still need reading (not in
+  # $4, plus $5), "~" the metrics of $6. Clock ticks are 100 a second.
+  table=$(awk -v root="$2" -v skip=",$4," -v extra="$5" -v metrics="${6:-$2}" '
+    function span(s,   d, h, m) {
+      d = int(s / 86400); s -= d * 86400; h = int(s / 3600); s -= h * 3600; m = int(s / 60); s -= m * 60
+      return (d > 0 ? d "-" : "") (d > 0 || h > 0 ? sprintf("%02d:", h) : "") sprintf("%02d:%02d", m, s)
+    }
+    {
+      line = $0; first = index(line, "("); last = 0
+      while ((k = index(substr(line, last + 1), ")")) > 0) last += k
+      p = $1; split(substr(line, last + 2), f, " ")
+      name[p] = substr(line, first + 1, last - first - 1)
+      parent[p] = f[2]; state[p] = f[1]; group[p] = f[3]; leader[p] = f[4]; tty[p] = f[5]; fore[p] = f[6]
+      ticks[p] = f[12] + f[13]; nice[p] = f[17]; threads[p] = f[18]; start[p] = f[20]; vsz[p] = f[21]; pages[p] = f[22]
+      order[++n] = p
+    }
+    END {
+      getline up < "/proc/uptime"; split(up, u, " ")
+      while ((getline l < "/proc/stat") > 0) if (l ~ /^btime /) { split(l, b, " "); btime = b[2] }
+      want[root] = 1
+      for (changed = 1; changed; ) {
+        changed = 0
+        for (i = 1; i <= n; i++) { p = order[i]; if (!(p in want) && (parent[p] in want)) { want[p] = 1; changed = 1 } }
+      }
+      for (p = parent[root]; p != "" && p > 0 && c < 8; p = parent[p]) { want[p] = 1; c++ }
+      shown = ""; fresh = ""
+      for (p in want) {
+        if (!(p in name)) continue
+        age = u[1] - start[p] / 100; if (age < 0) age = 0
+        st = state[p] (p == leader[p] ? "s" : "") (threads[p] > 1 ? "l" : "") (tty[p] != 0 && group[p] == fore[p] ? "+" : "")
+        uid = 0; kib = pages[p] * 4
+        file = "/proc/" p "/status"
+        while ((getline s < file) > 0) {
+          if (s ~ /^Uid:/) { split(s, x, /[ \t]+/); uid = x[2] }
+          if (s ~ /^VmRSS:/) { split(s, x, /[ \t]+/); kib = x[2] }
+        }
+        close(file)
+        owner[p] = uid
+        printf "%s %s %.1f %d %s %s %s @%d %s\n", p, parent[p], (age > 0 ? ticks[p] / age : 0), kib, uid, st, span(int(age)), btime + int(start[p] / 100), name[p]
+        shown = shown (shown == "" ? "" : ",") p
+        if (index(skip, "," p ",") == 0) fresh = fresh (fresh == "" ? "" : ",") p
+      }
+      if (extra != "") fresh = fresh (fresh == "" ? "" : ",") extra
+      print "=" shown
+      print "+" fresh
+      m = metrics
+      if (m in name) {
+        user = owner[m]
+        while ((getline pw < "/etc/passwd") > 0) { split(pw, e, ":"); if (e[3] == owner[m]) { user = e[1]; break } }
+        close("/etc/passwd")
+        major = int(tty[m] / 256) % 4096; minor = tty[m] % 256 + int(tty[m] / 1048576) * 256
+        term = major >= 136 && major <= 143 ? "pts/" ((major - 136) * 256 + minor) : major == 4 ? "tty" minor : "?"
+        printf "~@%d %s %s %s %d %s %s\n", btime + int(start[m] / 100), user, group[m], nice[m], int(vsz[m] / 1024), span(int(ticks[m] / 100)), term
+      }
+    }' /proc/[0-9]*/stat 2>/dev/null)
+  wanted=; fresh=
+  while IFS= read -r line; do
+    case $line in "="*) wanted=${line#=} ;; "+"*) fresh=${line#+} ;; esac
+  done <<EOF
+$table
+EOF
+  printf '%s\n@@args\n' "$table"
+  [ -n "$fresh" ] && /bin/ps -ww -o pid= -o lstart= -o args= -p "$fresh" 2>/dev/null
+  wanted=$fresh
+  proc=1
+elif [ "$1" = pane ] && [ -n "$2" ]; then
   # The pane's tree is small: list only PIDs and parents for every process,
   # then read the full fields and command lines for the tree and the chain
   # above it (for Ancestry).
@@ -566,7 +653,7 @@ if [ -n "$pids" ]; then
   fi
 fi
 printf '\n@@metrics\n'
-if [ -n "$6" ]; then
+if [ -z "$proc" ] && [ -n "$6" ]; then
   /bin/ps -p "$6" -ww -o lstart= -o user= -o pgid= -o nice= -o vsz= -o time= -o tty=
 fi
 printf '\n@@root\n%s\n' "$2"
@@ -641,6 +728,8 @@ end
 -- Parse a pass into a snapshot with commands, folders and metrics applied.
 local function pass_snapshot(text, foreground, where)
   local parts = pass_sections(text or "")
+  -- The /proc pass prints the metrics inside the table as a "~" line.
+  if not (parts.metrics or ""):find("%S") then parts.metrics = (parts.table or ""):match("~([^\n]*)") end
   if where then
     local root = tonumber((parts.root or ""):match("%d+"))
     if not root then return nil, "No interactive shell found on " .. (ui.host.label(where) or "that host"), parts end
@@ -675,10 +764,10 @@ local function refresh(app, reason)
   local where = remote(app.where)
   local selected = tree:current()
   local known, again = {}, {}
-  if scope == "all" then
-    for pid, entry in pairs(snapshot and snapshot.reachable or {}) do
-      if entry.files_read then known[#known + 1] = tostring(pid) end
-    end
+  -- Processes whose command line and folder were read keep them; the pass
+  -- reads only new ones and the selection.
+  for pid, entry in pairs(snapshot and snapshot.reachable or {}) do
+    if entry.files_read and entry.args then known[#known + 1] = tostring(pid) end
   end
   if selected then again[1] = tostring(selected.pid) end
   local metrics_pid = selected and tostring(selected.pid) or nil
@@ -716,7 +805,11 @@ local function refresh(app, reason)
       if #entry.history == history_size then table.remove(entry.history, 1) end
       entry.history[#entry.history + 1] = entry.cpu
       if #entry.children > 0 then retained[entry.identity] = collapsed[entry.identity] end
-      if same then entry.cwd, entry.binary, entry.files_read = old.cwd, old.binary, old.files_read end
+      if same then
+        entry.cwd, entry.binary, entry.files_read = old.cwd, old.binary, old.files_read
+        -- Not read again this pass: keep the command line already shown.
+        if not read[pid] then entry.args, entry.executable = old.args, old.executable or entry.executable end
+      end
       if read[pid] then entry.files_read = true end
     end
     if snapshot then
@@ -954,7 +1047,13 @@ end
 function parse_metrics(text, entry)
   local started, user, group, nice, vsz, cpu_time, tty = text:match(
     "^%s*(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(%S+)%s+(%d+)%s+(%S+)%s+(%d+)%s+(%S+)%s+(%S+)")
-  if started ~= entry.started then return end
+  if not started then
+    local epoch
+    epoch, user, group, nice, vsz, cpu_time, tty = text:match(
+      "^%s*@(%d+)%s+(%S+)%s+(%d+)%s+(%S+)%s+(%d+)%s+(%S+)%s+(%S+)")
+    started = epoch and lstart_of(epoch)
+  end
+  if not started or started ~= entry.started then return end
   entry.owner, entry.group, entry.nice = user, group, nice
   entry.virtual, entry.cpu_time = memory(tonumber(vsz)), cpu_time
   entry.tty = tty:match("^%?+$") and "None" or tty

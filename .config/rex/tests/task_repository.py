@@ -162,5 +162,28 @@ class IdentityTests(unittest.TestCase):
         plain.mkdir()
         self.assertTrue(lua_identity("identity", str(plain))[0].startswith("path:"), "no git keeps the path board")
 
+
+class StampTests(unittest.TestCase):
+    """A long poll that carries the board stamp still sees every change."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name).resolve() / "repo"
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+
+    def test_stamp_skips_nothing_that_changed(self):
+        t = Tracker("block:12345678-1234-1234-1234-123456789abc", "Worker", directory=self.repo)
+        t.run(dict(op="create", kind="project", title="Stamped"))
+        first = t.run(dict(op="revision", since=0, timeout=1))
+        self.assertRegex(first.get("stamp", ""), r"^[0-9a-f]{64}$")
+        quiet = t.run(dict(op="revision", since=first["revision"], timeout=1, stamp=first["stamp"]))
+        self.assertEqual(quiet["revision"], first["revision"], "an unchanged board answers with the same revision")
+        self.assertEqual(quiet["stamp"], first["stamp"])
+        t.run(dict(op="create", kind="project", title="Changed"))
+        moved = t.run(dict(op="revision", since=first["revision"], timeout=1, stamp=first["stamp"]))
+        self.assertGreater(moved["revision"], first["revision"], "a write after the stamp is never skipped")
+        self.assertNotEqual(moved["stamp"], first["stamp"])
+
 if __name__ == "__main__":
     unittest.main()

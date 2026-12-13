@@ -192,7 +192,7 @@ def stop(quiet=False):
         print("stopped")
 
 
-SANDBOXES = {"rigrex": 1, "rigmac": 2}  # name: port offset
+SANDBOXES = {"rigrex": 1, "rigmac": 2, "rigtarget": 4}  # name: port offset (3 is rigauthbox)
 AUTH_OFFSET = 3  # rigauthbox: its own sshd and key file, for auth-failure tests
 
 

@@ -46,6 +46,7 @@ def expect(receipt, status, context):
 
 def main():
     log = tempfile.NamedTemporaryFile(prefix="agent-messages-", suffix=".log", delete=False).name
+    owns_rig = not ssh_rig.pid()  # a parent run (crosshost_qa.py) may share it
     ssh_rig.rex_start("rigrex")
     ssh_rig.rex_start("rigmac")
     remote = ssh_rig.sandbox("rigrex")["alias"]
@@ -80,7 +81,8 @@ def main():
             raise SystemExit(f"a held or refused message was typed:\n{text}")
         print("Passed agent message e2e")
     finally:
-        ssh_rig.stop(quiet=True)
+        if owns_rig:
+            ssh_rig.stop(quiet=True)
         os.unlink(log)
 
 

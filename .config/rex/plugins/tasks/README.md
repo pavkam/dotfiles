@@ -367,6 +367,8 @@ rex do -b "$REX_BLOCK" agent_message to="<label|block:ID[@host]>" "message=[$lab
 contacts on another host, and returns a receipt: `delivered`, `queued`, `held`
 or `failed`. It never types over a draft or into a pane without an agent. A held
 message is retried for 24 h, and `rex do agent_message flush=true` retries now.
+A message for a host this one can't reach goes to the master (`held_on` in the
+receipt). The master keeps it until that host's agents next use the tracker.
 A Codex agent registers its thread at startup and after switching threads so
 messages reach its queue:
 

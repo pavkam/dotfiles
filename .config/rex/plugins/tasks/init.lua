@@ -230,14 +230,20 @@ function tasks.setup(opts)
     name = "agent_message", title = "Message an agent",
     description = "Send a message to an agent pane by label or block ID, on this or another Rex host",
     keywords = "agent message send notify peer handoff",
-    args = { to = "string?", message = "string?", from = "string?", from_block = "string?", flush = "boolean?" },
+    args = { to = "string?", message = "string?", from = "string?", from_block = "string?", flush = "boolean?",
+      hold_here = "boolean?", pull = "string?" },
     run = function(ctx, args)
-      if args.flush then return { delivered = messages().flush(true, codex_queue), pending = #messages().pending() } end
+      if args.pull then return { items = messages().pull(args.pull) } end
+      if args.flush then
+        local delivered = messages().flush(true, codex_queue)
+        for _, receipt in ipairs(messages().collect(true, codex_queue)) do delivered[#delivered + 1] = receipt end
+        return { delivered = delivered, pending = #messages().pending() }
+      end
       local source = ctx.block_id and sidebar.source(ctx, "Target the sending agent's Rex block")
       local from_block = args.from_block or (source and source.block_id
         and (source.block_id .. "@" .. messages().origin()) or nil)
       local receipt = messages().send({
-        to = args.to, message = args.message, codex = codex_queue,
+        to = args.to, message = args.message, codex = codex_queue, hold_here = args.hold_here,
         from = args.from or (source and source.label) or "agent", from_block = from_block,
         rows = function()
           if not source then return {} end
@@ -270,7 +276,10 @@ function tasks.setup(opts)
       local actor = args.agent or source.label or "agent"
       args.agent = nil
       -- Retry held agent messages while agents are active (at most every 15 s).
-      pcall(function() messages().flush(false, codex_queue) end)
+      pcall(function()
+        messages().flush(false, codex_queue)
+        messages().collect(false, codex_queue) -- messages the master holds for this host
+      end)
       args.directory = directory(source)
       args.pane_name = opts.ui.pane_name(rex, source)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0

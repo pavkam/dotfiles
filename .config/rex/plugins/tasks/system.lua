@@ -72,6 +72,21 @@ function M.sleep(seconds)
   os.execute(("sleep %.3f"):format(seconds))
 end
 
+-- SHA-256 of one file with sha256sum or shasum (one process); nil when neither exists.
+local file_hasher
+function M.file_digest(path)
+  if file_hasher == nil then
+    file_hasher = (os.execute("command -v sha256sum >/dev/null 2>&1") == true and { "sha256sum" })
+      or (os.execute("command -v shasum >/dev/null 2>&1") == true and { "shasum", "-a", "256" }) or false
+  end
+  if not file_hasher then return nil end
+  local argv = {}
+  for _, word in ipairs(file_hasher) do argv[#argv + 1] = word end
+  argv[#argv + 1] = path
+  local out = M.run(argv)
+  return out and out:match("^(%x+)") or nil
+end
+
 -- Blocks until something in dir changes or up to seconds pass, with one
 -- inotifywait process instead of a sleep process every few hundred ms.
 -- Returns false without waiting when inotifywait is unavailable.

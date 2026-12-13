@@ -19,6 +19,10 @@ Sections
 import argparse, json, os, shutil, subprocess, sys, tempfile, time, uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+# A private rig instance, so this never stops sandboxes other rig users rely on.
+os.environ.setdefault("REX_SSH_RIG", os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", ".tmp", "sshrig-crosshost"))
+os.environ.setdefault("REX_SSH_RIG_PORT", "2490")
+os.environ.setdefault("REX_SSH_RIG_ORIGIN", "plain")  # block owners read …@rigmac; ssh aliases carry the port
 sys.path.insert(0, HERE)
 import ssh_rig  # noqa: E402
 import screens  # noqa: E402
@@ -30,6 +34,11 @@ ORIGIN = "git@github.com:Example/CrossHost.git"
 STORE = 'cd "$HOME/src/crosshost" && exec lua "$XDG_CONFIG_HOME/rex/plugins/tasks/store.lua"'
 GIT = ["git", "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", "-c", "commit.gpgsign=false"]
 results = []
+
+
+def alias(name):
+    """The ssh alias of a sandbox on this rig instance; other names pass through."""
+    return ssh_rig.sandbox(name)["alias"] if name in ssh_rig.SANDBOXES else name
 
 
 def record(section, case, status, evidence="", note=""):
@@ -72,13 +81,13 @@ class Hosts:
 
     def master(self, value):
         data = json.loads(self.saved)
-        data["master"] = value
+        data["master"] = alias(value)
         with open(self.config, "w") as f:
             json.dump(data, f)
 
     def store(self, host, request, block, viewer=False):
         command = STORE + f" {block} QA" + (" --viewer" if viewer else "")
-        run = subprocess.run(["ssh", "-F", ssh_rig.CONFIG, host, command], input=json.dumps(request),
+        run = subprocess.run(["ssh", "-F", ssh_rig.CONFIG, alias(host), command], input=json.dumps(request),
                              capture_output=True, text=True, timeout=60)
         if run.returncode:
             raise RuntimeError(run.stderr.strip().splitlines()[-1] if run.stderr.strip() else "store failed")
@@ -171,7 +180,7 @@ def board_section(chromium):
         record("board", "comment + watch + inbox", "PASS" if comment else "FAIL", "",
                f"rigmac inbox has {len(comment)} comment event(s) written on rigrex")
         route = hosts.store("rigmac", {"op": "screen", "tab": "tree"}, mac, viewer=True)["route"]
-        record("board", "viewer route", "PASS" if route.get("master") == "rigrex" else "FAIL", "",
+        record("board", "viewer route", "PASS" if route.get("master") in ("rigrex", alias("rigrex")) else "FAIL", "",
                f"route={route}")
         try:
             seen, png, text = viewer_latency(hosts, project, chromium)
@@ -243,6 +252,8 @@ def main():
             board_section(chromium)
         if "message" in sections:
             run_suite("message", "task_messages_e2e", [sys.executable, os.path.join(HERE, "task_messages_e2e.py")])
+            run_suite("message", "task_messages_master_e2e (relay and pull through the master)",
+                      [sys.executable, os.path.join(HERE, "task_messages_master_e2e.py")])
         if "fail" in sections:
             fail_section()
         if "client" in sections:
@@ -250,6 +261,7 @@ def main():
     finally:
         ssh_rig.rex_stop(quiet=True)
         ssh_rig.release()
+        ssh_rig.stop(quiet=True)  # its own private rig instance
     os.makedirs(os.path.dirname(REPORT), exist_ok=True)
     with open(REPORT + ".table", "w") as f:
         f.write("| Section | Case | Result | Evidence | Notes |\n| --- | --- | --- | --- | --- |\n")
