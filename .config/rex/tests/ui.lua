@@ -22,6 +22,26 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  -- Grouped lists put each group in its own column from group_columns cells.
+  local grouped = ui.grouped_list{
+    items = { { id = "a", g = "one" }, { id = "b", g = "two" }, { id = "c", g = "two" } },
+    groups = { { id = "one", title = "One" }, { id = "two", title = "Two" }, { id = "three", title = "Three", empty = "None" } },
+    group_of = function(item) return item.g end, id_of = function(item) return item.id end,
+    format = function(item) return { label = "item " .. item.id } end, group_columns = 60,
+  }
+  local wide = grouped:draw(90, 6, true)
+  local first = plain(wide[1])
+  assert(first:find("One", 1, true) and first:find("Two", 1, true) and first:find("Three", 1, true), first)
+  for _, line in ipairs(wide) do eq(ui.width(plain(line)), 90) end
+  local col = plain(wide[3])
+  local x = col:find("item b", 1, true)
+  assert(x, col)
+  grouped:handle("click", 3, x)
+  eq(grouped:current().id, "b", "a click picks the row in the clicked column")
+  local narrow = grouped:draw(50, 12, true)
+  assert(not plain(narrow[1]):find("Two", 1, true), "narrow panes stack groups")
+end
+do
   -- F1 help: two balanced columns of whole sections from 120 columns, long keys wrap in a key column.
   local shortcuts = { { section = "Moving" } }
   for i = 1, 8 do shortcuts[#shortcuts + 1] = { "Key" .. i, "Move somewhere useful " .. i } end
@@ -1198,6 +1218,27 @@ do
   groups:set_items({ "A1", "B2", "B1" })
   eq(groups:current(), "B1")
   eq(groups:counter(), "3/3")
+end
+
+do
+  -- Groups share rows in proportion to their size, and a group that cannot
+  -- show every row says how many are out of view on its heading.
+  local items = {}
+  for i = 1, 12 do items[#items + 1] = "A" .. i end
+  for i = 1, 3 do items[#items + 1] = "B" .. i end
+  local g = ui.grouped_list{ groups = { { id = "A", title = "Alpha" }, { id = "B", title = "Beta" } },
+    group_of = function(x) return x:sub(1, 1) end, items = items, icons = false }
+  local lines = g:draw(30, 12, true)
+  eq(plain(lines[1]):match("%+%d+ more"), "+6 more", "the larger group gets the larger share")
+  eq(plain(lines[8]):match("(%S+)%s*$"), "A6")
+  eq(plain(lines[10]):match("%+%d+ more"), "+2 more")
+  eq(plain(lines[12]):match("(%S+)%s*$"), "B1")
+  g:handle("last")
+  lines = g:draw(30, 12, true)
+  eq(plain(lines[10]):match("Beta"), "Beta", "moving the selection keeps the layout")
+  eq(plain(lines[12]):match("❯ B3"), "❯ B3", "the window follows the selection")
+  eq(plain(lines[10]):match("%+%d+ more"), "+2 more")
+  eq(plain(g:draw(30, 20, true)[1]):match("more"), nil, "no cue when everything fits")
 end
 
 do

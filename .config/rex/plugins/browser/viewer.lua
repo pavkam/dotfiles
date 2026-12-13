@@ -77,6 +77,21 @@ end
 local listen_place = ui.host and args.work_block and ui.host.where(rex, args.work_block, nil, { discover = false })
 local system_ports = { [22] = true, [25] = true, [53] = true, [111] = true, [143] = true, [587] = true,
   [631] = true, [993] = true }
+-- Dev servers lead; daemons and ephemeral ports (32768 and up) wait for a typed filter.
+local dev_names = { "node", "python", "ruby", "deno", "bun", "java", "php", "go", "rails", "vite", "next", "uvicorn",
+  "gunicorn", "flask", "jupyter", "hugo", "caddy", "nginx", "http" }
+local daemons = { sshd = true, systemd = true, ["systemd-resolve"] = true, cupsd = true, rpcbind = true,
+  containerd = true, dockerd = true, avahi = true }
+local function dev_server(name)
+  name = name:lower()
+  for _, prefix in ipairs(dev_names) do
+    if name:sub(1, #prefix) == prefix then return true end
+  end
+  return false
+end
+local function quiet(item)
+  return system_ports[item.port] or item.port >= 32768 or daemons[item.name] ~= nil
+end
 local listen_script = [=[
 export LC_ALL=C
 if command -v ss >/dev/null 2>&1; then echo @@ss; ss -H -ltnp 2>/dev/null
@@ -121,15 +136,26 @@ local function parse_listeners(text)
     items[#items + 1] = { listening = true, port = port, name = table.concat(names, ", "),
       url = scheme .. "://localhost:" .. port }
   end
-  table.sort(items, function(a, b) return a.port < b.port end)
+  for _, item in ipairs(items) do
+    item.rank = dev_server(item.name) and 1 or item.name ~= "" and 2 or 3
+  end
+  table.sort(items, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    return a.port < b.port
+  end)
   return items
 end
 local history_items, listening_items = {}, {}
 local function with_fallback(items)
-  if items then history_items = items end
+  if items then
+    history_items = {}
+    for _, item in ipairs(items) do
+      if not item.fallback and not item.listening then history_items[#history_items + 1] = item end
+    end
+  end
   local merged = { fallback(typed) }
   for _, item in ipairs(listening_items) do
-    if typed ~= "" or not system_ports[item.port] then merged[#merged + 1] = item end
+    if typed ~= "" or not quiet(item) then merged[#merged + 1] = item end
   end
   for _, item in ipairs(history_items) do
     if not item.fallback and not item.listening then merged[#merged + 1] = item end
@@ -138,7 +164,9 @@ local function with_fallback(items)
 end
 
 local list = ui.grouped_list{
-  icons = icons, open_on_click = true, center_empty = true,
+  icons = icons, open_on_click = true, center_empty = true, highlight_changes = true,
+  -- From 120 columns, Pinned, Listening and Recent sit side by side.
+  group_columns = 120,
   groups = {
     { id = "open", title = "Open", optional = true },
     { id = "pinned", title = "Pinned", empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" } },
@@ -165,7 +193,8 @@ local list = ui.grouped_list{
       return { label = item.label, icon = icons and "↗" or nil, icon_style = "success", detail = "↵", detail_style = "key" }
     end
     if item.listening then
-      return { label = item.port .. (item.name ~= "" and "  " .. item.name or ""), icon = icons and "●" or nil,
+      -- Pad ports to five digits so process names line up.
+      return { label = ("%-5d"):format(item.port) .. (item.name ~= "" and "  " .. item.name or ""), icon = icons and "●" or nil,
         icon_style = "success", detail = item.url, detail_style = "muted" }
     end
     return {
@@ -181,7 +210,8 @@ local field = ui.search_field(list, {
 local filter_changed = field.on_change
 function field:on_change(value)
   typed = value
-  list:set_items(with_fallback(list.items))
+  -- Typing only changes which rows show; it never counts as new history.
+  list:quietly(list.set_items, with_fallback(list.items))
   filter_changed(self, value)
 end
 local history_hint = { "/", "Search history", "info", short = "Search" }
@@ -305,6 +335,21 @@ end
 
 function list:on_open(item) open(item.fallback and item.text or item.url) end
 
+-- History written by other panes: a cheap stamp, re-read only when it changes.
+local stamp
+local function check_history(self)
+  if self.pending_read or self.source or type(rex.exec) ~= "table" or not rex.exec.start then return false end
+  self:read_async({ "python3", args.history, "stamp" }, { stdin = "", timeout = 3 }, function(result)
+    if not result or not result.ok then return false end
+    local now = (result.stdout or ""):gsub("%s+$", "")
+    local changed = stamp and now ~= stamp
+    stamp = now
+    if changed then update("list") end
+    return changed
+  end)
+  return false
+end
+
 -- Quiet background scan; needs an asynchronous exec so input never waits on ss or ssh.
 local function scan_listeners(self)
   if self.pending_read or type(rex.exec) ~= "table" or not rex.exec.start then return false end
@@ -319,7 +364,13 @@ local function scan_listeners(self)
   end)
   return false
 end
-app.auto_refresh = { every = 3, run = scan_listeners }
+-- One background read at a time: the history stamp every second, listeners every third.
+local ticks = 0
+app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
+  ticks = ticks + 1
+  if ticks % 3 == 1 then return scan_listeners(self) end
+  return check_history(self)
+end }
 function field:on_submit(text)
   if text ~= "" then open(text) elseif list:current() then open(list:current().url) end
 end

@@ -3239,10 +3239,77 @@ do
   local linux_host, linux_counts = fake_host(function() error("macOS sampler on Linux") end, "Linux")
   local linux, linux_page = launch("activity", linux_host, nil, {})
   local linux_tabs = linux.body[1]
-  check(#linux_tabs.items == 2 and linux_tabs:current().id == "processes")
+  -- Linux has every view except Cycles; the process tree stays first and Overview follows Ports.
+  check(#linux_tabs.items == 8 and linux_tabs:current().id == "processes" and linux_tabs.items[3].id == "overview")
   key(linux, "tab")
   has(screen(linux_page(), 100, 20), "No listening ports")
   check(linux_tabs:current().id == "ports" and linux_counts() == 0)
+end
+-- Browser lists listening servers on the work pane's machine, hides system ports and opens with Enter.
+do
+  local started
+  local exec = setmetatable({}, { __call = function(_, argv)
+    if argv[1] == "python3" and argv[3] == "normalize" then return { ok = true, stdout = "url" } end
+    return { ok = true, stdout = "addresses" }
+  end })
+  function exec.start(argv)
+    started = argv
+    local out = "@@ss\nLISTEN 0 5 0.0.0.0:8765 0.0.0.0:* users:((\"python3\",pid=42,fd=3))\n"
+      .. "LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\n"
+      .. "LISTEN 0 5 192.168.1.5:9000 0.0.0.0:* users:((\"lan\",pid=7,fd=3))\n"
+      .. "LISTEN 0 5 [::1]:3000 [::]:* users:((\"node\",pid=9,fd=20))\n"
+    return { running = function() return false end, wait = function() return { ok = true, stdout = out } end,
+      kill = function() end }
+  end
+  local picker = launch("browser", { exec = exec, json = { decode = function(value)
+    if value == "url" then return "http://localhost:8765" end
+    return {}
+  end } })
+  check(started and started[1] == "sh", "the listener scan runs in the background")
+  picker:poll_read()
+  local text = screen(picker, 90, 28)
+  has(text, "Listening")
+  has(text, "3000   node")
+  has(text, "8765   python3")
+  check(not text:find("sshd", 1, true), "system ports stay hidden until typed")
+  check(not text:find("9000", 1, true), "listeners bound to a LAN address are not offered as localhost")
+  check(picker.focus.value == "" and picker.body[3]:current().port == 3000, "the first listener is selected")
+  key(picker, "text", "2")
+  key(picker, "text", "2")
+  has(screen(picker, 90, 28), "22     sshd")
+end
+-- Browser picks up history written by another pane: the stamp changes, the list re-reads and keeps the filter.
+do
+  local stamp_value, urls = "1 100", { "https://example.org/a" }
+  local exec = setmetatable({}, { __call = function(_, argv)
+    if argv[3] == "list" then return { ok = true, stdout = "list" } end
+    return { ok = true, stdout = "[]" }
+  end })
+  function exec.start(argv)
+    local out = argv[3] == "stamp" and stamp_value or "@@ss\n"
+    return { running = function() return false end, wait = function() return { ok = true, stdout = out } end,
+      kill = function() end }
+  end
+  local picker = launch("browser", { exec = exec, json = { decode = function(value)
+    if value == "list" then
+      local items = {}
+      for i, url in ipairs(urls) do items[i] = { url = url } end
+      return items
+    end
+    return {}
+  end } })
+  local run = picker.auto_refresh.run
+  local function tick() run(picker) picker:poll_read() end
+  tick() tick() tick()
+  has(screen(picker, 90, 28), "example.org/a")
+  key(picker, "text", "example")
+  urls[#urls + 1] = "https://example.org/from-another-pane"
+  stamp_value = "2 200"
+  tick() tick() tick()
+  local text = screen(picker, 90, 28)
+  has(text, "from-another-pane")
+  check(picker.focus.value == "example", "the filter survives a live history refresh")
+  check(#picker.body[3]:changed_rows() >= 1, "new history rows glow")
 end
 -- Headings use sentence case (#133): flag section, card and title-span text with an all-caps
 -- word of four or more letters. Acronyms such as CPU, IPC, PID and TCP are short enough to pass.

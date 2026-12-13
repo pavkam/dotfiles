@@ -975,7 +975,13 @@ function M.new(ui, fs, ops, opts)
     -- F10 lists every command in the shared palette, each with its key.
     actions = function()
       local out = {}
-      for _, m in ipairs(menu_items) do out[#out + 1] = { label = m.label, key = m.detail, action = m.action, icon = m.icon } end
+      for _, name in ipairs(sections) do
+        for _, m in ipairs(menu_items) do
+          if section_of[m.action] == name then
+            out[#out + 1] = { label = m.label, key = m.detail, action = m.action, icon = m.icon, section = name }
+          end
+        end
+      end
       return out
     end,
     before_frame = function(_, w)

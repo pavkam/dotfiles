@@ -1282,10 +1282,10 @@ do
     assert(narrow:find(label, 1, true), "Missing compact command " .. label .. "\n" .. narrow)
   end
   click_action(app, "actions", 41, 12)
-  assert(frame(app, 41, 12):find("Actions", 1, true))
+  assert(frame(app, 41, 12):find("Navigate", 1, true))
   app:handle("quit")
   click_action(app, "actions", 37, 12)
-  assert(frame(app, 37, 12):find("Actions", 1, true))
+  assert(frame(app, 37, 12):find("Navigate", 1, true))
   app:handle("quit")
   press(app, "F9")
   assert(notice_text(app):find("folder"), "Compact footer keeps Root here binding")

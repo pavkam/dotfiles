@@ -383,6 +383,7 @@ end
 function ui.meter(opts)
   return single_row(opts, function(self, w)
     local f = ui.resolve(self.value, self) or 0
+    if self.animate then f = ui.animate_value(self, f) end
     local label = self.percent and w >= 9 and " " .. string.format("%4s", percent(f)) or ""
     local spans = ui.meter_spans(w - ui.width(label), f, self)
     if label ~= "" then spans[#spans + 1] = { label, "title" } end
@@ -394,6 +395,7 @@ end
 function ui.gauge(opts)
   return single_row(opts, function(self, w)
     local f = ui.resolve(self.value, self) or 0
+    if self.animate then f = ui.animate_value(self, f) end
     return ui.gauge_spans(w, f, { label = ui.resolve(self.label, self), value = ui.resolve(self.detail, self, f),
       label_width = self.label_width, value_width = self.value_width, ramp = self.ramp, style = self.style,
       done = self.done, brackets = self.brackets })

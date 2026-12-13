@@ -48,11 +48,13 @@ local laptop, server, workstation = "  ", "  ", "  "
 local function machine(block)
   if not block or block == "" then return end
   local host = block:match("@([^@]+)$")
-  if not host then
-    if not remote and route.origin then return laptop .. "local", "success" end
-    return
+  -- On a local board every unqualified or same-host contact is local, so a
+  -- stamp would repeat on every row; only other machines are named.
+  if not host then return end
+  if host == route.origin then
+    if not remote then return end
+    return laptop .. "local", "success"
   end
-  if host == route.origin then return laptop .. "local", "success" end
   if host == route.host then return server .. host, "accent" end
   return workstation .. host, "special"
 end
@@ -302,20 +304,35 @@ local function tree_row(item, width, flat)
   end
   local kind = tree_kinds[item.kind]
   first[#first + 1] = { kind .. (width >= 48 and " #" .. item.id or "") .. "  ", "muted" }
-  first[#first + 1] = { item.title, item.kind == "task" and "text" or "title" }
+  -- From 60 columns a task keeps quiet right-aligned columns, status then
+  -- priority ("P90"), and its title gives way first.
+  local columns = item.kind == "task" and width >= 60
+  local column_width = 2 + 10 + 1 + 4
+  local title = item.title
+  if columns then
+    title = ui.fit_head(title, math.max(8, width - ui.measure(first) - column_width - (item.watching and 12 or 0)))
+  end
+  first[#first + 1] = { title, item.kind == "task" and "text" or "title" }
   if item.watching then first[#first + 1] = { "  ◉ Watching", "info" } end
   local lines = { first }
   local indent = string.rep(" ", ui.width(guide) + ui.width(icon(item)) + (item.kind == "task" and 1 or 3))
   local blocked = blocker_label(item)
   if item.kind == "task" then
-    if item.priority and item.priority ~= 0 then first[#first + 1] = { "  Priority " .. item.priority, "muted" } end
     local phase = task_phases[item.effective_status]
+    local status = not (phase or blocked) and other_statuses[item.effective_status] or nil
+    if columns then
+      local priority = item.priority and item.priority ~= 0 and "P" .. item.priority or ""
+      local pad = width - ui.measure(first) - column_width + 2
+      first[#first + 1] = string.rep(" ", math.max(2, pad))
+      first[#first + 1] = { ui.fit_head(status or "", 10) .. string.rep(" ", 10 - ui.width(ui.fit_head(status or "", 10))), tone(item) }
+      first[#first + 1] = { " " .. string.rep(" ", 4 - math.min(4, ui.width(priority))) .. priority, "muted" }
+    elseif status then
+      first[#first + 1] = { "  " .. status, tone(item) }
+    end
     if phase or blocked then
       task_activity(lines, item, phase, blocked, indent, width)
       return lines
     end
-    local status = other_statuses[item.effective_status]
-    if status then first[#first + 1] = { "  " .. status, tone(item) } end
   else
     if item.total == 0 then
       first[#first + 1] = { "  · empty", "faint" }
@@ -1752,11 +1769,11 @@ local shortcuts = {
 }
 local board_body = ui.column{ tabs, records, preview_rule, preview }
 -- From the l breakpoint up, Progress shows the tree and its record side by side.
-local side_rule = ui.widget({ width = 2, focusable = false }, { draw = function(_, w, h)
+local side_rule = ui.widget({ width = 3, focusable = false }, { draw = function(_, w, h)
   local lines = {}
   -- The rule takes the focus colour while the record beside it has focus.
   local style = app and app.focus == preview and "focus" or ui.theme.border and "border" or "divider"
-  for i = 1, h do lines[i] = ui.line(w, { { "│", style } }) end
+  for i = 1, h do lines[i] = ui.line(w, { " ", { "│", style } }) end
   return lines
 end })
 local board_wide = ui.column{ tabs, ui.row{ records, side_rule, preview } }
@@ -1818,7 +1835,7 @@ function app:before_frame()
   records.width = nil
   if not state.id and wide_tree(self) then
     self.body = board_wide
-    records.width = math.max(48, math.floor((self.size.width - 2) * 0.5))
+    records.width = math.max(48, math.floor((self.size.width - 3) * 0.5))
   end
   heading.left = item and { { icon(item) .. "  ", color(item) }, { item.title ~= "" and item.title or "Comment", "title" } }
   local location = item and item.kind .. " #" .. item.id
@@ -1935,7 +1952,7 @@ function app:on_layout(width, height)
   local item = tree_active() and self:current_item(list)
   if item and self.body == board_wide then
     preview.hidden, preview_rule.hidden, preview.show_title = false, true, true
-    preview:layout(item, math.max(1, width - records.width - 2), height - tabs.height + 1)
+    preview:layout(item, math.max(1, width - records.width - 3), height - tabs.height + 1)
     preview.height = nil
     return
   end

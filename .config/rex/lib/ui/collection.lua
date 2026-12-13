@@ -650,7 +650,11 @@ function view:handle(key, y, x, click)
       return false
     end
     local index
-    if self.preview_hits then index = self.preview_hits[y]
+    if self.preview_cols then
+      for _, col in ipairs(self.preview_cols) do
+        if x >= col.x and x < col.x + col.w then index = col.hits[y] end
+      end
+    elseif self.preview_hits then index = self.preview_hits[y]
     else index = self.top + y - self.offset - 1 end
     local row = index and self.rows[index]
     if not row then return false end
@@ -701,59 +705,123 @@ local function group_layout(sections, index, h)
     active.height = h
     return { active }
   end
-  while spare > 0 do
-    local before = spare
-    for i = #sections, 1, -1 do
-      local section = sections[i]
-      if section.height < 2 + math.max(1, section.count) then
-        section.height, spare = section.height + 1, spare - 1
-        if spare == 0 then break end
+  -- Share the spare rows in proportion to what each group still wants (a
+  -- blank under its heading, then its rows); rounding rows go to the largest
+  -- remainders. Moving the selection never reshapes the layout.
+  local wants, total = {}, 0
+  for i, section in ipairs(sections) do
+    wants[i] = math.max(1, section.count)
+    total = total + wants[i]
+  end
+  if spare >= total then
+    for i, section in ipairs(sections) do section.height = 2 + wants[i] end
+    return sections
+  end
+  local order, given = {}, 0
+  for i, section in ipairs(sections) do
+    local share = spare * wants[i] / total
+    local whole = math.min(wants[i], math.floor(share))
+    section.height, given = 2 + whole, given + whole
+    order[#order + 1] = { i = i, rest = share - whole }
+  end
+  table.sort(order, function(a, b)
+    if a.rest ~= b.rest then return a.rest > b.rest end
+    return a.i < b.i
+  end)
+  local left = spare - given
+  while left > 0 do
+    local before = left
+    for _, entry in ipairs(order) do
+      local section = sections[entry.i]
+      if left > 0 and section.height < 2 + wants[entry.i] then
+        section.height, left = section.height + 1, left - 1
       end
     end
-    if spare == before then break end
+    if left == before then break end
   end
   return sections
 end
 
+-- Draw one group: heading, optional blank, then its rows or its empty message.
+local function draw_section(self, section, w, height, focus, lines, hits)
+  local group = section.group
+  local blank = string.rep(" ", w)
+  local capacity = math.max(1, height - 2)
+  local selected = self.index - section.start
+  local active = selected >= 1 and selected <= section.count
+  local top, last
+  if section.count > 0 then
+    if active then self.visible = capacity end
+    top = ui.viewport(self.group_tops[group.id], selected, section.count, capacity, active)
+    self.group_tops[group.id] = top
+    last = math.min(section.count, top + capacity - 1)
+  end
+  if height >= 2 then
+    -- A group that cannot show every row says how many are out of view, on
+    -- its heading, so the cue costs no row and the window follows the selection.
+    local hidden = top and section.count - (last - top + 1) or 0
+    lines[#lines + 1] = ui.section_line(w, group.title, {
+      inset = w > 1 and " " or "", icon = self.icons ~= false and group.icon or nil,
+      detail = hidden > 0 and ("+" .. hidden .. " more") or nil,
+    })
+    if height >= 3 then lines[#lines + 1] = blank end
+  end
+  if section.count == 0 then
+    local state = ui.empty_state(group.empty, "", self)
+    local row = { "  ", { state.title, "muted" } }
+    local spans = ui.empty_actions(state.actions, w - 5 - ui.width(state.title))
+    if #spans > 0 then
+      row[#row + 1] = { " · ", "muted" }
+      for _, span in ipairs(spans) do row[#row + 1] = span end
+    end
+    lines[#lines + 1] = ui.line(w, row)
+    return
+  end
+  for i = top, last do
+    local index = section.start + i
+    lines[#lines + 1] = list_line(self, index, w, focus)
+    hits[#lines] = index
+  end
+end
+
 local function draw_groups(self, w, h, focus)
   local lines = {}
-  self.preview_hits, self.visible = {}, 0
+  self.preview_hits, self.preview_cols, self.visible = {}, nil, 0
   if h < 1 then return lines end
   if #self.sections == 0 then
     self:draw_empty(lines, w, h)
     return lines
   end
   local blank = string.rep(" ", w)
-  for n, section in ipairs(group_layout(self.sections, self.index, h)) do
-    local group, height = section.group, section.height
-    if n > 1 then lines[#lines + 1] = blank end
-    if height >= 2 then
-      lines[#lines + 1] = ui.section_line(w, group.title,
-        { inset = w > 1 and " " or "", icon = self.icons ~= false and group.icon or nil })
-      if height >= 3 then lines[#lines + 1] = blank end
+  -- Wide panes: one column per group, side by side, when group_columns cells fit them.
+  local n = #self.sections
+  if self.group_columns and w >= self.group_columns and n >= 2 and n <= (self.max_group_columns or 3) and h >= 3 then
+    local gap = 2
+    local cw = math.floor((w - gap * (n - 1)) / n)
+    local columns, x = {}, 1
+    self.preview_hits = nil
+    self.preview_cols = {}
+    for i, section in ipairs(self.sections) do
+      local width = i == n and w - (x - 1) or cw
+      local col, hits = {}, {}
+      draw_section(self, section, width, h, focus, col, hits)
+      columns[i] = { lines = col, width = width }
+      self.preview_cols[i] = { x = x, w = width, hits = hits }
+      x = x + width + gap
     end
-    if section.count == 0 then
-      local state = ui.empty_state(group.empty, "", self)
-      local row = { "  ", { state.title, "muted" } }
-      local spans = ui.empty_actions(state.actions, w - 5 - ui.width(state.title))
-      if #spans > 0 then
-        row[#row + 1] = { " · ", "muted" }
-        for _, span in ipairs(spans) do row[#row + 1] = span end
+    for row = 1, h do
+      local parts = {}
+      for i, col in ipairs(columns) do
+        parts[#parts + 1] = col.lines[row] or string.rep(" ", col.width)
+        if i < n then parts[#parts + 1] = string.rep(" ", gap) end
       end
-      lines[#lines + 1] = ui.line(w, row)
-    else
-      local capacity = math.max(1, height - 2)
-      local selected = self.index - section.start
-      local active = selected >= 1 and selected <= section.count
-      if active then self.visible = capacity end
-      local top = ui.viewport(self.group_tops[group.id], selected, section.count, capacity, active)
-      self.group_tops[group.id] = top
-      for i = top, math.min(section.count, top + capacity - 1) do
-        local index = section.start + i
-        lines[#lines + 1] = list_line(self, index, w, focus)
-        self.preview_hits[#lines] = index
-      end
+      lines[row] = table.concat(parts)
     end
+    return lines
+  end
+  for index, section in ipairs(group_layout(self.sections, self.index, h)) do
+    if index > 1 then lines[#lines + 1] = blank end
+    draw_section(self, section, w, section.height, focus, lines, self.preview_hits)
   end
   return lines
 end

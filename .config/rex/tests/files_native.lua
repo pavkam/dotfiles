@@ -131,7 +131,7 @@ local function cases()
   choose(origin, duplicate, "f5", "Copy to Files pane")
   visible(origin, "same directory")
   key(origin, "f10")
-  visible(origin, "Actions")
+  visible(origin, "Navigate")
   assert(screen(origin):find("Copy", 1, true))
   key(origin, "escape")
 

@@ -207,3 +207,46 @@ function ui.splice(line, first, last, text)
   end
   return table.concat(before) .. "\27[0m" .. text .. table.concat(after)
 end
+
+-- Values that ease toward each new target, keyed by widget or by any stable
+-- key. The first value shows as is, so a static screen never animates.
+-- Progress is monotonic by default: a step backwards (a reset) jumps.
+local keyed = {}
+function ui.animate_value(key, target, opts)
+  opts = opts or {}
+  local now = os.clock()
+  local entry = keyed[key]
+  if not entry or not enabled then
+    keyed[key] = { tween = ui.tween{ from = target, to = target, duration = 0, start = now },
+      duration = opts.duration or ui.motion.slow }
+    return target
+  end
+  local tween = entry.tween
+  if target ~= tween.to then
+    local current = tween:value(now)
+    if opts.monotonic ~= false and target < current then
+      entry.tween = ui.tween{ from = target, to = target, duration = 0, start = now }
+    else
+      entry.tween = ui.tween{ from = current, to = target, duration = entry.duration, ease = opts.ease or ui.ease.out_cubic, start = now }
+    end
+  end
+  return entry.tween:value(now)
+end
+
+-- True while any keyed value is still easing; settled entries keep their value.
+function ui.values_moving(now)
+  now = now or os.clock()
+  for _, entry in pairs(keyed) do
+    if not entry.tween:settled(now) then return true end
+  end
+  return false
+end
+
+-- A counter that rolls toward each new number. fmt is a string.format pattern
+-- or a function; whole numbers by default.
+function ui.rolling(key, number, fmt)
+  local value = ui.animate_value(key, number, { monotonic = false, duration = ui.motion.base })
+  if type(fmt) == "function" then return fmt(value) end
+  if fmt then return string.format(fmt, value) end
+  return tostring(math.floor(value + 0.5))
+end

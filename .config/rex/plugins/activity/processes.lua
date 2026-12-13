@@ -778,8 +778,10 @@ local function scope_badge(available)
   local where = app and remote(app.where)
   if not where then return scope_spans(available) end
   local host = ui.host.badge(where, math.max(0, available - 12), icons) or {}
+  -- The badge hides itself in narrow panes; then show the scope alone.
+  if ui.measure(host) == 0 then return scope_spans(available) end
   local rest = scope_spans(available - ui.measure(host) - 3)
-  if not rest then return #host > 0 and host or nil end
+  if not rest then return host end
   local spans = {}
   for _, span in ipairs(host) do spans[#spans + 1] = span end
   spans[#spans + 1] = { " · ", "muted" }

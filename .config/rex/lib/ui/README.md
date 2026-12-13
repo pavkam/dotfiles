@@ -102,6 +102,20 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 - While a page is busy (`busy`, `loading`, `refreshing` or a pending source read), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
 - Reduced motion keeps skeletons still and the spinner on a fixed glyph. `ui.skeleton_line(w, row, columns, band)` draws one placeholder row for custom views.
 
+### Navigation motion
+
+- Tabs: switching tabs slides an accent segment along the rule from the old tab to the new one over `ui.motion.fast`. The rule is unchanged at rest, and a resize mid-slide drops the slide.
+- Lists, tables and single-line trees ease the viewport over `ui.motion.fast` on Page Up/Down, Home/End and wheel jumps of more than one row. The selection and `view.top` (and so mouse hits) land at the final position at once; only the drawn rows move. Single-row moves never animate.
+- `ui.splice(line, first, last, text)` replaces cells of a styled line for overlays that draw over part of a row. It never makes a line wider.
+- Both turn off with reduced motion. Tests that compare frames right after a tab switch or page jump should call `ui.set_motion(false)` for that comparison.
+
+### Eased fills and rolling counters
+
+- `ui.progress{ value = …, animate = true }`, `ui.meter{ animate = true }` and `ui.gauge{ animate = true }` ease their fill toward each new value over `ui.motion.slow` with eighth-block cells; the label follows the fill. `ui.progress_spans(width, fraction, style, key)` does the same for custom rows when given a stable key.
+- `ui.animate_value(key, target, { monotonic = false })` returns the eased value for any number. The first value shows as is, so static screens never animate. A step backwards, such as a reset to 0 after a transfer, jumps unless `monotonic = false`.
+- `ui.rolling(key, number, fmt)` rolls a counter toward each new number in either direction; `fmt` is a `string.format` pattern or a function.
+- The app redraws every frame while any value is easing and stops when they settle. Reduced motion jumps straight to targets.
+
 ### Change highlight
 
 Set `highlight_changes = true` on a list, table, tree or records view, or pass a `signature(item)` function that returns a string. Each `set_items` compares rows by ID with every row seen before, and new or changed rows fade from a teal glow to the row's own colours over `ui.motion.glow` (12 steps on truecolor, 5 on 256 colours, 2 on 16). The tint is an overlay on the cached frame, so the glow costs no relayout. The selected row keeps its selection colours.
@@ -352,7 +366,7 @@ end, true)
 | `ui.document` | Fixed title field, divider and word-wrapped multiline body. Pass `value`, `title_hint`, `placeholder`, `on_change(document, text)` and `on_copy(document, text)`. Use `:set(text)` to open another document |
 | `ui.split_document(text)` | Returns the title, body and first line ending. A single line gives an empty body and no separator. Additional line breaks stay in the body |
 | `ui.list` | Items may be strings or records with `label`, `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
-| `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. An `optional` group shows only when it has items. Return a group ID from `group_of(item)`. |
+| `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. An `optional` group shows only when it has items. Groups share the rows in proportion to their size; a group that cannot show every row puts “+N more” on its heading, and its window follows the selection. Return a group ID from `group_of(item)`. |
 | `ui.tabs` | Compact tabs with per-item `label`, `short` and `icon`, per-tab controls, optional `divider_badge` or `divider_segments`, and `on_change(tabs, item, index)`. Set the app’s `option_strip` to show checkbox shortcuts in its bottom action bar. |
 | `ui.records` | List navigation with multiline styled rows from `render(item, width, selected, viewport_height)` |
 | `ui.load_more_row(label, err)` | Renders an inline paging action in a record list or tree. The label defaults to **↓ Load more**. An optional error appears below the action so the user can retry. |

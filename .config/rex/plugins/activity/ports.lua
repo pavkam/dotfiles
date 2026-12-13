@@ -149,7 +149,10 @@ elif command -v lsof >/dev/null 2>&1; then
 elif command -v ss >/dev/null 2>&1; then
   echo @@ss; ss -H -lntup 2>/dev/null
 fi
-if out=$(rex forward ls -s "$2" --json 2>&1); then
+# A remote machine ($3 = remote) has no Rex forwards of this session.
+if [ "$3" = remote ]; then
+  printf '\n@@forwards\n{"forwards":[]}\n'
+elif out=$(rex forward ls -s "$2" --json 2>&1); then
   printf '\n@@forwards\n%s\n' "$out"
 else
   printf '\n@@forwarderror\n%s\n' "$out"
@@ -376,16 +379,30 @@ local function apply_scan(live, listener_error, forwards, mapping_error)
   if select_id then grid:select_id(select_id) end
 end
 
+-- The machine the work pane is on, when that is not this host. Listeners
+-- are read there; mapping them through Rex is not offered yet.
+local function remote(where)
+  return where and where.kind ~= "local" and where.kind ~= "unreachable" and where or nil
+end
+
+local function scan_command(where)
+  local argv = { "/bin/sh", "-c", scan_script, "activity-ports", options.system or "", session }
+  if not where then return argv end
+  -- Prefer ss on the other machine; the script falls back to lsof.
+  return ui.host.command(where, { "/bin/sh", "-c", scan_script, "activity-ports", "Linux", "", "remote" })
+end
+
 local function refresh(app, reason)
   if form then return end
   if reason == "auto" and app.pending_read then return end
   if reason == "manual" then notify(nil) end
   scanned = os.time()
-  app:read_async({ "/bin/sh", "-c", scan_script, "activity-ports", options.system or "", session },
-    { timeout = 4, stdin = "" }, function(result, err)
+  local where = remote(app.where)
+  app:read_async(scan_command(where), { timeout = where and 8 or 4, stdin = "" }, function(result, err)
       if form then return false end
       if not result or not result.ok then
-        apply_scan(nil, failure(result, err), nil, nil)
+        local _, message = where and ui.host.classify(result, err)
+        apply_scan(nil, message or failure(result, err), nil, nil)
         return true
       end
       local parts = scan_sections(result.stdout or "")
@@ -414,6 +431,7 @@ local function finish()
 end
 
 local function can_edit(row)
+  if remote(app.where) then return false end
   return row.listener_id and row.protocol == "TCP" and (not row.mapping or
     (not row.mapping.remote and row.mapping.listen:match("^127%.0%.0%.1:%d+$")))
 end
@@ -424,6 +442,8 @@ local function start_form(remove)
   if pending then return notify("Waiting for the current mapping", "warning") end
   local old = row.mapping
   if remove and not old then return end
+  local where = remote(app.where)
+  if where then return notify("Mapping ports on " .. (ui.host.label(where) or "that host") .. " is not supported yet", "warning") end
   if row.protocol == "UDP" then return notify("Rex maps TCP listeners", "warning") end
   if not can_edit(row) then remove = true end
   notify(nil)
@@ -508,9 +528,22 @@ if tabs and options.tab_options then
       { { total .. " listeners", "accent" }, { hidden > 0 and " · " .. hidden .. " hidden" or "", "text" } },
       { { tostring(total), "accent" } },
     }
+    -- A remote pane leads with the machine's badge.
+    local where = app and remote(app.where)
+    local host = where and ui.host.badge(where, math.max(0, available - 8), icons) or {}
+    if ui.measure(host) == 0 then host = {} end
+    local room = available - (#host > 0 and ui.measure(host) + 3 or 0)
     for _, spans in ipairs(choices) do
-      if ui.measure(spans) <= available then return spans end
+      if ui.measure(spans) <= room then
+        if #host == 0 then return spans end
+        local out = {}
+        for _, span in ipairs(host) do out[#out + 1] = span end
+        out[#out + 1] = { " · ", "muted" }
+        for _, span in ipairs(spans) do out[#out + 1] = span end
+        return out
+      end
     end
+    if #host > 0 then return host end
   end
 end
 
@@ -537,6 +570,8 @@ grid.source_search = {
   label = function(row) return row.protocol .. "  " .. row.address .. "  " .. row.name end,
   copy = function(row) return row.address end,
   run = function(_, query, _, done)
+    -- A remote pane searches the listeners of its latest scan.
+    if remote(app.where) then return done(ui.match_items(combine(listeners, {}), query, grid.search_text)) end
     local live, err = scan_listeners(app)
     if not live then return done(nil, err) end
     local forwards, failure = scan_mappings(app)
@@ -621,6 +656,16 @@ end
 -- Finish replacing a forward even if its owner has moved to another tab.
 function app:poll_mapping(now)
   if pending and now - scanned >= 2 then self:refresh("auto") end
+end
+
+-- Follow the work pane onto the machine it is on.
+local work_block = rex.args.source_block or rex.args.work_block
+if work_block and ui.host and ui.host.follow then
+  ui.host.follow(app, { block = work_block, interval = 2, on_change = function(self)
+    listeners, mappings = {}, {}
+    grid:set_items({})
+    self:refresh("host")
+  end })
 end
 
 app:refresh("initial")

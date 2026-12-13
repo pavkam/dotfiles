@@ -93,13 +93,16 @@ local function filled_units(width, fraction)
 end
 
 -- A progress bar is a meter in the success colour (charts.lua).
-function ui.progress_spans(width, fraction, style)
+-- Pass a stable key to ease the fill toward each new fraction.
+function ui.progress_spans(width, fraction, style, key)
+  if key ~= nil then fraction = ui.animate_value(key, fraction) end
   return ui.meter_spans(width, fraction, { style = style or "success" })
 end
 
 function ui.progress(opts)
   return single(opts, function(self, w)
     local fraction = ui.resolve(self.value, self) or 0
+    if self.animate then fraction = ui.animate_value(self, fraction) end
     local label = w >= 9 and self.percent ~= false and string.format(" %3d%%", filled_units(100, fraction))
       or ""
     local cells = w - #label

@@ -80,6 +80,43 @@ local fills = { coral = "red", maroon = "magenta", salmon = "yellow", cream = "g
 -- on its own cadence and never holds back the main round.
 local script = [[
 export LC_ALL=C
+if [ "$(uname -s)" = Linux ] && [ -r /proc/stat ]; then
+  echo @@linux
+  echo "cpus $(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
+  echo "tick $(getconf CLK_TCK 2>/dev/null || echo 100)"
+  echo "page $(getconf PAGESIZE 2>/dev/null || echo 4096)"
+  echo "host $(uname -n) $(uname -r)"
+  sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo | head -n 1 | sed 's/^/model /'
+  echo @@lstat
+  grep -E '^(cpu|procs_running|btime)' /proc/stat
+  echo @@meminfo
+  cat /proc/meminfo
+  echo @@vmstat
+  grep -E '^(pgmajfault|pgfault) ' /proc/vmstat
+  echo @@loadavg
+  cat /proc/loadavg
+  echo @@netdev
+  cat /proc/net/dev
+  echo @@diskstats
+  awk '$3 ~ /^([shv]d[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ { print $3, $6, $10 }' /proc/diskstats
+  echo @@df
+  df -Pk / 2>/dev/null
+  # "pid ppid ticks threads start rss name": the name may hold spaces and
+  # parentheses, so split after its last ")". Output stays small, so the job
+  # never blocks on a full pipe.
+  echo @@pstat
+  awk '{
+    s = $0; first = index(s, "("); last = 0
+    while ((k = index(substr(s, last + 1), ")")) > 0) last += k
+    n = split(substr(s, last + 2), f, " ")
+    if (f[2] != 2 && $1 != 2) print $1, f[2], f[12] + f[13], f[18], f[20], f[22], substr(s, first + 1, last - first - 1)
+  }' /proc/[0-9]*/stat 2>/dev/null
+  if [ "$2" = 1 ]; then
+    echo @@lconn
+    ss -tanpH 2>/dev/null | head -n 400 | tr -s ' '
+  fi
+  exit 0
+fi
 if [ "$(uname -s)" != Darwin ]; then echo @@unsupported; uname -s; exit 0; fi
 tmp=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/rex-activity.XXXXXX") || exit 1
 trap 'rm -f "$tmp"' EXIT
@@ -270,8 +307,140 @@ function parse.top(lines, s)
   s.top = header
 end
 
+-- Linux counters are cumulative. Keep the previous reading so each round
+-- reports CPU shares for the time between rounds.
+local linux_previous = {}
+local function words(line)
+  local out = {}
+  for word in line:gmatch("%S+") do out[#out + 1] = word end
+  return out
+end
+
+local function parse_linux(found, s)
+  local info = {}
+  for _, line in ipairs(found.linux) do
+    local key, value = line:match("^(%a+) (.*)$")
+    if key then info[key] = value end
+  end
+  local tick, page = tonumber(info.tick) or 100, tonumber(info.page) or 4096
+  s.linux = true
+  s.logical_cpus = tonumber(info.cpus) or 1
+  s.cpu_model = (info.model or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+  s.host, s.kernel = (info.host or ""):match("^(%S+)%s*(%S*)")
+
+  -- Busy time includes steal, so a crowded virtual machine shows its real headroom.
+  local previous, cpu, cores = linux_previous, nil, {}
+  for _, line in ipairs(found.lstat or {}) do
+    local f = words(line)
+    if f[1] and f[1]:match("^cpu%d*$") then
+      local n = {}
+      for i = 2, 9 do n[i - 1] = tonumber(f[i]) or 0 end
+      local idle = n[4] + n[5]
+      local total = 0
+      for _, v in ipairs(n) do total = total + v end
+      local reading = { total = total, idle = idle, user = n[1] + n[2], sys = n[3] + n[6] + n[7] }
+      if f[1] == "cpu" then cpu = reading else cores[#cores + 1] = reading end
+    elseif f[1] == "btime" then s.boot_time = tonumber(f[2]) or 0
+    elseif f[1] == "procs_running" then s.running = tonumber(f[2]) or 0 end
+  end
+  local function share(now, before)
+    local dt = before and now.total - before.total or 0
+    if dt <= 0 then return nil end
+    return (now.user - before.user) / dt, (now.sys - before.sys) / dt, (now.idle - before.idle) / dt
+  end
+  if cpu then
+    s.user, s.sys, s.idle = share(cpu, previous.cpu)
+    s.cores = {}
+    for i, core in ipairs(cores) do
+      local _, _, idle = share(core, previous.cores and previous.cores[i])
+      s.cores[i] = idle and math.max(0, math.min(1, 1 - idle)) or 0
+    end
+  end
+
+  local kib = {}
+  for _, line in ipairs(found.meminfo or {}) do
+    local key, value = line:match("^(%S+):%s+(%d+)")
+    if key then kib[key] = tonumber(value) * 1024 end
+  end
+  local m = s.memory
+  m.total = kib.MemTotal or 0
+  m.cached = (kib.Buffers or 0) + (kib.Cached or 0) + (kib.SReclaimable or 0) - (kib.Shmem or 0)
+  m.cached = math.max(0, m.cached)
+  m.free = kib.MemFree or 0
+  m.used = math.max(0, m.total - (kib.MemAvailable or (m.free + m.cached)))
+  m.app = math.max(0, m.total - m.free - m.cached)
+  m.wired, m.compressed = 0, 0
+  m.swap_total = kib.SwapTotal or 0
+  m.swap_used = math.max(0, m.swap_total - (kib.SwapFree or 0))
+  for _, line in ipairs(found.vmstat or {}) do
+    local key, value = line:match("^(%S+) (%d+)")
+    if key == "pgmajfault" then m.pageins = tonumber(value)
+    elseif key == "pgfault" then m.faults = tonumber(value) end
+  end
+
+  local a, b, c = ((found.loadavg or {})[1] or ""):match("^([%d.]+) ([%d.]+) ([%d.]+)")
+  if a then s.load = { tonumber(a), tonumber(b), tonumber(c) } end
+
+  for _, line in ipairs(found.netdev or {}) do
+    local name, rest = line:match("^%s*([^:%s]+):%s*(.*)$")
+    if name then
+      local f = words(rest)
+      s.interfaces[#s.interfaces + 1] = { name = name, up = true, loopback = name == "lo",
+        in_bytes = tonumber(f[1]) or 0, out_bytes = tonumber(f[9]) or 0 }
+    end
+  end
+
+  -- "name sectors_read sectors_written" for whole disks, so partitions are not counted twice.
+  for _, line in ipairs(found.diskstats or {}) do
+    local f = words(line)
+    s.disk_read = s.disk_read + (tonumber(f[2]) or 0) * 512
+    s.disk_written = s.disk_written + (tonumber(f[3]) or 0) * 512
+  end
+  local df = words((found.df or {})[2] or "")
+  if df[2] then s.disk_root = { total = (tonumber(df[2]) or 0) * 1024, used = (tonumber(df[3]) or 0) * 1024 } end
+
+  -- "pid ppid ticks threads start rss name", kernel threads already left out.
+  -- Shares are of one core, as in top, so a busy process can exceed 100%.
+  local procs, threads = {}, 0
+  local span = cpu and previous.cpu and (cpu.total - previous.cpu.total) / math.max(1, #cores) or 0
+  for _, line in ipairs(found.pstat or {}) do
+    local pid, ppid, ticks, count, start, rss, name = line:match("^(%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (.*)$")
+    if pid then
+      pid, ticks = tonumber(pid), tonumber(ticks)
+      local key = pid .. " " .. start
+      local before = previous.procs and previous.procs[key]
+      threads = threads + tonumber(count)
+      procs[key] = ticks
+      s.processes[#s.processes + 1] = {
+        pid = pid, ppid = tonumber(ppid), name = name, top_name = name, cycles = 0, instructions = 0,
+        cpu = before and span > 0 and math.max(0, ticks - before) / span * 100 or 0,
+        footprint = tonumber(rss) * page,
+      }
+      s.names[tostring(pid)] = name
+    end
+  end
+  s.tasks, s.threads, s.top = #s.processes, threads, true
+  for _, line in ipairs(found.lconn or {}) do
+    local f = words(line)
+    if f[5] then
+      local state = f[1] == "ESTAB" and "ESTABLISHED" or f[1]
+      local name, pid = line:match('users:%(%("([^"]*)",pid=(%d+)')
+      s.connections[#s.connections + 1] = { protocol = "tcp", ["local"] = f[4], remote = f[5]:gsub("^%*:%*$", ""),
+        state = state, process = name or "?", pid = tonumber(pid) or 0 }
+    end
+  end
+  linux_previous = { cpu = cpu, cores = cores, procs = procs }
+  return s
+end
+
 local function snapshot(text)
   local found = sections(text)
+  if found.linux then
+    return parse_linux(found, {
+      memory = {}, interfaces = {}, processes = {}, connections = {}, names = {},
+      load = { 0, 0, 0 }, disk_read = 0, disk_written = 0,
+    })
+  end
   if found.unsupported then
     return nil, "Activity reads macOS counters. This host runs " .. (found.unsupported[1] or "another system") .. "."
   end
@@ -342,6 +511,7 @@ local function ingest(s, at)
     rx = 0, tx = 0, interfaces = {}, cycles = 0, instructions = 0, ipc = 0, pageins = 0, faults = 0,
     disk_read = 0, disk_write = 0, nettop = net_previous ~= nil, connections = s.connections, established = 0, listening = 0,
     processes = s.processes,
+    linux = s.linux, cores = s.cores, disk_root = s.disk_root, host = s.host, kernel = s.kernel,
   }
   for _, c in ipairs(s.connections) do
     if c.state == "ESTABLISHED" then r.established = r.established + 1
@@ -480,8 +650,15 @@ local function poll()
   end
   if sampler.paused or sampler.unsupported then return changed end
   if not sampler.job and due(sampler.started) then
-    local started, err = rex.exec.start(
-      { "/bin/sh", "-c", script, "rex-activity", tostring(interval), network and "1" or "0" }, { timeout = 30 })
+    local argv = { "/bin/sh", "-c", script, "rex-activity", tostring(interval), network and "1" or "0" }
+    local started, err
+    if type(rex.exec) == "table" and rex.exec.start then
+      started, err = rex.exec.start(argv, { timeout = 30 })
+    else
+      -- Hosts without background jobs run the round in place.
+      local result, failure = rex.exec(argv, { timeout = 30 })
+      started = { running = function() return false end, wait = function() return result, failure end, kill = function() end }
+    end
     if started then
       sampler.job, sampler.started = started, os.clock()
     else
@@ -489,7 +666,7 @@ local function poll()
     end
   end
   -- Wait for the first main round, so a Linux host never runs nettop.
-  if network and rates and not sampler.net_job and due(sampler.net_started) then
+  if network and rates and not rates.linux and not sampler.net_job and due(sampler.net_started) then
     sampler.net_job = rex.exec.start(nettop_argv, { timeout = 60 })
     sampler.net_started = os.clock()
     sampler.net_job_at = sampler.net_started
@@ -547,14 +724,18 @@ tabs = ui.tabs{ focusable = false, items = {},
   end,
 }
 tabs.options = function(strip) return tab_options[active_tab(strip)] end
-for _, item in ipairs({
+local tab_items = {
   { id = "overview", label = "&Overview", short = "Ovw" },
   { id = "processes", label = "P&rocesses", short = "Tree" }, { id = "ports", label = "&Ports" },
   { id = "cpu", label = "&CPU" }, { id = "memory", label = "&Memory", short = "Mem" },
   { id = "network", label = "&Network", short = "Net" }, { id = "cycles", label = "C&ycles", short = "Cyc" },
   { id = "events", label = "&Events", short = "Ev" }, { id = "wall", label = "&Wall" },
-}) do
-  if not system or system == "Darwin" or item.id == "processes" or item.id == "ports" then
+}
+-- On Linux the process tree stays the first view; the dashboard follows Ports.
+if system == "Linux" then table.insert(tab_items, 3, table.remove(tab_items, 1)) end
+for _, item in ipairs(tab_items) do
+  local linux = system == "Linux" and item.id ~= "cycles"
+  if not system or system == "Darwin" or linux or item.id == "processes" or item.id == "ports" then
     tabs.items[#tabs.items + 1] = item
     pages[#pages + 1] = item.id
     page_index[item.id] = #pages
@@ -579,6 +760,13 @@ local header = ui.status{
 -- Overview cards
 local function sample_chips()
   local chips = {}
+  -- Linux reports every core, so show the cores side by side instead of history.
+  if rates and rates.linux and rates.cores and #rates.cores > 0 then
+    for i, u in ipairs(rates.cores) do
+      chips[i] = { label = ("%d"):format(math.floor(u * 100 + 0.5)), fill = u < 0.08 and fills.dim or u >= 0.5 and fills.coral or fills.cream }
+    end
+    return chips
+  end
   for i = math.max(1, #hist.samples - 39), #hist.samples do
     local u = hist.samples[i]
     local fill = u < 0.08 and fills.dim or u >= 0.5 and fills.coral or fills.cream
@@ -630,13 +818,24 @@ local function card(title, right, body, page)
   return ui.card{ title = title, right = right, body = body, on_press = page and function() switch(page_index[page]) end }
 end
 
-local cpu_card = card(function() return "CPU  " .. percent_text(rates and rates.cpu) end, nil, ui.column{
+local cpu_card_mac = card(function() return "CPU  " .. percent_text(rates and rates.cpu) end, nil, ui.column{
   cpu_chips,
   rows_view(function()
     if not rates then return { faint("Measuring…") } end
-    return { faint(("one chip per sample  ·  load %.1f"):format(rates.load[1])) }
+    local unit = rates.linux and rates.cores and #rates.cores > 0 and "core" or "sample"
+    return { faint(("one chip per %s  ·  load %.1f"):format(unit, rates.load[1])) }
   end, { height = 1 }),
 }, "cpu")
+-- Linux shows every core, so the history moves into a plot below the chips.
+local cpu_card_linux = card(function() return "CPU  " .. percent_text(rates and rates.cpu) end, nil, ui.column{
+  cpu_chips,
+  plot(function() return { { values = hist.cpu, style = "red", fill = true }, { values = hist.sys, style = "yellow" } } end, { ceiling = 1 }),
+  rows_view(function()
+    if not rates then return { faint("Measuring…") } end
+    return { faint(("one chip per core  ·  load %.1f  ·  red busy, yellow system"):format(rates.load[1])) }
+  end, { height = 1 }),
+}, "cpu")
+local cpu_card = system == "Linux" and cpu_card_linux or cpu_card_mac
 
 local mem_card = card(function()
   return "Memory  " .. (rates and size_text(rates.memory.used, 1024) .. " used" or "")
@@ -644,13 +843,16 @@ end, nil, ui.column{
   mem_chips,
   rows_view(function(w)
     if not rates then return {} end
-    local legend = ui.legend(memory_legend)
+    -- Linux has no wired or compressed memory.
+    local items = rates.linux and { memory_legend[1], memory_legend[4], memory_legend[5] } or memory_legend
+    local legend = ui.legend(items)
     if ui.measure(legend) <= w then
       return { legend, faint("swap " .. size_text(rates.memory.swap_used, 1024)) }
     end
-    local second = ui.legend({ unpack(memory_legend, 4, 5) })
+    local half = math.ceil(#items / 2)
+    local second = ui.legend({ unpack(items, half + 1, #items) })
     second[#second + 1] = { "  swap " .. size_text(rates.memory.swap_used, 1024), "muted" }
-    return { ui.legend({ unpack(memory_legend, 1, 3) }), second }
+    return { ui.legend({ unpack(items, 1, half) }), second }
   end, { height = 2 }),
 }, "memory")
 
@@ -664,7 +866,7 @@ local net_card = card("Network", nil, ui.column{
   plot(function() return { { values = hist.rx, style = "cyan", fill = true }, { values = hist.tx, style = "red", fill = true } } end),
   rows_view(function()
     if not network then return { faint("Process network disabled") } end
-    if rates and not rates.nettop then return { faint("Waiting for nettop") } end
+    if rates and not rates.nettop and not rates.linux then return { faint("Waiting for nettop") } end
     local top = rates and rates.interfaces[1]
     if not top then return { faint("No interface traffic") } end
     return { faint(top.name .. "  ↓ " .. size_text(top["in"]) .. "/s  ↑ " .. size_text(top.out) .. "/s") }
@@ -683,8 +885,63 @@ local cyc_card = card("Cycles", nil, ui.column{
   end, { height = 1 }),
 }, "cycles")
 
-local wide_cards = ui.row{ gap = 1, cpu_card, mem_card, net_card, cyc_card }
-local grid_cards = ui.column{ ui.row{ gap = 1, cpu_card, mem_card }, ui.row{ gap = 1, net_card, cyc_card } }
+-- Linux has no cycle counters to read; the fourth card shows the root disk instead.
+local function root_fraction()
+  local d = rates and rates.disk_root
+  return d and d.total > 0 and d.used / d.total or 0
+end
+local disk_card = card(function()
+  return "Disk  " .. (rates and rates.disk_root and percent_text(root_fraction()) .. " used" or "")
+end, nil, ui.column{
+  rows_view(function(w)
+    local d = rates and rates.disk_root
+    if not d then return { faint(rates and "No root filesystem reading" or "Measuring…") } end
+    return { ui.gauge_spans(w, root_fraction(), { label = "/", value = size_text(d.total - d.used, 1024) .. " free",
+      ramp = true, brackets = w >= 24 }) }
+  end, { height = 1 }),
+  plot(function() return { { values = hist.disk_read, style = "cyan", fill = true }, { values = hist.disk_write, style = "magenta" } } end),
+  rows_view(function()
+    if not rates then return {} end
+    return { { { "read " .. size_text(rates.disk_read) .. "/s", "accent" }, { "  ·  write " .. size_text(rates.disk_write) .. "/s", "special" } } }
+  end, { height = 1 }),
+}, "cycles")
+local fourth_card = system == "Linux" and disk_card or cyc_card
+local wide_cards = ui.row{ gap = 1, cpu_card, mem_card, net_card, fourth_card }
+local grid_cards = ui.column{ ui.row{ gap = 1, cpu_card, mem_card }, ui.row{ gap = 1, net_card, fourth_card } }
+
+-- Narrow and short panes: one gauge per resource, filled with eased meters.
+local function gauge(label, fraction, detail)
+  return ui.gauge{ height = 1, label = label, label_width = 4, value_width = 9, ramp = true, animate = true,
+    value = function() return rates and math.max(0, math.min(1, fraction() or 0)) or 0 end,
+    detail = function() return rates and detail() or "" end }
+end
+local cpu_gauge = gauge("CPU", function() return rates.cpu end, function() return percent_text(rates.cpu) end)
+local mem_gauge = gauge("Mem", function() return rates.memory.used / math.max(1, rates.memory.total) end,
+  function() return size_text(rates.memory.used, 1024) end)
+local swap_gauge = gauge("Swap", function() return rates.memory.swap_used / math.max(1, rates.memory.swap_total) end,
+  function() return size_text(rates.memory.swap_used, 1024) end)
+local load_gauge = gauge("Load", function() return rates.load[1] / math.max(1, rates.logical_cpus or 1) end,
+  function() return ("%.1f"):format(rates.load[1]) end)
+local disk_gauge = gauge("Disk", root_fraction, function() return percent_text(root_fraction()) end)
+disk_gauge.hidden = function() return not (rates and rates.disk_root) end
+local net_line = rows_view(function()
+  if not rates then return {} end
+  return { { { "Net  ", "muted" }, unpack(throughput()) } }
+end, { height = 1 })
+local cpu_plot = plot(function() return { { values = hist.cpu, style = "red", fill = true } } end, { ceiling = 1 })
+local plot_caption = rows_view(function()
+  return { { { "CPU history", "muted" }, { "  100% ceiling  ·  " .. span_text(#hist.cpu), "faint" } } }
+end, { height = 1 })
+local narrow_cards = ui.column{ cpu_gauge, mem_gauge, swap_gauge, load_gauge, disk_gauge, net_line, plot_caption, cpu_plot }
+local short_cards = ui.row{ gap = 2, height = 1, cpu_gauge, mem_gauge, load_gauge, disk_gauge }
+
+-- Overview layout by pane size: narrow (< 60 cols) stacks gauges, short (< 16 rows)
+-- keeps one row of gauges above the processes, otherwise cards in a grid or a row.
+local function overview_mode(w, h)
+  if h < 16 then return "short" end
+  if w < 60 then return "narrow" end
+  return w >= 105 and "wide" or "grid"
+end
 
 -- Processes
 -- Follow the top-ranked process until the user picks one; Home resumes following.
@@ -723,6 +980,13 @@ local table_sort = procs.sort
 function procs:sort(i, desc)
   if desc == nil and self.sorted ~= i then desc = i ~= 1 end
   return table_sort(self, i, desc)
+end
+-- Linux has no per-process cycle counters or nettop; keep only columns with data.
+if system == "Linux" then
+  for i = #procs.columns, 1, -1 do
+    local key = procs.columns[i].sort_key
+    if key == "cycles" or key == "ipc" or key == "net" then table.remove(procs.columns, i) end
+  end
 end
 procs:sort(2, true)
 
@@ -804,7 +1068,7 @@ local cpu_page = ui.column{
   end, function(_, n) return "red busy · yellow system  ·  0–100%  ·  " .. span_text(n) end, { ceiling = 1 }),
   stats("Busiest processes", function()
     local lines = leaders("cpu", function(p) return ("%.1f%%"):format(p.cpu) end)()
-    lines[#lines + 1] = faint("System-wide CPU. macOS reports per-core load only to native code.")
+    if not (rates and rates.linux) then lines[#lines + 1] = faint("System-wide CPU. macOS reports per-core load only to native code.") end
     return lines
   end, 8),
 }
@@ -1389,8 +1653,23 @@ app = ui.app{
   on_layout = function(self, w, h)
     if active ~= "overview" then return end
     local wide = w >= 105
-    overview[3] = wide and wide_cards or grid_cards
     local room = h - 4
+    local mode = overview_mode(w, h)
+    if mode == "narrow" or mode == "short" then
+      local cards = mode == "narrow" and narrow_cards or short_cards
+      overview[3] = cards
+      cards.hidden = false
+      local fixed = 6 + (disk_gauge.hidden() and 0 or 1)
+      cards.height = mode == "narrow" and fixed + clamp(room - fixed - 12, 3, 6) or 1
+      cpu_plot.height = mode == "narrow" and cards.height - fixed or nil
+      local show_conns = mode == "narrow" and self.height >= 48
+      conns.hidden, conns_title.hidden = not show_conns, not show_conns
+      header.hidden = h < 10
+      procs_title.height = 1
+      procs.height = nil
+      return
+    end
+    overview[3] = wide and wide_cards or grid_cards
     local card_height = wide and clamp(math.floor(room * 0.32), 6, 10) or clamp(math.floor(room * 0.4), 10, 14)
     overview[3].height = card_height
     overview[3].hidden = room < 12

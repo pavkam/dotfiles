@@ -70,13 +70,26 @@ def history(path, operation, value=""):
                 db.execute("SELECT url, pinned FROM urls ORDER BY pinned DESC, rowid DESC")]
 
 
+def stamp(path):
+    """The store's mtime and size: a cheap change check for open pickers, without SQLite."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return {"mtime": 0, "size": 0}
+    return {"mtime": info.st_mtime_ns, "size": info.st_size}
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     op = sys.argv[1]
     text = sys.stdin.read()
     try:
         state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
-        result = normalize(text) if op == "normalize" else history(state / "rex/browser.sqlite3", op, text)
+        store = state / "rex/browser.sqlite3"
+        if op == "stamp":
+            result = stamp(store)
+        else:
+            result = normalize(text) if op == "normalize" else history(store, op, text)
         print(json.dumps(result))
     except (ValueError, OSError, sqlite3.Error) as exc:
         sys.exit(str(exc))

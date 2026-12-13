@@ -264,6 +264,8 @@ end
 -- moving. Returns whether any cell changed; app:animating() reports motion.
 function app:animate(frame, now)
   local changed, active = sweep(self, frame, now)
+  -- Eased progress fills and rolling counters feed draw(), so they relayout.
+  if ui.values_moving(now) then active, self.needs_frame = true, true end
   local playing = self.playing
   for i = #(playing or {}), 1, -1 do
     local item = playing[i]
@@ -1132,7 +1134,8 @@ function app:palette(opts)
   return as_card(self, dialog, function(_, w, h)
     local cw = w < 50 and w or math.min(72, w - 4)
     local border = h >= 10 and cw >= 24
-    local want = #entries + 2 * #groups + 5
+    -- Each group takes a heading and two spacing rows (group_layout).
+    local want = #entries + 3 * #groups + 5
     return cw, math.max(1, math.min(h - (border and 2 or 0), math.max(10, want))), border
   end) and true
 end

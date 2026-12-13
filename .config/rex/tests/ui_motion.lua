@@ -448,4 +448,46 @@ do
   ui.set_motion(true)
 end
 
+do
+  -- Tweened fills and rolling counters.
+  local key = {}
+  eq(ui.animate_value(key, 0.2), 0.2, "The first value shows as is")
+  eq(ui.values_moving(), false)
+  local t0 = os.clock()
+  local mid = ui.animate_value(key, 0.8)
+  eq(mid >= 0.2 and mid < 0.8, true, "A new target eases from the current value")
+  eq(ui.values_moving(), true)
+  -- Retarget mid-flight: continue from where the fill is, no jump.
+  local before = ui.animate_value(key, 0.8)
+  local after = ui.animate_value(key, 1.0)
+  eq(math.abs(after - before) < 0.05, true, "Retargeting mid-flight continues smoothly")
+  eq(ui.animate_value(key, 0), 0, "A reset backwards jumps")
+  eq(ui.values_moving(), false, "and leaves nothing moving")
+
+  local bar = ui.progress{ value = 0.1, animate = true }
+  local page = ui.app{ body = ui.column{ bar, ui.label{ text = "x" } }, hints = { ui.close_hint } }
+  local rest = page:frame(40, 8)
+  eq(page:animating(), false, "A static progress bar never animates")
+  bar.value = 0.9
+  local f = page:frame(40, 8)
+  eq(page:animating(), true, "A new value eases the fill")
+  eq(page.needs_frame, true, "and asks the loop for frames")
+  eq(plain(f[1]):find(" 90%", 1, true) == nil, true, "The label follows the fill, not the target")
+
+  local counter = {}
+  eq(ui.rolling(counter, 10), "10")
+  local rolled = ui.rolling(counter, 110)
+  eq(tonumber(rolled) >= 10 and tonumber(rolled) < 110, true, "Counters roll toward the new number")
+  eq(ui.rolling(counter, 50) ~= "50", true, "and roll down too")
+  eq(ui.rolling({}, 3.14159, "%.1f"), "3.1", "Counters take a format")
+  ui.set_motion(false)
+  local still = {}
+  ui.animate_value(still, 0.1)
+  eq(ui.animate_value(still, 0.7), 0.7, "Reduced motion jumps to the target")
+  ui.set_motion(true)
+  -- Let every value settle so later checks start at rest.
+  local settle = os.clock() + 1
+  while ui.values_moving() and os.clock() < settle do end
+end
+
 print("ui_motion: " .. checks .. " checks passed")

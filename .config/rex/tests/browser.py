@@ -6,7 +6,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/browser"))
-from history import history, normalize
+import os
+
+from history import history, normalize, stamp
 
 
 class BrowserTests(unittest.TestCase):
@@ -48,6 +50,16 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(items[0], {"url": addr, "pinned": True})
         self.assertEqual(history(self.path, "clear"), items[:1])
         self.assertEqual(history(self.path, "remove", addr), [])
+
+    def test_stamp(self):
+        self.assertEqual(stamp(self.path), {"mtime": 0, "size": 0})
+        history(self.path, "add", "3000")
+        first = stamp(self.path)
+        self.assertGreater(first["size"], 0)
+        os.utime(self.path, ns=(1, 1))
+        self.assertEqual(stamp(self.path)["mtime"], 1)
+        history(self.path, "add", "4000")
+        self.assertNotEqual(stamp(self.path)["mtime"], 1, "a write from another pane changes the stamp")
 
     def test_bound(self):
         history(self.path, "add", "1000")
