@@ -48,8 +48,8 @@ LEAF_FORMULA="deepanshumishraa/tap/leaf"
 . "$DOTFILES_DIR/shell/install-ui.sh" || exit 1
 
 # Preview and usage must not truncate the previous install log.
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != --rex-only && $1 != --skills-only && $1 != --preview ) ]]; then
-  printf 'Usage: %s [--rex-only | --skills-only | --preview]\n' "$0" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --rex-only && $1 != --skills-only && $1 != --ssh-only && $1 != --preview ) ]]; then
+  printf 'Usage: %s [--rex-only | --skills-only | --ssh-only | --preview]\n' "$0" >&2
   exit 2
 fi
 if [[ $1 == --preview ]]; then
@@ -310,7 +310,9 @@ function check_or_install_zsh() {
 function configure_ssh() (
   umask 077
   local config="$HOME/.ssh/config"
-  run mkdir -p "$HOME/.ssh/config.d" || err "Failed to create the SSH config directory."
+  run mkdir -p "$HOME/.ssh/config.d" "$HOME/.ssh/cm" || err "Failed to create the SSH config directories."
+  # ControlMaster sockets let anyone who can open them reuse the login.
+  run chmod 700 "$HOME/.ssh/cm" || err "Failed to set SSH socket directory permissions."
   link .ssh/config.d/90-dotfiles.conf
   if ! grep -Eq '^[[:space:]]*Include[[:space:]]+(~/.ssh/)?config\.d/90-dotfiles\.conf[[:space:]]*$' "$config" 2>/dev/null; then
     # Apply shared defaults after this machine's host-specific configuration.
@@ -446,6 +448,15 @@ if [[ $1 == --skills-only ]]; then
   configure_agent_skills || err "Failed to link agent skills."
   log 'Agent skills ready'
   ui_finish 'Agent skills ready' 0
+  exit 0
+fi
+
+if [[ $1 == --ssh-only ]]; then
+  ui_stages=("SSH defaults")
+  ui_start repair 'Repairing SSH defaults'
+  stage
+  configure_ssh || err "Failed to configure SSH."
+  finish 'SSH ready'
   exit 0
 fi
 

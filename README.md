@@ -299,6 +299,13 @@ This repository holds the parts that work on any machine. Your own paths, hosts 
 | Rex hosts and private settings | Rex's `init.lua`, or a `local.lua` loaded with `require("local")` |
 | Private or project-specific agent skills | Your agent's own skills folder |
 
+### SSH connection sharing
+
+The [shared SSH defaults](.ssh/config.d/90-dotfiles.conf) keep one connection per host open for 10 minutes after its last session ends (`ControlMaster auto`, sockets in `~/.ssh/cm`). It applies once the installer has created that private folder, so a checkout pulled before the installer reruns keeps working. Once you sign in with `ssh host`, Rex plugins, Git and `scp` reuse that login without asking again, even when the host needs a password or a security key. `~/.dotfiles/install.sh --ssh-only` repairs the include and the socket folder.
+
+- To opt a host out, add `ControlMaster no` to its block in your own `~/.ssh/config`. Your settings come first, so they win.
+- After a network change, a shared connection can hang until `ServerAliveCountMax` drops it (about 90 seconds). Run `ssh -O exit host` to close it at once, or `ssh -O check host` to see whether one is open.
+
 ### Start menu
 
 The start menu is a launcher for new shells. It lists recently changed repositories and opens them with the coding agent you pick, which it remembers for next time. Type to fuzzy-search every repository it found. You can add your own commands too.
