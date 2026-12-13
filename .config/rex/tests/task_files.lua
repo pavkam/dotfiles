@@ -52,6 +52,7 @@ local function test_board()
             if id > 1 then row.lane, row.parent = 2, id - 1 end
             if id == 4 then
                 row.description = "Checked **both** paths.\r\n---\n✓"
+                row["priorité"] = "haute"
                 row.extra = json.decode('{"z":1,"a":[null,2]}')
             else
                 row.title = "Day " .. id
@@ -67,7 +68,7 @@ local function test_board()
     local board, project, note = path .. "/.board.json", path .. "/1/project.json", path .. "/1/2/3/comments/4.md"
     assert(system.read(path .. "/.gitignore") == "*\n")
     assert(system.read(project) == '{\n  "title": "Day 1"\n}\n')
-    assert(system.read(note) == '---\nextra: {"z": 1, "a": [null, 2]}\n---\nChecked **both** paths.\r\n---\n✓')
+    assert(system.read(note) == '---\nextra: {"z": 1, "a": [null, 2]}\npriorité: "haute"\n---\nChecked **both** paths.\r\n---\n✓')
     local state = json.decode(system.read(board))
     assert(state.fingerprints["1"][1] == sha256.sum(system.read(project)))
     local bucket = json.decode(system.read(path .. "/.history/0.json"))
@@ -100,6 +101,7 @@ local function test_board()
     local before = system.read(board)
     files.transaction(path, true, function(db)
         assert(db.items[1].lane == nil and db.items[1].superseded_by == nil)
+        assert(db.items[4]["priorité"] == "haute")
         assert(db.events[9].parent == nil and db.events[9].changes.title[1] == json.null)
         assert(db.revision == 256 and db.items[4].description:find("\r\n", 1, true))
     end)

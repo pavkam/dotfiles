@@ -2,6 +2,7 @@
 local json = require("json")
 local sha256 = require("sha256")
 local system = require("system")
+local trim = require("task_values").trim
 local files = {}
 
 files.defaults = {
@@ -93,9 +94,12 @@ local function read_comment(text)
             fields.description = text:sub(pos)
             return fields
         end
-        if not line:match("^%s*$") and line:sub(1, 1) ~= "#" then
-            local key, literal = line:match("^([a-zA-Z_][a-zA-Z_0-9]*):%s*(.-)%s*$")
+        if line:sub(1, 1) ~= "#" and trim(line) ~= "" then
+            -- The whole document is valid UTF-8. Preserve non-ASCII field names
+            -- such as "priorité" along with the standard tracker metadata.
+            local key, literal = line:match("^([a-zA-Z_][a-zA-Z_0-9\128-\255]*):(.*)$")
             if not key then fail("Expected a scalar front matter field") end
+            literal = trim(literal)
             local ok, value = pcall(json.decode, literal)
             if not ok then
                 value = literal
