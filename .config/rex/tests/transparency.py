@@ -16,6 +16,10 @@ Cases
             a refresh shows an auth error while the pane stays in ssh
 
   transparency.py --plugins files,activity --cases local,ssh --sizes 90x28
+
+--server rigrex runs the whole matrix on the rig's sandboxed Rex server (a
+second Rex host): sessions, plugin actions and captures all go there, so
+"local" is a block on that host and "ssh"/"jump" are its blocks running ssh.
 """
 import argparse, json, os, shutil, signal, subprocess, sys, time
 
@@ -30,6 +34,17 @@ REMOTE = {"ssh", "repo", "jump", "follow", "down", "auth"}
 
 def rex(*args, **kw):
     return screens.rex(*args, **kw)
+
+
+def use_server(name):
+    """Send every rex call, including screens.py's, to a rig Rex server."""
+    def routed(*args, server=None, check=True, timeout=30):
+        argv, env = ssh_rig.rex_cli(*args, name=name)
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
+        if check and out.returncode:
+            raise SystemExit("%s: %s" % (" ".join(argv[:5]), out.stderr.strip() or out.stdout.strip()))
+        return out.stdout
+    screens.rex = routed
 
 
 def call(session, block, method):
@@ -130,7 +145,8 @@ def flags(case, texts):
         found.append("header still names rigbox")
     if case == "down" and not any(w in joined.lower() for w in ("time", "unreachable", "refused", "answer")):
         found.append("no timeout/unreachable message")
-    if case == "auth" and not any(w in joined.lower() for w in ("sign in", "permission", "auth")):
+    # Match the message, not host names such as rigauthbox.
+    if case == "auth" and not any(w in joined.lower() for w in ("sign in", "permission denied", "authentication")):
         found.append("no auth message")
     return found
 
@@ -211,12 +227,18 @@ def main():
     p.add_argument("--wait", type=float, default=3.0)
     p.add_argument("--settle", type=float, default=1.5)
     p.add_argument("--out", default=os.path.join(REPO, ".tmp", "screens", "transparency"))
+    p.add_argument("--server", default=None, metavar="NAME", help="run on rig Rex server NAME (rigrex)")
     a = p.parse_args()
     chromium = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
     if not chromium:
         raise SystemExit("Install Chromium to render screenshots")
     os.makedirs(a.out, exist_ok=True)
     config = ssh_rig.acquire()
+    if a.server:
+        ssh_rig.rex_start(a.server)
+        use_server(a.server)
+        a.out = os.path.join(a.out, a.server)
+        os.makedirs(a.out, exist_ok=True)
     rows = []
     try:
         for plugin in a.plugins.split(","):
@@ -235,7 +257,8 @@ def main():
     finally:
         ssh_rig.release()
     with open(os.path.join(a.out, "summary.md"), "w") as f:
-        f.write("# Machine-transparency matrix\n\nSizes: %s. Rig: ssh -F <rig>/ssh_config rigbox.\n\n" % a.sizes)
+        where = "Rex server: %s (rig sandbox). " % a.server if a.server else ""
+        f.write("# Machine-transparency matrix\n\n%sSizes: %s. Rig: ssh -F <rig>/ssh_config rigbox.\n\n" % (where, a.sizes))
         f.write("| Capture | Result | Notes | Header at 90x28 |\n| --- | --- | --- | --- |\n")
         for name, result, note, head, secs in rows:
             f.write("| %s | %s | %s (%.0f s) | %s |\n" % (name, result, note, secs, head.replace("|", "\\|")))

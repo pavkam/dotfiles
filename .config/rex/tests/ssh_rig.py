@@ -56,6 +56,11 @@ REX_ADDRESS = "ssh://rigrex"
 CHECKOUT_REX = os.path.realpath(os.path.join(HERE, ".."))
 
 
+def read_text(name):
+    with open(name) as f:
+        return f.read()
+
+
 def path(name):
     return os.path.join(DIR, name)
 
@@ -152,7 +157,7 @@ def start():
             except subprocess.TimeoutExpired:
                 pass
         time.sleep(0.1)
-    log = open(path("sshd.log")).read() if os.path.exists(path("sshd.log")) else ""
+    log = read_text(path("sshd.log")) if os.path.exists(path("sshd.log")) else ""
     stop(quiet=True)
     raise SystemExit(f"ssh rig did not start on 127.0.0.1:{PORT}\n{log}")
 
@@ -196,17 +201,17 @@ def auth_start():
         shutil.copyfile(path("client_ed25519.pub"), keys)
         os.chmod(keys, 0o600)
     with open(path("sshd_authbox_config"), "w") as f:
-        f.write(open(path("sshd_config")).read()
+        f.write(read_text(path("sshd_config"))
                 .replace(f"Port {PORT}\n", f"Port {PORT + AUTH_OFFSET}\n")
                 .replace(path("sshd.pid"), path("sshd-authbox.pid"))
                 .replace(path("authorized_keys"), keys))
     with open(path("host_ed25519.pub")) as f:
         key = " ".join(f.read().split()[:2])
-    known = open(path("known_hosts")).read()
+    known = read_text(path("known_hosts"))
     if f"[127.0.0.1]:{PORT + AUTH_OFFSET} " not in known:
         with open(path("known_hosts"), "a") as f:
             f.write(f"[127.0.0.1]:{PORT + AUTH_OFFSET} {key}\n")
-    if "Host rigauthbox\n" not in open(CONFIG).read():
+    if "Host rigauthbox\n" not in read_text(CONFIG):
         with open(CONFIG, "a") as f:
             f.write(f"\nHost rigauthbox\n  HostName 127.0.0.1\n  Port {PORT + AUTH_OFFSET}\n"
                     f"  User {os.environ.get('USER', '')}\n  IdentityFile {path('client_ed25519')}\n"
@@ -225,9 +230,12 @@ def sandbox(name="rigrex"):
     if name not in SANDBOXES:
         raise SystemExit(f"Unknown rig Rex server {name}; choose {', '.join(SANDBOXES)}")
     base = REX_DIR if name == "rigrex" else os.path.join(DIR, name)
-    return {"name": name, "port": PORT + SANDBOXES[name], "dir": base, "home": os.path.join(base, "home"),
+    # Rex caches client ssh connections by destination, so a second rig
+    # instance (REX_SSH_RIG_PORT) names its sandboxes apart: rigrex-2400.
+    alias = name if PORT == 2299 else f"{name}-{PORT}"
+    return {"name": name, "alias": alias, "port": PORT + SANDBOXES[name], "dir": base, "home": os.path.join(base, "home"),
             "run": os.path.join(base, "run"), "config": path(f"sshd_{name}_config"), "pid": path(f"sshd-{name}.pid"),
-            "address": "ssh://" + name}
+            "address": "ssh://" + alias}
 
 
 def rex_env(name="rigrex"):
@@ -238,6 +246,9 @@ def rex_env(name="rigrex"):
         "XDG_STATE_HOME": os.path.join(box["home"], ".local", "state"),
         "XDG_DATA_HOME": os.path.join(box["home"], ".local", "share"),
         "REX_RIG": "1", "START_MENU_DONE": "1",
+        # OpenSSH reads ~/.ssh/config from the passwd home, not $HOME, so the
+        # sandbox reaches the other rig hosts through the -F wrapper.
+        "PATH": REX_BIN + ":/usr/local/bin:/usr/bin:/bin",
     }
 
 
@@ -246,16 +257,17 @@ def write_rex_files(name="rigrex"):
     # Sandbox sshds share the host key; older rigs lack their known_hosts lines.
     with open(path("host_ed25519.pub")) as f:
         key = " ".join(f.read().split()[:2])
-    known = open(path("known_hosts")).read() if os.path.exists(path("known_hosts")) else ""
+    known = read_text(path("known_hosts")) if os.path.exists(path("known_hosts")) else ""
     with open(path("known_hosts"), "a") as f:
         for other in SANDBOXES.values():
             if f"[127.0.0.1]:{PORT + other} " not in known:
                 f.write(f"[127.0.0.1]:{PORT + other} {key}\n")
-    config_text = open(CONFIG).read()
+    config_text = read_text(CONFIG)
     with open(CONFIG, "a") as f:
         for other, offset in SANDBOXES.items():
-            if f"Host {other}\n" not in config_text:
-                f.write(f"\nHost {other}\n  HostName 127.0.0.1\n  Port {PORT + offset}\n  User {os.environ.get('USER', '')}\n"
+            other_alias = sandbox(other)["alias"]
+            if f"Host {other_alias}\n" not in config_text:
+                f.write(f"\nHost {other_alias}\n  HostName 127.0.0.1\n  Port {PORT + offset}\n  User {os.environ.get('USER', '')}\n"
                         f"  IdentityFile {path('client_ed25519')}\n  IdentitiesOnly yes\n"
                         f"  UserKnownHostsFile {path('known_hosts')}\n  StrictHostKeyChecking yes\n  BatchMode yes\n"
                         f"  ConnectTimeout 5\n  ControlPath none\n")
@@ -271,7 +283,7 @@ def write_rex_files(name="rigrex"):
         f.write('-- Sandboxed rig server: the shared dotfiles config only.\nrequire("dotfiles")\n')
     # Tasks names this host in qualified block IDs (block:…@origin).
     with open(os.path.join(rex_config, "task-boards.json"), "w") as f:
-        json.dump({"origin": name, "boards": {}}, f)
+        json.dump({"origin": box["alias"], "boards": {}}, f)
     # The sandbox's own ssh reaches the other sandboxes by name.
     shutil.copyfile(CONFIG, os.path.join(box["home"], ".ssh", "config"))
     os.chmod(os.path.join(box["home"], ".ssh", "config"), 0o600)
@@ -282,7 +294,7 @@ def write_rex_files(name="rigrex"):
     os.chmod(wrapper, 0o755)
     env = " ".join(f"{k}={v}" for k, v in rex_env(name).items())
     with open(box["config"], "w") as f:
-        f.write(open(path("sshd_config")).read()
+        f.write(read_text(path("sshd_config"))
                 .replace(f"Port {PORT}\n", f"Port {box['port']}\n")
                 .replace(path("sshd.pid"), box["pid"])
                 .replace("SetEnv REX_RIG=1 START_MENU_DONE=1", "SetEnv " + env))

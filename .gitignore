@@ -22,6 +22,7 @@
 !/.config/rex/tests/ui_host.lua
 !/.config/rex/tests/transparency.py
 !/.config/rex/tests/fake_agent.py
+!/.config/rex/tests/task_messages_e2e.py
 !/.config/rex/tests/files_hosted.lua
 !/.config/rex/tests/files_hosted.py
 !/.config/rex/tests/files_find.py
@@ -34,6 +35,8 @@
 !/.config/rex/tests/files_preview.lua
 !/.config/rex/tests/files_watch.lua
 !/.config/rex/tests/files_actions.lua
+!/.config/rex/tests/activity_actions.lua
+!/.config/rex/tests/notes_actions.lua
 !/.config/rex/tests/files_archive.lua
 !/.config/rex/tests/notes.py
 !/.config/rex/tests/tasks.py
@@ -70,15 +73,18 @@
 !/.config/rex/plugins/activity/viewer.lua
 !/.config/rex/plugins/activity/ports.lua
 !/.config/rex/plugins/activity/processes.lua
+!/.config/rex/plugins/activity/agent.lua
 !/.config/rex/plugins/notes/
 !/.config/rex/plugins/notes/init.lua
 !/.config/rex/plugins/notes/store.py
+!/.config/rex/plugins/notes/agent.lua
 !/.config/rex/plugins/notes/viewer.lua
 !/.config/rex/plugins/tasks/
 !/.config/rex/plugins/tasks/*.lua
 !/.config/rex/tests/task_reminders.py
 !/.config/rex/tests/task_project.py
 !/.config/rex/tests/task_transport.py
+!/.config/rex/tests/task_master_e2e.py
 !/.config/rex/plugins/tasks/README.md
 /.terminfo/
 /.zshenv.local

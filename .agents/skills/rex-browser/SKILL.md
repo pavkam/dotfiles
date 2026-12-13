@@ -30,6 +30,15 @@ terminal-browser action --browser "$key" --tab "$tab" -- snapshot -i
 terminal-browser action --browser "$key" --tab "$tab" done
 ```
 
+For a page served on the machine a pane is on, including a dev server
+behind ssh, open it from that pane; Rex tunnels remote `localhost` ports:
+
+```sh
+rex do -b "$REX_BLOCK" browser_url url=http://localhost:3000
+```
+
+To find the port, use the activity skill's listening ports for that pane.
+
 Run `done` after the last action to clear the activity indicator. Leave user
 previews open. For a temporary test, close only the block you created with
 `rex block close "$block_id"`. The global `shutdown` command closes every browser.

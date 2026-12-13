@@ -69,12 +69,26 @@ local function find_block(id)
   end
 end
 
--- A label on this server, across sessions. Several matches are an error.
-function M.local_label(label)
-  local matches = {}
-  for _, block in ipairs(blocks()) do
-    if block.label == label then matches[#matches + 1] = block end
+local function agent_of(block)
+  local status = rex.block.call(terminal, "program_status", { block_id = block.block_id, session_id = block.session_id }) or {}
+  for _, record in ipairs(status.records or {}) do
+    local name = record.effective_app or record.app
+    if name == "claude-code" or name == "codex" then return name, record.state end
   end
+end
+
+-- A label on this server, across sessions. Panes running an agent win over
+-- leftovers with the same label; several live matches are an error.
+function M.local_label(label)
+  local matches, live = {}, {}
+  for _, block in ipairs(blocks()) do
+    if block.label == label then
+      matches[#matches + 1] = block
+      if agent_of(block) then live[#live + 1] = block end
+    end
+  end
+  if #live == 1 then return live[1] end
+  if #live > 1 then return nil, "Several agent panes are labelled " .. label end
   if #matches == 1 then return matches[1] end
   if #matches > 1 then return nil, "Several panes are labelled " .. label end
 end
@@ -100,7 +114,8 @@ function M.has_draft(screen)
   local rows = {}
   for line in (screen or ""):gmatch("[^\n]+") do rows[#rows + 1] = line end
   for i = #rows, math.max(1, #rows - 12), -1 do
-    local text = rows[i]:match("^%s*[│|]?%s*❯[%s\194\160]*(.-)%s*[│|]?%s*$")
+    -- Box edges are multi-byte, so remove them before matching the row.
+    local text = rows[i]:gsub("│", ""):match("^%s*|?%s*❯[%s\194\160]*(.-)%s*|?%s*$")
     if text then
       text = text:gsub("\194\160", " "):match("^%s*(.-)%s*$")
       for _, pattern in ipairs(placeholders) do
@@ -120,12 +135,7 @@ end
 function M.deliver_local(block_id, message, from, from_block, codex)
   local block = find_block(block_id)
   if not block then return { status = "failed", reason = "No such pane on this host", block = block_id } end
-  local status = rex.block.call(terminal, "program_status", { block_id = block_id }) or {}
-  local app, state
-  for _, record in ipairs(status.records or {}) do
-    local name = record.effective_app or record.app
-    if name == "claude-code" or name == "codex" then app, state = name, record.state end
-  end
+  local app, state = agent_of(block)
   if app == "codex" and codex then
     local ok, result = pcall(codex, block_id, format_message(message, from, from_block))
     if ok and result then return { status = "queued", block = block_id, app = app } end
@@ -134,14 +144,14 @@ function M.deliver_local(block_id, message, from, from_block, codex)
   if app ~= "claude-code" then
     return { status = "failed", block = block_id, reason = "The pane is not running an agent" }
   end
-  local screen = rex.block.call(terminal, "format", { block_id = block_id, format = "text" })
+  local screen = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "text" })
   if M.has_draft(screen and screen.content) then
     return { status = "held", block = block_id, reason = "A draft is in progress" }
   end
   local ok, err = pcall(rex.call, "block.event", { session_id = block.session_id, block_id = block_id,
     event = { type = "paste", payload = { text = format_message(message, from, from_block) } } })
   if not ok then return { status = "failed", block = block_id, reason = tostring(err) } end
-  rex.block.call(terminal, "write", { block_id = block_id, data = "\r" })
+  rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = "\r" })
   return { status = state == "working" and "queued" or "delivered", block = block_id, app = app }
 end
 

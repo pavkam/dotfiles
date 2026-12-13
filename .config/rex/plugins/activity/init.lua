@@ -28,6 +28,42 @@ function M.setup(opts)
     run = toggle,
   }
   rex.bind(opts.key or "ctrl+space>a", "open_activity")
+
+  -- Agent API: plain tables for rex do --json, on the machine the pane is on.
+  local agent = assert(loadfile((opts.viewer:gsub("viewer%.lua$", "agent.lua"))))()
+  local function place_of(ctx)
+    local source = sidebar.source(ctx, "Target a terminal pane")
+    local host = opts.ui.host
+    local where = host and host.where(rex, source.block_id)
+    local remote = where and where.kind ~= "local" and where.kind ~= "unreachable" and where or nil
+    local root
+    if not remote then
+      local info = rex.block.call("com.superlogical.terminal", "process", { block_id = source.block_id })
+      local fg = info and (info.foreground or info.child)
+      root = fg and fg.pid
+    end
+    local place = { label = remote and (host.label(remote) or remote.label) or "local", remote = remote ~= nil, root = root }
+    local function run(argv, timeout)
+      if remote then return host.exec(remote, argv, { timeout = timeout }) end
+      return rex.exec(argv, { timeout = timeout })
+    end
+    return agent.new(place, run)
+  end
+  local function call(method)
+    return function(ctx, args)
+      local result, err = place_of(ctx)[method](args or {})
+      if not result then error(err or "Activity request failed", 0) end
+      return result
+    end
+  end
+  rex.action{ name = "activity_processes", title = "Process snapshot (agents)",
+    description = "The pane's process tree, or the busiest processes on its machine, as JSON",
+    args = { scope = "string?", limit = "integer?" }, run = call("processes") }
+  rex.action{ name = "activity_ports", title = "Listening ports (agents)",
+    description = "TCP and UDP listeners on the pane's machine as JSON", args = { port = "integer?" }, run = call("ports") }
+  rex.action{ name = "activity_signal", title = "Signal a process (agents)",
+    description = "Send TERM, INT, HUP, QUIT, KILL, STOP or CONT to one of your processes; needs confirm=true",
+    args = { pid = "integer", signal = "string?", confirm = "boolean?" }, run = call("signal") }
 end
 
 return M

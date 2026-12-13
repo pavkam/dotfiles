@@ -126,7 +126,8 @@ local function parse_listeners(text)
     if line == "@@ss" or line == "@@lsof" or line == "@@ps" then mode = line:sub(3)
     elseif mode == "ps" then
       local pid, argv0 = line:match("^%s*(%d+)%s+(%S+)")
-      if pid then programs[pid] = argv0:match("([^/]+)$") end
+      -- Process titles such as "sshd: alex [priv]" keep only the program name.
+      if pid then programs[pid] = (argv0:match("([^/]+)$") or argv0):gsub(":$", "") end
     elseif mode == "ss" then
       local socket, rest = line:match("^%S+%s+%d+%s+%d+%s+(%S+)%s+%S+%s*(.*)$")
       if socket then add(socket, rest:match('"([^"]*)"'), rest:match("pid=(%d+)")) end
@@ -385,7 +386,7 @@ app.actions = function()
   end
   local local_name = (ui.host and ui.host.local_name and "this machine") or "this machine"
   local actions = {
-    { label = "Open", key = "Enter", section = "Address", enabled = need(some, "Type or choose an address"),
+    { label = "Open", key = "Enter", action = "open", section = "Address", enabled = need(some, "Type or choose an address"),
       run = function() local it = list:current() if it then open(it.fallback and it.text or it.url) end end },
     { label = item and item.pinned and "Unpin" or "Pin", key = "F2", action = "pin", section = "Address",
       enabled = need(saved, "Only saved addresses can be pinned") },

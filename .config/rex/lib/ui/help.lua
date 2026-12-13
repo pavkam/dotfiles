@@ -42,15 +42,26 @@ function ui.shortcuts(w, shortcuts, query)
   end
   -- Lay out whole sections in one column colw cells wide. Keys longer than the key
   -- column (at most 16 cells) wrap inside it, beside the first line of their description.
-  -- Break keys after spaces, "+" and "/" so "Shift+Home/End" wraps as "Shift+" / "Home/End".
+  -- Break keys only at " / ", " · " or after "+", so "Shift+Home/End" never splits inside a word.
+  -- Returns nil when one piece is wider than the column; the caller then stacks key and description.
   local function wrap_key(key, cells)
     local pieces, lines, line = {}, {}, ""
-    for piece in key:gmatch("[^ +/]*[ +/]*") do
-      if piece ~= "" then pieces[#pieces + 1] = piece end
+    local rest = key
+    while rest ~= "" do
+      local s, e = rest:find(" / ", 1, true)
+      local s2, e2 = rest:find(" · ", 1, true)
+      local s3, e3 = rest:find("+", 1, true)
+      local best_e
+      for _, pair in ipairs({ { s, e }, { s2, e2 }, { s3, e3 } }) do
+        if pair[1] and (not best_e or pair[2] < best_e) then best_e = pair[2] end
+      end
+      if not best_e or best_e >= #rest then pieces[#pieces + 1] = rest break end
+      pieces[#pieces + 1], rest = rest:sub(1, best_e), rest:sub(best_e + 1)
     end
     for _, piece in ipairs(pieces) do
-      local trimmed = (line .. piece):gsub("%s+$", "")
-      if line ~= "" and ui.width(trimmed) > cells then
+      if ui.width((piece:gsub("%s+$", ""))) > cells then return nil end
+      local joined = (line .. piece):gsub("%s+$", "")
+      if line ~= "" and ui.width(joined) > cells then
         lines[#lines + 1] = (line:gsub("%s+$", ""))
         line = piece
       else
@@ -58,11 +69,7 @@ function ui.shortcuts(w, shortcuts, query)
       end
     end
     if line ~= "" then lines[#lines + 1] = (line:gsub("%s+$", "")) end
-    local out = {}
-    for _, part in ipairs(lines) do
-      for _, chunk in ipairs(ui.width(part) > cells and ui.wrap_text(part, cells) or { part }) do out[#out + 1] = chunk end
-    end
-    return out
+    return lines
   end
   -- spaced: a blank row between sections inside the column (two-column layout).
   local function column(rows, colw, spaced)
@@ -86,12 +93,17 @@ function ui.shortcuts(w, shortcuts, query)
         append(ui.section_line(colw, last, { inset = colw >= 20 and " " or "" }))
       end
       local key = row[1] .. (row.alias and " · " .. row.alias or "")
+      local keys
+      if colw < 48 then key = key:gsub("Double%-click", "2×click") end
       if desc >= 13 then
-        local keys = { row.keys }
-        if ui.measure(row.keys) > key_width then
-          keys = {}
-          for _, part in ipairs(wrap_key(key, key_width)) do keys[#keys + 1] = { { part, row.style or "key" } } end
+        keys = { row.keys }
+        if ui.measure(row.keys) > key_width or key ~= row[1] .. (row.alias and " · " .. row.alias or "") then
+          local parts = wrap_key(key, key_width)
+          keys = parts and {} or nil
+          for _, part in ipairs(parts or {}) do keys[#keys + 1] = { { part, row.style or "key" } } end
         end
+      end
+      if keys then
         local details = ui.wrap_words(row[2], desc)
         for i = 1, math.max(#keys, #details) do
           local cell = keys[i] and ui.line(key_width, keys[i]) or string.rep(" ", key_width)

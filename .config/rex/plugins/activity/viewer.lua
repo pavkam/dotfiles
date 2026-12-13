@@ -691,12 +691,49 @@ local function collect(job)
   return result, failure
 end
 
-local function due(started) return not started or os.clock() - started >= interval end
+local function due(started, every) return not started or os.clock() - started >= (every or interval) end
 
 -- Start rounds when none is running and the interval has passed. Returns true
 -- when a finished round changed the data.
+-- The machine the work pane is on, when that is not this one, resolved at
+-- most every two seconds.
+local function remote(where)
+  return where and where.kind ~= "local" and where.kind ~= "unreachable" and where or nil
+end
+local work_block = rex.args.source_block or rex.args.work_block
+local resolved, resolved_at
+local function sample_where()
+  -- Resolve here rather than borrow Processes' answer, which only updates
+  -- while its tab is on screen.
+  if not work_block or not (ui.host and ui.host.where) then return nil end
+  if not resolved_at or os.clock() - resolved_at >= 2 then
+    resolved, resolved_at = ui.host.where(rex, work_block, resolved, { discover = false }), os.clock()
+  end
+  return remote(resolved)
+end
+
+-- A different machine starts fresh: its history, rates, events and process
+-- counters say nothing about the one before.
+local function reset_samples()
+  if sampler.job then sampler.job:kill() end
+  if sampler.net_job then sampler.net_job:kill() end
+  sampler.job, sampler.net_job, sampler.started, sampler.net_started = nil, nil, nil, nil
+  sampler.problem, sampler.unsupported = nil, nil
+  rates, previous, previous_at, net_rates, net_previous, net_previous_at = nil, nil, nil, nil, nil, nil
+  process_history, linux_previous = {}, {}
+  for _, list in pairs(hist) do for i = #list, 1, -1 do list[i] = nil end end
+  for i = #events, 1, -1 do events[i] = nil end
+end
+
 local function poll()
   local changed = false
+  local where = sample_where()
+  local where_id = where and where.id or "local"
+  if sampler.where_id and sampler.where_id ~= where_id then
+    reset_samples()
+    changed = true
+  end
+  sampler.where_id, sampler.where = where_id, where
   if sampler.net_job then
     local result = collect(sampler.net_job)
     if result ~= nil or not sampler.net_job:running() then
@@ -711,7 +748,9 @@ local function poll()
     if failure == "running" then return changed end
     sampler.job = nil
     changed = true
-    if result and (result.ok or (result.stdout or ""):find("\n@@top\n", 1, true)) then
+    if sampler.job_where ~= where_id then
+      -- A round from the machine before the switch: drop it.
+    elseif result and (result.ok or (result.stdout or ""):find("\n@@top\n", 1, true)) then
       local s, problem = snapshot(result.stdout or "")
       if s then
         ingest(s, sampler.started)
@@ -722,13 +761,24 @@ local function poll()
     else
       local detail = result and ((result.stderr or ""):gsub("%s+$", "")) or ""
       if result and detail == "" then detail = "exit " .. tostring(result.code) end
-      sampler.problem = "Sampling failed: " .. (failure and tostring(failure) or detail)
+      local _, message = where and ui.host.classify(result, failure)
+      if where then
+        -- Never keep another machine's readings up: say which and why.
+        rates = nil
+        sampler.problem = (ui.host.label(where, 40) or where.label or "Remote host") .. ": "
+          .. (message or detail) .. " · F3 retries"
+      else
+        sampler.problem = "Sampling failed: " .. (failure and tostring(failure) or detail)
+      end
     end
   end
   if sampler.paused or sampler.unsupported then return changed end
-  if not sampler.job and due(sampler.started) then
+  -- Over SSH sample every two seconds at most: one batched pass per round.
+  if not sampler.job and due(sampler.started, where and math.max(2, interval) or nil) then
     local argv = { "/bin/sh", "-c", script, "rex-activity", tostring(interval), network and "1" or "0",
       sampler.wide and "1" or "0" }
+    if where then argv = ui.host.command(where, argv) end
+    sampler.job_where = where_id
     local started, err
     if type(rex.exec) == "table" and rex.exec.start then
       started, err = rex.exec.start(argv, { timeout = 30 })
@@ -744,7 +794,8 @@ local function poll()
     end
   end
   -- Wait for the first main round, so a Linux host never runs nettop.
-  if network and rates and not rates.linux and not sampler.net_job and due(sampler.net_started) then
+  -- nettop only ever describes this Mac.
+  if network and rates and not rates.linux and not where and not sampler.net_job and due(sampler.net_started) then
     sampler.net_job = rex.exec.start(nettop_argv, { timeout = 60 })
     sampler.net_started = os.clock()
     sampler.net_job_at = sampler.net_started
@@ -807,20 +858,17 @@ tabs.options = function(strip) return tab_options[active_tab(strip)] end
 
 -- The dashboard tabs measure the machine Activity runs on. Name it, and say so
 -- when the work pane is on another machine.
+-- The dashboard tabs sample the work pane's machine. Over SSH lead with its
+-- host badge; on this machine name it from the sampler.
 local function machine_badge(available)
+  local where = sampler.where
+  if where then
+    local badge = ui.host.badge(where, available, rex.args.icons ~= false)
+    if badge and ui.measure(badge) > 0 then return badge end
+    return { { ui.host.label(where, available) or where.label or "Remote", "accent" } }
+  end
   local name = rates and rates.host and rates.host ~= "" and rates.host or "This machine"
-  local where = shared.where and shared.where()
-  local far = where and where.kind ~= "local" and where.kind ~= "unreachable"
-    and (ui.host.label(where, 40) or where.label)
-  local choices = {}
-  if far then
-    choices[#choices + 1] = { { name, "accent" }, { " · this machine, not " .. far, "muted" } }
-    choices[#choices + 1] = { { name, "accent" }, { " · not " .. far, "muted" } }
-  end
-  choices[#choices + 1] = { { name, "accent" } }
-  for _, spans in ipairs(choices) do
-    if ui.measure(spans) <= available then return spans end
-  end
+  if ui.measure({ { name } }) <= available then return { { name, "accent" } } end
 end
 for _, id in ipairs({ "overview", "cpu", "memory", "network", "cycles", "events", "wall" }) do
   tab_badges[id] = machine_badge
@@ -1521,7 +1569,7 @@ local keys = {
 }
 
 function open_process(pid)
-  local options = { metrics_pid = pid, interval = interval, network = network }
+  local options = { metrics_pid = pid, interval = interval, network = network, source_block = work_block }
   local h = process_history[tostring(pid)]
   if h then
     local traffic = {}

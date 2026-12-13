@@ -160,6 +160,24 @@ function notes.setup(opts)
 
   rex.bind(opts.capture_key, "save_note")
   rex.bind(opts.key, "open_notes")
+
+  -- Agent API: the same Notes file, as plain tables for rex do --json.
+  local here = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/") or "."
+  local agent
+  local function call(method)
+    return function(_, args)
+      agent = agent or assert(loadfile(here .. "/agent.lua"))().new(path, opts.store, rex.exec, rex.json.decode)
+      local result, err = agent[method](args or {})
+      if not result then error(err or "Notes request failed", 0) end
+      return result
+    end
+  end
+  rex.action{ name = "notes_add", title = "Add a note (agents)", description = "Save a note; the title becomes its first line",
+    args = { text = "string", title = "string?" }, run = call("add") }
+  rex.action{ name = "notes_list", title = "List notes (agents)", description = "Newest notes first, optionally filtered by words",
+    args = { query = "string?", limit = "integer?" }, run = call("list") }
+  rex.action{ name = "notes_read", title = "Read a note (agents)", description = "One note's full text by ID",
+    args = { id = "string" }, run = call("read") }
 end
 
 return notes

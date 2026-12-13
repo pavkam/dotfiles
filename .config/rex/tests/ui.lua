@@ -71,8 +71,17 @@ do
   assert(first:match("^%s+") and #first:match("^%s*") > 1, "the columns are centred")
   for _, line in ipairs(wide) do eq(ui.width(plain(line)), 180) end
   local narrow = plain(table.concat(ui.shortcuts(46, shortcuts, ""), "\n"))
-  assert(narrow:find("Click a%s+Sort by that column") and narrow:find("\n%s*heading%s*\n"),
-    "a long key wraps in its column beside the description\n" .. narrow)
+  -- Keys never split inside a word: one too wide for the column stacks above its description.
+  assert(narrow:find("\n%s*Click a heading%s*\n%s+Sort by that column"), "a wide key stacks\n" .. narrow)
+  local keys = { { section = "Keys" }, { "Shift+Home/End", "Select to the start or end" }, { "Double-click", "Open details" },
+    { "Drag / Shift+arrows", "Extend the selection" } }
+  local small = plain(table.concat(ui.shortcuts(46, keys, ""), "\n"))
+  assert(small:find("Shift%+%s+Select to the start") and small:find("\n%s*Home/End"), "keys break after +\n" .. small)
+  assert(small:find("2×click", 1, true) and not small:find("Double-cli\n", 1, true), "narrow help abbreviates Double-click\n" .. small)
+  assert(small:find("Drag /%s+Extend") and small:find("\n%s*Shift%+"), "keys break at  / \n" .. small)
+  for word in ("Double-cli Shift+arro arrows/"):gmatch("%S+") do
+    assert(not small:find(word .. "\n", 1, true), "no key splits inside a word: " .. word)
+  end
   local one = ui.shortcuts(90, shortcuts, "")
   assert(not plain(one[1]):find("Pane", 1, true), "single column below 120")
 end
