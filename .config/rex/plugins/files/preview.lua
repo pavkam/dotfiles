@@ -76,7 +76,8 @@ function M.new(ui, fs, opts)
     local dirs = 0
     for _, name in ipairs(names) do if name:sub(-1) == "/" then dirs = dirs + 1 end end
     local count = #names >= listing_limit and listing_limit .. "+ items" or #names .. (#names == 1 and " item" or " items")
-    rows[#rows + 1] = { { count, "muted" }, { dirs > 0 and ("  ·  " .. dirs .. " folders") or "", "faint" } }
+    rows[#rows + 1] = { { count, "muted" },
+      { dirs > 0 and ("  ·  " .. dirs .. (dirs == 1 and " folder" or " folders")) or "", "faint" } }
     rows[#rows + 1] = ""
     for _, name in ipairs(names) do
       local dir = name:sub(-1) == "/"

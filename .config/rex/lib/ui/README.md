@@ -220,7 +220,7 @@ local shortcuts = {
 }
 ```
 
-Pass this table as `shortcuts` to `ui.app`. In help, type to filter by key, alias, section or description. **Ctrl+U** or **Esc** clears the query. **Tab / Shift+Tab** move between sections when the list scrolls. **F1** returns to the underlying view with its filter intact. Section headings use the shared section style and the `help_section` role. Keys use the `key` role.
+Pass this table as `shortcuts` to `ui.app`. In help, type to filter by key, alias, section or description. **Ctrl+U** or **Esc** clears the query. **Tab / Shift+Tab** move between sections when the list scrolls. **F1** returns to the underlying view with its filter intact. Section headings use the shared section style and the `help_section` role. Keys use the `key` role. From 120 columns the guide flows whole sections into two balanced columns, centred; one section stays a single centred column. The key column is at most 16 cells (10 below 48 columns); a longer key wraps inside it beside its description.
 
 ### Type to filter
 
@@ -552,6 +552,8 @@ Use shared roles for plugin UI. Rex resolves their ANSI colors against the activ
 | Selection | `selected`, `selected_muted`, `selection`, `selection_inactive`, `tab_text`, `tab_background`, `text_selection`, `cursor` |
 | Data | `chart_1`–`chart_4` (sequential load, low to high), `series_1`–`series_6` (categorical) |
 
+The selected row is an accent tint (`selection`, about 15% cyan over a dark background on 256-colour and truecolor terminals, grey on 16). A view without focus draws its selected row in the dimmer `selection_inactive`, so the focused view reads at a glance. Muted and faint text on either band is promoted to `selected_muted`. On a light terminal theme, override both roles with `ui.set_theme`.
+
 Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Footer and help keys all use `key`. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
 
 Section headings share one style: `ui.section`, `ui.grouped_list` group titles, `ui.detail_document` section titles and Help all draw a bold title with a rule to the right edge. Call `ui.section_line(width, title, {inset=, icon=, detail=})` to draw one in a custom widget. Keep Powerline segments for location breadcrumbs.
@@ -571,6 +573,12 @@ Use `ui.set_theme(overrides)` for shared role overrides. Call `ui.set_theme()` t
 A custom widget supplies `widget:draw(width, height, focused)` returning at most that many lines, each exactly the requested cell width. Add `focusable = true` and `widget:handle(action, value, column)` for input. Mouse coordinates are relative to the widget. Return true when something changed. Use `app:frame(width, height)` followed by `app:handle(...)` to test without a terminal.
 
 To show the terminal cursor, return `lines, row, column` from the focused widget's `:draw`. Coordinates are 1-based cells within the widget. For mouse selection, set `draggable = true` and return true from the initial `click` handler. The app sends `drag` events to that widget until release, even outside its bounds.
+
+## Parsing command output
+
+Rex runs plugins on a Lua host where two common idioms are slow on large inputs. Use `ui.lines(text, separator, keep_empty)` to split command output: it splits at plain separators (newline by default, `"\0"` for NUL-separated fields) instead of `gmatch`, which copies the whole subject at each step. Apply patterns to the single lines it returns. Empty pieces are skipped unless `keep_empty` is set.
+
+Key tables by strings when the keys are large integers such as process IDs (`by_pid[tostring(pid)]`, `id_of = function(p) return tostring(p.pid) end`). The host grows a table's array part up to its largest integer key, so a few hundred PIDs in the millions cost seconds of CPU and hundreds of megabytes. Small sequential integers are fine.
 
 ## Packaging and checks
 

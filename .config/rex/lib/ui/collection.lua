@@ -139,6 +139,10 @@ local function table_row(self, w, item, selected, focus, y)
 end
 
 local view = { focusable = true }
+-- Rex's Lua host sizes a table's array part to its largest integer key, so a
+-- PID-keyed table can take gigabytes. Key per-row state by string instead.
+local function key(id) return type(id) == "number" and tostring(id) or id end
+ui.row_key = key
 local function identity(self, item)
   if self.id_of then return assert(self.id_of(item), "Missing row ID") end
   if type(item) == "table" and item.id ~= nil then return item.id end
@@ -148,7 +152,7 @@ end
 function view:selected_items()
   local result = {}
   for _, item in ipairs(self.items) do
-    if self.marked[identity(self, item)] then result[#result + 1] = item end
+    if self.marked[key(identity(self, item))] then result[#result + 1] = item end
   end
   return result
 end
@@ -156,14 +160,17 @@ end
 function view:toggle()
   local row = self.rows[self.index]
   if not row or not self.multiple then return false end
-  if self.marked[row.id] then
-    self.marked[row.id] = nil
+  local k = key(row.id)
+  if self.marked[k] then
+    self.marked[k] = nil
   else
-    self.marked[row.id] = true
+    self.marked[k] = true
   end
-  if self.on_toggle then self:on_toggle(row.item, self.marked[row.id] == true) end
+  if self.on_toggle then self:on_toggle(row.item, self.marked[k] == true) end
   return true
 end
+
+function view:is_marked(id) return self.marked[key(id)] == true end
 
 function view:current()
   local row = self.rows[self.index]
@@ -247,13 +254,14 @@ local function note_changes(self, items)
   -- The first rows a view receives are its baseline, even after an empty start.
   if seen and next(seen) == nil then seen = nil end
   local now = os.clock()
-  self.changed_at = self.changed_at or {}
+  self.changed_at, self.changed_ids = self.changed_at or {}, self.changed_ids or {}
   self.signatures = seen or {}
   for _, item in ipairs(items) do
     local id = identity(self, item)
+    local k = key(id)
     local signature = signature_of(self, item)
-    if seen and not quiet and seen[id] ~= signature then self.changed_at[id] = now end
-    self.signatures[id] = signature
+    if seen and not quiet and seen[k] ~= signature then self.changed_at[k], self.changed_ids[k] = now, id end
+    self.signatures[k] = signature
   end
 end
 
@@ -270,8 +278,8 @@ end
 function view:changed_rows(now)
   now = now or os.clock()
   local ids = {}
-  for id, at in pairs(self.changed_at or {}) do
-    if now - at < ui.motion.glow then ids[#ids + 1] = id end
+  for k, at in pairs(self.changed_at or {}) do
+    if now - at < ui.motion.glow then ids[#ids + 1] = self.changed_ids[k] end
   end
   return ids
 end
@@ -280,13 +288,21 @@ local function tint(line, code)
   return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
 end
 
-function view:overlay(lines, now)
+function view:overlay(lines, now, box)
+  if self.skeleton_rows then
+    if not ui.motion_enabled() then return false end
+    local band = ui.shimmer_band(box.w, now)
+    for i = 1, self.skeleton_rows do
+      lines[self.offset + i] = ui.skeleton_line(box.w, i, self.columns and self.widths, band)
+    end
+    return true
+  end
   local changed = self.changed_at
   if not changed or next(changed) == nil then return false end
   local map, glow, active = self.line_rows or self.preview_hits, ui.motion.glow, false
   for line, i in pairs(map or {}) do
     local row = self.rows[i]
-    local at = row and changed[row.id]
+    local at = row and changed[key(row.id)]
     if at and now - at < glow and lines[line] then
       active = true
       local codes = glow_codes()
@@ -295,8 +311,8 @@ function view:overlay(lines, now)
       if i ~= self.index and code and code ~= "" then lines[line] = tint(lines[line], code) end
     end
   end
-  for id, at in pairs(changed) do
-    if now - at >= glow then changed[id] = nil end
+  for k, at in pairs(changed) do
+    if now - at >= glow then changed[k], self.changed_ids[k] = nil, nil end
   end
   return active
 end
@@ -313,7 +329,7 @@ function view:set_items(items)
   self.items, self.rows = items, {}
   for i, item in ipairs(items) do
     local id = identity(self, item)
-    if self.marked[id] then retained[id] = true end
+    if self.marked[key(id)] then retained[key(id)] = true end
     local match = true
     if self.query ~= "" then
       local text
@@ -504,7 +520,7 @@ local function list_line(self, i, w, focus)
   local label = row.item == self.more_item and { label = "↓  Load more", style = "accent" }
     or self.format and self.format(row.item, i) or row.item
   local marked
-  if self.multiple then marked = self.marked[row.id] == true end
+  if self.multiple then marked = self.marked[key(row.id)] == true end
   return ui.list_row(w, label, i == self.index, focus, marked, self.compact_marks)
 end
 
@@ -521,7 +537,15 @@ function view:draw(w, h, focus)
   local preview = self.preview and not self.columns and layout_previews(self, w, h)
   self.preview_hits = preview and {} or nil
   if not preview then self.top = ui.viewport(self.top, self.index, #self.rows, self.visible, self.follow) end
-  if #self.rows == 0 and self.visible > 0 then
+  local loading = #self.rows == 0 and (self.loading or self.page_loading) and self.visible > 0
+  self.skeleton_rows = loading and self.visible or nil
+  -- The shimmer runs as an overlay, so opted-out views join the layer while loading.
+  if loading and rawget(self, "overlay") == false then self.overlay, self.overlay_borrowed = nil, true
+  elseif not loading and self.overlay_borrowed then self.overlay, self.overlay_borrowed = false, nil end
+  if loading then
+    local band = ui.shimmer_band(w, os.clock())
+    for i = 1, self.visible do lines[#lines + 1] = ui.skeleton_line(w, i, self.columns and self.widths, band) end
+  elseif #self.rows == 0 and self.visible > 0 then
     self:draw_empty(lines, w, self.visible)
   end
   self.line_rows = {}

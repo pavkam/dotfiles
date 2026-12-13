@@ -198,7 +198,8 @@ end
 function parse.ps(lines, s)
   for _, line in ipairs(lines) do
     local pid, command = line:match("^%s*(%d+)%s+(.+)$")
-    if pid then s.names[tonumber(pid)] = command:match("([^/]+)$") or command end
+    -- PID maps use string keys; integer keys in the millions are slow on some Lua hosts.
+    if pid then s.names[pid] = command:match("([^/]+)$") or command end
   end
 end
 
@@ -209,7 +210,7 @@ local function parse_nettop(text)
     local who, read, written = line:match("^(.+),(%d+),(%d+),$")
     local pid = who and tonumber(who:match("%.(%d+)$"))
     if pid then
-      net[pid] = { ["in"] = tonumber(read), out = tonumber(written) }
+      net[tostring(pid)] = { ["in"] = tonumber(read), out = tonumber(written) }
       found = true
     end
   end
@@ -282,7 +283,7 @@ local function snapshot(text)
     if found[name] then read(found[name], s) end
   end
   if not s.top then return nil, "top returned no process sample" end
-  for _, p in ipairs(s.processes) do p.name = s.names[p.pid] or p.top_name end
+  for _, p in ipairs(s.processes) do p.name = s.names[tostring(p.pid)] or p.top_name end
   return s
 end
 
@@ -303,7 +304,7 @@ if metrics_pid and rex.args.history then
   for i, value in ipairs(history.network) do
     if value == false then history.network[i] = 0 / 0 end
   end
-  process_history[metrics_pid] = history
+  process_history[tostring(metrics_pid)] = history
 end
 -- Per-process network bytes a second, from the two latest nettop readings.
 local net_rates, net_previous, net_previous_at = nil, nil, nil
@@ -366,14 +367,18 @@ local function ingest(s, at)
     table.sort(r.interfaces, function(a, b) return a["in"] + a.out > b["in"] + b.out end)
   end
   local sockets = {}
-  for _, c in ipairs(s.connections) do sockets[c.pid] = (sockets[c.pid] or 0) + 1 end
+  for _, c in ipairs(s.connections) do
+    local key = tostring(c.pid)
+    sockets[key] = (sockets[key] or 0) + 1
+  end
   local old_names = previous and previous.names or {}
   for _, p in ipairs(s.processes) do
     -- top's counters cover its own sampling delay.
     p.cycles, p.instructions = p.cycles / interval, p.instructions / interval
     p.ipc = p.cycles > 0 and p.instructions / p.cycles or 0
-    p.sockets = sockets[p.pid] or 0
-    local net = net_rates and net_rates[p.pid]
+    local key = tostring(p.pid)
+    p.sockets = sockets[key] or 0
+    local net = net_rates and net_rates[key]
     p.has_net = net ~= nil
     p.net_in, p.net_out = net and net["in"] or 0, net and net.out or 0
     p.net = p.net_in + p.net_out
@@ -412,14 +417,15 @@ local function ingest(s, at)
   end
   local alive = {}
   for _, p in ipairs(s.processes) do
-    local h = process_history[p.pid]
-    if not h or (old_names[p.pid] and old_names[p.pid] ~= s.names[p.pid]) then
+    local key = tostring(p.pid)
+    local h = process_history[key]
+    if not h or (old_names[key] and old_names[key] ~= s.names[key]) then
       h = { cpu = {}, memory = {}, network = {} }
     end
     push(h.cpu, p.cpu)
     push(h.memory, p.footprint)
     push(h.network, p.has_net and p.net or 0 / 0)
-    alive[p.pid] = h
+    alive[key] = h
   end
   process_history = alive
   previous, previous_at, rates = s, at, r
@@ -687,7 +693,7 @@ local sort_names = { cpu = "CPU", footprint = "memory", cycles = "cycles", ipc =
 local function none(selected) return { { "–", selected and "selected_muted" or "muted" } } end
 local procs = ui.table{
   items = {}, wheel_select = true,
-  id_of = function(p) return p.pid end,
+  id_of = function(p) return tostring(p.pid) end,
   search_text = function(p) return p.name .. " " .. p.pid end,
   empty = { text = "Waiting for the first sample", short = "Measuring" }, center_empty = true,
   columns = {
@@ -1133,7 +1139,7 @@ local keys = {
 
 function open_process(pid)
   local options = { metrics_pid = pid, interval = interval, network = network }
-  local h = process_history[pid]
+  local h = process_history[tostring(pid)]
   if h then
     local traffic = {}
     for i, value in ipairs(h.network) do traffic[i] = value == value and value or false end
@@ -1157,7 +1163,7 @@ end
 local function process_metrics(pid)
   local function history(key)
     return function()
-      local h = process_history[pid]
+      local h = process_history[tostring(pid)]
       return { { values = h and h[key] or {}, style = key == "cpu" and "red" or key == "memory" and "green" or "magenta", fill = true } }
     end
   end

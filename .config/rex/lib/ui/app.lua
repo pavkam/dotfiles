@@ -174,6 +174,8 @@ local function draw_body(self, frame, w, h, top, header_width)
     elseif source and node == source.provider.input then
       lines = { ui.line(available or box.w, { { source.provider.title, "title" } }) }
     else
+      -- A collection with no rows shows a skeleton while its page's first read runs.
+      if node.rows then node.page_loading = self.loading and true or nil end
       lines, row, col = node:draw(box.w, box.h, focused, available)
     end
     if focused and row and col then
@@ -235,6 +237,7 @@ function app:pulse()
   if self.repaint then self:repaint() end
 end
 
+local divider_spinner = ui.spinner("braille")
 local function sweep(self, frame, now)
   local busy = self.refreshing or self.loading or (self.source and self.source.pending_read) or ui.resolve(self.busy, self)
   if not self.pulse_start then
@@ -245,8 +248,11 @@ local function sweep(self, frame, now)
   if phase >= 1 and not busy then self.pulse_start = nil end
   local row = self.divider_row
   if not row or self.help_top then return false, false end
-  local line = self.notice_line or ui.divider(self.width, self.pulse_start and phase % 1)
-  local active = self.pulse_start ~= nil
+  -- Reduced motion keeps a still spinner as the only sign of a read.
+  local sweeping = self.pulse_start and ui.motion_enabled()
+  local line = self.notice_line
+    or ui.divider(self.width, sweeping and phase % 1 or nil, busy and divider_spinner:frame(now) or nil)
+  local active = self.pulse_start ~= nil and ui.motion_enabled()
   if frame[row] == line then return false, active end
   frame[row] = line
   return true, active
@@ -369,9 +375,78 @@ function reader:poll_read()
   return read.done(read.job:wait()) or visible
 end
 
--- A blank content area for a page's first read. The divider owns the animation.
-function ui.loader()
-  return ui.label{ text = "" }
+-- Skeleton rows for a first read: muted bars shaped like the content, with a
+-- highlight band sweeping left to right every 1.2 s. band is the band's
+-- centre column, or nil for a still skeleton.
+local shimmer = { "text", "muted", "border" }
+function ui.skeleton_line(w, row, columns, band)
+  local widths = {}
+  if columns and #columns > 0 then
+    for i, size in ipairs(columns) do widths[i] = math.max(2, math.floor(size * (0.45 + ((row * 7 + i * 3) % 5) / 10))) end
+  else
+    widths = { 6 + (row * 7) % 13, 4 + (row * 5) % 9, 10 + (row * 11) % 17 }
+  end
+  local parts, x, used = { "  " }, 3, 2
+  local function bar(n)
+    local run, role = {}, nil
+    for c = x, x + n - 1 do
+      local d = band and math.abs(c - band) or math.huge
+      local cell = d <= 1 and shimmer[1] or d <= 3 and shimmer[2] or d <= 5 and shimmer[3] or "faint"
+      if cell ~= role and #run > 0 then
+        parts[#parts + 1] = ui.paint(ui.theme[role], table.concat(run))
+        run = {}
+      end
+      role = cell
+      run[#run + 1] = "▂"
+    end
+    if #run > 0 then parts[#parts + 1] = ui.paint(ui.theme[role], table.concat(run)) end
+  end
+  for i, size in ipairs(widths) do
+    local n = math.min(size, w - used)
+    if n <= 0 then break end
+    bar(n)
+    x, used = x + n, used + n
+    local gap = math.min(columns and columns[i] and math.max(1, columns[i] - n) or 2, w - used)
+    if gap > 0 then
+      parts[#parts + 1] = string.rep(" ", gap)
+      x, used = x + gap, used + gap
+    end
+  end
+  parts[#parts + 1] = string.rep(" ", math.max(0, w - used))
+  return table.concat(parts)
+end
+
+function ui.shimmer_band(w, now)
+  if not ui.motion_enabled() then return nil end
+  local phase = (now % 1.2) / 1.2
+  return math.floor(ui.ease.in_out_cubic(phase) * (w + 12)) - 6
+end
+
+local function skeleton(w, h, columns, band)
+  local lines = {}
+  for i = 1, h do lines[i] = ui.skeleton_line(w, i, columns, band) end
+  return lines
+end
+ui.skeleton = skeleton
+
+-- A content area for a page's first read. opts.rows limits the placeholder
+-- rows and opts.columns shapes them like the view's columns.
+function ui.loader(opts)
+  opts = opts or {}
+  return ui.widget(opts, {
+    draw = function(self, w, h)
+      local rows = math.min(h, self.rows or h)
+      local lines = skeleton(w, rows, self.columns, ui.shimmer_band(w, os.clock()))
+      for i = rows + 1, h do lines[i] = string.rep(" ", w) end
+      return lines
+    end,
+    overlay = function(self, lines, now, box)
+      if not ui.motion_enabled() then return false end
+      local band = ui.shimmer_band(box.w, now)
+      for i = 1, math.min(box.h, self.rows or box.h) do lines[i] = ui.skeleton_line(box.w, i, self.columns, band) end
+      return true
+    end,
+  })
 end
 
 function app:end_source()

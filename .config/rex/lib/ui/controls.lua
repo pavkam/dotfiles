@@ -63,7 +63,8 @@ function ui.section(opts)
     w, h = header_width or w, h or self.height
     local lines = {}
     for row = 1, h - 1 do lines[row] = string.rep(" ", w) end
-    lines[h] = ui.section_line(w, self.title, { detail = ui.resolve(self.detail, self) })
+    lines[h] = ui.section_line(w, ui.resolve(self.title, self),
+      { detail = ui.resolve(self.detail, self), icon = self.icon, icon_style = self.icon_style })
     return lines
   end
   return ui.widget(opts, { height = 1, draw = draw })

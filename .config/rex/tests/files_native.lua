@@ -48,7 +48,7 @@ local function new_files(source)
   local result = assert(rex.json.decode(run(args)))
   assert(#result.block_ids == 1, "Each invocation opens exactly one Files block")
   local pane = { id = result.block_ids[1], session = source.session }
-  visible(pane, pane.id:sub(-8))
+  visible(pane, "F1")
   return pane
 end
 local function navigate(pane, dir)
@@ -131,7 +131,7 @@ local function cases()
   choose(origin, duplicate, "f5", "Copy to Files pane")
   visible(origin, "same directory")
   key(origin, "f10")
-  visible(origin, "Commander actions")
+  visible(origin, "Actions")
   assert(screen(origin):find("Copy", 1, true))
   key(origin, "escape")
 

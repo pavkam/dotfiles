@@ -345,7 +345,14 @@ local function tree_row(item, width, flat)
   return lines
 end
 
+-- A row glows after a live update when anything its row shows has changed.
+local function record_signature(item)
+  return table.concat({ item.kind or "", item.effective_status or "", tostring(item.priority or ""), item.title or "",
+    tostring(item.satisfied or ""), tostring(item.completed or ""), tostring(item.total or ""),
+    item.owner_agent or "", item.owner_block or "", tostring(item.watching or "") }, "\31")
+end
 local records = ui.records{
+  highlight_changes = record_signature,
   wheel_select = true, whole_records = true, center_empty = true,
   search_text = function(item)
     local _, _, title, detail = row_parts(item)
@@ -523,6 +530,7 @@ local function event_table(empty, watched)
   end
   for _, column in ipairs(columns) do column.sortable = not watched end
   return ui.table{
+    highlight_changes = true,
     wheel_select = true, center_empty = true, empty = empty, columns = columns,
     search_text = function(event)
       return table.concat({ event_item(event), watched and work_label(inbox_subject(event)) or "", describe(event), event.at, actor(event),
@@ -1609,7 +1617,10 @@ local function load_page(options)
           item.last_lane = last_lane[item.lane]
         end
       end
-      list:set_items(items)
+      -- Only a live update marks changed rows; opening a tab, paging, folding
+      -- and filters rebuild the list quietly.
+      if (quiet and not extend and not fold) or not list.quietly then list:set_items(items)
+      else list:quietly(list.set_items, items) end
       if state.tab == "details" and data.item then describe(data.item) end
       if options.after then options.after() end
       local advance = state.advance
@@ -1764,9 +1775,15 @@ app = ui.app{
   focus = list, keys = keys, shortcuts = shortcuts, option_strip = tabs,
   search = function(self) if state.tab ~= "details" and self.focus ~= preview and not waiting_for_page() and not state.unavailable then return list end end,
   on_refresh = function() load_page{ keep_content = true } end,
-  on_tick = function(_, now)
+  -- Probe for a new revision every second while in use, every 10 s when idle
+  -- and every 30 s in a background tab. The long-poll read stays primary: the
+  -- scheduler never overlaps it.
+  auto_refresh = { every = 1, idle_every = 10, hidden_every = 30,
+    run = function() load_page{ quiet = true } return false end },
+  on_tick = function(self, now)
     local expired = expire_notice(now)
-    local fetched = (now - last_poll >= 1 and load_page{ quiet = true }) or expired
+    -- Without the run loop's scheduler (embedded or tests), probe from the tick.
+    local fetched = (not self.refresh_state and now - last_poll >= 1 and load_page{ quiet = true }) or expired
     fetched = poll_lane_totals() or fetched
     if now < next_time_change then return fetched end
     local reader = state.tab == "details" and details or list == timeline and preview

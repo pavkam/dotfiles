@@ -1,5 +1,6 @@
 -- Exercise the actual toolkit frame, bindings, click targets and dialogs with
 -- deterministic I/O. Run with lua .config/rex/tests/files_commander.lua.
+local function notice_text(app) return app.notice and app.notice.text or app.edit_notice end
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 local ui = dofile(root .. "/lib/ui.lua")
 local commander = dofile(root .. "/plugins/files/commander.lua")
@@ -289,7 +290,9 @@ do
   local t = fixture()
   local app, peer = t.apps[work_id], t.apps[server_id]
   for _, id in ipairs(t.order) do
-    assert(frame(t.apps[id]):match("^[^\n]*" .. id:sub(-8)), "Identify each Files pane in its header")
+    -- Rex labels each pane with its short ID; the strip leaves it out and F1 repeats it.
+    assert(not frame(t.apps[id]):match("^[^\n]*" .. id:sub(-8)), "Keep the block ID out of the path strip")
+    assert(t.apps[id].shortcuts.title:find(id:sub(-8), 1, true), "Name the pane in its F1 guide")
   end
   eq(table.concat(t.reads, " "), "/src /out /src ssh://user@box/src ssh://user@box/src", "Five independent startups")
   eq(format(t.targets[work_id].loc), "/src")
@@ -367,7 +370,7 @@ do
   eq(app.focus:current().name, "b")
   eq(#app.focus:selected_items(), 0, "Same path on another host clears marks")
   press(app, "F9")
-  assert(app.edit_notice:find("folder"))
+  assert(notice_text(app):find("folder"))
   press(app, "\3")
   eq(t.clipboard, "ssh://user@box/src/b")
   press(app, "F3")
@@ -378,7 +381,7 @@ do
   enter(app)
   eq(app.focus:counter(), "1/3", "History returns to local location")
   path(app, "/missing")
-  assert(page(app).edit_notice:find("unavailable"))
+  assert(notice_text(page(app)):find("unavailable"))
   eq(format(t.targets[work_id].loc), "/src", "Failed navigation keeps the published location")
   app:handle("quit")
   eq(app.focus:current().name, "sub", "Unreachable path keeps listing")
@@ -486,7 +489,7 @@ for _, change in ipairs({ "navigate", "close" }) do
     if stage == "picker" then choose(app, mirror_id) else accept(app) end
     eq(#t.writes, 0, "Do not write after destination " .. change .. " during " .. stage)
     eq(page(app), app)
-    assert(app.edit_notice and app.edit_notice:lower():find("pane"), "Explain the stale destination")
+    assert(notice_text(app) and notice_text(app):lower():find("pane"), "Explain the stale destination")
     eq(app.focus:selected_items()[1].name, "a")
     eq(#t.inbox[server_id], 0, "Same-label, same-directory pane did not receive this transfer")
   end
@@ -576,7 +579,7 @@ do
   frame(app)
   app:handle("insert", "../other")
   enter(app)
-  assert(page(app).edit_notice:find("one file"))
+  assert(notice_text(page(app)):find("one file"))
   page(app).focus:handle("select_all")
   app:handle("insert", "quoted name'")
   enter(app)
@@ -619,11 +622,11 @@ do
   eq(#app.focus:selected_items(), 2, "Kind and size differences")
   eq(app.focus:selected_items()[1].name, "sub")
   eq(app.focus:selected_items()[2].name, "b")
-  assert(app.edit_notice:find("Differences marked · 2", 1, true))
+  assert(notice_text(app):find("Differences marked · 2", 1, true))
   eq(#t.apps[server_id].focus:selected_items(), 0, "Peer marks change on its own tick")
   assert(deliver(t, server_id, "compare", "/src", "ssh://user@box/src"), "Redraw the receiver's compare marks")
   eq(#t.apps[server_id].focus:selected_items(), 3, "Receiver includes the remote-only file")
-  assert(t.apps[server_id].edit_notice:find("Differences marked · 3", 1, true))
+  assert(notice_text(t.apps[server_id]):find("Differences marked · 3", 1, true))
   t.apps[server_id]:handle("text", "only-remote")
   remote[3].mtime = 42
   press(app, "F11")
@@ -640,7 +643,7 @@ do
   t.dirs["ssh://user@box/src"] = nil
   press(app, "F11")
   choose(app, server_id)
-  assert(app.edit_notice:find("unavailable"))
+  assert(notice_text(app):find("unavailable"))
   eq(#app.focus:selected_items(), 2, "Failed peer read preserves sender marks")
   eq(#t.apps[server_id].focus:selected_items(), 1)
   eq(#t.inbox[server_id], 0, "A failed comparison does not notify the peer")
@@ -802,7 +805,7 @@ do
   press(app, " ")
   app:handle("accelerator", "x")
   choose(app, server_id)
-  assert(app.edit_notice:find("single archive"))
+  assert(notice_text(app):find("single archive"))
   app:handle("accelerator", "a")
   choose(app, server_id)
   eq(page(app).focus.value, "ssh://user@box/src/src.tar.gz")
@@ -1100,7 +1103,7 @@ do
   eq(page(app).focus.value, "", "Start directly in the destination field when there are no peers")
   app:handle("insert", "/missing")
   enter(app)
-  assert(page(app).edit_notice:find("unavailable"))
+  assert(notice_text(page(app)):find("unavailable"))
   eq(#t.new_panes, 0, "Validate the directory before opening a native pane")
   page(app).focus:handle("select_all")
   app:handle("insert", "/out")
@@ -1162,7 +1165,7 @@ for _, key in ipairs({ "F5", "F6", "replace" }) do
   if key == "replace" then app:handle("accelerator", "r") else press(app, key) end
   choose(app, other_work_id)
   eq(page(app), app, "Reject identical paths before showing a confirmation")
-  assert(app.edit_notice:find("same", 1, true))
+  assert(notice_text(app):find("same", 1, true))
   eq(#t.writes, 0)
 end
 
@@ -1215,11 +1218,11 @@ for _, icons in ipairs({ true, false }) do
     eq(prefix:find("%S") ~= nil, icons, "Rendered icon for " .. item.label)
   end
   app:handle("insert", "rOot")
-  eq(menu:current().label, "Root here")
+  eq(menu:current().label, "Open as root")
   app:handle("select_all")
   app:handle("insert", "F9")
   eq(#menu.rows, 1, "F10 can find an action by shortcut")
-  eq(menu:current().label, "Root here")
+  eq(menu:current().label, "Open as root")
   assert(frame(app, 37, 12):find("F9", 1, true))
   enter(app)
   eq(t.targets[work_id].loc.path, "/src/sub")
@@ -1279,18 +1282,18 @@ do
     assert(narrow:find(label, 1, true), "Missing compact command " .. label .. "\n" .. narrow)
   end
   click_action(app, "actions", 41, 12)
-  assert(frame(app, 41, 12):find("Commander actions", 1, true))
+  assert(frame(app, 41, 12):find("Actions", 1, true))
   app:handle("quit")
   click_action(app, "actions", 37, 12)
-  assert(frame(app, 37, 12):find("Commander actions", 1, true))
+  assert(frame(app, 37, 12):find("Actions", 1, true))
   app:handle("quit")
   press(app, "F9")
-  assert(app.edit_notice:find("folder"), "Compact footer keeps Root here binding")
+  assert(notice_text(app):find("folder"), "Compact footer keeps Root here binding")
   select_item(app, "sub")
   press(app, "F9")
   eq(t.targets[work_id].loc.path, "/src/sub")
   local wide = frame(app, 140, 24)
-  for _, label in ipairs({ "F4 Edit", "F7 Mkdir", "F8 Delete", "F9 Root here", "F11 Compare" }) do
+  for _, label in ipairs({ "F4 Edit", "F7 New folder", "F8 Delete", "F9 Root", "F11 Compare" }) do
     assert(wide:find(label, 1, true), "Missing expanded command " .. label)
   end
 end

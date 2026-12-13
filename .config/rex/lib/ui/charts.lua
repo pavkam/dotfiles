@@ -239,10 +239,11 @@ function ui.card(opts)
     value = ui.resolve(value, self)
     if value == nil then return {} end
     if type(value) == "table" then return value end
-    return { { value, "title" } }
+    -- Card titles use the shared section heading style.
+    return { { value, "help_section" } }
   end
   function methods:draw(w, h, focus)
-    local border = focus and "focus" or self.border or "divider"
+    local border = focus and "border_focus" or self.border or "border"
     if w < 6 or h < 3 then
       local lines = { ui.line(w, spans(self.title, self)) }
       local inner = ui.compose(self.body, w, h - 1)

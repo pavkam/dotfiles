@@ -19,6 +19,7 @@
 !/.config/rex/tests/screens.py
 !/.config/rex/tests/ssh_rig.py
 !/.config/rex/tests/ui_host.lua
+!/.config/rex/tests/transparency.py
 !/.config/rex/tests/files_hosted.lua
 !/.config/rex/tests/files_hosted.py
 !/.config/rex/tests/files_find.py

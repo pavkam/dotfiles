@@ -67,9 +67,9 @@ local commands = {
   { "F4", "Edit", "edit", "Open the selected file in an editor", "" },
   { "F5", "Copy", "transfer_copy", "Copy marked items or the current item to a Files pane you choose", "" },
   { "F6", "Move", "move", "Move marked items or the current item to a Files pane you choose", "" },
-  { "F7", "Mkdir", "mkdir", "Create a directory", "󰉗" },
+  { "F7", "New folder", "mkdir", "Create a directory", "󰉗" },
   { "F8", "Delete", "remove", "Delete marked items or the current item, including directory contents", "" },
-  { "F9", "Root here", "root", "Use the selected folder as this pane’s root (Ctrl+Enter also works)", "" },
+  { "F9", "Open as root", "root", "Use the selected folder as this pane’s root (Ctrl+Enter also works)", "", "Root" },
   { "F10", "Actions", "actions", "Choose a command" },
   { "F11", "Compare", "compare", "Mark visible differences by name, kind, size and modification time in this pane and a Files pane you choose", "" },
   { "Ctrl+D", "Hotlist", "hotlist", "Save and revisit local or SSH directories", "" },
@@ -82,11 +82,11 @@ local commands = {
   { "Ctrl+E", "Rename", "rename", "Rename the current item", "" },
   { "Alt+N", "New Files pane", "new_pane", "Open a Files pane at this directory", "" },
   { "Ctrl+N", "New file", "touch", "Create an empty file", "" },
-  { "Ctrl+G", "Info", "info", "Inspect the selected item", "" },
+  { "Ctrl+G", "Details", "info", "Inspect the selected item", "" },
   { "Ctrl+S", "Sort", "sort", "Choose name, size or modification time and direction", "" },
   { "Ctrl+Y", "History", "history", "Revisit a directory in this pane", "" },
   { "/", "Find", "find", "Find names recursively under this directory", "" },
-  { "Alt+H", "Hidden", "hidden", "Show or hide dotfiles in this pane", "" },
+  { "Alt+H", "Show hidden", "hidden", "Show or hide dotfiles in this pane", "" },
   { "Space", "Mark", "mark", "Toggle a mark and advance (Insert also works)", "" },
   { "Alt+W", "Switch pane", "switch_pane", "Choose a Files pane to focus", "" },
   { "⌫", "Parent", "parent", "Go up from this pane’s root directory", "" },
@@ -179,13 +179,19 @@ function M.new(ui, fs, ops, opts)
 
   local function visit(loc, select_path)
     local ok, err = load(loc, select_path)
-    app.edit_notice = err
+    app:notify(err, "warning")
     return ok, err
   end
 
+  -- Say where the file went: the preview or editor opens in another pane.
   local function open_pane(action, loc, entry)
     local ok, err = opts.open(action, loc, entry)
-    app.edit_notice = err
+    if err then
+      app:notify(err, "error")
+    else
+      local name = ui.display(entry and entry.name or loc.path:match("[^/]+$") or loc.path)
+      app:notify((action == "edit" and "Editing " or "Previewing ") .. name .. " →", "success")
+    end
     return ok, err
   end
 
@@ -223,7 +229,7 @@ function M.new(ui, fs, ops, opts)
     on_expand = function(_, e)
       if not panel.children[e.path] then
         local entries, err = fs.list(at(panel.loc, e.path))
-        if not entries then app.edit_notice = err or "Cannot read directory" return false end
+        if not entries then app:notify(err or "Cannot read directory", "warning") return false end
         panel.children[e.path] = entries
         populate()
       end
@@ -251,14 +257,28 @@ function M.new(ui, fs, ops, opts)
       return done(rows, err)
     end,
   }
-  -- The host leads the breadcrumb; the pane ID trails it, faint, so the
-  -- destination picker's IDs can still be matched to panes.
+  -- Shorten a path from the middle, keeping its root and its last folders.
+  local function fit_path(path, room)
+    if ui.width(path) <= room then return path end
+    local head = path:match("^(/?[^/]*/)") or ""
+    if room < 10 or room - ui.width(head) < 7 then return ui.fit_tail(path, room) end
+    return head .. ui.fit_tail(path:sub(#head + 1), room - ui.width(head))
+  end
+
+  -- Host, path, branch. The path gives up space first, then the branch goes
+  -- whole; no segment is clipped mid-word.
   panel.header = ui.status{ icons = opts.icons, segments = function()
+    local host = panel.loc.host or "Local"
+    local branch = panel.branch and panel.branch()
+    local w = panel.header_width or 80
+    local chrome = opts.icons == false and 2 or 4
+    local room = w - ui.width(host) - chrome - 4
+    local branch_cells = branch and branch ~= "" and ui.width(branch) + chrome + 1 or 0
+    if room - branch_cells < 12 then branch, branch_cells = nil, 0 end
     return {
-      { text = panel.loc.host or "Local",
-        icon = ui.glyph(panel.loc.host and "host" or "local", opts.icons == false and "unicode" or nil) },
-      { text = panel.loc.path, tail = true },
-      { text = panel.branch and panel.branch(), icon = "" },
+      { text = host, icon = ui.glyph(panel.loc.host and "host" or "local", opts.icons == false and "unicode" or nil) },
+      { text = fit_path(panel.loc.path, math.max(4, room - branch_cells)) },
+      { text = branch, icon = ui.glyph("branch", opts.icons == false and "unicode" or nil) },
     }
   end }
 
@@ -290,7 +310,7 @@ function M.new(ui, fs, ops, opts)
       items = hotlist, empty = "Press F2 to save this directory", open_on_click = true,
       on_open = function(_, item)
         local ok, err = visit(item.loc)
-        if ok then app:pop() else page.edit_notice = err end
+        if ok then app:pop() else page:notify(err, "warning") end
       end,
     }
     page = ui.app{
@@ -308,7 +328,7 @@ function M.new(ui, fs, ops, opts)
         if opts.places then
           local ok, err = opts.places.set(loc, adding)
           if not ok then
-            self.edit_notice = err or "Could not update the directory hotlist"
+            self:notify(err or "Could not update the directory hotlist", "warning")
             return true
           end
         end
@@ -317,7 +337,7 @@ function M.new(ui, fs, ops, opts)
           for _, item in ipairs(hotlist) do
             if same(item.loc, loc) then
               list:select_id(item)
-              self.edit_notice = "Already in the hotlist"
+              self:notify("Already in the hotlist", "warning")
               return true
             end
           end
@@ -343,7 +363,7 @@ function M.new(ui, fs, ops, opts)
     local page, field
     local function submit()
       local value, err = validate(field.value)
-      if not value then page.edit_notice = err return end
+      if not value then page:notify(err, "warning") return end
       app:pop()
       if accepted then accepted(value) end
     end
@@ -364,23 +384,23 @@ function M.new(ui, fs, ops, opts)
   end
 
   local function open_files(loc, focus)
-    if not panes then app.edit_notice = "Files pane registry unavailable" return end
+    if not panes then app:notify("Files pane registry unavailable", "warning") return end
     local id, err = panes.open(loc, focus)
-    if not id then app.edit_notice = err or "Could not open the Files pane" end
+    if not id then app:notify(err or "Could not open the Files pane", "warning") end
     return id
   end
 
   -- A picker or confirmation may stay open while another pane navigates.
   local function current_target(source, destination)
     if not same(panel.loc, source.loc) then
-      app.edit_notice = "Source directory changed. Choose the Files pane again."
+      app:notify("Source directory changed. Choose the Files pane again.", "warning")
       return
     end
     local target, err = panes.get(destination.id)
     if not target then
-      app.edit_notice = err or "The selected Files pane is unavailable"
+      app:notify(err or "The selected Files pane is unavailable", "warning")
     elseif target.id ~= destination.id or not same(target.loc, destination.loc) then
-      app.edit_notice = "The selected Files pane changed directory. Choose a pane again."
+      app:notify("The selected Files pane changed directory. Choose a pane again.", "warning")
     else
       return target
     end
@@ -413,7 +433,7 @@ function M.new(ui, fs, ops, opts)
           return true
         elseif now >= deadline then
           app:pop()
-          app.edit_notice = err or "The new Files pane did not publish its directory"
+          app:notify(err or "The new Files pane did not publish its directory", "warning")
           return true
         end
         return false
@@ -422,9 +442,9 @@ function M.new(ui, fs, ops, opts)
   end
 
   local function choose_pane(title, picked, focus_new)
-    if not panes then app.edit_notice = "Files pane registry unavailable" return end
+    if not panes then app:notify("Files pane registry unavailable", "warning") return end
     local targets, err = panes.list()
-    if not targets then app.edit_notice = err or "Could not list Files panes" return end
+    if not targets then app:notify(err or "Could not list Files panes", "warning") return end
     local own = panes.get(panes.id)
     local source = { id = panes.id, label = own and own.label or panes.label or "Files",
       loc = at(panel.loc, panel.loc.path) }
@@ -486,18 +506,18 @@ function M.new(ui, fs, ops, opts)
     -- Read both snapshots before touching the local listing or its marks.
     local items, err, resolved = fs.list(panel.loc)
     if not items then
-      app.edit_notice = fs.format(panel.loc) .. " · " .. (err or "Cannot compare directory")
+      app:notify(fs.format(panel.loc) .. " · " .. (err or "Cannot compare directory"), "warning")
       return true
     end
     local theirs, failure = fs.list(other)
     if not theirs then
-      app.edit_notice = fs.format(other) .. " · " .. (failure or "Cannot compare directory")
+      app:notify(fs.format(other) .. " · " .. (failure or "Cannot compare directory"), "warning")
       return true
     end
     -- A directory read can wait on SSH long enough for the chosen pane to move.
     local current = panes.get(other_id)
     if not current or current.id ~= other_id or not same(current.loc, other) then
-      if notify then app.edit_notice = "The selected Files pane changed. Choose a pane again." end
+      if notify then app:notify("The selected Files pane changed. Choose a pane again.", "warning") end
       return notify
     end
     local neighbors = {}
@@ -517,7 +537,7 @@ function M.new(ui, fs, ops, opts)
       local ok, err = panes.notify(other_id, "compare", panel.loc, other)
       if not ok then warning = err or "Could not notify the selected Files pane" end
     end
-    app.edit_notice = warning or ("Differences marked · %d"):format(count)
+    app:notify(warning or ("Differences marked · %d"):format(count), "info")
     return true
   end
 
@@ -537,7 +557,7 @@ function M.new(ui, fs, ops, opts)
 
   local function report(summary, errors)
     if #errors == 0 then
-      app.edit_notice = summary
+      app:notify(summary, "success")
     else
       app:push(ui.app{
         body = ui.column{ ui.status{ left = {{summary, "warning"}} }, ui.rule(), ui.text_view{ text = errors } },
@@ -637,7 +657,7 @@ function M.new(ui, fs, ops, opts)
   local function marked_or_current()
     local entries = panel.list:selected_items()
     if #entries == 0 then entries = { panel.list:current() } end
-    if #entries == 0 then app.edit_notice = "Select or mark an item first" return nil end
+    if #entries == 0 then app:notify("Select or mark an item first", "warning") return nil end
     return entries
   end
 
@@ -658,7 +678,7 @@ function M.new(ui, fs, ops, opts)
       if not ancestor then
         selected[#selected + 1] = e
       elseif ancestor.kind == "link" then
-        app.edit_notice = "Select the symbolic link or the entries reached through it"
+        app:notify("Select the symbolic link or the entries reached through it", "warning")
         return
       end
     end
@@ -672,16 +692,16 @@ function M.new(ui, fs, ops, opts)
     for _, e in ipairs(entries) do
       if transfer then
         if same(parent(at(panel.loc, e.path)), transfer.destination.loc) then
-          app.edit_notice = "Source and destination are the same directory. Choose another pane or use Copy As."
+          app:notify("Source and destination are the same directory. Choose another pane or use Copy As.", "warning")
           return
         elseif names[e.name] then
-          app.edit_notice = "Two marked items have the same destination name: " .. ui.display(e.name)
+          app:notify("Two marked items have the same destination name: " .. ui.display(e.name), "warning")
           return
         end
         names[e.name] = true
       end
       if method == "replace" and e.kind ~= "file" and e.kind ~= "link" then
-        app.edit_notice = "Choose regular files or symbolic links to replace"
+        app:notify("Choose regular files or symbolic links to replace", "warning")
         return
       end
       jobs[#jobs + 1] = { from = at(panel.loc, e.path), directory = e.kind == "directory",
@@ -711,7 +731,7 @@ function M.new(ui, fs, ops, opts)
 
   local function create_symlink()
     local entry = panel.list:current()
-    if not entry then app.edit_notice = "Select a target for the link" return end
+    if not entry then app:notify("Select a target for the link", "warning") return end
     local target = at(panel.loc, entry.path)
     local base, name = parent(target), entry.name .. ".link"
     prompt("Create symlink", fs.format(child(base, name)), "New link path", function(text)
@@ -731,7 +751,7 @@ function M.new(ui, fs, ops, opts)
     -- After a partial batch, a single failed mark can be outside the filter.
     -- With multiple marks, the cursor picks which individual copy to rename.
     local e = #entries == 1 and entries[1] or panel.list:current()
-    if not e then app.edit_notice = "Select the item to copy under a new name" return end
+    if not e then app:notify("Select the item to copy under a new name", "warning") return end
     local src, base = at(panel.loc, e.path), transfer.destination.loc
     prompt("Copy As", fs.format(child(base, e.name)), "New destination path", function(text)
       local dest, err = fs.parse(text, base)
@@ -748,7 +768,7 @@ function M.new(ui, fs, ops, opts)
     if not entries then return end
     local first = entries[1]
     if extracting and (#entries ~= 1 or first.is_dir or first.kind ~= "file" and first.kind ~= "link") then
-      app.edit_notice = "Select a single archive file to extract"
+      app:notify("Select a single archive file to extract", "warning")
       return
     end
     local sources = {}
@@ -809,9 +829,10 @@ function M.new(ui, fs, ops, opts)
   end
 
   local keys = { [" "] = "mark", ["[2~"] = "mark", ["[57348u"] = "mark" }
-    local hints, shortcuts, menu_items = { ui.views_hint }, { title = "Files" }, {}
+    -- Rex labels the pane with its short block ID; the guide repeats it.
+  local hints, shortcuts, menu_items = { ui.views_hint }, { title = "Files · " .. pane_label }, {}
   -- The footer drops hints by priority as the pane narrows. Actions lists every command.
-  local priorities = { actions = 1, hidden = 2, transfer_copy = 1, move = 1, mkdir = 3, root = 3, compare = 3 }
+  local priorities = { actions = 1, hidden = 2, transfer_copy = 1, move = 1 }
   local hidden_hint, alt_keys = nil, {}
   for _, c in ipairs(commands) do
     local key, label, action = c[1], c[2], c[3]
@@ -832,7 +853,7 @@ function M.new(ui, fs, ops, opts)
     shortcuts[#shortcuts + 1] = { key, c[4] }
     if fkey or action == "hidden" then
       local hint = { key, label, action == "remove" and "danger" or "accent", action = action,
-        priority = priorities[action] }
+        priority = priorities[action], short = c[6] }
       if action == "hidden" then hidden_hint = hint end
       hints[#hints + 1] = hint
     end
@@ -849,13 +870,13 @@ function M.new(ui, fs, ops, opts)
     if key == "switch_pane" then
       choose_pane("Focus Files pane", function(transfer)
         local ok, err = panes.focus(transfer.destination.id)
-        if not ok then self.edit_notice = err or "Could not focus the selected Files pane" end
+        if not ok then self:notify(err or "Could not focus the selected Files pane", "warning") end
       end, true)
     elseif key == "new_pane" then open_files(panel.loc, true)
     elseif key == "parent" or key == "backspace" then
       if panel.loc.path ~= "/" then visit(parent(panel.loc), panel.loc.path) end
     elseif key == "root" then
-      if entry and entry.is_dir then open_entry(entry) else self.edit_notice = "Select a folder to use as root" end
+      if entry and entry.is_dir then open_entry(entry) else self:notify("Select a folder to use as root", "warning") end
     elseif key == "mark" then
       if panel.list:toggle() then panel.list:handle("down") end
     elseif key == "transfer_copy" or key == "replace" or key == "move" then
@@ -877,7 +898,7 @@ function M.new(ui, fs, ops, opts)
     elseif key == "mkdir" then name_prompt("mkdir", "Create directory")
     elseif key == "touch" then name_prompt("touch", "Create file")
     elseif key == "rename" then
-      if entry then name_prompt("move", "Rename", entry) else self.edit_notice = "Select an item to rename" end
+      if entry then name_prompt("move", "Rename", entry) else self:notify("Select an item to rename", "warning") end
     elseif key == "path" then
       prompt("Open directory", fs.format(panel.loc), "Path or SSH address", function(value)
         local loc, err = fs.parse(value, panel.loc)
@@ -899,11 +920,11 @@ function M.new(ui, fs, ops, opts)
       panel.hidden = not panel.hidden
       populate()
     elseif key == "edit" or key == "info" then
-      if not entry then self.edit_notice = "Select an item first"
-      elseif key == "edit" and entry.is_dir then self.edit_notice = "Select a file to edit"
+      if not entry then self:notify("Select an item first", "warning")
+      elseif key == "edit" and entry.is_dir then self:notify("Select a file to edit", "warning")
       else open_pane(key, at(panel.loc, entry.path), entry) end
     elseif key == "actions" then
-      self:palette{ title = "Commander actions" }
+      self:palette{ title = "Actions" }
     elseif key == "find" then self:handle("text", "/")
     else return false end
     return true
@@ -933,9 +954,7 @@ function M.new(ui, fs, ops, opts)
     end,
     before_frame = function(_, w)
       hidden_hint.checked = panel.hidden
-      -- Keep a margin from the edge, where wide icons can push the last cells
-      -- out of view; narrow panes give the space to the path instead.
-      panel.header.right = w >= 70 and { { pane_label, "faint" }, "  " } or nil
+      panel.header_width = w
     end,
     on_key = handle,
     on_tick = poll_panes,

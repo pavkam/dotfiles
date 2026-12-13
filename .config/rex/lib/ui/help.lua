@@ -42,7 +42,30 @@ function ui.shortcuts(w, shortcuts, query)
   end
   -- Lay out whole sections in one column colw cells wide. Keys longer than the key
   -- column (at most 16 cells) wrap inside it, beside the first line of their description.
-  local function column(rows, colw)
+  -- Break keys after spaces, "+" and "/" so "Shift+Home/End" wraps as "Shift+" / "Home/End".
+  local function wrap_key(key, cells)
+    local pieces, lines, line = {}, {}, ""
+    for piece in key:gmatch("[^ +/]*[ +/]*") do
+      if piece ~= "" then pieces[#pieces + 1] = piece end
+    end
+    for _, piece in ipairs(pieces) do
+      local trimmed = (line .. piece):gsub("%s+$", "")
+      if line ~= "" and ui.width(trimmed) > cells then
+        lines[#lines + 1] = (line:gsub("%s+$", ""))
+        line = piece
+      else
+        line = line .. piece
+      end
+    end
+    if line ~= "" then lines[#lines + 1] = (line:gsub("%s+$", "")) end
+    local out = {}
+    for _, part in ipairs(lines) do
+      for _, chunk in ipairs(ui.width(part) > cells and ui.wrap_text(part, cells) or { part }) do out[#out + 1] = chunk end
+    end
+    return out
+  end
+  -- spaced: a blank row between sections inside the column (two-column layout).
+  local function column(rows, colw, spaced)
     local out, entries, starts = {}, {}, {}
     local inset = colw >= 50 and 3 or colw >= 20 and 1 or 0
     local room = math.max(1, colw - inset)
@@ -57,6 +80,7 @@ function ui.shortcuts(w, shortcuts, query)
         entries[#out] = row.number
       end
       if row.section ~= last then
+        if spaced and last then out[#out + 1] = string.rep(" ", colw) end
         last = row.section
         starts[#starts + 1] = #out + 1
         append(ui.section_line(colw, last, { inset = colw >= 20 and " " or "" }))
@@ -66,7 +90,7 @@ function ui.shortcuts(w, shortcuts, query)
         local keys = { row.keys }
         if ui.measure(row.keys) > key_width then
           keys = {}
-          for _, part in ipairs(ui.wrap_words(key, key_width)) do keys[#keys + 1] = { { part, row.style or "key" } } end
+          for _, part in ipairs(wrap_key(key, key_width)) do keys[#keys + 1] = { { part, row.style or "key" } } end
         end
         local details = ui.wrap_words(row[2], desc)
         for i = 1, math.max(#keys, #details) do
@@ -104,7 +128,7 @@ function ui.shortcuts(w, shortcuts, query)
     local colw = math.min(76, math.floor((w - 4) / 2))
     local heights, total = {}, 0
     for i, group in ipairs(groups) do
-      heights[i] = #column(group.rows, colw)
+      heights[i] = #column(group.rows, colw) + 1
       total = total + heights[i]
     end
     local split, best, sum = 1, math.huge, 0
@@ -117,8 +141,10 @@ function ui.shortcuts(w, shortcuts, query)
     for i, group in ipairs(groups) do
       for _, row in ipairs(group.rows) do table.insert(i <= split and left_rows or right_rows, row) end
     end
-    local left, left_entries, left_starts = column(left_rows, colw)
-    local right, right_entries, right_starts = column(right_rows, colw)
+    local left, left_entries, left_starts = column(left_rows, colw, true)
+    local right, right_entries, right_starts = column(right_rows, colw, true)
+    -- The columns carry their own section spacing.
+    meta.spaced = false
     local margin = string.rep(" ", math.floor((w - colw * 2 - 4) / 2))
     local blank = string.rep(" ", colw)
     for i = 1, math.max(#left, #right) do
@@ -191,7 +217,7 @@ function ui.help_frame(app, w, h)
   app.help_top, app.help_width, app.help_anchor = top, w, meta.entries[top]
   local last = math.min(#lines, top + page - 1)
   -- Add breathing room only when the entire guide still fits.
-  local spaced = #lines + #meta.sections <= page
+  local spaced = meta.spaced ~= false and #lines + #meta.sections <= page
   if not spaced and #lines < page then first = first + 1 end
   local section = 1
   for i = top, last do

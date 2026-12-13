@@ -827,6 +827,63 @@ function host.reset()
   runtime.masters, runtime.mux_dir = {}, nil
 end
 
+-- Port forwards through the place's shared connection -----------------------
+
+-- ssh -O <op> through the master that host.command uses for this place.
+function host.control(where, op, extra)
+  local words, dest = connection(where, false)
+  if not dest then return nil, "This connection cannot forward ports" end
+  local argv = { "ssh" }
+  for _, word in ipairs(words) do argv[#argv + 1] = word end
+  if not host.user_master(where) then
+    local dir = host.mux_dir()
+    if not dir then return nil, "No private SSH control folder" end
+    argv[#argv + 1] = "-oControlPath=" .. dir .. "/%C"
+  end
+  argv[#argv + 1] = "-oBatchMode=yes"
+  argv[#argv + 1] = "-O"
+  argv[#argv + 1] = op
+  for _, word in ipairs(extra or {}) do argv[#argv + 1] = word end
+  argv[#argv + 1] = "--"
+  argv[#argv + 1] = dest
+  return argv
+end
+
+-- A free loopback port on this machine.
+function host.free_port()
+  local result = rex.exec({ "python3", "-c",
+    "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])" }, { timeout = 3 })
+  return result and result.ok and tonumber(result.stdout:match("%d+")) or nil
+end
+
+-- Forwards 127.0.0.1:<local> here to <target_host>:<port> on where's machine.
+-- Returns the local port and the -L spec (for cancel_forward), or nil and a
+-- message. The master is opened first, so the forward rides one connection.
+function host.forward(where, port, opts)
+  opts = opts or {}
+  if not where or not where.ssh then return nil, "Only SSH places forward ports" end
+  local opened = host.exec(where, { "true" }, { timeout = 10 })
+  if not opened or not opened.ok then
+    return nil, (opened and opened.message) or "Cannot reach " .. tostring(where.label)
+  end
+  local local_port = opts.local_port or host.free_port()
+  if not local_port then return nil, "No free local port" end
+  local spec = ("127.0.0.1:%d:%s:%d"):format(local_port, opts.target or "127.0.0.1", port)
+  local argv, problem = host.control(where, "forward", { "-L", spec })
+  if not argv then return nil, problem end
+  local result = rex.exec(argv, { timeout = 5 })
+  if not result or not result.ok then
+    return nil, (result and result.stderr ~= "" and result.stderr:gsub("%s+$", "")) or "Cannot forward port " .. port
+  end
+  return local_port, spec
+end
+
+function host.cancel_forward(where, spec)
+  local argv = host.control(where, "cancel", { "-L", spec })
+  local result = argv and rex.exec(argv, { timeout = 5 })
+  return result and result.ok or false
+end
+
 -- One host badge for every plugin -------------------------------------------
 
 -- Standalone loads (Files' location.lua in tests) have no theme.

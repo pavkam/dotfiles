@@ -2708,6 +2708,20 @@ do
     total = 1, agent = "Reviewer", block_id = "block:r@mac", coordinator = { agent = "Alex", block_id = "block:a@mac" } }
   local progress = reply(board, { revision = 4, items = { project, task } })
   check_reader_refresh({ project, task }, 4)
+  do
+    -- A live update marks only the changed row and keeps the selection by ID;
+    -- an unchanged revision and a tab switch mark nothing.
+    local list = board.focus
+    check(#list:changed_rows() == 0, "An unchanged revision does not glow")
+    board:on_tick(os.time() + 5)
+    local changed = setmetatable({ effective_status = "in review" }, { __index = task })
+    reply(board, { revision = 6, items = { project, changed } })
+    local ids = list:changed_rows()
+    check(#ids == 1 and ids[1] == task.id, "Only the changed task glows")
+    check(list:current() == project, "A live update keeps the selection")
+    board:on_tick(os.time() + 5)
+    reply(board, { revision = 7, items = { project, task } })
+  end
   for _, label in ipairs({ "Owner", "Builder", "Lead", "Alex", "local", "  hub.cloud", "  local" }) do
     has(progress, label)
   end

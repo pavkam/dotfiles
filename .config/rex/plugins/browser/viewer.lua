@@ -2,6 +2,10 @@ local ui = ui or dofile(rex.args.ui_path)
 local args = rex.args
 local icons = args.icons ~= false
 local app, message
+-- A work pane running plain ssh: loopback addresses mean that machine, so
+-- they open through a forward on the pane's own SSH connection.
+local place = ui.host and args.work_block and ui.host.where(rex, args.work_block, nil, { discover = false })
+if place and not (place.kind == "ssh" and place.ssh and not place.via) then place = nil end
 local function history(op, value)
   local result, err = app:exec({ "python3", args.history, op }, { stdin = value or "", timeout = 4 })
   if not result or not result.ok then
@@ -21,7 +25,8 @@ local function fallback(text)
   if port then
     local n = tonumber(port)
     if n < 1 or n > 65535 then return end
-    return { fallback = true, text = port, url = "http://localhost:" .. port, label = "Open localhost:" .. port }
+    return { fallback = true, text = port, url = "http://localhost:" .. port,
+      label = "Open localhost:" .. port .. (place and " on " .. place.label or "") }
   end
   local scheme = text:match("^(%a[%w+.-]*)://")
   if scheme and scheme ~= "http" and scheme ~= "https" then return end
@@ -30,6 +35,42 @@ local function fallback(text)
   local local_host = host == "localhost" or host:match("%.local$") or host:match("^127%.") or host:match("^192%.168%.") or host:match("^10%.")
   local url = scheme and text or ((local_host and "http://" or "https://") .. text)
   return { fallback = true, text = text, url = url, label = "Open " .. text }
+end
+local function loopback(url)
+  local scheme, hostport, rest = url:match("^(https?)://([^/?#]+)(.*)$")
+  if not scheme then return end
+  local name, port = hostport:match("^%[(.-)%]:?(%d*)$")
+  if not name then name, port = hostport:match("^([^:]+):?(%d*)$") end
+  name = name and name:lower()
+  if not name or not (name == "localhost" or name == "::1" or name:match("^127%.") or name:match("%.localhost$")) then return end
+  return scheme, tonumber(port) or (scheme == "https" and 443 or 80), rest
+end
+
+-- Cancels a forward once no browser tab shows its port any more.
+local function watch(spec, local_port)
+  local cancel = type(rex.exec) == "table" and rex.exec.start and ui.host.control(place, "cancel", { "-L", spec })
+  if not cancel then return end
+  local argv = { "sh", "-c", 'port=$1; shift; sleep 30; '
+    .. 'while terminal-browser ls --json 2>/dev/null | grep -q "localhost:$port"; do sleep 10; done; exec "$@"',
+    "rex-tunnel", tostring(local_port) }
+  for _, word in ipairs(cancel) do argv[#argv + 1] = word end
+  rex.exec.start(argv, { detach = true })
+end
+
+local tunnels = {}
+local function through_tunnel(url)
+  if not place then return url end
+  local scheme, port, rest = loopback(url)
+  if not scheme then return url end
+  local local_port = tunnels[port]
+  if not local_port then
+    local spec
+    local_port, spec = ui.host.forward(place, port)
+    if not local_port then return nil, "Cannot reach " .. place.label .. ":" .. port .. " · " .. tostring(spec) end
+    tunnels[port] = local_port
+    watch(spec, local_port)
+  end
+  return ("%s://localhost:%d%s"):format(scheme, local_port, rest)
 end
 local function with_fallback(items)
   local merged = { fallback(typed) }
@@ -85,7 +126,7 @@ app = ui.app {
     local item = list:current()
     return item and item.url or field.value
   end,
-  body = ui.column{ field, ui.rule(), list },
+  body = ui.column{ field, ui.rule{ badge = function(w) return place and ui.host.badge(place, w, icons) end }, list },
   focus = field, message = function() return message end,
   counter = function() return list:counter() end,
   keys = {
@@ -111,6 +152,7 @@ app = ui.app {
     title = "Terminal Browser",
     { section = "Addresses" },
     { "Enter", "Open a URL, domain or port (3000 opens localhost)", alias = "F5" },
+    { "SSH", "From a pane running ssh, localhost addresses open on that machine through an SSH forward" },
     { "↓ / Tab", "Choose a filtered address, then Enter to open" },
     { "↑ ↓", "Move through history, or click an address to open" },
     { "Ctrl+U", "Clear the address field" },
@@ -172,7 +214,9 @@ end
 local function open(text)
   local url = history("normalize", text)
   if not url then return end
-  local ok, err = launch(url)
+  local target, problem = through_tunnel(url)
+  if not target then message = problem return end
+  local ok, err = launch(target)
   if not ok then message = err return end
   if history("add", url) then app.closed = true end
 end

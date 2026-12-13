@@ -42,31 +42,35 @@ local function build_snapshot(text, foreground)
       "^%s*(%d+)%s+(%d+)%s+([%d.]+)%s+(%d+)%s+(%d+)%s+(%S+)%s+(%S+)%s+"
         .. "(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
     if pid then
+      local key, parent_key = pid, ppid
       pid, ppid = tonumber(pid), tonumber(ppid)
       local entry = {
-        pid = pid, ppid = ppid, cpu = tonumber(cpu), rss = tonumber(rss), uid = tonumber(uid),
+        key = key, pid = pid, ppid = ppid, cpu = tonumber(cpu), rss = tonumber(rss), uid = tonumber(uid),
         state = state, age = age,
         started = started, name = command:match("[^/]+$") or command,
         executable = command:sub(1, 1) == "/" and ui.text(command) or nil,
         identity = pid .. " " .. started .. " " .. command,
       }
-      by_pid[pid] = entry
-      children[ppid] = children[ppid] or {}
-      children[ppid][#children[ppid] + 1] = entry
+      -- Key PID maps by string: some Lua hosts grow a table's array part up
+      -- to the largest integer key, and PIDs reach the millions.
+      by_pid[key] = entry
+      children[parent_key] = children[parent_key] or {}
+      children[parent_key][#children[parent_key] + 1] = entry
     end
   end
 
-  local root = foreground and by_pid[foreground.pid]
+  local root = foreground and by_pid[tostring(foreground.pid)]
   if scope == "pane" and not root then return nil, "Waiting for the foreground process" end
 
   local reachable = {}
   local function owned(entry) return scope == "pane" or entry.uid == own_uid end
   local function attach(entry)
-    reachable[entry.pid] = entry
-    entry.parent_name = by_pid[entry.ppid] and by_pid[entry.ppid].name
+    reachable[entry.key] = entry
+    local parent = by_pid[tostring(entry.ppid)]
+    entry.parent_name = parent and parent.name
     entry.children = {}
-    for _, child in ipairs(children[entry.pid] or {}) do
-      if not reachable[child.pid] and owned(child) then
+    for _, child in ipairs(children[entry.key] or {}) do
+      if not reachable[child.key] and owned(child) then
         entry.children[#entry.children + 1] = child
         attach(child)
       end
@@ -79,7 +83,7 @@ local function build_snapshot(text, foreground)
   else
     if not read_uid() then return nil, "Could not determine the current user" end
     for _, entry in pairs(by_pid) do
-      local parent = by_pid[entry.ppid]
+      local parent = by_pid[tostring(entry.ppid)]
       if owned(entry) and (not parent or not owned(parent) or parent == entry) then roots[#roots + 1] = entry end
     end
     table.sort(roots, function(a, b) return a.pid < b.pid end)
@@ -145,7 +149,7 @@ local function parse_files(text)
   for _, piece in ipairs(ui.lines(text, "\0")) do
     piece = piece:gsub("^\n", "")
     local field, value = piece:sub(1, 1), piece:sub(2)
-    if field == "p" then pid, descriptor = tonumber(value), nil
+    if field == "p" then pid, descriptor = value, nil
     elseif field == "f" then descriptor = value
     elseif pid and field == "n" and value:sub(1, 1) == "/" then
       if descriptor == "cwd" then
@@ -167,7 +171,7 @@ local function files_read(text)
   local read = {}
   for _, piece in ipairs(ui.lines(text, "\0")) do
     local pid = piece:match("^\n?p(%d+)$")
-    if pid then read[tonumber(pid)] = true end
+    if pid then read[pid] = true end
   end
   return read
 end
@@ -177,10 +181,10 @@ end
 local function apply_args(text, entries, paths, executables, read)
   for _, line in ipairs(ui.lines(text)) do
     local id, started, command = line:match("^%s*(%d+)%s+(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
-    local entry = entries[tonumber(id)]
+    local entry = id and entries[id]
     if entry and entry.started == started then
-      if not read or read[entry.pid] then entry.cwd = paths[entry.pid] end
-      local path = entry.executable or executables[entry.pid] or entry.binary
+      if not read or read[entry.key] then entry.cwd = paths[entry.key] end
+      local path = entry.executable or executables[entry.key] or entry.binary
       entry.binary = path
       -- Keep an absolute invocation intact. For short names use the executable
       -- from the host, even if argv[0] was replaced with a process title.
@@ -578,7 +582,7 @@ end
 local function send_signal(app, target)
   -- Recheck the foreground tree and process identity immediately before signaling.
   local live = sample(app)
-  local entry = live and live.reachable[target.pid]
+  local entry = live and live.reachable[tostring(target.pid)]
   if not live or not can_signal(entry, live.root) or entry.identity ~= target.identity then
     message = "Process changed or exited"
     return
@@ -629,7 +633,7 @@ local function navigate(entry, key)
     collapsed[entry.identity] = not closed or nil
     rebuild()
   elseif key == "left" then
-    local parent = snapshot.reachable[entry.ppid]
+    local parent = snapshot.reachable[tostring(entry.ppid)]
     if parent then tree:select_id(parent.identity) end
   elseif key == "right" and #entry.children > 0 then
     tree:select(tree.index + 1)
@@ -780,13 +784,13 @@ local function process_details()
     on_refresh = function(self)
       last_poll = os.time()
       local live, err = sample(self)
-      local entry = live and live.reachable[pid]
+      local entry = live and live.reachable[tostring(pid)]
       if not entry or entry.identity ~= rex.args.detail_identity then
         root, pending = nil, nil
         unavailable = err or "Process exited or changed"
         return
       end
-      details(self, { [pid] = entry })
+      details(self, { [entry.key] = entry })
       read_metrics(self, entry)
       entry.sampled = live.sampled
       root, unavailable = live.root, nil

@@ -461,22 +461,30 @@ function ui.footer(columns, options)
 end
 
 -- The sweep shares the divider's cells, leaving the footer and caret in place.
-function ui.divider(columns, phase)
+-- An eased six-cell head crosses the whole width; a spinner at the right end
+-- marks a read still running.
+function ui.divider(columns, phase, spinner)
   local inset = columns >= 3 and 1 or 0
   local size = columns - inset * 2
   local margin = string.rep(" ", inset)
   local function track(n) return n > 0 and paint(ui.theme.divider, string.rep("─", n)) or "" end
-  if not phase or phase >= 1 then return margin .. track(size) .. margin end
-  local span = math.min(size, 14)
-  local head = 1 + math.floor(math.max(0, phase) * (span + 4))
-  local first, last = math.max(1, head - 4), math.min(head, span)
+  local tail = ""
+  if spinner and size >= 6 then
+    size = size - 2
+    tail = " " .. paint(ui.theme.accent, spinner)
+  end
+  if not phase or phase >= 1 then return margin .. track(size) .. tail .. margin end
+  local trail = math.min(6, size)
+  local head = 1 + math.floor(ui.ease.in_out_cubic(math.max(0, phase)) * (size + trail - 1))
+  local first, last = math.max(1, head - trail + 1), math.min(head, size)
+  if first > last then return margin .. track(size) .. tail .. margin end
+  local codes = ui.ramp({ "focus", "accent", "info", "muted" }, trail)
   local parts = { margin, track(first - 1) }
   for i = first, last do
     local age = head - i
-    local color = age == 0 and "focus" or age <= 2 and "accent" or "info"
-    parts[#parts + 1] = paint(ui.theme[color], age < 4 and "━" or "─")
+    parts[#parts + 1] = paint(codes[age + 1], age < 3 and "━" or "─")
   end
-  return table.concat(parts) .. track(size - last) .. margin
+  return table.concat(parts) .. track(size - last) .. tail .. margin
 end
 
 function ui.place_footer(frame, rows, columns, footer, counter, divider)

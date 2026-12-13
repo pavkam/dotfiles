@@ -315,4 +315,74 @@ do
   eq(tree:changed_rows()[1], "a1", "A refreshed leaf glows")
 end
 
+do
+  -- Loading states: skeleton rows with a moving shimmer, a full-width sweep and a spinner.
+  local line = ui.skeleton_line(40, 1, nil, 10)
+  eq(ui.width(plain(line)), 40, "A skeleton row fills its width")
+  eq(plain(line):find("▂", 1, true) ~= nil, true)
+  eq(ui.skeleton_line(40, 1, nil, 10) ~= ui.skeleton_line(40, 1, nil, 30), true, "The shimmer band moves")
+  eq(plain(ui.skeleton_line(40, 1, nil, 10)), plain(ui.skeleton_line(40, 1, nil, 30)), "Only colour moves")
+  local loader = ui.loader{ rows = 3 }
+  local page = ui.app{ body = loader, hints = { ui.close_hint } }
+  local frame = page:frame(40, 10)
+  eq(page:animating(), true, "A visible loader shimmers")
+  eq(plain(frame[4]):match("^%s*$") ~= nil, true, "Rows past opts.rows stay blank")
+  ui.set_motion(false)
+  page:frame(40, 10)
+  eq(page:animating(), false, "Reduced motion keeps the skeleton still")
+  ui.set_motion(true)
+
+  local grid = ui.table{ items = {}, columns = { { title = "Name", key = "name" }, { title = "Size", key = "size", width = 8 } } }
+  local list_page = ui.app{ body = grid, focus = grid, hints = { ui.close_hint } }
+  list_page.loading = true
+  local lines = list_page:frame(40, 10)
+  eq(plain(lines[2]):find("▂", 1, true) ~= nil, true, "An empty view shows a skeleton during its page's first read")
+  eq(plain(lines[1]):find("Name", 1, true) ~= nil, true, "under its real column headings")
+  eq(list_page:animating(), true)
+  list_page.loading = nil
+  grid:set_items({ { id = 1, name = "a", size = 1 } })
+  lines = list_page:frame(40, 10)
+  eq(plain(lines[2]):find("▂", 1, true), nil, "Content replaces the skeleton in place")
+  eq(grid.overlay, false, "and the view leaves the animation layer")
+
+  local wide = plain(ui.divider(90, 0.7))
+  local head = wide:find("━", 1, true)
+  eq(head ~= nil and ui.width(wide:sub(1, head)) > 40, true, "The sweep crosses the whole divider")
+  eq(ui.width(plain(ui.divider(90, 0.5, "⠋"))), 90)
+  eq(plain(ui.divider(90, nil, "⠋")):sub(-#"─ ⠋ "), "─ ⠋ ", "A running read shows a spinner at the right end")
+  eq(plain(ui.divider(4, nil, "⠋")):find("⠋", 1, true), nil, "Narrow dividers skip the spinner")
+  local busy = ui.app{ body = ui.label{ text = "x" }, hints = { ui.close_hint }, busy = true }
+  local f = busy:frame(40, 8)
+  eq(plain(f[busy.divider_row]):find("[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]") ~= nil, true, "Busy pages spin")
+  ui.set_motion(false)
+  f = busy:frame(40, 8)
+  eq(plain(f[busy.divider_row]):find("⠿", 1, true) ~= nil and plain(f[busy.divider_row]):find("━", 1, true) == nil, true,
+    "Reduced motion: a still spinner and no sweep")
+  eq(busy:animating(), false)
+  ui.set_motion(true)
+end
+
+do
+  -- PID-sized IDs: per-row state must not use huge integer keys (Rex sizes the
+  -- array part to the largest one).
+  local function procs(gen)
+    local t = {}
+    for i = 1, 300 do t[i] = { id = 3000000 + i * 997, name = "proc " .. i, cpu = gen == 2 and i == 5 and 9 or 0 } end
+    return t
+  end
+  local started = os.clock()
+  local grid = ui.list{ items = procs(1), multiple = true, highlight_changes = function(p) return p.name .. p.cpu end,
+    format = function(p) return { label = p.name } end }
+  grid:select(5)
+  grid:toggle()
+  grid:set_items(procs(2))
+  local elapsed = os.clock() - started
+  for k in pairs(grid.signatures) do eq(type(k), "string", "Signatures are keyed by string") break end
+  for k in pairs(grid.marked) do eq(type(k), "string", "Marks are keyed by string") break end
+  eq(grid:changed_rows()[1], 3000000 + 5 * 997, "changed_rows returns the original numeric ID")
+  eq(grid:is_marked(3000000 + 5 * 997), true, "is_marked takes the original ID")
+  eq(#grid:selected_items(), 1, "The mark survives a refresh")
+  eq(elapsed < 1, true, "PID-keyed refreshes stay fast (" .. elapsed .. " s)")
+end
+
 print("ui_motion: " .. checks .. " checks passed")

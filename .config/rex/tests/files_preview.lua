@@ -54,7 +54,7 @@ preview:show({ name = "src", kind = "directory", is_dir = true, path = "/w/src" 
 check(commands[#commands].argv[1] == "sh", "List directories with ls")
 pending[#pending].done({ ok = true, stdout = "lib/\nmain.lua\nREADME.md\n" })
 shown = text(preview.view)
-check(shown:find("3 items", 1, true) and shown:find("1 folders", 1, true) and shown:find("lib/", 1, true)
+check(shown:find("3 items", 1, true) and shown:find("1 folder", 1, true) and not shown:find("1 folders", 1, true) and shown:find("lib/", 1, true)
   and shown:find("main.lua", 1, true), "Directory count and listing")
 
 -- Failures and searches.

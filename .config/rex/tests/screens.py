@@ -177,7 +177,39 @@ def lint(path):
     return found
 
 
+def cell_grid(fragment):
+    """Pin every non-ASCII glyph to its terminal cell width so icons from a
+    fallback font cannot push the rest of the row out of the grid."""
+    import re, unicodedata
+    def cells(text):
+        out = []
+        chars = list(html.unescape(text))
+        skip = False
+        for i, ch in enumerate(chars):
+            if skip:
+                skip = False
+                continue
+            if ord(ch) < 0x80:
+                out.append(html.escape(ch, quote=False))
+            else:
+                wide = unicodedata.east_asian_width(ch) in ("W", "F")
+                # Nerd Font icons live in the Private Use Areas: draw them from the
+                # cell's left edge in the Mono symbols font, as terminals do.
+                icon = 0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000
+                font = "font-family:'Symbols Nerd Font Mono';" if icon else ""
+                width = 2 if wide else 1
+                # An icon followed by a blank cell may draw across both, as in a terminal.
+                if icon and i + 1 < len(chars) and chars[i + 1] == " ":
+                    width, skip = 2, True
+                out.append('<span style="display:inline-block;width:%dch;%s">%s</span>'
+                           % (width, font, html.escape(ch, quote=False)))
+        return "".join(out)
+    return "".join(part if part.startswith("<") else cells(part)
+                   for part in re.split(r"(<[^>]*>)", fragment))
+
+
 def render(fragment, cols, rows, png, chromium):
+    fragment = cell_grid(fragment)
     width = int(cols * FONT_PX * CHAR_W + 2 * PAD) + 1
     height = int(rows * FONT_PX * LINE_H + 2 * PAD) + 1
     page = f"""<!doctype html><meta charset=utf-8><style>

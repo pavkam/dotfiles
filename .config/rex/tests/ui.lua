@@ -22,6 +22,24 @@ end
 eq(ui.width("a界é"), 4)
 eq(ui.width("👍🏻"), 2)
 do
+  -- F1 help: two balanced columns of whole sections from 120 columns, long keys wrap in a key column.
+  local shortcuts = { { section = "Moving" } }
+  for i = 1, 8 do shortcuts[#shortcuts + 1] = { "Key" .. i, "Move somewhere useful " .. i } end
+  shortcuts[#shortcuts + 1] = { section = "Pane" }
+  shortcuts[#shortcuts + 1] = { "Click a heading", "Sort by that column" }
+  for i = 1, 6 do shortcuts[#shortcuts + 1] = { "P" .. i, "Pane action " .. i } end
+  local wide = ui.shortcuts(180, shortcuts, "")
+  local first = plain(wide[1])
+  assert(first:find("Moving", 1, true) and first:find("Pane", 1, true), "two columns side by side: " .. first)
+  assert(first:match("^%s+") and #first:match("^%s*") > 1, "the columns are centred")
+  for _, line in ipairs(wide) do eq(ui.width(plain(line)), 180) end
+  local narrow = plain(table.concat(ui.shortcuts(46, shortcuts, ""), "\n"))
+  assert(narrow:find("Click a%s+Sort by that column") and narrow:find("\n%s*heading%s*\n"),
+    "a long key wraps in its column beside the description\n" .. narrow)
+  local one = ui.shortcuts(90, shortcuts, "")
+  assert(not plain(one[1]):find("Pane", 1, true), "single column below 120")
+end
+do
   -- Selected rows keep coloured text legible: WCAG contrast against the truecolor selection
   -- fill with the Tomorrow Night palette Rex ships (bg #1d1f21). Text roles ≥4.5:1, status ≥3:1.
   local function lum(hex)
@@ -2069,7 +2087,8 @@ do
   eq(plain(box[4]), "│ load 1.0             │")
   eq(plain(box[5]), "╰──────────────────────╯")
   eq(plain(card:draw(14, 3, false)[1]), "╭─ CPU  42% ─╮")
-  assert(card:draw(24, 5, true)[1]:find(ui.theme.focus, 1, true), "A focused card highlights its border")
+  assert(card:draw(24, 5, true)[1]:find(ui.theme.border_focus, 1, true), "A focused card highlights its border")
+  assert(card:draw(24, 5, false)[1]:find(ui.theme.border, 1, true), "Cards use the border role")
   assert(card.focusable and card:handle("click") and card:handle("open"))
   eq(pressed, 2)
   assert(not ui.card{ title = "x", body = ui.label{ text = "" } }.focusable, "Cards without an action stay out of focus order")

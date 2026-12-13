@@ -234,7 +234,7 @@ function ui.tree(opts)
       node.disclosure_x = 3 + gutter + ui.width(guide)
       local prefix = guide .. (node.children and (folded(node) and "▸ " or "▾ ") or "  ")
       local marked
-      if view.multiple then marked = view.marked[node.id] == true end
+      if view.multiple then marked = view:is_marked(node.id) end
       return ui.list_row(w, label, selected, focus, marked, view.compact_marks, prefix)
     end
   else

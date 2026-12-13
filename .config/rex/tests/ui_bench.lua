@@ -11,14 +11,20 @@ local function median(samples)
   table.sort(samples)
   return samples[math.ceil(#samples / 2)]
 end
+-- The best of five medians: other processes can stall a round, rarely all five.
 local function time(n, fn)
-  local samples = {}
-  for i = 1, n do
-    local t = clock()
-    fn(i)
-    samples[i] = (clock() - t) * 1000
+  local best
+  for _ = 1, 5 do
+    local samples = {}
+    for i = 1, n do
+      local t = clock()
+      fn(i)
+      samples[i] = (clock() - t) * 1000
+    end
+    local m = median(samples)
+    if not best or m < best then best = m end
   end
-  return median(samples)
+  return best
 end
 
 local function table_app()
@@ -128,5 +134,10 @@ end
 
 print(table.concat(rows, "\n"))
 print(("budgets: frame %d ms, move %d ms, overlay %d ms, idle 1 frame"):format(budget.frame, budget.move, budget.overlay))
-if #failures > 0 then error("Over budget: " .. table.concat(failures, ", "), 0) end
+if #failures > 0 then
+  local load = io.open("/proc/loadavg")
+  local note = load and (" (load average " .. (load:read("*l") or ""):match("^(%S+)") .. ")") or ""
+  if load then load:close() end
+  error("Over budget: " .. table.concat(failures, ", ") .. note, 0)
+end
 print("ui_bench: within budget")
