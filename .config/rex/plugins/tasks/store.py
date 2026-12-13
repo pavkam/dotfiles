@@ -1,14 +1,10 @@
 """Transactional JSON API for the Rex agent task tracker."""
 import json
-import os
 import re
-import sqlite3
 import sys
-from collections import deque
-from contextlib import closing
+from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
-from itertools import islice
-from pathlib import Path
+from files import DEFAULTS, connect
 
 import coordination
 import reminders
@@ -19,13 +15,8 @@ import transport
 from task_values import event_record, fail, number, page_size
 
 CLOSED = {"done", "cancelled", "superseded"}
-CLOSED_SQL = "(" + ", ".join(f"'{value}'" for value in sorted(CLOSED)) + ")"
-UNFINISHED_SQL = f"effective_status NOT IN {CLOSED_SQL}"
 STATUSES = CLOSED | {"backlog", "todo", "blocked", "in progress", "in review", "integrating"}
 KINDS = {"project", "lane", "task", "comment"}
-PREREQUISITES = """
-    FROM inputs g JOIN items i ON i.id=g.prerequisite
-    WHERE g.dependent=? AND g.relation IN ('requires','project requires')"""
 READS = {"search", "reminders", "get", "list", "dependencies", "revision", "history", "timeline", "event", "screen"} | coordination.READS | scheduling.READS
 PAGING = {"limit", "cursor"}
 FIELDS = {"title", "description", "color", "icon", "status", "superseded_by"}
@@ -41,51 +32,6 @@ OPTIONS = {
     "revision": {"id", "since", "timeout"},
     **coordination.OPTIONS, **scheduling.OPTIONS, **reminders.OPTIONS,
 }
-
-
-MIGRATIONS = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql", "pane_names.sql",
-              "reminders.sql", "project_inbox.sql", "repository.sql")
-
-
-def upgrade(db, migrations=MIGRATIONS):
-    # The caller holds the write transaction, including when a migration moves data.
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > len(migrations):
-        fail("Upgrade the Tasks plugin to read this database version")
-    for i, filename in enumerate(migrations[version:], version + 1):
-        statement = ""
-        for line in Path(__file__).with_name(filename).read_text().splitlines(True):
-            statement += line
-            if sqlite3.complete_statement(statement):
-                db.execute(statement)
-                statement = ""
-        if statement.strip():
-            fail(f"Incomplete SQL migration: {filename}")
-        db.execute(f"PRAGMA user_version={i}")
-
-
-def connect(path=None, *, migrating=False):
-    os.umask(0o077)
-    path = path if path is not None else repository.database()
-    repository.prepare(path)
-    db = sqlite3.connect(path, timeout=5, isolation_level=None)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys=ON")
-    try:
-        if db.execute("PRAGMA user_version").fetchone()[0] != len(MIGRATIONS):
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                upgrade(db)
-        legacy = repository.legacy()
-        if not migrating and path != legacy and legacy.is_file() and not db.execute("SELECT 1 FROM items LIMIT 1").fetchone():
-            with closing(sqlite3.connect(legacy.as_uri() + "?mode=ro", uri=True)) as previous:
-                has_items = previous.execute("SELECT 1 FROM sqlite_master WHERE name='items'").fetchone()
-                if has_items and previous.execute("SELECT 1 FROM items LIMIT 1").fetchone():
-                    fail("Found an existing host board. Run the Tasks plugin’s migrate.py --list and assign its projects to repositories")
-    except Exception:
-        db.close()
-        raise
-    return db
 
 
 def clean(value, key):
@@ -120,58 +66,116 @@ class Tracker:
         self.pane_name = clean(pane_name, "pane_name")
 
     def item(self, item_id, kinds=KINDS, archived=False):
-        row = self.db.execute("SELECT * FROM items WHERE id=?", (number(item_id, "id"),)).fetchone()
+        row = self.db.items.get(number(item_id, "id"))
         if not row or row["kind"] not in kinds or (row["deleted"] and not archived):
             fail("No matching item #" + str(item_id))
         return dict(row)
 
+    def rows(self, kind, **matches):
+        return (r for r in self.db.items.values() if r["kind"] == kind and not r["deleted"]
+                and all(r[k] == v for k, v in matches.items()))
+
     def log(self, row, action, changes):
-        result = self.db.execute("""
-            INSERT INTO events(id,item, project, lane, parent, kind, action, block_id, agent, pane_name, changes)
-            VALUES((SELECT revision+1 FROM board_revision),?,?,?,?,?,?,?,?,?,?)""", (row["id"], row["project"], row["lane"], row["parent"],
-            row["kind"], action, self.block, self.agent, self.pane_name, json.dumps(changes, ensure_ascii=False)))
-        self.db.execute("UPDATE items SET version=?, block_id=?, agent=?, pane_name=? WHERE id=?",
-                        (result.lastrowid, self.block, self.agent, self.pane_name, row["id"]))
-        return result.lastrowid
+        self.db.revision += 1
+        event = {k: row[k] for k in ("project", "lane", "parent", "kind")}
+        event.update(id=self.db.revision, item=row["id"], action=action, agent=self.agent,
+                     pane_name=self.pane_name, block_id=self.block, changes=changes,
+                     at=datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+        self.db.events[event["id"]] = event
+        self.db.items[row["id"]].update(version=event["id"], block_id=self.block,
+                                        agent=self.agent, pane_name=self.pane_name)
+        return event["id"]
+
+    def archive_file(self, item_id, index):
+        _, kind, project, lane, parent, title = index
+        row = dict(DEFAULTS)
+        for event in self.db.events.values():
+            if event["item"] == item_id:
+                row.update({k: pair[1] for k, pair in event["changes"].items() if k in DEFAULTS})
+        row.update(id=item_id, kind=kind, project=project, lane=lane, parent=parent, title=title, deleted=1)
+        self.db.items[item_id] = row
+        self.db.state.setdefault("removed_files", {})[str(item_id)] = row
+        if kind == "project":
+            for reminder in self.db.state["reminders"]:
+                if reminder["project"] == item_id and reminder["status"] == "scheduled":
+                    reminder["status"] = "cancelled"
+        self.log(row, "deleted", {"deleted": [0, 1]})
+
+    def record_file_edit(self, row, new):
+        # Recover previous values from the audit so manual renames and priority
+        # edits keep historical titles and queue cursors meaningful.
+        fields = FIELDS | {"parent", "project", "lane", "priority"}
+        previous = {}
+        if not new:
+            for event in self.db.events.values():
+                if event["item"] == row["id"]:
+                    previous.update({k: v[1] for k, v in event["changes"].items() if k in fields})
+        changes = {k: [previous.get(k), row[k]] for k in fields if row[k] != previous.get(k)}
+        self.fields({k: row[k] for k in FIELDS if k in {"title", "description", "color", "icon"}
+                     and (row["kind"] != "comment" or k == "description")}, row)
+        if row["kind"] == "task":
+            status(row["status"])
+            self.fields({"status": row["status"]}, row)
+            if row["superseded_by"] is not None:
+                self.item(row["superseded_by"], {"task"}, archived=True)
+            scheduling.check_reservation(self, row)
+        actor = Tracker(self.db, row["block_id"] or "files", row["agent"] or "File edit", row["pane_name"]) if new else self
+        actor.log(row, "created" if new else "updated", changes)
 
     def change(self, item, fields, action):
         changes = {k: [item[k], v] for k, v in fields.items() if item[k] != v}
         if changes:
-            setters = ", ".join(k + "=?" for k in changes)
-            self.db.execute(f"UPDATE items SET {setters} WHERE id=?",
-                            [fields[k] for k in changes] + [item["id"]])
-            self.log(item, action, changes)
+            row = self.db.items[item["id"]]
+            row.update(fields)
+            if {"status", "owner_block"} & changes.keys():
+                scheduling.check_reservation(self, row)
+            self.log(row, action, changes)
         return bool(changes)
 
-    def refresh(self, roots):
-        # Visit only the affected closure. A derived transition has the same actor
-        # and transaction as its cause, even through project and replacement chains.
-        graph = TopologicalSorter()
-        visited, pending = set(), deque(roots)
-        while pending:
-            item_id = pending.popleft()
-            if item_id in visited:
+    def inputs(self):
+        edges = {i: [] for i in self.db.items}
+        inherited = {}
+        for link in self.db.state["dependencies"]:
+            dep, req = (self.db.items[link[k]] for k in ("dependent", "prerequisite"))
+            if not dep["deleted"] and not req["deleted"]:
+                edges[dep["id"]].append((req, "requires"))
+                if dep["kind"] == "project":
+                    inherited.setdefault(dep["id"], []).append((req, "project requires"))
+        for row in self.db.items.values():
+            if row["deleted"]:
                 continue
-            visited.add(item_id)
-            graph.add(item_id)
-            for (dependent,) in self.db.execute(
-                    "SELECT DISTINCT dependent FROM inputs WHERE prerequisite=?", (item_id,)):
-                graph.add(dependent, item_id)
-                pending.append(dependent)
+            if row["kind"] in {"lane", "task"}:
+                edges[row["parent"]].append((row, "child"))
+            if row["kind"] == "task":
+                edges[row["id"]].extend(inherited.get(row["project"], ()))
+            if row["superseded_by"]:
+                replacement = self.db.items[row["superseded_by"]]
+                if not replacement["deleted"]:
+                    edges[row["id"]].append((replacement, "replacement"))
+        return edges
+
+    def refresh(self, roots):
+        edges = self.inputs()
+        affected = set(roots)
+        graph = TopologicalSorter({i: [r["id"] for r, _ in dependencies]
+                                   for i, dependencies in edges.items()})
         try:
-            ordered = list(graph.static_order())
+            order = list(graph.static_order())
         except CycleError:
             fail("This change creates a dependency cycle")
-        for item_id in ordered:
-            item = self.item(item_id)
-            stats = self.db.execute(f"""
-                SELECT count(CASE WHEN relation='child' THEN 1 END) AS total,
-                    count(CASE WHEN relation='child' AND i.effective_status IN {CLOSED_SQL} THEN 1 END) AS completed,
-                    count(CASE WHEN relation IN ('requires','project requires')
-                         AND i.satisfied=0 THEN 1 END) AS unmet,
-                    count(CASE WHEN relation='replacement' AND i.satisfied=0 THEN 1 END) AS waiting
-                FROM inputs JOIN items i ON i.id=prerequisite WHERE dependent=?""", (item_id,)).fetchone()
-            total, completed, unmet, waiting = stats
+        for i in order:
+            links = edges[i]
+            if i not in affected and not any(r["id"] in affected for r, _ in links):
+                continue
+            affected.add(i)
+            item = self.db.items[i]
+            if item["deleted"] or item["kind"] == "comment":
+                continue
+            children = [r for r, relation in links if relation == "child"]
+            total = len(children)
+            completed = sum(r["effective_status"] in CLOSED for r in children)
+            unmet = any(not r["satisfied"] for r, rel in links if rel in {"requires", "project requires"})
+            waiting = any(not r["satisfied"] for r, rel in links if rel == "replacement")
             state = item["status"]
             if item["kind"] in {"project", "lane"}:
                 state = "done" if total and total == completed else "open"
@@ -228,14 +232,12 @@ class Tracker:
         data.update(self.fields(args, data))
         if kind == "task" and data["status"] in {"in progress", "in review", "integrating"}:
             data.update(owner_block=self.block, owner_agent=self.agent, owner_pane_name=self.pane_name)
-        keys = ", ".join(data)
-        marks = ", ".join("?" for _ in data)
-        item_id = self.db.execute(f"""
-            INSERT INTO items(id,{keys})
-            SELECT max(item_floor,(SELECT coalesce(max(id),0) FROM items))+1,{marks}
-            FROM legacy_cursors""", list(data.values())).lastrowid
+        item_id = max(self.db.state.get("item_floor", 0), max(self.db.items, default=0)) + 1
+        row = dict(DEFAULTS, parent=None, project=None, lane=None, id=item_id)
+        row.update(data)
         if kind in {"project", "lane"}:
-            self.db.execute(f"UPDATE items SET {kind}=? WHERE id=?", (item_id, item_id))
+            row[kind] = item_id
+        self.db.items[item_id] = row
         row = self.item(item_id)
         self.log(row, "created", {k: [None, v] for k, v in row.items() if v not in ("", None, 0)})
         if kind != "comment":
@@ -246,22 +248,20 @@ class Tracker:
         if item["kind"] != "project":
             fail("Only projects can be deleted")
         pid = item["id"]
-        self.db.execute("UPDATE reminders SET status='cancelled' WHERE project=? AND status='scheduled'", (pid,))
-        # Capture external consumers before archiving removes their inputs.
-        affected = [r[0] for r in self.db.execute("""
-            SELECT DISTINCT dependent FROM inputs g
-            JOIN items req ON req.id=g.prerequisite JOIN items dep ON dep.id=g.dependent
-            WHERE req.project=? AND dep.project<>?""", (pid, pid))]
-        detached = self.db.execute("""
-            SELECT d.dependent, d.prerequisite FROM dependencies d
-            JOIN items p ON p.id=d.prerequisite JOIN items i ON i.id=d.dependent
-            WHERE p.project=? AND i.project<>? AND i.deleted=0""", (pid, pid)).fetchall()
-        for dependent, prerequisite in detached:
-            self.log(self.item(dependent), "undepend", {"requires": [prerequisite, None]})
-            self.db.execute("DELETE FROM dependencies WHERE dependent=? AND prerequisite=?",
-                            (dependent, prerequisite))
-        for row in self.db.execute("SELECT * FROM items WHERE project=? AND deleted=0 ORDER BY id", (pid,)):
-            self.change(row, {"deleted": 1}, "deleted")
+        for reminder in self.db.state["reminders"]:
+            if reminder["project"] == pid and reminder["status"] == "scheduled":
+                reminder["status"] = "cancelled"
+        affected = [i for i, links in self.inputs().items() if self.db.items[i]["project"] != pid
+                    and any(r["project"] == pid for r, _ in links)]
+        links = self.db.state["dependencies"]
+        for link in links.copy():
+            dep, req = (self.db.items[link[k]] for k in ("dependent", "prerequisite"))
+            if req["project"] == pid and dep["project"] != pid and not dep["deleted"]:
+                self.log(dep, "undepend", {"requires": [req["id"], None]})
+                links.remove(link)
+        for row in sorted(self.db.items.values(), key=lambda r: r["id"]):
+            if row["project"] == pid and not row["deleted"]:
+                self.change(row, {"deleted": 1}, "deleted")
         self.refresh(affected)
         return {"deleted": pid}
 
@@ -291,106 +291,89 @@ class Tracker:
             if item["kind"] not in {"task", "project"}:
                 fail("Dependencies belong to tasks or projects")
             req = self.item(args.get("requires"), {item["kind"]})["id"]
-            pair = (item["id"], req)
-            if op == "depend":
-                changed = self.db.execute("INSERT OR IGNORE INTO dependencies VALUES(?,?)", pair).rowcount
-            else:
-                changed = self.db.execute("DELETE FROM dependencies WHERE dependent=? AND prerequisite=?", pair).rowcount
+            pair = dict(dependent=item["id"], prerequisite=req)
+            links = self.db.state["dependencies"]
+            changed = (op == "depend") != (pair in links)
             if changed:
+                if op == "depend":
+                    links.append(pair)
+                else:
+                    links.remove(pair)
                 self.log(item, op, {"requires": [None, req] if op == "depend" else [req, None]})
                 # Project prerequisites are also inputs of every task in that project.
                 roots = [item["id"]]
                 if item["kind"] == "project":
-                    roots.extend(r[0] for r in self.db.execute(
-                        "SELECT id FROM items WHERE project=? AND kind='task' AND deleted=0", (item["id"],)))
+                    roots.extend(r["id"] for r in self.rows("task", project=item["id"]))
                 self.refresh(roots)
         return self.item(item["id"])
 
-    def page(self, query, params, cursor_column, args, newest=False):
+    def page(self, rows, args, *, newest=False, order=None):
         limit = page_size(args)
+        key = order or (lambda row: row["id"])
         if "cursor" in args:
             cursor = number(args["cursor"], "cursor")
-            query += f" AND {cursor_column} {'<' if newest else '>'} ?"
-            params.append(cursor)
-        query += f" ORDER BY {cursor_column} {'DESC' if newest else 'ASC'} LIMIT ?"
-        rows = [dict(row) for row in self.db.execute(query, params + [limit + 1])]
-        page = {"items": rows[:limit], "count": min(limit, len(rows))}
-        if len(rows) > limit:
-            page["next_cursor"] = rows[limit - 1]["id"]
+            if order:
+                boundary = key(self.item(cursor, archived=True))
+            else:
+                boundary = cursor
+            rows = (r for r in rows if (key(r) < boundary if newest else key(r) > boundary))
+        result = sorted(rows, key=key, reverse=newest)[:limit + 1]
+        page = {"items": [dict(r) for r in result[:limit]], "count": min(limit, len(result))}
+        if len(result) > limit:
+            page["next_cursor"] = result[limit - 1]["id"]
         return page
 
     def listing(self, args):
         kind = args.get("kind")
         if kind not in KINDS:
             fail("Specify the kind to list")
-        query, params = "SELECT * FROM items WHERE deleted=0 AND kind=?", [kind]
-        if kind != "comment" and args.get("hide_finished"):
-            query += " AND " + UNFINISHED_SQL
-        for key in ("parent", "project", "lane"):
-            if key in args:
-                query += f" AND {key}=?"
-                params.append(number(args[key], key))
+        fields = {k: number(args[k], k) for k in ("parent", "project", "lane") if k in args}
         if "status" in args:
             value = args["status"]
             if value == "superseeded":
                 value = "superseded"
             if value not in STATUSES | {"open", "unmet prerequisites"}:
                 fail("Unknown status")
-            query += " AND effective_status=?"
-            params.append(value)
-        return self.page(query, params, "id", args, newest=kind == "comment")
+            fields["effective_status"] = value
+        rows = self.rows(kind, **fields)
+        if args.get("hide_finished"):
+            rows = (r for r in rows if r["effective_status"] not in CLOSED)
+        return self.page(rows, args, newest=kind == "comment")
 
     def projects(self, args):
-        # Browse active projects first, newest first within each group.
-        closed = f"(effective_status IN {CLOSED_SQL})"
-        where = ["kind='project'", "deleted=0"]
-        params = []
+        rows = self.rows("project")
         if args.get("hide_finished"):
-            where.append(UNFINISHED_SQL)
-        if "cursor" in args:
-            last = self.item(args["cursor"], {"project"}, archived=True)
-            where.append(f"({closed}, -id) > (?, ?)")
-            params.extend([last["effective_status"] in CLOSED, -last["id"]])
-        limit = page_size(args)
-        rows = [dict(r) for r in self.db.execute(f"""
-            SELECT * FROM items WHERE {' AND '.join(where)}
-            ORDER BY {closed}, id DESC LIMIT ?""", [*params, limit + 1])]
-        page = {"items": rows[:limit], "count": min(limit, len(rows))}
-        if len(rows) > limit:
-            page["next_cursor"] = rows[limit - 1]["id"]
+            rows = (r for r in rows if r["effective_status"] not in CLOSED)
+        page = self.page(rows, args, order=lambda r: (r["effective_status"] in CLOSED, -r["id"]))
         coordination.mark_watches(self, page["items"])
         return page
 
-    def event_scope(self, args):
-        where, params = "", []
-        if "id" in args:
-            item = self.item(args["id"], archived=True)
-            column = item["kind"]
-            if column in {"project", "lane"}:
-                where = f" AND e.{column}=?"
-                params.append(item["id"])
-            else:
-                where = " AND (e.item=? OR e.parent=?)"
-                params.extend([item["id"], item["id"]])
-        return where, params
+    def scoped_events(self, args):
+        rows = self.db.events.values()
+        if "id" not in args:
+            return rows
+        item = self.item(args["id"], archived=True)
+        if item["kind"] in {"project", "lane"}:
+            return (e for e in rows if e[item["kind"]] == item["id"])
+        return (e for e in rows if item["id"] in (e["parent"], e["item"]))
 
     def history(self, args):
-        where, params = self.event_scope(args)
-        page = self.page("SELECT e.* FROM events e WHERE 1=1" + where, params, "e.id", args, newest=True)
+        page = self.page(self.scoped_events(args), args, newest=True)
         page["items"] = [event_record(row) for row in page["items"]]
         return page
 
+    def prerequisites(self, item):
+        return [dict(id=r["id"], kind=r["kind"], title=r["title"], effective_status=r["effective_status"],
+                     satisfied=r["satisfied"], relation=rel)
+                for r, rel in self.inputs()[item["id"]] if rel in {"requires", "project requires"}]
+
     def dependencies(self, args):
-        item = self.item(args.get("id"), {"project", "task"})
-        # A task can depend on another task directly and on a project via its parent.
-        return self.page("SELECT i.id,i.kind,i.title,i.effective_status,i.satisfied,g.relation" + PREREQUISITES,
-            [item["id"]], "i.id", args)
+        return self.page(self.prerequisites(self.item(args.get("id"), {"task", "project"})), args)
 
     def activity(self, item):
-        comments = self.db.execute("""
-            SELECT agent, block_id, pane_name, substr(description,1,241) AS body FROM items
-            WHERE parent=? AND kind='comment' AND deleted=0 ORDER BY id DESC LIMIT 2""", (item["id"],))
-        excerpts = [dict(row) for row in comments]
+        comments = self.page(self.rows("comment", parent=item["id"]), {"limit": 2}, newest=True)
+        excerpts = [dict(agent=r["agent"], block_id=r["block_id"], pane_name=r["pane_name"], body=r["description"])
+                    for r in comments["items"]]
         for excerpt in excerpts:
             if len(excerpt["body"]) > 240:
                 excerpt["body"] = excerpt["body"][:240]
@@ -410,61 +393,40 @@ class Tracker:
         limit = page_size(args)
         branches = clean(args.get("folded", ""), "folded")
         folded = {number(int(s), "folded ID") for s in branches.split(",") if s}
-        visibility = " AND " + UNFINISHED_SQL if args.get("hide_finished") else ""
-        path = []
+        def route(row):
+            return tuple(dict.fromkeys(v for v in (row["project"], row["lane"], row["id"]) if v))
+
+        rows = [r for r in self.db.items.values() if r["kind"] != "comment" and not r["deleted"]
+                and (project is None or r["project"] == project)
+                and not (args.get("hide_finished") and r["effective_status"] in CLOSED)
+                and folded.isdisjoint(route(r)[:-1])]
+        last_child = {}
+        for r in rows:
+            last_child[r["parent"]] = max(last_child.get(r["parent"], 0), r["id"])
         if "cursor" in args:
-            last = self.item(args["cursor"], {"project", "lane", "task"}, archived=True)
-            if project is not None and last["project"] != project:
+            cursor = self.item(args["cursor"], {"project", "lane", "task"}, archived=True)
+            if project is not None and cursor["project"] != project:
                 fail("Cursor belongs to another project")
-            path = list(dict.fromkeys(v for v in (last["project"], last["lane"], last["id"]) if v))
-
-        # Resume the three indexed sibling scans at the cursor's ancestry. A
-        # collapsed project costs one row, regardless of how many tasks it has.
-        def walk(kind, parent, route):
-            start = route[0] if route else 0
-            scoped = kind == "project" and project is not None
-            rows = self.db.execute(f"""
-                SELECT * FROM items WHERE parent IS ? AND kind=? AND deleted=0 AND id>=?{visibility}
-                {"AND id=?" if scoped else ""} ORDER BY id""",
-                (parent, kind, start, project) if scoped else (parent, kind, start))
-            for row in rows:
-                same = row["id"] == start
-                if not same:
-                    yield dict(row)
-                if kind != "task" and row["id"] not in folded:
-                    child = "lane" if kind == "project" else "task"
-                    yield from walk(child, row["id"], route[1:] if same else [])
-
-        rows = list(islice(walk("project", None, path), limit + 1))
-        result = {"items": rows[:limit], "count": min(limit, len(rows))}
-        if len(rows) > limit:
-            result["next_cursor"] = rows[limit - 1]["id"]
+        result = self.page(rows, args, order=route)
         context = []
-        if rows:
-            first = rows[0]
-            for ancestor in (first["project"], first["lane"]):
-                if ancestor and ancestor != first["id"]:
-                    context.append(self.item(ancestor))
+        if result["items"]:
+            context = [self.item(i) for i in route(result["items"][0])[:-1]]
         if context:
             result["context"] = context
         for item in context + result["items"]:
             self.tree_properties(item)
             if item["parent"]:
-                sibling = self.db.execute(f"""
-                    SELECT 1 FROM items WHERE parent=? AND kind=? AND deleted=0 AND id>?{visibility} LIMIT 1""",
-                    (item["parent"], item["kind"], item["id"])).fetchone()
-                item["last_child"] = sibling is None
+                item["last_child"] = last_child.get(item["parent"]) == item["id"]
         return result
 
     def tree_properties(self, item):
         if item["effective_status"] == "unmet prerequisites":
             # The tree needs one name and the total. Full records page through every prerequisite.
-            blocker = self.db.execute(
-                "SELECT i.id,i.kind,substr(i.title,1,160) AS title,count(*) OVER () AS count"
-                + PREREQUISITES + " AND i.satisfied=0 ORDER BY i.kind='project',i.id LIMIT 1",
-                (item["id"],)).fetchone()
-            if blocker:
-                item["blocker"] = dict(blocker)
+            blocked = sorted((r for r in self.prerequisites(item) if not r["satisfied"]),
+                             key=lambda r: (r["kind"] == "project", r["id"]))
+            if blocked:
+                first = blocked[0]
+                item["blocker"] = dict(id=first["id"], kind=first["kind"], title=first["title"][:160], count=len(blocked))
         if item["kind"] == "project":
             item["coordinator"] = coordination.coordinator(self, item["id"])
         self.activity(item)
@@ -474,20 +436,17 @@ class Tracker:
         if not needle:
             fail("Enter a search query")
         if args.get("tab") == "tree":
-            # The board search includes folded work and comments. Match before paging.
-            self.db.create_function("contains_text", 1, lambda value: needle in str(value or "").casefold())
-            visibility = ""
-            if args.get("hide_finished"):
-                # Comments follow the visibility of the work item they belong to.
-                visibility = f""" AND {UNFINISHED_SQL} AND (kind!='comment' OR EXISTS (
-                    SELECT 1 FROM items parent WHERE parent.id=items.parent AND {UNFINISHED_SQL}))"""
-            params = []
-            if "id" in args:
-                params.append(self.item(args["id"], {"project"})["id"])
-                visibility += " AND project=?"
-            result = self.page(f"""SELECT * FROM items WHERE deleted=0{visibility} AND contains_text(
-                kind || ' #' || id || ' ' || title || ' ' || description || ' ' || effective_status || ' ' ||
-                agent || ' ' || owner_agent || ' ' || pane_name || ' ' || owner_pane_name)""", params, "id", args)
+            project = self.item(args["id"], {"project"})["id"] if "id" in args else None
+            def matches(r):
+                subject = self.db.items[r["parent"]] if r["kind"] == "comment" else r
+                if r["deleted"] or (project and r["project"] != project):
+                    return False
+                if args.get("hide_finished") and subject["effective_status"] in CLOSED:
+                    return False
+                fields = (r["kind"], "#" + str(r["id"]), r["title"], r["description"], r["effective_status"],
+                          r["agent"], r["owner_agent"], r["pane_name"], r["owner_pane_name"])
+                return needle in " ".join(fields).casefold()
+            result = self.page(filter(matches, self.db.items.values()), args)
             for item in result["items"]:
                 self.tree_properties(item)
             coordination.mark_watches(self, result["items"])
@@ -528,16 +487,16 @@ class Tracker:
         if op == "timeline":
             return timeline.page(self, args)
         if op == "event":
-            row = self.db.execute("SELECT * FROM events WHERE id=?", (number(args.get("id"), "id"),)).fetchone()
+            row = self.db.events.get(number(args.get("id"), "id"))
             if row is None:
                 fail("No matching history entry")
             event = event_record(row)
             if args.get("live"):
-                event["revision"] = self.db.execute("SELECT revision FROM board_revision").fetchone()[0]
+                event["revision"] = self.db.revision
             return event
         if op == "dependencies":
             return self.dependencies(args)
-        revision = self.db.execute("SELECT revision FROM board_revision").fetchone()[0]
+        revision = self.db.revision
         revisions = {"revision": revision}
         since = args.get("since")
         if since is not None and (type(since) is not int or since < 0):
@@ -562,7 +521,7 @@ class Tracker:
             if header["deleted"]:
                 return dict(revisions, deleted=True)
             page["id"] = header["id"]
-        tab = args.get("tab", "details" if header and header["kind"] == "comment" else "work")
+        tab = args.get("tab", "details" if header and header["kind"] == "comment" else "work" if header else "tree")
         project_view = not header or header["kind"] == "project"
         if tab == "projects" and not header:
             result = self.projects(args)
@@ -632,8 +591,7 @@ class Tracker:
             if not self.block.startswith("block:") or not self.block[6:]:
                 fail("A mutation needs its originating Rex block")
             self.agent = clean(self.agent, "agent")
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        with self.db.transaction(write):
             if op in reminders.OPTIONS:
                 return reminders.run(self, op, args)
             if op in scheduling.OPTIONS:
@@ -648,7 +606,7 @@ def local_request(block, agent, request, pane_name=""):
         fail("Expected a JSON object")
     directory = request.pop("directory", None)
     directory = request.pop("repository", None) or directory
-    db = connect(repository.database(directory))
+    db = connect(repository.board(directory))
     try:
         tracker = Tracker(db, block, agent, pane_name)
         op = request.get("op") if isinstance(request, dict) else None
@@ -664,10 +622,13 @@ def local_request(block, agent, request, pane_name=""):
 
 if __name__ == "__main__":
     serving = sys.argv[1:] == ["--stdio"]
+    protocol = transport.PROTOCOL
     try:
         request = json.load(sys.stdin)
         if serving:
-            result = {"protocol": transport.PROTOCOL, "result": local_request(*transport.receive(request))}
+            if isinstance(request, dict) and request.get("protocol") == 1:
+                protocol = 1
+            result = {"protocol": protocol, "result": local_request(*transport.receive(request))}
         else:
             if not isinstance(request, dict):
                 fail("Expected a JSON object")
@@ -686,9 +647,9 @@ if __name__ == "__main__":
             else:
                 result = transport.forward(board, block, agent, request, viewer=viewer, pane_name=pane_name)
         print(json.dumps(result, ensure_ascii=False))
-    except (ValueError, TypeError, sqlite3.Error, OSError) as exc:
+    except (ValueError, TypeError, OSError) as exc:
         if serving:
-            print(json.dumps({"protocol": transport.PROTOCOL, "error": str(exc)}))
+            print(json.dumps({"protocol": protocol, "error": str(exc)}))
             sys.exit(0)
         print(str(exc), file=sys.stderr)
         sys.exit(1)

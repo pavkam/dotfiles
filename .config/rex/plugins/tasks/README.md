@@ -1,12 +1,10 @@
 # Agent Tasks
 
 Press **Ctrl+Space**, then **T**, or choose **Toggle Agent Tasks** from the Rex
-palette. **Projects** lists the current Git repository’s active projects first, with a description and lane progress for each.
-Newer projects appear first within active and finished work.
-Type to filter, then press **Enter** or double-click a project to work in it.
-The same pane switches to **Progress**. Its divider names the project, and
-Progress, History, Timeline, Notifications, Ready and search follow that project.
-**Esc** returns to your position in Projects. Each work pane can open its own board.
+palette. **Progress** opens one expandable tree of the projects, lanes and tasks in
+the current directory’s board. Use **←/→** to fold or expand a branch and **Enter**
+or double-click to open its details below. History, Timeline, Notifications, Ready
+and search cover the board. Pass `project=<id>` to open a project-scoped view.
 
 Within Progress, project bars count completed lanes and lane bars count closed
 tasks. Expand a lane to see its tasks. Wider panes show each record’s ID beside
@@ -14,7 +12,7 @@ its kind. Enter opens the selected record in a detail pane below.
 
 Uncheck **Finished** in the bottom action bar or press **F7** to hide done, cancelled and superseded tasks
 and completed lanes and projects. The option starts checked. It applies to
-Projects, Progress, Lanes and Tasks, including their search results. A record opened from
+Progress, Lanes and Tasks, including their search results. A record opened from
 the board inherits the setting. Progress bars still count all children.
 
 Active tasks show their workflow stage and claim owner below the title. A task
@@ -190,7 +188,7 @@ acknowledgements belong to the caller's block.
 | `screen` | Optional item `id`, `tab`, `limit`, `cursor`. Root tabs are `projects`, `tree`, `history`, `timeline`, `inbox`, and `ready`. Record tabs include `details`, `work`, `comments`, `dependencies`, `history`, `timeline`, `artifacts`, `scopes`, and `conflicts` where applicable. Timeline accepts the same `actor_event` filter as the API. The root `tree` tab returns rows in outline order plus ancestor `context` on continuation pages. Pass `folded` as comma-separated branch IDs to hide their descendants. On the same view, pass the last `revision` as `since` and any `watch_revision` as `since_watch` to detect both public and private changes. With `screen` or `revision`, use `since` and `timeout=0..60` to wait for a commit. |
 | `delete` | Project `id`, optional `version`. Archives the project and its descendants, and releases dependencies on the deleted work. History remains readable by ID. |
 
-Use `tab=projects` for the project picker. Pass a project `id` to scope `tree`, `history`, `timeline`, `inbox` and `ready` to that project.
+Use `tab=tree` for the board. The API also accepts `tab=projects` for clients that need a project summary. Pass a project `id` to scope `tree`, `history`, `timeline`, `inbox` and `ready` to that project.
 For `screen` and `search`, pass `hide_finished=true` on the `projects` or `tree` tab or a project or lane’s `work` tab to return unfinished work.
 Use the returned `next_cursor` verbatim as the next request’s `cursor`. Work and prerequisites are oldest first. Comments
 and history are newest first. Pages contain `count`, an `items` array on
@@ -268,7 +266,7 @@ rex --timeout 120s do -b "$REX_BLOCK" task_project hosts="Builder,Reviewer" \
 ```
 
 The command opens the shared board and returns one project ID, the server
-holding its database, and a `participants` list. Each row gives that host's
+holding its files, and a `participants` list. Each row gives that host's
 board name, project and lane. Give each remote agent its `handoff` and work brief.
 The action leaves agent startup and messaging to the coordinator.
 Pass `open=false` to skip the viewer. Repeating the same title and hosts
@@ -284,7 +282,7 @@ before creating a project. It never falls back to a private local project.
 
 Setup adds missing board aliases to the participating workers' private
 `${XDG_CONFIG_HOME:-~/.config}/rex/task-boards.json` and preserves existing
-routes. The host that owns the database uses `board=local`. Use the returned
+routes. The host that owns the files uses `board=local`. Use the returned
 board on every call from each agent's own Rex pane. Workers claim tasks from
 their assigned lane and post comments, blockers and results on those tasks.
 The coordinator watches the project inbox and uses `op=brief` to follow progress.
@@ -306,7 +304,7 @@ Use distinct origin aliases that peers can resolve in their SSH config. Verify
 the authority's host key and set up noninteractive SSH access. To use a dedicated
 SSH config, set the optional top-level `ssh_config` to its absolute or `~/` path.
 The SSH account on the authority needs Python 3.9+, the installed plugin, and
-access to the same Git checkout as the account running the project’s local board. The optional `repositories` entry resolves on the SSH host. Without it, Tasks uses the calling checkout’s home-relative path.
+access to the same board directory as the account running the project’s local board. The optional `repositories` entry resolves on the SSH host. Without it, Tasks uses the calling checkout’s home-relative path.
 All participants with SSH access to that account can edit its boards.
 On the authority use the usual local tracker. On a worker, select the board
 on each call, including when opening a viewer.
@@ -323,7 +321,7 @@ Add `project=1` to open that project directly. **Esc** closes a pane opened
 directly on a project. `task_project` opens the project it created or resumed.
 
 Claims, file reservations, subscriptions, revisions and history all use the
-authority's SQLite transaction. Each board has its own item IDs and cursors.
+authority's file transaction. Each board has its own item IDs and cursors.
 The viewer keeps the board when it opens a record, event or artifact.
 Omitting `board` selects the local store. A failed SSH request returns an
 error. If the connection broke during a write, check its outcome before retrying.
@@ -377,15 +375,59 @@ actor, pane name, Rex block ID and field changes in the same transaction.
 
 ## Repository storage and upgrades
 
-Tasks stores projects, items, history, attachments, watches and reminders together at `.tasks/tasks.sqlite3` in the main Git checkout. A subdirectory or linked worktree opens the same board. Other repositories have independent project lists and IDs. The database directory creates its own `.gitignore` on first use. The Lua viewer keeps the repository it opened when navigating to details or searching. From outside the checkout, pass `repository=/path/to/repo` to `open_tasks` or `task_tracker`.
+Tasks resolves the directory of the calling **Rex server pane**. It looks for
+the nearest `.tasks/` up to the Git checkout root. If it finds none, a first write
+creates a board in the main checkout (shared by linked worktrees), or in the
+calling directory outside Git. A board explicitly placed deeper in a checkout
+takes precedence. Use `repository=/path/to/directory` to select a different
+location. For shared boards the SSH authority resolves the path and performs all
+reads, claims and writes. The Rex client receives the results.
 
-Before upgrading an existing host board, finish pending writes and close older Tasks clients or reload Rex. List the projects, including archived ones, and assign each project ID to its checkout in a single migration. Projects with dependencies on each other belong in the same repository. The migration copies into empty repository boards, checks the records and foreign keys, and retires the old database in the same SQLite transaction.
+```text
+.tasks/
+  12/project.json
+  12/17/lane.json
+  12/17/23/task.json
+  12/17/23/comments/24.md
+```
+
+Directory names and comment filename stems are positive integer IDs unique
+across a board. Projects, lanes and tasks use JSON objects with a `title` and
+optional `description`. A task also accepts `status` (default `backlog`).
+Comments can belong to any of the three. Their Markdown body follows YAML
+front matter with one scalar field per line. The tracker writes JSON-quoted
+strings in the header, including `agent`, `block_id` and `pane_name` when known.
+You can create records with unused IDs and edit titles, descriptions or status
+on disk. Keep existing IDs stable when moving work. Removing record files or
+using `delete` to archive a project preserves their audit history.
+
+To copy or version a board, include its numbered directories, `.board.json`
+(coordination state, links and cursors) and `.history/` (audit events). The tracker
+locks the board during a request and finishes an interrupted file transaction
+on the next access. Keep `.lock`, `.clock` and `.pending.json` local. Newly
+created boards are Git-ignored by default.
+
+### Existing SQLite boards
+
+Open a directory with a legacy `.tasks/tasks.sqlite3` to convert it on first
+use. The importer reads a consistent snapshot and retains the original database.
+IDs, claims, dependencies, attachments, watches, reminders, history and cursors
+carry over. Later operations use the files. On boards that explicitly allowed
+`tasks.sqlite3` in their `.gitignore`, conversion also allows the new records
+and history so they can be committed. Finish any writes from older plugin
+versions before conversion and reopen existing viewer panes.
+
+An older **host-wide** database can contain projects for several directories.
+List its projects and map every ID, including archived ones, in one command.
+Keep projects with cross-project links together. A retry with the same source
+and assignments skips already imported boards.
 
 ```sh
 tasks_plugin="${XDG_CONFIG_HOME:-$HOME/.config}/rex/plugins/tasks"
 python3 "$tasks_plugin/migrate.py" --list
 python3 "$tasks_plugin/migrate.py" --to ~/src/game 3 8 --to ~/src/tools 1
-rex config reload
 ```
 
-The example IDs are placeholders. The migration defaults to `${XDG_STATE_HOME:-~/.local/state}/rex/tasks.sqlite3`. Pass `--source` to migrate a different file. The retired file is an empty marker for older plugin versions. Host-level Codex contacts and SSH route settings remain available to all repositories.
+The example IDs are placeholders. The default source is
+`${XDG_STATE_HOME:-~/.local/state}/rex/tasks.sqlite3`. Use `--source` to select
+another database. Upgrade the plugin on each participating board host.

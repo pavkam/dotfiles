@@ -95,7 +95,12 @@ exec /bin/sh -c "$2"
         self.assertEqual(again["lanes"], p["lanes"])
         self.assertEqual(self.api(desk, "list", kind="project")["count"], 1)
         self.assertEqual(self.api(review, "list", kind="project")["items"][0]["title"], self.args["title"])
-        self.assertFalse((self.root / "desk/state/rex/tasks.sqlite3").exists())
+        authority = self.root / "builder/game/.tasks"
+        task_file = authority / str(p["id"]) / str(review["lane"]) / str(item["id"]) / "task.json"
+        self.assertEqual(json.loads(task_file.read_text())["status"], "done")
+        for host in ("desk", "review"):
+            self.assertFalse((self.root / host / "game/.tasks").exists())
+        self.assertFalse(list(self.root.rglob("*.sqlite3")))
 
     def test_route_selection_and_private_settings(self):
         path = self.root / "desk/config/rex/task-boards.json"

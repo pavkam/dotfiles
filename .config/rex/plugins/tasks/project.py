@@ -86,7 +86,7 @@ def setup(block, args):
     # Use the same order even when two coordinators list the hosts differently.
     candidates = [name for name in hosts if info[name]["repository"]]
     if not candidates:
-        fail(f"No participant has a Git checkout at {checkout}. Specify repository on the authority")
+        fail(f"No participant has a directory at {checkout}. Specify repository on the authority")
     for hub in existing or sorted(candidates, key=str.casefold):
         board = re.sub(r"[^a-z0-9_.-]+", "-", hub.lower()).strip("-.")
         if not board or board == "local" or len(board) > 128:
@@ -120,7 +120,7 @@ def setup(block, args):
         if name == hub:
             row["repository"] = info[hub]["repository"]
         if name != "Coordinator":
-            location = " Start in checkout " + row["repository"] + "." if name == hub else ""
+            location = " Start in directory " + row["repository"] + "." if name == hub else ""
             row["handoff"] = (
                 f"Use Rex Tasks from your own pane on {name}. Include board={target} on every task_tracker call.{location} "
                 f"Run op=watch id={result['id']} since=0, then op=claim project={result['id']} lane={lane}. "

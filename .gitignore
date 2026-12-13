@@ -61,6 +61,7 @@
 !/.config/rex/plugins/tasks/init.lua
 !/.config/rex/plugins/tasks/viewer.lua
 !/.config/rex/plugins/tasks/store.py
+!/.config/rex/plugins/tasks/files.py
 !/.config/rex/plugins/tasks/task_values.py
 !/.config/rex/plugins/tasks/transport.py
 !/.config/rex/plugins/tasks/timeline.py

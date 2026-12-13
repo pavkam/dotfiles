@@ -1,5 +1,4 @@
 """Shared task tracker IDs, page bounds and event representation."""
-import json
 
 
 def fail(message):
@@ -22,5 +21,5 @@ def page_size(args):
 def event_record(row):
     event = dict(row)
     event["changes"] = {key: {"before": pair[0], "after": pair[1]}
-                        for key, pair in json.loads(event["changes"]).items()}
+                        for key, pair in event["changes"].items()}
     return event

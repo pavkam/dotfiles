@@ -11,7 +11,9 @@ from task_values import fail
 
 
 REMOTE_COMMAND = 'exec python3 "${XDG_CONFIG_HOME:-$HOME/.config}/rex/plugins/tasks/store.py" --stdio'
-PROTOCOL = 1
+# A new worker must never submit a write to a SQLite-only authority.
+# The file-backed authority can still serve the original request shape.
+PROTOCOL = 2
 BLOCK = re.compile(r"block:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
@@ -91,7 +93,7 @@ def forward(board, block, agent, request, *, viewer=False, pane_name=""):
     except ValueError:
         fail(f"Invalid Tasks reply from {board}. Check the installed plugin on the authority")
     if not isinstance(reply, dict) or reply.get("protocol") != PROTOCOL:
-        fail("Incompatible Tasks protocol on the authority")
+        fail("Upgrade the Tasks plugin on the SSH authority for file-backed boards")
     if "error" in reply:
         fail(str(reply["error"]))
     if not isinstance(reply.get("result"), dict):
@@ -103,7 +105,7 @@ def forward(board, block, agent, request, *, viewer=False, pane_name=""):
 
 
 def receive(envelope):
-    if not isinstance(envelope, dict) or envelope.get("protocol") != PROTOCOL:
+    if not isinstance(envelope, dict) or envelope.get("protocol") not in (1, PROTOCOL):
         fail("Unsupported Tasks transport protocol")
     origin = alias(envelope.get("origin"))
     block = envelope.get("block")

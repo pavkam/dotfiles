@@ -1,13 +1,35 @@
-"""Move legacy host-board projects into repository boards without renumbering records."""
+"""Import legacy SQLite boards into the directory format, preserving IDs and cursors."""
 import argparse
+import hashlib
+import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from pathlib import Path
 
-import reminders
+from files import Board, TABLES as AUXILIARY
 import repository
-from store import MIGRATIONS, connect, upgrade
 from task_values import fail
+
+
+MIGRATIONS = ("schema.sql", "coordination.sql", "scheduling.sql", "timeline.sql", "pane_names.sql",
+              "reminders.sql", "project_inbox.sql", "repository.sql")
+
+
+def upgrade(db, migrations=MIGRATIONS):
+    # The caller holds the write transaction, including when a migration moves data.
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > len(migrations):
+        fail("Upgrade the Tasks plugin to read this database version")
+    for i, filename in enumerate(migrations[version:], version + 1):
+        statement = ""
+        for line in Path(__file__).with_name(filename).read_text().splitlines(True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                db.execute(statement)
+                statement = ""
+        if statement.strip():
+            fail(f"Incomplete SQL migration: {filename}")
+        db.execute(f"PRAGMA user_version={i}")
 
 
 # Filter by the owning item, including archived records. Watches and notification
@@ -33,94 +55,127 @@ def projects(db):
     return dict(db.execute("SELECT id,title FROM items WHERE kind='project' ORDER BY id").fetchall())
 
 
-def move(source, destinations):
+@contextmanager
+def snapshot(source):
     if not source.is_file():
-        fail("Legacy database does not exist")
-    # Opening without CREATE also permits harmless retries after the legacy store retired.
-    with closing(sqlite3.connect(source.as_uri() + "?mode=rw", uri=True)) as probe:
-        pending = projects(probe)
-    if not pending:
+        fail("Legacy database does not exist: " + str(source))
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as original:
+        with closing(sqlite3.connect(":memory:")) as db:
+            original.backup(db)
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                fail("Legacy database failed its integrity check")
+            upgrade(db)
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                fail("Legacy database contains broken references")
+            db.execute("CREATE TEMP TABLE chosen(id INTEGER PRIMARY KEY)")
+            yield db
+
+
+def populate(board, db, ids):
+    # All destinations use the old global high-water marks, including split boards.
+    db.execute("DELETE FROM chosen")
+    db.executemany("INSERT INTO chosen VALUES(?)", [(i,) for i in ids])
+    rows = {table: [dict(r) for r in db.execute(f"SELECT * FROM {table} WHERE {condition} ORDER BY rowid")]
+            for table, condition in TABLES.items()}
+    items = {r["id"]: r for r in rows["items"]}
+    for r in items.values():
+        for key in ("superseded_by", "parent", "lane", "project"):
+            if r[key] is not None and r[key] not in items:
+                fail("Linked projects must be imported into the same board")
+    if any(link["prerequisite"] not in items for link in rows["dependencies"]):
+        fail("Linked projects must be imported into the same board")
+    floors = db.execute("""SELECT max(item_floor,(SELECT coalesce(max(id),0) FROM items)),
+                           (SELECT revision FROM board_revision) FROM legacy_cursors""").fetchone()
+    scope = db.execute("SELECT seq FROM sqlite_sequence WHERE name='task_scopes'").fetchone()
+    # A retry matches the exact imported source content, even after new work was added.
+    signature = hashlib.sha256(json.dumps([rows, list(floors), scope[0] if scope else 0],
+                                           sort_keys=True).encode()).hexdigest()
+    if board.state.get("sqlite_import") == signature:
         return {}
-    paths = {}
-    assigned = set()
+    if board.items or board.original_state:
+        fail("Destination board already contains data: " + str(board.path))
+    board.items = items
+    board.events = {r["id"]: dict(r, changes=json.loads(r["changes"])) for r in rows["events"]}
+    board.state.update({table: rows[table] for table in AUXILIARY})
+    board.state.update(item_floor=floors[0], event_floor=floors[1], scope_floor=scope[0] if scope else 0,
+                       sqlite_import=signature)
+    return {table: len(data) for table, data in rows.items()}
+
+
+def save_import(board):
+    ignore = board.safe(".gitignore")
+    extra = {}
+    if ignore.exists():
+        rules = ignore.read_text()
+        if any(rule in {"!tasks.sqlite3", "!/tasks.sqlite3"} for rule in rules.splitlines()):
+            # Carry forward a board's explicit Git opt-in. Locks, partial
+            # transactions and unrelated files keep the existing ignore rules.
+            extra[".gitignore"] = rules.rstrip("\n") + """
+!/.board.json
+!/.history/
+!/.history/*.json
+!/[0-9]*/
+!/[0-9]*/**/
+!/[0-9]*/**/project.json
+!/[0-9]*/**/lane.json
+!/[0-9]*/**/task.json
+!/[0-9]*/**/comments/*.md
+"""
+    board.save(extra)
+
+
+def convert_repository(board):
+    with board.locked():
+        if board.safe(".board.json").exists():
+            return
+        board.load()
+        try:
+            with snapshot(board.safe("tasks.sqlite3")) as db:
+                populate(board, db, projects(db))
+                save_import(board)
+        except sqlite3.Error as exc:
+            fail(f"Cannot convert legacy Tasks database: {exc}")
+
+
+def move(source, destinations):
+    paths, assigned = {}, set()
     for directory, ids in destinations:
-        path = repository.database(directory)
-        if path == source or assigned.intersection(ids):
+        if assigned.intersection(ids) or len(set(ids)) != len(ids):
             fail("Each legacy project needs one destination")
         assigned.update(ids)
-        paths.setdefault(path, set()).update(ids)
-    if assigned != pending.keys():
-        fail("Map each legacy project to a repository in the same cutover; unmatched IDs: "
-             + str(sorted(assigned.symmetric_difference(pending))))
-
-    with closing(sqlite3.connect(source.as_uri() + "?mode=rw", uri=True, timeout=10, isolation_level=None)) as db:
-        db.execute("PRAGMA foreign_keys=ON")
-        # With rollback journals, SQLite commits all attached databases together.
-        # FULL sync also makes the multi-file commit recoverable after a power loss.
-        for i, path in enumerate([source, *paths]):
-            schema = "main" if i == 0 else f"repo{i}"
-            if i:
-                with closing(connect(path, migrating=True)):
-                    pass
-                db.execute(f"ATTACH DATABASE ? AS {schema}", (str(path),))
-            if db.execute(f"PRAGMA {schema}.journal_mode").fetchone()[0] != "delete":
-                fail("Migration requires SQLite DELETE journal mode for " + str(path))
-            db.execute(f"PRAGMA {schema}.synchronous=FULL")
-        db.execute("PRAGMA main.secure_delete=ON")
-        db.execute("CREATE TEMP TABLE chosen(id INTEGER PRIMARY KEY)")
-        report = {}
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("PRAGMA defer_foreign_keys=ON")
-            version = db.execute("PRAGMA main.user_version").fetchone()[0]
-            upgrade(db, MIGRATIONS if version >= len(MIGRATIONS) else MIGRATIONS[:-1])
-            if assigned != projects(db).keys():
-                fail("Legacy projects changed. List them again before migrating")
-            floor = db.execute("SELECT max(id),(SELECT coalesce(max(id),0) FROM events) FROM items").fetchone()
-            for i, (path, ids) in enumerate(paths.items(), 1):
-                schema = f"repo{i}"
-                if db.execute(f"SELECT 1 FROM {schema}.items LIMIT 1").fetchone():
-                    fail("Destination board already contains items: " + str(path))
-                db.execute("DELETE FROM chosen")
-                db.executemany("INSERT INTO chosen VALUES(?)", [(p,) for p in ids])
-                counts = {}
-                for table, condition in TABLES.items():
-                    selection = f"SELECT * FROM main.{table} WHERE {condition}"
-                    db.execute(f"INSERT INTO {schema}.{table} {selection}")
-                    counts[table] = db.execute("SELECT changes()").fetchone()[0]
-                    if db.execute(f"{selection} EXCEPT SELECT * FROM {schema}.{table} LIMIT 1").fetchone():
-                        fail("Row verification failed for " + table)
-                db.execute(f"UPDATE {schema}.legacy_cursors SET item_floor=?,event_floor=?", tuple(floor))
-                if db.execute(f"PRAGMA {schema}.foreign_key_check").fetchone():
-                    fail("A dependency or record links projects assigned to different repositories")
-                if db.execute(f"PRAGMA {schema}.integrity_check").fetchone()[0] != "ok":
-                    fail("Integrity check failed for " + str(path))
+        paths.setdefault(repository.board(directory), set()).update(ids)
+    report = {}
+    with snapshot(source) as db, ExitStack() as locks:
+        if assigned != projects(db).keys():
+            fail("Map each legacy project to a destination, including archived projects")
+        pending = []
+        for path, ids in sorted(paths.items()):
+            board = Board(path)
+            locks.enter_context(board.locked())
+            if (path / "tasks.sqlite3").exists() and (path / "tasks.sqlite3").resolve() != source.resolve():
+                fail("Destination has a different legacy database: " + str(path))
+            board.load()
+            counts = populate(board, db, ids)
+            if counts:
+                pending.append(board)
                 report[str(path)] = counts
-            db.execute("DELETE FROM chosen")
-            db.executemany("INSERT INTO chosen VALUES(?)", [(p,) for p in assigned])
-            for table, condition in reversed(TABLES.items()):
-                if table != "watchers":
-                    db.execute(f"DELETE FROM main.{table} WHERE {condition}")
-            db.execute("DELETE FROM main.watchers")
-            if any(db.execute(f"SELECT 1 FROM main.{table} LIMIT 1").fetchone() for table in TABLES):
-                fail("The legacy database still has unassigned rows")
-            # Fail closed if an old plugin tries to recreate a project in the retired host store.
-            db.execute("PRAGMA main.user_version=2147483647")
-        db.execute("VACUUM main")
-    for path in paths:
-        with closing(connect(path)) as board:
-            reminders.ensure_clock(board)
+        for board in pending:
+            save_import(board)
+    from reminders import ensure_clock
+    for board in pending:
+        ensure_clock(board)
     return report
 
 
 if __name__ == "__main__":
-    import json
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=repository.legacy())
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--list", action="store_true")
-    mode.add_argument("--to", nargs="+", action="append", metavar="REPO_OR_ID",
-                      help="repository path followed by its legacy project IDs; repeat for each repository")
+    mode.add_argument("--to", nargs="+", action="append", metavar="DIR_OR_ID",
+                      help="destination directory followed by its project IDs; repeat for each directory")
     args = parser.parse_args()
     try:
         source = args.source.expanduser().resolve()
@@ -129,7 +184,7 @@ if __name__ == "__main__":
                 print(json.dumps(projects(db), indent=2, ensure_ascii=False))
         else:
             if any(len(group) < 2 for group in args.to):
-                parser.error("--to needs a repository and at least one project ID")
+                parser.error("--to needs a directory and at least one project ID")
             print(json.dumps(move(source, [(g[0], list(map(int, g[1:]))) for g in args.to]), indent=2))
     except (ValueError, OSError, sqlite3.Error) as exc:
         parser.exit(1, str(exc) + "\n")

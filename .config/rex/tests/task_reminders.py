@@ -40,7 +40,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_timer_uses_the_scheduled_repository(self):
         self.schedule(delay=180)
-        database = self.db.execute("PRAGMA database_list").fetchone()[2]
+        database = str(self.db.path)
         with patch("reminders.subprocess.Popen") as start:
             reminders.ensure_clock(self.db)
         self.assertEqual(start.call_args.args[0][-1], database)
@@ -100,7 +100,8 @@ class DeliveryTests(unittest.TestCase):
         self.lead.run(dict(op="delete", id=self.project))
         reminders.publish(self.db, b["due"] + 10)
         self.assertIsNone(reminders.next_wake(self.db))
-        self.assertEqual(self.db.execute("SELECT count(*) FROM reminder_deliveries").fetchone()[0], 0)
+        with self.db.transaction():
+            self.assertFalse(self.db.state["reminder_deliveries"])
 
     def test_two_waiting_views_see_one_claim_and_preserve_event_snapshot(self):
         event = self.worker.run(dict(op="history", id=self.task))["items"][0]
@@ -137,8 +138,9 @@ class DeliveryTests(unittest.TestCase):
                 reminders.publish(db, int(time.time()))
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda _: publish(), range(2)))
-        self.assertEqual(self.db.execute("SELECT count(*) FROM events WHERE action='delivery reminder'").fetchone()[0], 1)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM reminder_deliveries").fetchone()[0], 1)
+        with self.db.transaction():
+            self.assertEqual(sum(e["action"] == "delivery reminder" for e in self.db.events.values()), 1)
+            self.assertEqual(len(self.db.state["reminder_deliveries"]), 1)
 
     def test_remote_submission_checks_receipt_and_passes_message_as_data(self):
         block = "block:00000000-0000-0000-0000-000000000000"

@@ -1,5 +1,4 @@
 """A contribution timeline projected from the immutable task audit."""
-import json
 
 from task_values import fail, number
 
@@ -10,21 +9,21 @@ def excerpt(value, limit=200):
 
 
 def title_at(db, item, event):
-    row = db.execute("""
-        SELECT json_extract(changes,'$.title[1]') FROM events
-        WHERE item=? AND id<=? AND action IN ('created','updated')
-        AND json_type(changes,'$.title')='array' ORDER BY id DESC LIMIT 1""", (item, event)).fetchone()
-    return excerpt(row[0]) if row else ""
+    for row in reversed(db.events.values()):
+        if row["item"] == item and row["id"] <= event and "title" in row["changes"] and row["action"] in {"created", "updated"}:
+            return excerpt(row["changes"]["title"][1])
+    return ""
 
 
 def recorded_owner(db, item, through, include_released):
-    # Assignments always record the actor taking the claim. A release writes an empty block.
-    query = """SELECT agent, pane_name, json_extract(changes,'$.owner_block[1]') AS block_id FROM events
-        WHERE item=? AND id<=? AND json_type(changes,'$.owner_block')='array'"""
-    if not include_released:
-        query += " AND json_extract(changes,'$.owner_block[1]')<>''"
-    row = db.execute(query + " ORDER BY id DESC LIMIT 1", (item, through)).fetchone()
-    return dict(row) if row and row["block_id"] else None
+    for row in reversed(db.events.values()):
+        if row["item"] == item and row["id"] <= through and "owner_block" in row["changes"]:
+            block = row["changes"]["owner_block"][1]
+            if block:
+                return dict(block_id=block, agent=row["agent"], pane_name=row["pane_name"])
+            if include_released:
+                break
+    return None
 
 
 STATUS = {
@@ -84,23 +83,20 @@ def describe(db, event, changes):
 
 
 def page(tracker, args, after=None):
-    where, params = tracker.event_scope(args)
-    if after is not None:
-        where += " AND e.id>?"
-        params.append(after)
+    actor = None
     if "actor_event" in args:
-        anchor = tracker.db.execute("SELECT block_id FROM events WHERE id=?",
-                                    (number(args["actor_event"], "actor_event"),)).fetchone()
+        anchor = tracker.db.events.get(number(args["actor_event"], "actor_event"))
         if not anchor:
             fail("No matching agent event")
-        where += " AND e.block_id=?"
-        params.append(anchor[0])
-    query = """SELECT e.*, s.id AS subject_id, s.kind AS subject_kind, s.deleted AS archived
-        FROM events e JOIN items s ON s.id=CASE WHEN e.kind='comment' THEN e.parent ELSE e.item END
-        WHERE e.action<>'state' AND (e.action<>'deleted' OR e.kind='project')""" + where
-    result = tracker.page(query, params, "e.id", args, newest=True)
+        actor = anchor["block_id"]
+    rows = (e for e in tracker.scoped_events(args) if e["action"] != "state"
+            and (e["action"] != "deleted" or e["kind"] == "project")
+            and (after is None or e["id"] > after) and (actor is None or e["block_id"] == actor))
+    result = tracker.page(rows, args, newest=True)
     for event in result["items"]:
-        changes = json.loads(event.pop("changes"))
+        subject = tracker.db.items[event["parent"] if event["kind"] == "comment" else event["item"]]
+        event.update(subject_id=subject["id"], subject_kind=subject["kind"], archived=subject["deleted"])
+        changes = event.pop("changes")
         category, summary, detail = describe(tracker.db, event, changes)
         if category == "claim" and changes.get("owner_block", [None, None])[1] == event["block_id"]:
             owner = recorded_owner(tracker.db, event["item"], event["id"] - 1, include_released=False)

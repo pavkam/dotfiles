@@ -1,7 +1,9 @@
 """Ready work and repo-relative scope reservations inside a Tracker transaction."""
 import re
 
-from task_values import event_record, fail, number, page_size
+from itertools import islice
+
+from task_values import fail, number, page_size
 
 READS = {"queue", "scopes", "conflicts"}
 OPTIONS = {
@@ -35,91 +37,87 @@ def scope_key(args):
     return repo.lower(), path
 
 
+def holding(item):
+    return not item["deleted"] and (item["status"] in {"in progress", "in review", "integrating"}
+                                   or (item["status"] == "blocked" and bool(item["owner_block"])))
+
+
+def overlaps(a, b):
+    return a == b or "." in (a, b) or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def conflict_rows(tracker, task):
+    scopes = tracker.db.state["task_scopes"]
+    wanted = [s for s in scopes if s["task"] == task]
+    for scope in scopes:
+        item = tracker.db.items[scope["task"]]
+        if item["id"] == task or not holding(item):
+            continue
+        if any(scope["repo"] == w["repo"] and overlaps(scope["path"], w["path"]) for w in wanted):
+            yield dict(scope, project=item["project"], lane=item["lane"], status=item["status"], title=item["title"],
+                       owner_block=item["owner_block"] or item["block_id"],
+                       owner_agent=item["owner_agent"] or item["agent"],
+                       owner_pane_name=item["owner_pane_name"] if item["owner_block"] else item["pane_name"])
+
+
+def check_reservation(tracker, item):
+    if holding(item):
+        blocker = next(conflict_rows(tracker, item["id"]), None)
+        if blocker:
+            fail(f"File scope conflict with #{blocker['task']} at {blocker['repo']}:{blocker['path']}"
+                 f" held by {blocker['owner_agent']} ({blocker['owner_block']})")
+
+
+def priority_event(event):
+    return event["kind"] == "task" and (event["action"] in {"created", "prioritized"}
+                                        or event["action"] == "updated" and "priority" in event["changes"])
+
+
 def ready_rows(tracker, args, limit):
-    clauses = ["q.kind='task'", "q.deleted=0", "q.effective_status='todo'"]
-    params = []
-    project = lane = None
-    if "project" in args:
-        project = tracker.item(args["project"], {"project"})["id"]
-        clauses.append("q.project=?")
-        params.append(project)
-    if "lane" in args:
-        lane = tracker.item(args["lane"], {"lane"})
-        if project is not None and lane["project"] != project:
-            fail("Lane belongs to another project")
-        clauses.append("q.lane=?")
-        params.append(lane["id"])
+    filters = {k: tracker.item(args[k], {k})["id"] for k in ("project", "lane") if k in args}
+    if "lane" in filters and "project" in filters and tracker.db.items[filters["lane"]]["project"] != filters["project"]:
+        fail("Lane belongs to another project")
+    boundary = None
     if "cursor" in args:
-        # The event fixes both sort keys even if the boundary task is claimed,
-        # archived or reprioritized between requests.
-        cursor = number(args["cursor"], "cursor")
-        row = tracker.db.execute("""
-            SELECT * FROM events WHERE id=? AND kind='task'
-            AND action IN ('created','prioritized')""", (cursor,)).fetchone()
-        if row is None or (project and row["project"] != project) or (lane and row["lane"] != lane["id"]):
+        event = tracker.db.events.get(number(args["cursor"], "cursor"))
+        if not event or not priority_event(event) or any(
+                event[k] != v for k, v in filters.items()):
             fail("Cursor does not belong to this queue")
-        change = event_record(row)["changes"].get("priority")
-        priority = change["after"] if change else 0
-        clauses.append("q.priority <= ? AND (q.priority < ? OR q.id > ?)")
-        params.extend([priority, priority, row["item"]])
-    # Materialize the small set of holder IDs once per query. The scope index
-    # can then seek by (holder, repo) instead of scanning all declarations in
-    # the repo for every ready candidate.
-    clauses.append("""NOT EXISTS (SELECT 1 FROM task_scope_conflicts WHERE requester=q.id
-                                AND task IN (SELECT id FROM reserving_tasks))""")
-    query = "SELECT q.* FROM items q WHERE " + " AND ".join(clauses)
-    return [dict(row) for row in tracker.db.execute(
-        query + " ORDER BY q.priority DESC, q.id ASC LIMIT ?", params + [limit]
-    )]
+        boundary = (-event["changes"].get("priority", (None, 0))[1], event["item"])
+    rows = sorted(tracker.rows("task", effective_status="todo", **filters), key=lambda r: (-r["priority"], r["id"]))
+    return list(islice((r for r in rows if (boundary is None or (-r["priority"], r["id"]) > boundary)
+                        and not next(conflict_rows(tracker, r["id"]), None)), limit))
 
 
 def ready_page(tracker, args):
-    """The board can omit the project to see all ready work on this Rex host."""
     limit = page_size(args)
-    revision = tracker.db.execute("SELECT revision FROM board_revision").fetchone()[0]
+    revision = tracker.db.revision
     if "revision" in args and (type(args["revision"]) is not int or args["revision"] != revision):
         fail("Queue revision changed. Restart at the first page")
     rows = ready_rows(tracker, args, limit + 1)
-    page = {"items": rows[:limit], "count": min(len(rows), limit), "revision": revision}
+    page = {"items": [dict(r) for r in rows[:limit]], "count": min(len(rows), limit), "revision": revision}
     if len(rows) > limit:
-        page["next_cursor"] = tracker.db.execute("""
-            SELECT id FROM events WHERE item=? AND kind='task'
-            AND action IN ('created','prioritized') ORDER BY id DESC LIMIT 1""",
-            (rows[limit - 1]["id"],)).fetchone()[0]
+        page["next_cursor"] = next(e["id"] for e in reversed(tracker.db.events.values())
+                                   if e["item"] == rows[limit - 1]["id"] and priority_event(e))
     return page
-
-
-def conflicts(tracker, task, args):
-    # Two declarations on the requester can intersect the same held scope.
-    return tracker.page("""
-        SELECT DISTINCT c.id,c.task,c.project,c.lane,c.title,c.repo,c.path,c.owner_block,c.owner_agent,c.status,
-            CASE WHEN i.owner_block='' THEN i.pane_name ELSE i.owner_pane_name END AS owner_pane_name
-        FROM task_scope_conflicts c JOIN items i ON i.id=c.task WHERE c.requester=?""", [task], "c.id", args)
 
 
 def change_scope(tracker, op, item, args):
     repo, path = scope_key(args)
-    key = (item["id"], repo, path)
+    scopes = tracker.db.state["task_scopes"]
+    old = next((s for s in scopes if (s["task"], s["repo"], s["path"]) == (item["id"], repo, path)), None)
+    if (op == "scope") == (old is not None):
+        return
     if op == "scope":
-        changed = tracker.db.execute("""
-            INSERT INTO task_scopes(task,repo,path) VALUES(?,?,?)
-            ON CONFLICT(task,repo,path) DO NOTHING""", key).rowcount
-        if changed and tracker.db.execute(
-            "SELECT 1 FROM reserving_tasks WHERE id=?", (item["id"],)
-        ).fetchone():
-            blockers = conflicts(tracker, item["id"], {"limit": 1})["items"]
-            if blockers:
-                blocker = blockers[0]
-                fail(f"File scope conflict with #{blocker['task']} at {blocker['repo']}:{blocker['path']}"
-                     f" held by {blocker['owner_agent']} ({blocker['owner_block']})")
+        key = max(tracker.db.state.get("scope_floor", 0), max((s["id"] for s in scopes), default=0)) + 1
+        tracker.db.state["scope_floor"] = key
+        scopes.append(dict(id=key, task=item["id"], repo=repo, path=path))
+        check_reservation(tracker, item)
         changes = {"repo": [None, repo], "path": [None, path]}
     else:
-        changed = tracker.db.execute(
-            "DELETE FROM task_scopes WHERE task=? AND repo=? AND path=?", key
-        ).rowcount
+        scopes.remove(old)
         changes = {"repo": [repo, None], "path": [path, None]}
-    if changed:
-        tracker.log(item, op, changes)
+    tracker.log(item, op, changes)
 
 
 def run(tracker, op, args):
@@ -139,9 +137,9 @@ def run(tracker, op, args):
 
     item = tracker.item(args.get("id"), {"task"})
     if op == "scopes":
-        return tracker.page("SELECT * FROM task_scopes WHERE task=?", [item["id"]], "id", args)
+        return tracker.page((s for s in tracker.db.state["task_scopes"] if s["task"] == item["id"]), args)
     if op == "conflicts":
-        return conflicts(tracker, item["id"], args)
+        return tracker.page(conflict_rows(tracker, item["id"]), args)
     if "version" in args and number(args["version"], "version") != item["version"]:
         fail("Version changed. Read the item and retry")
     if op == "prioritize":

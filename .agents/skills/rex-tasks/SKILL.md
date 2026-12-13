@@ -5,7 +5,7 @@ description: Plan multi-step builds in Rex as projects, lanes and tasks. Use whe
 
 # Agent Tasks in Rex
 
-Use the `task_tracker` action from the working agent's verified Rex block in the project’s Git checkout. All of its linked worktrees use the main checkout’s `.tasks/` board. Pass `repository=/path/to/checkout` when targeting a different checkout. Item IDs are local to that board.
+Use the `task_tracker` action from the working agent's verified Rex block in the project directory on the pane’s Rex server. The nearest `.tasks/` contains projects, lanes and tasks in nested ID directories. Git worktrees share the main checkout’s board by default. Pass `repository=/path/to/checkout` when targeting a different checkout. Item IDs are local to that board.
 Pass `-b "$REX_BLOCK"` explicitly. With a detached tool runner, use the full
 block ID verified against the conversation. Rex otherwise targets the focused
 pane, which may belong to someone else.
@@ -68,7 +68,7 @@ work. Never create a local substitute or a copy per host.
   The coordinator follows the project inbox, verifies results, and releases
   coordination at completion. Direct peer messages are optional.
 - Reopen the participant’s project with `rex do -b "$REX_BLOCK" open_tasks board="$board" project="$project"`.
-  Omit `project` to browse the project picker. To use the
+  Omit `project` to browse all projects together in the Progress tree. To use the
   tracker examples below for shared work, set `board` from this host's row
   and use the following helper.
 

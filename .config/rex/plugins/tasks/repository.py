@@ -1,4 +1,4 @@
-"""Locate a Tasks board from a Git checkout, including linked worktrees."""
+"""Locate a directory board, falling back to the shared Git worktree root."""
 import hashlib
 import json
 import os
@@ -12,11 +12,20 @@ def root(directory=None):
     if directory is not None and (not isinstance(directory, (str, Path)) or not directory):
         fail("Expected a repository directory")
     path = Path(directory or os.environ.get("REX_TASK_REPOSITORY") or os.getcwd()).expanduser()
+    path = path.resolve()
+    if not path.is_dir():
+        fail(f"Board directory does not exist: {path}")
+    # An explicitly placed board wins inside a checkout or a plain directory.
+    for ancestor in (path, *path.parents):
+        if (ancestor / ".tasks").is_dir():
+            return ancestor
+        if (ancestor / ".git").exists():
+            break
     result = subprocess.run(["git", "-C", str(path), "worktree", "list", "--porcelain", "-z"],
                             capture_output=True)
     first = result.stdout.partition(b"\0")[0]
     if result.returncode or not first.startswith(b"worktree "):
-        fail(f"Open Tasks from a Git checkout, or specify its repository (starting directory: {path})")
+        return path
     # Git always lists the main worktree first. Linked worktrees share its board.
     return Path(os.fsdecode(first[len(b"worktree "):])).resolve()
 
@@ -29,18 +38,24 @@ def portable(directory=None):
         return str(path)
 
 
-def database(directory=None):
-    return root(directory) / ".tasks" / "tasks.sqlite3"
+def board(directory=None):
+    return root(directory) / ".tasks"
 
 
 def prepare(path):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.parent.name == ".tasks":
-        try:
-            with (path.parent / ".gitignore").open("x") as ignore:
-                ignore.write("*\n")
-        except FileExistsError:
-            pass
+    if path.is_symlink():
+        fail("Expected a board directory, found a symbolic link")
+    try:
+        path.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        if not path.is_dir():
+            fail("Expected a board directory: " + str(path))
+        return
+    try:
+        with (path / ".gitignore").open("x") as ignore:
+            ignore.write("*\n")
+    except FileExistsError:
+        pass
 
 
 def legacy():

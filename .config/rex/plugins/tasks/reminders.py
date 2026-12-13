@@ -12,6 +12,7 @@ from contextlib import closing
 from datetime import datetime
 
 from task_values import fail, number
+from coordination import find, watcher
 from transport import BLOCK, alias
 
 OPTIONS = {"remind": {"project", "due", "delay", "description"},
@@ -37,50 +38,51 @@ def deadline(args):
 
 
 def run(t, op, args):
+    rows = t.db.state["reminders"]
     if op == "cancel_reminder":
-        row = t.db.execute("SELECT * FROM reminders WHERE id=?", (number(args.get("id"), "id"),)).fetchone()
+        row = find(rows, id=number(args.get("id"), "id"))
         if row is None:
             fail("Unknown reminder")
         if row["status"] == "sent":
             fail("Reminder already sent")
         if row["status"] == "scheduled":
             project = t.item(row["project"], {"project"})
-            t.db.execute("UPDATE reminders SET status='cancelled' WHERE id=?", (row["id"],))
+            row["status"] = "cancelled"
             t.log(project, "reminder cancelled", {"reminder": [row["id"], None]})
         return {"id": row["id"], "status": "cancelled"}
     project = t.item(args.get("project"), {"project"})
     if op == "reminders":
-        return t.page("""SELECT r.*, (SELECT count(*) FROM reminder_deliveries d
-            WHERE d.event=r.event) AS recipients, (SELECT count(*) FROM reminder_deliveries d
-            WHERE d.event=r.event AND status='queued') AS queued
-            FROM reminders r WHERE project=?""", [project["id"]], "r.id", args)
+        page = t.page((r for r in rows if r["project"] == project["id"]), args)
+        for row in page["items"]:
+            statuses = [d["status"] for d in t.db.state["reminder_deliveries"] if d["event"] == row["event"]]
+            row.update(recipients=len(statuses), queued=statuses.count("queued"))
+        return page
     due = deadline(args)
     message = args.get("description")
     if not isinstance(message, str) or not message.strip() or len(message) > 4000:
         fail("description must contain 1 to 4000 characters")
     message = message.strip()
-    row = t.db.execute("""INSERT INTO reminders(project,due,description,block_id,agent,pane_name)
-        VALUES(?,?,?,?,?,?)""", (project["id"], due, message, t.block, t.agent, t.pane_name))
-    t.log(project, "reminder scheduled", {"reminder": [None, row.lastrowid],
-                                          "due": [None, due], "description": [None, message]})
-    return {"id": row.lastrowid, "due": due, "status": "scheduled"}
+    rid = max((r["id"] for r in rows), default=0) + 1
+    rows.append(dict(id=rid, project=project["id"], due=due, description=message, block_id=t.block,
+                     agent=t.agent, pane_name=t.pane_name, status="scheduled", event=None))
+    t.log(project, "reminder scheduled", {"reminder": [None, rid], "due": [None, due], "description": [None, message]})
+    return {"id": rid, "due": due, "status": "scheduled"}
 
 
 def publish(db, now):
     from store import Tracker
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        for row in db.execute("""SELECT * FROM reminders WHERE status='scheduled' AND due<=?
-                                 ORDER BY due,id LIMIT 32""", (now,)).fetchall():
+    with db.transaction(write=True):
+        due = sorted((r for r in db.state["reminders"] if r["status"] == "scheduled" and r["due"] <= now),
+                     key=lambda r: (r["due"], r["id"]))
+        for row in due[:32]:
             t = Tracker(db, row["block_id"], row["agent"], row["pane_name"])
             project = t.item(row["project"], {"project"})
             event = t.log(project, "delivery reminder", {"reminder": [None, row["id"]],
                           "description": [None, row["description"]], "due": [None, row["due"]]})
-            db.execute("UPDATE reminders SET status='sent',event=? WHERE id=?", (event, row["id"]))
-            db.execute("""INSERT INTO reminder_deliveries(event,block_id)
-                SELECT DISTINCT ?,block_id FROM events WHERE project=?""", (event, project["id"]))
-            db.execute("""INSERT OR IGNORE INTO watchers(block_id)
-                SELECT block_id FROM reminder_deliveries WHERE event=?""", (event,))
+            row.update(status="sent", event=event)
+            for block in sorted({e["block_id"] for e in db.events.values() if e["project"] == project["id"]}):
+                db.state["reminder_deliveries"].append(dict(event=event, block_id=block, status="pending"))
+                watcher(Tracker(db, block), create=True)
 
 
 def rex_binary():
@@ -110,15 +112,15 @@ def notify(block, message):
 
 def tick(db, send=notify):
     publish(db, int(time.time()))
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        rows = db.execute("""SELECT d.event,d.block_id,r.description,r.id,r.project,p.title,
-                r.agent,r.block_id AS sender FROM reminder_deliveries d
-            JOIN reminders r ON r.event=d.event JOIN items p ON p.id=r.project
-            WHERE d.status='pending' ORDER BY d.event,d.block_id LIMIT 4""").fetchall()
-        # The Inbox is durable. Reserve queue attempts before contacting agents to avoid resends after a crash.
-        db.executemany("UPDATE reminder_deliveries SET status='inbox' WHERE event=? AND block_id=?",
-                       [(r["event"], r["block_id"]) for r in rows])
+    with db.transaction(write=True):
+        pending = sorted((d for d in db.state["reminder_deliveries"] if d["status"] == "pending"),
+                         key=lambda d: (d["event"], d["block_id"]))
+        rows = []
+        for delivery in pending[:4]:
+            row = find(db.state["reminders"], event=delivery["event"])
+            title = db.items[row["project"]]["title"]
+            rows.append(dict(row, title=title, sender=row["block_id"], block_id=delivery["block_id"]))
+            delivery["status"] = "inbox"
 
     def dispatch(row):
         message = (f"[Tasks reminder #{row['id']} · {row['agent']} {row['sender']}] "
@@ -129,15 +131,23 @@ def tick(db, send=notify):
         with ThreadPoolExecutor(max_workers=len(rows)) as pool:
             for row, queued in zip(rows, pool.map(dispatch, rows)):
                 if queued:
-                    db.execute("UPDATE reminder_deliveries SET status='queued' WHERE event=? AND block_id=?",
-                               (row["event"], row["block_id"]))
+                    with db.transaction(write=True):
+                        delivery = find(db.state["reminder_deliveries"], event=row["event"], block_id=row["block_id"])
+                        delivery["status"] = "queued"
     return next_wake(db)
 
 
 def next_wake(db):
-    if db.execute("SELECT 1 FROM reminder_deliveries WHERE status='pending' LIMIT 1").fetchone():
+    # The reminder schedule and delivery receipts live in this one atomically
+    # published document. Polling the clock needn't scan the entire hierarchy.
+    state_file = db.safe(".board.json")
+    try:
+        state = json.loads(state_file.read_text())
+    except FileNotFoundError:
+        return None
+    if any(d["status"] == "pending" for d in state["reminder_deliveries"]):
         return 0
-    due = db.execute("SELECT min(due) FROM reminders WHERE status='scheduled'").fetchone()[0]
+    due = min((r["due"] for r in state["reminders"] if r["status"] == "scheduled"), default=None)
     return None if due is None else max(0, min(300, due - int(time.time())))
 
 
@@ -145,13 +155,13 @@ def ensure_clock(db, schedule_changed=False):
     pending = next_wake(db) is not None
     if not pending and not schedule_changed:
         return
-    database = Path(db.execute("PRAGMA database_list").fetchone()[2])
-    path = database.with_suffix(".clock")
+    database = db.path
+    path = db.safe(".clock")
     if not pending and not path.exists():
         return
     with path.open("a+") as lock:
         if schedule_changed:
-            # A cheap wake hint. SQLite remains authoritative across concurrent writes and restarts.
+            # Wake the timer when a writer changes a deadline.
             lock.truncate(0)
             lock.write(str(time.time_ns()))
             lock.flush()
@@ -167,12 +177,12 @@ def ensure_clock(db, schedule_changed=False):
 
 
 def clock(db, fd):
-    database = Path(db.execute("PRAGMA database_list").fetchone()[2])
+    database = db.path
     while True:
         try:
             subprocess.run([rex_binary(), "do", str(ROOT / "reminder_timer.lua"), "--fail-fast", "--args",
                             json.dumps({"python": sys.executable, "script": __file__, "database": str(database),
-                                        "signal": str(database.with_suffix(".clock"))})],
+                                        "signal": str(db.safe(".clock"))})],
                            check=True)
         except (OSError, subprocess.CalledProcessError):
             # Headless or restarting Rex: publish to Inbox even while direct delivery is unavailable.

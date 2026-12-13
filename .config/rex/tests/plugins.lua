@@ -1562,7 +1562,6 @@ do
   }
   local function reply()
     if request.op == "search" then
-      if request.tab == "projects" then return { items = { other } } end
       if request.tab == "timeline" then
         check(request.query == "task")
         if request.cursor then return { items = { contributions[2] } } end
@@ -1606,8 +1605,8 @@ do
     local rows = { project, lane, task }
     if request.folded == "1" then rows = { project } end
     if request.folded == "3" then rows = { project, lane } end
-    if request.tab == "projects" then
-      rows = { project, other }
+    if request.tab == "tree" and not request.id then
+      rows[#rows + 1] = other
     elseif request.tab == "history" then
       rows = events
     elseif request.tab == "tree" and request.id == other.id then
@@ -1651,36 +1650,20 @@ do
   end
   local board = start({ store = "store", source_block = "fixture", source_label = "Planner" })
   do
-    local picker = screen(board, 38, 16)
-    has(picker, "Projects")
-    has(picker, "Website")
-    check(not picker:find("Design", 1, true))
+    check(request.tab == "tree" and not request.id)
+    has(screen(board, 38, 16), "Design")
+    has(screen(board, 100, 35), "Website")
     check(board:selection_value() == "project #1 Rex")
-    key(board, "text", "Content")
-    local sibling = start({ store = "store", source_block = "another" })
-    screen(sibling)
-    key(sibling, "open")
-    check(request.tab == "tree" and request.id == project.id)
-    key(board, "click", 3, 7)
-    key(board, "release", 3, 7)
-    key(board, "click", 3, 7)
-    check(request.tab == "tree" and request.id == other.id and not split)
-    has(screen(board), "Website")
-    check(not screen(board):find("Design", 1, true))
-    has(screen(sibling), "Design")
-    check(not screen(sibling):find("Website", 1, true))
+    key(board, "left")
+    check(request.folded == "1" and not request.id)
+    key(board, "down")
+    check(board.focus:current() == other)
+    key(board, "open")
+    check(split.layout.block.options.command[4].record_id == other.id)
+    split = nil
     key(board, "tab")
-    check(request.id == other.id and request.tab == "history")
-    key(board, "quit")
-    check(board.focus:current() == other and board:search_box().value == "Content")
-    key(board, "clear")
-    source_results(board, "Website")
-    key(board, "open")
-    check(not board.source and request.id == other.id and request.tab == "tree")
-    key(board, "quit")
-    key(board, "first")
-    key(board, "open")
-    check(request.id == project.id and request.tab == "tree")
+    check(request.tab == "history" and not request.id)
+    key(board, "backtab")
   end
   local page = source_results(board, "unloaded")
   has(page:selection_value(), "#500  A result from the board")
@@ -1720,7 +1703,7 @@ do
     check(not board.closed)
     return screen(board)
   end
-  local local_board = board
+  local local_board = start({ store = "store", project = project.id, source_block = "fixture", source_label = "Planner" })
   local function copy_highlight(app, expected)
     local copied
     app.focus.on_copy = function(_, text) copied = text return true end
@@ -2103,9 +2086,7 @@ do
   check(not screen(board):find("⌃P ⌃N", 1, true))
   for _, size in ipairs({ { 15, 5 }, { 32, 12 }, { 80, 24 } }) do screen(board, size[1], size[2]) end
   other.description = ""
-  key(board, "quit")
-  key(board, "last")
-  key(board, "open")
+  board = start({ store = "store", project = other.id, source_block = "fixture", source_label = "Planner" })
   local function check_placeholders()
     local frame = table.concat(board:frame(80, 32), "\n")
     for _, label in ipairs({ "No description", "No comments yet", "No changes yet" }) do

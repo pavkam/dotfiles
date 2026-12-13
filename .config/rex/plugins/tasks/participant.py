@@ -98,21 +98,22 @@ def connect_board(board, dest, instance, save, origin=None, repository=None, fal
 
 
 def find_project(db, title):
-    return [r[0] for r in db.execute(
-        "SELECT id FROM items WHERE kind='project' AND deleted=0 AND title=? LIMIT 2", (title,))]
+    return [r["id"] for r in Tracker(db).rows("project", title=title)][:2]
 
 
 def inspect_host(title, repository):
     if not any(action["name"] == "task_tracker" for action in rex_json("actions")["actions"]):
         fail("Install Rex Tasks and reload Rex config on this host")
     result = {"instance": rex_json("whoami")["instance_id"], "projects": [], "repository": None}
+    if not hasattr(repos, "board"):
+        fail("Upgrade the Tasks plugin on this participant to use a file-backed board")
     try:
-        path = repos.database(repository)
+        path = repos.board(repository)
     except ValueError:
         return result
-    result["repository"] = str(path.parent.parent)
+    result["repository"] = str(path.parent)
     if path.exists():
-        with closing(connect(path)) as db:
+        with closing(connect(path)) as db, db.transaction():
             result["projects"] = find_project(db, title)
     return result
 
@@ -120,18 +121,15 @@ def inspect_host(title, repository):
 def start_project(title, description, hosts, block, origin, agent, repository, pane_name=""):
     if not BLOCK.fullmatch(block):
         fail("Expected the coordinator's full Rex block ID")
-    with closing(connect(repos.database(repository))) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+    with closing(connect(repos.board(repository))) as db, db.transaction(write=True):
         tracker = Tracker(db, f"{block}@{alias(origin)}", clean(agent, "agent"))
-        # The setup helper also runs against older installed stores on remote hosts.
         tracker.pane_name = clean(pane_name, "pane_name")
         existing = find_project(db, title)
         if len(existing) > 1:
             fail("Several projects have this title. Choose a unique title")
         if existing:
             project = existing[0]
-            lanes = {r["title"]: r["id"] for r in db.execute(
-                "SELECT id,title FROM items WHERE parent=? AND kind='lane' AND deleted=0", (project,))}
+            lanes = {r["title"]: r["id"] for r in tracker.rows("lane", parent=project)}
             if not set(hosts).issubset(lanes):
                 fail(f"Project #{project} already exists with different lanes. Choose a unique title")
             coordination.set_watch(tracker, project, True)

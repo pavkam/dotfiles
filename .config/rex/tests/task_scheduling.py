@@ -1,6 +1,5 @@
-"""Exercise scheduling through the same SQLite transactions used by Rex actions."""
+"""Exercise scheduling through the same file transactions used by Rex actions."""
 import os
-import sqlite3
 import sys
 import tempfile
 import subprocess
@@ -159,7 +158,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(handed_off["owner_block"], "")
         self.assertEqual(self.api("scopes", id=active)["items"][0]["path"], ".")
         self.api("claim", project=self.project)
-        with self.assertRaisesRegex((ValueError, sqlite3.IntegrityError), "conflict"):
+        with self.assertRaisesRegex(ValueError, "conflict"):
             self.api("update", id=active, status="in progress")
         self.assertEqual(self.api("get", id=active), handed_off)
         for state in ("done", "cancelled"):
