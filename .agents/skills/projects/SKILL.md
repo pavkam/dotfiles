@@ -15,23 +15,27 @@ tracker() { rex do -b "$REX_BLOCK" task_tracker --json "$@"; }
 tracker op=list kind=project
 ```
 
-Register this Codex thread at startup and again after switching threads in the
-same pane. Use its verified block ID if the tool runner lacks `REX_BLOCK`.
+Message any agent pane, on this host or another, by label or block ID:
 
 ```sh
-rex do -b "$REX_BLOCK" task_contact thread="$CODEX_THREAD_ID"
-rex do -b "$peer_block" task_message "message=[$label $REX_BLOCK] $message" --json
+rex do -b "$REX_BLOCK" agent_message to="<label|block:ID[@host]>" "message=[$label $REX_BLOCK] $message" --json
 ```
 
-`queued=true` is a Codex queue receipt. The peer can receive the message
-while typing a draft. For a `block:…@host` contact, pass `-S ssh://host`
-to Rex and the bare block ID to `-b`. When the peer has shared its thread
-UUID directly, `codex queue --thread "$thread" --message "$message"` works
-on its host. For an unregistered pane with an empty composer, paste once,
-send Enter in two separate `rex send-key` calls spaced 300 ms apart, and
-capture the pane to confirm submission. Leave existing drafts alone.
-
+The receipt says `delivered`, `queued`, `held` or `failed`. A draft in the
+target pane is never overwritten: the message is held and retried for 24 h, and
+`rex do agent_message flush=true` retries now. A Codex agent registers its thread
+at startup and after switching threads so messages reach its queue:
+`rex do -b "$REX_BLOCK" task_contact thread="$CODEX_THREAD_ID"`.
 ## Shared projects across hosts
+
+One Rex host holds every shared board: run `rex do task_master` there once.
+Other hosts find it through their Rex host list, so the same tracker command
+works from any checkout of the repository, with no `board` argument. The badge
+reads "Board on <master>". While the master is unreachable the board is
+read-only and writes fail without changing anything; report that rather than
+working around it. To override on one machine, set
+`REX_TASKS_MASTER=<ssh destination>` in `~/.zshenv.local` or `"master"` in the
+private `~/.config/rex/task-boards.json`.
 
 If given a worker handoff, join the supplied project from your own Rex pane.
 Use the exact board and lane in the handoff. Watch with `since=0` to include
@@ -39,7 +43,10 @@ earlier changes, inspect the project brief, then claim from your assigned lane.
 Do not start another project. Post a task comment with evidence or blockers
 and keep the tracker status current even when direct messaging is unavailable.
 
-When Alex names hosts for one project, start from the coordinator's verified
+### Optional: task_project and board aliases
+
+Use this only for hosts without a common master, or for a board that already
+uses aliases. When Alex names hosts for one project, start from the coordinator's verified
 pane. Include every remote host in one call. The caller is included automatically.
 Match the names against `rex hosts list`. Use the requested work as the title
 and description. The example host labels below are placeholders.

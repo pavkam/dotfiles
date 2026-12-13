@@ -18,11 +18,13 @@
 !/.config/rex/tests/burst.lua
 !/.config/rex/tests/browser.py
 !/.config/rex/tests/screens.py
+!/.config/rex/tests/idle_cost.py
 !/.config/rex/tests/ssh_rig.py
 !/.config/rex/tests/ui_host.lua
 !/.config/rex/tests/transparency.py
 !/.config/rex/tests/fake_agent.py
 !/.config/rex/tests/task_messages_e2e.py
+!/.config/rex/tests/task_discovery_e2e.py
 !/.config/rex/tests/files_hosted.lua
 !/.config/rex/tests/files_hosted.py
 !/.config/rex/tests/files_find.py
@@ -85,6 +87,7 @@
 !/.config/rex/tests/task_project.py
 !/.config/rex/tests/task_transport.py
 !/.config/rex/tests/task_master_e2e.py
+!/.config/rex/tests/crosshost_qa.py
 !/.config/rex/plugins/tasks/README.md
 /.terminfo/
 /.zshenv.local

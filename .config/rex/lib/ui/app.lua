@@ -887,7 +887,7 @@ function app:run(status, current)
       local animating = frame ~= nil and (page:animating() or page.notice_moving == true)
       if animating ~= (deadline ~= nil) then
         -- One tty change per transition: poll input while frames run, block on it when idle.
-        ui.input_wait(animating and 0 or 1)
+        ui.input_wait(animating and 0 or ui.idle_tenths)
         options.patient = animating or nil
         deadline = animating and os.clock() or nil
       end
@@ -923,11 +923,15 @@ function app:run(status, current)
       end
       if page.closed or page ~= visible_page() then page.repaint = nil end
     end
-    if deadline then ui.input_wait(1) end
+    if deadline then ui.input_wait(ui.idle_tenths) end
     current():end_source()
     current():cancel_read()
   end)
 end
+
+-- Idle passes wake every ui.idle_tenths of a second when no input arrives: ticks,
+-- auto-refresh, notices and resizes are checked then. Keys still arrive at once.
+ui.idle_tenths = ui.idle_tenths or 1
 
 -- Show action feedback in the footer: see ui.notify in notify.lua.
 function app:notify(text, options) return ui.notify(self, text, options) end

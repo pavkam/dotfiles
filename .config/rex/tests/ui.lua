@@ -447,7 +447,7 @@ do
   ui.render = function() renders = renders + 1 end
   page:run()
   ui.input, ui.full_screen, ui.render, rex, ui.input_wait = input, fullscreen, render, host, wait
-  eq(table.concat(waits, ","), "0,1", "Enter frame mode once and leave it when settled")
+  eq(table.concat(waits, ","), "0," .. ui.idle_tenths, "Enter frame mode once and leave it when settled")
   eq(page.closed, true)
 end
 do

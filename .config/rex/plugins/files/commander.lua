@@ -177,11 +177,29 @@ function M.new(ui, fs, ops, opts)
     return warning
   end
 
+  -- A listing that failed on another machine reads as a state with its next
+  -- step, not as ssh's own words.
+  local function failure_state(loc, err)
+    local text = tostring(err or "Cannot read directory")
+    local lower = text:lower()
+    local host = loc.host
+    if host and (lower:find("sign in", 1, true) or lower:find("permission denied", 1, true)
+        or lower:find("publickey", 1, true) or lower:find("authentication", 1, true)) then
+      return { title = "Sign-in to " .. host .. " failed", key = "F3", hint = "Retry",
+        actions = { { nil, "Sign in with ssh in the pane first" } } }
+    end
+    if host and (lower:find("did not answer", 1, true) or lower:find("timed out", 1, true)
+        or lower:find("unreachable", 1, true) or lower:find("refused", 1, true)) then
+      return { title = host .. " did not answer", key = "F3", hint = "Retry" }
+    end
+    return { title = text, key = "F3", hint = "Retry" }
+  end
+
   local function load(loc, select_path)
     local items, err, resolved = fs.list(loc)
     if not items then
       if same(panel.loc, loc) then
-        panel.entries, panel.list.empty = {}, err or "Cannot read directory"
+        panel.entries, panel.list.empty = {}, failure_state(loc, err)
         panel.counts, panel.count = nil, 0
         populate(false, true)
       end

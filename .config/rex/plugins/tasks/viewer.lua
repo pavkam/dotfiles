@@ -147,6 +147,10 @@ local function board_route(width)
   local label = remote and "SSH" or "Local board"
   local icon = (remote and server or laptop):match("%S+")
   local location = host and (label .. "  " .. host)
+  -- A board on the master host is named after it, also next to the activity ribbon.
+  if route.master and route.master ~= route.origin then
+    location, icon = "Board on " .. route.master .. (route.read_only and "  read-only" or ""), server:match("%S+")
+  end
   -- Budget for both tips and the segment join. The renderer spends any
   -- remaining cells on icons and padding after the labels fit.
   -- The activity ribbon is secondary to the board badge: changed rows already
@@ -1297,9 +1301,20 @@ if rex.args.event_id then
         return true
       end)
     end,
+    -- Probe for a newer revision every second in use, 10 s idle, 30 s hidden.
+    auto_refresh = { every = 1, idle_every = 10, hidden_every = 30, run = function(self)
+      if current and revision then
+        fetch(self, { op = "revision", id = current.item, since = revision }, false, function(data)
+          if data then revision = data.revision end
+          return false
+        end)
+      end
+      return false
+    end },
     on_tick = function(self, now)
       local expired = expire_notice(now)
-      local fetched = current and revision and now - last_poll >= 1 and
+      -- Without the run loop's scheduler (embedded or tests), probe from the tick.
+      local fetched = not self.refresh_state and current and revision and now - last_poll >= 1 and
         fetch(self, { op = "revision", id = current.item, since = revision }, false, function(data)
           if data then revision = data.revision end
           return false
@@ -1350,9 +1365,12 @@ if rex.args.entry_id then
     body = reader_body(body), focus = body, on_layout = layout_reader,
     hints = { ui.select_hint, ui.close_hint }, shortcuts = ui.reader_shortcuts{ title = label },
     on_refresh = function(self) read(self) end,
+    -- Re-read every second in use, 10 s idle, 30 s hidden.
+    auto_refresh = { every = 1, idle_every = 10, hidden_every = 30, run = function(self) read(self, true) return false end },
     on_tick = function(self, now)
       local expired = expire_notice(now)
-      return (now - last_poll >= 1 and read(self, true)) or expired
+      -- Without the run loop's scheduler (embedded or tests), read from the tick.
+      return (not self.refresh_state and now - last_poll >= 1 and read(self, true)) or expired
     end,
   }
   entry_view:on_refresh()

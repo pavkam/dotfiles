@@ -144,7 +144,10 @@ def reachable(alias="rigplain"):
 
 
 def start():
-    if pid() and os.path.exists(CONFIG) and reachable():
+    # A live rig is shared: never restart it from here, even when a probe is
+    # slow under load, since a restart stops every sandbox and rewrites the
+    # client config without their hosts.
+    if pid() and os.path.exists(CONFIG):
         return CONFIG
     stop(quiet=True)
     write_files()
@@ -233,7 +236,10 @@ def sandbox(name="rigrex"):
     # Rex caches client ssh connections by destination, so a second rig
     # instance (REX_SSH_RIG_PORT) names its sandboxes apart: rigrex-2400.
     alias = name if PORT == 2299 else f"{name}-{PORT}"
-    return {"name": name, "alias": alias, "port": PORT + SANDBOXES[name], "dir": base, "home": os.path.join(base, "home"),
+    # Tests that assert on host names can keep the Tasks origin plain while
+    # the ssh alias stays unique (REX_SSH_RIG_ORIGIN=plain).
+    origin = name if os.environ.get("REX_SSH_RIG_ORIGIN") == "plain" else alias
+    return {"name": name, "alias": alias, "origin": origin, "port": PORT + SANDBOXES[name], "dir": base, "home": os.path.join(base, "home"),
             "run": os.path.join(base, "run"), "config": path(f"sshd_{name}_config"), "pid": path(f"sshd-{name}.pid"),
             "address": "ssh://" + alias}
 
@@ -274,6 +280,14 @@ def write_rex_files(name="rigrex"):
     rex_config = os.path.join(box["home"], ".config", "rex")
     for folder in (box["home"], box["run"], REX_BIN, rex_config, os.path.join(box["home"], ".ssh")):
         os.makedirs(folder, mode=0o700, exist_ok=True)
+    # An empty home makes zsh start its first-run wizard, which swallows the
+    # first typed keys (tests then type "sh -F …" instead of "ssh -F …").
+    for rc, text in ((".zshrc", "# Rig sandbox shell\nPROMPT='%n@" + name + ":%~ %# '\n"),
+                     (".bashrc", "# Rig sandbox shell\n")):
+        rc_path = os.path.join(box["home"], rc)
+        if not os.path.exists(rc_path):
+            with open(rc_path, "w") as f:
+                f.write(text)
     os.chmod(box["run"], 0o700)
     for item in ("dotfiles.lua", "sidebars.lua", "lib", "plugins"):
         link = os.path.join(rex_config, item)
@@ -283,7 +297,7 @@ def write_rex_files(name="rigrex"):
         f.write('-- Sandboxed rig server: the shared dotfiles config only.\nrequire("dotfiles")\n')
     # Tasks names this host in qualified block IDs (block:…@origin).
     with open(os.path.join(rex_config, "task-boards.json"), "w") as f:
-        json.dump({"origin": box["alias"], "boards": {}}, f)
+        json.dump({"origin": box["origin"], "boards": {}}, f)
     # The sandbox's own ssh reaches the other sandboxes by name.
     shutil.copyfile(CONFIG, os.path.join(box["home"], ".ssh", "config"))
     os.chmod(os.path.join(box["home"], ".ssh", "config"), 0o600)

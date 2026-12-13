@@ -412,19 +412,28 @@ end
 
 function list:on_open(item) open(item.fallback and item.text or item.url) end
 
--- History written by other panes: a cheap stamp, re-read only when it changes.
+-- History written by other panes: SQLite bumps the file change counter in its
+-- header (4 bytes at offset 24) on every write, so reading it costs no process.
+local state_home = os.getenv("XDG_STATE_HOME")
+if not state_home or state_home == "" then state_home = (os.getenv("HOME") or "") .. "/.local/state" end
+local history_store = args.history_store or state_home .. "/rex/browser.sqlite3"
+local function store_stamp()
+  local file = io and io.open and io.open(history_store, "rb")
+  if not file then return "missing" end
+  file:seek("set", 24)
+  local counter = file:read(4) or ""
+  local size = file:seek("end") or 0
+  file:close()
+  return counter .. ":" .. size
+end
 local stamp
 local function check_history(self)
-  if self.pending_read or self.source or type(rex.exec) ~= "table" or not rex.exec.start then return false end
-  self:read_async({ "python3", args.history, "stamp" }, { stdin = "", timeout = 3 }, function(result)
-    if not result or not result.ok then return false end
-    local now = (result.stdout or ""):gsub("%s+$", "")
-    local changed = stamp and now ~= stamp
-    stamp = now
-    if changed then update("list") end
-    return changed
-  end)
-  return false
+  if self.source then return false end
+  local now = store_stamp()
+  local changed = stamp ~= nil and now ~= stamp
+  stamp = now
+  if changed then update("list") end
+  return changed
 end
 
 -- Quiet background scan; needs an asynchronous exec so input never waits on ss or ssh.
@@ -472,12 +481,14 @@ local function scan_listeners(self)
   return false
 end
 listen_scan = scan_listeners
--- One background read at a time: the history stamp every second, listeners every third.
+-- The history stamp every second (no process); listeners every fifth pass. Idle and hidden
+-- panes back off through the scheduler.
 local ticks = 0
 app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
   ticks = ticks + 1
-  if ticks % 3 == 1 then return scan_listeners(self) end
-  return check_history(self)
+  local changed = check_history(self)
+  if ticks % 5 == 1 then scan_listeners(self) end
+  return changed
 end }
 function field:on_submit(text)
   if text ~= "" then open(text) elseif list:current() then open(list:current().url) end

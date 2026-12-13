@@ -1805,6 +1805,7 @@ do
     has(frame, "Board on aelita")
     has(frame, "read-only since 14:02")
     check(not frame:find("This pane", 1, true), "The master badge replaces the local route")
+    check(not frame:find("Local board", 1, true), "A routed board never calls itself local")
   end
   local split, split_error
   local parents = {}
@@ -3358,6 +3359,47 @@ do
   local short = screen(board, 160, 14)
   check(short:match("\nCPU[^\n]+Mem[^\n]+Load"), "Short panes keep one row of gauges")
   has(short, "builder")
+
+  -- From an ssh pane the dashboard samples that machine, names it, and clears
+  -- its readings with the reason when the host stops answering.
+  local real_where, real_port = ui.host.where, ui.host.client_port
+  ui.host.where = function()
+    return { kind = "ssh", id = "ssh:rigbox", label = "rigbox", ssh = { argv = {}, dest = "rigbox" } }
+  end
+  ui.host.client_port = nil
+  local far_host = fake_host(linux_round, "Linux")
+  local local_start, far_rounds, refused = far_host.exec.start, 0, false
+  far_host.exec.start = function(argv, options)
+    if argv[1] ~= "ssh" then return local_start(argv, options) end
+    local words = argv[#argv]
+    local text = ""
+    if words:find("'rex-activity'", 1, true) and not refused then
+      far_rounds = far_rounds + 1
+      text = linux_round(far_rounds)
+    elseif words:find("'activity-ports'", 1, true) then
+      text = "@@ss\n\n@@forwards\n{\"forwards\":[]}\n"
+    end
+    local result = refused and { ok = false, code = 255, stdout = "", stderr = "ssh: connect to host rigbox port 22: Connection refused\n" }
+      or { ok = true, code = 0, stdout = text, stderr = "" }
+    return { wait = function() return result end, running = function() return false end, kill = function() end }
+  end
+  local far, far_page = launch("activity", far_host, nil, { interval = 1, source_block = "fixture" })
+  key(far_page(), "tab")
+  key(far_page(), "tab")
+  local far_board = far_page()
+  for _ = 1, 3 do far_board:on_tick(os.time()) far_board:handle("idle") end
+  local remote_view = screen(far_board, 120, 40)
+  check(far_rounds > 0, "The dashboard sampler runs over ssh")
+  has(remote_view, "rigbox")
+  has(remote_view, "builder")
+  refused = true
+  key(far_board, "refresh")
+  for _ = 1, 3 do far_board:handle("idle") end
+  local refused_view = screen(far_board, 120, 40)
+  has(refused_view, "Connection refused")
+  has(refused_view, "F3 Retry")
+  check(not refused_view:find("builder", 1, true), "No stale remote rows while the host refuses")
+  ui.host.where, ui.host.client_port = real_where, real_port
 end
 -- Browser lists listening servers on the work pane's machine, hides system ports and opens with Enter.
 do
@@ -3392,16 +3434,22 @@ do
   key(picker, "text", "2")
   has(screen(picker, 90, 28), "22     sshd")
 end
--- Browser picks up history written by another pane: the stamp changes, the list re-reads and keeps the filter.
+-- Browser picks up history written by another pane: the store's change counter moves, the list re-reads and keeps the filter.
 do
-  local stamp_value, urls = "1 100", { "https://example.org/a" }
+  local store = os.tmpname()
+  local function write_store(counter)
+    local file = assert(io.open(store, "wb"))
+    file:write(string.rep("\0", 24) .. counter .. string.rep("\0", 72))
+    file:close()
+  end
+  write_store("AAAA")
+  local urls = { "https://example.org/a" }
   local exec = setmetatable({}, { __call = function(_, argv)
     if argv[3] == "list" then return { ok = true, stdout = "list" } end
     return { ok = true, stdout = "[]" }
   end })
-  function exec.start(argv)
-    local out = argv[3] == "stamp" and stamp_value or "@@ss\n"
-    return { running = function() return false end, wait = function() return { ok = true, stdout = out } end,
+  function exec.start()
+    return { running = function() return false end, wait = function() return { ok = true, stdout = "@@ss\n" } end,
       kill = function() end }
   end
   local picker = launch("browser", { exec = exec, json = { decode = function(value)
@@ -3411,19 +3459,20 @@ do
       return items
     end
     return {}
-  end } })
+  end } }, io, { source_block = "fixture", history_store = store })
   local run = picker.auto_refresh.run
   local function tick() run(picker) picker:poll_read() end
   tick() tick() tick()
   has(screen(picker, 90, 28), "example.org/a")
   key(picker, "text", "example")
   urls[#urls + 1] = "https://example.org/from-another-pane"
-  stamp_value = "2 200"
+  write_store("AAAB")
   tick() tick() tick()
   local text = screen(picker, 90, 28)
   has(text, "from-another-pane")
   check(picker.focus.value == "example", "the filter survives a live history refresh")
   check(#picker.body[3]:changed_rows() >= 1, "new history rows glow")
+  os.remove(store)
 end
 -- Browser keeps Listening rows after a failed refresh, dims them and names the reason; F10 has real commands.
 do

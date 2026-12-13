@@ -61,6 +61,14 @@ class BrowserTests(unittest.TestCase):
         history(self.path, "add", "4000")
         self.assertNotEqual(stamp(self.path)["mtime"], 1, "a write from another pane changes the stamp")
 
+    def test_change_counter(self):
+        # Open pickers read the SQLite header's file change counter (bytes 24-27) instead of
+        # starting python; it must move on every write in this store's journal mode.
+        history(self.path, "add", "3000")
+        before = self.path.read_bytes()[24:28]
+        history(self.path, "pin", "http://localhost:3000")
+        self.assertNotEqual(self.path.read_bytes()[24:28], before)
+
     def test_bound(self):
         history(self.path, "add", "1000")
         history(self.path, "pin", "http://localhost:1000")

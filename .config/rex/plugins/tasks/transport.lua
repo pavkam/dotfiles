@@ -155,8 +155,12 @@ end
 local function data_dir()
   return (os.getenv("XDG_DATA_HOME") or (assert(os.getenv("HOME")) .. "/.local/share")) .. "/rex/tasks"
 end
+-- An ssh destination: alias, [user@]host, or ssh://[user@]host[:port] (discovery
+-- returns the URL form when the endpoint has a port; OpenSSH accepts both).
 local function destination(value)
-  return type(value) == "string" and #value <= 255 and value:match("^[%w][%w_.@%-]*$") and value or nil
+  if type(value) ~= "string" or #value > 255 then return nil end
+  if value:match("^[%w][%w_.@%-]*$") then return value end
+  if value:match("^ssh://[%w][%w_.%-]*@?[%w_.%-]*:?%d*$") and not value:match(":$") then return value end
 end
 
 -- { dest = ssh destination, label = display name, via = "env"|"config"|... } or nil.
@@ -184,7 +188,7 @@ end
 
 function M.is_master(master)
   if not master then return true end
-  local name = (master.dest or ""):gsub("^.*@", ""):lower()
+  local name = (master.dest or ""):gsub("^ssh://", ""):gsub(":%d+$", ""):gsub("^.*@", ""):lower()
   return name == "self" or name == "localhost" or name == M.hostname():lower()
     or name == (M.settings().origin or ""):lower()
 end

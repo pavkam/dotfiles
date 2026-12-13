@@ -564,7 +564,7 @@ function ui.full_screen(status, options, run)
   assert(status.id:match("^[%w_.+/-]+$") and status.app:match("^[%w_.+-]+$"), "Invalid program status")
   local saved = assert(stty("-g")):gsub("%s+$", "")
   -- Some stty implementations leave IEXTEN on in raw mode, swallowing Ctrl+V as literal-next.
-  assert(stty("raw", "-iexten", "-echo", "min", "0", "time", "1"))
+  assert(stty("raw", "-iexten", "-echo", "min", "0", "time", tostring(ui.idle_tenths or 1)))
   io.write(esc .. "[?1049h")
   if options.kitty_keys then io.write(esc .. "[>1u") end
   if options.bracketed_paste then io.write(esc .. "[?2004h") end

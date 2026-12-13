@@ -765,8 +765,7 @@ local function poll()
       if where then
         -- Never keep another machine's readings up: say which and why.
         rates = nil
-        sampler.problem = (ui.host.label(where, 40) or where.label or "Remote host") .. ": "
-          .. (message or detail) .. " · F3 retries"
+        sampler.problem = (ui.host.label(where, 40) or where.label or "Remote host") .. ": " .. (message or detail)
       else
         sampler.problem = "Sampling failed: " .. (failure and tostring(failure) or detail)
       end
@@ -1728,7 +1727,15 @@ end
 tabs.on_change = function(_, _, index) switch(index) end
 
 local function refresh_views()
-  if not rates then return end
+  if not rates then
+    -- No readings (a remote host down or refusing): no stale rows either.
+    procs:set_items({})
+    conns:set_items({})
+    procs.empty = sampler.problem and { title = sampler.problem, short = "Unreachable", key = "F3", hint = "Retry" }
+      or { text = "Waiting for the first sample", short = "Measuring" }
+    return
+  end
+  procs.empty = { text = "Waiting for the first sample", short = "Measuring" }
   procs:set_items(rates.processes)
   if not pinned then procs:select(1) end
   local open = {}

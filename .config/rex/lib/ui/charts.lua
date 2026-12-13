@@ -152,14 +152,12 @@ function ui.plot(opts)
       cells[y] = {}
       for x = 1, w do cells[y][x] = { 0, nil, nil } end
     end
-    local seen = {}
+    -- Test the dot's bit in its cell instead of a seen-set: large integer
+    -- table keys are slow and memory-hungry on some Lua hosts.
     local function set(x, dot, index, line)
-      local key = x * 4096 + dot
       local cell = cells[h - math.floor(dot / 4)][math.floor(x / 2) + 1]
-      if not seen[key] then
-        seen[key] = true
-        cell[1] = cell[1] + dot_bits[x % 2 + 1][dot % 4 + 1]
-      end
+      local bit = dot_bits[x % 2 + 1][dot % 4 + 1]
+      if math.floor(cell[1] / bit) % 2 == 0 then cell[1] = cell[1] + bit end
       if line then cell[2] = index elseif not cell[2] then cell[3] = index end
     end
     for index, s in ipairs(series) do

@@ -139,6 +139,19 @@ ui.app{ ..., auto_refresh = { every = 2, run = function(app, reason) return star
 - The run loop checks it on every pass, so fractional intervals work. `ui.refresh_interval(app, clock)` returns the interval in force and `"active"`, `"idle"` or `"hidden"`.
 - A modal or an `on_key` handler that consumes `"refresh"` takes precedence. Return false to let the application handle it.
 
+
+### Motion and live data checklist
+
+Every plugin view should get these from the toolkit rather than its own code:
+
+- **First load:** `ui.loader{ columns = … }` or an empty view while the page's foreground read runs. The skeleton shows only on a view's first read; refreshes keep what was on screen.
+- **Live lists and tables:** `highlight_changes = true` or a signature of the fields the row displays, so new and changed rows glow once. Key rows by string IDs (`id_of`).
+- **Polling:** `auto_refresh = { every = … }` instead of counting seconds in `on_tick`. Return true from `run` only when data changed, and let a `read_async` `done` do the redraw. Use `on_tick` only for clock-driven text such as "5m ago".
+- **Background reads:** `read_async`, never a blocking `rex.exec` in a key handler or tick. The divider spins while one runs.
+- **Counts and meters:** `ui.progress{ animate = true }`, `ui.meter`/`ui.gauge{ animate = true }` and `ui.rolling` for numbers that move. Show "Scanning…" or a skeleton instead of a zero before the first result.
+- **Actions:** every key that does something answers with `app:notify` (success, error with the recovery key, or progress).
+- **Navigation:** tabs, page scrolling and F3 animate by themselves. Don't add motion that loops forever, except content that is itself live.
+- **Check it:** `screens.py <plugin> --burst 30 --burst-key <key>` for each motion (open, Tab, PgDn, F3, a data change), and `REX_UI_MOTION=off` for the still frames tests compare.
 ### Action feedback
 
 Confirm an action in the pane that started it with `app:notify(text, options)`. The notice replaces the last footer row, so the footer keeps its height and the hints above stay put. A one-row footer keeps **F1** in front of it.

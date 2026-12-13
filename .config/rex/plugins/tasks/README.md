@@ -260,7 +260,32 @@ location. Review the actual output before marking the task done.
 
 ## Work across Rex servers
 
-Start in the project checkout on the coordinating machine. Pick the remote labels from `rex hosts list`.
+One Rex host holds every shared board. On that host, run once:
+
+```sh
+rex do task_master
+```
+
+Other hosts find it through their own Rex host list (`rex hosts add LABEL ssh://HOST`,
+which they need anyway to reach it). Tracker calls, viewers and messages then work
+the same on every host, with no `board` argument.
+
+- A board belongs to a repository: clones and worktrees with the same origin and
+  root commit share it on every host. The master also holds boards for
+  repositories it has no checkout of.
+- Claims, file scopes and history use the master's file transaction, so claims
+  from different hosts conflict correctly.
+- The viewer badge reads "Board on <master>". When the master can't be reached,
+  the board shows the checkout's copy read-only with the time of the last sync,
+  writes fail without changing anything, and **F3** retries.
+- To override on one machine, set `REX_TASKS_MASTER=<ssh destination>` in
+  `~/.zshenv.local` or `"master"` in the private `~/.config/rex/task-boards.json`.
+  `rex do task_master on=false` removes the mark. Keep host names out of shared files.
+
+### Optional: set up a project on named hosts
+
+Use `task_project` only when hosts have no common master or you want a project
+created on specific hosts. Start in the project checkout on the coordinating machine. Pick the remote labels from `rex hosts list`.
 The calling machine is already included. For example, with two saved SSH hosts
 named Builder and Reviewer, run
 
@@ -332,29 +357,22 @@ error. If the connection broke during a write, check its outcome before retrying
 For a long poll, give the Rex CLI more time than the requested wait plus SSH setup.
 An artifact path still refers to the host or worktree where its author put it.
 
-### Send a message to a peer
+### Message an agent
 
-A Codex agent registers its thread against its own Rex block on startup and
-after switching threads. Use the verified block ID when running detached.
+```sh
+rex do -b "$REX_BLOCK" agent_message to="<label|block:ID[@host]>" "message=[$label $REX_BLOCK] Ready for review" --json
+```
+
+`agent_message` finds the pane by label on this host, or through the board's
+contacts on another host, and returns a receipt: `delivered`, `queued`, `held`
+or `failed`. It never types over a draft or into a pane without an agent. A held
+message is retried for 24 h, and `rex do agent_message flush=true` retries now.
+A Codex agent registers its thread at startup and after switching threads so
+messages reach its queue:
 
 ```sh
 rex do -b "$REX_BLOCK" task_contact thread="$CODEX_THREAD_ID"
-rex do -b "$peer_block" task_message "message=[$label $REX_BLOCK] Ready for review" --json
 ```
-
-The action returns a queue receipt and leaves the receiver's draft intact.
-Across servers, contacts are written as `block:<uuid>@<ssh-alias>`. For a
-contact at `build-worker`, run the action on that worker's Rex server.
-
-```sh
-rex -S ssh://build-worker do -b "$peer_block" task_message "message=[$label $REX_BLOCK] Ready for review" --json
-```
-
-Here `peer_block` is the bare `block:<uuid>`. Both hosts need the Tasks actions
-loaded, and the receiving host needs a Codex CLI with `codex queue`. Registration
-belongs to the running Codex process. Starting a new process in an old pane
-requires fresh registration. A queue receipt confirms submission. The recipient
-can acknowledge or answer separately.
 
 ## Status and completion
 

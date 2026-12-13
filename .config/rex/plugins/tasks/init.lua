@@ -185,6 +185,23 @@ function tasks.setup(opts)
   rex.action{ name = "task_message", title = "Queue a message for a Codex peer",
     args = { message = "string" }, run = peer }
 
+  -- Mark this host as the Tasks master (once), so every other Rex host finds
+  -- it through its own host list (see discovery.lua).
+  rex.action{
+    name = "task_master", title = "Make this host the Tasks master",
+    description = "Hold every shared Tasks board on this host; other Rex hosts find it automatically",
+    keywords = "tasks board master host shared cross-host",
+    args = { on = "boolean?" },
+    run = function(_, args)
+      local on = not (args and args.on == false)
+      local code = ("package.path = %q .. '/?.lua;' .. package.path\n"
+        .. "print(require('json').encode(require('discovery').mark_master(%s)))"):format(opts.root, tostring(on))
+      local result, err = rex.exec({ interpreter(), "-e", code }, { timeout = 10 })
+      if not result or not result.ok then error(err or (result and result.stderr) or "Cannot mark the master", 0) end
+      return assert(rex.json.decode(result.stdout))
+    end,
+  }
+
   -- Agent-to-agent messages across hosts (see messages.lua).
   -- Loaded on first use, next to this file when opts.root is relative (tests).
   local messages_module
