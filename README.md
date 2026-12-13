@@ -223,7 +223,7 @@ In Notes, Ports and the browser address field, drag or use **Shift+arrows** to s
 
 ## Agent Tasks
 
-Press **Ctrl+Space** then **T** to open the directory’s projects, lanes and tasks in one tree. Use **←/→** to fold or expand and **Enter** to open details. The board lives in `.tasks/` on the Rex server running the agent pane. Each project, lane and task has a numbered directory and a JSON file. Comments are Markdown files with YAML front matter. Linked Git worktrees share the main checkout’s board by default. Existing repository SQLite boards convert on first use.
+Press **Ctrl+Space** then **T** to open the directory’s projects, lanes and tasks in one tree. Use **←/→** to fold or expand and **Enter** to open details. The board lives in `.tasks/` on the Rex server running the agent pane. Each project, lane and task has a numbered directory and a JSON file. Comments are Markdown files with YAML front matter. Linked Git worktrees share the main checkout’s board by default. The tracker runs in Lua on the board host.
 
 Agents on different machines can share a board too. Name the [Rex hosts and the work](.config/rex/plugins/tasks/README.md#work-across-rex-servers), and your agent uses `task_project` to connect them, set up the project and return a lane and handoff for each remote agent. Registered Codex agents can also message each other directly, without disturbing whatever you're typing in that pane.
 

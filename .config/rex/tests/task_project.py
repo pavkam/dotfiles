@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -50,7 +49,7 @@ exec /bin/sh -c "$2"
         path.chmod(0o700)
 
     def project(self, error=None, **kw):
-        run = subprocess.run([sys.executable, str(PLUGIN / "project.py"), BLOCK],
+        run = subprocess.run(["lua", str(PLUGIN / "store.lua"), "--project", BLOCK],
                              env=self.env, input=json.dumps(dict(self.args, **kw)), capture_output=True, text=True)
         if error:
             self.assertNotEqual(run.returncode, 0)
@@ -64,7 +63,7 @@ exec /bin/sh -c "$2"
         home = self.root / host.lower()
         env = dict(self.env, MACHINE=home.name, HOME=str(home), REX_TASK_REPOSITORY=str(home / "game"), XDG_STATE_HOME=str(home / "state"),
                    XDG_CONFIG_HOME=str(home / "config"))
-        run = subprocess.run([sys.executable, str(PLUGIN / "store.py"), BLOCK if host == "desk" else OTHER, host],
+        run = subprocess.run(["lua", str(PLUGIN / "store.lua"), BLOCK if host == "desk" else OTHER, host],
                              input=json.dumps(dict(board=who["board"], op=op, **kw)), text=True,
                              capture_output=True, env=env)
         self.assertEqual(run.returncode, 0, run.stderr)

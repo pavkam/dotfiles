@@ -1016,6 +1016,7 @@ do
     end },
     json = { encode = function(request) return request end, decode = function(result) return result end },
     exec = function(command, opts)
+      if command[1] == "/bin/sh" then return { ok = true, stdout = "/opt/homebrew/bin/lua\n" } end
       argv, sent = command, opts.stdin
       return { ok = true, stdout = {} }
     end,
@@ -1026,7 +1027,7 @@ do
   plugin.setup{ root = "tasks", ui = ui, sidebar = { source = function() return source end } }
   local function claim()
     actions.task_tracker({}, { op = "claim", project = 1, agent = "Reviewer" })
-    check(argv[3] == source.block_id and argv[4] == "Reviewer")
+    check(argv[1] == "/opt/homebrew/bin/lua" and argv[3] == source.block_id and argv[4] == "Reviewer")
     check(sent.directory == "/checkout")
     return sent.pane_name
   end

@@ -3,7 +3,18 @@ local tasks = {}
 function tasks.setup(opts)
   local sidebar = opts.sidebar
   local panes = {}
-  local store = opts.root .. "/store.py"
+  local store = opts.root .. "/store.lua"
+
+  local lua_path
+  local function interpreter()
+    if not lua_path then
+      local result, err = rex.exec({ "/bin/sh", "-c",
+        'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"; command -v lua' })
+      if not result or not result.ok then error(err or "Install Lua on the Rex server", 0) end
+      lua_path = assert(result.stdout:match("^(/[^\n]+)"), "Cannot locate Lua on the Rex server")
+    end
+    return lua_path
+  end
 
   local function directory(source)
     local listing, err = rex.block.call(sidebar.terminal, "list_dir", { block_id = source.block_id, limit = 1 })
@@ -14,10 +25,9 @@ function tasks.setup(opts)
   -- Rex accepts up to 32 bytes per component of a program status ID.
   local function board_status(board)
     if #board <= 32 then return "tasks-view/" .. board .. "/" end
-    local digest, err = rex.exec({ "python3", "-c",
-      "import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:30])", board })
+    local digest, err = rex.exec({ interpreter(), store, "--digest", board })
     if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
-    return "tasks-view-h/" .. digest.stdout:match("^%x+") .. "/"
+    return "tasks-view-h/" .. assert(rex.json.decode(digest.stdout)).digest:sub(1, 30) .. "/"
   end
 
   local function show_board(ctx, args, keep_open)
@@ -43,7 +53,7 @@ function tasks.setup(opts)
       end
     end
     local cwd = directory(source)
-    local resolved, problem = rex.exec({ "python3", opts.root .. "/repository.py", board, cwd,
+    local resolved, problem = rex.exec({ interpreter(), store, "--resolve", board, cwd,
       args and args.repository or "" })
     if not resolved or not resolved.ok then error(problem or (resolved and resolved.stderr) or "Cannot locate task repository", 0) end
     local target = assert(rex.json.decode(resolved.stdout))
@@ -63,7 +73,7 @@ function tasks.setup(opts)
       if keep_open then return { block_id = existing } end
       return pane.close(ctx, source, existing)
     end
-    return pane.open(ctx, source, { store = store, board = board, project = project, project_title = args and args.title,
+    return pane.open(ctx, source, { lua = interpreter(), store = store, board = board, project = project, project_title = args and args.title,
       status_id = status_id, source_block = source.block_id,
       repository = target.repository, source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
       { focus = not keep_open, cwd = board == "local" and target.repository or cwd })
@@ -93,7 +103,7 @@ function tasks.setup(opts)
       if not inventory then error(problem, 0) end
       local server = assert(rex.call("server.status", {}))
       args.inventory, args.instance = inventory.hosts, server.instance_id
-      local result, err = rex.exec({ "python3", opts.root .. "/project.py", source.block_id },
+      local result, err = rex.exec({ interpreter(), store, "--project", source.block_id },
         { stdin = assert(rex.json.encode(args)), timeout = 100 })
       if not result or not result.ok then error(err or (result and result.stderr) or "Cannot start project", 0) end
       local project = assert(rex.json.decode(result.stdout))
@@ -118,7 +128,7 @@ function tasks.setup(opts)
         local process = rex.block.call(sidebar.terminal, "process", { block_id = source.block_id })
         local fg = process and process.foreground
         local program = fg and fg.pid == record.owner.pid and fg.name == "codex" and fg.path or "codex"
-        local result, err = rex.exec({ "python3", opts.root .. "/peer.py", source.block_id,
+        local result, err = rex.exec({ interpreter(), store, "--peer", source.block_id,
           tostring(record.owner.pid), program }, { stdin = assert(rex.json.encode(args)), timeout = 8 })
         if not result or not result.ok then error(err or (result and result.stderr) or "Codex queue unavailable", 0) end
         return assert(rex.json.decode(result.stdout))
@@ -153,7 +163,7 @@ function tasks.setup(opts)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0
       local timeout = 8 + math.max(0, math.min(wait, 60))
       if args.board and args.board ~= "local" then timeout = timeout + 8 end
-      local result, err = rex.exec({ "python3", store, source.block_id, actor },
+      local result, err = rex.exec({ interpreter(), store, source.block_id, actor },
         { stdin = assert(rex.json.encode(args)), timeout = timeout })
       if not result or not result.ok then error(err or (result and result.stderr) or "Tracker unavailable", 0) end
       local reply = assert(rex.json.decode(result.stdout))

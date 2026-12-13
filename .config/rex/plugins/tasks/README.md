@@ -303,7 +303,7 @@ a worker reachable as `build-worker` can use the `shared` board on `plan-host`.
 Use distinct origin aliases that peers can resolve in their SSH config. Verify
 the authority's host key and set up noninteractive SSH access. To use a dedicated
 SSH config, set the optional top-level `ssh_config` to its absolute or `~/` path.
-The SSH account on the authority needs Python 3.9+, the installed plugin, and
+The SSH account on the authority needs Lua 5.3 or later, the installed plugin, and
 access to the same board directory as the account running the project’s local board. The optional `repositories` entry resolves on the SSH host. Without it, Tasks uses the calling checkout’s home-relative path.
 All participants with SSH access to that account can edit its boards.
 On the authority use the usual local tracker. On a worker, select the board
@@ -407,27 +407,6 @@ locks the board during a request and finishes an interrupted file transaction
 on the next access. Keep `.lock`, `.clock` and `.pending.json` local. Newly
 created boards are Git-ignored by default.
 
-### Existing SQLite boards
+### Importing an older board
 
-Open a directory with a legacy `.tasks/tasks.sqlite3` to convert it on first
-use. The importer reads a consistent snapshot and retains the original database.
-IDs, claims, dependencies, attachments, watches, reminders, history and cursors
-carry over. Later operations use the files. On boards that explicitly allowed
-`tasks.sqlite3` in their `.gitignore`, conversion also allows the new records
-and history so they can be committed. Finish any writes from older plugin
-versions before conversion and reopen existing viewer panes.
-
-An older **host-wide** database can contain projects for several directories.
-List its projects and map every ID, including archived ones, in one command.
-Keep projects with cross-project links together. A retry with the same source
-and assignments skips already imported boards.
-
-```sh
-tasks_plugin="${XDG_CONFIG_HOME:-$HOME/.config}/rex/plugins/tasks"
-python3 "$tasks_plugin/migrate.py" --list
-python3 "$tasks_plugin/migrate.py" --to ~/src/game 3 8 --to ~/src/tools 1
-```
-
-The example IDs are placeholders. The default source is
-`${XDG_STATE_HOME:-~/.local/state}/rex/tasks.sqlite3`. Use `--source` to select
-another database. Upgrade the plugin on each participating board host.
+The one-time importer is available in the [migration release](https://github.com/pavkam/dotfiles/tree/bd8a5babcca34e61c804205087355d62102ae860/.config/rex/plugins/tasks). Run that version on the machine that owns the database, after its agents have finished outstanding tracker writes. Follow that release’s instructions for a repository board or a host-wide database. Verify the imported projects and history before installing the current Lua release.

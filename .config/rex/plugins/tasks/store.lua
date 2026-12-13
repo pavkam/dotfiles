@@ -1,0 +1,99 @@
+-- Standalone entry point used by Rex actions, viewers, and SSH authorities.
+local root = arg[0]:match("^(.*)/") or "."
+package.path = root .. "/?.lua;" .. package.path
+local system = require("system")
+local json = require("json")
+local repository = require("repository")
+local transport = require("transport")
+
+local function object()
+  local request=json.decode(io.read("*a"))
+  assert(type(request)=="table" and request~=json.null and not json.is_array(request),"Expected a JSON object")
+  return request
+end
+
+local function local_request(block, agent, request, pane)
+  local path=repository.board(request.repository or request.directory)
+  request.repository,request.directory=nil,nil
+  local op=request.op
+  local waiting=op=="wait"
+  local polling=op=="screen" or op=="revision"
+  local seconds=request.timeout
+  if waiting or polling then
+    if seconds==nil then seconds=waiting and 15 or 0 end
+    assert(math.type(seconds)=="integer" and seconds>=0 and seconds<=60,"timeout must be 0 through 60 seconds")
+    request.timeout=nil
+    if waiting then request.op="inbox" end
+  end
+  local engine,files,reminders=require("engine"),require("files"),require("reminders")
+  local function read()
+    return files.transaction(path,engine.is_write(request.op),function(db)
+      return engine.new(db,block,agent,pane):run(request)
+    end)
+  end
+  if waiting or polling then reminders.ensure_clock(path,false) end
+  local function stamp() return system.read(path.."/.board.json") end
+  local deadline=os.time()+(type(seconds)=="number" and seconds or 0)
+  local previous=(waiting or polling) and seconds>0 and stamp()
+  local result=read()
+  if (waiting or (polling and request.since~=nil)) and seconds>0 then
+    while (waiting and result.count==0) or (polling and result.revision==request.since
+        and (op=="revision" or (result.watch_revision or 0)==(request.since_watch or 0))) do
+      if os.time()>=deadline then result=read(); break end
+      system.sleep(0.15)
+      local current=stamp()
+      if current~=previous then
+        previous=current
+        result=read()
+      end
+    end
+  end
+  if waiting then result.timed_out=result.count==0 end
+  if not (waiting or polling) then
+    reminders.ensure_clock(path,op=="remind" or op=="cancel_reminder" or op=="delete")
+  end
+  return result
+end
+
+system.cli(function()
+  local mode=arg[1]
+  if mode=="--digest" then return {digest=require("sha256").sum(assert(arg[2]))} end
+  if mode=="--resolve" then
+    local board,cwd,explicit=arg[2],arg[3],arg[4]
+    if explicit=="" then explicit=nil end
+    local target
+    if board=="local" then target=repository.root(explicit or cwd)
+    else
+      local _,_,_,binding=transport.route(board)
+      target=explicit or binding or repository.portable(cwd)
+    end
+    return {repository=target,key=require("sha256").sum(target):sub(1,24)}
+  end
+  if mode=="--stdio" then
+    local version=transport.protocol
+    local ok,result=pcall(function()
+      local e=object()
+      if e.protocol==1 then version=1 end
+      return transport.receive(e,local_request)
+    end)
+    if ok then return {protocol=version,result=result} end
+    return {protocol=version,error=tostring(result)}
+  end
+  if mode=="--peer" then return require("peer")(arg[2],arg[3],arg[4] or "codex",object()) end
+  if mode=="--project" then return require("project").setup(arg[2],object()) end
+  if mode=="--participant" then return require("project").participant(object()) end
+  local request=object()
+  local board,pane=request.board or "local",request.pane_name or ""
+  request.board,request.pane_name=nil,nil
+  local block,agent,viewer=arg[1] or "",arg[2] or "",arg[3]=="--viewer"
+  if board~="local" then return transport.forward(board,block,agent,request,viewer,pane) end
+  if viewer and agent:match(" %(board%)$") and not request.repository and not request.directory and system.block(block) then
+    local data=system.run({"rex","do","-b",block,"com.superlogical.terminal.list_dir","limit=1","--json"})
+    local listing=data and json.decode(data)
+    assert(listing and listing.status=="ok" and listing.path,"Reopen the Tasks pane from its directory")
+    request.directory=listing.path
+  end
+  local result=local_request(block,agent,request,pane)
+  if viewer then result.route={origin=transport.hostname()} end
+  return result
+end)

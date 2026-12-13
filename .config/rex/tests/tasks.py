@@ -2,16 +2,12 @@
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from unittest.mock import patch
 
-PLUGIN = Path(__file__).resolve().parents[1] / "plugins/tasks"
-sys.path.insert(0, str(PLUGIN))
-from store import STATUSES, Tracker, connect
+from task_cli import STORE, STATUSES, Tracker
 
 
 class TrackerTests(unittest.TestCase):
@@ -22,9 +18,7 @@ class TrackerTests(unittest.TestCase):
         env = patch.dict(os.environ, REX_TASK_REPOSITORY=home.name, XDG_STATE_HOME=home.name)
         env.start()
         self.addCleanup(env.stop)
-        self.db = connect()
-        self.addCleanup(self.db.close)
-        self.tracker = Tracker(self.db, "block:planning", "Planner")
+        self.tracker = Tracker("block:planning", "Planner")
         self.project = self.create("project", "First")
         self.lane = self.create("lane", "Build", self.project)
 
@@ -276,7 +270,7 @@ class TrackerTests(unittest.TestCase):
         blocked = self.task("Waiting", status="todo")
         self.api("depend", id=blocked, requires=task)
         def claim(index):
-            response = subprocess.run([sys.executable, str(PLUGIN / "store.py"), f"block:{index}", f"Agent {index}"],
+            response = subprocess.run([*STORE, f"block:{index}", f"Agent {index}"],
                                       input=json.dumps(dict(op="claim", project=self.project, lane=self.lane)),
                                       text=True, check=True, capture_output=True)
             return json.loads(response.stdout)
@@ -287,7 +281,7 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual((row["owner_agent"], row["owner_block"]), (row["agent"], row["block_id"]))
         self.assertEqual(self.api("update", id=task, status="todo")["owner_block"], "")
         with self.assertRaises(ValueError):
-            Tracker(self.db).run(dict(op="update", id=task, status="done"))
+            Tracker().run(dict(op="update", id=task, status="done"))
 
     def test_live_screen_handles_empty_and_changed_revisions(self):
         first = self.api("screen", id=self.lane)

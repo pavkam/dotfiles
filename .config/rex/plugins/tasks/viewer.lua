@@ -891,7 +891,7 @@ local heading = ui.status{}
 local function command(request, viewer, source_label)
   request.directory, request.repository = rex.args.directory, rex.args.repository
   request.board = board
-  local argv = { "python3", store, rex.args.source_block or rex.block_id,
+  local argv = { rex.args.lua or "lua", store, rex.args.source_block or rex.block_id,
     (source_label or rex.args.source_label or "Agent Tasks") .. " (board)" }
   if viewer then argv[#argv + 1] = "--viewer" end
   return argv, { stdin = assert(rex.json.encode(request)), timeout = (remote and 16 or 8) + (request.timeout or 0) }
@@ -1352,7 +1352,7 @@ local function configure_tabs(keep_list)
 end
 
 local function open_pane(label, options)
-  options.store = store
+  options.store, options.lua = store, rex.args.lua
   options.directory, options.repository = rex.args.directory, rex.args.repository
   options.board = rex.args.board
   options.icons = rex.args.icons

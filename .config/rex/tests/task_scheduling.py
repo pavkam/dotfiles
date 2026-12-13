@@ -1,17 +1,13 @@
 """Exercise scheduling through the same file transactions used by Rex actions."""
 import os
-import sys
 import tempfile
 import subprocess
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
 
-PLUGIN = Path(__file__).resolve().parents[1] / "plugins/tasks"
-sys.path.insert(0, str(PLUGIN))
-from store import Tracker, connect
+from task_cli import Tracker
 
 
 class SchedulingTests(unittest.TestCase):
@@ -22,9 +18,7 @@ class SchedulingTests(unittest.TestCase):
         env = patch.dict(os.environ, REX_TASK_REPOSITORY=home.name, XDG_STATE_HOME=home.name)
         env.start()
         self.addCleanup(env.stop)
-        db = connect()
-        self.addCleanup(db.close)
-        self.tracker = Tracker(db, "block:scheduler", "Scheduler")
+        self.tracker = Tracker("block:scheduler", "Scheduler")
         self.project, self.lane = self.plan("Build")
 
     def api(self, op, **args):
@@ -197,13 +191,9 @@ class SchedulingTests(unittest.TestCase):
         start = Barrier(2)
 
         def claim(project_id):
-            db = connect()
-            try:
-                tracker = Tracker(db, f"block:{project_id}", f"Agent {project_id}")
-                start.wait(timeout=5)
-                return tracker.run({"op": "claim", "project": project_id})
-            finally:
-                db.close()
+            tracker = Tracker(f"block:{project_id}", f"Agent {project_id}")
+            start.wait(timeout=5)
+            return tracker.run({"op": "claim", "project": project_id})
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(claim, (self.project, project)))

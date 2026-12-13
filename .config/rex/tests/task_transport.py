@@ -3,15 +3,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
-PLUGIN = Path(__file__).resolve().parents[1] / "plugins/tasks"
-sys.path.insert(0, str(PLUGIN))
-import peer
-import transport
+from task_cli import PLUGIN, STORE, invoke
 
 BLOCK = "block:12345678-1234-1234-1234-123456789abc"
 THREAD = "23456789-1234-1234-1234-123456789abc"
@@ -29,16 +24,16 @@ class TransportTests(unittest.TestCase):
         (config / "task-boards.json").write_text(json.dumps({"origin": "worker", "boards": {"team": "hub"}}))
         self.env = dict(os.environ, XDG_CONFIG_HOME=str(config.parent),
                         XDG_STATE_HOME=str(self.root / "worker"), AUTHORITY=str(self.root / "hub"),
-                        REX_TASK_REPOSITORY=str(checkout), STORE=str(PLUGIN / "store.py"), PYTHON=sys.executable,
+                        REX_TASK_REPOSITORY=str(checkout), STORE=str(PLUGIN / "store.lua"),
                         PATH=tmp.name + os.pathsep + os.environ["PATH"])
         # Exercise both actual entry points with independent state directories.
         ssh = self.root / "ssh"
-        ssh.write_text('#!/bin/sh\nexport XDG_STATE_HOME="$AUTHORITY"\nexec "$PYTHON" "$STORE" --stdio\n')
+        ssh.write_text('#!/bin/sh\nexport XDG_STATE_HOME="$AUTHORITY"\nexec lua "$STORE" --stdio\n')
         ssh.chmod(0o700)
 
     def cli(self, request, remote=True, check=True, viewer=False):
         env = self.env if remote else dict(self.env, XDG_STATE_HOME=self.env["AUTHORITY"])
-        result = subprocess.run([sys.executable, str(PLUGIN / "store.py"), BLOCK, "Worker", *(["--viewer"] if viewer else [])],
+        result = subprocess.run([*STORE, BLOCK, "Worker", *(["--viewer"] if viewer else [])],
                                 input=json.dumps(request), capture_output=True, text=True, env=env)
         if check:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -97,26 +92,68 @@ class TransportTests(unittest.TestCase):
         base = {"protocol": 1, "origin": "worker", "block": BLOCK, "agent": "Peer", "request": {"op": "revision"}}
         for changes in [{"protocol": 99}, {"origin": "-proxy"}, {"block": BLOCK + "@other"},
                         {"request": {"op": "revision", "board": "nested"}}]:
-            with self.assertRaises(ValueError):
-                transport.receive(dict(base, **changes))
+            reply = invoke([*STORE, "--stdio"], dict(base, **changes), env=self.env)
+            self.assertIn("error", reply)
         (self.root / "ssh").write_text("#!/bin/sh\nexit 255\n")
         failed = self.cli({"op": "create", "kind": "project", "title": "never local", "board": "team"}, check=False)
         self.assertIn("before retrying a write", failed.stderr)
         self.assertFalse((self.root / "worker").exists())
 
+    def test_reminder_uses_configured_ssh_and_checks_queue_receipt(self):
+        config = self.root / "config/rex/task-boards.json"
+        config.write_text(json.dumps(dict(origin="worker", boards={}, ssh_config="/config/ssh")))
+        receipt = self.root / "notify.json"
+        stub = ("#!/usr/bin/env python3\nimport json, os, sys\n"
+                "with open(os.environ['RECEIPT'], 'w') as out: json.dump([sys.argv[1:], json.load(sys.stdin)], out)\n"
+                "print(os.environ['REPLY'])\n")
+        for command in ("ssh", "rex"):
+            script = self.root / command
+            script.write_text(stub)
+            script.chmod(0o700)
+
+        def notify(address, message, reply):
+            code = ('package.path=arg[1].."/?.lua;"..package.path; '
+                    'require("system").cli(function() return {queued=require("transport").notify(arg[2],arg[3])} end)')
+            run = subprocess.run(["lua", "-", str(PLUGIN), address, message], input=code, text=True,
+                                 capture_output=True, check=True, env=dict(self.env, RECEIPT=str(receipt), REPLY=reply))
+            return json.loads(run.stdout)["queued"]
+
+        message = "Two\nlines ' --literal"
+        self.assertTrue(notify(BLOCK + "@worker", message, '{"queued":true}'))
+        argv, payload = json.loads(receipt.read_text())
+        self.assertEqual(argv[:4], ["-F", "/config/ssh", "-T", "-o"])
+        self.assertEqual(argv[-2], "worker")
+        self.assertIn("rex do -b " + BLOCK + " task_message --args - --json", argv[-1])
+        self.assertEqual(payload, {"message": message})
+        self.assertFalse(notify(BLOCK, "Ping", '{"queued":false}'))
+        receipt.unlink()
+        self.assertFalse(notify(BLOCK + "@-invalid", "Ping", '{"queued":true}'))
+        self.assertFalse(receipt.exists())
+
     def test_native_queue_uses_registered_process_and_literal_message(self):
-        with patch.dict(os.environ, XDG_STATE_HOME=str(self.root)), patch("peer.subprocess.run") as queue:
-            with self.assertRaisesRegex(ValueError, "no registered thread"):
-                peer.run(BLOCK, "11", {"message": "hello"})
-            peer.run(BLOCK, "11", {"thread": THREAD})
-            with self.assertRaisesRegex(ValueError, "no registered thread"):
-                peer.run(BLOCK, "12", {"message": "old pane"})
-            queue.assert_not_called()
-            queue.return_value = subprocess.CompletedProcess([], 0, "Queued message abc", "")
-            body = "--option\n' literal"
-            reply = peer.run(BLOCK, "11", {"message": body}, "/example/bin/codex")
-            self.assertTrue(reply["queued"])
-            self.assertEqual(queue.call_args.args[0], ["/example/bin/codex", "queue", "--thread", THREAD, "--message=" + body])
-            queue.return_value = subprocess.CompletedProcess([], 1, "", "unknown thread")
-            with self.assertRaisesRegex(ValueError, "unknown thread"):
-                peer.run(BLOCK, "11", {"message": "hello"})
+        queue = self.root / "codex"
+        log = self.root / "receipt.json"
+        queue.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                         "open(os.environ['RECEIPT'], 'w').write(json.dumps(sys.argv))\nprint('Queued message abc')\n")
+        queue.chmod(0o700)
+        env = dict(self.env, RECEIPT=str(log))
+
+        def peer(pid, **request):
+            return invoke([*STORE, "--peer", BLOCK, pid, str(queue)], request, env=env)
+
+        with self.assertRaisesRegex(ValueError, "no registered thread"):
+            peer("11", message="hello")
+        peer("11", thread=THREAD)
+        with self.assertRaisesRegex(ValueError, "no registered thread"):
+            peer("12", message="old pane")
+        self.assertFalse(log.exists())
+        body = "--option\n' literal"
+        self.assertTrue(peer("11", message=body)["queued"])
+        self.assertEqual(json.loads(log.read_text()), [str(queue), "queue", "--thread", THREAD, "--message=" + body])
+        queue.write_text("#!/bin/sh\necho 'unknown thread' >&2\nexit 1\n")
+        with self.assertRaisesRegex(ValueError, "unknown thread"):
+            peer("11", message="hello")
+
+
+if __name__ == "__main__":
+    unittest.main()

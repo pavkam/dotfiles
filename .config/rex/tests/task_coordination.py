@@ -1,19 +1,13 @@
 """Coordination regressions across independent agents, restarts, and schema upgrades."""
 import os
-import sqlite3
-import sys
 import tempfile
 import time
 import subprocess
 import unittest
-from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from unittest.mock import patch
 
-PLUGIN = Path(__file__).resolve().parents[1] / "plugins/tasks"
-sys.path.insert(0, str(PLUGIN))
-from store import Tracker, connect
+from task_cli import Tracker
 
 
 class CoordinationTests(unittest.TestCase):
@@ -24,11 +18,9 @@ class CoordinationTests(unittest.TestCase):
         env = patch.dict(os.environ, REX_TASK_REPOSITORY=tmp.name, XDG_STATE_HOME=tmp.name)
         env.start()
         self.addCleanup(env.stop)
-        self.db = connect()
-        self.addCleanup(self.db.close)
-        self.worker = Tracker(self.db, "block:worker", "Builder")
-        self.a = Tracker(self.db, "block:a", "Lead")
-        self.b = Tracker(self.db, "block:b", "Reviewer")
+        self.worker = Tracker("block:worker", "Builder")
+        self.a = Tracker("block:a", "Lead")
+        self.b = Tracker("block:b", "Reviewer")
         self.project = self.op(self.worker, "create", kind="project", title="Release")["id"]
         self.lane = self.op(self.worker, "create", kind="lane", parent=self.project, title="Design")["id"]
         self.task = self.op(self.worker, "create", kind="task", parent=self.lane, title="Implement")["id"]
@@ -56,17 +48,16 @@ class CoordinationTests(unittest.TestCase):
         second = self.op(self.a, "inbox", cursor=first["next_cursor"])
         self.assertEqual([e["item"] for e in second["items"]], [task_comment["id"]])
         self.assertEqual(self.op(self.b, "inbox")["items"], second["items"])
-        returning = Tracker(self.db, "block:replacement", "Reviewer")
+        returning = Tracker("block:replacement", "Reviewer")
         self.op(returning, "watch", id=self.project, since=lane_comment["version"])
         self.assertEqual(self.op(returning, "inbox")["items"], second["items"])
         with self.assertRaisesRegex(ValueError, "since must"):
             self.op(returning, "watch", id=self.task, since=outside["version"] + 20)
         self.op(self.a, "ack", cursor=second["items"][0]["id"])
         self.assertEqual(self.op(self.a, "ack", cursor=first["next_cursor"])["acknowledged"], task_comment["version"])
-        with closing(connect()) as db:
-            persisted = Tracker(db, self.a.block, self.a.agent)
-            self.assertEqual(self.op(persisted, "inbox")["count"], 0)
-            self.assertEqual(self.op(persisted, "watches")["count"], 3)
+        persisted = Tracker(self.a.block, self.a.agent)
+        self.assertEqual(self.op(persisted, "inbox")["count"], 0)
+        self.assertEqual(self.op(persisted, "watches")["count"], 3)
         self.assertEqual(self.op(self.b, "inbox")["count"], 1)
         self.op(self.worker, "delete", id=self.project)
         self.assertTrue(any(e["item"] == self.task and e["action"] == "deleted" for e in self.op(self.b, "inbox")["items"]))
@@ -102,11 +93,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertTrue(self.op(self.a, "wait", timeout=0)["timed_out"])
 
         def waiter():
-            db = connect()
-            try:
-                return self.op(Tracker(db, self.a.block, self.a.agent), "wait", timeout=3)
-            finally:
-                db.close()
+            return self.op(Tracker(self.a.block, self.a.agent), "wait", timeout=3)
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             waiting = pool.submit(waiter)
@@ -172,51 +159,6 @@ class CoordinationTests(unittest.TestCase):
         self.op(self.worker, "update", id=self.task, status="done")
         reopened = self.op(self.b, "update", id=self.task, status="in progress")
         self.assertEqual((reopened["owner_block"], reopened["owner_agent"]), (self.b.block, self.b.agent))
-
-
-class UpgradeTests(unittest.TestCase):
-    def test_failed_migration_rolls_back_schema_and_version(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, REX_TASK_REPOSITORY=root):
-            subprocess.run(["git", "init", "-q", root], check=True)
-            directory = Path(root) / ".tasks"
-            directory.mkdir()
-            with closing(sqlite3.connect(directory / "tasks.sqlite3")) as db:
-                db.executescript((PLUGIN / "schema.sql").read_text())
-                db.execute("CREATE TABLE artifacts(local_data TEXT)")
-                db.execute("INSERT INTO artifacts VALUES('keep')")
-                db.commit()
-                with self.assertRaisesRegex(ValueError, "already exists"):
-                    connect()
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
-                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='watchers'").fetchone())
-                self.assertEqual(db.execute("SELECT local_data FROM artifacts").fetchone()[0], "keep")
-
-    def test_v1_readers_upgrade_atomically_and_keep_history(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, REX_TASK_REPOSITORY=root):
-            subprocess.run(["git", "init", "-q", root], check=True)
-            directory = Path(root) / ".tasks"
-            directory.mkdir()
-            db = sqlite3.connect(directory / "tasks.sqlite3")
-            db.executescript((PLUGIN / "schema.sql").read_text())
-            db.execute("INSERT INTO items(id,kind,project,title,block_id,agent,version) VALUES(1,'project',1,'Legacy','block:old','Agent',1)")
-            db.execute("""INSERT INTO events(id,item,project,kind,action,block_id,agent,changes)
-                       VALUES(1,1,1,'project','created','block:old','Agent','{}')""")
-            db.commit()
-            db.close()
-
-            def reader(_):
-                con = connect()
-                try:
-                    item = Tracker(con).run({"op": "get", "id": 1})
-                    self.assertEqual((item["title"], item["version"], item["priority"]), ("Legacy", 1, 0))
-                    self.assertEqual((item["pane_name"], item["owner_pane_name"]), ("", ""))
-                    self.assertEqual(Tracker(con).run({"op": "event", "id": 1})["block_id"], "block:old")
-                    return (directory / "1/project.json").is_file()
-                finally:
-                    con.close()
-
-            with ThreadPoolExecutor(max_workers=5) as pool:
-                self.assertEqual(set(pool.map(reader, range(10))), {True})
 
 
 if __name__ == "__main__":
