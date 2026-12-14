@@ -60,14 +60,14 @@ function M.opener(ui, fs, host, split, relaunch)
         if argv then argv = pane_argv(ui, loc.path, argv) end
       else
         label = "Preview · " .. label
-        local leaf = host.exec{ "sh", "-c", "command -v leaf" }
-        if not leaf or not leaf.ok then
+        -- Leaf runs on the viewer's machine: a PATH lookup, no process.
+        if not ui.here():which("leaf") then
           argv = relaunch{ file_detail = "preview", address = fs.format(loc) }
         elseif not loc.host then
           argv = pane_argv(ui, loc.path, { "leaf", "open", loc.path })
         else
           local read
-          read, err = fs.command(loc, { "sh", "-c", '[ -f "$1" ] && exec cat "$1"', "rex-files", loc.path })
+          read, err = fs.backend_command(loc, { "cat", loc.path })
           if read then
             argv = { "sh", "-c", remote_leaf, "rex-files", name }
             for _, arg in ipairs(read) do argv[#argv + 1] = arg end
@@ -88,8 +88,7 @@ local preview_limit = 32 * 1024
 local function preview(ui, fs, loc)
   -- The Rex subprocess API transports UTF-8. Encoding before that boundary
   -- also keeps arbitrary binary data out of the terminal.
-  local raw, err = fs.run(loc, { "sh", "-c", '[ -f "$1" ] && exec od -An -v -tx1 -N "$2" "$1"',
-    "rex-files", loc.path, tostring(preview_limit + 1) })
+  local raw, err = fs.backend_run(loc, { "hexdump", loc.path, tostring(preview_limit + 1) })
   if not raw then return nil, err end
   local bytes = {}
   for hex in raw:gmatch("%x%x") do bytes[#bytes + 1] = string.char(tonumber(hex, 16)) end

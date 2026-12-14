@@ -6,7 +6,14 @@ local panes = dofile(root .. "/plugins/files/file_panes.lua")
 local ssh = { host = "test-host", path = "/my files/report.txt" }
 local local_file = { path = ssh.path }
 local has_leaf = true
-local host = { args = { source_block = "source" }, block_id = "manager", exec = function() return { ok = has_leaf } end }
+local host = { args = { source_block = "source" }, block_id = "manager" }
+local real_here = ui.here
+ui.here = function() return { which = function(_, name) return name == "leaf" and has_leaf and "/usr/bin/leaf" or nil end } end
+-- The remote read is the Files backend's cat over ssh.
+function fs.backend_command(loc, args)
+  assert(args[1] == "cat" and args[2] == loc.path)
+  return { "ssh", "-T", "--", loc.host, "python3", "-c", "boot", "sha", "files", "cat", loc.path }
+end
 local last
 local open = panes.opener(ui, fs, host, function(block, cwd, label, command, interactive)
   assert(block == host.block_id)
@@ -28,6 +35,7 @@ for _, arg in ipairs(last.command) do assert(not arg:find(string.char(255), 1, t
 assert(not open("preview", ssh, { kind = "other" }))
 has_leaf = false
 assert(open("preview", ssh, file) and last.command[4].file_detail == "preview")
+ui.here = real_here
 
 local app_class = ui.app
 function ui.app(opts)
@@ -37,7 +45,7 @@ function ui.app(opts)
 end
 function fs.info(loc) return "Path  " .. fs.format(loc) .. "\nType  file" end
 local bytes
-function fs.run() return bytes end
+function fs.backend_run(_, args) assert(args[1] == "hexdump") return bytes end
 local app = panes.detail(ui, fs, { location = ssh, file_detail = "info" })
 local function frame(width, height)
   local lines = app:frame(width, height)
@@ -59,14 +67,14 @@ app:handle("drag", 2, 5)
 app:handle("copy")
 assert(copied == "Path", tostring(copied))
 
-bytes = " 41 00 ff 42\n"
+bytes = "4100ff42"
 app = panes.detail(ui, fs, { location = ssh, file_detail = "preview" })
 frame(32, 10)
 assert(app.focus.value:find("41 00 ff 42", 1, true))
-bytes = " ff fe"
+bytes = "fffe"
 app:handle("refresh")
 assert(app.focus.value:find("ff fe", 1, true))
-bytes = " 68 69 0a"
+bytes = "68690a"
 app:handle("refresh")
 assert(app.focus.value == "hi\n")
 -- A viewer can be started in an existing shell. Clear its status even on

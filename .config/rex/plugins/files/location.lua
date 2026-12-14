@@ -64,9 +64,22 @@ function fs.command(loc, argv, interactive)
   return host.command(fs.where(loc), argv, { interactive = interactive, connect_timeout = 5 })
 end
 
--- The Files backend (dot.backend) on loc's machine.
+-- dot.backend from the Rex session, or from this checkout's lib when a test
+-- loads this file on its own.
+local function dot_backend()
+  local ok, module = pcall(require, "dot.backend")
+  if ok then return module end
+  local lib = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("plugins/files/location%.lua$", "lib")
+  package.path = lib .. "/?.lua;" .. package.path
+  return require("dot.backend")
+end
+
+-- The Files backend (dot.backend) on loc's machine. Remote argv goes through
+-- fs.command, so the pane's ssh options and the connect timeout apply.
 function fs.backend(loc)
-  return { exec = rex.exec, host = host, where = fs.where(loc), command_opts = { connect_timeout = 5 } }
+  local where = fs.where(loc)
+  local via = where and { command = function(_, words) return fs.command(loc, words) end }
+  return { exec = rex.exec, host = via or host, where = where, command_opts = { connect_timeout = 5 } }
 end
 
 -- A Files location for a ui.host place: the local cwd, or the remote shell's
@@ -81,9 +94,8 @@ function fs.locate(where)
   if where.kind ~= "ssh" or not where.ssh or where.via or not host.destination(where.ssh.dest) then
     return nil, "Files cannot browse " .. tostring(where.chain or where.label)
   end
-  local result, problem = host.exec(where, { "sh", "-c",
-    'case $1 in "~") set -- "$HOME" ;; "~/"*) set -- "$HOME/${1#??}" ;; esac; '
-      .. 'CDPATH= cd -P -- "${1:-$HOME}" 2>/dev/null || cd; pwd -P', "rex-files", where.cwd or "" }, { timeout = 10 })
+  local result, problem = dot_backend().run({ exec = rex.exec, host = host, where = where,
+    command_opts = { connect_timeout = 5 } }, "files", { "locate", where.cwd or "" }, { timeout = 10 })
   local path = result and result.ok and result.stdout:match("^(/[^\n]*)")
   if not path then return nil, (result and result.message) or problem or "Cannot reach " .. where.label end
   fs.use_ssh_options(where.ssh.dest, where.ssh.argv)
@@ -106,6 +118,24 @@ function fs.run(loc, argv, opts)
   if not command then return nil, err end
   return command_output(argv[1], rex.exec(command, opts or { timeout = 30 }))
 end
+
+-- The argv that runs "files <args…>" in the backend on loc's machine.
+function fs.backend_command(loc, args)
+  if not valid_location(loc) then return nil, "Invalid file location" end
+  return dot_backend().command(fs.backend(loc), "files", args)
+end
+
+-- Runs "files <args…>" there: its stdout, or nil and a readable message.
+function fs.backend_run(loc, args, opts)
+  if not valid_location(loc) then return nil, "Invalid file location" end
+  for _, word in ipairs(args) do
+    if type(word) ~= "string" or word:find("%z") then return nil, "Invalid file argument" end
+  end
+  return command_output("files", dot_backend().run(fs.backend(loc), "files", args, opts or { timeout = 30 }))
+end
+
+-- The command_output reading for callers that start a backend job themselves.
+fs.output = command_output
 
 local function uri_path(path)
   return (path:gsub("([^%w/_.~-])", hex):gsub("^/~(/?)", "/%%7E%1"))
@@ -163,8 +193,7 @@ function fs.parse(text, base)
   if home or path:sub(1, 1) ~= "/" then
     local anchor = base and base.path
     if home or not anchor then
-      local script = home and [[printf '%s' "$HOME"]] or [[printf '%s' "$PWD"]]
-      anchor, err = fs.run({ host = host, path = "/" }, { "sh", "-c", script })
+      anchor, err = fs.backend_run({ host = host, path = "/" }, { "anchor", home and "home" or "cwd" })
       if not anchor then return nil, err end
       if anchor:sub(1, 1) ~= "/" or anchor:find("%z") then return nil, "Could not resolve the base directory" end
     end
@@ -172,76 +201,6 @@ function fs.parse(text, base)
   end
   return { host = host, path = normalize(path) }
 end
-
--- stat on BSD and GNU both report the link itself by default. Do one stat per
--- find batch. Its output contains only metadata, so filenames never become lines.
-local stat_setup = [[
-if stat -c '%A' / >/dev/null 2>&1; then
-  flag=-c; fields='%A %s %Y %u %g'
-else
-  flag=-f; fields='%Sp %z %m %u %g'
-fi
-]]
-
-local batch = [[
-export LC_ALL=C
-flag=$1 fields=$2
-shift 2
-# One stat for the whole batch. Only when an entry vanished between find and
-# stat (busy /tmp) rebuild the list without it; that loop is quadratic, so it
-# must not run on every batch.
-if ! rows=$(stat "$flag" "$fields" "$@" 2>/dev/null); then
-  for f do
-    shift
-    if [ -e "$f" ] || [ -L "$f" ]; then set -- "$@" "$f"; fi
-  done
-  if [ "$#" -eq 0 ]; then printf '0 0\n'; exit 0; fi
-  rows=$(stat "$flag" "$fields" "$@") || exit 1
-fi
-count=$# bytes=0
-if [ "$count" -eq 0 ]; then printf '0 0\n'; exit 0; fi
-while IFS= read -r row; do
-  dir=0
-  if [ -d "$1" ]; then dir=1; fi
-  relative=${1#./}
-  printf '%s %s\0%s\0' "$row" "$dir" "$relative" >&3 || exit 1
-  bytes=$((bytes + ${#row} + ${#relative} + 4))
-  shift
-done <<METADATA
-$rows
-METADATA
-printf '%s %s\n' "$count" "$bytes"
-]]
-
-local scan_script = stat_setup .. [[
-cd "$1" || exit 1
-batch=$2
-exec 3>&1
-printf 'files\0'
-errors=$(mktemp 2>/dev/null || echo "/tmp/rex-files-scan.$$")
-totals=$(
-  if [ "$3" = list ]; then
-    find . ! -name . -prune -exec sh -c "$batch" sh "$flag" "$fields" {} +
-  else
-    if [ "$5" = hidden ]; then prune=.git; else prune='.*'; fi
-    find . ! -name . -name "$prune" -prune -o ! -name . -ipath "$4" \
-      -exec sh -c "$batch" sh "$flag" "$fields" {} +
-  fi 2>"$errors"
-)
-status=$?
-# Entries that vanished mid-scan are not a failed listing; anything else is.
-if [ "$status" -ne 0 ] && grep -qv 'No such file or directory' "$errors"; then
-  cat "$errors" >&2; rm -f "$errors"; exit 1
-fi
-rm -f "$errors"
-set -- $totals
-count=0 bytes=0
-while [ "$#" -gt 0 ]; do
-  count=$((count + $1)) bytes=$((bytes + $2))
-  shift 2
-done
-printf 'end %s %s\0' "$count" "$bytes"
-]]
 
 local kinds = { ["-"] = "file", d = "directory", l = "link" }
 local function metadata(row)
@@ -255,15 +214,12 @@ end
 
 local function scan_argv(loc, action, query, hidden)
   if not valid_location(loc) then return nil, "Invalid file location" end
-  local pattern = ""
   if action == "search" then
     if type(query) ~= "string" or query:find("%z") then return nil, "Invalid file search" end
-    -- Match a literal substring of the relative path, including glob punctuation.
-    local literal = query:gsub("([%[%]%*%?\\])", "\\%1")
-    pattern = "./*" .. literal .. "*"
+    -- The backend matches a literal, case-insensitive substring of the path.
+    return { "search", loc.path, query, hidden and "hidden" or "visible" }
   end
-  return { "sh", "-c", scan_script, "sh", loc.path, batch,
-    action, pattern, hidden and "hidden" or "visible" }
+  return { "list", loc.path }
 end
 
 local function decode_scan(loc, data, err)
@@ -297,7 +253,7 @@ local function scan(loc, action, query, hidden)
   -- A remote host that stops answering reads as a timeout, not a hang.
   local limit = loc.host and action == "list" and 20 or 30
   local started = os.time()
-  local data, err = fs.run(loc, argv, { timeout = limit })
+  local data, err = fs.backend_run(loc, argv, { timeout = limit })
   if not data and os.time() - started >= limit - 1 then
     err = ("Listing timed out after %d s · F3 to retry"):format(limit)
   end
@@ -321,9 +277,10 @@ function fs.list_async(page, loc, done)
   if not argv then return done(nil, err) end
   local limit = loc.host and 20 or 30
   local started = os.time()
-  local command = assert(fs.command(loc, argv))
+  local command, problem = fs.backend_command(loc, argv)
+  if not command then return done(nil, problem) end
   return page:read_async(command, { timeout = limit }, function(result, failure)
-    local data, problem = command_output(command[1], result, failure)
+    local data, problem = command_output("files", result, failure)
     if not data and os.time() - started >= limit - 1 then
       problem = ("Listing timed out after %d s · F3 to retry"):format(limit)
     end
@@ -336,23 +293,16 @@ end
 function fs.search_async(page, loc, query, show_hidden, done)
   local argv, err = scan_argv(loc, "search", query, show_hidden)
   if not argv then return done(nil, err) end
-  local command = assert(fs.command(loc, argv))
+  local command, problem = fs.backend_command(loc, argv)
+  if not command then return done(nil, problem) end
   return page:read_async(command, { timeout = 30 }, function(result, failure)
-    return done(decode_scan(loc, command_output(command[1], result, failure)))
+    return done(decode_scan(loc, command_output("files", result, failure)))
   end, true)
 end
 
-local info_script = stat_setup .. [[
-row=$(stat "$flag" "$fields" "$1") || exit 1
-dir=0
-if [ -d "$1" ]; then dir=1; fi
-printf '%s %s\0' "$row" "$dir"
-if [ -L "$1" ]; then readlink -n "$1" || exit 1; fi
-]]
-
 function fs.info(loc)
   if not valid_location(loc) then return nil, "Invalid file location" end
-  local data, err = fs.run(loc, { "sh", "-c", info_script, "sh", loc.path }, { timeout = loc.host and 8 or 30 })
+  local data, err = fs.backend_run(loc, { "info", loc.path }, { timeout = loc.host and 8 or 30 })
   if not data then return nil, err end
   local split = data:find("\0", 1, true)
   local entry, uid, gid = metadata(split and data:sub(1, split - 1) or "")

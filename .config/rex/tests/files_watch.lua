@@ -19,7 +19,11 @@ local function fake(has_inotify)
     return job
   end
   local commands = {}
-  local fs = { command = function(loc, argv) commands[#commands + 1] = loc return { "via", loc.host or "local", argv[1] } end }
+  local fs = { backend_command = function(loc, args)
+    assert(args[1] == "mtimes")
+    commands[#commands + 1] = loc
+    return { "via", loc.host or "local", args[1] }
+  end }
   return watch.new(ui, fs, rex_fake, { start = start, has_inotify = has_inotify }), jobs, commands
 end
 

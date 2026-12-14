@@ -15,6 +15,9 @@ local commands = {}
 local fs = { command = function(loc, argv)
   commands[#commands + 1] = { loc = loc, argv = argv }
   return { "wrapped", loc.host or "local", argv[1] }
+end, backend_command = function(loc, args)
+  commands[#commands + 1] = { loc = loc, argv = args, backend = true }
+  return { "backend", loc.host or "local", args[1] }
 end }
 local pending = {}
 local page = { read_async = function(_, argv, _, done) pending[#pending + 1] = { argv = argv, done = done } end }
@@ -51,7 +54,7 @@ check(#pending == before and text(preview.view):find("Empty file", 1, true), "Em
 
 -- A directory lists its children with a count.
 preview:show({ name = "src", kind = "directory", is_dir = true, path = "/w/src" }, { path = "/w/src" }, page)
-check(commands[#commands].argv[1] == "sh", "List directories with ls")
+check(commands[#commands].backend and commands[#commands].argv[1] == "peek", "List directories with the backend")
 pending[#pending].done({ ok = true, stdout = "lib/\nmain.lua\nREADME.md\n" })
 shown = text(preview.view)
 check(shown:find("3 items", 1, true) and shown:find("1 folder", 1, true) and not shown:find("1 folders", 1, true) and shown:find("lib/", 1, true)

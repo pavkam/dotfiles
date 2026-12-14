@@ -21,6 +21,7 @@ function M.setup(opts)
   local sidebar = opts.sidebar
   local viewer = assert(opts.browser, "Pass the absolute path to browser.lua")
   local directories = dofile((viewer:gsub("browser%.lua$", "directory_panes.lua")))
+  local here = viewer:gsub("browser%.lua$", "")
   -- target (agent actions): { loc = location, select = path, ssh_options = argv }.
   local function open(ctx, target)
     local source = sidebar.source(ctx, "Focus a terminal to open Files")
@@ -42,16 +43,11 @@ function M.setup(opts)
       local host = opts.ui.host
       local where = host.where(rex, source.block_id)
       if where.kind == "ssh" and where.ssh and not where.via and host.destination(where.ssh.dest) then
-        local cwd = where.cwd or ""
-        local result, problem = host.exec(where, { "sh", "-c",
-          'case $1 in "~") set -- "$HOME" ;; "~/"*) set -- "$HOME/${1#??}" ;; esac; '
-            .. 'CDPATH= cd -P -- "${1:-$HOME}" 2>/dev/null || cd; pwd -P', "rex-files", cwd }, { timeout = 10 })
-        local path = result and result.ok and result.stdout:match("^(/[^\n]*)")
-        if not path then
-          error("Cannot open " .. where.label .. ": " .. ((result and result.message) or problem
-            or (result and result.stderr) or "SSH failed"), 0)
-        end
-        args.ssh_host, args.ssh_options, args.path = where.ssh.dest, where.ssh.argv, path
+        -- The Files backend there resolves the remote shell's directory.
+        local fs = assert(loadfile(here .. "location.lua"))(opts.ui)
+        local loc, problem = fs.locate(where)
+        if not loc then error("Cannot open " .. where.label .. ": " .. tostring(problem), 0) end
+        args.ssh_host, args.ssh_options, args.path = where.ssh.dest, where.ssh.argv, loc.path
       end
     end
     -- ui.command bundles Files' modules and helpers for another Rex host.
@@ -77,7 +73,6 @@ function M.setup(opts)
 
   -- Agent API: plain tables for rex do --json. Paths may be absolute, ~/…,
   -- ssh://host/path or relative to the work pane, which may itself be in ssh.
-  local here = viewer:gsub("browser%.lua$", "")
   local function files_api(ctx)
     local fs = assert(loadfile(here .. "location.lua"))(opts.ui)
     local ops = assert(loadfile(here .. "operations.lua"))().new(fs)

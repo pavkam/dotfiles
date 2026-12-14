@@ -1,5 +1,7 @@
 -- Build into a private directory and publish only after tar has finished.
 -- Both publication and cross-host transfers use the normal file operations.
+-- Scratch, packing and unpacking are "files archive" backend requests on
+-- the host that owns the files (backend/rexbackend/files/archive.py).
 local M = {}
 local function parent(path)
   local dir = path:match("^(.*)/[^/]+$")
@@ -10,52 +12,9 @@ local function sub(loc, name)
   return { host = loc.host, path = loc.path:gsub("/$", "") .. "/" .. name }
 end
 
-local unpack_file = [[
-set -eu
-umask 077
-unset TAR_OPTIONS
-if [ "$(uname -s)" = Darwin ]; then
-  export COPYFILE_DISABLE=1
-  exec /usr/bin/tar -xf "$1" -C "$2" --options '!mac-ext' --no-mac-metadata --xattrs --no-same-owner --no-same-permissions
-fi
-if command -v bsdtar >/dev/null 2>&1; then tar=bsdtar; else tar=tar; fi
-"$tar" -xf "$1" -C "$2" --no-same-owner --no-same-permissions
-]]
-
-local pack_files = [[
-set -eu
-unset TAR_OPTIONS
-dir=$1 output=$2
-shift 2
-cd "$dir"
-# mktemp may live inside a selected directory. Check the physical ancestry
-# before creating the output so tar never starts reading its own archive.
-target=$(cd -P "${output%/*}" && pwd -P)
-while :; do
-  for item do
-    if [ ! -L "$item" ] && [ "$item" -ef "$target" ]; then
-      printf '%s\n' 'Archive scratch directory is inside the selection' >&2
-      exit 1
-    fi
-  done
-  [ "$target" != / ] || break
-  target=${target%/*}
-  : "${target:=/}"
-done
-if [ "$(uname -s)" = Darwin ]; then
-  export COPYFILE_DISABLE=1
-  exec /usr/bin/tar --no-mac-metadata --xattrs -czf "$output" "$@"
-fi
-exec tar -czf "$output" "$@"
-]]
-
 function M.attach(fs, ops)
   local function staged(loc, template, callback)
-    local raw, err = fs.run(loc, { "sh", "-c", [[
-      umask 077
-      if [ -n "$1" ]; then base=$1; else base=${TMPDIR:-/tmp}; fi
-      exec mktemp -d "${base%/}/.rex-archive.XXXXXXXX"
-    ]], "rex-files", template or "" })
+    local raw, err = fs.backend_run(loc, { "archive", "stage", template or "" })
     if not raw then return nil, err end
     local path = raw:match("^(/.*%.rex%-archive%.[%w]+)\n$")
     if not path then return nil, "Cannot identify archive scratch directory" end
@@ -66,7 +25,7 @@ function M.attach(fs, ops)
     if not removed then
       -- A failed extraction can leave read-only directories in our scratch.
       -- Change only those directory modes, without following extracted links.
-      fs.run(stage, { "find", "-P", stage.path, "-xdev", "-type", "d", "-exec", "chmod", "u+rwx", "{}", ";" })
+      fs.backend_run(stage, { "op", "unlock", stage.path })
       removed, cleanup = ops.remove(stage)
     end
     if not removed then
@@ -96,9 +55,9 @@ function M.attach(fs, ops)
     end
     return staged(first, nil, function(stage)
       local archive = sub(stage, "files.tar.gz")
-      local args = { "sh", "-c", pack_files, "rex-files", dir, archive.path }
+      local args = { "archive", "pack", dir, archive.path }
       for _, name in ipairs(names) do args[#args + 1] = name end
-      local result, err = fs.run(first, args, { timeout = 3600 })
+      local result, err = fs.backend_run(first, args, { timeout = 3600 })
       if not result then return nil, err end
       return ops.move(archive, dst)
     end)
@@ -123,7 +82,7 @@ function M.attach(fs, ops)
       local created, failure = ops.mkdir(contents)
       if not created then return nil, failure end
       local result
-      result, failure = fs.run(dst, { "sh", "-c", unpack_file, "rex-files", input.path, contents.path }, { timeout = 3600 })
+      result, failure = fs.backend_run(dst, { "archive", "unpack", input.path, contents.path }, { timeout = 3600 })
       if not result then return nil, failure end
       return ops.move(contents, dst)
     end)

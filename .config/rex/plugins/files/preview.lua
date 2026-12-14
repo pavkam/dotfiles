@@ -94,17 +94,19 @@ function M.new(ui, fs, opts)
     self.entry = entry
     if not entry then return show({}) end
     local rows = heading(entry, badge)
-    local argv
+    -- A directory's first names come from the Files backend ("files peek");
+    -- the head of a file is a plain argv on the location's host.
+    local read
     if entry.is_dir then
-      argv = { "sh", "-c", 'ls -1Ap -- "$1" 2>/dev/null | head -n ' .. listing_limit, "sh", loc.path }
+      read = function() return fs.backend_command(loc, { "peek", loc.path }) end
     elseif entry.kind == "file" then
       if entry.size == 0 then return show(file_body(rows, "")) end
-      argv = { "head", "-c", tostring(sample_bytes), "--", loc.path }
+      read = function() return fs.command(loc, { "head", "-c", tostring(sample_bytes), "--", loc.path }) end
     else
       rows[#rows + 1] = { { entry.kind == "link" and "Symbolic link" or "Special file", "muted" } }
       return show(rows)
     end
-    local command = page and not page.source and fs.command(loc, argv)
+    local command = page and not page.source and read()
     if not command then
       rows[#rows + 1] = { { "Preview unavailable while searching", "faint" } }
       return show(rows)

@@ -33,43 +33,25 @@ local function cases()
   assert(ops.remove(target))
   assert(fs.run(target, { "ln", "-s", right.path, target.path }))
   assert(ops.replace(source, target) and read(target) == "new")
-  local run, changed = fs.run, false
-  fs.run = function(loc, args, opts)
-    if not changed and args[1] == "sh" and args[3]:find('previous=$1', 1, true) then
+  local run, changed = fs.backend_run, false
+  fs.backend_run = function(loc, args, opts)
+    if not changed and args[1] == "op" and args[2] == "replace-commit" then
       changed = true
-      assert(run(target, { "mv", other.path, target.path }))
+      assert(fs.run(target, { "mv", other.path, target.path }))
     end
     return run(loc, args, opts)
   end
   local ok, err = ops.replace(source, target)
-  fs.run = run
+  fs.backend_run = run
   assert(changed and not ok and err:find("changed", 1, true))
   assert(read(target) == "linked data" and #assert(fs.list(right)) == 1)
 
-  -- Exercise the no-hard-link publication path without mounting a test disk.
-  local racing = false
-  fs.run = function(loc, args, opts)
-    if args[1] == "sh" and args[3]:find("publish() {", 1, true) then
-      local shim = [[ln() { if [ "$1" = -P ]; then return 1; fi; command ln "$@"; }]]
-      if racing then
-        shim = shim .. "\n" .. [[
-          mv() {
-            if [ "$1" = -n ]; then printf rival > "${3%/}/${2##*/}"; fi
-            command mv "$@"
-          }
-        ]]
-      end
-      args[3] = shim .. "\n" .. args[3]
-    end
-    return run(loc, args, opts)
-  end
+  -- The no-hard-link publication path and a rival at publication time are
+  -- covered by backend/tests/test_files_ops.py.
   assert(ops.copy(source, other) and read(other) == "new")
   local renamed = at(right, "renamed")
   assert(ops.move(other, renamed) and read(renamed) == "new")
   assert(not fs.run(other, { "test", "-e", other.path }))
-  racing = true
-  assert(not ops.copy(source, other) and read(other) == "rival")
-  fs.run = run
 end
 local ok, err = pcall(cases)
 local cleaned_left = ops.remove(left)

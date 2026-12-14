@@ -1,14 +1,10 @@
 -- Watch the directories a Files pane shows and report which ones changed.
 -- Local Linux uses a one-shot inotifywait job that exits on the first event;
--- other hosts and SSH locations compare directory mtimes every few seconds.
+-- other hosts and SSH locations compare directory mtimes every few seconds,
+-- read by the Files backend ("files mtimes") on the location's host.
 -- Nothing blocks input: every command runs as a background job.
 local M = {}
 local events = "create,delete,move,modify,attrib"
-local stat_script = [[
-for p; do
-  stat -c '%Y' "$p" 2>/dev/null || stat -f '%m' "$p" 2>/dev/null || echo -
-done
-]]
 
 function M.new(ui, fs, rex, opts)
   opts = opts or {}
@@ -40,9 +36,9 @@ function M.new(ui, fs, rex, opts)
       for _, path in ipairs(w.paths) do argv[#argv + 1] = path end
       w.job = starter(argv, { timeout = 65 })
     else
-      local argv = { "sh", "-c", stat_script, "sh" }
-      for _, path in ipairs(w.paths) do argv[#argv + 1] = path end
-      local command = fs.command({ host = w.host, path = w.paths[1] }, argv)
+      local args = { "mtimes" }
+      for _, path in ipairs(w.paths) do args[#args + 1] = path end
+      local command = fs.backend_command({ host = w.host, path = w.paths[1] }, args)
       w.job = command and starter(command, { timeout = 10 })
       w.stat_started = clock
     end

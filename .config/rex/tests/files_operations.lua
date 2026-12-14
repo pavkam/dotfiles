@@ -83,18 +83,18 @@ local function permissions_and_links(at)
   refused(ops.symlink(file, dangling)); refused(ops.chmod(dangling, "644"))
   check_absent(at("missing"))
 
-  local before = fs.run
+  local before = fs.backend_run
   local raced = at("racing directory")
   local inserted = false
-  fs.run = function(loc, argv, opts)
-    if not inserted and argv[1] == "sh" and argv[3]:find('ln -s "$1" "$2"', 1, true) then
+  fs.backend_run = function(loc, args, opts)
+    if not inserted and args[1] == "op" and args[2] == "symlink" then
       inserted = true
       raw(raced, { "mkdir", raced.path })
     end
-    return before(loc, argv, opts)
+    return before(loc, args, opts)
   end
   refused(ops.symlink(file, raced))
-  fs.run = before
+  fs.backend_run = before
   assert(inserted and raw(raced, { "find", raced.path, "!", "-path", raced.path, "-print" }) == "")
 end
 
@@ -188,14 +188,16 @@ local function test()
     :gsub("\t", "\\011"):gsub("\n", "\\012")
   local record = "12 1 0:1 / " .. mount_path .. " rw - tmpfs tmpfs rw\n"
   bytes(mtab, record)
-  local run_before = fs.run
+  local run_before = fs.backend_run
   local simulate_late_mount = false
-  fs.run = function(loc, argv, opts)
-    if not loc.host and argv[1] == "sh" and argv[3]:find("/proc/self/mountinfo", 1, true) then
-      argv[3] = argv[3]:gsub("/proc/self/mountinfo", mtab.path)
-      if simulate_late_mount and argv[3]:find("Source changed during copy", 1, true) then bytes(mtab, record) end
+  fs.backend_run = function(loc, args, opts)
+    if not loc.host and args[1] == "op" then
+      if simulate_late_mount and args[2] == "detach" then bytes(mtab, record) end
+      local seam = { "op", "--mountinfo=" .. mtab.path }
+      for i = 2, #args do seam[#seam + 1] = args[i] end
+      args = seam
     end
-    return run_before(loc, argv, opts)
+    return run_before(loc, args, opts)
   end
   local removed, mount_err = ops.remove(guarded)
   assert(not removed and mount_err:find("mount point", 1, true), mount_err)
@@ -203,7 +205,7 @@ local function test()
   bytes(mtab, "")
   simulate_late_mount = true
   local moved_mount, late_err = ops.move(guarded, a("mounted move"))
-  fs.run = run_before
+  fs.backend_run = run_before
   assert(not moved_mount and late_err:find("mount point", 1, true), late_err)
   raw(guarded, { "test", "-f", guarded.path .. "/keep" })
   check_absent(a("mounted move"))
@@ -228,8 +230,11 @@ local function test()
 
   -- Fail the producer after sending a complete archive. A successful tar
   -- reader must not publish the payload or authorize removal of the source.
+  local function packs(argv)
+    for _, word in ipairs(argv) do if word == "tar-pack" then return true end end
+  end
   fs.command = function(loc, argv, interactive)
-    if loc.host == first and argv[1] == "sh" and argv[5] == "-cf" then
+    if loc.host == first and packs(argv) then
       local wrapped = { "sh", "-c", '"$@"; exit 9', "files" }
       for _, word in ipairs(argv) do wrapped[#wrapped + 1] = word end
       return command_before(loc, wrapped, interactive)
@@ -242,11 +247,11 @@ local function test()
   assert(raw(a("upload"), { "cat", a("upload").path .. "/" .. unusual }) == data)
 
   -- Interpose a real conflicting entry after transfer, at publication time.
-  local original_run = fs.run
+  local original_run = fs.backend_run
   local race = b("race winner")
   local raced = false
-  fs.run = function(loc, argv, opts)
-    if not raced and argv[1] == "sh" and argv[3]:find('publish "$1" "$2"', 1, true) then
+  fs.backend_run = function(loc, argv, opts)
+    if not raced and argv[1] == "op" and argv[2] == "publish" then
       raced = true
       raw(race, { "mkdir", race.path })
       bytes({ host = race.host, path = race.path .. "/winner" }, "winner")
@@ -254,7 +259,7 @@ local function test()
     return original_run(loc, argv, opts)
   end
   refused(ops.copy(a("upload"), race))
-  fs.run = original_run
+  fs.backend_run = original_run
   assert(raced and raw(race, { "cat", race.path .. "/winner" }) == "winner")
   check_absent({ host = race.host, path = race.path .. "/" .. unusual })
 
@@ -262,8 +267,8 @@ local function test()
   local changed = a("changed during move")
   bytes(changed, "before")
   local altered = false
-  fs.run = function(loc, argv, opts)
-    if not altered and argv[1] == "sh" and argv[3]:find("Source changed during copy", 1, true) then
+  fs.backend_run = function(loc, argv, opts)
+    if not altered and argv[1] == "op" and argv[2] == "detach" then
       altered = true
       bytes(changed, "after")
     end
@@ -271,22 +276,22 @@ local function test()
   end
   local snapshot = b("snapshot")
   refused(ops.move(changed, snapshot))
-  fs.run = original_run
+  fs.backend_run = original_run
   assert(altered and command(changed, "cat") == "after")
   check_absent(snapshot)
 
   -- Create a new entry at the old source name after the original is detached.
   -- Only the original belongs to this move.
   local replaced = false
-  fs.run = function(loc, argv, opts)
-    if not replaced and loc.host == first and argv[1] == "bash" and argv[2] == "-c" then
+  fs.backend_run = function(loc, argv, opts)
+    if not replaced and loc.host == first and argv[1] == "op" and argv[2] == "fingerprint" then
       replaced = true
       bytes(changed, "replacement")
     end
     return original_run(loc, argv, opts)
   end
   success(ops.move(changed, snapshot))
-  fs.run = original_run
+  fs.backend_run = original_run
   assert(replaced and command(changed, "cat") == "replacement" and command(snapshot, "cat") == "after")
 
   success(ops.remove(b("two endpoints"))); check_absent(b("two endpoints"))

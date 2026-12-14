@@ -188,8 +188,8 @@ local function check(host)
     -- Capture a real exec response. Replay missing prefixes, suffixes, whole
     -- records and individual filename bytes at the synchronous transport seam.
     local reader, wire = dofile(module)
-    reader.run = function(...)
-      wire = assert(fs.run(...))
+    reader.backend_run = function(...)
+      wire = assert(fs.backend_run(...))
       return wire
     end
     local one = child("Mixed Folder")
@@ -198,13 +198,11 @@ local function check(host)
     local footer = assert(wire:find("end 1 ", row, true))
     for _, damaged in ipairs({ wire:sub(2), wire:sub(1, -2), wire:sub(1, footer - 1),
       "files\0" .. wire:sub(footer), wire:sub(1, row - 1) .. wire:sub(row + 1) }) do
-      reader.run = function() return damaged end
+      reader.backend_run = function() return damaged end
       fails(reader.list(one))
     end
-    reader.run = function(endpoint, argv, opts)
-      local limited = { "sh", "-c", [["$@" | head -c 256]], "sh" }
-      for _, arg in ipairs(argv) do limited[#limited + 1] = arg end
-      local short = assert(fs.run(endpoint, limited, opts))
+    reader.backend_run = function(endpoint, args, opts)
+      local short = assert(fs.backend_run(endpoint, args, opts)):sub(1, 256)
       eq(#short, 256)
       return short
     end
