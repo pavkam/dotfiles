@@ -10,6 +10,7 @@ with headless Chromium.
   screens.py files --host ssh://devbox --cwd /srv
   screens.py files --ssh rigbox --remote-cwd /tmp --sizes 90x28
   screens.py tasks --lint          # also report glyphs the fonts lack
+  screens.py tasks --text-only --sizes 48x44   # text captures only, no Chromium
   screens.py lint --out DIR        # lint earlier .txt captures only
   screens.py files --burst 30 --burst-key f3 --sizes 90x28   # motion with real timings
 
@@ -247,6 +248,7 @@ def main():
     p.add_argument("--burst", type=int, default=0, metavar="N", help="keep up to N distinct frames from a tight capture loop")
     p.add_argument("--burst-key", default="", metavar="KEY", help="key typed after the first burst capture (f3, enter, tab, ctrl+r)")
     p.add_argument("--burst-seconds", type=float, default=2.5, help="longest burst in seconds")
+    p.add_argument("--text-only", action="store_true", help="write the .txt captures only, without Chromium")
     a = p.parse_args()
     if a.rigrex:
         # A second, sandboxed Rex server reached over the rig's ssh.
@@ -261,7 +263,9 @@ def main():
         return
 
     chromium = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
-    if not chromium:
+    if a.text_only and a.burst:
+        raise SystemExit("--burst renders PNGs; drop --text-only")
+    if not chromium and not a.text_only:
         raise SystemExit("Install Chromium to render screenshots")
     os.makedirs(a.out, exist_ok=True)
     action = ACTIONS.get(a.plugin, a.plugin)
@@ -322,13 +326,13 @@ def main():
                                      cols, rows, chromium))
                 continue
             frames = []
-            for i in range(a.frames):
+            for i in range(0 if a.text_only else a.frames):
                 png = os.path.join(a.out, f"{name}-{cols}x{rows}" + (f"-f{i:02d}" if a.frames > 1 else "") + ".png")
                 render(capture_html(session, target, a.host), cols, rows, png, chromium)
                 frames.append(png)
                 if i + 1 < a.frames:
                     time.sleep(a.interval / 1000)
-            if a.frames > 1 and shutil.which("convert"):
+            if len(frames) > 1 and shutil.which("convert"):
                 gif = os.path.join(a.out, f"{name}-{cols}x{rows}.gif")
                 subprocess.run(["convert", "-delay", str(max(2, a.interval // 10)), "-loop", "0",
                                 *frames, gif], check=True)
@@ -339,6 +343,8 @@ def main():
             capture = os.path.join(a.out, f"{name}-{cols}x{rows}.txt")
             with open(capture, "w") as f:
                 f.write(text)
+            if a.text_only:
+                outputs.append(capture)
             if a.lint:
                 lint(capture)
     finally:
