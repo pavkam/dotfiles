@@ -97,10 +97,10 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 
 ### Loading states
 
-- `ui.loader{ rows = n, columns = { widths… } }` is the body for a first read: skeleton bars shaped like the content, with a highlight band sweeping left to right every 1.2 s as an overlay. Swap it for the real view when the data arrives.
-- A list, table or tree with no rows draws the same skeleton under its real headings while its page's foreground read runs (`read_async(..., true)` sets `app.loading`), or while `view.loading` is true. Content replaces it in place.
+- `ui.loader{ label = "Loading…" }` is the body for a first read: one still, muted line. Nothing in the content area moves; the divider spinner already says work is under way. Swap it for the real view when the data arrives.
+- A list, table or tree with no rows draws the same line under its real headings while its page's foreground read runs (`read_async(..., true)` sets `app.loading`), or while `view.loading` is true. Content replaces it in place.
 - While a page is busy (`busy`, `loading`, `refreshing` or a pending source read), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
-- Reduced motion keeps skeletons still and the spinner on a fixed glyph. `ui.skeleton_line(w, row, columns, band)` draws one placeholder row for custom views.
+- Reduced motion holds the spinner on a fixed glyph. `ui.loading_line(w, label)` draws the placeholder line for custom views.
 
 ### Navigation motion
 
@@ -144,11 +144,11 @@ ui.app{ ..., auto_refresh = { every = 2, run = function(app, reason) return star
 
 Every plugin view should get these from the toolkit rather than its own code:
 
-- **First load:** `ui.loader{ columns = … }` or an empty view while the page's foreground read runs. The skeleton shows only on a view's first read; refreshes keep what was on screen.
+- **First load:** `ui.loader{}` or an empty view while the page's foreground read runs. "Loading…" shows only on a view's first read; refreshes keep what was on screen.
 - **Live lists and tables:** `highlight_changes = true` or a signature of the fields the row displays, so new and changed rows glow once. Key rows by string IDs (`id_of`).
 - **Polling:** `auto_refresh = { every = … }` instead of counting seconds in `on_tick`. Return true from `run` only when data changed, and let a `read_async` `done` do the redraw. Use `on_tick` only for clock-driven text such as "5m ago".
 - **Background reads:** `read_async`, never a blocking `rex.exec` in a key handler or tick. The divider spins while one runs.
-- **Counts and meters:** `ui.progress{ animate = true }`, `ui.meter`/`ui.gauge{ animate = true }` and `ui.rolling` for numbers that move. Show "Scanning…" or a skeleton instead of a zero before the first result.
+- **Counts and meters:** `ui.progress{ animate = true }`, `ui.meter`/`ui.gauge{ animate = true }` and `ui.rolling` for numbers that move. Show "Scanning…" or "Loading…" instead of a zero before the first result.
 - **Actions:** every key that does something answers with `app:notify` (success, error with the recovery key, or progress).
 - **Navigation:** tabs, page scrolling and F3 animate by themselves. Don't add motion that loops forever, except content that is itself live.
 - **Check it:** `screens.py <plugin> --burst 30 --burst-key <key>` for each motion (open, Tab, PgDn, F3, a data change), and `REX_UI_MOTION=off` for the still frames tests compare.

@@ -2761,7 +2761,8 @@ do
   end
   local function waiting(view, frame, tab)
     check(jobs[#jobs].request.tab == tab and view.loading and view.pulse_start)
-    check(not frame:find("Loading", 1, true) and frame:find("━", 1, true), "Only the footer indicates a pending read")
+    check(select(2, frame:gsub("Loading…", "")) == 1 and frame:find("━", 1, true),
+      "One still Loading… line and the footer sweep indicate a pending read")
   end
   local initial = screen(board)
   waiting(board, initial, "tree")

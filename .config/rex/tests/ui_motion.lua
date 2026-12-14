@@ -316,38 +316,34 @@ do
 end
 
 do
-  -- Loading states: skeleton rows with a moving shimmer, a full-width sweep and a spinner.
-  local line = ui.skeleton_line(40, 1, nil, 10)
-  eq(ui.width(plain(line)), 40, "A skeleton row fills its width")
-  eq(plain(line):find("▂", 1, true) ~= nil, true)
-  eq(ui.skeleton_line(40, 1, nil, 10) ~= ui.skeleton_line(40, 1, nil, 30), true, "The shimmer band moves")
-  eq(plain(ui.skeleton_line(40, 1, nil, 10)), plain(ui.skeleton_line(40, 1, nil, 30)), "Only colour moves")
-  local loader = ui.loader{ rows = 3 }
+  -- Loading states: one still "Loading…" line, a full-width sweep and a spinner.
+  local line = ui.loading_line(40)
+  eq(ui.width(plain(line)), 40, "The loading line fills its width")
+  eq(plain(line):match("^  Loading…%s*$") ~= nil, true)
+  local loader = ui.loader{}
   local page = ui.app{ body = loader, hints = { ui.close_hint } }
   local frame = page:frame(40, 10)
-  eq(page:animating(), true, "A visible loader shimmers")
-  eq(plain(frame[4]):match("^%s*$") ~= nil, true, "Rows past opts.rows stay blank")
-  ui.set_motion(false)
-  page:frame(40, 10)
-  eq(page:animating(), false, "Reduced motion keeps the skeleton still")
-  ui.set_motion(true)
+  eq(plain(frame[1]):find("Loading…", 1, true) ~= nil, true, "A loader shows one line")
+  eq(plain(frame[2]):match("^%s*$") ~= nil, true, "and leaves the rest blank")
+  eq(page:animating(), false, "A loader is still")
+  eq(plain(ui.loader{ label = "Sampling…" }:draw(40, 2)[1]):find("Sampling…", 1, true) ~= nil, true, "Loaders take a label")
 
   local grid = ui.table{ items = {}, columns = { { title = "Name", key = "name" }, { title = "Size", key = "size", width = 8 } } }
   local list_page = ui.app{ body = grid, focus = grid, hints = { ui.close_hint } }
   list_page.loading = true
   local lines = list_page:frame(40, 10)
-  eq(plain(lines[2]):find("▂", 1, true) ~= nil, true, "An empty view shows a skeleton during its page's first read")
+  eq(plain(lines[2]):find("Loading…", 1, true) ~= nil, true, "An empty view shows Loading… during its page's first read")
+  eq(plain(lines[3]):match("^%s*$") ~= nil, true, "on one line")
   local shown = ui.table{ items = {}, columns = { { title = "Name", key = "name" } }, empty = "Nothing here" }
   shown:set_items({})
   local refresh_page = ui.app{ body = shown, focus = shown, hints = { ui.close_hint } }
   refresh_page.loading = true
-  eq(table.concat(refresh_page:frame(40, 10), "\n"):find("▂", 1, true), nil, "A refresh keeps an empty result instead of a skeleton")
+  eq(table.concat(refresh_page:frame(40, 10), "\n"):find("Loading…", 1, true), nil, "A refresh keeps an empty result instead of Loading…")
   eq(plain(lines[1]):find("Name", 1, true) ~= nil, true, "under its real column headings")
-  eq(list_page:animating(), true)
   list_page.loading = nil
   grid:set_items({ { id = 1, name = "a", size = 1 } })
   lines = list_page:frame(40, 10)
-  eq(plain(lines[2]):find("▂", 1, true), nil, "Content replaces the skeleton in place")
+  eq(plain(lines[2]):find("Loading…", 1, true), nil, "Content replaces Loading… in place")
   eq(grid.overlay, false, "and the view leaves the animation layer")
 
   local wide = plain(ui.divider(90, 0.7))
@@ -488,25 +484,6 @@ do
   -- Let every value settle so later checks start at rest.
   local settle = os.clock() + 1
   while ui.values_moving() and os.clock() < settle do end
-end
-
-do
-  -- Skeleton bars start under their column headings.
-  local grid = ui.table{ items = {}, columns = { { title = "Proto", key = "p", width = 8 }, { title = "Address", key = "a", width = 20 },
-    { title = "Port", key = "m", width = 10 }, { title = "Process", key = "n" } } }
-  local page = ui.app{ body = grid, focus = grid, hints = { ui.close_hint } }
-  page.loading = true
-  local lines = page:frame(70, 12)
-  local heading = plain(lines[1])
-  for row = 2, 6 do
-    local cells = {}
-    for char in plain(lines[row]):gmatch(ui.utf8_char) do cells[#cells + 1] = char end
-    for _, title in ipairs({ "Proto", "Address", "Port", "Process" }) do
-      local x = heading:find(title, 1, true)
-      eq(cells[x], "▂", "A skeleton bar starts under " .. title .. " on row " .. row)
-      eq(cells[x - 1], " ", "and the cell before it is a gap")
-    end
-  end
 end
 
 do

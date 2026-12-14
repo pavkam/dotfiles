@@ -1097,11 +1097,11 @@ function M.new(ui, fs, ops, opts)
     end,
   }
   -- files_reveal opens at a file's directory with the file selected. List the
-  -- first location in the background: the pane draws at once with a skeleton
+  -- first location in the background: the pane draws at once with "Loading…"
   -- under its headings, even when the directory is large or remote.
   if fs.list_async then
     local start = panel.loc
-    -- Skeleton rows hold the list's place until the first listing lands.
+    -- "Loading…" holds the list's place until the first listing lands.
     panel.list.received, panel.list.loading = nil, true
     fs.list_async(app, start, function(items, err, resolved)
       panel.list.loading = nil

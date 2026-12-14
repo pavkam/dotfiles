@@ -301,14 +301,6 @@ function ui.glow_line(line, age)
 end
 
 function view:overlay(lines, now, box)
-  if self.skeleton_rows then
-    if not ui.motion_enabled() then return false end
-    local band = ui.shimmer_band(box.w, now)
-    for i = 1, self.skeleton_rows do
-      lines[self.offset + i] = ui.skeleton_line(box.w, i, self.columns and self.widths, band)
-    end
-    return true
-  end
   local scroll = self.scroll
   if scroll then
     local t = (now - scroll.start) / ui.motion.fast
@@ -584,16 +576,15 @@ function view:draw(w, h, focus)
     self.scroll = nil
   end
   self.drawn_w, self.drawn_focus = w, focus
-  -- Only a first read shows a skeleton; a refresh keeps what the view already showed.
+  -- Only a first read shows "Loading…"; a refresh keeps what the view already showed.
   local loading = #self.rows == 0 and not self.received and (self.loading or self.page_loading) and self.visible > 0
-  self.skeleton_rows = loading and self.visible or nil
-  -- Shimmer and scroll easing run as overlays, so opted-out views join the layer only then.
-  local moving = loading or self.scroll
+  -- Scroll easing runs as an overlay, so opted-out views join the layer only then.
+  local moving = self.scroll
   if moving and rawget(self, "overlay") == false then self.overlay, self.overlay_borrowed = nil, true
   elseif not moving and self.overlay_borrowed then self.overlay, self.overlay_borrowed = false, nil end
   if loading then
-    local band = ui.shimmer_band(w, os.clock())
-    for i = 1, self.visible do lines[#lines + 1] = ui.skeleton_line(w, i, self.columns and self.widths, band) end
+    lines[#lines + 1] = ui.loading_line(w)
+    for _ = 2, self.visible do lines[#lines + 1] = string.rep(" ", w) end
   elseif #self.rows == 0 and self.visible > 0 then
     self:draw_empty(lines, w, self.visible)
   end

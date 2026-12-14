@@ -1784,15 +1784,8 @@ app = ui.app{
     overview[3] = wide and wide_cards or grid_cards
     -- Tall panes give the plots more rows instead of leaving card bodies short.
     local card_height = wide and clamp(math.floor(room * 0.32), 6, 13) or clamp(math.floor(room * 0.4), 10, 14)
-    -- Until the first sample lands, skeletons hold the cards' and the table's place,
-    -- shaped like the cards (four across, or two by two).
-    if not rates then
-      overview[3] = cards_loader
-      local across = wide and 4 or 2
-      local column = math.floor((w - 2) / across)
-      cards_loader.columns = {}
-      for i = 1, across do cards_loader.columns[i] = column end
-    end
+    -- Until the first sample lands, a still "Loading…" line holds the cards' place.
+    if not rates then overview[3] = cards_loader end
     procs.loading = not rates
     overview[3].height = card_height
     overview[3].hidden = room < 12
