@@ -1,5 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path)
-local path, store = assert(rex.args.path), assert(rex.args.store)
+local path = assert(rex.args.path)
 local note_id = rex.args.note_id
 local keys = {
   F4 = "open",
@@ -60,21 +60,25 @@ local shortcuts = {
   { "Esc", "Close Notes from the list" },
 }
 
--- On another host the store lives on the Tasks master; store_cmd is the argv
--- prefix that runs store.py there (append the operation).
-local store_cmd = rex.args.store_cmd
-local function store_run(op, stdin)
-  if not store_cmd then
-    return rex.exec({ "python3", store, path, op }, { stdin = stdin or "", timeout = 5 })
+-- The store runs the backend's notes module: here, or on the Tasks master
+-- over SSH when store_host names it (docs/notes.md).
+local store_host = rex.args.store_host
+local store_where
+if store_host and ui.host and ui.host.destination then
+  local destination, port = ui.host.destination(store_host)
+  if destination then
+    store_where = { kind = "ssh", id = "ssh:" .. store_host, label = store_host, ssh = { dest = destination, port = port } }
   end
-  local argv = {}
-  for i, word in ipairs(store_cmd) do argv[i] = word end
-  argv[#argv + 1] = op
-  return rex.exec(argv, { stdin = stdin or "", timeout = 10 })
+end
+local remote_store = store_where ~= nil
+local function store_run(op, stdin)
+  return require("dot.backend").run({ exec = rex.exec, host = ui.host, where = store_where,
+    command_opts = { connect_timeout = 5 } }, "notes", { store_where and "default" or path, op },
+    { stdin = stdin or "", timeout = store_where and 10 or 5 })
 end
 
 local function read_notes()
-  if store_cmd then
+  if remote_store then
     local result, err = store_run("list")
     if result and result.ok then return result.stdout end
     return nil, err or (result and result.stderr ~= "" and result.stderr) or "Cannot reach the Notes host"
@@ -169,8 +173,8 @@ local function date_segment(icon, label, value, width)
 end
 
 -- Where the shared store lives and how Notes reaches it: Local, SSH → the
--- Tasks master (store.py runs there over SSH) or Rex → host (a bundled viewer).
-local store_place = ui.host and (store_cmd and rex.args.store_host and ui.host.remote_place(rex.args.store_host)
+-- Tasks master (the backend runs there over SSH) or Rex → host (a bundled viewer).
+local store_place = ui.host and (remote_store and rex.args.store_host and ui.host.remote_place(rex.args.store_host)
   or ui.host.here(rex))
 local location = ui.rule{ badge = function(w) return store_place and ui.host.badge(store_place, w, icons) end }
 local app = ui.app {
@@ -235,7 +239,7 @@ end
 function list:on_open(item)
   local command = ui.relaunch{
     source_block = rex.args.source_block or rex.block_id,
-    path = path, store = store, store_cmd = store_cmd, store_host = rex.args.store_host, icons = icons, note_id = item.id,
+    path = path, store_host = store_host, icons = icons, note_id = item.id,
   }
   local result, err = rex.session.new_split{
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
@@ -312,7 +316,7 @@ function app:on_tick(now)
 end
 
 -- Re-read the store about once a second while active, less often when idle or hidden.
-app.auto_refresh = { every = store_cmd and 3 or 1, run = function(self)
+app.auto_refresh = { every = remote_store and 3 or 1, run = function(self)
   local old, err = raw, read_error
   self:on_refresh()
   return raw ~= old or read_error ~= err

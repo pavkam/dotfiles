@@ -7,7 +7,8 @@ Tests live in [../tests](../tests). Each one runs in a specific runtime, and its
 | Toolkit and viewers inside Rex | `rex do "$PWD/tests/<name>.lua"` | `ui.lua`, `plugins.lua` (about 2,600 checks), `files_*`, `notes_*`, `ui_bundle.lua` |
 | Pure Lua (plain `lua`/`luajit`) | `lua "$PWD/tests/<name>.lua"` | `ui_host.lua`, `ui_motion.lua`, `files_watch.lua`, `task_*.lua` |
 | busted specs | `~/.luarocks/bin/busted` from `.config/rex` | `*_spec.lua` |
-| End to end (Python) | `python3 -B tests/<name>.py` | `tasks.py`, `task_cli.py`, `task_reminders.py`, `notes.py` |
+| Backend (Python) | `python3 -B -m unittest discover -s backend/tests` | each plugin module, the SSH boot protocol, a reproducible build |
+| End to end (Python) | `python3 -B tests/<name>.py` | `tasks.py`, `task_cli.py`, `task_reminders.py` |
 | SSH rig (private sshd) | `tests/ssh_rig.py`, then the `*_e2e.py` tests | `task_master_e2e.py`, `task_messages_e2e.py` |
 | Screens | `python3 tests/screens.py <plugin> --sizes 46x40,90x28,180x48 --out .tmp/screens` | PNG and text per size |
 

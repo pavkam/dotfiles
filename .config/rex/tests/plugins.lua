@@ -723,7 +723,7 @@ local notes_host = {
   exec = function(argv, opts)
     if argv[1] == "pbcopy" then
       copied = opts.stdin
-    elseif argv[4] == "edit" then
+    elseif argv[#argv] == "edit" then
       local edit = opts.stdin
       for _, note in ipairs(notes) do
         if note.id == edit.id and note.text == edit.original then
@@ -733,7 +733,7 @@ local notes_host = {
       end
       return { ok = false, stderr = "Edit conflict" }
     else
-      assert(argv[4] == "delete")
+      assert(argv[#argv] == "delete")
       deleted = opts.stdin
       notes, revision = {}, revision + 1
     end
@@ -777,7 +777,7 @@ local function open_note(id, action)
   local command = block.options.command
   local args = command[4]
   check(command[3] == "notes" and args.note_id == id and not args.text and not args.title)
-  check(args.source_block == "fixture" and args.path == "notes" and args.store == "store")
+  check(args.source_block == "fixture" and args.path == "notes" and args.store == nil)
   local child = launch("notes", setmetatable({}, { __index = notes_host }), notes_file, args)
   check(child.status.id == "note-editor" and not child:search_box())
   check(notes_list.status.id == "notes-view" and not notes_list.closed)
@@ -993,7 +993,7 @@ do
     json = { decode = function(data) return data end },
     exec = function(argv, opts)
       if argv[1] == "python3" then
-        assert(argv[2] == "store" and argv[4] == "add")
+        assert(argv[2]:find("/backend$") and argv[3] == "notes" and argv[#argv] == "add")
         saved[#saved + 1] = opts.stdin
         return { ok = true }
       end

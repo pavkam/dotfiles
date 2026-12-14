@@ -1,6 +1,6 @@
-# Backend (planned)
+# Backend
 
-> **Status:** design agreed, not built yet. Today's helpers are described in [Runtimes](runtimes.md).
+> **Status:** built, with **Notes** as the first plugin. Files, Browser, Activity and Agent Tasks still use the helpers described in [Runtimes](runtimes.md) and move over one by one.
 
 Every plugin's work on the pane's machine moves into **one Python backend**: a zipapp with one package per plugin, named by its SHA-256, deployed to each host once and run per request. Lua stays inside Rex: glue, viewers, the toolkit and `lib/dot`.
 
@@ -38,25 +38,47 @@ flowchart LR
 - **Per request, not a daemon.** Rex jobs cannot read output before a process exits (see [Runtimes](runtimes.md)), and a start costs about 30 ms plus one round trip on a shared SSH connection. A batch operation can answer several reads at once when a viewer needs it.
 - **Locks** use `fcntl.flock`, the same kind of lock as `flock(1)` and `lockf(1)`, so old and new clients can share a board during the switch.
 
-## Build
+## Layout
 
-- `install.sh` builds `rex-backend-<sha>.pyz` with `python3 -m zipapp` from `.config/rex/backend/` and writes a manifest (`backend.json`: `{ sha, path }`) that Lua reads.
-- The SHA covers the whole archive, so any change gives it a new name.
+| Path | Role |
+|---|---|
+| `backend/__main__.py` | Entry point: `python3 <backend> <plugin> <args…>` |
+| `backend/rexbackend/` | One module per plugin (`notes.py`), each with `main(args)` |
+| `backend/boot.py` | The small bootstrap sent with every SSH request |
+| `backend/build.py` | Builds the shippable zipapp |
+| `backend/tests/` | Python tests: each plugin module, the boot protocol, a reproducible build |
+| `lib/dot/backend.lua` | The Lua runner plugins call: `backend.run(target, plugin, args, opts)` |
 
 ## Deploy
 
-| Placement | How the blob gets there |
-|---|---|
-| Local | already on disk |
-| Another Rex host | inside the [Rex bundle](bundling.md), written to `~/.cache/rex/backend/<sha>.pyz` on B when missing |
-| SSH host | a fixed bootstrap runs `~/.cache/rex/backend/<sha>.pyz`. If it is missing, the bootstrap exits with a reserved code, the runner sends the blob once on stdin, the bootstrap writes it atomically and checks its SHA, and the request runs |
+| Placement | Runs | How the code gets there |
+|---|---|---|
+| Local | `python3 ~/.config/rex/backend <plugin> …` (a folder with `__main__.py`) | the checkout, linked by `install.sh`. No build step |
+| Another Rex host | `python3 <plugin cache>/backend <plugin> …` | the `backend/*.py` files ride in the [Rex bundle](bundling.md) with the plugin's files |
+| SSH host | `ssh host python3 -c <boot.py> <sha> <plugin> …` | `build.py` makes a reproducible zipapp named by its SHA. The first request returns 75, the runner uploads the blob once (base64 on stdin), `boot.py` checks the SHA and writes `~/.cache/rex/backend/<sha>.pyz`, and the request is retried |
 
-- The runner remembers which host has which SHA, so a normal request is one round trip.
-- The cache folder is private (`0700`), and old blobs are pruned by age.
-- Shell scripts that remain (if any) use the same cache, named `<sha>.sh`.
+```mermaid
+sequenceDiagram
+  participant P as Plugin (Lua, dot.backend)
+  participant H as SSH host (boot.py)
+  P->>H: python3 -c boot <sha> notes default add
+  alt blob cached
+    H-->>P: reply (exec <sha>.pyz)
+  else first contact
+    H-->>P: exit 75 rex-backend-missing
+    P->>H: python3 -c boot <sha> --install  (base64 blob on stdin)
+    H-->>P: 0 (SHA checked, written atomically)
+    P->>H: python3 -c boot <sha> notes default add
+    H-->>P: reply
+  end
+```
+
+- Each request sends about 1.5 KB (`boot.py` and the SHA) instead of the helper's whole source.
+- The same sources always build the same SHA. A changed backend gets a new SHA, so it installs itself on next use.
+- The cache folder is private (`0700`). Blobs unused for 30 days are removed when a new one is installed.
 
 ## Migration order
 
-1. Build tooling, bootstrap and the `dot.backend` runner. First backend: Notes (`store.py`), which already runs locally and remotely.
+1. ~~Build tooling, bootstrap and the `dot.backend` runner. First backend: Notes.~~ Done.
 2. Files (`hosted.py`, `find.py`, then the listing, info, archive and copy scripts), Browser (`history.py`), Activity (process, port and network samples).
 3. Agent Tasks: the Lua store moves to the backend. Viewers keep their Lua; the board format stays the same.

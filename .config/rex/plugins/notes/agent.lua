@@ -1,6 +1,7 @@
 -- Notes for agents: add, list and read notes in the shared Notes store, as
--- plain tables for rex do --json. run(op, stdin) runs store.py wherever the
--- store lives (this machine or the master host); writes take its lock.
+-- plain tables for rex do --json. run(op, stdin) runs the backend's notes
+-- module wherever the store lives (this machine or the master host); writes
+-- take its lock.
 local M = {}
 
 function M.new(run, decode)

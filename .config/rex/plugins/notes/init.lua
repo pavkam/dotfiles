@@ -79,7 +79,6 @@ function notes.setup(opts)
   -- One Notes store for every host: the Tasks master when one is known,
   -- otherwise this machine. The master is read from the same settings and
   -- cache Tasks uses; Notes never probes hosts itself.
-  local store_source
   local function read_json(file_path)
     local file = io.open(file_path, "r")
     if not file then return nil end
@@ -103,7 +102,8 @@ function notes.setup(opts)
     local found = route and not route.none and type(route.master) == "table" and route.master.dest
     return type(found) == "string" and found ~= "" and found or nil
   end
-  -- argv prefix for store.py; append the operation. remote names the master.
+  -- Where the store runs: nil for this machine, or the master's SSH place
+  -- and its destination text. The backend's notes module runs there.
   local function store_place()
     local dest = master_dest()
     local host = opts.ui and opts.ui.host
@@ -111,26 +111,16 @@ function notes.setup(opts)
       dest = dest:gsub("^ssh://", "")
       local destination, port = host.destination(dest)
       if destination then
-        if not store_source then
-          local file = io.open(opts.store, "r")
-          store_source = file and file:read("*a")
-          if file then file:close() end
-        end
-        if store_source then
-          local prefix = host.command({ kind = "ssh", ssh = { dest = destination, port = port } },
-            { "python3", "-c", store_source, "default" }, { connect_timeout = 5 })
-          if prefix then return prefix, dest end
-        end
+        return { kind = "ssh", id = "ssh:" .. dest, label = dest, ssh = { dest = destination, port = port } }, dest
       end
     end
-    return { "python3", opts.store, path }, nil
+    return nil, nil
   end
   local function store_exec(op, stdin)
-    local prefix = store_place()
-    local argv = {}
-    for i, word in ipairs(prefix) do argv[i] = word end
-    argv[#argv + 1] = op
-    return rex.exec(argv, { stdin = stdin or "", timeout = 10 })
+    local where = store_place()
+    return require("dot.backend").run({ exec = rex.exec, host = opts.ui and opts.ui.host, where = where,
+      command_opts = { connect_timeout = 5 } }, "notes", { where and "default" or path, op },
+      { stdin = stdin or "", timeout = 10 })
   end
 
   local function source_terminal(ctx)
@@ -151,12 +141,10 @@ function notes.setup(opts)
         if toggle then return pane.close(ctx, current, existing) end
         return { block_id = existing }
       end
-      local prefix, remote = store_place()
+      local _, remote = store_place()
       return pane.open(ctx, current, {
         source_block = current.block_id,
         path = path,
-        store = opts.store,
-        store_cmd = remote and prefix or nil,
         store_host = remote,
         icons = opts.icons ~= false,
       }, { focus = toggle })
@@ -264,7 +252,7 @@ function notes.setup(opts)
     return function(_, args)
       if not agent then
         local loaded = loadfile(here .. "/agent.lua")
-          or loadfile(((opts.store or ""):match("^(.*)/") or ".") .. "/agent.lua")
+          or loadfile(((opts.viewer or ""):match("^(.*)/") or ".") .. "/agent.lua")
         agent = assert(loaded, "Notes needs agent.lua beside init.lua")().new(store_exec, rex.json.decode)
       end
       local result, err = agent[method](args or {})

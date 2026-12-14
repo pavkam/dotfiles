@@ -1,12 +1,13 @@
--- Notes agent API: add through store.py, list with word filters, read by ID.
+-- Notes agent API: add through the backend, list with word filters, read by ID.
 -- Run with rex do (real rex.exec and rex.json) on a temporary Notes file.
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 local checks = 0
 local function check(ok, msg) checks = checks + 1 assert(ok, msg) end
 local dir = assert(rex.exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")
 local path = dir .. "/notes.json"
-local store = root .. "/plugins/notes/store.py"
-local function run(op, stdin) return rex.exec({ "python3", store, path, op }, { stdin = stdin or "", timeout = 5 }) end
+package.path = root .. "/lib/?.lua;" .. package.path
+local backend = require("dot.backend")
+local function run(op, stdin) return backend.run({ exec = rex.exec }, "notes", { path, op }, { stdin = stdin or "", timeout = 5 }) end
 local api = dofile(root .. "/plugins/notes/agent.lua").new(run, rex.json.decode)
 check(api.list({}).count == 0, "No file means no notes")
 check(not api.add({ text = "  " }), "Refuse an empty note")

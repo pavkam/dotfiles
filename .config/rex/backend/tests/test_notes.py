@@ -1,4 +1,4 @@
-"""Run with python3 -B tests/notes.py from the Rex directory."""
+"""Run with python3 -B -m unittest discover -s backend/tests from .config/rex."""
 
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from plugins.notes.store import update
+from rexbackend.notes import update
 
 
 class NotesTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class NotesTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "notes.json"
         self.original = "First\r\nOriginal body"
-        with patch("plugins.notes.store.time.time", return_value=1700000000):
+        with patch("rexbackend.notes.time.time", return_value=1700000000):
             self.note = update(self.path, "add", self.original)
 
     def edit(self, text):
@@ -27,7 +27,7 @@ class NotesTests(unittest.TestCase):
     def test_edit_keeps_id_and_order(self):
         other = update(self.path, "add", "Newer")
         text = "Updated ✓\n\tIndented\n"
-        with patch("plugins.notes.store.time.time", return_value=1700100000):
+        with patch("rexbackend.notes.time.time", return_value=1700100000):
             self.assertEqual(self.edit(text), self.note)
         newest, edited = json.loads(self.path.read_text())
         self.assertEqual(newest["id"], other)
@@ -45,7 +45,7 @@ class NotesTests(unittest.TestCase):
     def test_legacy_note_gets_only_real_update_time(self):
         legacy = {"id": self.note, "text": self.original}
         self.path.write_text(json.dumps([legacy]))
-        with patch("plugins.notes.store.time.time", return_value=1700100000):
+        with patch("rexbackend.notes.time.time", return_value=1700100000):
             self.edit("Edited")
         self.assertEqual(json.loads(self.path.read_text()), [
             {"id": self.note, "text": "Edited", "updated_at": 1700100000}

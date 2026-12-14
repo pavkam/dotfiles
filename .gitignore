@@ -3,6 +3,7 @@
 !/.config/rex/sidebars.lua
 !/.config/rex/.busted
 !/.config/rex/docs/
+!/.config/rex/backend/
 !/.config/rex/lib/
 /.config/rex/lib/*
 !/.config/rex/lib/ui.lua

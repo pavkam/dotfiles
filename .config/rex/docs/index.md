@@ -54,6 +54,6 @@ flowchart LR
 
 ## Direction
 
-Today the work on the pane's machine is a mix of shell scripts, inline Python and, for Tasks, an installed Lua store that needs luaposix. The plan is one **Python backend**: one zipapp containing a package per plugin, named by its SHA-256, deployed once to each host and run per request with JSON in and JSON out. It needs only `python3` on the far side and works the same in all three placements. See [Backend](backend.md).
+The work on the pane's machine is moving into one **Python backend** (Notes runs on it already; the rest still use shell scripts, inline Python and, for Tasks, an installed Lua store that needs luaposix). It is one Python package per plugin, run per request with the request on stdin and the reply on stdout. It runs from its folder wherever the code already is (this machine, or another Rex host through the bundle) and travels over SSH as one zipapp named by its SHA-256, shipped once per version. It needs only `python3` on the far side and works the same in all three placements. See [Backend](backend.md).
 
 Lua stays the language of everything inside Rex: glue, viewers, the toolkit and `lib/dot`.

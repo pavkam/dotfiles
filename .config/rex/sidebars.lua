@@ -18,7 +18,6 @@ dofile(notes .. "/init.lua").setup{
   ui = ui,
   sidebar = sidebar,
   viewer = notes .. "/viewer.lua",
-  store = notes .. "/store.py",
   capture_key = "ctrl+space>enter",
   key = "ctrl+space>n",
 }

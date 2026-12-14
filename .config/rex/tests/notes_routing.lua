@@ -6,6 +6,7 @@ package.path = root .. "/lib/?.lua;" .. package.path
 local checks = 0
 local function check(ok, msg) checks = checks + 1 assert(ok, msg) end
 
+local opts_missing, installed = false, false
 local function load(opts)
   local actions, calls, handlers = {}, {}, {}
   local host = {
@@ -19,6 +20,11 @@ local function load(opts)
     exec = function(argv, opts)
       if argv[1] == "sh" then return { ok = false, code = 127 } end -- no desktop clipboard here
       calls[#calls + 1] = { argv = argv, stdin = opts and opts.stdin }
+      -- opts.missing: the remote host has no backend blob until one is installed.
+      if opts_missing and argv[1] == "ssh" and argv[#argv] ~= "--install" and not installed then
+        return { ok = false, code = 75, stdout = "", stderr = "rex-backend-missing\n" }
+      end
+      if argv[#argv] == "--install" then installed = true end
       return { ok = true, stdout = "a1\n" }
     end,
     block = { call = function(_, method, args) return method == "blob_read" and { text = "big selection" } or nil end },
@@ -30,17 +36,17 @@ local function load(opts)
   local source = { block_id = "work", window_id = "w" }
   local pane = { find = function() end, open = function() return {} end }
   opts.sidebar = { new = function() return pane end, source = function() return source end, is_terminal = function() return true end }
-  opts.store = root .. "/plugins/notes/store.py"
+  opts.viewer = root .. "/plugins/notes/viewer.lua"
   opts.capture_key, opts.key, opts.mac = "c", "k", false
   plugin.setup(opts)
   return actions, calls, handlers
 end
 
--- No master: store.py runs here on the local file.
+-- No master: the backend folder runs here on the local file.
 local actions, calls = load({ master = false })
 actions.notes_add(nil, { text = "hello" })
-check(calls[1].argv[1] == "python3" and calls[1].argv[2]:find("store.py", 1, true) and calls[#calls].argv[#calls[#calls].argv] == "add",
-  "Local store by default")
+check(calls[1].argv[1] == "python3" and calls[1].argv[2]:find("/backend$") and calls[1].argv[3] == "notes"
+  and calls[#calls].argv[#calls[#calls].argv] == "add", "Local store by default")
 
 -- A master: the same operation runs over ssh, with the store's own path there.
 local commanded
@@ -57,10 +63,21 @@ actions, calls = load({ master = "ssh://box", ui = ui })
 actions.notes_add(nil, { text = "hello" })
 local argv = calls[#calls].argv
 check(argv[1] == "ssh" and argv[2] == "box" and commanded.ssh.dest == "box", "Route to the master over ssh")
-check(argv[4] == "-c" and argv[6] == "default" and argv[#argv] == "add" and calls[#calls].stdin == "hello",
-  "Send store.py and let the master resolve its own Notes path")
+check(argv[3] == "python3" and argv[4] == "-c" and argv[5]:find("rex-backend-missing", 1, true)
+  and argv[6]:match("^%x+$") and #argv[6] == 64 and argv[7] == "notes" and argv[8] == "default"
+  and argv[#argv] == "add" and calls[#calls].stdin == "hello",
+  "Send only boot.py and the blob's SHA, and let the master resolve its own Notes path")
 local listed = actions.notes_list(nil, {})
 check(listed.count == 1 and calls[#calls].argv[#calls[#calls].argv] == "list", "Read through the same route")
+
+-- First contact: the master has no blob yet. Upload it once (base64 on stdin) and retry.
+opts_missing, installed = true, false
+actions, calls = load({ master = "ssh://box", ui = ui })
+actions.notes_add(nil, { text = "hello" })
+check(#calls == 3 and calls[2].argv[#calls[2].argv] == "--install" and calls[2].argv[#calls[2].argv - 1] == calls[1].argv[6]
+  and calls[2].stdin:match("^[%w+/=]+$") and calls[3].argv[#calls[3].argv] == "add",
+  "Install the SHA-named blob once, then retry the request")
+opts_missing = false
 
 -- A master found by Tasks discovery (route cache) is used; a "none" answer is not.
 local dir = assert(rex.exec({ "mktemp", "-d" })).stdout:gsub("%s+$", "")

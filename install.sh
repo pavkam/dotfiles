@@ -588,6 +588,7 @@ function configure_rex() (
   esac
   config_dir=$(dirname -- "$config")
   link .config/rex/lib/dot "$config_dir/lib/dot"
+  link .config/rex/backend "$config_dir/backend"
   link .config/rex/lib/ui "$config_dir/lib/ui"
   link .config/rex/lib/ui.lua "$config_dir/lib/ui.lua"
   link .config/rex/lib/sidebar.lua "$config_dir/lib/sidebar.lua"

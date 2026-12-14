@@ -779,6 +779,13 @@ local function plugin_files(viewer, names)
     local relative = module:gsub("%.", "/") .. ".lua"
     files[relative] = read_file(lib_dir .. "/" .. relative)
   end
+  -- The Python backend folder, run there as python3 <cache>/backend (docs/backend.md).
+  local backend = lib_dir .. "/../backend"
+  for _, sub in ipairs({ "", "rexbackend/" }) do
+    for _, name in ipairs(ui.here():list(backend .. "/" .. sub) or {}) do
+      if name:match("%.py$") then files["backend/" .. sub .. name] = read_file(backend .. "/" .. sub .. name) end
+    end
+  end
   return files
 end
 
@@ -855,6 +862,11 @@ function ui.plugin_dir()
   end
   plugin_cache = dir
   return dir
+end
+
+-- A bundled viewer runs the backend from its cache copy.
+if launch_bundle then
+  require("dot.backend").locate = function() return ui.plugin_dir() .. "backend" end
 end
 
 function ui.relaunch(options)

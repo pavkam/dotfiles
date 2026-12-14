@@ -19,7 +19,7 @@ local sys = {}
 
 -- Every module, for bundling into viewers that run on another Rex host.
 sys.modules = {
-  "dot.sys", "dot.sys.posix", "dot.sys.rex",
+  "dot.backend", "dot.sys", "dot.sys.posix", "dot.sys.rex",
   "dot.tools.clipboard", "dot.tools.git", "dot.tools.inotify", "dot.tools.lock",
   "dot.tools.sha256", "dot.tools.tty",
 }

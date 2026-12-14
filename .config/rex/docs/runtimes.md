@@ -43,7 +43,8 @@ Standalone processes that a plugin starts. Today this is only the Tasks backend 
 
 Code that runs wherever the data is, often a machine that has only standard tools.
 
-- **Python helpers**, using only the standard library: `files/hosted.py` (GitHub/GitLab activity), `notes/store.py` (the notes file), `files/find.py` (path search) and `browser/history.py` (URL history in SQLite). Over SSH they are sent inline as `python3 -c <source>`.
+- **The Python [backend](backend.md)** (`.config/rex/backend`), standard library only: Notes today, the other plugins as they move. Over SSH it is shipped once per version and cached by SHA.
+- **Python helpers not moved yet:** `files/hosted.py` (GitHub/GitLab activity), `files/find.py` (path search) and `browser/history.py` (URL history in SQLite). Over SSH they are sent inline as `python3 -c <source>`.
 - **Shell scripts**, POSIX `sh`, sent as `sh -c <script>`: Files listings and file info, archive and copy pipelines, Activity's process, CPU and network samples, and port scans.
 - **Requirement on the far side:** `sh`, plus `python3` for the Python helpers. Nothing else is installed.
 

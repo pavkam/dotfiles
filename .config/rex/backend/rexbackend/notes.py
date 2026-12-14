@@ -1,5 +1,8 @@
-"""Update the Notes JSON file under a lock shared by all Rex panes."""
+"""Notes: the JSON notes file, updated under a lock shared by all Rex panes.
 
+    notes <path|default> list            → the file's JSON
+    notes <path|default> add|edit|delete  (value on stdin) → the note's ID
+"""
 import fcntl
 import json
 import os
@@ -83,13 +86,15 @@ def read(path):
         return "[]"
 
 
-if __name__ == "__main__":
+def main(args):
     try:
-        path, operation = sys.argv[1:]
+        path, operation = args
         path = default_path() if path == "default" else Path(path)
         if operation == "list":
             sys.stdout.write(read(path))
         else:
             print(update(path, operation, sys.stdin.buffer.read().decode("utf-8")))
+        return 0
     except (OSError, ValueError) as error:
-        sys.exit(f"Cannot update Notes: {error}")
+        sys.stderr.write("Cannot update Notes: %s\n" % error)
+        return 1
