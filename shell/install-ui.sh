@@ -37,6 +37,13 @@ ui_layout() {
     printf -v ui_pad '%*s' "$(( (ui_width - 78) / 2 + 1 ))" ''
     ui_width=78
   fi
+  # Keep the column the header was drawn in: printed rows can't move, so a resize after
+  # the start must not shift later rows. Move left only when the old margin no longer fits.
+  if [[ -z ${ui_pad_start+x} ]]; then
+    ui_pad_start=$ui_pad
+  elif (( ${#ui_pad_start} + ui_width + 3 <= ${ui_cols:-80} )); then
+    ui_pad=$ui_pad_start
+  fi
 }
 
 ui_row() {

@@ -223,9 +223,44 @@ function roll() {
 
 # Run command with output redirected to log file
 function run() {
-  # sudo can prompt on /dev/tty even when command output is logged.
-  if [[ $1 == sudo && $ui_rich == 1 ]]; then printf '\n'; fi
+  # sudo can prompt on /dev/tty even when command output is logged. Normally sudo_up_front
+  # has already asked, so this only matters if the password could not be kept fresh.
+  if [[ $1 == sudo && $ui_rich == 1 ]] && ! sudo -n true 2>/dev/null; then printf '\n'; fi
   "$@" 1>>"$LOG_FILE" 2>>"$LOG_FILE"
+}
+
+# Ask for the sudo password once, under the header card and before any progress line, then
+# keep it fresh in the background so package installs never stop to ask mid-stage.
+function sudo_up_front() {
+  local reason
+  if [[ $OSTYPE == linux* ]] && section_enabled packages; then
+    reason='System packages'
+  elif lua_tools_need_sudo; then
+    reason='The Rex Lua tools'
+  else
+    return 0
+  fi
+  command -v sudo >/dev/null || return 0
+  if ! sudo -n true 2>/dev/null; then
+    ui_notice "$ui_blue" '›' "$reason need your password."
+    sudo -v -p "$ui_pad     Password: " || err "sudo is needed to install $(tr '[:upper:]' '[:lower:]' <<<"$reason")."
+    # Tidy up the question and the password line now that it is answered.
+    if (( ui_rich )); then printf '\033[1A\033[K\033[1A\033[K'; fi
+  fi
+  ( while kill -0 "$$" 2>/dev/null && sudo -n -v 2>/dev/null; do sleep 50; done ) >/dev/null 2>&1 &
+  sudo_keeper=$!
+  trap 'kill "$sudo_keeper" 2>/dev/null' EXIT
+}
+
+# The Rex step installs luarocks and the Lua headers itself when they're missing (see
+# install_lua_rock_tools), which needs sudo on Linux.
+function lua_tools_need_sudo() {
+  section_enabled rex && [[ $OSTYPE == linux* ]] && command -v lua >/dev/null || return 1
+  command -v luarocks >/dev/null || return 0
+  [ -f /etc/debian_version ] || return 1
+  local version
+  version=$(lua -e 'io.write((_VERSION:match("%d+%.%d+")))') || return 1
+  ! debian_package_installed "liblua$version-dev"
 }
 
 function run_downloaded_installer() (
@@ -522,6 +557,12 @@ function install_lua_rocks() {
   install_lua_rock_tools "$version"
   local -a rex_tree=(--lua-version "$version" --tree "$DOTFILES_DIR/.config/rex/rocks")
   local -a dev_tree=(--lua-version "$version" --local)
+  # luaposix builds with the luke back-end, and LuaRocks loads back-ends only from its own
+  # trees (not from --tree), so keep it in ~/.luarocks.
+  if ! luarocks "${dev_tree[@]}" show luarocks-build-luke >/dev/null 2>&1; then
+    roll "Installing the Lua rock build back-end..."
+    run luarocks "${dev_tree[@]}" install luarocks-build-luke || err "Failed to install Lua rock 'luarocks-build-luke'."
+  fi
   for rock in "${REX_LUA_ROCKS[@]}"; do
     if ! luarocks "${rex_tree[@]}" show "$rock" >/dev/null 2>&1; then
       roll "Installing Lua rock $rock for Lua $version..."
@@ -1179,6 +1220,8 @@ case "$legacy_section" in
     fi
     ;;
 esac
+
+sudo_up_front
 
 if (( preflight )); then
   stage
