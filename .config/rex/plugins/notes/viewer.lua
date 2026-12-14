@@ -217,7 +217,7 @@ local app = ui.app {
 function app:on_layout(w, h)
   list_width, next_change = w, nil
   -- The preview pane replaces the in-list previews when it is beside the list.
-  browse.collapse = ui.compact(w) and "below" or "hidden"
+  browse.collapse = ui.compact(w) and list:current() and "below" or "hidden"
   local mode, master = ui.split_mode(browse, w, h - 1)
   list.preview = mode == "hidden" and body_of or nil
   if mode == "side" then list_width = master end
