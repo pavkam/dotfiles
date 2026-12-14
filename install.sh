@@ -56,7 +56,7 @@ function list_sections() {
   config    Shared Git, terminal, and other application settings
   ssh       Shared SSH defaults
   rex       Rex plugins, configuration, and terminfo
-  skills    Shared agent skills
+  skills    Shared agent skills and instructions
   editors   Neovim and VS Code settings, plus VS Code extensions
   go        Go tools managed by these dotfiles
 EOF
@@ -1130,8 +1130,39 @@ function install_rex_section() {
   configure_rex || err "Failed to configure Rex."
 }
 
+function add_agent_session_hook() {
+  # Appends the shared-instructions hook to an agent's JSON hooks, keeping its other settings.
+  local settings=$1 status=$2 backup suffix=0
+  local command="/bin/sh -c '\"\$HOME/.agents/instructions/load\" 2>/dev/null || true'"
+  backup="$BACKUP_DIR/${settings#"$HOME"/}"
+  while [ -e "$backup" ]; do
+    suffix=$((suffix + 1))
+    backup="$BACKUP_DIR/${settings#"$HOME"/}.$suffix"
+  done
+  roll "Adding the shared agent instructions hook to '$settings'..." "Hooking ${settings##*/}"
+  run python3 "$DOTFILES_DIR/shell/add-session-hook.py" "$settings" "$command" \
+    ".agents/instructions/load" "$backup" ${status:+"$status"}
+}
+
+function configure_agent_instructions() {
+  # Agents load the shared instructions through a SessionStart hook, so their own
+  # instruction files (CLAUDE.md, AGENTS.md) stay local and untouched.
+  link .agents/instructions .agents/instructions
+  if ! command -v python3 &>/dev/null; then
+    warn "Skipping agent instruction hooks: python3 is missing."
+    return 0
+  fi
+  add_agent_session_hook "$HOME/.claude/settings.json" ||
+    warn "Could not add the instructions hook to Claude Code. See '$LOG_FILE'."
+  if [ -d "$HOME/.codex" ]; then
+    add_agent_session_hook "$HOME/.codex/hooks.json" "Loading shared agent instructions" ||
+      warn "Could not add the instructions hook to Codex. See '$LOG_FILE'."
+  fi
+}
+
 function install_skills_section() {
   configure_agent_skills || err "Failed to link agent skills."
+  configure_agent_instructions || err "Failed to set up shared agent instructions."
 }
 
 function update_checkout() {

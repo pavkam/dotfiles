@@ -346,6 +346,8 @@ When Rex is available, the installer adds `require("dotfiles")` to your local `i
 
 Everything in [.agents/skills](.agents/skills) is linked into `~/.agents/skills` and `~/.claude/skills`. If you have those tools installed, it's also linked into `~/.cursor/skills`, `~/.codex/skills`, `~/.gemini/skills` and `~/.config/opencode/skills`. OpenCode gets the bundled Terminal Browser skill too, if it's missing.
 
+Shared agent instructions live in [.agents/instructions](.agents/instructions), linked to `~/.agents/instructions`. The installer adds a session-start hook to Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) that loads them, so your own `CLAUDE.md` and `AGENTS.md` stay local and untouched. Top-level `*.md` files load in every session. Files in [rex/](.agents/instructions/rex) load only inside a Rex pane and teach agents how to name sessions and tabs, run tasks and subagents in panes, and show files in Leaf. Codex may ask you to trust the new hook the first time it runs.
+
 ### Python, Node.js and the keypad
 
 - **Python:** pyenv shims pick the version. Zsh activates project environments named `.venv`, `venv` or `.virtualenv`.

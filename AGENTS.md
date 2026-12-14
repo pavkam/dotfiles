@@ -8,6 +8,7 @@
 - Keep the package list tied to tools the setup uses. For local package cleanup, check installed dependents and actual usage before removing software.
 - Keep startup files lightweight. Put interactive shell behavior in `.zshrc` and keep `.zshenv` focused on environment setup needed by scripts as well as interactive shells.
 - Keep README examples and screenshots aligned with the current setup. Review screenshots for private data and remove outdated images when the setup changes.
+- Put agent guidance that should reach every machine in `.agents/instructions` (Rex-only rules under `rex/`), which agents load through a session-start hook. Keep personal guidance in each agent's local `CLAUDE.md` or `AGENTS.md`.
 - Build Rex viewers from the [shared UI toolkit](.config/rex/lib/ui/README.md). Keep data and actions in the plugin and reusable layout, styling, selection and hit testing in the component. Check a narrow and a wide pane, mouse and keyboard selection, and copied text when changing a reader.
 - Use F1 for help, F2 to save, F3 to refresh, F4 to edit, F5 to run and F6 to build or generate when the view supports the action. Use Tab and Shift+Tab to switch tabs, arrows to navigate, Enter to open and Esc to dismiss. Put view toggles in the bottom action bar as clickable [ ] / [✓] checkboxes. Keep function keys in numeric order and align wrapped actions in columns across up to three rows.
 
