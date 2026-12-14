@@ -1,11 +1,22 @@
--- The standalone Lua helpers share these POSIX process and filesystem operations.
+-- The standalone Lua helpers share these POSIX process and filesystem operations,
+-- all through dot.sys (luaposix): commands start directly from argument lists,
+-- never through a shell.
 require("rocks")
+do
+  -- dot.* lives in lib/ beside the plugins, or beside this file in a bundled copy.
+  local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or "."
+  for _, dir in ipairs({ here .. "/../../lib", here }) do
+    if not package.path:find(dir .. "/?.lua", 1, true) then package.path = dir .. "/?.lua;" .. package.path end
+  end
+end
+local sys = require("dot.sys")
+local lock = require("dot.tools.lock")
+local sha256_tool = require("dot.tools.sha256")
+local inotify = require("dot.tools.inotify")
 local M = {}
 
-function M.quote(value)
-  assert(type(value) == "string" and not value:find("%z"), "Invalid process argument")
-  return "'" .. value:gsub("'", "'\\''") .. "'"
-end
+local os_ = sys.at("posix")
+M.os = os_
 
 function M.read(path)
   local file = io.open(path, "rb")
@@ -15,137 +26,99 @@ function M.read(path)
   return assert(data, err)
 end
 
-local function write(path, data)
-  local file = assert(io.open(path, "wb"))
-  local ok, err = file:write(data)
-  local closed, problem = file:close()
-  assert(ok and closed, err or problem)
+local function message(result, argv)
+  local text = (result.stderr or ""):gsub("%s+$", "")
+  if text ~= "" then return text end
+  return "Command failed (" .. tostring(result.code) .. "): " .. argv[1]
 end
 
--- Bound SSH calls even when a connected authority stops replying to requests.
-local deadline = [[
-  seconds=$1; shift
-  for tool in timeout gtimeout /opt/homebrew/bin/gtimeout /usr/local/bin/gtimeout; do
-    if command -v "$tool" >/dev/null 2>&1; then exec "$tool" -k 2 "$seconds" "$@"; fi
-  done
-  "$@" <&0 & child=$!
-  (sleep "$seconds"; kill "$child" 2>/dev/null; sleep 2; kill -KILL "$child" 2>/dev/null) </dev/null >/dev/null 2>&1 &
-  timer=$!
-  wait "$child"; status=$?
-  kill "$timer" 2>/dev/null
-  wait "$timer" 2>/dev/null
-  exit "$status"
-]]
-
+-- stdout of argv, or nil and a message. input is written to stdin; timeout in
+-- seconds ends the command (and its children) with TERM, then KILL.
 function M.run(argv, input, timeout)
-  if timeout then
-    argv = { "sh", "-c", deadline, "tasks-timeout", tostring(timeout), table.unpack(argv) }
-  end
-  local words = {}
-  for _, arg in ipairs(argv) do words[#words + 1] = M.quote(arg) end
-  local errors, source = os.tmpname(), nil
-  local command = 'export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; ' .. table.concat(words, " ")
-  if input ~= nil then
-    source = os.tmpname()
-    write(source, input)
-    command = command .. " <" .. M.quote(source)
-  else
-    command = command .. " </dev/null"
-  end
-  local pipe, why = io.popen(command .. " 2>" .. M.quote(errors), "r")
-  local output, ok, reason, status
-  if pipe then
-    output = pipe:read("*a")
-    ok, reason, status = pipe:close()
-  end
-  local message = M.read(errors)
-  os.remove(errors)
-  if source then os.remove(source) end
-  if not ok then
-    message = (message or ""):gsub("%s+$", "")
-    return nil, why or (message ~= "" and message or ("Command failed (" .. tostring(status) .. "): " .. argv[1]))
-  end
-  return output
+  local result = os_:run(argv, { stdin = input, timeout = timeout })
+  if not result.ok then return nil, message(result, argv) end
+  return result.stdout
 end
 
-function M.sleep(seconds)
-  assert(type(seconds) == "number" and seconds >= 0)
-  os.execute(("sleep %.3f"):format(seconds))
+-- Several commands at once; each item is { argv, input, timeout }. Returns
+-- the dot.sys results ({ ok, code, stdout, stderr }) in order.
+function M.run_all(items)
+  local jobs = {}
+  for i, item in ipairs(items) do jobs[i] = { item[1], { stdin = item[2], timeout = item[3] } } end
+  return os_:run_all(jobs)
+end
+
+-- Starts argv in its own session, detached from this process.
+function M.detach(argv, opts) return os_:detach(argv, opts) end
+
+function M.sleep(seconds) os_:sleep(seconds) end
+function M.hostname() return os_:hostname() end
+function M.sysname() return os_:sysname() end
+function M.lstat(path) return os_:lstat(path) end
+function M.which(name) return os_:which(name) end
+function M.pid() return os_:pid() end
+function M.cwd() return assert(os_:realpath(".")) end
+
+function M.is_dir(path)
+  local s = os_:stat(path)
+  return s ~= nil and s.type == "dir"
+end
+
+function M.is_link(path)
+  local s = os_:lstat(path)
+  return s ~= nil and s.type == "link"
+end
+
+-- mkdir -p; mode (octal string) applies to directories it creates.
+function M.mkdir(path, mode)
+  return os_:mkdir(path, { parents = true, mode = mode })
 end
 
 -- SHA-256 of one file with sha256sum or shasum (one process); nil when neither exists.
-local file_hasher
 function M.file_digest(path)
-  if file_hasher == nil then
-    file_hasher = (os.execute("command -v sha256sum >/dev/null 2>&1") == true and { "sha256sum" })
-      or (os.execute("command -v shasum >/dev/null 2>&1") == true and { "shasum", "-a", "256" }) or false
-  end
-  if not file_hasher then return nil end
-  local argv = {}
-  for _, word in ipairs(file_hasher) do argv[#argv + 1] = word end
-  argv[#argv + 1] = path
-  local out = M.run(argv)
-  return out and out:match("^(%x+)") or nil
+  local ok, digest = pcall(sha256_tool.file, os_, path)
+  return ok and digest or nil
 end
 
 -- Blocks until something in dir changes or up to seconds pass, with one
 -- inotifywait process instead of a sleep process every few hundred ms.
 -- Returns false without waiting when inotifywait is unavailable.
-local inotify
 function M.wait_change(dir, seconds)
-  if inotify == nil then inotify = os.execute("command -v inotifywait >/dev/null 2>&1") == true end
-  if not inotify or seconds < 1 then return false end
-  os.execute(("inotifywait -qq -t %d -e close_write -e moved_to -e create -e delete %s >/dev/null 2>&1")
-    :format(math.floor(seconds), M.quote(dir)))
-  return true
+  return inotify.wait(os_, dir, seconds)
 end
 
-local darwin = (M.run({ "uname", "-s" }) or ""):match("Darwin") ~= nil
-local sync = "sync"
-if darwin then
-  sync = nil
-  for _, binary in ipairs({ "/opt/homebrew/bin/gsync", "/usr/local/bin/gsync" }) do
-    if os.execute("test -x " .. M.quote(binary)) then sync = binary break end
-  end
-end
-
-local function flush(path)
-  if sync then assert(M.run({ sync, "--", path })) else assert(M.run({ "/bin/sync" })) end
-end
-
+-- Replaces path with data: a temporary file beside it, flushed, renamed over
+-- path, then the directory flushed, so a crash leaves the old or new copy.
 function M.atomic(path, data)
   local dir = assert(path:match("^(.*)/[^/]+$"), "Expected a file path")
-  local temp = assert(M.run({ "mktemp", dir .. "/.write-XXXXXXXX" })):gsub("\n$", "")
+  local temp, fd = os_:tempfile(dir .. "/.write-XXXXXXXX")
+  if not temp then error("Cannot create a temporary file in " .. dir .. ": " .. tostring(fd), 0) end
   local ok, why = pcall(function()
-    write(temp, data)
-    flush(temp)
+    assert(os_:write_fd(fd, data))
+    assert(os_:fsync_fd(fd))
+    os_:close_fd(fd)
+    fd = nil
     assert(os.rename(temp, path))
-    flush(dir)
+    assert(os_:fsync(dir))
   end)
-  if not ok then os.remove(temp); error(why, 0) end
+  if not ok then
+    if fd then os_:close_fd(fd) end
+    os.remove(temp)
+    error(why, 0)
+  end
 end
 
--- The OS holds the same advisory lock as older file-board clients. Closing the
--- pipe releases it, including when the requesting Lua process dies unexpectedly.
+-- Flushes a file or directory to disk.
+function M.fsync(path) return os_:fsync(path) end
+
+function M.realpath(path) return os_:realpath(path) end
+function M.list(dir) return os_:list(dir) end
+
+-- The OS holds the same advisory lock as older file-board clients (flock(1)
+-- or lockf(1)). The lock goes with the helper process, so it is released
+-- even when this Lua process dies unexpectedly.
 function M.lock(path, fn)
-  local ready = os.tmpname()
-  local locker = darwin and { "/usr/bin/lockf", "-k", "-t", "12" } or { "flock", "-x", "-w", "12" }
-  local command = table.concat(locker, " ") .. " " .. M.quote(path)
-    .. " sh -c " .. M.quote('printf 1 > "$1"; exec cat >/dev/null') .. " sh " .. M.quote(ready)
-    .. " || printf 0 > " .. M.quote(ready)
-  local holder = assert(io.popen("umask 077; " .. command, "w"))
-  local acquired
-  for _ = 1, 700 do
-    acquired = M.read(ready)
-    if acquired and acquired ~= "" then break end
-    M.sleep(0.02)
-  end
-  os.remove(ready)
-  if acquired ~= "1" then holder:close(); error("Could not acquire Tasks lock: " .. path, 0) end
-  local result = table.pack(pcall(fn))
-  holder:close()
-  if not result[1] then error(result[2], 0) end
-  return table.unpack(result, 2, result.n)
+  return lock.with(os_, path, fn, { wait = 12 })
 end
 
 function M.expand(path)

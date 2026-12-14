@@ -1,6 +1,8 @@
 -- Notes store routing: local by default, the Tasks master over ssh when one
 -- is named, and the selection/clipboard capture from terminal events.
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
+-- The plugin loads dot.* from lib/, as the toolkit arranges in a Rex session.
+package.path = root .. "/lib/?.lua;" .. package.path
 local checks = 0
 local function check(ok, msg) checks = checks + 1 assert(ok, msg) end
 

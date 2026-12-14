@@ -1,6 +1,8 @@
 -- rex --timeout 10m do "$PWD/.config/rex/tests/files_operations.lua"
 -- Optional: first=ssh-alias second=another-alias ssh_config=/absolute/config
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or ".config/rex"
+-- The plugins load dot.* from lib/, as the toolkit arranges in a Rex session.
+package.path = root .. "/lib/?.lua;" .. package.path
 local fs = dofile(root .. "/plugins/files/location.lua")
 local operations = dofile(root .. "/plugins/files/operations.lua")
 local first, second = rex.args.first or "files-one", rex.args.second or "files-two"

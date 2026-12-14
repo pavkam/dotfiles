@@ -32,8 +32,8 @@ function M.mark_master(on)
     os.remove(route_path())
     return { master = false }
   end
-  assert(system.run({ "mkdir", "-p", state_dir() }), "Cannot create the Tasks state directory")
-  local host = (system.run({ "hostname" }) or "localhost"):match("^[^.%s]+") or "localhost"
+  assert(system.mkdir(state_dir()), "Cannot create the Tasks state directory")
+  local host = (system.hostname() or "localhost"):match("^[^.%s]+") or "localhost"
   local marker = { master = true, host = host, since = os.date("!%Y-%m-%dT%H:%M:%SZ") }
   system.atomic(M.marker_path(), json.encode(marker)) -- raises on failure
   os.remove(route_path())
@@ -84,29 +84,19 @@ end
 -- Probes every candidate at once and returns the destinations that carry the
 -- marker, within about M.budget seconds. Slow or dead hosts are abandoned.
 M.budget = 2.5
-local parallel_script = [=[
-budget=$1; shift
-dir=$(mktemp -d 2>/dev/null || mktemp -d -t rexprobe)
-for dest do
-  ( out=$(ssh -T -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=yes -- "$dest" "$MARKER" 2>/dev/null) &&
-    case $out in *'"master":true'*|*'"master": true'*) printf '%s\n' "$dest" >> "$dir/hits" ;; esac ) &
-done
-ticks=0; limit=$(awk "BEGIN { print int($budget * 10) }")
-while [ "$ticks" -lt "$limit" ]; do
-  if [ -s "$dir/hits" ]; then sleep 0.3; break; fi  # a short grace to notice a second master
-  sleep 0.1; ticks=$((ticks + 1))
-done
-cat "$dir/hits" 2>/dev/null
-kill $(jobs -p) 2>/dev/null
-rm -rf "$dir"
-]=]
 function M.probe_all(candidates)
   if #candidates == 0 then return {} end
-  local argv = { "env", "MARKER=" .. marker_script, "sh", "-c", parallel_script, "rex-probe", tostring(M.budget) }
-  for _, candidate in ipairs(candidates) do argv[#argv + 1] = candidate.dest end
-  local out = system.run(argv, nil, M.budget + 3) or ""
+  local jobs = {}
+  for i, candidate in ipairs(candidates) do
+    jobs[i] = { { "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", "-o", "StrictHostKeyChecking=yes",
+      "--", candidate.dest, marker_script }, nil, M.budget }
+  end
   local hits = {}
-  for dest in out:gmatch("[^\n]+") do hits[dest] = true end
+  for i, result in ipairs(system.run_all(jobs)) do
+    if result.ok and (result.stdout:find('"master":true', 1, true) or result.stdout:find('"master": true', 1, true)) then
+      hits[candidates[i].dest] = true
+    end
+  end
   return hits
 end
 
@@ -139,7 +129,7 @@ function M.refresh(now, candidates)
   else
     reason = "No Rex host carries the Tasks master marker"
   end
-  system.run({ "mkdir", "-p", state_dir() })
+  system.mkdir(state_dir())
   pcall(system.atomic, route_path(), json.encode({ checked = now, master = result, none = reason,
     hosts = fingerprint(candidates) }))
   return result, reason
@@ -148,8 +138,7 @@ end
 -- Refreshes the cache in a detached process, so the caller never waits.
 function M.refresh_later()
   local script = debug.getinfo(1, "S").source:gsub("^@", "")
-  system.run({ "sh", "-c", 'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"; '
-    .. '(lua "$1" --refresh >/dev/null 2>&1 &)', "rex-discovery", script }, nil, 5)
+  system.detach({ "lua", script, "--refresh" })
 end
 
 -- { dest, label, via[, conflict] } for the master, or nil and a reason. A

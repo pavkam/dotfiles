@@ -2,7 +2,7 @@
 local source = debug.getinfo(1, "S").source:sub(2)
 local dir = source:match("^(.*)/[^/]+$") or "."
 local mode = ...
-local cli = mode == "--tick" or mode == "--clock" or mode == "--resume"
+local cli = mode == "--tick" or mode == "--clock" or mode == "--resume" or mode == "--supervise"
 if cli then package.path = dir .. "/?.lua;" .. package.path end
 
 local json = require("json")
@@ -227,13 +227,11 @@ end
 local function next_wake(path)
   -- Poll only the atomically replaced schedule. A read-only request can arrive
   -- before the board exists, including from a directory with a broken link.
-  local raw = assert(system.run({ "sh", "-c", [[
-    state=$1/.board.json
-    if [ -L "$1" ] || [ -L "$state" ]; then echo 'Unsafe Tasks board path' >&2; exit 1; fi
-    if [ ! -e "$state" ]; then printf '{}'; exit 0; fi
-    [ -f "$state" ] || { echo 'Expected a Tasks state file' >&2; exit 1; }
-    exec cat "$state"
-  ]], "tasks-clock", path }))
+  local state_path = path .. "/.board.json"
+  if system.is_link(path) or system.is_link(state_path) then error("Unsafe Tasks board path", 0) end
+  local found = system.lstat(state_path)
+  if found and found.type ~= "file" then error("Expected a Tasks state file", 0) end
+  local raw = found and assert(system.read(state_path)) or "{}"
   local state = json.decode(raw)
   for _, d in ipairs(state.reminder_deliveries or {}) do
     if (d.status or "pending") == "pending" then return 0 end
@@ -276,32 +274,40 @@ end
 -- .clock is both the legacy advisory lock inode and the wake signal. Replacing
 -- the file would let a second authority acquire a different inode. The shell
 -- elects a supervisor without waiting, then passes it the open lock descriptor.
-local launch_clock = [=[
-set -eu
-umask 077
-lua=$1
-script=$2
-board=$3
-signal=$board/.clock
-[ ! -L "$board" ] && [ ! -L "$signal" ] || { echo 'Unsafe Tasks clock path' >&2; exit 1; }
-if [ -e "$signal" ] && [ ! -f "$signal" ]; then echo 'Expected a Tasks clock file' >&2; exit 1; fi
-if [ "$5" = idle ] && [ ! -f "$signal" ]; then exit 0; fi
-if [ "$4" = changed ]; then printf '%s %s\n' "$$" "$6" > "$signal"; fi
-[ "$5" = pending ] || exit 0
-exec 9>>"$signal"
-case $(uname -s) in
-  Darwin) /usr/bin/lockf -s -t 0 9 || { rc=$?; [ "$rc" = 75 ] && exit 0; exit "$rc"; } ;;
-  *) flock -xn 9 || { rc=$?; [ "$rc" = 1 ] && exit 0; exit "$rc"; } ;;
-esac
-lua=$(command -v "$lua")
-case "$lua" in /*) ;; *) lua=$(pwd -P)/$lua ;; esac
-nohup sh -c '
-  "$1" "$2" --clock "$3" 9>&- || exit $?
-  exec 9>&-
-  # A writer may have tried to start a clock while we were retiring.
-  exec "$1" "$2" --resume "$3"
-' sh "$lua" "$script" "$board" </dev/null >/dev/null 2>&1 &
-]=]
+-- Starts the board's reminder clock unless one already runs. The clock runs
+-- under an exclusive flock(1)/lockf(1) lock on .clock, the lock older clients
+-- also take, from a detached supervisor (--supervise) that resumes afterwards.
+local function launch_clock(lua, script, board, changed, pending)
+  local signal = board .. "/.clock"
+  if system.is_link(board) or system.is_link(signal) then error("Unsafe Tasks clock path", 0) end
+  local found = system.lstat(signal)
+  if found and found.type ~= "file" then error("Expected a Tasks clock file", 0) end
+  if not pending and not found then return end
+  if changed then
+    -- Wakes a running clock, which watches this file.
+    system.os:with_umask("077", function()
+      local file = assert(io.open(signal, "w"))
+      file:write(("%d %d\n"):format(system.pid(), os.time()))
+      file:close()
+    end)
+  end
+  if not pending then return end
+  assert(system.detach({ lua, script, "--supervise", board }, { umask = "077" }))
+end
+
+-- The clock under the lock, then a resume once the lock is released, since a
+-- writer may have tried to start a clock while this one was retiring.
+local function supervise(lua, script, board)
+  local signal = board .. "/.clock"
+  local locked = system.sysname() == "Darwin"
+    and { "/usr/bin/lockf", "-k", "-s", "-t", "0", signal, lua, script, "--clock", board }
+    or { "flock", "-o", "-xn", signal, lua, script, "--clock", board }
+  local result = system.os:run(locked)
+  local busy = system.sysname() == "Darwin" and 75 or 1
+  if result.code == busy then return 0 end
+  if not result.ok then return result.code end
+  return system.os:run({ lua, script, "--resume", board }).code
+end
 
 local function interpreter()
   local name, i = "lua", -1
@@ -311,26 +317,22 @@ end
 
 local function script_dir()
   if dir:sub(1, 1) == "/" then return dir end
-  return assert(system.run({ "pwd", "-P" })):gsub("\n$", "") .. "/" .. dir
+  return system.cwd() .. "/" .. dir
 end
 
 function M.ensure_clock(boardpath, schedule_changed)
   local path = board_path(boardpath)
   local pending = next_wake(path) ~= nil
   if not pending and not schedule_changed then return end
-  assert(system.run({ "sh", "-c", launch_clock, "tasks-clock", interpreter(), script_dir() .. "/reminders.lua",
-    path, schedule_changed and "changed" or "unchanged", pending and "pending" or "idle", tostring(os.time()) }))
+  local lua = system.which(interpreter()) or interpreter()
+  launch_clock(lua, script_dir() .. "/reminders.lua", path, schedule_changed, pending)
 end
 
 local function clock(path)
   local root = script_dir()
   local options = json.encode({ lua = interpreter(), script = root .. "/reminders.lua", database = path, signal = path .. "/.clock" })
   while next_wake(path) ~= nil do
-    local ok = system.run({ "sh", "-c", [=[
-      PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
-      export PATH
-      exec rex do "$1" --fail-fast --args "$2"
-    ]=], "tasks-clock", root .. "/reminder_timer.lua", options })
+    local ok = system.run({ "rex", "do", root .. "/reminder_timer.lua", "--fail-fast", "--args", options })
     if not ok then
       -- A headless authority still publishes durable inbox notifications.
       local delay = M.tick(path)
@@ -346,6 +348,9 @@ if cli then
     io.write(json.encode({ delay = v.nullable(M.tick(path)) }), "\n")
   elseif mode == "--clock" then
     clock(path)
+  elseif mode == "--supervise" then
+    local lua = system.which(interpreter()) or interpreter()
+    os.exit(supervise(lua, script_dir() .. "/reminders.lua", path))
   else
     M.ensure_clock(path, false)
   end

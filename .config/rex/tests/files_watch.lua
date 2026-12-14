@@ -8,7 +8,7 @@ local function check(ok, msg) checks = checks + 1 assert(ok, msg) end
 
 local function fake(has_inotify)
   local jobs = {}
-  local rex_fake = { exec = setmetatable({}, { __call = function() return { ok = has_inotify } end }) }
+  local rex_fake = { exec = setmetatable({}, { __call = function() error("watch must not run commands to detect inotify") end }) }
   local function start(argv, opts)
     local job = { argv = argv, opts = opts, alive = true }
     function job:running() return self.alive end
@@ -20,7 +20,7 @@ local function fake(has_inotify)
   end
   local commands = {}
   local fs = { command = function(loc, argv) commands[#commands + 1] = loc return { "via", loc.host or "local", argv[1] } end }
-  return watch.new(ui, fs, rex_fake, { start = start }), jobs, commands
+  return watch.new(ui, fs, rex_fake, { start = start, has_inotify = has_inotify }), jobs, commands
 end
 
 -- Local with inotify: one job per watch set, restart after each event, debounce.

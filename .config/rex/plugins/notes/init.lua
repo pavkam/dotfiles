@@ -1,27 +1,13 @@
 local notes = {}
 
--- Native Copy leaves the pasteboard untouched without a selection. Compare
--- revisions so selecting the same text twice still works.
-local pasteboard = [[
-function run(argv) {
-  ObjC.import("AppKit");
-  const board = $.NSPasteboard.generalPasteboard;
-  const revision = String(board.changeCount);
-  if (argv[0] === "revision" || argv[0] === revision) {
-    return JSON.stringify({revision: revision});
-  }
-  const text = ObjC.unwrap(board.stringForType($.NSPasteboardTypeString));
-  if (String(board.changeCount) !== revision) throw Error("Clipboard changed while reading");
-  return JSON.stringify({revision: revision, text: text || null});
-}
-]]
+-- Loaded on first use: the toolkit puts lib/ on package.path during setup.
+local function clipboard_tool() return require("dot.tools.clipboard") end
+-- Commands go through the rex this plugin was given (a fake one in tests).
+local function sys() return require("dot.sys").bind(rex) end
 
 local function clipboard(mode)
-  local command = { "/usr/bin/osascript", "-l", "JavaScript", "-e", pasteboard, mode }
-  local result, err = rex.exec(command, { timeout = 4 })
-  if not result or not result.ok then error(err or "Cannot read the Mac clipboard", 0) end
-  local contents = rex.json.decode(result.stdout)
-  if not contents or not contents.revision then error("Cannot read the Mac clipboard", 0) end
+  local contents, err = clipboard_tool().pasteboard(sys(), mode, rex.json.decode)
+  if not contents then error(err or "Cannot read the Mac clipboard", 0) end
   return contents
 end
 
@@ -30,9 +16,7 @@ end
 local mac_override
 local function on_mac()
   if mac_override ~= nil then return mac_override end
-  local file = io.open("/usr/bin/osascript", "r")
-  if file then file:close() end
-  return file ~= nil
+  return clipboard_tool().has_pasteboard(sys())
 end
 
 local function system_clipboard()
@@ -41,14 +25,7 @@ local function system_clipboard()
     if ok then return contents.text end
     return nil, contents
   end
-  local result = rex.exec({ "sh", "-c", [[
-    if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then exec wl-paste --no-newline
-    elif [ -n "$DISPLAY" ] && command -v xclip >/dev/null; then exec xclip -selection clipboard -o
-    elif [ -n "$DISPLAY" ] && command -v xsel >/dev/null; then exec xsel --clipboard --output
-    else exit 127; fi
-  ]] }, { timeout = 4 })
-  if result and result.ok then return result.stdout end
-  return nil, "No clipboard on this host"
+  return clipboard_tool().read_linux(sys())
 end
 
 local function prompt(options)

@@ -3,6 +3,8 @@
 local function notice_text(app) return app.notice and app.notice.text or app.edit_notice end
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 local ui = dofile(root .. "/lib/ui.lua")
+-- A desktop clipboard tool, so copies go through the fake host's exec.
+ui.clipboard_writer = function() return { "pbcopy" } end
 local commander = dofile(root .. "/plugins/files/commander.lua")
 local transfer_ui = dofile(root .. "/plugins/files/transfer_ui.lua")
 local checks = 0

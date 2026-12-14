@@ -6,7 +6,7 @@ return function(block, pid, program, args)
   local path=dir.."/"..block:sub(7)..".json"
   if args.thread then
     assert(system.uuid(args.thread),"Expected a Codex thread UUID")
-    assert(system.run({"mkdir","-p","-m","700",dir}))
+    assert(system.mkdir(dir,"700"))
     local thread=args.thread:lower()
     system.atomic(path,json.encode({pid=tostring(pid),thread=thread}))
     return {block_id=block,thread=thread}

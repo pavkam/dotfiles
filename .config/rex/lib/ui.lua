@@ -389,6 +389,18 @@ function ui.timestamp(value, options)
   return text, age < 0 and seconds + math.ceil(fraction) or nil
 end
 
+-- dot.* (lib/dot): OS access and tool modules. A bundled viewer carries their
+-- sources; locally they load from beside this file.
+local lib_dir = module_path:match("^(.*)/") or "."
+if type(bundled) == "table" and type(bundled.__dot) == "table" then
+  for name, loader in pairs(bundled.__dot) do package.preload[name] = loader end
+elseif not package.path:find(lib_dir .. "/?.lua", 1, true) then
+  package.path = lib_dir .. "/?.lua;" .. package.path
+end
+ui.sys = require("dot.sys")
+-- This machine through dot.sys (Rex's backend inside Rex).
+function ui.here() return ui.sys.at() end
+
 local module_dir = (module_path:match("^(.*)/") or ".") .. "/ui/"
 for _, name in ipairs(modules) do
   local load_module = type(bundled) == "table" and bundled[name] or assert(loadfile(module_dir .. name .. ".lua"))
@@ -548,10 +560,7 @@ local function read_file(path)
 end
 
 local function stty(...)
-  local result, err = rex.exec{ "sh", "-c", 'stty "$@" < /dev/tty', "stty", ... }
-  if not result then return nil, err end
-  if not result.ok then return nil, result.stderr end
-  return result.stdout
+  return require("dot.tools.tty").stty(ui.here(), ...)
 end
 
 -- Set how long a read waits for input, in tenths of a second. 0 polls.
@@ -756,15 +765,20 @@ local function plugin_files(viewer, names)
   local dir = viewer:match("^(.*/)") or "./"
   if not names then
     names = {}
-    local listing = rex.exec({ "sh", "-c", 'cd "$1" && ls -1', "rex-ui", dir }, { timeout = 5 })
-    for name in ((listing and listing.ok and listing.stdout) or ""):gmatch("[^\n]+") do
-      if (name:match("%.lua$") or name:match("%.py$")) and name ~= "init.lua" and dir .. name ~= viewer then
+    for _, name in ipairs(ui.here():list(dir) or {}) do
+      if (name:match("%.lua$") or name:match("%.py$")) and not name:match("^%.") and name ~= "init.lua"
+        and dir .. name ~= viewer then
         names[#names + 1] = name
       end
     end
   end
   local files = {}
   for _, name in ipairs(names) do files[name] = read_file(dir .. name) end
+  -- Helper processes (lua store.lua and friends) load dot.* from beside them.
+  for _, module in ipairs(ui.sys.modules) do
+    local relative = module:gsub("%.", "/") .. ".lua"
+    files[relative] = read_file(lib_dir .. "/" .. relative)
+  end
   return files
 end
 
@@ -778,6 +792,12 @@ function ui.command(viewer, args, remote, opts)
     for _, name in ipairs(modules) do
       chunks[#chunks + 1] = name .. " = function(...)\n" .. read_file(module_dir .. name .. ".lua") .. "\nend,"
     end
+    chunks[#chunks + 1] = "__dot = {"
+    for _, module in ipairs(ui.sys.modules) do
+      chunks[#chunks + 1] = ("[%q] = function(...)\n"):format(module)
+        .. read_file(lib_dir .. "/" .. module:gsub("%.", "/") .. ".lua") .. "\nend,"
+    end
+    chunks[#chunks + 1] = "},"
     chunks[#chunks + 1] = "})"
     return bundled_command(table.concat(chunks, "\n"), "local ui = ...\n" .. read_file(viewer), args,
       plugin_files(viewer, opts and opts.files))
@@ -817,8 +837,11 @@ function ui.plugin_dir()
   end
   local home = os.getenv("HOME") or "/tmp"
   local dir = (os.getenv("XDG_CACHE_HOME") or home .. "/.cache") .. ("/rex/plugins/%08x/"):format(hash)
-  local made = rex.exec({ "mkdir", "-p", dir }, { timeout = 5 })
-  if not made or not made.ok then error("Cannot write plugin files to " .. dir, 0) end
+  local here = ui.here()
+  for _, name in ipairs(names) do
+    local sub = (dir .. name):match("^(.*)/[^/]+$")
+    if not here:mkdir(sub, { parents = true }) then error("Cannot write plugin files to " .. dir, 0) end
+  end
   for _, name in ipairs(names) do
     local path = dir .. name
     local existing = io.open(path, "r")

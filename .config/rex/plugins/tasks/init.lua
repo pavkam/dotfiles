@@ -8,10 +8,8 @@ function tasks.setup(opts)
   local lua_path
   local function interpreter()
     if not lua_path then
-      local result, err = rex.exec({ "/bin/sh", "-c",
-        'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"; command -v lua' })
-      if not result or not result.ok then error(err or "Install Lua on the Rex server", 0) end
-      lua_path = assert(result.stdout:match("^(/[^\n]+)"), "Cannot locate Lua on the Rex server")
+      lua_path = require("dot.sys").at():which("lua")
+      if not lua_path then error("Install Lua on the Rex server", 0) end
     end
     return lua_path
   end

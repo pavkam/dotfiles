@@ -1,7 +1,7 @@
 -- busted configuration: run `busted` from .config/rex.
 return {
   _all = {
-    lpath = "./?.lua;./plugins/tasks/?.lua",
+    lpath = "./?.lua;./plugins/tasks/?.lua;./lib/?.lua",
   },
   default = {
     ROOT = { "tests" },

@@ -17,10 +17,11 @@ function M.new(ui, fs, rex, opts)
   local starter = opts.start or (type(rex.exec) == "table" and rex.exec.start)
   local inotify_ok
 
+  -- opts.has_inotify answers for tests; otherwise a PATH lookup, no process.
   local function has_inotify()
     if inotify_ok == nil then
-      local result = rex.exec({ "sh", "-c", "command -v inotifywait" }, { timeout = 3 })
-      inotify_ok = result and result.ok or false
+      if opts.has_inotify ~= nil then inotify_ok = opts.has_inotify
+      else inotify_ok = require("dot.tools.inotify").available(ui.here()) end
     end
     return inotify_ok
   end

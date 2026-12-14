@@ -1,6 +1,8 @@
 -- Exercise real plugin controllers with a fake Rex host and in-memory data.
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 local ui = dofile(root .. "/lib/ui.lua")
+-- A desktop clipboard tool, so copies go through the fake host's exec.
+ui.clipboard_writer = function() return { "pbcopy" } end
 local checks = 0
 local function check(ok, msg)
   checks = checks + 1
@@ -718,7 +720,7 @@ local split, split_error
 local notes_host = {
   json = { decode = function() return notes end, encode = function(edit) return edit end },
   exec = function(argv, opts)
-    if argv[1] == "sh" then
+    if argv[1] == "pbcopy" then
       copied = opts.stdin
     elseif argv[4] == "edit" then
       local edit = opts.stdin
@@ -1067,7 +1069,6 @@ do
     end },
     json = { encode = function(request) return request end, decode = function(result) return result end },
     exec = function(command, opts)
-      if command[1] == "/bin/sh" then return { ok = true, stdout = "/opt/homebrew/bin/lua\n" } end
       argv, sent = command, opts.stdin
       return { ok = true, stdout = {} }
     end,
@@ -1078,7 +1079,8 @@ do
   plugin.setup{ root = "tasks", ui = ui, sidebar = { source = function() return source end } }
   local function claim()
     actions.task_tracker({}, { op = "claim", project = 1, agent = "Reviewer" })
-    check(argv[1] == "/opt/homebrew/bin/lua" and argv[3] == source.block_id and argv[4] == "Reviewer")
+    -- Lua is found with a PATH lookup, no shell or process.
+    check(argv[1] == require("dot.sys").at():which("lua") and argv[3] == source.block_id and argv[4] == "Reviewer")
     check(sent.directory == "/checkout")
     return sent.pane_name
   end

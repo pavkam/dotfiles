@@ -1,4 +1,5 @@
 local system = require("tasks_system")
+local git = require("dot.tools.git")
 local rocks = require("rocks")
 local stdlib = rocks.require("posix.stdlib", "luaposix")
 local path = rocks.require("pl.path", "penlight")
@@ -103,10 +104,9 @@ end
 -- path (the board each host used before identities existed).
 function M.identity(dir)
   local root = M.root(dir)
-  local origin = M.normalize_origin(system.run({ "git", "-C", root, "config", "--get", "remote.origin.url" }))
-  local roots = system.run({ "git", "-C", root, "rev-list", "--max-parents=0", "HEAD" })
+  local origin = M.normalize_origin(git.origin_url(system.os, root))
   local commit
-  for line in (roots or ""):gmatch("%x+") do
+  for _, line in ipairs(git.root_commits(system.os, root) or {}) do
     if #line >= 40 and (not commit or line < commit) then commit = line end
   end
   local portable = M.portable(root)

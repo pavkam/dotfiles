@@ -3,9 +3,7 @@ local ui = ui or dofile(rex.args.ui_path)
 -- run this host's copy of store.lua with this host's Lua.
 local store = ui.plugin_files and ui.plugin_dir() .. "store.lua" or assert(rex.args.store)
 if ui.plugin_files then
-  local found = rex.exec({ "/bin/sh", "-c",
-    'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"; command -v lua' }, { timeout = 5 })
-  rex.args.lua = found and found.ok and found.stdout:match("^(/[^\n]+)") or "lua"
+  rex.args.lua = ui.here():which("lua") or "lua"
 end
 local app, state, failure
 local last_poll = 0

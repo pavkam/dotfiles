@@ -5,6 +5,7 @@
 !/.config/rex/lib/
 /.config/rex/lib/*
 !/.config/rex/lib/ui.lua
+!/.config/rex/lib/dot/
 !/.config/rex/lib/ui/
 /.config/rex/lib/ui/*
 !/.config/rex/lib/ui/*.lua

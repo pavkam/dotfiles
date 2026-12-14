@@ -2,6 +2,7 @@
 local json = require("json")
 local sha256 = require("sha256")
 local system = require("tasks_system")
+local sha256_tool = require("dot.tools.sha256")
 local trim = require("task_values").trim
 local files = {}
 
@@ -121,35 +122,22 @@ end
 -- SHA-256 of many strings with one sha256sum (or shasum) process instead of the
 -- pure-Lua digest per item, which dominated every board read. Returns nil when
 -- neither tool exists, and callers fall back to sha256.sum.
-local hasher
 local function batch_digests(strings)
-    if #strings < 8 then return nil end
-    if hasher == nil then
-        hasher = (os.execute("command -v sha256sum >/dev/null 2>&1") == true and {"sha256sum"})
-            or (os.execute("command -v shasum >/dev/null 2>&1") == true and {"shasum", "-a", "256"}) or false
-    end
-    if not hasher then return nil end
-    local names, argv = {}, {}
-    for _, word in ipairs(hasher) do argv[#argv + 1] = word end
-    local ok, out = pcall(function()
+    if #strings < 8 or not sha256_tool.available(system.os) then return nil end
+    local names = {}
+    local ok, digests = pcall(function()
         for i, text in ipairs(strings) do
             local name = os.tmpname()
             names[i] = name
             local file = assert(io.open(name, "wb"))
             file:write(text)
             file:close()
-            argv[#argv + 1] = name
         end
-        return system.run(argv)
+        return sha256_tool.files(system.os, names)
     end)
     for _, name in ipairs(names) do os.remove(name) end
-    if not ok or not out then return nil end
-    local digests, i = {}, 0
-    for hex in out:gmatch("(%x+)%s+[^\n]*\n") do
-        i = i + 1
-        digests[i] = hex
-    end
-    return i == #strings and digests or nil
+    if not ok or not digests or #digests ~= #strings then return nil end
+    return digests
 end
 
 local function same_fingerprint(a, b)
@@ -164,30 +152,9 @@ local function empty(path)
     return db
 end
 
-local prepare_script = [[
-set -eu
-parent=$1
-name=$2
-if [ ! -d "$parent" ]; then
-    if [ "$3" = read ] && [ ! -e "$parent" ]; then printf M; exit 0; fi
-    (umask 077 && mkdir -p "$parent")
-fi
-cd -P "$parent"
-if [ -L "./$name" ]; then echo "Expected a board directory, found a symbolic link" >&2; exit 1; fi
-if [ ! -d "./$name" ]; then
-    if [ -e "./$name" ]; then echo "Expected a board directory: $1/$name" >&2; exit 1; fi
-    if [ "$3" = read ]; then printf M; exit 0; fi
-    if (umask 077 && mkdir "./$name") 2>/dev/null; then
-        (umask 077; set -C; printf '*\n' > "./$name/.gitignore")
-    fi
-fi
-if [ -L "./$name" ] || [ ! -d "./$name" ]; then echo "Unsafe board path" >&2; exit 1; fi
-if [ -L "./$name/.lock" ] || { [ -e "./$name/.lock" ] && [ ! -f "./$name/.lock" ]; }; then
-    echo "Unsafe board path: .lock" >&2; exit 1
-fi
-printf 'D%s/%s' "${PWD%/}" "$name"
-]]
-
+-- The board directory for path, created owner-only (with a .gitignore of *)
+-- when write is set. Links are never followed into the board, and the
+-- returned path is physical. A read before the board exists returns false.
 local function prepare(path, write)
     if type(path) ~= "string" or path:sub(1, 1) ~= "/" or path:find("%z") then
         fail("Expected an absolute Tasks board path")
@@ -195,10 +162,28 @@ local function prepare(path, write)
     path = path:gsub("/+$", "")
     local parent, name = path:match("^(.*)/([^/]+)$")
     if not name or name == "." or name == ".." then fail("Unsafe board path") end
-    local result = assert(system.run({"sh", "-c", prepare_script, "tasks", parent ~= "" and parent or "/",
-        name, write and "write" or "read"}))
-    if result == "M" then return path, false end
-    return result:sub(2), true
+    parent = parent ~= "" and parent or "/"
+    local above = system.os:stat(parent)
+    if not above or above.type ~= "dir" then
+        if not write and not above then return path, false end
+        assert(system.mkdir(parent, "700"))
+    end
+    local real = assert(system.realpath(parent))
+    local board = (real == "/" and "" or real) .. "/" .. name
+    local found = system.lstat(board)
+    if found and found.type == "link" then fail("Expected a board directory, found a symbolic link") end
+    if not found or found.type ~= "dir" then
+        if found then fail("Expected a board directory: " .. parent .. "/" .. name) end
+        if not write then return path, false end
+        if system.os:mkdir(board, { mode = "700" }) and not found then
+            system.os:create_new(board .. "/.gitignore", "*\n", "600")
+        end
+    end
+    found = system.lstat(board)
+    if not found or found.type ~= "dir" then fail("Unsafe board path") end
+    local lock = system.lstat(board .. "/.lock")
+    if lock and lock.type ~= "file" then fail("Unsafe board path: .lock") end
+    return board, true
 end
 
 -- Interpret only board paths. find never follows links, even when a checkout
@@ -222,28 +207,6 @@ local function classify(name)
     end
 end
 
-local find_script = [[
-set -eu
-if [ -L "$1" ]; then echo "Unsafe board path" >&2; exit 1; fi
-cd -P "$1"
-if [ "$PWD" != "$1" ]; then echo "Unsafe board path" >&2; exit 1; fi
-exec find -P . -maxdepth 5 \
-    \( ! -type d -o -name . -o -name '[1-9]*' -o -name comments -o -name .history -o -prune \) \
-    \( -type f -exec printf 'f%s\0' {} + -o -type d -exec printf 'd%s\0' {} + \
-       -o -type l -exec printf 'l%s\0' {} + -o -exec printf 's%s\0' {} + \)
-]]
-local stat_script = [[
-set -eu
-cd -P "$1"
-if [ "$PWD" != "$1" ]; then echo "Unsafe board path" >&2; exit 1; fi
-shift
-if stat -c %f . >/dev/null 2>&1; then
-    exec stat -c 'G%f %i %s %y' "$@"
-else
-    exec stat -f 'B%p %i %z %.9Fm' "$@"
-fi
-]]
-
 local function batches(names, invoke)
     local chunk, bytes = {}, 0
     for _, name in ipairs(names) do
@@ -259,37 +222,41 @@ end
 
 local node_types = {d = "dir", f = "file", l = "link", s = "special"}
 
+-- Every board path under root, to depth 5, never following links. Only item
+-- directories ([1-9]...), comments and .history are entered; other
+-- directories are listed but not descended. versions: true or a set of names
+-- whose stamp (mode, inode, size, mtime to the nanosecond) to record.
+local function walk(root, relative, depth, visit)
+    local here = relative and root .. "/" .. relative or root
+    for _, name in ipairs(assert(system.list(here))) do
+        local path = relative and relative .. "/" .. name or name
+        local info = system.lstat(root .. "/" .. path)
+        if info then
+            visit(path, info)
+            if info.type == "dir" and depth < 5
+                and (name:match("^[1-9]") or name == "comments" or name == ".history") then
+                walk(root, path, depth + 1, visit)
+            end
+        end
+    end
+end
+
 local function snapshot(root, versions)
-    local listing = assert(system.run({"sh", "-c", find_script, "tasks", root}))
-    local entries, names = {}, {}
-    for tag, relative in listing:gmatch("([dfls])%./([^%z]+)%z") do
+    if system.is_link(root) or system.realpath(root) ~= root then fail("Unsafe board path") end
+    local entries = {}
+    walk(root, nil, 1, function(relative, info)
         local role, depth = classify(relative)
         if role then
             if role == "history" and not relative:match("^%.history/[0-9]+%.json$") then
                 fail("Invalid history batch: " .. relative)
             end
-            entries[relative] = {role = role, depth = depth, type = node_types[tag]}
-            if tag == "f" and (versions == true or (versions and versions[relative])) then
-                names[#names + 1] = relative
+            local entry = {role = role, depth = depth, type = info.type}
+            if info.type == "file" and (versions == true or (versions and versions[relative])) then
+                entry.stamp = ("%x %d %d %d.%09d"):format(info.raw_mode, info.ino, info.size, info.mtime,
+                    info.mtime_nsec)
             end
+            entries[relative] = entry
         end
-    end
-    -- stat emits metadata only, in argument order. Paths (including the board's
-    -- parent) never enter its line protocol. Keep well below either OS's ARG_MAX.
-    batches(names, function(chunk)
-        local argv = {"sh", "-c", stat_script, "tasks", root}
-        for _, name in ipairs(chunk) do argv[#argv + 1] = name end
-        local stats = assert(system.run(argv))
-        local count = 0
-        for line in stats:gmatch("[^\n]+") do
-            count = count + 1
-            local style, mode = line:match("^([BG])(%x+) ")
-            local bits = assert(tonumber(mode, style == "B" and 8 or 16)) & 0xf000
-            local entry = assert(entries[chunk[count]])
-            entry.stamp = line
-            entry.type = ({[0x4000] = "dir", [0x8000] = "file", [0xa000] = "link"})[bits] or "special"
-        end
-        assert(count == #chunk, "Incomplete Tasks directory scan")
     end)
     return entries
 end
@@ -513,34 +480,32 @@ end
 
 -- A checkout need not honor the board lock. Recheck physical components at
 -- the point of publication, including when replaying an interrupted journal.
-local prepare_target = [[
-set -eu
-target=$2
-unsafe() { echo "Unsafe board path: $target" >&2; exit 1; }
-if [ -L "$1" ]; then unsafe; fi
-cd -P "$1"
-if [ "$PWD" != "$1" ]; then unsafe; fi
-rest=$2
-while [ "${rest#*/}" != "$rest" ]; do
-    dir=${rest%%/*}
-    rest=${rest#*/}
-    if [ -L "$dir" ]; then unsafe; fi
-    if [ ! -d "$dir" ]; then
-        (umask 077; mkdir "$dir")
-        sync . 2>/dev/null || sync
-    fi
-    cd -P "./$dir"
-done
-if [ -L "$rest" ] || { [ -e "$rest" ] && [ ! -f "$rest" ]; }; then unsafe; fi
-]]
+local function prepare_target(root, name)
+    local function unsafe() fail("Unsafe board path: " .. name) end
+    if system.is_link(root) or system.realpath(root) ~= root then unsafe() end
+    local dir, parts = root, {}
+    for part in name:gmatch("[^/]+") do parts[#parts + 1] = part end
+    for i = 1, #parts - 1 do
+        local next_dir = dir .. "/" .. parts[i]
+        local found = system.lstat(next_dir)
+        if found and found.type == "link" then unsafe() end
+        if not found or found.type ~= "dir" then
+            assert(system.os:mkdir(next_dir, { mode = "700" }))
+            system.fsync(dir)
+        end
+        dir = next_dir
+    end
+    local target = system.lstat(dir .. "/" .. parts[#parts])
+    if target and target.type ~= "file" then unsafe() end
+end
 
 local function publish(root, changes)
     for _, name in ipairs(sorted_keys(changes)) do
-        assert(system.run({"sh", "-c", prepare_target, "tasks", root, name}))
+        prepare_target(root, name)
         system.atomic(root .. "/" .. name, changes[name])
     end
     assert(os.remove(root .. "/.pending.json"))
-    assert(system.run({"sh", "-c", 'sync "$1" 2>/dev/null || sync', "tasks", root}))
+    assert(system.fsync(root))
 end
 
 function files.transaction(boardpath, write, fn)

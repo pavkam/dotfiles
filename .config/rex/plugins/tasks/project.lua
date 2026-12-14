@@ -35,7 +35,7 @@ local function connect_board(a)
     return {target=target,origin=config.origin}
   end
   local path=transport.config_path()
-  assert(system.run({"mkdir","-p","-m","700",path:match("^(.*)/")}))
+  assert(system.mkdir(path:match("^(.*)/"),"700"))
   return system.lock(path:gsub("%.json$",".lock"),function()
     config=transport.settings(a.origin)
     assert(config.origin==a.origin,"Worker identity changed during setup")
@@ -43,7 +43,7 @@ local function connect_board(a)
     config.repositories=config.repositories or {}
     assert(not config.repositories[a.board] or config.repositories[a.board]==a.repository,"Board already targets another repository")
     if config.boards[a.board]~=a.dest or config.repositories[a.board]~=a.repository then
-      assert(not os.execute("test -L "..system.quote(path)),"Cannot automatically edit a symlinked task-boards.json")
+      assert(not system.is_link(path),"Cannot automatically edit a symlinked task-boards.json")
       config.boards[a.board],config.repositories[a.board]=a.dest,a.repository
       system.atomic(path,json.encode(config,true).."\n")
     end

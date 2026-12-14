@@ -155,8 +155,7 @@ local function preview(view, entry)
     return ok, err
   end
   local file = entry.path
-  local leaf = rex.exec{ "sh", "-c", "command -v leaf" }
-  if not leaf or not leaf.ok then
+  if not ui.here():which("leaf") then
     view.message = "Install Leaf on this host to preview files"
     return nil, view.message
   end

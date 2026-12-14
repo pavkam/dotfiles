@@ -214,7 +214,7 @@ do -- quoting, destinations and command shape
   rex = { exec = function(cmd)
     calls[#calls + 1] = table.concat(cmd, " ")
     if cmd[1] == "id" then return { ok = true, stdout = "1001\n" } end
-    if cmd[1] == "sh" then return { ok = true, stdout = "" } end
+    if cmd[1] == "install" then return { ok = true, stdout = "" } end
     return { ok = cmd[#cmd] == "live", code = 255, stdout = "" }
   end }
   host.reset()

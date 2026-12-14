@@ -12,7 +12,7 @@ function M.alias(name)
 end
 
 function M.hostname()
-  return assert(system.run({ "hostname" })):match("^[^.%s]+")
+  return assert(system.hostname(), "Cannot read this host's name"):match("^[^.%s]+")
 end
 
 function M.config_path()
@@ -200,7 +200,7 @@ local function remember_sync(key)
   local ok, data = pcall(json.decode, text or "{}")
   if not ok or type(data) ~= "table" then data = {} end
   data[key] = os.date("!%Y-%m-%dT%H:%M:%SZ")
-  system.run({ "mkdir", "-p", state_dir() })
+  system.mkdir(state_dir())
   pcall(system.atomic, sync_path(), json.encode(data))
 end
 function M.last_sync(key)
@@ -247,7 +247,7 @@ function M.board_for(identity, path)
   local ok, registry = pcall(json.decode, system.read(registry_path) or "{}")
   if not ok or type(registry) ~= "table" then registry = {} end
   local known = registry[identity.key]
-  if type(known) == "string" and system.run({ "test", "-d", known }) then return known end
+  if type(known) == "string" and system.is_dir(known) then return known end
   local dir
   if type(path) == "string" and path ~= "" then
     local candidate = system.expand(path)
@@ -256,10 +256,10 @@ function M.board_for(identity, path)
   end
   if not dir then
     dir = data_dir() .. "/boards/" .. require("sha256").sum(identity.key):sub(1, 24)
-    assert(system.run({ "mkdir", "-p", dir .. "/.tasks" }), "Cannot create the board directory on the master")
+    assert(system.mkdir(dir .. "/.tasks"), "Cannot create the board directory on the master")
   end
   registry[identity.key] = dir
-  assert(system.run({ "mkdir", "-p", state_dir() }), "Cannot create the Tasks state directory on the master")
+  assert(system.mkdir(state_dir()), "Cannot create the Tasks state directory on the master")
   system.lock(registry_path, function() system.atomic(registry_path, json.encode(registry)) end)
   return dir
 end

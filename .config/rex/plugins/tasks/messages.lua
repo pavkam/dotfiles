@@ -22,7 +22,7 @@ local function read_json(path)
 end
 
 local function write_json(path, value)
-  rex.exec({ "mkdir", "-p", (path:gsub("/[^/]*$", "")) }, { timeout = 3 })
+  require("dot.sys").at():mkdir((path:gsub("/[^/]*$", "")), { parents = true })
   local tmp = path .. ".tmp"
   local file = assert(io.open(tmp, "w"))
   file:write(assert(rex.json.encode(value)))
@@ -36,8 +36,8 @@ function M.origin()
   local config = (os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or ".") .. "/.config")) .. "/rex/task-boards.json"
   local settings = read_json(config)
   if settings and type(settings.origin) == "string" and settings.origin ~= "" then return settings.origin end
-  local result = rex.exec({ "hostname" }, { timeout = 2 })
-  return result and result.ok and result.stdout:match("^([^.%s]+)"):lower() or "localhost"
+  local name = require("dot.sys").at():hostname()
+  return name and name:match("^([^.%s]+)"):lower() or "localhost"
 end
 
 -- "block:ID@host" or "block:ID" to block, host (nil when local).

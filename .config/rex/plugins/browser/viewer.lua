@@ -348,12 +348,10 @@ local function open(text)
   if not url then return end
   -- The browser runs on this pane's host, which may be another Rex host.
   if browser_installed == nil then
-    local found = rex.exec({ "/bin/sh", "-c", "command -v terminal-browser" }, { timeout = 3 })
-    browser_installed = found and found.ok or false
+    browser_installed = ui.here():which("terminal-browser") ~= nil
   end
   if not browser_installed then
-    local name = rex.exec({ "hostname" }, { timeout = 2 })
-    message = "Install terminal-browser on " .. (name and name.ok and name.stdout:match("^(%S+)") or "this host")
+    message = "Install terminal-browser on " .. (ui.here():hostname() or "this host")
     return
   end
   local target, problem = through_tunnel(url)

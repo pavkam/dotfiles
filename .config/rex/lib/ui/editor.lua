@@ -299,16 +299,17 @@ local function terminal_clipboard(text)
   return true
 end
 
+-- The program that writes this machine's clipboard, or nil (tests replace it).
+function ui.clipboard_writer()
+  return require("dot.tools.clipboard").write_argv(require("dot.sys").at())
+end
+
 function ui.copy_text(text, host)
   host = host or rex
   if ui.remote then return terminal_clipboard(text) end
-  local result, err = host.exec({ "sh", "-c", [[
-    if command -v pbcopy >/dev/null; then exec pbcopy
-    elif [ -n "$WAYLAND_DISPLAY" ] && command -v wl-copy >/dev/null; then exec wl-copy
-    elif [ -n "$DISPLAY" ] && command -v xclip >/dev/null; then exec xclip -selection clipboard
-    elif [ -n "$DISPLAY" ] && command -v xsel >/dev/null; then exec xsel --clipboard --input
-    else exit 127; fi
-  ]] }, { stdin = text, timeout = 3 })
+  local writer = ui.clipboard_writer()
+  if not writer then return terminal_clipboard(text) end
+  local result, err = host.exec(writer, { stdin = text, timeout = 3 })
   if result and result.ok then return true end
   -- Without a working desktop clipboard (a headless or SSH-only host), the
   -- viewer still runs in a Rex pane, so the terminal clipboard always works.

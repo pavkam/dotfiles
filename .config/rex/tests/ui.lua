@@ -1,6 +1,8 @@
 -- Run under Rex, Lua 5.1+ or LuaJIT, without changing a terminal or any files.
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 local ui = dofile(root .. "/lib/ui.lua")
+-- A desktop clipboard tool, so copies go through the fake host's exec.
+ui.clipboard_writer = function() return { "pbcopy" } end
 local checks = 0
 local function eq(actual, expected, context)
   checks = checks + 1
