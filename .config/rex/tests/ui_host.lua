@@ -4,6 +4,8 @@ local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") o
 local ui = dofile(root .. "/lib/ui.lua")
 if not ui.host then assert(loadfile(root .. "/lib/ui/host.lua"))(ui) end
 local host = ui.host
+-- Remote probes run the backend by SHA; a fixed blob keeps this test free of a build.
+require("dot.backend").blob = function() return { sha = string.rep("a", 64), b64_path = "/dev/null" } end
 local checks = 0
 local function eq(actual, expected, context)
   checks = checks + 1
@@ -97,7 +99,7 @@ local function fake(state)
       return value
     end },
     exec = function(argv)
-      if argv[1] == "sh" then return { ok = true, stdout = state.port_out or "" } end
+      if argv[1] == "python3" and argv[3] == "host" then return { ok = true, stdout = state.port_out or "" } end
       if argv[1] == "ssh" and argv[2] ~= "-G" then
         if argv[#argv] == "'hostname'" then return { ok = true, stdout = state.remote_host or "aelita\n" } end
         state.remote_exec = argv
@@ -205,9 +207,6 @@ do -- quoting, destinations and command shape
   eq(select(2, host.command({ kind = "ssh", ssh = { dest = "b" } }, { "a", "b\0" })), "Invalid command argument")
   eq(select(2, host.command(nil, {})), "Missing command")
   eq(select(2, host.command({ kind = "ssh" }, { "true" })), "This connection cannot run commands")
-  argv = assert(host.script({ kind = "ssh", ssh = { dest = "b" } }, 'echo "$1"', { "x y" }))
-  eq(argv[#argv], [['sh' '-c' 'echo "$1"' 'rex-host' 'x y']])
-  eq(words(assert(host.script(nil, "print(1)", nil, { interpreter = "python3" }))), "python3 -c print(1)")
 
   -- With exec: a live user master wins, otherwise the private mux folder.
   local calls = {}
@@ -306,12 +305,12 @@ do -- where() with layers
 
   state.process = { child = zsh, foreground = { pid = 20, name = "ssh" }, ancestors = { zsh } }
   state.title = { title = "me@other: /srv", owner = { pid = 20, name = "ssh" } }
-  state.port_out = "hex 1F90\n"
+  state.port_out = "8080\n"
   state.session_out = "70 65\0ssh\0-p\0022\0inner\0\1"
   w = host.where(rex_host, "work")
   eq(w.chain, "rigbox › inner") eq(w.label, "inner") eq(w.cwd, "/srv")
-  eq(state.remote_exec[#state.remote_exec], [['sh' '-c' ]] .. state.remote_exec[#state.remote_exec]:match("^'sh' '%-c' (.*)$"))
-  assert(state.remote_exec[#state.remote_exec]:find("'8080'", 1, true), "the client port reaches the remote probe")
+  assert(state.remote_exec[#state.remote_exec]:find("^'python3' '%-c' "), "the backend boot runs remotely")
+  assert(state.remote_exec[#state.remote_exec]:find("'host' 'session' '8080'", 1, true), "the client port reaches the remote probe")
   state.remote_exec = nil
   local again = host.where(rex_host, "work", w)
   eq(again.chain, "rigbox › inner") eq(state.remote_exec, nil, "an unchanged title skips rediscovery")
@@ -330,7 +329,7 @@ do -- where() with layers
   state.title = { title = "me@aelita: /y", owner = { pid = 20, name = "ssh" } }
   w = host.where(rex_host, "work", w)
   eq(w.confidence, "outer") eq(w.chain, nil, "the title names the first hop")
-  state.port_out = "hex 1F90\n"
+  state.port_out = "8080\n"
   state.title = { title = "root@aelita: /root", owner = { pid = 20, name = "ssh" } }
   w = host.where(rex_host, "work", w)
   eq(w.user, "root") eq(w.login_user, "me") eq(w.privileged, true)

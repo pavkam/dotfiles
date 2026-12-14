@@ -3461,7 +3461,8 @@ do
     if value == "url" then return "http://localhost:8765" end
     return {}
   end } })
-  check(started and started[1] == "sh", "the listener scan runs in the background")
+  check(started and started[1] == "python3" and started[3] == "browser" and started[4] == "listening",
+    "the listener scan runs in the background")
   picker:poll_read()
   local text = screen(picker, 90, 28)
   has(text, "Listening")

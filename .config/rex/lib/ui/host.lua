@@ -343,42 +343,11 @@ function host.layer(argv)
   end
 end
 
--- Linux reads the client's sockets from /proc, macOS asks lsof.
-local client_port_script = [=[
-if [ -d "/proc/$1/fd" ]; then
-  for f in /proc/"$1"/fd/*; do
-    l=$(readlink "$f" 2>/dev/null) || continue
-    case $l in "socket:["*)
-      i=${l#socket:[}; i=${i%]}
-      awk -v i="$i" '$10 == i { split($2, a, ":"); print "hex " a[2]; exit }' /proc/net/tcp /proc/net/tcp6 2>/dev/null ;;
-    esac
-  done | head -n 1
-else
-  lsof -nP -a -p "$1" -iTCP -Fn 2>/dev/null | sed -n 's/^n.*:\([0-9][0-9]*\)->.*/dec \1/p' | head -n 1
-fi
-]=]
+-- The backend's host module (dot.backend) reads sockets and processes:
+-- /proc on Linux, lsof on macOS. Loaded on first use.
+local function backend() return require("dot.backend") end
 
--- On the first hop: processes whose SSH_CONNECTION names our client port and
--- that start another layer. Records: "pid ppid" NUL, argv words NUL, then \1.
-local session_script = [=[
-port=$1
-# One grep over every readable environment (NUL-separated records).
-for e in $(grep -lsz "^SSH_CONNECTION=[^ ]* $port " /proc/[0-9]*/environ); do
-  if :; then
-    p=${e%/environ}; p=${p#/proc/}
-    case $(cat "/proc/$p/comm" 2>/dev/null) in ssh|sudo|su|doas|docker|podman|nerdctl)
-      pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
-      printf '%s %s\0' "$p" "$pp"; cat "/proc/$p/cmdline"; printf '\1' ;;
-    sh|bash|zsh|fish|dash|ksh)
-      pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
-      case $(cat "/proc/$pp/comm" 2>/dev/null) in sshd*) sessions=$((sessions + 1)) ;; esac ;;
-    esac
-  fi
-done
-printf 'S %s\1' "${sessions:-0}"
-]=]
-
--- The outermost layer in session_script output, or nil.
+-- The outermost layer in "host session" output, or nil.
 function host.parse_session(text)
   local records, by_pid = {}, {}
   local sessions = tonumber((text or ""):match("S (%d+)\1"))
@@ -411,9 +380,8 @@ function host.client_port(rex_host, place)
   rex_host = rex_host or rex
   if not place or not place.ssh or not place.fg_pid or not rex_host.exec then return nil end
   local function port_of(pid)
-    local found = rex_host.exec({ "sh", "-c", client_port_script, "rex-host", tostring(pid) }, { timeout = 2 })
-    local base, digits = (found and found.ok and found.stdout or ""):match("^(%a+) (%x+)")
-    return digits and tonumber(digits, base == "hex" and 16 or 10)
+    local found = backend().run({ exec = rex_host.exec }, "host", { "client-port", tostring(pid) }, { timeout = 2 })
+    return tonumber((found and found.ok and found.stdout or ""):match("^(%d+)"))
   end
   local port = port_of(place.fg_pid)
   if port then return port, false end
@@ -433,8 +401,9 @@ function host.discover(rex_host, place)
   if not place.ssh or not rex_host.exec then return nil, "unsupported" end
   local port, shared = host.client_port(rex_host, place)
   if not port then return nil, "no-port" end
-  local command = host.command({ kind = "ssh", ssh = place.ssh }, { "sh", "-c", session_script, "rex-host", tostring(port) })
-  local result = command and rex_host.exec(command, { timeout = 4 })
+  local where = { kind = "ssh", ssh = place.ssh, id = "ssh:" .. tostring(place.ssh.dest) .. ":" .. tostring(place.ssh.port or "") }
+  local result = backend().run({ exec = rex_host.exec, host = host, where = where }, "host", { "session", tostring(port) },
+    { timeout = 4 })
   if not result or not result.ok then return nil, "remote" end
   local layer, sessions = host.parse_session(result.stdout)
   -- Several panes share this master: a layer may belong to another pane.
@@ -762,17 +731,6 @@ function host.command(where, argv, opts)
   return ssh
 end
 
--- Ships helper source inline so the other machine needs no install:
--- interpreter "sh" (default) runs sh -c source, others run interpreter -c.
-function host.script(where, source, args, opts)
-  opts = opts or {}
-  local interpreter = opts.interpreter or "sh"
-  local argv = { interpreter, "-c", source }
-  if interpreter == "sh" then argv[4] = opts.name or "rex-host" end
-  for _, word in ipairs(args or {}) do argv[#argv + 1] = word end
-  return host.command(where, argv, opts)
-end
-
 local reasons = {
   { "auth", { "Permission denied", "Too many authentication failures", "no matching host key type" } },
   { "hostkey", { "Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED", "No ED25519 host key is known",
@@ -859,8 +817,7 @@ end
 
 -- A free loopback port on this machine.
 function host.free_port()
-  local result = rex.exec({ "python3", "-c",
-    "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])" }, { timeout = 3 })
+  local result = backend().run({ exec = rex.exec }, "host", { "free-port" }, { timeout = 3 })
   return result and result.ok and tonumber(result.stdout:match("%d+")) or nil
 end
 

@@ -355,7 +355,7 @@ end, true)
 - `ui.host.command(where, argv, opts)` returns argv unchanged for a local pane. Over SSH it replays the pane's options, sets `BatchMode` and a 5 s `ConnectTimeout`, and quotes each word for the remote shell. NUL bytes are rejected. `opts.interactive` allocates a terminal and allows prompts, for an editor pane. `opts.mux = false` opens a plain connection.
 - Reads reuse one connection. When `ssh -O check` finds a live master in the user's own configuration (checked once a minute), commands ride it, so hosts that need a password or a security key work after the user signs in once in the pane. Otherwise the toolkit keeps a private master for 10 minutes in `$XDG_RUNTIME_DIR/rex-ssh-<uid>`. On the rig a second call takes about a tenth of the first.
 - A master serves every login to the same user, host and port, whatever key the pane used.
-- `ui.host.exec` and `ui.host.start` wrap `rex.exec` and `rex.exec.start`. `ui.host.script(where, source, args, { interpreter = "python3" })` sends helper source inline (`sh -c` by default), so the other machine needs no install.
+- `ui.host.exec` and `ui.host.start` wrap `rex.exec` and `rex.exec.start`. Work on the far side runs through the plugins' Python backend (`require("dot.backend")`, see `docs/backend.md`), not inline scripts.
 - `ui.host.classify(result, err)` names an SSH failure: `auth`, `hostkey`, `timeout`, `refused`, `resolve`, `unreachable` or `missing-tool`, plus a short message for the footer. `ui.host.exec` stores both on the result. `ui.host.destination(authority)` validates a URI authority, and `ui.host.quote(word)` quotes one shell word.
 
 | Constructor | Options and behavior |

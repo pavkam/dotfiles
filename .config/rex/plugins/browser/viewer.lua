@@ -54,11 +54,9 @@ end
 local function watch(spec, local_port)
   local cancel = type(rex.exec) == "table" and rex.exec.start and ui.host.control(place, "cancel", { "-L", spec })
   if not cancel then return end
-  local argv = { "sh", "-c", 'port=$1; shift; sleep 30; '
-    .. 'while terminal-browser ls --json 2>/dev/null | grep -q "localhost:$port"; do sleep 10; done; exec "$@"',
-    "rex-tunnel", tostring(local_port) }
-  for _, word in ipairs(cancel) do argv[#argv + 1] = word end
-  rex.exec.start(argv, { detach = true })
+  local args = { "close-tunnel", tostring(local_port) }
+  for _, word in ipairs(cancel) do args[#args + 1] = word end
+  rex.exec.start(backend.command({}, "browser", args), { detach = true })
 end
 
 local tunnels = {}
@@ -96,21 +94,6 @@ end
 local function quiet(item)
   return system_ports[item.port] or item.port >= 32768 or daemons[item.name] ~= nil
 end
-local listen_script = [=[
-export LC_ALL=C
-if command -v ss >/dev/null 2>&1; then
-  # Cheap pass first: when the listening ports match the last scan, skip the owner lookup.
-  ports=$(ss -H -ltn 2>/dev/null | awk '{print $4}' | sort | tr '\n' ' ')
-  if [ -n "$1" ] && [ "$ports" = "$1" ]; then echo @@same; exit 0; fi
-  echo "@@ports $ports"
-  out=$(ss -H -ltnp 2>/dev/null); echo @@ss; printf '%s\n' "$out"
-  # Thread names ("MainThread") hide the program: list each owner's command line too.
-  pids=$(printf '%s\n' "$out" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | paste -sd, -)
-  [ -n "$pids" ] && { echo @@ps; ps -o pid=,args= -p "$pids" 2>/dev/null; }
-elif command -v lsof >/dev/null 2>&1; then echo @@lsof; lsof -nP -w +c 0 -iTCP -sTCP:LISTEN -F0pcn 2>/dev/null
-fi
-exit 0
-]=]
 local function reachable(hostname)
   hostname = hostname:gsub("^%[(.*)%]$", "%1")
   return hostname == "*" or hostname == "0.0.0.0" or hostname == "::" or hostname == "::1"
@@ -464,8 +447,9 @@ end
 
 local function scan_listeners(self)
   if self.pending_read or type(rex.exec) ~= "table" or not rex.exec.start then return false end
-  local argv = ui.host and ui.host.script(listen_place, listen_script, { listen_ports or "" }, { name = "rex-listening" })
-    or { "sh", "-c", listen_script, "rex-listening", listen_ports or "" }
+  -- The Browser backend lists listeners on the work pane's machine.
+  local where = listen_place and listen_place.kind ~= "local" and listen_place or nil
+  local argv = backend.command({ exec = rex.exec, host = ui.host, where = where }, "browser", { "listening", listen_ports or "" })
   if not argv then return false end
   self:read_async(argv, { timeout = 8 }, function(result, err)
     if not result or not result.ok then

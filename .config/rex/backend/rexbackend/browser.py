@@ -1,6 +1,9 @@
-"""Browser: the per-user address history for the Rex URL picker.
+"""Browser: the Rex URL picker's address history, listeners and tunnels.
 
   browser <add|pin|remove|clear|search|list|normalize|stamp>   value on stdin, JSON reply
+  browser listening [<ports from the last scan>]               servers listening here (text)
+  browser close-tunnel <local port> <argv…>                    runs argv once no browser tab
+                                                               shows localhost:<local port>
 """
 
 from contextlib import closing
@@ -9,8 +12,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
+import time
 from urllib.parse import urlsplit
 
 
@@ -82,7 +88,50 @@ def stamp(path):
     return {"mtime": info.st_mtime_ns, "size": info.st_size}
 
 
+def output(argv):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=6,
+                              env=dict(os.environ, LC_ALL="C")).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def listening(last):
+    """ss (Linux) or lsof (macOS) output for the picker's parser, in sections.
+
+    A cheap pass first: when the listening ports match the last scan's, it
+    answers @@same and skips the owner lookup."""
+    if shutil.which("ss"):
+        sockets = [line.split() for line in output(["ss", "-H", "-ltn"]).splitlines()]
+        ports = "".join(fields[3] + " " for fields in sorted(sockets, key=lambda f: f[3:4]) if len(fields) > 3)
+        if last and ports == last:
+            return "@@same\n"
+        owners = output(["ss", "-H", "-ltnp"]).rstrip("\n")
+        parts = ["@@ports " + ports, "@@ss", owners]
+        # Thread names ("MainThread") hide the program: list each owner's command line too.
+        pids = sorted(set(re.findall(r"pid=(\d+)", owners)), key=int)
+        if pids:
+            parts += ["@@ps", output(["ps", "-o", "pid=,args=", "-p", ",".join(pids)]).rstrip("\n")]
+        return "\n".join(parts) + "\n"
+    if shutil.which("lsof"):
+        return "@@lsof\n" + output(["lsof", "-nP", "-w", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-F0pcn"])
+    return ""
+
+
+def close_tunnel(port, argv):
+    time.sleep(30)
+    while "localhost:%s" % port in output(["terminal-browser", "ls", "--json"]):
+        time.sleep(10)
+    os.execvp(argv[0], argv)
+
+
 def main(args):
+    if args[:1] == ["listening"]:
+        sys.stdout.write(listening(args[1] if len(args) > 1 else ""))
+        return 0
+    if args[:1] == ["close-tunnel"] and len(args) > 2:
+        close_tunnel(args[1], args[2:])
+        return 0
     os.umask(0o077)
     if len(args) != 1:
         sys.stderr.write("Usage: browser <operation>\n")

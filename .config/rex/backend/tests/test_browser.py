@@ -81,5 +81,23 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(len(history(self.path, "pin", "http://localhost:1000")), 50)
 
 
+class ListeningTests(unittest.TestCase):
+    def test_sections_and_the_cheap_same_answer(self):
+        from unittest.mock import patch
+        import rexbackend.browser as browser
+        replies = {
+            ("ss", "-H", "-ltn"): "LISTEN 0 5 127.0.0.1:8000 0.0.0.0:*\nLISTEN 0 5 0.0.0.0:22 0.0.0.0:*\n",
+            ("ss", "-H", "-ltnp"): 'LISTEN 0 5 127.0.0.1:8000 0.0.0.0:* users:(("MainThread",pid=42,fd=3))\n',
+            ("ps", "-o", "pid=,args=", "-p", "42"): "   42 /usr/bin/python3 -m http.server\n",
+        }
+        with patch.object(browser.shutil, "which", side_effect=lambda name: name == "ss"), \
+             patch.object(browser, "output", side_effect=lambda argv: replies[tuple(argv)]):
+            text = browser.listening("")
+            self.assertEqual(text.splitlines()[0], "@@ports 0.0.0.0:22 127.0.0.1:8000 ")
+            self.assertIn("@@ss\nLISTEN", text)
+            self.assertIn("@@ps\n   42 /usr/bin/python3", text)
+            self.assertEqual(browser.listening("0.0.0.0:22 127.0.0.1:8000 "), "@@same\n")
+
+
 if __name__ == "__main__":
     unittest.main()
