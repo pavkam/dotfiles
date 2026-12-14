@@ -1,0 +1,146 @@
+"""Attribute contributions using only the audit that existed at the event cursor."""
+from .values import collapse, event_row, events, fail, first, lua_string, number, prefix, trim
+
+STATUS_LABELS = {
+    "in progress": ("claim", "Started work"), "in review": ("review", "Moved to review"),
+    "integrating": ("review", "Started integration"), "done": ("finish", "Completed task"),
+    "blocked": ("dependency", "Marked blocked"), "cancelled": ("release", "Cancelled task"),
+    "superseded": ("release", "Superseded task"),
+}
+ARTIFACTS = {"attached": "Shared artifact", "artifact updated": "Updated artifact", "detached": "Removed artifact"}
+REMINDERS = {"delivery reminder", "reminder scheduled", "reminder cancelled"}
+WORK = {"created": "Created", "updated": "Edited", "deleted": "Archived"}
+
+
+def excerpt(value, limit=200):
+    text = collapse(lua_string(first(value, "")))
+    if len(text) <= limit:
+        return text
+    return trim(prefix(text, limit - 1)[0]) + "…"
+
+
+def title_at(db, item, through):
+    if item is None:
+        return ""
+    for e in reversed(events(db, item)):
+        if e["id"] <= through and e.get("action") in ("created", "updated"):
+            title = (e.get("changes") or {}).get("title")
+            if title:
+                return excerpt(title[1])
+    return ""
+
+
+def owner_at(db, item, through, stop_at_release):
+    for e in reversed(events(db, item)):
+        change = (e.get("changes") or {}).get("owner_block")
+        if e["id"] <= through and change:
+            block = change[1]
+            if block is not None and block != "":
+                return {"block_id": block, "agent": first(e.get("agent"), ""), "pane_name": first(e.get("pane_name"), "")}
+            if stop_at_release:
+                return None
+    return None
+
+
+def describe(db, event, changes):
+    action, kind = event.get("action"), event.get("kind")
+
+    def field(key, side=2):
+        change = changes.get(key)
+        if change:
+            return change[side - 1]
+        return None
+
+    def text(value):
+        return value is not None and value != ""
+
+    edit = action in ("created", "updated")
+    if edit and kind == "comment":
+        return "comment", "Left a comment" if action == "created" else "Edited a comment", field("description")
+    if action == "claimed":
+        return "claim", "Claimed task", None
+    if edit and kind == "task":
+        state, previous, current = field("status"), field("owner_block", 1), field("owner_block")
+        if state in ("todo", "backlog") and text(previous) and not text(current):
+            return "release", "Returned to " + state, "Released the task claim"
+        label = STATUS_LABELS.get(state)
+        if label:
+            replacement = field("superseded_by")
+            return label[0], label[1], ("Replacement task #" + lua_string(replacement)) if replacement is not None else None
+        if action == "updated" and text(state):
+            return "work", "Moved to " + lua_string(state), None
+    capitalized = action[:1].upper() + action[1:]
+    if action in REMINDERS:
+        return "coordination", capitalized, field("description")
+    if action == "coordinator":
+        previous, current = field("coordinator_agent", 1), field("coordinator_agent")
+        if text(current):
+            if text(previous) and not _same(field("coordinator_block_id", 1), field("coordinator_block_id")):
+                return "handoff", "Took over coordination", previous + " → " + current
+            return "coordination", "Coordinating project", current
+        return "release", "Released coordination", previous
+    if action in ("depend", "undepend"):
+        other = first(field("requires"), field("requires", 1))
+        detail = ("#" + lua_string(other) + "  " + title_at(db, other, event["id"])) if other is not None else None
+        return "dependency", "Linked prerequisite" if action == "depend" else "Removed prerequisite", detail
+    if action in ARTIFACTS:
+        title, location = field("title"), first(field("location"), field("location", 1))
+        detail = location
+        if text(title):
+            detail = (title + " · " + location) if text(location) else title
+        if not text(detail):
+            detail = field("description")
+        if not text(detail):
+            detail = "Artifact #" + lua_string(first(field("artifact"), "None"))
+        return "artifact", ARTIFACTS[action], detail
+    if action in ("scope", "unscope"):
+        side = 2 if action == "scope" else 1
+        return ("file", "Declared file scope" if side == 2 else "Removed file scope",
+                lua_string(first(field("repo", side), "")) + " / " + lua_string(first(field("path", side), "")))
+    if action == "prioritized":
+        return ("work", "Changed priority",
+                lua_string(first(field("priority", 1), "None")) + " → " + lua_string(first(field("priority"), "None")))
+    if action == "updated" and changes.get("title"):
+        return "work", "Renamed " + lua_string(kind), field("title", 1)
+    return "work", WORK.get(action, capitalized) + " " + lua_string(kind), None
+
+
+def _same(a, b):
+    from .values import same
+    return same(a, b)
+
+
+def page(t, args, after=None):
+    actor = None
+    if args.get("actor_event") is not None:
+        anchor = t.db.events.get(number(args["actor_event"], "actor_event"))
+        if not anchor:
+            fail("No matching agent event")
+        actor = anchor.get("block_id")
+    rows = [e for e in t.scoped_events(args)
+            if e.get("action") != "state" and (e.get("action") != "deleted" or e.get("kind") == "project")
+            and (after is None or e["id"] > after) and (actor is None or e.get("block_id") == actor)]
+    result = t.page(rows, args, True)
+    for index, row in enumerate(result["items"]):
+        e = event_row(row)
+        subject_id = row.get("item")
+        if e.get("kind") == "comment":
+            subject_id = first(row.get("parent"), first((t.db.items.get(row.get("item")) or {}).get("parent"),
+                                                        row.get("item")))
+        subject = t.db.items.get(subject_id)
+        e["subject_id"], e["subject_kind"] = subject_id, subject["kind"] if subject else row.get("kind")
+        e["archived"] = first(subject.get("deleted"), 0) if subject else 1
+        changes = e.pop("changes", None) or {}
+        category, summary, detail = describe(t.db, e, changes)
+        if category == "claim" and changes.get("owner_block") and changes["owner_block"][1] == e.get("block_id"):
+            previous = owner_at(t.db, e.get("item"), e["id"] - 1, False)
+            if previous and previous["block_id"] != e.get("block_id"):
+                e["previous_owner"], category, summary = previous, "handoff", "Took over task"
+        elif category in ("review", "finish"):
+            owner = owner_at(t.db, e.get("item"), e["id"], True)
+            if owner and owner["block_id"] != e.get("block_id"):
+                e["task_owner"] = owner
+        e["category"], e["summary"], e["detail"] = category, summary, excerpt(detail)
+        e["subject_title"] = title_at(t.db, subject_id, e["id"])
+        result["items"][index] = e
+    return result

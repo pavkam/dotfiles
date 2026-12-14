@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-PLUGIN = Path(__file__).resolve().parents[1] / "plugins/tasks"
+from task_cli import STORE
 BLOCK = "block:12345678-1234-1234-1234-123456789abc"
 OTHER = "block:23456789-1234-1234-1234-123456789abc"
 
@@ -22,11 +22,10 @@ class SharedProjectTests(unittest.TestCase):
         self.args = dict(hosts="Builder,Review", instance="desk", title="Review 'quotes' and $HOME",
                          inventory=[{"label": name.title(), "endpoints": ["ssh://" + name]}
                                     for name in ("builder", "review")])
+        # Each host gets the backend shipped into its own ~/.cache on first contact.
         for host in ("desk", "builder", "review"):
             subprocess.run(["git", "init", "-q", str(self.root / host / "game")], check=True)
-            directory = self.root / host / "config/rex/plugins"
-            directory.mkdir(parents=True)
-            (directory / "tasks").symlink_to(PLUGIN)
+            (self.root / host / "config/rex").mkdir(parents=True)
         self.executable("rex", """#!/bin/sh
 case "$1" in
   actions) echo '{"actions":[{"name":"task_tracker"}]}' ;;
@@ -49,7 +48,7 @@ exec /bin/sh -c "$2"
         path.chmod(0o700)
 
     def project(self, error=None, **kw):
-        run = subprocess.run(["lua", str(PLUGIN / "store.lua"), "--project", BLOCK],
+        run = subprocess.run([*STORE, "--project", BLOCK],
                              env=self.env, input=json.dumps(dict(self.args, **kw)), capture_output=True, text=True)
         if error:
             self.assertNotEqual(run.returncode, 0)
@@ -63,7 +62,7 @@ exec /bin/sh -c "$2"
         home = self.root / host.lower()
         env = dict(self.env, MACHINE=home.name, HOME=str(home), REX_TASK_REPOSITORY=str(home / "game"), XDG_STATE_HOME=str(home / "state"),
                    XDG_CONFIG_HOME=str(home / "config"))
-        run = subprocess.run(["lua", str(PLUGIN / "store.lua"), BLOCK if host == "desk" else OTHER, host],
+        run = subprocess.run([*STORE, BLOCK if host == "desk" else OTHER, host],
                              input=json.dumps(dict(board=who["board"], op=op, **kw)), text=True,
                              capture_output=True, env=env)
         self.assertEqual(run.returncode, 0, run.stderr)

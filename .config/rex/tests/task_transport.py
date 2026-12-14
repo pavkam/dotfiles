@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from task_cli import PLUGIN, STORE, invoke
+from task_cli import BACKEND, STORE, invoke
 
 BLOCK = "block:12345678-1234-1234-1234-123456789abc"
 THREAD = "23456789-1234-1234-1234-123456789abc"
@@ -24,11 +24,11 @@ class TransportTests(unittest.TestCase):
         (config / "task-boards.json").write_text(json.dumps({"origin": "worker", "boards": {"team": "hub"}}))
         self.env = dict(os.environ, XDG_CONFIG_HOME=str(config.parent),
                         XDG_STATE_HOME=str(self.root / "worker"), AUTHORITY=str(self.root / "hub"),
-                        REX_TASK_REPOSITORY=str(checkout), STORE=str(PLUGIN / "store.lua"),
+                        REX_TASK_REPOSITORY=str(checkout), BACKEND=str(BACKEND),
                         PATH=tmp.name + os.pathsep + os.environ["PATH"])
         # Exercise both actual entry points with independent state directories.
         ssh = self.root / "ssh"
-        ssh.write_text('#!/bin/sh\nexport XDG_STATE_HOME="$AUTHORITY"\nexec lua "$STORE" --stdio\n')
+        ssh.write_text('#!/bin/sh\nexport XDG_STATE_HOME="$AUTHORITY"\nexec python3 -B "$BACKEND" tasks --stdio\n')
         ssh.chmod(0o700)
 
     def cli(self, request, remote=True, check=True, viewer=False):
@@ -112,9 +112,10 @@ class TransportTests(unittest.TestCase):
             script.chmod(0o700)
 
         def notify(address, message, reply):
-            code = ('package.path=arg[1].."/?.lua;"..package.path; '
-                    'require("tasks_system").cli(function() return {queued=require("transport").notify(arg[2],arg[3])} end)')
-            run = subprocess.run(["lua", "-", str(PLUGIN), address, message], input=code, text=True,
+            code = ("import json, sys; sys.path.insert(0, sys.argv[1])\n"
+                    "from rexbackend.tasks import transport\n"
+                    "print(json.dumps({'queued': transport.notify(sys.argv[2], sys.argv[3])}))")
+            run = subprocess.run(["python3", "-B", "-c", code, str(BACKEND), address, message], text=True,
                                  capture_output=True, check=True, env=dict(self.env, RECEIPT=str(receipt), REPLY=reply))
             return json.loads(run.stdout)["queued"]
 
@@ -177,12 +178,12 @@ class MasterTests(unittest.TestCase):
         master = self.root / "master"
         self.env = dict(os.environ, HOME=str(self.root / "home"), XDG_CONFIG_HOME=str(config.parent),
                         XDG_STATE_HOME=str(self.root / "worker"), XDG_DATA_HOME=str(self.root / "worker-data"),
-                        REX_TASKS_MASTER="hub", MASTER=str(master), STORE=str(PLUGIN / "store.lua"),
+                        REX_TASKS_MASTER="hub", MASTER=str(master), BACKEND=str(BACKEND),
                         PATH=tmp.name + os.pathsep + os.environ["PATH"])
         # The master has its own home (no checkout there), state and data.
         self.ssh = self.root / "ssh"
         self.ssh.write_text('#!/bin/sh\nexport HOME="$MASTER/home" XDG_STATE_HOME="$MASTER/state" '
-                            'XDG_DATA_HOME="$MASTER/data"\nunset REX_TASKS_MASTER\nexec lua "$STORE" --stdio\n')
+                            'XDG_DATA_HOME="$MASTER/data"\nunset REX_TASKS_MASTER\nexec python3 -B "$BACKEND" tasks --stdio\n')
         self.ssh.chmod(0o700)
 
     def cli(self, request, directory=None, viewer=False, check=True):

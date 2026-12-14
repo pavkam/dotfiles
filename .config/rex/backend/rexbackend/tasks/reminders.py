@@ -1,0 +1,362 @@
+"""Project deadlines live on the board authority, independently of open viewers.
+
+One clock per board serves all its projects. It runs under an exclusive
+flock(2) on .tasks/.clock (the lock older clients also take) in a detached
+process, sleeps until the next deadline or a change of .clock, and delivers
+due reminders through the inbox and the recipient panes.
+"""
+import fcntl
+import os
+import re
+import sys
+import time
+
+from . import coordination, jsonx, system
+from .values import fail, first, is_int, number, trim
+
+
+def civil_days(y, m, d):
+    """March-based Gregorian calendar, so OS local time and daylight saving
+    never affect an explicitly zoned deadline."""
+    if m <= 2:
+        y -= 1
+    era = y // 400
+    year = y - era * 400
+    month = m + (-3 if m > 2 else 9)
+    return era * 146097 + year * 365 + year // 4 - year // 100 + (153 * month + 2) // 5 + d - 1 - 719468
+
+
+def week_one(y):
+    jan4 = civil_days(y, 1, 4)
+    return jan4 - (jan4 + 3) % 7
+
+
+def date_parts(text):
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})(.*)$", text, re.S) or re.match(r"(\d{4})(\d{2})(\d{2})(.*)$", text, re.S)
+    if match:
+        y, m, d = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if y < 1 or m < 1 or m > 12 or d < 1:
+            return None, None
+        days = civil_days(y, m, d)
+        next_month = civil_days(y + 1, 1, 1) if m == 12 else civil_days(y, m + 1, 1)
+        return (days, match.group(4)) if days < next_month else (None, None)
+    match = re.match(r"(\d{4})-W(\d{2})-(\d)(.*)$", text, re.S) or re.match(r"(\d{4})W(\d{2})(\d)(.*)$", text, re.S)
+    if match:
+        y, week, day, rest = int(match.group(1)), int(match.group(2)), int(match.group(3)), match.group(4)
+    else:
+        match = re.match(r"(\d{4})-?W(\d{2})(.*)$", text, re.S)
+        if not match:
+            return None, None
+        y, week, day, rest = int(match.group(1)), int(match.group(2)), 1, match.group(3)
+    days = week_one(y) + 7 * (week - 1) + day - 1
+    if y > 0 and week > 0 and 1 <= day <= 7 and days < week_one(y + 1):
+        return days, rest
+    return None, None
+
+
+def time_parts(text):
+    match = re.match(r"(.*?)[.,](\d+)$", text, re.S)
+    fraction = ""
+    if match:
+        text, fraction = match.group(1), match.group(2)
+    h = m = s = None
+    if re.fullmatch(r"\d\d", text):
+        h = text
+    elif ":" in text:
+        found = re.fullmatch(r"(\d\d):(\d\d):(\d\d)", text) or re.fullmatch(r"(\d\d):(\d\d)", text)
+        if found:
+            h, m, s = (list(found.groups()) + [None])[:3]
+    else:
+        found = re.fullmatch(r"(\d\d)(\d\d)(\d\d)", text) or re.fullmatch(r"(\d\d)(\d\d)", text)
+        if found:
+            h, m, s = (list(found.groups()) + [None])[:3]
+    if h is None:
+        return None, None
+    h, m, s = int(h), int(m or 0), int(s or 0)
+    if h > 23 or m > 59 or s > 59:
+        return None, None
+    micros = int((fraction + "000000")[:6])
+    return (h * 60 + m) * 60 + s, micros
+
+
+def timestamp(text):
+    if not isinstance(text, str):
+        return None
+    days, rest = date_parts(text)
+    if days is None or rest == "":
+        return None
+    rest = rest[1:]
+    match = re.match(r"(.*?)([+-])(.+)$", rest, re.S)
+    if match:
+        clock, sign, zone = match.groups()
+    else:
+        found = re.match(r"(.*?)Z$", rest, re.S)
+        if not found:
+            return None
+        clock, sign, zone = found.group(1), None, None
+    seconds, micros = time_parts(clock)
+    if seconds is None:
+        return None
+    epoch = days * 86400 + seconds
+    if zone is not None:
+        offset, fraction = time_parts(zone)
+        if offset is None:
+            return None
+        multiplier = 1 if sign == "+" else -1
+        epoch, micros = epoch - multiplier * offset, micros - multiplier * fraction
+    # Match integer Unix timestamps, including truncation toward zero before 1970.
+    epoch += micros // 1000000
+    if epoch < 0 and micros % 1000000 != 0:
+        epoch += 1
+    return epoch
+
+
+def deadline(args):
+    if (args.get("due") is not None) == (args.get("delay") is not None):
+        fail("Specify either an ISO 8601 due time with timezone or a delay in seconds")
+    if args.get("delay") is not None:
+        delay = args["delay"]
+        if not is_int(delay) or delay < 0 or delay > 315360000:
+            fail("delay must be between zero and ten years in seconds")
+        return int(time.time()) + delay
+    due = timestamp(args["due"])
+    if due is None:
+        fail("due must be an ISO 8601 date and time including its timezone")
+    return due
+
+
+def records(db):
+    state = db.state
+    if state.get("reminders") is None:
+        state["reminders"] = []
+    if state.get("reminder_deliveries") is None:
+        state["reminder_deliveries"] = []
+    return state["reminders"], state["reminder_deliveries"]
+
+
+def lookup(rows, field, value):
+    return next((row for row in rows if row.get(field) == value), None)
+
+
+def run(t, op, args):
+    rows, deliveries = records(t.db)
+    if op == "cancel_reminder":
+        row = lookup(rows, "id", number(args.get("id"), "id"))
+        if row is None:
+            fail("Unknown reminder")
+        if row.get("status") == "sent":
+            fail("Reminder already sent")
+        if first(row.get("status"), "scheduled") == "scheduled":
+            project = t.item(row.get("project"), {"project"})
+            row["status"] = "cancelled"
+            t.log(project, "reminder cancelled", {"reminder": [row["id"], None]})
+        return {"id": row["id"], "status": "cancelled"}
+    project = t.item(args.get("project"), {"project"})
+    if op == "reminders":
+        page = t.page([row for row in rows if row.get("project") == project["id"]], args)
+        for index, r in enumerate(page["items"]):
+            row = dict(r)
+            row["pane_name"], row["event"] = first(row.get("pane_name"), ""), row.get("event")
+            row["status"] = first(row.get("status"), "scheduled")
+            row["recipients"], row["queued"] = 0, 0
+            for d in deliveries:
+                if d.get("event") == row["event"]:
+                    row["recipients"] += 1
+                    if d.get("status") == "queued":
+                        row["queued"] += 1
+            page["items"][index] = row
+        return page
+    if op != "remind":
+        fail("Unknown reminder operation")
+    due = deadline(args)
+    message = args.get("description")
+    if not isinstance(message, str) or len(message) > 4000 or trim(message) == "":
+        fail("description must contain 1 to 4000 characters")
+    message = trim(message)
+    last = max([row["id"] for row in rows] + [0])
+    from .values import next_id
+    reminder_id = next_id(last)
+    rows.append({"id": reminder_id, "project": project["id"], "due": due, "description": message,
+                 "block_id": t.block, "agent": t.agent, "pane_name": first(t.pane_name, ""),
+                 "status": "scheduled", "event": None})
+    t.log(project, "reminder scheduled", {"reminder": [None, reminder_id], "due": [None, due],
+                                          "description": [None, message]})
+    return {"id": reminder_id, "due": due, "status": "scheduled"}
+
+
+def publish(db, now):
+    from . import engine
+    from .values import events
+    rows, deliveries = records(db)
+    due = sorted((row for row in rows if first(row.get("status"), "scheduled") == "scheduled" and row["due"] <= now),
+                 key=lambda row: (row["due"], row["id"]))
+    for row in due[:32]:
+        project = db.items.get(row.get("project"))
+        deleted = project.get("deleted") if project else None
+        if not project or deleted is True or (not isinstance(deleted, bool) and deleted == 1):
+            row["status"] = "cancelled"
+            continue
+        t = engine.new(db, first(row.get("block_id"), ""), first(row.get("agent"), ""), first(row.get("pane_name"), ""))
+        description = first(row.get("description"), "")
+        event = t.log(project, "delivery reminder", {"reminder": [None, row["id"]],
+                                                     "description": [None, description], "due": [None, row["due"]]})
+        row["status"], row["event"] = "sent", event
+        blocks = sorted({e["block_id"] for e in events(db) if e.get("project") == project["id"]
+                         and isinstance(e.get("block_id"), str) and e["block_id"] != ""})
+        for block in blocks:
+            deliveries.append({"event": event, "block_id": block, "status": "pending"})
+            coordination.ensure_watcher(db, block)
+
+
+def claim(db):
+    rows, deliveries = records(db)
+    found = None
+    for d in deliveries:
+        if first(d.get("status"), "pending") == "pending" and (
+                found is None or d["event"] < found["event"]
+                or (d["event"] == found["event"] and d["block_id"] < found["block_id"])):
+            found = d
+    if found is None:
+        return None
+    row = lookup(rows, "event", found["event"])
+    if row is None:
+        fail("Missing reminder for delivery")
+    project = db.items.get(row.get("project"))
+    message = "[Tasks reminder #%d · %s %s] Project #%d %s\n%s" % (
+        row["id"], first(row.get("agent"), ""), first(row.get("block_id"), ""), row["project"],
+        project.get("title") if project else "", first(row.get("description"), ""))
+    # Commit the inbox receipt before contacting the pane. A lost queue response
+    # cannot distinguish a closed connection from an already accepted message.
+    found["status"] = "inbox"
+    return {"event": found["event"], "block_id": found["block_id"], "message": message}
+
+
+def next_wake(path):
+    """Seconds until the board's next reminder work (0: deliveries pending),
+    or None. Reads only the atomically replaced state file."""
+    state_path = path + "/.board.json"
+    if system.is_link(path) or system.is_link(state_path):
+        fail("Unsafe Tasks board path")
+    found = system.lstat(state_path)
+    if found and not os.path.isfile(state_path):
+        fail("Expected a Tasks state file")
+    raw = system.read(state_path) if found else b"{}"
+    state = jsonx.decode(raw if raw is not None else b"{}")
+    for d in state.get("reminder_deliveries") or []:
+        if first(d.get("status"), "pending") == "pending":
+            return 0
+    due = None
+    for row in state.get("reminders") or []:
+        if first(row.get("status"), "scheduled") == "scheduled" and (due is None or row["due"] < due):
+            due = row["due"]
+    if due is not None:
+        return min(300, max(0, due - int(time.time())))
+    return None
+
+
+def board_path(path):
+    if not isinstance(path, str) or not path.startswith("/"):
+        fail("Expected an absolute Tasks board path")
+    return path.rstrip("/") or "/"
+
+
+def tick(boardpath, send=None):
+    from .files import transaction
+    path = board_path(boardpath)
+
+    def first_pass(db):
+        publish(db, int(time.time()))
+        return claim(db)
+    delivery = transaction(path, True, first_pass)
+    for attempt in range(1, 5):
+        if not delivery:
+            break
+        if send is None:
+            from .transport import notify as send
+        try:
+            queued = send(delivery["block_id"], delivery["message"])
+            ok = True
+        except Exception:
+            ok, queued = False, None
+
+        def settle(db, delivery=delivery, ok=ok, queued=queued, attempt=attempt):
+            if ok and queued is True:
+                for d in db.state["reminder_deliveries"]:
+                    if d.get("event") == delivery["event"] and d.get("block_id") == delivery["block_id"]:
+                        d["status"] = "queued"
+                        break
+            if attempt < 4:
+                return claim(db)
+            return None
+        delivery = transaction(path, True, settle)
+    return next_wake(path)
+
+
+def entry():
+    """The argv prefix that runs this backend again: python3 <folder or .pyz>."""
+    import rexbackend
+    return [sys.executable or "python3", os.path.dirname(os.path.dirname(os.path.abspath(rexbackend.__file__)))]
+
+
+def ensure_clock(boardpath, schedule_changed):
+    """Starts the board's reminder clock unless one already runs; a changed
+    schedule touches .clock, which wakes a running clock."""
+    path = board_path(boardpath)
+    pending = next_wake(path) is not None
+    if not pending and not schedule_changed:
+        return
+    signal = path + "/.clock"
+    if system.is_link(path) or system.is_link(signal):
+        fail("Unsafe Tasks clock path")
+    found = system.lstat(signal)
+    if found and not os.path.isfile(signal):
+        fail("Expected a Tasks clock file")
+    if not pending and not found:
+        return
+    if schedule_changed:
+        # Rewritten in place: .clock is also the lock inode, which must stay.
+        previous = os.umask(0o077)
+        try:
+            with open(signal, "w") as handle:
+                handle.write("%d %d\n" % (os.getpid(), int(time.time())))
+        finally:
+            os.umask(previous)
+    if not pending:
+        return
+    system.detach(entry() + ["tasks", "--supervise", path])
+
+
+def clock(path, sleep=time.sleep):
+    """Ticks while reminder work remains: when a deadline passes or .clock changes."""
+    signal, next_due = None, 0
+    while True:
+        stamp = system.read(path + "/.clock")
+        if stamp == signal and time.time() < next_due:
+            sleep(1)
+            continue
+        signal = stamp
+        delay = tick(path)
+        if delay is None:
+            return
+        next_due = time.time() + delay
+
+
+def supervise(path):
+    """The clock under the lock, then a resume once it is released, since a
+    writer may have tried to start a clock while this one was retiring."""
+    signal = path + "/.clock"
+    previous = os.umask(0o077)
+    try:
+        fd = os.open(signal, os.O_RDWR | os.O_CREAT, 0o600)
+    finally:
+        os.umask(previous)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0
+        clock(path)
+    finally:
+        os.close(fd)
+    ensure_clock(path, False)
+    return 0

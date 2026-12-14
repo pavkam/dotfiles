@@ -18,6 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def sources():
     yield "__main__.py"
+    # A shipped backend ships itself onward (a Tasks request to the master).
+    yield "boot.py"
     for root, dirs, files in os.walk(os.path.join(HERE, "rexbackend")):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for name in sorted(files):

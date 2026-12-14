@@ -1,10 +1,10 @@
-"""Drive the same Lua CLI used by Rex in integration tests."""
+"""Drive the same backend CLI used by Rex in integration tests."""
 import json
 from pathlib import Path
 import subprocess
 
-PLUGIN = Path(__file__).resolve().parents[1] / "plugins/tasks"
-STORE = ["lua", str(PLUGIN / "store.lua")]
+BACKEND = Path(__file__).resolve().parents[1] / "backend"
+STORE = ["python3", "-B", str(BACKEND), "tasks"]
 STATUSES = set("backlog,todo,blocked,in progress,in review,integrating,done,cancelled,superseded".split(","))
 
 
