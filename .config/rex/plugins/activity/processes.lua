@@ -3,10 +3,6 @@ local terminal = "com.superlogical.terminal"
 local source_block = rex.args.source_block or rex.args.work_block
 local icons = rex.args.icons ~= false
 local function glyph(icon) return icons and icon .. " " or "" end
-local ps = {
-  "/bin/ps", "-axww", "-o", "pid=", "-o", "ppid=", "-o", "pcpu=", "-o", "rss=", "-o", "uid=",
-  "-o", "stat=", "-o", "etime=", "-o", "lstart=", "-o", "comm=",
-}
 -- "pane" follows the source terminal's foreground process. "all" lists every
 -- process the viewer's user owns as a forest, busiest branches first.
 local scope = rex.args.scope == "all" and "all" or "pane"
@@ -238,36 +234,6 @@ local function apply_args(text, entries, paths, executables, read)
   end
 end
 
-local function details(app, entries)
-  local ids = {}
-  for pid in pairs(entries) do ids[#ids + 1] = tostring(pid) end
-  local pids = table.concat(ids, ",")
-  local function open_files()
-    return app:exec({ "lsof", "-nP", "-a", "-p", pids, "-d", "cwd,txt", "-F0pfn" }, { timeout = 2 })
-  end
-  local function procfs()
-    -- Minimal Linux hosts may have procfs but no lsof.
-    local result = app:exec({ "sh", "-c", [[
-      [ -d /proc/self ] || exit 1
-      IFS=,
-      for pid in $1; do
-        printf 'p%s\0fcwd\0n' "$pid"
-        readlink -z "/proc/$pid/cwd" 2>/dev/null || printf '\0'
-        printf 'ftxt\0n'
-        readlink -z "/proc/$pid/exe" 2>/dev/null || printf '\0'
-      done
-    ]], "process-files", pids }, { timeout = 2 })
-    return result and result.ok and result or nil
-  end
-  -- lsof scans every open file of each process (most of a second even for
-  -- one), so read procfs wherever it exists.
-  local files = procfs() or open_files()
-  local paths, executables = parse_files(files and files.stdout or "")
-  local args = app:exec({ "/bin/ps", "-ww", "-p", pids, "-o", "pid=", "-o", "lstart=", "-o", "args=" },
-    { env = { LC_ALL = "C" }, timeout = 2 })
-  apply_args(args and args.stdout or "", entries, paths, executables)
-end
-
 local function memory(kib)
   if kib >= 1024 * 1024 then return ("%.1fG"):format(kib / (1024 * 1024)) end
   if kib >= 1024 then return ("%.1fM"):format(kib / 1024) end
@@ -496,192 +462,12 @@ end
 
 -- One background pass reads the process table, every command line, the
 -- folders and executables of the processes that need them, and the selected
--- process's metrics, so input never waits on ps, procfs or lsof.
--- Arguments: scope, tree root PID, user ID, PIDs already read, PIDs to
--- reread, metrics PID.
-local pass_script = [=[
-export LC_ALL=C
-# Over SSH ("session"), root the tree at the pane's own session: an
-# interactive shell under sshd whose SSH_CONNECTION carries the local
-# client's port ($2), else the newest such shell. Our own connection and
-# shells without a terminal never qualify. $7 breaks ties by directory, and
-# $8, the session chosen last time, wins while it qualifies. In a container
-# ($10 = any) the shell's parent may be anything.
-if [ "$1" = session ]; then
-  matches=
-  if [ -n "$2" ] && [ -d /proc/self ]; then
-    matches=$(grep -lsz "^SSH_CONNECTION=[^ ]* $2 " /proc/[0-9]*/environ 2>/dev/null | sed 's#^/proc/##; s#/environ$##' | tr '\n' ,)
-  fi
-  lines=$(ps -eo pid=,ppid=,uid=,tty=,etimes=,comm= 2>/dev/null | awk -v self="$$" -v me="$(id -u)" -v matches=",$matches," -v any="${10}" '
-    { parent[$1] = $2; uid[$1] = $3; tty[$1] = $4; age[$1] = $5; name[$1] = $6; order[NR] = $1 }
-    END {
-      for (p = self; (p in parent) && p > 1; p = parent[p]) mine[p] = 1
-      for (i = 1; i <= NR; i++) {
-        p = order[i]
-        if ((p in mine) || uid[p] != me || tty[p] == "?") continue
-        if (name[p] !~ /^-?(sh|bash|zsh|dash|ksh|fish)$/) continue
-        if (any == "" && name[parent[p]] !~ /^sshd/) continue
-        print (index(matches, "," p ",") > 0 ? 1 : 0), -age[p], p
-      }
-    }')
-  # A shared ControlMaster carries several panes: trust the port only when it
-  # matches a single session ($9 = shared).
-  if [ "$9" = shared ] && [ "$(printf '%s\n' "$lines" | grep -c '^1 ')" -gt 1 ]; then
-    lines=$(printf '%s\n' "$lines" | sed 's/^1 /0 /')
-  fi
-  candidates=$(printf '%s\n' "$lines" | sort -k1,1nr -k2,2nr | awk 'NF { print $3 }')
-  # Keep the session chosen before ($8) while it still qualifies.
-  root=
-  for p in $candidates; do
-    if [ "$p" = "$8" ]; then root=$p; break; fi
-  done
-  if [ -z "$root" ]; then
-    for p in $candidates; do
-      [ -z "$root" ] && root=$p
-      if [ -n "$7" ] && [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$7" ]; then root=$p; break; fi
-    done
-  fi
-  set -- pane "$root" "$3" "$4" "$5" "${6:-$root}"
-elif [ "$1" = all ] && [ -z "$3" ]; then
-  set -- all "$2" "$(id -u)" "$4" "$5" "$6"
-fi
-fields="-o pid= -o ppid= -o pcpu= -o rss= -o uid= -o stat= -o etime= -o lstart= -o comm="
-if [ "$1" = pane ] && [ -n "$2" ] && [ -r /proc/self/stat ]; then
-  # Linux: one awk reads every /proc/PID/stat (no ps), walks the pane's tree
-  # and the chain above it (for Ancestry), and prints rows in ps's column
-  # order with the start time as "@epoch". Extra lines: "=" the PIDs shown,
-  # "+" the PIDs whose command line and folder still need reading (not in
-  # $4, plus $5), "~" the metrics of $6. Clock ticks are 100 a second.
-  table=$(awk -v root="$2" -v skip=",$4," -v extra="$5" -v metrics="${6:-$2}" '
-    function span(s,   d, h, m) {
-      d = int(s / 86400); s -= d * 86400; h = int(s / 3600); s -= h * 3600; m = int(s / 60); s -= m * 60
-      return (d > 0 ? d "-" : "") (d > 0 || h > 0 ? sprintf("%02d:", h) : "") sprintf("%02d:%02d", m, s)
-    }
-    {
-      line = $0; first = index(line, "("); last = 0
-      while ((k = index(substr(line, last + 1), ")")) > 0) last += k
-      p = $1; split(substr(line, last + 2), f, " ")
-      name[p] = substr(line, first + 1, last - first - 1)
-      parent[p] = f[2]; state[p] = f[1]; group[p] = f[3]; leader[p] = f[4]; tty[p] = f[5]; fore[p] = f[6]
-      ticks[p] = f[12] + f[13]; nice[p] = f[17]; threads[p] = f[18]; start[p] = f[20]; vsz[p] = f[21]; pages[p] = f[22]
-      order[++n] = p
-    }
-    END {
-      getline up < "/proc/uptime"; split(up, u, " ")
-      while ((getline l < "/proc/stat") > 0) if (l ~ /^btime /) { split(l, b, " "); btime = b[2] }
-      want[root] = 1
-      for (changed = 1; changed; ) {
-        changed = 0
-        for (i = 1; i <= n; i++) { p = order[i]; if (!(p in want) && (parent[p] in want)) { want[p] = 1; changed = 1 } }
-      }
-      for (p = parent[root]; p != "" && p > 0 && c < 8; p = parent[p]) { want[p] = 1; c++ }
-      shown = ""; fresh = ""
-      for (p in want) {
-        if (!(p in name)) continue
-        age = u[1] - start[p] / 100; if (age < 0) age = 0
-        st = state[p] (p == leader[p] ? "s" : "") (threads[p] > 1 ? "l" : "") (tty[p] != 0 && group[p] == fore[p] ? "+" : "")
-        uid = 0; kib = pages[p] * 4
-        file = "/proc/" p "/status"
-        while ((getline s < file) > 0) {
-          if (s ~ /^Uid:/) { split(s, x, /[ \t]+/); uid = x[2] }
-          if (s ~ /^VmRSS:/) { split(s, x, /[ \t]+/); kib = x[2] }
-        }
-        close(file)
-        owner[p] = uid
-        printf "%s %s %.1f %d %s %s %s @%d %s\n", p, parent[p], (age > 0 ? ticks[p] / age : 0), kib, uid, st, span(int(age)), btime + int(start[p] / 100), name[p]
-        shown = shown (shown == "" ? "" : ",") p
-        if (index(skip, "," p ",") == 0) fresh = fresh (fresh == "" ? "" : ",") p
-      }
-      if (extra != "") fresh = fresh (fresh == "" ? "" : ",") extra
-      print "=" shown
-      print "+" fresh
-      m = metrics
-      if (m in name) {
-        user = owner[m]
-        while ((getline pw < "/etc/passwd") > 0) { split(pw, e, ":"); if (e[3] == owner[m]) { user = e[1]; break } }
-        close("/etc/passwd")
-        major = int(tty[m] / 256) % 4096; minor = tty[m] % 256 + int(tty[m] / 1048576) * 256
-        term = major >= 136 && major <= 143 ? "pts/" ((major - 136) * 256 + minor) : major == 4 ? "tty" minor : "?"
-        printf "~@%d %s %s %s %d %s %s\n", btime + int(start[m] / 100), user, group[m], nice[m], int(vsz[m] / 1024), span(int(ticks[m] / 100)), term
-      }
-    }' /proc/[0-9]*/stat 2>/dev/null)
-  wanted=; fresh=
-  while IFS= read -r line; do
-    case $line in "="*) wanted=${line#=} ;; "+"*) fresh=${line#+} ;; esac
-  done <<EOF
-$table
-EOF
-  printf '%s\n@@args\n' "$table"
-  [ -n "$fresh" ] && /bin/ps -ww -o pid= -o lstart= -o args= -p "$fresh" 2>/dev/null
-  wanted=$fresh
-  proc=1
-elif [ "$1" = pane ] && [ -n "$2" ]; then
-  # The pane's tree is small: list only PIDs and parents for every process,
-  # then read the full fields and command lines for the tree and the chain
-  # above it (for Ancestry).
-  wanted=$(/bin/ps -axo pid= -o ppid= 2>/dev/null | awk -v root="$2" '
-    { parent[$1] = $2; order[NR] = $1 }
-    END {
-      want[root] = 1
-      for (changed = 1; changed; ) {
-        changed = 0
-        for (i = 1; i <= NR; i++) { p = order[i]; if (!(p in want) && (parent[p] in want)) { want[p] = 1; changed = 1 } }
-      }
-      for (p = parent[root]; p != "" && p > 0 && n < 8; p = parent[p]) { want[p] = 1; n++ }
-      sep = ""
-      for (p in want) { printf "%s%s", sep, p; sep = "," }
-    }')
-  table=$(/bin/ps -ww $fields -p "$wanted" 2>/dev/null)
-  printf '%s\n@@args\n' "$table"
-  /bin/ps -ww -o pid= -o lstart= -o args= -p "$wanted" 2>/dev/null
-else
-  table=$(/bin/ps -axww $fields) || exit 1
-  printf '%s\n@@args\n' "$table"
-  /bin/ps -axww -o pid= -o lstart= -o args=
-fi
-printf '\n@@files\n'
-if [ -n "$wanted" ]; then
-  pids=$wanted${5:+,$5}
-else
-pids=$(printf '%s\n' "$table" | awk -v mode="$1" -v root="$2" -v uid="$3" -v skip=",$4," -v extra="$5" '
-  { parent[$1] = $2; owner[$1] = $5; order[NR] = $1 }
-  END {
-    if (mode == "pane") {
-      want[root] = 1
-      for (changed = 1; changed; ) {
-        changed = 0
-        for (i = 1; i <= NR; i++) { p = order[i]; if (!(p in want) && (parent[p] in want)) { want[p] = 1; changed = 1 } }
-      }
-    } else {
-      for (i = 1; i <= NR; i++) { p = order[i]; if (owner[p] == uid && index(skip, "," p ",") == 0) want[p] = 1 }
-    }
-    n = split(extra, more, ",")
-    for (i = 1; i <= n; i++) if (more[i] != "") want[more[i]] = 1
-    sep = ""
-    for (p in want) if (p != "") { printf "%s%s", sep, p; sep = "," }
-  }')
-fi
-if [ -n "$pids" ]; then
-  if [ -d /proc/self ]; then
-    # One find reads every folder and executable link: "q/proc/PID/cwd" NUL
-    # target NUL. Links of other users' processes are skipped.
-    links=
-    IFS=,
-    for pid in $pids; do links="$links /proc/$pid/cwd /proc/$pid/exe"; done
-    unset IFS
-    find $links -maxdepth 0 -printf 'q%p\0%l\0' 2>/dev/null
-  else
-    lsof -nP -a -p "$pids" -d cwd,txt -F0pfn 2>/dev/null
-  fi
-fi
-printf '\n@@metrics\n'
-if [ -z "$proc" ] && [ -n "$6" ]; then
-  /bin/ps -p "$6" -ww -o lstart= -o user= -o pgid= -o nice= -o vsz= -o time= -o tty=
-fi
-printf '\n@@root\n%s\n' "$2"
-[ -n "$3" ] && printf '@@uid\n%s\n' "$3"
-exit 0
-]=]
+-- process's metrics, so input never waits on ps, procfs or lsof. It is the
+-- backend's "activity pass" (backend/rexbackend/activity.py), with arguments:
+-- scope, tree root PID, user ID, PIDs already read, PIDs to reread, metrics
+-- PID and, over SSH, the pane's folder, the session chosen last time,
+-- "shared" when a ControlMaster carries several panes and "any" in a container.
+local backend = require("dot.backend")
 
 local function pass_sections(text)
   local out, at, name = {}, 1, "table"
@@ -694,7 +480,7 @@ local function pass_sections(text)
   end
 end
 
-local read_metrics, parse_metrics
+local parse_metrics
 local last_shape, redraw_due
 
 -- The machine the work pane is on, when that is not this host.
@@ -722,21 +508,23 @@ end
 -- process, over SSH at the pane's remote session. Returns argv, the local
 -- foreground process (false when remote), or nil and a reason.
 local function pass_command(where, metrics, known, again)
-  local base = { "/bin/sh", "-c", pass_script, "activity-pass" }
-  local function add(...) for _, word in ipairs({ ... }) do base[#base + 1] = tostring(word or "") end end
+  local args = { "pass" }
+  local function add(...) for _, word in ipairs({ ... }) do args[#args + 1] = tostring(word or "") end end
   if where then
     local port, shared = "", false
     if scope ~= "all" then port, shared = client_port(where) end
     add(scope == "all" and "all" or "session", port, "", known, again, metrics, where.cwd,
       remote_root and remote_root.id == where.id and remote_root.pid or "", shared and "shared" or "",
       where.kind == "container" and "any" or "")
-    return ui.host.command(where, base), false
+    local argv, problem = backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity", args)
+    if not argv then return nil, problem end
+    return argv, false
   end
   local foreground, problem = source_foreground()
   if foreground == nil then return nil, problem end
   local root = foreground and foreground.pid or ""
   add(scope, root, scope == "all" and read_uid() or "", known, again, metrics or root)
-  return base, foreground
+  return backend.command({}, "activity", args), foreground
 end
 
 local function pass_failure(where, result, err)
@@ -1079,14 +867,6 @@ function parse_metrics(text, entry)
   entry.owner, entry.group, entry.nice = user, group, nice
   entry.virtual, entry.cpu_time = memory(tonumber(vsz)), cpu_time
   entry.tty = tty:match("^%?+$") and "None" or tty
-end
-
-function read_metrics(view, entry)
-  local result = view:exec({
-    "/bin/ps", "-p", tostring(entry.pid), "-ww", "-o", "lstart=", "-o", "user=", "-o", "pgid=",
-    "-o", "nice=", "-o", "vsz=", "-o", "time=", "-o", "tty=",
-  }, { env = { LC_ALL = "C" }, timeout = 2 })
-  if result and result.ok then parse_metrics(result.stdout, entry) end
 end
 
 -- The chain from the top of the pane (multiplexer, shell, ...) down to the

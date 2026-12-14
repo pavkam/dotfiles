@@ -1,9 +1,8 @@
 -- Activity for agents: a process snapshot, listening ports and signals on
 -- the machine a Rex pane is on, as plain tables for rex do --json.
--- run(argv, opts) executes on that machine (local or via ssh).
+-- The process table and listeners come from the backend's activity module
+-- ("ps", "listeners"); a signal is one kill argv. Both run on that machine.
 local M = {}
-
-local ps_script = [[ps -axww -o pid= -o ppid= -o stat= -o pcpu= -o rss= -o etime= -o args= 2>/dev/null]]
 
 local function parse_ps(text)
   local rows = {}
@@ -18,12 +17,7 @@ local function parse_ps(text)
 end
 M.parse_ps = parse_ps
 
--- Listening sockets from ss (Linux) or lsof (macOS and fallbacks).
-local ports_script = [[
-if command -v ss >/dev/null 2>&1; then echo @@ss; ss -H -lntup 2>/dev/null
-elif command -v lsof >/dev/null 2>&1; then echo @@lsof; lsof -nP -w -iTCP -sTCP:LISTEN -iUDP 2>/dev/null; fi
-]]
-
+-- Listening sockets: "@@ss" then ss rows (Linux), or "@@lsof" then lsof rows.
 local function split_address(text)
   local host, port = text:match("^%[?(.-)%]?:(%d+)$")
   return host, tonumber(port)
@@ -52,14 +46,15 @@ function M.parse_ports(text)
   return rows
 end
 
--- place: { label, remote = bool, root = pid or nil }, run(argv, timeout).
+-- place: { label, remote = bool, root = pid or nil }. run.backend(args,
+-- timeout) runs the activity backend there; run.exec(argv, timeout) a program.
 function M.new(place, run)
   local api = {}
 
   -- scope "pane" (default): the pane's process tree when it is local; on a
   -- remote pane, or scope "all": your busiest processes on that machine.
   function api.processes(args)
-    local result, err = run({ "sh", "-c", ps_script }, 8)
+    local result, err = run.backend({ "ps" }, 8)
     if not result or not result.ok then return nil, err or "Cannot read the process table" end
     local rows = parse_ps(result.stdout)
     local limit = tonumber(args.limit) or 40
@@ -92,7 +87,7 @@ function M.new(place, run)
   end
 
   function api.ports(args)
-    local result, err = run({ "sh", "-c", ports_script }, 8)
+    local result, err = run.backend({ "listeners" }, 8)
     if not result or not result.ok then return nil, err or "Cannot read listening ports" end
     local rows = M.parse_ports(result.stdout)
     if args.port then
@@ -113,7 +108,7 @@ function M.new(place, run)
     if args.confirm ~= true then
       return nil, ("Pass confirm=true to send SIG%s to %d on %s"):format(name, pid, place.label)
     end
-    local result, err = run({ "kill", "-" .. name, tostring(pid) }, 5)
+    local result, err = run.exec({ "kill", "-" .. name, tostring(pid) }, 5)
     local ok = result and result.ok
     return { host = place.label, pid = pid, signal = name, ok = ok and true or false,
       error = not ok and ((result and result.stderr ~= "" and result.stderr:gsub("%s+$", "")) or err or "kill failed") or nil }

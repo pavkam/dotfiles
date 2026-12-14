@@ -1128,12 +1128,13 @@ process_host = {
       local words = cmd[#cmd]
       remote_calls[#remote_calls + 1] = words
       if remote_down then return { ok = false, code = 255, stdout = "", stderr = "alex@rigbox: Permission denied (publickey).\n" } end
-      if not words:find("'activity-pass'", 1, true) then return { ok = true, stdout = "" } end
-      local pass = process_host.exec({ "/bin/sh", "-c", "", "activity-pass", "pane", "100", "", "", "", "100" })
+      -- The backend's boot check answers ok; the pass is the local one rooted at 100.
+      if not words:find("'activity' 'pass'", 1, true) then return { ok = true, stdout = "" } end
+      local pass = process_host.exec({ "python3", "backend", "activity", "pass", "pane", "100", "", "", "", "100" })
       return { ok = true, stdout = pass.stdout .. "\n@@root\n100\n@@uid\n501\n" }
     end
-    if cmd[1] == "/bin/sh" and cmd[4] == "activity-pass" then
-      -- The viewer's single refresh pass, assembled from the commands it replaces.
+    if cmd[1] == "python3" and cmd[3] == "activity" and cmd[4] == "pass" then
+      -- The backend's single refresh pass, assembled from the commands it replaces.
       local function run(argv)
         local result = process_host.exec(argv)
         return result and result.ok and result.stdout or ""
@@ -1474,6 +1475,11 @@ do
   end
   local exec = setmetatable({}, { __call = function(_, argv)
     if argv[1] == "uname" then return { ok = true, stdout = "Linux" } end
+    -- Mapping rereads this machine's listeners through the backend, without forwards.
+    if argv[1] == "python3" and argv[3] == "activity" and argv[4] == "ports" then
+      assert(argv[7] == "remote")
+      return { ok = true, stdout = "@@ss\n" .. _({ "ss" }).stdout }
+    end
     if argv[1] == "ss" then
       local tcp = listening and "tcp LISTEN 0 1 0.0.0.0:8000 *:*\n" or ""
       return { ok = true, stdout = tcp .. "udp UNCONN 0 1 127.0.0.1:8001 *:*\n" }
@@ -1493,8 +1499,8 @@ do
     return { ok = true, stdout = "fixture" }
   end })
   function exec.start(argv, opts)
-    if argv[1] == "/bin/sh" and argv[4] == "activity-ports" then
-      -- The scan pass, answered from the same fixtures and already finished.
+    if argv[1] == "python3" and argv[3] == "activity" and argv[4] == "ports" then
+      -- The backend's scan pass, answered from the same fixtures and already finished.
       local listing = exec({ "ss" })
       local forwards = exec({ "rex", "forward", "ls", "-s", argv[6], "--json" })
       local result = { ok = true, stdout = "@@ss\n" .. listing.stdout .. "\n@@forwards\n" .. forwards.stdout .. "\n" }
@@ -3146,13 +3152,14 @@ do
           if argv[1] == "/usr/bin/nettop" then
             nettops = nettops + 1
             text = nettop_output(nettops)
-          elseif argv[4] == "activity-pass" then
+          elseif argv[3] == "activity" and argv[4] == "pass" then
             text = ""
-          elseif argv[4] == "activity-ports" then
+          elseif argv[3] == "activity" and argv[4] == "ports" then
             -- Ports' background scan: lsof found no listeners, Rex has no forwards.
             text = "@@lsof\n\n@@forwards\n{\"forwards\":[]}\n"
           else
-            check(argv[1] == "/bin/sh" and argv[5] == "1" and argv[6] == "1", "Activity sampling command")
+            check(argv[1] == "python3" and argv[3] == "activity" and argv[4] == "sample" and argv[5] == "1"
+              and argv[6] == "1", "Activity sampling command")
             rounds = rounds + 1
             text = output(rounds)
           end
@@ -3165,6 +3172,9 @@ do
       }, { __call = function(_, argv)
         if argv[1] == "uname" then return { ok = true, stdout = system or "Darwin" } end
         if argv[1] == "lsof" or argv[1] == "ss" then return { ok = true, stdout = "" } end
+        if argv[1] == "python3" and argv[4] == "ports" then return { ok = true, stdout = "@@lsof\n" } end
+        -- The backend's boot check on an SSH host: the blob is there.
+        if argv[1] == "ssh" then return { ok = true, code = 0, stdout = "", stderr = "" } end
         if argv[1] == "rex" then return { ok = true, stdout = "{}" } end
         error("Unexpected synchronous Activity read: " .. argv[1])
       end }),
@@ -3408,10 +3418,10 @@ do
     if argv[1] ~= "ssh" then return local_start(argv, options) end
     local words = argv[#argv]
     local text = ""
-    if words:find("'rex-activity'", 1, true) and not refused then
+    if words:find("'activity' 'sample'", 1, true) and not refused then
       far_rounds = far_rounds + 1
       text = linux_round(far_rounds)
-    elseif words:find("'activity-ports'", 1, true) then
+    elseif words:find("'activity' 'ports'", 1, true) then
       text = "@@ss\n\n@@forwards\n{\"forwards\":[]}\n"
     end
     local result = refused and { ok = false, code = 255, stdout = "", stderr = "ssh: connect to host rigbox port 22: Connection refused\n" }

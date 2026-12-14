@@ -85,94 +85,12 @@ local fills = { coral = "red", maroon = "magenta", salmon = "yellow", cream = "g
 
 -- Sampling -----------------------------------------------------------------
 
--- One round. top needs two samples for rates, so it runs in the background
--- while the cheap counters are read, then its second sample is appended.
--- nettop can take many seconds on a busy Mac, so it runs as a separate job
--- on its own cadence and never holds back the main round.
-local script = [[
-export LC_ALL=C
-if [ "$(uname -s)" = Linux ] && [ -r /proc/stat ]; then
-  echo @@linux
-  echo "cpus $(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
-  echo "tick $(getconf CLK_TCK 2>/dev/null || echo 100)"
-  echo "page $(getconf PAGESIZE 2>/dev/null || echo 4096)"
-  echo "host $(uname -n) $(uname -r)"
-  sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo | head -n 1 | sed 's/^/model /'
-  # A first reading 100 ms earlier lets the very first round report rates.
-  echo @@lstat0
-  grep -E '^cpu' /proc/stat
-  echo @@netdev0
-  cat /proc/net/dev
-  echo @@diskstats0
-  awk '$3 ~ /^([shv]d[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ { print $3, $6, $10 }' /proc/diskstats
-  echo @@pstat0
-  awk '{
-    s = $0; last = 0
-    while ((k = index(substr(s, last + 1), ")")) > 0) last += k
-    n = split(substr(s, last + 2), f, " ")
-    if (f[2] != 2 && $1 != 2) print $1, f[20], f[12] + f[13]
-  }' /proc/[0-9]*/stat 2>/dev/null
-  sleep 0.1 2>/dev/null
-  echo @@lstat
-  grep -E '^(cpu|procs_running|btime)' /proc/stat
-  echo @@meminfo
-  cat /proc/meminfo
-  echo @@vmstat
-  grep -E '^(pgmajfault|pgfault) ' /proc/vmstat
-  echo @@loadavg
-  cat /proc/loadavg
-  echo @@netdev
-  cat /proc/net/dev
-  echo @@diskstats
-  awk '$3 ~ /^([shv]d[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ { print $3, $6, $10 }' /proc/diskstats
-  echo @@df
-  df -Pk / 2>/dev/null
-  # "pid ppid ticks threads start rss name": the name may hold spaces and
-  # parentheses, so split after its last ")". Output stays small, so the job
-  # never blocks on a full pipe.
-  echo @@pstat
-  awk '{
-    s = $0; first = index(s, "("); last = 0
-    while ((k = index(substr(s, last + 1), ")")) > 0) last += k
-    n = split(substr(s, last + 2), f, " ")
-    if (f[2] != 2 && $1 != 2) print $1, f[2], f[12] + f[13], f[18], f[20], f[22], substr(s, first + 1, last - first - 1)
-  }' /proc/[0-9]*/stat 2>/dev/null
-  if [ "$2" = 1 ]; then
-    echo @@lconn
-    ss -tanpH 2>/dev/null | head -n 400 | tr -s ' '
-  fi
-  # Wide panes ($3 = 1) also show each process's user and command line, cut
-  # short so the round's output stays small.
-  if [ "$3" = 1 ]; then
-    echo @@pargs
-    ps -eo pid=,user=,args= 2>/dev/null | cut -c1-200
-  fi
-  exit 0
-fi
-if [ "$(uname -s)" != Darwin ]; then echo @@unsupported; uname -s; exit 0; fi
-tmp=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/rex-activity.XXXXXX") || exit 1
-trap 'rm -f "$tmp"' EXIT
-/usr/bin/top -l 2 -s "$1" -stats pid,ppid,cpu,mem,cycles,instrs,command > "$tmp" 2>/dev/null &
-top_pid=$!
-echo @@sysctl
-/usr/sbin/sysctl -n hw.memsize hw.logicalcpu kern.boottime machdep.cpu.brand_string 2>/dev/null
-/usr/sbin/sysctl vm.swapusage vm.loadavg 2>/dev/null
-echo @@vm
-/usr/bin/vm_stat
-echo @@net
-/usr/sbin/netstat -ibn
-echo @@disk
-/usr/sbin/ioreg -c IOBlockStorageDriver -r -w0 -k Statistics 2>/dev/null | /usr/bin/grep '"Statistics"'
-echo @@ps
-/bin/ps -axo pid=,comm=
-if [ "$2" = 1 ]; then
-  echo @@conn
-  /usr/sbin/netstat -anv -p tcp 2>/dev/null
-fi
-wait "$top_pid"
-echo @@top
-/bin/cat "$tmp"
-]]
+-- One round is one request to the backend's activity module ("sample"),
+-- which reads /proc on Linux and runs top, sysctl, vm_stat, netstat and ps
+-- on macOS, and prints the sections parsed below. nettop can take many
+-- seconds on a busy Mac, so it runs as a separate job on its own cadence and
+-- never holds back the main round.
+local backend = require("dot.backend")
 
 local nettop_argv = { "/usr/bin/nettop", "-P", "-L", "1", "-J", "bytes_in,bytes_out", "-x" }
 if metrics_pid then
@@ -782,12 +700,13 @@ local function poll()
   end
   if sampler.hidden then every = math.max(every, 30) end
   if not sampler.job and due(sampler.started, every) then
-    local argv = { "/bin/sh", "-c", script, "rex-activity", tostring(interval), network and "1" or "0",
-      sampler.wide and "1" or "0" }
-    if where then argv = ui.host.command(where, argv) end
+    local argv, err = backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity",
+      { "sample", tostring(interval), network and "1" or "0", sampler.wide and "1" or "0" })
     sampler.job_where = where_id
-    local started, err
-    if type(rex.exec) == "table" and rex.exec.start then
+    local started
+    if not argv then
+      started = nil
+    elseif type(rex.exec) == "table" and rex.exec.start then
       started, err = rex.exec.start(argv, { timeout = 30 })
     else
       -- Hosts without background jobs run the round in place.

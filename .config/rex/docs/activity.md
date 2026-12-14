@@ -7,28 +7,46 @@ A system monitor for the machine a pane is on. **Ctrl+Space A** opens tabs for O
 | Part | Runtime | Role |
 |---|---|---|
 | `init.lua` | Rex | Actions, choosing the pane's machine (`ui.host.where`), agent calls |
-| `viewer.lua` | Rex | Tabs and charts. Samples come from one `sh` script per interval (Linux: `/proc`; macOS: `ps`, `netstat`, `top`) and `nettop` on macOS |
-| `processes.lua` | Rex → sh | The pane's process tree or the busiest processes, open files, signals |
-| `ports.lua` | Rex → sh | Listening ports, and Rex port forwards (`rex forward ls/new/close`) |
-| `agent.lua` | Rex | Plain tables for the agent actions |
+| `viewer.lua` | Rex | Tabs and charts, parsing one `activity sample` round per interval; `nettop` on this Mac |
+| `processes.lua` | Rex | The pane's process tree or all your processes from one `activity pass` per refresh; signals |
+| `ports.lua` | Rex | Listening ports from `activity ports`, and Rex port forwards (`rex forward new/close`) |
+| `agent.lua` | Rex | Plain tables for the agent actions, from `activity ps` and `activity listeners` |
+| `backend/rexbackend/activity.py` | pane's machine | Every reading: `/proc` on Linux, stock tools as argument lists on macOS |
 
-## Placement today
+## Placement
+
+All work on the pane's machine is the `activity` module of the [Python backend](backend.md), run through `dot.backend`: one process per refresh, never a shell.
 
 ```mermaid
 flowchart LR
-  v["viewer.lua"] -->|"local: /bin/sh -c &lt;sample script&gt;"| here["this machine"]
-  v -->|"ssh: ui.host.command → ssh … sh -c &lt;sample script&gt;"| box["SSH host"]
-  v -->|"rex forward …"| rex["Rex server"]
+  v["viewer.lua · processes.lua · ports.lua · agent.lua"] --> r["dot.backend"]
+  r -->|"local: python3 &lt;backend&gt; activity …"| here["this machine"]
+  r -->|"Rex host: backend in the bundle"| rexhost["host B"]
+  r -->|"ssh: boot.py + SHA-named zipapp"| box["SSH host"]
+  v -->|"nettop (this Mac only)"| here
+  v -->|"kill (signals)"| here & box
 ```
 
-| Placement | Viewer runs | Samples come from |
+| Command | Answers | Linux | macOS and others |
+|---|---|---|---|
+| `sample <interval> <network> <wide>` | one dashboard round | `/proc` twice, 100 ms apart, so the first round has rates; `ss -tanpH` for connections | `top -l 2` in the background while `sysctl`, `vm_stat`, `netstat`, `ioreg` and `ps` run |
+| `pass <scope> <root> <uid> <known> <again> <metrics> [<cwd> <previous> <shared> <any>]` | one Processes refresh | the pane's tree, command lines, folders and metrics from `/proc` | `ps` for the tree and command lines, `lsof` for folders |
+| `ports <system> <session> [remote]` | listeners and this session's forwards | `ss -H -lntup`, else `lsof` | `lsof -F`, else `ss` |
+| `ps`, `listeners` | the agent snapshots | `ps`; `ss` or `lsof` | the same |
+
+- Replies are the sectioned text the viewers already parse (`@@name` lines between sections), so a whole tab arrives in one reply.
+- Over SSH the `session` scope finds the pane's own shell: an interactive shell under `sshd` whose `SSH_CONNECTION` carries the local ssh client's port, else the newest one, keeping the shell chosen before while it qualifies.
+- Signals stay a direct `kill` argv (through the remote login shell over SSH): one word list with nothing to parse, so routing it through the backend would only add a Python start to an interactive key press.
+- `nettop` describes only this Mac and can take seconds, so it remains its own job on its own cadence.
+
+| Placement | Viewer runs | Readings come from |
 |---|---|---|
-| Local | here | local `sh` scripts |
-| Rex host | there | that host's `sh` scripts |
-| Plain SSH | here | `sh` scripts over SSH, every interval |
+| Local | here | `python3 <backend> activity …` from the checkout |
+| Rex host | there | the backend folder carried in the Rex bundle |
+| Plain SSH | here | the SHA-named zipapp, shipped once per host, one request per interval |
 
-A remote host needs only `sh` and its usual tools (`ps`, `ss`/`netstat`, `/proc`).
+A remote host needs only `python3` and its usual tools (`ps`, `ss` or `lsof`; `/proc` on Linux).
 
-## Planned
+## Cadence
 
-The samplers become the `activity` package of the [Python backend](backend.md). One request per interval returns everything a tab needs, and the blob is sent once per host instead of a script on every refresh.
+The dashboard samples every interval (at least every 2 s over SSH), five times less often after 15 s without keys and every 30 s while hidden. Processes and Ports refresh every 2 s while in use. A new round starts only when the previous one has finished.

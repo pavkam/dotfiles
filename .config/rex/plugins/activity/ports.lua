@@ -63,11 +63,6 @@ local function parse_ss(output, listeners)
   end
 end
 
-local lsof = { command = { "lsof", "-nP", "-w", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-iUDP", "-F0pcnPt" },
-  parse = parse_lsof }
-local ss = { command = { "ss", "-H", "-lntup" }, parse = parse_ss }
-local readers = options.system == "Linux" and { ss, lsof } or { lsof, ss }
-
 -- Sockets of other users show no owner without root. Mark them as hidden
 -- instead of naming an unknown process on every row, and list the user's
 -- own listeners first.
@@ -94,19 +89,6 @@ local function listener_rows(listeners)
     return a.id < b.id
   end)
   return rows
-end
-
-local function scan_listeners(app)
-  for _, reader in ipairs(readers) do
-    local result = app:exec(reader.command, { timeout = 2 })
-    local empty = result and reader == lsof and result.code == 1 and result.stdout == "" and result.stderr == ""
-    if result and (result.ok or empty) then
-      local listeners = {}
-      reader.parse(result.stdout, listeners)
-      return listener_rows(listeners)
-    end
-  end
-  return nil, "Can't read host listeners. Check lsof or ss."
 end
 
 local function failure(result, err)
@@ -139,26 +121,10 @@ local function scan_mappings(app)
 end
 
 -- One background pass reads the listeners and Rex's forwards, so input never
--- waits on ss, lsof or the rex CLI. Arguments: system name, session.
-local scan_script = [=[
-export LC_ALL=C
-if [ "$1" = Linux ] && command -v ss >/dev/null 2>&1; then
-  echo @@ss; ss -H -lntup 2>/dev/null
-elif command -v lsof >/dev/null 2>&1; then
-  echo @@lsof; lsof -nP -w +c 0 -iTCP -sTCP:LISTEN -iUDP -F0pcnPt 2>/dev/null
-elif command -v ss >/dev/null 2>&1; then
-  echo @@ss; ss -H -lntup 2>/dev/null
-fi
-# A remote machine ($3 = remote) has no Rex forwards of this session.
-if [ "$3" = remote ]; then
-  printf '\n@@forwards\n{"forwards":[]}\n'
-elif out=$(rex forward ls -s "$2" --json 2>&1); then
-  printf '\n@@forwards\n%s\n' "$out"
-else
-  printf '\n@@forwarderror\n%s\n' "$out"
-fi
-exit 0
-]=]
+-- waits on ss, lsof or the rex CLI: the backend's "activity ports" with the
+-- system name, the session and "remote" to leave out this session's forwards.
+local backend = require("dot.backend")
+local function ports_args(where_flag) return { "ports", options.system or "", session, where_flag or "" } end
 
 local function scan_sections(text)
   local out, at, name = {}, 1, nil
@@ -170,6 +136,21 @@ local function scan_sections(text)
     if not e then return out end
     name, at = text:sub(s + 2, e - 1), e + 1
   end
+end
+
+-- Listeners from a scan's sections, or nil and the reason.
+local function listeners_of(parts)
+  if not (parts.ss or parts.lsof) then return nil, "Can't read host listeners. Check lsof or ss." end
+  local found = {}
+  if parts.ss then parse_ss(parts.ss, found) else parse_lsof(parts.lsof, found) end
+  return listener_rows(found)
+end
+
+-- This machine's listeners at once, for mapping and search.
+local function scan_listeners(app)
+  local result = app:exec(backend.command({}, "activity", ports_args("remote")), { timeout = 4, stdin = "" })
+  if not result or not result.ok then return nil, "Can't read host listeners. Check lsof or ss." end
+  return listeners_of(scan_sections(result.stdout or ""))
 end
 
 -- A mapping belongs to a TCP endpoint, never just to a matching port number.
@@ -392,10 +373,10 @@ local function remote(where)
 end
 
 local function scan_command(where)
-  local argv = { "/bin/sh", "-c", scan_script, "activity-ports", options.system or "", session }
-  if not where then return argv end
-  -- Prefer ss on the other machine; the script falls back to lsof.
-  return ui.host.command(where, { "/bin/sh", "-c", scan_script, "activity-ports", "Linux", "", "remote" })
+  if not where then return backend.command({}, "activity", ports_args()) end
+  -- Prefer ss on the other machine; the backend falls back to lsof.
+  return backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity",
+    { "ports", "Linux", "", "remote" })
 end
 
 local function refresh(app, reason)
@@ -403,7 +384,13 @@ local function refresh(app, reason)
   if reason == "auto" and app.pending_read then return end
   if reason == "manual" then notify(nil) end
   local where = remote(app.where)
-  app:read_async(scan_command(where), { timeout = where and 8 or 4, stdin = "" }, function(result, err)
+  local argv, problem = scan_command(where)
+  if not argv then
+    if where then listeners, mappings = {}, {} end
+    apply_scan(nil, (where and ((ui.host.label(where) or "Remote host") .. ": ") or "") .. clean(problem), nil, nil)
+    return
+  end
+  app:read_async(argv, { timeout = where and 8 or 4, stdin = "" }, function(result, err)
       if form then return false end
       if not result or not result.ok then
         local _, message = where and ui.host.classify(result, err)
@@ -416,14 +403,7 @@ local function refresh(app, reason)
         return true
       end
       local parts = scan_sections(result.stdout or "")
-      local live, listener_error
-      if parts.ss or parts.lsof then
-        local found = {}
-        if parts.ss then parse_ss(parts.ss, found) else parse_lsof(parts.lsof, found) end
-        live = listener_rows(found)
-      else
-        listener_error = "Can't read host listeners. Check lsof or ss."
-      end
+      local live, listener_error = listeners_of(parts)
       local forwards, mapping_error
       if parts.forwards then
         forwards, mapping_error = mapping_rows(parts.forwards)

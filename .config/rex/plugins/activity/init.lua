@@ -43,7 +43,13 @@ function M.setup(opts)
       root = fg and fg.pid
     end
     local place = { label = remote and (host.label(remote) or remote.label) or "local", remote = remote ~= nil, root = root }
-    local function run(argv, timeout)
+    local run = {}
+    function run.backend(args, timeout)
+      return require("dot.backend").run({ exec = rex.exec, host = host, where = remote }, "activity", args,
+        { timeout = timeout, stdin = "" })
+    end
+    -- A signal is a single kill; over SSH the remote login shell finds its own.
+    function run.exec(argv, timeout)
       if remote then return host.exec(remote, argv, { timeout = timeout }) end
       return rex.exec(argv, { timeout = timeout })
     end
