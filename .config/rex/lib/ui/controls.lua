@@ -31,7 +31,7 @@ function ui.status(opts)
     local n = math.min(w, ui.measure(right))
     local gap = n > 0 and w > n and 1 or 0
     local room = w - n - gap
-    local left = self.segments and ui.statusline(room, ui.resolve(self.segments, self), self.icons)
+    local left = self.segments and ui.statusline(room, ui.resolve(self.segments, self, room), self.icons)
       or ui.line(room, spans(self.left, self), self)
     return left .. ui.line(gap, {}, self) .. ui.line(n, right, self)
   end)

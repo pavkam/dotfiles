@@ -312,15 +312,21 @@ function M.new(ui, fs, ops, opts)
   -- Host, path, branch. The path gives up space first, then the branch goes
   -- whole; no segment is clipped mid-word.
   panel.header = ui.status{ icons = opts.icons, segments = function()
-    local host = panel.loc.host or "Local"
-    local branch = panel.branch and panel.branch()
+    -- The shared route badge says how Files works here: Local, SSH → host
+    -- (commands sent from this machine) or Rex → host (a bundled viewer).
     local w = panel.header_width or 80
+    local place = ui.host and (panel.loc.host and ui.host.remote_place(panel.loc.host) or ui.host.here(rex))
+    local badge = place and ui.host.segment(place, math.max(w, ui.host.badge_min), opts.icons)
+      or { text = panel.loc.host or "Local",
+        icon = ui.glyph(panel.loc.host and "host" or "local", opts.icons == false and "unicode" or nil) }
+    local host = badge.text
+    local branch = panel.branch and panel.branch()
     local chrome = opts.icons == false and 2 or 4
     local room = w - ui.width(host) - chrome - 4
     local branch_cells = branch and branch ~= "" and ui.width(branch) + chrome + 1 or 0
     if room - branch_cells < 12 then branch, branch_cells = nil, 0 end
     return {
-      { text = host, icon = ui.glyph(panel.loc.host and "host" or "local", opts.icons == false and "unicode" or nil) },
+      badge,
       { text = fit_path(panel.loc.path, math.max(4, room - branch_cells)) },
       { text = branch, icon = ui.glyph("branch", opts.icons == false and "unicode" or nil) },
     }

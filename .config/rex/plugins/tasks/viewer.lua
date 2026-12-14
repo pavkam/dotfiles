@@ -142,71 +142,56 @@ end
 local notice, notice_until
 local function board_route(width)
   local host = remote and (route.host or board) or route.origin
-  local label = remote and "SSH" or "Local board"
-  local icon = (remote and server or laptop):match("%S+")
-  local location = host and (label .. "  " .. host)
-  -- A board on the master host is named after it, also next to the activity ribbon.
-  if route.master and route.master ~= route.origin then
-    location, icon = "Board on " .. route.master .. (route.read_only and "  read-only" or ""), server:match("%S+")
+  if not (ui.host and ui.host.route) then
+    return host and { { text = host, icon = (remote and server or laptop):match("%S+") } } or nil
   end
-  -- Budget for both tips and the segment join. The renderer spends any
-  -- remaining cells on icons and padding after the labels fit.
+  -- The shared route badge: where this pane runs, how the board is reached
+  -- and the host it lives on (ui.host.route).
+  -- A board routed to the master host (#275) names that host; this host may be
+  -- anything. route.master and route.read_only come from the store's reply.
+  -- A pane inside ssh works on that machine: name it and the board folder there.
+  local place, opts, extra = nil, { icons = rex.args.icons, name = route.origin }, nil
+  local folder = pane_remote and rex.args.repository
+  if route.master and route.master ~= route.origin then
+    place = ui.host.remote_place(route.master)
+    if route.read_only then extra = { text = "read-only" } end
+  elseif folder then
+    place = ui.host.remote_place(folder.host)
+    opts.name, extra = nil, folder.path and folder.path ~= "" and { text = folder.path, tail = true } or nil
+  elseif remote and host then
+    place, opts.alias = ui.host.remote_place(host), board
+  elseif host then
+    place = ui.host.here(rex)
+  else
+    return
+  end
+  local function segments(room)
+    local list = ui.host.route(place, math.max(room, ui.host.badge_min), opts) or {}
+    if route.read_only and list[#list] and list[#list].mode == "ssh" then list[#list].style = "warning" end
+    return list
+  end
+  local function cells(list)
+    local total = 0
+    for _, s in ipairs(list) do total = total + ui.width(s.text) + 5 end
+    return total
+  end
   -- The activity ribbon is secondary to the board badge: changed rows already
   -- glow, so narrow panes skip it, and wider ones cap it at 40% of the header
   -- with a gap before the badge.
   if notice and width >= 60 then
-    local room = location and width - ui.width(location) - 5 or width
-    room = math.min(room, math.floor(width * 0.4))
-    if room >= 18 or not remote then
-      local show_location = location and room >= 18
-      if not show_location then room = math.floor(width * 0.4) end
-      local message = notice.byline
-      if room >= ui.width(message) + 10 and notice.title ~= "" then message = message .. " · " .. notice.title end
-      local segments = { { text = ui.fit_head(message, room) } }
-      if show_location then segments[2] = { text = location, icon = icon } end
-      return segments
+    local room = math.floor(width * 0.4)
+    local badge = segments(width - room - 2)
+    local message = notice.byline
+    if room >= ui.width(message) + 10 and notice.title ~= "" then message = message .. " · " .. notice.title end
+    local list = { { text = ui.fit_head(message, room) } }
+    if cells(badge) <= width - room then
+      for _, s in ipairs(badge) do list[#list + 1] = s end
     end
+    return list
   end
-  -- A board routed to the master host (#275) names that host; this host may be
-  -- anything. route.master and route.read_only come from the store's reply.
-  if route.master and route.master ~= route.origin and ui.host and ui.host.segment then
-    local segment = ui.host.segment({ kind = "ssh", label = "Board on " .. route.master }, math.max(width * 2, 80), rex.args.icons)
-    if segment then
-      if route.read_only then
-        segment.style = "warning"
-        if ui.width(segment.text) + 14 <= width then return { segment, { text = "read-only" } } end
-      end
-      return { segment }
-    end
-  end
-  -- A pane inside ssh works on that machine: name it and the board folder there,
-  -- instead of calling the local host "This pane".
-  local place = pane_remote and rex.args.repository
-  if place and ui.host and ui.host.segment then
-    local segment = ui.host.segment({ kind = "ssh", label = place.host, id = place.id }, math.max(width * 2, 80), rex.args.icons)
-    if segment then
-      local folder = place.path or ""
-      if ui.width(segment.text) + ui.width(folder) + 6 <= width then
-        return { segment, { text = folder, tail = true } }
-      end
-      return { segment }
-    end
-  end
-  if not host then return end
-  if remote then
-    local origin = "This pane  " .. (route.origin or "local")
-    local destination = "SSH → " .. host
-    local route_width = ui.width(origin) + ui.width(destination) + 3
-    if route_width <= width then
-      local alias = "  (" .. board .. ")"
-      if not pane_remote and host ~= board and route_width + ui.width(alias) <= width then destination = destination .. alias end
-      return { { text = origin, icon = laptop:match("%S+") }, { text = destination, icon = icon } }
-    end
-  end
-  if ui.width(label) + ui.width(host) + 3 <= width then
-    return { { text = label, icon = icon }, { text = host } }
-  end
-  return { { text = host, icon = icon } }
+  local list = segments(width)
+  if extra and cells(list) + ui.width(extra.text) + 5 <= width then list[#list + 1] = extra end
+  return list
 end
 local function board_location(width)
   if not state or not state.project then return board_route(width) end

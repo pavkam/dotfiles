@@ -899,40 +899,143 @@ if ui.register_icon then ui.register_icon("rex_host", 0xF0E7, "ϟ", "!") end
 local badge_styles = { ["local"] = "success", ssh = "accent", container = "special", rex = "info", unreachable = "warning" }
 local badge_icons = { ["local"] = "local", ssh = "host", container = "remote", rex = "rex_host", unreachable = "warning" }
 
+-- The place for data on the viewer's own machine: "Local", or the Rex host
+-- the viewer was bundled to. Plugins whose data does not follow a pane
+-- (a store, a browsed location) pass it to host.route and host.segment.
+function host.here(rex_host)
+  if ui.remote then
+    local name = host.local_name(rex_host or rex)
+    return { kind = "local", rex = true, id = "rex:" .. name, label = name }
+  end
+  return { kind = "local", id = "local", label = "Local" }
+end
+
+-- An SSH place for a destination a plugin reaches itself ("user@host:port"),
+-- such as a browsed authority or a store host.
+function host.remote_place(dest)
+  return { kind = "ssh", id = "ssh:" .. tostring(dest), label = tostring(dest) }
+end
+
+-- How the viewer works there: "local" (viewer and data on this machine),
+-- "rex" (the viewer was bundled to another Rex host and runs beside the
+-- data), "ssh" (the viewer runs here and sends commands over SSH). nil for an
+-- unreachable pane. A container inherits the mode of the hop that reaches it.
+function host.mode(where)
+  if not where or where.kind == "unreachable" then return nil end
+  if where.kind == "ssh" or where.ssh then return "ssh" end
+  for _, hop in ipairs(where.via or {}) do
+    if hop.kind == "ssh" then return "ssh" end
+  end
+  if where.rex or ui.remote then return "rex" end
+  return "local"
+end
+
 -- Short text for a place: "Local", "rigbox", "rigbox › inner", "root@web".
 -- Narrow widths fall back to the innermost name; below host.badge_min
 -- columns the badge is hidden (nil).
 host.badge_min = 40
-function host.label(where, width)
-  if not where then return nil end
-  if width and width < host.badge_min then return nil end
+local function budget_for(width, share)
+  return width and math.max(16, math.floor(width / (share or 3))) or math.huge
+end
+local function fit_label(where, budget)
   local name = where.label or "?"
   if where.kind == "local" and not where.privileged and not where.rex then name = "Local" end
   local user = where.privileged and where.user and where.user .. "@" or ""
   local full = user .. (where.chain or name)
-  local budget = width and math.max(8, math.floor(width / 4)) or math.huge
   if ui.width(full) <= budget then return full end
   local short = user .. name
   if ui.width(short) <= budget then return short end
   return ui.fit_head(name, budget)
 end
-
--- A Powerline segment for ui.status, ui.rule or tab divider segments.
-function host.segment(where, width, icons)
-  local text = host.label(where, width)
-  if not text then return nil end
-  local kind = where.kind == "local" and where.rex and "rex" or where.kind
-  return { text = text, icon = ui.glyph(badge_icons[kind] or "host", icons == false and "unicode" or nil),
-    style = badge_styles[kind] or "accent" }
+function host.label(where, width)
+  if not where then return nil end
+  if width and width < host.badge_min then return nil end
+  return fit_label(where, width and math.max(8, math.floor(width / 4)) or math.huge)
 end
 
--- Styled spans for a rule badge or tab divider badge.
-function host.badge(where, width, icons)
+-- The arrow that says how the data is reached: "SSH → rigbox", "Rex → devbox".
+host.arrows = { ssh = "SSH → ", rex = "Rex → " }
+local function arrow_text(where, mode, budget)
+  local arrow = host.arrows[mode]
+  local is_local = where.kind == "local" and not where.rex and not where.privileged and not where.chain
+  if not arrow or is_local then return fit_label(where, budget) end
+  -- The arrow stays while the innermost name still fits whole beside it.
+  local room = budget - ui.width(arrow)
+  local inner = (where.privileged and where.user and where.user .. "@" or "") .. (where.label or "?")
+  if ui.width(inner) <= room then return arrow .. fit_label(where, room) end
+  return fit_label(where, budget)
+end
+
+local function glyph(name, icons) return ui.glyph(name, icons == false and "unicode" or nil) end
+local function kind_of(where)
+  if where.kind == "local" and (where.rex or ui.remote) then return "rex" end
+  return where.kind
+end
+
+-- route = ui.host.route(where, width, opts): Powerline segments from where
+-- the viewer runs to where the data is, the design Tasks' board badge set:
+--   Local                      viewer and data here (opts.name adds a segment)
+--   Rex → devbox               the viewer runs on another Rex host
+--   Local  ›  SSH → rigbox     the viewer runs here and reaches rigbox over SSH
+--   Rex → devbox  SSH → rigbox a bundled viewer reaching on over SSH
+-- Narrow widths drop the origin, then extra segments, then the arrow word.
+-- opts: icons, name (this machine's name for a local place), alias (shown
+-- in parentheses after an SSH destination), budget (cells; default the
+-- whole width), origin = false to never show where the viewer runs.
+function host.route(where, width, opts)
+  opts = opts or {}
+  if not where then return nil end
+  if width and width < host.badge_min then return nil end
+  local budget = opts.budget or width or math.huge
+  local mode, kind = host.mode(where), kind_of(where)
+  local icons = opts.icons
+  local function used(list)
+    local total = 0
+    for _, s in ipairs(list) do total = total + ui.width(s.text) + (s.icon and 2 or 0) + 3 end
+    return total
+  end
+  -- opts.budget counts text; a whole width also pays for icon and padding.
+  local dest = { text = arrow_text(where, mode, opts.budget or budget - 4), icon = glyph(badge_icons[kind] or "host", icons),
+    style = badge_styles[kind] or "accent", mode = mode }
+  if where.confidence == "outer" then dest.text = dest.text .. " ?" end
+  if mode == "ssh" and opts.alias and opts.alias ~= where.label then
+    local tagged = dest.text .. "  (" .. opts.alias .. ")"
+    if ui.width(tagged) + 6 <= budget then dest.text = tagged end
+  end
+  local segments = { dest }
+  if mode == "local" and opts.name and opts.name ~= "" then
+    local extra = { text = opts.name }
+    if used(segments) + used({ extra }) <= budget then segments[2] = extra end
+  end
+  if mode == "ssh" and opts.origin ~= false then
+    local origin = ui.remote
+      and { text = "Rex → " .. host.local_name(rex), icon = glyph("rex_host", icons), style = "info", mode = "rex" }
+      or { text = opts.name and opts.name ~= "" and opts.name or "Local", icon = glyph("local", icons), style = "success",
+        mode = "local" }
+    if used(segments) + used({ origin }) <= budget then table.insert(segments, 1, origin) end
+  end
+  return segments
+end
+
+-- The destination segment alone, for ui.status, ui.rule or tab divider
+-- segments: "Local", "SSH → rigbox", "Rex → devbox". Its text takes at most
+-- a third of the width (16 cells or more) and hides below host.badge_min.
+function host.segment(where, width, icons)
+  local route = host.route(where, width, { icons = icons, origin = false, budget = budget_for(width) })
+  return route and route[#route] or nil
+end
+
+-- Styled spans for a rule badge or tab divider badge. name (a local
+-- machine's host name) follows a Local badge when it fits in width.
+function host.badge(where, width, icons, name)
   local segment = host.segment(where, width, icons)
   if not segment then return nil end
-  local text = (segment.icon and segment.icon .. " " or "") .. segment.text
-  if where.confidence == "outer" then text = text .. " ?" end
-  return { { " " .. text .. " ", segment.style } }
+  local spans = { { " " .. (segment.icon and segment.icon .. " " or "") .. segment.text .. " ", segment.style } }
+  if name and name ~= "" and segment.mode == "local" and not where.chain
+      and ui.measure(spans) + ui.width(name) + 2 <= budget_for(width) + 4 then
+    spans[2] = { " " .. name .. " ", "muted" }
+  end
+  return spans
 end
 
 -- Keeps app.where on the work pane's machine. Each tick resolves cheaply

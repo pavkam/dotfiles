@@ -544,8 +544,8 @@ if tabs and options.tab_options then
       { { total .. " listeners", "accent" }, { hidden > 0 and " · " .. hidden .. " hidden" or "", "text" } },
       { { tostring(total), "accent" } },
     }
-    -- A remote pane leads with the machine's badge.
-    local where = app and remote(app.where)
+    -- Lead with the shared route badge (Local, SSH → host, Rex → host).
+    local where = app and (remote(app.where) or ui.host.here(rex))
     local host = where and ui.host.badge(where, math.max(0, available - 8), icons) or {}
     if ui.measure(host) == 0 then host = {} end
     local room = available - (#host > 0 and ui.measure(host) + 3 or 0)

@@ -1045,7 +1045,7 @@ end
 
 local header = ui.status{
   icons = icons,
-  segments = function()
+  segments = function(_, w)
     if active == "worktrees" then return {} end
     if active == "hosted" then
       return { { text = hosted.project.path, tail = true }, { text = app.source and "All activity" or "30 per page" } }
@@ -1053,8 +1053,13 @@ local header = ui.status{
     if active == "branches" then
       return { { text = repo.head, icon = branch_icon }, { text = pages.branches.label } }
     end
-    return { { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon },
+    local list = { { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon },
       { text = pages.log.label, tail = true }, { text = files:display_path(repo.root), icon = folder_icon, tail = true } }
+    -- Lead with the shared route badge (Local, SSH → host, Rex → host) when it fits.
+    local place = ui.host and (ssh_host and ui.host.remote_place(ssh_host) or ui.host.here(rex))
+    local badge = place and ui.host.segment(place, w, icons)
+    if badge then table.insert(list, 1, badge) end
+    return list
   end,
 }
 

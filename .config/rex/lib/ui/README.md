@@ -323,7 +323,14 @@ ui.host.follow(app, { block = rex.args.work_block, on_change = function(app, whe
 header.segments = function(_, w) return { ui.host.segment(app.where, w), { text = app.where.cwd or "~", tail = true } } end
 ```
 
-- `ui.host.segment(where, width, icons)` is one Powerline segment for `ui.status`, `ui.rule` or tab divider segments. Put it first, in the same place in every plugin. `ui.host.badge(where, width, icons)` returns the same badge as spans for a rule or divider badge. Local, SSH, a container, another Rex host and an unreachable pane each have their own icon and color. The text shortens to the innermost name in narrow panes and hides below `ui.host.badge_min` (40) columns. `ui.host.label(where, width)` gives the bare text.
+- Every plugin shows **how** it works next to **where**, with one shared route badge. `ui.host.mode(where)` names the mode:
+  - **Local**: the viewer and the data are on this machine.
+  - **Rex → devbox**: the viewer was bundled to another Rex host (`ui.remote`) and runs beside the data there.
+  - **SSH → rigbox**: the viewer runs here and reaches the host with commands sent over SSH. A nested hop or container reads `SSH → rigbox › web`.
+- `ui.host.segment(where, width, icons)` is the destination as one Powerline segment for `ui.status`, `ui.rule` or tab divider segments. Put it first, in the same place in every plugin. `ui.host.badge(where, width, icons [, name])` returns the same badge as spans for a rule or divider badge; `name` follows a Local badge with the machine's name. Local, SSH, a container, another Rex host and an unreachable pane each have their own icon and color. The text takes up to a third of the width, keeps the arrow while the innermost name fits beside it and hides below `ui.host.badge_min` (40) columns. `ui.host.label(where, width)` gives the bare text, for messages.
+- `ui.host.route(where, width, opts)` adds where the viewer runs, as Tasks shows its board: `Local › SSH → rigbox`. `opts.name` names this machine, `opts.alias` follows an SSH destination in parentheses and `opts.origin = false` leaves the origin out. Narrow widths drop the origin first.
+- Data that does not follow a pane uses `ui.host.here()` (this machine, or the Rex host of a bundled viewer) or `ui.host.remote_place(dest)` (an SSH destination the plugin reaches itself), as Files does for a browsed location and Notes for its store.
+- `ui.status` passes its room to a `segments` function as the second argument.
 - `ui.host.follow(app, opts)` sets `app.where` and resolves it again on each tick, at most once per `opts.interval` seconds (1). When the machine changes, the divider pulses, a 3 second notice says "Now on rigbox" or "Back on Local", and `on_change(app, where, previous)` reloads the data. `on_cwd` handles a changed directory on the same machine. `app.host` remains the Rex host table. Following skips the nested-layer scan unless `opts.layers = true`.
 
 ### Layers inside a session

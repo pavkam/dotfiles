@@ -350,7 +350,7 @@ do -- badge and follow
   eq(host.label({ kind = "local", id = "rex:devbox", label = "devbox", rex = true }), "devbox")
   for _, width in ipairs({ 46, 90, 180 }) do
     local spans = host.badge(nested, width, false)
-    assert(ui.width(plain(spans)) <= math.max(8, math.floor(width / 4)) + 4, "badge fits " .. width)
+    assert(ui.width(plain(spans)) <= math.max(16, math.floor(width / 3)) + 4, "badge fits " .. width)
     local rule = ui.rule{ badge = function(w) return host.badge(nested, w, false) end }
     fits(rule, width, 1)
   end
@@ -358,7 +358,50 @@ do -- badge and follow
   eq(host.segment(box, 90, false).style, "accent")
   eq(host.segment(here, 90, false).style, "success")
   eq(host.segment({ kind = "unreachable", id = "u", label = "Pane closed" }, 90, false).style, "warning")
-  eq(plain(host.badge({ kind = "ssh", id = "z", label = "rigbox", confidence = "outer" }, 90, false)), " ⌂ rigbox ? ")
+  eq(plain(host.badge({ kind = "ssh", id = "z", label = "rigbox", confidence = "outer" }, 90, false)), " ⌂ SSH → rigbox ? ")
+
+  -- How the viewer works: Local, Rex → host (bundled viewer), SSH → host.
+  local devbox = { kind = "local", id = "rex:devbox", label = "devbox", rex = true }
+  local boxed = { kind = "container", id = "local>container:db", label = "db", chain = "Local › db", via = { { kind = "container" } } }
+  local remote_box = { kind = "container", id = "c", label = "web", chain = "rigbox › web", ssh = { dest = "rigbox" },
+    via = { { kind = "container" } } }
+  eq(host.mode(here), "local") eq(host.mode(box), "ssh") eq(host.mode(devbox), "rex") eq(host.mode(boxed), "local")
+  eq(host.mode(remote_box), "ssh") eq(host.mode({ kind = "unreachable" }), nil)
+  eq(host.mode({ kind = "local", via = { { kind = "ssh" } } }), "ssh", "a nested hop goes over ssh")
+  eq(host.segment(here, 46, false).text, "Local")
+  eq(host.segment(box, 46, false).text, "SSH → rigbox", "narrow panes keep the arrow")
+  eq(host.segment(devbox, 46, false).text, "Rex → devbox")
+  eq(host.segment(devbox, 90, false).style, "info")
+  eq(host.segment(boxed, 90, false).text, "Local › db")
+  eq(host.segment(remote_box, 180, false).text, "SSH → rigbox › web")
+  eq(host.segment(remote_box, 46, false).text, "SSH → web")
+  eq(host.segment({ kind = "ssh", id = "l", label = "a-very-long-hostname.example" }, 46, false).text, "a-very-long-hos…",
+    "a name too long for the arrow drops the word")
+  local function texts(route)
+    local out = {}
+    for _, s in ipairs(route or {}) do out[#out + 1] = s.text end
+    return table.concat(out, " | ")
+  end
+  eq(texts(host.route(box, 90, { icons = false })), "Local | SSH → rigbox")
+  eq(texts(host.route(box, 90, { icons = false, name = "laptop", alias = "boards" })), "laptop | SSH → rigbox  (boards)")
+  eq(texts(host.route(box, 90, { icons = false, origin = false })), "SSH → rigbox")
+  eq(texts(host.route(box, 46, { icons = false, budget = 18 })), "SSH → rigbox", "the origin goes first")
+  eq(texts(host.route(here, 90, { icons = false, name = "laptop" })), "Local | laptop")
+  eq(texts(host.route(devbox, 90, { icons = false })), "Rex → devbox")
+  eq(host.route(box, 30), nil, "hidden below 40 columns")
+  eq(host.route(box, 90).mode, nil)
+  eq(host.route(box, 90)[2].mode, "ssh")
+  eq(host.here().label, "Local") eq(host.mode(host.here()), "local")
+  eq(host.mode(host.remote_place("me@web:2200")), "ssh")
+  eq(host.segment(host.remote_place("web"), 90, false).text, "SSH → web")
+  for _, width in ipairs({ 46, 90, 180 }) do
+    local status = ui.status{ icons = false, segments = function(_, w) return host.route(box, w, { icons = false }) end }
+    fits(status, width, 1)
+  end
+  ui.remote = true
+  eq(host.mode(here), "rex", "a bundled viewer works beside its data")
+  eq(host.here({ exec = function() return { ok = true, stdout = "devbox.lan\n" } end }).label, host.local_name())
+  ui.remote = nil
 
   -- follow(): resolve on tick, notify and reload on a machine change.
   local places, at = { here, here, box, box, here }, 0

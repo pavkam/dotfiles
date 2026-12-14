@@ -184,11 +184,11 @@ def board_section(chromium):
                f"route={route}")
         try:
             seen, png, text = viewer_latency(hosts, project, chromium)
-            badge = "Board on rigrex" in text
+            badge = "SSH → rigrex" in text
             status = "PASS" if seen is not None and seen <= 2.0 and badge else ("FAIL" if seen is None else "FLAG")
             record("board", "viewer update latency", status, os.path.relpath(png, REPO),
                    f"change on rigrex visible on rigmac after {seen:.2f} s" if seen is not None else "not visible within 20 s"
-                   + ("" if badge else "; badge 'Board on rigrex' missing"))
+                   + ("" if badge else "; badge 'SSH → rigrex' missing"))
         except Exception as e:  # noqa: BLE001
             record("board", "viewer update latency", "FAIL", "", str(e)[:200])
         hosts.store("rigrex", {"op": "update", "id": task, "status": "done"}, rex)

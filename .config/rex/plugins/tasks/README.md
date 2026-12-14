@@ -20,19 +20,21 @@ waiting on prerequisites names the first blocker and counts any others. Open its
 **Prerequisites** tab for the full list, including inherited project dependencies.
 **Manually blocked** identifies a task an agent explicitly paused.
 
-The badge at the right end of the tab divider shows where the pane runs and
-where the board lives. Native event, artifact and file-scope readers show the
-same badge above their text.
-For a shared board, follow the **SSH** arrow from the laptop to the server.
+The badge at the right end of the tab divider is the route badge every Rex
+plugin shares (`ui.host.route`): where the pane runs, how the board is reached
+and the host it lives on. Native event, artifact and file-scope readers show
+the same badge above their text.
+A local board reads **Local** with this machine's name. For a shared board,
+follow the **SSH →** arrow from this machine to the server, for example
+`mac › SSH → hub.cloud (team)`; the board alias appears in parentheses when it
+differs and space permits. A board routed to the master host reads
+`SSH → master`, with **read-only** while the master is unreachable.
 When the pane that opens the board is running plain `ssh host`, Agent Tasks
 opens the board of the repository the remote shell is in and reads it over the
-pane's own SSH options. The badge then shows **This pane** with an **SSH** arrow to that host.
+pane's own SSH options. The badge then shows **SSH →** that host and the folder.
 The remote machine needs Lua and this plugin installed. An explicit `board=` alias still wins.
-The server name is the SSH destination. The board alias appears in parentheses
-when it differs and space permits. A focused project keeps its name visible first.
-When the route fits, narrow panes prioritize the destination hostname over the
-origin, alias and icons. A local board pairs **Local board**
-with its hostname in the adjacent segment.
+A focused project keeps its name visible first. Narrow panes drop the origin
+before the destination.
 
 Look for the laptop beside an agent working on this machine, the server for
 the board host, or a desktop for another worker. **Owner** identifies the

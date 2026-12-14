@@ -973,8 +973,8 @@ local function count_text(n, noun)
 end
 local scope_spans
 local function scope_badge(available)
-  -- A remote pane leads with the machine's badge, then the scope.
-  local where = app and remote(app.where)
+  -- Lead with the shared route badge (Local, SSH → host, Rex → host), then the scope.
+  local where = app and (remote(app.where) or ui.host.here(rex))
   if not where then return scope_spans(available) end
   local host = ui.host.badge(where, math.max(0, available - 12), icons) or {}
   -- The badge hides itself in narrow panes; then show the scope alone.

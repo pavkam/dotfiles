@@ -248,7 +248,11 @@ app = ui.app {
     local item = list:current()
     return item and item.url or field.value
   end,
-  body = ui.column{ field, ui.rule{ badge = function(w) return place and ui.host.badge(place, w, icons) end }, list },
+  body = ui.column{ field, ui.rule{ badge = function(w)
+    -- The shared route badge: listeners and loopback addresses are read where it says.
+    local shown = listen_place and listen_place.kind ~= "unreachable" and listen_place or ui.host.here(rex)
+    return ui.host.badge(shown, w, icons)
+  end }, list },
   focus = field, message = function() return message end,
   counter = function() return #list.rows > 0 and list:counter() or nil end,
   keys = {

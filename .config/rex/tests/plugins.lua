@@ -616,6 +616,7 @@ do
     end },
   })
   has(screen(picker), "example.org/1")
+  has(screen(picker, 90, 18), "Local")
   key(picker, "accelerator", "p")
   check(pinned_url == "https://example.org/1")
   check(source_results(picker, "deep/path"):selection_value() == "https://example.org/deep/path")
@@ -794,8 +795,10 @@ local filtered = open_note("a", notes_list:binding("[57367u"))
 key(filtered, "discard")
 check(not filtered.closed)
 key(filtered, "quit")
-check(filtered.closed and notes_list.body[1]:current().id == "a")
+check(filtered.closed and notes_list.focus:current().id == "a")
 has(screen(notes_list), "  CONTINUED")
+check(screen(notes_list, 90, 20):find("Local", 1, true), "Notes names where its store is: Local")
+check(not screen(notes_list, 35, 15):find("Local", 1, true), "A narrow Notes pane hides the badge")
 key(notes_list, "clear")
 notes_list.pulse_start = nil
 reread(notes_list)
@@ -1407,6 +1410,7 @@ do
   local scoped = launch("activity", process_host)
   local tall = screen(scoped, 90, 40)
   has(tall, "This pane · root · 3 processes")
+  check(tall:find("Local%s+· This pane"), "A local pane leads with the shared Local badge: " .. (tall:match("[^\n]*This pane[^\n]*") or ""))
   has(tall, "[ ] All processes")
   has(tall, "Details ")
   has(tall, "Working directory")
@@ -1431,7 +1435,8 @@ do
   scoped.where = { kind = "ssh", id = "ssh:rigbox", label = "rigbox", ssh = { argv = {}, dest = "rigbox" } }
   scoped:refresh("host")
   local far = screen(scoped, 90, 40)
-  has(far, "rigbox")
+  has(far, "SSH → rigbox")
+  check(not far:find("Local%s+·"), "An SSH pane never shows the Local badge")
   has(far, "This pane · root · 3 processes")
   check(remote_calls[#remote_calls]:find("'session'", 1, true), "The remote pass finds the pane's session")
   key(scoped, "down")
@@ -1824,9 +1829,9 @@ do
           read_only = true, last_sync = "2026-12-13T14:02:00Z" } } end } }
     local routed = launch("tasks", master_host, nil, { store = "store", source_block = "fixture" })
     local frame = screen(routed, 100, 20)
-    has(frame, "Board on aelita")
+    has(frame, "SSH → aelita")
     has(frame, "read-only since 14:02")
-    check(not frame:find("This pane", 1, true), "The master badge replaces the local route")
+    check(not frame:find("Local", 1, true), "The master badge replaces the local route")
     check(not frame:find("Local board", 1, true), "A routed board never calls itself local")
   end
   local split, split_error
@@ -2788,7 +2793,7 @@ do
   local event = { id = 4, item = 1, kind = "task", agent = "Worker", block_id = "block:w@worker-2",
     action = "claimed", at = "2026-01-01T12:00:00Z", changes = {} }
   local log = reply(board, { revision = 3, items = { event } })
-  for _, label in ipairs({ "This pane", "mac", "hub.cloud", "(team)", "Host", "Worker", "worker-2" }) do
+  for _, label in ipairs({ "mac", "SSH → hub.cloud", "(team)", "Host", "Worker", "worker-2" }) do
     has(log, label)
   end
   check(not board.loading and not board.pending_read)
@@ -2906,7 +2911,7 @@ do
     check(not jobs[#jobs].request.folded, "Retrying an unsuccessful expansion starts from the visible outline")
     has(reply(tree, open), "Publish a revision")
     local remote_badge = tree:frame(104, 23)[2]:gsub("\27%[[%d;]*m", "")
-    has(remote_badge, "This pane")
+    has(remote_badge, "mac")
     check(remote_badge:match("Cross%-host .*mac .*SSH → hub%.cloud.*%(team%)"),
       "The tab divider identifies the project and its SSH route: " .. remote_badge)
     local narrow_badge = tree:frame(13, 23)[2]:gsub("\27%[[%d;]*m", "")
@@ -3011,7 +3016,7 @@ do
     jobs[#jobs].result = { ok = true, stdout = { revision = 1, items = {}, route = { origin = "workstation" } } }
     local_view:poll_read()
     local badge = local_view:frame(80, 16)[2]
-    check(badge:gsub("\27%[[%d;]*m", ""):match("  Local board  workstation $"))
+    check(badge:gsub("\27%[[%d;]*m", ""):match("Local.*workstation[^%w]*$"), "A local board names this machine: " .. badge:gsub("\27%[[%d;]*m", ""))
     ui.set_motion(false) -- Compare the rule with the tab-strip slide settled.
     local_view:handle("tab")
     local stable = local_view:frame(80, 16)[2] == badge

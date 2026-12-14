@@ -168,8 +168,13 @@ local function date_segment(icon, label, value, width)
   return { text = label .. " " .. stamp(value, width - #label - 1), icon = icon }
 end
 
+-- Where the shared store lives and how Notes reaches it: Local, SSH → the
+-- Tasks master (store.py runs there over SSH) or Rex → host (a bundled viewer).
+local store_place = ui.host and (store_cmd and rex.args.store_host and ui.host.remote_place(rex.args.store_host)
+  or ui.host.here(rex))
+local location = ui.rule{ badge = function(w) return store_place and ui.host.badge(store_place, w, icons) end }
 local app = ui.app {
-  body = note_id and ui.label{ text = "Note unavailable", style = "muted" } or browse,
+  body = note_id and ui.label{ text = "Note unavailable", style = "muted" } or ui.column{ location, browse },
   focus = not note_id and list or nil,
   keys = note_id and edit_keys or keys,
   selection_value = function()
@@ -205,7 +210,7 @@ local app = ui.app {
 function app:on_layout(w, h)
   list_width, next_change = w, nil
   -- The preview pane replaces the in-list previews when it is beside the list.
-  local mode, master = ui.split_mode(browse, w, h)
+  local mode, master = ui.split_mode(browse, w, h - 1)
   list.preview = mode ~= "side" and body_of or nil
   if mode == "side" then list_width = master end
   if not draft then return end

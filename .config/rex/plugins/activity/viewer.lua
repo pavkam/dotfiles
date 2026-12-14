@@ -875,6 +875,8 @@ local function machine_badge(available)
     return { { ui.host.label(where, available) or where.label or "Remote", "accent" } }
   end
   local name = rates and rates.host and rates.host ~= "" and rates.host or "This machine"
+  local badge = ui.host and ui.host.badge(ui.host.here(rex), available, rex.args.icons ~= false, name)
+  if badge and ui.measure(badge) > 0 then return badge end
   if ui.measure({ { name } }) <= available then return { { name, "accent" } } end
 end
 for _, id in ipairs({ "overview", "cpu", "memory", "network", "cycles", "events", "wall" }) do

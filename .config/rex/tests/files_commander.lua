@@ -298,6 +298,20 @@ do
   end
   eq(table.concat(t.reads, " "), "/src /out /src ssh://user@box/src ssh://user@box/src", "Five independent startups")
   eq(format(t.targets[work_id].loc), "/src")
+  -- Each header leads with the shared route badge: Local, or SSH → the host.
+  local routes = {}
+  for _, id in ipairs(t.order) do
+    local first = frame(t.apps[id]):match("^[^\n]*")
+    local loc = t.targets[id] and t.targets[id].loc
+    if loc and loc.host then
+      assert(first:find("SSH → " .. loc.host, 1, true), "SSH header names the route: " .. first)
+      routes.ssh = true
+    elseif loc then
+      assert(first:find("Local", 1, true) and not first:find("SSH", 1, true), "Local header: " .. first)
+      routes["local"] = true
+    end
+  end
+  assert(routes.ssh and routes["local"], "The fixture covers a local and an SSH pane")
   eq(format(t.targets[server_id].loc), "ssh://user@box/src")
   eq(app.focus:current().name, "sub")
   eq(app.focus:counter(), "1/3")
