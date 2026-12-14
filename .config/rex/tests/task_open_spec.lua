@@ -1,0 +1,80 @@
+-- Toggle Agent Tasks (init.lua show_board) against a fake Rex client.
+-- Run with: busted (from .config/rex)
+local tasks = require("tests.support.tasks")
+local json = require("json")
+
+local root = tasks.plugin:match("^(.*)/plugins/tasks$")
+
+-- A Rex client with one terminal pane in /work/repo/src.
+local function client()
+  local fake = { actions = {}, execs = {}, splits = {} }
+  local pane = { block_id = "block:pane", placement = "placed", window_id = "window:1",
+    creator_name = "com.superlogical.terminal", label = "agent" }
+  local rex = {
+    json = { encode = json.encode, decode = json.decode },
+    action = function(spec) fake.actions[spec.name] = spec end,
+    bind = function() end,
+    exec = function(argv, options)
+      fake.execs[#fake.execs + 1] = argv
+      if argv[3] and argv[3]:find("command -v lua", 1, true) then return { ok = true, stdout = "/usr/bin/lua\n" } end
+      if argv[3] == "--resolve" then
+        return { ok = true, stdout = json.encode({ repository = "/work/repo", key = "resolvedkey" }) }
+      end
+      return { ok = false, stderr = "unexpected exec" }
+    end,
+    session = {
+      list_blocks = function() return { blocks = { pane } } end,
+      new_split = function(spec) fake.splits[#fake.splits + 1] = spec; return { block_ids = { "block:viewer" } } end,
+    },
+    block = { call = function(_, method)
+      if method == "list_dir" then return { status = "ok", path = "/work/repo/src" } end
+      if method == "program_status" then return { records = {} } end
+    end },
+    call = function() return {} end,
+  }
+  local ui = {
+    command = function(viewer, args, remote) return { viewer = viewer, args = args, remote = remote } end,
+    host = { where = function() return { kind = "local" } end },
+    pane_name = function() return "agent" end,
+  }
+  _G.rex = rex
+  local sidebar = dofile(root .. "/lib/sidebar.lua")
+  dofile(tasks.plugin .. "/init.lua").setup({ ui = ui, sidebar = sidebar, root = tasks.plugin, key = "ctrl+t" })
+  function fake.toggle(ctx) return fake.actions.open_tasks.run(ctx, {}) end
+  function fake.resolved()
+    for _, argv in ipairs(fake.execs) do if argv[3] == "--resolve" then return true end end
+    return false
+  end
+  return fake
+end
+
+describe("Toggle Agent Tasks", function()
+  local saved
+  before_each(function() saved = _G.rex end)
+  after_each(function() _G.rex = saved end)
+
+  it("resolves the board on this machine for a local pane", function()
+    local fake = client()
+    fake.toggle({ session_id = "session:1", block_id = "block:pane" })
+    assert.is_true(fake.resolved())
+    local command = fake.splits[1].layout.block.options.command
+    assert.is_nil(command.remote)
+    assert.are.equal("/work/repo", command.args.repository)
+    assert.are.equal("/usr/bin/lua", command.args.lua)
+    assert.are.equal("/work/repo", fake.splits[1].layout.block.options.cwd)
+  end)
+
+  it("leaves a pane on another Rex host to the viewer running there", function()
+    local fake = client()
+    fake.toggle({ session_id = "session:1", block_id = "block:pane", server = "Mac" })
+    assert.are.same({}, fake.execs, "nothing runs on the client's machine")
+    local split = fake.splits[1]
+    local command = split.layout.block.options.command
+    assert.are.equal("Mac", command.remote)
+    assert.are.equal("/work/repo/src", command.args.directory)
+    assert.is_nil(command.args.repository)
+    assert.is_nil(command.args.lua)
+    assert.are.equal("/work/repo/src", split.layout.block.options.cwd)
+    assert.matches("^tasks%-view/local/pane/h%x+$", command.args.status_id)
+  end)
+end)

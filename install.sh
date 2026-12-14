@@ -535,6 +535,8 @@ function configure_rex() (
   done
   link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
   link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
+  # Viewers bundled for another Rex host load the plugin rocks from here.
+  if [ -d "$DOTFILES_DIR/.config/rex/rocks" ]; then link .config/rex/rocks "$config_dir/rocks"; fi
 
   if [[ $(uname -s) == Darwin ]] && ! defaults read com.superlogical.rex Workspace.terminalOptionKeyBehavior >/dev/null 2>&1; then
     run defaults write com.superlogical.rex Workspace.terminalOptionKeyBehavior -string leftActsAsAlt ||

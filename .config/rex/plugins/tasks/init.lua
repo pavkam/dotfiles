@@ -25,17 +25,21 @@ function tasks.setup(opts)
   -- A local pane running plain ssh still lists the local shell's directory.
   -- Resolve the repository on the remote machine instead, from its cwd, and
   -- route board reads through the pane's own ssh options.
+  -- Same rule as repository.root: the main worktree inside Git, else the
+  -- nearest .tasks above, else the directory. The remote may lack Lua rocks.
   local remote_root = [=[
     case $1 in "~") set -- "$HOME" ;; "~/"*) set -- "$HOME/${1#\~/}" ;; "") set -- "$HOME" ;; esac
     CDPATH= cd -P -- "$1" || exit 1
+    if common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+      case $common in */.git) dirname -- "$common" ;; *) printf '%s\n' "$common" ;; esac
+      exit
+    fi
     base=$(pwd -P)
-    while :; do
-      if [ -d .tasks ]; then pwd -P; exit; fi
-      [ -e .git ] && break
+    while [ ! -d .tasks ]; do
       [ "$(pwd -P)" = / ] && { printf '%s\n' "$base"; exit; }
       cd .. || exit 1
     done
-    git -C "$base" worktree list --porcelain | sed -n '1s/^worktree //p'
+    pwd -P
   ]=]
   local remote_store = 'export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; '
     .. 'exec lua "${XDG_CONFIG_HOME:-$HOME/.config}/rex/plugins/tasks/store.lua" --stdio'
@@ -55,6 +59,16 @@ function tasks.setup(opts)
     end
     return { path = root, host = where.label, id = where.id,
       command = assert(host.command(where, { "sh", "-c", remote_store })) }
+  end
+
+  -- A short stable key for text, in arithmetic that LuaJIT and Lua 5.x agree on.
+  local function text_key(text)
+    local a, b = 7, 13
+    for i = 1, #text do
+      local c = text:byte(i)
+      a, b = (a * 31 + c) % 2147483629, (b * 37 + c) % 2147483587
+    end
+    return ("%08x%08x"):format(a, b)
   end
 
   -- Rex accepts up to 32 bytes per component of a program status ID.
@@ -89,8 +103,15 @@ function tasks.setup(opts)
     end
     local cwd = directory(source)
     local target
-    local remote = board == "local" and not (args and args.local_board) and remote_target(source, args and args.repository)
-    if remote then
+    -- ctx.server: the pane lives on another Rex host while this action, and every
+    -- rex.exec in it, runs on the client's machine. The bundled viewer resolves
+    -- the board on that host from the pane's directory instead.
+    local hosted = board == "local" and ctx.server ~= nil
+    local remote = board == "local" and not hosted and not (args and args.local_board)
+      and remote_target(source, args and args.repository)
+    if hosted then
+      target = { key = "h" .. text_key(cwd .. "\n" .. (args and args.repository or "")) }
+    elseif remote then
       local digest, err = rex.exec({ interpreter(), store, "--digest", remote.id .. ":" .. remote.path })
       if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
       target = { repository = remote, key = assert(rex.json.decode(digest.stdout)).digest:sub(1, 24) }
@@ -116,10 +137,11 @@ function tasks.setup(opts)
       if keep_open then return { block_id = existing } end
       return pane.close(ctx, source, existing)
     end
-    return pane.open(ctx, source, { lua = interpreter(), store = store, board = board, project = project, project_title = args and args.title,
-      status_id = status_id, source_block = source.block_id,
-      repository = target.repository, source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
-      { focus = not keep_open, cwd = board == "local" and not remote and target.repository or cwd })
+    return pane.open(ctx, source, { lua = not hosted and interpreter() or nil, store = store, board = board,
+      project = project, project_title = args and args.title, status_id = status_id, source_block = source.block_id,
+      repository = hosted and args and args.repository or target.repository, directory = hosted and cwd or nil,
+      source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
+      { focus = not keep_open, cwd = board == "local" and not remote and not hosted and target.repository or cwd })
   end
 
   rex.action{

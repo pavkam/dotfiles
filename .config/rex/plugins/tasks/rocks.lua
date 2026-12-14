@@ -1,14 +1,19 @@
 -- Makes the LuaRocks modules the plugin uses (luaposix, penlight) loadable from
 -- Rex's plain `lua` processes, which start without LUA_PATH. ~/.dotfiles/install.sh
 -- installs them into .config/rex/rocks beside the plugins, found here from this
--- file's own path so a changed HOME (SSH authorities, tests) still loads them;
--- `luarocks --local` (~/.luarocks) also works. tasks_system.lua requires this first.
+-- file's own path so a changed HOME (SSH authorities, tests) still loads them.
+-- A viewer bundled for another Rex host runs from a cache directory, so the
+-- rocks linked into the Rex config directory and `luarocks --local`
+-- (~/.luarocks) are tried too. tasks_system.lua requires this first.
 local M = {}
 
 local version = _VERSION:match("%d+%.%d+")
 local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or "."
+local home = os.getenv("HOME")
+local config = os.getenv("XDG_CONFIG_HOME") or (home and home .. "/.config")
 local trees = { here .. "/../../rocks" }
-if os.getenv("HOME") then trees[#trees + 1] = os.getenv("HOME") .. "/.luarocks" end
+if config then trees[#trees + 1] = config .. "/rex/rocks" end
+if home then trees[#trees + 1] = home .. "/.luarocks" end
 
 for i = #trees, 1, -1 do
   local share, lib = trees[i] .. "/share/lua/" .. version, trees[i] .. "/lib/lua/" .. version
