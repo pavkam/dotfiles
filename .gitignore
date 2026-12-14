@@ -2,6 +2,7 @@
 !/.config/rex/dotfiles.lua
 !/.config/rex/sidebars.lua
 !/.config/rex/.busted
+!/.config/rex/docs/
 !/.config/rex/lib/
 /.config/rex/lib/*
 !/.config/rex/lib/ui.lua
