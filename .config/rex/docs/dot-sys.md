@@ -55,5 +55,5 @@ Rules:
 ## Loading
 
 - Inside Rex, `lib/ui.lua` adds `lib/` to `package.path`. In a bundled viewer it registers `dot.*` in `package.preload` ([Bundling](bundling.md)).
-- Plain lua (the Tasks store) adds `../../lib` and its own folder to `package.path` in `tasks_system.lua`.
+- A plain lua process adds `../../lib` to `package.path` itself. (The Tasks store, once the main user, is now in the [Python backend](backend.md).)
 - `install.sh` links `lib/dot` into `~/.config/rex/lib`.

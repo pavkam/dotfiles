@@ -6,6 +6,7 @@ indents; wire replies are compact with sorted keys. Comment front matter keeps
 decoded member order.
 """
 import json
+import re
 
 
 class Error(ValueError):
@@ -32,9 +33,31 @@ def decode(text):
     if not isinstance(text, str):
         raise Error("Expected JSON text")
     try:
-        return json.loads(text, parse_constant=_constant, parse_float=_float)
+        value = json.loads(text, parse_constant=_constant, parse_float=_float)
     except json.JSONDecodeError as error:
         raise Error("%s at byte %d" % (error.msg, error.pos + 1))
+    if _SURROGATE.search(text):
+        _check_text(value)
+    return value
+
+
+# An escaped surrogate must be half of a pair; json accepts lone ones.
+_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
+def _check_text(value):
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise Error("Unexpected surrogate in JSON string")
+    elif isinstance(value, list):
+        for entry in value:
+            _check_text(entry)
+    elif isinstance(value, dict):
+        for key, entry in value.items():
+            _check_text(key)
+            _check_text(entry)
 
 
 def encode(value, pretty=False):

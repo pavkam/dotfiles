@@ -1,7 +1,7 @@
 -- Toggle Agent Tasks (init.lua show_board) against a fake Rex client.
 -- Run with: busted (from .config/rex)
 local tasks = require("tests.support.tasks")
-local json = require("json")
+local json = require("tests.support.json")
 
 local root = tasks.plugin:match("^(.*)/plugins/tasks$")
 
@@ -16,8 +16,8 @@ local function client(layout)
     bind = function() end,
     exec = function(argv, options)
       fake.execs[#fake.execs + 1] = argv
-      if argv[3] and argv[3]:find("command -v lua", 1, true) then return { ok = true, stdout = "/usr/bin/lua\n" } end
-      if argv[3] == "--resolve" then
+      -- The store is the backend: python3 <backend> tasks <args…>.
+      if argv[3] == "tasks" and argv[4] == "--resolve" then
         return { ok = true, stdout = json.encode({ repository = "/work/repo", key = "resolvedkey" }) }
       end
       return { ok = false, stderr = "unexpected exec" }
@@ -47,7 +47,7 @@ local function client(layout)
   dofile(tasks.plugin .. "/init.lua").setup({ ui = ui, sidebar = sidebar, root = tasks.plugin, key = "ctrl+t" })
   function fake.toggle(ctx) return fake.actions.open_tasks.run(ctx, {}) end
   function fake.resolved()
-    for _, argv in ipairs(fake.execs) do if argv[3] == "--resolve" then return true end end
+    for _, argv in ipairs(fake.execs) do if argv[1] == "python3" and argv[4] == "--resolve" then return true end end
     return false
   end
   return fake
@@ -68,7 +68,8 @@ describe("Toggle Agent Tasks", function()
     local command = split.layout.block.options.command
     assert.is_nil(command.remote)
     assert.are.equal("/work/repo", command.args.repository)
-    assert.are.equal("/usr/bin/lua", command.args.lua)
+    assert.is_nil(command.args.lua)
+    assert.is_nil(command.args.store)
     assert.are.equal("/work/repo", split.layout.block.options.cwd)
   end)
 

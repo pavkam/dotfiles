@@ -2,7 +2,7 @@
 """Zero-setup master discovery end to end: task_master_e2e.py without a
 configured master. rigrex carries the master marker, rigmac lists rigrex in
 its own (sandbox) Rex host list, and rigmac's store finds the master through
-discovery.lua. Runs on a private rig instance so it never stops sandboxes that
+its discovery module. Runs on a private rig instance so it never stops sandboxes that
 other rig users rely on.
 """
 import json, os, subprocess, sys, unittest

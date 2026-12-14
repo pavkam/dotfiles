@@ -1085,8 +1085,9 @@ do
   plugin.setup{ root = "tasks", ui = ui, sidebar = { source = function() return source end } }
   local function claim()
     actions.task_tracker({}, { op = "claim", project = 1, agent = "Reviewer" })
-    -- Lua is found with a PATH lookup, no shell or process.
-    check(argv[1] == require("dot.sys").at():which("lua") and argv[3] == source.block_id and argv[4] == "Reviewer")
+    -- The store is the backend: python3 <backend> tasks <block> <agent>, no shell.
+    check(argv[1] == "python3" and argv[2]:find("/backend$") and argv[3] == "tasks"
+      and argv[4] == source.block_id and argv[5] == "Reviewer")
     check(sent.directory == "/checkout")
     return sent.pane_name
   end
@@ -1906,7 +1907,7 @@ do
     local args = block.options.command[4]
     target = target or selected.id
     check(block.flavor == "com.superlogical.terminal.shell" and block.label:find("#" .. target, 1, true))
-    check(args.store == "store" and args.source_block == "fixture" and args.source_label == "Planner")
+    check(args.store == nil and args.source_block == "fixture" and args.source_label == "Planner")
     check(block.options.command[3] == "tasks" and not args.location and not args.description)
     check((args.entry_id or args.event_id or args.record_id) == target and board.focus:current() == selected)
     parents[#parents + 1] = board
@@ -2712,7 +2713,8 @@ do
   local expected_board = "team"
   local host = { exec = {}, json = { encode = function(v) return v end, decode = function(v) return v end } }
   function host.exec.start(argv, options)
-    check(argv[5] == "--viewer" and options.stdin.board == expected_board)
+    check(argv[1] == "python3" and argv[3] == "tasks" and argv[#argv] == "--viewer"
+      and options.stdin.board == expected_board)
     local job = { request = options.stdin }
     function job:running() return not self.result end
     function job:kill() self.killed = true end

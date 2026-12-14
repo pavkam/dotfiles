@@ -36,7 +36,7 @@ sequenceDiagram
   end
 ```
 
-- Rex carries the code ([Bundling](bundling.md)). Host B needs Rex and the helpers' interpreters (`python3`; `lua` with luaposix for Tasks today). It does not need these dotfiles.
+- Rex carries the code ([Bundling](bundling.md)). Host B needs Rex and `python3`. It does not need these dotfiles.
 - Paths, programs and data are host B's.
 
 ## 3. Plain SSH pane
@@ -56,7 +56,7 @@ sequenceDiagram
 
 - `ui.host.command` replays the pane's own SSH options, never prompts (`BatchMode`), and multiplexes through your live SSH master connection or a private one in `$XDG_RUNTIME_DIR/rex-ssh-<uid>`.
 - `ui.host.classify` turns SSH failures into next steps (authentication, unreachable host, missing tool).
-- Code travels as the [backend](backend.md): a small boot script plus the SHA of a zipapp that is uploaded once per version. Agent Tasks is the exception for now: it runs the store **installed** on the remote machine ([Agent Tasks](tasks.md)).
+- Code travels as the [backend](backend.md): a small boot script plus the SHA of a zipapp that is uploaded once per version, for every plugin including Agent Tasks ([Agent Tasks](tasks.md)).
 - Containers and nested SSH hops are layers that `ui.host.command` wraps around the command.
 
 ## How a plugin shows its placement
@@ -78,7 +78,6 @@ Narrow panes drop the origin first and keep the arrow while the destination name
 |---|---|---|---|
 | Viewer runs | here | there | here |
 | Helpers run | here | there | there, over SSH |
-| Code arrives | disk | Rex bundle | backend shipped once by SHA (Tasks: preinstalled) |
-| Needs on the far side | — | Rex + interpreters | `sh`, `python3` (Tasks: dotfiles, `lua`, luaposix) |
+| Code arrives | disk | Rex bundle | the backend, shipped once by SHA |
+| Needs on the far side | — | Rex + `python3` | `python3` |
 
-With the planned [Python backend](backend.md), the "code arrives" row becomes "a SHA-named zipapp, deployed once" in every column, and the "needs" row becomes `python3`.

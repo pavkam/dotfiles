@@ -31,7 +31,7 @@ REPO = ssh_rig.REPO
 REPORT = os.path.join(REPO, ".tmp", "reports", "cross-host.md")
 SHOTS = os.path.join(REPO, ".tmp", "screens", "crosshost")
 ORIGIN = "git@github.com:Example/CrossHost.git"
-STORE = 'cd "$HOME/src/crosshost" && exec lua "$XDG_CONFIG_HOME/rex/plugins/tasks/store.lua"'
+STORE = 'cd "$HOME/src/crosshost" && exec python3 -B "$XDG_CONFIG_HOME/rex/backend" tasks'
 GIT = ["git", "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", "-c", "commit.gpgsign=false"]
 results = []
 

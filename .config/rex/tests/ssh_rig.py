@@ -13,7 +13,7 @@ changes ~/.ssh. Work panes reach it with `ssh -F <dir>/ssh_config -t rigbox`.
   ssh_rig.py rex-stop [NAME]    stop one, or every, sandboxed Rex server
   ssh_rig.py rex [NAME] ARGS…   run "rex -S ssh://NAME ARGS…" with the rig's ssh
 
-rigrex runs this checkout's Rex config (dotfiles.lua, lib, plugins) under
+rigrex runs this checkout's Rex config (dotfiles.lua, lib, plugins, backend) under
 <rig>/rex/home and <rig>/rex/run. Reach it with PATH=<rig>/bin:$PATH (an ssh
 wrapper that adds -F <rig>/ssh_config) and rex -S ssh://rigrex. It never
 touches ~/.config/rex, ~/.ssh or the user's Rex hosts.
@@ -289,7 +289,7 @@ def write_rex_files(name="rigrex"):
             with open(rc_path, "w") as f:
                 f.write(text)
     os.chmod(box["run"], 0o700)
-    for item in ("dotfiles.lua", "sidebars.lua", "lib", "plugins"):
+    for item in ("dotfiles.lua", "sidebars.lua", "lib", "plugins", "backend"):
         link = os.path.join(rex_config, item)
         if not os.path.islink(link):
             os.symlink(os.path.join(CHECKOUT_REX, item), link)

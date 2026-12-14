@@ -6,49 +6,87 @@ A file-backed tracker for projects, lanes and tasks that agents and people share
 
 | Part | Runtime | Role |
 |---|---|---|
-| `init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `task_project`, `agent_message`, `task_master`…), board resolution, opening panes |
-| `viewer.lua`, `messages.lua` | Rex | The board viewer (Progress, Lanes, Tasks, History, Timeline…), and agent messages |
-| `store.lua` | plain lua + luaposix | Entry point for actions, viewers and SSH authorities (`--resolve`, `--digest`, `--stdio`, requests on stdin) |
-| `engine`, `scheduling`, `coordination`, `timeline`, `task_values` | plain lua | Board logic, one locked snapshot per request |
-| `files.lua` | plain lua | The board on disk: `.tasks/` JSON documents, redo journal, symlink-safe paths |
-| `transport`, `discovery`, `peer`, `project` | plain lua | Cross-host boards, master discovery, Codex peers, shared projects |
-| `reminders.lua`, `reminder_timer.lua` | plain lua / Rex | Deadline clock, one per board, under a `flock` on `.clock` |
-| `tasks_system.lua`, `rocks.lua` | plain lua | Process and file layer ([dot.sys](dot-sys.md)), luaposix loading |
+| `plugins/tasks/init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `task_project`, `agent_message`, `task_master`…), board resolution, opening panes |
+| `plugins/tasks/viewer.lua`, `messages.lua` | Rex | The board viewer (Progress, Lanes, Tasks, History, Timeline…), and agent messages |
+| `backend/rexbackend/tasks/` | [Python backend](backend.md) | The store, run as `python3 <backend> tasks …` where the board lives |
+
+The store package, one module per concern:
+
+| Module | Role |
+|---|---|
+| `__init__` | Entry point: requests, `--resolve`, `--digest`, `--stdio`, `--peer`, `--project`, `--participant`, `--mark-master`, the reminder clock |
+| `engine`, `scheduling`, `coordination`, `timeline`, `values` | Board logic, one locked snapshot per request |
+| `files`, `jsonx` | The board on disk: `.tasks/` JSON documents in the exact bytes the earlier Lua store wrote, a redo journal, symlink-safe paths |
+| `repository` | Which board a directory uses, and the repository identity cross-host boards share |
+| `transport`, `discovery`, `peer`, `project` | Cross-host boards, master discovery, Codex peers, shared projects |
+| `reminders` | Deadline clock, one per board, under a `flock` on `.clock` |
+| `system` | Processes from argument lists, atomic writes, `flock(2)` locks |
 
 ## Data
 
 - **Board:** `.tasks/` at the root of the repository's main worktree (shared by every worktree), or the nearest `.tasks` above the directory outside Git.
 - **Registry and state:** `$XDG_STATE_HOME/rex/tasks`. Master boards live in `$XDG_DATA_HOME/rex/tasks/boards`. `~/.config/rex/task-boards.json` holds the host identity and board aliases.
-- **Locks:** `flock(1)`/`lockf(1)` on `.tasks/.lock` (see [dot.tools.lock](dot-sys.md#tools)).
+- **Locks:** `flock(2)` on `.tasks/.lock`, the same lock `flock(1)` and `lockf(1)` take, so older clients can share a board.
 
-## Placement today
+## Placement
 
 ```mermaid
 flowchart TB
   subgraph L["1 · Local pane"]
-    la["init.lua"] -->|"lua store.lua --resolve"| ls[("store → .tasks/")]
-    lv["viewer (local)"] -->|"lua store.lua &lt;block&gt;, JSON on stdin"| ls
+    la["init.lua / viewer"] -->|"python3 backend tasks …"| ls[("store → .tasks/")]
   end
   subgraph R["2 · Pane on Rex host B"]
-    ra["init.lua (your machine)"] -->|"Rex bundle: viewer + every tasks/*.lua + lib/dot"| rv["viewer (on B)"]
-    rv -->|"lua ~/.cache/rex/plugins/&lt;hash&gt;/store.lua"| rs[("store on B → B's .tasks/")]
+    ra["init.lua (your machine)"] -->|"Rex bundle: viewer + backend/"| rv["viewer (on B)"]
+    rv -->|"python3 ~/.cache/rex/plugins/&lt;hash&gt;/backend tasks …"| rs[("store on B → B's .tasks/")]
   end
   subgraph S["3 · Plain ssh pane"]
-    sa["init.lua"] -->|"ssh box sh -c &lt;find repository root&gt;"| sb[("box")]
-    sv["viewer (local)"] -->|"lua store.lua (local, proxies)"| sp["transport.lua"]
-    sp -->|"ssh box sh -c 'exec lua ~/.config/rex/plugins/tasks/store.lua --stdio'"| ss[("installed store on box → box's .tasks/")]
+    sa["init.lua"] -->|"dot.backend: ssh box python3 -c boot &lt;sha&gt; tasks --resolve"| sb[("box")]
+    sv["viewer (local)"] -->|"python3 backend tasks (proxy)"| sp["transport"]
+    sp -->|"ssh box python3 -c boot &lt;sha&gt; tasks --stdio"| ss[("shipped store on box → box's .tasks/")]
   end
 ```
 
 | Placement | Store runs | Code arrives | Needs on the far side |
 |---|---|---|---|
-| Local | here | disk | — |
-| Rex host | there | Rex bundle (cached by hash) | Rex, `lua`, luaposix |
-| Plain SSH | there (a local store proxies) | **must be installed** | these dotfiles, `lua`, luaposix |
-| Named or shared board | on the Tasks master, over SSH | installed on the master | same as plain SSH |
+| Local | here | disk | `python3` |
+| Rex host | there | Rex bundle (cached by hash) | Rex, `python3` |
+| Plain SSH | there (a local store proxies) | zipapp shipped once by SHA (`dot.backend` from Lua, `transport` from the store) | `python3` |
+| Named or shared board | on the authority or Tasks master, over SSH | shipped by the calling store | `python3` |
 
-The tab divider shows the route: where the pane runs, an **SSH** arrow, and the board host.
+The local proxy qualifies the far side's block IDs (`block:…@host`) and adds the route the viewer shows. The tab divider shows the route: where the pane runs, an **SSH** arrow, and the board host.
 
-## Planned
+## Cross-host requests
 
-The store moves into the [Python backend](backend.md) as the `tasks` package. All three placements then call `python3 <blob> tasks <op>` on the board's machine, the local proxy step disappears, and only `python3` is required there. The board format and locks stay compatible.
+```mermaid
+sequenceDiagram
+  participant V as Viewer or action (Lua)
+  participant P as Local store (python3)
+  participant M as Master or authority
+  V->>P: tasks <block> <agent> [--viewer], request on stdin
+  alt local board
+    P-->>V: reply
+  else board alias, ssh pane or master
+    P->>M: ssh … python3 -c boot <sha> tasks --stdio (envelope on stdin)
+    opt first contact
+      M-->>P: exit 75 rex-backend-missing
+      P->>M: python3 -c boot <sha> --install (base64 zipapp)
+      P->>M: retry
+    end
+    M-->>P: {protocol, result}
+    P-->>V: result, block IDs qualified, route added
+  end
+```
+
+- **Protocols:** 2 for board aliases and ssh panes (the caller names the repository path), 3 for the master (the caller sends its repository identity and the master picks the board). Older peers that speak 1 or 2 are still answered.
+- **Unreachable master:** reads come from this checkout's copy, marked read-only with the time of the last successful sync; writes fail before anything changes.
+- A shipped store ships itself onward (a request from an SSH host to the master), so the zipapp carries `boot.py`.
+
+## Reminder clock
+
+A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock` (rewritten in place, since it is also the lock inode), publishes due reminders to the inbox, then delivers them to recipient panes with `rex do -b <block> task_message`, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never sends twice.
+
+## Tests
+
+- `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.
+- `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport, projects and masters.
+- `tests/task_*_e2e.py` on the [SSH rig](testing.md): the master and messages over a real sshd, shipping the backend into each sandbox.

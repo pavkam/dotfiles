@@ -39,7 +39,7 @@ flowchart LR
 ## Costs and limits
 
 - The whole bundle is sent on **every open**, a few hundred KB. Only the file cache on B is reused.
-- Compiled modules do not travel. Anything that needs luaposix on B (Tasks today) needs it installed there.
+- Compiled modules do not travel. Helpers use only `python3`'s standard library, so nothing needs installing on B.
 - Interpreters do not travel: host B needs `python3` for Python helpers and `lua` for Lua helpers.
 
 ## Planned

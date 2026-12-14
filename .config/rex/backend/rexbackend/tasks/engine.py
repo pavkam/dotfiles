@@ -794,11 +794,16 @@ class Tracker:
         op = request.get("op")
         if op not in OPTIONS:
             fail("Choose an operation: " + ", ".join(sorted(OPTIONS)))
-        # A JSON null is the same as an absent field.
-        args = {key: value for key, value in request.items() if key != "op" and value is not None}
+        args = {key: value for key, value in request.items() if key != "op"}
         unknown = sorted(str(key) for key in args if key not in OPTIONS[op])
         if unknown:
             fail("Unknown field for " + op + ": " + ", ".join(unknown))
+        # A JSON null is a value of the wrong type, except for a watch's since.
+        for key in sorted(key for key, value in args.items() if value is None):
+            if op == "watch" and key == "since":
+                del args[key]
+            else:
+                fail(key + " cannot be null")
         if args.get("limit") is not None:
             page_size(args)
         for key in ("cursor", "id", "actor_event"):

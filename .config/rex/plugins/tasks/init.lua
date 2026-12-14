@@ -3,15 +3,11 @@ local tasks = {}
 function tasks.setup(opts)
   local sidebar = opts.sidebar
   local panes = {}
-  local store = opts.root .. "/store.lua"
-
-  local lua_path
-  local function interpreter()
-    if not lua_path then
-      lua_path = require("dot.sys").at():which("lua")
-      if not lua_path then error("Install Lua on the Rex server", 0) end
-    end
-    return lua_path
+  -- The store is the backend's tasks module (docs/tasks.md): here for local
+  -- boards, and it forwards to board aliases, ssh panes and the master itself.
+  local backend = require("dot.backend")
+  local function store_run(args, run_opts)
+    return backend.run({ exec = rex.exec }, "tasks", args, run_opts)
   end
 
   local function directory(source)
@@ -21,42 +17,26 @@ function tasks.setup(opts)
   end
 
   -- A local pane running plain ssh still lists the local shell's directory.
-  -- Resolve the repository on the remote machine instead, from its cwd, and
-  -- route board reads through the pane's own ssh options.
-  -- Same rule as repository.root: the main worktree inside Git, else the
-  -- nearest .tasks above, else the directory. The remote may lack Lua rocks.
-  local remote_root = [=[
-    case $1 in "~") set -- "$HOME" ;; "~/"*) set -- "$HOME/${1#\~/}" ;; "") set -- "$HOME" ;; esac
-    CDPATH= cd -P -- "$1" || exit 1
-    if common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
-      case $common in */.git) dirname -- "$common" ;; *) printf '%s\n' "$common" ;; esac
-      exit
-    fi
-    base=$(pwd -P)
-    while [ ! -d .tasks ]; do
-      [ "$(pwd -P)" = / ] && { printf '%s\n' "$base"; exit; }
-      cd .. || exit 1
-    done
-    pwd -P
-  ]=]
-  local remote_store = 'export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; '
-    .. 'exec lua "${XDG_CONFIG_HOME:-$HOME/.config}/rex/plugins/tasks/store.lua" --stdio'
+  -- The backend, shipped there once, resolves the repository from the pane's
+  -- cwd on that machine, and board reads go through the pane's own ssh options.
   local function remote_target(source, explicit)
     local host = opts.ui.host
     local where = host and host.where(rex, source.block_id)
     if not where or where.kind ~= "ssh" or not where.ssh then return end
+    local target = { exec = rex.exec, host = host, where = where }
     local root = explicit
     if not root then
-      local result, err, reason = host.exec(where, { "sh", "-c", remote_root, "rex-tasks", where.cwd or "" }, { timeout = 10 })
-      if not result or not result.ok then
-        error("Cannot read the repository on " .. where.label .. ": " .. ((result and result.message) or err
-          or (result and result.stderr) or reason or "SSH failed"), 0)
+      local result, err = backend.run(target, "tasks", { "--resolve", "local", where.cwd or "", "" }, { timeout = 15 })
+      local ok, data = pcall(rex.json.decode, result and result.ok and result.stdout or "")
+      root = ok and type(data) == "table" and type(data.repository) == "string" and data.repository or nil
+      if not root then
+        error("Cannot read the repository on " .. where.label .. ": " .. ((result and result.stderr ~= "" and result.stderr)
+          or err or "SSH failed"):match("[^\n]*"), 0)
       end
-      root = result.stdout:match("^(/[^\n]*)")
-      if not root then error("Cannot read the repository on " .. where.label, 0) end
     end
-    return { path = root, host = where.label, id = where.id,
-      command = assert(host.command(where, { "sh", "-c", remote_store })) }
+    local command, problem = backend.command(target, "tasks", { "--stdio" })
+    if not command then error("Cannot reach " .. where.label .. ": " .. tostring(problem), 0) end
+    return { path = root, host = where.label, id = where.id, command = command }
   end
 
   -- A short stable key for text, in arithmetic that LuaJIT and Lua 5.x agree on.
@@ -72,7 +52,7 @@ function tasks.setup(opts)
   -- Rex accepts up to 32 bytes per component of a program status ID.
   local function board_status(board)
     if #board <= 32 then return "tasks-view/" .. board .. "/" end
-    local digest, err = rex.exec({ interpreter(), store, "--digest", board })
+    local digest, err = store_run({ "--digest", board })
     if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
     return "tasks-view-h/" .. assert(rex.json.decode(digest.stdout)).digest:sub(1, 30) .. "/"
   end
@@ -110,12 +90,11 @@ function tasks.setup(opts)
     if hosted then
       target = { key = "h" .. text_key(cwd .. "\n" .. (args and args.repository or "")) }
     elseif remote then
-      local digest, err = rex.exec({ interpreter(), store, "--digest", remote.id .. ":" .. remote.path })
+      local digest, err = store_run({ "--digest", remote.id .. ":" .. remote.path })
       if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
       target = { repository = remote, key = assert(rex.json.decode(digest.stdout)).digest:sub(1, 24) }
     else
-      local resolved, problem = rex.exec({ interpreter(), store, "--resolve", board, cwd,
-        args and args.repository or "" })
+      local resolved, problem = store_run({ "--resolve", board, cwd, args and args.repository or "" })
       if not resolved or not resolved.ok then error(problem or (resolved and resolved.stderr) or "Cannot locate task repository", 0) end
       target = assert(rex.json.decode(resolved.stdout))
     end
@@ -136,7 +115,7 @@ function tasks.setup(opts)
       if keep_open then return { block_id = existing } end
       return pane.close(ctx, source, existing)
     end
-    return pane.open(ctx, source, { lua = not hosted and interpreter() or nil, store = store, board = board,
+    return pane.open(ctx, source, { board = board,
       project = project, project_title = args and args.title, status_id = status_id, source_block = source.block_id,
       repository = hosted and args and args.repository or target.repository, directory = hosted and cwd or nil,
       source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
@@ -168,7 +147,7 @@ function tasks.setup(opts)
       if not inventory then error(problem, 0) end
       local server = assert(rex.call("server.status", {}))
       args.inventory, args.instance = inventory.hosts, server.instance_id
-      local result, err = rex.exec({ interpreter(), store, "--project", source.block_id },
+      local result, err = store_run({ "--project", source.block_id },
         { stdin = assert(rex.json.encode(args)), timeout = 100 })
       if not result or not result.ok then error(err or (result and result.stderr) or "Cannot start project", 0) end
       local project = assert(rex.json.decode(result.stdout))
@@ -193,8 +172,8 @@ function tasks.setup(opts)
         local process = rex.block.call(sidebar.terminal, "process", { block_id = source.block_id })
         local fg = process and process.foreground
         local program = fg and fg.pid == record.owner.pid and fg.name == "codex" and fg.path or "codex"
-        local result, err = rex.exec({ interpreter(), store, "--peer", source.block_id,
-          tostring(record.owner.pid), program }, { stdin = assert(rex.json.encode(args)), timeout = 8 })
+        local result, err = store_run({ "--peer", source.block_id, tostring(record.owner.pid), program },
+          { stdin = assert(rex.json.encode(args)), timeout = 8 })
         if not result or not result.ok then error(err or (result and result.stderr) or "Codex queue unavailable", 0) end
         return assert(rex.json.decode(result.stdout))
       end
@@ -207,7 +186,7 @@ function tasks.setup(opts)
     args = { message = "string" }, run = peer }
 
   -- Mark this host as the Tasks master (once), so every other Rex host finds
-  -- it through its own host list (see discovery.lua).
+  -- it through its own host list (docs/tasks.md).
   rex.action{
     name = "task_master", title = "Make this host the Tasks master",
     description = "Hold every shared Tasks board on this host; other Rex hosts find it automatically",
@@ -215,9 +194,7 @@ function tasks.setup(opts)
     args = { on = "boolean?" },
     run = function(_, args)
       local on = not (args and args.on == false)
-      local code = ("package.path = %q .. '/?.lua;' .. package.path\n"
-        .. "print(require('json').encode(require('discovery').mark_master(%s)))"):format(opts.root, tostring(on))
-      local result, err = rex.exec({ interpreter(), "-e", code }, { timeout = 10 })
+      local result, err = store_run({ "--mark-master", on and "on" or "off" }, { timeout = 10 })
       if not result or not result.ok then error(err or (result and result.stderr) or "Cannot mark the master", 0) end
       return assert(rex.json.decode(result.stdout))
     end,
@@ -241,7 +218,7 @@ function tasks.setup(opts)
     local reports = rex.block.call(sidebar.terminal, "program_status", { block_id = block_id })
     for _, record in ipairs(reports and reports.records or {}) do
       if (record.effective_app or record.app) == "codex" and record.owner and record.owner.pid then
-        local result = rex.exec({ interpreter(), store, "--peer", block_id, tostring(record.owner.pid), "codex" },
+        local result = store_run({ "--peer", block_id, tostring(record.owner.pid), "codex" },
           { stdin = assert(rex.json.encode({ message = text })), timeout = 8 })
         return result and result.ok
       end
@@ -268,7 +245,7 @@ function tasks.setup(opts)
         from = args.from or (source and source.label) or "agent", from_block = from_block,
         rows = function()
           if not source then return {} end
-          local result = rex.exec({ interpreter(), store, source.block_id, "agent_message" }, { timeout = 10,
+          local result = store_run({ source.block_id, "agent_message" }, { timeout = 10,
             stdin = assert(rex.json.encode({ op = "list", kind = "task", directory = directory(source) })) })
           local ok, reply = pcall(rex.json.decode, result and result.ok and result.stdout or "")
           return ok and reply and reply.items or {}
@@ -306,7 +283,7 @@ function tasks.setup(opts)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0
       local timeout = 8 + math.max(0, math.min(wait, 60))
       if args.board and args.board ~= "local" then timeout = timeout + 8 end
-      local result, err = rex.exec({ interpreter(), store, source.block_id, actor },
+      local result, err = store_run({ source.block_id, actor },
         { stdin = assert(rex.json.encode(args)), timeout = timeout })
       if not result or not result.ok then error(err or (result and result.stderr) or "Tracker unavailable", 0) end
       local reply = assert(rex.json.decode(result.stdout))

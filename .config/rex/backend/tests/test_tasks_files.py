@@ -1,0 +1,213 @@
+"""The Tasks board on disk: JSON bytes, documents, snapshots, rollback and recovery.
+
+Run with python3 -B -m unittest discover -s backend/tests from .config/rex.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rexbackend.tasks import files, jsonx, system  # noqa: E402
+from rexbackend.tasks.values import DEFAULTS, Failure  # noqa: E402
+
+
+class JsonTests(unittest.TestCase):
+    def test_bytes_match_the_board_format(self):
+        self.assertEqual(jsonx.encode([]), "[]")
+        self.assertEqual(jsonx.encode({}), "{}")
+        self.assertEqual(jsonx.encode(jsonx.decode('{"items":[],"a":[null,false,true]}'), True),
+                         '{\n  "a": [\n    null,\n    false,\n    true\n  ],\n  "items": []\n}')
+        self.assertEqual(jsonx.decode('"\\ud83d\\ude80"'), "🚀")
+        self.assertEqual(jsonx.encode(jsonx.decode('"\\b\\f\\n\\r\\t\\u0001\\u0000\\/\\\\\\""')),
+                         '"\\b\\f\\n\\r\\t\\u0001\\u0000/\\\\\\""')
+        self.assertEqual(jsonx.encode(jsonx.decode('[1,-0.0,1e-5,1e15,1e16,1.0000000000000002,9223372036854775808]')),
+                         '[1,-0.0,1e-05,1000000000000000.0,1e+16,1.0000000000000002,9223372036854775808]')
+        self.assertEqual(jsonx.decode("9223372036854775807"), 2 ** 63 - 1)
+        self.assertEqual(jsonx.inline(jsonx.decode('{"z":1,"a":[1,2]}')), '{"z": 1, "a": [1, 2]}')
+
+    def test_invalid_documents(self):
+        for invalid in ['[]!', '01', '1.', '.5', '--1', '1e+', '[1,]', '[,1]', '{"a":}', '{"a":1,}', 'nul',
+                        '"\\x00"', '"\\ud800"', '"\\udc00"', '"\0"', b'"\xff"', '1e9999', 'NaN']:
+            with self.assertRaises(jsonx.Error, msg=repr(invalid)):
+                jsonx.decode(invalid)
+        cyclic = {}
+        cyclic["self"] = cyclic
+        with self.assertRaises(jsonx.Error):
+            jsonx.encode(cyclic)
+
+
+def read(path):
+    return Path(path).read_bytes().decode("utf-8")
+
+
+class BoardTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = os.path.realpath(directory.name)
+        self.path = self.root + "/space ' and newline\n/.tasks"
+
+    def create(self, db):
+        for item_id, kind in enumerate(["project", "lane", "task", "comment"], 1):
+            row = dict(DEFAULTS, id=item_id, project=1, kind=kind)
+            if item_id > 1:
+                row["lane"], row["parent"] = 2, item_id - 1
+            if item_id == 4:
+                row["description"] = "Checked **both** paths.\r\n---\n✓"
+                row["priorité"] = "haute"
+                row["extra"] = jsonx.decode('{"z":1,"a":[null,2]}')
+            else:
+                row["title"] = "Day %d" % item_id
+            if item_id == 3:
+                row["status"] = "backlog"
+            db.items[item_id] = row
+        for event_id in (9, 256, 255):
+            db.events[event_id] = {"id": event_id, "item": 1, "project": 1, "lane": None, "parent": None,
+                                   "changes": {"title": [None, "Day 1"]}}
+
+    def test_board(self):
+        path = self.path
+
+        def empty(db):
+            self.assertEqual((db.items, db.events, db.revision), ({}, {}, 0))
+            self.assertEqual(db.state["watches"], [])
+        files.transaction(path, False, empty)
+        self.assertFalse(os.path.exists(os.path.dirname(path)), "a read never creates a board")
+
+        files.transaction(path, True, self.create)
+        board, project, note = path + "/.board.json", path + "/1/project.json", path + "/1/2/3/comments/4.md"
+        self.assertEqual(read(path + "/.gitignore"), "*\n")
+        self.assertEqual(read(project), '{\n  "title": "Day 1"\n}\n')
+        self.assertEqual(read(note), '---\nextra: {"z": 1, "a": [null, 2]}\npriorité: "haute"\n---\n'
+                                     'Checked **both** paths.\r\n---\n✓')
+        state = json.loads(read(board))
+        self.assertEqual(state["fingerprints"]["1"][0], system.sha256(read(project)))
+        bucket = json.loads(read(path + "/.history/0.json"))
+        self.assertEqual([e["id"] for e in bucket], [9, 255])
+        self.assertIsNone(bucket[0]["lane"])
+        self.assertEqual(json.loads(read(path + "/.history/1.json"))[0]["id"], 256)
+
+        # A transaction returning normally ingests external edits. Failed callbacks
+        # and failed optimistic checks leave the prior board revision intact.
+        calls = []
+
+        class Fake:
+            def __init__(self, db):
+                self.db = db
+
+            def archive_file(self, item_id, index):
+                calls.append("archive %d" % item_id)
+                assert item_id == 4 and index[1] == "comment"
+                row = {"id": item_id, "project": 1, "lane": 2, "parent": 3, "kind": "comment", "title": "",
+                       "deleted": 1}
+                self.db.items[item_id] = row
+                self.db.state["removed_files"] = {str(item_id): row}
+
+            def record_file_edit(self, row, is_new):
+                calls.append(("create " if is_new else "edit ") + str(row["id"]))
+                row["version"] = 257
+
+            def refresh(self, ids):
+                assert list(ids) == [1, 2, 3, 4, 8], ids
+                calls.append("refresh")
+
+        def fake_new(db, block, agent, pane):
+            assert (block, agent, pane) == ("files", "File edit", "")
+            return Fake(db)
+
+        with patch("rexbackend.tasks.engine.new", fake_new):
+            before = read(board)
+
+            def unchanged(db):
+                self.assertNotIn("lane", db.items[1])
+                self.assertNotIn("superseded_by", db.items[1])
+                self.assertEqual(db.items[4]["priorité"], "haute")
+                self.assertIsNone(db.events[9]["parent"])
+                self.assertEqual(db.revision, 256)
+                self.assertIn("\r\n", db.items[4]["description"])
+            files.transaction(path, True, unchanged)
+            self.assertEqual((calls, read(board)), ([], before))
+
+            def rollback(db):
+                db.items[1]["title"] = "Rolled back"
+                raise Failure("rollback")
+            with self.assertRaisesRegex(Failure, "rollback"):
+                files.transaction(path, True, rollback)
+
+            def stale(db):
+                db.items[1]["title"] = "Stale edit"
+                Path(project).write_text('{"title":"External"}')
+            with self.assertRaisesRegex(Failure, "File changed during"):
+                files.transaction(path, True, stale)
+            self.assertEqual((read(board), read(project)), (before, '{"title":"External"}'))
+            os.remove(note)
+            os.mkdir(path + "/8")
+            Path(path + "/8/project.json").write_text('{"title":"Another"}')
+
+            def edited(db):
+                self.assertEqual(db.items[1]["title"], "External")
+                self.assertEqual(db.items[4]["deleted"], 1)
+                self.assertEqual(db.items[8]["title"], "Another")
+            files.transaction(path, False, edited)
+            self.assertEqual(calls, ["archive 4", "edit 1", "create 8", "refresh"])
+            self.assertIsNone(json.loads(read(board))["removed_files"]["4"]["superseded_by"])
+            files.transaction(path, False, lambda db: self.assertNotIn("superseded_by", db.items[4]))
+            self.assertEqual(len(calls), 4)
+
+            atomic = system.atomic
+
+            def interrupted(target, data):
+                if target.endswith("/1/project.json"):
+                    raise OSError("simulated interruption")
+                return atomic(target, data)
+            with patch("rexbackend.tasks.system.atomic", interrupted):
+                with self.assertRaisesRegex(OSError, "simulated interruption"):
+                    files.transaction(path, True, lambda db: db.items[1].update(title="Recovered"))
+            self.assertTrue(os.path.exists(path + "/.pending.json"))
+            files.transaction(path, False, lambda db: self.assertEqual(db.items[1]["title"], "Recovered"))
+            self.assertFalse(os.path.exists(path + "/.pending.json"))
+            self.assertEqual(len(calls), 4)
+
+        pending = path + "/.pending.json"
+        Path(pending).write_text(jsonx.encode({".gitignore": "changed", "../escape": "bad"}))
+        with self.assertRaisesRegex(Failure, "Invalid file"):
+            files.transaction(path, False, lambda db: None)
+        self.assertEqual(read(path + "/.gitignore"), "*\n")
+        os.remove(pending)
+        os.symlink(self.root, path + "/9")
+        Path(pending).write_text(jsonx.encode({"9/project.json": "bad"}))
+        with self.assertRaisesRegex(Failure, "Unsafe board path"):
+            files.transaction(path, False, lambda db: None)
+        self.assertFalse(os.path.exists(self.root + "/project.json"))
+        os.remove(pending)
+        with self.assertRaisesRegex(Failure, "Unsafe board path"):
+            files.transaction(path, False, lambda db: None)
+        os.remove(path + "/9")
+        os.symlink(self.root + "/missing", pending)
+        with self.assertRaisesRegex(Failure, "Unsafe board path"):
+            files.transaction(path, False, lambda db: None)
+        os.remove(pending)
+
+        os.symlink(path, self.root + "/linked")
+        with self.assertRaisesRegex(Failure, "symbolic link"):
+            files.transaction(self.root + "/linked", False, lambda db: None)
+        os.mkdir(path + "/8/3")
+        Path(path + "/8/3/lane.json").write_text("{}")
+        with self.assertRaisesRegex(Failure, "Duplicate item ID #3"):
+            files.transaction(path, False, lambda db: None)
+
+    def test_classify_board_paths(self):
+        self.assertEqual(files.classify("1/2/3/task.json"), ("item", None))
+        self.assertEqual(files.classify("1/2/3/comments/9.md"), ("comment", None))
+        self.assertEqual(files.classify("1/2"), ("item_dir", 2))
+        self.assertEqual(files.classify("1/lane.json"), ("unused_record", None))
+        self.assertEqual(files.classify("01/project.json"), (None, None))
+        self.assertEqual(files.classify(".history/3.json"), ("history", None))
+
+
+if __name__ == "__main__":
+    unittest.main()

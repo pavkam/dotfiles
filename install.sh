@@ -518,14 +518,13 @@ function configure_agent_skills() {
   fi
 }
 
-# Rex plugins load these rocks from .config/rex/rocks (gitignored) for the `lua`
-# on PATH, the interpreter Rex runs them with; see .config/rex/plugins/tasks/rocks.lua.
 # busted runs the plugin specs (`busted` from .config/rex) and goes to ~/.luarocks.
-REX_LUA_ROCKS=(luaposix penlight)
+# The plugins themselves need no rocks: work on a pane's machine runs in the
+# Python backend (.config/rex/backend).
 DEV_LUA_ROCKS=(busted)
 
-# luarocks and the Lua headers luaposix compiles against. The packages section
-# installs them too; this keeps `install.sh --rex-only` self-sufficient.
+# luarocks and the Lua headers busted's C modules compile against. The packages
+# section installs them too; this keeps `install.sh --rex-only` self-sufficient.
 function install_lua_rock_tools() {
   local version=$1
   if [[ $(uname -s) == Darwin ]]; then
@@ -555,20 +554,7 @@ function install_lua_rocks() {
   local version rock
   version=$(lua -e 'io.write((_VERSION:match("%d+%.%d+")))') || err "Failed to read the Lua version."
   install_lua_rock_tools "$version"
-  local -a rex_tree=(--lua-version "$version" --tree "$DOTFILES_DIR/.config/rex/rocks")
   local -a dev_tree=(--lua-version "$version" --local)
-  # luaposix builds with the luke back-end, and LuaRocks loads back-ends only from its own
-  # trees (not from --tree), so keep it in ~/.luarocks.
-  if ! luarocks "${dev_tree[@]}" show luarocks-build-luke >/dev/null 2>&1; then
-    roll "Installing the Lua rock build back-end..."
-    run luarocks "${dev_tree[@]}" install luarocks-build-luke || err "Failed to install Lua rock 'luarocks-build-luke'."
-  fi
-  for rock in "${REX_LUA_ROCKS[@]}"; do
-    if ! luarocks "${rex_tree[@]}" show "$rock" >/dev/null 2>&1; then
-      roll "Installing Lua rock $rock for Lua $version..."
-      run luarocks "${rex_tree[@]}" install "$rock" || err "Failed to install Lua rock '$rock'."
-    fi
-  done
   for rock in "${DEV_LUA_ROCKS[@]}"; do
     if ! luarocks "${dev_tree[@]}" show "$rock" >/dev/null 2>&1; then
       roll "Installing Lua rock $rock for Lua $version..."
@@ -604,8 +590,6 @@ function configure_rex() (
   done
   link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
   link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
-  # Viewers bundled for another Rex host load the plugin rocks from here.
-  if [ -d "$DOTFILES_DIR/.config/rex/rocks" ]; then link .config/rex/rocks "$config_dir/rocks"; fi
 
   if [[ $(uname -s) == Darwin ]] && ! defaults read com.superlogical.rex Workspace.terminalOptionKeyBehavior >/dev/null 2>&1; then
     run defaults write com.superlogical.rex Workspace.terminalOptionKeyBehavior -string leftActsAsAlt ||

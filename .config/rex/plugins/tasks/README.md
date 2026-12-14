@@ -32,7 +32,7 @@ differs and space permits. A board routed to the master host reads
 When the pane that opens the board is running plain `ssh host`, Agent Tasks
 opens the board of the repository the remote shell is in and reads it over the
 pane's own SSH options. The badge then shows **SSH →** that host and the folder.
-The remote machine needs Lua and this plugin installed. An explicit `board=` alias still wins.
+The remote machine needs only `python3`: the store is shipped there on first use. An explicit `board=` alias still wins.
 A focused project keeps its name visible first. Narrow panes drop the origin
 before the destination.
 
@@ -334,7 +334,7 @@ a worker reachable as `build-worker` can use the `shared` board on `plan-host`.
 Use distinct origin aliases that peers can resolve in their SSH config. Verify
 the authority's host key and set up noninteractive SSH access. To use a dedicated
 SSH config, set the optional top-level `ssh_config` to its absolute or `~/` path.
-The SSH account on the authority needs Lua 5.3 or later, the installed plugin, and
+The SSH account on the authority needs `python3` (the store is shipped there) and
 access to the same board directory as the account running the project’s local board. The optional `repositories` entry resolves on the SSH host. Without it, Tasks uses the calling checkout’s home-relative path.
 All participants with SSH access to that account can edit its boards.
 On the authority use the usual local tracker. On a worker, select the board
@@ -435,10 +435,10 @@ created boards are Git-ignored by default.
 
 ## Development
 
-The plugin runs on the plain `lua` on PATH and uses luaposix and penlight for
-filesystem work instead of shell commands. `~/.dotfiles/install.sh` (or
-`install.sh --rex-only`) installs them into `.config/rex/rocks`, which
-[rocks.lua](rocks.lua) adds to the module path; `rocks.require` names a missing
-rock and how to install it. Specs use busted (installed to `~/.luarocks`): run
-`busted` from `.config/rex`. They live in `tests/*_spec.lua`, with shared
-fixtures in `tests/support/tasks.lua`.
+The store is the `tasks` package of the [Python backend](../../backend/rexbackend/tasks/)
+(standard library only), described in [docs/tasks.md](../../docs/tasks.md). Its
+tests live in `backend/tests/test_tasks_*.py`
+(`python3 -B -m unittest discover -s backend/tests` from `.config/rex`); the
+end-to-end tests drive the same CLI (`tests/tasks.py`, `tests/task_*.py`). The
+viewer and actions stay in Lua; their busted specs (`busted` from `.config/rex`)
+live in `tests/*_spec.lua`.

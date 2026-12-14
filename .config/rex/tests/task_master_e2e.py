@@ -28,7 +28,7 @@ def alias(name):
     return ssh_rig.sandbox(name)["alias"] if name in ssh_rig.SANDBOXES else name
 
 ORIGIN = "git@github.com:Example/Shared.git"
-STORE = 'cd "$HOME/src/shared" && exec lua "$XDG_CONFIG_HOME/rex/plugins/tasks/store.lua"'
+STORE = 'cd "$HOME/src/shared" && exec python3 -B "$XDG_CONFIG_HOME/rex/backend" tasks'
 
 
 class MasterEndToEnd(unittest.TestCase):

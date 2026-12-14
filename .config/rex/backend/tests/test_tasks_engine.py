@@ -1,0 +1,107 @@
+"""Board logic on sparse historical boards from before pane and priority fields."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rexbackend.tasks import engine, files, jsonx, timeline  # noqa: E402
+from rexbackend.tasks.values import Failure  # noqa: E402
+
+
+class HistoricalBoardTests(unittest.TestCase):
+    def setUp(self):
+        db = files.Board("")
+        db.state = {"item_floor": 75}
+        db.revision = 2000
+        for item_id, kind, fields in [
+            (30, "project", {"title": "Project", "project": 30}),
+            (10, "lane", {"title": "Lane", "project": 30, "lane": 10, "parent": 30}),
+            (6, "task", {"title": "Straße", "project": 30, "lane": 10, "parent": 10, "status": "todo"}),
+            (2, "task", {"title": "Other", "project": 30, "lane": 10, "parent": 10, "status": "todo"}),
+        ]:
+            db.items[item_id] = dict(fields, id=item_id, kind=kind)
+        for event_id, item_id, action, changes in [
+            (1500, 6, "updated", {"title": ["Early", "Straße"]}),
+            (1000, 6, "attached", {"title": [None, "Artifact"]}),
+            (23, 2, "created", {"title": [None, "Other"]}),
+            (80, 6, "created", {"title": [None, "Early"]}),
+        ]:
+            db.events[event_id] = {"id": event_id, "item": item_id, "kind": "task", "project": 30, "lane": 10,
+                                   "parent": 10, "at": "2020-01-01T00:00:00.000Z", "action": action,
+                                   "changes": changes, "agent": "Builder", "block_id": "block:old"}
+        self.db = db
+        self.t = engine.new(db, "block:test", "Builder", "⠋  Build")
+        self.t.refresh([30, 10, 6, 2])
+
+    def run_op(self, op, **args):
+        return self.t.run(dict(args, op=op))
+
+    def test_history_titles_and_tree(self):
+        db, run = self.db, self.run_op
+        self.assertEqual(self.t.pane_name, "Build")
+        self.assertTrue(engine.is_write("claim") and not engine.is_write("wait"))
+        self.assertEqual(timeline.title_at(db, 6, 1200), "Early")
+        self.assertEqual(timeline.title_at(db, 6, 1500), "Straße")
+        self.assertEqual(timeline.title_at(db, 6, 79), "")
+        old = run("event", id=80)
+        self.assertEqual(old["pane_name"], "")
+        self.assertIsNone(old["changes"]["title"]["before"])
+        project = run("get", id=30)
+        self.assertEqual((project["parent"], project["lane"], project["coordinator"]), (None, None, None))
+        self.assertFalse({"parent", "lane", "coordinator"} & set(db.items[30]))
+        tree = run("screen", tab="tree", limit=2)
+        self.assertEqual([r["id"] for r in tree["items"]], [30, 10])
+        children = run("screen", tab="tree", cursor=tree["next_cursor"])
+        self.assertEqual([r["id"] for r in children["context"]], [30, 10])
+        self.assertEqual([r["id"] for r in children["items"]], [2, 6])
+        self.assertFalse({"recent_history", "watching"} & set(db.items[6]))
+        self.assertEqual(run("search", tab="tree", query="STRASSE")["items"][0]["id"], 6)
+        self.assertEqual(run("search", tab="work", id=10, query="STRASSE", limit=1)["items"][0]["id"], 6)
+        after = run("search", tab="history", id=6, query="'after': 'STRASSE'", limit=1)
+        self.assertEqual(after["items"][0]["id"], 1500)
+        self.assertEqual(jsonx.encode(run("search", tab="tree", query="absent")["items"]), "[]")
+
+    def test_invalid_requests_change_nothing(self):
+        for request in [[], {"op": "get", "id": "6"}, {"op": "event", "id": 80, "live": 1},
+                        {"op": "screen", "folded": False}, {"op": "screen", "hide_finished": None},
+                        {"op": "queue", "project": 30, "limit": 101}, {"op": "list", "kind": "task", "cursor": 1.5},
+                        {"op": "claim", "project": 30, "priority": 2},
+                        {"op": "prioritize", "id": 2, "priority": 2147483648}]:
+            revision = self.db.revision
+            with self.assertRaises(Failure, msg=repr(request)):
+                self.t.run(request)
+            self.assertEqual(self.db.revision, revision)
+
+    def test_queue_supersede_comments_and_file_edits(self):
+        db, run = self.db, self.run_op
+        page = run("queue", project=30, limit=1)
+        self.assertEqual((page["items"][0]["id"], page["next_cursor"]), (2, 23))
+        run("prioritize", id=2, priority=-10)
+        rest = run("queue", project=30, cursor=page["next_cursor"])
+        self.assertEqual([r["id"] for r in rest["items"]], [6, 2])
+        run("update", id=2, status="superseded", superseded_by=6)
+        run("update", id=2, status="todo")
+        self.assertNotIn("superseded_by", db.items[2])
+        releases = [e["changes"]["superseded_by"] for e in run("history", id=2)["items"]
+                    if (e["changes"].get("superseded_by") or {}).get("before") == 6]
+        self.assertEqual(releases, [{"before": 6, "after": None}])
+        note = run("create", kind="comment", parent=6, description="界" * 241)
+        self.assertEqual(note["id"], 76)
+        self.assertEqual(db.events[note["version"]]["pane_name"], "Build")
+        excerpt = run("screen", id=6, tab="details")["item"]["recent_comments"][0]
+        self.assertTrue(excerpt["truncated"])
+        self.assertEqual(len(excerpt["body"]), 240)
+
+        # A record restored outside the tracker compares against its chronological audit.
+        db.items[6]["title"] = "Follow-up"
+        self.t.record_file_edit(db.items[6], False)
+        edit = run("event", id=db.items[6]["version"])
+        self.assertEqual(edit["changes"]["title"], {"before": "Straße", "after": "Follow-up"})
+        self.t.archive_file(76, ["hash", "comment", 30, 10, 6, ""])
+        self.assertIsNone(db.state["removed_files"]["76"]["superseded_by"])
+        self.assertNotIn("superseded_by", db.items[76])
+        self.assertTrue(run("screen", id=76)["deleted"])
+
+
+if __name__ == "__main__":
+    unittest.main()

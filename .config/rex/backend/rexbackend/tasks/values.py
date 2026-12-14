@@ -258,4 +258,3 @@ def utf8_ok(data):
         return True
     except UnicodeDecodeError:
         return False
-

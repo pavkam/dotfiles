@@ -1,10 +1,8 @@
 local ui = ui or dofile(rex.args.ui_path)
--- On another Rex host (a bundled viewer), the client's paths mean nothing:
--- run this host's copy of store.lua with this host's Lua.
-local store = ui.plugin_files and ui.plugin_dir() .. "store.lua" or assert(rex.args.store)
-if ui.plugin_files then
-  rex.args.lua = ui.here():which("lua") or "lua"
-end
+-- The store is the backend's tasks module on this machine: the checkout here,
+-- or the bundle's copy on another Rex host (ui points dot.backend at it). It
+-- forwards to the board's host itself (docs/tasks.md).
+local backend = require("dot.backend")
 local app, state, failure
 local last_poll = 0
 local board = rex.args.board
@@ -1075,10 +1073,10 @@ local heading = ui.status{}
 local function command(request, viewer, source_label)
   request.directory, request.repository = rex.args.directory, rex.args.repository
   request.board = board
-  local argv = { rex.args.lua or "lua", store, rex.args.source_block or rex.block_id,
+  local args = { rex.args.source_block or rex.block_id,
     (source_label or rex.args.source_label or "Agent Tasks") .. " (board)" }
-  if viewer then argv[#argv + 1] = "--viewer" end
-  return argv, { stdin = assert(rex.json.encode(request)), timeout = (remote and 16 or 8) + (request.timeout or 0) }
+  if viewer then args[#args + 1] = "--viewer" end
+  return backend.command({ exec = rex.exec }, "tasks", args), { stdin = assert(rex.json.encode(request)), timeout = (remote and 16 or 8) + (request.timeout or 0) }
 end
 
 local decode
@@ -1604,7 +1602,6 @@ local function configure_tabs(keep_list)
 end
 
 local function open_pane(label, options)
-  options.store, options.lua = store, rex.args.lua
   options.directory, options.repository = rex.args.directory, rex.args.repository
   options.board = rex.args.board
   options.icons = rex.args.icons
