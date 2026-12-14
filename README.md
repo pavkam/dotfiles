@@ -44,7 +44,21 @@ New shells check for updates in the background, at most once a day. If there's s
 - `n` or Enter snoozes the question for two days.
 - Esc, or letting the 10-second countdown run out, asks again in the next shell.
 
-Run `dotfiles-update` to update whenever you like, or `dotfiles-update-preview` to try the prompt without changing anything.
+The `dot` command is available in Zsh.
+
+```sh
+dot update                       # Pull the checkout only
+dot install rex                  # Apply Rex config from the local checkout
+dot upgrade rex npm editors      # Pull, then apply only those sections
+dot upgrade --skip-packages      # Pull and apply configuration only
+dot sections                     # List every section
+```
+
+`dot upgrade` without arguments pulls and runs the full setup. It installs missing managed tools using the same rules as `install.sh`. The `rex` section refreshes the shared plugins and configuration. Rex itself is updated through its own installer or package manager.
+
+From any shell, use `./install.sh --sections rex,npm,editors` for the same local setup as `dot install rex npm editors`. A selected run requires only the tools its sections use. For example, `npm` uses your existing Node.js, and `./install.sh --sections tools,npm` sets up Node.js first. `--skip-packages` skips system packages, runtimes, CLI tools, npm and Go tools, Zsh plugins, and editor extensions.
+
+`dotfiles-update` still pulls, runs the full setup, and starts a fresh shell. Use `dotfiles-update-preview` to try the prompt.
 
 To turn the check off, set `DOTFILES_UPDATE_CHECK=0` in `~/.zshenv.local`. `DOTFILES_UPDATE_INTERVAL` and `DOTFILES_UPDATE_SNOOZE` change the timings, in seconds. The [update check](shell/update-check.zsh) only looks at `main` with an upstream, and keeps its state in `~/.local/state/dotfiles`.
 

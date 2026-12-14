@@ -4,13 +4,45 @@
 # offers to pull and rerun the installer at its first prompt. Answering "n"
 # snoozes the offer for DOTFILES_UPDATE_SNOOZE seconds (two days by default); no
 # answer within 10 seconds skips it for this shell only.
-# Set DOTFILES_UPDATE_CHECK=0 to turn it off. Run dotfiles-update to update now.
+# Set DOTFILES_UPDATE_CHECK=0 to turn it off. Run dot help for manual updates.
 # State lives in ${XDG_STATE_HOME:-~/.local/state}/dotfiles.
 
 zmodload zsh/datetime
 
 typeset -g _dotfiles_update_repo=${DOTFILES_UPDATE_REPO:-${${(%):-%x}:A:h:h}}
 typeset -g _dotfiles_update_state=${DOTFILES_UPDATE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles}
+
+dot() {
+  emulate -L zsh
+  local installer="$_dotfiles_update_repo/install.sh" mode
+  case ${1:-help} in
+    help|-h|--help)
+      print -r -- 'dot update                   Fast-forward the dotfiles checkout
+dot install [SECTION ...]    Apply the local checkout
+dot upgrade [SECTION ...]    Fast-forward, then apply the selected sections
+dot sections                 List installer sections
+
+Install and upgrade apply all sections by default. Add --skip-packages
+to apply configuration without installing packages, Zsh plugins, or editor extensions.'
+      ;;
+    sections) shift; bash "$installer" --list-sections "$@" ;;
+    update) shift; bash "$installer" --update-only "$@" ;;
+    install|upgrade)
+      mode=--no-update
+      [[ $1 == upgrade ]] && mode=--update
+      shift
+      case $1 in
+        -h|--help) dot help ;;
+        ''|-*) bash "$installer" "$mode" "$@" ;;
+        *) bash "$installer" "$mode" --sections "$@" ;;
+      esac
+      ;;
+    *)
+      print -ru2 -- "Unknown dot command '$1'. Run 'dot help'."
+      return 2
+      ;;
+  esac
+}
 
 # Runs in the background: records the upstream commit when it is ahead of HEAD.
 _dotfiles_update_check() {
@@ -114,7 +146,7 @@ dotfiles-update() {
   if [[ -n $DOTFILES_UPDATE_INSTALLER ]]; then
     eval "$DOTFILES_UPDATE_INSTALLER"
   else
-    bash $repo/install.sh
+    bash "$repo/install.sh" --no-update
   fi
   if (( $? )); then
     print -P "%F{red}✗%f The installer failed. See ~/.dotfiles.log."

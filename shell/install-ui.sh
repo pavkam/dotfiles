@@ -3,7 +3,7 @@
 # This also has to work before Python is installed, including on macOS Bash 3.2.
 
 ui_stages=("Preflight & backups" "System packages" "Developer tools" "Zsh & plugins"
-           "Dotfiles & settings" "Terminal & editor" "Go & local overrides")
+           "Dotfiles & settings" "Editors" "Go tools")
 ui_step=0
 ui_tick=0
 ui_rich=0
@@ -168,7 +168,7 @@ ui_preview() {
   local sample
   ui_start preview 'No changes will be made'
   for sample in 'Checking Git' 'Checking packages' 'Selecting Node.js' 'Updating plugins' \
-                'Linking .zshrc' 'Building the bat cache' 'Checking Go tools'; do
+                'Building the bat cache' 'Linking Neovim settings' 'Checking Go tools'; do
     ui_next
     ui_activity "$sample"
     if (( ui_rich )); then sleep 0.55; fi
