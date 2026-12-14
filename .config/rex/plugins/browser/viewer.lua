@@ -205,7 +205,9 @@ local list = ui.grouped_list{
       -- After a failed refresh the rows stay selectable but dim, without the live dot.
       return { label = ("%-5d"):format(item.port) .. "  " .. (item.name ~= "" and item.name or "—"),
         icon = icons and (listen_error and "○" or "●") or nil, icon_style = listen_error and "faint" or "success",
-        style = (listen_error or item.name == "") and "faint" or nil, detail = item.url, detail_style = "muted" }
+        style = (listen_error or item.name == "") and "faint" or nil,
+        -- The port already names the address; compact panes give its room to the process.
+        detail = not (app and app.size and ui.compact(app.size.width)) and item.url or nil, detail_style = "muted" }
     end
     return {
       label = item.url, icon = icons and (item.pinned and "★" or "↗") or nil,

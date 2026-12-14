@@ -406,6 +406,11 @@ for _, name in ipairs(modules) do
   local load_module = type(bundled) == "table" and bundled[name] or assert(loadfile(module_dir .. name .. ".lua"))
   load_module(ui)
 end
+-- Phone-size panes (breakpoint xs, under 60 columns). Viewers keep one line
+-- per row there and move secondary details behind Enter; see "Compact panes"
+-- in lib/ui/README.md.
+function ui.compact(w) return (ui.breakpoint(w, 24)) == "xs" end
+
 ui.views_hint = { "Tab", "Views", "key" }
 ui.details_hint = { "↵", "Details ↓", "key" }
 ui.refresh_hint = { "F3", "Refresh", "key" }

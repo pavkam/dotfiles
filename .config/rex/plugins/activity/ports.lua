@@ -282,14 +282,17 @@ local mapped = {
     return { { prefix .. value, row.mapping.state == "active" and "success" or "warning" } }
   end,
 }
+local process_column = {
+  title = "Process", key = "name", min = 7, min_columns = 42,
+  style = function(row, _, selected)
+    if not row.owned and not row.mapping then return selected and "selected_muted" or "muted" end
+    return not selected and "bright" or nil
+  end,
+}
+local full_columns = { protocol, address, mapped, process_column }
+local lean_columns = { protocol, address, process_column }
 local grid = ui.table {
-  columns = { protocol, address, mapped, {
-    title = "Process", key = "name", min = 7, min_columns = 42,
-    style = function(row, _, selected)
-      if not row.owned and not row.mapping then return selected and "selected_muted" or "muted" end
-      return not selected and "bright" or nil
-    end,
-  } },
+  columns = full_columns,
   row_bold = function(row) return row.mapping ~= nil end,
   -- New or changed listeners and mappings glow once (rows keyed by string IDs).
   highlight_changes = true,
@@ -602,8 +605,18 @@ function app:before_frame(w, h)
   local compact = form and not form.remove and w < 18
   self.body, self.focus = compact and compact_body or grid_body, compact and port_field or grid
   port_field.prefix = compact and w >= 10 and "Port " or ""
-  protocol.width, protocol.title = w < 46 and 4 or 8, w < 46 and "Net" or "Protocol"
-  mapped.width, mapped.title = w < 36 and 6 or 12, w < 36 and "Mapped" or "Mapped port"
+  protocol.width, protocol.title = ui.compact(w) and 4 or 8, ui.compact(w) and "Net" or "Protocol"
+  mapped.width, mapped.title = ui.compact(w) and 6 or 12, ui.compact(w) and "Mapped" or "Mapped port"
+  -- Compact panes drop an all-dash Mapped column so the process stays in view.
+  local any_mapped = form ~= nil or pending ~= nil
+  for _, item in ipairs(grid.items or {}) do if item.mapping then any_mapped = true break end end
+  local columns = ui.compact(w) and not any_mapped and lean_columns or full_columns
+  if grid.columns ~= columns then
+    local sorted = grid.sorted and grid.columns[grid.sorted]
+    grid.columns, grid.sorted = columns, nil
+    for i, col in ipairs(columns) do if col == sorted then grid.sorted = i end end
+  end
+  process_column.min_columns = columns == lean_columns and 28 or 42
   grid.empty = problem and { title = "Ports unavailable", key = "F3", hint = "Retry" }
     or { title = "No listening ports", key = "F3", hint = "Refresh" }
   self.counter = grid:counter()

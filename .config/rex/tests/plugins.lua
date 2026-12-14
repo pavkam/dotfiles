@@ -2151,8 +2151,10 @@ do
     -- Progress meters sit on the title row when they fit, and lane marks report state.
     check(not tree_lines(lane, 80):find("\n", 1, true), "A wide lane row keeps its meter inline")
     has(tree_lines(lane, 80), "◆ Lane #3")
-    check(not tree_lines(lane, 40):find("\n", 1, true), "A narrow lane keeps a compact meter on its title row")
-    has(tree_lines(lane, 40), "#3 Design")
+    check(not tree_lines(lane, 40):find("\n", 1, true), "A compact lane keeps one row")
+    has(tree_lines(lane, 40), "◆ Design")
+    has(tree_lines(lane, 40), "0/1")
+    check(not tree_lines(lane, 40):find("#3", 1, true), "Compact rows leave the number to the preview")
     local finished = setmetatable({ completed = 1, total = 1 }, { __index = lane })
     has(tree_lines(finished, 80), "✓ Lane #3")
     has(tree_lines(finished, 80), "████████")
@@ -2166,11 +2168,13 @@ do
     has(waiting, "Claim held by Planner")
     has(waiting, "Blocked by task #9 (+1 more) · Approve mockups")
     sample.blocker, sample.effective_status, sample.owner_block = nil, "blocked", ""
-    local manual = tree_lines(sample, 45)
+    local manual = tree_lines(sample, 64)
     has(manual, "Manually blocked")
     check(not manual:find("Planner", 1, true))
     sample.effective_status = "in progress"
-    has(tree_lines(sample, 40), "In progress · Unassigned")
+    has(tree_lines(sample, 64), "In progress · Unassigned")
+    check(not tree_lines(sample, 45):find("\n", 1, true), "A compact task keeps one row")
+    check(not tree_lines(sample, 45):find("In progress", 1, true), "Its mark carries the status")
     sample.effective_status = "done"
     check(not tree_lines(sample, 45):find("\n", 1, true))
   end
@@ -2193,7 +2197,9 @@ do
     has(frame, "◴ Progress")
     has(frame, entity == project and "0/1 lane" or "0/1 task")
     local stacked = screen(board, 20, 40)
-    check(stacked:match("≡ Description *\n +%S"), "Narrow property lists stack the value under its label")
+    check(not stacked:find("Comments", 1, true) and stacked:find("Open", 1, true),
+      "A compact preview shows the status and description only")
+    check(screen(board, 70, 40):match("≡ Description +%S"), "Wider previews keep the property list")
   end
   board.focus:select_id(task.id)
   local original = task.description
@@ -2216,12 +2222,15 @@ do
   task.recent_comments[1].body = "Narrow layout ready\nChecked the footer."
   board.pulse_start = nil -- Compare the layout with the refresh animation at rest.
   local compact = screen(board, 44, 14)
-  has(compact, "└─ ◎ #4 Review")
+  has(compact, "◎ Review")
+  has(compact, "task #4")
   has(compact, "Description line 1")
-  has(compact, "Narrow layout ready")
-  has(compact, "task #4 updated")
+  check(not compact:find("Narrow layout ready", 1, true), "Compact previews leave comments behind Enter")
   check(not compact:find("Description line 16", 1, true))
+  has(screen(board, 70, 14), "Narrow layout ready")
   local tall = screen(board, 44, 40)
+  has(tall, "Description line 16")
+  tall = screen(board, 70, 40)
   has(tall, "Description line 16")
   has(tall, "Checked the footer.")
   has(tall, "task #4 updated")
@@ -2840,15 +2849,21 @@ do
   for _, label in ipairs({ "Owner", "Builder", "Lead", "Alex", "local", "  hub.cloud", "  local" }) do
     has(progress, label)
   end
-  has(screen(board, 40, 24), "Builder    hub.cloud")
+  has(screen(board, 64, 24), "Builder    hub.cloud")
+  board.focus:select_id(task.id)
+  local compact_owner = screen(board, 40, 24)
+  has(compact_owner, "Owner Builder")
+  has(compact_owner, "hub.cloud")
+  board.focus:select_id(project.id)
   do
     local held = setmetatable({ effective_status = "unmet prerequisites",
       blocker = { id = 9, kind = "task", title = "Approve release", count = 1 } }, { __index = task })
     board:on_tick(os.time() + 3)
     reply(board, { revision = 6, items = { project, held } })
     board.focus:select_id(held.id)
+    has(screen(board, 64, 22), "Claim held by Builder")
     local narrow = screen(board, 40, 22)
-    has(narrow, "Claim held by Builder")
+    has(narrow, "Owner Builder")
     has(narrow, "Blocked by task #9")
     board:handle(board:binding("[20~"))
     board:handle("select_right")

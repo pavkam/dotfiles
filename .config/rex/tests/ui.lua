@@ -969,6 +969,26 @@ for _, notice in ipairs({ false, "Saved", "An error that takes more than one lin
   end
 end
 
+-- Compact tab strips: the active label beside the others' icons, never
+-- abbreviations; tabs without icons page with ‹ › arrows instead of letters.
+do
+  local iconic = ui.tabs{ items = { { label = "Progress", icon = "⊞", short = "Prog" }, { label = "History", icon = "↻", short = "Hist" },
+    { label = "Timeline", icon = "◷" }, { label = "Notifications", icon = "✉", short = "Notif" }, { label = "Ready", icon = "○" } } }
+  local line = plain(iconic:draw(46, 2)[1])
+  eq(line:find("⊞ Progress", 1, true) ~= nil and not line:find("Hist", 1, true), true, "Active label with icons: " .. line)
+  local paged = ui.tabs{ items = { "Overview", "Processes", "Ports", "CPU", "Memory", "Network", "Cycles", "Events", "Wall" } }
+  line = plain(paged:draw(30, 2)[1])
+  eq(line:match("^%s+Overview%s+›%s+1/9%s*$") ~= nil, true, "Pager: " .. line)
+  eq(ui.width(line), 30)
+  paged:handle("click", 1, paged.hits[2][1])
+  eq(paged.index, 2, "The right arrow selects the next tab")
+  line = plain(paged:draw(30, 2)[1])
+  eq(line:match("‹%s+Processes%s+›%s+2/9") ~= nil, true, "Pager: " .. line)
+  paged:handle("click", 1, paged.hits[1][1])
+  eq(paged.index, 1, "The left arrow selects the previous tab")
+  for w = 1, 30 do eq(ui.width(plain(paged:draw(w, 2)[1])) <= w, true, "Pager fits " .. w) end
+end
+
 -- The same measured columns drive rendering and hit testing across wraps and resizes.
 do
   local finished = { "F7", "&Finished", "accent", checked = true, action = "toggle_finished" }

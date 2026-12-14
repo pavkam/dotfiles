@@ -334,7 +334,55 @@ local function progress_row(item, width, indent)
   return spans
 end
 
+-- Compact (phone) rows: one line each, shallow indents instead of guides,
+-- and no number, byline or meter. The mark and its colour carry the status;
+-- the preview below the tree and Enter give the rest.
+local function compact_tree_row(item, width, flat)
+  local first = {}
+  if not flat then
+    first[1] = { item.kind == "lane" and "  " or item.kind == "task" and "      " or "", "divider" }
+    if item.kind ~= "task" then
+      first[#first + 1] = { not has_children(item) and "  " or item.folded and "▸ " or "▾ ", "muted" }
+    end
+  end
+  first[#first + 1] = { icon(item) .. " ", color(item) }
+  if item.kind == "task" and item.icon and item.icon ~= "" then
+    first[#first + 1] = { item.icon .. " ", item.color ~= "" and item.color or "accent" }
+  end
+  local right = {}
+  if item.watching then right[#right + 1] = { "◉", "info" } end
+  if item.kind == "task" then
+    if (item.priority or 0) >= 80 then right[#right + 1] = { "P" .. item.priority, "muted" } end
+  elseif item.total == 0 then
+    right[#right + 1] = { "empty", "faint" }
+  else
+    local tasks_done, tasks = project_tasks(item)
+    right[#right + 1] = { (tasks_done or item.completed) .. "/" .. (tasks or item.total),
+      (item.completed >= item.total and item.total > 0) and "success" or "muted" }
+  end
+  local tail = {}
+  for i, span in ipairs(right) do
+    if i > 1 then tail[#tail + 1] = " " end
+    tail[#tail + 1] = span
+  end
+  local room = width - ui.measure(first) - (#tail > 0 and ui.measure(tail) + 2 or 0)
+  local title = item.title ~= "" and item.title or (item.kind .. " #" .. item.id)
+  first[#first + 1] = { ui.fit_head(title, math.max(4, room)), item.kind == "task" and "text" or "title" }
+  if #tail > 0 then
+    first[#first + 1] = string.rep(" ", math.max(1, width - ui.measure(first) - ui.measure(tail)))
+    for _, span in ipairs(tail) do first[#first + 1] = span end
+  end
+  return { first }
+end
+
+-- Where a row's fold arrow sits, counting the two-cell selection gutter.
+local function fold_arrow_column(item, width)
+  if item.kind ~= "lane" then return 3 end
+  return ui.compact(width) and 5 or 6
+end
+
 local function tree_row(item, width, flat)
+  if ui.compact(width) then return compact_tree_row(item, width, flat) end
   local branch = item.last_child and "└─ " or "├─ "
   local guide = ""
   if not flat then
@@ -1395,6 +1443,7 @@ function preview:layout(item, w, budget)
   self.item, self.revision, self.description, self.activity = item, state.revision, item.description, activity
   self.titled = self.show_title
   self.layout_width, self.budget = w, budget
+  if ui.compact(w) then return self:compact_layout(item, w, budget) end
   local fields = {
     { icon = "◐", label = "Status", value = title_case(item.effective_status), style = tone(item) },
   }
@@ -1473,6 +1522,54 @@ function preview:layout(item, w, budget)
   self:set_content(doc)
   self:prepare(w)
   self.height = math.min(#self.rows, budget - 1)
+end
+
+-- Compact panes: the full title the tree row cut, one status line, and as
+-- much description as fits. Comments and history wait behind Enter.
+function preview:compact_layout(item, w, budget)
+  local status = { { icon(item) .. " ", color(item) }, { title_case(item.effective_status), tone(item) },
+    { "  ·  " .. item.kind .. " #" .. item.id, "muted" } }
+  if item.kind == "project" or item.kind == "lane" then
+    local tasks_done, tasks = project_tasks(item)
+    status[#status + 1] = { "  ·  " .. progress_count(item), "muted" }
+    if tasks_done then status[#status + 1] = { "  ·  " .. tasks_done .. "/" .. tasks .. " tasks", "muted" } end
+  else
+    local blocked = blocker_label(item)
+    if blocked then status[#status + 1] = { "  ·  " .. blocked, "warning" } end
+  end
+  -- Name who holds the item, with the machine when it is another one.
+  local role, agent, block = attribution(item)
+  if role ~= "Updated by" and agent and agent ~= "" then
+    status[#status + 1] = { "  ·  " .. role .. " ", "muted" }
+    status[#status + 1] = { person(agent, block), "info" }
+  end
+  local doc = { { { item.title ~= "" and item.title or item.kind .. " #" .. item.id, "title" } }, status }
+  local description = (item.description or ""):gsub("%s+$", "")
+  -- Bound the description before measuring it; only a pane's worth can show.
+  local stop = (budget + 2) * w * 2
+  if #description > stop then
+    while description:byte(stop + 1) and description:byte(stop + 1) >= 128
+      and description:byte(stop + 1) < 192 do stop = stop + 1 end
+    description = description:sub(1, stop)
+  end
+  local offset = 0
+  for _, paragraph in ipairs(doc) do
+    for _, span in ipairs(paragraph) do offset = offset + #span[1] end
+    offset = offset + 1
+  end
+  doc[#doc + 1] = { { description ~= "" and description or "No description", description ~= "" and "text" or "muted" } }
+  self:set_content(doc)
+  self:prepare(w)
+  local limit = budget - 1
+  if description ~= "" and #self.rows > limit and limit >= 3 then
+    -- End the visible description on a whole word with an ellipsis.
+    local last = self.rows[limit]
+    local shown = self.value:sub(offset + 1, math.max(offset, last.stop)):gsub("%s*%S*$", "")
+    doc[#doc] = { { shown .. "…", "text" } }
+    self:set_content(doc)
+    self:prepare(w)
+  end
+  self.height = math.max(0, math.min(#self.rows, limit))
 end
 
 local function metadata(item)
@@ -1963,8 +2060,10 @@ function app:before_frame()
     records.width = math.max(48, math.floor((self.size.width - 3) * 0.5))
   end
   heading.left = item and { { icon(item) .. "  ", color(item) }, { item.title ~= "" and item.title or "Comment", "title" } }
-  local location = item and item.kind .. " #" .. item.id
-  if item and item.watching then location = location .. "  ·  Watching" end
+  -- Compact panes give the title the room; the footer's Watch box shows watching.
+  local compact = ui.compact(self.size and self.size.width or 80)
+  local location = item and (compact and "#" .. item.id or item.kind .. " #" .. item.id)
+  if item and item.watching and not compact then location = location .. "  ·  Watching" end
   heading.right = location and { { location, "muted" } } or nil
   if item and item.kind == "comment" then
     heading.left, heading.right = { { "›  ", "info" }, { "Comment #" .. item.id, "title" } }, nil
@@ -2095,7 +2194,7 @@ function app:on_layout(width, height)
   -- Stacked under the tree, the preview skips the title the selected row
   -- already shows, and takes about a third of a tall narrow pane.
   preview.show_title = false
-  local share = width < 60 and height >= 24 and 0.3 or 0.45
+  local share = ui.compact(width) and 0.3 or 0.45
   local budget = math.max(math.floor(height * share + 0.5), height - tree_height)
   preview:layout(item, width, budget)
 end
@@ -2169,7 +2268,7 @@ function records:on_row_click(item, y, x)
   if not tree_active() or not has_children(item) or self.preview_hits[y - 1] == self.index then
     return false
   end
-  local arrow = item.kind == "lane" and 6 or 3
+  local arrow = fold_arrow_column(item, math.max(1, (self.drawn_w or 80) - 2))
   if x >= arrow and x <= arrow + 1 then
     return move_in_tree((state.fold_request or state.folded)[item.id] and "right" or "left")
   end

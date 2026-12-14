@@ -98,16 +98,26 @@ function ui.tabs(opts)
     local w = available - inset - reserved
     local names, positions, total, padding = {}, {}, 0, 2
     self.hits = {}
-    -- Modes: icon and label, label, icon and short label, a tighter icon and
-    -- short label, short label, then the active label with icons for the rest.
-    for mode = 1, 6 do
+    -- Modes: icon and label, label, then the active label with icons for the
+    -- rest, before abbreviations: icon and short label, a tighter icon and
+    -- short label, short label. Without icons, collapsed tabs would be bare
+    -- letters, so a pager (‹ Label ›) takes their place.
+    local iconic = false
+    for _, item in ipairs(self.items) do
+      if self.icons ~= false and type(item) == "table" and item.icon then iconic = true break end
+    end
+    local fits = false
+    for _, mode in ipairs(iconic and { 1, 2, 6, 3, 4, 5 } or { 1, 2, 3, 4, 5 }) do
       total = 0
       for i, item in ipairs(self.items) do
         local meta = type(item) == "table" and item or {}
         local icon = self.icons ~= false and meta.icon
-        local label, at = ui.caption(ui.item_label(item), mode > 2 and meta.short)
+        -- The active tab keeps its full label beside the others' icons.
+        local label, at = ui.caption(ui.item_label(item), mode > 2 and mode ~= 6 and meta.short)
         if mode == 6 and i ~= self.index then
           label, at = collapsed_tab(label, at, icon)
+        elseif icon and mode == 6 then
+          label, at = icon .. " " .. label, at and at + #icon + 1
         elseif icon and (mode == 1 or mode == 3) then
           label, at = icon .. "  " .. label, at and at + #icon + 2
         elseif icon and mode == 4 then
@@ -118,9 +128,37 @@ function ui.tabs(opts)
       end
       padding = total + 4 * #names <= w and 2 or 1
       total = total + 2 * padding * #names
-      if total <= w then break end
+      if total <= w then fits = true break end
     end
     local bar, used = { string.rep(" ", inset) }, 0
+    if not fits and #self.items > 1 and w >= 12 then
+      -- Pager: the active tab between arrows, which select its neighbours.
+      local item = self.items[self.index]
+      local meta = type(item) == "table" and item or {}
+      local label, at = ui.caption(ui.item_label(item))
+      local icon = iconic and meta.icon
+      if icon and ui.width(icon .. " " .. label) + 6 <= w then label, at = icon .. " " .. label, at and at + #icon + 1 end
+      local count = self.index .. "/" .. #self.items
+      local room = w - 8
+      if room - ui.width(count) - 1 >= 6 then room = room - ui.width(count) - 1 end
+      if ui.width(label) > room then label, at = ui.fit_head(label, room), nil end
+      local active = not self.disabled
+      local first, last = self.index > 1, self.index < #self.items
+      bar[#bar + 1] = ui.paint(ui.theme.accent, first and " ‹ " or "   ")
+      local size = ui.width(label) + 2
+      bar[#bar + 1] = ui.line(size, ui.caption_spans(label, active and at, active and "tab_text" or "muted"), {
+        align = "center", background = active and "tab_background" or nil })
+      bar[#bar + 1] = ui.paint(ui.theme.accent, last and " › " or "   ")
+      used = size + 6
+      if first then self.hits[self.index - 1] = { inset + 1, inset + 3 } end
+      self.hits[self.index] = { inset + 4, inset + 3 + size }
+      if last then self.hits[self.index + 1] = { inset + size + 4, inset + size + 6 } end
+      if ui.width(count) + 1 <= w - used then
+        bar[#bar + 1] = ui.paint(ui.theme.muted, " " .. count)
+        used = used + ui.width(count) + 1
+      end
+      names = {}
+    end
     for i, name in ipairs(names) do
       if w > 0 and (total <= w or i == self.index) then
         local size = math.min(w, ui.width(name) + 2 * padding)
