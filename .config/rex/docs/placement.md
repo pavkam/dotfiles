@@ -49,14 +49,14 @@ sequenceDiagram
   participant S as ssh (shared master connection)
   participant H as Helper on box
   V->>S: ui.host.exec(where, argv)
-  S->>H: sh -c SCRIPT, or python3 -c SOURCE
+  S->>H: python3 -c boot.py SHA plugin args (backend cached by SHA)
   H-->>S: stdout
   S-->>V: result (failures classified)
 ```
 
 - `ui.host.command` replays the pane's own SSH options, never prompts (`BatchMode`), and multiplexes through your live SSH master connection or a private one in `$XDG_RUNTIME_DIR/rex-ssh-<uid>`.
 - `ui.host.classify` turns SSH failures into next steps (authentication, unreachable host, missing tool).
-- Code travels inline today: `sh -c` scripts and `python3 -c <hosted.py>`. Agent Tasks is the exception: it runs the store **installed** on the remote machine ([Agent Tasks](tasks.md)).
+- Code travels as the [backend](backend.md): a small boot script plus the SHA of a zipapp that is uploaded once per version. Agent Tasks is the exception for now: it runs the store **installed** on the remote machine ([Agent Tasks](tasks.md)).
 - Containers and nested SSH hops are layers that `ui.host.command` wraps around the command.
 
 ## How a plugin shows its placement
@@ -78,7 +78,7 @@ Narrow panes drop the origin first and keep the arrow while the destination name
 |---|---|---|---|
 | Viewer runs | here | there | here |
 | Helpers run | here | there | there, over SSH |
-| Code arrives | disk | Rex bundle | inline per command (Tasks: preinstalled) |
+| Code arrives | disk | Rex bundle | backend shipped once by SHA (Tasks: preinstalled) |
 | Needs on the far side | — | Rex + interpreters | `sh`, `python3` (Tasks: dotfiles, `lua`, luaposix) |
 
 With the planned [Python backend](backend.md), the "code arrives" row becomes "a SHA-named zipapp, deployed once" in every column, and the "needs" row becomes `python3`.

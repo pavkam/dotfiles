@@ -12,6 +12,8 @@ Tests live in [../tests](../tests). Each one runs in a specific runtime, and its
 | SSH rig (private sshd) | `tests/ssh_rig.py`, then the `*_e2e.py` tests | `task_master_e2e.py`, `task_messages_e2e.py` |
 | Screens | `python3 tests/screens.py <plugin> --sizes 46x40,90x28,180x48 --out .tmp/screens` | PNG and text per size |
 
+Run everything with `tests/run-all.sh [lua|py|all]`, which prints one PASS/FAIL line per suite.
+
 Notes:
 - Run from `.config/rex` and pass **absolute** paths to `rex do` and `lua`, because tests locate the checkout from their own path.
 - Tests that load plugin files without the toolkit add `lib/` to `package.path` themselves, as a Rex session would.

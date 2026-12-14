@@ -14,8 +14,7 @@ flowchart TB
     b2["lib/dot (posix backend)"]
   end
   subgraph C["3 · Helpers on the pane's machine"]
-    c1["Python: hosted.py, store.py, find.py, history.py"]
-    c2["sh scripts: listings, process samples, ports"]
+    c1["Python backend: notes, files, browser, activity, host"]
   end
   A -- "rex.exec (argument list)" --> B
   A -- "rex.exec, or ssh via ui.host" --> C
@@ -43,10 +42,9 @@ Standalone processes that a plugin starts. Today this is only the Tasks backend 
 
 Code that runs wherever the data is, often a machine that has only standard tools.
 
-- **The Python [backend](backend.md)** (`.config/rex/backend`), standard library only: Notes today, the other plugins as they move. Over SSH it is shipped once per version and cached by SHA.
-- **Python helpers not moved yet:** `files/hosted.py` (GitHub/GitLab activity), `files/find.py` (path search) and `browser/history.py` (URL history in SQLite). Over SSH they are sent inline as `python3 -c <source>`.
-- **Shell scripts**, POSIX `sh`, sent as `sh -c <script>`: Files listings and file info, archive and copy pipelines, Activity's process, CPU and network samples, and port scans.
-- **Requirement on the far side:** `sh`, plus `python3` for the Python helpers. Nothing else is installed.
+- **The Python [backend](backend.md)** (`.config/rex/backend`), standard library only: Notes, Files, Browser, Activity and the toolkit's host probes. Over SSH it is shipped once per version and cached by SHA.
+- **Pane commands**, not data work: the editor, Leaf and directory-pane launchers start an interactive program in a pane.
+- **Requirement on the far side:** `python3`. Nothing is installed by hand.
 
 ## Which runtime does a file use?
 
@@ -55,5 +53,5 @@ Code that runs wherever the data is, often a machine that has only standard tool
 | `plugins/*/init.lua`, `sidebars.lua`, `lib/sidebar.lua` | Rex |
 | `plugins/*/viewer.lua`, `files/browser.lua` and the modules they load, `lib/ui*` | Rex |
 | `plugins/tasks/store.lua` and the modules it requires | plain lua + luaposix |
-| `plugins/*/*.py` | Python on the pane's machine |
+| `backend/**/*.py` | Python on the pane's machine |
 | `lib/dot/*` | both Lua runtimes (backend chosen at run time) |
