@@ -59,9 +59,10 @@ function M.new(ui, fs, opts)
     local n, last = 0, data:match(".*\n()") or 1
     -- Drop a partial last line when the sample was cut at the byte limit.
     if #data >= sample_bytes and last > 1 then data = data:sub(1, last - 1) end
-    for line in (data:gsub("\r\n", "\n") .. "\n"):gmatch("([^\n]*)\n") do
+    -- Lua 5.5 loop variables are read-only, so expand tabs into a new local.
+    for raw in (data:gsub("\r\n", "\n") .. "\n"):gmatch("([^\n]*)\n") do
       n = n + 1
-      line = line:gsub("\t", "  ")
+      local line = raw:gsub("\t", "  ")
       rows[#rows + 1] = { { ("%4d  "):format(n), "faint" }, ui.display(line) }
     end
     if #data >= sample_bytes then rows[#rows + 1] = { { "      …", "faint" } } end
