@@ -780,12 +780,24 @@ local function plugin_files(viewer, names)
     files[relative] = read_file(lib_dir .. "/" .. relative)
   end
   -- The Python backend folder, run there as python3 <cache>/backend (docs/backend.md).
+  -- Plugins may be subpackages (rexbackend/<plugin>/), so packages are walked.
+  local function readable(path)
+    local handle = io.open(path, "rb")
+    if handle then handle:close() end
+    return handle ~= nil
+  end
   local backend = lib_dir .. "/../backend"
-  for _, sub in ipairs({ "", "rexbackend/" }) do
+  local function add(sub)
     for _, name in ipairs(ui.here():list(backend .. "/" .. sub) or {}) do
-      if name:match("%.py$") then files["backend/" .. sub .. name] = read_file(backend .. "/" .. sub .. name) end
+      if name:match("%.py$") then
+        files["backend/" .. sub .. name] = read_file(backend .. "/" .. sub .. name)
+      elseif name:match("^[%a_][%w_]*$") and name ~= "__pycache__" and name ~= "tests"
+        and readable(backend .. "/" .. sub .. name .. "/__init__.py") then
+        add(sub .. name .. "/")
+      end
     end
   end
+  add("")
   return files
 end
 
