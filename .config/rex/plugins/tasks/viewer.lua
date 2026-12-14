@@ -679,7 +679,8 @@ local function event_table(empty, watched)
     subject.min, subject.fit = 8, 22
     change.min, change.fit = 8, 32
     columns[3].min, columns[3].fit = 8, 23
-    columns[4].min = 11
+    -- Compact panes give the change the Agent column's room; Enter shows who.
+    columns[4].min, columns[4].min_columns = 11, 60
     columns[5].min, columns[5].fit = 7, 26
   end
   for _, column in ipairs(columns) do column.sortable = not watched end
@@ -2055,6 +2056,8 @@ function app:before_frame()
   end
   self.body = state.id and record_body or list == inbox and notifications_body or board_body
   records.width = nil
+  -- On compact panes the task title leads and the lane name gives way.
+  ready.columns[2].fit = ui.compact(self.size and self.size.width or 80) and 14 or 28
   if not state.id and wide_tree(self) then
     self.body = board_wide
     records.width = math.max(48, math.floor((self.size.width - 3) * 0.5))
