@@ -230,21 +230,14 @@ local branch_icon = icon("branch")
 local folder_icon = icon("folder")
 local commit_icon = icon("commit")
 local repo, directory, message, hosted
+-- The Files backend where the files are: over SSH through location.lua.
+local function files_backend(path)
+  return fs and fs.backend(location(path)) or { exec = rex.exec }
+end
 local function new_host()
   if not rex.json then return end
-  local dir = helper_dir()
-  local module = dofile(dir .. "hosted.lua")
-  local source
-  local wrap
-  if ssh_host then
-    if not source then
-      local file = assert(io.open(dir .. "hosted.py"))
-      source = file:read("*a")
-      file:close()
-    end
-    wrap = function(argv) return assert(fs.command(location("/"), argv)) end
-  end
-  return module.new(ui, rex, dir .. "hosted.py", source, wrap)
+  local module = dofile(helper_dir() .. "hosted.lua")
+  return module.new(ui, rex, files_backend("/"))
 end
 local active, pages, badges = "files", {}, {}
 -- Feedback goes to the visible page's shared notice. message keeps the last
@@ -776,19 +769,11 @@ else
   files.source_search = {
     title = "Find paths", placeholder = "Path…",
     run = function(page, query, cursor, done)
-      if ssh_host then
-        local base = files:directory():gsub("/$", "") .. "/"
-        return fs.search_async(page, location(files:directory()), query, files.show_hidden, function(entries, err)
-          if not entries then return done(nil, err) end
-          for _, item in ipairs(entries) do item.label = item.path:sub(#base + 1) end
-          return done(tree_entries(entries))
-        end)
-      end
-      local argv = { "python3", helper_dir() .. "find.py" }
-      argv[#argv + 1] = files:directory()
-      argv[#argv + 1] = query
-      argv[#argv + 1] = tostring(cursor or 0)
-      if not files.show_hidden then argv[#argv + 1] = "--hide-hidden" end
+      -- The Files backend searches where the files are, here or over SSH.
+      local args = { "find", files:directory(), query, tostring(cursor or 0) }
+      if not files.show_hidden then args[#args + 1] = "--hide-hidden" end
+      local argv, err = require("dot.backend").command(files_backend(files:directory()), "files", args)
+      if not argv then return done(nil, err) end
       ui.read_search_json(page, argv, { timeout = 30 }, done)
     end,
     copy = function(item) return ssh_host and fs.format(location(item.path)) or item.path end,

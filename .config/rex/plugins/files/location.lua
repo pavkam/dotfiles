@@ -51,15 +51,22 @@ function fs.use_ssh_options(authority, argv)
   fs.ssh_options[authority] = argv
 end
 
+-- The ui.host place for a location: nil for this machine, else its SSH host.
+function fs.where(loc)
+  if not loc.host then return nil end
+  local dest, port = ssh_destination(loc.host)
+  return { kind = "ssh", id = "ssh:" .. loc.host, ssh = { dest = dest, port = port, argv = fs.ssh_options[loc.host] } }
+end
+
 -- loc selects the host. Callers pass the paths their command needs explicitly.
 function fs.command(loc, argv, interactive)
   if not valid_location(loc) then return nil, "Invalid file location" end
-  local where
-  if loc.host then
-    local dest, port = ssh_destination(loc.host)
-    where = { kind = "ssh", ssh = { dest = dest, port = port, argv = fs.ssh_options[loc.host] } }
-  end
-  return host.command(where, argv, { interactive = interactive, connect_timeout = 5 })
+  return host.command(fs.where(loc), argv, { interactive = interactive, connect_timeout = 5 })
+end
+
+-- The Files backend (dot.backend) on loc's machine.
+function fs.backend(loc)
+  return { exec = rex.exec, host = host, where = fs.where(loc), command_opts = { connect_timeout = 5 } }
 end
 
 -- A Files location for a ui.host place: the local cwd, or the remote shell's

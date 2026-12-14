@@ -1,5 +1,5 @@
 """Exercise the Files provider adapter with deterministic CLI responses."""
-import importlib.util
+import sys
 import json
 import os
 from pathlib import Path
@@ -9,10 +9,8 @@ import unittest
 from unittest.mock import patch
 
 
-source = Path(__file__).resolve().parents[1] / "plugins/files/hosted.py"
-spec = importlib.util.spec_from_file_location("files_hosted", source)
-hosted = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(hosted)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rexbackend.files import hosted
 
 
 class HostedTests(unittest.TestCase):

@@ -51,7 +51,7 @@ function browser.setup(opts)
       return hide(target, layer)
     end
     return picker.open(ctx, source, {
-      history = opts.root .. "/history.py", label = label, target = target, url = url,
+      label = label, target = target, url = url,
     })
   end
 

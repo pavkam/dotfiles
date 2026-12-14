@@ -32,9 +32,3 @@ def page(root, query, offset, show_hidden=True):
         result["next_cursor"] = offset + size
     return result
 
-
-if __name__ == "__main__":
-    try:
-        print(json.dumps(page(sys.argv[1], sys.argv[2], int(sys.argv[3]), "--hide-hidden" not in sys.argv[4:])))
-    except OSError as exc:
-        sys.exit(str(exc))

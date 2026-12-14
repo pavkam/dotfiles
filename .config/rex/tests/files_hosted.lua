@@ -11,7 +11,7 @@ local rex = {
     return { running = function() return busy end, wait = function() return { ok = true, stdout = job_replies[argv[#argv]] or reply } end }
   end },
 }
-local host = provider.new(ui, rex, "helper")
+local host = provider.new(ui, rex)
 host.head = "main"
 host.project = { provider = "GitLab", host = "gitlab.com", path = "group/repo" }
 local sha = string.rep("a", 40)
@@ -109,7 +109,7 @@ assert(host:poll() and landing:select_id(job.id))
 do
   local response
   local page = { host=rex, read_async=function(_, argv, _, done)
-    assert(argv[3] == "search" and argv[5] == "activity")
+    assert(argv[3] == "files" and argv[4] == "hosted" and argv[5] == "search" and argv[7] == "activity")
     return done({ok=true, stdout=response})
   end }
   local function find(query, expected)
@@ -207,7 +207,7 @@ end
 -- Visibility affects the review tree and review searches, including later pages.
 -- Keep every loaded item so both controls can be reversed without another read.
 for _, name in ipairs({ "GitHub", "GitLab" }) do
-  local backend = provider.new(ui, rex, "helper")
+  local backend = provider.new(ui, rex)
   backend.project = { provider=name, host="example.org", path="group/repo" }
   local merged = {kind="review", id="review:7", number=7, state="merged", title="Integrated"}
   local closed = {kind="review", id="review:8", number=8, state="closed", title="Declined"}
@@ -294,7 +294,7 @@ local detail_ui = setmetatable({ app = function(options)
   function app:run() return self end
   return app
 end }, { __index = ui })
-local detail_host = provider.new(detail_ui, rex, "helper")
+local detail_host = provider.new(detail_ui, rex)
 detail_host.project = host.project
 local function reader(item, data)
   local app = detail_host:detail(item)

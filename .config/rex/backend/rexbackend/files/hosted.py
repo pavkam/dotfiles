@@ -405,9 +405,3 @@ def main(args):
         return {"items": repo.jobs(int(params[1]))}
     return repo.detail(mode, int(params[1]))
 
-
-if __name__ == "__main__":
-    try:
-        print(json.dumps(main(sys.argv[1:]), ensure_ascii=False))
-    except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as exc:
-        print(json.dumps({"error": str(exc)}))

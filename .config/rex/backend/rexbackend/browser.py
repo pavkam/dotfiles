@@ -1,4 +1,7 @@
-"""Local, per-user address history for the Rex URL picker."""
+"""Browser: the per-user address history for the Rex URL picker.
+
+  browser <add|pin|remove|clear|search|list|normalize|stamp>   value on stdin, JSON reply
+"""
 
 from contextlib import closing
 import ipaddress
@@ -79,9 +82,12 @@ def stamp(path):
     return {"mtime": info.st_mtime_ns, "size": info.st_size}
 
 
-if __name__ == "__main__":
+def main(args):
     os.umask(0o077)
-    op = sys.argv[1]
+    if len(args) != 1:
+        sys.stderr.write("Usage: browser <operation>\n")
+        return 2
+    op = args[0]
     text = sys.stdin.read()
     try:
         state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
@@ -92,4 +98,6 @@ if __name__ == "__main__":
             result = normalize(text) if op == "normalize" else history(store, op, text)
         print(json.dumps(result))
     except (ValueError, OSError, sqlite3.Error) as exc:
-        sys.exit(str(exc))
+        sys.stderr.write(str(exc) + "\n")
+        return 1
+    return 0

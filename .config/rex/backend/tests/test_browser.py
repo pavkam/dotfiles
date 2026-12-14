@@ -1,14 +1,14 @@
-"""Run with python3 -B tests/browser.py from the Rex directory."""
+"""The Browser backend: address normalisation and the history store."""
 
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/browser"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import os
 
-from history import history, normalize, stamp
+from rexbackend.browser import history, normalize, stamp
 
 
 class BrowserTests(unittest.TestCase):

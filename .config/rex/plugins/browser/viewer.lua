@@ -1,7 +1,8 @@
 local ui = ui or dofile(rex.args.ui_path)
 local args = rex.args
--- On another Rex host the history helper arrives with the bundle (ui.command).
-if ui.plugin_files then args.history = ui.plugin_dir() .. "history.py" end
+-- The address history is the Browser backend (dot.backend), run where this
+-- viewer runs; on another Rex host it arrives with the bundle (ui.command).
+local backend = require("dot.backend")
 local icons = args.icons ~= false
 local app, message
 -- A work pane running plain ssh: loopback addresses mean that machine, so
@@ -9,7 +10,8 @@ local app, message
 local place = ui.host and args.work_block and ui.host.where(rex, args.work_block, nil, { discover = false })
 if place and not (place.kind == "ssh" and place.ssh and not place.via) then place = nil end
 local function history(op, value)
-  local result, err = app:exec({ "python3", args.history, op }, { stdin = value or "", timeout = 4 })
+  local result, err = backend.run({ exec = function(argv, opts) return app:exec(argv, opts) end }, "browser", { op },
+    { stdin = value or "", timeout = 4 })
   if not result or not result.ok then
     message = err or (result and result.stderr or "History unavailable"):gsub("%s+$", "")
     return
@@ -374,7 +376,7 @@ function app.source_search()
       if message then page.edit_notice = message end
     end,
     run = function(page, query, _, done)
-      ui.read_search_json(page, { "python3", args.history, "search" }, { stdin = query, timeout = 4 }, done)
+      ui.read_search_json(page, backend.command({}, "browser", { "search" }), { stdin = query, timeout = 4 }, done)
     end,
   }
 end

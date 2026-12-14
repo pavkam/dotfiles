@@ -10,16 +10,18 @@ local status_names = { success = "✓ Passed", passed = "✓ Passed", failed = "
   merged = "Merged", running = "▶ Running", ["in progress"] = "▶ Running", draft = "◇ Draft" }
 local function state_name(state) return status_names[state] or state:gsub("^%l", string.upper) end
 
-function M.new(ui, rex, helper, source, wrap)
+-- target: where the Files backend runs (dot.backend), this machine by default.
+function M.new(ui, rex, target)
+  target = type(target) == "table" and target or { exec = rex.exec }
+  local backend = require("dot.backend")
   local host = {}
   local branch_glyph = ui.glyph("branch", "unicode")
   status_names.merged = branch_glyph .. " Merged" -- registry glyph; ⑂ lacks font coverage
 
   local function command(mode, ...)
-    local argv = source and { "python3", "-c", source } or { "python3", helper }
-    argv[#argv + 1] = mode
-    for _, value in ipairs({...}) do argv[#argv + 1] = tostring(value) end
-    return wrap and wrap(argv) or argv
+    local args = { "hosted", mode }
+    for _, value in ipairs({...}) do args[#args + 1] = tostring(value) end
+    return backend.command(target, "files", args)
   end
 
   local function decode(result)
@@ -31,8 +33,8 @@ function M.new(ui, rex, helper, source, wrap)
   end
 
   function host:detect(root, branch)
-    local result = rex.exec(command("detect", root, branch), { timeout = 5 })
-    local project = decode(result)
+    local argv = command("detect", root, branch)
+    local project = decode(argv and rex.exec(argv, { timeout = 5 }))
     if project.provider then self.project, self.head = project, branch end
   end
 
@@ -41,7 +43,9 @@ function M.new(ui, rex, helper, source, wrap)
     local key = mode .. "/" .. tostring((...) or "")
     if not self.project or (self.pending and self.pending[key]) then return end
     local argv = command(mode, assert(rex.json.encode(self.project)), ...)
-    if type(rex.exec) == "table" and rex.exec.start then
+    if not argv then
+      apply(decode(nil))
+    elseif type(rex.exec) == "table" and rex.exec.start then
       local job = rex.exec.start(argv, { timeout = 24 })
       if job then
         self.pending = self.pending or {}

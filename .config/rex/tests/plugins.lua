@@ -6,7 +6,10 @@ ui.clipboard_writer = function() return { "pbcopy" } end
 local checks = 0
 local function check(ok, msg)
   checks = checks + 1
-  assert(ok, msg or "Plugin assertion failed")
+  if not ok then
+    io.stderr:write(debug.traceback(msg or "Plugin assertion failed", 2), "\n")
+    error(msg or "Plugin assertion failed", 2)
+  end
 end
 local function has(screen, text) check(screen:find(text, 1, true), "Missing " .. text .. " in\n" .. screen) end
 
@@ -487,8 +490,8 @@ do
       return host.block.call(...)
     end },
     exec = setmetatable({ start = function(argv)
-      check(argv[3] == "activity" or argv[3] == "commit")
-      count(argv[3])
+      check(argv[5] == "activity" or argv[5] == "commit")
+      count(argv[5])
       local job = {}
       function job:running() return not self.done end
       function job:kill() self.killed = true end
@@ -500,7 +503,7 @@ do
       return job
     end }, { __call = function(_, argv)
       if argv[1] == "python3" then
-        check(argv[3] == "detect")
+        check(argv[5] == "detect")
         return { ok = true, stdout = project }
       end
       if argv[12] ~= "rev-parse" and argv[12] ~= "symbolic-ref" then count(argv[12]) end
@@ -598,15 +601,15 @@ do
   local visits, pinned_url = 0, nil
   local picker = launch("browser", {
     exec = function(argv, opts)
-      if argv[3] == "pin" then
+      if argv[4] == "pin" then
         pinned_url = opts.stdin
         return { ok = true, stdout = "addresses" }
       end
-      if argv[3] == "search" then
+      if argv[4] == "search" then
         check(opts.stdin == "deep/path")
         return { ok = true, stdout = "matches" }
       end
-      assert(argv[1] == "python3" and argv[3] == "list")
+      assert(argv[1] == "python3" and argv[3] == "browser" and argv[4] == "list")
       visits = visits + 1
       return { ok = true, stdout = "addresses" }
     end,
@@ -3437,7 +3440,7 @@ end
 do
   local started
   local exec = setmetatable({}, { __call = function(_, argv)
-    if argv[1] == "python3" and argv[3] == "normalize" then return { ok = true, stdout = "url" } end
+    if argv[1] == "python3" and argv[4] == "normalize" then return { ok = true, stdout = "url" } end
     return { ok = true, stdout = "addresses" }
   end })
   local same = false
@@ -3489,7 +3492,7 @@ do
   write_store("AAAA")
   local urls = { "https://example.org/a" }
   local exec = setmetatable({}, { __call = function(_, argv)
-    if argv[3] == "list" then return { ok = true, stdout = "list" } end
+    if argv[4] == "list" then return { ok = true, stdout = "list" } end
     return { ok = true, stdout = "[]" }
   end })
   function exec.start()
