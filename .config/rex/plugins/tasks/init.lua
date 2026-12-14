@@ -128,7 +128,8 @@ function tasks.setup(opts)
       pane = sidebar.new{
         ui = opts.ui, viewer = opts.root .. "/viewer.lua",
         status = { id = status_id, app = "rex-tasks" },
-        label = board == "local" and "Agent Tasks" or "Agent Tasks · " .. board, ratio = 0.58,
+        label = board == "local" and "Agent Tasks" or "Agent Tasks · " .. board,
+        full_height = true, ratio = 0.58,
       }
       panes[status_id] = pane
     end

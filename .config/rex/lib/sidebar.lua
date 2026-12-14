@@ -41,10 +41,7 @@ function sidebar.new(opts)
     options = options or {}
     args = args or {}
     args.work_block = source.block_id
-    local result, err = rex.session.new_split{
-      anchor_id = source.block_id,
-      direction = "horizontal",
-      side = "after",
+    local spec = {
       ratio = opts.ratio,
       focus = options.focus ~= false,
       layout = { block = {
@@ -53,6 +50,13 @@ function sidebar.new(opts)
         options = { command = opts.ui.command(opts.viewer, args, ctx.server), cwd = options.cwd },
       } },
     }
+    local result, err
+    if opts.full_height then
+      result, err = opts.ui.open_right_column(source.block_id, spec)
+    else
+      spec.anchor_id, spec.direction, spec.side = source.block_id, "horizontal", "after"
+      result, err = rex.session.new_split(spec)
+    end
     if not result then error(err, 0) end
     open_by_tab[source.window_id] = result.block_ids[1]
     return result

@@ -16,7 +16,13 @@ local fake = setmetatable({
     assert(method == "list_dir")
     return { status = "ok", path = scratch }
   end },
-  session = { new_split = function(spec) splits[#splits + 1] = spec return { block_ids = { "files-" .. #splits } } end },
+  session = {
+    view = function() return { windows = { { layers = {
+      { kind = "tiled", layout = { split = { split_id = "split:tab", direction = "vertical" } },
+        blocks = { { block_id = "work" } } },
+    } } } } end,
+    new_split = function(spec) splits[#splits + 1] = spec return { block_ids = { "files-" .. #splits } } end,
+  },
 }, { __index = real })
 local sidebar = {
   terminal = "com.superlogical.terminal",
@@ -34,6 +40,10 @@ for _, name in ipairs({ "open_files", "open_files_tree" }) do
   check(ok, name .. " with empty args: " .. tostring(err))
 end
 check(#splits == 2, "Each opener splits once")
+for _, split in ipairs(splits) do
+  check(split.anchor_id == "split:tab" and split.direction == "horizontal" and split.side == "after",
+    "Files opens as a full-height right column")
+end
 
 local function run(name, args)
   local ok, result = pcall(actions[name].run, { block_id = "work" }, args)

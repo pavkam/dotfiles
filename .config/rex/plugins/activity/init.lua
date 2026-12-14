@@ -7,7 +7,7 @@ function M.setup(opts)
     viewer = assert(opts.viewer, "Pass the absolute path to viewer.lua"),
     status = { id = "activity", app = "rex-activity" },
     label = "Activity",
-    ratio = opts.ratio or 0.62,
+    full_height = true, ratio = opts.ratio or 0.62,
   }
 
   local function toggle(ctx)

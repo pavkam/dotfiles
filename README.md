@@ -88,6 +88,8 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 | **B** | [Browser](#browser) |
 | **U** | Another URL in a new browser tab |
 
+Files, Activity, Notes and Agent Tasks open as full-height columns on the right of the current tab.
+
 Press **F1** for help in the current sidebar. **F2** saves, **F3** refreshes, **F4** edits, **F5** runs and **F6** builds or generates where those actions apply. **F7** and **F8** toggle view options. Click a checkbox in the bottom action bar or press its key. A check mark means the option is on. Function keys appear in numerical order, and longer bars wrap into up to three aligned rows. Existing Ctrl shortcuts still work.
 
 The sidebars share the same habits:

@@ -56,11 +56,11 @@ function M.setup(opts)
     end
     -- ui.command bundles Files' modules and helpers for another Rex host.
     local command = directories.command(opts.ui.command(viewer, args, ctx.server))
-    return assert(rex.session.new_split{
-      anchor_id = source.block_id, direction = "horizontal", side = "after", ratio = 0.5, focus = true,
+    return assert(opts.ui.open_right_column(source.block_id, {
+      ratio = 0.5, focus = true,
       layout = { block = { flavor = sidebar.terminal .. ".shell", label = "📁 Files",
         options = { cwd = directory.path, command = command } } },
-    })
+    }))
   end
   rex.action{
     name = "open_files", title = "Open Files pane",

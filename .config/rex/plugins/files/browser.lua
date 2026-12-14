@@ -96,13 +96,20 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
     local ops = module("operations").new(fs)
     module("archive").attach(fs, ops)
     local directories = module("directory_panes")
-    open_directory = function(loc, focus, direction)
+    open_directory = function(loc, focus, below)
       local command = directories.command(relaunch{ manager = true, path = loc.path, ssh_host = loc.host,
         source_block = rex.args.work_block or source_block })
-      local result, err = rex.session.new_split{
-        anchor_id = rex.block_id, direction = direction or "horizontal", side = "after", ratio = 0.5, focus = focus ~= false,
+      local spec = {
+        ratio = 0.5, focus = focus ~= false,
         layout = { block = { flavor = terminal .. ".shell", label = "📁 Files", options = { command = command } } },
       }
+      local result, err
+      if below then
+        spec.anchor_id, spec.direction, spec.side = rex.block_id, "vertical", "after"
+        result, err = rex.session.new_split(spec)
+      else
+        result, err = ui.open_right_column(rex.block_id, spec)
+      end
       return result and result.block_ids[1] or nil, err
     end
     local registry = directories.new(rex, fs, ui, open_directory)
@@ -329,7 +336,7 @@ local function hosted_busy() return hosted and hosted.pending end
 
 local function open_viewer(label, options)
   if manager and not options.hosted_item and not options.log_ref and not options.commit_id then
-    local id, err = open_directory(location(options.path), true, "vertical")
+    local id, err = open_directory(location(options.path), true, true)
     if not id then notice(err or "Cannot open Files pane") end
     return id, err
   end
