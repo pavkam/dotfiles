@@ -483,8 +483,36 @@ function configure_agent_skills() {
   fi
 }
 
+# Rex plugins load these rocks from .config/rex/rocks (gitignored) for the `lua`
+# on PATH, the interpreter Rex runs them with; see .config/rex/plugins/tasks/rocks.lua.
+# busted runs the plugin specs (`busted` from .config/rex) and goes to ~/.luarocks.
+REX_LUA_ROCKS=(luaposix penlight)
+DEV_LUA_ROCKS=(busted)
+
+function install_lua_rocks() {
+  command -v lua >/dev/null || { warn "Lua is missing; skipping Lua rocks."; return 0; }
+  command -v luarocks >/dev/null || err "luarocks is missing; install it with the system packages."
+  local version rock
+  version=$(lua -e 'io.write((_VERSION:match("%d+%.%d+")))') || err "Failed to read the Lua version."
+  local -a rex_tree=(--lua-version "$version" --tree "$DOTFILES_DIR/.config/rex/rocks")
+  local -a dev_tree=(--lua-version "$version" --local)
+  for rock in "${REX_LUA_ROCKS[@]}"; do
+    if ! luarocks "${rex_tree[@]}" show "$rock" >/dev/null 2>&1; then
+      roll "Installing Lua rock $rock for Lua $version..."
+      run luarocks "${rex_tree[@]}" install "$rock" || err "Failed to install Lua rock '$rock'."
+    fi
+  done
+  for rock in "${DEV_LUA_ROCKS[@]}"; do
+    if ! luarocks "${dev_tree[@]}" show "$rock" >/dev/null 2>&1; then
+      roll "Installing Lua rock $rock for Lua $version..."
+      run luarocks "${dev_tree[@]}" install "$rock" || err "Failed to install Lua rock '$rock'."
+    fi
+  done
+}
+
 function configure_rex() (
   umask 077
+  install_lua_rocks
   local config="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
   local config_dir bootstrap
   case "$config" in
@@ -617,7 +645,7 @@ function install_packages_section() {
     fi
 
     ARCH_PACKAGES=(
-      fd go lua pyenv python bind bluez-tools zsh-completions protobuf docker
+      fd go lua luarocks pyenv python bind bluez-tools zsh-completions protobuf docker
       actionlint github-cli helm gitleaks python-virtualenv alsa-lib openssh procps-ng
     )
     for arch_package in yay dotnet-runtime dotnet-sdk mono kind shellcheck thefuck; do
@@ -654,7 +682,7 @@ function install_packages_section() {
 
     # CGO tools need libc headers on minimal images too.
     DEBIAN_PACKAGES=(
-      fd-find golang-go global lua5.3 mono-runtime python3
+      fd-find golang-go global lua5.3 liblua5.3-dev luarocks mono-runtime python3
       bind9-utils bluez apt-utils default-jre procps
       protobuf-compiler gh python3-virtualenv openssh-client shellcheck libc6-dev
     )
@@ -688,7 +716,7 @@ function install_packages_section() {
     # Brew packages
     roll "Checking brew packages..."
     DARWIN_PACKAGES=(
-      fd gnu-sed go global lua bind nvm pyenv pyenv-virtualenv python
+      fd gnu-sed go global lua luarocks bind nvm pyenv pyenv-virtualenv python
       yarn grep jq moreutils buf
       zsh-completions protobuf actionlint gh helm kind gitleaks virtualenv shellcheck
     )

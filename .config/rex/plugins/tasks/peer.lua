@@ -1,5 +1,5 @@
 local json = require("json")
-local system = require("system")
+local system = require("tasks_system")
 return function(block, pid, program, args)
   assert(system.block(block) and tostring(pid):match("^[1-9]%d*$"),"Invalid Rex pane or Codex process")
   local dir=(os.getenv("XDG_STATE_HOME") or os.getenv("HOME").."/.local/state").."/rex/task-contacts"

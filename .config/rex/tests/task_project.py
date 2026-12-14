@@ -99,7 +99,6 @@ exec /bin/sh -c "$2"
         self.assertEqual(json.loads(task_file.read_text())["status"], "done")
         for host in ("desk", "review"):
             self.assertFalse((self.root / host / "game/.tasks").exists())
-        self.assertFalse(list(self.root.rglob("*.sqlite3")))
 
     def test_route_selection_and_private_settings(self):
         path = self.root / "desk/config/rex/task-boards.json"

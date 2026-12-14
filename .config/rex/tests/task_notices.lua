@@ -2,7 +2,7 @@
 local root = arg[0]:match("^(.*)/tests/") or ".config/rex"
 local plugin = root .. "/plugins/tasks"
 package.path = plugin .. "/?.lua;" .. package.path
-local system = require("system")
+local system = require("tasks_system")
 local json = require("json")
 local files = require("files")
 local engine = require("engine")
@@ -214,7 +214,7 @@ local function clock_test(path, dir)
   -- or SSH host participates in this test.
   system.atomic(dir .. "/rex", "#!/bin/sh\nexit 1\n")
   assert(system.run({ "chmod", "+x", dir .. "/rex" }))
-  local tick = assert(system.run({ "env", inject, lua, cli, "--tick", path .. "/tasks.sqlite3" }))
+  local tick = assert(system.run({ "env", inject, lua, cli, "--tick", path }))
   assert(json.decode(tick).delay > 0)
   for _ = 1, 2 do assert(system.run({ "env", inject, lua, cli, "--resume", path })) end
   local try_lock = { "sh", "-c", [[

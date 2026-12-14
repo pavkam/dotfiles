@@ -1,5 +1,5 @@
 local json = require("json")
-local system = require("system")
+local system = require("tasks_system")
 local repository = require("repository")
 local transport = require("transport")
 

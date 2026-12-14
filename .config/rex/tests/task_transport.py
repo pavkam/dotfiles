@@ -113,7 +113,7 @@ class TransportTests(unittest.TestCase):
 
         def notify(address, message, reply):
             code = ('package.path=arg[1].."/?.lua;"..package.path; '
-                    'require("system").cli(function() return {queued=require("transport").notify(arg[2],arg[3])} end)')
+                    'require("tasks_system").cli(function() return {queued=require("transport").notify(arg[2],arg[3])} end)')
             run = subprocess.run(["lua", "-", str(PLUGIN), address, message], input=code, text=True,
                                  capture_output=True, check=True, env=dict(self.env, RECEIPT=str(receipt), REPLY=reply))
             return json.loads(run.stdout)["queued"]

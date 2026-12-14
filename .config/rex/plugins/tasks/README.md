@@ -397,13 +397,13 @@ prerequisites are satisfied. Adding or reopening work updates the totals.
 Claims, state transitions, comments, edits and deletion retain the timestamp,
 actor, pane name, Rex block ID and field changes in the same transaction.
 
-## Repository storage and upgrades
+## Repository storage
 
-Tasks resolves the directory of the calling **Rex server pane**. It looks for
-the nearest `.tasks/` up to the Git checkout root. If it finds none, a first write
-creates a board in the main checkout (shared by linked worktrees), or in the
-calling directory outside Git. A board explicitly placed deeper in a checkout
-takes precedence. Use `repository=/path/to/directory` to select a different
+Tasks resolves the directory of the calling **Rex server pane**. Inside Git the
+board is always `.tasks/` at the root of the main worktree, shared by every
+subdirectory and linked worktree; a `.tasks/` elsewhere in a checkout (such as a
+committed copy in a linked worktree) is ignored. Outside Git it is the nearest
+`.tasks/` above the calling directory, or the calling directory itself. Use `repository=/path/to/directory` to select a different
 location. For shared boards the SSH authority resolves the path and performs all
 reads, claims and writes. The Rex client receives the results.
 
@@ -431,6 +431,12 @@ locks the board during a request and finishes an interrupted file transaction
 on the next access. Keep `.lock`, `.clock` and `.pending.json` local. Newly
 created boards are Git-ignored by default.
 
-### Importing an older board
+## Development
 
-The one-time importer is available in the [migration release](https://github.com/pavkam/dotfiles/tree/bd8a5babcca34e61c804205087355d62102ae860/.config/rex/plugins/tasks). Run that version on the machine that owns the database, after its agents have finished outstanding tracker writes. Follow that release’s instructions for a repository board or a host-wide database. Verify the imported projects and history before installing the current Lua release.
+The plugin runs on the plain `lua` on PATH and uses luaposix and penlight for
+filesystem work instead of shell commands. `~/.dotfiles/install.sh` (or
+`install.sh --rex-only`) installs them into `.config/rex/rocks`, which
+[rocks.lua](rocks.lua) adds to the module path; `rocks.require` names a missing
+rock and how to install it. Specs use busted (installed to `~/.luarocks`): run
+`busted` from `.config/rex`. They live in `tests/*_spec.lua`, with shared
+fixtures in `tests/support/tasks.lua`.

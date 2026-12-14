@@ -6,7 +6,7 @@ local cli = mode == "--tick" or mode == "--clock" or mode == "--resume"
 if cli then package.path = dir .. "/?.lua;" .. package.path end
 
 local json = require("json")
-local system = require("system")
+local system = require("tasks_system")
 local v = require("task_values")
 local coordination = require("coordination")
 local M = {}
@@ -247,7 +247,7 @@ end
 
 local function board_path(path)
   assert(type(path) == "string" and path:sub(1, 1) == "/", "Expected an absolute Tasks board path")
-  return (path:gsub("/+$", ""):gsub("(/%.tasks)/tasks%.sqlite3$", "%1"))
+  return (path:gsub("/+$", ""))
 end
 
 function M.tick(boardpath, send)

@@ -1,24 +1,60 @@
-local system = require("system")
+local system = require("tasks_system")
+local rocks = require("rocks")
+local stdlib = rocks.require("posix.stdlib", "luaposix")
+local path = rocks.require("pl.path", "penlight")
+local file = rocks.require("pl.file", "penlight")
 local M = {}
 
+local function absolute(value, base)
+  return path.isabs(value) and value or path.join(base, value)
+end
+
+-- The main worktree of the Git checkout containing dir (a physical path), or nil
+-- outside Git. A linked worktree's .git file names its private git directory,
+-- whose commondir file points at the shared .git directory of the main worktree.
+local function main_worktree(dir)
+  local current = dir
+  while true do
+    local dotgit = path.join(current, ".git")
+    if path.isdir(dotgit) then return current end
+    if path.isfile(dotgit) then
+      local gitdir = (file.read(dotgit) or ""):match("^gitdir:%s*(.-)%s*$")
+      local common = gitdir and file.read(path.join(absolute(gitdir, current), "commondir"))
+      -- No commondir: a submodule or another single-worktree layout.
+      if not common then return current end
+      common = absolute(common:match("^%s*(.-)%s*$"), absolute(gitdir, current))
+      common = stdlib.realpath(common) or path.normpath(common)
+      -- A bare repository's worktrees share the repository directory itself.
+      return path.basename(common) == ".git" and path.dirname(common) or common
+    end
+    local parent = path.dirname(current)
+    if parent == current then return nil end
+    current = parent
+  end
+end
+
+-- The directory holding the board for directory (default: $REX_TASK_REPOSITORY
+-- or the working directory). Inside Git it is always the main worktree, so
+-- subdirectories and linked worktrees share one board even when a checkout
+-- carries its own .tasks copy. Outside Git it is the nearest directory above
+-- with a .tasks board, else the directory itself.
 function M.root(directory)
-  local path = directory or os.getenv("REX_TASK_REPOSITORY") or "."
-  assert(type(path) == "string" and path ~= "", "Expected a repository directory")
-  path = system.expand(path)
-  -- Physical pwd handles symlinked directories and /var vs /private/var on macOS.
-  local listing = system.run({ "sh", "-c", [=[
-    CDPATH= cd -P -- "$1" || exit 1
-    base=$(pwd -P)
-    while :; do
-      if [ -d .tasks ]; then pwd -P; exit; fi
-      [ -e .git ] && break
-      [ "$(pwd -P)" = / ] && { printf '%s\n' "$base"; exit; }
-      cd .. || exit 1
-    done
-    git -C "$base" worktree list --porcelain -z
-  ]=], "sh", path })
-  assert(listing, "Board directory does not exist: " .. path)
-  return listing:match("^worktree ([^%z]+)%z") or listing:gsub("\n$", "")
+  local wanted = directory or os.getenv("REX_TASK_REPOSITORY") or "."
+  assert(type(wanted) == "string" and wanted ~= "", "Expected a repository directory")
+  wanted = system.expand(wanted)
+  -- realpath resolves symlinks and /var vs /private/var on macOS.
+  local dir, problem = stdlib.realpath(wanted)
+  if dir and not path.isdir(dir) then dir, problem = nil, "Not a directory" end
+  if not dir then error(("Cannot resolve the board for %s: %s"):format(wanted, problem), 0) end
+  local main = main_worktree(dir)
+  if main then return main end
+  local current = dir
+  while not path.isdir(path.join(current, ".tasks")) do
+    local parent = path.dirname(current)
+    if parent == current then return dir end
+    current = parent
+  end
+  return current
 end
 
 function M.portable(dir)

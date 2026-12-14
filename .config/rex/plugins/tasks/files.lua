@@ -1,7 +1,7 @@
 -- Directory-backed Tasks board. A complete redo journal precedes any publication.
 local json = require("json")
 local sha256 = require("sha256")
-local system = require("system")
+local system = require("tasks_system")
 local trim = require("task_values").trim
 local files = {}
 
@@ -192,7 +192,7 @@ local function prepare(path, write)
     if type(path) ~= "string" or path:sub(1, 1) ~= "/" or path:find("%z") then
         fail("Expected an absolute Tasks board path")
     end
-    path = path:gsub("/+$", ""):gsub("(/%.tasks)/tasks%.sqlite3$", "%1")
+    path = path:gsub("/+$", "")
     local parent, name = path:match("^(.*)/([^/]+)$")
     if not name or name == "." or name == ".." then fail("Unsafe board path") end
     local result = assert(system.run({"sh", "-c", prepare_script, "tasks", parent ~= "" and parent or "/",
@@ -204,7 +204,7 @@ end
 -- Interpret only board paths. find never follows links, even when a checkout
 -- introduces a symlink in place of a whole project or comments directory.
 local function classify(name)
-    if name == ".board.json" or name == ".pending.json" or name == ".gitignore" or name == "tasks.sqlite3" then
+    if name == ".board.json" or name == ".pending.json" or name == ".gitignore" then
         return "file"
     end
     if name == ".history" then return "dir" end
@@ -318,8 +318,6 @@ local function load(db, entries)
     if safe(entries, ".board.json", "file") then
         disk.state = read_file(db, entries, ".board.json")
         for k, v in pairs(object(json.decode(disk.state))) do db.state[k] = v end
-    elseif safe(entries, "tasks.sqlite3", "file") then
-        fail("Convert the legacy Tasks SQLite board to the directory format before opening it")
     end
     safe(entries, ".history")
     local dirs, comments, history = {}, {}, {}

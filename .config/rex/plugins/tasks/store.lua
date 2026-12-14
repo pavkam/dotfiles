@@ -1,7 +1,7 @@
 -- Standalone entry point used by Rex actions, viewers, and SSH authorities.
 local root = arg[0]:match("^(.*)/") or "."
 package.path = root .. "/?.lua;" .. package.path
-local system = require("system")
+local system = require("tasks_system")
 local json = require("json")
 local repository = require("repository")
 local transport = require("transport")

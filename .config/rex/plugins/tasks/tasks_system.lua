@@ -1,4 +1,5 @@
 -- The standalone Lua helpers share these POSIX process and filesystem operations.
+require("rocks")
 local M = {}
 
 function M.quote(value)

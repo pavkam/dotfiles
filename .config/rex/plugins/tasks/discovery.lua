@@ -10,7 +10,7 @@
 if arg and arg[0] and arg[0]:match("discovery%.lua$") then
   package.path = (arg[0]:match("^(.*)/") or ".") .. "/?.lua;" .. package.path
 end
-local system = require("system")
+local system = require("tasks_system")
 local json = require("json")
 local M = { ttl = 3600, miss_ttl = 1800, probe_timeout = 5 }
 

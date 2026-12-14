@@ -9,7 +9,7 @@ local saved_state = os.getenv("XDG_STATE_HOME")
 local getenv = os.getenv
 os.getenv = function(name) if name == "XDG_STATE_HOME" then return home end return getenv(name) end
 local discovery = require("discovery")
-local system = require("system")
+local system = require("tasks_system")
 local checks = 0
 local function eq(a, b, context)
   checks = checks + 1

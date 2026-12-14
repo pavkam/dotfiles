@@ -1,0 +1,10 @@
+-- busted configuration: run `busted` from .config/rex.
+return {
+  _all = {
+    lpath = "./?.lua;./plugins/tasks/?.lua",
+  },
+  default = {
+    ROOT = { "tests" },
+    pattern = "_spec",
+  },
+}

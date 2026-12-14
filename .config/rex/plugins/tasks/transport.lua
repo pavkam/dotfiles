@@ -1,4 +1,4 @@
-local system = require("system")
+local system = require("tasks_system")
 local json = require("json")
 local repository = require("repository")
 local M = { protocol = 2 }

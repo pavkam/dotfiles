@@ -103,6 +103,9 @@ if [[ ! -o interactive && ! -x "$NVM_BIN/node" ]]; then
     _dotfiles_use_installed_node || true
 fi
 
+# Lua rocks installed with `luarocks --local` (busted and friends).
+[[ -d "$HOME/.luarocks/bin" ]] && path+=("$HOME/.luarocks/bin")
+
 if (( $+commands[go] )); then
     export GOPATH="${GOPATH:-$HOME/.go}"
     [[ -d "$GOPATH/bin" ]] && path+=("$GOPATH/bin")

@@ -99,7 +99,7 @@ end
 local function timestamp()
   -- %N is available on GNU and recent BSD date. Older systems still emit a
   -- correctly formatted UTC timestamp, with the precision of their wall clock.
-  local stamp = require("system").run({ "/bin/date", "-u", "+%Y-%m-%dT%H:%M:%S.%NZ" })
+  local stamp = require("tasks_system").run({ "/bin/date", "-u", "+%Y-%m-%dT%H:%M:%S.%NZ" })
   local milliseconds = stamp and stamp:match("^(%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.%d%d%d)%d*Z")
   return milliseconds and milliseconds .. "Z" or os.date("!%Y-%m-%dT%H:%M:%S.000Z")
 end

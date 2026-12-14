@@ -1,7 +1,7 @@
 -- Run with: lua .config/rex/tests/task_files.lua
 local tests = assert(arg[0]:match("^(.*)/"))
 package.path = tests .. "/../plugins/tasks/?.lua;" .. package.path
-local files, json, sha256, system = require("files"), require("json"), require("sha256"), require("system")
+local files, json, sha256, system = require("files"), require("json"), require("sha256"), require("tasks_system")
 
 local function rejects(pattern, fn, ...)
     local ok, err = pcall(fn, ...)
