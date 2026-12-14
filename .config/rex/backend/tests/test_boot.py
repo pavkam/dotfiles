@@ -25,6 +25,11 @@ class BootTests(unittest.TestCase):
     def boot(self, *args, stdin=b""):
         return subprocess.run([sys.executable, "-c", BOOT, *args], input=stdin, capture_output=True, env=self.env)
 
+    def test_check_reports_whether_the_blob_is_here(self):
+        self.assertEqual(self.boot(self.sha, "--check").returncode, 75)
+        self.assertEqual(self.boot(self.sha, "--install", stdin=self.encoded).returncode, 0)
+        self.assertEqual(self.boot(self.sha, "--check").returncode, 0)
+
     def test_missing_blob_asks_for_upload_then_runs(self):
         missing = self.boot(self.sha, "notes", "default", "list")
         self.assertEqual(missing.returncode, 75)

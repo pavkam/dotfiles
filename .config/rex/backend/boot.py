@@ -2,6 +2,7 @@
 # remote request: python3 -c <this> <sha> <plugin> <args…> runs
 # ~/.cache/rex/backend/<sha>.pyz, or exits 75 so the caller uploads it with
 # python3 -c <this> <sha> --install (base64 on stdin, SHA checked).
+# python3 -c <this> <sha> --check exits 0 when the blob is here, else 75.
 import base64, hashlib, os, sys, time
 sha = sys.argv[1]
 home = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
@@ -26,4 +27,6 @@ if sys.argv[2:3] == ["--install"]:
 if not os.path.isfile(blob):
     sys.stderr.write("rex-backend-missing\n")
     sys.exit(75)
+if sys.argv[2:3] == ["--check"]:
+    sys.exit(0)
 os.execv(sys.executable, [sys.executable, blob] + sys.argv[2:])

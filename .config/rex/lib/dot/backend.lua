@@ -54,28 +54,87 @@ end
 
 -- target: { exec = function(argv, opts), host = ui.host, where = place,
 -- command_opts = { connect_timeout = … } }. No where: this machine.
+local function built(target)
+  -- The blob is built on this machine for real, also when exec is a test's fake.
+  return M.blob(target.build_exec or function(argv, o) return require("dot.sys").at():run(argv, o) end)
+end
+
+local function remote_argv(target, words)
+  local host = assert(target.host, "Pass ui.host to reach a remote backend")
+  return host.command(target.where, words, target.command_opts)
+end
+
+local function missing(result)
+  return result and result.code == 75 and (result.stderr or ""):find("rex-backend-missing", 1, true)
+end
+
+local function install(target, exec)
+  local blob = built(target)
+  local argv, problem = remote_argv(target, { "python3", "-c", M.boot(), blob.sha, "--install" })
+  if not argv then return nil, problem end
+  local data = assert(read(blob.b64_path), "Cannot read the built Rex backend")
+  local installed, err = exec(argv, { stdin = data, timeout = 60 })
+  if not installed or not installed.ok then
+    return nil, err or (installed and installed.stderr) or "Cannot install the Rex backend"
+  end
+  return true
+end
+
+local function where_key(where)
+  return where.id or (where.ssh and ((where.ssh.dest or "?") .. ":" .. tostring(where.ssh.port or ""))) or tostring(where)
+end
+
+-- Hosts known to hold the current blob, so async callers check once.
+local ready = {}
+
+-- Makes sure the far side of target.where holds the blob: one round trip the
+-- first time per host and process, plus the upload when it is missing.
+function M.ensure(target)
+  if not target.where then return true end
+  local key = where_key(target.where)
+  if ready[key] then return true end
+  local exec = target.exec or rex.exec
+  local blob = built(target)
+  local argv, problem = remote_argv(target, { "python3", "-c", M.boot(), blob.sha, "--check" })
+  if not argv then return nil, problem end
+  local checked, err = exec(argv, { timeout = 15 })
+  if missing(checked) then
+    local ok, failure = install(target, exec)
+    if not ok then return nil, failure end
+  elseif not checked or not checked.ok then
+    return nil, err or (checked and checked.stderr) or "Cannot reach the Rex backend"
+  end
+  ready[key] = true
+  return true
+end
+
+-- The argument list that runs plugin with args, for callers that start the
+-- process themselves (rex.exec.start, ui.read_search_json). Remote targets
+-- are ensured first.
+function M.command(target, plugin, args)
+  if not target.where then return append({ "python3", M.dir(), plugin }, args) end
+  local ok, problem = M.ensure(target)
+  if not ok then return nil, problem end
+  return remote_argv(target, append({ "python3", "-c", M.boot(), built(target).sha, plugin }, args))
+end
+
 function M.run(target, plugin, args, opts)
   local exec = target.exec or rex.exec
   if not target.where then
     return exec(append({ "python3", M.dir(), plugin }, args), opts)
   end
-  local host, where = assert(target.host, "Pass ui.host to reach a remote backend"), target.where
-  -- The blob is built on this machine for real, also when exec is a test's fake.
-  local built = M.blob(target.build_exec or function(argv, o) return require("dot.sys").at():run(argv, o) end)
-  local function remote(words, run_opts)
-    local argv, problem = host.command(where, words, target.command_opts)
+  local function request()
+    local argv, problem = remote_argv(target, append({ "python3", "-c", M.boot(), built(target).sha, plugin }, args))
     if not argv then return nil, problem end
-    return exec(argv, run_opts)
+    return exec(argv, opts)
   end
-  local result, err = remote(append({ "python3", "-c", M.boot(), built.sha, plugin }, args), opts)
-  if result and result.code == 75 and (result.stderr or ""):find("rex-backend-missing", 1, true) then
-    local data = assert(read(built.b64_path), "Cannot read the built Rex backend")
-    local installed, problem = remote({ "python3", "-c", M.boot(), built.sha, "--install" }, { stdin = data, timeout = 60 })
-    if not installed or not installed.ok then
-      return installed, problem or (installed and installed.stderr) or "Cannot install the Rex backend"
-    end
-    result, err = remote(append({ "python3", "-c", M.boot(), built.sha, plugin }, args), opts)
+  local result, err = request()
+  if missing(result) then
+    local ok, problem = install(target, exec)
+    if not ok then return nil, problem end
+    result, err = request()
   end
+  if result and result.ok then ready[where_key(target.where)] = true end
   return result, err
 end
 
