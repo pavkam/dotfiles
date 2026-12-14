@@ -2136,6 +2136,7 @@ do
   do
     local graph = board.focus
     local function tree_lines(entity, width)
+      ui.pane_width = width -- Compact rows follow the pane, as after a frame.
       local lines = {}
       for _, spans in ipairs(graph.render(entity, width)) do
         lines[#lines + 1] = ui.line(width, spans):gsub("\27%[[%d;]*m", "")

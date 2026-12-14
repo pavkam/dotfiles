@@ -376,13 +376,13 @@ local function compact_tree_row(item, width, flat)
 end
 
 -- Where a row's fold arrow sits, counting the two-cell selection gutter.
-local function fold_arrow_column(item, width)
+local function fold_arrow_column(item)
   if item.kind ~= "lane" then return 3 end
-  return ui.compact(width) and 5 or 6
+  return ui.compact() and 5 or 6
 end
 
 local function tree_row(item, width, flat)
-  if ui.compact(width) then return compact_tree_row(item, width, flat) end
+  if ui.compact() then return compact_tree_row(item, width, flat) end
   local branch = item.last_child and "└─ " or "├─ "
   local guide = ""
   if not flat then
@@ -1440,11 +1440,12 @@ function preview:layout(item, w, budget)
   local activity = table.concat(comments, "\n") .. "\0" .. table.concat(history, "\n")
   if self.item == item and self.revision == state.revision and self.description == item.description
     and self.activity == activity and self.layout_width == w and self.budget == budget
-    and self.titled == self.show_title then return end
+    and self.titled == self.show_title and self.compact == ui.compact() then return end
+  self.compact = ui.compact()
   self.item, self.revision, self.description, self.activity = item, state.revision, item.description, activity
   self.titled = self.show_title
   self.layout_width, self.budget = w, budget
-  if ui.compact(w) then return self:compact_layout(item, w, budget) end
+  if ui.compact() then return self:compact_layout(item, w, budget) end
   local fields = {
     { icon = "◐", label = "Status", value = title_case(item.effective_status), style = tone(item) },
   }
@@ -2197,7 +2198,7 @@ function app:on_layout(width, height)
   -- Stacked under the tree, the preview skips the title the selected row
   -- already shows, and takes about a third of a tall narrow pane.
   preview.show_title = false
-  local share = ui.compact(width) and 0.3 or 0.45
+  local share = ui.compact() and 0.3 or 0.45
   local budget = math.max(math.floor(height * share + 0.5), height - tree_height)
   preview:layout(item, width, budget)
 end
@@ -2271,7 +2272,7 @@ function records:on_row_click(item, y, x)
   if not tree_active() or not has_children(item) or self.preview_hits[y - 1] == self.index then
     return false
   end
-  local arrow = fold_arrow_column(item, math.max(1, (self.drawn_w or 80) - 2))
+  local arrow = fold_arrow_column(item)
   if x >= arrow and x <= arrow + 1 then
     return move_in_tree((state.fold_request or state.folded)[item.id] and "right" or "left")
   end

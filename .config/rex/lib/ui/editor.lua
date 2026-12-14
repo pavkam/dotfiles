@@ -547,7 +547,7 @@ function rich:prepare(w)
     local inline = not field.multiline and field.width <= label_width and self.room - aligned >= 8
     -- Compact panes stack a value that would wrap under its label, so it
     -- reads at full width instead of in a narrow column.
-    if inline and ui.compact(w) and ui.width(self.value:sub(field.body + 1, field.stop)) > self.room - aligned then
+    if inline and ui.compact() and ui.width(self.value:sub(field.body + 1, field.stop)) > self.room - aligned then
       inline = false
     end
     local indent = inline and aligned or icon_width

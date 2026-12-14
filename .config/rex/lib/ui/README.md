@@ -209,13 +209,14 @@ local body = ui.split{
 
 ### Compact panes
 
-Phones show Rex panes about 46 columns wide, and a keyboard can leave 20 rows. `ui.compact(w)` is true below 60 columns (breakpoint `xs`). Design that size as its own layout, not a squeezed desktop one:
+Phones show Rex panes about 46 to 50 columns wide, and a keyboard can leave 20 rows. `ui.compact(w)` is true below 60 columns (breakpoint `xs`). Design that size as its own layout, not a squeezed desktop one:
 
 - **One line per row.** Drop second lines, bylines, ID numbers and meters from rows; a mark and its colour carry the status, and a bare count (`12/14`) replaces a bar.
 - **Progressive detail.** A stacked preview shows the full title, one status line and as much description as fits, in no more than about 30% of the height. Comments, history and the rest wait behind Enter.
 - **Full width for text.** Use headings over values, not a label column beside them.
 - **Tabs** show the active label beside the others' icons, or a `‹ Label ›` pager when tabs have no icons, rather than abbreviations.
-- Check new screens at 46x44 and 46x20 (`tests/screens.py <plugin> --text-only --sizes 46x44,46x20`) as well as the wide sizes.
+- `ui.compact()` without an argument asks about the pane the app last drew, so a widget in a narrow column of a wide pane (a side preview, a two-column document) keeps its desktop layout. Decide compact per pane, not per column.
+- Check new screens at 48x44 and 46x20 (`tests/screens.py <plugin> --text-only --sizes 48x44,46x20`) as well as the wide sizes.
 
 ## Compose the screen
 

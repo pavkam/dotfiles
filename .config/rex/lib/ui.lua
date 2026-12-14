@@ -409,7 +409,9 @@ end
 -- Phone-size panes (breakpoint xs, under 60 columns). Viewers keep one line
 -- per row there and move secondary details behind Enter; see "Compact panes"
 -- in lib/ui/README.md.
-function ui.compact(w) return (ui.breakpoint(w, 24)) == "xs" end
+-- Without an argument it asks about the pane the app last drew, so widgets in
+-- a narrow column of a wide pane keep their desktop layout.
+function ui.compact(w) return (ui.breakpoint(w or ui.pane_width or 80, 24)) == "xs" end
 
 ui.views_hint = { "Tab", "Views", "key" }
 ui.details_hint = { "↵", "Details ↓", "key" }

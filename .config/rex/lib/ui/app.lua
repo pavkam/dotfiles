@@ -453,6 +453,8 @@ function app:frame(w, h)
   if w < 1 or h < 1 then return frame end
   self.width, self.height = w, h
   self.size = ui.size(w, h)
+  -- Compact is a property of the pane, not of a column inside it (ui.compact()).
+  ui.pane_width = w
   if self.before_frame then self:before_frame(w, h) end
   if self.help_top then return ui.help_frame(self, w, h) end
   local counter = self.counter == true and self.body:counter(w) or ui.text(ui.resolve(self.counter, self))
