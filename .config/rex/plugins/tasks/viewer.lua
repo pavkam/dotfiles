@@ -815,9 +815,12 @@ function timeline:draw(w, h)
   local layout = self.layout
   if not layout or layout.height ~= h then layout = graph_layout(self, h) end
   local axis, card_h, stride = layout.axis, layout.card, layout.stride
-  local gutter = math.min(math.floor(w / 4), 21)
+  -- Compact panes narrow the agent column and widen the cards, so one event
+  -- reads in full with a glimpse of its neighbour.
+  local compact = ui.compact()
+  local gutter = compact and math.min(math.floor(w / 5), 9) or math.min(math.floor(w / 4), 21)
   local plot, rows = w - gutter, layout.height - axis
-  local card = math.max(1, math.min(21, plot))
+  local card = math.max(1, compact and math.min(30, plot - 8) or math.min(21, plot))
   local pitch = card + 5
   local selected_x, selected_y = (n - selected) * pitch, (lane_index[current.block_id] - 1) * stride
   local function offset(previous, old_step, step, size, visible, selected, extent)
@@ -2090,7 +2093,7 @@ function app:before_frame()
   self.hints = { ui.keys_hint, ui.views_hint, ui.refresh_hint }
   if reading then self.hints[#self.hints + 1] = ui.select_hint end
   if not reading and list:current() then
-    self.hints[#self.hints + 1] = { "↵", focuses_details(self) and "Focus details" or "Open", "success" }
+    self.hints[#self.hints + 1] = { "↵", focuses_details(self) and (ui.compact() and "Details" or "Focus details") or "Open", "success" }
   end
   local target = tree_active() and list:current() or (state.id and item)
   if target and target.kind ~= "comment" then

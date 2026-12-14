@@ -154,11 +154,14 @@ local list = ui.list {
 local metadata, second_line = ui.status{ icons = icons }, ui.status{ icons = icons }
 local editing = ui.column{ editor, metadata, second_line }
 
--- Wide panes show the selected note beside the list; narrow ones keep the two-line previews.
+-- Wide panes show the selected note beside the list; medium ones keep the
+-- two-line previews; compact (phone) panes stack the whole selected note under
+-- a one-line-per-note list.
 local preview = ui.rich_text{ paragraphs = {}, word_wrap = true }
 local browse = ui.split{
   master = list, detail = preview, ratio = 0.42, min_master = 36, min_detail = 30, breakpoint = "l",
-  collapse = "hidden",
+  collapse = "hidden", min_height = 10,
+  detail_height = function(_, h) return math.max(4, math.floor(h * 0.4)) end,
   on_select = function(_, item)
     if not item then preview:set_content({}) return end
     local title, body = ui.split_document(item.text)
@@ -214,8 +217,9 @@ local app = ui.app {
 function app:on_layout(w, h)
   list_width, next_change = w, nil
   -- The preview pane replaces the in-list previews when it is beside the list.
+  browse.collapse = ui.compact(w) and "below" or "hidden"
   local mode, master = ui.split_mode(browse, w, h - 1)
-  list.preview = mode ~= "side" and body_of or nil
+  list.preview = mode == "hidden" and body_of or nil
   if mode == "side" then list_width = master end
   if not draft then return end
   editor.title.prefix = w >= 12 and note_icon .. " " or ""
