@@ -587,7 +587,10 @@ local function refresh(app, reason)
     rebuild()
     return true
   end
+  -- Until the first answer arrives the list says "Loading…", not "No items".
+  tree.loading = not snapshot
   app:read_async(argv, { timeout = where and 8 or 4, stdin = "" }, function(result, err)
+    tree.loading = nil
     if not result or not result.ok then
       local problem = pass_failure(where, result, err)
       if where then
