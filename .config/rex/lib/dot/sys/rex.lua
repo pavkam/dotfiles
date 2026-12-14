@@ -1,5 +1,5 @@
 -- dot.sys backend for Rex's built-in Lua (Lua 5.1, no C modules). See dot/sys.lua.
--- Without Rex (plain Lua and no luaposix, as in toolkit tests) the lookups
+-- Without Rex (plain Lua, as in toolkit tests) the lookups
 -- still work and commands fail with a message.
 -- Plain Lua answers what it can (PATH lookup, OS name, uid, hostname); other
 -- work runs one program through rex.exec with an argument list, never a shell.
@@ -34,7 +34,7 @@ function M:run(argv, opts)
   self.sys.check_argv(argv)
   local host = self:rex()
   if type(host) ~= "table" or host.exec == nil then
-    return { ok = false, code = nil, stdout = "", stderr = "Commands need Rex or luaposix" }
+    return { ok = false, code = nil, stdout = "", stderr = "Commands need Rex" }
   end
   local result, err = host.exec(argv, opts or {})
   if not result then

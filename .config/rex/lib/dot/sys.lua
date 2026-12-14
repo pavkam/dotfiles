@@ -5,23 +5,22 @@
 --   here:which("git")                     -- absolute path or nil
 --   here:run({ "git", "status" }, { timeout = 5 })
 --
--- Backends, picked from the runtime:
---   posix  a plain lua process with luaposix: system calls, processes started
---          directly (fork/exec) with timeouts handled in Lua.
---   rex    Rex's built-in Lua (no C modules): plain Lua where that is enough,
---          rex.exec with an argument list otherwise. Never a shell.
+-- The backend (dot.sys.rex) serves Rex's built-in Lua (no C modules): plain
+-- Lua where that is enough, rex.exec with an argument list otherwise. Never a
+-- shell. Outside Rex (plain-Lua tests) lookups work and commands report that
+-- they need Rex. Work on a pane's machine belongs in the Python backend
+-- (dot.backend), not here.
 -- Commands are always argument lists. Results look like rex.exec's:
 -- { ok, code, stdout, stderr[, timed_out] }.
 --
--- Tool-specific knowledge (git, flock, sha256sum, stty, clipboards) lives in
+-- Tool-specific knowledge (stty, clipboards, inotifywait) lives in
 -- dot.tools.*, which call into a backend and never build shell strings.
 local sys = {}
 
 -- Every module, for bundling into viewers that run on another Rex host.
 sys.modules = {
-  "dot.backend", "dot.sys", "dot.sys.posix", "dot.sys.rex",
-  "dot.tools.clipboard", "dot.tools.git", "dot.tools.inotify", "dot.tools.lock",
-  "dot.tools.sha256", "dot.tools.tty",
+  "dot.backend", "dot.sys", "dot.sys.rex",
+  "dot.tools.clipboard", "dot.tools.inotify", "dot.tools.tty",
 }
 
 -- Folders programs are often installed in but that a GUI-started Rex or a
@@ -60,25 +59,12 @@ function sys.check_argv(argv)
   end
 end
 
--- Rex (or a test's fake rex) first, then luaposix, else the plain-Lua subset
--- of the rex backend (lookups work, commands report that they cannot run).
-local function runtime()
-  if type(rex) == "table" and rex.exec ~= nil then return "rex" end
-  if pcall(require, "posix.unistd") then return "posix" end
-  return "rex"
-end
+local backend
 
-local backends = {}
-
--- The backend for this machine. name forces one ("posix" or "rex").
-function sys.at(name)
-  name = name or runtime()
-  if name == "posix" and not pcall(require, "posix.unistd") then
-    error("Lua module posix.unistd is missing for " .. _VERSION ..
-      ". Run ~/.dotfiles/install.sh --rex-only (luarocks install luaposix)", 2)
-  end
-  if not backends[name] then backends[name] = require("dot.sys." .. name).new(sys) end
-  return backends[name]
+-- The backend for this machine.
+function sys.at()
+  backend = backend or require("dot.sys.rex").new(sys)
+  return backend
 end
 
 -- A rex backend that runs commands through host (a rex table a plugin was

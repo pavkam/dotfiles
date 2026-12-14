@@ -33,7 +33,7 @@ flowchart LR
 
 - The payload is JSON, split into arguments of at most 64 KiB (`part1=~…~`, cut on UTF-8 boundaries) because Rex parses each argument separately.
 - `rex do -e <bootstrap>` on host B joins the parts, decodes them, rebuilds the toolkit and starts the viewer.
-- `ui.plugin_dir()` on B writes `files` once into `~/.cache/rex/plugins/<hash>/`, named by a hash of the contents, so later opens reuse it. Helper processes then run from there: `lua …/store.lua`, and the backend as `python3 …/backend <plugin> …`.
+- `ui.plugin_dir()` on B writes `files` once into `~/.cache/rex/plugins/<hash>/`, named by a hash of the contents, so later opens reuse it. The backend then runs from there as `python3 …/backend <plugin> …`.
 - `ui.relaunch` reuses the same bundle when a viewer reopens itself, for example to show another page.
 
 ## Costs and limits

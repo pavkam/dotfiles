@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rexbackend.tasks import discovery  # noqa: E402
 
-LISTING = """{"hosts":[{"host":{"label":"studio","endpoints":["tailnet://studio","ssh://alex@studio"]}},
+LISTING = """{"hosts":[{"host":{"label":"studio","endpoints":["tailnet://studio","ssh://alice@studio"]}},
   {"host":{"label":"rigrex","endpoints":["ssh://rigrex"]}},{"host":{"label":"dup","endpoints":["ssh://rigrex"]}}]}"""
 
 
@@ -29,7 +29,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIsNone(discovery.ssh_destination("ssh://-oProxyCommand=x"), "option-like hosts are refused")
         self.assertIsNone(discovery.ssh_destination("tailnet://box"))
         found = discovery.candidates(LISTING)
-        self.assertEqual(found, [{"label": "studio", "dest": "alex@studio"}, {"label": "rigrex", "dest": "rigrex"}])
+        self.assertEqual(found, [{"label": "studio", "dest": "alice@studio"}, {"label": "rigrex", "dest": "rigrex"}])
 
     def test_cached_probes(self):
         found = discovery.candidates(LISTING)

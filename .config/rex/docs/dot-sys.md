@@ -1,21 +1,21 @@
 # dot.sys and dot.tools
 
-`lib/dot` is how Lua plugin code reaches the operating system and external tools without a shell. It loads in both Lua runtimes and picks the right backend itself.
+`lib/dot` is how Lua plugin code inside Rex reaches the operating system and external tools without a shell, and how it runs the [Python backend](backend.md) (`dot.backend`). Work on a pane's machine belongs in that backend; `dot` covers what Rex-side code itself needs.
 
 ```mermaid
 flowchart TB
-  plugin["plugin code"] --> tools["dot.tools.*<br/>lock · sha256 · clipboard · tty · git · inotify"]
+  plugin["plugin code"] --> tools["dot.tools.*<br/>clipboard · tty · inotify"]
   plugin --> sys["dot.sys"]
+  plugin --> be["dot.backend<br/>runs the Python backend here or over SSH"]
   tools --> sys
-  sys -->|"inside Rex (or no luaposix)"| rexb["rex backend<br/>plain Lua + rex.exec(argv)"]
-  sys -->|"plain lua + luaposix"| posixb["posix backend<br/>fork/exec, lstat, fsync, mkstemp"]
+  sys --> rexb["rex backend<br/>plain Lua + rex.exec(argv)"]
 ```
 
 ## Using it
 
 ```lua
 local sys = require("dot.sys")
-local here = sys.at()                     -- this machine, best backend
+local here = sys.at()                     -- this machine
 here:which("git")                         -- absolute path or nil; no process
 here:run({ "git", "status" }, { timeout = 5 })
 --> { ok = true, code = 0, stdout = "...", stderr = "" }
@@ -29,31 +29,28 @@ Rules:
 - Tool knowledge (flags, output formats, which variant exists on macOS) lives in a `dot.tools` module, not in plugin code.
 - Results match `rex.exec`'s shape on every backend.
 
-## Backends
+## The backend
 
-| | rex | posix |
-|---|---|---|
-| When | inside Rex, a test's fake `rex`, or plain Lua without luaposix | plain `lua` with luaposix |
-| `run` | `rex.exec(argv, opts)` | `fork`/`exec` with pipes and `poll`. `timeout` sends SIGTERM to the process group, then SIGKILL 2 s later |
-| `which` | `PATH` plus `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, by reading files | same, checking the executable bit |
-| `sysname`, `hostname`, `uid` | `/proc` and system files, a program only as a fallback | `uname()`, `geteuid()` |
-| `mkdir` | `mkdir -p`, or `install -d -m` with a mode | `mkdir(2)` with parents and mode |
-| `list` | `ls -1A` | `readdir` |
-| Also | `start` (background job), `sleep` | `spawn`, `run_all` (parallel), `detach`, `lstat`/`stat`, `realpath`, `tempfile`, `create_new`, `fsync`, `with_umask`, `utc_stamp` |
+| | |
+|---|---|
+| When | inside Rex or with a test's fake `rex`. In plain Lua (toolkit tests) lookups work and commands answer that they need Rex |
+| `run` | `rex.exec(argv, opts)` |
+| `which` | `PATH` plus `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, by reading files |
+| `sysname`, `hostname`, `uid` | `/proc` and system files, a program only as a fallback |
+| `mkdir` | `mkdir -p`, or `install -d -m` with a mode |
+| `list` | `ls -1A` |
+| Also | `start` (background job), `sleep` |
 
 ## Tools
 
 | Module | Wraps |
 |---|---|
-| `dot.tools.lock` | `flock(1)` / `lockf(1)`: an exclusive lock held by a helper process, compatible with older Tasks clients |
-| `dot.tools.sha256` | `sha256sum` / `shasum -a 256` for many files in one process |
 | `dot.tools.clipboard` | macOS pasteboard (JXA via `osascript`), `wl-copy`/`wl-paste`, `xclip`, `xsel` |
 | `dot.tools.tty` | `stty -F`/`-f /dev/tty` |
-| `dot.tools.git` | git queries with `--no-optional-locks` |
 | `dot.tools.inotify` | `inotifywait` |
 
 ## Loading
 
 - Inside Rex, `lib/ui.lua` adds `lib/` to `package.path`. In a bundled viewer it registers `dot.*` in `package.preload` ([Bundling](bundling.md)).
-- A plain lua process adds `../../lib` to `package.path` itself. (The Tasks store, once the main user, is now in the [Python backend](backend.md).)
+- Plain-Lua tests add `lib/` to `package.path` themselves.
 - `install.sh` links `lib/dot` into `~/.config/rex/lib`.

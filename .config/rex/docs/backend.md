@@ -1,6 +1,6 @@
 # Backend
 
-> **Status:** built. **Notes**, **Files**, **Browser**, **Activity** and the toolkit's host probes run on it. **Agent Tasks** is moving next (its store is still plain Lua with luaposix).
+> **Status:** done. Notes, Files, Browser, Activity, Agent Tasks and the toolkit's host probes run on it.
 
 Every plugin's work on the pane's machine moves into **one Python backend**: a zipapp with one package per plugin, named by its SHA-256, deployed to each host once and run per request. Lua stays inside Rex: glue, viewers, the toolkit and `lib/dot`.
 
@@ -27,7 +27,7 @@ flowchart LR
 
 | Backend as… | Remote host must have |
 |---|---|
-| Lua, installed (Tasks today) | these dotfiles, `lua`, luaposix |
+| Lua, installed (Tasks until December 2026) | these dotfiles, `lua`, luaposix |
 | Lua, shipped | `lua` and luaposix (a compiled module that cannot be shipped) |
 | Lua, shipped, pure | `lua`, but processes would go through the shell and there are no locks or `fsync` |
 | **Python, shipped** | **`python3` only**, whose standard library has `os`, `fcntl.flock`, `subprocess`, `json`, `hashlib` and `os.fsync` |
@@ -43,7 +43,7 @@ flowchart LR
 | Path | Role |
 |---|---|
 | `backend/__main__.py` | Entry point: `python3 <backend> <plugin> <args…>` |
-| `backend/rexbackend/` | One module or subpackage per plugin, each with `main(args)`: `notes`, `files/`, `browser`, `activity`, `host` (toolkit probes). Any public module is a plugin; there is no registry |
+| `backend/rexbackend/` | One module or subpackage per plugin, each with `main(args)`: `notes`, `files/`, `browser`, `activity`, `tasks/`, `host` (toolkit probes). Any public module is a plugin; there is no registry |
 | `backend/boot.py` | The small bootstrap sent with every SSH request |
 | `backend/build.py` | Builds the shippable zipapp |
 | `backend/tests/` | Python tests: each plugin module, the boot protocol, a reproducible build |
@@ -81,4 +81,4 @@ sequenceDiagram
 
 1. ~~Build tooling, bootstrap and the `dot.backend` runner. First backend: Notes.~~ Done.
 2. ~~Files (search, hosted activity, listings, info, previews, operations, archives, places), Browser (history, listeners, tunnel cleanup), Activity (samples, process passes, ports), toolkit host probes.~~ Done. Commands that start an interactive program in a pane (the editor, Leaf, directory panes) stay as pane commands.
-3. Agent Tasks: the Lua store moves to the backend. Viewers keep their Lua; the board format stays the same.
+3. ~~Agent Tasks: the Lua store moves to the backend. Viewers keep their Lua; the board format stays the same.~~ Done: boards are byte-identical, peers ship the zipapp by SHA, and luaposix is no longer installed.

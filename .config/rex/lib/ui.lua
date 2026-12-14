@@ -774,7 +774,7 @@ local function plugin_files(viewer, names)
   end
   local files = {}
   for _, name in ipairs(names) do files[name] = read_file(dir .. name) end
-  -- Helper processes (lua store.lua and friends) load dot.* from beside them.
+  -- The bundled viewer loads dot.* from these copies (package.preload).
   for _, module in ipairs(ui.sys.modules) do
     local relative = module:gsub("%.", "/") .. ".lua"
     files[relative] = read_file(lib_dir .. "/" .. relative)
