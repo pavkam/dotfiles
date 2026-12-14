@@ -489,11 +489,37 @@ function configure_agent_skills() {
 REX_LUA_ROCKS=(luaposix penlight)
 DEV_LUA_ROCKS=(busted)
 
+# luarocks and the Lua headers luaposix compiles against. The packages section
+# installs them too; this keeps `install.sh --rex-only` self-sufficient.
+function install_lua_rock_tools() {
+  local version=$1
+  if [[ $(uname -s) == Darwin ]]; then
+    command -v luarocks >/dev/null && return 0
+    command -v brew >/dev/null || err "Homebrew is needed to install luarocks."
+    roll "Installing luarocks..."
+    run brew install --formula luarocks || err "Failed to install luarocks."
+  elif [ -f /etc/debian_version ]; then
+    local -a missing=()
+    debian_package_installed luarocks || missing+=(luarocks)
+    debian_package_installed "liblua$version-dev" || missing+=("liblua$version-dev")
+    [ "${#missing[@]}" -eq 0 ] && return 0
+    roll "Installing ${missing[*]}..."
+    run sudo apt-get install -y "${missing[@]}" || err "Failed to install ${missing[*]}."
+  elif command -v pacman >/dev/null; then
+    # Arch's lua package ships its headers.
+    command -v luarocks >/dev/null && return 0
+    roll "Installing luarocks..."
+    run sudo pacman -S --needed --noconfirm luarocks || err "Failed to install luarocks."
+  else
+    command -v luarocks >/dev/null || err "Install luarocks and the Lua $version headers to install Lua rocks."
+  fi
+}
+
 function install_lua_rocks() {
   command -v lua >/dev/null || { warn "Lua is missing; skipping Lua rocks."; return 0; }
-  command -v luarocks >/dev/null || err "luarocks is missing; install it with the system packages."
   local version rock
   version=$(lua -e 'io.write((_VERSION:match("%d+%.%d+")))') || err "Failed to read the Lua version."
+  install_lua_rock_tools "$version"
   local -a rex_tree=(--lua-version "$version" --tree "$DOTFILES_DIR/.config/rex/rocks")
   local -a dev_tree=(--lua-version "$version" --local)
   for rock in "${REX_LUA_ROCKS[@]}"; do
