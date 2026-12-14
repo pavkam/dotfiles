@@ -13,8 +13,12 @@ if [[ -t 0 && -t 1 && "$TERM" != (dumb|linux) && -z "$MC_SID" ]]; then
   _dotfiles_rich_tty=1
 fi
 
+# Start menu for new shells (only when ~/.config/start-menu/menu.yaml exists). Loaded
+# first: it opens before the first prompt, so the instant prompt is skipped when it will.
+source "${${(%):-%x}:A:h}/shell/start-menu.zsh"
+
 # Powerlevel10k shows the prompt while the interactive setup finishes.
-if (( _dotfiles_rich_tty )) &&
+if (( _dotfiles_rich_tty && ! _start_menu_soon )) &&
       [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
     source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
@@ -485,9 +489,6 @@ fi
 
 # Background check for dotfiles updates; offers to update at the first prompt.
 source "${${(%):-%x}:A:h}/shell/update-check.zsh"
-
-# Start menu for new shells (only when ~/.config/start-menu/menu.yaml exists).
-source "${${(%):-%x}:A:h}/shell/start-menu.zsh"
 
 # Little helper, loaded on first use: generating its alias takes over a second.
 if has_cmd thefuck; then

@@ -25,6 +25,15 @@ repositories:
 #     run: codex --full-auto
 #     icon: ""     # optional Nerd Font glyph shown on the toggle
 
+# Recent Claude Code and Codex sessions, shown under the folders; pick one to resume it with the
+# agent that wrote it (in its folder). Running sessions are marked. Search covers them too.
+sessions:
+  count: auto         # auto: 3, more when the screen has room (up to 6); a fixed number; or false
+  hide:               # optional regular expressions matched against a session's opening prompt
+    - '^\[[^]]*block:'         # e.g. agents another agent started in a Rex pane
+    - '^Parent \w+ block:'
+    - '^You are (\w+ )?agent-'
+
 # Extra entries shown under the repositories.
 # Omit run to open cwd with the selected agent, or just cd in shell mode.
 commands:

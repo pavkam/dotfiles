@@ -11,14 +11,16 @@ Output protocol (stdout, the UI itself is drawn on /dev/tty):
   line 3: "close" when the shell should exit after the command (auto-opened tabs)
 Exit 0 = something chosen, 1 = Esc / quit / nothing to show, 2 = error.
 
-  start-menu.py               show the menu
-                              (the last agent picked is kept in $XDG_STATE_HOME/start-menu/state.json)
+  start-menu.py               show the menu: recent repositories, then recent Claude Code / Codex
+                              sessions to resume (the last agent and opened folders are kept in
+                              $XDG_STATE_HOME/start-menu/state.json; the last scan is cached in
+                              $XDG_CACHE_HOME/start-menu/cache.json and refreshed while the menu is up)
   start-menu.py --should-open exit 0 if the menu should auto-open in this shell
                               (in Rex: only in a tab's first pane, not in splits)
   start-menu.py --update-offer COUNT SNOOZE [--preview]
                 read short Git log lines from stdin and return y, n or later
 """
-import json, os, re, select, shutil, signal, subprocess, sys, termios, time, tty, unicodedata
+import glob, json, os, re, select, shlex, shutil, signal, subprocess, sys, termios, threading, time, tty, unicodedata
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
@@ -195,11 +197,28 @@ def load_config():
         if not isinstance(a, dict) or not a.get("run"):
             raise ConfigError(f"{CONFIG}: agents[{i}] needs a 'run' value")
         if installed(str(a["run"])):
-            agents.append({"name": str(a.get("name") or a["run"]), "run": str(a["run"]), "icon": str(a.get("icon") or "")})
+            agents.append({"name": str(a.get("name") or a["run"]), "run": str(a["run"]), "icon": str(a.get("icon") or ""),
+                           "resume": str(a.get("resume") or "")})
     legacy = repos.get("command")         # older configs: repositories.command
     if legacy and not any(a["run"] == legacy for a in agents):
         agents.insert(0, {"name": str(legacy).split()[0], "run": str(legacy)})
     agents.insert(0, {"name": "shell", "run": ""})
+    sessions, hide = cfg.get("sessions", "auto"), []
+    if isinstance(sessions, dict):
+        try:
+            hide = [re.compile(str(h)) for h in as_list(sessions.get("hide"))]
+        except re.error as e:
+            raise ConfigError(f"{CONFIG}: sessions.hide: {e}")
+        sessions = sessions.get("count", "auto")
+    sessions = 0 if sessions is False else "auto" if sessions is None or sessions is True else sessions
+    if sessions != "auto" and (not isinstance(sessions, int) or sessions < 0):
+        raise ConfigError(f"{CONFIG}: sessions must be 'auto', false or a whole number")
+    # Session stores are read for agents in the toggle that run claude or codex; resuming uses that entry.
+    session_agents = {}
+    for a in agents:
+        exe = os.path.basename(a["run"].split()[0]) if a["run"] else ""
+        if exe in RESUME:
+            session_agents.setdefault(exe, a)
     return {
         "title": str(cfg.get("title") or "start"),
         "close": cfg.get("close_on_exit", True) is not False,
@@ -210,6 +229,9 @@ def load_config():
         "exclude": set(str(x) for x in as_list(repos.get("exclude", ["node_modules"]))),
         "agents": agents,
         "commands": cmds,
+        "sessions": sessions if sessions == "auto" else min(9, sessions),
+        "session_agents": session_agents,
+        "hide": hide,
     }
 
 def load_state():
@@ -413,6 +435,214 @@ def load_repos(cfg):
         repos.append(main)
     return sorted(repos, key=lambda r: r["latest"], reverse=True)    # all of them: search covers every one
 
+# ── agent sessions ───────────────────────────────────────────────────────────
+# Recent interactive Claude Code and Codex sessions, read from their own stores (tails only:
+# session logs grow large) and resumed with the agent that wrote them.
+CLAUDE_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+CODEX_DIR = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
+RESUME = {"claude": "{run} --resume {id}", "codex": "{exe} resume {args}{id}"}
+SESS_BASE, SESS_MAX, SESS_POOL = 3, 6, 40     # sessions: auto shows 3, more when there's room
+
+def clean(s, n=200):
+    """One printable line: session files are data, never terminal control sequences."""
+    return "".join(c for c in " ".join(str(s or "").split()) if c.isprintable())[:n]
+
+def read_edge(path, size, tail=True):
+    """Whole lines from the last (newest first) or first size bytes of a file."""
+    try:
+        with open(path, "rb") as f:
+            end = f.seek(0, 2)
+            f.seek(max(0, end - size) if tail else 0)
+            data = f.read(size)
+    except OSError:
+        return []
+    lines = data.split(b"\n")
+    if end > size:
+        lines = lines[1:] if tail else lines[:-1]
+    return lines[::-1] if tail else lines
+
+def jload(raw):
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
+
+def prompt_text(content):
+    """A typed prompt; tool results, command echoes and system notes don't count."""
+    if isinstance(content, list):
+        content = " ".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") in ("text", "input_text"))
+    text = content.strip() if isinstance(content, str) else ""
+    text = re.sub(r"</?pasted_content[^>]*>", "", text).strip()     # pasted text is still the prompt
+    return "" if not text or text.startswith(("<", "[Request interrupted")) else clean(text)
+
+def claude_session(path):
+    info = {}
+    def scan(lines):
+        for raw in lines:
+            if b'-title"' in raw:
+                d = jload(raw) or {}
+                if d.get("type") == "custom-title":
+                    info.setdefault("custom", d.get("customTitle") or d.get("title"))
+                elif d.get("type") == "ai-title":
+                    info.setdefault("ai", d.get("aiTitle"))
+            elif b'"cwd"' in raw and ("cwd" not in info or "prompt" not in info) and len(raw) < 1 << 20:
+                d = jload(raw) or {}
+                if d.get("cwd") and "cwd" not in info:
+                    info.update(cwd=d["cwd"], branch=d.get("gitBranch") or "", entry=d.get("entrypoint") or "")
+                if ("prompt" not in info and d.get("type") == "user"
+                        and not (d.get("isMeta") or d.get("isVirtual") or d.get("isSidechain"))):
+                    text = prompt_text((d.get("message") or {}).get("content"))
+                    if text:
+                        info["prompt"] = text
+    scan(read_edge(path, 1 << 18))
+    if not ((info.get("custom") or info.get("ai")) and "cwd" in info and "prompt" in info):
+        scan(read_edge(path, 1 << 22))         # big tool output can push them further back
+    last = info.pop("prompt", "")
+    scan(read_edge(path, 1 << 20, tail=False))   # the opening prompt (and cwd, if still missing)
+    first = info.get("prompt", "")
+    if not info.get("cwd") or info.get("entry") == "sdk-cli":     # claude -p runs aren't conversations
+        return None
+    branch = "" if info.get("branch") == "HEAD" else info.get("branch", "")
+    return dict(agent="claude", id=os.path.basename(path)[:-6], cwd=info["cwd"], branch=branch,
+                title=clean(info.get("custom") or info.get("ai") or last or first, 120), prompt=last or first, first=first)
+
+def codex_session(path):
+    try:
+        with open(path, "rb") as f:
+            meta = (jload(f.readline(1 << 20)) or {}).get("payload") or {}
+    except OSError:
+        return None
+    if meta.get("source") not in ("cli", "vscode") or not meta.get("cwd"):    # skip exec runs and subagents
+        return None
+    def user_prompt(lines):
+        for raw in lines:
+            if b'"user"' in raw and len(raw) < 1 << 20:
+                p = (jload(raw) or {}).get("payload") or {}
+                if p.get("type") == "user_message":
+                    text = prompt_text(p.get("message"))
+                elif p.get("type") == "message" and p.get("role") == "user":
+                    text = prompt_text(p.get("content"))
+                else:
+                    continue
+                if text and not text.startswith("# AGENTS.md"):    # injected instructions aren't prompts
+                    return text
+        return ""
+    prompt, first = user_prompt(read_edge(path, 1 << 18)), user_prompt(read_edge(path, 1 << 18, tail=False))
+    git_info = meta.get("git") if isinstance(meta.get("git"), dict) else {}
+    return dict(agent="codex", id=str(meta.get("id") or meta.get("session_id") or ""), cwd=meta["cwd"],
+                branch=str(git_info.get("branch") or ""), title=(prompt or first)[:120], prompt=prompt or first, first=first)
+
+def load_sessions(cfg, known=None):
+    """Recent sessions newest first, plus per-file results for the cache. known: the cached
+    results, reused while a file keeps its size and mtime."""
+    kinds = cfg["session_agents"]
+    if not cfg["sessions"] or not kinds:
+        return [], {}
+    known, files = known or {}, []
+    globs = {"claude": os.path.join(CLAUDE_DIR, "projects", "*", "*.jsonl"),
+             "codex": os.path.join(CODEX_DIR, "sessions", "*", "*", "*", "rollout-*.jsonl")}
+    for kind in kinds:
+        for p in glob.glob(globs[kind]):
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            files.append((int(st.st_mtime), st.st_size, p, kind))
+    files.sort(reverse=True)
+    files = files[: SESS_POOL * 3]
+    parse = {"claude": claude_session, "codex": codex_session}
+    def one(f):
+        t, size, p, kind = f
+        old = known.get(p)
+        if old and old["m"] == t and old["s"] == size:
+            return p, old
+        return p, {"m": t, "s": size, "e": parse[kind](p)}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = dict(ex.map(one, files))
+    names = {}
+    if "codex" in kinds:                    # thread names Codex gave its sessions (latest wins)
+        for raw in read_edge(os.path.join(CODEX_DIR, "session_index.jsonl"), 1 << 21):
+            d = jload(raw) or {}
+            if d.get("id") and d.get("thread_name"):
+                names.setdefault(d["id"], clean(d["thread_name"], 120))
+    sessions = []
+    for p, r in results.items():
+        e = r["e"]
+        if e and any(h.search(e.get("first") or e["prompt"]) for h in cfg["hide"]):
+            continue                        # e.g. agents another agent started for a subtask
+        if e and e["id"] and os.path.isdir(e["cwd"]):
+            e = dict(e, time=r["m"], title=names.get(e["id"]) or e["title"] or "untitled session")
+            sessions.append(e)
+    sessions.sort(key=lambda s: s["time"], reverse=True)
+    return sessions[:SESS_POOL], results
+
+def mark_live(sessions):
+    """Flag Claude sessions whose process is still running."""
+    live = set()
+    for p in glob.glob(os.path.join(CLAUDE_DIR, "sessions", "*.json")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            os.kill(int(d["pid"]), 0)
+        except PermissionError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        live.add(d.get("sessionId"))
+    for s in sessions:
+        s["live"] = s["agent"] == "claude" and s["id"] in live
+
+def resume_cmd(cfg, s):
+    a = cfg["session_agents"].get(s["agent"]) or {"run": s["agent"], "resume": ""}
+    exe, _, args = a["run"].partition(" ")
+    return (a.get("resume") or RESUME[s["agent"]]).format(run=a["run"], exe=exe, args=args + " " if args else "",
+                                                          id=shlex.quote(s["id"]))
+
+def blend(repos, sessions, state):
+    """Order repositories by the newest of: a change in git, an agent session there, or opening it here."""
+    opened = state.get("opened") or {}
+    for r in repos:
+        paths = [r["path"]] + [w["path"] for w in r["worktrees"]]
+        s = next((s for s in sessions if any(s["cwd"] == p or s["cwd"].startswith(p + os.sep) for p in paths)), None)
+        r["session"] = {"agent": s["agent"], "time": s["time"]} if s else None
+        r["rank"] = max([r["latest"], s["time"] if s else 0] + [int(opened.get(p, 0)) for p in paths])
+    repos.sort(key=lambda r: r["rank"], reverse=True)
+
+# ── cache ────────────────────────────────────────────────────────────────────
+# The last scan is drawn at once and refreshed in the background, so big trees open instantly.
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), "start-menu", "cache.json")
+CACHE_VERSION = 5
+
+def cache_key(cfg):
+    return [CACHE_VERSION, cfg["paths"], cfg["depth"], sorted(cfg["exclude"]), bool(cfg["count"]),
+            bool(cfg["sessions"]), sorted(cfg["session_agents"]), [h.pattern for h in cfg["hide"]]]
+
+def load_cache(cfg):
+    try:
+        with open(CACHE, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return cache if isinstance(cache, dict) and cache.get("key") == cache_key(cfg) else None
+
+def save_cache(cfg, repos, sessions, files):
+    try:
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        tmp = f"{CACHE}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"key": cache_key(cfg), "repos": repos, "sessions": sessions, "files": files}, f)
+        os.replace(tmp, CACHE)
+    except (OSError, TypeError, ValueError):
+        pass
+
+def gather(cfg, cache=None):
+    """Scan repositories and sessions side by side."""
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        repos = ex.submit(load_repos, cfg)
+        sessions = ex.submit(load_sessions, cfg, (cache or {}).get("files"))
+        return (repos.result(),) + sessions.result()
+
 # ── rendering ────────────────────────────────────────────────────────────────
 ESC = "\x1b["
 RESET, BOLD, DIM = ESC + "0m", ESC + "1m", ESC + "2m"
@@ -513,9 +743,9 @@ def marked(text, positions, style):
     return out
 
 
-def build_items(cfg, repos, max_wt=0, cmds=None):
-    """Repos get 1-9; letters are for typing a search. Esc (not an entry) leaves a plain shell.
-    Up to max_wt worktrees per repository follow it as key-less items."""
+def build_items(cfg, repos, max_wt=0, cmds=None, sessions=()):
+    """Repos, then commands, then sessions get 1-9; letters are for typing a search. Esc (not an
+    entry) leaves a plain shell. Up to max_wt worktrees per repository follow it as key-less items."""
     items = []
     for i, r in enumerate(repos):
         items.append(dict(kind="repo", key=str(i + 1) if i < 9 else "", repo=r, id=("path", r["path"]), hl=r.get("hl", ())))
@@ -527,6 +757,10 @@ def build_items(cfg, repos, max_wt=0, cmds=None):
     for c in cfg["commands"] if cmds is None else cmds:
         n += 1
         items.append(dict(kind="cmd", key=str(n) if n <= 9 else "", cmd=c, id=("cmd", c["name"], c["run"], c["cwd"]), hl=c.get("hl", ())))
+    for s in sessions:
+        n += 1
+        items.append(dict(kind="session", key=str(n) if n <= 9 else "", session=s, id=("session", s["agent"], s["id"]),
+                          hl=s.get("hl", ())))
     return items
 
 
@@ -697,15 +931,20 @@ class Cat:
         return bool(self.pos)
 
 class UI:
-    def __init__(self, tty_f, cfg, repos, state):
-        self.tty, self.cfg, self.all = tty_f, cfg, repos
+    def __init__(self, tty_f, cfg, repos, sessions, state):
+        self.tty, self.cfg, self.all, self.sessions_all = tty_f, cfg, repos, sessions
         self.cat = Cat()
         self.limit = AUTO_MAX if cfg["count"] == "auto" else cfg["count"]
+        self.slimit = SESS_MAX if cfg["sessions"] == "auto" else cfg["sessions"]
         self.query, self.cmds = "", cfg["commands"]
         self.repos = repos[: self.limit]
-        self.items = build_items(cfg, self.repos)
+        self.sess = sessions[: self.slimit]
+        self.items = build_items(cfg, self.repos, 0, self.cmds, self.sess)
         self.sel_id = (self.items[0]["id"] if self.items else None)
         self.hits = []                      # (row, col0, col1, action) for mouse clicks, 1-based screen cells
+        self.version = 0                    # bumped when the listed entries change
+        self.drawn_key = self.drawn_geo = self.frame_shape = None
+        self.frame = {}
         names = [a["name"] for a in cfg["agents"]]
         saved = {"none": "shell"}.get(state.get("agent"), state.get("agent"))   # "none" was the old name
         default = 1 if len(names) > 1 else 0                                     # first real agent
@@ -714,9 +953,11 @@ class UI:
     def search(self, query):
         """Filter every found repository (not just the recent ones) and the commands, best match first."""
         self.query = query
+        self.version += 1
         path = os.path.expanduser(query.strip())
         if not query.strip():
             self.repos, self.cmds = self.all[: self.limit], self.cfg["commands"]
+            self.sess = self.sessions_all[: self.slimit]
         else:
             q = query.replace(" ", "")
             hits = []
@@ -738,7 +979,16 @@ class UI:
                     self.cmds.append(dict(c, hl=m[1]))
                 elif not c["run"] and c["cwd"] == path:
                     self.cmds.append(c)
-        self.items = build_items(self.cfg, self.repos, 0, self.cmds)
+            hits = []                                  # sessions by title, then by folder, branch or agent
+            for rank, s in enumerate(self.sessions_all if self.slimit else ()):
+                m = fuzzy(q, s["title"])
+                if m is None:
+                    other = fuzzy(q, " ".join((os.path.basename(s["cwd"]), s["branch"], s["agent"])))
+                    m = (other[0] - 15, ()) if other else None
+                if m:
+                    hits.append((-m[0], rank, dict(s, hl=m[1])))
+            self.sess = [s for _, _, s in sorted(hits, key=lambda h: h[:2])][:SESS_MAX]
+        self.items = build_items(self.cfg, self.repos, 0, self.cmds, self.sess)
         self.sel_id = (self.items[0]["id"] if self.items else None)
         # Prefer an exact folder path over fuzzy matches in repository paths.
         if path:
@@ -763,6 +1013,22 @@ class UI:
     def ic(self, name):
         return ICON[name][0 if self.cfg["icons"] else 1]
 
+    def agent_icon(self, name):
+        """An agent's glyph and colour; Nerd Font glyphs draw past their cell, so they get an extra space."""
+        icon = next((a.get("icon") for a in self.cfg["agents"] if a["name"] == name and a.get("icon")), None)
+        icon = icon or AGENT_ICONS.get(name, ICON["agent"][0])
+        if not self.cfg["icons"]:
+            return name[:1], AGENT_COLORS.get(name, 146), ""
+        wide = any(0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000 for ch in icon)
+        return icon, AGENT_COLORS.get(name, 146), " " if wide else ""
+
+    def refresh(self, repos, sessions):
+        """Swap in a fresh scan, keeping the search and the selected entry."""
+        keep = self.sel_id
+        self.all, self.sessions_all = repos, sessions
+        self.search(self.query)
+        self.sel_id = keep
+
     def kind_icon(self, kind):
         icon, color, plain = KIND.get(kind, KIND["git"])
         return (icon if self.cfg["icons"] else plain), fg(color)
@@ -777,9 +1043,15 @@ class UI:
             r = it["repo"]
             icon, color = self.kind_icon(r["kind"])
             grp = short(self.cfg, r["path"])
+            s = r.get("session")
+            if s and s["time"] > r["time"]:     # worked on with an agent since the last change in git
+                glyph, col, gap = self.agent_icon(s["agent"])
+                right = [(glyph + gap + " ", fg(col)), when(s["time"])]
+            else:
+                right = [when(r["time"])]
             first = Line(head + [(icon, color), ("  ", "")] + marked(os.path.basename(r["path"]), it.get("hl"), BOLD + TEXT)
                          + ([("  " + grp, GREY)] if detail == 1 and grp else []),
-                         [when(r["time"])], idx)
+                         right, idx)
             if detail == 1:
                 return [first]
             sync = (f" ↑{r['ahead']}" if r["ahead"] else "") + (f" ↓{r['behind']}" if r["behind"] else "")
@@ -811,6 +1083,21 @@ class UI:
                           (self.ic("worktree") + " ", ACCENT2), (os.path.basename(w["path"]), BOLD + TEXT),
                           ("  ", ""), (w["branch"] or "?", ITALIC + ACCENT)] + dirty,
                          more + [when(w["time"])], idx)]
+        if it["kind"] == "session":
+            s = it["session"]
+            glyph, col, gap = self.agent_icon(s["agent"])
+            live = [("● running", GREEN)] if s.get("live") else []
+            first = Line(head + [(glyph + gap, fg(col)), ("  ", "")] + marked(s["title"], it.get("hl"), BOLD + TEXT),
+                         [when(s["time"])], idx)
+            if detail == 1:
+                return [first]
+            where = s["cwd"].replace(HOME, "~", 1)
+            branch = [("  " + self.ic("branch") + " ", ACCENT), (s["branch"], ITALIC + ACCENT)] if s["branch"] else []
+            lines = [first, Line(pad + [(s["agent"], fg(col)), ("  ", ""), (self.ic("dir") + " ", ACCENT2), (where, ITALIC + ACCENT2)]
+                                 + branch, live, idx)]
+            if detail >= 3 and s["prompt"] and s["prompt"] != s["title"]:
+                lines.append(Line(pad + [("› ", GREY), (s["prompt"], DIM + GREY)], [], idx))
+            return lines
         if it["kind"] == "cmd":
             c = it["cmd"]
             info = c.get("info")
@@ -870,7 +1157,7 @@ class UI:
         """The type indicator: shown once you start typing."""
         if not self.query:
             return []
-        n = len(self.repos) + len(self.cmds)
+        n = len(self.repos) + len(self.cmds) + len(self.sess)
         icon = "\uf002 " if self.cfg["icons"] else "/ "
         bar = Line([("  ", ""), (" " + icon, CHIPBG + ACCENT), (self.query, CHIPBG + BOLD + TEXT), ("▏ ", CHIPBG + ACCENT)],
                    [(f"{n} match" + ("" if n == 1 else "es") if n else "no matches", YELLOW if not n else GREY)])
@@ -880,33 +1167,41 @@ class UI:
 
     def geometry(self, cols, most=3):
         """Box width and number of card columns (at most 'most'): wide screens can hold a grid."""
-        n = max(1, len(self.repos) + len(self.cmds))
+        n = max(1, len(self.repos) + len(self.cmds) + len(self.sess))
         ncol = max(1, min(most, n, (cols - 4 + self.GAP) // (54 + self.GAP)))
         if ncol == 1:
             return max(30, min(96, cols - 4)), 1, max(30, min(96, cols - 4))
         card = min(88, (cols - 4 - self.GAP * (ncol - 1)) // ncol)
         return card * ncol + self.GAP * (ncol - 1), ncol, card
 
-    def layout(self, rows, inner, ncol, card, header=0):
+    def layout(self, rows, inner, ncol, card, header=0, only=None):
         """Rows of cells (offset, width, Line); [] is a blank row. Picks the richest plan that fits.
-        With count: auto, a big screen also shows more repositories (full grid rows first)."""
+        With count: auto, a big screen also shows more repositories (full grid rows first).
+        only: a plan picked before (self.chosen), reused when just the selection moved."""
         budget = rows - 4                                  # borders + hint line
         total = len(self.repos)
         base = min(total, AUTO_BASE) if self.cfg["count"] == "auto" else total
         more = [n for n in range(total, base, -1) if (n + len(self.cmds)) % ncol == 0 or n == total]
         fewer = list(range(base - 1, 0, -1))               # tiny screens: drop repositories before overflowing
+        stotal = len(self.sess)
+        sbase = min(stotal, SESS_BASE) if self.cfg["sessions"] == "auto" and not self.query else stotal
         # Worktrees count for more than commit subjects and spacing, so those go first.
         plans = [(4, True, 99), (4, True, 3)]
         plans += [(d, g, w) for d, g in ((3, True), (2, True), (2, False)) for w in (99, 3, 2, 1)]
         plans += [(d, g, 0) for d, g in ((3, True), (2, True), (3, False), (2, False), (1, True), (1, False))]
         rich = [p for p in plans if p[0] >= 3 and p[1]]    # extra repositories only while cards keep detail
-        tries = [(n, p) for n in more for p in rich] + [(base, p) for p in plans] + [(n, plans[-1]) for n in fewer]
+        # Sessions shrink before repositories do; a big screen shows more of both.
+        tries = [(n, s, p) for n in more for s in dict.fromkeys((stotal, sbase)) for p in rich]
+        tries += [(base, stotal, p) for p in rich if stotal > sbase] + [(base, sbase, p) for p in plans] + [(base, s, plans[-1]) for s in range(sbase - 1, -1, -1)]
+        tries += [(n, 0, plans[-1]) for n in fewer]
+        if only is not None:
+            tries = [only]
         full = lambda l: [(0, inner, l)]
-        for plan, (n, (detail, gap, max_wt)) in enumerate(tries):
-            self.plan = plan
-            self.items = build_items(self.cfg, self.repos[:n], max_wt, self.cmds)
+        for plan, (n, ns, (detail, gap, max_wt)) in enumerate(tries):
+            self.plan, self.chosen = plan, tries[plan]
+            self.items = build_items(self.cfg, self.repos[:n], max_wt, self.cmds, self.sess[:ns])
             if self.sel_id not in [it["id"] for it in self.items]:     # hidden: fall back to its repo, or the top
-                parent = next((it.get("parent") for it in build_items(self.cfg, self.repos, 99)
+                parent = next((it.get("parent") for it in build_items(self.cfg, self.repos, 99, self.cmds, self.sess)
                                if it["id"] == self.sel_id), None)
                 self.sel_id = parent if parent in [it["id"] for it in self.items] else (self.items[0]["id"] if self.items else None)
             out = [[]] + [full(l) for l in self.agent_lines(inner)]
@@ -914,21 +1209,28 @@ class UI:
             self.header_len = len(out)
             out += self.search_rows(inner)
             # repositories (each with its worktrees), then commands, as cards, ncol per row
-            cards = []
+            # folders (repositories with their worktrees, then commands), then sessions under a heading
+            folders, sessions = [], []
             for idx, it in enumerate(self.items):
+                lines = self.item_lines(idx, it, detail, card)
                 if it["kind"] == "wt":
-                    cards[-1] += self.item_lines(idx, it, detail, card)
+                    folders[-1] += lines
                 else:
-                    cards.append(self.item_lines(idx, it, detail, card))
-            for start in range(0, len(cards), ncol):
-                group = cards[start:start + ncol]
-                if start and (gap or ncol > 1):
-                    out.append([])
-                for r in range(max(len(c) for c in group)):
-                    out.append([(k * (card + self.GAP), card, c[r] if r < len(c) else Line([], [], c[-1].item))
-                                for k, c in enumerate(group)])
+                    (sessions if it["kind"] == "session" else folders).append(lines)
+            for section, cards in enumerate((folders, sessions)):
+                if section and cards:
+                    label = [("── ", GREY), ("↺ ", ACCENT2), ("pick up where you left off", DIM + GREY), (" ", "")]
+                    rule = "─" * max(0, inner - 2 - sum(width(t) for t, _ in label))
+                    out += [[]] * bool(folders) + [full(Line(label + [(rule, GREY)])), []]
+                for start in range(0, len(cards), ncol):
+                    group = cards[start:start + ncol]
+                    if start and (gap or ncol > 1):
+                        out.append([])
+                    for r in range(max(len(c) for c in group)):
+                        out.append([(k * (card + self.GAP), card, c[r] if r < len(c) else Line([], [], c[-1].item))
+                                    for k, c in enumerate(group)])
             out.append([])
-            self.quality = (len(out) <= budget, min(n, base), detail, gap, max_wt)
+            self.quality = (len(out) <= budget, min(n, base), min(ns, sbase), detail, gap, max_wt)
             if len(out) <= budget:
                 return out
         return out
@@ -947,18 +1249,25 @@ class UI:
 
     def draw(self):
         cols, rows = os.get_terminal_size(self.tty.fileno())
-        inner, ncol, card = self.columns(cols, rows)
-        # The cat gets its own rows beside the agent chips, unless that would cost the cards detail.
-        roomy = Cat.enabled() and max(line.width() for line in self.agent_lines(inner)) + Cat.W + 2 <= inner
-        grid = self.layout(rows, inner, ncol, card)
-        if roomy:
-            plain = self.plan
-            with_cat = self.layout(rows, inner, ncol, card, Cat.H + 1)
-            if self.plan == plain and len(with_cat) + 4 <= rows:
-                grid = with_cat
-            else:
-                roomy = False
-                grid = self.layout(rows, inner, ncol, card)
+        key = (cols, rows, self.query, self.agent, self.version)
+        if key == self.drawn_key:          # only the selection moved: keep the plan picked last time
+            inner, ncol, card, header, roomy, chosen = self.drawn_geo
+            grid = self.layout(rows, inner, ncol, card, header, only=chosen)
+        else:
+            inner, ncol, card = self.columns(cols, rows)
+            # The cat gets its own rows beside the agent chips, unless that would cost the cards detail.
+            roomy = Cat.enabled() and max(line.width() for line in self.agent_lines(inner)) + Cat.W + 2 <= inner
+            grid = self.layout(rows, inner, ncol, card)
+            if roomy:
+                plain = self.plan
+                with_cat = self.layout(rows, inner, ncol, card, Cat.H + 1)
+                if self.plan == plain and len(with_cat) + 4 <= rows:
+                    grid = with_cat
+                else:
+                    roomy = False
+                    grid = self.layout(rows, inner, ncol, card)
+            self.drawn_key = key
+            self.drawn_geo = (inner, ncol, card, Cat.H + 1 if roomy else 0, roomy, self.chosen)
         if self.cfg["paths"] and self.cfg["count"] and not self.all:
             grid.insert(self.header_len, [(0, inner, Line([("  no git repositories found", DIM)]))])
         bar = GREY + "│" + RESET
@@ -992,9 +1301,16 @@ class UI:
             pairs.pop()                                    # narrow screen: drop hints from the end
         keys = "  ".join(f" {k} " + " " + d for k, d in pairs)
         styled = "  ".join(f"{SELBG}{fg(222)}{BOLD} {k} {RESET} {GREY}{d}{RESET}" for k, d in pairs)
-        out = [ESC + "2J" + ESC + "H"]
-        out += [f"{ESC}{top + i + 1};{left + 1}H{l}" for i, l in enumerate(out_lines)]
-        out.append(f"{ESC}{top + len(out_lines) + 2};{max(0, (cols - width(keys)) // 2) + 1}H{styled}")
+        # Send only the rows that changed; clear the screen when the box moved or changed shape.
+        frame = {top + i + 1: (left + 1, l) for i, l in enumerate(out_lines)}
+        frame[top + len(out_lines) + 2] = (max(0, (cols - width(keys)) // 2) + 1, styled)
+        shape = (cols, rows, top, left, len(out_lines))
+        if shape != self.frame_shape:
+            out, old = [ESC + "2J" + ESC + "H"], {}
+        else:
+            out, old = [], self.frame
+        out += [f"{ESC}{r};{c}H{l}" for r, (c, l) in frame.items() if old.get(r) != (c, l)]
+        self.frame, self.frame_shape = frame, shape
         # Use the padding above and below the chips. Never displace an agent or a repo.
         self.cat.pos = None
         if inner + 2 <= cols and len(grid) + 4 <= rows:
@@ -1116,19 +1432,49 @@ def run_menu(cfg):
         fd = tty_f.fileno()
         for c in cfg["commands"]:
             c["info"] = folder_info(c["cwd"]) if c["cwd"] else None
-        ui = UI(tty_f, cfg, load_repos(cfg), state)
+        cache = load_cache(cfg)
+        if cache:                                   # draw the last scan now, refresh it below
+            repos, sessions = cache["repos"], cache["sessions"]
+        else:
+            repos, sessions, files = gather(cfg)
+            save_cache(cfg, repos, sessions, files)
+        mark_live(sessions)
+        blend(repos, sessions, state)
+        ui = UI(tty_f, cfg, repos, sessions, state)
+        wake_r, wake_w = os.pipe()                  # the refresh thread pokes the loop through this
+        fresh = []
+        def rescan():
+            try:
+                repos, sessions, files = gather(cfg, cache)
+            except Exception:
+                return
+            save_cache(cfg, repos, sessions, files)
+            mark_live(sessions)
+            blend(repos, sessions, state)
+            fresh.append((repos, sessions))
+            os.write(wake_w, b"!")
+        if cache:
+            threading.Thread(target=rescan, daemon=True).start()
         signal.signal(signal.SIGWINCH, lambda *_: ui.draw())
         n_agents = len(cfg["agents"])
         redraw = True
         while True:
             if redraw:
                 ui.draw()
-            while ui.cat.animating() and not select.select([fd], [], [], 1/6)[0]:
+            while True:
+                ready = select.select([fd, wake_r], [], [], 1/6 if ui.cat.animating() else None)[0]
+                if ready:
+                    break
                 frame = ui.cat.frame()
                 if frame:
                     tty_f.write(frame)
                     tty_f.flush()
             redraw = True
+            if wake_r in ready:
+                os.read(wake_r, 64)
+                if fresh:
+                    ui.refresh(*fresh.pop())
+                continue
             try:
                 k = read_key(fd)
             except InterruptedError:
@@ -1174,15 +1520,25 @@ def run_menu(cfg):
             elif len(k) == 1 and k.isprintable() and (ui.query or k != " "):
                 ui.search(ui.query + k)
     agent = cfg["agents"][ui.agent]["name"]
-    if state.get("agent") != agent:
-        state["agent"] = agent
-        save_state(state)
-    if not choice:
-        return None
+    changed = state.get("agent") != agent
+    state["agent"] = agent
     agent_run = cfg["agents"][ui.agent]["run"]
-    if choice["kind"] in ("repo", "wt"):
-        return choice["repo"]["path"], agent_run
-    return choice["cmd"]["cwd"], choice["cmd"]["run"] or agent_run
+    if not choice:
+        picked = None
+    elif choice["kind"] in ("repo", "wt"):
+        picked = choice["repo"]["path"], agent_run
+    elif choice["kind"] == "session":
+        picked = choice["session"]["cwd"], resume_cmd(cfg, choice["session"])
+    else:
+        picked = choice["cmd"]["cwd"], choice["cmd"]["run"] or agent_run
+    if picked and choice["kind"] in ("repo", "wt"):     # opening a repository here counts as using it
+        opened = state.get("opened") if isinstance(state.get("opened"), dict) else {}
+        opened[picked[0]] = int(time.time())
+        state["opened"] = dict(sorted(opened.items(), key=lambda kv: kv[1], reverse=True)[:100])
+        changed = True
+    if changed:
+        save_state(state)
+    return picked
 
 # ── dotfiles update offer ────────────────────────────────────────────────────
 def duration(seconds):
