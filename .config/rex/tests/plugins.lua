@@ -3397,8 +3397,9 @@ do
   local board = dash_page()
   for _ = 1, 3 do board:on_tick(os.time()) board:handle("idle") end
   local narrow = screen(board, 46, 40)
-  has(narrow, "Procs  Ports")
-  check(not narrow:find("Tree", 1, true), "Narrow tabs abbreviate Processes, never rename it")
+  -- Phone-width panes page through plain tabs instead of abbreviating them.
+  has(narrow, "‹  Overview  ›")
+  check(not narrow:find("Procs", 1, true), "Phone-width tabs show one full name, not abbreviations")
   has(screen(board, 90, 28), "box")
   local readings = {}
   for _, entry in ipairs(board.shortcuts or {}) do readings[#readings + 1] = entry[2] or "" end

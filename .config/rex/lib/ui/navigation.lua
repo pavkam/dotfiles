@@ -101,13 +101,16 @@ function ui.tabs(opts)
     -- Modes: icon and label, label, then the active label with icons for the
     -- rest, before abbreviations: icon and short label, a tighter icon and
     -- short label, short label. Without icons, collapsed tabs would be bare
-    -- letters, so a pager (‹ Label ›) takes their place.
+    -- letters, so a pager (‹ Label ›) takes their place. On compact (phone)
+    -- panes plain tabs skip the abbreviations too: one readable name beats a
+    -- row of clipped ones.
     local iconic = false
     for _, item in ipairs(self.items) do
       if self.icons ~= false and type(item) == "table" and item.icon then iconic = true break end
     end
     local fits = false
-    for _, mode in ipairs(iconic and { 1, 2, 6, 3, 4, 5 } or { 1, 2, 3, 4, 5 }) do
+    local modes = iconic and { 1, 2, 6, 3, 4, 5 } or ui.compact() and { 1, 2 } or { 1, 2, 3, 4, 5 }
+    for _, mode in ipairs(modes) do
       total = 0
       for i, item in ipairs(self.items) do
         local meta = type(item) == "table" and item or {}
