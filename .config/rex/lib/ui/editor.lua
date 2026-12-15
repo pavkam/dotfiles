@@ -591,6 +591,9 @@ function rich:prepare(w)
     else
       wrap(field.body, field.stop, indent)
     end
+    if field.on_open then
+      for i = first, #rows do rows[i].on_open = field.on_open end
+    end
     local head = rows[first]
     head.prefix, head.indent, head.icon_style = icon, icon_width, field.icon_style
     if inline then
@@ -639,7 +642,7 @@ function rich:set_content(paragraphs, keep_position)
         local start = lines > 0 and pos + 1 or pos
         local spans = { { f.label, f.label_style or "muted" }, "  " }
         local field = { group = group, start = start, body = start + #f.label + 2, icon = f.icon or "•",
-          multiline = f.label:find("[\r\n\t]"),
+          on_open = f.on_open, multiline = f.label:find("[\r\n\t]"),
           width = ui.width(f.label), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width }
         if f.transition then
           local old = tostring(f.transition.before)
@@ -768,7 +771,17 @@ end
 local scroll = { wheel_up = true, wheel_down = true, page_up = true, page_down = true }
 local mutations = { cut = true, text = true, insert = true, open = true, tab = true,
   clear = true, backspace = true, delete = true, undo = true }
+function rich:field_action()
+  if self.disabled or not self.rows or self:selection() or self.free_scroll then return end
+  local row = self.rows[locate(self)]
+  return row and row.on_open
+end
+
 function rich:handle(key, data, x)
+  if key == "open" then
+    local action = self:field_action()
+    if action then action() return true end
+  end
   if not key or key == "idle" or self.disabled or mutations[key] then return false end
   reader_layout(self, self.viewport_width or self.width or 80)
   if scroll[key] then
@@ -792,14 +805,16 @@ function rich:handle(key, data, x)
     if not hit then return false end
     self.hits, data, x = { hit }, 1, x - (col - 1) * (self.width + column_gap)
   end
+  local on_release
   if key == "click" and self.hits and x >= 1 and x <= self.width then
     local row = self.rows[self.hits[data]]
+    on_release = row and row.on_open
     local rule = row and self.rule_lines[row.line]
     if rule and rule.on_open then rule.on_open() return true end
   end
   local handled, err = editor.handle(self, key, data, x)
   if handled and key ~= "copy" then self.free_scroll, self.show_caret = false, true end
-  return handled, err
+  return handled, on_release or err
 end
 
 function ui.rich_text(opts)

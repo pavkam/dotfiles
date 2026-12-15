@@ -220,7 +220,7 @@ do
   local splits, terminal_output = {}, {}
   local linked_sha = string.rep("def1", 10)
   local log_ref, empty_commit, fail_patch
-  local patch_reads = 0
+  local patch_reads, pathspec = 0
   local host = { block = {}, session = { new_split = function(opts)
     splits[#splits + 1] = opts
     return {}
@@ -261,11 +261,12 @@ do
       if flags:find("--patch", 1, true) then
         check(flags:find("--format= ", 1, true) and flags:find("--diff-merges=first-parent", 1, true))
         patch_reads = patch_reads + 1
+        pathspec = argv[#argv]
         if fail_patch then return { ok = false, stderr = "Cannot read patch" } end
         stdout = empty_commit and "" or "diff --git a/main.lua b/main.lua\n@@ -1 +1 @@\n-old line\n+new line\n"
           .. string.rep(" context\n", 40)
       else
-        local stats = empty_commit and "" or "\n\n3\t1\tmain.lua\n-\t-\timage.png\n 2 files changed, 3 insertions(+), 1 deletion(-)\n"
+        local stats = empty_commit and "" or "\0\n3\t1\tmain.lua\0-\t-\timage.png\0 2 files changed, 3 insertions(+), 1 deletion(-)\n"
         check(flags:find("%at", 1, true), "Use the author instant for the shared timestamp formatter")
         stdout = fields("abc12345", "Ada", "1709166600", "Merge UI\n\nKeep the views together.\n", stats)
       end
@@ -454,6 +455,41 @@ do
   key(detail, "tab")
   check(detail.focus.top == diff_top and patch_reads == 1 and #splits == pane_count)
   has(key(detail, "open"), "Message")
+  do
+    local function hit(page, width, name)
+      local y = 0
+      for line in (screen(page, width, 32) .. "\n"):gmatch("([^\n]*)\n") do
+        y = y + 1
+        local at = line:find(name, 1, true)
+        if at then return y, ui.width(line:sub(1, at - 1)) + 1 end
+      end
+      error("Missing changed file " .. name)
+    end
+    for _, width in ipairs({ 32, 120 }) do
+      local y, x = hit(detail, width, "main.lua")
+      detail:handle("click", y, x)
+      detail:handle("drag", y, x + 4)
+      detail:handle("release", y, x + 4)
+      check(#detail.pages == 0 and detail.focus:selected_text() == "main", "Dragging a file must select text")
+      detail:handle("click", y, x)
+      detail:handle("release", y, x)
+      check(pathspec == ":(literal)main.lua" and #detail.pages == 1)
+      has(screen(detail, width, 32), "+new line")
+      key(detail, "quit")
+      check(not detail.closed and #detail.pages == 0 and detail.focus == detail.body[2])
+      detail:handle("open")
+      check(#detail.pages == 1 and pathspec == ":(literal)main.lua")
+      key(detail, "quit")
+    end
+    local y, x = hit(detail, 90, "image.png")
+    detail:handle("click", y, x)
+    detail:handle("release", y, x)
+    check(pathspec == ":(literal)image.png" and #detail.pages == 1)
+    key(detail, "quit")
+    key(detail, "tab")
+    check(detail.focus.top == diff_top and #splits == pane_count)
+    key(detail, "backtab")
+  end
   empty_commit = true
   has(key(detail, "refresh"), "No files changed")
   key(detail, "tab")

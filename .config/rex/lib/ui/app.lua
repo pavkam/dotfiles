@@ -740,8 +740,11 @@ function app:handle(key, y, x)
     local grab = self.grab
     if key == "release" then self.grab = nil end
     if not grab or self.focus ~= grab.node then return false end
-    if grab.y == y and grab.x == x then return false end
-    grab.y, grab.x = y, x
+    if grab.y == y and grab.x == x then
+      if key == "release" and grab.on_release then grab.on_release() return true end
+      return false
+    end
+    grab.y, grab.x, grab.on_release = y, x, nil
     for _, box in ipairs(self.boxes) do
       if box.node == grab.node then
         return box.node:handle("drag", y - box.y + 1, x - box.x + 1)
@@ -836,9 +839,10 @@ function app:handle(key, y, x)
     local target = box.node
     if not target.focusable or target.disabled then return false end
     if key == "click" then self.focus = target end
-    local handled = target:handle(key, y - box.y + 1, x - box.x + 1, click)
+    local handled, on_release = target:handle(key, y - box.y + 1, x - box.x + 1, click)
     if handled and key == "click" and target.draggable then
-      self.grab = { node = target, y = y, x = x }
+      -- A reader link activates only on a stationary release. Drag still selects text.
+      self.grab = { node = target, y = y, x = x, on_release = type(on_release) == "function" and on_release }
     end
     return true
   end

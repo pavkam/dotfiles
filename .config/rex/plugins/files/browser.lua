@@ -173,7 +173,7 @@ local files
 
 -- Keep all Git invocations on the same host and in the directory shown by Files.
 -- No shell interpolation, background fetches, optional index writes or external diff tools.
-local app
+local app, repo
 local function git_command(path, ...)
   local argv = { "git", "--no-pager", "--no-optional-locks", "-C", path,
     "-c", "color.ui=false", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", ... }
@@ -195,7 +195,50 @@ end
 local function show_args(id)
   return { "show", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes",
     "--format=%H%x00%an%x00%at%x00%B%x00", "--diff-merges=first-parent",
-    "--numstat", "--shortstat", "--summary", id, "--" }
+    "-z", "--numstat", "--shortstat", "--summary", id, "--" }
+end
+
+local function patch_args(id, path, previous)
+  local args = { "show", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes",
+    "--format=", "--diff-merges=first-parent", "--patch", id, "--" }
+  if previous then args[#args + 1] = ":(literal)" .. previous end
+  if path then args[#args + 1] = ":(literal)" .. path end
+  return args
+end
+
+local function patch_rows(raw)
+  if raw == "" then return { { { "No changes in this commit", "muted" } } } end
+  local rows = {}
+  for line in (raw .. "\n"):gmatch("(.-)\n") do
+    local style
+    if line:match("^diff %-%-git ") then style = "title"
+    elseif line:match("^@@") then style = "accent"
+    elseif line:match("^%+") then style = "success"
+    elseif line:match("^%-") then style = "danger" end
+    rows[#rows + 1] = style and { { line, style } } or line
+  end
+  return rows
+end
+
+local function file_diff(sha, path, previous)
+  local reader = ui.rich_text{ paragraphs = { "Loading…" } }
+  local function refresh(page)
+    local argv = git_command(repo.root, (table.unpack or unpack)(patch_args(sha, path, previous)))
+    page:read_async(argv, { timeout = 20 }, function(result, err)
+      if result and result.ok then reader:set_content(patch_rows(result.stdout))
+      else reader:set_content({ err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read patch" }) end
+      return true
+    end, true)
+  end
+  local page = app:push(ui.app{
+    host = rex, focus = reader, on_refresh = refresh,
+    body = ui.column{ ui.status{ segments = {
+      { text = "Diff" }, { text = sha:sub(1, 8) }, { text = ui.display(path), tail = true } } }, reader },
+    hints = { { "Esc", "Back", action = "quit" }, ui.refresh_hint },
+    counter = function(owner) return reader:counter(owner.width) end,
+    shortcuts = ui.reader_shortcuts{ title = "File diff" },
+  })
+  refresh(page)
 end
 
 -- Returns sha, author, date, body, changed-file fields and summary paragraphs.
@@ -204,17 +247,30 @@ local function parse_commit(raw)
   if not sha then return end
   body = body:gsub("\r\n", "\n"):gsub("\n+$", "")
   local files, summary = {}, {}
-  for line in stats:gmatch("[^\r\n]+") do
-    local added, removed, path = line:match("^([%d-]+)\t([%d-]+)\t(.+)$")
-    if path then
+  -- -z keeps the literal paths, including tabs, quotes and the two sides of a rename.
+  local records = ui.lines(stats:gsub("^%z?\n?", ""), "\0", true)
+  local i = 1
+  while i <= #records do
+    local added, removed, path = records[i]:match("^([%d-]+)\t([%d-]+)\t(.*)$")
+    if not path then
+      for line in records[i]:gmatch("[^\r\n]+") do
+        summary[#summary + 1] = { { line:gsub("^ ", ""), "muted" } }
+      end
+    else
+      local previous
+      if path == "" then
+        previous, path, i = records[i + 1], records[i + 2], i + 2
+        if not path then break end
+      end
       local delta = added == "-" and { { "Binary", "muted" } }
         or { { "+" .. added, "success" }, "  ", { "−" .. removed, "danger" } }
       local glyph = ui.file_style{ file = true, name = path:match("[^/]+$") or path }
+      local label = ui.display(previous and previous .. " → " .. path or path)
       files[#files + 1] = { icon = icons and glyph.icon or "", icon_style = glyph.color,
-        label = path, label_style = "text", value = delta }
-    else
-      summary[#summary + 1] = { { line:gsub("^ ", ""), "muted" } }
+        label = label, label_style = "accent", value = delta,
+        on_open = function() file_diff(sha, path, previous) end }
     end
+    i = i + 1
   end
   if #files == 0 and #summary == 0 then summary[1] = { { "No files changed", "muted" } } end
   return sha, author, date, body, files, summary
@@ -225,7 +281,7 @@ local function icon(kind) return ui.glyph(kind, not icons and "unicode" or nil) 
 local branch_icon = icon("branch")
 local folder_icon = icon("folder")
 local commit_icon = icon("commit")
-local repo, directory, message, hosted
+local directory, message, hosted
 -- The Files backend where the files are: over SSH through location.lua.
 local function files_backend(path)
   return fs and fs.backend(location(path)) or { exec = rex.exec }
@@ -444,20 +500,8 @@ if rex.args.commit_id then
     return overview_rows()
   end
   local function load_diff()
-    local raw = read("show", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes",
-      "--format=", "--diff-merges=first-parent", "--patch", id, "--")
-    if not raw then return end
-    if raw == "" then return { { { "No changes in this commit", "muted" } } } end
-    local rows = {}
-    for line in (raw .. "\n"):gmatch("(.-)\n") do
-      local style
-      if line:match("^diff %-%-git ") then style = "title"
-      elseif line:match("^@@") then style = "accent"
-      elseif line:match("^%+") then style = "success"
-      elseif line:match("^%-") then style = "danger" end
-      rows[#rows + 1] = style and { { line, style } } or line
-    end
-    return rows
+    local raw = read((table.unpack or unpack)(patch_args(id)))
+    if raw then return patch_rows(raw) end
   end
   local function load_page()
     local rows
@@ -495,7 +539,7 @@ if rex.args.commit_id then
     compact_max = compact_max, navigation_hints = false,
     body = ui.column{ tabs, overview }, focus = overview, keys = keys,
     hints = function()
-      local list = { { "↵", view == overview and "Diff" or "Overview", action = "open" } }
+      local list = { { "↵", view == overview and (overview:field_action() and "File diff" or "Diff") or "Overview", action = "open" } }
       if hosted and (#related > 0 or not hosted.pending) then list[#list + 1] = { "⌃O", "Related ↓", "info", action = "web" } end
       return list
     end,
@@ -512,6 +556,7 @@ if rex.args.commit_id then
     end,
     selection_value = function() return id end,
     shortcuts = ui.reader_shortcuts{ title = "Commit", { "Tab / Shift+Tab", "Switch between Overview and Diff", short = "Switch tabs", alias = "Enter" },
+      { "Click / Enter", "View file diff" },
       { "Ctrl+O", "Open related reviews, issues and CI runs", short = "Related activity" },
       { "Ctrl+R", "Refresh the current view", short = "Refresh" }, { "Ctrl+Y", "Copy the commit ID" } },
     on_layout = function(_, _, height)
@@ -520,6 +565,7 @@ if rex.args.commit_id then
     on_key = function(_, key, y, x)
       if key == "idle" then return false end
       message = nil
+      if key == "open" and view == overview and overview:field_action() then return overview:handle(key) end
       if key == "tab" or key == "backtab" or key == "open"
         or (key == "click" and not tabs.hidden and y == 1) then
         return tabs:handle(key, y, x)
