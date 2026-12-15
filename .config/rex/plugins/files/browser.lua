@@ -651,31 +651,41 @@ local function log_parents(view)
   return view.merged.checked and "--no-max-parents" or "--no-merges"
 end
 
-local function load_log(view)
-  local raw = read("log", "--graph", "--topo-order", "--no-color", "--decorate=short",
-    log_format, log_parents(view), "-n", tostring(view.limit + 1),
-    view.ref or "--all", "--")
-  if not raw then return end
-  view:set_items(parse_log(raw, view.limit))
-  return true
+local function load_log(view, limit)
+  limit = limit or view.limit
+  local argv = git_command(repo.root, "log", "--graph", "--topo-order", "--no-color", "--decorate=short",
+    log_format, log_parents(view), "-n", tostring(limit + 1), view.ref or "--all", "--")
+  view.loading = true
+  app:read_named("log", argv, { timeout = 20 }, function(result, err)
+    view.loading = false
+    if not result or not result.ok then
+      view.failed = true
+      notice(err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read Git log")
+      return true
+    end
+    local selected = view:current()
+    local first_new = selected and selected.more and #view.items
+    view.loaded, view.failed, view.limit = true, false, limit
+    view:set_items(parse_log(result.stdout, limit))
+    if first_new and view.query == "" then view:select(math.min(first_new, #view.items)) end
+    return true
+  end)
 end
 
 local function more(view)
-  local next_index = #view.items
-  if not view.items[next_index] or not view.items[next_index].more then return end
-  local selected = view:current()
-  view.limit = view.limit + 100
-  if not load_log(view) then
-    view.limit = view.limit - 100
-  elseif selected and selected.more then
-    view:select(next_index)
-  end
+  local last = view.items[#view.items]
+  if last and last.more and not view.loading then load_log(view, view.limit + 100) end
 end
 
 local function new_log_view(ref, label, limit)
   local view
   view = ui.records{
-    ref = ref, label = label or "All refs", limit = limit or 100, empty = "No commits yet",
+    ref = ref, label = label or "All refs", limit = limit or 100,
+    empty = function(self)
+      if self.loading and #self.items == 0 then return "Loading…" end
+      if self.failed and #self.items == 0 then return "Cannot read Git log" end
+      if self.query == "" then return "No commits yet" end
+    end,
     search_text = function(item) return item.search or "" end,
     render = function(item, w, selected, height, flat) return commit_rows(item, w, selected, flat or view.query ~= "", height) end,
     on_open = function(self, item)
@@ -851,10 +861,8 @@ end
 local tabs = ui.tabs{ compact = ui.compact, icons = icons, items = tab_items }
 local hosted_index = #tab_items + 1
 
-local function log_view(limit)
-  local view = new_log_view(nil, nil, limit)
-  load_log(view)
-  return view
+local function log_view()
+  return new_log_view()
 end
 
 local function worktree_rows(t, w, selected)
@@ -1220,7 +1228,7 @@ local function show_detail(view, item)
   end
   if not argv then return detail_view:set_content({}) end
   if app.source then return detail_view:set_content({ { { "Details return when the search ends", "faint" } } }) end
-  app:read_async(argv, { timeout = 5 }, function(result, err)
+  app:read_named("detail", argv, { timeout = 5 }, function(result, err)
     if detail_token ~= token then return false end
     detail_view:set_content(detail_rows(item, result, err))
     return true
@@ -1235,7 +1243,7 @@ local function with_detail(view)
   split = ui.split{ master = view, detail = detail_view, toggle = view.details_toggle, collapse = "hidden", min_side_height = 10,
     on_hide = function()
       detail_token = nil
-      app:cancel_read()
+      app:cancel_named("detail")
       detail_view:set_content({})
     end,
     on_select = function(owner, item)
@@ -1254,6 +1262,7 @@ local function switch(index)
   tabs.index = (repo or manager) and tabs.items[index] and index or 1
   local next_tab = tabs:current().id
   if active ~= next_tab then
+    app.on_paint = nil
     if split then
       split.due, split, detail_token = nil, nil, nil
       app:cancel_read()
@@ -1271,7 +1280,17 @@ local function switch(index)
   end
   if active ~= "files" and not pages[active] then pages[active] = factories[active]() end
   local view = pages[active] or files
-  if active == "hosted" then view:refresh(false)
+  if active == "log" then
+    -- Draw the tab before spawning Git or starting provider lookups, including over SSH.
+    local pending = view.loading or view.failed or not view.loaded
+    if pending then view.loading = true end
+    local function start()
+      app.on_paint = nil
+      if pending then load_log(view) end
+      if provider then hosted:activity() end
+    end
+    if type(rex.exec) == "table" and rex.exec.start then app.on_paint = start else start() end
+  elseif active == "hosted" then view:refresh(false)
   elseif active ~= "files" and provider then hosted:activity() end
   app.focus = view
   local browsing = active == "files"

@@ -612,13 +612,15 @@ do
       return host.block.call(...)
     end },
     exec = setmetatable({ start = function(argv)
-      check(argv[5] == "activity" or argv[5] == "commit")
-      count(argv[5])
+      local log = argv[1] == "git" and argv[12] == "log"
+      check(log or argv[5] == "activity" or argv[5] == "commit")
+      count(log and "log" or argv[5])
       local job = {}
       function job:running() return not self.done end
       function job:kill() self.killed = true end
       function job:wait()
         check(self.done and not self.killed)
+        if log then return host.exec(argv) end
         return { ok = true, stdout = activities }
       end
       jobs[#jobs + 1] = job
@@ -710,9 +712,27 @@ do
   hosted:on_tick(os.time())
   key(hosted, "tab")
   refresh_reads({ list_dir = 1, status = 1 })
-  key(hosted, "tab")
+  local before = #jobs
+  local tabs = hosted.body[1]
+  local loading_log = key(hosted, "click", 1, tabs.hits[2][1])
+  has(loading_log, "All refs")
+  has(loading_log, "Loading…")
+  check(#jobs == before, "Git Log paints before starting the history read")
+  hosted:on_paint()
+  local slow = jobs[#jobs]
   local log_view = hosted.focus
+  check(hosted.readers.log and slow and not slow.done)
+  key(hosted, "backtab")
+  check(slow.killed and not hosted.readers)
+  key(hosted, "tab")
+  hosted:on_paint()
+  jobs[#jobs].done = true
+  check(hosted:poll_named())
+  has(screen(hosted), "Commit 1")
   refresh_reads({ log = 1 })
+  has(screen(hosted), "Commit 1")
+  jobs[#jobs].done = true
+  check(hosted:poll_named())
   key(hosted, "tab")
   refresh_reads({ worktree = 1, ["for-each-ref"] = 1 })
   key(hosted, "tab")
@@ -724,7 +744,9 @@ do
   has(key(hosted, hosted:binding("[57370u")), "F7 ● Show merged")
   key(hosted, "tab")
   key(hosted, "tab")
-  check(hosted.focus == log_view)
+  before = #jobs
+  hosted:on_paint()
+  check(hosted.focus == log_view and #jobs == before, "Reuse the loaded log on return")
 
   -- A late provider response may add a section above the user's selected filename.
   -- Keep its original text stable until the selection is released.
