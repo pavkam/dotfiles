@@ -75,10 +75,14 @@ def main(args):
             stage(rest[0] if rest else "")
         elif action == "pack":
             pack(rest[0], rest[1], rest[2:])
+        elif action == "members":
+            os.environ.pop("TAR_OPTIONS", None)
+            tar = shutil.which("bsdtar") or "tar"
+            os.execvp(tar, [tar, "-tf", rest[0]])
         elif action == "unpack":
             unpack(rest[0], rest[1])
         else:
-            raise Failure("Usage: files archive <stage|pack|unpack> <args…>")
+            raise Failure("Usage: files archive <stage|pack|members|unpack> <args…>")
     except OSError as exc:
         raise fail_os(exc)
     return 0

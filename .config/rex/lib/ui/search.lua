@@ -34,19 +34,21 @@ function ui.search_input(field, key, value, x, active)
   return true
 end
 
-function ui.search_hints(hints, searching, empty, source)
+function ui.search_hints(hints, searching, empty, source, local_filter)
   if searching and empty then
-    local result = { { "Esc", "Clear filter", "special" }, source and ui.source_hint or nil }
+    local result = { ui.clear_filter_hint, source and { "/", "Search", action = "search_source" } or nil }
     for _, hint in ipairs(hints) do
       if hint.checked ~= nil then result[#result + 1] = hint end
     end
     return result
   end
-  local result = { searching and { "⌃U", "Clear", "special" } or { "Type", "to filter", "accent", reminder = true } }
-  if source then result[#result + 1] = ui.source_hint end
+  local result = {}
+  if searching then result[1] = ui.clear_filter_hint
+  elseif not source and not local_filter then result[1] = { "Type", "to filter", "accent", reminder = true } end
+  if source or (local_filter and not searching) then result[#result + 1] = ui.source_hint end
   for _, hint in ipairs(hints) do
     local key = hint[1]
-    if key ~= "F1" and not (searching and (key == ui.close_hint[1] or key == "Esc" or key == "⌫")) then
+    if not (searching and (key == ui.close_hint[1] or key == "Esc" or key == "⌫")) then
       result[#result + 1] = hint
     end
   end
@@ -63,6 +65,10 @@ function ui.draw_search(app, field, frame, w)
   local left = w - width
   local icon = app.source and field == app.source.field and "/" or app.icons == false and "⌕" or ""
   field.prefix = width >= 18 and "  " .. icon .. "  " or width >= 8 and " " .. icon .. " " or ""
+  if width >= 32 and ui.width(field.value) + 16 <= width then
+    field.prefix = app.source and (app.source.pending_read or app.source.due) and " Searching… "
+      or app.source and " Search " or " Filter loaded "
+  end
   local lines, _, col = field:draw(width, 1, true)
   frame[1] = (frame[1] or string.rep(" ", left)) .. lines[1]
   app.search_x = left + 1
@@ -73,27 +79,28 @@ function ui.search_shortcuts(source)
   local shortcuts = { title = source.title }
   for _, row in ipairs(source) do shortcuts[#shortcuts + 1] = row end
   shortcuts[#shortcuts + 1] = { section = "Search" }
-  shortcuts[#shortcuts + 1] = { "Type", "Filter the current view" }
-  shortcuts[#shortcuts + 1] = { "↑ ↓", "Move through matches" }
-  shortcuts[#shortcuts + 1] = { "← →", "Move the cursor in the filter" }
-  shortcuts[#shortcuts + 1] = { "Backspace", "Remove a character" }
-  shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select the full filter" }
-  shortcuts[#shortcuts + 1] = { "Esc", "Clear the filter", alias = "Ctrl+U" }
+  shortcuts[#shortcuts + 1] = { "Type", "Filter list" }
+  shortcuts[#shortcuts + 1] = { "↑ ↓", "Select match" }
+  shortcuts[#shortcuts + 1] = { "← →", "Move filter cursor" }
+  shortcuts[#shortcuts + 1] = { "Backspace", "Delete character" }
+  shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select filter text" }
+  shortcuts[#shortcuts + 1] = { "Esc", "Clear the filter", short = "Clear filter", alias = "Ctrl+U" }
   return shortcuts
 end
 
-ui.source_hint = { "/", "Search source", "info", short = "Search" }
+ui.clear_filter_hint = { "Esc", "Clear filter", "special", action = "quit" }
+ui.source_hint = { "/", "Search", "info", action = "search_source", priority = 1 }
 
 function ui.source_shortcuts(shortcuts, active)
   local result = { title = shortcuts.title }
   for _, row in ipairs(shortcuts) do result[#result + 1] = row end
   if active then
     result[#result + 1] = { section = "Source search" }
-    result[#result + 1] = { "Type", "Update matches after a short pause" }
-    result[#result + 1] = { "F3", "Retry the source search" }
-    result[#result + 1] = { "Esc", "End source search and restore the list" }
+    result[#result + 1] = { "Type", "Update matches" }
+    result[#result + 1] = { "Ctrl+R", "Retry search" }
+    result[#result + 1] = { "Esc", "Back to list" }
   else
-    result[#result + 1] = { "/", "Search the data source using the current filter" }
+    result[#result + 1] = { "/", "Search source" }
   end
   return result
 end
@@ -139,7 +146,7 @@ function ui.start_source(app, source, view, provider, query)
   elseif provider.render or view.render then
     local render = provider.render or view.render_leaf or view.render
     opts.render = function(item, w, selected, height)
-      if item == more then return ui.load_more_row() end
+      if item == more then return ui.load_more_row(provider.more_label) end
       return render(item, w, selected, height, true)
     end
     results = ui.records(opts)
@@ -215,6 +222,11 @@ function ui.start_source(app, source, view, provider, query)
   function source:current()
     local item = results:current()
     if self.ready and item ~= more then return item end
+  end
+  function source:open_label()
+    local item = self:current()
+    if not item then return provider.more_label or "Load more" end
+    return provider.open_label and provider.open_label(item) or "Open"
   end
   function source:selection_value()
     local item = self:current()

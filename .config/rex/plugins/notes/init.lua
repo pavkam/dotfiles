@@ -43,7 +43,7 @@ function notes.setup(opts)
     ui = opts.ui,
     viewer = opts.viewer,
     status = { id = "notes-view", app = "rex-notes" },
-    label = "Notes",
+    label = "📝 Notes",
     full_height = true, ratio = 0.68,
   }
   local data_home = os.getenv("XDG_DATA_HOME")
@@ -138,7 +138,7 @@ function notes.setup(opts)
       local existing = pane.find(current, blocks)
       if existing then
         -- Drafts live in their own editor panes. This toggle targets the list.
-        if toggle then return pane.close(ctx, current, existing) end
+        if toggle then return pane.toggle(ctx, current, existing) end
         return { block_id = existing }
       end
       local _, remote = store_place()
@@ -147,7 +147,7 @@ function notes.setup(opts)
         path = path,
         store_host = remote,
         icons = opts.icons ~= false,
-      }, { focus = toggle })
+      }, { focus = toggle, detail = remote or "Local" })
     end)
     opening[tab] = nil
     if not ok then error(result, 0) end
@@ -163,9 +163,13 @@ function notes.setup(opts)
     local result, err = store_exec("add", text)
     if not result then error(err, 0) end
     if not result.ok then error(result.stderr, 0) end
+    local _, board = store_place()
+    local receipt = { saved = true, message = "Saved “" .. title .. "” to " .. (board or "local Notes") }
+    local size = rex.block and rex.block.call(sidebar.terminal, "size", { block_id = source.block_id })
+    if size and size.columns and size.columns <= 50 then return receipt end
     local opened, open_err = pcall(ensure_pane, ctx, source, false)
     if not opened then error("Note saved. Cannot open Notes: " .. tostring(open_err), 0) end
-    return { saved = true }
+    return receipt
   end
 
   rex.action{

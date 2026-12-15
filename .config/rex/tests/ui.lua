@@ -27,7 +27,7 @@ do
   -- A change glow only changes at its colour steps, so the loop wakes per step, not per frame.
   local list = ui.list{ items = { { id = "a", label = "alpha" } }, id_of = function(i) return i.id end,
     format = function(i) return { label = i.label } end, highlight_changes = function(i) return i.label end }
-  local page = ui.app{ body = list, focus = list, hints = { ui.keys_hint } }
+  local page = ui.app{ body = list, focus = list, hints = { ui.actions_hint } }
   local frame = page:frame(40, 6)
   list:set_items({ { id = "a", label = "alpha changed" } })
   frame = page:frame(40, 6)
@@ -46,14 +46,14 @@ do
     "Can't reach rigbox: timed out")
   eq(ui.readable_error("line one\r\nline two"), "line one line two")
   local list = ui.list{ items = { "a" } }
-  local page = ui.app{ body = list, focus = list, hints = { ui.keys_hint, ui.refresh_hint }, on_refresh = function() end,
+  local page = ui.app{ body = list, focus = list, hints = { ui.actions_hint, ui.refresh_hint }, on_refresh = function() end,
     message = function() return "alex@127.0.0.1: Permission denied (publickey)." end }
   local frame = page:frame(60, 10)
   local text = {}
   for i, line in ipairs(frame) do text[i] = plain(line) end
   assert(text[9]:find("Can't reach 127.0.0.1: authentication", 1, true), "the error rides on the divider: " .. text[9])
-  assert(text[9]:find("F3 Retry", 1, true), "it offers the retry key")
-  assert(text[10]:find("F1 Help", 1, true) and text[10]:find("F3 Refresh", 1, true), "the footer keeps its keys")
+  assert(text[9]:find("⌃R Retry", 1, true), "it offers the retry key")
+  assert(text[10]:find("⌃P Actions", 1, true) and text[10]:find("⌃R Refresh", 1, true), "the footer keeps its keys")
 end
 do
   -- Grouped lists put each group in its own column from group_columns cells.
@@ -76,7 +76,7 @@ do
   assert(not plain(narrow[1]):find("Two", 1, true), "narrow panes stack groups")
 end
 do
-  -- F1 help: two balanced columns of whole sections from 120 columns, long keys wrap in a key column.
+  -- Shortcut formatting: two balanced columns of whole sections from 120 columns, long keys wrap in a key column.
   local shortcuts = { { section = "Moving" } }
   for i = 1, 8 do shortcuts[#shortcuts + 1] = { "Key" .. i, "Move somewhere useful " .. i } end
   shortcuts[#shortcuts + 1] = { section = "Pane" }
@@ -142,7 +142,7 @@ do
   local ran = {}
   local page = ui.app{
     body = list, focus = list, search = list, keys = { F4 = "edit", F8 = "remove", ["\2"] = "bold" },
-    hints = { ui.keys_hint, ui.refresh_hint, { "F4", "Edit" }, { "F8", "Delete", "danger" }, { "⌃B", "Bold" } },
+    hints = { ui.actions_hint, ui.refresh_hint, { "F4", "Edit" }, { "F8", "Delete", "danger" }, { "⌃B", "Bold" } },
     shortcuts = { { section = "Files" }, { "Ctrl+N", "New folder", action = "mkdir" } },
     actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = function() ran[#ran + 1] = "archive" end },
       { label = "Share", section = "Files", action = "share", enabled = function() return false end, reason = "Needs a remote" } },
@@ -178,9 +178,26 @@ do
   page:handle("quit")
   page:handle("quit")
   eq(#page.pages, 0, "Esc clears the query, then closes")
-  local bound = ui.app{ body = list, focus = list, keys = { ["\16"] = "pin" }, hints = { ui.keys_hint } }
+  local bound = ui.app{ body = list, focus = list, keys = { ["\16"] = "pin" }, hints = { ui.actions_hint } }
   eq(bound:binding("\16"), "pin", "a plugin's own Ctrl+P wins")
   eq(bound:binding("[21~"), "palette")
+end
+do
+  -- A long shortcut description stays searchable beyond the two lines shown.
+  local page = ui.app{
+    body = ui.label{ text = "Files" },
+    hints = { { "F4", "Edit", action = "edit" } },
+    shortcuts = { { "F4", string.rep("Open the selected file ", 8) .. "externally" } },
+  }
+  page:handle("palette")
+  page:frame(42, 18)
+  local menu = page.pages[1]
+  local explanation = menu.body[2]
+  eq(#explanation.lines, 2)
+  assert(explanation.lines[2]:find("…", 1, true))
+  page:handle("insert", "externally")
+  page:frame(42, 18)
+  eq(menu.focus:current().label, "Edit")
 end
 do
   -- ui.lines splits with plain finds: no pattern characters, empty pieces on request.
@@ -198,7 +215,7 @@ end
 do
   -- Confirmation: a centred card over the faint view, adjacent buttons, Cancel first.
   local list = ui.list{ items = { "alpha", "beta" } }
-  local owner = ui.app{ body = list, focus = list, hints = { ui.keys_hint } }
+  local owner = ui.app{ body = list, focus = list, hints = { ui.actions_hint } }
   local accepted = 0
   local function ask()
     owner:confirm({ "Delete install.sh?", "The file will be deleted permanently permanently permanently." },
@@ -234,12 +251,21 @@ do
     if at then owner:handle("click", y, ui.width(plain(line):sub(1, at - 1)) + 3) end
   end
   eq(accepted, 2, "clicking the verb button runs it")
+  owner:confirm({ "Replace?", "first", "second", "third", "final warning" },
+    function() accepted = accepted + 1 end, { verb = "Replace", danger = true })
+  owner:frame(34, 5)
+  for _ = 1, 3 do owner:handle("page_down") end
+  assert(plain(table.concat(owner:frame(34, 5))):find("final warning", 1, true))
+  owner:frame(12, 4)
+  owner:handle("accelerator", "r")
+  eq(accepted, 2, "A cramped dialog cannot trigger its hidden action")
+  owner:pop()
   owner:confirm("Plain question?", function() accepted = accepted + 1 end)
   assert(plain(table.concat(owner:frame(60, 12), "\n")):find("[ OK ]", 1, true), "the two-argument form still works")
   owner:pop()
 end
 do
-  -- Footer: drop by priority, "F1 More", a two-row cap on short panes and one key notation.
+  -- Footer: drop by priority, "⌃P Actions", a two-row cap on short panes and one key notation.
   local saved_mac = ui.mac
   ui.mac = false
   eq(ui.key_label("Ctrl+Space → B"), "⌃Space → B")
@@ -249,23 +275,23 @@ do
   ui.mac = true
   eq(ui.key_label("Alt+H"), "⌥H")
   ui.mac = false
-  local hints = { ui.keys_hint, { "F2", "Path" }, ui.refresh_hint, { "F4", "Edit" }, { "F8", "Delete", "danger" },
+  local hints = { ui.actions_hint, { "F2", "Path" }, ui.refresh_hint, { "F4", "Edit" }, { "F8", "Delete", "danger" },
     { "⌃C", "Copy", priority = 3 }, { "⌃V", "Send", priority = 3 }, { "/", "Search", reminder = true }, ui.close_hint }
   local narrow = plain(table.concat(ui.footer(46, { hints = hints, wrap = true, height = 14, max_lines = 13 }), "\n"))
-  assert(narrow:find("F1 More", 1, true), narrow)
-  assert(narrow:find("F3 Refresh", 1, true) and narrow:find("Esc Close", 1, true), narrow)
-  assert(not narrow:find("/ Search", 1, true), "optional hints go first")
+  assert(narrow:find("⌃P Actions", 1, true), narrow)
+  assert(narrow:find("⌃R Refresh", 1, true) and narrow:find("Esc Close", 1, true), narrow)
+  assert(not narrow:find("⌃V Send", 1, true), "optional hints go first")
   local tight = plain(table.concat(ui.footer(36, { hints = hints, wrap = true, height = 14, max_lines = 13 }), "\n"))
   assert(not tight:find("Send", 1, true) and tight:find("F8 Delete", 1, true) and tight:find("Esc Close", 1, true), tight)
   assert(not narrow:find("…", 1, true), narrow)
   eq(#ui.footer(30, { hints = hints, wrap = true, height = 14, max_lines = 13 }), 2, "short panes cap the footer at two rows")
   eq(#ui.footer(30, { hints = hints, wrap = true, height = 30, max_lines = 29 }), 2, "every pane caps optional hints at two rows")
   local wide = plain(ui.footer(200, { hints = hints, wrap = true, height = 14 })[1])
-  assert(wide:find("F1 Help", 1, true) and wide:find("⌃V Send", 1, true), wide)
+  assert(wide:find("⌃P Actions", 1, true) and wide:find("⌃V Send", 1, true), wide)
   -- Root screens gain Esc Close; pushed pages and opted-out apps do not.
-  local root = ui.app{ body = ui.label{ text = "x" }, hints = { ui.keys_hint } }
+  local root = ui.app{ body = ui.label{ text = "x" }, hints = { ui.actions_hint } }
   assert(plain(table.concat(root:frame(60, 6), "\n")):find("Esc Close", 1, true))
-  local page = root:push(ui.app{ body = ui.label{ text = "y" }, hints = { ui.keys_hint } })
+  local page = root:push(ui.app{ body = ui.label{ text = "y" }, hints = { ui.actions_hint } })
   assert(not plain(table.concat(root:frame(60, 6), "\n")):find("Esc Close", 1, true))
   root:pop()
   root.close_hint = false
@@ -291,8 +317,8 @@ do
   end
   assert(not ui.theme.heading:find("4"), "headings are not underlined")
   eq(ui.table_heading_style, ui.theme.table_heading)
-  local row = ui.footer(80, { hints = { ui.keys_hint, { "Tab", "Views", "info" }, { "F8", "Delete", "danger" }, ui.close_hint } })[1]
-  assert(row:find(ui.paint(ui.theme.key, "F1"), 1, true), "F1 uses the key ink")
+  local row = ui.footer(80, { hints = { ui.actions_hint, { "Tab", "Views", "info" }, { "F8", "Delete", "danger" }, ui.close_hint } })[1]
+  assert(row:find(ui.paint(ui.theme.key, "⌃P"), 1, true), "Actions uses the key ink")
   assert(row:find(ui.paint(ui.theme.key, "Tab"), 1, true), "every key shares the key ink")
   assert(row:find(ui.paint("1;" .. ui.theme.danger, "F8"), 1, true), "destructive keys keep danger")
   assert(row:find(ui.paint(ui.theme.key, "Esc"), 1, true), "Close is not destructive")
@@ -336,20 +362,25 @@ do
   local option = ui.checkbox{ label = "&Hidden", shortcut = "F7", action = "show_hidden", on_change = function() toggled = toggled + 1 end }
   local tabs = ui.tabs{ focusable = false, items = { "&Files", "Git &Log" },
     options = function(self) if self.index == 1 then return { option } end end }
-  local app = ui.app{ body = tabs, option_strip = tabs, shortcuts = { { "F1", "Help" } },
+  local app = ui.app{ body = tabs, option_strip = tabs, shortcuts = { { "Ctrl+P", "Actions" } },
+    keys = { F2 = "save", F7 = "show_hidden" },
     hints = { { "F2", "&Save", "success", action = "save" } },
     on_key = function(_, key) if key == "save" then accepted = accepted + 1 return true end end }
   for _, width in ipairs({ 14, 80 }) do
     local lines = app:frame(width, 8)
     eq(plain(lines[1]):find("&", 1, true), nil)
     eq(ui.width(plain(lines[1])), width)
-    eq(lines[1]:find(ui.paint(ui.theme.accelerator, "F"), 1, true) ~= nil, true, "Active tab accelerator")
+    local mark = "1;4;" .. ui.theme.tab_text .. ";" .. ui.theme.tab_background
+    eq(lines[1]:find(ui.paint(mark, "F"), 1, true) ~= nil, true, "Active accelerator inherits tab colours")
     if width == 80 then
-      for _, letter in ipairs({ "L", "H", "S" }) do
-        eq(table.concat(lines):find(ui.paint(ui.theme.accelerator, letter), 1, true) ~= nil, true, "Accelerator " .. letter)
-      end
+      eq(lines[1]:find(ui.paint(ui.theme.accelerator, "L"), 1, true) ~= nil, true)
+      eq(plain(table.concat(lines)):find("&", 1, true), nil)
     end
-    eq(app:handle("accelerator", "h"), true)
+    for _, letter in ipairs({ "H", "S" }) do
+      eq(table.concat(lines):find(ui.paint(ui.theme.accelerator, letter), 1, true), nil, "Plain footer " .. letter)
+      eq(app:handle("accelerator", letter:lower()), false)
+    end
+    eq(app:handle(app:binding("F7")), true)
     eq(app:handle("accelerator", "l"), true)
     eq(tabs.index, 2)
     app:frame(width, 8)
@@ -362,13 +393,17 @@ do
   eq(app:handle("accelerator", "h"), false)
   option.disabled, option.hidden = false, true
   eq(app:handle("accelerator", "h"), false)
-  app:handle("accelerator", "s")
+  eq(accepted, 0)
+  app:frame(80, 8)
+  for _, hit in ipairs(app.footer_hits) do
+    if hit.action == "save" then app:handle("click", app.footer_offset + hit.row, hit.last) end
+  end
   eq(accepted, 1)
-  app:handle("help")
+  app:handle("palette")
   app:frame(50, 8)
   app:handle("accelerator", "l")
   eq(tabs.index, 1)
-  app:handle("help")
+  app:handle("quit")
   app:confirm("Proceed?", function() accepted = accepted + 1 end)
   app:frame(50, 8)
   app:handle("accelerator", "s")
@@ -376,6 +411,23 @@ do
   app:handle("accelerator", "o")
   eq(#app.pages, 0)
   eq(accepted, 2)
+  for _, verb in ipairs({ "Create", "&Create" }) do
+    for _, key in ipairs({ "c", "r" }) do
+      local submitted = false
+      app:prompt{ verb = verb, accepted = function() submitted = true end }
+      local card = table.concat(app:frame(48, 8))
+      eq(card:find("\27[" .. ui.theme.accelerator .. ";" .. ui.theme.raised .. "mr", 1, true) ~= nil, true, "Create uses Alt+R")
+      app:handle("accelerator", key)
+      eq(#app.pages, 0)
+      eq(submitted, key == "r")
+      submitted = false
+      app:confirm("Create?", function() submitted = true end, { verb = verb })
+      app:frame(80, 8)
+      app:handle("accelerator", key)
+      eq(#app.pages, 0)
+      eq(submitted, key == "r")
+    end
+  end
 end
 do
   local dashboard = ui.app{ body = ui.label{ text = "Dashboard" } }
@@ -566,7 +618,7 @@ local select = ui.selector { items = { "First", "Second", "Third" } }
 local box = ui.app {
   body = ui.column { ui.row { height = 1, gap = 1, button, skip, check }, field, select },
   shortcuts = { { "↑↓", "Move through the rows of a list" } },
-  hints = { ui.keys_hint },
+  hints = { ui.actions_hint },
 }
 box:frame(32, 8)
 eq(box.focus, button)
@@ -597,10 +649,10 @@ box:handle("click", 1, 3)
 eq(calls, 2)
 box:handle("click", 1, 14)
 eq(calls, 2)
-box:handle("help")
+box:handle("palette")
 box:frame(20, 6)
 box:handle("quit")
-eq(box.help_top, nil)
+eq(#box.pages, 0)
 eq(box.focus, button)
 box:confirm("Continue?", function() calls = calls + 1 end)
 box:frame(32, 9)
@@ -784,6 +836,24 @@ do
   eq(reader.value, "Empty")
   fits(reader, 120, 6)
   eq(reader:counter(), "1/1")
+  local opened = 0
+  reader:set_content(ui.detail_document{ columns = 2, sections = {
+    { title = "Static", paragraphs = { "first\nsecond" } },
+    { title = "Files", paragraphs = { "README" }, shortcut = "Alt+S",
+      on_open = function() opened = opened + 1 end },
+  } })
+  for _, width in ipairs({ 120, 40 }) do
+    local lines = app:frame(width, 12)
+    for row, line in ipairs(lines) do
+      local prefix = plain(line):match("^(.-)Files Alt%+S ↗")
+      if prefix then app:handle("click", row, ui.width(prefix) + 1) end
+    end
+    app:handle("click", 1, 1)
+    app:handle("select_all")
+    eq(reader:selected_text(), "Static\nfirst\nsecond\n\nFiles\nREADME")
+    app:handle("document_start")
+  end
+  eq(opened, 2, "Only the clickable heading opens, in either layout")
   local help = ui.reader_shortcuts{ title = "Job", { "Ctrl+O", "Open job" } }
   eq(help.title, "Job")
   eq(help[1][1], "Ctrl+O")
@@ -955,15 +1025,15 @@ end
 
 local foot = ui.app {
   body = doc, shortcuts = { { "Esc", "Close" } }, counter = true,
-  hints = { ui.move_hint, ui.keys_hint, ui.close_hint },
+  hints = { ui.move_hint, ui.actions_hint, ui.close_hint },
 }
 for _, notice in ipairs({ false, "Saved", "An error that takes more than one line" }) do
   foot.message = notice
   for _, w in ipairs({ 2, 3, 6, 8, 10, 18, 33, 80 }) do
     for _, h in ipairs({ 2, 6 }) do
       local frame = foot:frame(w, h)
-      local first = plain(frame[h - 1] or ""):match("^F1") or plain(frame[h]):match("^F1")
-      eq(first, "F1")
+      local first = plain(frame[foot.footer_offset + 1]):match("^⌃P")
+      eq(first, "⌃P")
       for _, line in pairs(frame) do assert(ui.width(plain(line)) <= w) end
     end
   end
@@ -989,13 +1059,32 @@ do
   for w = 1, 30 do eq(ui.width(plain(paged:draw(w, 2)[1])) <= w, true, "Pager fits " .. w) end
 end
 
+-- A pane can choose its own inclusive phone cutoff, including when two
+-- full tab labels would fit. A different app keeps the default breakpoint.
+do
+  local tabs = ui.tabs{ items = { "Files", "Git Log" }, compact = ui.compact, icons = false }
+  local page = ui.app{ body = tabs, compact_max = 50 }
+  local row = plain(page:frame(50, 5)[1])
+  eq(page.size.name, "xs")
+  eq(row:find("1/2", 1, true) ~= nil, true)
+  page:handle("click", 1, tabs.hits[2][1])
+  eq(tabs.index, 2)
+  row = plain(page:frame(51, 5)[1])
+  eq(page.size.name, "m")
+  eq(ui.compact(), false)
+  eq(row:find("Files", 1, true) ~= nil and row:find("Git Log", 1, true) ~= nil, true)
+  eq(tabs.index, 2)
+  ui.app{ body = ui.label{ text = "Other" } }:frame(51, 5)
+  eq(ui.compact(), true, "The previous pane's compact limit does not leak")
+end
+
 -- The same measured columns drive rendering and hit testing across wraps and resizes.
 do
   local finished = { "F7", "&Finished", "accent", checked = true, action = "toggle_finished" }
   local panel = ui.app{
-    body = ui.label{ text = "Board" }, counter = "2/10", shortcuts = { { "F1", "Help" } }, close_hint = false,
+    body = ui.label{ text = "Board" }, counter = "2/10", shortcuts = { { "Ctrl+P", "Actions" } }, close_hint = false,
     hints = { { "F10", "Build", priority = 1 }, finished, { "F2", "Save", priority = 1 }, { "Tab", "Views", priority = 1 },
-      { "↵", "Open" }, { "/", "Filter", priority = 1 }, { "F3", "Refresh" } },
+      { "↵", "Open" }, { "/", "Filter", priority = 1 }, { "F3", "View" }, ui.refresh_hint },
     on_key = function(_, key)
       if key == "toggle_finished" then finished.checked = not finished.checked return true end
     end,
@@ -1005,40 +1094,60 @@ do
     return ui.width(line:sub(1, at - 1)) + 1
   end
   -- Short panes cap the footer at two rows, so use a tall one for three.
-  local frame = panel:frame(42, 24)
+  local frame = panel:frame(46, 24)
   eq(panel.footer_offset, 21)
   local first, second, third = plain(frame[22]), plain(frame[23]), plain(frame[24])
-  eq(col(first, "F1"), col(second, "F7"))
-  eq(col(second, "F7"), col(third, "↵"))
-  eq(col(first, "F2"), col(second, "F10"))
-  eq(col(second, "F10"), col(third, "/"))
-  eq(col(first, "F3"), col(second, "Tab"))
+  for _, keys in ipairs({ { "⌃P", "↵", "F7" }, { "Tab", "F2", "F10" }, { "/", "F3", "⌃R" } }) do
+    eq(col(first, keys[1]), col(second, keys[2]))
+    eq(col(second, keys[2]), col(third, keys[3]))
+  end
   eq(third:sub(-4), "2/10")
-  eq(panel:handle("click", 23, col(second, "Finished") + 7), true)
+  eq(panel:handle("click", 24, col(third, "Finished") + 7), true)
   eq(finished.checked, false)
   eq(panel:handle("release", 23, 1), false)
   eq(panel:handle("click", 23, col(second, "•")), false)
-  eq(panel:handle("click", 24, 42), false)
+  eq(panel:handle("click", 24, 46), false)
   eq(finished.checked, false)
   frame = panel:frame(128, 12)
   eq(panel.footer_offset, 11)
   eq(panel:handle("click", 11, 1), false)
-  eq(panel:handle("click", 12, col(plain(frame[12]), "[ ]")), true)
+  eq(panel:handle("click", 12, col(plain(frame[12]), "○")), true)
   eq(finished.checked, true)
   panel.message = "Updated"
-  frame = panel:frame(42, 12)
-  eq(panel:handle("click", 11, col(plain(frame[11]), "[✓]")), true)
+  frame = panel:frame(46, 12)
+  eq(panel:handle("click", 12, col(plain(frame[12]), "●")), true)
   eq(finished.checked, false)
   panel.message = nil
   frame = panel:frame(14, 12)
-  local last = plain(frame[12])
-  eq(last:find("F7 [ ]", 1, true), 1)
-  eq(last:sub(-4), "2/10")
-  eq(panel:handle("click", 12, 1), true)
+  eq(plain(frame[11]):find("F7 ○", 1, true), 1)
+  eq(plain(frame[12]):find("⌃R", 1, true), 1)
+  eq(plain(frame[12]):sub(-4), "2/10")
+  eq(panel:handle("click", 11, 1), true)
   eq(finished.checked, true)
   local empty_filter = ui.search_hints(panel.hints, true, true)
   eq(empty_filter[1][1], "Esc")
   eq(empty_filter[2], finished)
+end
+
+-- Readers advertise the actions they support, without needing explicit hints.
+do
+  local reader = ui.rich_text{ paragraphs = { "Read this" } }
+  local page = ui.app{ body = reader, focus = reader, shortcuts = ui.reader_shortcuts{} }
+  local function legend(width)
+    local frame = page:frame(width, 12)
+    return plain(table.concat(frame, "\n", page.footer_offset + 1))
+  end
+  eq(legend(80), "⌃P Actions • Esc Close")
+  local count = 0
+  page.on_refresh = function() count = count + 1 end
+  eq(legend(80), "⌃P Actions • Esc Close • ⌃R Refresh")
+  eq(legend(20), "⌃P Actions\nEsc Close\n⌃R Refresh")
+  page:handle("click", 12, 5)
+  eq(count, 1)
+  page.hints = { ui.close_hint, ui.refresh_hint }
+  eq(legend(80), "⌃P Actions • Esc Close • ⌃R Refresh")
+  page.hints, page.keys = nil, { ["\18"] = "custom" }
+  eq(legend(80), "⌃P Actions • Esc Close")
 end
 
 -- Refresh shares the footer rule. No layout, caret, or data work per animation step.
@@ -1046,8 +1155,8 @@ do
   local calls, layouts, reason = 0, 0
   local field = ui.field{ value = "Keep editing" }
   local panel = ui.app{
-    body = field, hints = { ui.keys_hint, ui.close_hint }, counter = "3/7",
-    shortcuts = { { "F3", "Refresh" } },
+    body = field, hints = { ui.actions_hint, ui.close_hint }, counter = "3/7",
+    shortcuts = { { "Ctrl+R", "Refresh" } },
     before_frame = function() layouts = layouts + 1 end,
     on_refresh = function(self, why)
       eq(self.refreshing, true)
@@ -1057,8 +1166,9 @@ do
   local still, row, col = panel:frame(42, 8)
   local divider = panel.divider_row
   eq(divider, 7)
-  for _, raw in ipairs({ "OR", "[R", "[13~", "[57366u", "\18" }) do eq(panel:binding(raw), "refresh") end
-  eq(panel:handle(panel:binding("[13~")), true)
+  for _, raw in ipairs({ "F1", "OP", "[11~", "[57364u", "OR", "[R", "[13~", "[57366u" }) do eq(panel:binding(raw), nil) end
+  for _, raw in ipairs({ "\18", "[114;5u" }) do eq(panel:binding(raw), "refresh") end
+  eq(panel:handle(panel:binding("[114;5u")), true)
   eq(reason, "manual")
   local start = panel.pulse_start
   local frame, r, c = panel:frame(42, 8)
@@ -1097,7 +1207,7 @@ do
   panel.refreshing = nil
   panel:frame(8, 2)
   eq(panel.divider_row, nil)
-  panel:handle("help")
+  panel:handle("palette")
   panel:handle("refresh")
   eq(calls, 2)
   panel:handle("quit")
@@ -1119,7 +1229,7 @@ end
 -- across wrapped rows. No caret should be painted over the left margin.
 do
   local note = ui.document { value = "Summer plans\nTravel by train\nTake the ferry" }
-  local panel = ui.app { body = note, shortcuts = { { "F1", "Help" } } }
+  local panel = ui.app { body = note, shortcuts = { { "Ctrl+P", "Actions" } } }
   local function mouse(key, y, x)
     panel:handle(key, y, x)
     return panel:frame(32, 8)
@@ -1154,7 +1264,7 @@ do
   mouse("drag", 9, 1)
   mouse("release", 9, 1)
   eq(note:selected_text(), "by train\nTake the ferry")
-  panel:handle("help")
+  panel:handle("palette")
   lines, row = panel:frame(32, 8)
   eq(row, nil)
 
@@ -1290,9 +1400,10 @@ do
   eq(row:find("2.0 KiB", 1, true) + 6, 30, "the detail ends at detail_end")
   eq(plain(ui.list_row(20, { label = "a", detail = "2.0 KiB", detail_end = 60 }, false, true)):find("2.0 KiB", 1, true) + 6, 20,
     "detail_end never pushes past the row")
-  local labelled = ui.selection_hints({}, 80, "Copy path")
-  eq(labelled[1][2], "Copy path")
-  eq(ui.selection_hints({}, 80)[1][2], "Copy")
+  local page = ui.app{ body = ui.label{ text = "file" }, copy_label = "Copy path", selection_value = function() return "path" end }
+  eq(ui.palette_items(page)[1].label, "Copy path")
+  page.copy_label = nil
+  eq(ui.palette_items(page)[1].label, "Copy")
 end
 do
   -- Groups share rows in proportion to their size, and a group that cannot
@@ -1526,6 +1637,9 @@ do
   view:filter("界面")
   view:draw(50, 3, true)
   eq(table.concat(view.widths, ","), "6,36,4")
+  view.columns[1].weight = 2
+  view:draw(49, 3, true)
+  eq(table.concat(view.widths, ","), "26,15,4")
   fits(view, 12, 3)
 end
 local grid =
@@ -1781,7 +1895,7 @@ do
   eq(#options.option_boxes, 1)
   eq(options.option_boxes[1].control, button)
   local bar = plain(panel:frame(64, 8)[8])
-  local x = assert(bar:find("F7 [ ] Merged", 1, true))
+  local x = assert(bar:find("F7 ○ Merged", 1, true))
   eq(panel:handle("click", 8, x + 3), true)
   eq(option.checked, true)
   eq(changes, 1)
@@ -1838,15 +1952,22 @@ do
   local results = ui.list { items = { "Alpha", "Beta", "Gamma" } }
   local panel = ui.app {
     body = results, search = results, keys = { q = "quit", j = "down" },
-    shortcuts = { { "Enter", "Open" } }, hints = { ui.keys_hint, ui.move_hint, ui.close_hint },
+    shortcuts = { { "Enter", "Open" } }, hints = { ui.actions_hint, ui.move_hint, ui.close_hint },
   }
   local frame = panel:frame(80, 14)
-  assert(plain(frame[14]):find("F1 Help • Type to filter", 1, true))
+  assert(plain(frame[14]):find("⌃P Actions • / Search • ↑↓ Move • Esc Close", 1, true))
+  panel:handle("text", "/")
+  panel:frame(80, 14)
+  assert(panel.search_x and results.query == "", "Slash opens an empty local filter")
+  panel:handle("quit")
+  panel:frame(80, 14)
+  assert(not panel.search_x and not panel.closed, "Esc dismisses the empty local filter")
   local wrapped = ui.footer(17, { hints = panel.hints, wrap = true, count_width = 3 })
-  -- Two rows at most: the optional Move reminder gives way and Help reads "More".
-  eq(#wrapped, 2)
-  eq(plain(wrapped[1]), "F1 More")
-  eq(plain(wrapped[2]), "Esc Close")
+  -- Narrow panes can use the third row to keep navigation visible.
+  eq(#wrapped, 3)
+  eq(plain(wrapped[1]), "⌃P Actions")
+  eq(plain(wrapped[2]), "↑↓ Move")
+  eq(plain(wrapped[3]), "Esc Close")
   eq(panel:binding("q"), nil)
   eq(panel:binding("j"), nil)
   for _, raw in ipairs({ "\17", "[113;5u", "\3", "[99;5u" }) do eq(panel:binding(raw), nil) end
@@ -1975,7 +2096,8 @@ do
   local value = "/src/with spaces"
   local field = ui.field{ value = "filter" }
   local view = ui.app{ body = field, focus = field, host = host, selection_value = function() return value end }
-  eq(plain(view:frame(80, 8)[8]), "F1 Help • ⌃C Copy • ⌃V Send")
+  eq(plain(view:frame(80, 8)[8]), "⌃P Actions • Esc Close")
+  eq(ui.send_label(view), "Send to work")
   local function press(raw) view:handle(view:binding(raw)) end
   press("\3")
   eq(copied, value)
@@ -1994,6 +2116,7 @@ do
   press("\22")
   eq(focused, agent.block_id)
   agent.app, agent.name = nil, "bash"
+  eq(ui.send_label(view), "Send to work pane")
   press("\22")
   eq(#view.pages, 1)
   eq(#sent, 3)
@@ -2003,6 +2126,7 @@ do
   view:handle("quit") -- Clear the chooser filter before dismissing it.
   eq(#view.pages, 1)
   view:handle("quit")
+  eq(view.edit_notice, "Copied, nothing sent")
   eq(#sent, 3)
   press("\22")
   view:handle("down")
@@ -2334,8 +2458,18 @@ do
   page:animate(page:frame(180, 48), clock + 0.5)
   eq(#shown, 2)
   eq(shown[2].id, "f3", "only the resting selection shows")
+  eq(split.shown_key, "f3", "the timer records the final key, not the first key in the burst")
   page:frame(180, 48)
-  eq(#shown, 2)
+  eq(split.due, nil, "no duplicate timer for the same selection")
+  page:handle("down")
+  page:frame(180, 48)
+  page:handle("up")
+  page:animate(page:frame(180, 48), os.clock() + 1)
+  eq(#shown, 2, "returning to the same selection cancels the pending change")
+  page:handle("down")
+  page:frame(180, 48)
+  page:animate(page:frame(90, 10), os.clock() + 1)
+  eq(#shown, 2, "hiding the detail cancels its pending change")
   -- Tab moves focus between the panes when the detail can take it.
   local editor = ui.list{ items = { "a" } }
   local split2 = ui.split{ master = ui.list{ items = { "x", "y" } }, detail = editor }
@@ -2390,7 +2524,7 @@ do
   local list = ui.list{ items = { "a", "b", "c", "d", "e", "f" } }
   local hints = {}
   for i = 1, 9 do hints[i] = { "F" .. (i + 1), "Action" .. i, "accent" } end
-  local page = ui.app{ body = list, focus = list, hints = hints, shortcuts = { { "F1", "Help" } } }
+  local page = ui.app{ body = list, focus = list, hints = hints, shortcuts = { { "Ctrl+P", "Actions" } } }
   local function footer(w, h)
     local frame = page:frame(w, h)
     local rows = {}
@@ -2423,7 +2557,7 @@ do
   clock = 104
   eq(page:expire_notice(0), true, "success notices expire after four seconds")
   eq(page.notice, nil)
-  page:notify("Cannot copy · F3 to retry", "error")
+  page:notify("Cannot copy · ⌃R to retry", "error")
   clock = 1000
   eq(page:expire_notice(0), false, "errors stay until the next key")
   assert(footer(46, 12)[page.divider_row]:find("✗ Cannot copy", 1, true))

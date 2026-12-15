@@ -56,7 +56,7 @@ local function table_app()
     { title = "CPU", key = "cpu", width = 6, align = "right" }, { title = "Mem", key = "mem", width = 12, align = "right" },
     { title = "User", key = "user", width = 8 }, { title = "St", key = "state", width = 3 } } }
   local app = ui.app{ body = ui.column{ ui.status{ left = { { "Bench", "title" } } }, grid }, focus = grid, search = grid,
-    hints = { ui.keys_hint, ui.move_hint, ui.refresh_hint, ui.close_hint }, shortcuts = { { "x", "y" } }, counter = function() return grid:counter() end }
+    hints = { ui.move_hint, ui.refresh_hint, ui.close_hint }, shortcuts = { { "x", "y" } }, counter = function() return grid:counter() end }
   return app, grid, function()
     local changed = {}
     for i, item in ipairs(items) do changed[i] = item end
@@ -74,7 +74,7 @@ local function tree_app()
   end
   local tree = ui.tree{ format = function(node) return { label = node.label, detail = node.detail } end }
   tree:set_roots(roots)
-  return ui.app{ body = tree, focus = tree, hints = { ui.keys_hint, ui.close_hint } }, tree
+  return ui.app{ body = tree, focus = tree, hints = { ui.close_hint } }, tree
 end
 
 local function records_app()
@@ -83,14 +83,14 @@ local function records_app()
   local view = ui.records{ items = items, render = function(item, w)
     return { { { item.title, "title" } }, { { item.body, "muted" } } }
   end }
-  return ui.app{ body = view, focus = view, hints = { ui.keys_hint, ui.close_hint } }, view
+  return ui.app{ body = view, focus = view, hints = { ui.close_hint } }, view
 end
 
 local function text_app()
   local words = {}
   for i = 1, 4000 do words[i] = ({ "motion", "explains", "change", "never", "decorates", "cells", "not", "layouts" })[i % 8 + 1] end
   local view = ui.text_view{ text = table.concat(words, " ") }
-  return ui.app{ body = view, focus = view, hints = { ui.keys_hint, ui.close_hint } }, view
+  return ui.app{ body = view, focus = view, hints = { ui.close_hint } }, view
 end
 
 local rows, failures = {}, {}

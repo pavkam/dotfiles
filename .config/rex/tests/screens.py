@@ -12,7 +12,7 @@ with headless Chromium.
   screens.py tasks --lint          # also report glyphs the fonts lack
   screens.py tasks --text-only --sizes 48x44   # text captures only, no Chromium
   screens.py lint --out DIR        # lint earlier .txt captures only
-  screens.py files --burst 30 --burst-key f3 --sizes 90x28   # motion with real timings
+  screens.py files --burst 30 --burst-key ctrl+r --sizes 90x28   # motion with real timings
 
 --ssh ALIAS starts the user-space sshd rig (ssh_rig.py), types
 `ssh -F <rig>/ssh_config -t ALIAS` into the source shell, waits until the

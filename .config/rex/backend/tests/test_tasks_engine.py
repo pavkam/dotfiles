@@ -61,6 +61,29 @@ class HistoricalBoardTests(unittest.TestCase):
         self.assertEqual(after["items"][0]["id"], 1500)
         self.assertEqual(jsonx.encode(run("search", tab="tree", query="absent")["items"]), "[]")
 
+    def test_task_details_include_related_lists_in_one_snapshot(self):
+        run = self.run_op
+        run("depend", id=6, requires=2)
+        for i in range(5):
+            run("scope", id=6, repo="app", path=f"lib/{i}")
+        run("scope", id=2, repo="app", path="lib")
+        run("update", id=2, status="in progress")
+        run("attach", id=6, title="Report", location="out/report", description="Long content")
+        result = run("screen", id=6, tab="details")
+        related = result["item"]["related"]
+        for key in ("dependencies", "conflicts", "scopes"):
+            self.assertEqual(related[key], run(key, id=6, limit=3))
+        self.assertEqual(related["dependencies"]["items"][0]["id"], 2)
+        self.assertEqual(related["conflicts"]["items"][0]["task"], 2)
+        self.assertIn("next_cursor", related["scopes"])
+        artifact = related["artifacts"]["items"][0]
+        self.assertEqual(artifact["location"], "out/report")
+        self.assertNotIn("description", artifact)
+        self.assertEqual(run("artifacts", id=6)["items"][0]["description"], "Long content")
+        self.assertNotIn("related", run("get", id=6))
+        self.assertNotIn("related", run("screen", id=30, tab="details")["item"])
+        self.assertNotIn("item", run("screen", id=6, tab="details", since=result["revision"]))
+
     def test_invalid_requests_change_nothing(self):
         for request in [[], {"op": "get", "id": "6"}, {"op": "event", "id": 80, "live": 1},
                         {"op": "screen", "folded": False}, {"op": "screen", "hide_finished": None},

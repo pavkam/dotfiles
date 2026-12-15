@@ -6,7 +6,7 @@ From a shell **inside Rex**, run the interactive [gallery](demo.lua).
 rex do ~/.config/rex/lib/ui/demo.lua
 ```
 
-Use **←/→** on the tab strip for Jobs, Colors and Files. **Tab** moves into the page. Try filtering jobs, clicking column headings, toggling bold rows and opening the Reset dialog. Files browses the current directory. Opening a file in the gallery only shows its path. Press **F3** to refresh files and see the animation at the left end of the footer divider.
+Use **←/→** on the tab strip for Jobs, Colors and Files. **Tab** moves into the page. Try filtering jobs, clicking column headings, toggling bold rows and opening the Reset dialog. Files browses the current directory. Opening a file in the gallery only shows its path. Press **Ctrl+R** to refresh files and see the animation at the left end of the footer divider.
 
 ## Build a viewer
 
@@ -29,7 +29,7 @@ local app = ui.app{
     ui.label{ text = function() return result end, style = "success" },
   },
   focus = targets, search = targets,
-  hints = { ui.keys_hint, ui.move_hint, {"↵", "Pick", "success"}, ui.close_hint },
+  hints = { ui.move_hint, {"↵", "Pick", "success"}, ui.close_hint },
   shortcuts = { {"Enter", "Pick the current target"} },
   counter = function() return targets:counter() end,
 }
@@ -38,18 +38,20 @@ app:run{ id = "targets-view", app = "rex-targets" }
 
 ## Shared application layout
 
-Use `ui.app` for each plugin screen. Give it a body and footer content. The application sizes the body, reserves the divider and footer, keeps **F1** first, and draws the counter at the right edge. The same layout handles help, resize, nested pages and refresh feedback.
+Use `ui.app` for each plugin screen. Give it a body and footer content. The application sizes the body, reserves the divider and footer, puts **⌃P Actions** first, and draws the counter at the right edge. The same layout handles resize, nested pages and refresh feedback.
 
-Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4 = "edit" }`. The toolkit decodes legacy and Kitty terminal sequences. F1 opens Help, F2 saves, F3 refreshes, F4 edits, F5 runs and F6 builds or generates. Use F7/F8 for visibility, Tab/Shift+Tab for tabs, arrows for navigation, Enter to open and Esc to dismiss.
+Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4 = "edit" }`. The toolkit decodes legacy and Kitty terminal sequences. Ctrl+P opens Actions, F1 toggles Details where available, F2 saves, F3 views, F4 edits, F5 runs and F6 builds or generates. Use Ctrl+H for hidden files, Tab/Shift+Tab for tabs, arrows for navigation, Enter to open and Esc to dismiss.
 
-Set `on_refresh` to refresh the active tab on **F3**. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
+For a page with a specific set of commands, set `footer_order` to a list of keys in display order, starting with `"Ctrl+P"`. Only matching hints appear in the bar. Other commands remain available in Actions. The bar tries full labels across up to three rows, then uses `short` on hints or `footer_short` on tab checkboxes before dropping lower-priority hints. Include `"Ctrl+C"` and `"Ctrl+V"` on pages with `selection_value` to show Copy and Send to work pane.
+
+Set `on_refresh` to refresh the active tab on **Ctrl+R**. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
 
 ```lua
 local view = ui.text_view{ text = "" }
 local screen = ui.app{
   body = view,
-  hints = { { "F3", "Refresh", "accent" }, ui.close_hint },
-  shortcuts = { { "F3", "Refresh working tree status" } },
+  hints = { ui.refresh_hint, ui.close_hint },
+  shortcuts = { { "Ctrl+R", "Refresh working tree status" } },
   on_refresh = function(self, reason)
     local result, err = self:exec({ "git", "--no-optional-locks", "status", "--short" }, { timeout = 3 })
     view.text = result and result.ok and result.stdout or err or "Status unavailable"
@@ -59,9 +61,10 @@ screen:refresh("initial")
 screen:run()
 ```
 
-- `screen:refresh()` invokes the same callback as **F3**, with reason `"manual"`. Use `self:refresh("auto")` from `on_tick` for periodic refreshes. Return true to redraw after updating data.
+- `screen:refresh()` invokes the same callback as **Ctrl+R**, with reason `"manual"`. Use `self:refresh("auto")` from `on_tick` for periodic refreshes. Return true to redraw after updating data.
 - In the callback, use `self:exec(argv, options)` for external commands. It runs the command once and repaints the divider between timed waits. Command timeouts still apply. Input resumes when the callback returns.
 - For a slow read, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. Use this only for replaceable reads, since cancelling a process cannot undo a write.
+- For navigation that needs remote data, update the selection first and flag the missing data. The app calls `on_paint(self)` after flushing each full frame. Check the flag there, clear it and start the read. Use `self:read_named(key, argv, options, done)` for independent branches. Each key replaces only its own previous read and completion redraws the page. Use `self:cancel_named(key)` when its branch folds. Closing the page cancels all reads.
 - Keep existing content visible when refreshing the same tab. A first read can leave the content area blank. Plugins that manage concurrent requests can set `busy = function() return pending end` on the app to drive the same divider for active work.
 - For quiet polling, omit `foreground` and skip a scheduled poll while `self.pending_read` is set. Returning true from `done` pulses the divider. A synchronous change detector can call `self:pulse()` when it sees new data.
 
@@ -150,15 +153,15 @@ Every plugin view should get these from the toolkit rather than its own code:
 - **Background reads:** `read_async`, never a blocking `rex.exec` in a key handler or tick. The divider spins while one runs.
 - **Counts and meters:** `ui.progress{ animate = true }`, `ui.meter`/`ui.gauge{ animate = true }` and `ui.rolling` for numbers that move. Show "Scanning…" or "Loading…" instead of a zero before the first result.
 - **Actions:** every key that does something answers with `app:notify` (success, error with the recovery key, or progress).
-- **Navigation:** tabs, page scrolling and F3 animate by themselves. Don't add motion that loops forever, except content that is itself live.
-- **Check it:** `screens.py <plugin> --burst 30 --burst-key <key>` for each motion (open, Tab, PgDn, F3, a data change), and `REX_UI_MOTION=off` for the still frames tests compare.
+- **Navigation:** tabs, page scrolling and refresh animate by themselves. Don't add motion that loops forever, except content that is itself live.
+- **Check it:** `screens.py <plugin> --burst 30 --burst-key <key>` for each motion (open, Tab, PgDn, Ctrl+R, a data change), and `REX_UI_MOTION=off` for the still frames tests compare.
 ### Action feedback
 
-Confirm an action in the pane that started it with `app:notify(text, options)`. The notice replaces the last footer row, so the footer keeps its height and the hints above stay put. A one-row footer keeps **F1** in front of it.
+Confirm an action in the pane that started it with `app:notify(text, options)`. The notice replaces the last footer row, so the footer keeps its height and the hints above stay put. A one-row footer keeps **⌃P Actions** in front of it.
 
 ```lua
 app:notify("Copied ~/.dotfiles/install.sh", "success")
-app:notify("Cannot read Git data · F3 to retry", "error")
+app:notify("Cannot read Git data · ⌃R to retry", "error")
 app:notify("Copying 3 files", { kind = "progress" })
 app:notify("Moved 2 files to Trash", { kind = "success",
   action = { key = "Ctrl+Z", label = "Undo", run = function(page) restore() end } })
@@ -185,36 +188,44 @@ empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" }
 
 ### Wide panes
 
-`ui.breakpoint(w, h)` names the pane width: `xs` below 60 columns, `m` up to 119, `l` from 120 and `xl` from 200. Its second and third results are `short` (under 16 rows) and `tall` (40 rows or more). The app sets `app.size` before `before_frame` and `on_layout` run, with `name`, `short`, `tall`, `width`, `height` and `size:at_least("l")`.
+`ui.breakpoint(w, h)` names the pane width: `xs` below 60 columns, `m` up to 119, `l` from 120 and `xl` from 200. Its second and third results are `short` (under 16 rows) and `tall` (40 rows or more). Set `compact_max` on `ui.app` to override the last compact column for that pane. For example, Files uses `compact_max = 50`, so normal layout starts at 51. The app sets `app.size` before `before_frame` and `on_layout` run, with `name`, `short`, `tall`, `width`, `height` and `size:at_least("l")`.
 
-Use `ui.split` to keep a list and its details together instead of stretching one list across a wide pane:
+Use `ui.split` for optional details. Bind **F1** to a checkbox from `ui.details_toggle` and share it with the footer and the split. The default is off. Hiding the split cancels pending selection updates. Use `on_hide` to cancel any active detail read.
+
+`ui.preferences(plugin)` stores one boolean per key under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles/<plugin>` on the viewer host. Bind a checkbox after defining its change handler and before the first load. `prefs:bind(control, key)` defaults to the control’s action name. Use distinct keys for independent tabs. Restoration sets `checked` without firing the handler. Use `prefs:get(key, default)` and `prefs:set(key, value)` for toggles drawn without a checkbox. For isolated tests, pass a temporary root or `false` as the second argument to `ui.preferences` for in-memory settings.
 
 ```lua
+local prefs = ui.preferences("files")
+local details = ui.details_toggle(prefs, "files_details")
 local preview = ui.rich_text{ paragraphs = {} }
 local body = ui.split{
-  master = files, detail = preview,
+  master = files, detail = preview, toggle = details,
   ratio = 0.42, min_master = 40, min_detail = 30, breakpoint = "l",
   collapse = "below",            -- or "hidden" to keep Enter opening a child pane
   detail_height = 12,            -- rows when stacked; a function(split, height) also works
   on_select = function(split, item) preview:set_content(describe(item)) end,
+}
+local page = ui.app{
+  body = body, focus = files, keys = { F1 = details.action },
+  option_strip = ui.option_strip{ details }, -- or include details in the active tab’s options
 }
 ```
 
 - From the breakpoint up, the panes sit side by side with a one-cell rule in the `border` role and a gutter cell. The master takes `ratio` of the width, but never less than `min_master` or so much that the detail gets fewer than `min_detail` cells.
 - Set `min_side_height` to drop the detail in short panes even when they are wide.
 - Below the breakpoint, `collapse = "below"` stacks the detail under the master behind a horizontal rule. `"hidden"` drops it, and short panes drop it too. Read `split.mode` (`side`, `below` or `hidden`) when drawing.
-- `on_select` runs right away for the first selection. While the selection keeps moving it waits until the selection has rested for 120 ms (`debounce`), so arrow-key scrolling stays smooth. The app keeps drawing frames until the wait ends.
+- `on_select` runs right away for the first selection. While the selection keeps moving it waits until the selection has rested for 120 ms (`debounce`), so arrow-key scrolling stays smooth. The timer requests a redraw when it settles. For syntax-highlighted previews, set `cache_rows = true` on `ui.rich_text` to reuse rendered lines while moving through the list. For asynchronous previews, start the read in `on_paint` after the cursor is visible and cancel it when the selection changes.
 - **Tab / Shift+Tab** move focus between focusable widgets in either pane. The master keeps its filter, selection and scroll position, and the mouse reaches both panes.
 - Any container can do the same: give it `arrange(self, w, h, app)`. The layout calls it with the container's box size before placing children. The **Split** tab in the [gallery](demo.lua) shows the split at any pane size.
 
 ### Compact panes
 
-Phones show Rex panes about 46 to 50 columns wide, and a keyboard can leave 20 rows. `ui.compact(w)` is true below 60 columns (breakpoint `xs`). Design that size as its own layout, not a squeezed desktop one:
+Phones show Rex panes about 46 to 50 columns wide, and a keyboard can leave 20 rows. `ui.compact(w)` is true below 60 columns by default (breakpoint `xs`). Design that size as its own layout, not a squeezed desktop one:
 
 - **One line per row.** Drop second lines, bylines, ID numbers and meters from rows; a mark and its colour carry the status, and a bare count (`12/14`) replaces a bar.
 - **Progressive detail.** A stacked preview shows the full title, one status line and as much description as fits, in no more than about 30% of the height. Comments, history and the rest wait behind Enter.
 - **Full width for text.** Use headings over values, not a label column beside them.
-- **Tabs** show the active label beside the others' icons, or a `‹ Label ›` pager when tabs have no icons, rather than abbreviations.
+- **Tabs** with `compact = ui.compact` show the active label beside the other icons in mobile view. Without icons, a `‹ Label ›` pager switches tabs.
 - `ui.compact()` without an argument asks about the pane the app last drew, so a widget in a narrow column of a wide pane (a side preview, a two-column document) keeps its desktop layout. Decide compact per pane, not per column.
 - Check new screens at 48x44 and 46x20 (`tests/screens.py <plugin> --text-only --sizes 48x44,46x20`) as well as the wide sizes.
 
@@ -223,14 +234,14 @@ Phones show Rex panes about 46 to 50 columns wide, and a keyboard can leave 20 r
 - `ui.column{...}` stacks children and `ui.row{...}` places them side by side. Set `gap` in cells. A column reads each child's `height`, a row reads its `width`. Unsized children share the rest using positive `weight` values, default 1. Give a row of buttons `height = 1`.
 - Single-line controls default to one row. Lists, tables, file views and text viewers expand. A child with `hidden = true` takes no space. A function can compute visibility. Disabled controls are skipped during focus changes.
 - Create widgets once. The constructor turns the options table into the widget. Update its properties or call its methods between frames. Indexes and mouse coordinates start at 1.
-- The app handles terminal setup, resize, changed-line rendering, mouse routing and focus. **Tab / Shift+Tab** move focus. **Esc** returns from help, dismisses a nested page or exits the root app.
-- Use `hints` for a wrapped footer, `counter` for its right edge and `message` for a temporary warning. Each accepts a value or a function of the app. Set `shortcuts` to key and description pairs for the scrollable **F1** guide. Apps with a guide keep **F1** first, including during status messages.
-- Add raw key mappings in `keys`, for example `keys = { ["\18"] = "refresh" }`. `on_key(app, action, value, column)` runs before normal dispatch outside help. Return true to consume it. `value` holds typed text or the mouse row. Ignore idle events unless you need them.
-- `on_tick(app, now)` runs about once a second on the active page. Return true to redraw. Keep handlers quick. `app:push(another_app)` and `app:pop()` preserve underlying state. `app:confirm(question, callback, { verb = "Delete", danger = true, detail = lines })` draws a centred card over the faint view: a word-wrapped question, muted detail lines and adjacent `[ Cancel ] [ Delete ]` buttons. Pass a list as `question` to give the details after the question. Cancel starts focused; Esc cancels; Alt plus the verb's letter or a click runs it. `danger` draws the verb button in `danger` and `button_danger` when focused. The verb defaults to OK. `app:prompt{ title = "New folder", value = "", placeholder = "Name", caption = …, help = lines, verb = "&Create", validate = fn, accepted = fn }` asks for one line in the same card: title, optional caption, a `›` field, optional muted help, then `[ Cancel ] [ verb ]`. Enter or the verb runs `validate(text)`, which returns the value or `nil` and a message shown as a notice; `accepted(value)` runs after the card closes. Esc cancels.
+- The app handles terminal setup, resize, changed-line rendering, mouse routing and focus. **Tab / Shift+Tab** move focus. **Esc** closes Actions, dismisses a nested page or exits the root app.
+- Use `hints` for a wrapped footer, `counter` for its right edge and `message` for a temporary warning. Each accepts a value or a function of the app. Set `shortcuts` to key and description pairs for **Actions**.
+- Add raw key mappings in `keys`, for example `keys = { ["\18"] = "refresh" }`. `on_key(app, action, value, column)` runs before normal dispatch on the active page. Return true to consume it. `value` holds typed text or the mouse row. Ignore idle events unless you need them.
+- `on_tick(app, now)` runs about once a second on the active page. Return true to redraw. Keep handlers quick. `app:push(another_app)` and `app:pop()` preserve underlying state. `app:confirm(question, callback, { verb = "Delete", danger = true, detail = lines })` draws a centred card over the faint view: a word-wrapped question, muted detail lines and adjacent `[ Cancel ] [ Delete ]` buttons. Pass a list as `question` to give the details after the question. Cancel starts focused and Esc cancels. Use arrows, page keys or the wheel to scroll long prompts. Alt plus the verb's letter or a click runs it when the buttons fit. `danger` draws the verb button in `danger` and `button_danger` when focused. The verb defaults to OK. `app:prompt{ title = "New folder", value = "", placeholder = "Name", caption = …, help = lines, verb = "Create", validate = fn, accepted = fn }` asks for one line in the same card: title, optional caption, a `›` field, optional muted help, then `[ Cancel ] [ verb ]`. Enter or the verb runs `validate(text)`, which returns the value or `nil` and a message shown as a notice; `accepted(value)` runs after the card closes. Esc cancels.
 
 ### Accelerators
 
-The shared `accelerator` role draws the marked character in bold, underlined bright yellow on black, including on the selected tab and in footer hints.
+The shared `accelerator` role draws the marked character in bold, underlined bright yellow on the surrounding background. A selected tab keeps its own text and background colours and marks the letter with bold and underline. Prompts and confirmations reserve **Alt+C** for Cancel and use the next available letter for conflicting verbs, such as **Alt+R** for Create.
 
 Mark a letter or digit in a button, checkbox, selector choice or tab label with `&`. For example, `label = "P&rocesses"` underlines the **r**, and **Alt+R** selects Processes from anywhere on the active page. Use `&&` for a literal ampersand, as in `"Save && &close"`. Plain letters still reach the active editor or filter.
 
@@ -238,19 +249,23 @@ Choose a unique accelerator per page. The full label defines the key at every pa
 
 ### Command palette
 
-**F10** opens a searchable card of the active page's commands, grouped by section, each with its key on the right. **Ctrl+P** opens it too unless the plugin binds Ctrl+P itself. Type to filter by label, key or section, **Enter** runs, **Esc** clears the query and then closes. Recently used commands lead an empty query. Call `app:palette{ title = "Actions" }` to open it from your own key.
+**Ctrl+P** or a click on **⌃P Actions** opens a searchable card of the active page's commands, grouped by section, each with its key on the right. **F10** is an alias. Set `palette_title` to name the card and `palette_enabled = false` during a modal edit or confirmation. Type to filter by label, key, alias, section or description, **Enter** runs, **Esc** clears the query and then closes. Use a short verb or phrase for each row. For shortcuts that need an explanation, use `{ "F5", "Open the board on the new host.", short = "Switch board" }`. The card shows up to two lines for the current selection and searches the full text. Recently used commands lead an empty query. Call `app:palette{ title = "Actions" }` to open it from your own key.
 
-Commands come from `actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = fn | action = "archive", enabled = fn, reason = "Needs a remote" } }` (a list or a function of the app), then from footer hints whose key is bound to an action, then from `shortcuts` entries that carry `action`. Disabled commands stay listed, dimmed, with their reason. Help, Close and F10 itself are never listed.
+Commands come from `actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = fn | action = "archive", enabled = fn, reason = "Needs a remote" } }` (a list or a function of the app), then from footer hints whose key is bound to an action, then from `shortcuts` entries that carry `action`. Disabled commands stay listed, dimmed, with their reason. Use `menu_only = true` on a bound hint to include it only in the palette. Other shortcut entries describe the matching command or appear as reference rows for gestures and navigation.
 
 ### Footer hints
 
-A hint is `{ key, label, ink }`. Every key shares the `key` ink; give `"danger"` only for a destructive key. Write keys naturally: `ui.key_label` shows `Ctrl+X` as `⌃X`, `Enter` as `↵`, `⎋` as `Esc`, and `Alt+X` as `⌥X` on macOS only, in footers and in F1. Set `ui.mac` to override the platform guess.
+A hint is `{ key, label, ink }`. Every key shares the `key` ink; give `"danger"` only for a destructive key. Write keys naturally: `ui.key_label` shows `Ctrl+X` as `⌃X`, `Enter` as `↵`, `⎋` as `Esc`, and `Alt+X` as `⌥X` on macOS only, in footers and in Actions. Set `ui.mac` to override the platform guess.
 
-Set `priority` from 1 (essential) to 3 (optional). Help, Esc, F3, ↵ and checkboxes default to 1, reminders and the clipboard hints to 3, everything else to 2. When the footer does not fit, it drops the highest number first, the later hint on a tie, and shows `F1 More` in place of `F1 Help`. The footer takes at most two rows; essential hints may take a third before any of them is dropped. Root screens add `Esc Close` unless a hint already uses Esc; set `close_hint = false` on an app whose Esc does something else.
+Keep the footer focused on navigation and core commands. It orders available hints as **⌃P Actions**, **Tab**, **/**, arrows, **Enter**, **Esc** and core commands. Function keys within the core commands sort numerically. Use `actions` for secondary commands. Their key bindings stay active.
 
-For a footer hint, supply the action that its normal key invokes, for example `{ "F2", "&Save", "success", action = "save" }`. The footer then offers both **F2** and **Alt+S**. Hints without an action display their text literally.
+Set `navigation_hints = false` on a page to hide routine navigation reminders in its footer, including during search and in Actions. The standard view, move and tree hints carry `navigation = true`. Apply the same flag to custom reminders. Bindings and shortcut descriptions remain available. Pushed pages inherit `navigation_hints` and `compact_max` unless they override them.
 
-### Shortcut guides
+Set `priority` from 1 (essential) to 3 (optional). The footer drops the highest number first, the later hint on a tie. Essential hints can take a third row. The footer prioritizes **⌃P Actions**, **Esc Close** and **⌃R Refresh**. A narrow row can show just the key beside the counter. Root screens add **Esc Close** unless a hint already uses Esc. Refresh appears when the page supports it, including during source searches. Set `close_hint = false` on an app whose Esc does something else.
+
+Use plain captions in the footer, for example `{ "F2", "Save", "success", action = "save" }`. Press **F2** or click the hint to save. Footer actions and toggles ignore accelerator markers in legacy captions. Hints without an action display their text literally.
+
+### Shortcut descriptions
 
 Use a title and section markers to group related commands. Existing key and description pairs work unchanged.
 
@@ -265,11 +280,11 @@ local shortcuts = {
 }
 ```
 
-Pass this table as `shortcuts` to `ui.app`. In help, type to filter by key, alias, section or description. **Ctrl+U** or **Esc** clears the query. **Tab / Shift+Tab** move between sections when the list scrolls. **F1** returns to the underlying view with its filter intact. Section headings use the shared section style and the `help_section` role. Keys use the `key` role. From 120 columns the guide flows whole sections into two balanced columns, centred; one section stays a single centred column. The key column is at most 16 cells (10 below 48 columns); a longer key wraps inside it beside its description.
+Pass this table as `shortcuts` to `ui.app`. In Actions, **Tab / Shift+Tab** move between groups. **Ctrl+U** or **Esc** clears the query. With an empty query, **Esc** returns to the underlying view with its filter intact. The selected row shows the shortcut and its description below the list.
 
 ### Type to filter
 
-Set `search = view` on `ui.app` for a list, table, records, tree or file view. The toolkit adds the footer hint, F1 shortcuts and an editable field at the top right while a filter is active. It shares the first row with tabs, a status bar or a file path. Views without a header gain a temporary row above the results. Search handles input before `on_key`. Bind actions to control keys or Enter. When the active view has a provider, a typed `/` switches the current list into source search with the current filter as its initial query. Pasted slashes, slashes in the source field, and slashes in text editors are literal.
+Set `search = view` on `ui.app` for a list, table, records, tree or file view. The toolkit adds the footer hint, shortcuts in Actions and an editable field at the top right while a filter is active. It shares the first row with tabs, a status bar or a file path. Views without a header gain a temporary row above the results. Search handles input before `on_key`. Bind actions to control keys or Enter. When the active view has a provider, a typed `/` switches the current list into source search with the current filter as its initial query. On a list with shortcuts and no provider, **/** reveals the empty local filter. Pasted slashes, slashes in the source field, and slashes in text editors are literal.
 
 **↑/↓** navigate results and **Enter** activates the selection. **←/→** move the cursor in an active filter. The field supports paste, mouse selection, **Ctrl+A**, **Backspace** and undo. **Esc** or **Ctrl+U** clears the filter. The next **Esc** goes back or closes the pane. Refreshing with `:set_items()` retains the current filter. Set `search_text(item)` on the collection to decide which fields match.
 
@@ -277,7 +292,7 @@ For a permanent input with its own submit action, use `ui.search_field(list, { p
 
 ### Source search
 
-Set `view.source_search` to a provider or a function returning one for the current selection. A picker with its own input can use `app.source_search`, set `view` to the results collection and `input` to its header field, and return nil while editing an address. The shared field searches after 250 ms without edits. Results appear in the current collection's space, alongside its tabs and controls. Enter opens the selected result, F3 retries a read, and Esc cancels it and restores the local filter and selection. Return the same item fields that the normal view draws. Search reuses its row formatter, icons, colors, previews and table columns. Tree matches use the leaf renderer without ancestor guides. A record renderer receives `(item, width, selected, height, flat)`, with `flat` true for source matches. A custom layout can implement `view:source_results(opts)` to create its own results widget with independent selection and scroll state. Supply `copy(item)` for the clipboard value, or `label(item)` for a plain text label. Use a stable `id` on paged results.
+Set `view.source_search` to a provider or a function returning one for the current selection. A picker with its own input can use `app.source_search`, set `view` to the results collection and `input` to its header field, and return nil while editing an address. The shared field searches after 250 ms without edits. Results appear in the current collection's space, alongside its tabs and controls. Enter opens the selected result, Ctrl+R retries a read, and Esc cancels it and restores the local filter and selection. Return the same item fields that the normal view draws. Search reuses its row formatter, icons, colors, previews and table columns. Tree matches use the leaf renderer without ancestor guides. A record renderer receives `(item, width, selected, height, flat)`, with `flat` true for source matches. A custom layout can implement `view:source_results(opts)` to create its own results widget with independent selection and scroll state. Supply `copy(item)` for the clipboard value, or `label(item)` for a plain text label. Use a stable `id` on paged results.
 
 ```lua
 view.source_search = {
@@ -391,19 +406,19 @@ end, true)
 | `ui.field` | Single-line UTF-8 editor with `prefix`, `placeholder`, `value`, `on_change(field, text)`, `on_submit(field, text)`. Ctrl+U clears. `:set(text)` changes the value silently |
 | `ui.text_view` | Scrollable wrapped text. Supply a string, a list of paragraphs, or a function returning either. Each paragraph can be a string or `{text, style}`. Wrapped lines keep the paragraph style. For a custom layout, pass `render(value, width)` to return display rows built with `ui.line`. Also supports `style`, `focus_style`, `line_style(line, index)` and `top` |
 | `ui.field_list` | A field group inside `ui.rich_text` paragraphs. Supply `icon`, `label`, and either `value` (text, a number, a boolean, or styled spans) or `transition = { before = "open", after = "done" }`. Transitions align the old value, arrow and new value in columns. Small panes wrap values below their labels. Optional `gap = true` adds a blank line. Copying omits icons and layout padding. |
-| `ui.detail_document` | Builds selectable paragraphs for an entity from its `title`, `byline`, `fields` and ordered `sections`. Each section accepts a title, fields, paragraphs, or a combination. Empty sections take no space. |
+| `ui.detail_document` | Builds selectable paragraphs from a title, byline, fields and ordered sections. Each section accepts a title, fields and paragraphs. An optional `on_open` callback makes its heading clickable. The viewer binds the displayed `shortcut` and exposes it in Actions. The shortcut and ↗ stay out of copied text. Empty sections take no space. |
 | `ui.rich_text` | Selectable, read-only text. Supply `paragraphs` as a list of strings or lists of spans, e.g. `{ "Message", { { "+3", "success" }, " lines" } }`. Use `:set_content(paragraphs)` to refresh. Pass `true` as the second argument to retain the viewport and caret position when live text changes. `word_wrap = true` wraps at spaces and `max_width` limits the reading width in terminal cells. |
 | `ui.editor` | Multiline UTF-8 editor with soft wrapping, undo and click positioning. Pass `value`, `on_change(editor, text)` and `word_wrap = true` to wrap at spaces where possible. `:set(text, cursor)` resets undo and takes a byte offset |
 | `ui.document` | Fixed title field, divider and word-wrapped multiline body. Pass `value`, `title_hint`, `placeholder`, `on_change(document, text)` and `on_copy(document, text)`. Use `:set(text)` to open another document |
 | `ui.split_document(text)` | Returns the title, body and first line ending. A single line gives an empty body and no separator. Additional line breaks stay in the body |
-| `ui.list` | Items may be strings or records with `label`, `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
+| `ui.list` | Items may be strings or records with `label`, `badge` (a one-cell styled span before the icon), `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
 | `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. An `optional` group shows only when it has items. Groups share the rows in proportion to their size; a group that cannot show every row puts “+N more” on its heading, and its window follows the selection. Return a group ID from `group_of(item)`. |
 | `ui.tabs` | Compact tabs with per-item `label`, `short` and `icon`, per-tab controls, optional `divider_badge` or `divider_segments`, and `on_change(tabs, item, index)`. Set the app’s `option_strip` to show checkbox shortcuts in its bottom action bar. |
 | `ui.records` | List navigation with multiline styled rows from `render(item, width, selected, viewport_height)` |
 | `ui.load_more_row(label, err)` | Renders an inline paging action in a record list or tree. The label defaults to **↓ Load more**. An optional error appears below the action so the user can retry. |
 | `ui.tree` | Nested records with stable IDs, expandable groups and a filter that searches hidden leaves |
 | `ui.table` | List navigation with responsive columns, aligned values, per-cell styles and stable sorting |
-| `ui.file_view` | Expandable file browser with lazy loading, directory navigation, fuzzy filtering and an optional right-aligned `badge(entry)` returning a styled span |
+| `ui.file_view` | Expandable file browser with lazy loading, directory navigation, fuzzy filtering and an optional `badge(entry)` returning a one-cell styled span before the icon |
 | `ui.card` | Rounded panel with `title` and optional `right` spans in its top border and any widget tree as `body`. Set `on_press(card)` to make the whole card a button for clicks and Enter; a focused card highlights its border |
 | `ui.plot` | Braille time series, newest sample at the right edge, two samples per cell. `series` is a list or function returning `{values=, style=, fill=}`. Filled series shade below the line in a dim version of their style. All series share `ceiling` or the visible peak, never below `min_ceiling`. NaN leaves a gap |
 | `ui.chip_grid` | Grid of filled chips from `chips`, a list or function returning `{label=, fill=, ink=}`. `columns` is a number or `function(width, count)`; set `chip_width` instead for fixed-size chips that fill rows from the left. Optional `on_press` |
@@ -442,8 +457,9 @@ role to the icon. Supply the actual name and value so wrapping and copying can
 use the same text. With `columns = 2`, sections form pairs when the reader has
 at least 96 cells. On smaller screens they stack in the original reading order.
 
-Use `ui.select_hint` in the footer and `ui.reader_shortcuts{ title = "…" }` for
-the shared selection, scroll and close bindings. Set the app's `selection_value`
+Use `ui.reader_shortcuts{ title = "…" }` to put selection and scrolling in
+Actions. A standard reader needs no explicit footer hints. It shows **⌃P Actions**
+and **Esc Close**, plus **⌃R Refresh** when it has an `on_refresh` callback. Set the app's `selection_value`
 to the useful default for that entity, such as a job URL or commit SHA.
 
 ### Segmented status lines
@@ -470,9 +486,9 @@ In `ui.rich_text`, the arrows move the cursor, **Shift+arrows** extend the selec
 
 Both `ui.field` and `ui.editor` use the same selection and undo logic. Hold **Shift** with arrows, Home, End or Page Up/Down to select. **Alt+Shift+←/→** selects by word and **Ctrl+A** selects all. **Ctrl+C** copies, **Ctrl+X** cuts, and **Backspace** or **Delete** removes the selection. Typing or pasting replaces it. **Ctrl+Z** restores both the text and the selection. With no selection, the app keeps its own copy and cut bindings. Command-key equivalents work when the client forwards them.
 
-Set `selection_value = function(app) ... end` on a viewer to enable **Ctrl+C** and **Ctrl+V**. Return the selected item's plain-text value, or nil and an optional empty-state message. Highlighted text in a field takes precedence. The footer shows **⌃C Copy** and **⌃V Send** when the view has a value to copy. The same callback supplies the value during rendering and on keypress, so it should only read the current selection. **Ctrl+V** copies and sends a Rex paste event to the work pane in the same tab. The sidebar launcher records the opening block in `work_block`, and `ui.relaunch` passes it to child viewers. If it is unavailable, the viewer prefers a sole agent, then a sole shell, and offers a chooser when several destinations fit. The chooser filters by pane label, program name or block ID.
+Set `selection_value = function(app) ... end` on a viewer to enable **Ctrl+C** and **Ctrl+V**. Return the selected item's plain-text value, or nil and an optional empty-state message. Highlighted text in a field takes precedence. The **Ctrl+P** palette lists **Copy** and names the destination for **Send** when it can choose one. The callback runs when opening the palette or using the shortcut, so it should only read the current selection. **Ctrl+V** copies and sends a Rex paste event to the work pane in the same tab. The sidebar launcher records the opening block in `work_block`, and `ui.relaunch` passes it to child viewers. If it is unavailable, the viewer prefers a sole agent, then a sole shell, and offers a chooser when several destinations fit. The chooser filters by pane label, program name or block ID. Cancelling after a successful copy leaves the clipboard intact and reports **Copied, nothing sent**.
 
-Use `bracketed_paste = true` on the app to paste as one undoable edit. Fields turn pasted line breaks and tabs into spaces. The optional `accept(widget, proposed_value)` callback validates the entire result before changing the value. Pass `shortcuts = ui.edit_shortcuts{ ... }` to include the shared F1 section.
+Use `bracketed_paste = true` on the app to paste as one undoable edit. Fields turn pasted line breaks and tabs into spaces. The optional `accept(widget, proposed_value)` callback validates the entire result before changing the value. Pass `shortcuts = ui.edit_shortcuts{ ... }` to include the shared editing shortcuts in Actions.
 
 `:selected_text()` returns the highlighted string or nil. `:selection()` returns the start and end byte offsets, with the end excluded. The `text_selection` theme role controls highlighting. To override the clipboard helper, supply `on_copy(widget, text)` returning true on success or false and an error message. A failed copy leaves cut text intact.
 
@@ -527,6 +543,9 @@ Put important columns first. Narrow panes drop trailing columns. Use `value(item
 Set `fit = 24` to size a column to its heading and formatted values on the
 filtered page, up to 24 cells. The table reserves each visible column’s minimum
 width first. Flexible columns share the space left after fitted and fixed columns.
+Give a fitted column an explicit `weight` to let it share that space too.
+For example, `fit = 24, weight = 1` measures up to 24 cells and then grows
+alongside other flexible columns.
 
 Call `grid:edit_cell(column_index, field)` with a `ui.field` to edit the selected row in place. The table handles caret placement, mouse selection and keyboard editing. The app keeps an existing filter visible while the cell owns input. Keep the rows stable during the edit, handle Enter and Esc in the controller, then call `grid:edit_cell()` to finish. The controller decides when to commit the value. See [Ports](../../plugins/activity/ports.lua).
 
@@ -554,9 +573,9 @@ local tabs = ui.tabs{
 }
 ```
 
-Header buttons can specify a fixed cell `width`. The bottom bar sorts F keys numerically and balances actions across up to three aligned rows. Crowded bars put function keys and checkboxes first. When a movement or typing shortcut is already in F1, mark its hint `reminder = true` to omit it from a crowded bar. Use `short` for a shorter caption there.
+Header buttons can specify a fixed cell `width`. The bottom bar sorts F keys numerically and balances actions across up to three aligned rows. A toggle uses **●** for on and **○** for off. When a movement or typing shortcut is already in Actions, mark its hint `reminder = true` to omit it from a crowded bar. Use `short` for a shorter caption there.
 
-Click the key, checkbox or caption, or press the shortcut. For a toggle owned directly by a view, add `checked` and `action` to its footer hint, for example `{ "F7", "&Legend", "accent", checked = show_legend, action = "toggle_legend" }`.
+Click the key, icon or caption, or press the shortcut. For a toggle owned directly by a view, add `checked` and `action` to its footer hint, for example `{ "F7", "Legend", "accent", checked = show_legend, action = "toggle_legend" }`.
 Bind the shortcut to the control’s `action` in the app and pass `option_strip = tabs`. This keeps checkbox shortcuts active throughout the view and shows their state in the footer, including while searching.
 
 `ui.records` uses the list API. Return an array of rows from `render`, each an array of spans. The widget draws the selection marker and measures the viewport in rows. Use `whole_records = true` to leave a partial record off the bottom. Keep the rendered height within the viewport height passed to `render`. A click anywhere on a record selects it. Double-click or press Enter to open it.
@@ -589,7 +608,9 @@ local files = assert(ui.file_view{
 
 The default provider uses Rex's terminal `list_dir` method. Pass `path` for a different root and `icons = false` for plain chevrons. A custom `list_dir(path, block_id)` returns `{status="ok", path="/root", entries={{name="src"}, {name="main.lua", file=true}}}` or `nil, reason`. Return fresh entries since the view adds paths, labels and sorts them. Optional fields include `home`, `truncated` and `entry.symlink`.
 
-Set `search = files` on the app to fuzzy-match entries in loaded, expanded folders. **←/→** collapse or expand, **Enter** previews through your callback, **Backspace** goes up or deletes a query character, **Ctrl+U** clears, **F3** refreshes. Call `:directory()`, `:current()`, `:load(path)`, `:refresh()`, `:counter()` or `:query()`. Surface `view.message` through the app footer. The [Files plugin](../../plugins/files/browser.lua) maps edit and source actions and supplies its own Leaf and editor callbacks.
+Use `ui.file_size(bytes)` for the same binary units and precision in listings, previews and detail panes.
+
+Set `search = files` on the app to fuzzy-match entries in loaded, expanded folders. **←/→** collapse or expand, **Enter** previews through your callback, **Backspace** goes up or deletes a query character, **Ctrl+U** clears, **Ctrl+R** refreshes. Call `:directory()`, `:current()`, `:load(path)`, `:refresh()`, `:counter()` or `:query()`. Surface `view.message` through the app footer. The [Files plugin](../../plugins/files/browser.lua) maps edit and source actions and supplies its own Leaf and editor callbacks.
 
 ## Color and custom drawing
 
@@ -606,9 +627,9 @@ Use shared roles for plugin UI. Rex resolves their ANSI colors against the activ
 
 The selected row is an accent tint (`selection`, about 15% cyan over a dark background on 256-colour and truecolor terminals, grey on 16). A view without focus draws its selected row in the dimmer `selection_inactive`, so the focused view reads at a glance. Muted and faint text on either band is promoted to `selected_muted`. On a light terminal theme, override both roles with `ui.set_theme`.
 
-Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Footer and help keys all use `key`. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
+Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Footer and shortcut keys all use `key`. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
 
-Section headings share one style: `ui.section`, `ui.grouped_list` group titles, `ui.detail_document` section titles and Help all draw a bold title with a rule to the right edge. Call `ui.section_line(width, title, {inset=, icon=, detail=})` to draw one in a custom widget. Keep Powerline segments for location breadcrumbs.
+Section headings share one style: `ui.section`, `ui.grouped_list` group titles, `ui.detail_document` section titles and Actions all draw a bold title with a rule to the right edge. Call `ui.section_line(width, title, {inset=, icon=, detail=})` to draw one in a custom widget. Keep Powerline segments for location breadcrumbs.
 
 Roles can name a richer variant per colour tier: `{ fg = "black", fg256 = 236, fg24 = "#303030" }`, and the same with `bg256` and `bg24`. `ui.color_depth()` returns 16, 256 or 24 from `REX_COLOR_DEPTH`, `COLORTERM` and `TERM`. Panes on 16-colour terminals keep the plain `fg` and `bg`, so `raised` has no fill there and should sit inside a `border`. `ui.set_color_depth(n)` forces a tier and rebuilds the theme; pass nil to detect it again. The gallery's Colors tab cycles the tiers.
 
@@ -650,7 +671,7 @@ luajit .config/rex/tests/ui.lua
 
 Check a reader at several pane sizes with the [screenshot tool](../../tests/screens.py). It opens the plugin through its Rex action in a throwaway session, resizes the pane to each size and saves a PNG and the plain text beside it. `--keys` presses keys first, and `--frames` records an animated GIF. Rendering needs Chromium and a Nerd Font symbols font.
 
-To see motion, use `--burst N --burst-key KEY` (for example `screens.py files --burst 30 --burst-key f3 --sizes 90x28`). It captures inside Rex every few milliseconds, types the key after the first capture and keeps up to N distinct screens. It writes a PNG for each, a GIF with the measured delays and `<name>-<size>-timeline.txt` with each frame's offset and changed rows. A colour-only change, such as a change glow, still counts as a frame.
+To see motion, use `--burst N --burst-key KEY` (for example `screens.py files --burst 30 --burst-key ctrl+r --sizes 90x28`). It captures inside Rex every few milliseconds, types the key after the first capture and keeps up to N distinct screens. It writes a PNG for each, a GIF with the measured delays and `<name>-<size>-timeline.txt` with each frame's offset and changed rows. A colour-only change, such as a change glow, still counts as a frame.
 
 `rex do "$PWD/.config/rex/tests/ui_bench.lua"` times full frames, selection moves and the animated overlay path for a 500-row table, a tree, records and a long text view at 46x40, 90x28 and 180x48, and checks that an idle app draws nothing for two seconds. It fails when a median exceeds its budget: 25 ms per frame or move, 2 ms per overlay pass.
 

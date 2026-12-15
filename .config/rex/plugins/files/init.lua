@@ -33,10 +33,10 @@ function M.setup(opts)
     -- When invoked from a Files pane, its browsed location may be on SSH and
     -- differ from the viewer process's cwd. Resolve it on the viewer host.
     if target and target.loc then
-      args.path, args.select = target.loc.path, target.select
+      args.path, args.select, args.work_block = target.loc.path, target.select, nil
       if target.loc.host then args.ssh_host, args.ssh_options = target.loc.host, target.ssh_options end
     elseif sidebar.has_status(source.block_id, { id = "files-directory", app = "rex-files" }) then
-      args.start_from = source.block_id
+      args.start_from, args.work_block = source.block_id, nil
     elseif opts.ui.host then
       -- A pane running plain ssh still lists the local shell's directory.
       -- Open the remote machine at the remote shell's directory instead.

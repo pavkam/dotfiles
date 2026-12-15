@@ -117,7 +117,7 @@ a page, use `op=ack cursor=<last-processed-event-id>`. Use the event's
 
 For a timed handoff, use `op=remind project=<id> delay=1800 description="Post the delivery update"`
 or set `due` to a timestamp with timezone. The authority delivers once to each contributing
-block’s Notifications tab (API `inbox`) and attempts to queue the message for registered Codex workers.
+block’s API inbox (`op=inbox`) and attempts to queue the message for registered Codex workers.
 Use `op=reminders project=<id>` to inspect delivery or `op=cancel_reminder id=<reminder-id>`
 to withdraw a pending reminder.
 

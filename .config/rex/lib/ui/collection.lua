@@ -24,6 +24,10 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks, guid
     else parts[#parts + 1] = { marked and "[✓] " or "[ ] ", marked and "success" or "muted" } end
   end
   if guide then parts[#parts + 1] = { guide, "muted" } end
+  if meta.badge and columns >= 14 then
+    parts[#parts + 1] = meta.badge
+    parts[#parts + 1] = " "
+  end
   if meta.icon then parts[#parts + 1] = { meta.icon .. " ", meta.icon_style or "accent" } end
   parts[#parts + 1] = { label, compact_marks and marked and "warning" or meta.style or (selected and "selected" or "text") }
   local right = meta.detail and ui.text(meta.detail) or ""
@@ -49,6 +53,11 @@ local function cell(col, item)
   return item[col.key]
 end
 
+local function column_weight(col)
+  if col.width then return 0 end
+  return col.weight or (col.fit and 0 or 1)
+end
+
 -- Reserve the visible columns' minima, fit compact columns to their contents,
 -- then distribute the remaining cells among the flexible columns.
 local function measure_columns(view, width)
@@ -60,7 +69,7 @@ local function measure_columns(view, width)
     if i > 1 and (remaining < n + gap or width + 2 < (col.min_columns or 0)) then break end
     widths[i] = math.min(n, remaining)
     remaining = remaining - widths[i] - gap
-    if not col.width and not col.fit then weight = weight + (col.weight or 1) end
+    weight = weight + column_weight(col)
   end
   for i, n in ipairs(widths) do
     local col = columns[i]
@@ -78,9 +87,8 @@ local function measure_columns(view, width)
     end
   end
   for i, n in ipairs(widths) do
-    local col = columns[i]
-    if not col.width and not col.fit and weight > 0 then
-      local share = col.weight or 1
+    local share = column_weight(columns[i])
+    if share > 0 and weight > 0 then
       local extra = math.floor(remaining * share / weight)
       widths[i], weight, remaining = n + extra, weight - share, remaining - extra
     end
@@ -493,7 +501,7 @@ end
 function ui.empty_actions(actions, w)
   local spans, used = {}, 0
   for _, action in ipairs(actions) do
-    local key, label = action[1], action[2]
+    local key, label = action[1] and ui.key_label(action[1]), action[2]
     local size = (key and ui.width(key) + 1 or 0) + ui.width(label) + (used > 0 and 3 or 0)
     if used + size > w then break end
     if used > 0 then spans[#spans + 1] = { " · ", "muted" } end

@@ -15,11 +15,14 @@ local function has(screen, text) check(screen:find(text, 1, true), "Missing " ..
 
 local function launch(name, host, filesystem, args)
   local path = root .. "/plugins/" .. name .. (name == "files" and "/browser.lua" or "/viewer.lua")
+  if name == "ui" then path = root .. "/lib/ui/demo.lua" end
   local file = assert(io.open(path))
   local source = file:read("*a")
   file:close()
   local app, current
   local facade = setmetatable({}, { __index = ui })
+  -- Keep real user preferences out of both fake plugin reads and writes.
+  function facade.preferences(plugin) return host.preferences or ui.preferences(plugin, false) end
   function facade.relaunch(options) return { "rex", "do", name, options } end
   function facade.file_view(opts)
     opts.list_dir = function(path, block)
@@ -113,17 +116,17 @@ local function searchable(app)
   check(view.value == "aé")
   key(app, "refresh")
   check(app:search_box().value == "aé")
-  key(app, "help")
-  has(key(app, "text", "filter"), "Clear the filter")
-  has(app:frame(80, 18)[1], "filter")
+  key(app, "palette")
+  has(key(app, "text", "clear the filter"), "Clear filter")
   key(app, "quit")
-  check(app.help_top and app:search_box().value == "")
-  has(key(app, "help"), "  aé")
+  check(#app.pages == 1 and app.pages[1]:search_box().value == "")
+  has(key(app, "quit"), "  aé")
   key(app, "quit")
   check(app:search_box().value == "" and not app.closed)
   key(app, "first")
 end
-local function common(app)
+local function common(app, details)
+  check(app:binding("\16") == "palette" and app:binding("[112;5u") == "palette")
   check(app:binding("\3") == "copy" and app:binding("[99;5u") == "copy")
   check(app:binding("\22") == "paste_work" and app:binding("[118;5u") == "paste_work")
   for _, width in ipairs({ 1, 7, 18, 25, 33, 55, 80, 120 }) do
@@ -131,21 +134,29 @@ local function common(app)
     screen(app, width, 8)
     screen(app, width, 18)
   end
-  has(key(app, "help"), "Keyboard shortcuts")
-  for _, width in ipairs({ 1, 8, 18, 23, 33, 50, 96, 120 }) do
-    screen(app, width, 8)
+  for _, raw in ipairs({ "F1", "OP", "[11~", "[57364u" }) do
+    check(app:binding(raw) == (details and "toggle_details" or nil), "Unexpected binding for " .. raw)
+  end
+  has(key(app, "palette"), "Actions")
+  for _, width in ipairs({ 1, 8, 18, 23, 33, 50, 96, 120 }) do screen(app, width, 8) end
+  local list = app.pages[1].focus
+  for _, entry in ipairs(list.items) do
+    if entry.item.reference then
+      check(ui.width(entry.label) <= 22, "Long shortcut label: " .. entry.label)
+    end
   end
   app:handle("tab")
-  check(app.help_top > 1)
+  check(list.index > 1)
   app:handle("backtab")
-  check(app.help_top == 1)
-  has(key(app, "text", "pane"), "Pane")
-  has(key(app, "text", "xxxx"), "No matching shortcuts")
-  has(key(app, "clear"), app.shortcuts[1].section)
+  check(list.index == 1)
+  key(app, "text", "pane")
+  check(#list.rows > 0)
+  has(key(app, "text", "xxxx"), "No matches")
+  key(app, "clear")
   screen(app, 23, 6)
   key(app, "page_down")
-  key(app, "help")
-  check(not app.help_top and not app.closed)
+  key(app, "quit")
+  check(#app.pages == 0 and not app.closed)
 end
 
 local files = launch("files", {
@@ -156,7 +167,7 @@ local files = launch("files", {
     end,
   },
 })
-common(files)
+common(files, true)
 searchable(files)
 has(key(files, "text", "ml"), "main.lua")
 check(files:selection_value() == "/src/main.lua")
@@ -167,7 +178,7 @@ do
   local shown = key(files, "copy")
   check(copied == "/src/main.lua", "Ctrl+C with no text selection copies the row's path")
   has(shown, "✓ Copied /src/main.lua")
-  has(shown, "⌃U Clear")
+  has(shown, "Esc Clear filter")
   -- Without a desktop clipboard tool the terminal's OSC 52 clipboard takes over.
   files.host.exec = function() return { ok = false, code = 127 } end
   local write, sent = io.write, ""
@@ -178,11 +189,11 @@ do
   check(sent:find("\27]52;c;" .. ui.base64("/src/main.lua"), 1, true), "OSC 52 clipboard fallback")
   files.host.exec = nil
 end
-has(key(files, "help"), "Navigation")
+has(key(files, "palette"), "Actions")
 has(key(files, "text", "edit"), "F4")
-has(key(files, "quit"), "Keyboard shortcuts")
+has(key(files, "quit"), "Actions")
 has(key(files, "quit"), "main.lua")
-check(files.body:query() == "ml")
+check(files.focus:query() == "ml")
 has(key(files, "clear"), "2/2")
 do
   local hidden_files = launch("files", { block = { call = function(_, _, args)
@@ -192,14 +203,14 @@ do
     return { status = "ok", path = "/src", entries = {
       { name = ".private" }, { name = ".env", file = true }, { name = "visible.txt", file = true } } }
   end } })
-  has(footer(hidden_files, 35, 14), "F7 [✓] Hidden")
+  has(footer(hidden_files, 35, 14), "⌃H ● Hidden")
   has(key(hidden_files, "right"), "nested.txt")
-  key(hidden_files, hidden_files:binding("[18~"))
-  has(footer(hidden_files, 35, 14), "F7 [ ] Hidden")
+  key(hidden_files, hidden_files:binding("\8"))
+  has(footer(hidden_files, 35, 14), "⌃H ○ Hidden")
   check(hidden_files:selection_value() == "/src/visible.txt" and hidden_files.focus:counter() == "1/1")
   key(hidden_files, "text", ".env")
-  has(footer(hidden_files, 35, 14), "F7 [ ] Hidden")
-  key(hidden_files, hidden_files:binding("[57370u"))
+  has(footer(hidden_files, 35, 14), "⌃H ○ Hidden")
+  key(hidden_files, hidden_files:binding("[104;5u"))
   check(hidden_files:selection_value() == "/src/.env")
 end
 
@@ -235,6 +246,9 @@ do
       scoped = log_ref == "refs/heads/feature/ui"
       stdout = fields("*   ", "abc12345", "def1 def2", "abc1234", "Ada", "today", "HEAD -> main", "Merge UI")
         .. "\n|\\  \n" .. fields("| * ", "def1", "", "def1", "Bea", "yesterday", "", "Add tabs") .. "\n"
+      if table.concat(argv, " "):find("--no-merges", 1, true) then
+        stdout = fields("* ", "def1", "", "def1", "Bea", "yesterday", "", "Add tabs") .. "\n"
+      end
       if long then
         local commits = {}
         for i = 1, 110 do
@@ -261,6 +275,8 @@ do
         "worktree /old", "HEAD fed5", "branch refs/heads/feature/old", "prunable folder removed", "",
         "worktree /new", "HEAD " .. string.rep("0", 40), "branch refs/heads/new", "",
         "worktree /mirror", "HEAD abc12345", "detached", "", "")
+    elseif cmd == "for-each-ref" and argv[13] == "--merged=HEAD" then
+      stdout = "refs/heads/main\nrefs/heads/feature/ui\nrefs/heads/feature/old\n"
     elseif cmd == "for-each-ref" then
       stdout = fields("refs/heads/feature/ui", "def1", " ", "", "", "Add tabs", "") .. "\n"
         .. fields("refs/heads/main", "abc1234", "*", "origin/main", "ahead 1", "Merge UI", "") .. "\n"
@@ -288,12 +304,65 @@ do
     local child = launch("files", { session = host.session, block = host.block, exec = host.exec }, terminal_io, args)
     return child, args
   end
+  local function git_bar(page, verb, merges)
+    local bar = footer(page, 120, 28)
+    local at = 1
+    for _, hint in ipairs({ "⌃P Actions", "Esc Close", "/ Search", "⌃C Copy", "⌃V Send to work pane",
+        "⌃R Refresh", "↵ " .. (verb or "Open"), "F7 ● " .. (merges or "Show merged") }) do
+      at = assert(bar:find(hint, at, true), "Missing or misplaced " .. hint .. "\n" .. bar)
+    end
+    check(not bar:find("⌃L", 1, true) and not bar:find("⌃O", 1, true))
+  end
+  local function check_modes(page, active, secondary, detail)
+    local selection = page:selection_value()
+    has(footer(page, 140, 28), "F1 ○ Details")
+    local split = page.body[#page.body]
+    check(split.mode == "hidden", active .. " starts without preview")
+    click_footer(page, "F1", 140, 28)
+    has(footer(page, 140, 28), "F1 ● Details")
+    local function draw(width)
+      local frame = screen(page, width, 28)
+      local strip = frame:match("^[^\n]+")
+      has(strip, active)
+      check(page.size.name == (width <= 50 and "xs" or width < 120 and "m" or "l"), active .. " at " .. width)
+      local legend = footer(page, width, 28)
+      for _, hint in ipairs({ "Tab ", "↑↓ Move", "Space Mark", "←→ Tree" }) do
+        check(not legend:find(hint, 1, true), active .. " legend at " .. width .. ": " .. legend)
+      end
+      local split = page.body[#page.body]
+      check(split.mode == (width >= 120 and "side" or "hidden"), active .. " detail at " .. width)
+      check(page:selection_value() == selection, "Resizing keeps the selected " .. active .. " entry")
+      return frame, strip
+    end
+    local mobile, labels = draw(50)
+    local normal, names = draw(51)
+    local inactive = active == "Files" and "Git Log" or "Files"
+    check(not labels:find(inactive, 1, true) and names:find(inactive, 1, true), active .. " mobile tab labels")
+    if secondary then
+      check(not mobile:find(secondary, 1, true), active .. " mobile row")
+      has(normal, secondary)
+    end
+    draw(119)
+    local wide = draw(120)
+    if detail then has(wide, detail) end
+    draw(50)
+    screen(page)
+  end
+  check_modes(browser, "Files", "main ", "Path")
   has(screen(browser), "Git Log")
-  has(browser:frame(80, 18)[1], ui.paint(ui.theme.accelerator, "F"))
+  local tab_mark = "1;4;" .. ui.theme.tab_text .. ";" .. ui.theme.tab_background
+  has(browser:frame(80, 18)[1], ui.paint(tab_mark, "F"))
   has(browser:frame(80, 18)[2], string.rep("─", 80))
-  has(screen(browser), " M ")
+  check(screen(browser):match(" M [^\n]*main%.lua"), "Git status precedes the filename")
   check(#commands == 3, "Git pages should load on demand")
   has(key(browser, "accelerator", "l"), "HEAD → main")
+  check_modes(browser, "Git Log", "Ada", "Changed files")
+  git_bar(browser, "Open", "Merge commits")
+  has(click_footer(browser, "Merge commits"), "F7 ○ Merge commits")
+  check(browser:selection_value() == "def1")
+  check(not key(browser, "refresh"):find("Merge UI", 1, true))
+  has(key(browser, browser:binding("F7")), "Merge UI")
+  key(browser, "first")
   searchable(browser)
   has(screen(browser), "│╲")
   local detail, commit_args = open_child(browser)
@@ -342,10 +411,33 @@ do
   key(detail, detail:binding("\127"))
   check(not detail.closed and detail.focus:selected_text() == "Merge")
   for _, w in ipairs({ 1, 12, 32 }) do screen(detail, w, 12) end
-  screen(detail, 90, 24)
   local pane_count = #splits
   local tab_bar = detail.body[1]
-  local patch = key(detail, "click", 1, tab_bar.hits[2][1])
+  -- Even when both labels fit, the mobile strip names only the active
+  -- tab. The other icon remains clickable after crossing the cutoff.
+  local function check_commit_tabs(active, other)
+    local normal = screen(detail, 51, 24):match("^[^\n]+")
+    has(normal, active)
+    has(normal, other)
+    local legend = footer(detail, 120, 24)
+    has(legend, "⌃R Refresh")
+    check(not legend:find("⇧←→ Select", 1, true))
+    check(not legend:find("Tab ", 1, true))
+    local mobile = screen(detail, 50, 24):match("^[^\n]+")
+    has(mobile, active)
+    check(not mobile:find(other, 1, true) and tab_bar.hits[1] and tab_bar.hits[2])
+  end
+  check_commit_tabs("Overview", "Diff")
+  key(detail, "palette")
+  has(key(detail, "text", "Alt+D"), "Diff")
+  check(detail.pages[1].focus:current().item.key == "Alt+D")
+  key(detail, "quit")
+  key(detail, "quit")
+  screen(detail, 50, 24)
+  detail:handle("click", 1, tab_bar.hits[2][1])
+  check_commit_tabs("Diff", "Overview")
+  has(detail:frame(50, 24)[1], ui.paint(tab_mark, "D"))
+  local patch = screen(detail, 90, 24)
   has(patch, "diff --git a/main.lua b/main.lua")
   has(patch, "+new line")
   check(not patch:find("Keep the views together.", 1, true) and not patch:find("Changed files", 1, true))
@@ -379,10 +471,26 @@ do
   has(key(browser, "text", "Bea"), "Add tabs")
   check(not screen(browser):find("Merge UI", 1, true))
   local worktrees = key(browser, "tab")
+  check_modes(browser, "Worktrees", "Locked · review", "Current worktree")
   has(worktrees:match("^[^\n]*\n[^\n]*\n([^\n]*)"), " repo  /   main   HEAD ✓")
   has(worktrees, " mirror  /   Detached   HEAD")
   has(worktrees, " linked tree  /   Detached   def1def1")
-  has(worktrees, "⌃L Git Log")
+  git_bar(browser, "Open files")
+  local filtered = click_footer(browser, "Show merged")
+  check(not filtered:find("feature/old", 1, true))
+  has(filtered, "repo  /")
+  has(filtered, "Detached")
+  local worktree_search = source_results(browser, "feature/old")
+  check(not worktree_search:current())
+  click_footer(browser, "F7")
+  browser:poll_source(assert(worktree_search.due))
+  check(worktree_search:current().path == "/old")
+  has(key(browser, "quit"), "feature/old")
+  local log_action
+  for _, entry in ipairs(ui.palette_items(browser)) do
+    if entry.action == "more" then log_action = entry.label end
+  end
+  check(log_action == "View HEAD log", "The worktree log stays in Actions")
   has(worktrees, "Locked · review")
   has(worktrees, "Prunable · folder removed")
   local narrow = screen(browser, 22, 18)
@@ -398,6 +506,7 @@ do
   check(child_args.path == "/repo" and child_args.log_ref == linked_sha and child_args.log_label == "def1def1")
   check(log_ref == linked_sha and log.status.id == "git-log-view")
   check(browser:selection_value() == "/linked tree" and log:selection_value() == "abc12345")
+  git_bar(log, "Open", "Merge commits")
   has(screen(log), "Merge UI")
   local nested_detail = open_child(log)
   has(screen(nested_detail), "2 files changed")
@@ -418,7 +527,11 @@ do
   local _, head_args = open_child(browser, ctrl_l)
   check(head_args.log_ref == "abc12345" and head_args.log_label == "HEAD")
   has(key(browser, "tab"), "ahead 1")
-  has(screen(browser), "3 branches")
+  check_modes(browser, "Branches", "origin/main", "Add tabs")
+  git_bar(browser, "View log")
+  has(click_footer(browser, "Show merged"), "2 branches")
+  has(screen(browser), "ahead 1")
+  has(key(browser, "toggle_merged"), "3 branches")
   has(screen(browser), "Remotes")
   check(not screen(browser):find("HEAD", 1, true))
   has(key(browser, "text", "feature"), "feature/ui")
@@ -438,10 +551,15 @@ do
   has(key(browser, "backtab"), " HEAD ✓")
   key(browser, "down")
   local child_files, files_args = open_child(browser)
-  check(files_args.path == "/linked tree" and child_files.status.id == "worktree-files-view")
+  check(files_args.worktree and files_args.path == "/linked tree" and child_files.status.id == "worktree-files-view")
   has(terminal_output[#terminal_output], "\27]7;file:///linked%20tree\27\\")
   local child_screen = screen(child_files)
   has(child_screen, "/linked tree")
+  has(footer(child_files, 120, 28), "⌃C Copy path")
+  check(child_files:binding("\7") == "info")
+  click_footer(child_files, "Properties", 120, 28)
+  local info = splits[#splits].layout.block.options.command[4]
+  check(info.file_detail == "info" and info.location.path == "/linked tree/main.lua")
   check(not child_screen:find("Worktrees", 1, true))
   has(key(child_files, "tab"), "All refs")
   has(key(child_files, "tab"), "3 branches")
@@ -483,7 +601,11 @@ do
   local function count(name) reads[name] = (reads[name] or 0) + 1 end
   local project = { provider = "GitHub", host = "github.com", path = "org/repo", remote = "origin" }
   local activities = { reviews = { items = {} }, issues = { items = {} }, runs = { items = {} } }
+  local jobs_pane
+  activities.runs.items[1] = { kind = "run", id = "run:8", number = 8, sequence = 8, title = "Build",
+    workflow = "Build", state = "success", sha = string.rep("a", 40), branch = "main" }
   local hosted_host = {
+    session = { new_split = function(spec) jobs_pane = spec return "child" end },
     json = { encode = function() return "{}" end, decode = function(v) return v end },
     block = { call = function(...)
       count("list_dir")
@@ -510,10 +632,11 @@ do
       return host.exec(argv)
     end }),
   }
+  hosted_host.preferences = ui.preferences("files", false)
   local hosted = launch("files", hosted_host, nil, { source_block = "fixture", ui_path = root .. "/lib/ui.lua" })
   local function refresh_reads(expected)
     reads = {}
-    key(hosted, hosted:binding("OR"))
+    key(hosted, hosted:binding("\18"))
     for name, n in pairs(expected) do check(reads[name] == n, "Expected active read: " .. name) end
     for name in pairs(reads) do check(expected[name], "Refreshed an inactive source: " .. name) end
   end
@@ -529,21 +652,47 @@ do
   jobs[#jobs].done = true
   hosted:on_tick(os.time())
   local tree = hosted.focus
+  local count_jobs = #jobs
+  check_modes(hosted, "GitHub", nil, "https://github.com/org/repo/pulls")
+  check(#jobs == count_jobs, "Hosted previews use loaded activity")
   local strip = screen(hosted):match("^[^\n]+")
   has(strip, "GitHub")
   check(not strip:find("Merged", 1, true) and not strip:find("Closed", 1, true))
-  check(hosted.body[3] == tree, "The tree should sit directly below the repository header")
-  has(key(hosted, hosted:binding("[18~")), "F7 [ ] Merged")
-  has(click_footer(hosted, "[✓] Closed"), "F8 [ ] Closed")
+  check(hosted.body[3].master == tree, "The activity tree owns the list below the repository header")
+  git_bar(hosted, "Collapse")
+  tree:select_id("runs")
+  key(hosted, "right")
+  tree:select_id("run:8")
+  has(footer(hosted, 150, 24), "Open run")
+  key(hosted, "open")
+  check(jobs_pane and jobs_pane.focus and jobs_pane.direction == "vertical")
+  check(jobs_pane.layout.block.options.command[4].hosted_item.id == "run:8")
+  check(tree:current().id == "run:8" and not tree:current().children and #jobs == count_jobs)
+  tree:select_id("runs")
+  key(hosted, "left")
+  tree:select_id("reviews")
+  has(key(hosted, hosted:binding("[18~")), "F7 ○ Show merged")
+  has(click_footer(hosted, "● Show closed"), "F8 ○ Show closed")
+  check(not hosted_host.preferences:get("hosted_merged", true) and not hosted_host.preferences:get("hosted_closed", true))
+  check(hosted_host.preferences:get("hosted_details"))
   for _, w in ipairs({ 20, 32, 100 }) do
     local bar = footer(hosted, w, 16)
-    has(bar, "F7 [ ] Merged")
-    has(bar, "F8 [ ] Closed")
+    for _, hint in ipairs({ "⌃P Actions", "Esc Close", "⌃R Refresh" }) do has(bar, hint) end
+    for _, toggle in ipairs({ "Merged", "Closed" }) do
+      if w == 20 then
+        key(hosted, "palette")
+        has(key(hosted, "text", toggle), "○ Show " .. toggle:lower())
+        key(hosted, "quit")
+        key(hosted, "quit")
+      else
+        has(bar, (toggle == "Merged" and "F7" or "F8") .. " ○ " .. (w == 32 and toggle or "Show " .. toggle:lower()))
+      end
+    end
   end
   check(hosted.focus == tree)
   has(key(hosted, "text", "filter"):match("^[^\n]+"), "filter")
-  click_footer(hosted, "Closed")
-  has(screen(hosted), "[✓] Closed")
+  click_footer(hosted, "Show closed")
+  has(screen(hosted), "● Show closed")
   check(tree.query == "filter" and hosted.focus == tree)
   key(hosted, "text", "/")
   local search = assert(hosted.source)
@@ -551,7 +700,7 @@ do
   local revision = search.revision
   click_footer(hosted, "F8")
   check(hosted.source == search and search.revision > revision and search.field.value == "filter")
-  has(footer(hosted, 40, 16), "F8 [ ] Closed")
+  has(footer(hosted, 40, 16), "F8 ○ Closed")
   check(hosted.focus == tree and #hosted.pages == 0)
   key(hosted, "quit")
   key(hosted, "clear")
@@ -570,9 +719,9 @@ do
   refresh_reads({ ["for-each-ref"] = 1 })
   key(hosted, "tab")
   check(hosted.focus == tree)
-  has(screen(hosted), "F8 [ ] Closed")
-  has(key(hosted, hosted:binding("[57371u")), "F8 [✓] Closed")
-  has(key(hosted, hosted:binding("[57370u")), "F7 [✓] Merged")
+  has(screen(hosted), "F8 ○ Show closed")
+  has(key(hosted, hosted:binding("[57371u")), "F8 ● Show closed")
+  has(key(hosted, hosted:binding("[57370u")), "F7 ● Show merged")
   key(hosted, "tab")
   key(hosted, "tab")
   check(hosted.focus == log_view)
@@ -594,6 +743,53 @@ do
   check(commit:on_tick(os.time()))
   has(reader.value, "Related change")
   check(reads.show == 1 and reads.commit == 1, "Completing a hosted read should reuse local commit details")
+  activities.issues.items, activities.runs.items = {}, {}
+  key(commit, "refresh")
+  jobs[#jobs].done = true
+  commit:on_tick(os.time())
+  has(screen(commit, 120, 32), "No related activity")
+  key(commit, "web")
+  local args = jobs_pane.layout.block.options.command[4]
+  check(args.hosted_item.section == "related" and #args.hosted_item.items == 0)
+  local related = launch("files", hosted_host, nil, args)
+  has(screen(related), "No loaded matches")
+  has(screen(related), "Search provider")
+  key(related, "refresh")
+  check(related:busy())
+  jobs[#jobs].done = true
+  related:on_tick(os.time())
+  has(screen(related), "No loaded matches")
+  for _, item in ipairs(ui.palette_items(related)) do
+    check(item.action ~= "web", "Empty Related has no external URL")
+  end
+end
+
+-- Run the actual component gallery without a native pane or real preferences.
+do
+  local gallery = launch("ui", { block = { call = function() return { path = "/", entries = {} } end } })
+  has(screen(gallery, 120, 30), "Compile")
+  local tabs, controls = gallery.body[2], gallery.body[3]
+  local reset = controls[#controls][1]
+  reset:on_press()
+  has(screen(gallery), "Reset the job view?")
+  key(gallery, "open")
+  check(#gallery.pages == 0, "Cancel starts focused")
+  reset:on_press()
+  screen(gallery)
+  key(gallery, "accelerator", "r")
+  check(#gallery.pages == 0, "Reset confirms just once")
+  gallery.focus = tabs
+  for _ = 1, 4 do key(gallery, "right") end
+  has(screen(gallery, 120, 30), "F1 ○ Details")
+  key(gallery, "toggle_details")
+  has(screen(gallery, 120, 30), "F1 ● Details")
+  screen(gallery, 50, 8)
+  local needs_space = false
+  for _, item in ipairs(ui.palette_items(gallery)) do
+    if item.action == "toggle_details" then needs_space = item.label:find("Needs more space", 1, true) end
+  end
+  check(needs_space, "Compact gallery preserves the preview choice")
+  has(screen(gallery, 120, 30), "F1 ● Details")
 end
 
 -- The browser picker keeps its query and editing focus while reloading history.
@@ -621,6 +817,8 @@ do
   has(screen(picker), "example.org/1")
   has(screen(picker, 90, 18), "Local")
   key(picker, "accelerator", "p")
+  check(not pinned_url)
+  key(picker, picker:binding("F2"))
   check(pinned_url == "https://example.org/1")
   check(source_results(picker, "deep/path"):selection_value() == "https://example.org/deep/path")
   key(picker, "quit")
@@ -660,7 +858,7 @@ do
   has(no_matches, "↵ Open")
   check(picker:selection_value() == "absent.invalid", "The field still copies its typed value")
   check(picker.body[3]:current().url == "https://absent.invalid", "A typed host is offered as an Open row")
-  check(not no_matches:find("F2 [ ] Pinned", 1, true) and not no_matches:find("⌃D Remove", 1, true))
+  check(not no_matches:find("F2 ○ Pinned", 1, true) and not no_matches:find("⌃D Remove", 1, true))
   key(picker, "quit")
   local addresses = picker.body[3]
   function addresses:on_open(item) chosen = item.url end
@@ -769,6 +967,7 @@ local notes_file = {
     return { read = function() return tostring(revision) end, close = function() end }
   end,
 }
+notes_host.preferences = ui.preferences("notes", false)
 local notes_list = launch("notes", notes_host, notes_file)
 local function open_note(id, action)
   key(notes_list, action or "open", 2, 6)
@@ -776,7 +975,7 @@ local function open_note(id, action)
   check(split.direction == "vertical" and split.side == "after" and split.ratio == 0.45)
   local block = split.layout.block
   split = nil
-  check(block.flavor == "com.superlogical.terminal.shell" and block.label == "Note editor")
+  check(block.flavor == "com.superlogical.terminal.shell" and block.label == ui.pane_title("📝 Note", notes_list.focus.format(notes_list.focus:current()).label))
   local command = block.options.command
   local args = command[4]
   check(command[3] == "notes" and args.note_id == id and not args.text and not args.title)
@@ -788,7 +987,21 @@ local function open_note(id, action)
 end
 check(source_results(notes_list, "continued"):selection_value() == notes[1].text)
 key(notes_list, "quit")
-common(notes_list)
+common(notes_list, true)
+has(footer(notes_list, 140, 28), "F1 ○ Details")
+check(notes_list.body[2].mode == "hidden")
+click_footer(notes_list, "F1", 140, 28)
+has(footer(notes_list, 140, 28), "F1 ● Details")
+check(notes_list.body[2].mode == "side")
+do
+  local another = launch("notes", notes_host, notes_file)
+  has(footer(another, 140, 28), "F1 ● Details")
+  check(another.body[2].mode == "side")
+end
+screen(notes_list, 35, 18)
+check(notes_list.body[2].mode == "below")
+key(notes_list, notes_list:binding("OP"))
+check(notes_list.body[2].mode == "hidden")
 searchable(notes_list)
 has(key(notes_list, "text", "CONTINUED"), "1/1")
 split_error = "Cannot split here"
@@ -823,6 +1036,7 @@ local notes_app = open_note("a", "click")
 local opened = screen(notes_app)
 has(opened, "  first" .. string.rep(" ", 72) .. "\n" .. string.rep("─", 80) .. "\n continued")
 has(opened, "↑ Title")
+has(opened, "F2 Save")
 has(opened, "Created " .. note_date(created))
 has(opened, "Updated " .. note_date(changed))
 has(opened, os.date("!%H:%M:%S UTC", changed))
@@ -832,8 +1046,8 @@ for _, width in ipairs({ 20, 24, 32, 47, 58, 60, 61, 80 }) do
   has(detail, "Updated " .. note_date(changed))
 end
 has(screen(notes_app, 5, 5), "2:1")
-has(key(notes_app, "help"), "Keyboard shortcuts")
-has(key(notes_app, "help"), "continued")
+has(key(notes_app, "palette"), "Actions")
+has(key(notes_app, "quit"), "continued")
 has(key(notes_app, "copy"), "Copied")
 check(copied == "continued")
 notes_app.focus.on_copy = function(_, text) copied = text return true end
@@ -846,7 +1060,9 @@ check(notes_app.focus.value == "first\nntinued")
 key(notes_app, "undo")
 check(notes_app.focus:selected_text() == "co")
 key(notes_app, "left")
-has(key(notes_app, notes_app:binding("\16")), "No work pane")
+has(key(notes_app, notes_app:binding("\16")), "Discard changes")
+key(notes_app, "quit")
+has(key(notes_app, notes_app:binding("\22")), "No work pane")
 check(notes_app.keys.j == nil and notes_app.keys["?"] == nil)
 key(notes_app, "delete")
 check(not deleted)
@@ -896,11 +1112,24 @@ check(copied == "second edited locally")
 has(key(notes_app, "discard"), "again")
 key(notes_app, "discard")
 check(not notes_app.closed and notes_app.focus.value == "other edit")
+key(notes_app, "text", "draft")
+key(notes_app, "palette")
+key(notes_app, "text", "Discard changes")
+has(key(notes_app, "open"), "reload the saved note")
+key(notes_app, "open")
+has(notes_app.focus.value, "draft")
+key(notes_app, "confirm_discard")
+key(notes_app, "accelerator", "d")
+check(not notes_app.closed and notes_app.focus.value == "other edit")
 key(notes_app, "quit")
 check(notes_app.closed and not notes_list.closed and not split)
 reread(notes_list)
 has(screen(notes_list), "other edit")
-has(key(notes_list, "delete"), "Deleted")
+has(key(notes_list, "delete"), "Delete “other edit”?")
+key(notes_list, "open")
+check(not deleted, "Confirm defaults to keeping the note")
+key(notes_list, "delete")
+has(key(notes_list, "accelerator", "d"), "Deleted")
 check(deleted == "b")
 has(screen(notes_list), "0/0")
 has(screen(notes_list), "Add Note")
@@ -942,10 +1171,12 @@ check(notes_app:on_tick(created + 180))
 has(screen(notes_app), "Created 3m ago")
 check(notes_app.focus.body == editing_body and editing_body.cursor == saved_cursor)
 check(notes_app.focus.value == "Title\nbody" and notes[1].text == "Title")
-key(notes_app, "help")
+key(notes_app, "palette")
 key(notes_app, "quit")
 check(not notes_app.closed and notes[1].text == "Title")
-has(key(notes_app, "accelerator", "s"), "Saved")
+key(notes_app, "accelerator", "s")
+check(notes[1].text == "Title")
+has(key(notes_app, notes_app:binding("F2")), "Saved")
 check(not notes_app.closed and notes[1].text == "Title\nbody")
 key(notes_app, "quit")
 check(notes_app.closed and notes[1].text == "Title\nbody")
@@ -955,6 +1186,7 @@ local clean, dirty = open_note("c"), open_note("c")
 screen(dirty)
 key(dirty, "text", "draft ")
 key(notes_list, "delete")
+key(notes_list, "accelerator", "d")
 reread(clean)
 reread(dirty)
 check(clean.closed and not dirty.closed and not notes_list.closed)
@@ -979,11 +1211,13 @@ do
   local input, selection, copy_error
   local title, prompts = nil, 0
   local clip, revision, copies, reads, opens = "previous\nclipboard", 1, 0, 0, 0
+  local capture_width = 50
   local source = { block_id = "terminal", window_id = "tab" }
   local ctx = { block_id = source.block_id, session_id = "test", client_id = "mac" }
   local host = {
     action = function(action) actions[action.name] = action.run end,
     bind = function(key, name) bindings[key] = name end,
+    block = { call = function(_, method) if method == "size" then return { columns = capture_width } end end },
     ui = { input = function(opts)
       if opts.title == "Note Title" then
         assert(opts.value == "Unnamed" and opts.confirm == "Save Note")
@@ -1017,7 +1251,7 @@ do
   }
   local pane = {
     find = function(_, blocks) if blocks[2] then return "notes" end end,
-    close = function(_, current, id)
+    toggle = function(_, current, id)
       check(current == source and id == "notes")
       return { closed = id }
     end,
@@ -1045,7 +1279,11 @@ do
   input = "  A quick note ✓  "
   check(actions.add_note(ctx) == nil and #saved == 0 and opens == 0)
   title = "  Quick note  "
-  check(actions.add_note(ctx).saved and saved[1] == "Quick note\n" .. input and reads == 0)
+  local receipt = actions.add_note(ctx)
+  has(receipt.message, "Quick note")
+  check(opens == 0, "Mobile capture leaves the source alone")
+  capture_width = 120
+  check(receipt.saved and saved[1] == "Quick note\n" .. input and reads == 0)
   title = "Unnamed"
   check(actions.add_note_from_clipboard(ctx).saved and saved[2] == "Unnamed\n" .. clip and copies == 1)
   copy_error = "Copy failed"
@@ -1168,7 +1406,7 @@ process_host = {
 local processes = launch("activity", process_host)
 check(source_results(processes, "server.py"):selection_value() == "110")
 key(processes, "quit")
-common(processes)
+common(processes, true)
 searchable(processes)
 check(processes.pulse_start, "Automatic processes refresh")
 processes.pulse_start = nil
@@ -1188,7 +1426,7 @@ check(not wide:find("dyld", 1, true))
 for i = 1, 6 do check(processes.focus.preview_hits[i] == math.ceil(i / 2)) end
 check(not processes.focus.preview_hits[7])
 has(wide, "\n Started 01 Feb 2021  01:02:03")
-has(wide, "↵ Details")
+has(wide, "↵ Inspect")
 check(not wide:find("⌃K KILL", 1, true), "Root processes cannot be signalled")
 check(not wide:find("⌃D", 1, true))
 check(processes:binding("\4") == nil and processes:binding("[100;5u") == nil)
@@ -1247,16 +1485,21 @@ do
   check(not pane.closed)
   check(tostring(pane:selection_value()) == "110" and pane:selection_value() == processes:selection_value())
   local detail = screen(pane, 92, 32)
-  check(pane.hints()[1] == ui.select_hint)
+  local bar = footer(pane, 92, 32)
+  check(not bar:find("⇧←→ Select", 1, true))
+  for _, hint in ipairs({ "⌃P Actions", "Esc Close", "⌃R Refresh" }) do has(bar, hint) end
   has(detail, "python3.12 ")
   has(pane.focus.value, "CPU time  1:23.45")
   -- Ancestry: the pane's root, the selected process, then its children.
   has(pane.focus.value, "root  100\n└─ python3.12  110\n   └─ leaf  120")
-  key(pane, "help")
-  has(key(pane, "text", "reading"), "Select the whole document")
+  key(pane, "palette")
+  has(key(pane, "text", "reading"), "Select all")
   key(pane, "clear")
-  has(key(pane, "text", "signal"), "Force a child process to stop")
-  key(pane, "help")
+  has(key(pane, "text", "signal"), "KILL")
+  key(pane, "clear")
+  has(key(pane, "text", "Ctrl+K"), "Force a child process to stop")
+  key(pane, "quit")
+  key(pane, "quit")
   screen(pane, 92, 32)
   for _, part in ipairs({ "PID 110", "● Running", "Working directory", "/projects/demo folder/tools",
     "Ancestry", "root  100", "CPU time", "1:23.45", "Virtual", "2.0G", "developer", "ttys003",
@@ -1289,8 +1532,7 @@ do
     check(not pane.focus:selected_text() and tostring(pane:selection_value()) == "110")
     child_cpu = "115.2"
   end
-  has(detail, "⌃X TERM")
-  has(detail, "⌃K KILL")
+  check(not detail:find("⌃X TERM", 1, true) and not detail:find("⌃K KILL", 1, true))
   check(pane:binding("\24") == "TERM" and pane:binding("[120;5u") == "TERM")
   check(pane:binding("\11") == "KILL" and pane:binding("[107;5u") == "KILL")
   has(key(pane, pane:binding("\24")), "⌃Y Send TERM to 110")
@@ -1412,11 +1654,18 @@ end
 do
   -- The divider names the scope, F7 switches to every process the user owns,
   -- and a short tree hands its spare rows to the selected process.
+  process_host.preferences = ui.preferences("activity", false)
   local scoped = launch("activity", process_host)
+  screen(scoped, 50, 6)
+  check(scoped.focus.preview_hits[1], "Short Processes still shows a row")
+  check(not screen(scoped, 140, 40):find("Working directory", 1, true))
+  click_footer(scoped, "F1", 140, 40)
+  has(screen(scoped, 140, 40), "Working directory")
+  check(scoped.body[2].mode == "side")
   local tall = screen(scoped, 90, 40)
   has(tall, "This pane · root · 3 processes")
   check(tall:find("Local%s+· This pane"), "A local pane leads with the shared Local badge: " .. (tall:match("[^\n]*This pane[^\n]*") or ""))
-  has(tall, "[ ] All processes")
+  has(tall, "○ All processes")
   has(tall, "Details ")
   has(tall, "Working directory")
   has(tall, "/projects/demo folder")
@@ -1424,7 +1673,11 @@ do
   check(not screen(scoped, 90, 12):find("Working directory", 1, true), "Short panes keep the tree only")
   check(scoped:binding("F7") == "toggle_all" or scoped.keys.F7 == "toggle_all")
   local all = key(scoped, "toggle_all")
-  has(all, "[✓] All processes")
+  has(all, "● All processes")
+  local reopened = launch("activity", process_host)
+  has(footer(reopened, 140, 40), "F1 ● Details")
+  has(footer(reopened, 140, 40), "F7 ● All processes")
+  check(reopened.body[2].mode == "side")
   has(screen(scoped, 90, 40), "All processes · ")
   has(screen(scoped, 90, 40), "3 processes")
   has(key(scoped, "down"), "2/3")
@@ -1432,7 +1685,11 @@ do
   key(scoped, "cancel")
   has(key(scoped, "first"), "1/3")
   has(key(scoped, "TERM"), "Select a running descendant")
-  has(key(scoped, "toggle_all"), "[ ] All processes")
+  local scoped_source = source_results(scoped, "server.py")
+  has(key(scoped, "toggle_all"), "○ All processes")
+  scoped:poll_source(assert(scoped_source.due))
+  check(scoped_source:selection_value() == "110")
+  key(scoped, "quit")
   has(screen(scoped, 90, 40), "This pane · root")
 
   -- Over SSH one pass runs on the far machine, rooted at the pane's session,
@@ -1459,7 +1716,7 @@ do
   scoped:refresh("manual")
   local refused = screen(scoped, 90, 30)
   has(refused, "rigbox: Sign in with ssh")
-  has(refused, "F3 Retry")
+  has(refused, "⌃R Retry")
   check(not refused:find("python3.12", 1, true), "No stale remote tree after a failed refresh")
   remote_down = false
   scoped:refresh("manual")
@@ -1519,8 +1776,9 @@ do
       wait = function() return { ok = false, stderr = "address already in use" } end,
     }
   end
+  local prefs = ui.preferences("activity", false)
   local tree, current_tab = launch("activity", {
-    exec = exec, json = { decode = function() return { forwards = forwards } end },
+    preferences = prefs, exec = exec, json = { decode = function() return { forwards = forwards } end },
   }, nil, {})
   screen(tree)
   tree:handle("accelerator", "p")
@@ -1548,9 +1806,15 @@ do
   has(owners, "2 listeners · 2 owners hidden")
   has(owners, "Owner hidden: another user's process (needs sudo)")
   check(not owners:find("Unknown process", 1, true), "Hidden owners read as a muted dash, not a name")
-  has(key(ports, "toggle_mine"), "[✓] Mine only")
+  has(key(ports, "toggle_mine"), "● Mine only")
+  check(prefs:get("toggle_mine"))
   check(#grid.rows == 0, "Mine only hides listeners of other users")
-  has(key(ports, "toggle_mine"), "[ ] Mine only")
+  local filtered_ports = source_results(ports, "8000")
+  check(not filtered_ports:current(), "Mine only applies to source searches")
+  has(key(ports, "toggle_mine"), "○ Mine only")
+  ports:poll_source(assert(filtered_ports.due))
+  check(filtered_ports:selection_value() == "0.0.0.0:8000")
+  key(ports, "quit")
   check(#grid.rows == 2)
   local none = key(ports, "text", "no-such-process")
   has(none, "No matches for “no-such-process”")
@@ -1581,8 +1845,8 @@ do
   has(filtered[3], "Mapped port")
   has(filtered[4], "UDP")
   has(screen(ports, 18, 10), "8001")
-  has(key(ports, "help"), "Keyboard shortcuts")
-  has(key(ports, "help"), "8001")
+  has(key(ports, "palette"), "Actions")
+  has(key(ports, "quit"), "8001")
   has(key(ports, "open"), "Rex maps TCP")
   key(ports, "clear")
   key(ports, "first")
@@ -1696,7 +1960,10 @@ do
   has(key(ports, "open"), "Close?")
   key(ports, "open")
   check(closed[2] == "replacement" and forwards[1].block_id == "extra")
-  has(key(ports, "first"), "⌫ Unmap")
+  has(key(ports, "first"), "⌃D Unmap")
+  has(click_footer(ports, "Unmap"), "Close 127.0.0.1:9002")
+  key(ports, "cancel")
+  check(#closed == 2, "Clicking the Ctrl+D hint asks before unmapping")
   local removed = key(ports, ports:binding("\127"))
   check(not removed:find("Close?", 1, true) and ports:search_box(), "Backspace must skip confirmation")
   check(#closed == 3 and closed[3] == "extra" and not grid:current().mapping)
@@ -1716,8 +1983,8 @@ end
 
 do
   local request, paged
-  local revision, watch_revision, acknowledged = 1, 0, 0
-  local feeds = { inbox = {}, ready = {}, scopes = {}, conflicts = {}, artifacts = {} }
+  local revision, watch_revision = 1, 0
+  local feeds = { ready = {}, scopes = {}, conflicts = {}, artifacts = {} }
   local function item(id, kind, title, description, parent, total, status)
     return { id = id, kind = kind, title = title, description = description, parent = parent,
       completed = 0, total = total, effective_status = status or "open", status = status or "",
@@ -1739,47 +2006,20 @@ do
     { id = 1, item = 1, kind = "project", action = "created", changes = {},
       agent = "Planner", block_id = "block:plan", at = "2026-01-01T01:02:03.000Z" },
   }
-  local contributions = {
-    { id = 2, kind = "task", item = 4, subject_id = 4, subject_kind = "task", subject_title = "Review",
-      at = "2026-01-02T12:34:56Z", agent = "Reviewer", block_id = "block:review", category = "handoff",
-      summary = "Took over task", detail = "", previous_owner = { agent = "Planner", block_id = "block:plan" } },
-    { id = 1, kind = "task", item = 4, subject_id = 4, subject_kind = "task", subject_title = "Review",
-      at = "2026-01-01T01:02:03Z", agent = "Planner", block_id = "block:plan", category = "claim",
-      summary = "Claimed task", detail = "" },
-  }
   local function reply()
     if request.op == "search" then
-      if request.tab == "timeline" then
-        check(request.query == "task")
-        if request.cursor then return { items = { contributions[2] } } end
-        return { items = { contributions[1] }, next_cursor = 2 }
-      end
       check(request.tab == "tree" and request.query == "unloaded")
       return { items = { item(500, "task", "A result from the board", "Source task description", lane.id, 0, "in review") } }
     elseif request.op == "event" then
       for _, entry in ipairs(events) do if entry.id == request.id then return entry end end
-      for _, entry in ipairs(feeds.inbox) do if entry.id == request.id then return entry end end
-    elseif request.op == "watch" or request.op == "unwatch" then
-      by_id[request.id].watching = request.op == "watch"
-      watch_revision = watch_revision + 1
-      return {}
-    elseif request.op == "ack" then
-      acknowledged = request.cursor
-      watch_revision = watch_revision + 1
-      return {}
     end
     local data = { revision = revision, watch_revision = watch_revision }
     if request.since == revision and request.since_watch == watch_revision then return data end
     data.item = by_id[request.id]
     if request.tab == "details" then return data end
-    if request.tab == "timeline" then
-      data.items = request.actor_event and { contributions[1] } or contributions
-      return data
-    end
     if feeds[request.tab] then
       local rows = {}
       local cursor = request.cursor or 0
-      if request.tab == "inbox" then cursor = math.max(cursor, acknowledged) end
       for _, entry in ipairs(feeds[request.tab]) do
         if entry.id > cursor then
           if #rows == request.limit then data.next_cursor = rows[#rows].id break end
@@ -1829,7 +2069,30 @@ do
     has(frame, "rigbox")
     check(not frame:find("This pane", 1, true), "A remote pane never calls the local host its own")
     has(frame, "F5 Open local board")
-    has(screen(remote_board, 46, 20), "F3 Refresh")
+    has(screen(remote_board, 46, 20), "⌃R Refresh")
+    local reports, focused = {}, nil
+    empty_host.exec = function(argv)
+      if argv[1] == "rex" then
+        has(table.concat(argv, " "), "handoff=true local_board=true")
+        return { ok = true, stdout = "target" }
+      end
+      return { ok = true, stdout = "board" }
+    end
+    empty_host.json.decode = function(value)
+      if value == "target" then return { block_ids = { "other" } } end
+      return { revision = 1, items = {} }
+    end
+    empty_host.block = { call = function() return { records = reports } end }
+    empty_host.session = { focus_block = function(opt) focused = opt.block_id return true end }
+    key(remote_board, "local_board")
+    remote_board:on_tick(os.time())
+    check(not remote_board.closed and not focused, "Wait for the new board's first successful screen")
+    remote_board:on_tick(os.time() + 60)
+    check(not remote_board.closed and not focused, "A failed switch keeps the previous board")
+    key(remote_board, "local_board")
+    reports[1] = { app = "rex-tasks", id = "board-loaded" }
+    remote_board:on_tick(os.time())
+    check(remote_board.closed and focused == "other", "Focus the ready board before closing the old one")
   end
   do
     -- A board routed to the master host names it; an unreachable master reads as read-only.
@@ -1844,14 +2107,22 @@ do
     check(not frame:find("Local", 1, true), "The master badge replaces the local route")
     check(not frame:find("Local board", 1, true), "A routed board never calls itself local")
   end
-  local split, split_error
+  local split, split_error, comment_layer
   local parents = {}
-  local function start(options)
+  local function start(options, preferences)
     local host = {
+      preferences = preferences,
       exec = function() return { ok = true, stdout = "board" } end,
       json = { encode = function(args) request = args return args.op end, decode = reply },
     }
-    host.session = { new_split = function(spec)
+    host.session = { list_blocks = function()
+      return { blocks = { { block_id = "unrelated", window_id = "other" },
+        { block_id = host.block_id, window_id = "here" } } }
+    end, new_layer = function(spec)
+      check(spec.window_id == "here" and spec.focus and #spec.bounds == 4)
+      comment_layer = spec
+      return { block_ids = { "editor" } }
+    end, new_split = function(spec)
       check(spec.anchor_id == host.block_id and spec.direction == "vertical" and spec.side == "after" and spec.focus)
       if split_error then return nil, split_error end
       split = spec
@@ -1861,27 +2132,117 @@ do
     host.block_id = "pane-" .. #parents
     return app
   end
+  do
+    local prefs = ui.preferences("tasks", false)
+    local first = start({}, prefs)
+    has(footer(first, 160, 28), "F1 ○ Details")
+    has(footer(first, 160, 28), "F7 ● Finished")
+    key(first, first:binding("F1"))
+    key(first, first:binding("F7"))
+    check(request.hide_finished, "Saving Finished still refreshes the current tab")
+    key(first, "quit")
+
+    local reopened = start({}, prefs)
+    check(request.tab == "tree" and request.hide_finished, "Restore the filter before the first read")
+    has(footer(reopened, 160, 28), "F1 ● Details")
+    has(screen(reopened, 160, 28), "Shared toolkit")
+    has(footer(reopened, 160, 28), "F7 ○ Finished")
+    key(reopened, reopened:binding("F1"))
+    key(reopened, reopened:binding("F7"))
+    local again = start({}, prefs)
+    check(not request.hide_finished and not screen(again, 160, 28):find("Shared toolkit", 1, true))
+    has(footer(again, 160, 28), "F7 ● Finished")
+  end
+  do
+    local parent = start({ source_block = "fixture", source_label = "Planner", board = "team",
+      repository = { host = "rigbox", path = "/repo" }, record_id = task.id, record_kind = "task" })
+    screen(parent)
+    local focus = parent.focus
+    key(parent, parent:binding("F4"))
+    check(parent.focus == focus and #parent.pages == 0 and not split, "Comment leaves the record in place")
+    local block = assert(comment_layer).layout.block
+    has(block.label, "Task #4")
+    local args = block.options.command[4]
+    check(args.comment_target.id == task.id and not args.comment_target.description and args.source_block == "fixture")
+    local writes, job = 0
+    local host = { session = {}, json = { encode = function(v) return v end, decode = function(v) return v end },
+      exec = { start = function(_, opts)
+        writes = writes + 1
+        job = { request = opts.stdin, running = function(self) return not self.result end,
+          wait = function(self) return self.result end }
+        return job
+      end } }
+    local form = launch("tasks", host, nil, args)
+    check(form.status.id == "tasks-comment")
+    has(screen(form, 44, 12), "Comment on Review")
+    has(screen(form, 21, 9), "Task #4")
+    has(screen(form, 96, 22), "F2 Post")
+    key(form, "text", "Discard me")
+    has(click_footer(form, "Cancel"), "Discard the comment on task #4?")
+    key(form, "open")
+    check(not form.closed and form.focus.value == "Discard me" and writes == 0)
+    key(form, "quit")
+    key(form, "accelerator", "d")
+    check(form.closed and writes == 0 and not parent.closed)
+    form = launch("tasks", host, nil, args)
+    has(key(form, form:binding("F2")), "Write a comment first")
+    key(form, "text", "First line\nNext line")
+    key(form, form:binding("F2"))
+    key(form, form:binding("F2"))
+    check(writes == 1 and form.loading and job.request.parent == task.id and job.request.kind == "comment")
+    check(job.request.board == "team" and job.request.repository.host == "rigbox")
+    job.result = { ok = false, stderr = "Offline" }
+    has(screen(form), "Offline")
+    check(not form.closed and form.focus.value == "First line\nNext line")
+    key(form, form:binding("\19"))
+    check(writes == 2 and job.request.description == "First line\nNext line")
+    job.result = { ok = true, stdout = { id = 99 } }
+    form:poll_read()
+    check(form.closed and parent.focus == focus and not parent.closed)
+    comment_layer = nil
+  end
   local board = start({ store = "store", source_block = "fixture", source_label = "Planner" })
   do
     check(request.tab == "tree" and not request.id)
+    has(screen(board, 50, 6), "Rex")
     has(screen(board, 38, 16), "Design")
     has(screen(board, 100, 35), "Website")
     check(board:selection_value() == "project #1 Rex")
+    key(board, board:binding("\15"))
+    check(comment_layer.layout.block.options.command[4].comment_target.id == project.id and not split)
     key(board, "left")
     check(request.folded == "1" and not request.id)
     key(board, "down")
     check(board.focus:current() == other)
-    -- Enter moves into the record preview first; the next Enter opens the pane.
-    key(board, "open")
-    check(not split and board.focus ~= board.body[2] and board.focus.selection, "Enter focuses the Progress preview")
-    has(screen(board, 100, 35), "Details")
-    key(board, "open")
+    local tree = board.focus
+    for _, width in ipairs({ 44, 100, 160 }) do
+      check(not screen(board, width, 35):find("Content", 1, true) and tree.width == nil,
+        "Progress uses the whole pane by default")
+    end
+    key(board, board:binding("\r"))
     check(split.layout.block.options.command[4].record_id == other.id)
-    check(board.focus:current() == other, "Opening from the preview returns to the tree")
+    check(board.focus == tree and tree:current() == other, "Enter opens the selection directly")
     split = nil
+    local prior = request
+    has(click_footer(board, "○ Details", 160, 28), "Content")
+    has(screen(board, 160, 28), "Content")
+    check(tree.width and tree.width < 100 and request == prior, "F1 previews the current row without a read")
+    key(board, board:binding("\r"))
+    check(split.layout.block.options.command[4].record_id == other.id and board.focus == tree)
+    split = nil
+    key(board, board:binding("[20~"))
+    check(board.focus ~= tree)
+    key(board, board:binding("\r"))
+    check(split.layout.block.options.command[4].record_id == other.id and board.focus == tree)
+    split = nil
+    key(board, board:binding("[20~"))
+    key(board, board:binding("OP"))
+    check(board.focus == tree and tree:current() == other and not screen(board, 160, 28):find("Content", 1, true))
+    has(key(board, board:binding("[57364u")), "Content")
     key(board, "tab")
     check(request.tab == "history" and not request.id)
-    key(board, "backtab")
+    check(not footer(board, 160, 28):find("Details", 1, true))
+    has(key(board, "backtab"), "● Details")
   end
   local page = source_results(board, "unloaded")
   has(page:selection_value(), "#500  A result from the board")
@@ -1901,7 +2262,6 @@ do
       key(board, "click", row, 10)
     else
       key(board, action or "open")
-      if not split and not action and board.focus ~= board.body[2] then key(board, "open") end
     end
     local block = assert(split).layout.block
     local args = block.options.command[4]
@@ -2018,24 +2378,31 @@ do
   end
   board = start({ store = "store", board = "shared", project = project.id, source_block = "fixture", source_label = "Planner" })
   check(request.board == "shared" and board.status.id == "tasks-view-shared")
+  key(board, "palette")
+  key(board, "text", "local board")
+  local switch = board.pages[1].focus:current()
+  check(switch.item.reference and switch.label == "Switch board" and switch.keys == "F5")
+  for _, width in ipairs({ 50, 80, 120 }) do
+    local card = screen(board, width, 28)
+    has(card, "Switch board")
+    has(card, "Open the local board")
+  end
+  key(board, "quit")
+  key(board, "quit")
   local bar = footer(board, 132, 24)
-  local commands, navigation = bar:match("^([^\n]+)\n([^\n]+)$")
-  check(commands and navigation, bar)
-  has(commands, "F7 [✓] Finished")
-  local function column(line, text)
-    local at = assert(line:find(text, 1, true), line)
-    return ui.width(line:sub(1, at - 1)) + 1
+  local previous = 0
+  for _, label in ipairs({ "⌃P Actions", "Tab Views", "/ Search", "↑↓ Move", "← → Fold", "↵ Open", "Esc Close",
+    "F1 ○ Details", "F4 Comment", "F7 ● Finished", "⌃R Refresh" }) do
+    local at = bar:find(label, 1, true)
+    check(at and at > previous, label .. " out of order in " .. bar)
+    previous = at
   end
-  for _, pair in ipairs({ { "F1", "/ Search" }, { "F3", "Tab Views" }, { "F4", "↵ Focus details" },
-    { "F7", "⌃C Copy" }, { "F9", "⌃V Send" }, { "⌃W", "Esc Close" } }) do
-    check(column(commands, pair[1]) == column(navigation, pair[2]), bar)
-  end
-  has(commands, "  •  ")
-  check(not bar:find("to filter", 1, true) and not bar:find("Fold", 1, true))
-  check(not board:handle("click", board.footer_offset + 1, column(commands, "•") + 1))
-  click_footer(board, "[✓] Finished")
-  has(screen(board), "[ ] Finished")
-  has(footer(board, 32, 16), "F7 [ ] Finished")
+  check(not bar:find("⌃C Copy", 1, true) and not bar:find("⌃V Send", 1, true))
+  local first = bar:match("^[^\n]*")
+  check(not board:handle("click", board.footer_offset + 1, ui.width(first:match("^(.-)•")) + 1))
+  click_footer(board, "● Finished")
+  has(screen(board), "○ Finished")
+  has(footer(board, 32, 16), "F7 ○ Finished")
   check(request.tab == "tree" and request.hide_finished and board.focus:current() == project)
   local filtered = source_results(board, "unloaded")
   check(request.op == "search" and request.hide_finished)
@@ -2049,17 +2416,17 @@ do
   open_child()
   check(request.board == "shared" and split.layout.block.options.command[4].board == "shared")
   check(not request.hide_finished and split.layout.block.options.command[4].hide_finished)
-  has(key(board, "tab"), "[ ] Finished")
+  has(key(board, "tab"), "○ Finished")
   check(request.tab == "work" and request.hide_finished)
   close_child()
   board = local_board
+  key(board, board:binding("F1"))
   has(screen(board):match("^[^\n]*"), "Progress")
   check(not screen(board):find("Agent Tasks", 1, true))
   searchable(board)
   has(key(board, "text", "toolkit"), "1/1")
   has(screen(board), "Rex")
   split_error = "Cannot allocate pane"
-  has(key(board, "open"), "Details")
   has(key(board, "open"), split_error)
   check(board.focus:current() == project and board:search_box().value == "toolkit")
   split_error = nil
@@ -2093,6 +2460,11 @@ do
     for _, row in ipairs(rows) do row.at, row.agent = events[1].at, "Planner" end
     rows[1].pane_name, rows[1].block_id = "Release preparation and verification", "block:writer@builder"
     history:set_items(rows)
+    history:select(1)
+    split = nil
+    check(not footer(board, 155, 24):find("Open record", 1, true))
+    key(board, board:binding("[13;5u"))
+    check(not split, "A deletion event has no record to open")
     local frame = screen(board, 110, 18)
     for _, label in ipairs({ "› comment #51", "✗ deleted", "◇ lane #20", "○ state → open", "⊕ attached", "▤ scope" }) do
       has(frame, label)
@@ -2106,11 +2478,17 @@ do
     check(not wide:find("Release preparation and verification", 1, true), "History shows the short agent name")
     check(wide:match("Host\n") and wide:match("builder\n"), "Align the Host heading and values at the right edge")
     for i, size in ipairs(before) do
-      check(history.widths[i] == size + (i == 4 and 40 or 0), "Only Agent grows with the History pane")
+      check(history.widths[i] == size + (i == 5 and 0 or 10), "History shares spare width across Item, Change, When and Agent")
     end
+    screen(board, 59, 18)
+    check(#history.widths == 3 and history.hits[3][2] == 59, "History fills narrow panes even without Agent and Host")
     history:set_items(events)
     history:select(1)
     check(board:selection_value() == "task #4 updated → done")
+    has(footer(board, 155, 24), "View event")
+    has(footer(board, 155, 24), "Open record")
+    open_child(nil, 4, board:binding("[13;5u"))
+    close_child()
   end
   has(key(board, "text", "Reviewer"), "1/1")
   has(screen(board):match("^[^\n]*"), "History")
@@ -2238,11 +2616,13 @@ do
   check(not tall:find("Website", 1, true))
   check(screen(board, 44, 14) == compact, "Resizing back should restore the compact preview")
   task.description = original
-  has(open_child(), "Recent comments")
+  open_child()
+  has(screen(board, 80, 40), "Recent comments")
   local function check_record_tabs(record)
     local header = board:frame(100, 32)[1]
     local tabs = board.body[2]
     for offset = 1, #tabs.items do
+      check(tabs.items[offset].key ~= "timeline" and tabs.items[offset].key ~= "inbox")
       local i = offset % #tabs.items + 1
       board:handle("click", 3, tabs.hits[i][1])
       local frame = board:frame(100, 32)
@@ -2324,7 +2704,7 @@ do
   check(board.focus:current() == task)
   check(board.focus:current() == task and #board.focus.rows == 3, "Join the tree without repeating ancestor context")
   open_child()
-  has(screen(board, 80, 28), "Recent history")
+  has(screen(board, 80, 40), "Recent history")
   has(close_child(), "3/3")
   key(board, "left")
   check(board.focus:current() == lane)
@@ -2333,6 +2713,7 @@ do
   for _, size in ipairs({ { 15, 5 }, { 32, 12 }, { 80, 24 } }) do screen(board, size[1], size[2]) end
   other.description = ""
   board = start({ store = "store", project = other.id, source_block = "fixture", source_label = "Planner" })
+  key(board, board:binding("F1"))
   local function check_placeholders()
     local frame = table.concat(board:frame(80, 32), "\n")
     for _, label in ipairs({ "No description", "No comments yet", "No changes yet" }) do
@@ -2389,198 +2770,88 @@ do
   paged = false
   board = start({ store = "store", project = project.id, source_block = "fixture", source_label = "Planner" })
   screen(board)
-  has(show_tab("timeline"), "Previously claimed by Planner")
-  has(screen(board, 100, 25), "2026-01-02 UTC")
-  has(screen(board, 100, 25), "▶")
-  has(screen(board, 100, 25), "#4 Review")
-  local graph = board.focus
-  do
-    local source = source_results(board, "task")
-    local result = screen(board, 100, 25)
-    has(result, "2026-01-02 UTC")
-    has(result, "⇄ Took over task")
-    has(result, "↓  Load more")
-    check(source.results.name_block ~= graph.name_block)
-    key(board, "last")
-    key(board, "open")
-    check(source:current().id == 1 and graph:current().id == 2)
-    local searched = source.results:draw(88, 14, true)
-    graph:select(2)
-    local normal = graph:draw(88, 14, true)
-    check(table.concat(searched) == table.concat(normal), "Source event cards and colors should match the normal graph")
-    graph:select(1)
-    screen(board, 38, 10)
-    key(board, "quit")
-  end
-  local caption_box
-  for _, box in ipairs(board.boxes) do if box.node.draggable and box.node ~= graph then caption_box = box end end
-  check(caption_box and caption_box.node.value:find("Previously claimed by Planner", 1, true))
-  key(board, board:binding("[20~"))
-  check(board.focus == caption_box.node and not board:search_box())
-  key(board, "select_all")
-  copy_highlight(board, caption_box.node.value)
-  check(graph:current().id == 2)
-  key(board, board:binding("[57372u"))
-  check(board.focus == graph and board:search_box())
-  screen(board, 100, 25)
-  local function point(id)
-    for y, hits in pairs(graph.node_hits) do
-      for x, i in pairs(hits) do if graph.rows[i].id == id then return x, y end end
-    end
-  end
-  local newest_x, newest_y = point(2)
-  local oldest_x, oldest_y = point(1)
-  check(oldest_x < newest_x and oldest_y < newest_y, "Time moves right across two distinct agent rows")
-  has(key(board, "left"), "Claimed task")
-  check(graph:current().id == 1)
-  has(key(board, "down"), "Took over task")
-  check(graph:current().id == 2)
-  key(board, "up")
-  check(graph:current().id == 1)
-  key(board, "right")
-  check(graph:current().id == 2)
-  -- Across projects, adjacent events on different agents' rows must have no connecting edge.
-  contributions[1].subject_id = 7
-  graph:set_items(contributions)
-  check(not screen(board, 100, 25):find("▶", 1, true))
-  contributions[1].subject_id = 4
-  graph:set_items(contributions)
-  screen(board, 100, 25)
-  local y0
-  for _, box in ipairs(board.boxes) do if box.node == graph then y0 = box.y - 1 end end
-  local function tap(row, col)
-    board:handle("click", y0 + row, col)
-    board:handle("release", y0 + row, col)
-  end
-  tap(oldest_y, oldest_x)
-  check(graph:current().id == 1)
-  tap(newest_y, oldest_x)
-  check(graph:current().id == 1)
-  split = nil
-  tap(newest_y, newest_x)
-  check(graph:current().id == 2 and not split)
-  tap(newest_y, newest_x)
-  check(split.layout.block.options.command[4].event_id == 2)
-  check_sizes()
-  graph:draw(60, 8)
-  check(point(1) and point(2), "Keep both sides of the handoff visible in a shallow split")
-  has(screen(board, 32, 18), "Took over task")
-  has(board:selection_value(), "#4")
-  local enter = board:binding("\r")
-  check(enter == "open" and board:binding("[13u") == enter)
-  has(open_child(nil, graph:current().id, enter), "block:review")
-  close_child()
-  has(open_child(nil, task.id, "root"), task.description)
-  close_child()
-  key(board, board:binding("\7"))
-  check(request.actor_event == 2 and #board.focus.rows == 1)
-  has(key(board, "text", "handoff"), "Took over task")
-  key(board, "clear")
-  key(board, board:binding("[103;5u"))
-  check(request.actor_event == nil and #board.focus.rows == 2)
-  do
-    local many = {}
-    for i = 1, 25 do
-      local block = i % 2 == 0 and "block:aaaaaa@east" or "block:aaaaaa@west"
-      many[i] = setmetatable({ id = 26 - i, block_id = block, agent = "Worker" }, { __index = contributions[1] })
-    end
-    graph:set_items(many)
-    graph:select(1)
-    has(screen(board, 68, 18), "@west")
-    has(screen(board, 68, 18), "@east")
-    screen(board, 28, 10)
-    check(point(25) ~= nil and point(1) == nil, "Keep the newest selection visible in a narrow graph")
-    for _ = 1, 24 do board:handle("left") end
-    screen(board, 28, 10)
-    check(graph:current().id == 1 and point(1) ~= nil and point(25) == nil, "Pan to the oldest node")
-    for _, dims in ipairs({ {1, 1}, {2, 3}, {9, 5}, {17, 8}, {65, 12} }) do
-      local chart = graph:draw(dims[1], dims[2])
-      check(#chart <= dims[2] and point(1) ~= nil, "Selected node fits at every size")
-    end
-    do
-      -- Each actor gets one lane. Both camera axes move without changing the inspector.
-      local entries = {}
-      for i = 1, 28 do
-        local lane = "Worker " .. (i - 1) % 6
-        entries[i] = setmetatable({ id = 29 - i, agent = lane, block_id = lane }, { __index = contributions[1] })
-      end
-      graph:set_items(entries)
-      graph:select(1)
-      local function frame() return screen(board, 78, 17) end
-      frame()
-      local event_id, x = graph:current().id, graph.x
-      board:handle(board:binding("[1;2D"))
-      frame()
-      check(graph:current().id == event_id and graph.x < x, "Shift+Left pans without selecting an event")
-      board:handle(board:binding("[1;2B"))
-      frame()
-      check(graph.y > 0 and graph:current().id == event_id, "Vertical pan retains the selected actor")
-      local saved_x, saved_y = graph.x, graph.y
-      graph:set_items(entries)
-      frame()
-      check(graph.x == saved_x and graph.y == saved_y, "Refreshing the graph preserves a detached viewport")
-      local top
-      for _, box in ipairs(board.boxes) do if box.node == graph then top = box.y end end
-      board:handle("click", top, 30)
-      board:handle("drag", top + 1, 41)
-      board:handle("release", top + 1, 41)
-      frame()
-      check(graph.x == saved_x - 11 and graph.y == saved_y - 1 and graph:current().id == event_id,
-        "Dragging pans both axes by the pointer delta")
-      board:handle("wheel_up", top + 1, 40)
-      frame()
-      check(graph.x < saved_x - 11 and graph:current().id == event_id)
-      local resting_y, resting_x
-      for ry, hits in pairs(graph.node_hits) do
-        for rx, i in pairs(hits) do
-          if graph.rows[i].id ~= event_id then resting_y, resting_x = top + ry - 1, rx break end
-        end
-        if resting_y then break end
-      end
-      check(resting_x ~= nil, "Find a different card to drag")
-      board:handle("click", resting_y, resting_x)
-      board:handle("drag", resting_y, resting_x + 3)
-      board:handle("release", resting_y, resting_x + 3)
-      check(graph:current().id == event_id, "Dragging on a card leaves the inspector pinned")
-      board:handle(board:binding("[108;5u"))
-      frame()
-      check(point(event_id) ~= nil and not graph.panned, "Locate returns to the selected card")
-    end
-    graph:filter("nothing matches here")
-    has(screen(board), "No matches")
-    graph:filter("")
-    graph:set_items({})
-    centered("No contributions yet", 80, 18)
-    graph:set_items(contributions)
-  end
+  local root_tabs = board.body[1].items
+  check(#root_tabs == 3 and root_tabs[1].key == "tree" and root_tabs[2].key == "history" and root_tabs[3].key == "ready")
+  project.watching = true -- A subscription from the agent API is independent of the viewer.
+  local frame = screen(board, 120, 28)
+  check(not frame:find("Watch", 1, true) and not screen(board, 45, 18):find("◉", 1, true))
+  check(board:binding("\23") ~= "watch" and board:binding("[119;5u") ~= "watch")
+  check(board:binding("\11") ~= "ack" and board:binding("\7") ~= "timeline_actor")
+  project.watching = false
   show_tab("tree")
   project.coordinator = { agent = "Lead", block_id = "block:lead" }
   has(open_child(), "Coordinator Lead")
   has(screen(board), "block:lead")
-  close_child()
-  for _, record in ipairs({ project, lane, task }) do
-    board.focus:select_id(record.id)
-    has(key(board, board:binding("\23")), "⌃W [✓] Watch")
-    has(screen(board), "Watching")
-    check(record.watching and board.focus:current() == record)
-    key(board, board:binding("[119;5u"))
-    check(not record.watching)
+  has(key(board, "delete"), "Permanently delete project #1")
+  key(board, "open")
+  check(#board.pages == 0 and request.op ~= "delete", "Project deletion defaults to Cancel")
+  for _, tab in ipairs({ "work", "comments", "dependencies", "artifacts", "history" }) do
+    show_tab(tab)
+    key(board, "delete")
+    check(#board.pages == 0 and request.op ~= "delete", "No parent deletion on " .. tab)
+    for _, action in ipairs(board:actions()) do check(action.action ~= "delete") end
   end
+  close_child()
+  key(board, "palette")
+  has(key(board, "text", "delete project"), "Delete project")
+  has(key(board, "open"), "Permanently delete project #1")
+  key(board, "quit")
+  board.focus:select_id(task.id)
+  key(board, "delete")
+  check(#board.pages == 0, "Task selection cannot delete its project")
   task.priority = -2
   has(open_child(), "Priority -2")
-  has(key(board, "watch"):match("^[^\n]+"), "Watching")
-  has(key(board, "watch"), "⌃W [ ] Watch")
-  has(show_tab("scopes"), "No file scopes declared")
+  check(not screen(board):find("Watch", 1, true))
+  do
+    check(#board.body[2].items == 3, "Tasks have Details, Comments and History")
+    task.related = {
+      dependencies = { items = { { id = 7, title = "Set up board", effective_status = "todo" } } },
+      scopes = { items = { { repo = "dotfiles", path = "lib/core" } }, next_cursor = 3 },
+      conflicts = { items = { { task = 6, title = "Update config", repo = "dotfiles", path = "lib",
+        owner_agent = "Alice", owner_block = "block:owner" } } },
+      artifacts = { items = { { title = "Report", location = "out/report" } } },
+    }
+    key(board, "refresh")
+    for _, width in ipairs({ 42, 120 }) do
+      local frame = screen(board, width, 55)
+      for _, label in ipairs({ "Prerequisites", "#7 Set up board", "File scopes", "lib/core", "More…",
+        "Conflicts", "Alice", "Artifacts", "out/report" }) do has(frame, label) end
+    end
+    board:handle("select_all")
+    has(board.focus:selected_text(), "out/report")
+    check(not board.focus:selected_text():find("Alt+", 1, true))
+    board:handle("document_start")
+    key(board, "palette")
+    has(key(board, "text", "scope"), "File scopes")
+    key(board, "quit")
+    key(board, "quit")
+    split = nil
+    local frame = board:frame(120, 35)
+    for y, line in ipairs(frame) do
+      if line:find("File scopes", 1, true) then board:handle("click", y, 65) break end
+    end
+    check(assert(split).layout.block.options.command[4].collection == "scopes")
+  end
+  local function open_section(letter, name)
+    split = nil
+    board:handle("accelerator", letter)
+    local args = assert(split).layout.block.options.command[4]
+    check(args.collection == name and args.record_id == task.id)
+    parents[#parents + 1] = board
+    board = start(args)
+    return screen(board)
+  end
+  has(open_section("s", "scopes"), "No file scopes declared")
   centered("No file scopes declared", 100, 28)
   centered("No file scopes declared", 42, 12)
   local compact_frame = board:frame(100, 6)
-  has(compact_frame[2], "File")
+  has(compact_frame[1], "File scopes")
   check(board.body[1].height == 1, "Preserve a content row in shallow panes")
   check_sizes()
   for i = 1, 26 do feeds.scopes[i] = { id = i, task = task.id, repo = "dotfiles", path = "lib/file-" .. i } end
   revision = revision + 1
   has(tick(), "lib/file-1")
-  has(open_child(6), "File scope #1")
+  has(open_child(4), "File scope #1")
   check(request.cursor == nil and request.id == task.id and request.limit == 1)
   close_child()
   board.focus:select_id(25)
@@ -2589,16 +2860,18 @@ do
   has(open_child(), "lib/file-26")
   check(request.cursor == 25 and request.id == task.id)
   check(board:selection_value() == "lib/file-26")
-  key(board, "help")
-  has(key(board, "text", "reading"), "Select the whole document")
-  key(board, "help")
+  key(board, "palette")
+  has(key(board, "text", "reading"), "Select all")
+  key(board, "quit")
+  key(board, "quit")
   board:handle(board:binding("\1"))
   has(board.focus.value, "Repository  dotfiles")
   copy_highlight(board, board.focus.value)
   has(close_child(), "26/26")
   key(board, "up")
   check(board.focus:current().id == 25)
-  has(show_tab("conflicts"), "No overlapping claims")
+  close_child()
+  has(open_section("n", "conflicts"), "No overlapping claims")
   centered("No overlapping claims", 80, 22)
   feeds.conflicts[1] = { id = 99, task = 6, project = 1, lane = 3, title = "Update shared config",
     path = "lib", repo = "dotfiles", owner_agent = "Builder", owner_block = "block:builder", status = "in progress" }
@@ -2610,7 +2883,8 @@ do
   check_sizes()
   has(open_child(nil, holder.id), "Update shared config")
   close_child()
-  has(show_tab("artifacts"), "No artifacts attached")
+  close_child()
+  has(open_section("a", "artifacts"), "No artifacts attached")
   centered("No artifacts attached", 80, 22)
   feeds.artifacts = {
     { id = 2, item = task.id, kind = "report", title = "Test report", location = "file:///tmp/a report; echo hi",
@@ -2639,9 +2913,61 @@ do
   has(tick(), "No matches")
   centered(ui.empty_state(board.focus.empty, board.focus.query, board.focus).title, 80, 22)
   key(board, "clear")
-  show_tab("dependencies")
+  close_child()
+  open_section("p", "dependencies")
   centered("No dependencies", 80, 22)
   close_child()
+  close_child()
+  task.related = nil
+  do
+    local update = { id = 2, item = task.id, kind = "task", category = "comment", summary = "Left a comment", subject_id = task.id,
+      agent = "Planner", at = event.at, text = "Here is the latest update", detail = "Here is the latest update" }
+    project.feed, feeds.timeline = { update }, { update }
+    local original = board.focus:current()
+    local frame = board:frame(105, 24)
+    split = nil
+    for y, line in ipairs(frame) do
+      if line:find("Activity · Rex", 1, true) then board:handle("click", y, 4) break end
+    end
+    local args = assert(split).layout.block.options.command[4]
+    check(args.collection == "timeline" and args.record_id == project.id)
+    check(board.focus:current() == original)
+    parents[#parents + 1] = board
+    board = start(args)
+    has(screen(board, 50, 24), update.detail)
+    has(board:selection_value(), update.detail)
+    local hints = footer(board, 120, 24)
+    check(not hints:find("Tab Views", 1, true) and not hints:find("F4 Comment", 1, true))
+    check(request.tab == "timeline" and request.id == project.id)
+    split = nil
+    click_footer(board, "View event", 120, 24)
+    check(assert(split).layout.block.options.command[4].event_id == update.id)
+    open_child()
+    close_child()
+    local function arrive(id)
+      table.insert(feeds.timeline, 1, setmetatable({ id = id }, { __index = update }))
+      revision = revision + 1
+      tick()
+    end
+    arrive(3)
+    check(board.focus:current().id == 3, "Follow new messages at the top")
+    key(board, "down")
+    arrive(4)
+    check(board.focus:current().id == 2, "Keep the selected event while browsing")
+    key(board, "delete")
+    check(#board.pages == 0, "Activity cannot delete the project")
+    click_footer(board, "Close", 120, 24)
+    check(board.closed, "Clicking Esc Close dismisses Activity")
+    close_child()
+    screen(board, 48, 9)
+    split = nil
+    board:handle("palette")
+    has(key(board, "text", "open activity"), "Open activity")
+    key(board, "open")
+    check(assert(split).layout.block.options.command[4].record_id == project.id)
+    check(board.focus:current() == original)
+    project.feed, feeds.timeline = nil, nil
+  end
 
   has(show_tab("ready"), "No tasks ready to claim")
   centered("No tasks ready to claim", 80, 22)
@@ -2656,65 +2982,11 @@ do
   -- Ready names the lane from the loaded Progress rows and shows compact priorities.
   has(screen(board), "Design")
   has(screen(board), "P5")
+  has(footer(board, 100, 20), "View task")
   check_sizes()
   has(open_child(), "Priority 5")
   close_child()
 
-  has(show_tab("inbox"), "No unread notifications")
-  check_sizes()
-  for id = 10, 36 do
-    feeds.inbox[#feeds.inbox + 1] = { id = id, item = task.id, kind = "task", action = "update " .. id,
-      agent = "Builder", block_id = "block:builder", at = event.at, changes = {} }
-  end
-  local watched = { id = project.id, kind = "project", title = "Rex" }
-  feeds.inbox[1] = { id = 10, item = project.id, kind = "project", action = "coordinator",
-    agent = "Builder", block_id = "block:builder", at = event.at,
-    changes = { coordinator_agent = { after = "Builder" } }, notification = { subject = watched, watch = watched } }
-  feeds.inbox[2] = { id = 11, item = comment.id, kind = "comment", parent = task.id, action = "created",
-    agent = "Builder", block_id = "block:builder", at = event.at, changes = { description = { after = "Please check the labels" } },
-    notification = { subject = { id = task.id, kind = "task", title = task.title }, watch = watched } }
-  feeds.inbox[3] = { id = 12, item = project.id, kind = "project", action = "delivery reminder",
-    agent = "Builder", block_id = "block:builder", at = event.at, changes = { description = { after = "Post the artifact" } },
-    notification = { subject = watched, direct = true } }
-  watch_revision = watch_revision + 1 -- Same public revision, new deliveries from this block's watches.
-  has(tick(), "Became coordinator")
-  check(request.since == revision and request.since_watch == watch_revision - 1)
-  local notifications = screen(board, 140, 28)
-  for _, label in ipairs({ "Left a comment · Please check the labels", "Oldest first",
-    "This pane watches project #1 · Rex", "What happened", "Work item", "Unread for Planner" }) do has(notifications, label) end
-  check(not board:on_tick(os.time() + 3), "Skip an unchanged public and private revision")
-  check_sizes()
-  check(board.focus:current().id == 10)
-  key(board, board:binding("\20"))
-  check(not board.focus.sorted, "History sorting must not leak into oldest-first Inbox")
-  has(open_child(5), "Became coordinator")
-  has(board.focus.value, "Why here")
-  has(board.focus.value, "This pane watches project #1 · Rex")
-  has(board.focus.value, "Project #1 · Rex")
-  close_child()
-  key(board, "down")
-  has(open_child(), "Please check the labels")
-  has(board.focus.value, "Task #4 · Review")
-  close_child()
-  has(open_child(nil, task.id, board:binding("[13;5u")), "Check the small pane")
-  close_child()
-  key(board, "down")
-  has(screen(board), "You contributed to this project")
-  has(open_child(), "Post the artifact")
-  has(board.focus.value, "received its delivery reminder")
-  close_child()
-  has(key(board, "text", "update 35"), "1/1")
-  has(key(board, board:binding("\11")), "earlier updates")
-  key(board, "quit")
-  check(acknowledged == 0 and board.focus:current().id == 35, "Browsing or cancelling never acknowledges updates")
-  key(board, board:binding("[107;5u"))
-  key(board, "tab")
-  key(board, "open")
-  check(acknowledged == 35, "Acknowledge only through the confirmed event, even with a filtered page")
-  has(key(board, "clear"), "Update 36")
-  check(not screen(board):find("p2", 1, true))
-  acknowledged, watch_revision = 36, watch_revision + 1 -- Another viewer for the same block caught up.
-  has(tick(), "No unread notifications")
 end
 
 -- Hold reads open across frames and clicks, including a background poll.
@@ -2723,9 +2995,10 @@ do
   local expected_board = "team"
   local host = { exec = {}, json = { encode = function(v) return v end, decode = function(v) return v end } }
   function host.exec.start(argv, options)
-    check(argv[1] == "python3" and argv[3] == "tasks" and argv[#argv] == "--viewer"
-      and options.stdin.board == expected_board)
-    local job = { request = options.stdin }
+    local resolving = argv[1] == "rex" and argv[3]:match("/resolve%.lua$") and argv[#argv] == "--json"
+    check(resolving or (argv[1] == "python3" and argv[3] == "tasks" and argv[#argv] == "--viewer"
+      and options.stdin.board == expected_board))
+    local job = { request = options.stdin, resolving = resolving }
     function job:running() return not self.result end
     function job:kill() self.killed = true end
     function job:wait()
@@ -2743,7 +3016,7 @@ do
   end
   local board = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
   local function check_reader_refresh(items, revision)
-    -- The user can enter a caption and start selecting after the poll starts.
+    -- The user can enter a preview and start selecting after the poll starts.
     local list = board.focus
     board:on_tick(os.time() + 5)
     check(jobs[#jobs].request.since == revision and not board.loading)
@@ -2769,48 +3042,38 @@ do
     board:handle(board:binding("[20~"))
     check(board.focus == list)
   end
+  local function settle(view)
+    local clock = os.clock
+    os.clock = function() return clock() + 0.13 end
+    view:handle("idle")
+    os.clock = clock
+  end
   local function waiting(view, frame, tab)
-    check(jobs[#jobs].request.tab == tab and view.loading and view.pulse_start)
+    check(view.loading and view.pulse_start)
     check(select(2, frame:gsub("Loading…", "")) == 1 and frame:find("━", 1, true),
       "One still Loading… line and the footer sweep indicate a pending read")
+    settle(view)
+    check(jobs[#jobs].request.tab == tab and view.pending_read)
   end
   local initial = screen(board)
   waiting(board, initial, "tree")
   has(initial, "SSH")
   check(#jobs == 1 and not initial:find("No projects", 1, true))
   local tabs = board.body[1]
-  waiting(board, key(board, "click", 1, tabs.hits[2][1]), "history")
-  check(jobs[1].killed and tabs.index == 2 and jobs[2].request.tab == "history")
+  local pending = key(board, "click", 1, tabs.hits[2][1])
+  check(pending:match("Item[^\n]*Change[^\n]*When[^\n]*\n%s*Loading…"),
+    "History keeps its headings above the first loading row")
+  has(screen(board, 44, 12), "Change")
+  check(jobs[1].killed and tabs.index == 2 and #jobs == 1)
+  board:on_tick(os.time() + 5)
   key(board, "open")
-  check(#jobs == 2 and not board:selection_value())
-  waiting(board, key(board, "tab"), "timeline")
-  check(jobs[2].killed and jobs[3].request.tab == "timeline")
-  jobs[2].result = { ok = true, stdout = { deleted = true } }
+  check(#jobs == 1 and not board:selection_value(), "No poll or action during the debounce")
+  waiting(board, key(board, "tab"), "ready")
+  check(#jobs == 2 and jobs[2].request.tab == "ready", "Only the final selection starts a read")
+  jobs[1].result = { ok = true, stdout = { deleted = true } }
   board:poll_read()
   check(not board.closed and board.loading)
-  -- Ctrl+G changes the query without changing tabs. Exercise both directions
-  -- while an older background read is still in flight at the same revision.
-  local claim = { id = 8, subject_id = 4, subject_kind = "task", subject_title = "Review",
-    at = "2026-01-02T12:34:56Z", agent = "Builder", block_id = "block:b@mac",
-    category = "claim", summary = "Claimed task", detail = "" }
-  local review = setmetatable({ id = 7, agent = "Reviewer", block_id = "block:r@hub.cloud" }, { __index = claim })
-  local everyone, followed = { claim, review }, { claim }
-  reply(board, { revision = 8, items = everyone })
-  for _, rows in ipairs({ followed, everyone }) do
-    board:on_tick(os.time() + 5)
-    local stale = jobs[#jobs]
-    check(stale.request.since == 8 and stale.request.actor_event == (rows == everyone and claim.id or nil))
-    waiting(board, key(board, board:binding("\7")), "timeline")
-    local request = jobs[#jobs].request
-    check(stale.killed and request.tab == "timeline" and not request.since)
-    check(request.actor_event == (rows == followed and claim.id or nil))
-    stale.result = { ok = true, stdout = { revision = 9, items = {} } }
-    board:poll_read()
-    check(board.loading and board.pending_read.job ~= stale)
-    reply(board, { revision = 8, items = rows })
-    check(#board.focus.rows == #rows and board.focus:current().id == claim.id)
-  end
-  check_reader_refresh(everyone, 8)
+  has(reply(board, { revision = 8, items = {} }), "No tasks ready to claim")
   waiting(board, key(board, "backtab"), "history")
   local event = { id = 4, item = 1, kind = "task", agent = "Worker", block_id = "block:w@worker-2",
     action = "claimed", at = "2026-01-01T12:00:00Z", changes = {} }
@@ -2819,6 +3082,19 @@ do
     has(log, label)
   end
   check(not board.loading and not board.pending_read)
+  do
+    local ready = key(board, "tab")
+    has(ready, "No tasks ready to claim")
+    check(not ready:find("Loading", 1, true), "An empty result is still a loaded table")
+    local again = key(board, "backtab")
+    has(again, "Worker")
+    check(board.loading and again:find("━", 1, true) and not again:find("Loading", 1, true),
+      "Returning to History keeps the rows and uses the footer during debounce")
+    settle(board)
+    check(jobs[#jobs].request.tab == "history" and board.pending_read)
+    has(screen(board, 105, 22), "Worker")
+    has(reply(board, { revision = 3, items = { event } }), "Worker")
+  end
   board:on_tick(os.time() + 5)
   local poll = jobs[#jobs]
   check(poll.request.since == 3 and not board.loading and not board:poll_read())
@@ -2832,6 +3108,7 @@ do
   local project = { id = 1, kind = "project", title = "Cross-host", effective_status = "open", completed = 0,
     total = 1, agent = "Reviewer", block_id = "block:r@mac", coordinator = { agent = "Alex", block_id = "block:a@mac" } }
   local progress = reply(board, { revision = 4, items = { project, task } })
+  key(board, board:binding("F1"))
   check_reader_refresh({ project, task }, 4)
   do
     -- A live update marks only the changed row and keeps the selection by ID;
@@ -2887,7 +3164,7 @@ do
   jobs[#jobs].result = { ok = false, stderr = "Offline" }
   board:poll_read()
   has(screen(board), "Offline")
-  has(screen(board), "F3 to retry")
+  has(screen(board), "⌃R to retry")
   key(board, "refresh")
   check(board.loading)
   has(reply(board, { revision = 4, items = { project, task } }), "Publish a revision")
@@ -2899,6 +3176,59 @@ do
   key(board, "refresh")
   key(board, "quit")
   check(board.closed and jobs[#jobs].killed and not board.pending_read)
+  do
+    local live = launch("tasks", host, nil, { board = "team" })
+    local function message(id, text)
+      return { id = id, category = "comment", summary = "Left a comment", subject_id = 5,
+        agent = "Builder", at = "2026-01-01T12:00:00Z", text = text }
+    end
+    local other = { id = 2, kind = "project", title = "Second", effective_status = "open",
+      completed = 0, total = 0, feed = { message(20, "Separate project") } }
+    local child = setmetatable({ project = project.id }, { __index = task })
+    local function snapshot(revision, events)
+      local first = setmetatable({ feed = events }, { __index = project })
+      return reply(live, { revision = revision, items = { first, child, other } })
+    end
+    local a, b, c = message(10, "First update"), message(11, "Second update"), message(12, "Third update")
+    local first = snapshot(1, { a })
+    has(first, "Activity · Cross-host")
+    has(first, "First update")
+    check(not first:find("Separate project", 1, true))
+    local tree = live.focus
+    tree:select_id(child.id)
+    local count = #jobs
+    has(screen(live, 48, 24), "First update")
+    check(#jobs == count, "Following the selection uses the current tree snapshot")
+    live:on_tick(os.time() + 3)
+    local arriving = snapshot(2, { a, b, c })
+    has(arriving, "Second update")
+    check(not arriving:find("Third update", 1, true), "Stage a burst from the bottom")
+    local frame = live:frame(105, 22)
+    local last = live.divider_row - 1
+    local now = os.clock()
+    live:animate(frame, now + ui.motion.base + 0.01)
+    has(frame[last], "Third update")
+    has(frame[last - 1], "Second update")
+    local glowing = frame[last]
+    live:animate(frame, now + ui.motion.glow + 1)
+    check(frame[last] ~= glowing and frame[last]:find("Third update", 1, true), "The arrival glow settles in place")
+    check(live.focus == tree and tree:current().id == child.id)
+    has(screen(live, 155, 32), "Third update")
+    tree:select_id(other.id)
+    local switched = screen(live, 90, 22)
+    has(switched, "Separate project")
+    check(not switched:find("Third update", 1, true), "Changing project replaces the feed immediately")
+    tree:select_id(child.id)
+    check(not screen(live, 48, 10):find("Activity ·", 1, true))
+    has(key(live, live:binding("F1")), "Third update")
+    ui.set_motion(false)
+    live:on_tick(os.time() + 3)
+    local still = snapshot(3, { b, c, message(13, "Fourth update"), message(14, "Latest update") })
+    has(still, "Latest update")
+    ui.set_motion(true)
+    check(not key(live, "tab"):find("Activity ·", 1, true))
+    key(live, "quit")
+  end
   local record = launch("tasks", host, nil, { store = "store", board = "team", record_id = 5, record_kind = "task" })
   waiting(record, screen(record), "details")
   waiting(record, key(record, "click", 3, record.body[2].hits[2][1]), "work")
@@ -2909,6 +3239,7 @@ do
     local open = { revision = 4, item = project, items = { project, task } }
     local closed = { revision = 4, items = { project } }
     reply(tree, open)
+    key(tree, tree:binding("F1"))
     local function content()
       local rows = tree:frame(104, 23)
       return table.concat(rows, "\n", 1, tree.divider_row - 1)
@@ -2940,16 +3271,16 @@ do
     has(reply(tree, open), "Publish a revision")
     local remote_badge = tree:frame(104, 23)[2]:gsub("\27%[[%d;]*m", "")
     has(remote_badge, "mac")
-    check(remote_badge:match("Cross%-host .*mac .*SSH → hub%.cloud.*%(team%)"),
+    check(remote_badge:match("mac .*SSH → hub%.cloud.*%(team%).*Cross%-host"),
       "The tab divider identifies the project and its SSH route: " .. remote_badge)
     local narrow_badge = tree:frame(13, 23)[2]:gsub("\27%[[%d;]*m", "")
-    has(narrow_badge, "Cross-host")
+    has(narrow_badge, "hub")
     tree:on_tick(os.time() + 2)
     reply(tree, { revision = open.revision + 1, items = open.items,
       activity = { summary = "Claimed task", subject_id = 4, agent = "Builder" } })
     has(tree:frame(104, 23)[2], "Claimed task #4")
     check(tree:frame(13, 23)[2]:gsub("\27%[[%d;]*m", "") == narrow_badge,
-      "A live activity notice preserves the project in narrow panes")
+      "A live activity notice preserves the route in narrow panes")
 
     local long = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
     local function deliver(revision)
@@ -3047,6 +3378,7 @@ do
     check(badge:gsub("\27%[[%d;]*m", ""):match("Local.*workstation[^%w]*$"), "A local board names this machine: " .. badge:gsub("\27%[[%d;]*m", ""))
     ui.set_motion(false) -- Compare the rule with the tab-strip slide settled.
     local_view:handle("tab")
+    settle(local_view)
     local stable = local_view:frame(80, 16)[2] == badge
     ui.set_motion(true)
     check(stable, "Tabs and foreground reads share one stable board badge")
@@ -3058,8 +3390,23 @@ do
     local changed = reply(local_view, { revision = 2, items = {}, activity = activity })
     has(changed, "Claimed task #12 · Alpha · Builder")
     has(changed, "No history")
+    local_view:on_tick(os.time() + 2)
+    local emptied = reply(local_view, { revision = 3, items = {} })
+    check(not emptied:find("Claimed task", 1, true), "Deleting a project clears the old activity notice")
+    local_view:on_tick(os.time() + 3)
+    has(reply(local_view, { revision = 4, items = {}, activity = activity }), "Claimed task #12")
     local_view:on_tick(os.time() + 12)
     check(not screen(local_view):find("Claimed task", 1, true), "The notice expires without a new event")
+
+    key(local_view, "refresh")
+    has(reply(local_view, { revision = 5, items = { event } }), "Worker")
+    key(local_view, "backtab")
+    settle(local_view)
+    has(reply(local_view, { revision = 6, items = {} }), "No projects")
+    check(not key(local_view, "tab"):find("Worker", 1, true),
+      "Returning to History after the last project disappears never shows its old rows")
+    settle(local_view)
+    has(reply(local_view, { revision = 6, items = {} }), "No history")
 
     local entry = launch("tasks", host, nil, { store = "store", board = expected_board, event_id = event.id })
     check(jobs[#jobs].request.live)
@@ -3073,40 +3420,40 @@ do
     has(reply(entry, { revision = 3, activity = activity }), "Claimed task #12")
     check(entry.focus.value == document, "A live notice leaves the historical document intact")
 
-    local_view:handle("tab")
-    local function contributions_between(newest, oldest)
-      local batch = {}
-      for id = newest, oldest, -1 do
-        batch[#batch + 1] = setmetatable({ id = id, subject_title = "Delivery " .. id }, { __index = claim })
-      end
-      return batch
+    entry:on_tick(os.time() + 4)
+    reply(entry, { revision = 4, deleted = true })
+    check(entry.closed, "A deleted project also closes an open History event")
+  end
+  do
+    -- SSH discovery is shared by tabs. Never fall through to a local screen,
+    -- even when discovery fails or a tab settles before it finishes.
+    host.block = { call = function() end }
+    local function open_ssh()
+      return launch("tasks", host, nil, { board = "local", source_block = "fixture",
+        ssh = { id = "ssh-pid:22", fg_pid = 22, kind = "ssh", label = "box" } })
     end
-    reply(local_view, { revision = 50, items = contributions_between(50, 26), next_cursor = 26 })
-    local canvas = local_view.focus
-    for _ = 1, 25 do
-      if local_view.pending_read then break end
-      local_view:handle(local_view:binding("[1;2D"))
-      screen(local_view, 105, 22)
-    end
-    check(jobs[#jobs].request.cursor == 26 and canvas:current().id == 50,
-      "Panning loads the earlier batch without moving the inspector")
-    local function left_id() return canvas.rows[#canvas.rows + 1 - canvas.first_event].id end
-    local anchor = left_id()
-    reply(local_view, { revision = 50, items = contributions_between(25, 1) })
-    check(#canvas.rows == 50 and left_id() == anchor and canvas:current().id == 50,
-      "Prepending history keeps the visible graph anchored to the same event")
-    local_view:on_tick(os.time() + 2)
-    reply(local_view, { revision = 51, items = contributions_between(51, 2), next_cursor = 2 })
-    check(left_id() == anchor and canvas:current().id == 50, "A live contribution preserves the detached viewport")
-    local locate_x
-    for x, action in pairs(canvas.nav_hits) do if action == "locate" then locate_x = x break end end
-    check(locate_x ~= nil)
-    local graph_top
-    for _, box in ipairs(local_view.boxes) do if box.node == canvas then graph_top = box.y end end
-    local_view:handle("click", graph_top, locate_x)
-    local_view:handle("release", graph_top, locate_x)
-    screen(local_view, 105, 22)
-    check(not canvas.panned and canvas.first_event > 40, "Clicking Locate brings back the inspected card")
+    local view = open_ssh()
+    local discovery = jobs[#jobs]
+    check(discovery.resolving)
+    has(screen(view, 44, 12), "Loading…")
+    key(view, "tab")
+    settle(view)
+    check(jobs[#jobs] == discovery and not discovery.killed)
+    discovery.result = { ok = false, stderr = "SSH offline" }
+    has(screen(view), "⌃R to retry")
+    key(view, "refresh")
+    check(jobs[#jobs] ~= discovery and jobs[#jobs].resolving)
+    key(view, "tab")
+    local target = { host = "box", path = "/project", command = { "ssh" } }
+    jobs[#jobs].result = { ok = true, stdout = target }
+    has(screen(view, 150, 26), "Loading…")
+    check(jobs[#jobs].resolving)
+    settle(view)
+    check(jobs[#jobs].request.tab == "ready" and jobs[#jobs].request.repository == target)
+    view:handle("quit")
+    local cancelled = open_ssh()
+    cancelled:handle("quit")
+    check(jobs[#jobs].resolving and jobs[#jobs].killed)
   end
 end
 -- Activity: play captured macOS tool output back through a fake job API.
@@ -3203,6 +3550,7 @@ do
   end
 
   local host, counts = fake_host(round_output)
+  host.preferences = ui.preferences("activity", false)
   local splits, split_error = {}, nil
   host.session = { new_split = function(spec)
     if split_error then return nil, split_error end
@@ -3221,7 +3569,7 @@ do
   has(first, "3.0G")
   has(first, "2.00")
   has(first, "Processes ─")
-  has(first, "─ 3  ·  by CPU\n")
+  has(first, "Following top · 3  ·  by CPU\n")
   has(first, "Connections ─")
   check(first:match("\n *\nProcesses ─"), "Separate the process table from the metric cards")
   check(first:match("\n *\nConnections ─"), "Separate the connection list from the process table")
@@ -3290,7 +3638,9 @@ do
   has(details, "Related processes")
   has(details, "Parent  launchd  1")
   has(details, "192.168.1.2:59529 → 104.18.4.104:443")
-  has(key(child, child:binding("[112;5u")), "F5 [ ] Sampling")
+  has(key(child, child:binding("[112;5u")), "Actions")
+  key(child, "quit")
+  has(key(child, child:binding("F5")), "F5 ○ Sampling")
   key(child, "quit")
   check(child.closed and not activity.closed and activity:selection_value() == "501" and procs.query == "Chrome")
   split_error = "Split unavailable"
@@ -3347,10 +3697,17 @@ do
   shortcut("\12", "[108;5u", "wall_legend")
   check(not screen(activity, 120, 36):find("focus:", 1, true))
   shortcut("\14", "[110;5u", "wall_reroll")
-  shortcut("\16", "[112;5u", "pause")
+  shortcut("\16", "[112;5u", "palette")
+  has(key(activity, "text", "F6"), "New pattern")
+  key(activity, "quit")
+  key(activity, "quit")
+  key(activity, activity:binding("F5"))
   local paused = screen(activity, 140, 36)
-  for _, hint in ipairs({ "F1 Help", "Tab Views", "F8 Focus", "F7 [ ] Legend", "F6 New pattern", "F5 [ ] Sampling",
-    "F3 Refresh", ui.close_hint[1] .. " Close" }) do has(paused, hint) end
+  check(not host.preferences:get("wall_legend", true) and not host.preferences:get("sampling", true))
+  key(activity, "refresh")
+  has(footer(activity, 140, 36), "F5 ○ Sampling")
+  for _, hint in ipairs({ "⌃P Actions", "Tab Views", "F8 Focus", "F7 ○ Legend", "F5 ○ Sampling",
+    "⌃R Refresh", ui.close_hint[1] .. " Close" }) do has(paused, hint) end
   key(activity, activity:binding("[15~"))
   for _, w in ipairs({ 1, 9, 24, 60, 104, 105, 200 }) do
     for _, h in ipairs({ 1, 3, 8, 20, 40 }) do
@@ -3418,6 +3775,16 @@ do
   check(not grid:find("IPC", 1, true), "Processes skip empty Cycles and IPC columns on Linux")
   local wide = screen(board, 180, 48)
   check(wide:match("CPU[^\n]+Memory[^\n]+Network[^\n]+Disk"), "Four cards in one row on wide panes")
+  for y, line in ipairs(ui.lines(wide)) do
+    local prefix = line:match("^(.-)Disk ")
+    if prefix then
+      local focus = board.focus
+      board:handle("click", y, ui.width(prefix) + 1)
+      check(dash_page() == board and board.focus == focus and board.body[1]:current().id == "overview",
+        "Disk has no Cycles page on Linux and must leave Overview in place")
+      break
+    end
+  end
   -- Connections name their owner, or show a muted dash for another user's socket.
   has(wide, "curl")
   check(wide:match("● —[^\n]*5%.6%.7%.8:5555"), "A hidden connection owner reads as a dash")
@@ -3462,7 +3829,7 @@ do
   for _ = 1, 3 do far_board:handle("idle") end
   local refused_view = screen(far_board, 120, 40)
   has(refused_view, "Connection refused")
-  has(refused_view, "F3 Retry")
+  has(refused_view, "⌃R Retry")
   check(not refused_view:find("builder", 1, true), "No stale remote rows while the host refuses")
   ui.host.where, ui.host.client_port = real_where, real_port
 end
@@ -3575,7 +3942,7 @@ do
   picker:poll_read()
   text = screen(picker, 90, 28)
   has(text, "Can't reach 127.0.0.1: authentication failed")
-  has(text, "F3 Retry")
+  has(text, "⌃R Retry")
   has(text, "8765   python3")
   check(picker.body[3]:current() ~= nil, "stale rows stay selectable")
   key(picker, "palette")

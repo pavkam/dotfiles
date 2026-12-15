@@ -160,22 +160,28 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.api("coordinate", id=self.project)["coordinator"]["pane_name"], "Release checks")
         self.assertEqual(self.api("update", id=task, status="todo")["owner_pane_name"], "")
 
-    def test_timeline_coordination_dependency_and_archive(self):
+    def test_timeline_coordination_dependency_and_delete(self):
         a, b = self.task("Implement"), self.task("Verify")
         self.api("depend", id=b, requires=a)
         self.api("update", id=a, title="Implement v2")
         self.api("coordinate", id=self.project)
         self.tracker.block, self.tracker.agent = "block:next", "Integrator"
         self.api("coordinate", id=self.project, version=self.api("get", id=self.project)["version"])
-        self.api("delete", id=self.project)
         rows = self.api("timeline", id=self.project)["items"]
-        self.assertEqual([r["kind"] for r in rows if r["action"] == "deleted"], ["project"])
         link = next(r for r in rows if r["action"] == "depend")
         self.assertEqual(link["detail"], f"#{a} Implement")
         self.assertNotIn("v2", link["detail"])
         takeover = next(r for r in rows if r["category"] == "handoff")
         self.assertEqual(takeover["detail"], "Planner → Integrator")
-        self.assertTrue(all(r["archived"] for r in rows))
+        revision = self.api("revision")["revision"]
+        self.api("delete", id=self.project)
+        for tab in ("tree", "history", "timeline", "ready", "inbox"):
+            self.assertEqual(self.api("screen", tab=tab)["count"], 0)
+        self.assertEqual(self.api("timeline", id=self.project)["items"], [])
+        self.assertEqual(self.api("search", tab="history", query="Implement")["count"], 0)
+        self.assertTrue(self.api("revision", id=a, since=revision)["deleted"])
+        self.assertGreater(self.api("revision")["revision"], revision)
+        self.assertGreater(self.create("project", "New"), b)
 
     def test_dependency_blocking_replacement_and_reopening(self):
         a, b, c = [self.task(t, status="todo") for t in "ABC"]
@@ -256,8 +262,10 @@ class TrackerTests(unittest.TestCase):
         self.api("delete", id=self.project)
         self.assertEqual(self.state(external), "todo")
         self.assertEqual(self.api("list", kind="task", project=self.project)["count"], 0)
-        self.assertEqual(self.api("history", id=task)["items"][0]["action"], "deleted")
-        self.assertEqual(self.api("event", id=event["id"]), event)
+        self.assertEqual(self.api("history", id=task)["items"], [])
+        self.assertTrue(all(e["project"] == other for e in self.api("history")["items"]))
+        with self.assertRaisesRegex(ValueError, "No matching history entry"):
+            self.api("event", id=event["id"])
         with self.assertRaisesRegex(ValueError, "No matching history entry"):
             self.api("event", id=999999)
         self.assertTrue(self.api("screen", id=task)["deleted"])
@@ -375,6 +383,26 @@ class TrackerTests(unittest.TestCase):
         self.assertNotIn("blocker", active)
         self.api("update", id=work, status="blocked")
         self.assertNotIn("blocker", page()["items"][0])
+
+    def test_project_feed_is_scoped_ordered_and_bounded_while_folded(self):
+        task = self.task("Run checks", status="todo")
+        other = self.create("project", "Other")
+        first = self.api("screen", tab="tree", id=self.project)
+        for i in range(5):
+            self.api("create", kind="comment", parent=task, description=f"Update {i}\nfrom the runner")
+        self.api("create", kind="comment", parent=other, description="Other project")
+        self.api("update", id=task, status="done")
+        tree = self.api("screen", tab="tree", id=self.project, folded=str(self.project), since=first["revision"])
+        self.assertEqual(tree["count"], 1)
+        feed = tree["items"][0]["feed"]
+        self.assertEqual([e["text"] for e in feed], ["Update 2 from the runner", "Update 3 from the runner",
+                                                     "Update 4 from the runner", "Run checks"])
+        self.assertTrue(all(e["subject_id"] == task for e in feed))
+        self.assertEqual(feed[-1]["category"], "finish")
+        self.assertEqual([e["id"] for e in feed], sorted(e["id"] for e in feed))
+        rows = self.api("screen", tab="tree")["items"]
+        self.assertEqual(next(r for r in rows if r["id"] == other)["feed"][-1]["text"], "Other project")
+        self.assertNotIn("feed", self.api("get", id=self.project))
 
     def test_preview_updates_on_comments_and_history(self):
         task = self.task("Run", status="todo")

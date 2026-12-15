@@ -6,18 +6,18 @@ function M.setup(opts)
     ui = opts.ui,
     viewer = assert(opts.viewer, "Pass the absolute path to viewer.lua"),
     status = { id = "activity", app = "rex-activity" },
-    label = "Activity",
+    label = "📊 Activity",
     full_height = true, ratio = opts.ratio or 0.62,
   }
 
   local function toggle(ctx)
     local source, blocks = sidebar.source(ctx, "Focus a pane to open Activity")
     local existing = pane.find(source, blocks)
-    if existing then return pane.close(ctx, source, existing) end
+    if existing then return pane.toggle(ctx, source, existing) end
     local args = { source_block = source.block_id, icons = opts.icons ~= false,
       interval = opts.interval, network = opts.network ~= false }
     -- ui.command bundles processes.lua and ports.lua for another Rex host.
-    return pane.open(ctx, source, args)
+    return pane.open(ctx, source, args, { detail = ctx.server or source.label or "Local" })
   end
 
   rex.action{

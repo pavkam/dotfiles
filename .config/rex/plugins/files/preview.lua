@@ -4,18 +4,10 @@
 local M = {}
 local sample_bytes, listing_limit = 16384, 200
 
-local function size_label(bytes)
-  if not bytes then return "" end
-  local units, value, unit = { "B", "KiB", "MiB", "GiB", "TiB" }, bytes, 1
-  while value >= 1024 and unit < #units do value, unit = value / 1024, unit + 1 end
-  return unit == 1 and (bytes .. " B") or ("%.1f %s"):format(value, units[unit])
-end
-M.size_label = size_label
-
 function M.new(ui, fs, opts)
   opts = opts or {}
   local preview = { entry = nil }
-  local view = ui.rich_text{ paragraphs = {}, word_wrap = false }
+  local view = ui.rich_text{ paragraphs = {}, word_wrap = false, cache_rows = true }
   preview.view = view
 
   local function glyph(kind) return ui.glyph(kind, opts.icons == false and "unicode" or nil) end
@@ -25,7 +17,7 @@ function M.new(ui, fs, opts)
     local style = ui.file_style{ file = not entry.is_dir, name = entry.name }
     local icon = opts.icons ~= false and style.icon or (entry.is_dir and glyph("folder") or glyph("file"))
     local facts = {}
-    if not entry.is_dir and entry.size then facts[#facts + 1] = { size_label(entry.size), "muted" } end
+    if not entry.is_dir and entry.size then facts[#facts + 1] = { ui.file_size(entry.size), "muted" } end
     if entry.mtime then facts[#facts + 1] = { os.date("%Y-%m-%d %H:%M", entry.mtime), "muted" } end
     if entry.mode then facts[#facts + 1] = { entry.mode, "faint" } end
     if badge then facts[#facts + 1] = { badge[1], badge[2] } end
@@ -46,27 +38,54 @@ function M.new(ui, fs, opts)
     return true
   end
 
-  local function file_body(rows, data)
+  -- Accept only numeric SGR styles from bat. The reader always owns the
+  -- original, sanitized text, so copying and selecting ignore color escapes.
+  local function numbered(n, line, colored)
+    local parts = { { ("%4d  "):format(n), "faint" } }
+    if not colored or colored:gsub("\27%[[%d;]*m", "") ~= line then
+      parts[2] = line
+      return parts
+    end
+    local at, style = 1, nil
+    for start, code, stop in colored:gmatch("()\27%[([%d;]*)m()") do
+      if start > at then parts[#parts + 1] = { colored:sub(at, start - 1), style } end
+      style = code:match("^%d[%d;]*$") and code ~= "0" and code or nil
+      at = stop
+    end
+    if at <= #colored then parts[#parts + 1] = { colored:sub(at), style } end
+    return parts
+  end
+
+  local function file_body(rows, data, entry, page)
     if data == "" then
       rows[#rows + 1] = { { "Empty file", "muted" } }
-      return rows
+      return show(rows)
     end
     if data:find("%z") then
       rows[#rows + 1] = { { "Binary file", "muted" } }
       rows[#rows + 1] = { { "↵ ", "key" }, { "Open in Leaf", "muted" } }
-      return rows
+      return show(rows)
     end
-    local n, last = 0, data:match(".*\n()") or 1
-    -- Drop a partial last line when the sample was cut at the byte limit.
-    if #data >= sample_bytes and last > 1 then data = data:sub(1, last - 1) end
-    -- Lua 5.5 loop variables are read-only, so expand tabs into a new local.
-    for raw in (data:gsub("\r\n", "\n") .. "\n"):gmatch("([^\n]*)\n") do
-      n = n + 1
-      local line = raw:gsub("\t", "  ")
-      rows[#rows + 1] = { { ("%4d  "):format(n), "faint" }, ui.display(line) }
+    local lines = ui.lines(data:gsub("\r\n", "\n"), "\n", true)
+    local cut = #data >= sample_bytes and (not entry.size or entry.size > #data)
+    if cut and #lines > 1 then table.remove(lines) end
+    for n, line in ipairs(lines) do lines[n] = ui.display(line:gsub("\t", "  ")) end
+    local function render(output)
+      local colors = output and ui.lines(output, "\n", true)
+      for n, line in ipairs(lines) do rows[#rows + 1] = numbered(n, line, colors and colors[n]) end
+      if cut then rows[#rows + 1] = { { "      …", "faint" } } end
+      return show(rows)
     end
-    if #data >= sample_bytes then rows[#rows + 1] = { { "      …", "faint" } } end
-    return rows
+    if not opts.bat then return render() end
+    -- Highlight the bounded sample on the viewer host, including SSH files.
+    -- The file name is only a syntax hint. Never reopen the path with bat.
+    page:read_named("preview", { opts.bat, "--style=plain", "--paging=never", "--color=always",
+      "--wrap=never", "--file-name=" .. entry.name, "-" }, { stdin = table.concat(lines, "\n"), timeout = 2 },
+      function(result)
+        if preview.entry ~= entry then return false end
+        return render(result and result.ok and result.stdout or nil)
+      end)
+    return false
   end
 
   local function directory_body(rows, names)
@@ -89,8 +108,7 @@ function M.new(ui, fs, opts)
     return rows
   end
 
-  -- Show entry at loc. page:read_async supersedes an older preview read, so
-  -- only the resting selection is read. Returns true when the content changed.
+  -- File reads and highlighting share a cancellable job, independent of the listing.
   function preview:show(entry, loc, page, badge)
     self.entry = entry
     if not entry then return show({}) end
@@ -101,7 +119,7 @@ function M.new(ui, fs, opts)
     if entry.is_dir then
       read = function() return fs.backend_command(loc, { "peek", loc.path }) end
     elseif entry.kind == "file" then
-      if entry.size == 0 then return show(file_body(rows, "")) end
+      if entry.size == 0 then return file_body(rows, "", entry, page) end
       read = function() return fs.command(loc, { "head", "-c", tostring(sample_bytes), "--", loc.path }) end
     else
       rows[#rows + 1] = { { entry.kind == "link" and "Symbolic link" or "Special file", "muted" } }
@@ -113,7 +131,7 @@ function M.new(ui, fs, opts)
       return show(rows)
     end
     show(rows)
-    page:read_async(command, { timeout = 6 }, function(result, err)
+    page:read_named("preview", command, { timeout = 6 }, function(result, err)
       if self.entry ~= entry then return false end
       if not result or not result.ok then
         rows[#rows + 1] = { { err or (result and result.stderr ~= "" and result.stderr) or "Cannot read", "warning" } }
@@ -124,7 +142,7 @@ function M.new(ui, fs, opts)
         for name in result.stdout:gmatch("[^\n]+") do names[#names + 1] = name end
         return show(directory_body(rows, names))
       end
-      return show(file_body(rows, result.stdout))
+      return file_body(rows, result.stdout, entry, page)
     end)
     return true
   end

@@ -105,20 +105,19 @@ function ui.notice_message(app)
 end
 
 -- Keep the footer height while a notice shows: the regular hints keep their
--- rows and the notice replaces the last one. A one-row footer keeps F1.
+-- rows and the notice replaces the last one. A one-row footer keeps Actions.
 function ui.notice_footer(columns, options, message)
-  local hits, accelerators = options.hits or {}, options.accelerators or {}
-  options.hits, options.accelerators = {}, {}
+  local hits = options.hits or {}
+  options.hits = {}
   local base = ui.footer(columns, options)
   if #base <= 1 then
-    options.hits, options.accelerators, options.message, options.wrap = hits, accelerators, message, false
+    options.hits, options.message, options.wrap = hits, message, false
     options.fit_message = ui.fit_head
     return ui.footer(columns, options)
   end
   for _, hit in ipairs(options.hits) do
     if hit.row < #base then hits[#hits + 1] = hit end
   end
-  for key, action in pairs(options.accelerators) do accelerators[key] = action end
   local available = columns - (options.count_width or 0) - ((options.count_width or 0) > 0 and 1 or 0)
   base[#base] = ui.line(math.max(0, available), { { ui.fit_head(message.text, available), message.style } })
   return base

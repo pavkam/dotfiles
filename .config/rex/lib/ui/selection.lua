@@ -6,6 +6,16 @@ local shells = { sh = true, bash = true, zsh = true, fish = true, dash = true, n
 local viewers = { ["rex-files"] = true, ["rex-git-log"] = true, ["rex-commit"] = true, ["rex-tasks"] = true,
   ["rex-activity"] = true, ["rex-browser"] = true, ["rex-notes"] = true, ["rex-ui"] = true }
 
+-- Native titles share one separator and stay on one line, including remote data.
+function ui.pane_title(title, ...)
+  local parts = { title }
+  for i = 1, select("#", ...) do
+    local value = select(i, ...)
+    if value and value ~= "" then parts[#parts + 1] = tostring(value) end
+  end
+  return ui.fit_head(ui.display(table.concat(parts, " · ")), 72)
+end
+
 -- Named blocks keep their Rex label. Default shell blocks show the foreground program's terminal title.
 function ui.pane_name(host, block)
   local label = block.label or ""
@@ -70,6 +80,15 @@ local function targets(host, only)
     end
   end
   return items, nil, (count == 1 and agent) or (#items == 1 and items[1])
+end
+
+function ui.send_label(app)
+  local host = app.host or rex
+  if host and host.session and host.session.list_blocks and host.args and host.block and host.block.call then
+    local _, _, target = targets(host)
+    if target then return "Send to " .. ui.fit_head(ui.display(target.label), 28) end
+  end
+  return "Send to work pane"
 end
 
 local function paste(host, id, text)
@@ -138,37 +157,20 @@ function ui.copy_selection(app, focus, send)
     else app.edit_notice = failure or "Work pane no longer available" end
   end
   app:push(ui.app{ body = ui.column{ ui.label{ text = "Paste into work pane", style = "title" }, list },
-    focus = list, search = list, shortcuts = { title = "Paste into work pane",
-      { "Enter", "Paste into the selected pane and focus it" }, { "Esc", "Cancel" } },
+    focus = list, search = list,
+    on_key = function(_, key)
+      if key == "quit" and copied then app.edit_notice = "Copied, nothing sent" end
+    end,
+    shortcuts = { title = "Paste into work pane",
+      { "Enter", "Paste into the selected pane and focus it", short = "Paste and focus" }, { "Esc", "Cancel" } },
     hints = { { "↵", "Paste", "success" }, ui.move_hint, { "Esc", "Cancel", "muted" } } })
-end
-
-local copy_hint = { "⌃C", "Copy", "accent", priority = 3 }
-local paste_hint = { "⌃V", "Send", "info", priority = 3 }
-
--- label names what ⌃C copies when the view has its own Copy (Files: "Copy path").
-function ui.selection_hints(hints, width, label)
-  local result, primary = {}, nil
-  for i, hint in ipairs(hints) do
-    result[i] = hint
-    if not primary and (hint[1] == "↵" or hint[1] == "F2" or hint[1] == "F4") then primary = i end
-  end
-  -- Keep the primary action and the destination shortcut visible in narrow panes.
-  if width < 50 then
-    if primary then table.insert(result, 1, table.remove(result, primary)) end
-    primary = primary and 1 or 0
-  end
-  local after = primary or #result
-  table.insert(result, after + 1, label and { "⌃C", label, "accent", priority = 3 } or copy_hint)
-  table.insert(result, after + 2, paste_hint)
-  return result
 end
 
 function ui.selection_shortcuts(source)
   local result = { title = source.title }
   for _, row in ipairs(source) do result[#result + 1] = row end
   result[#result + 1] = { section = "Selection" }
-  result[#result + 1] = { "Ctrl+C", "Copy highlighted text or the selected item" }
-  result[#result + 1] = { "Ctrl+V", "Copy the selection and paste it into the work pane" }
+  result[#result + 1] = { "Ctrl+C", "Copy text or the current item", short = "Copy" }
+  result[#result + 1] = { "Ctrl+V", "Paste selection into the work pane", short = "Send to work pane" }
   return result
 end

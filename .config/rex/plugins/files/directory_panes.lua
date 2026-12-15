@@ -109,7 +109,7 @@ function M.new(host, fs, ui, open)
         local loc = saved and fs.parse(saved.address)
         if loc then
           items[#items + 1] = { id = block.block_id, label = block.label, loc = loc, session_id = block.session_id,
-            window_id = block.window_id, work_block = saved.work_block, session_name = session_names[block.session_id] }
+            window_id = block.window_id, marks = saved.marks or 0, work_block = saved.work_block, session_name = session_names[block.session_id] }
         end
       end
     end
@@ -134,11 +134,15 @@ function M.new(host, fs, ui, open)
     return resolve(ids)
   end
 
-  function panes.publish(loc)
+  local function state(loc, marks)
     local address, err = fs.format(loc)
     if not address then return nil, err end
-    local state = assert(host.json.encode{ address = address, work_block = host.args.work_block })
-    local ok, failure = write(tmp, own .. "/state", state)
+    local state = assert(host.json.encode{ address = address, marks = marks, work_block = host.args.work_block })
+    return write(tmp, own .. "/state", state)
+  end
+  panes.set_marks = state
+  function panes.publish(loc)
+    local ok, failure = state(loc, 0)
     if not ok then return nil, failure end
     local block = panes.get(host.block_id)
     if block then
@@ -165,7 +169,7 @@ function M.new(host, fs, ui, open)
     return result and true or nil, failure
   end
 
-  function panes.notify(id, kind, from, to)
+  function panes.notify(id, kind, from, to, marks)
     local item, err = panes.get(id)
     if not item then return nil, err end
     local source, dest = fs.format(from), fs.format(to)
@@ -175,7 +179,7 @@ function M.new(host, fs, ui, open)
     local dir = root .. "/" .. uuid(id)
     seq = seq + 1
     local name = ("event-%012d-%s-%012d"):format(os.time(), me, seq)
-    local event = assert(host.json.encode{ kind = kind, from = source, to = dest, source_id = host.block_id })
+    local event = assert(host.json.encode{ kind = kind, marks = marks, from = source, to = dest, source_id = host.block_id })
     local ok, failure = write(tmp, dir .. "/" .. name, event)
     if not ok then return nil, failure end
     local flag, flag_err = io.open(dir .. "/.pending", "a")
@@ -200,7 +204,7 @@ function M.new(host, fs, ui, open)
     local e = data and host.json.decode(data)
     if e and uuid(e.source_id) and (e.kind == "compare" or e.kind == "refresh") then
       local from, to = fs.parse(e.from), fs.parse(e.to)
-      if from and to then return { source_id = e.source_id, kind = e.kind, from = from, to = to } end
+      if from and to then return { source_id = e.source_id, kind = e.kind, marks = e.marks, from = from, to = to } end
     end
   end
   return panes

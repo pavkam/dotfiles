@@ -161,7 +161,8 @@ function ui.caption_spans(text, at, style, parts)
   parts = parts or {}
   if at then
     parts[#parts + 1] = { text:sub(1, at - 1), style }
-    parts[#parts + 1] = { text:sub(at, at), "accelerator", opaque = true }
+    local mark = style == "tab_text" and ("1;4;" .. ui.theme.tab_text) or "accelerator"
+    parts[#parts + 1] = { text:sub(at, at), mark }
     text = text:sub(at + 1)
   end
   parts[#parts + 1] = { text, style }
@@ -201,11 +202,11 @@ function ui.checkbox(opts)
     return self.shortcut and (" (" .. self.shortcut .. ")") or ""
   end
   local box = single(opts, function(self, w, focus)
-    local mark = self.checked and "[✓] " or "[ ] "
+    local mark = ui.toggle_mark(self.checked) .. " "
     local label, at = caption(self)
     local key = hint(self)
-    if 4 + ui.width(label .. key) > w then key = "" end
-    if 4 + ui.width(label) > w then label, at = caption(self, "short") end
+    if 2 + ui.width(label .. key) > w then key = "" end
+    if 2 + ui.width(label) > w then label, at = caption(self, "short") end
     local parts = { { mark, self.disabled and "muted" or self.checked and "success" or "muted" } }
     ui.caption_spans(label, not self.disabled and at, self.disabled and "muted" or focus and "active" or "text", parts)
     parts[#parts + 1] = { key, "muted" }
@@ -217,7 +218,7 @@ function ui.checkbox(opts)
     return true
   end)
   function box:preferred_width(mode)
-    return 4 + ui.width(caption(self, mode)) + ((not mode or mode == "full") and ui.width(hint(self)) or 0)
+    return 2 + ui.width(caption(self, mode)) + ((not mode or mode == "full") and ui.width(hint(self)) or 0)
   end
   return box
 end

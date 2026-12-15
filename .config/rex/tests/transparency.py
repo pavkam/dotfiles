@@ -191,18 +191,18 @@ def run_case(plugin, case, a, config, chromium):
             for pid in stopped:
                 os.kill(pid, signal.SIGSTOP)
             started = time.time()
-            rex("send-key", "-s", session, "-b", target, "f3")
+            rex("send-key", "-s", session, "-b", target, "ctrl+r")
             time.sleep(22)  # remote listings time out after 20 s
-            note = "sshd paused; F3 sent; input check %s" % (
+            note = "sshd paused; Ctrl+R sent; input check %s" % (
                 "ok" if rex("send-key", "-s", session, "-b", target, "down", check=False) is not None else "failed")
         elif case == "auth":
             exit_private_masters(config)
             keys = os.path.join(ssh_rig.DIR, "authorized_keys_authbox")
             os.rename(keys, keys + ".off")
             stopped = ["keys"]
-            rex("send-key", "-s", session, "-b", target, "f3")
+            rex("send-key", "-s", session, "-b", target, "ctrl+r")
             time.sleep(4)
-            note = "key removed, masters closed, F3 sent"
+            note = "key removed, masters closed, Ctrl+R sent"
         texts = capture(session, target, a.sizes.split(","), a.out, name, chromium, a.settle)
         return name, texts, flags(case, texts), note
     finally:

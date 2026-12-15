@@ -16,29 +16,6 @@ function tasks.setup(opts)
     return listing.path
   end
 
-  -- A local pane running plain ssh still lists the local shell's directory.
-  -- The backend, shipped there once, resolves the repository from the pane's
-  -- cwd on that machine, and board reads go through the pane's own ssh options.
-  local function remote_target(source, explicit)
-    local host = opts.ui.host
-    local where = host and host.where(rex, source.block_id)
-    if not where or where.kind ~= "ssh" or not where.ssh then return end
-    local target = { exec = rex.exec, host = host, where = where }
-    local root = explicit
-    if not root then
-      local result, err = backend.run(target, "tasks", { "--resolve", "local", where.cwd or "", "" }, { timeout = 15 })
-      local ok, data = pcall(rex.json.decode, result and result.ok and result.stdout or "")
-      root = ok and type(data) == "table" and type(data.repository) == "string" and data.repository or nil
-      if not root then
-        error("Cannot read the repository on " .. where.label .. ": " .. ((result and result.stderr ~= "" and result.stderr)
-          or err or "SSH failed"):match("[^\n]*"), 0)
-      end
-    end
-    local command, problem = backend.command(target, "tasks", { "--stdio" })
-    if not command then error("Cannot reach " .. where.label .. ": " .. tostring(problem), 0) end
-    return { path = root, host = where.label, id = where.id, command = command }
-  end
-
   -- A short stable key for text, in arithmetic that LuaJIT and Lua 5.x agree on.
   local function text_key(text)
     local a, b = 7, 13
@@ -52,9 +29,7 @@ function tasks.setup(opts)
   -- Rex accepts up to 32 bytes per component of a program status ID.
   local function board_status(board)
     if #board <= 32 then return "tasks-view/" .. board .. "/" end
-    local digest, err = store_run({ "--digest", board })
-    if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
-    return "tasks-view-h/" .. assert(rex.json.decode(digest.stdout)).digest:sub(1, 30) .. "/"
+    return "tasks-view-h/" .. text_key(board) .. "/"
   end
 
   local function show_board(ctx, args, keep_open)
@@ -68,66 +43,83 @@ function tasks.setup(opts)
       local reports = rex.block.call(sidebar.terminal, "program_status", { block_id = source.block_id })
       for _, record in ipairs(reports and reports.records or {}) do
         local id = record.id or ""
+        -- Child readers name their own root. Never fall through to a different board.
+        local parent = record.app == "rex-tasks" and id:match("^tasks%-%a+/(%x+)$")
+        if parent and not (args and args.board) then
+          for _, block in ipairs(blocks) do
+            if block.window_id == source.window_id and block.placement == "placed" and
+              block.block_id:gsub("^block:", ""):gsub("%-", "") == parent then
+              local root = rex.block.call(sidebar.terminal, "program_status", { block_id = block.block_id })
+              for _, status in ipairs(root and root.records or {}) do
+                if status.app == "rex-tasks" and (status.id or ""):match("^tasks%-view") then
+                  if panes[status.id] then return panes[status.id].toggle(ctx, source, block.block_id) end
+                  assert(rex.session.focus_block{ block_id = block.block_id })
+                  return { block_id = block.block_id }
+                end
+              end
+            end
+          end
+          error("The parent board closed. Open Tasks from the work pane.", 0)
+        end
         if record.app == "rex-tasks" and (id:sub(1, #base) == base or
           (not (args and args.board) and id:match("^tasks%-view"))) then
           local process = rex.block.call(sidebar.terminal, "process", { block_id = source.block_id })
           local foreground = process and process.foreground
           if foreground and record.owner and foreground.name == "rex" and foreground.pid == record.owner.pid then
+            if panes[id] then return panes[id].close(ctx, source, source.block_id) end
             assert(rex.call("block.close", { session_id = ctx.session_id, block_id = source.block_id }))
             return { closed = source.block_id }
           end
         end
       end
     end
-    local cwd = directory(source)
-    local target
-    -- ctx.server: the pane lives on another Rex host while this action, and every
-    -- rex.exec in it, runs on the client's machine. The bundled viewer resolves
-    -- the board on that host from the pane's directory instead.
-    local hosted = board == "local" and ctx.server ~= nil
-    local remote = board == "local" and not hosted and not (args and args.local_board)
-      and remote_target(source, args and args.repository)
-    if hosted then
-      target = { key = "h" .. text_key(cwd .. "\n" .. (args and args.repository or "")) }
-    elseif remote then
-      local digest, err = store_run({ "--digest", remote.id .. ":" .. remote.path })
-      if not digest or not digest.ok then error(err or "Cannot identify task board", 0) end
-      target = { repository = remote, key = assert(rex.json.decode(digest.stdout)).digest:sub(1, 24) }
-    else
-      local resolved, problem = store_run({ "--resolve", board, cwd, args and args.repository or "" })
-      if not resolved or not resolved.ok then error(problem or (resolved and resolved.stderr) or "Cannot locate task repository", 0) end
-      target = assert(rex.json.decode(resolved.stdout))
+    -- Key the split from the launch context. The first screen read resolves
+    -- the directory on the board host, just as it does on a bundled viewer.
+    local repository = args and args.repository
+    local where
+    if board == "local" and not ctx.server and not (args and args.local_board) and opts.ui.host then
+      where = opts.ui.host.where(rex, source.block_id, nil, { peek = true })
     end
+    local ssh = where and where.kind == "ssh" and where or nil
+    local cwd = where and where.local_cwd
+    if not cwd or cwd == "" then cwd = directory(source) end
+    local key = (ctx.server and "h" or ssh and "s" or "l") ..
+      text_key((ssh and ssh.id or "") .. "\n" .. (repository or (ssh and ssh.cwd) or cwd))
     local opener = source.block_id:gsub("^block:", ""):gsub("%-", "")
-    local status_id = base .. opener .. "/" .. target.key .. (project and "/" .. project or "")
+    local status_id = base .. opener .. "/" .. key .. (project and "/" .. project or "")
     local pane = panes[status_id]
     if not pane then
       pane = sidebar.new{
         ui = opts.ui, viewer = opts.root .. "/viewer.lua",
         status = { id = status_id, app = "rex-tasks" },
-        label = board == "local" and "Agent Tasks" or "Agent Tasks · " .. board,
+        label = "📋 Tasks",
         full_height = true, ratio = 0.58,
       }
       panes[status_id] = pane
     end
     local existing = pane.find(source, blocks)
     if existing then
-      if keep_open then return { block_id = existing } end
-      return pane.close(ctx, source, existing)
+      if keep_open or (args and args.handoff) then return { block_id = existing } end
+      return pane.toggle(ctx, source, existing)
     end
+    local folder = repository or (ssh and ssh.cwd) or cwd
+    local detail = project and ("#" .. project .. (args.title and " · " .. args.title or ""))
+      or folder:match("([^/]+)/*$") or folder
+    local place = board ~= "local" and board or (ssh and ssh.label) or ctx.server
     return pane.open(ctx, source, { board = board,
       project = project, project_title = args and args.title, status_id = status_id, source_block = source.block_id,
-      repository = hosted and args and args.repository or target.repository, directory = hosted and cwd or nil,
+      repository = repository, directory = cwd, ssh = ssh,
       source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
-      { focus = not keep_open, cwd = board == "local" and not remote and not hosted and target.repository or cwd })
+      { focus = not keep_open and not (args and args.handoff), cwd = cwd,
+        detail = place and (place .. " · " .. detail) or detail })
   end
 
   rex.action{
-    name = "open_tasks", title = "Toggle Agent Tasks",
+    name = "open_tasks", title = "Tasks: Toggle",
     description = "Browse agent projects, lanes and tasks",
     keywords = "work tasks agents tracker project board",
     -- local_board = true opens this machine's board even from a pane in ssh.
-    args = { board = "string?", project = "integer?", repository = "string?", local_board = "boolean?" },
+    args = { board = "string?", project = "integer?", repository = "string?", local_board = "boolean?", handoff = "boolean?" },
     run = function(ctx, args)
       return show_board(ctx, args)
     end,
@@ -188,7 +180,7 @@ function tasks.setup(opts)
   -- Mark this host as the Tasks master (once), so every other Rex host finds
   -- it through its own host list (docs/tasks.md).
   rex.action{
-    name = "task_master", title = "Make this host the Tasks master",
+    name = "task_master", title = "Tasks: Make Master",
     description = "Hold every shared Tasks board on this host; other Rex hosts find it automatically",
     keywords = "tasks board master host shared cross-host",
     args = { on = "boolean?" },

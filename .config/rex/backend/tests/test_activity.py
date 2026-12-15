@@ -96,7 +96,7 @@ class SessionTests(unittest.TestCase):
         "  15    10 0 pts/3 20 -zsh",
     ])
 
-    def root(self, port="", cwd="", previous="", shared=False, matches=(), links=None):
+    def root(self, port="", cwd="", previous="", shared=False, matches=(), links=None, proc=True):
         links = links or {}
 
         def readlink(path):
@@ -104,6 +104,7 @@ class SessionTests(unittest.TestCase):
                 return links[path]
             raise OSError
         with patch.object(activity, "output", lambda argv: self.TABLE), \
+                patch.object(activity.os.path, "isdir", lambda path: proc and path == "/proc/self"), \
                 patch.object(activity, "ssh_matches", lambda p: list(matches)), \
                 patch.object(activity.os, "getuid", lambda: 501), \
                 patch.object(activity.os, "getpid", lambda: 14), \
@@ -120,6 +121,7 @@ class SessionTests(unittest.TestCase):
         self.TABLE = self.TABLE.replace("  14    12", "  14     1")
         self.assertEqual(self.root(), "12")
         self.assertEqual(self.root(port="5000", matches=[11]), "11")
+        self.assertEqual(self.root(port="5000", matches=[11], proc=False), "12")
         self.assertEqual(self.root(port="5000", matches=[11, 12], shared=True), "12")
         self.assertEqual(self.root(previous="11"), "11")
         self.assertEqual(self.root(cwd="/work", links={"/proc/11/cwd": "/work"}), "11")

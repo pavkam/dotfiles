@@ -5,44 +5,45 @@ end
 local terminal = "com.superlogical.terminal"
 local source_block = rex.args.source_block or (rex.args.path and rex.block_id)
 local move_hint, tree_hint = ui.move_hint, ui.tree_hint
-local edit_hint = { "F4", "Edit", "success" }
-local root_hint = { "⌃↵", "Root", "special" }
+local view_hint = { "F3", "View", action = "preview" }
+local edit_hint = { "F4", "Edit", "success", action = "edit" }
 local shortcuts = {
   title = "Files",
   { section = "Navigation" },
   { "↑ ↓", "Move selection" },
-  { "←", "Collapse a folder or go to its parent" },
-  { "→", "Expand a folder or enter its first child" },
+  { "←", "Collapse or select parent", short = "Fold / parent" },
+  { "→", "Expand or select first child", short = "Expand / child" },
   { "PgUp PgDn", "Move one page", alias = "⌘↑ ⌘↓" },
-  { "Home End", "Jump to the first or last entry", alias = "⌘← ⌘→" },
-  { "Ctrl+A", "Jump to the first entry" },
+  { "Home End", "Jump to the first or last entry", short = "First / last", alias = "⌘← ⌘→" },
+  { "Ctrl+A", "Jump to the first entry", short = "First entry" },
   { "Backspace", "Go up one directory" },
   { section = "Files and folders" },
-  { "Enter", "Toggle a folder or preview a file in Leaf" },
-  { "F4", "Edit the file in $EDITOR", alias = "Ctrl+E" },
-  { "F7", "Show or hide dotfiles and hidden folders" },
-  { "Ctrl+Enter", "Use this folder as the root" },
-  { "Ctrl+G", "Go to the source terminal’s directory" },
-  { "F3", "Refresh the tree" },
-  { "Type", "Fuzzy-find files and folders" },
+  { "Enter", "Toggle a folder or preview a file", short = "Open / preview" },
+  { "F1", "Toggle side preview at 120+ columns", short = "Toggle preview" },
+  { "F4", "Edit the file in $EDITOR", short = "Edit file", alias = "Ctrl+E" },
+  { "F3", "View the selected file", short = "View file" },
+  { "Ctrl+H", "Toggle hidden entries", short = "Show hidden" },
+  { "Ctrl+Enter", "Use this folder as the root", short = "Set root" },
+  { "Ctrl+G", "Show properties" },
+  { "", "Return to source directory", short = "Return to source", action = "source" },
+  { "Ctrl+R", "Refresh the tree" },
+  { "Type", "Fuzzy-find files and folders", short = "Find files" },
   { section = "Mouse" },
   { "Click", "Select an entry" },
-  { "Double-click", "Toggle a folder or preview a file" },
-  { "Wheel", "Scroll without changing the selection" },
+  { "Double-click", "Toggle a folder or preview a file", short = "Open / preview" },
+  { "Wheel", "Scroll the list" },
   { section = "Pane" },
-  { "Ctrl+Space → f", "Open a new Files pane" },
-  { "F1", "Show or hide shortcuts" },
+  { "Ctrl+Space → f", "New Files pane" },
+  { "Tab / Shift+Tab", "Switch views" },
   { "Esc", "Close Files" },
 }
 
 local keys = {
   ["\15"] = "web", ["[111;5u"] = "web",
-  ["\7"] = "source", ["[103;5u"] = "source",
   ["\1"] = "first", ["[97;5u"] = "first",
-  ["\5"] = "edit", ["[101;5u"] = "edit",
   ["\25"] = "yank", ["[121;5u"] = "yank",
   ["\12"] = "more", ["[108;5u"] = "more",
-  F4 = "edit", F7 = "toggle_visibility", F8 = "toggle_closed",
+  F4 = "edit", F7 = "toggle_merged", F8 = "toggle_closed",
 }
 
 local editor_launcher = [[
@@ -65,6 +66,8 @@ local function split_below(anchor, directory, label, command, interactive)
 end
 
 local icons = rex.args.icons ~= false
+local compact_max = 50
+local prefs = ui.preferences("files")
 local ssh_host = rex.args.ssh_host
 -- Files' modules and helpers, here or in the bundle cache on another Rex host.
 local function helper_dir() return ui.plugin_dir() end
@@ -72,6 +75,7 @@ local function module(name)
   return assert(loadfile(helper_dir() .. name .. ".lua"))(ui)
 end
 local function location(path) return { host = ssh_host, path = path } end
+local fs, open_entry, open_directory, manager, panel
 local function relaunch(options)
   options.icons = icons
   if options.path and ui.display(options.path) ~= options.path then
@@ -85,7 +89,6 @@ local function relaunch(options)
   local command = ui.relaunch(options)
   return command
 end
-local fs, open_entry, open_directory, manager, panel
 if rex.args.manager or rex.args.file_detail or ssh_host then
   fs = module("location")
   if ssh_host then fs.use_ssh_options(ssh_host, rex.args.ssh_options) end
@@ -96,15 +99,15 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
     local ops = module("operations").new(fs)
     module("archive").attach(fs, ops)
     local directories = module("directory_panes")
-    open_directory = function(loc, focus, below)
-      local command = directories.command(relaunch{ manager = true, path = loc.path, ssh_host = loc.host,
+    open_directory = function(loc, focus, worktree_title)
+      local command = directories.command(relaunch{ manager = true, path = loc.path, ssh_host = loc.host, worktree = worktree_title ~= nil,
         source_block = rex.args.work_block or source_block })
       local spec = {
         ratio = 0.5, focus = focus ~= false,
-        layout = { block = { flavor = terminal .. ".shell", label = "📁 Files", options = { command = command } } },
+        layout = { block = { flavor = terminal .. ".shell", label = worktree_title or "📁 Files", options = { command = command } } },
       }
       local result, err
-      if below then
+      if worktree_title then
         spec.anchor_id, spec.direction, spec.side = rex.block_id, "vertical", "after"
         result, err = rex.session.new_split(spec)
       else
@@ -118,28 +121,21 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
       local origin = registry.get(rex.args.start_from)
       if origin then
         start = origin.loc
-        rex.args.work_block = origin.work_block or rex.args.work_block
       end
     end
     ssh_host = start.host
     manager, panel = module("commander").new(ui, fs, ops, {
+      preferences = prefs,
       icons = icons, start = start, select = rex.args.select, open = open_entry, places = module("places").new(fs),
       panes = registry, transfer_ui = module("transfer_ui").new(ui, fs, icons),
-      preview = module("preview").new(ui, fs, { icons = icons }),
+      preview = module("preview").new(ui, fs, { icons = icons, bat = ui.here():which("bat") or ui.here():which("batcat") }),
       watch = module("watch").new(ui, fs, rex),
     })
   end
 end
 
 local function open_file_pane(view, file, label, command, interactive)
-  local blocks = rex.session.list_blocks{}
   local anchor = rex.block_id
-  for _, block in ipairs(blocks and blocks.blocks or {}) do
-    if block.block_id == source_block and block.placement == "placed" then
-      anchor = source_block
-      break
-    end
-  end
   local directory = file:match("^(.*)/[^/]+$") or view:directory()
   local _, err = split_below(anchor, directory == "" and "/" or directory, label, command, interactive)
   if err then
@@ -159,7 +155,7 @@ local function preview(view, entry)
     view.message = "Install Leaf on this host to preview files"
     return nil, view.message
   end
-  return open_file_pane(view, file, "media-file", { "leaf", "open", file })
+  return open_file_pane(view, file, ui.pane_title("🔎 Preview", entry.name), { "leaf", "open", file })
 end
 
 local function edit(view, entry)
@@ -170,7 +166,7 @@ local function edit(view, entry)
   end
   local file = entry.path
   -- The interactive login shell loads EDITOR from the host's shell configuration.
-  open_file_pane(view, file, "Editor", { "sh", "-c", editor_launcher, "rex-files", file }, true)
+  open_file_pane(view, file, ui.pane_title("✏️ Editor", entry.name), { "sh", "-c", editor_launcher, "rex-files", file }, true)
 end
 
 local files
@@ -327,8 +323,8 @@ end
 local function hosted_busy() return hosted and hosted.pending end
 
 local function open_viewer(label, options)
-  if manager and not options.hosted_item and not options.log_ref and not options.commit_id then
-    local id, err = open_directory(location(options.path), true, true)
+  if manager and options.worktree then
+    local id, err = open_directory(location(options.path), true, label)
     if not id then notice(err or "Cannot open Files pane") end
     return id, err
   end
@@ -342,21 +338,30 @@ local function open_viewer(label, options)
 end
 
 local function open_hosted(item)
-  local label = item.kind == "group" and item.title or item.kind == "run" and "Jobs · " .. item.title
-    or hosted:tag(item) .. " · " .. item.title
-  return open_viewer(ui.fit_head(label, 64),
+  local prefix = ({ group = "🔗", review = "🔀", issue = "📌", run = "⚙️" })[item.kind] or "📄"
+  local label = item.kind == "group" and ui.pane_title(prefix .. " " .. item.title)
+    or ui.pane_title(prefix .. " " .. hosted:tag(item), item.title)
+  return open_viewer(label,
     { path = repo.root, project = hosted.project, hosted_item = item })
 end
 
 local function open_related(items, sha, branch, subject, commit_refs)
-  if #items == 0 then return notice("No related activity in the loaded results", "info") end
+  if not sha and not branch then return notice("Select a commit or branch", "info") end
+  if #items == 0 and hosted and hosted.pending then return notice("Loading related activity…", "info") end
   open_hosted({ kind = "group", section = "related", title = "Related · " .. (branch or sha:sub(1, 8)),
     sha = sha, branch = branch, subject = subject, commit_refs = commit_refs, items = items })
 end
 
+local function related_sha(view, item)
+  if not hosted or not hosted.project or not item or item.children or item.more then return end
+  if view == "log" then return item.id end
+  if view == "worktrees" then return item.HEAD end
+  if view == "branches" then return item.hash end
+end
+
 local function activity_for(view, item)
-  if not hosted or not hosted.project or not item or item.children or item.more then return {} end
-  local sha = view == "log" and item.id or view == "worktrees" and item.HEAD or item.hash
+  local sha = related_sha(view, item)
+  if not sha then return {} end
   return hosted:related(sha, item.host_branch, item.subject), sha, item.host_branch, item.subject
 end
 
@@ -380,21 +385,21 @@ if rex.args.hosted_item then
 end
 
 local function open_log(ref, label)
-  return open_viewer("Git Log · " .. label, { path = repo.root, log_ref = ref, log_label = label })
+  return open_viewer(ui.pane_title("📜 Git Log", label), { path = repo.root, log_ref = ref, log_label = label })
 end
 
 if rex.args.commit_id then
   repo = { root = assert(rex.args.path) }
   local id = rex.args.commit_id
   local commit_refs = ""
-  local related, remote_error = rex.args.hosted_context or {}
+  local related, remote_error, related_loaded = rex.args.hosted_context or {}
   if rex.args.project then
     hosted = new_host()
     hosted.project = rex.args.project
   end
   local overview = ui.rich_text{ word_wrap = true }
   local diff = ui.rich_text{}
-  local tabs = ui.tabs{ icons = icons, focusable = false, items = {
+  local tabs = ui.tabs{ compact = ui.compact, icons = icons, focusable = false, items = {
     { label = "&Overview", icon = "" },
     { label = "&Diff", icon = "" },
   } }
@@ -408,7 +413,9 @@ if rex.args.commit_id then
         fields[#fields + 1] = { label = hosted:tag(row), value = { hosted:status(row.state), "  ", row.title } }
       end
       links_section.fields = fields
-      links_section.paragraphs = remote_error and { { { remote_error, "warning" } } } or nil
+      local empty = #related == 0 and (related_loaded and "No related activity" or "Loading related…")
+      links_section.paragraphs = remote_error and { { { remote_error, "warning" } } }
+        or empty and { { { empty, "muted" } } } or nil
     end
     overview_dirty = false
     return ui.detail_document(document)
@@ -466,7 +473,7 @@ if rex.args.commit_id then
     load_page()
     if hosted and view == overview then
       hosted:commit(id, related, function(data)
-        related, remote_error = data.items, data.error
+        related, remote_error, related_loaded = data.items, data.error, true
         overview_dirty = true
         if document and view == overview and not overview:selection() and not app.grab then
           overview:set_content(overview_rows(), true)
@@ -485,13 +492,14 @@ if rex.args.commit_id then
     if not view.loaded then refresh_commit() end
   end
   app = ui.app{
+    compact_max = compact_max, navigation_hints = false,
     body = ui.column{ tabs, overview }, focus = overview, keys = keys,
     hints = function()
-      local list = { ui.views_hint, ui.select_hint, ui.close_hint }
-      if #related > 0 then table.insert(list, 2, { "⌃O", "Related ↓", "info" }) end
+      local list = { { "↵", view == overview and "Diff" or "Overview", action = "open" } }
+      if hosted and (#related > 0 or not hosted.pending) then list[#list + 1] = { "⌃O", "Related ↓", "info", action = "web" } end
       return list
     end,
-    counter = function(self) return view:counter(self.width) end,
+    counter = function(self) return hosted_busy() and "Loading related…" or view:counter(self.width) end,
     busy = hosted_busy, on_refresh = refresh_commit,
     on_tick = function(self, now)
       local dirty = expire_notice(self, now)
@@ -503,9 +511,9 @@ if rex.args.commit_id then
       return dirty
     end,
     selection_value = function() return id end,
-    shortcuts = ui.reader_shortcuts{ title = "Commit", { "Tab / Shift+Tab", "Switch between Overview and Diff", alias = "Enter" },
-      { "Ctrl+O", "Open related reviews, issues and CI runs" },
-      { "F3", "Refresh the current view" }, { "Ctrl+Y", "Copy the commit ID" } },
+    shortcuts = ui.reader_shortcuts{ title = "Commit", { "Tab / Shift+Tab", "Switch between Overview and Diff", short = "Switch tabs", alias = "Enter" },
+      { "Ctrl+O", "Open related reviews, issues and CI runs", short = "Related activity" },
+      { "Ctrl+R", "Refresh the current view", short = "Refresh" }, { "Ctrl+Y", "Copy the commit ID" } },
     on_layout = function(_, _, height)
       tabs.hidden, tabs.height = height < 2, height >= 4 and 2 or 1
     end,
@@ -572,9 +580,14 @@ local function compact_commit_rows(item, w, selected, filtered)
 end
 
 local function commit_rows(item, w, selected, filtered, height)
-  if item.more then return ui.load_more_row("Load older commits") end
-  if w >= 110 or (height and height < 16) then return compact_commit_rows(item, w, selected, filtered) end
+  if item.more then return ui.load_more_row("100 older") end
   local lane = filtered and "* " or item.graph
+  if ui.compact() then
+    local row = graph(lane, w)
+    row[#row + 1] = { item.subject, selected and "selected" or "title" }
+    return { row }
+  end
+  if w >= 110 or (height and height < 16 and w >= 64) then return compact_commit_rows(item, w, selected, filtered) end
   local continuation = filtered and "  " or lane:gsub("%*", item.root and " " or "|")
   local links = filtered and {} or item.links
   local title = graph(lane, w)
@@ -623,9 +636,24 @@ local function parse_log(raw, limit)
   return items
 end
 
+local git_footer = { "Ctrl+P", "Esc", "/", "Ctrl+C", "Ctrl+V", "Ctrl+R", "Enter", "F1", "F7", "F8" }
+
+local function merged_option(view, tab, reload)
+  local option = ui.checkbox{ label = tab == "log" and "Merge commits" or "Show merged", footer_short = tab == "log" and "Merges" or "Merged", shortcut = "F7",
+    action = "toggle_merged", checked = true, on_change = function()
+      reload(view)
+      if app.source and app.source.view == view then app.source:schedule() end
+    end }
+  view.merged, view.tab_options = prefs:bind(option, tab .. "_merged"), { option }
+end
+
+local function log_parents(view)
+  return view.merged.checked and "--no-max-parents" or "--no-merges"
+end
+
 local function load_log(view)
   local raw = read("log", "--graph", "--topo-order", "--no-color", "--decorate=short",
-    log_format, "-n", tostring(view.limit + 1),
+    log_format, log_parents(view), "-n", tostring(view.limit + 1),
     view.ref or "--all", "--")
   if not raw then return end
   view:set_items(parse_log(raw, view.limit))
@@ -654,19 +682,20 @@ local function new_log_view(ref, label, limit)
       if item.more then more(self)
       else
         local context = hosted and hosted:related(item.id, nil, item.subject) or {}
-        return open_viewer("Commit · " .. item.hash, { path = repo.root, commit_id = item.id,
+        return open_viewer(ui.pane_title("🧩 Commit", item.hash, item.subject), { path = repo.root, commit_id = item.id,
           project = hosted and hosted.project, hosted_context = context })
       end
     end,
   }
+  merged_option(view, "log", load_log)
   view.source_search = {
-    title = "Commit messages · " .. view.label,
+    title = "Commit messages · " .. view.label, more_label = "More matches",
     copy = function(item) return item.id end,
     open = function(item) return view:on_open(item) end,
     run = function(page, query, cursor, done)
       local argv = git_command(repo.root, "log", "--topo-order", "--decorate=short", log_format,
         "--fixed-strings", "--regexp-ignore-case", "--grep=" .. query, "--skip=" .. (cursor or 0),
-        "-n", "101", view.ref or "--all", "--")
+        log_parents(view), "-n", "101", view.ref or "--all", "--")
       page:read_async(argv, { timeout = 20 }, function(result, err)
         if not result or not result.ok then return done(nil, err or result.stderr) end
         local items = parse_log(result.stdout, 100)
@@ -693,23 +722,26 @@ if rex.args.log_ref then
   local heading = ui.status{ icons = icons, segments = {
     { text = "Git Log", icon = "" }, { text = view.label, tail = true } } }
   app = ui.app{
+    compact_max = compact_max, navigation_hints = false,
+    footer_order = git_footer, option_strip = ui.option_strip(view.tab_options),
     body = ui.column{ heading, view }, focus = view, keys = keys, icons = icons,
     search = view, counter = function() return view:counter() end,
     busy = hosted_busy, on_tick = expire_notice,
     hints = function()
       local item = view:current()
-      local list = { { "↵", item and item.more and "Load more" or "Details ↓", "success" }, ui.move_hint,
-        { "⌃L", "More", "accent" }, ui.refresh_hint, ui.close_hint }
-      if #activity_for("log", item) > 0 then table.insert(list, 2, { "⌃O", "Related ↓", "info" }) end
+      local list = { { "↵", item and item.more and "100 older" or "Open", "success", action = "open" }, ui.move_hint,
+        { "⌃L", "100 older", "accent", action = "more" }, ui.refresh_hint, ui.close_hint }
+      if related_sha("log", item) then table.insert(list, 2, { "⌃O", "Related ↓", "info", action = "web" }) end
       return list
     end,
     selection_value = function()
       local item = view:current()
       if item and not item.more then return item.id end
     end,
-    shortcuts = { title = "Git Log", { "Enter", "Open commit details in a pane below" },
-      { "Ctrl+L", "Load 100 older commits" }, { "Ctrl+Y", "Copy the commit ID" },
-      { "F3", "Refresh the log" }, { "Esc", "Close Git Log" } },
+    shortcuts = { title = "Git Log", { "Enter", "Open commit details" },
+      { "F7", "Merge commits across logs", short = "Merge commits" },
+      { "Ctrl+L", "Load 100 older commits", short = "100 older" }, { "Ctrl+Y", "Copy the commit ID" },
+      { "Ctrl+R", "Refresh the log" }, { "Esc", "Close Git Log" } },
     on_refresh = function() load_log(view) end,
     on_key = function(_, key)
       if key == "more" then more(view)
@@ -751,22 +783,39 @@ else
   files = assert(ui.file_view{
     source_block = assert(source_block, "Open this browser with the Rex Open Files action"),
     path = rex.args.path, icons = rex.args.icons, on_open = preview, on_edit = edit,
+    show_hidden = prefs:get("hidden", true),
     list_dir = ssh_host and ssh_directory or nil,
     context = function()
-      if repo then return { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon } end
+      if repo and not ui.compact() then return { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon } end
     end,
   })
   if ssh_host then
     function files:display_path(path) return fs.format(location(path)) end
   end
-  files.badge = function(entry) return badges[entry.path] end
-  files.tab_options = { ui.checkbox{ label = "&Hidden", short = "H", shortcut = "F7",
-    action = "toggle_visibility", checked = files.show_hidden, on_change = function(_, checked)
+  files.badge = function(entry) return badges[entry.path] or (repo and " ") end
+  function files:detail_rows(entry)
+    local fields = { { label = "Path", value = self:display_path(entry.path) } }
+    local badge = badges[entry.path]
+    if badge then fields[#fields + 1] = { label = "Git", value = { badge } } end
+    return ui.detail_document{ title = entry.name, byline = entry.symlink and "Symbolic link"
+      or entry.file and "File" or "Directory", fields = fields }
+  end
+  files.footer_order = module("commander").footer_order
+  files.tab_options = { prefs:bind(ui.checkbox{ label = "Show Hidden", footer_short = "Hidden", short = "H", shortcut = "Ctrl+H",
+    action = "hidden", checked = files.show_hidden, on_change = function(_, checked)
       files:set_show_hidden(checked)
       if app.source then app.source:schedule() end
-    end } }
+    end }) }
 
   files.source_search = {
+    hints = { view_hint },
+    on_key = function(source, key)
+      if key ~= "preview" then return false end
+      local item = source:current()
+      if item and item.file then preview(files, item) end
+      return true
+    end,
+    open_label = function(item) return item.file and "View file" or "Open folder here" end,
     title = "Find paths", placeholder = "Path…",
     run = function(page, query, cursor, done)
       -- The Files backend searches where the files are, here or over SSH.
@@ -779,15 +828,16 @@ else
     copy = function(item) return ssh_host and fs.format(location(item.path)) or item.path end,
     open = function(item)
       if item.file then return preview(files, item) end
-      return open_viewer("Files · " .. item.name, { path = item.path })
+      if files:visit(item.path) then app:end_source() end
     end,
   }
 end
 
-local worktree_pane = rex.args.source_block == nil
+local worktree_pane = rex.args.worktree or rex.args.source_block == nil
 local tab_items = {
   { id = "files", label = "&Files", icon = "" },
-  { id = "log", label = "Git &Log", short = "Log", icon = commit_icon },
+  -- Commander already uses Alt+L to create a symlink.
+  { id = "log", label = manager and "Git L&og" or "Git &Log", short = "Log", icon = commit_icon },
   { id = "branches", label = "&Branches", short = "Br", icon = branch_icon },
 }
 if worktree_pane and not ssh_host then
@@ -798,7 +848,7 @@ if worktree_pane and not ssh_host then
 elseif not worktree_pane then
   table.insert(tab_items, 3, { id = "worktrees", label = "Work&trees", short = "Trees", icon = "" })
 end
-local tabs = ui.tabs{ icons = icons, items = tab_items }
+local tabs = ui.tabs{ compact = ui.compact, icons = icons, items = tab_items }
 local hosted_index = #tab_items + 1
 
 local function log_view(limit)
@@ -820,6 +870,18 @@ local function worktree_rows(t, w, selected)
   local path = name .. "  " .. parent
   local branch = t.branch and t.branch:gsub("^refs/heads/", "") or (t.bare and "Bare" or "Detached")
   local hash = t.commit_label or "No commits yet"
+  if ui.compact() then
+    local mark = (t.current and " ✓" or "") .. (t.prunable and " !" or t.locked and " 🔒" or "")
+    if not t.branch and not t.bare and t.HEAD then branch = t.HEAD:sub(1, 8) end
+    local room = w - ui.width(mark) - ui.width(branch_icon) - 2
+    local tail = (t.bare or not t.branch) and "" or (" " .. commit_icon .. " " .. hash)
+    if ui.width(name) + ui.width(branch) + ui.width(tail) > room then tail = "" end
+    room = room - ui.width(tail)
+    local first = ui.fit_head(name, math.max(1, room - math.min(math.floor(room / 2), ui.width(branch))))
+    return { { { first, selected and "selected" or "title" },
+      { " " .. branch_icon .. " " .. ui.fit_tail(branch, room - ui.width(first)), "accent" },
+      { tail, "warning" }, { mark, t.prunable and "danger" or t.locked and "warning" or "success" } } }
+  end
   local row = {}
   local rows = { row }
   local function field(glyph, value, style, value_style)
@@ -867,6 +929,17 @@ local function open_worktree_log(t)
   open_log(t.HEAD, t.commit_label)
 end
 
+-- Only ask Git for reachability when hiding merged branches. Keep HEAD
+-- visible for orientation and keep detached worktrees, which have no branch.
+local function merged_refs(tab)
+  local merged = {}
+  if not prefs:get(tab .. "_merged", true) then
+    local refs = read("for-each-ref", "--merged=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes")
+    for ref in (refs or ""):gmatch("[^\n]+") do merged[ref] = true end
+  end
+  return merged
+end
+
 local function read_worktrees()
   local items, item, head = {}
   local data = read("worktree", "list", "--porcelain", "-z")
@@ -888,11 +961,13 @@ local function read_worktrees()
     local refs = read("for-each-ref", "--format=%(refname)%00%(upstream:short)", "refs/heads") or ""
     for ref, upstream in refs:gmatch("([^%z\n]+)%z([^\n]*)\n") do upstreams[ref] = hosted_branch(upstream) end
   end
+  local merged, visible = merged_refs("worktrees"), {}
   for _, tree in ipairs(items) do
     if tree.HEAD then tree.commit_label = tree.HEAD == head and "HEAD" or tree.HEAD:sub(1, 8) end
     tree.host_branch = upstreams[tree.branch]
+    if tree.current or not merged[tree.branch] then visible[#visible + 1] = tree end
   end
-  return items
+  return visible
 end
 
 local function worktree_view(existing)
@@ -912,11 +987,30 @@ local function worktree_view(existing)
         notice("Cannot open worktree: " .. (err or (dir and dir.status) or t.path))
         return nil, message
       end
-      return open_viewer("Files · " .. (t.path:match("([^/]+)$") or t.path), { path = t.path })
+      local name = t.path:match("([^/]+)/*$") or t.path
+      local ref = t.branch and t.branch:gsub("^refs/heads/", "") or (t.HEAD and t.HEAD:sub(1, 8))
+      local title = ui.pane_title("🌳 Worktree", ui.fit_head(ui.display(name), 29), ref, ssh_host)
+      return open_viewer(title, { path = t.path, worktree = true })
     end,
   }
+  function view:detail_rows(t)
+    local fields = {
+      { icon = folder_icon, label = "Path", value = files:display_path(t.path) },
+      { icon = branch_icon, label = "Branch", value = t.branch and t.branch:gsub("^refs/heads/", "")
+        or (t.bare and "Bare" or "Detached") },
+    }
+    if not t.bare then
+      fields[#fields + 1] = { icon = commit_icon, label = "Commit", value = t.HEAD or "No commits yet" }
+    end
+    for _, flag in ipairs({ { t.locked, "Locked" }, { t.prunable, "Prunable" } }) do
+      if flag[1] then fields[#fields + 1] = { label = flag[2], value = flag[1] ~= "" and flag[1] or "Yes" } end
+    end
+    return ui.detail_document{ title = t.path:match("[^/]+$") or t.path,
+      byline = t.current and "Current worktree" or t.main and "Primary worktree" or "Linked worktree", fields = fields }
+  end
+  merged_option(view, "worktrees", worktree_view)
   view.source_search = {
-    title = "Git worktrees", copy = function(t) return ssh_host and fs.format(location(t.path)) or t.path end,
+    title = "Git worktrees", open_label = function() return "Open files" end, copy = function(t) return ssh_host and fs.format(location(t.path)) or t.path end,
     open = function(t) return view:on_open(t) end,
     run = function(_, query, _, done)
       local rows, err = read_worktrees()
@@ -942,10 +1036,11 @@ local function read_branches()
     "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(subject)%00%(symref)",
     "refs/heads", "refs/remotes")
   if not data then return nil, message end
+  local merged = merged_refs("branches")
   for line in data:gmatch("[^\n]+") do
     local ref, hash, head, upstream, tracking, subject =
       line:match("^([^%z]+)%z(%x+)%z(.)%z([^%z]*)%z([^%z]*)%z([^%z]*)%z$")
-    if ref then
+    if ref and (head == "*" or not merged[ref]) then
       local kind, name = ref:match("^refs/([^/]+)/(.+)$")
       local parent = group(nil, kind == "heads" and "Local" or "Remotes")
       for prefix in name:gmatch("([^/]+)/") do parent = group(parent, prefix) end
@@ -977,8 +1072,9 @@ local function branch_view(existing)
       { { b.current and "✓ " or branch_icon .. " ", b.current and "success" or "accent" },
         { flat and b.name or b.label, b.current and "success" or selected and "selected" or "title" },
         { "  " .. b.tracking, "warning" } },
-      { { "  " .. b.hash:sub(1, 8) .. "  ", "warning" }, { b.subject, "muted" } },
     }
+    if ui.compact() then return rows end
+    rows[2] = { { "  " .. b.hash:sub(1, 8) .. "  ", "warning" }, { b.subject, "muted" } }
     if b.upstream ~= "" then rows[3] = { { "  → " .. b.upstream, "info" } } end
     if hosted and hosted.project then
       local marks = hosted:badges(b.hash, b.host_branch, b.subject)
@@ -993,8 +1089,9 @@ local function branch_view(existing)
     render = function(b, _, selected, height, flat) return branch_rows(b, selected, flat or view.query ~= "") end,
     on_open = function(_, b) open_log(b.id, b.name) end,
   }
+  merged_option(view, "branches", branch_view)
   view.source_search = {
-    title = "Git branches", label = function(b) return b.name end,
+    title = "Git branches", open_label = function() return "View log" end, label = function(b) return b.name end,
     open = function(b) return open_log(b.id, b.name) end,
     run = function(_, query, _, done)
       local rows, err = read_branches()
@@ -1005,27 +1102,32 @@ local function branch_view(existing)
   return view
 end
 
-local git_help = {
-  { section = "Git views" },
-  { "Tab", "Next view" },
-  { "Shift+Tab", "Previous view" },
-  { "Double-click", "Open a Git entry" },
-  { "Enter", "Open the selected entry in a pane below" },
-  { "← →", "Collapse or expand branch groups" },
-  { "Ctrl+Y", "Copy SHA, worktree path or branch name" },
-  { "Ctrl+L", "Git Log: load 100 older commits" },
-  { "F3", "Refresh the current tab" },
-  { "Ctrl+O", "Open related activity for a Git row, or the web page for a hosted row" },
-  { "← / →", "Fold or expand hosted sections and CI runs. Enter toggles a branch or opens a detail." },
-  { "F7 / F8", "Show or hide merged / closed reviews in the GitHub or GitLab tab" },
-  { "Ctrl+G", manager and "Return to Files" or "Return to source directory" },
-
-}
-if not worktree_pane then git_help[#git_help + 1] = { "Ctrl+L", "Open the selected worktree’s log in a pane below" } end
-local repo_help = { title = "Files & Git" }
-for _, row in ipairs(git_help) do table.insert(repo_help, row) end
-if not manager then
-  for _, row in ipairs(shortcuts) do table.insert(repo_help, row) end
+-- Keep the meaning of reused keys specific to the visible tab.
+local function git_shortcuts(tab)
+  local rows = {
+    { section = "Git" },
+    { "Tab", "Next view" }, { "Shift+Tab", "Previous view" },
+    { "Double-click", "Open selection" }, { "Enter", "Open selection" },
+    { "F1", "Toggle side preview at 120+ columns", short = "Toggle preview" },
+    { "Ctrl+Y", "Copy selection" }, { "Ctrl+R", "Refresh tab" },
+    { "Ctrl+G", "Return to Files" }, { "Esc", "Close" },
+  }
+  if tab == "log" then
+    rows[#rows + 1] = { "Ctrl+L", "Load 100 older commits", short = "100 older" }
+    rows[#rows + 1] = { "F7", "Merge commits across logs", short = "Merge commits" }
+  elseif tab == "hosted" then
+    rows[#rows + 1] = { "← →", "Toggle activity groups", short = "Fold / expand" }
+    rows[#rows + 1] = { "F7", "Include merged reviews", short = "Show merged" }
+    rows[#rows + 1] = { "F8", "Include closed reviews", short = "Show closed" }
+  else
+    rows[#rows + 1] = { "F7", "Include branches merged into HEAD", short = "Show merged" }
+    if tab == "worktrees" then rows[#rows + 1] = { "Ctrl+L", "Open worktree log" }
+    else rows[#rows + 1] = { "← →", "Toggle branch groups", short = "Fold / expand" } end
+  end
+  if hosted and hosted.project then
+    rows[#rows + 1] = { "Ctrl+O", tab == "hosted" and "Open in browser" or "Open related activity" }
+  end
+  return rows
 end
 
 local header = ui.status{
@@ -1033,13 +1135,14 @@ local header = ui.status{
   segments = function(_, w)
     if active == "worktrees" then return {} end
     if active == "hosted" then
-      return { { text = hosted.project.path, tail = true }, { text = app.source and "All activity" or "30 per page" } }
+      return { { text = hosted.project.path, tail = true }, { text = app.source and "All activity" or "Reviews · 30 per page" } }
     end
     if active == "branches" then
       return { { text = repo.head, icon = branch_icon }, { text = pages.branches.label } }
     end
     local list = { { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon },
       { text = pages.log.label, tail = true }, { text = files:display_path(repo.root), icon = folder_icon, tail = true } }
+    if ui.compact() then list[3] = nil end
     -- Lead with the shared route badge (Local, SSH → host, Rex → host) when it fits.
     local place = ui.host and (ssh_host and ui.host.remote_place(ssh_host) or ui.host.here(rex))
     local badge = place and ui.host.segment(place, w, icons)
@@ -1051,20 +1154,23 @@ local header = ui.status{
 local function hosted_view()
   local view = hosted:overview(open_hosted)
   local function checkbox(state, label, shortcut, action)
-    return ui.checkbox{ label = "&" .. label, short = label:sub(1, 1), shortcut = shortcut,
+    local box = ui.checkbox{ label = "Show " .. state, footer_short = label, shortcut = shortcut,
       action = action, checked = true, on_change = function(_, checked)
       view:show_review_state(state, checked)
       if app.source and app.source.view == view then app.source:schedule() end
       app.focus = view
     end }
+    prefs:bind(box, "hosted_" .. state)
+    if not box.checked then view:show_review_state(state, false) end
+    return box
   end
-  view.tab_options = { checkbox("merged", "Merged", "F7", "toggle_visibility"), checkbox("closed", "Closed", "F8", "toggle_closed") }
+  view.tab_options = { checkbox("merged", "Merged", "F7", "toggle_merged"), checkbox("closed", "Closed", "F8", "toggle_closed") }
   return view
 end
 local factories = { log = log_view, worktrees = worktree_view, branches = branch_view, hosted = hosted_view }
 
--- From 120 columns Git Log and Branches show the selected commit or branch
--- beside the list; Enter still opens the full view in a pane below.
+-- All Git tabs use the same split. Only commit and branch history require
+-- another Git read. Worktrees and hosted activity use the loaded records.
 local detail_view = ui.rich_text{ paragraphs = {}, word_wrap = true }
 local detail_token
 local function detail_rows(item, result, err)
@@ -1095,10 +1201,18 @@ local function detail_rows(item, result, err)
       { title = "Changed files", fields = files, paragraphs = summary } },
   }
 end
-local function show_detail(item)
+local function show_detail(view, item)
   local token = {}
   detail_token = token
-  if not item or item.more or item.children or not repo then return detail_view:set_content({}) end
+  if not item or item.more then return detail_view:set_content({}) end
+  if view.detail_rows then return detail_view:set_content(view:detail_rows(item)) end
+  if item.children then
+    local rows = { { { item.label, "title" } }, "" }
+    for _, child in ipairs(item.children) do
+      rows[#rows + 1] = { { child.name or child.label, "accent" }, { "  " .. (child.subject or ""), "muted" } }
+    end
+    return detail_view:set_content(rows)
+  end
   local argv
   if active == "log" and item.id then argv = git_command(repo.root, (table.unpack or unpack)(show_args(item.id)))
   elseif active == "branches" and (item.id or item.name) then
@@ -1112,13 +1226,21 @@ local function show_detail(item)
     return true
   end)
 end
-local splits = setmetatable({}, { __mode = "k" })
+local split
 local function with_detail(view)
-  if active ~= "log" and active ~= "branches" then return view end
-  local split = splits[view] or ui.split{ master = view, detail = detail_view, collapse = "hidden",
-    min_side_height = 10, on_select = function(_, item) show_detail(item) end }
-  splits[view] = split
-  split.shown_key, split.shown_once = nil, nil
+  if not view.details_toggle then
+    view.details_toggle = ui.details_toggle(prefs, active .. "_details")
+    table.insert(view.tab_options, 1, view.details_toggle)
+  end
+  split = ui.split{ master = view, detail = detail_view, toggle = view.details_toggle, collapse = "hidden", min_side_height = 10,
+    on_hide = function()
+      detail_token = nil
+      app:cancel_read()
+      detail_view:set_content({})
+    end,
+    on_select = function(owner, item)
+      if owner == split then show_detail(view, item) end
+    end }
   return split
 end
 local function update_tabs()
@@ -1132,6 +1254,11 @@ local function switch(index)
   tabs.index = (repo or manager) and tabs.items[index] and index or 1
   local next_tab = tabs:current().id
   if active ~= next_tab then
+    if split then
+      split.due, split, detail_token = nil, nil, nil
+      app:cancel_read()
+      detail_view:set_content({})
+    end
     app:end_source()
     if manager then manager:end_source() end
     if hosted then hosted:cancel() end
@@ -1147,10 +1274,18 @@ local function switch(index)
   if active == "hosted" then view:refresh(false)
   elseif active ~= "files" and provider then hosted:activity() end
   app.focus = view
+  local browsing = active == "files"
+  app.footer_order = browsing and files.footer_order or git_footer
+  app.copy_label = browsing and "Copy path" or nil
+  keys["\7"] = browsing and "info" or "source"
+  keys["[103;5u"] = keys["\7"]
+  keys.F1 = "toggle_details"
+  keys.F3 = browsing and "preview" or nil
+  keys["\8"], keys["[104;5u"] = browsing and "hidden" or nil, browsing and "hidden" or nil
   tabs.options = view.tab_options
-  app.body = not manager and not repo and files or active == "files" and ui.column{ tabs, files }
+  app.body = not manager and not repo and with_detail(files) or active == "files" and ui.column{ tabs, with_detail(files) }
     or ui.column{ tabs, header, with_detail(view) }
-  app.shortcuts = (repo or manager) and repo_help or shortcuts
+  app.shortcuts = browsing and shortcuts or git_shortcuts(active)
 end
 tabs.on_change = function(_, _, index) switch(index) end
 
@@ -1172,6 +1307,7 @@ local function refresh()
     switch(tabs.index)
     return
   end
+  if split then split.shown_once = nil end
   if active == "hosted" then view:refresh(true)
   elseif active == "log" then load_log(view)
   elseif active == "worktrees" then worktree_view(view)
@@ -1184,31 +1320,54 @@ local function hints()
     local result = (manager or repo) and { ui.views_hint } or {}
     local item = files:current()
     if item then
-      result[#result + 1] = item.file and { "↵", "Preview", "success" } or { "↵", "Toggle folder", "success" }
+      result[#result + 1] = { "↵", "Open", "success", action = "open" }
+      result[#result + 1] = view_hint
       result[#result + 1] = move_hint
-      result[#result + 1] = item.file and edit_hint or root_hint
+      result[#result + 1] = edit_hint
       result[#result + 1] = tree_hint
     end
     result[#result + 1] = { "⌫", "Up", "warning" }
-    result[#result + 1] = { "⌃G", "Source", "special" }
+    result[#result + 1] = { "⌃G", "Properties", short = "Info", action = "info" }
     result[#result + 1] = ui.refresh_hint
     result[#result + 1] = ui.close_hint
     return result
   end
   local item = pages[active]:current()
-  local action = item and item.more and "Load more" or item and item.children and "Toggle"
-    or ({ log = "Details ↓", worktrees = "Files ↓", branches = "Git Log ↓", hosted = "Details ↓" })[active]
+  local action = item and item.more and (active == "log" and "100 older" or "Load more") or "Open"
+  if item and active == "worktrees" then action = "Open files" end
+  if item and active == "branches" and not item.children then action = "View log" end
+  if item and item.children then
+    local tree = pages[active]
+    action = tree.query == "" and tree:is_expanded(item) and "Collapse" or "Expand"
+  end
+  if active == "hosted" and item and item.kind == "run" then
+    action = "Open run"
+  end
   local list = { ui.views_hint, ui.move_hint,
     ui.refresh_hint, ui.close_hint }
-  if item and item.kind ~= "notice" then table.insert(list, 2, { "↵", action, "success" }) end
-  if active == "hosted" and item and item.url then table.insert(list, 2, { "⌃O", "Web", "info" })
-  elseif #activity_for(active, item) > 0 then table.insert(list, 2, { "⌃O", "Related ↓", "info" }) end
-  if active == "worktrees" and item and item.HEAD then table.insert(list, 2, { "⌃L", "Git Log ↓", "warning" }) end
+  if item and item.kind ~= "notice" then table.insert(list, 2, { "↵", action, "success", action = "open" }) end
+  if active == "hosted" and item and item.url and item.url ~= "" then table.insert(list, 2, { "⌃O", "Web ↗", "info", action = "web" })
+  elseif related_sha(active, item) then table.insert(list, 2, { "⌃O", "Related ↓", "info", action = "web" }) end
+  if active == "worktrees" and item and item.HEAD then table.insert(list, 2, { "⌃L", "View HEAD log", "warning", action = "more" })
+  elseif active == "log" then table.insert(list, 2, { "⌃L", "100 older", "accent", action = "more" }) end
   return list
 end
 
 app = ui.app{
+  compact_max = compact_max, navigation_hints = false,
   body = files, keys = keys, shortcuts = shortcuts, hints = hints, icons = icons, option_strip = tabs,
+  actions = function()
+    if active == "files" and not manager then
+      return { { label = "Return to source", action = "source", section = "Navigate" } }
+    end
+    if active == "files" then return end
+    local node = pages[active]:current()
+    local entries = { { label = "Return to Files", key = "Ctrl+G", action = "source", section = "Navigate" } }
+    if active == "branches" and node and not node.children then
+      entries[#entries + 1] = { label = "View log · " .. node.id, key = "Enter", action = "open", section = "Branch" }
+    end
+    return entries
+  end,
   search = function() return pages[active] or files end,
   selection_value = function()
     local item = (pages[active] or files):current()
@@ -1233,10 +1392,28 @@ app = ui.app{
     tabs.hidden = height <= 2
     tabs.height = height >= 4 and 2 or 1
     header.hidden = height <= 4 or active == "worktrees"
+    -- Hosted activity can arrive with the same selected ID.
+    if split and active == "hosted" and split.rows ~= split.master.rows then
+      split.rows, split.shown_once = split.master.rows, nil
+    end
   end,
   on_key = function(_, key, value, x)
     if key == "idle" then return false end
     message = nil
+    if active == "files" and key == "edit" and not (files:current() and files:current().file) then
+      app:notify("Select a file to edit", "warning")
+      return true
+    end
+    if active == "files" and key == "info" then
+      local item = files:current()
+      if item then open_viewer(ui.pane_title("📋 Properties", item.name, ssh_host), { file_detail = "info", location = location(item.path) }) end
+      return true
+    end
+    if active == "files" and key == "preview" then
+      local item = files:current()
+      if item and item.file then preview(files, item) else app:notify("Select a file to view", "warning") end
+      return true
+    end
     if not manager and not repo then return false end
     if key == "tab" or key == "backtab" or
       (key == "click" and not tabs.hidden and value <= tabs.height) then
@@ -1299,21 +1476,25 @@ if manager then
   panel.branch = function() return repo and repo.head end
   -- Follow the work pane onto another machine. Re-root only while the pane
   -- still shows the place it last followed; a folder the user chose stays.
-  local work_block = rex.args.work_block or source_block
-  if work_block and ui.host and ui.host.follow and fs.locate then
-    local followed, home = panel.loc, not panel.loc.host and panel.loc or nil
+  local work_block = rex.args.work_block
+  if not worktree_pane and work_block and ui.host and ui.host.follow and fs.locate then
+    local home = not panel.loc.host and panel.loc or nil
+    local label = "#" .. work_block:sub(-8)
+    panel.following = label
     local function reroot(page, where)
-      if followed and (panel.loc.host ~= followed.host or panel.loc.path ~= followed.path) then return end
+      if not panel.following then return end
       local loc, err = fs.locate(where)
       -- Right after exit the local shell may not have reported its directory
       -- yet; go back to the local folder Files last showed.
       if not loc and where and where.kind == "local" then loc = home end
       if not loc then return page:notify(err, "warning") end
-      panel.visit(loc)
-      -- Remember the location as the panel resolved it, so the next change
-      -- compares like with like.
-      followed = panel.loc
+      if not panel.visit(loc) then panel.following = nil return end
+      panel.following = label
       if not panel.loc.host then home = panel.loc end
+    end
+    panel.resume = function()
+      panel.following = label
+      reroot(manager, ui.host.where(rex, work_block))
     end
     -- A cd in the work pane moves the listing too, under the same rule.
     ui.host.follow(manager, { block = work_block, on_change = reroot, on_cwd = reroot })

@@ -468,6 +468,11 @@ function host.where(rex_host, block, previous, opts)
     local owner = title and title.owner
     if owner and owner.pid and clients[owner.name or ""] then client = { pid = owner.pid, name = owner.name } end
   end
+  -- A launcher or follower only needs to distinguish connections. Read Rex
+  -- metadata without running ps, ssh -G, hostname or remote layer discovery.
+  if opts.peek and (not client or (clients[client.name] and clients[client.name] ~= "ssh")) then
+    return { kind = "local", id = "local", label = "Local", cwd = fg.cwd, local_cwd = fg.cwd }
+  end
   if not client then
     local place = local_place(rex_host, block, process, evidence)
     if at_prompt then return place end
@@ -486,7 +491,9 @@ function host.where(rex_host, block, previous, opts)
   end
 
   local place
-  if previous and previous.base and previous.fg_pid == client.pid then
+  if opts.peek then
+    place = { kind = "ssh", fg_pid = client.pid, id = "ssh-pid:" .. client.pid, local_cwd = fg.cwd }
+  elseif previous and previous.base and previous.fg_pid == client.pid then
     place = {}
     for key, value in pairs(previous.base) do place[key] = value end
   else
@@ -524,6 +531,10 @@ function host.where(rex_host, block, previous, opts)
   end
   evidence.title = title
   place.label = place.label or "SSH"
+  if opts.peek then
+    place.cwd, place.cwd_source = cwd, source
+    return place
+  end
   place.base = {}
   for key, value in pairs(place) do if key ~= "base" then place.base[key] = value end end
 
@@ -788,7 +799,7 @@ function host.start(where, argv, opts)
   return rex.exec.start(command, opts)
 end
 
--- Forget cached masters and the mux folder (tests and F3 retries).
+-- Forget cached masters and the mux folder (tests and Ctrl+R retries).
 function host.reset()
   runtime.masters, runtime.mux_dir = {}, nil
 end
@@ -1004,7 +1015,7 @@ function host.follow(app, opts)
   opts = opts or {}
   local rex_host = opts.rex or rex
   local resolve = function(previous)
-    return host.where(rex_host, opts.block, previous, { discover = opts.layers == true })
+    return host.where(rex_host, opts.block, previous, { discover = opts.layers == true, peek = opts.peek })
   end
   app.where = app.where or resolve()
   local tick, last = app.on_tick, 0

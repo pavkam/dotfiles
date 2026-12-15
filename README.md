@@ -12,7 +12,7 @@ Hi! This is my terminal setup for macOS and Linux: the shell, the editor setting
 - **Rex:** [shared keybindings](.config/rex/dotfiles.lua), sidebars for [files and Git, Activity and notes](#rex-sidebars), a [task board for agents](#agent-tasks) and a [browser](#browser).
 - **Editors:** a small, plugin-free [Neovim](#neovim) setup, stock Vim, and VS Code settings.
 - **Tools:** Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf and [terminal-browser](https://terminal-browser.sh/).
-- **Everyday settings:** Git, Docker, `bat`, `htop` and Midnight Commander. tmux stays at its defaults.
+- **Everyday settings:** Git, Docker, `bat`, `htop` and Midnight Commander. Standalone tmux sessions keep their own settings.
 
 There's also a cat. You can [turn it off](#start-menu), but why would you?
 
@@ -88,29 +88,55 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 | **B** | [Browser](#browser) |
 | **U** | Another URL in a new browser tab |
 
-Files, Activity, Notes and Agent Tasks open as full-height columns on the right of the current tab.
+Files, Activity, Notes and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
 
-Press **F1** for help in the current sidebar. **F2** saves, **F3** refreshes, **F4** edits, **F5** runs and **F6** builds or generates where those actions apply. **F7** and **F8** toggle view options. Click a checkbox in the bottom action bar or press its key. A check mark means the option is on. Function keys appear in numerical order, and longer bars wrap into up to three aligned rows. Existing Ctrl shortcuts still work.
+The bottom bar starts with **⌃P Actions** and prioritizes the current view’s main commands. Click **Actions** or press **Ctrl+P** to search commands and shortcuts by name or key. **Tab** and **Shift+Tab** switch groups, **Enter** runs a command and **Esc** clears the search or closes the menu. **F10** also opens Actions.
+
+**F1 Details** toggles the inline preview in Files, Notes, Activity Processes and Tasks Progress. It starts off. Rex remembers each view’s setting across refreshes, resizing and reopening. Other toggles, including filters, sampling and the Wall legend, are also saved locally under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles`. When a preview cannot fit, **Actions** shows **Needs more space**. The preview returns when the pane grows.
+
+**F2** saves, **F3** previews the selection, **F4** edits, **F5** runs and **F6** builds or generates where those actions apply. A **●** means a toggle is on and **○** means it’s off. Click the key, icon or label to switch it.
 
 The sidebars share the same habits:
 
-- **Type** to filter, including on Tasks pages and in the **F1** help. Your query appears at the top right. **↑/↓** move through matches, **←/→** edit the query and **Enter** opens the selection.
-- **Alt + an underlined letter** activates that tab, control or footer action. In Activity, **Alt+P** opens Ports and **Alt+R** opens Processes. On macOS, the installer sets **Left Option** to send Alt if you haven't chosen an Option Key behavior in Rex. **Right Option** still types symbols in that configuration.
+- **Type** to filter, including on Tasks pages and in **Actions**. Your query appears at the top right. **↑/↓** move through matches, **←/→** edit the query and **Enter** opens the selection.
+- **Alt + an underlined letter** activates the marked tab or control. Use the displayed key or click a footer action. In Activity, **Alt+P** opens Ports and **Alt+R** opens Processes. On macOS, the installer sets **Left Option** to send Alt if you haven't chosen an Option Key behavior in Rex. **Right Option** still types symbols in that configuration.
 - **/** searches the source behind the list. It starts with your current filter and updates a quarter of a second after you pause typing. Use **↑/↓** and **Enter** to open a result, **Load more** for the next page, and **Esc** to restore your filter and selection. Tasks searches the board behind the current tab. Ports, Processes, Notes and the browser picker search listeners and mappings, processes, saved notes and address history.
 - **Click** a row to select it, or **double-click** to open it. Second lines and previews count too. The browser picker opens an address on a single click.
 - **Esc** clears the filter. Press it again to close the help or the pane and go back to where you were. New panes take focus when they open. **Ctrl+U** also clears the filter.
 - **Ctrl+C** copies the highlighted text or the selected item.
 - **Ctrl+V** copies it and pastes it into the terminal you came from, then moves you there. You still press **Enter** yourself.
-- **F3** refreshes the current tab. A short sweep at the left of the footer divider shows it working.
+- **Ctrl+R** refreshes the current tab. A short sweep at the left of the footer divider shows it working.
 
 The details for each one are tucked away below.
 
 <details>
 <summary><strong>Files and Git</strong></summary>
 
-**Ctrl+Space → F** opens the tabbed Files pane. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. In a pane 120 columns or wider, a preview beside the list shows the selected file’s first lines or a folder’s contents, with size, date and permissions. The header starts with the host and shortens a long path from the middle.
+**Ctrl+Space → F** opens the tabbed Files pane. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. The header starts with the host and shortens a long path from the middle. File sizes line up on the right. Listings at least 80 columns wide also show permissions and modification times.
 
-**Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **Enter** toggles a folder or previews a file. **→** expands a folder or selects its first child. **←** folds it or selects its parent. **Ctrl+Enter** makes a folder the root, and **Backspace** goes up one directory. **F4** edits a file and **Ctrl+G** shows its details. Each action confirms itself on the line above the footer, for example “Previewing install.sh →” or “Copied /home/…/docs”.
+In detail panes, the footer keeps **Ctrl+P Actions**, **Esc Close** and **Ctrl+R Refresh** where supported. Drag or use **Shift+arrows** to select text.
+
+Every Files tab starts with **Ctrl+P Actions** and **Esc Close**. In Files, the remaining commands are **Copy path**, **Send to work pane**, **Search**, **Refresh**, **Open**, **Properties**, **Details**, **View**, **Edit** and **Show Hidden**. Git tabs put **Search** before **Copy** and **Send to work pane**, followed by **Refresh**, **Open** and the filters. Narrow panes shorten labels first. Arrow keys, **Tab**, **Shift+Tab**, **Space** and **F8 Delete** still work in Files. Find their shortcuts in **Ctrl+P Actions**.
+
+All Files tabs use the width of the whole pane.
+
+| Pane width | Layout |
+| --- | --- |
+| Up to 50 columns | Mobile shows one line per entry and labels the active tab. With icons disabled, arrows switch tabs. |
+| 51–119 columns | Normal uses the full width for the list and keeps secondary information in the rows. |
+| 120 columns or more | Full shows the side preview when **F1 Details** is on and enough rows are available. Otherwise the list fills the pane. |
+
+Each Files tab remembers its own **F1** setting. With Details enabled in full view, **Files** previews the first lines of a file or a folder’s contents. **Git Log** shows the selected commit, **Branches** shows recent commits, and **Worktrees** shows the path, branch and revision. **GitHub** and **GitLab** show details from the loaded activity.
+
+The cursor moves immediately. After you pause for 120 ms, Files loads the preview in the background. If the viewer host has `bat` or `batcat`, it highlights code from the first 16 KiB, including files browsed over SSH. Otherwise Files shows plain text.
+
+In **Files**, **Enter** opens files or expands and collapses folders. **F3 View** previews the selected file or shows folder details. **Ctrl+H** toggles hidden entries and **Ctrl+R** refreshes the listing. **F4** edits. Use **Space** to mark entries. Press **Ctrl+P** for transfers, sorting and other commands. Their direct shortcuts work even when the bottom bar has no room for them.
+
+**F8** reviews every marked path, including filtered or folded entries, or the current entry if nothing is marked. Use **↑/↓** and **Enter** to inspect a path or browse folder contents before permanent deletion. **Cancel** is selected by default.
+
+**Ctrl+G** opens Properties for the selected file, directory or symbolic link. The pane shows the full path, link target when applicable, size, timestamps in UTC and permissions in symbolic and octal form. Owner and group names come from the host that owns the file. **Ctrl+C** copies the path or the text you select. **Ctrl+R** refreshes the properties.
+
+**Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **→** expands a folder or selects its first child. **←** folds it or selects its parent. **Ctrl+Enter** makes a folder the root, and **Backspace** goes up one directory. **F4** edits a file and **Ctrl+G Properties** opens its properties in a separate pane. Each action confirms itself on the line above the footer, for example “Previewing install.sh →” or “Copied /home/…/docs”.
 
 Marked entries have a yellow check beside the name. The status bar shows directory counts and the combined size of its immediate regular files. It also shows the current entry or the number and file size of marked entries, including marks inside folded folders or hidden by a filter.
 
@@ -123,34 +149,38 @@ Use **F2** to enter a path on the active host, an SSH address such as `ssh://use
 | **F7 / F8** | Create a new folder, or delete selected entries and their contents. |
 | **Ctrl+N / Ctrl+E** | Create a file or rename the current entry. |
 | **Type / /** | Filter the listing or find paths recursively. |
-| **Ctrl+S / Alt+H** | Sort by name, size or time, or toggle hidden entries. |
+| **Ctrl+S / Ctrl+H** | Sort by name, size or time, or toggle hidden entries. |
+| **Alt+O / Alt+L** | Switch to Git Log or create a symbolic link from Files. |
 | **Ctrl+Y / Ctrl+D** | Revisit directory history or open the saved directory hotlist. |
 | **F9** | Use the selected folder as the root. |
-| **F10** | Open all actions, including Copy As, permissions, symbolic links and archive creation or extraction. |
-| **F11** | Choose a Files pane to compare against. Mark differences by name, kind, size and modification time. |
+| **Ctrl+P / F10** | Open all actions, including Copy As, permissions, symbolic links and archive creation or extraction. |
+| **F11** | Choose a Files pane to compare against. Review existing marks before replacing them with differences in name, kind, size or modification time. |
 
-Transfers stream through `tar` using Bash. Moves between filesystems or hosts verify the copy with `sha256sum` or `shasum` before removing the source. Archive creation writes a gzip-compressed tar file. Extraction writes to a new directory and uses the destination host's tar program. With `bsdtar`, ZIP files can be extracted there too. The Files manager stores saved directories on the viewer host under `${XDG_STATE_HOME:-~/.local/state}/rex/files/places`.
+Transfers stream through `tar` using Bash. Moves between filesystems or hosts verify the copy with `sha256sum` or `shasum` before removing the source. Archive creation writes a gzip-compressed tar file. In the extraction review, **F3 Members** lists the archive contents before you confirm. Extraction writes to a new directory and uses the destination host's tar program. With `bsdtar`, ZIP files can be extracted there too. The Files manager stores saved directories on the viewer host under `${XDG_STATE_HOME:-~/.local/state}/rex/files/places`.
 
 The **Open Files Tree & Git** palette action also opens **Files**. The Git views are read-only.
 
-**Ctrl+Y** in the Git views copies a commit ID, path or branch name.
+**Ctrl+C** copies the selected path, commit ID, branch name or URL. **Ctrl+V** sends it to the work pane. **Ctrl+Y** also copies in Git views.
 
-- **Files** shows Git status badges on changed entries and their parent folders.
+**F7 Merge commits** applies to Git Log and its branch and worktree logs. **F7 Show merged** in Branches and Worktrees controls branches already merged into the current HEAD. Each filter starts on. The current branch, current worktree and detached worktrees stay visible. On GitHub and GitLab the filter applies to merged reviews.
+
+- **Files** shows Git status badges to the left of changed files and their parent folders.
 - **Git Log** shows a commit graph. Use **/** to search commit messages on the active ref or across all refs.
   - **Enter** opens a commit in a pane below. **Overview** has the message, changed files and line counts. Click **Diff** or press **Tab** for the patch.
   - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. With nothing highlighted, **Ctrl+C** copies the commit ID. Each tab remembers its selection and scroll position.
-  - **Ctrl+L** in the graph loads 100 more commits.
+  - **Ctrl+L** in the graph loads 100 older commits. In search, use **More matches** to continue. **Ctrl+G** returns to Files from a Git tab.
 - **Worktrees** shows each folder, branch and commit on one line.
   - A check marks the checkout open in Files. Worktrees at the same commit show **HEAD**. Others show a short commit ID.
-  - **Enter** opens Files rooted at the selected worktree. **Ctrl+L** opens its Rex Git Log at the selected commit.
+  - **Enter** opens a Files pane named for the worktree folder and branch or detached commit. It stays rooted at that checkout and omits the Worktrees tab. **Ctrl+L** opens its Rex Git Log at the selected commit.
 - **Branches** groups local and remote branches by name. **←/→** fold and expand groups. **Enter** opens a branch's history in a pane below.
 - **GitHub** or **GitLab** appears when the checkout has a matching remote and the host has `gh` or `glab`. Files uses the CLI’s existing sign-in. For a self-hosted service, set `GH_HOST` or `GITLAB_HOST` to the remote’s hostname.
-  - Expand a group for pull or merge requests, open issues, or CI runs. Each group starts with 30 entries. Choose **↓ Load more** to append a page, or **F3** to return to the newest entries. Expand a run for its jobs, with failed jobs first.
-  - Click **Merged** or **Closed** in the bottom action bar, or use **F7** and **F8**, to toggle those review states. Open and draft reviews stay visible. Review searches and **Load more** skip pages containing only hidden states.
-  - Type to filter loaded entries. **/** searches reviews, issues and CI runs together from anywhere in the tree. Find a run by name, branch, SHA, run number or status. Try `passed build` to match words across fields. Search also includes jobs from runs you’ve expanded.
-  - **Enter** toggles a branch or opens an issue, review or job below. **Ctrl+O** opens its web page. Drag or use **Shift+arrows** to select detail text, then **Ctrl+C** to copy. GitHub jobs show each step and its result, stacked in narrow panes.
+  - Expand a group for pull or merge requests, open issues, or CI runs. Each group starts with 30 entries. Choose **↓ Load more** to append a page, or **Ctrl+R** to return to the newest entries. **Enter** on a run opens a pane below with its branch, commit and checks, failures first.
+  - Click **Show merged** or **Show closed** in the bottom action bar, or use **F7** and **F8**, to toggle those review states. Open and draft reviews stay visible. Review searches and **Load more** skip pages containing only hidden states.
+  - Type to filter loaded entries. **/** searches reviews, issues and CI runs together from anywhere in the tree. Find a run by name, branch, SHA, run number or status. Try `passed build` to match words across fields.
+  - Inside a run, **Enter** folds or expands a GitHub check. Open a step for its log, **All output** for the combined job log, or a GitLab job for its trace. **Esc** returns to the checks. **Ctrl+R** reloads the current view. Logs show up to the last 2,000 lines or 128,000 characters. When GitHub omits step names, the viewer marks timestamp matches as approximate.
+  - **Ctrl+O** opens the selected record on the web. Drag or use **Shift+arrows** to select detail text, then **Ctrl+C** to copy.
 
-Git Log marks commits with matching reviews, CI results, and open issues referenced by number in the subject. Branches and Worktrees also show open reviews for their tracked source branch. **Ctrl+O** on a marked row opens its related activity. **Commit Overview** looks up reviews and CI for that exact commit, including older history. It also resolves the first eight local issue references in the commit message, including closed issues.
+Git Log marks commits with matching reviews, CI results, and open issues referenced by number in the subject. Branches and Worktrees also show open reviews for their tracked source branch. **Ctrl+O Related ↓** opens loaded matches below. Use **/** to search the provider or **Ctrl+R** to refresh even when there are no loaded matches. In a linked record, **Ctrl+O Web ↗** opens its page and **Actions → Copy URL** copies the link. **Commit Overview** looks up reviews and CI for that exact commit, including older history. It also resolves the first eight local issue references in the commit message, including closed issues.
 
 </details>
 
@@ -167,11 +197,11 @@ On Linux, Activity opens on **Processes** and also offers **Ports**.
 
 #### Processes
 
-This follows the foreground process and its children; the badge under the tabs names the scope and counts its processes. **F7** (**Alt+A**) switches to **All processes**, every process you own, busiest branches first. Each one takes two lines: the process and its CPU usage, then the full command, working directory and resident memory. When the tree is short, the selected process's details fill the space below it.
+This follows the foreground process and its children; the badge under the tabs names the scope and counts its processes. **F7** switches to **All processes**, every process you own, busiest branches first. Each one takes two lines: the process and its CPU usage, then the full command, working directory and resident memory. **F1** previews the selection beside a wide tree or below a narrower one when there is enough height.
 
 When the pane runs `ssh`, Processes follows it: the tree starts at the pane's shell on the remote machine, the badge names that machine, and signals run there. Entering or leaving ssh starts a fresh tree.
 
-Each row shows the state, a CPU meter and value, resident memory and a sparkline of the last 24 samples; the details below keep up to 60. Full height is 100% of one core, though the number can go higher. The status row drops whole fields when narrow: Elapsed first, then Started, then Sampled.
+Each row shows the state, a CPU meter and value, resident memory and a sparkline of the last 24 samples; the preview keeps up to 60. Full height is 100% of one core, though the number can go higher. The status row drops whole fields when narrow: Elapsed first, then Started, then Sampled.
 
 - **←/→** or a click on the arrow folds and expands the tree.
 - **Enter** opens a details pane below with the wrapped command, working directory, CPU time, memory, owner, terminal, parent and children. Scroll with **PgUp/PgDn** or use **Shift+arrows** or the mouse to select text. The sample stays steady while text is selected. **Ctrl+C** copies that selection or, with nothing highlighted, the PID.
@@ -191,7 +221,7 @@ To remove a mapping:
 
 Each forward has its own row, even when its listener has stopped. Click a column heading to sort, or use **Ctrl+T** for the next column and **Ctrl+B** to reverse the order. Listeners come from `lsof`, or `ss` on Linux.
 
-Your own listeners come first. Sockets of other users show **—** as their process, because reading their owner needs sudo; the badge counts them. **F7** (**Alt+I**) shows only your listeners and mappings. In an ssh pane, Ports lists the remote machine's listeners; mapping them is not available yet.
+Your own listeners come first. Sockets of other users show **—** as their process, because reading their owner needs sudo; the badge counts them. **F7** shows only your listeners and mappings. In an ssh pane, Ports lists the remote machine's listeners; mapping them is not available yet.
 
 </details>
 
@@ -206,18 +236,18 @@ To add one, press **Alt+Space** and search for **Add Note**:
 - **Add Note from Clipboard** uses copied text: the system clipboard where there is one, otherwise the last text a program in the pane copied.
 - **Add Note from Selection** uses the text you last selected with the mouse in the terminal. **Ctrl+Space** then **Enter** does the same. It works from any client and on any server, because the terminal reports the selection itself.
 
-Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel.
+Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel. Saving keeps focus in the terminal. At 50 columns or fewer, open the list yourself with **Ctrl+Space → N**.
 
-Notes shows up to two lines of body text under each title. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show a UTC date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same UTC day. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
+Notes shows up to two lines of body text under each title. **F1** switches to a preview beside the list or below it in narrower panes. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show a UTC date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same UTC day. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
 
 **Enter** or a double-click opens the editor below the list, which keeps its filter and selection and updates when you save. The first line is the title.
 
 - **↓**, or a click below the divider, moves from the title to the body. **↑** from the first body row goes back. **Enter** adds a line in the body.
 - **F2** saves. **Esc** saves and closes.
 - **Ctrl+Z** undoes the last edit.
-- **Ctrl+X** twice, with nothing selected, discards your edits and reloads the saved note.
+- **Ctrl+X** twice, with nothing selected, discards your edits and reloads the saved note. **Ctrl+P → Discard changes** asks first.
+- In the list, **Delete** or **Ctrl+P → Delete note** asks you to confirm the selected note by title.
 - **Ctrl+C** copies the selection, or the whole body if nothing is highlighted, including unsaved edits. An empty body leaves the clipboard alone.
-- **Ctrl+P** does the same as **Ctrl+V**.
 
 </details>
 
@@ -235,11 +265,31 @@ With nothing highlighted, **Ctrl+C** copies whatever makes sense for the selecte
 | Agent Tasks | Task reference |
 | Browser picker | URL |
 
-**Ctrl+V**, shown as **⌃V Send** in the footer, sends the same value to the terminal that opened the sidebar, even from nested panes. If several terminals fit, type a pane label, program name or block ID in the picker and press **Enter**.
+**Ctrl+V** or **Ctrl+P → Send to work pane** sends the same value to the terminal that opened the sidebar, even from nested panes. If several terminals fit, type a pane label, program name or block ID in the picker and press **Enter**.
 
 In Notes, Ports and the browser address field, drag or use **Shift+arrows** to select text. **Ctrl+A** selects the field, **Ctrl+C** copies and **Ctrl+X** cuts. Type or paste to replace the selection, or remove it with **Backspace** or **Delete**. **Ctrl+Z** restores the last edit and its selection.
 
 </details>
+
+### tmux over SSH
+
+Press **Alt+Space** and choose **Tmux Session…**. Type a host or session name, then press **Enter** to switch to its active terminal in a new Rex tab, such as **Lab · main**. Each session appears once with its last known command and attachment status. **Esc** dismisses the picker.
+
+- **New session…** lists all configured hosts, including those with no sessions. Choose a host, type a name and press **Enter** to create and open it. Rex hides the tmux status bar and disables both prefix keys and mouse handling for sessions it creates. Existing sessions keep their settings.
+- The first lookup waits up to one second for hosts to respond. Later openings show locally cached listings immediately and refresh all hosts in parallel for the next opening. **Refresh sessions** waits up to two seconds for fresh results across all hosts and reopens the native picker with an empty filter. The cache lives under `$XDG_CACHE_HOME/rex/tmux` (default `~/.cache/rex/tmux`) and contains no terminal output or keystrokes.
+- Close the tab to detach. On SSH failure the tab retries after 1, 2, 4, 8 and then 16 seconds between attempts. **Ctrl+C** during the wait cancels. A remote reboot ends tmux sessions.
+
+The picker combines Rex SSH endpoints with the private file `~/.config/rex/tmux-hosts.json`. For an SSH-only machine, add an entry such as `{"Lab": "user@devbox:2222"}` and refresh. Local labels take priority for identical addresses. Keep this file out of Git. Each host needs tmux on the login PATH or in `~/.local/bin`, a verified SSH host key and noninteractive SSH login. No remote Rex installation is needed.
+
+For automation, use the SSH address and the full pane ID from the list. Quote the ID because it contains a dollar sign. Refresh it if the tmux server restarts.
+
+```sh
+rex do tmux_list host=devbox --json
+rex do tmux_capture host=devbox pane='1234/$0:@0.%0' --json
+rex do tmux_send host=devbox pane='1234/$0:@0.%0' text='pwd' enter=true --json
+```
+
+Omit `enter=true` to type without submitting. Input is sent once. Reconnecting only reattaches the terminal.
 
 ## Agent Tasks
 
@@ -253,7 +303,7 @@ Read more in the [projects skill](.agents/skills/projects/SKILL.md) and the [boa
 
 This is a real browser in a pane beside your terminal. Press **Ctrl+Space** then **B** and enter a URL, a domain or just a port, such as `3000`. The same shortcut hides it and brings it back with its tabs intact. Each local Rex tab gets its own browser pane.
 
-**Ctrl+Space** then **U** opens another URL in a new browser tab. Type to filter your history, then press **↓** and **Enter**, or click a result.
+**Ctrl+Space** then **U** opens or focuses the address picker for a new browser tab. **B** after **Ctrl+Space** dismisses an open picker first. Type to filter your history, then press **↓** and **Enter**, or click a result.
 
 You can also ask an agent: "Use rex-browser to open localhost:3000 and check the sign-in form."
 

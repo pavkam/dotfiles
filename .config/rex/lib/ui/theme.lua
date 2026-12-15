@@ -36,7 +36,7 @@ local defaults = {
   series_5 = "blue",
   series_6 = "bright_red",
   accent = "cyan",
-  accelerator = { bold = true, underline = true, fg = "bright_yellow", bg = "black" },
+  accelerator = { bold = true, underline = true, fg = "bright_yellow" },
   focus = { bold = true, fg = "bright_cyan" },
   success = "green",
   warning = "yellow",

@@ -22,12 +22,14 @@ local open = panes.opener(ui, fs, host, function(block, cwd, label, command, int
 end, function(options) return { "rex", "do", "viewer", options } end)
 local file = { kind = "file", is_dir = false }
 assert(open("preview", local_file, file))
+assert(last.label == "🔎 Preview · report.txt")
 assert(last.command[1] == "leaf" and last.command[3] == local_file.path and last.cwd == "/my files")
 assert(open("preview", ssh, file))
+assert(last.label == "📸 Snapshot · report.txt · test-host")
 assert(not last.cwd and last.command[1] == "sh" and last.command[5] == "report.txt" and last.command[6] == "ssh")
 assert(open("edit", ssh, file))
 assert(last.interactive and last.command[1] == "ssh" and last.command[2] == "-tt")
-assert(open("info", ssh, file) and last.command[4].address == fs.format(ssh))
+assert(open("info", ssh, file) and last.command[4].address == fs.format(ssh) and last.command[4].ssh_host == ssh.host)
 local non_utf8 = { host = ssh.host, path = "/file" .. string.char(255) }
 assert(open("info", non_utf8, file) and fs.parse(last.command[4].address).path == non_utf8.path)
 assert(open("edit", non_utf8, file) and last.command[1] == "sh")
@@ -37,35 +39,74 @@ has_leaf = false
 assert(open("preview", ssh, file) and last.command[4].file_detail == "preview")
 ui.here = real_here
 
-local app_class = ui.app
-function ui.app(opts)
-  local app = app_class(opts)
-  function app:run(status) assert(status.app == "rex-file-detail") return self end
-  return app
+local wire = table.concat({ "-rw-r----- 5698 1735689600 501 20 0", "", "0640", "writer", "team",
+  "1735689601", "1735689602", "1735689500" }, "\0")
+function fs.backend_command(loc, args)
+  assert(loc == ssh and args[1] == "info" and args[2] == ssh.path and args[3] == "--details")
+  return args
 end
-function fs.info(loc) return "Path  " .. fs.format(loc) .. "\nType  file" end
+local original = ui.app
+function ui.app(opts)
+  local page = original(opts)
+  function page:run(status) assert(status.app == "rex-file-detail") return self end
+  page.host = { exec = function()
+    return wire and { ok = true, stdout = wire } or { ok = false, stderr = "File unavailable" }
+  end }
+  return page
+end
 local bytes
 function fs.backend_run(_, args) assert(args[1] == "hexdump") return bytes end
 local app = panes.detail(ui, fs, { location = ssh, file_detail = "info" })
 local function frame(width, height)
   local lines = app:frame(width, height)
-  for _, line in ipairs(lines) do
-    assert(ui.width((line:gsub("\27%[[%d;]*m", ""))) <= width)
+  for i, line in ipairs(lines) do
+    lines[i] = line:gsub("\27%[[%d;]*m", "")
+    assert(ui.width(lines[i]) <= width)
+  end
+  return table.concat(lines, "\n")
+end
+for _, w in ipairs({ 8, 27, 50, 51, 95, 96, 120 }) do
+  frame(w, 9)
+  local text = frame(w, 32)
+  assert((app.size.name == "xs") == (w <= 50))
+  if w >= 50 then
+    assert(text:find("report.txt", 1, true) and text:find("5.6 KiB (5698 bytes)", 1, true))
+    assert(text:find("2025-01-01 00:00:00 UTC", 1, true))
+    assert(text:find("writer  (UID 501)", 1, true) and text:find("team  (GID 20)", 1, true))
+    assert(text:find("-rw-r-----  (0640)", 1, true))
+    assert((text:match("Timestamps[^\n]*Permissions") ~= nil) == (w >= 96))
+    assert(not text:find("Tab ", 1, true) and not text:find(" Move", 1, true))
+    assert(text:find("⌃P Actions • Esc Close • ⌃R Refresh", 1, true), text)
   end
 end
-frame(27, 9)
-frame(120, 18)
 local copied
 function ui.copy_text(value) copied = value return true end
 app:handle("copy")
 assert(copied == fs.format(ssh))
 app:handle("select_all")
 app:handle("copy")
-assert(copied == fs.info(ssh))
-app:handle("click", 2, 1)
-app:handle("drag", 2, 5)
+assert(copied == app.focus.value and copied:find(fs.format(ssh), 1, true))
+assert(copied:find("Timestamps", 1, true) < copied:find("Permissions", 1, true))
+assert(not copied:find("─", 1, true) and not copied:find("\27", 1, true))
+app:handle("click", 1, 1)
+app:handle("drag", 1, 7)
+app:handle("release", 1, 7)
 app:handle("copy")
-assert(copied == "Path", tostring(copied))
+assert(copied == "report", tostring(copied))
+app:handle("select_all")
+app:handle("copy")
+assert(copied == app.focus.value)
+wire = "lrwxrwxrwx 6 1 404 405 0\0absent"
+app:handle(app:binding("\18"))
+assert(frame(50, 24):find("Symbolic link", 1, true))
+assert(app.focus.value:find("Target  absent", 1, true) and app.focus.value:find("UID 404", 1, true))
+assert(not app.focus.value:find("Created", 1, true))
+wire = nil
+app:handle("refresh")
+assert(frame(50, 18):find("Cannot read properties", 1, true))
+wire = "drwxr-xr-x 96 1 0 0 1\0"
+app:handle("refresh")
+assert(frame(50, 18):find("Directory · Entry size  96 bytes", 1, true))
 
 bytes = "4100ff42"
 app = panes.detail(ui, fs, { location = ssh, file_detail = "preview" })

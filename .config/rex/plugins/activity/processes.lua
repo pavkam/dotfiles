@@ -245,56 +245,49 @@ local function with_signals(bindings)
   bindings["\11"], bindings["[107;5u"] = "KILL", "KILL"
   return bindings
 end
-local keys = with_signals{ F7 = "toggle_all" }
-local confirm_keys = { ["\25"] = "confirm", ["[121;5u"] = "confirm" }
-local term_hint = { "⌃X", "TERM", "warning" }
-local kill_hint = { "⌃K", "KILL", "danger" }
+local keys = with_signals{ F1 = "toggle_details", F7 = "toggle_all" }
+local confirm_keys = { ["\25"] = "confirm", ["[121;5u"] = "confirm",
+  ["\22"] = "cancel", ["[118;5u"] = "cancel", ["\3"] = "cancel", ["[99;5u"] = "cancel" }
 local signal_help = {
   { section = "Signals" },
-  { "Ctrl+X", "Request termination of a child process (TERM)", style = "warning" },
-  { "Ctrl+K", "Force a child process to stop (KILL)", style = "danger" },
-  { "Ctrl+Y", "Confirm the pending signal" },
-  { "Esc", "Cancel the pending signal" },
+  { "Ctrl+X", "Request termination of a child process (TERM)", short = "Stop child (TERM)", style = "warning" },
+  { "Ctrl+K", "Force a child process to stop (KILL)", short = "Force stop (KILL)", style = "danger" },
+  { "Ctrl+Y", "Confirm the pending signal", short = "Confirm signal" },
+  { "Esc", "Cancel the pending signal", short = "Cancel signal" },
 }
 
 local shortcuts = {
   title = "Processes",
   { section = "Process tree" },
   { "↑ ↓", "Select a process" },
-  { "←", "Collapse a branch or go to its parent" },
-  { "→", "Expand a branch or go to its first child" },
-  { "Enter", "Open live details below the tree" },
+  { "←", "Collapse a branch or go to its parent", short = "Fold / parent" },
+  { "→", "Expand a branch or go to its first child", short = "Expand / child" },
+  { "Enter", "Open live details below the tree", short = "Open details" },
   { "PgUp PgDn", "Move one page" },
-  { "Home End", "Jump to the first or last process" },
-  { "Click", "Select a process or toggle its disclosure arrow" },
-  { "Double-click", "Open details from either line of a process" },
+  { "Home End", "Jump to the first or last process", short = "First / last" },
+  { "Click", "Select a process or toggle its disclosure arrow", short = "Select / fold" },
+  { "Double-click", "Open details from either line of a process", short = "Open details" },
   { "Wheel", "Move three rows" },
-  { "F3", "Refresh the process tree" },
-  { "F7", "Switch between this pane's processes and all of your processes" },
+  { "Ctrl+R", "Refresh the process tree", short = "Refresh tree" },
+  { "F1", "Toggle process preview", short = "Toggle preview" },
+  { "F7", "Show all your processes", short = "All processes" },
   { section = "Reading the tree" },
-  { "Scope", "The badge under the tabs names the scope and counts its processes. All processes lists every process you own, busiest branches first." },
-  { "Details", "When the tree leaves room, the selected process's details fill the space below it." },
-  { "Command", "The second line shows the executable path and arguments. Enter shows the wrapped command." },
-  { "Folder", "The folder beside the command is the working directory." },
-  { "CPU", "Up to 24 recent samples. The full chart height is 100% CPU. The number can exceed 100%." },
-  { "RSS", "Resident memory in KiB, MiB or GiB" },
-  { "Started", "Local start time of the selected process" },
-  { "Sampled", "Time of the latest successful refresh" },
+  { "Scope", "The badge under the tabs names the scope and counts its processes. All processes lists every process you own, busiest branches first.", short = "Process scope" },
+  { "Details", "When the tree leaves room, the selected process's details fill the space below it.", short = "Process preview" },
+  { "Command", "The second line shows the executable path and arguments. Enter shows the wrapped command.", short = "Path and arguments" },
+  { "Folder", "The folder beside the command is the working directory.", short = "Working directory" },
+  { "CPU", "Up to 24 recent samples. The full chart height is 100% CPU. The number can exceed 100%.", short = "CPU history" },
+  { "RSS", "Resident memory in KiB, MiB or GiB", short = "Resident memory" },
+  { "Started", "Local start time of the selected process", short = "Local start time" },
+  { "Sampled", "Time of the latest successful refresh", short = "Last refresh" },
   { section = "Pane" },
-  { "Tab Shift+Tab", "Switch Activity tabs" },
-  { "Ctrl+Space → A", "Toggle Activity in this tab" },
-  { "F1", "Show or hide shortcuts" },
+  { "Tab Shift+Tab", "Switch tabs" },
+  { "Ctrl+Space → A", "Toggle Activity" },
   { "Esc", "Close Activity" },
   (table.unpack or unpack)(signal_help),
 }
 
-local function signal_prompt(target, columns)
-  local prompt = ("⌃Y Send %s to %d  Esc Cancel"):format(target.signal, target.pid)
-  if ui.width(prompt) <= columns then return prompt end
-  return ("⌃Y %s %d  Esc Cancel"):format(target.signal, target.pid)
-end
-
-local snapshot, message, pending
+local snapshot, message
 local collapsed = {}
 
 local programs = {
@@ -597,7 +590,7 @@ local function refresh(app, reason)
         -- Never leave a stale remote tree up: name the machine, the reason and the retry.
         snapshot = nil
         tree.empty = { title = (ui.host.label(where) or "Remote host") .. ": " .. problem,
-          short = "Unreachable", key = "F3", hint = "Retry" }
+          short = "Unreachable", key = "Ctrl+R", hint = "Retry" }
         rebuild()
       elseif not snapshot then
         tree.empty = problem
@@ -658,14 +651,14 @@ local function can_signal(entry, root)
 end
 
 local function process_hints(entry, root, details)
-  local hints = details and { ui.select_hint } or { ui.views_hint, ui.move_hint }
+  local hints = details and {} or { ui.views_hint, ui.move_hint }
   if not details and entry then
-    hints[#hints + 1] = ui.details_hint
+    hints[#hints + 1] = { "↵", "Inspect", action = "open" }
     if #entry.children > 0 or entry ~= root then hints[#hints + 1] = ui.tree_hint end
   end
   if can_signal(entry, root) then
-    hints[#hints + 1] = term_hint
-    hints[#hints + 1] = kill_hint
+    hints[#hints + 1] = { "⌃X", "TERM", "warning", menu_only = true }
+    hints[#hints + 1] = { "⌃K", "KILL", "danger", menu_only = true }
   end
   hints[#hints + 1] = ui.refresh_hint
   hints[#hints + 1] = ui.close_hint
@@ -693,31 +686,22 @@ local function send_signal(app, target)
   end
 end
 
-local function signal_footer(view, bindings, w, h)
-  view.keys = pending and confirm_keys or bindings
-  -- A single-row footer reserves "F1  " before the confirmation.
-  view.prompt_width = h >= 4 and w or w - 4
-  return pending and signal_prompt(pending, view.prompt_width)
-end
-
 local function signal_key(self, key, entry, root)
   if not key or key == "idle" or key == "close" then return false end
-  if pending then
-    local target = pending
-    pending = nil
-    if key == "confirm" then
-      if self.height > 1 and ui.width(signal_prompt(target, self.prompt_width)) <= self.prompt_width then
-        send_signal(self, target)
-      else
-        message = "Widen the pane to confirm"
-      end
-    end
-    return true
-  end
   message = nil
   if key ~= "TERM" and key ~= "KILL" then return false end
   if can_signal(entry, root) then
-    pending = { pid = entry.pid, name = entry.name, identity = entry.identity, signal = key }
+    local where = remote(self.where) or ui.host.here(rex)
+    local host = ui.host.label(where) or where.label or "Local"
+    local target = { pid = entry.pid, identity = entry.identity, signal = key, host = host, host_id = where.id }
+    self:confirm({ ("⌃Y Send %s to %d?"):format(key, entry.pid), host .. " · " .. ui.display(entry.name) },
+      function()
+        local current = remote(self.where) or ui.host.here(rex)
+        if current.id ~= target.host_id or (ui.host.label(current) or current.label or "Local") ~= target.host then
+          message = "Process host changed"
+        else send_signal(self, target) end
+      end, { verb = "Send", danger = true, keys = confirm_keys, cancel_on_input = true,
+        on_too_small = function() message = "Widen the pane to confirm" end })
   else
     message = "Select a running descendant to send a signal"
   end
@@ -746,16 +730,19 @@ end
 
 local summary, timing = ui.status {}, ui.status {}
 local notice = ui.label { style = "warning" }
--- A short tree leaves room for the selected process's details below it.
-local info_title = ui.section { title = "Details", height = 2, hidden = true }
-local info = ui.rich_text { word_wrap = true, hidden = true }
+local info_title = ui.section { title = "Details", height = 1 }
+local info = ui.rich_text { word_wrap = true }
+local details = tabs and ui.details_toggle(options.shared.prefs)
+local browse = ui.split{ master = tree, detail = ui.column{ info_title, info }, toggle = details,
+  ratio = 0.52, min_side_height = 10, collapse = "below", min_height = 12 }
 local app
 local scope_box = tabs and ui.checkbox {
-  label = "&All processes", short = "All", shortcut = "F7", action = "toggle_all", checked = scope == "all",
+  label = "All processes", short = "All", shortcut = "F7", action = "toggle_all", checked = scope == "all",
   on_change = function(_, checked)
     scope, collapsed, message = checked and "all" or "pane", {}, nil
     tree.source_search.title = checked and "All processes" or "Foreground processes"
     app:refresh("scope")
+    if app.source then app.source:schedule() end
   end,
 }
 
@@ -797,20 +784,23 @@ function scope_spans(available)
   end
 end
 if tabs and options.tab_options then
-  options.tab_options.processes = { scope_box }
+  options.shared.prefs:bind(scope_box)
+  if rex.args.scope then scope_box.checked = scope == "all" end
+  scope = scope_box.checked and "all" or "pane"
+  options.tab_options.processes = { details, scope_box }
   options.tab_badges.processes = scope_badge
 end
 
 app = ui.app {
-  body = ui.column { tabs, tree, info_title, info, summary, timing, notice },
+  body = ui.column { tabs, browse, summary, timing, notice },
   keys = keys,
   option_strip = scope_box and tabs or nil,
   shortcuts = shortcuts,
   icons = icons,
-  search = function() if not pending then return tree end end,
+  search = function() return tree end,
   selection_value = function()
     local item = tree:current()
-    if item and not pending then return item.pid end
+    if item then return item.pid end
   end,
   hints = function() return process_hints(tree:current(), snapshot and snapshot.root) end,
   kitty_keys = false,
@@ -957,12 +947,12 @@ local function process_details()
   local viewer = ui.app{
     body = ui.column{ header, rule, body },
     keys = bindings,
-    selection_value = function() if not pending then return latest.pid end end,
+    selection_value = function() return latest.pid end,
     hints = function() return process_hints(latest, root, true) end,
     on_key = function(self, key) return signal_key(self, key, latest, root) end,
     shortcuts = ui.reader_shortcuts{
       title = "Process details",
-      { "F3", "Refresh the selected process now" },
+      { "Ctrl+R", "Refresh process" },
       (table.unpack or unpack)(signal_help),
     },
     on_refresh = function(self)
@@ -970,7 +960,7 @@ local function process_details()
       local live, err = sample(self, pid)
       local entry = live and live.reachable[tostring(pid)]
       if not entry or entry.identity ~= rex.args.detail_identity then
-        root, pending = nil, nil
+        root = nil
         unavailable = err or "Process exited or changed"
         return
       end
@@ -981,7 +971,7 @@ local function process_details()
     -- Every 2 s, slower when idle or hidden, and never mid-typing.
     auto_refresh = { every = 2, idle_after = 15, run = function(self) self:refresh("auto") return true end },
     before_frame = function(self, w, h)
-      self.message = signal_footer(self, bindings, w, h) or message or unavailable
+      self.message = message or unavailable
       -- Keep the displayed snapshot under the pointer stable until copying is finished.
       local wide = w >= 120
       if (latest ~= displayed or wide ~= displayed_wide) and latest.pid and not body:selection() and not self.grab then
@@ -1014,7 +1004,7 @@ local function inspect(entry)
   local result, err = options.open_process(entry.pid, {
     source_block = source_block, detail_pid = entry.pid, detail_identity = entry.identity, icons = icons,
     scope = scope,
-  })
+  }, entry.name)
   if not result then
     message = err or "Cannot open process details"
     return nil, message
@@ -1022,6 +1012,7 @@ local function inspect(entry)
 end
 
 tree.source_search = {
+  open_label = function() return "Inspect" end,
   title = scope == "all" and "All processes" or "Foreground processes",
   label = function(item) return item.pid .. "  " .. item.name end,
   copy = function(item) return tostring(item.pid) end, open = inspect,
@@ -1041,36 +1032,29 @@ tree.source_search = {
 }
 
 function app:before_frame(w, h)
-  notice.text = pending and pending.name or message
+  notice.text = message
   notice.hidden = not notice.text or h < 8
-  self.counter = not pending and tree:counter() or nil
-  self.message = signal_footer(self, keys, w, h) or (notice.hidden and message)
+  self.counter = tree:counter()
+  self.message = notice.hidden and message
 end
 
 local shown_info
 function app:on_layout(w, h)
   local entry = self:current_item(tree)
   local room = h - (tabs.hidden and 0 or tabs.height) - (notice.hidden and 0 or 1)
-  -- Records take two rows each. Give leftover space to the selected process.
-  local needed = 2 * #tree.rows
-  -- Keep the timing row, which shows when the data was sampled.
-  local spare = room - needed - 1
-  local inline = entry and w >= 30 and spare >= 6
-  info.hidden, info_title.hidden = not inline, not inline
-  info_title.height = spare >= 12 and 2 or 1
-  tree.height = inline and needed or nil
+  browse.collapse = entry and w >= 30 and "below" or "hidden"
+  local mode, master = ui.split_mode(browse, w, room - 1, self)
+  local inline = entry and mode ~= "hidden"
+  if not inline and self.focus == info then self.focus = tree end
   if inline then
-    -- The row above already shows the PID; Started and Elapsed live in the status row.
-    info_title.detail = w >= 50 and "↵ live pane" or ""
-    local wide = w >= 120
+    local width = master and w - master - 2 or w
+    info_title.detail = width >= 50 and "↵ live pane" or ""
     local key = table.concat({ entry.identity, entry.sampled or snapshot.sampled, entry.owner or "",
-      entry.cwd or "", entry.args or "", wide and "wide" or "" }, "\0")
+      entry.cwd or "", entry.args or "", width, room }, "\0")
     if key ~= shown_info and not info:selection() and not self.grab then
-      -- Two columns of facts take about 16 rows; the chart takes what is left.
-      -- The row shows the state from 66 columns; narrower panes keep it here.
-      info:set_content(detail_rows(entry, snapshot, { columns = wide and 2 or nil, state = w < 66,
-        history = wide and math.min(60, math.floor(w / 2) - 8) or nil,
-        chart_rows = math.max(4, math.min(16, room - needed - 22)) }),
+      info:set_content(detail_rows(entry, snapshot, { state = (master or w) < 66,
+        history = width >= 60 and math.min(60, width - 8) or nil,
+        chart_rows = math.max(4, math.min(16, room - 22)) }),
         shown_info and shown_info:sub(1, #entry.identity) == entry.identity)
       shown_info = key
     end

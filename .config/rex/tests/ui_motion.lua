@@ -249,6 +249,7 @@ do
   -- Input is drawn before the next pass does any other work.
   local events = {}
   local page = ui.app{ body = ui.label{ text = "x" },
+    on_paint = function() events[#events + 1] = "after" end,
     on_key = function(_, key) if key == "down" then events[#events + 1] = "key" return true end end }
   function page:expire_notice() events[#events + 1] = "work" return false end
   local n = 0
@@ -267,6 +268,7 @@ do
   ui.input, ui.full_screen, ui.render, rex = input, fullscreen, render, host
   local order = table.concat(events, " ")
   eq(order:find("key render", 1, true) ~= nil, true, "Render right after the key: " .. order)
+  eq(order:find("key render after work", 1, true) ~= nil, true, "Post-paint work runs after the input frame: " .. order)
 end
 
 do

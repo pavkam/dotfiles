@@ -121,6 +121,21 @@ class BoardTests(Base):
         self.assertGreater(run({"op": "create", "kind": "comment", "parent": 57, "description": "Ready"})["id"],
                            note["id"])
 
+    def test_removed_project_is_absent_from_live_feeds(self):
+        directory = self.base + "/external"
+        project = Path(directory) / ".tasks/30"
+        self.write(str(project / "project.json"), '{"title":"Earlier project"}')
+        run = self.tracker("block:worker", "Worker", directory)
+        event = run({"op": "history"})["items"][0]
+        run({"op": "watch", "id": 30, "since": 0})
+        project.rename(Path(directory) / "backup")
+        for tab in ("tree", "history", "inbox", "timeline"):
+            self.assertEqual(run({"op": "screen", "tab": tab})["count"], 0)
+        self.assertEqual(run({"op": "watches"})["count"], 0)
+        self.assertEqual(run({"op": "history", "id": 30})["count"], 0)
+        with self.assertRaisesRegex(Failure, "No matching history entry"):
+            run({"op": "event", "id": event["id"]})
+
     def test_interrupted_publication_recovers_before_the_next_read(self):
         # Fail after the writer durably publishes its transaction journal.
         fault = ("import sys; sys.path.insert(0, sys.argv[1])\n"

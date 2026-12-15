@@ -60,6 +60,15 @@ ui.file_type("", "magenta", "mp4 mov mkv webm avi")
 ui.file_type("", "yellow", "zip tar gz bz2 xz tgz 7z rar")
 ui.file_type("", "cyan", "ttf otf woff woff2")
 
+function ui.file_size(bytes)
+  for _, unit in ipairs({ "B", "KiB", "MiB", "GiB", "TiB", "PiB" }) do
+    if bytes < 1024 or unit == "PiB" then
+      return (bytes % 1 == 0 and "%.0f %s" or "%.1f %s"):format(bytes, unit)
+    end
+    bytes = bytes / 1024
+  end
+end
+
 function ui.file_style(entry)
   if not entry.file then return folder end
   local name = entry.name:lower()
@@ -111,7 +120,7 @@ function ui.file_row(columns, row, opts)
   local mark = open and (icons and "" or "⌄") or (icons and "" or "›")
   local branch = columns >= 4 and (entry.file and "  " or mark .. " ") or ""
   local badge = columns >= 14 and opts.badge
-  local room = columns - 1 - width(branch) - width(icon) - (badge and 3 or 0)
+  local room = columns - 1 - width(branch) - width(icon) - (badge and 2 or 0)
   local guide = fit_tail(row.guide or "", room - 3)
   room = room - width(guide)
   local suffix = room >= 2 and not entry.file and "/" or ""
@@ -121,8 +130,12 @@ function ui.file_row(columns, row, opts)
   local parts = {
     { opts.selected and "❯" or " ", opts.focus == false and "muted" or "focus" },
     { guide .. branch, guide_style },
-    { icon, icon_style },
   }
+  if badge then
+    parts[#parts + 1] = badge
+    parts[#parts + 1] = " "
+  end
+  parts[#parts + 1] = { icon, icon_style }
   local cursor = 1
   local match_end = label == full and #label or math.max(0, #label - #"…")
   for _, span in ipairs(row.matches or {}) do
@@ -135,9 +148,6 @@ function ui.file_row(columns, row, opts)
   parts[#parts + 1] = { label:sub(cursor) .. suffix, name_style }
   parts[#parts + 1] = { link, "special" }
   local style = { background = opts.selected and (opts.focus == false and "selection_inactive" or "selection") or nil }
-  if badge then
-    return ui.line(columns - 3, parts, style) .. ui.line(3, { " ", badge }, style)
-  end
   return ui.line(columns, parts, style)
 end
 
@@ -272,6 +282,7 @@ function ui.file_view(opts)
 
   function view:current() return shown[selected] and shown[selected].entry end
   function view:counter() return (#shown == 0 and 0 or selected) .. "/" .. #shown .. (truncated and "+" or "") end
+  function view:visit(directory) return load(directory) end
   function view:directory() return path end
   function view:display_path(value) return display(path_label(value, home)) end
   function view:query() return query end

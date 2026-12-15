@@ -2,7 +2,7 @@
 
   files list <dir>                                 directory listing (framed, see listing.py)
   files search <dir> <query> [hidden]              recursive path search, same frames
-  files info <path>                                one entry's metadata and link target
+  files info <path> [--details]                    metadata, link target and optional account names and dates
   files mtimes <path…>                             mtime per path, for change polling
   files peek <dir>                                 the first 200 names, for the preview
   files hexdump <file> <bytes>                     the head of a file as hex
@@ -29,7 +29,7 @@ def run(command, rest):
     elif command == "search":
         listing.search(rest[0], rest[1], rest[2:3] == ["hidden"])
     elif command == "info":
-        listing.info(rest[0])
+        listing.info(rest[0], details=rest[1:] == ["--details"])
     elif command == "mtimes":
         listing.mtimes(rest)
     elif command == "peek":

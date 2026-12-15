@@ -181,98 +181,63 @@ function ui.shortcuts(w, shortcuts, query)
   return lines, meta
 end
 
-local function header(app, w)
-  local title = ui.text(app.shortcuts.title)
-  local left = {}
-  if title ~= "" then left = { { title, "focus" }, { "  /  ", "muted" } } end
-  left[#left + 1] = { "Keyboard shortcuts", "title" }
-  local right = app.guide_field.value == "" and { { "Type", "focus" }, { " to filter", "muted" } } or {}
-  if ui.measure(left) + ui.measure(right) + 4 > w then left = { { title ~= "" and title or "Keys", "focus" } } end
-  if w < 19 then right = {} end
-  if w >= 20 then table.insert(left, 1, " ") end
-  local space = math.max(0, w - ui.measure(right) - (w >= 20 and 1 or 0))
-  return ui.line(space, left) .. ui.line(w - space, right)
-end
-
-function ui.help_frame(app, w, h)
-  local field = app.guide_field
-  local lines, meta = ui.shortcuts(w, app.guide_shortcuts, field.value)
-  local frame = {}
-  local searching = field.value ~= "" and h >= 2
-  if h >= 2 then frame[1] = header(app, searching and w - ui.search_width(w) or w) end
-  if meta.count == 0 then lines[1] = ui.line(w, { { "No matching shortcuts", "warning" } }) end
-  local hints = { w >= 48 and ui.guide_hints[1] or { "F1", "Back", "key" } }
-  local footer = h >= 3 and 1 or 0
-  local divider = h >= 7 and 1 or 0
-  local first = h >= 2 and 2 or 1
-  local page = h - first + 1 - footer - divider
-  if searching then
-    hints[1], hints[2] = { "F1", "Back", "key" }, { "⌃U", "Clear", "key" }
+-- Merge the shortcut reference into Actions. A reference can describe a
+-- gesture or several keys, so never infer an executable command from its text.
+function ui.palette_shortcuts(app, items, add)
+  local field, view = app:search_box()
+  local rows = app.source and {} or app.shortcuts or {}
+  if field and not app.source then rows = ui.search_shortcuts(rows) end
+  if app.source or (view and view.source_search) or app.source_search then
+    rows = ui.source_shortcuts(rows, app.source)
   end
-  local scroll = #lines > page
-  if scroll then
-    if #meta.sections > 1 then hints[#hints + 1] = { "Tab", w < 44 and "Jump" or "Section", "key" } end
-    if w >= 42 or #hints == 1 then hints[#hints + 1] = ui.guide_hints[2] end
-    if w >= 64 then hints[#hints + 1] = { "PgUp/PgDn", "Page", "key" } end
+  if app.selection_value or app.source then rows = ui.selection_shortcuts(rows) end
+  local by_key = {}
+  for _, item in ipairs(items) do
+    if item.key then by_key[ui.key_label(item.key)] = item end
   end
-  -- Keep the same shortcut in view when a resize changes word wrapping.
-  if app.help_width and app.help_width ~= w and app.help_anchor and app.help_top > 1 then
-    for i, n in ipairs(meta.entries) do
-      if n == app.help_anchor then
-        app.help_top = i
-        break
+  local section = "Shortcuts"
+  local function describe(key, description, alias, action, short)
+    local label, text = ui.key_label(key), ui.text(description)
+    local command = by_key[label]
+    if command and not command.description then
+      command.description, command.alias, command.topic = text, alias, section
+      if key:match("^Ctrl%+") or key == "Enter" then command.key = key end
+    elseif action then
+      add { key = key, label = short or text, description = short and text, action = action, alias = alias, section = section }
+    else
+      add { key = key, label = short or text, description = short and text, alias = alias, section = "Shortcuts", topic = section,
+        reference = true, id = "shortcut:" .. label .. ":" .. text }
+    end
+  end
+  -- Include the letter shortcuts from the same visible tab strips that
+  -- handle Alt keys, even when a narrow strip only draws the icons.
+  for _, box in ipairs(app.boxes or {}) do
+    local tabs = box.node
+    if tabs.option_hints and not tabs.disabled then
+      for _, tab in ipairs(tabs.items) do
+        local name, _, letter = ui.caption(ui.item_label(tab))
+        if letter then
+          local key = "Alt+" .. letter:upper()
+          if not by_key[ui.key_label(key)] then
+            add { key = key, label = name, section = "Tabs", id = "tab:" .. key,
+              run = function(owner) owner:handle("accelerator", letter) end }
+          end
+        end
       end
     end
   end
-  app.help_count, app.help_page, app.help_sections = #lines, page, meta.sections
-  local top = math.min(app.help_top, math.max(1, #lines - page + 1))
-  app.help_top, app.help_width, app.help_anchor = top, w, meta.entries[top]
-  local last = math.min(#lines, top + page - 1)
-  -- Add breathing room only when the entire guide still fits.
-  local spaced = meta.spaced ~= false and #lines + #meta.sections <= page
-  if not spaced and #lines < page then first = first + 1 end
-  local section = 1
-  for i = top, last do
-    if spaced and i == meta.sections[section] then
-      first, section = first + 1, section + 1
-    end
-    frame[first + i - top] = lines[i]
+  if field and app.shortcuts and not app.source and not (view and view.source_search) and not app.source_search then
+    describe("/", "Search this view")
   end
-  if footer > 0 then
-    local count = meta.count .. (meta.count == 1 and " shortcut" or " shortcuts")
-    if scroll then
-      local a, b = meta.entries[top], meta.entries[last]
-      count = (a == b and tostring(a) or a .. "–" .. b) .. "/" .. meta.count
-    end
-    if w < ui.width(count) + 10 then count = "" end
-    local foot = ui.footer(w, { hints = hints, count_width = ui.width(count) })
-    ui.place_footer(frame, h, w, foot, count, divider == 1)
+  for _, entry in ipairs(rows) do
+    if entry.section then section = ui.text(entry.section)
+    else describe(entry[1], entry[2], entry.alias, entry.action, entry.short) end
   end
-  if searching then return frame, ui.draw_search(app, field, frame, w) end
-  return frame
-end
-
-function ui.help_key(app, key, y, x)
-  if not key or key == "idle" then return false end
-  if key == "quit" or key == "help" then
-    app.help_top, app.guide_field, app.guide_shortcuts, app.help_anchor = nil, nil, nil, nil
-  elseif key == "tab" or key == "backtab" then
-    local stops = { 1 }
-    for _, start in ipairs(app.help_sections or {}) do
-      local pos = math.min(start, app.help_count - app.help_page + 1)
-      if pos > stops[#stops] then stops[#stops + 1] = pos end
-    end
-    local dest = key == "tab" and 1 or stops[#stops]
-    for _, pos in ipairs(stops) do
-      if key == "tab" and pos > app.help_top then
-        dest = pos
-        break
-      end
-      if key == "backtab" and pos < app.help_top then dest = pos end
-    end
-    app.help_top = dest
-  else
-    app.help_top = ui.navigate(app.help_top, app.help_count or 1, key, app.help_page) or app.help_top
+  describe("Ctrl+P", "Actions", "F10")
+  if not app.is_page then
+    describe("Alt+Space", "Rex commands")
+    describe("Ctrl+Space → Ctrl+V", "Split below")
+    describe("Ctrl+Space → Ctrl+H", "Split right")
+    if view then describe("PageUp / PageDown", "Change page") end
   end
-  return true
 end

@@ -30,6 +30,12 @@ dofile(activity .. "/init.lua").setup{
   key = "ctrl+space>a",
 }
 
+local tmux = root .. "/plugins/tmux"
+dofile(tmux .. "/init.lua").setup{
+  ui = ui,
+  root = tmux,
+}
+
 local browser = root .. "/plugins/browser"
 dofile(browser .. "/init.lua").setup{
   ui = ui,

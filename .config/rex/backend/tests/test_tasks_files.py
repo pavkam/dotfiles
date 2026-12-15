@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rexbackend.tasks import files, jsonx, system  # noqa: E402
+from rexbackend.tasks import engine, files, jsonx, system  # noqa: E402
 from rexbackend.tasks.values import DEFAULTS, Failure  # noqa: E402
 
 
@@ -199,6 +199,57 @@ class BoardTests(unittest.TestCase):
         Path(path + "/8/3/lane.json").write_text("{}")
         with self.assertRaisesRegex(Failure, "Duplicate item ID #3"):
             files.transaction(path, False, lambda db: None)
+
+    def test_delete_project_replays_and_preserves_other_projects(self):
+        root = Path(self.path)
+        def run(op, **args):
+            return files.transaction(self.path, engine.is_write(op), lambda db:
+                                     engine.new(db, "block:one", "Writer", "").run(dict(args, op=op)))
+
+        files.transaction(self.path, True, self.create)
+        other = run("create", kind="project", title="Keep me")
+        run("scope", id=3, repo="repo", path="discard/file")
+        run("watch", id=3, since=0)
+        run("coordinate", id=1)
+        run("attach", id=3, location="discard/patch")
+        reminder = run("remind", project=1, delay=600, description="discard reminder")
+        old = run("revision")["revision"]
+        # Interrupt after publishing part of the deletion, then finish the
+        # journal on the next read. The second batch also has retained work.
+        remove = os.remove
+        def interrupt(path):
+            if path.endswith("/1/project.json"):
+                raise OSError("interrupted")
+            remove(path)
+        with patch.object(files.os, "remove", interrupt), self.assertRaisesRegex(OSError, "interrupted"):
+            run("delete", id=1)
+        self.assertTrue((root / ".pending.json").exists())
+        self.assertEqual(run("get", id=other["id"])["title"], "Keep me")
+        self.assertFalse((root / ".pending.json").exists())
+        self.assertFalse((root / "1").exists())
+        self.assertFalse((root / ".history/0.json").exists())
+        self.assertTrue((root / ".history/1.json").exists())
+        self.assertGreater(run("revision")["revision"], old)
+        self.assertTrue(run("screen", id=3)["deleted"])
+        self.assertEqual(run("history", id=1)["count"], 0)
+        self.assertEqual(run("watches")["count"], 0)
+        self.assertEqual(run("inbox")["count"], 0)
+        self.assertEqual({e["project"] for e in run("history")["items"]}, {other["id"]})
+        for path in root.rglob("*.json"):
+            for payload in ("Day 1", "Checked **both**", "discard"):
+                self.assertNotIn(payload, read(path))
+        later = run("remind", project=other["id"], delay=600, description="New")
+        self.assertGreater(later["id"], reminder["id"])
+        self.assertGreater(run("create", kind="project", title="Later")["version"], old)
+
+    def test_delete_keeps_unmanaged_files(self):
+        files.transaction(self.path, True, self.create)
+        other = Path(self.path) / "1/2/3/comments/local.txt"
+        other.write_text("keep")
+        files.transaction(self.path, True, lambda db: engine.new(db, "block:one", "Writer", "").run(
+            {"op": "delete", "id": 1}))
+        self.assertEqual(other.read_text(), "keep")
+        files.transaction(self.path, False, lambda db: self.assertFalse(db.events))
 
     def test_classify_board_paths(self):
         self.assertEqual(files.classify("1/2/3/task.json"), ("item", None))

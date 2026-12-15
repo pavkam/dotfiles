@@ -7,7 +7,7 @@ A file-backed tracker for projects, lanes and tasks that agents and people share
 | Part | Runtime | Role |
 |---|---|---|
 | `plugins/tasks/init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `task_project`, `agent_message`, `task_master`…), board resolution, opening panes |
-| `plugins/tasks/viewer.lua`, `messages.lua` | Rex | The board viewer (Progress, Lanes, Tasks, History, Timeline…), and agent messages |
+| `plugins/tasks/viewer.lua`, `messages.lua` | Rex | The live board viewer (Progress, History and Ready), record details and agent messages |
 | `backend/rexbackend/tasks/` | [Python backend](backend.md) | The store, run as `python3 <backend> tasks …` where the board lives |
 
 The store package, one module per concern:

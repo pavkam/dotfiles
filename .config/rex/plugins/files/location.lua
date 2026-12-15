@@ -255,7 +255,7 @@ local function scan(loc, action, query, hidden)
   local started = os.time()
   local data, err = fs.backend_run(loc, argv, { timeout = limit })
   if not data and os.time() - started >= limit - 1 then
-    err = ("Listing timed out after %d s · F3 to retry"):format(limit)
+    err = ("Listing timed out after %d s · ⌃R to retry"):format(limit)
   end
   return decode_scan(loc, data, err)
 end
@@ -282,7 +282,7 @@ function fs.list_async(page, loc, done)
   return page:read_async(command, { timeout = limit }, function(result, failure)
     local data, problem = command_output("files", result, failure)
     if not data and os.time() - started >= limit - 1 then
-      problem = ("Listing timed out after %d s · F3 to retry"):format(limit)
+      problem = ("Listing timed out after %d s · ⌃R to retry"):format(limit)
     end
     local entries, scan_err = decode_scan(loc, data, problem)
     if not entries then return done(nil, scan_err) end
@@ -300,23 +300,38 @@ function fs.search_async(page, loc, query, show_hidden, done)
   end, true)
 end
 
-function fs.info(loc)
-  if not valid_location(loc) then return nil, "Invalid file location" end
-  local data, err = fs.backend_run(loc, { "info", loc.path }, { timeout = loc.host and 8 or 30 })
+-- NUL-delimited so names and link targets can contain whitespace.
+local function decode_info(data, err)
   if not data then return nil, err end
-  local split = data:find("\0", 1, true)
-  local entry, uid, gid = metadata(split and data:sub(1, split - 1) or "")
-  if not entry then return nil, "Invalid file properties" end
-  local lines = { "Path     " .. fs.format(loc), "Type     " .. entry.kind }
-  if entry.kind == "link" then
-    lines[#lines + 1] = "Target   " .. printable(data:sub(split + 1))
+  local fields = {}
+  for field in (data .. "\0"):gmatch("([^%z]*)%z") do fields[#fields + 1] = field end
+  local entry, uid, gid = metadata(fields[1])
+  if not entry or (#fields ~= 2 and #fields ~= 8) then return nil, "Invalid file properties" end
+  entry.uid, entry.gid = uid, gid
+  if entry.kind == "link" then entry.target = printable(fields[2]) end
+  -- Older backends return just the stat row and target.
+  if #fields == 8 then
+    entry.octal = fields[3]
+    entry.owner = fields[4] ~= "" and printable(fields[4]) or nil
+    entry.group = fields[5] ~= "" and printable(fields[5]) or nil
+    entry.atime, entry.ctime, entry.birthtime = tonumber(fields[6]), tonumber(fields[7]), tonumber(fields[8])
   end
-  lines[#lines + 1] = "Mode     " .. entry.mode
-  lines[#lines + 1] = "Size     " .. entry.size .. " bytes"
-  lines[#lines + 1] = "Owner    " .. uid .. " (UID)"
-  lines[#lines + 1] = "Group    " .. gid .. " (GID)"
-  lines[#lines + 1] = "Modified " .. os.date("%Y-%m-%d %H:%M:%S %z", entry.mtime)
-  return table.concat(lines, "\n")
+  return entry
+end
+
+function fs.info(loc, page, done)
+  if not valid_location(loc) then
+    if done then return done(nil, "Invalid file location") end
+    return nil, "Invalid file location"
+  end
+  local args = { "info", loc.path, "--details" }
+  local opts = { timeout = loc.host and 8 or 30 }
+  if not page then return decode_info(fs.backend_run(loc, args, opts)) end
+  local command, err = fs.backend_command(loc, args)
+  if not command then return done(nil, err) end
+  return page:read_async(command, opts, function(result, failure)
+    return done(decode_info(command_output("files", result, failure)))
+  end, true)
 end
 
 return fs

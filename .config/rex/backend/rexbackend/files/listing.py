@@ -92,7 +92,14 @@ def search(path, query, show_hidden):
         raise fail_os(exc)
 
 
-def info(path):
+def account_name(lookup, number):
+    try:
+        return os.fsencode(lookup(number)[0])
+    except (KeyError, OSError, OverflowError):
+        return b""
+
+
+def info(path, *, details=False):
     name = os.fsencode(path)
     try:
         st = os.lstat(name)
@@ -101,6 +108,19 @@ def info(path):
             data += os.readlink(name)
     except OSError as exc:
         raise fail_os(exc, name)
+    if details:
+        # Resolve identities on the file's host, once per Properties pane.
+        # Ordinary listings and the short info response do no account lookups.
+        import grp
+        import pwd
+
+        birth = getattr(st, "st_birthtime", None)
+        data = b"\0".join((
+            data, ("%04o" % stat.S_IMODE(st.st_mode)).encode(),
+            account_name(pwd.getpwuid, st.st_uid), account_name(grp.getgrgid, st.st_gid),
+            str(st.st_atime_ns // 1000000000).encode(), str(st.st_ctime_ns // 1000000000).encode(),
+            b"" if birth is None else str(int(birth)).encode(),
+        ))
     out().write(data)
 
 

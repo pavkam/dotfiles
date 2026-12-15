@@ -2,13 +2,11 @@ local ui = ui or dofile(rex.args.ui_path)
 local path = assert(rex.args.path)
 local note_id = rex.args.note_id
 local keys = {
-  F4 = "open",
-  ["\16"] = "paste_work",
-  ["[112;5u"] = "paste_work",
+  F1 = "toggle_details", F4 = "open",
   ["[57349u"] = "delete",
 }
 local edit_keys = setmetatable({
-  F2 = "save", F4 = false,
+  F1 = false, F2 = "save", F4 = false,
   ["\19"] = "save",
   ["[115;5u"] = "save",
   ["[115;9u"] = "save",
@@ -19,45 +17,38 @@ local edit_keys = setmetatable({
   ["[1;9A"] = "document_start",
   ["[1;9B"] = "document_end",
 }, { __index = keys })
-local delete_hint = { "Del", "Delete", "danger", action = "delete" }
--- Edit is the primary action; Delete gives way before it on narrow footers.
-local hints = { ui.keys_hint, ui.move_hint, { "F4", "&Edit", "success", action = "open", priority = 1 }, delete_hint,
-  ui.refresh_hint, ui.close_hint }
+local hints = { { "↵", "Edit", "success", action = "open" }, ui.refresh_hint, ui.close_hint }
 local edit_hints = {
-  ui.keys_hint,
   { "↓", "Body", "accent" },
-  { "F2", "&Save", "success", action = "save" },
+  { "F2", "Save", "success", action = "save" },
   { "Esc", "Save & close", "accent" },
-  { "⌃Z", "Undo", "special" },
 }
 local shortcuts = {
   title = "Notes",
   { section = "Add a note" },
-  { "Ctrl+Space → Enter", "Capture selected text, then choose a title" },
-  { "Alt+Space", "Search “Add Note” to type a note or save clipboard text" },
+  { "Ctrl+Space → Enter", "Capture selected text, then choose a title", short = "Capture selection" },
+  { "Alt+Space", "Search “Add Note” to type a note or save clipboard text", short = "Add note" },
   { section = "Notes" },
-  { "F4", "Edit in a pane below the list", alias = "Enter / Double-click" },
-  { "Ctrl+P", "Copy and paste into the work pane", alias = "Ctrl+V" },
-  { "Delete", "Delete the selected note with an empty filter", style = "danger" },
-  { "F3", "Refresh notes and keep unsaved edits" },
+  { "F4", "Edit in a pane below the list", short = "Edit below", alias = "Enter / Double-click" },
+  { "Delete", "Delete the selected note with an empty filter", short = "Delete note", style = "danger" },
+  { "Ctrl+R", "Refresh notes and keep unsaved edits", short = "Refresh notes" },
   { section = "Editing" },
-  { "↓", "Move from the title to the body, even when empty" },
-  { "↑", "Return to the title from the first body row" },
-  { "Click", "Place the cursor in the title or body" },
-  { "Enter", "Insert a line break in the body" },
-  { "F2", "Save and keep editing", alias = "Ctrl+S" },
-  { "Esc", "Save and close the editor pane" },
-  { "Ctrl+X twice", "Discard edits when nothing is selected", style = "danger" },
-  { "⌘V", "Insert clipboard text or replace the selection" },
+  { "↓", "Move from the title to the body, even when empty", short = "Go to body" },
+  { "↑", "Return to the title from the first body row", short = "Go to title" },
+  { "Click", "Place the cursor in the title or body", short = "Place cursor" },
+  { "Enter", "Insert a line break in the body", short = "New line" },
+  { "F2", "Save and keep editing", short = "Save", alias = "Ctrl+S" },
+  { "Esc", "Save and close the editor pane", short = "Save and close" },
+  { "Ctrl+X twice", "Discard edits when nothing is selected", short = "Discard edits", style = "danger" },
+  { "⌘V", "Insert clipboard text or replace the selection", short = "Paste" },
   { section = "Navigation" },
-  { "↑ ↓", "Move between notes or lines" },
+  { "↑ ↓", "Move between notes or lines", short = "Move up / down" },
   { "PgUp PgDn", "Move one page" },
-  { "Home End", "Go to the start or end of the list or line" },
+  { "Home End", "Go to the start or end of the list or line", short = "Start / end" },
   { "Wheel", "Move three rows" },
   { section = "Pane" },
-  { "Ctrl+Space → n", "Toggle Notes in this tab" },
-  { "F1", "Show or hide shortcuts" },
-  { "Esc", "Close Notes from the list" },
+  { "Ctrl+Space → n", "Toggle Notes" },
+  { "Esc", "Close Notes" },
 }
 
 -- The store runs the backend's notes module: here, or on the Tasks master
@@ -154,13 +145,13 @@ local list = ui.list {
 local metadata, second_line = ui.status{ icons = icons }, ui.status{ icons = icons }
 local editing = ui.column{ editor, metadata, second_line }
 
--- Wide panes show the selected note beside the list; medium ones keep the
--- two-line previews; compact (phone) panes stack the whole selected note under
--- a one-line-per-note list.
+-- The optional preview sits beside the list on wide panes and stacks on narrower panes.
+local details = not note_id and ui.details_toggle(ui.preferences("notes"))
+if details then shortcuts[#shortcuts + 1] = { "F1", "Toggle preview" } end
 local preview = ui.rich_text{ paragraphs = {}, word_wrap = true }
 local browse = ui.split{
-  master = list, detail = preview, ratio = 0.42, min_master = 36, min_detail = 30, breakpoint = "l",
-  collapse = "hidden", min_height = 10,
+  master = list, detail = preview, toggle = details, ratio = 0.42, min_master = 36, min_detail = 30, breakpoint = "l",
+  collapse = "below", min_height = 10,
   detail_height = function(_, h) return math.max(4, math.floor(h * 0.4)) end,
   on_select = function(_, item)
     if not item then preview:set_content({}) return end
@@ -184,6 +175,7 @@ local app = ui.app {
   body = note_id and ui.label{ text = "Note unavailable", style = "muted" } or ui.column{ location, browse },
   focus = not note_id and list or nil,
   keys = note_id and edit_keys or keys,
+  option_strip = details and ui.option_strip{ details } or nil,
   selection_value = function()
     local item = list:current()
     if draft or item then return draft and editor.body.value or body_of(item), "Note body is empty" end
@@ -199,15 +191,15 @@ local app = ui.app {
   hints = function()
     if not draft then
       if note_id then return { ui.close_hint } end
-      if not list:current() then return { { "Alt+Space", "Add Note", "accent", priority = 1 }, ui.close_hint } end
+      if not list:current() then return { ui.close_hint } end
       return hints
     end
     if editor.active == editor.title then
-      edit_hints[2] = { "↓", "Body", "accent" }
+      edit_hints[1] = { "↓", "Body", "accent" }
     elseif editor.body:at_first_row() then
-      edit_hints[2] = { "↑", "Title", "accent" }
+      edit_hints[1] = { "↑", "Title", "accent" }
     else
-      edit_hints[2] = { "↵", "New line", "accent" }
+      edit_hints[1] = { "↵", "New line", "accent" }
     end
     return edit_hints
   end,
@@ -217,8 +209,7 @@ local app = ui.app {
 function app:on_layout(w, h)
   list_width, next_change = w, nil
   -- The preview pane replaces the in-list previews when it is beside the list.
-  browse.collapse = ui.compact(w) and list:current() and "below" or "hidden"
-  local mode, master = ui.split_mode(browse, w, h - 1)
+  local mode, master = ui.split_mode(browse, w, h - 1, self)
   list.preview = mode == "hidden" and body_of or nil
   if mode == "side" then list_width = master end
   if not draft then return end
@@ -248,7 +239,7 @@ function list:on_open(item)
   local result, err = rex.session.new_split{
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
     layout = { block = {
-      flavor = "com.superlogical.terminal.shell", label = "Note editor",
+      flavor = "com.superlogical.terminal.shell", label = ui.pane_title("📝 Note", list.format(item).label, store_host),
       options = { command = command },
     } },
   }
@@ -353,6 +344,13 @@ local function save()
   return true
 end
 
+local function reload_note()
+  editor:set(draft.text)
+  raw = nil
+  app:on_refresh()
+  if not read_error and not app.closed then notify("Changes discarded") end
+end
+
 function app:on_key(action)
   if not action or action == "idle" then return false end
   local confirm = discarding and expires and os.time() < expires
@@ -362,13 +360,14 @@ function app:on_key(action)
     if save() then
       if action == "save" then notify("Saved") else self.closed = true end
     end
+  elseif draft and action == "confirm_discard" then
+    if dirty() then
+      self:confirm("Discard changes and reload the saved note?", reload_note, { danger = true, verb = "Discard" })
+    end
   elseif draft and action == "discard" then
     if not dirty() then return false end
     if confirm then
-      editor:set(draft.text)
-      raw = nil
-      self:on_refresh()
-      if not read_error and not self.closed then notify("Changes discarded") end
+      reload_note()
     else
       discarding = true
       notify("Ctrl+X again to discard changes", "warning")
@@ -376,33 +375,38 @@ function app:on_key(action)
   elseif draft and action == "tab" then
     editor:handle("tab")
   elseif not draft and item and action == "delete" then
-    local result, err = store_run("delete", item.id)
-    if result and result.ok then
-      app:refresh("change")
-      local title = item.text:match("^[^\r\n]*")
-      notify("Deleted " .. (title:find("%S") and "“" .. ui.fit_head(title, 30) .. "”" or "note"))
-    else
-      message = err or result.stderr
-    end
+    local title = item.text:match("^[^\r\n]*")
+    local name = title:find("%S") and "“" .. ui.fit_head(title, 60) .. "”" or "this untitled note"
+    self:confirm("Delete " .. name .. "?", function()
+      local result, err = store_run("delete", item.id)
+      if result and result.ok then
+        app:refresh("change")
+        notify("Deleted " .. name)
+      else
+        message = err or (result and result.stderr) or "Cannot delete note"
+      end
+    end, { danger = true, verb = "Delete" })
   else
     return false
   end
   return true
 end
 
--- F10 lists the commands with their keys.
+-- Ctrl+P lists the commands with their keys.
 app.actions = function()
   if note_id then
-    return { { label = "&Save", key = "F2", action = "save", section = "Note" },
-      { label = "Discard changes", key = "Ctrl+X", action = "discard", section = "Note" } }
+    return { { label = "Save", key = "F2", action = "save", section = "Note" },
+      { label = "Undo", key = "Ctrl+Z", action = "undo", section = "Note" },
+      { label = "Discard changes", key = "Ctrl+X twice", action = "confirm_discard", section = "Note",
+        enabled = dirty, reason = "No unsaved changes" } }
   end
   local some = function() return list:current() ~= nil end
   return {
-    { label = "&Edit note", key = "F4", action = "open", section = "Note", enabled = some, reason = "No note selected" },
-    { label = "Send to work pane", key = "Ctrl+P", action = "paste_work", section = "Note", enabled = some,
+    { label = "Edit note", key = "F4", action = "open", section = "Note", enabled = some, reason = "No note selected" },
+    { label = "Send to work pane", key = "Ctrl+V", action = "paste_work", section = "Note", enabled = some,
       reason = "No note selected" },
     { label = "Delete note", key = "Del", action = "delete", section = "Note", enabled = some, reason = "No note selected" },
-    { label = "Refresh", key = "F3", action = "refresh", section = "Notes" },
+    { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Notes" },
   }
 end
 

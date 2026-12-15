@@ -226,7 +226,6 @@ function field:on_change(value)
   list:quietly(list.set_items, with_fallback(list.items))
   filter_changed(self, value)
 end
-local history_hint = { "/", "Search history", "info", short = "Search" }
 app = ui.app {
   icons = icons,
   bracketed_paste = true,
@@ -238,47 +237,54 @@ app = ui.app {
   body = ui.column{ field, ui.rule{ badge = function(w)
     -- The shared route badge: listeners and loopback addresses are read where it says.
     local shown = listen_place and listen_place.kind ~= "unreachable" and listen_place or ui.host.here(rex)
-    return ui.host.badge(shown, w, icons)
+    local badge = ui.host.badge(shown, w, icons) or {}
+    local item = list:current()
+    if item and item.listening then
+      local route = (place and "SSH" or "Local") .. " · " .. item.port .. " · " .. (args.target and "New tab" or "Right pane")
+      if ui.measure(badge) + ui.width(route) + 3 <= w then badge[#badge + 1] = { " · " .. route, "muted" }
+      else badge = { { ui.fit_head((place and place.label or "Local") .. ":" .. item.port ..
+        (args.target and " · New tab" or " · Right pane"), w), "accent" } } end
+    end
+    return badge
   end }, list },
   focus = field, message = function() return message end,
   counter = function() return #list.rows > 0 and list:counter() or nil end,
   keys = {
     F2 = "pin", F5 = "open",
-    ["\16"] = "pin", ["[112;5u"] = "pin",
     ["\4"] = "remove", ["[100;5u"] = "remove",
     ["\24"] = "forget", ["[120;5u"] = "forget",
   },
   hints = function()
     local item = list:current()
-    local hints = (field.value == "" or app.focus == list) and { history_hint } or {}
+    local hints = (field.value == "" or app.focus == list) and { ui.source_hint } or {}
+    if item then hints[#hints + 1] = { "Tab", "Results", action = "tab" } end
     if item or field.value ~= "" then hints[#hints + 1] = { "↵", "Open", "success" } end
+    if item and item.listening then hints[#hints + 1] = { "Ctrl+C", "Copy URL", action = "copy" } end
     if item and not item.fallback and not item.listening then
       hints[#hints + 1] = ui.move_hint
-      hints[#hints + 1] = { "F2", "&Pinned", "warning", checked = not not item.pinned, action = "pin" }
-      hints[#hints + 1] = { "⌃D", "Remove", "danger" }
+      hints[#hints + 1] = { "F2", "Pinned", "warning", checked = not not item.pinned, action = "pin" }
     end
-    hints[#hints + 1] = ui.refresh_hint
     hints[#hints + 1] = field.value ~= "" and { "Esc", "Clear", "special" } or ui.close_hint
     return hints
   end,
   shortcuts = ui.edit_shortcuts {
     title = "Terminal Browser",
     { section = "Addresses" },
-    { "Enter", "Open a URL, domain or port (3000 opens localhost)", alias = "F5" },
-    { "SSH", "From a pane running ssh, localhost addresses open on that machine through an SSH forward" },
-    { "Listening", "Servers listening on the work pane's machine, refreshed while the picker is open" },
-    { "↓ / Tab", "Choose a filtered address, then Enter to open" },
-    { "↑ ↓", "Move through history, or click an address to open" },
-    { "Ctrl+U", "Clear the address field" },
+    { "Enter", "Open a URL, domain or port (3000 opens localhost)", short = "Open address", alias = "F5" },
+    { "SSH", "From a pane running ssh, localhost addresses open on that machine through an SSH forward", short = "Forward localhost" },
+    { "Listening", "Servers listening on the work pane's machine, refreshed while the picker is open", short = "Live listeners" },
+    { "↓ / Tab", "Choose a filtered address, then Enter to open", short = "Select address" },
+    { "↑ ↓", "Move through history, or click an address to open", short = "Browse history" },
+    { "Ctrl+U", "Clear the address field", short = "Clear address" },
     { section = "History" },
-    { "F2", "Pin or unpin the highlighted address", alias = "Ctrl+P" },
-    { "Ctrl+D", "Remove the highlighted address", style = "danger" },
-    { "Ctrl+X", "With no selection, clear recent addresses and keep pins", style = "danger" },
-    { "F3", "Refresh history from other Rex tabs" },
+    { "F2", "Pin or unpin the highlighted address", short = "Pin / unpin" },
+    { "Ctrl+D", "Remove the highlighted address", short = "Remove address", style = "danger" },
+    { "Ctrl+X", "With no selection, clear recent addresses and keep pins", short = "Clear recents", style = "danger" },
+    { "Ctrl+R", "Refresh history from other Rex tabs", short = "Refresh history" },
     { section = "Pane" },
-    { "Ctrl+Space → B", "Show or hide this tab's browser" },
-    { "Ctrl+Space → U", "Open the address picker" },
-    { "Esc", "Clear the field, then dismiss the picker" },
+    { "Ctrl+Space → B", "Show or hide this tab's browser", short = "Toggle browser" },
+    { "Ctrl+Space → U", "Open the address picker", short = "Open picker" },
+    { "Esc", "Clear the field, then dismiss the picker", short = "Clear / close" },
   },
 }
 
@@ -287,7 +293,7 @@ app = ui.app {
 local binding = app.binding
 function app:binding(raw)
   local action = binding(self, raw)
-  if action or self.help_top or self.focus ~= list or field.value == "" then return action end
+  if action or self.focus ~= list or field.value == "" then return action end
   return ui.edit_key(field, raw)
 end
 
@@ -296,17 +302,20 @@ local function update(op, value)
   if items then list:set_items(with_fallback(items)) end
 end
 
--- F3 re-reads history and retries the listener scan at once.
+-- Ctrl+R re-reads history and retries the listener scan at once.
 function app:on_refresh(reason)
   update("list")
   if reason ~= "initial" and listen_scan then
     if self.cancel_read then self:cancel_read() end
-    listen_ports = nil -- F3 always re-reads owners
+    listen_ports = nil -- Ctrl+R always re-reads owners
     listen_scan(self)
   end
 end
 
-local function launch(url)
+local function launch(url, original)
+  -- Keep paths, query parameters and fragments out of native titles.
+  local site = (original or url):match("^https?://([^/?#]+)")
+  local title = ui.pane_title(args.label or "🌐 Browser", site and site:gsub("^.*@", "") or "Web")
   if args.target then
     -- Never let the CLI pick a different browser when several share a Rex tab.
     local result, err = rex.exec({ "terminal-browser", "ls", "--json" }, { timeout = 4 })
@@ -316,6 +325,7 @@ local function launch(url)
       if browser.pane and browser.pane.pane == args.target then
         result, err = rex.exec({ "terminal-browser", "new-tab", "--browser", browser.key, url }, { timeout = 6 })
         if not result or not result.ok then return nil, err or "Cannot open a browser tab" end
+        rex.session.set_block_label{ block_id = args.target, label = title }
         rex.session.focus_block{ block_id = args.target }
         return true
       end
@@ -327,7 +337,7 @@ local function launch(url)
   return rex.session.new_split{
     anchor_id = rex.block_id, direction = "horizontal", side = "after", focus = true,
     layout = { block = {
-      flavor = "com.superlogical.terminal.shell", label = args.label,
+      flavor = "com.superlogical.terminal.shell", label = title,
       options = { command = { "terminal-browser", "open", url } },
     } },
   }
@@ -346,8 +356,8 @@ local function open(text)
     return
   end
   local target, problem = through_tunnel(url)
-  if not target then message = problem return end
-  local ok, err = launch(target)
+  if not target then app.focus, message = field, problem return end
+  local ok, err = launch(target, url)
   if not ok then message = err return end
   if history("add", url) then app.closed = true end
 end
@@ -366,7 +376,7 @@ function app.source_search()
   }
 end
 
--- F10 lists what the picker can do with the highlighted address.
+-- Ctrl+P lists what the picker can do with the highlighted address.
 app.actions = function()
   local item = list:current()
   local saved = item and not item.fallback and not item.listening
@@ -380,17 +390,17 @@ app.actions = function()
       if not result or not result.ok then message = err or (result and result.stderr) or "Cannot open " .. it.url end
     end
   end
-  local local_name = (ui.host and ui.host.local_name and "this machine") or "this machine"
+  local local_name = ui.here():hostname() or "this machine"
   local actions = {
     { label = "Open", key = "Enter", action = "open", section = "Address", enabled = need(some, "Type or choose an address"),
-      run = function() local it = list:current() if it then open(it.fallback and it.text or it.url) end end },
+      run = function() app:handle("open") end },
     { label = item and item.pinned and "Unpin" or "Pin", key = "F2", action = "pin", section = "Address",
       enabled = need(saved, "Only saved addresses can be pinned") },
     { label = "Copy URL", key = "Ctrl+C", action = "copy", section = "Address", enabled = need(some, "No address selected") },
     { label = "Remove from recent", key = "Ctrl+D", action = "remove", section = "History",
       enabled = need(saved, "Only saved addresses can be removed") },
-    { label = "Clear recent addresses", key = "Ctrl+X", action = "forget", section = "History" },
-    { label = "Open in external browser", section = "Address", enabled = need(some, "No address selected"),
+    { label = "Clear recents", key = "Ctrl+X", action = "forget", section = "History" },
+    { label = "External browser · " .. local_name, section = "Address", enabled = need(some, "No address selected"),
       run = open_with(ui.mac and "open" or "xdg-open") },
     { label = "Open on " .. local_name, section = "Address",
       enabled = need(place ~= nil and some, "The work pane already runs on this machine"),
@@ -401,7 +411,7 @@ app.actions = function()
         local ok, err = launch(it.url)
         if not ok then message = err elseif history("add", it.url) then app.closed = true end
       end },
-    { label = "Refresh history and listeners", key = "F3", action = "refresh", section = "Picker" },
+    { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Picker" },
   }
   return actions
 end
@@ -439,7 +449,7 @@ local function listening_heading()
     if group.id == "listening" then
       local hidden = false
       for _, item in ipairs(listening_items) do hidden = hidden or item.name == "" end
-      group.title = listen_error and ("Listening  ⚠ " .. listen_error .. " · F3 Retry")
+      group.title = listen_error and ("Listening  ⚠ " .. listen_error .. " · ⌃R Retry")
         or ("Listening" .. (hidden and "  · — another user's process" or ""))
       group.optional = not listen_error
       group.empty = listen_error and { title = "No listeners read yet" } or nil

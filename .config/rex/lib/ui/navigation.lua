@@ -6,12 +6,15 @@ local function collapsed_tab(label, at, icon)
   return label:match(ui.utf8_char) or ""
 end
 
+local function in_footer(tabs, control)
+  return tabs.footer_options and control.checked ~= nil and control.shortcut
+end
+
 -- Reserve room for tab navigation before placing complete one-line controls at the right.
 local function fit_options(tabs, controls, room)
   local boxes = {}
   for _, control in ipairs(controls or {}) do
-    local in_footer = tabs.footer_options and control.checked ~= nil and control.shortcut
-    if not in_footer and not ui.resolve(control.hidden, control) then
+    if not in_footer(tabs, control) and not ui.resolve(control.hidden, control) then
       assert(control.width or control.preferred_width, "A tab option needs a width or preferred_width method")
       boxes[#boxes + 1] = { control = control }
     end
@@ -42,26 +45,16 @@ local function fit_options(tabs, controls, room)
   return {}, 0
 end
 
--- Prefer full labels, then short labels, then the active label with adjacent
--- icons. On tiny screens show only the current page. Hits use cell positions.
-function ui.tabs(opts)
-  local tabs = ui.selector(opts)
-  local divider = ui.rule{ badge = opts.divider_badge, segments = opts.divider_segments, icons = opts.icons }
-  tabs.height, tabs.search_header = 2, true
-  local handle, select_accelerator = tabs.handle, tabs.accelerate
-  function tabs:accelerate(letter)
-    if select_accelerator(self, letter) then return true end
-    for _, control in ipairs(ui.resolve(self.options, self) or {}) do
-      if ui.accelerate(control, letter) then return true end
-    end
-    return false
-  end
+-- Footer controls can stand alone on pages without tabs.
+function ui.option_strip(options, tabs)
+  tabs = tabs or {}
+  tabs.options = options
   function tabs:option_hints()
     local hints = {}
     for _, control in ipairs(ui.resolve(self.options, self) or {}) do
       if control.checked ~= nil and control.shortcut and not self.disabled and not control.disabled and not ui.resolve(control.hidden, control) then
         local label = ui.text(ui.resolve(control.label, control))
-        hints[#hints + 1] = { control.shortcut, label, "accent", checked = control.checked, action = control.action }
+        hints[#hints + 1] = { control.shortcut, label, "accent", short = control.footer_short, checked = control.checked, action = control.action, needs_space = control.needs_space }
       end
     end
     return hints
@@ -72,6 +65,23 @@ function ui.tabs(opts)
       if control.action == action and control.handle and not control.disabled and not ui.resolve(control.hidden, control) then
         return control:handle("open")
       end
+    end
+    return false
+  end
+  return tabs
+end
+
+-- Prefer full labels, then short labels, then the active label with adjacent
+-- icons. On tiny screens show only the current page. Hits use cell positions.
+function ui.tabs(opts)
+  local tabs = ui.option_strip(opts.options, ui.selector(opts))
+  local divider = ui.rule{ badge = opts.divider_badge, segments = opts.divider_segments, icons = opts.icons }
+  tabs.height, tabs.search_header = 2, true
+  local handle, select_accelerator = tabs.handle, tabs.accelerate
+  function tabs:accelerate(letter)
+    if select_accelerator(self, letter) then return true end
+    for _, control in ipairs(ui.resolve(self.options, self) or {}) do
+      if not in_footer(self, control) and ui.accelerate(control, letter) then return true end
     end
     return false
   end
@@ -110,6 +120,9 @@ function ui.tabs(opts)
     end
     local fits = false
     local modes = iconic and { 1, 2, 6, 3, 4, 5 } or ui.compact() and { 1, 2 } or { 1, 2, 3, 4, 5 }
+    if #self.items > 1 and w >= 12 and ui.resolve(self.compact) then
+      modes = iconic and { 6 } or {} -- Active label and icons, or the pager below.
+    end
     for _, mode in ipairs(modes) do
       total = 0
       for i, item in ipairs(self.items) do

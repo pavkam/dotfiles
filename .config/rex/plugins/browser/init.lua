@@ -5,18 +5,20 @@ function browser.setup(opts)
   local picker = sidebar.new{
     ui = opts.ui, viewer = opts.root .. "/viewer.lua",
     status = { id = "browser-picker", app = "rex-browser" },
-    label = "Open URL", ratio = 0.5,
+    label = "🌐 Open URL", ratio = 0.5,
   }
 
   -- Keep hidden pages attached to their Rex tab so closing the tab also closes them.
-  local label = "media-browser-rex"
+  local label = "🌐 Browser"
   local function find_browser(window_id)
     local state = assert(rex.session.view{})
     for _, window in ipairs(state.windows) do
       if window.window_id == window_id then
         for _, layer in ipairs(window.layers) do
           for _, block in ipairs(layer.blocks or {}) do
-            if block.label == label and sidebar.is_terminal(block) then return block.block_id, layer end
+            local title = block.label or ""
+            if (title == "media-browser-rex" or title == label or title:find(label .. " · ", 1, true) == 1)
+              and sidebar.is_terminal(block) then return block.block_id, layer end
           end
         end
       end
@@ -37,8 +39,9 @@ function browser.setup(opts)
     local source, blocks = sidebar.source(ctx, "Focus a terminal to open the browser")
     local current = picker.find(source, blocks)
     if current then
-      if toggle or current == source.block_id then return picker.close(ctx, source, current) end
-      return assert(rex.session.focus_block{ block_id = current })
+      if toggle then return picker.close(ctx, source, current) end
+      if current == source.block_id then return { block_id = current } end
+      return picker.toggle(ctx, source, current)
     end
 
     local target, layer = find_browser(source.window_id)
@@ -52,7 +55,7 @@ function browser.setup(opts)
     end
     return picker.open(ctx, source, {
       label = label, target = target, url = url,
-    })
+    }, { detail = ctx.server or source.label or "Local" })
   end
 
   rex.action{

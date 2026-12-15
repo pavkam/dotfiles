@@ -173,7 +173,7 @@ def run(t, op, args):
     if not isinstance(message, str) or len(message) > 4000 or trim(message) == "":
         fail("description must contain 1 to 4000 characters")
     message = trim(message)
-    last = max([row["id"] for row in rows] + [0])
+    last = max([row["id"] for row in rows] + [t.db.state.get("reminder_floor", 0)])
     from .values import next_id
     reminder_id = next_id(last)
     rows.append({"id": reminder_id, "project": project["id"], "due": due, "description": message,

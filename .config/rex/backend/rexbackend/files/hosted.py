@@ -327,13 +327,53 @@ class Repository:
                 if seconds is not None:
                     minutes, seconds = divmod(max(0, int(seconds)), 60)
                     duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+                steps = [{"number": s.get("number", i), "title": clean(s["name"]),
+                          "state": clean(s.get("conclusion") or s["status"]).lower().replace("_", " "),
+                          "started": utc_time(s.get("started_at")), "finished": utc_time(s.get("completed_at"))}
+                         for i, s in enumerate(r.get("steps") or [], 1)]
                 items.append(self.entry("job", r["id"], r["name"], r.get("conclusion") or r["status"],
                                         r.get("html_url") or r.get("web_url"), stage=clean(r.get("stage")),
+                                        steps=steps, reason=clean(r.get("failure_reason")),
                                         allowed=r.get("allow_failure") and r["status"] == "failed", duration=duration))
             if len(rows) < 100:
                 order = {"failure": 0, "failed": 0, "timed out": 0, "running": 1, "in progress": 1,
                          "pending": 2, "queued": 2, "manual": 2}
                 return sorted(items, key=lambda job: (order.get(job["state"], 3), bool(job.get("allowed"))))
+
+    def log(self, number, step=None):
+        if self.github:
+            argv = ["gh", "run", "view", "--repo", f"{self.host}/{self.path}", "--job", str(number), "--log"]
+        else:
+            argv = ["glab", "api", "--hostname", self.host, f"{self.endpoint}/jobs/{number}/trace"]
+        try:
+            raw = output(argv)
+        except ValueError as exc:
+            if isinstance(exc, NotFound) or str(exc).endswith("request failed"):
+                return {"error": "Log unavailable. Retry after the job finishes."}
+            raise
+        # Terminal escapes from build output must never reach the reader.
+        raw = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw)
+        raw = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", raw)
+        lines, approximate = [], False
+        for line in raw.splitlines():
+            if self.github:
+                parts = line.split("\t", 2)
+                name, line = (clean(parts[1]), parts[2]) if len(parts) == 3 else ("UNKNOWN STEP", line)
+                if step and (name == "UNKNOWN STEP" or step.get("duplicate") and name == step["title"]):
+                    # Some run archives contain only the combined job log. The
+                    # API records whole seconds, so boundary lines can overlap.
+                    start, end = step["started"][:19], step["finished"][:19]
+                    if not start or not start <= line[:19] <= (end or "9999"):
+                        continue
+                    approximate = True
+                elif step and name != step["title"]:
+                    continue
+            lines.append(line)
+        if not lines:
+            return {"error": "No step output available. Try All output." if step else "No log available yet."}
+        text = "\n".join(lines[-2000:])
+        return {"text": text[-128000:], "approximate": approximate,
+                "truncated": len(lines) > 2000 or len(text) > 128000}
 
     def detail(self, kind, number):
         if kind == "job":
@@ -403,5 +443,12 @@ def main(args):
         return repo.activity_page(mode)
     if mode == "jobs":
         return {"items": repo.jobs(int(params[1]))}
+    if mode == "run":
+        number = int(params[1])
+        path = "actions/runs/" if repo.github else "pipelines/"
+        return repo.groups({"run": lambda: repo.run_entry(repo.api(path + str(number))),
+                            "checks": lambda: {"items": repo.jobs(number)}})
+    if mode == "log":
+        return repo.log(int(params[1]), json.loads(params[2]) if len(params) > 2 else None)
     return repo.detail(mode, int(params[1]))
 

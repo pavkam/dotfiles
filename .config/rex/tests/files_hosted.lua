@@ -54,6 +54,22 @@ end
 local small = draw(25, 6)
 assert(small:find("Merge requests") and small:find("Open issues") and small:find("Pipelines"))
 assert(small:find("MR !1") and not small:find("Text search"))
+do
+  local detail = ui.rich_text{}
+  local split = ui.split{ master = landing, detail = detail, collapse = "hidden",
+    on_select = function(_, node) detail:set_content(landing:detail_rows(node)) end }
+  local page = ui.app{ body = split, compact_max = 50, focus = landing }
+  landing:select_id(fork.id)
+  local function frame(w)
+    return (table.concat(page:frame(w, 24), "\n"):gsub("\27%[[%d;]*m", ""))
+  end
+  local mobile = frame(50)
+  assert(mobile:find("MR !1") and mobile:find("Fork") and not mobile:find("topic → main", 1, true))
+  assert(frame(51):find("topic → main", 1, true) and split.mode == "hidden")
+  frame(120)
+  assert(split.mode == "side" and detail.value:find("Fork") and detail.value:find("topic → main", 1, true))
+  assert(started == 1 and landing:current() == fork)
+end
 landing:select_id("reviews")
 landing:handle("left")
 assert(#landing.rows == 3 and opened == nil)
@@ -72,39 +88,18 @@ landing:handle("left")
 assert(not landing:select_id(issue.id))
 
 landing:filter("passed")
-assert(landing:current().record == current and #landing.rows == 1)
-landing:handle("open") -- reveal the matching run and fetch jobs in place
-assert(landing.query == "" and landing:current().record == current and opened == issue)
-assert(not draw(70, 15):find("Loading") and started == 2)
-landing:handle("left")
+assert(landing:current() == current and #landing.rows == 1)
+landing:handle("open")
+assert(opened == current and not current.children and started == 1)
+landing:filter("")
+landing:select_id("runs")
 landing:handle("right")
-assert(started == 2)
 assert(landing:select_id(previous.id))
 landing:handle("open")
+assert(opened == previous and started == 1)
 local job = { id="job:22", kind="job", title="Compile", number=22, state="success" }
-job_replies["12"] = { items={job} }
-job_replies["11"] = { error="Access denied" }
-assert(host:poll() and landing:current().id == previous.id)
-assert(draw(70, 16):find("Access denied"))
-assert(landing:select_id(job.id))
-landing:handle("open")
-assert(opened == job)
-landing:filter("compile")
-assert(landing:current() == job and #landing.rows == 1)
-landing:filter("")
-landing:handle("left")
-assert(landing:current().id == current.id)
-landing:select_id("runs")
-landing:handle("left")
-assert(not landing:select_id(job.id))
-landing:refresh(true)
-assert(host:poll() and landing:current().id == "runs")
-local reads = started
-landing:handle("right")
-assert(started == reads + 2) -- both previously expanded runs were refreshed
-assert(host:poll() and landing:select_id(job.id))
 
--- Slash has the same repository-wide scope from a group, a job, or an
+-- Slash has the same repository-wide scope from a group, a run, or an
 -- empty local filter. Loaded rows supplement provider results by stable ID.
 do
   local response
@@ -122,11 +117,11 @@ do
     assert(called)
   end
   response = {items={current}}
-  find("passed build", {current.id}) -- the current selection is a job
+  find("passed build", {current.id}) -- the current selection is a run
   landing:select_id("reviews")
   response = {items={}}
   find("MAIN lint", {lint.id})
-  find("passed compile", {job.id})
+  find("passed compile", {})
   landing:filter("nothing loaded")
   assert(not landing:current())
   response = {items={previous}}
@@ -217,10 +212,11 @@ for _, name in ipairs({ "GitHub", "GitLab" }) do
   assert(tree:select_id(merged.id))
   local reads = started
   tree:show_review_state("merged", false)
+  assert(tree:current().id == "reviews")
   assert(not tree:select_id(merged.id) and tree:select_id(closed.id))
   tree:show_review_state("closed", false)
   assert(not tree:select_id(closed.id) and tree:select_id("reviews"))
-  assert(tree:current().count == "0 of 2" and tree:select_id("reviews:more"))
+  assert(tree:current().count == "0 of 2+" and tree:select_id("reviews:more"))
   assert(started == reads)
   tree:handle("open")
   local older = {kind="review", id="review:9", number=9, state="merged", title="Older merge"}
@@ -350,12 +346,53 @@ assert(gl_text:find("Status  × Failed\nStage  deploy\nReason  script_failure", 
 assert(not gl_text:find("Steps", 1, true))
 
 detail_host.project = { provider = "GitHub", path = "org/repo" }
+do
+  job.steps = { {number=1, title="Checkout", state="success"}, {number=2, title="Test", state="failed"} }
+  local pane = reader(current, {run=current, checks={items={job}}})
+  for _, width in ipairs({ 50, 120 }) do
+    local frame = capture(pane, width, 20)
+    for _, title in ipairs({"Run #12", "Build", "Compile", "Checkout", "Test", "All output"}) do
+      assert(frame:find(title, 1, true), frame)
+    end
+  end
+  pane.focus:handle("click", 3, 12)
+  assert(pane.focus:current().step.title == "Test")
+  pane:handle("up")
+  assert(pane.focus:current().step.title == "Checkout")
+  reply = { text = "first line\n\nlast line", approximate = true }
+  pane:handle("open")
+  local log = assert(pane.pages[1])
+  assert(log:poll_read())
+  assert(capture(log, 50, 18):find("Approximate"))
+  log.focus:handle("click", 1, 1)
+  log.focus:handle("drag", 1, 6)
+  assert(log.focus:selected_text() == "first")
+  assert(copy_all(log) == "first line\n\nlast line")
+  pane:handle("quit")
+  assert(#pane.pages == 0)
+  assert(pane.focus:current().step.title == "Checkout")
+  assert(pane.focus:select_id("job:22/log"))
+  pane:handle("open")
+  reply = { error = "Log unavailable" }
+  assert(pane.pages[1]:poll_read())
+  assert(capture(pane.pages[1], 120, 20):find("Log unavailable"))
+  reply = { text = "combined job log" }
+  pane:handle("refresh")
+  assert(pane.pages[1]:poll_read())
+  assert(capture(pane.pages[1], 120, 20):find("combined job log"))
+end
 local since = os.time() - 125
 local result = { title = "Compile", state = "in_progress", fields = { { "Started", os.date("!%Y-%m-%dT%H:%M:%SZ", since) } },
   steps = { { title = "Checkout", state = "success" }, { title = "Build the executable", state = "in_progress" },
     { title = "Publish", state = "pending" } } }
 local page = reader(job, result)
-assert(page:hints()[1] == ui.select_hint)
+for _, width in ipairs({ 24, 50, 100 }) do
+  local shown = capture(page, width, 22)
+  assert(not shown:find("⇧←→ Select", 1, true))
+  for _, hint in ipairs({ "⌃P Actions", "Esc Close", "⌃R Refresh" }) do
+    assert(shown:find(hint, 1, true), shown)
+  end
+end
 local has_reading
 for _, shortcut in ipairs(page.shortcuts) do
   if shortcut[1] == "Ctrl+A" then has_reading = true end

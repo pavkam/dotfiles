@@ -29,7 +29,7 @@ function M.new(ui, rex, target)
       local ok, data = pcall(rex.json.decode, result.stdout)
       if ok and type(data) == "table" then return data end
     end
-    return { error = "Provider request failed. Press F3 to retry." }
+    return { error = "Provider request failed. Press ⌃R to retry." }
   end
 
   function host:detect(root, branch)
@@ -39,7 +39,7 @@ function M.new(ui, rex, target)
   end
 
   function host:fetch(mode, apply, ...)
-    -- Different expanded runs can load concurrently. Repeated reads of the same item coalesce.
+    -- Repeated reads of the same item coalesce.
     local key = mode .. "/" .. tostring((...) or "")
     if not self.project or (self.pending and self.pending[key]) then return end
     local argv = command(mode, assert(rex.json.encode(self.project)), ...)
@@ -104,7 +104,7 @@ function M.new(ui, rex, target)
     if self.data and not force then return end
     self:fetch("activity", function(data)
       self:set_activity(data)
-      if view then view:update(true) end
+      if view then view:update() end
     end)
   end
 
@@ -112,7 +112,7 @@ function M.new(ui, rex, target)
     if item.kind == "review" then
       return (self.project.provider == "GitHub" and "PR #" or "MR !") .. item.number
     elseif item.kind == "issue" then return "#" .. item.number
-    elseif item.kind == "run" then return "CI"
+    elseif item.kind == "run" then return (self.project.provider == "GitHub" and "Run #" or "Pipeline #") .. (item.sequence or item.number)
     elseif item.kind == "group" then return item.title end
     return "Job"
   end
@@ -227,20 +227,18 @@ function M.new(ui, rex, target)
     return { title, meta }
   end
 
-  local function source_search(section, open, run_number, prepare_rows)
+  local function source_search(section, open, prepare_rows)
     local gh = host.project.provider == "GitHub"
     local names = { reviews = gh and "Pull requests" or "Merge requests", issues = "Issues",
-      runs = gh and "Workflow runs" or "Pipelines", jobs = "Jobs", activity = "All activity" }
+      runs = gh and "Workflow runs" or "Pipelines", activity = "All activity" }
     return {
       title = host.project.provider .. " · " .. names[section],
+      more_label = "More matches",
+      open_label = function(row) return row.kind == "run" and "Open run" or "Details ↓" end,
       placeholder = section == "activity" and "Search all activity…" or nil,
       open = open, copy = function(row) return row.url end,
       run = function(page, query, cursor, done)
         local project = assert(rex.json.encode(host.project))
-        if section == "jobs" then
-          return ui.read_search_json(page, command("jobs", project, run_number), { timeout = 24 },
-            function(rows, err) return done(rows and ui.match_items(rows, query, search), err) end)
-        end
         local visited = {}
         local function read(after)
           if after then visited[after] = true end
@@ -270,7 +268,6 @@ function M.new(ui, rex, target)
       { "issues", "Open issues", "◉", "success", gh and "/issues" or "/-/issues" },
       { "runs", gh and "Workflow runs" or "Pipelines", "▶", "accent", gh and "/actions" or "/-/pipelines" },
     }
-    local job_lists = {}
     local show = { merged = true, closed = true }
     local function visible_rows(rows)
       if show.merged and show.closed then return rows end
@@ -280,14 +277,8 @@ function M.new(ui, rex, target)
       end
       return visible
     end
-    local function load_jobs(view, run)
-      host:fetch("jobs", function(data)
-        job_lists[run.id] = data
-        view:update()
-      end, run.number)
-    end
     local function summary(row)
-      local spans = {}
+      local spans = row.cached and { { "Cached · ", "muted" } } or {}
       if row.kind ~= "job" then
         local tag = row.kind == "run" and "#" .. row.sequence or host:tag(row)
         spans[#spans + 1] = { tag .. "  ", "accent" }
@@ -295,6 +286,10 @@ function M.new(ui, rex, target)
       if row.kind ~= "issue" then
         spans[#spans + 1] = host:status(row.state)
         spans[#spans + 1] = "  "
+      end
+      if ui.compact() then
+        spans[#spans + 1] = { row.title, "title" }
+        return spans
       end
       for _, run in ipairs(row.checks or {}) do
         spans[#spans + 1] = { "CI " .. state_name(run.state) .. "  ", style(run.state) }
@@ -353,10 +348,9 @@ function M.new(ui, rex, target)
       search_text = function(node)
         if node.kind == "group" then return node.label end
         if node.kind == "notice" or node.more then return "" end
-        return search(node.record or node)
+        return search(node)
       end,
       render_branch = function(node)
-        if node.record then return summary(node.record) end
         return { { node.icon .. " ", node.color }, { node.label, "title" },
           { "  " .. (node.error and "Unavailable" or node.count), node.error and "warning" or "muted" } }
       end,
@@ -365,40 +359,56 @@ function M.new(ui, rex, target)
         if node.kind == "notice" then return { { { node.title, node.style } } } end
         return { summary(node) }
       end,
-      on_expand = function(tree, node)
-        local function ensure_jobs(run)
-          local cached = job_lists[run.id]
-          if run.record and (not cached or cached.error) then load_jobs(tree, run.record) end
-        end
-        if node.record then ensure_jobs(node)
-        else
-          for _, child in ipairs(node.children) do
-            if child.record and tree:is_expanded(child) then ensure_jobs(child) end
-          end
-        end
-      end,
       on_open = function(tree, node)
         if node.more then load_more(tree, node)
         elseif node.kind ~= "notice" then open(node) end
       end,
     }
+    -- A group previews its loaded children. Individual
+    -- records keep their full title and metadata even when the list clips them.
+    function view:detail_rows(node)
+      if node.kind == "notice" then return { { { node.title, node.style } } } end
+      local item = node
+      local rows
+      if node.kind == "group" then
+        rows = { { { node.label, "title" }, { "  " .. node.count, "muted" } } }
+      else
+        rows = render(item)
+        if item.author then rows[#rows + 1] = { { item.author, "accent" } } end
+        for _, check in ipairs(item.checks or {}) do
+          rows[#rows + 1] = { { check.title .. "  ", "text" }, host:status(check.state) }
+        end
+      end
+      if item.url then rows[#rows + 1] = { { item.url, "info" } } end
+      if node.children then
+        rows[#rows + 1] = ""
+        for _, child in ipairs(node.children) do
+          if child.kind == "notice" then rows[#rows + 1] = { { child.title, child.style } }
+          elseif not child.more then rows[#rows + 1] = summary(child) end
+        end
+      end
+      return rows
+    end
     function view.source_search()
-      return source_search("activity", open, nil, function(rows, query, first)
+      return source_search("activity", open, function(rows, query, first)
         if not first then return rows and visible_rows(rows) end
         local items, seen = {}, {}
-        local function add(matches)
+        local function add(matches, cached)
           for _, row in ipairs(visible_rows(matches)) do
-            if not seen[row.id] then items[#items + 1], seen[row.id] = row, true end
+            if not seen[row.id] then
+              local match = row
+              if cached then
+                match = { cached = true }
+                for k, v in pairs(row) do match[k] = v end
+              end
+              items[#items + 1], seen[row.id] = match, true
+            end
           end
         end
         add(rows or {})
         for _, spec in ipairs(specs) do
           local group = host.data and host.data[spec[1]]
-          if group then add(ui.match_items(group.items, query, search)) end
-        end
-        for _, run in ipairs(host.data and host.data.runs and host.data.runs.items or {}) do
-          local jobs = job_lists[run.id]
-          if jobs and jobs.items then add(ui.match_items(jobs.items, query, search)) end
+          if group then add(ui.match_items(group.items, query, search), true) end
         end
         if rows or #items > 0 then return items end
       end)
@@ -408,14 +418,11 @@ function M.new(ui, rex, target)
       show[state] = enabled
       self:update()
       if selected and selected.kind == "review" and show[selected.state] == false then
-        local current = self:current()
-        if not current or current.parent_id ~= "reviews" then self:select_id("reviews") end
+        self:select_id("reviews")
       end
     end
-    function view:update(refresh, resume)
-      local data, roots, reload = host.data, {}, {}
-      local previous_jobs = job_lists
-      if refresh then job_lists = {} end
+    function view:update()
+      local data, roots = host.data, {}
       self.empty = data and data.error or ""
       if data and not data.error then
         for _, spec in ipairs(specs) do
@@ -426,50 +433,98 @@ function M.new(ui, rex, target)
             url = "https://" .. host.project.host .. "/" .. host.project.path .. spec[5] }
           if #rows < #section.items then group.count = #rows .. " of " .. #section.items end
           for _, row in ipairs(rows) do
-            local node = row
-            if row.kind == "run" then
-              node = { id = row.id, kind = "run", record = row, url = row.url, collapsed = true }
-              if (refresh or resume and not job_lists[row.id]) and self:is_expanded(node) and self:is_expanded(group) then
-                job_lists[row.id] = previous_jobs[row.id]
-                reload[#reload + 1] = row
-              end
-              local jobs = job_lists[row.id]
-              node.children = jobs and jobs.items or {}
-              if jobs and #node.children == 0 then
-                local message = jobs.error or "No jobs in this run"
-                node.children = { notice_node(row.id, message, jobs and jobs.error) }
-              end
-            end
-            group.children[#group.children + 1] = node
+            group.children[#group.children + 1] = row
           end
           if #rows == 0 then
             local empty = #section.items > 0 and "No loaded reviews match these states" or "No " .. group.label:lower()
             group.children[1] = notice_node(group.id, group.error or empty, group.error)
           end
           if section.next_cursor then
+            group.count = group.count .. "+"
             group.children[#group.children + 1] = { id = group.id .. ":more", more = true, error = section.page_error }
           end
           roots[#roots + 1] = group
         end
       end
       self:set_roots(roots)
-      for _, run in ipairs(reload) do load_jobs(self, run) end
     end
     function view:refresh(force)
-      if force or not host.data then host:activity(force, self) else self:update(false, true) end
+      if force or not host.data then host:activity(force, self) else self:update() end
     end
     view:update()
     return view
   end
 
+  -- Keep log reads scoped to the pushed page. Back cancels an unfinished read.
+  local function show_log(app, node)
+    local job, step = node.job or node, node.step
+    local reader = ui.rich_text{ word_wrap = true }
+    local notice = ui.status{ hidden = true }
+    local function read(page)
+      local argv = command("log", assert(rex.json.encode(host.project)), job.number,
+        step and assert(rex.json.encode(step)))
+      if not argv then return reader:set_content({ "Provider unavailable" }) end
+      page:read_async(argv, { timeout = 24 }, function(result)
+        local data = decode(result)
+        local notes = {}
+        if data.approximate then notes[#notes + 1] = "Approximate step times" end
+        if data.truncated then notes[#notes + 1] = "Earlier output omitted" end
+        notice.hidden, notice.left = #notes == 0, { { table.concat(notes, " · "), "warning" } }
+        reader:set_content(ui.lines(data.text or data.error or "No output", "\n", true))
+        return true
+      end, true)
+    end
+    local page = app:push(ui.app{
+      host = rex, focus = reader, on_refresh = read,
+      body = ui.column{ ui.status{ segments = {
+        { text = node.job and node.title or "Log" }, { text = job.title } } }, notice, reader },
+      counter = function(owner) return reader:counter(owner.width) end,
+      shortcuts = ui.reader_shortcuts{ title = "Log" },
+      hints = { { "Esc", "Back", action = "quit" }, ui.refresh_hint },
+    })
+    read(page)
+  end
+
+  local function check_rows(jobs)
+    for _, job in ipairs(jobs) do
+      if job.steps and #job.steps > 0 then
+        local names = {}
+        job.children = {}
+        for _, step in ipairs(job.steps) do
+          if names[step.title] then names[step.title].duplicate, step.duplicate = true, true end
+          names[step.title] = step
+          table.insert(job.children, { id = job.id .. "/" .. step.number, job = job, step = step,
+            title = step.title, state = step.state })
+        end
+        table.insert(job.children, { id = job.id .. "/log", job = job, title = "All output" })
+      end
+    end
+    return jobs
+  end
+
+  local function check_line(row)
+    if not row.state then return { { row.title, "accent" } } end
+    local spans = { host:status(row.state), "  ", { row.title, row.job and "text" or "title" } }
+    for _, field in ipairs({ "stage", "duration", "reason" }) do
+      if row[field] and row[field] ~= "" then spans[#spans + 1] = { "  " .. row[field], "muted" } end
+    end
+    if row.allowed then spans[#spans + 1] = { "  Allowed failure", "warning" } end
+    return spans
+  end
+
   function host:detail(item, open, web)
-    local group, jobs = item.kind == "group", item.kind == "run"
-    local list = group or jobs
-    local label = group and item.title or jobs and "Jobs · #" .. item.sequence or self:tag(item)
-    local view = list and ui.records{ items = {}, render = render, search_text = search, center_empty = true,
+    local app
+    local is_run, group = item.kind == "run", item.kind == "group"
+    local list = group or is_run
+    local label = group and item.title or self:tag(item)
+    local view = is_run and ui.tree{
+      empty = "Loading checks…", search_branches = true,
+      search_text = function(row) return row.title .. " " .. state_name(row.state or "") end,
+      render_branch = check_line, render = function(row) return { check_line(row) } end,
+      on_open = function(_, node) show_log(app, node) end,
+    } or group and ui.records{ items = {}, render = render, search_text = search, center_empty = true,
       empty = "", on_open = function(_, row) open(row) end } or ui.rich_text{ word_wrap = true }
-    if jobs then view.source_search = source_search("jobs", open, item.number)
-    elseif group and item.section ~= "related" then view.source_search = source_search(item.section, open)
+    if group and item.section ~= "related" then view.source_search = source_search(item.section, open)
     end
     local message, snapshot, next_date
     local function document(data, now)
@@ -518,8 +573,15 @@ function M.new(ui, rex, target)
       }, true)
     end
     local function display(data)
-      if list then
-        view.empty = data.error or (jobs and "No jobs in this run" or "No " .. item.title:lower())
+      if is_run then
+        if data.run and not data.run.error then item = data.run end
+        message = data.run and data.run.error
+        local checks = data.checks or data
+        view.empty = checks.error or "No checks in this run"
+        view:set_roots(check_rows(checks.items or {}))
+      elseif group then
+        view.empty = data.error or (item.section == "related" and "No loaded matches"
+          or "No " .. item.title:lower())
         view:set_items(data.items or {})
       else
         message = data.error
@@ -543,11 +605,12 @@ function M.new(ui, rex, target)
           display(data.reviews or data)
         end)
       end
-      self:fetch(group and item.section or jobs and "jobs" or item.kind, display, item.number)
+      self:fetch(group and item.section or item.kind, display, item.number)
     end
     if item.section == "related" then
       view.source_search = {
-        title = "Related activity", open = open, copy = function(row) return row.url end,
+        title = "Related activity · " .. (item.branch or item.sha:sub(1, 8)), open = open,
+        open_label = function(row) return row.kind == "run" and "Open run" or "Details ↓" end, copy = function(row) return row.url end,
         run = function(page, query, _, done)
           local project = assert(rex.json.encode(host.project))
           local refs = item.commit_refs or table.concat(host:issue_refs(item.subject), ",")
@@ -557,8 +620,8 @@ function M.new(ui, rex, target)
             local rows, errors = {}, {}
             for _, section in ipairs({ "reviews", "issues", "runs" }) do
               local group = data[section]
-              if group.error then errors[#errors + 1] = group.error end
-              for _, row in ipairs(group.items) do rows[#rows + 1] = row end
+              if not group or group.error then errors[#errors + 1] = group and group.error or "Unavailable" end
+              for _, row in ipairs(group and group.items or {}) do rows[#rows + 1] = row end
             end
             return done(ui.match_items(rows, query, search), #errors > 0 and table.concat(errors, " · ") or nil)
           end, true)
@@ -566,23 +629,29 @@ function M.new(ui, rex, target)
       }
     end
     local function current()
-      if list then return view:current() end
+      if group then return view:current() end
       return item
     end
     local header = ui.status{ icons = rex.args and rex.args.icons, segments = {
       { text = label }, { text = self.project.provider }, { text = self.project.path, tail = true } } }
     local body = list and ui.column{ header, view } or view
-    if jobs then
-      local context = { self:status(item.state), "  ", { item.title, "title" } }
-      local ref = ref_name(item.branch)
-      if ref ~= "" and ref ~= item.title then context[#context + 1] = { "  " .. ref, "accent" } end
-      context[#context + 1] = { "  " .. item.sha:sub(1, 8), "muted" }
-      body = ui.column{ header, ui.status{ left = context }, view }
+    if is_run then
+      body = ui.column{ header,
+        ui.status{ left = function() return { self:status(item.state), "  ", { item.title, "title" } } end },
+        ui.status{ left = function()
+          local ref = ref_name(item.branch)
+          return { { branch_glyph .. " " .. ref, "accent" }, { "  " .. item.sha:sub(1, 8), "muted" },
+            item.display_title ~= item.title and item.display_title and "  " .. item.display_title or "" }
+        end },
+        ui.section{ title = "Checks" }, view }
     end
-    local shortcuts = { title = label, { "Ctrl+O", "Open the selected page in the browser" },
-      { "F3", "Refresh details" } }
+    if item.section == "related" then
+      body = ui.column{ header, ui.label{ text = "Loaded matches · / Search provider · ⌃R Refresh", style = "muted" }, view }
+    end
+    local shortcuts = { title = label, { "Ctrl+R", "Refresh details" } }
     if list then shortcuts[#shortcuts + 1] = { "Esc", "Close this pane" } else ui.reader_shortcuts(shortcuts) end
-    local app = ui.app{
+    app = ui.app{
+      compact_max = 50, navigation_hints = false,
       body = body,
       focus = view, search = list and view or nil, counter = function(app) return view:counter(app.width) end,
       busy = function() return self.pending end,
@@ -590,14 +659,26 @@ function M.new(ui, rex, target)
         if self:poll() then return true end
         if next_date and now >= next_date and not view:selection() then document(snapshot, now) return true end
       end, on_refresh = refresh,
+      actions = function()
+        local row = current()
+        if not row or not row.url or row.url == "" then return {} end
+        return { { label = "Web ↗ · " .. self:tag(row), key = "Ctrl+O", action = "web", section = "Link" },
+          { label = "Copy URL", section = "Link", run = function(owner)
+            local ok, err = ui.copy_text(row.url, owner.host or rex)
+            owner:notify(ok and "Copied URL" or err or "Cannot copy URL", ok and "success" or "error")
+          end } }
+      end,
       keys = { ["\15"] = "web", ["[111;5u"] = "web" },
       hints = function()
         local row = current()
         local hints = {}
-        if list and row then hints[#hints + 1] = { "↵", row.kind == "run" and "Jobs ↓" or "Details ↓", "success" }
-        elseif not list then hints[#hints + 1] = ui.select_hint end
-        if row and row.url and row.url ~= "" then hints[#hints + 1] = { "⌃O", "Web", "accent" } end
-        hints[#hints + 1] = ui.close_hint
+        if list and view:current() then
+          local node = view:current()
+          local action = node.kind == "run" and "Open run" or "Details ↓"
+          if is_run then action = node.children and (view:is_expanded(node) and "Collapse" or "Expand") or "Log" end
+          hints[#hints + 1] = { "↵", action, "success", action = "open" }
+        end
+        if row and row.url and row.url ~= "" then hints[#hints + 1] = { "⌃O", "Web ↗", "accent", action = "web" } end
         return hints
       end,
       message = function() return message end,
@@ -606,14 +687,14 @@ function M.new(ui, rex, target)
       on_key = function(_, key)
         if key == "web" then
           local row = current()
-          if row then message = web(row.url) end
+          if row and row.url and row.url ~= "" then message = web(row.url) end
           return true
         end
       end,
     }
     if group then display(item)
     else
-      if not jobs then display({}) end
+      if not is_run then display({}) end
       refresh()
     end
     return app:run{ id = "hosted-details", app = "rex-files" }

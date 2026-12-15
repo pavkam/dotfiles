@@ -1,9 +1,9 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
-local function open_process_pane(pid, options)
+local function open_process_pane(pid, options, name)
   return rex.session.new_split{
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
     layout = { block = {
-      flavor = "com.superlogical.terminal.shell", label = "Process details · " .. pid,
+      flavor = "com.superlogical.terminal.shell", label = ui.pane_title("📈 Process", "PID " .. pid, name),
       options = { command = ui.relaunch(options) },
     } },
   }
@@ -12,7 +12,7 @@ end
 -- Pages register tab-row controls and a divider badge for their tab.
 local tab_options, tab_badges = {}, {}
 -- State the tabs share, such as the machine the work pane is on.
-local shared = {}
+local shared = { prefs = ui.preferences("activity") }
 local function load_tab(name, tabs, navigate, system)
   -- On another Rex host the plugin's files arrive with the bundle (ui.command).
   local chunk = assert(loadfile(ui.plugin_dir() .. name .. ".lua"))
@@ -596,7 +596,11 @@ local function ingest(s, at)
   previous, previous_at, rates = s, at, r
 end
 
-local sampler = { paused = false, input = os.clock() }
+local sampler = { paused = not shared.prefs:get("sampling", true), input = os.clock() }
+local function toggle_sampling()
+  sampler.paused = not sampler.paused
+  shared.prefs:set("sampling", not sampler.paused)
+end
 
 -- Collect a finished job without blocking. Returns the result, or nil and
 -- "running" while the job is still working.
@@ -643,7 +647,7 @@ local function reset_samples()
   for i = #events, 1, -1 do events[i] = nil end
 end
 
-local function poll()
+local function poll(manual)
   local changed = false
   local where = sample_where()
   local where_id = where and where.id or "local"
@@ -689,7 +693,7 @@ local function poll()
       end
     end
   end
-  if sampler.paused or sampler.unsupported then return changed end
+  if sampler.unsupported or (sampler.paused and manual ~= true) then return changed end
   -- Over SSH sample every two seconds at most: one batched pass per round.
   -- After 15 s without keys sample five times less often, and every
   -- 30 s while the pane's window is not the one on screen.
@@ -892,7 +896,8 @@ local memory_legend = {
 }
 
 local function card(title, right, body, page)
-  return ui.card{ title = title, right = right, body = body, on_press = page and function() switch(page_index[page]) end }
+  local index = page_index[page]
+  return ui.card{ title = title, right = right, body = body, on_press = index and function() switch(index) end }
 end
 
 local cpu_card_mac = card(function() return "CPU  " .. percent_text(rates and rates.cpu) end, nil, ui.column{
@@ -981,7 +986,7 @@ end, nil, ui.column{
     if not rates then return {} end
     return { { { "read " .. size_text(rates.disk_read) .. "/s", "accent" }, { "  ·  write " .. size_text(rates.disk_write) .. "/s", "special" } } }
   end, { height = 1 }),
-}, "cycles")
+})
 local fourth_card = system == "Linux" and disk_card or cyc_card
 local wide_cards = ui.row{ gap = 1, cpu_card, mem_card, net_card, fourth_card }
 local cards_loader = ui.loader{}
@@ -1057,7 +1062,7 @@ local procs = ui.table{
       format = function(v, _, _, selected) if not v then return none(selected) end return v end,
       style = function(_, _, selected) return selected and "selected_muted" or "muted" end },
   },
-  on_open = function(_, p) open_process(p.pid) end,
+  on_open = function(_, p) open_process(p.pid, p.name) end,
 }
 -- Metrics sort largest first on the first click; a second click reverses.
 local table_sort = procs.sort
@@ -1081,7 +1086,9 @@ local procs_title = ui.section{
   title = "Processes",
   detail = function()
     local col = procs.columns[procs.sorted or cpu_column]
-    return #procs.rows .. "  ·  by " .. (sort_names[col.sort_key] or col.title:lower())
+    local current = procs:current()
+    local state = pinned and current and ("Pinned " .. current.pid .. " · Resume") or "Following top"
+    return state .. " · " .. #procs.rows .. "  ·  by " .. (sort_names[col.sort_key] or col.title:lower())
   end,
 }
 
@@ -1279,7 +1286,7 @@ local function hash_text(s)
   return h
 end
 
-local wall_state = { seed = nil, clock = 0, phase = 0, focus = 0, legend = true, settled = false,
+local wall_state = { seed = nil, clock = 0, phase = 0, focus = 0, legend = shared.prefs:get("wall_legend", true), settled = false,
   cpu = 0, cycles = 0, detail = 0, churn = 0, load = 0, weights = { 0, 0, 0, 0, 0, 0 }, labels = {} }
 local kinds = { fills.coral, fills.cyan, fills.cream, fills.maroon, fills.salmon, fills.dim }
 local two_pi = 2 * math.pi
@@ -1488,7 +1495,6 @@ end
 
 local keys = {
   F5 = "pause", F6 = "wall_reroll", F7 = "wall_legend", F8 = "wall_focus",
-  ["\16"] = "pause", ["[112;5u"] = "pause",
   ["\6"] = "wall_focus", ["[102;5u"] = "wall_focus",
   ["\12"] = "wall_legend", ["[108;5u"] = "wall_legend",
   ["\14"] = "wall_reroll", ["[110;5u"] = "wall_reroll",
@@ -1496,7 +1502,7 @@ local keys = {
   ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
 }
 
-function open_process(pid)
+function open_process(pid, name)
   local options = { metrics_pid = pid, interval = interval, network = network, source_block = work_block }
   local h = process_history[tostring(pid)]
   if h then
@@ -1504,7 +1510,7 @@ function open_process(pid)
     for i, value in ipairs(h.network) do traffic[i] = value == value and value or false end
     options.history = { cpu = h.cpu, memory = h.memory, network = traffic }
   end
-  local result, err = open_process_pane(pid, options)
+  local result, err = open_process_pane(pid, options, name)
   if not result then app.edit_notice = err or "Cannot open process details"
   elseif app.focus == procs then pinned = true end
 end
@@ -1515,8 +1521,8 @@ end
 
 local function refresh_sample()
   if sampler.job then return end
-  sampler.started, sampler.net_started, sampler.paused = nil, nil, false
-  poll()
+  sampler.started, sampler.net_started = nil, nil
+  poll(true)
 end
 
 local function process_metrics(pid)
@@ -1585,15 +1591,15 @@ local function process_metrics(pid)
         ui.column{ related, sockets },
       },
     },
-    keys = { F5 = "pause", ["\16"] = "pause", ["[112;5u"] = "pause" },
-    hints = function() return { ui.keys_hint, pause_hint(), ui.refresh_hint, ui.close_hint } end,
+    keys = { F5 = "pause" },
+    hints = function() return { pause_hint(), ui.refresh_hint, ui.close_hint } end,
     message = function() return sampler.problem end,
     on_refresh = refresh_sample,
     shortcuts = {
       title = "Process",
-      { "Esc", "Close this details pane" },
-      { "F5", "Pause or resume sampling", alias = "Ctrl+P" },
-      { "F3", "Refresh process metrics" },
+      { "Esc", "Close details" },
+      { "F5", "Pause or resume sampling", short = "Toggle sampling" },
+      { "Ctrl+R", "Refresh process metrics", short = "Refresh metrics" },
       { "Ctrl+C", "Copy the PID" },
     },
     selection_value = function() return tostring(pid) end,
@@ -1601,7 +1607,7 @@ local function process_metrics(pid)
     on_key = function(_, key)
       if key == "idle" then return poll() end
       if key == "pause" then
-        sampler.paused = not sampler.paused
+        toggle_sampling()
         return true
       end
       return false
@@ -1660,7 +1666,7 @@ local function refresh_views()
     -- No readings (a remote host down or refusing): no stale rows either.
     procs:set_items({})
     conns:set_items({})
-    procs.empty = sampler.problem and { title = sampler.problem, short = "Unreachable", key = "F3", hint = "Retry" }
+    procs.empty = sampler.problem and { title = sampler.problem, short = "Unreachable", key = "Ctrl+R", hint = "Retry" }
       or { text = "Waiting for the first sample", short = "Measuring" }
     return
   end
@@ -1689,38 +1695,37 @@ end
 local shortcuts = {
   title = "Terminal Activity",
   { section = "Pages" },
-  { "Tab Shift+Tab", "Switch Activity tabs" },
-  { "Click", "Open a card's page, a tab or a process" },
+  { "Tab Shift+Tab", "Switch tabs" },
+  { "Click", "Open a card's page, a tab or a process", short = "Open item" },
   { section = "Processes" },
-  { "↑ ↓", "Select a process. The list follows the busiest process until you move" },
-  { "Home", "Follow the busiest process again" },
-  { "Enter", "Open live process details in a pane below", alias = "Double-click" },
-  { "Type", "Filter processes by name or PID" },
-  { "Ctrl+T", "Sort by the next column" },
+  { "↑ ↓", "Select a process. The list follows the busiest process until you move", short = "Select process" },
+  { "Home", "Follow the busiest process again", short = "Follow busiest" },
+  { "Enter", "Open live process details in a pane below", short = "Open details", alias = "Double-click" },
+  { "Type", "Filter processes by name or PID", short = "Filter processes" },
+  { "Ctrl+T", "Sort by the next column", short = "Next sort column" },
   { "Ctrl+B", "Reverse the sort" },
-  { "Click heading", "Sort by that column, again to reverse" },
-  { "Ctrl+C", "Copy the selected PID" },
+  { "Click heading", "Sort by that column, again to reverse", short = "Sort / reverse" },
+  { "Ctrl+C", "Copy the selected PID", short = "Copy PID" },
   { section = "Wall" },
-  { "F8", "Cycle through all, CPU, memory and network", alias = "Ctrl+F" },
-  { "F7", "Show or hide the legend", alias = "Ctrl+L" },
-  { "F6", "Generate a new wall pattern", alias = "Ctrl+N" },
+  { "F8", "Cycle through all, CPU, memory and network", short = "Cycle focus", alias = "Ctrl+F" },
+  { "F7", "Show or hide the legend", short = "Toggle legend", alias = "Ctrl+L" },
+  { "F6", "Generate a new wall pattern", short = "New pattern", alias = "Ctrl+N" },
   { section = "Pane" },
-  { "F5", "Pause or resume sampling", alias = "Ctrl+P" },
-  { "F3", "Sample now" },
-  { "Ctrl+Space → A", "Toggle Activity in this tab" },
-  { "F1", "Show or hide shortcuts" },
-  { "Esc", "Clear the filter or close Activity" },
+  { "F5", "Pause or resume sampling", short = "Toggle sampling" },
+  { "Ctrl+R", "Sample now" },
+  { "Ctrl+Space → A", "Toggle Activity" },
+  { "Esc", "Clear the filter or close Activity", short = "Clear / close" },
   { section = "Reading" },
-  { "Machine", "Overview, CPU, Memory, Network, Events and Wall measure the machine Activity runs on, named in the badge" },
+  { "Machine", "Overview, CPU, Memory, Network, Events and Wall measure the machine Activity runs on, named in the badge", short = "Monitored host" },
   (table.unpack or unpack)(system == "Linux" and {
-    { "CPU", "Busy share from /proc/stat, including steal time on virtual machines" },
-    { "Memory", "used, cached and free from /proc/meminfo" },
-    { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB" },
+    { "CPU", "Busy share from /proc/stat, including steal time on virtual machines", short = "CPU usage" },
+    { "Memory", "used, cached and free from /proc/meminfo", short = "Memory usage" },
+    { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB", short = "Event thresholds" },
   } or {
-    { "CPU card", "One chip per sample, newest last. Coral is 50% or more, dim is under 8%." },
-    { "Cycles", "CPU cycles and instructions retired, summed over processes top can read" },
-    { "Memory", "app, wired, compressed, cached and free, as Activity Monitor counts them" },
-    { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB" },
+    { "CPU card", "One chip per sample, newest last. Coral is 50% or more, dim is under 8%.", short = "CPU history" },
+    { "Cycles", "CPU cycles and instructions retired, summed over processes top can read", short = "CPU instructions" },
+    { "Memory", "app, wired, compressed, cached and free, as Activity Monitor counts them", short = "Memory usage" },
+    { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB", short = "Event thresholds" },
   }),
 }
 
@@ -1732,26 +1737,32 @@ app = ui.app{
   search = function() if active == "overview" then return procs end end,
   selection_value = function(self)
     local item = self.focus and self.focus.current and self.focus:current()
-    if item and item.pid and (self.focus == procs or item.pid > 0) then return tostring(item.pid) end
+    if item and item.pid and item.pid > 0 then return tostring(item.pid) end
   end,
   counter = function()
     if active == "overview" then return procs:counter() end
     if active == "events" then return event_list:counter() end
   end,
   message = function()
-    return sampler.problem
+    if sampler.problem then return sampler.problem end
+    local item = app.focus and app.focus.current and app.focus:current()
+    if item and item.pid and item.pid <= 0 then return "No process" end
   end,
   fit_message = ui.fit_head,
   hints = function(self)
-    local hints = { ui.keys_hint, ui.views_hint }
+    local hints = { ui.views_hint }
     if active == "overview" or active == "events" then
-      if self:selection_value() then hints[#hints + 1] = ui.details_hint end
+      if self:selection_value() then
+        hints[#hints + 1] = { "↵", "Metrics", action = "open" }
+        hints[#hints + 1] = { "Ctrl+C", "Copy PID", action = "copy" }
+        hints[#hints + 1] = { "Ctrl+V", "Send", action = "paste_work" }
+      end
       hints[#hints + 1] = ui.move_hint
-      if active == "overview" and self.focus == procs then hints[#hints + 1] = { "⌃T", "Sort", "accent" } end
+      if active == "overview" and self.focus == procs then hints[#hints + 1] = { "⌃T", "Sort", "accent", menu_only = true } end
     elseif active == "wall" then
       hints[#hints + 1] = { "F7", "Legend", "accent", checked = wall_state.legend, action = "wall_legend" }
-      hints[#hints + 1] = { "F8", "Focus", "accent" }
-      hints[#hints + 1] = { "F6", "New pattern", "accent" }
+      hints[#hints + 1] = { "F8", "Focus " .. focus_names[wall_state.focus], "accent", action = "wall_focus" }
+      hints[#hints + 1] = { "F6", "New pattern", "accent", menu_only = true }
     end
     hints[#hints + 1] = pause_hint()
     hints[#hints + 1] = ui.refresh_hint
@@ -1815,11 +1826,20 @@ app = ui.app{
     end
     if navigate(key, value, x) then return true end
     if key == "pause" then
-      sampler.paused = not sampler.paused
+      toggle_sampling()
       wall_state.last_frame = os.clock()
       return true
     end
     if active == "overview" then
+      if key == "click" and pinned then
+        for _, box in ipairs(self.boxes) do
+          if box.node == procs_title and value == box.y + box.h - 1 then
+            pinned, self.focus = false, procs
+            procs:select(1)
+            return true
+          end
+        end
+      end
       if key == "first" then pinned = false
       elseif key == "up" or key == "down" or key == "page_up" or key == "page_down" or key == "last"
         or key == "click" or key == "wheel_up" or key == "wheel_down" then pinned = true end
@@ -1833,7 +1853,9 @@ app = ui.app{
     end
     if active == "wall" then
       if key == "wall_focus" then wall_state.focus = (wall_state.focus + 1) % 4
-      elseif key == "wall_legend" then wall_state.legend = not wall_state.legend
+      elseif key == "wall_legend" then
+        wall_state.legend = not wall_state.legend
+        shared.prefs:set("wall_legend", wall_state.legend)
       elseif key == "wall_reroll" then reroll()
       else return false end
       return true

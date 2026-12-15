@@ -99,7 +99,7 @@ local themes = ui.list {
     { icon = "●", label = "Bright", icon_style = "bright", detail = "Emphasis" },
     { icon = "○", label = "Muted", icon_style = "muted", detail = "Secondary text" },
     { icon = "·", label = "Faint", icon_style = "faint", detail = "Tertiary text" },
-    { icon = "F1", label = "Key", icon_style = "key", detail = "Footer and help keys" },
+    { icon = "⌃P", label = "Key", icon_style = "key", detail = "Footer and action keys" },
     { icon = "─", label = "Border", icon_style = "border", detail = "Card and panel edges" },
     { icon = "─", label = "Border focus", icon_style = "border_focus", detail = "Focused panel edge" },
     { icon = "▇", label = "Chart 1–4", icon_style = "chart_3", detail = "Sequential load ramp" },
@@ -195,7 +195,9 @@ local split_detail = ui.text_view { text = function()
     { "Tab moves between the list and this pane. The detail waits 120 ms while the selection moves.", "muted" },
   }
 end }
+local details = ui.details_toggle(ui.preferences("gallery"))
 split_page = ui.split {
+  toggle = details,
   master = split_list, detail = split_detail, hidden = true,
   on_select = function(_, job) split_job = job end,
 }
@@ -207,7 +209,7 @@ local tabs = ui.tabs {
       page.hidden = i ~= index
     end
     notice = ({ "Click a heading to sort", "Select a role to see its style", "Type to filter · Enter to open",
-      "Press Enter to replay the motion samples", "Resize the pane to see the split adapt" })[index]
+      "Press Enter to replay the motion samples", "F1 toggles Details · Resize to adapt" })[index]
     app.on_refresh = index == 3 and files and function() files:refresh() end or nil
     app.pulse_start = nil
   end,
@@ -216,6 +218,8 @@ pages[2].hidden, pages[3].hidden = true, true
 local views = { grid, themes, files, nil, split_list }
 app = ui.app {
   search = function() return views[tabs.index] end,
+  keys = { F1 = "toggle_details" },
+  option_strip = ui.option_strip(function() return tabs.index == 5 and { details } or {} end),
   body = ui.column {
     ui.status { left = { { "REX  ", "focus" }, { "Component gallery", "title" } }, right = { { "Lua", "special" } } },
     tabs,
@@ -227,7 +231,6 @@ app = ui.app {
     ui.status { left = function() return { { notice, "accent" } } end },
   },
   hints = {
-    ui.keys_hint,
     { "Tab", "Focus", "accent" },
     { "←→", "Choose", "special" },
     { "↵", "Select", "success" },
@@ -241,16 +244,15 @@ app = ui.app {
   shortcuts = ui.edit_shortcuts {
     title = "Gallery",
     { section = "Controls" },
-    { "Tab", "Focus the next control" },
-    { "Shift+Tab", "Focus the previous control" },
-    { "← →", "Switch tabs on the tab strip" },
-    { "Enter", "Activate a button or toggle the checkbox", alias = "Space" },
+    { "Tab", "Focus the next control", short = "Next control" },
+    { "Shift+Tab", "Focus the previous control", short = "Previous control" },
+    { "← →", "Switch tabs on the tab strip", short = "Switch tabs" },
+    { "Enter", "Activate a button or toggle the checkbox", short = "Activate control", alias = "Space" },
     { section = "Views" },
-    { "↑ ↓", "Select a row or scroll the text" },
-    { "Enter", "Inspect a job, choose a color or expand a folder" },
-    { "F3", "Refresh files and preview the footer animation" },
-    { "Click a heading", "Sort by that column or reverse its order" },
-    { "F1", "Show or hide shortcuts" },
+    { "↑ ↓", "Select a row or scroll the text", short = "Select / scroll" },
+    { "Enter", "Inspect a job, choose a color or expand a folder", short = "Open item" },
+    { "Ctrl+R", "Refresh files and preview the footer animation", short = "Refresh files" },
+    { "Click a heading", "Sort by that column or reverse its order", short = "Sort / reverse" },
   },
 }
 app:run { id = "gallery", app = "rex-ui" }

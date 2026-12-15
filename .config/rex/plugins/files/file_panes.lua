@@ -43,29 +43,30 @@ end
 function M.opener(ui, fs, host, split, relaunch)
   return function(action, loc, entry)
     local name = loc.path:match("[^/]+$") or "/"
-    local label = ui.fit_head(ui.display(name), 54)
+    local label
     local cwd = not loc.host and (loc.path:match("^(.*)/[^/]+$") or "/") or nil
     if cwd == "" then cwd = "/" end
     local argv, interactive, err
     if action == "info" then
-      label = "Properties · " .. label
-      argv = relaunch{ file_detail = "info", address = fs.format(loc) }
+      label = ui.pane_title("📋 Properties", name, loc.host)
+      argv = relaunch{ file_detail = "info", address = fs.format(loc), ssh_host = loc.host }
     elseif action == "edit" or action == "preview" then
       if entry and (entry.is_dir or entry.kind ~= "file" and entry.kind ~= "link") then
         return nil, "Choose a regular file to " .. action
       end
       if action == "edit" then
-        label, interactive = "Editor · " .. label, true
+        label, interactive = ui.pane_title("✏️ Editor", name, loc.host), true
         argv, err = fs.command(loc, { "sh", "-c", editor, "rex-files", loc.path }, true)
         if argv then argv = pane_argv(ui, loc.path, argv) end
       else
-        label = "Preview · " .. label
+        label = ui.pane_title("🔎 Preview", name, loc.host)
         -- Leaf runs on the viewer's machine: a PATH lookup, no process.
         if not ui.here():which("leaf") then
-          argv = relaunch{ file_detail = "preview", address = fs.format(loc) }
+          argv = relaunch{ file_detail = "preview", address = fs.format(loc), ssh_host = loc.host }
         elseif not loc.host then
           argv = pane_argv(ui, loc.path, { "leaf", "open", loc.path })
         else
+          label = ui.pane_title("📸 Snapshot", name, loc.host)
           local read
           read, err = fs.backend_command(loc, { "cat", loc.path })
           if read then
@@ -109,25 +110,81 @@ local function preview(ui, fs, loc)
   return value
 end
 
+local kinds = { file = "File", directory = "Directory", link = "Symbolic link", other = "Special file" }
+
+local function properties(ui, loc, address, entry, icons)
+  local function icon(nerd, fallback) return icons == false and fallback or nerd end
+  local function identity(name, id, kind)
+    if not name then return kind .. " " .. id end
+    return { { name, "text" }, { "  (" .. kind .. " " .. id .. ")", "muted" } }
+  end
+  local name = ui.display(loc.path:match("[^/]+$") or "/")
+  local style = ui.file_style{ name = name, file = not entry.is_dir }
+  local summary = { { kinds[entry.kind], style.color } }
+  local size = entry.size
+  if size then
+    local exact = ("%.0f"):format(size) .. (size == 1 and " byte" or " bytes")
+    summary[#summary + 1] = { " · ", "faint" }
+    if entry.kind == "directory" then summary[#summary + 1] = { "Entry size  ", "muted" } end
+    summary[#summary + 1] = { size < 1024 and exact or ui.file_size(size), "text" }
+    if size >= 1024 then summary[#summary + 1] = { " (" .. exact .. ")", "muted" } end
+  end
+  local location = { { icon = icon("", "⌂"), label = "Path", value = address } }
+  if entry.target then
+    location[#location + 1] = { icon = icon("", "↗"), label = "Target", value = entry.target, style = "accent" }
+  end
+  local dates = {}
+  local function date(glyph, label, time)
+    if time then
+      dates[#dates + 1] = { icon = icon(glyph, "◷"), label = label, value = os.date("!%Y-%m-%d %H:%M:%S UTC", time) }
+    end
+  end
+  date("", "Modified", entry.mtime)
+  date("", "Created", entry.birthtime)
+  date("", "Accessed", entry.atime)
+  date("", "Changed", entry.ctime)
+  local mode = { { entry.mode, "accent" } }
+  if entry.octal then mode[#mode + 1] = { "  (" .. entry.octal .. ")", "text" } end
+  return ui.detail_document{
+    title = name, byline = summary, fields = location, columns = 2,
+    sections = {
+      { title = "Timestamps", fields = dates },
+      { title = "Permissions", fields = {
+        { icon = icon("", "◇"), label = "Mode", value = mode },
+        { icon = icon("", "♙"), label = "Owner", value = identity(entry.owner, entry.uid, "UID") },
+        { icon = icon("", "≡"), label = "Group", value = identity(entry.group, entry.gid, "GID") },
+      } },
+    },
+  }
+end
+
 function M.detail(ui, fs, args)
   local loc = args.location or assert(fs.parse(args.address))
-  local properties = args.file_detail == "info"
+  local info, address = args.file_detail == "info", fs.format(loc)
   local reader = ui.rich_text{ word_wrap = true }
+  local body = reader
+  if not info then
+    body = ui.column{ ui.status{ segments = { { text = "Preview" }, { text = address, tail = true } } }, reader }
+  end
+  local function show_info(entry, err)
+    local rows = entry and properties(ui, loc, address, entry, args.icons) or ui.detail_document{
+      title = "Cannot read properties", byline = address, sections = {
+        { paragraphs = { { { err or "File unavailable", "warning" } } } },
+      },
+    }
+    reader:set_content(rows, true)
+    return true
+  end
   local app = ui.app{
-    body = ui.column{
-      ui.status{ segments = { { text = properties and "Properties" or "Preview" },
-        { text = fs.format(loc), tail = true } } },
-      reader,
-    },
-    focus = reader,
-    selection_value = function() return fs.format(loc) end,
-    counter = function() return reader:counter() end,
-    hints = { ui.refresh_hint, ui.select_hint, ui.close_hint },
-    shortcuts = ui.reader_shortcuts{ title = properties and "File properties" or "File preview",
-      { "F3", "Read the file again" } },
-    on_refresh = function()
-      local value, err
-      if properties then value, err = fs.info(loc) else value, err = preview(ui, fs, loc) end
+    compact_max = 50, navigation_hints = false, icons = args.icons,
+    body = body, focus = reader, copy_label = "Copy path",
+    selection_value = function() return address end,
+    counter = function(self) return reader:counter(self.width) end,
+    shortcuts = ui.reader_shortcuts{ title = info and "File properties" or "File preview",
+      { "Ctrl+R", info and "Refresh properties" or "Read the file again" } },
+    on_refresh = function(self)
+      if info then return fs.info(loc, self, show_info) end
+      local value, err = preview(ui, fs, loc)
       local rows = {}
       if value then
         for line in (value .. "\n"):gmatch("(.-)\n") do

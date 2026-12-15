@@ -35,6 +35,10 @@ function M.attach(fs, ops)
     return ok, failure
   end
 
+  function ops.members(loc)
+    return fs.backend_run(loc, { "archive", "members", loc.path })
+  end
+
   function ops.archive(sources, dst)
     if #sources == 0 then return nil, "Select at least one file or directory" end
     local first = sources[1]

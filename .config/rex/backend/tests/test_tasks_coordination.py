@@ -131,7 +131,10 @@ class CoordinationTests(unittest.TestCase):
             self.assertGreater(b.run({"op": "inbox"})["count"], 0)
             a.run({"op": "delete", "id": found["project"]})
             r.run({"op": "unwatch", "id": found["task"]})
-            self.assertEqual(r.run({"op": "watches"})["count"], 1)
+            self.assertEqual(r.run({"op": "watches"})["count"], 0)
+            self.assertEqual(b.run({"op": "inbox"})["items"], [])
+            for name in ("artifacts", "project_read_positions", "coordinators", "watches"):
+                self.assertEqual(db.state[name], [])
         files.transaction(path, True, second)
 
     def test_delivery_retries(self):

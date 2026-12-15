@@ -99,6 +99,7 @@ local function fixture(opts)
     items[#items + 1] = entry(dest.path)
     return true
   end
+  function ops.members() return "file-one\nfile-two\n" end
   function ops.extract(src_loc, dest)
     ctx.writes[#ctx.writes + 1] = { action = "extract", from = format(src_loc), to = format(dest) }
     local items, existing = lookup(dest)
@@ -150,7 +151,9 @@ local function fixture(opts)
         end
         return targets
       end,
+      set_marks = function(_, count) ctx.targets[id].marks = count return true end,
       publish = function(loc)
+        ctx.targets[id].marks = 0
         ctx.targets[id].loc = snapshot(loc)
         return true
       end,
@@ -165,22 +168,24 @@ local function fixture(opts)
         if focus then ctx.focused = new_id end
         return new_id
       end,
-      notify = function(target, kind, from, to)
+      notify = function(target, kind, from, to, marks)
         if not ctx.targets[target] then return nil, "Files pane unavailable" end
         local queue = ctx.inbox[target]
-        queue[#queue + 1] = { source_id = id, kind = kind, from = snapshot(from), to = snapshot(to) }
+        queue[#queue + 1] = { source_id = id, kind = kind, marks = marks, from = snapshot(from), to = snapshot(to) }
         return true
       end,
       poll = function() return table.remove(ctx.inbox[id], 1) end,
     }
     local icons = opts.icons == true
-    local app = commander.new(ui, fs, ops, {
-      start = start, panes = panes, transfer_ui = transfer_ui.new(ui, fs, icons), icons = icons, places = opts.places,
+    local app, panel = commander.new(ui, fs, ops, {
+      preferences = ui.preferences("files", false), start = start, panes = panes, transfer_ui = transfer_ui.new(ui, fs, icons), icons = icons, places = opts.places,
       open = function(action, loc, item)
         ctx.opened[#ctx.opened + 1] = { action, format(loc), item }
         return true
       end,
     })
+    panel.branch = opts.branch
+    panel.badge = opts.badge
     app.host = { exec = function(_, request)
       ctx.clipboard = request.stdin
       return { ok = true }
@@ -207,6 +212,15 @@ local function frame(app, width, height)
     rows[i] = (rows[i] or ""):gsub("\27%[[%d;]*m", "")
     assert(ui.width(rows[i]) <= (width or 100), "Row extends outside the pane: " .. rows[i])
     assert(not rows[i]:find("\27", 1, true), "Unexpected escape sequence")
+  end
+  local active = app
+  while #active.pages > 0 do active = active.pages[#active.pages] end
+  if active.footer_offset then
+    for i = active.footer_offset + 1, #rows do
+      for _, label in ipairs({ "Tab ", "↑↓ Move", "↑↓←→ Move", "Space Mark" }) do
+        assert(not rows[i]:find(label, 1, true), "Unexpected navigation hint " .. rows[i])
+      end
+    end
   end
   return table.concat(rows, "\n")
 end
@@ -286,15 +300,49 @@ local function deliver(t, id, kind, from, to)
   return redraw
 end
 
+-- A hidden branch must leave the path strip empty of any boolean label.
+for _, icons in ipairs({ false, true }) do
+  local t = fixture{ count = 1, icons = icons, branch = function() return "main" end }
+  local app = t.apps[work_id]
+  app.compact_max = 50
+  for _, width in ipairs({ 50, 51, 50 }) do
+    local header = frame(app, width):match("^[^\n]*")
+    eq(header:find("false", 1, true), nil, "No boolean in the Files header")
+    eq(header:find("main", 1, true) ~= nil, width > 50, "Branch visibility at " .. width)
+    assert(header:find("/src", 1, true), header)
+  end
+end
+
+-- Git state precedes the icon, with the same space reserved on clean rows.
+for _, icons in ipairs({ false, true }) do
+  local badges = { sub = { "●", "warning" }, a = { "M", "warning" } }
+  local t = fixture{ count = 1, icons = icons, branch = function() return "main" end,
+    badge = function(e) return badges[e.name] end }
+  local app = t.apps[work_id]
+  for _, width in ipairs({ 50, 100, 180 }) do
+    local listing = frame(app, width)
+    local folder, changed, clean = listing:match("^[^\n]*\n([^\n]*)\n([^\n]*)\n([^\n]*)")
+    assert(folder:match("▸ ● .*sub/"), folder)
+    assert(changed:match("^      M .*a%s+3 B"), changed)
+    eq(changed:find("a", 1, true), clean:find("b", 1, true), "Aligned names at " .. width)
+  end
+  press(app, "[B")
+  press(app, "\3")
+  eq(t.clipboard, "/src/a", "Copy excludes Git state")
+  frame(app, 50)
+  app:handle("click", 2, 5)
+  assert(frame(app, 50):match("▾ ● .*sub/"), "Git badges preserve the folder toggle")
+end
+
 -- Alt+W chooses which Rex pane receives the next keystroke. Path fields
 -- and confirmation buttons retain their ordinary, local Tab behavior.
 do
   local t = fixture()
   local app, peer = t.apps[work_id], t.apps[server_id]
   for _, id in ipairs(t.order) do
-    -- Rex labels each pane with its short ID; the strip leaves it out and F1 repeats it.
+    -- Rex labels each pane with its short ID; the strip leaves it out and Actions identifies it.
     assert(not frame(t.apps[id]):match("^[^\n]*" .. id:sub(-8)), "Keep the block ID out of the path strip")
-    assert(t.apps[id].shortcuts.title:find(id:sub(-8), 1, true), "Name the pane in its F1 guide")
+    assert(t.apps[id].shortcuts.title:find(id:sub(-8), 1, true), "Name the pane in the shortcut data")
   end
   eq(table.concat(t.reads, " "), "/src /out /src ssh://user@box/src ssh://user@box/src", "Five independent startups")
   eq(format(t.targets[work_id].loc), "/src")
@@ -347,6 +395,7 @@ do
   press(app, "[D")
   eq(#app.focus.rows, 3)
   eq(app.focus:selected_items()[1].path, "/src/sub/deep", "Folded child stays marked")
+  assert(frame(app):find("1 marked · 1 hidden", 1, true))
   press(app, "\r")
   select_item(app, "deep")
   press(app, " ")
@@ -389,7 +438,7 @@ do
   assert(notice_text(app):find("folder"))
   press(app, "\3")
   eq(t.clipboard, "ssh://user@box/src/b")
-  press(app, "F3")
+  press(app, "\18")
   eq(t.reads[#t.reads], "ssh://user@box/src")
   press(app, "\25")
   frame(app)
@@ -403,7 +452,7 @@ do
   eq(app.focus:current().name, "sub", "Unreachable path keeps listing")
   path(app, "/alias")
   eq(format(t.targets[work_id].loc), "/src", "Publish the resolved location")
-  click_action(app, "root")
+  press(app, "F9")
   eq(format(t.targets[work_id].loc), "/src/sub")
 end
 
@@ -451,7 +500,7 @@ do
   press(app, " ")
   press(app, "[2~")
   eq(#app.focus:selected_items(), 2)
-  click_action(app, "transfer_copy")
+  press(app, "F5")
   choose(app, server_id)
   check_paths(app, 1, "/src/a", "ssh://user@box/src/a")
   eq(#t.writes, 0)
@@ -557,12 +606,61 @@ do
   eq(dest.focus:selected_items()[1].name, "b")
 end
 
+-- Review all roots, including marked items no longer visible in the parent.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  for i = 1, 7 do table.insert(t.dirs["/src"], entry("/src/file-" .. i)) end
+  table.insert(t.dirs["/src/sub"], entry("/src/sub/.secret"))
+  app:refresh("change")
+  frame(app)
+  select_item(app, "sub")
+  press(app, " ")
+  for i = 1, 7 do
+    select_item(app, "file-" .. i)
+    press(app, " ")
+  end
+  app:handle("text", "file-1")
+  press(app, "F8")
+  assert(frame(app, 50, 10):find("Permanent · 8 · Local", 1, true))
+  enter(app)
+  eq(#t.writes, 0, "Default action is Cancel")
+  eq(app.focus.query, "file-1")
+  eq(#app.focus:selected_items(), 8)
+  press(app, "F8")
+  assert(frame(app):find("including folder contents", 1, true))
+  app:handle("last")
+  assert(frame(app, 32, 7):find("file-7", 1, true))
+  enter(app)
+  eq(page(app):selected_value(), "/src/file-7")
+  app:handle("quit")
+  app:handle("first")
+  enter(app)
+  assert(frame(app):find(".secret", 1, true))
+  eq(page(app):selected_value(), "/src/sub/deep")
+  enter(app)
+  eq(page(app):selected_value(), "/src/sub/deep")
+  app:handle("quit")
+  app:handle("quit")
+  frame(app, 17, 4)
+  app:handle("accelerator", "d")
+  eq(#t.writes, 0, "Hidden Delete cannot fire")
+  app:handle("quit")
+  eq(#app.focus:selected_items(), 8)
+  local remote = t.apps[server_id]
+  frame(remote)
+  press(remote, "F8")
+  assert(frame(remote, 32, 8):find("Permanent · 1 · user@box", 1, true))
+end
+
 -- Editing prompts, single-item commands, sort, filtering and recursive results.
 do
   local t = fixture()
   local app = t.apps[work_id]
   frame(app)
   app:handle("accelerator", "h")
+  assert(not frame(app):find(".hidden", 1, true))
+  press(app, "\8")
   assert(frame(app):find(".hidden", 1, true))
   app:handle("text", "a")
   eq(app.focus:current().name, "a")
@@ -577,12 +675,20 @@ do
   app:handle("text", "/")
   app:handle("insert", "deep")
   app:poll_source(math.huge)
-  assert(frame(app):find("sub/deep", 1, true))
+  local results = frame(app)
+  assert(results:find("sub/deep", 1, true))
+  assert(results:find("Esc Back to filter", 1, true) and results:find("⌃R Refresh", 1, true))
+  assert(not results:find("Esc Close", 1, true))
   eq(t.search[1], "/src")
   eq(t.search[2], "deep")
   eq(t.search[3], true)
-  press(app, "\r")
+  press(app, "F3")
   eq(t.opened[1][2], "/src/sub/deep")
+  press(app, "[104;5u")
+  app:poll_source(math.huge)
+  eq(t.search[3], false)
+  press(app, "\r")
+  eq(t.opened[2][2], "/src/sub/deep")
   app:handle("quit")
   press(app, "\19")
   frame(app)
@@ -611,11 +717,13 @@ do
     eq(t.writes[#t.writes].action, item[2])
     eq(t.writes[#t.writes].from, "/src/" .. item[3])
   end
-  press(app, "F1")
+  eq(app:binding("F1"), nil)
+  press(app, "\16")
   frame(app, 36, 8)
   app:handle("insert", "root")
   assert(frame(app):find("F9"))
-  press(app, "F1")
+  app:handle("quit")
+  app:handle("quit")
   press(app, "F10")
   frame(app)
   app:handle("insert", "History")
@@ -647,6 +755,12 @@ do
   remote[3].mtime = 42
   press(app, "F11")
   choose(app, server_id)
+  assert(frame(app):find("Here 2 · There 3", 1, true))
+  enter(app)
+  eq(#app.focus:selected_items(), 2)
+  press(app, "F11")
+  choose(app, server_id)
+  accept(app)
   eq(#app.focus:selected_items(), 3, "Timestamp-only difference")
   deliver(t, server_id, "compare", "/src", "ssh://user@box/src")
   eq(#t.apps[server_id].focus:selected_items(), 1, "Receiver marks only its own visible rows")
@@ -654,11 +768,13 @@ do
   remote[3].mtime = 3
   press(app, "F11")
   choose(app, server_id)
+  accept(app)
   eq(#app.focus:selected_items(), 2, "A receiver's filter never hides a matching file from the sender")
   deliver(t, server_id, "compare", "/src", "ssh://user@box/src")
   t.dirs["ssh://user@box/src"] = nil
   press(app, "F11")
   choose(app, server_id)
+  accept(app)
   assert(notice_text(app):find("unavailable"))
   eq(#app.focus:selected_items(), 2, "Failed peer read preserves sender marks")
   eq(#t.apps[server_id].focus:selected_items(), 1)
@@ -668,6 +784,7 @@ do
   t.dirs["ssh://user@box/src"] = remote
   press(app, "F11")
   choose(app, server_id)
+  accept(app)
   t.dirs["ssh://user@box/src/sub"] = { entry("/src/sub/another"), entry("/src/sub/deep") }
   path(t.apps[server_id], "/src/sub")
   select_item(t.apps[server_id], "deep")
@@ -700,6 +817,7 @@ for _, destination in ipairs({ "/src/sub", "ssh://user@box/src" }) do
   press(t.apps[server_id], " ")
   press(t.apps[work_id], "F11")
   choose(t.apps[work_id], server_id)
+  accept(t.apps[work_id])
   path(t.apps[work_id], destination)
   local reads = #t.reads
   eq(deliver(t, server_id, "compare", "/src", "ssh://user@box/src"), false, "Ignore the old sender")
@@ -826,7 +944,7 @@ do
   choose(app, server_id)
   eq(page(app).focus.value, "ssh://user@box/src/src.tar.gz")
   enter(app)
-  assert(frame(app):find("/src/a", 1, true))
+  assert(frame(app):find("src.tar.gz", 1, true))
   enter(app)
   eq(#t.writes, 0, "Cancel is the default")
   app:handle("accelerator", "a")
@@ -856,8 +974,15 @@ do
   eq(page(peer).focus.value, "/src/src")
   peer:handle("insert", "ssh://user@box/src/unpacked here")
   enter(peer)
-  assert(frame(peer):find("ssh://user@box/src/unpacked here", 1, true))
-  accept(peer)
+  local review = frame(peer, 100, 20)
+  assert(review:find("Custom path", 1, true) and not review:find("Local", 1, true), review)
+  check_paths(peer, 1, "ssh://user@box/src/src.tar.gz", "ssh://user@box/src/unpacked here")
+  frame(peer)
+  press(peer, "F3")
+  assert(frame(peer):find("file-two", 1, true))
+  peer:handle("quit")
+  frame(peer)
+  peer:handle("accelerator", "e")
   eq(t.writes[3].from, "ssh://user@box/src/src.tar.gz")
   eq(t.writes[3].to, "ssh://user@box/src/unpacked here")
   eq(t.writes[3].action, "extract")
@@ -869,17 +994,17 @@ do
   local t = fixture()
   local app = t.apps[work_id]
   frame(app)
-  app:handle("accelerator", "h")
+  press(app, "\8")
   select_item(app, ".hidden")
   press(app, " ")
   select_item(app, "sub")
   press(app, " ")
   select_item(app, "b")
   press(app, " ")
-  app:handle("accelerator", "h")
+  press(app, "\8")
   app:handle("insert", "nothing matches")
-  press(app, "F3")
-  assert(frame(app, 35, 16):find("3 marked · 7 B in files", 1, true))
+  press(app, "\18")
+  assert(frame(app, 35, 16):find("3 marked · 3 hidden", 1, true))
   eq(#app.focus:selected_items(), 3)
   press(app, "F5")
   choose(app, server_id)
@@ -895,7 +1020,7 @@ do
   eq(t.writes[2].to, "ssh://user@box/src/.hidden")
   eq(t.writes[3].to, "ssh://user@box/src/b")
   app:handle("quit")
-  assert(frame(app):find("1 marked · 7 B in files", 1, true))
+  assert(frame(app):find("1 marked · 1 hidden · 7 B in files", 1, true))
   app:handle("accelerator", "c")
   choose(app, server_id)
   eq(page(app).focus.value, "ssh://user@box/src/b")
@@ -1009,7 +1134,7 @@ do
   end
   frame(app)
   path(app, "ssh://user@box/src")
-  app:handle("accelerator", "h")
+  press(app, "\8")
   app:handle("text", "/")
   app:handle("insert", "old")
   app:poll_source(math.huge)
@@ -1058,8 +1183,8 @@ do
     table.insert(t.dirs["/src"], entry(("/src/row-%02d"):format(i)))
   end
   local origin, receiver = t.apps[work_id], t.apps[other_work_id]
-  press(origin, "F3")
-  press(receiver, "F3")
+  press(origin, "\18")
+  press(receiver, "\18")
   frame(origin, 60, 10)
   frame(receiver, 60, 10)
   press(origin, "[6~")
@@ -1196,6 +1321,16 @@ do
   choose(app, mirror_id)
   local question = frame(app, 47, 14)
   assert(question:find("Replace", 1, true) and question:find("Cancel", 1, true), question)
+  for _, h in ipairs({ 3, 4, 5 }) do
+    local compact = frame(app, 38, h)
+    assert(compact:find("Overwrite 1 · Local → user@box", 1, true), compact)
+    assert(compact:find("Cancel", 1, true) and compact:find("Replace", 1, true), compact)
+  end
+  for _, size in ipairs({ { 38, 2 }, { 17, 7 } }) do
+    frame(app, size[1], size[2])
+    app:handle("accelerator", "r")
+    eq(#t.writes, 0, "A hidden or clipped Replace button cannot commit")
+  end
   enter(app)
   eq(#t.writes, 0, "Replace defaults to Cancel")
   eq(app.focus:selected_items()[1].name, "b")
@@ -1221,18 +1356,23 @@ for _, icons in ipairs({ true, false }) do
   local display = frame(app, 100, #menu.items + 20)
   for _, entry in ipairs(menu.items) do
     -- The palette card frames each row; read the text between its borders.
-    local item, prefix = { label = entry.label, detail = ui.key_label(entry.item.key) }
+    local item, prefix = { label = entry.label, detail = entry.keys }
     for framed in display:gmatch("[^\n]+") do
       local line = framed:match("│(.*)│")
       local start = line and line:find(item.label, 1, true)
-      if start and line:match("(%S+)%s*$") == item.detail then
+      if start and line:gsub("%s+$", ""):sub(-#item.detail) == item.detail then
         prefix = line:sub(1, start - 1):gsub("❯", "")
         break
       end
     end
-    assert(prefix, "Missing action or shortcut: " .. item.label .. " " .. item.detail)
-    eq(prefix:find("%S") ~= nil, icons, "Rendered icon for " .. item.label)
+    if not entry.item.reference then
+      assert(prefix, "Missing action or shortcut: " .. item.label .. " " .. item.detail)
+      eq(prefix:find("%S") ~= nil, icons, "Rendered icon for " .. item.label)
+    end
   end
+  app:handle("insert", "Ctrl+Enter")
+  eq(menu:current().label, "Open as root")
+  app:handle("clear")
   app:handle("insert", "rOot")
   eq(menu:current().label, "Open as root")
   app:handle("select_all")
@@ -1252,7 +1392,18 @@ for _, size in ipairs({ { 42, false }, { 110, true } }) do
   local t = fixture{ icons = icons }
   local app = t.apps[work_id]
   select_item(app, "a")
-  click_action(app, "transfer_copy", width, 16)
+  click_action(app, "palette", width, 16)
+  app:handle("insert", "F5")
+  local actions = frame(app, width, 16)
+  local y = 0
+  for line in (actions .. "\n"):gmatch("([^\n]*)\n") do
+    y = y + 1
+    local x = line:find("Copy", 1, true)
+    if x and line:find("F5", 1, true) then
+      app:handle("click", y, ui.width(line:sub(1, x - 1)) + 1)
+      break
+    end
+  end
   local picker = frame(app, width, 16)
   eq(picker:find("", 1, true) ~= nil, icons, "Picker respects the host icon setting")
   local choices = page(app).focus
@@ -1285,6 +1436,43 @@ for _, size in ipairs({ { 42, false }, { 110, true } }) do
   eq(t.writes[1].to, "ssh://user@box/src/a", "Clicked the transfer button")
 end
 
+-- View, refresh and hidden entries have independent keys and click targets.
+do
+  local t = fixture{ count = 1 }
+  local app = t.apps[work_id]
+  frame(app)
+  press(app, "F3")
+  eq(t.opened[1][1], "info")
+  select_item(app, "a")
+  for _, raw in ipairs({ "OR", "[R", "[13~", "[57366u" }) do eq(app:binding(raw), "preview") end
+  click_action(app, "copy", 50)
+  eq(t.clipboard, "/src/a", "Compact Copy uses the full path")
+  local pasted
+  app.host.block_id, app.host.args = "files", { work_block = "work" }
+  app.host.session = {
+    list_blocks = function() return { blocks = {
+      { block_id = "files", window_id = "one", placement = "placed" },
+      { block_id = "work", window_id = "one", placement = "placed", creator_name = "com.superlogical.terminal" },
+    } } end,
+    focus_block = function(target) eq(target.block_id, "work") end,
+  }
+  app.host.block = { call = function() return { foreground = { name = "sh" } } end }
+  app.host.call = function(_, request) pasted = request.event.payload.text return true end
+  click_action(app, "paste_work", 120)
+  eq(pasted, "/src/a", "Send pastes the same path into the opening work pane")
+  click_action(app, "preview", 50)
+  eq(t.opened[2][1], "preview")
+  eq(t.opened[2][2], "/src/a")
+  eq(#t.reads, 1)
+  press(app, "[114;5u")
+  eq(#t.reads, 2)
+  click_action(app, "hidden", 50)
+  assert(frame(app, 50):find("⌃H ● Hidden", 1, true))
+  eq(app:binding("\127"), "backspace")
+  eq(app:binding("[127u"), "backspace")
+  eq(app:binding("F12"), nil)
+end
+
 -- A mouse-only user can reach the full menu from a narrow pane, even with
 -- marks taking up footer space. Menu-only footer entries retain key bindings.
 do
@@ -1292,25 +1480,45 @@ do
   local app = t.apps[work_id]
   frame(app, 41, 12)
   press(app, " ")
-  local narrow = frame(app, 41, 12)
-  -- Priorities keep Refresh, Copy, Move, Actions and Close; the rest are one F10 away.
-  for _, label in ipairs({ "F3 Refresh", "F5 Copy", "F6 Move", "F10 Actions", "Esc Close" }) do
-    assert(narrow:find(label, 1, true), "Missing compact command " .. label .. "\n" .. narrow)
+  local narrow = frame(app, 50, 12)
+  local function check_bar(text, compact)
+    local at = 1
+    for _, label in ipairs({ "⌃P Actions", "Esc Close", compact and "⌃C Copy" or "⌃C Copy path",
+        compact and "⌃V Send" or "⌃V Send to work pane", "/ Search", "⌃R Refresh", "↵ Open", compact and "⌃G Info" or "⌃G Properties",
+        "F3 View", "F4 Edit", compact and "⌃H ○ Hidden" or "⌃H ○ Show Hidden" }) do
+      at = assert(text:find(label, at, true), "Missing or misplaced " .. label .. "\n" .. text)
+    end
+    assert(not text:find("F8 Delete", 1, true))
+    for _, action in ipairs({ "copy", "paste_work", "info", "edit", "open", "hidden" }) do
+      local found
+      for _, hit in ipairs(app.footer_hits) do if hit.action == action then found = true end end
+      assert(found, "Missing click target " .. action)
+    end
   end
-  click_action(app, "actions", 41, 12)
-  assert(frame(app, 41, 12):find("Navigate", 1, true))
+  check_bar(narrow, true)
+  check_bar(frame(app, 140, 24), false)
+  eq(app:binding("F8"), "remove")
+  for _, width in ipairs({ 37, 41, 50, 120 }) do
+    click_action(app, "palette", width, 12)
+    assert(frame(app, width, 12):find("Navigate", 1, true))
+    app:handle("quit")
+  end
+  press(app, "\16")
+  assert(frame(app, 100, 48):find("○ Show hidden", 1, true))
+  app:handle("insert", "Ctrl+H")
+  enter(app)
+  press(app, "[112;5u")
+  assert(frame(app, 100, 48):find("● Show hidden", 1, true))
   app:handle("quit")
-  click_action(app, "actions", 37, 12)
-  assert(frame(app, 37, 12):find("Navigate", 1, true))
-  app:handle("quit")
+  press(app, "\8")
   press(app, "F9")
   assert(notice_text(app):find("folder"), "Compact footer keeps Root here binding")
   select_item(app, "sub")
   press(app, "F9")
   eq(t.targets[work_id].loc.path, "/src/sub")
   local wide = frame(app, 140, 24)
-  for _, label in ipairs({ "F4 Edit", "F7 New folder", "F8 Delete", "F9 Root", "F11 Compare" }) do
-    assert(wide:find(label, 1, true), "Missing expanded command " .. label)
+  for _, label in ipairs({ "Tab Views", "↑↓←→ Move", "Space Mark", "F3 Refresh", "F5 Copy", "F6 Move", "F7 New folder", "F9 Root", "F10 Actions", "F11 Compare" }) do
+    assert(not wide:find(label, 1, true), "Secondary command leaked onto the footer " .. label)
   end
 end
 

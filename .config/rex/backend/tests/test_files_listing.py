@@ -1,4 +1,5 @@
 """Files listings, metadata and small reads, as the Lua decoders expect them."""
+import errno
 import os
 from pathlib import Path
 import subprocess
@@ -40,8 +41,6 @@ class ListingTests(unittest.TestCase):
         (self.root / "dir link").symlink_to("Mixed Folder")
         (self.root / "broken").symlink_to("absent")
         os.mkfifo(self.root / "pipe")
-        self.raw = os.fsencode(self.tmp.name) + b"/raw-\xff-name"
-        open(self.raw, "w").close()
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -50,7 +49,7 @@ class ListingTests(unittest.TestCase):
         done = files("list", self.tmp.name)
         self.assertEqual(done.returncode, 0, done.stderr)
         rows = dict((name, meta.split()) for meta, name in records(done.stdout))
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(rows), 7)
         self.assertEqual(rows[b"plain"][0][0], "-")
         self.assertEqual(rows[b"plain"][1], "3")
         self.assertEqual(rows[b"Mixed Folder"][0][0], "d")
@@ -58,7 +57,16 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(rows[b"dir link"][5], "1", "A link to a directory opens as one")
         self.assertEqual(rows[b"broken"][5], "0")
         self.assertEqual(rows[b"pipe"][0][0], "p")
-        self.assertIn(b"raw-\xff-name", rows)
+
+    def test_raw_filename(self):
+        raw = b"raw-\xff-name"
+        try:
+            open(os.path.join(os.fsencode(self.tmp.name), raw), "w").close()
+        except OSError as exc:
+            if exc.errno == errno.EILSEQ:
+                self.skipTest("Filesystem requires valid UTF-8 names")
+            raise
+        self.assertIn(raw, [name for _, name in records(files("list", self.tmp.name).stdout)])
 
     def test_list_failures_send_no_frame(self):
         missing = files("list", self.tmp.name + "/missing")
@@ -97,6 +105,26 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(names[:3], [b".git/", b".hidden/", b"Mixed Folder/"])
         self.assertIn(b"dir link", names, "ls -p marks only real directories")
         self.assertEqual(files("peek", self.tmp.name + "/missing").stdout, b"")
+
+    def test_detailed_info(self):
+        import grp
+        import pwd
+        from rexbackend.files import listing
+
+        entry = self.root / "plain"
+        entry.chmod(0o640)
+        st = entry.lstat()
+        raw = files("info", str(entry), "--details").stdout
+        meta, target, mode, owner, group, accessed, changed, created = raw.split(b"\0")
+        self.assertEqual(meta, listing.row(st, False))
+        self.assertEqual((target, mode), (b"", b"0640"))
+        self.assertEqual(owner, listing.account_name(pwd.getpwuid, st.st_uid))
+        self.assertEqual(group, listing.account_name(grp.getgrgid, st.st_gid))
+        self.assertEqual(int(accessed), st.st_atime_ns // 1000000000)
+        self.assertEqual(int(changed), st.st_ctime_ns // 1000000000)
+        self.assertEqual(int(created) if created else None, int(st.st_birthtime) if hasattr(st, "st_birthtime") else None)
+        self.assertEqual(files("info", str(self.root / "broken"), "--details").stdout.split(b"\0")[1], b"absent")
+        self.assertEqual(listing.account_name(mock.Mock(side_effect=KeyError), 123), b"")
 
     def test_hexdump_and_cat(self):
         self.assertEqual(files("hexdump", str(self.root / "plain"), "2").stdout, b"6162")

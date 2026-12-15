@@ -57,8 +57,12 @@ local function replace(self, first, last, inserted)
 end
 
 function editor:prepare(w)
-  if self.rows and self.width == w then return end
-  self.width, self.room = w, math.max(1, w - 1)
+  -- Containers reset width during layout. Only the available text cells
+  -- determine whether the existing line breaks can be reused.
+  self.width = w
+  local room = math.max(1, w - 1)
+  if self.rows and self.room == room then return false end
+  self.room = room
   local rows, start, cells, line = {}, 0, 0, 1
   local wrap_at, wrap_cells
   local function finish(stop, soft)
@@ -95,6 +99,7 @@ function editor:prepare(w)
   end
   finish(pos)
   self.rows = rows
+  return true
 end
 
 local function locate(self)
@@ -232,8 +237,15 @@ function editor:draw_row(i, w, caret)
   end
   draw_text(self, parts, start, row.stop, not row.soft, row.room)
   -- Section headings extend to the edge with the shared rule. It is not part of the text.
-  if self.rule_lines and self.rule_lines[row.line] and not row.soft then
+  local rule = self.rule_lines and self.rule_lines[row.line]
+  if rule and not row.soft then
     local room = w - ui.measure(parts) - 1
+    if rule.on_open and room >= 2 then
+      local badge = rule.shortcut and rule.shortcut .. " ↗" or "↗"
+      if ui.width(badge) > room then badge = "↗" end
+      parts[#parts + 1] = { " " .. badge, "accent" }
+      room = room - 1 - ui.width(badge)
+    end
     if room > 0 then parts[#parts + 1] = { " " .. string.rep("─", room), "divider" } end
   end
   local col = caret and not self:selection() and math.min(w, column(self, row) + 1) or nil
@@ -321,28 +333,26 @@ end
 function ui.edit_shortcuts(shortcuts)
   local bindings = {
     { section = "Text selection" },
-    { "Drag", "Select text with the mouse" },
-    { "Shift+arrows", "Extend or shrink the selection" },
-    { "Shift+Home/End", "Select to the start or end of a line" },
+    { "Drag", "Select text" },
+    { "Shift+arrows", "Adjust selection" },
+    { "Shift+Home/End", "Select to line edge" },
     { "Alt+Shift+←/→", "Select by word" },
     { "Ctrl+A", "Select all text" },
-    { "Ctrl+C / Ctrl+X", "Copy or cut the selection" },
-    { "⌫ / Del", "Delete selected text, or type to replace it" },
-    { "Ctrl+Z", "Undo the last edit and restore its selection" },
+    { "Ctrl+C / Ctrl+X", "Copy / cut" },
+    { "⌫ / Del", "Delete selected text, or type to replace it", short = "Delete selection" },
+    { "Ctrl+Z", "Undo the last edit and restore its selection", short = "Undo edit" },
   }
   for _, binding in ipairs(bindings) do shortcuts[#shortcuts + 1] = binding end
   return shortcuts
 end
 
-ui.select_hint = { "⇧←→", "Select", "accent" }
-
 function ui.reader_shortcuts(shortcuts)
   shortcuts[#shortcuts + 1] = { section = "Reading" }
-  shortcuts[#shortcuts + 1] = { "Drag / Shift+arrows", "Select text across lines" }
-  shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select the whole document" }
-  shortcuts[#shortcuts + 1] = { "Wheel / PgUp / PgDn", "Scroll the document" }
-  shortcuts[#shortcuts + 1] = { "Ctrl+Home / Ctrl+End", "Jump to the start or end" }
-  shortcuts[#shortcuts + 1] = { "Esc", "Close this pane" }
+  shortcuts[#shortcuts + 1] = { "Drag / Shift+arrows", "Select text" }
+  shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select the whole document", short = "Select all" }
+  shortcuts[#shortcuts + 1] = { "Wheel / PgUp / PgDn", "Scroll" }
+  shortcuts[#shortcuts + 1] = { "Ctrl+Home / Ctrl+End", "Start / end" }
+  shortcuts[#shortcuts + 1] = { "Esc", "Close" }
   return shortcuts
 end
 
@@ -472,6 +482,7 @@ end
 
 function ui.editor(opts)
   local widget = ui.widget(opts or {}, editor)
+  widget.editable = true
   widget:set(widget.value, widget.cursor)
   return widget
 end
@@ -509,7 +520,9 @@ function ui.detail_document(spec)
     if (section.fields and #section.fields > 0) or (section.paragraphs and #section.paragraphs > 0) then
       separate()
       if rows.sections then rows.sections[#rows + 1] = true end
-      if section.title and section.title ~= "" then rows[#rows + 1] = { section_heading = section.title } end
+      if section.title and section.title ~= "" then
+        rows[#rows + 1] = { section_heading = section.title, on_open = section.on_open, shortcut = section.shortcut }
+      end
       if section.fields and #section.fields > 0 then rows[#rows + 1] = ui.field_list(section.fields) end
       for _, paragraph in ipairs(section.paragraphs or {}) do rows[#rows + 1] = paragraph end
     end
@@ -520,8 +533,7 @@ end
 local arrow = " → "
 
 function rich:prepare(w)
-  if self.rows and self.width == w then return end
-  editor.prepare(self, w)
+  if not editor.prepare(self, w) then return end
   if not self.fields or #self.fields == 0 then return end
   local base, rows, index = self.rows, {}, 1
   -- A long file or step name can wrap onto its own row. Keep ordinary fields
@@ -645,7 +657,7 @@ function rich:set_content(paragraphs, keep_position)
         fields[#fields + 1] = field
       end
     elseif type(block) == "table" and block.section_heading then
-      rules[#rules + 1] = lines > 0 and pos + 1 or pos
+      rules[lines > 0 and pos + 1 or pos] = block
       paragraph(type(block.section_heading) == "string" and { { block.section_heading, "help_section" } }
         or block.section_heading)
     else paragraph(block) end
@@ -670,9 +682,9 @@ function rich:set_content(paragraphs, keep_position)
   self.style_runs, self.section_starts, self.mapped_rows = runs, starts, nil
   -- Map heading offsets to buffer lines; a paragraph may span several lines.
   self.rule_lines = {}
-  for _, start in ipairs(rules) do
+  for start, block in pairs(rules) do
     local _, newlines = text:sub(1, start):gsub("\n", "")
-    self.rule_lines[newlines + 1] = true
+    self.rule_lines[newlines + 1] = block
   end
 end
 
@@ -702,6 +714,19 @@ local function reader_layout(self, w)
     self.sheet, self.positions, self.mapped_rows = sheet, positions, self.rows
   end
   return width
+end
+
+-- A highlighted preview can have hundreds of color runs on screen. Reuse
+-- those lines while the cursor moves in the adjacent list. Selection and
+-- caret overlays always go through the normal renderer.
+function rich:draw_row(i, w, caret)
+  if not self.cache_rows or caret or self.anchor then return editor.draw_row(self, i, w, caret) end
+  local row = self.rows[i]
+  if row.runs ~= self.style_runs or row.theme ~= ui.theme or row.columns ~= w then
+    row.rendered = editor.draw_row(self, i, w, false)
+    row.runs, row.theme, row.columns = self.style_runs, ui.theme, w
+  end
+  return row.rendered
 end
 
 function rich:draw(w, h, focus)
@@ -766,6 +791,11 @@ function rich:handle(key, data, x)
     local hit = self.sheet[y][col]
     if not hit then return false end
     self.hits, data, x = { hit }, 1, x - (col - 1) * (self.width + column_gap)
+  end
+  if key == "click" and self.hits and x >= 1 and x <= self.width then
+    local row = self.rows[self.hits[data]]
+    local rule = row and self.rule_lines[row.line]
+    if rule and rule.on_open then rule.on_open() return true end
   end
   local handled, err = editor.handle(self, key, data, x)
   if handled and key ~= "copy" then self.free_scroll, self.show_caret = false, true end

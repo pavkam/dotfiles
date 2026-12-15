@@ -409,7 +409,7 @@ class Tracker:
         if item["kind"] != "project":
             fail("Only projects can be deleted")
         db, pid, affected = self.db, item["id"], []
-        cancel_reminders(db, pid)
+        removed = {key for key, row in db.items.items() if row.get("project") == pid}
         for item_id, links in self.inputs().items():
             if db.items[item_id].get("project") != pid:
                 for link in links:
@@ -421,13 +421,32 @@ class Tracker:
             dep, req = db.items.get(link.get("dependent")), db.items.get(link.get("prerequisite"))
             if dep and req and req.get("project") == pid and dep.get("project") != pid and dep.get("deleted") == 0:
                 self.log(dep, "undepend", {"requires": pair(req["id"], None)})
-            else:
+            if link.get("dependent") not in removed and link.get("prerequisite") not in removed:
                 links.append(link)
         db.state["dependencies"] = links
-        for item_id in sorted(db.items):
-            row = db.items[item_id]
-            if row.get("project") == pid and row.get("deleted") == 0:
-                self.change(row, {"deleted": 1}, "deleted")
+        for name, field in (("watches", "item"), ("task_scopes", "task"), ("artifacts", "item"),
+                            ("coordinators", "project"), ("project_read_positions", "project"),
+                            ("reminders", "project")):
+            rows = db.state.get(name) or []
+            if name == "reminders" and rows:
+                db.state["reminder_floor"] = max(db.state.get("reminder_floor", 0), max(r["id"] for r in rows))
+            db.state[name] = [r for r in rows if r.get(field) not in removed]
+
+        # Keep only the structural keys needed to resume a tree cursor or close
+        # an open record. IDs and revisions must never point at different work.
+        for key in removed:
+            row = db.items[key]
+            marker = {k: row[k] for k in ("id", "kind", "project", "lane", "parent") if k in row}
+            marker["deleted"] = 1
+            db.state.setdefault("removed_files", {})[str(key)] = marker
+            db.items[key] = dict(DEFAULTS, **marker)
+        db.purged_items.update(removed)
+        db.purged_events.update(k for k, e in db.events.items() if e.get("project") == pid or e.get("item") in removed)
+        for key in db.purged_events:
+            db.events.pop(key, None)
+        db.state["reminder_deliveries"] = [d for d in db.state.get("reminder_deliveries", [])
+                                           if d.get("event") not in db.purged_events]
+        db.revision = db.state["event_floor"] = next_id(db.revision)
         self.refresh(affected)
         return {"deleted": pid}
 
@@ -522,10 +541,16 @@ class Tracker:
         coordination.mark_watches(self, page["items"])
         return page
 
+    def live_project(self, row):
+        # Older boards and projects removed outside the viewer can still
+        # contain archived records and events on disk.
+        project = self.db.items.get(row.get("project"))
+        return project is not None and not project.get("deleted")
+
     def scoped_events(self, args):
-        all_events = events(self.db)
+        all_events = (e for e in events(self.db) if self.live_project(e))
         if args.get("id") is None:
-            return all_events
+            return list(all_events)
         item = self.item(args["id"], None, True)
         container = item["kind"] in ("lane", "project")
         if container:
@@ -612,6 +637,7 @@ class Tracker:
             if project and cursor.get("project") != project:
                 fail("Cursor belongs to another project")
         result = self.page(rows, args, False, tree_order)
+        timeline.project_feeds(self, result["items"])
         head = result["items"][0] if result["items"] else None
         if head and head["kind"] != "project":
             result["context"] = [self.item(head["project"])]
@@ -676,6 +702,9 @@ class Tracker:
     def revision(self, args):
         revision = self.db.revision
         result = {"revision": revision}
+        item = self.db.items.get(args.get("id"))
+        if item and not self.live_project(item):
+            return dict(result, deleted=True)
         since = args.get("since")
         if since is not None:
             if not is_int(since) or since < 0:
@@ -728,6 +757,18 @@ class Tracker:
             result = coordination.run(self, "artifacts", page)
         elif tab == "details" and header:
             self.activity(header)
+            if header["kind"] == "task":
+                # Read the four summaries from this snapshot, including over SSH.
+                preview = {"id": header["id"], "limit": 3}
+                related = {
+                    "dependencies": self.dependencies(preview),
+                    "scopes": scheduling.run(self, "scopes", preview),
+                    "conflicts": scheduling.run(self, "conflicts", preview),
+                    "artifacts": coordination.run(self, "artifacts", preview),
+                }
+                for artifact in related["artifacts"]["items"]:
+                    artifact.pop("description", None)
+                header["related"] = related
             result = {}
         elif tab == "timeline":
             if args.get("actor_event") is not None:
@@ -766,7 +807,7 @@ class Tracker:
             return item
         if op == "event":
             row = self.db.events.get(number(args.get("id"), "id"))
-            if not row:
+            if not row or not self.live_project(row):
                 fail("No matching history entry")
             event = event_record(row)
             if args.get("live"):

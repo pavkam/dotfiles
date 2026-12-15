@@ -1,4 +1,4 @@
--- Toggle Agent Tasks (init.lua show_board) against a fake Rex client.
+-- Tasks palette actions against a fake Rex client.
 -- Run with: busted (from .config/rex)
 local tasks = require("tests.support.tasks")
 local json = require("tests.support.json")
@@ -16,61 +16,120 @@ local function client(layout)
     bind = function() end,
     exec = function(argv, options)
       fake.execs[#fake.execs + 1] = argv
-      -- The store is the backend: python3 <backend> tasks <args…>.
-      if argv[3] == "tasks" and argv[4] == "--resolve" then
-        return { ok = true, stdout = json.encode({ repository = "/work/repo", key = "resolvedkey" }) }
-      end
       return { ok = false, stderr = "unexpected exec" }
     end,
     session = {
-      list_blocks = function() return { blocks = { pane } } end,
+      list_blocks = function() return { blocks = fake.blocks or { pane } } end,
+      focus_block = function(args) fake.focus = args.block_id return {} end,
       view = function() return { windows = {
         { layers = { { kind = "tiled", layout = { block_id = "block:other" }, blocks = {} } } },
         { layers = { { kind = "tiled", layout = layout, blocks = { pane } } } },
       } } end,
       new_split = function(spec) fake.splits[#fake.splits + 1] = spec; return { block_ids = { "block:viewer" } } end,
     },
-    block = { call = function(_, method)
-      if method == "list_dir" then return { status = "ok", path = "/work/repo/src" } end
-      if method == "program_status" then return { records = {} } end
+    block = { call = function(_, method, args)
+      if method == "process" then return { foreground = fake.foreground or { pid = 11, name = "zsh", cwd = "/work/repo/src" } } end
+      if method == "title" then return { owner = fake.foreground, title = "agent@box:/srv/project" } end
+      if method == "list_dir" then fake.listed = true return { status = "ok", path = "/work/repo/src" } end
+      if method == "program_status" then return { records = fake.reports and fake.reports[args.block_id] or {} } end
     end },
-    call = function() return {} end,
+    call = function(method, args)
+      if method == "block.close" then fake.closed = args.block_id end
+      return {}
+    end,
   }
   local ui = {
     command = function(viewer, args, remote) return { viewer = viewer, args = args, remote = remote } end,
-    host = { where = function() return { kind = "local" } end },
     pane_name = function() return "agent" end,
   }
   _G.rex = rex
+  ui.display, ui.fit_head = function(value) return value end, function(value) return value end
+  assert(loadfile(root .. "/lib/ui/selection.lua"))(ui)
+  assert(loadfile(root .. "/lib/ui/host.lua"))(ui)
   assert(loadfile(root .. "/lib/ui/split.lua"))(ui)
   local sidebar = dofile(root .. "/lib/sidebar.lua")
   dofile(tasks.plugin .. "/init.lua").setup({ ui = ui, sidebar = sidebar, root = tasks.plugin, key = "ctrl+t" })
-  function fake.toggle(ctx) return fake.actions.open_tasks.run(ctx, {}) end
-  function fake.resolved()
-    for _, argv in ipairs(fake.execs) do if argv[1] == "python3" and argv[4] == "--resolve" then return true end end
-    return false
-  end
+  function fake.toggle(ctx, args) return fake.actions.open_tasks.run(ctx, args or {}) end
   return fake
 end
 
-describe("Toggle Agent Tasks", function()
+describe("Tasks palette actions", function()
   local saved
   before_each(function() saved = _G.rex end)
   after_each(function() _G.rex = saved end)
 
-  it("resolves the board on this machine for a local pane", function()
+  it("groups the board and master commands under Tasks", function()
+    local actions = client({ block_id = "block:pane" }).actions
+    assert.are.equal("Tasks: Toggle", actions.open_tasks.title)
+    assert.are.equal("Tasks: Make Master", actions.task_master.title)
+  end)
+
+  it("opens from the local directory without a synchronous backend call", function()
     local fake = client({ block_id = "block:pane" })
     fake.toggle({ session_id = "session:1", block_id = "block:pane" })
-    assert.is_true(fake.resolved())
+    assert.are.same({}, fake.execs)
+    assert.is_nil(fake.listed)
     local split = fake.splits[1]
     assert.are.equal("block:pane", split.anchor_id)
     assert.are.equal("after", split.side)
     local command = split.layout.block.options.command
     assert.is_nil(command.remote)
-    assert.are.equal("/work/repo", command.args.repository)
+    assert.are.equal("/work/repo/src", command.args.directory)
+    assert.is_nil(command.args.repository)
     assert.is_nil(command.args.lua)
     assert.is_nil(command.args.store)
-    assert.are.equal("/work/repo", split.layout.block.options.cwd)
+    assert.are.equal("/work/repo/src", split.layout.block.options.cwd)
+  end)
+
+  it("focuses a matching board from a child and returns to the live child on close", function()
+    local fake = client({ block_id = "block:pane" })
+    local function toggle(id) return fake.toggle({ session_id = "session:1", block_id = id }) end
+    toggle("block:pane")
+    local status = fake.splits[1].layout.block.options.command.args.status_id
+    local function block(id)
+      return { block_id = id, placement = "placed", window_id = "window:1", creator_name = "com.superlogical.terminal" }
+    end
+    fake.blocks = { block("block:pane"), block("block:fa-ce"), block("block:child") }
+    fake.foreground = { name = "rex", pid = 19 }
+    fake.reports = {
+      ["block:fa-ce"] = { { app = "rex-tasks", id = status, owner = { pid = 19 } } },
+      ["block:child"] = { { app = "rex-tasks", id = "tasks-record/face" } },
+    }
+    toggle("block:child")
+    assert.are.equal("block:fa-ce", fake.focus)
+    assert.is_nil(fake.closed)
+    toggle("block:fa-ce")
+    assert.are.equal("block:fa-ce", fake.closed)
+    assert.are.equal("block:child", fake.focus)
+    table.remove(fake.blocks, 2)
+    assert.has_error(function() toggle("block:child") end, "The parent board closed. Open Tasks from the work pane.")
+    assert.are.equal(1, #fake.splits)
+  end)
+
+  it("opens a handoff in the background until the viewer signals readiness", function()
+    local fake = client({ block_id = "block:pane" })
+    fake.toggle({ session_id = "session:1", block_id = "block:pane" }, { handoff = true, local_board = true })
+    assert.is_false(fake.splits[1].focus)
+  end)
+
+  it("defers SSH setup and distinguishes the local override and explicit aliases", function()
+    local fake = client({ block_id = "block:pane" })
+    fake.foreground = { pid = 22, name = "ssh" }
+    local ctx = { session_id = "session:1", block_id = "block:pane" }
+    fake.toggle(ctx)
+    fake.toggle(ctx, { local_board = true })
+    fake.toggle(ctx, { board = string.rep("a", 64), repository = "/project" })
+    assert.are.same({}, fake.execs)
+    local remote = fake.splits[1].layout.block.options.command.args
+    local override = fake.splits[2].layout.block.options.command.args
+    local alias = fake.splits[3].layout.block.options.command.args
+    assert.are.equal(22, remote.ssh.fg_pid)
+    assert.are.equal("/srv/project", remote.ssh.cwd)
+    assert.is_nil(override.ssh)
+    assert.are_not.equal(remote.status_id, override.status_id)
+    assert.is_nil(alias.ssh)
+    assert.are.equal("/project", alias.repository)
+    assert.matches("^tasks%-view%-h/%x+/pane/l%x+$", alias.status_id)
   end)
 
   it("leaves a pane on another Rex host to the viewer running there", function()

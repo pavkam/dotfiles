@@ -7,6 +7,7 @@
     .tasks/<p>/<l>/<task>/task.json    JSON-scalar front matter
     .tasks/<p>/…/comments/<id>.md
 """
+import errno
 import os
 import re
 import stat as stat_module
@@ -28,6 +29,8 @@ class Board:
         self.path = path
         self.items = {}
         self.events = {}
+        self.purged_items = set()
+        self.purged_events = set()
         self.state = {key: [] for key in AUXILIARY}
         self.revision = 0
         self.index = Events()
@@ -376,11 +379,15 @@ def load(db, entries):
         disk.fingerprints[str(item_id)] = fingerprint(row, original)
         return row
 
+    removed = db.state.get("removed_files") or {}
     dirs.sort()  # Every parent path is a strict prefix of its descendants.
     parents = {}
     for directory in dirs:
         parent, _, name = directory.rpartition("/")
         kind = KINDS[entries[directory]["depth"] - 1]
+        # A user file may keep a deleted project's directory nonempty.
+        if name in removed and directory + "/" + kind + ".json" not in entries:
+            continue
         parents[directory] = read_item(directory + "/" + kind + ".json", id_number(name or directory), kind,
                                        parents.get(parent) if parent else None)
     comments.sort()
@@ -392,7 +399,6 @@ def load(db, entries):
         read_item(path, id_number(name), "comment", parents[directory])
 
     db.revision = max(disk.last_event, db.state.get("event_floor") or 0)
-    removed = db.state.get("removed_files") or {}
     for key in list(removed):
         raw = removed[key]
         item_id = id_number(key)
@@ -440,7 +446,11 @@ def collect(db, disk):
     archived = db.state.get("removed_files") or {}
     for item_id, row in db.items.items():
         key = str(item_id)
-        if key in archived:
+        if item_id in db.purged_items:
+            if item_id in disk.paths:
+                changes[disk.paths[item_id]] = None
+            disk.fingerprints.pop(key, None)
+        elif key in archived:
             # Keep JSON nulls in state, independently of absent keys in the row.
             raw = disk.archived.get(key)
             if raw is not None:
@@ -480,12 +490,13 @@ def collect(db, disk):
                 changes[path] = data
                 disk.fingerprints[key] = fingerprint(row, data)
     db.state["fingerprints"] = disk.fingerprints
-    batches = sorted({event_id // BATCH_SIZE for event_id in db.events if event_id > disk.last_event})
-    for batch in batches:
+    batches = {event_id // BATCH_SIZE for event_id in db.events if event_id > disk.last_event}
+    batches.update(event_id // BATCH_SIZE for event_id in db.purged_events)
+    for batch in sorted(batches):
         start = batch * BATCH_SIZE
         events = [_event(db.events[event_id]) for event_id in range(start, start + BATCH_SIZE)
                   if event_id in db.events]
-        changes[".history/%d.json" % batch] = encode(events)
+        changes[".history/%d.json" % batch] = encode(events) if events else None
     state = encode(db.state)
     if state != disk.state:
         changes[".board.json"] = state
@@ -505,7 +516,8 @@ def journal_file(name):
 
 def validate(entries, changes, old=None):
     for name, data in obj(changes).items():
-        if not journal_file(name) or not isinstance(data, str):
+        deleting = data is None and classify(name)[0] in ("item", "comment", "history")
+        if not journal_file(name) or not (deleting or isinstance(data, str)):
             fail("Invalid file in Tasks transaction")
         current = safe(entries, name, "file")
         if old is not None:
@@ -538,9 +550,31 @@ def prepare_target(root, name):
 
 
 def publish(root, changes):
+    # Null entries delete only tracked documents. Replay is idempotent, and
+    # directories containing anything else are left in place.
+    directories = set()
     for name in sorted(changes):
+        if changes[name] is None:
+            directory = os.path.dirname(name)
+            if directory != ".history":
+                while directory:
+                    directories.add(directory)
+                    directory = os.path.dirname(directory)
+            if system.lstat(root + "/" + name):
+                prepare_target(root, name)
+                os.remove(root + "/" + name)
+                system.fsync(os.path.dirname(root + "/" + name))
+            continue
         prepare_target(root, name)
         system.atomic(root + "/" + name, changes[name])
+    for directory in sorted(directories, reverse=True):
+        try:
+            os.rmdir(root + "/" + directory)
+        except OSError as error:
+            if error.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                raise
+        else:
+            system.fsync(os.path.dirname(root + "/" + directory))
     os.remove(root + "/.pending.json")
     system.fsync(root)
 

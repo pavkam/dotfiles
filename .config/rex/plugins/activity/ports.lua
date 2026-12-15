@@ -225,30 +225,29 @@ local keys = {
 local shortcuts = {
   title = "Ports",
   { section = "Mapped port" },
-  { "F4", "Edit the selected TCP listener’s mapped port", alias = "Enter" },
-  { "F2", "Save the mapped port", alias = "Enter" },
-  { "0", "Let Rex choose a free port. A blank new mapping also uses auto." },
-  { "Backspace", "Immediately remove the selected mapping when the filter is empty" },
-  { "Delete", "Ask before removing the selected mapping when the filter is empty" },
-  { "Ctrl+D", "Remove a mapping after confirmation, even while filtering" },
-  { "Esc", "Cancel the edit or confirmation", alias = "Ctrl+G" },
+  { "F4", "Edit the selected TCP listener’s mapped port", short = "Edit mapping", alias = "Enter" },
+  { "F2", "Save the mapped port", short = "Save mapping", alias = "Enter" },
+  { "0", "Let Rex choose a free port. A blank new mapping also uses auto.", short = "Auto port" },
+  { "Backspace", "Unmap" },
+  { "Delete", "Ask before removing the selected mapping when the filter is empty", short = "Unmap" },
+  { "Ctrl+D", "Remove a mapping after confirmation, even while filtering", short = "Unmap" },
+  { "Esc", "Cancel the edit or confirmation", short = "Cancel", alias = "Ctrl+G" },
   { section = "Navigation" },
   { "↑ ↓", "Move selection" },
   { "PgUp PgDn", "Move one page" },
-  { "Home End", "Jump to the first or last row" },
-  { "Click", "Select a row or sort a column" },
-  { "Double-click", "Edit the mapped port on a TCP row" },
+  { "Home End", "Jump to the first or last row", short = "First / last" },
+  { "Click", "Select a row or sort a column", short = "Select / sort" },
+  { "Double-click", "Edit the mapped port on a TCP row", short = "Edit mapping" },
   { "Wheel", "Move three rows" },
-  { "Ctrl+T", "Sort by the next column" },
-  { "Ctrl+B", "Reverse the sort order" },
-  { "F3", "Refresh listeners and mappings" },
-  { "F7", "Show only your own listeners and Rex mappings", alias = "Alt+I" },
+  { "Ctrl+T", "Sort by the next column", short = "Next sort column" },
+  { "Ctrl+B", "Reverse the sort order", short = "Reverse sort" },
+  { "Ctrl+R", "Refresh listeners and mappings", short = "Refresh ports" },
+  { "F7", "Show only your own listeners and Rex mappings", short = "Mine only" },
   { section = "Owners" },
-  { "—", "The listener belongs to another user. Its owner needs sudo to read, so it is hidden." },
+  { "—", "The listener belongs to another user. Its owner needs sudo to read, so it is hidden.", short = "Owner hidden" },
   { section = "Pane" },
-  { "Tab Shift+Tab", "Switch Activity tabs" },
-  { "Ctrl+Space → A", "Toggle Activity in this tab" },
-  { "F1", "Show or hide shortcuts" },
+  { "Tab Shift+Tab", "Switch tabs" },
+  { "Ctrl+Space → A", "Toggle Activity" },
   { "Esc", "Close Activity" },
 }
 
@@ -351,8 +350,8 @@ local function finish_pending()
 end
 
 local mine_only = false
-local function visible_rows()
-  local rows = combine(listeners, mappings)
+local function visible_rows(live, forwards)
+  local rows = combine(live or listeners, forwards or mappings)
   if not mine_only then return rows end
   local kept = {}
   for _, row in ipairs(rows) do
@@ -503,14 +502,17 @@ local function submit(app)
 end
 
 local mine_box = tabs and ui.checkbox {
-  label = "M&ine only", short = "Mine", shortcut = "F7", action = "toggle_mine",
+  label = "Mine only", short = "Mine", shortcut = "F7", action = "toggle_mine",
   on_change = function(_, checked)
     mine_only = checked
     -- Showing fewer rows is not a change in the data: no glow.
     grid:quietly(grid.set_items, visible_rows())
+    if app.source then app.source:schedule() end
   end,
 }
 if tabs and options.tab_options then
+  options.shared.prefs:bind(mine_box)
+  mine_only = mine_box.checked
   options.tab_options.ports = { mine_box }
   local scanning = ui.spinner and ui.spinner("braille")
   options.tab_badges.ports = function(available)
@@ -572,33 +574,40 @@ app = ui.app {
 }
 
 grid.source_search = {
-  title = "Listeners and mappings",
+  title = "Listeners and mappings", open_label = function(row)
+    if not can_edit(row) then return "Show" end
+    return row.mapping and "Edit" or "Map"
+  end,
   label = function(row) return row.protocol .. "  " .. row.address .. "  " .. row.name end,
   copy = function(row) return row.address end,
   run = function(_, query, _, done)
     -- A remote pane searches the listeners of its latest scan.
-    if remote(app.where) then return done(ui.match_items(combine(listeners, {}), query, grid.search_text)) end
+    if remote(app.where) then return done(ui.match_items(visible_rows(listeners, {}), query, grid.search_text)) end
     local live, err = scan_listeners(app)
     if not live then return done(nil, err) end
     local forwards, failure = scan_mappings(app)
     if not forwards then return done(nil, failure) end
-    return done(ui.match_items(combine(live, forwards), query, grid.search_text))
+    return done(ui.match_items(visible_rows(live, forwards), query, grid.search_text))
   end,
   open = function(row, page)
     refresh(app, "manual")
     if problem then page.edit_notice = problem return end
-    grid:filter("")
-    if not grid:select_id(row.id) then
+    local found = false
+    for _, item in ipairs(grid.items) do if item.id == row.id then found = true break end end
+    if not found then
       page.edit_notice = "Port is no longer available"
       return
     end
+    grid:filter("")
+    grid:select_id(row.id)
     page:end_source()
-    start_form(false)
+    if can_edit(grid:current()) then start_form(false) end
   end,
 }
 
 
 function app:before_frame(w, h)
+  grid.source_search.title = remote(self.where) and "Cached remote listeners" or "Listeners and mappings"
   local row = self:current_item(grid)
   -- The mapped column needs 18 cells alongside protocol and address. Keep
   -- the same edit field and caret when a resize takes that column off screen.
@@ -617,10 +626,11 @@ function app:before_frame(w, h)
     for i, col in ipairs(columns) do if col == sorted then grid.sorted = i end end
   end
   process_column.min_columns = columns == lean_columns and 28 or 42
-  grid.empty = problem and { title = "Ports unavailable", key = "F3", hint = "Retry" }
-    or { title = "No listening ports", key = "F3", hint = "Refresh" }
+  grid.empty = problem and { title = "Ports unavailable", key = "Ctrl+R", hint = "Retry" }
+    or { title = "No listening ports", key = "Ctrl+R", hint = "Refresh" }
   self.counter = grid:counter()
   self.message, detail.left, detail.segments = nil, nil, nil
+  self.palette_enabled = not form
   if form then
     self.hints = { form.remove and { "↵", "Unmap", "danger" } or { "F2", "Save", "success" },
       { "Esc", "Cancel", "special" } }
@@ -631,12 +641,14 @@ function app:before_frame(w, h)
   else
     local info = problem and { problem, "warning" }
       or pending and { "Mapping " .. pending.target .. "…", "accent" }
-    self.hints = { ui.keys_hint, ui.views_hint, ui.move_hint }
+    self.hints = { ui.views_hint, ui.move_hint }
     if row and row.protocol ~= "UDP" then
       local editable = can_edit(row)
-      if editable then self.hints[#self.hints + 1] = { "F4", row.mapping and "Edit" or "Map", "success" } end
+      if editable then
+        self.hints[#self.hints + 1] = { "↵", row.mapping and "Edit" or "Map", "success", action = "edit_mapping" }
+      end
       if row.mapping then
-        self.hints[#self.hints + 1] = { grid.query == "" and "⌫" or "⌃D", "Unmap", "warning" }
+        self.hints[#self.hints + 1] = { "⌃D", "Unmap", "warning", action = "unmap" }
       end
     end
     self.hints[#self.hints + 1] = ui.refresh_hint

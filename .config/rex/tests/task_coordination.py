@@ -32,7 +32,7 @@ class CoordinationTests(unittest.TestCase):
     def comment(self, parent, text):
         return self.op(self.worker, "create", kind="comment", parent=parent, description=text)
 
-    def test_scoped_replay_independent_ack_and_archiving(self):
+    def test_scoped_replay_independent_ack_and_deletion(self):
         for target in (self.project, self.lane, self.task):
             self.op(self.a, "watch", id=target)
         self.op(self.b, "watch", id=self.task)
@@ -60,7 +60,8 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(self.op(persisted, "watches")["count"], 3)
         self.assertEqual(self.op(self.b, "inbox")["count"], 1)
         self.op(self.worker, "delete", id=self.project)
-        self.assertTrue(any(e["item"] == self.task and e["action"] == "deleted" for e in self.op(self.b, "inbox")["items"]))
+        self.assertEqual(self.op(self.b, "inbox")["count"], 0)
+        self.assertEqual(self.op(self.a, "watches")["count"], 0)
         for _ in range(2):
             self.op(self.b, "unwatch", id=self.task)
         self.assertEqual(self.op(self.b, "watches")["count"], 0)
@@ -71,7 +72,6 @@ class CoordinationTests(unittest.TestCase):
         self.op(self.a, "watch", id=self.task)
         second = self.comment(self.task, "Next")
         self.op(self.worker, "update", id=self.task, title="Renamed")
-        self.op(self.worker, "delete", id=self.project)
         page = self.op(self.a, "screen", tab="inbox", limit=2)
         self.assertEqual([e["item"] for e in page["items"]], [first["id"], second["id"]])
         notices = [e["notification"] for e in page["items"]]
@@ -80,6 +80,8 @@ class CoordinationTests(unittest.TestCase):
             self.assertFalse(notice["direct"])
         self.assertEqual(notices[0]["watch"]["id"], self.project)
         self.assertEqual(notices[1]["watch"]["id"], self.task)
+        self.op(self.worker, "delete", id=self.project)
+        self.assertEqual(self.op(self.a, "screen", tab="inbox")["count"], 0)
         self.assertEqual(self.op(self.b, "screen", tab="inbox")["count"], 0)
 
     def test_inbox_wait_and_private_screen_revisions(self):

@@ -110,37 +110,68 @@ def _same(a, b):
     return same(a, b)
 
 
+def visible(event):
+    return event.get("action") != "state" and (event.get("action") != "deleted" or event.get("kind") == "project")
+
+
+def contribution(t, row):
+    e = event_row(row)
+    subject_id = row.get("item")
+    if e.get("kind") == "comment":
+        subject_id = first(row.get("parent"), first((t.db.items.get(row.get("item")) or {}).get("parent"),
+                                                    row.get("item")))
+    subject = t.db.items.get(subject_id)
+    e["subject_id"], e["subject_kind"] = subject_id, subject["kind"] if subject else row.get("kind")
+    e["archived"] = first(subject.get("deleted"), 0) if subject else 1
+    changes = e.pop("changes", None) or {}
+    category, summary, detail = describe(t.db, e, changes)
+    if category == "claim" and changes.get("owner_block") and changes["owner_block"][1] == e.get("block_id"):
+        previous = owner_at(t.db, e.get("item"), e["id"] - 1, False)
+        if previous and previous["block_id"] != e.get("block_id"):
+            e["previous_owner"], category, summary = previous, "handoff", "Took over task"
+    elif category in ("review", "finish"):
+        owner = owner_at(t.db, e.get("item"), e["id"], True)
+        if owner and owner["block_id"] != e.get("block_id"):
+            e["task_owner"] = owner
+    e["category"], e["summary"], e["detail"] = category, summary, excerpt(detail)
+    e["subject_title"] = title_at(t.db, subject_id, e["id"])
+    return e
+
+
+def project_feeds(t, rows):
+    """Collect the latest contributions for this page in one reverse pass."""
+    pending = {}
+    for row in rows:
+        if row["kind"] == "project":
+            row["feed"] = []
+            pending[row["id"]] = row["feed"]
+    if not pending:
+        return
+    for event in reversed(events(t.db)):
+        feed = pending.get(event.get("project"))
+        if feed is None or not visible(event):
+            continue
+        entry = contribution(t, event)
+        message = {k: entry.get(k) for k in ("id", "at", "category", "summary", "subject_id",
+                                             "agent", "pane_name", "block_id")}
+        message["text"] = entry["detail"] if entry["category"] == "comment" else entry["subject_title"]
+        feed.insert(0, message)
+        if len(feed) == 4:
+            del pending[event["project"]]
+            if not pending:
+                break
+
+
 def page(t, args, after=None):
     actor = None
     if args.get("actor_event") is not None:
         anchor = t.db.events.get(number(args["actor_event"], "actor_event"))
-        if not anchor:
+        if not anchor or not t.live_project(anchor):
             fail("No matching agent event")
         actor = anchor.get("block_id")
     rows = [e for e in t.scoped_events(args)
-            if e.get("action") != "state" and (e.get("action") != "deleted" or e.get("kind") == "project")
+            if visible(e)
             and (after is None or e["id"] > after) and (actor is None or e.get("block_id") == actor)]
     result = t.page(rows, args, True)
-    for index, row in enumerate(result["items"]):
-        e = event_row(row)
-        subject_id = row.get("item")
-        if e.get("kind") == "comment":
-            subject_id = first(row.get("parent"), first((t.db.items.get(row.get("item")) or {}).get("parent"),
-                                                        row.get("item")))
-        subject = t.db.items.get(subject_id)
-        e["subject_id"], e["subject_kind"] = subject_id, subject["kind"] if subject else row.get("kind")
-        e["archived"] = first(subject.get("deleted"), 0) if subject else 1
-        changes = e.pop("changes", None) or {}
-        category, summary, detail = describe(t.db, e, changes)
-        if category == "claim" and changes.get("owner_block") and changes["owner_block"][1] == e.get("block_id"):
-            previous = owner_at(t.db, e.get("item"), e["id"] - 1, False)
-            if previous and previous["block_id"] != e.get("block_id"):
-                e["previous_owner"], category, summary = previous, "handoff", "Took over task"
-        elif category in ("review", "finish"):
-            owner = owner_at(t.db, e.get("item"), e["id"], True)
-            if owner and owner["block_id"] != e.get("block_id"):
-                e["task_owner"] = owner
-        e["category"], e["summary"], e["detail"] = category, summary, excerpt(detail)
-        e["subject_title"] = title_at(t.db, subject_id, e["id"])
-        result["items"][index] = e
+    result["items"] = [contribution(t, row) for row in result["items"]]
     return result

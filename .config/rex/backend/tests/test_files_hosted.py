@@ -176,8 +176,32 @@ class HostedTests(unittest.TestCase):
             row = self.gh.jobs(1)[0]
             detail = self.gh.detail("job", 1)
         self.assertEqual((row["duration"], row["url"]), ("7s", ""))
+        self.assertEqual((row["steps"][0]["number"], row["steps"][0]["title"]), (1, "Compile"))
         self.assertEqual(detail["steps"], [dict(title="Compile", state="success")])
         self.assertEqual(detail["fields"], [["Started", job["started_at"]], ["Finished", job["completed_at"]]])
+
+    def test_step_log_matches_name_and_marks_timestamp_fallback(self):
+        step = dict(title="Build", started="2026-01-01T00:00:05Z", finished="2026-01-01T00:00:06Z")
+        raw = ("Test\tCheckout\t2026-01-01T00:00:05Z other step\n"
+               "Test\tBuild\t2026-01-01T00:00:05Z \x1b[91mfirst\x1b[0m\n"
+               "Test\tUNKNOWN STEP\t2026-01-01T00:00:06.015Z second\n"
+               "Test\tUNKNOWN STEP\t2026-01-01T00:00:07.015Z later\n")
+        with patch.object(hosted, "output", return_value=raw) as output:
+            result = self.gh.log(12, step)
+            output.assert_called_once_with(["gh", "run", "view", "--repo", "github.com/org/repo", "--job", "12", "--log"])
+            self.assertTrue(result["approximate"])
+            self.assertEqual(result["text"], "2026-01-01T00:00:05Z first\n2026-01-01T00:00:06.015Z second")
+            self.assertEqual(len(self.gh.log(12)["text"].splitlines()), 4)
+            self.assertIn("error", self.gh.log(12, dict(title="Skipped", started="", finished="")))
+
+    def test_trace_limits_and_unavailable_logs(self):
+        with patch.object(hosted, "output", return_value="test\n" * 2100) as output:
+            result = self.gl.log(11)
+            self.assertTrue(result["truncated"])
+            self.assertEqual(len(result["text"].splitlines()), 2000)
+            self.assertEqual(output.call_args.args[0][-1], "projects/org%2Fgroup%2Frepo/jobs/11/trace")
+        with patch.object(hosted, "output", side_effect=hosted.NotFound()):
+            self.assertIn("unavailable", self.gh.log(12)["error"])
 
     def test_gitlab_job_result_and_timestamp(self):
         row = dict(name="Deploy", status="failed", started_at="2026-01-01T01:30:00.125+01:30",

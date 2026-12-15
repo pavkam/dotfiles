@@ -37,9 +37,7 @@ local defaults = {
   ["OF"] = "last",
   ["[4~"] = "last",
   ["[1;9C"] = "last",
-  F1 = "help",
-  F3 = "refresh",
-  -- The command palette, unless the plugin binds these keys itself.
+  -- Ctrl+P opens Actions. F10 remains an alias.
   F10 = "palette",
   ["\16"] = "palette",
   ["[112;5u"] = "palette",
@@ -216,6 +214,8 @@ end
 -- A nested page owns its actions and focus until dismissed.
 function app:push(page)
   page.is_page = true
+  if page.navigation_hints == nil then page.navigation_hints = self.navigation_hints end
+  if page.compact_max == nil then page.compact_max = self.compact_max end
   self.pages[#self.pages + 1] = page
   return page
 end
@@ -239,7 +239,7 @@ end
 
 local divider_spinner = ui.spinner("braille")
 local function sweep(self, frame, now)
-  local busy = self.refreshing or self.loading or (self.source and self.source.pending_read) or ui.resolve(self.busy, self)
+  local busy = self.refreshing or self.loading or self.readers or (self.source and self.source.pending_read) or ui.resolve(self.busy, self)
   if not self.pulse_start then
     if not busy then return false, false end
     self.pulse_start = now
@@ -247,7 +247,7 @@ local function sweep(self, frame, now)
   local phase = (now - self.pulse_start) / sweep_seconds
   if phase >= 1 and not busy then self.pulse_start = nil end
   local row = self.divider_row
-  if not row or self.help_top then return false, false end
+  if not row then return false, false end
   -- Reduced motion keeps a still spinner as the only sign of a read.
   local sweeping = self.pulse_start and ui.motion_enabled()
   local line = self.notice_line
@@ -280,7 +280,7 @@ function app:animate(frame, now)
   -- Overlays return true to animate at the frame rate, or the os.clock time of their next
   -- visual change (a stepped glow), so the loop can sleep until then.
   local full, next_at = active, nil
-  for _, box in ipairs(self.help_top and {} or self.overlays or {}) do
+  for _, box in ipairs(self.overlays or {}) do
     local lines = {}
     for i = 1, box.h do lines[i] = box.lines[i] end
     local moving = box.node:overlay(lines, now, box)
@@ -356,14 +356,56 @@ end
 
 -- One replaceable read per page. A new selection must never wait for a
 -- previous request or accept its late reply. Keep writes on the normal path.
-function reader:cancel_read()
+local function cancel_single(self)
   local read = self.pending_read
   self.pending_read, self.loading = nil, nil
   if read and read.job:running() then read.job:kill() end
 end
 
+function reader:cancel_read()
+  cancel_single(self)
+  for _, child in pairs(self.readers or {}) do cancel_single(child) end
+  self.readers = nil
+end
+
+-- Independent reads for branches of one view. Replacing a preview must
+-- never cancel a directory listing, or wait behind an unrelated host.
+function app:cancel_named(key)
+  local child = self.readers and self.readers[key]
+  if not child then return end
+  cancel_single(child)
+  self.readers[key] = nil
+  if not next(self.readers) then self.readers = nil end
+end
+
+function app:read_named(key, argv, options, done)
+  self:cancel_named(key)
+  local child = ui.widget({ host = self.host, pulse = function() end }, reader)
+  child:read_async(argv, options, done, true)
+  if child.pending_read then
+    self.readers = self.readers or {}
+    self.readers[key] = child
+    self:pulse()
+  else
+    self.needs_frame = true
+  end
+end
+
+function app:poll_named()
+  local changed = false
+  local readers = self.readers
+  for key, child in pairs(readers) do
+    if child:poll_read() then
+      if readers[key] == child then readers[key] = nil end
+      changed = true
+    end
+  end
+  if self.readers == readers and not next(readers) then self.readers = nil end
+  return changed
+end
+
 function reader:read_async(argv, options, done, foreground)
-  self:cancel_read()
+  cancel_single(self)
   local exec = (self.host or rex).exec
   local function complete(result, err)
     local changed = done(result, err)
@@ -431,70 +473,118 @@ function app:current_item(view)
 end
 
 function app:selected_value()
-  if self.source and not self.help_top and self.source.field.value:find("%S") then
+  if self.source and self.source.field.value:find("%S") then
     return self.source:selection_value()
   end
   if self.selection_value then return self:selection_value() end
 end
 
 function app:search_box()
-  if self.help_top then return self.guide_field end
   if self.source then return self.source.field, self.source.view end
   local view = ui.resolve(self.search, self)
   if view and not view.cell_editor then return ui.search_field(view), view end
+end
+
+-- The action a footer hint runs: its own action, or what its F-key or ⌃letter is bound to.
+local function hint_action(app, hint)
+  if hint.action then return hint.action end
+  local key = tostring(hint[1] or "")
+  if key:match("^F%d+$") then return app.keys and app.keys[key] or defaults[key] end
+  local letter = ui.key_label(key):match("^⌃(%u)$")
+  if letter then
+    local raw = string.char(letter:byte() - 64)
+    return app.keys and app.keys[raw] or defaults[raw]
+  end
+  if key == "↵" or key == "Enter" then return "open" end
+end
+
+-- Avoid building the command list (and evaluating its callbacks) on every repaint.
+local skip_command = { palette = true, help = true, quit = true, close = true, tab = true }
+local function has_palette(self, hints, toggles)
+  if self.is_card or self.palette_enabled == false then return false end
+  if self.keys and self.keys["\16"] and self.keys["\16"] ~= "palette" then return false end
+  if self.source or self.actions or self.shortcuts or self.on_refresh or self.selection_value or (toggles and #toggles > 0) then return true end
+  for _, hint in ipairs(hints or {}) do
+    local action = hint_action(self, hint)
+    if action and not skip_command[action] and action ~= "open" and hint ~= ui.source_hint then return true end
+  end
+  return false
 end
 
 function app:frame(w, h)
   local page = self.pages[#self.pages]
   if page then return page:frame(w, h) end
   local frame = {}
-  self.footer_accelerators, self.footer_hits, self.footer_offset = {}, {}, nil
+  self.footer_hits, self.footer_offset = {}, nil
   self.divider_row, self.search_x = nil, nil
   if w < 1 or h < 1 then return frame end
   self.width, self.height = w, h
-  self.size = ui.size(w, h)
+  self.size = ui.size(w, h, self.compact_max)
   -- Compact is a property of the pane, not of a column inside it (ui.compact()).
-  ui.pane_width = w
+  ui.pane_width, ui.pane_compact_max = w, self.compact_max
   if self.before_frame then self:before_frame(w, h) end
-  if self.help_top then return ui.help_frame(self, w, h) end
   local counter = self.counter == true and self.body:counter(w) or ui.text(ui.resolve(self.counter, self))
   local notice = not self.edit_notice and ui.notice_message(self)
   local message = self.edit_notice or notice or ui.resolve(self.message, self)
   local hints = ui.resolve(self.hints, self)
-  if hints and #hints > 0 and not self.is_page and self.close_hint ~= false then hints = ui.with_close_hint(hints) end
   local field, view = self:search_box()
   local source = self.source
+  if self.filter_prompt and (self.filter_prompt ~= field or field.value ~= "") then self.filter_prompt = nil end
   if source then
     if source.display or source.due or source.pending_read then counter = source:counter() end
-    message = self.edit_notice or (source.message and (source.message .. " · F3 to retry"))
-    hints = { { "/", source.provider.title, "info" } }
+    message = self.edit_notice or (source.message and (source.message .. " · ⌃R to retry"))
+    hints = { { "/", source.provider.title, "info", short = "Search" } }
     if source.ready and source.results:current() then
       hints[#hints + 1] = ui.move_hint
-      hints[#hints + 1] = { "↵", source:current() and "Open" or "Load more", "success" }
+      hints[#hints + 1] = { "↵", source:open_label(), "success", action = "open" }
     end
-    hints[#hints + 1] = { "Esc", "End search", "muted" }
+    hints[#hints + 1] = { "Esc", "Back to filter", "muted", action = "quit" }
+    for _, hint in ipairs(source.provider.hints or {}) do hints[#hints + 1] = hint end
   elseif field then
     local empty = view.current and not view:current()
-    hints = ui.search_hints(hints or {}, field.value ~= "", empty, view.source_search or self.source_search)
+    hints = ui.search_hints(hints or {}, field.value ~= "" or self.filter_prompt ~= nil, empty,
+      view.source_search or self.source_search, self.shortcuts and not self.is_card)
   end
-  if (self.selection_value or source) and not message then
-    local focus = field or self.focus
-    local selected = focus and type(focus.selection) == "function" and focus:selection()
-    local value = selected or self:selected_value()
-    if value and value ~= "" then hints = ui.selection_hints(hints or {}, w, self.copy_label) end
+  -- Hide routine navigation only in the legend. Bindings and Actions still
+  -- use the original hints, including on search results and nested cards.
+  if self.navigation_hints == false and hints then
+    local visible = {}
+    for _, hint in ipairs(hints) do
+      if not hint.navigation then visible[#visible + 1] = hint end
+    end
+    hints = visible
   end
   -- Keep a filtered row in place while its cell owns the keyboard and caret.
   local editing = self.focus and self.focus.cell_editor
   if editing then field = self.focus.search_field end
-  local searching = field and (field.value ~= "" or source)
+  local searching = field and (field.value ~= "" or source or self.filter_prompt)
   local footer = {}
+  -- A tab strip and its route take two rows. Leave space for the active
+  -- record and a possible heading before wrapping shortcuts or adding a rule.
+  local min_body = self.option_strip and self.option_strip.height and self.option_strip.height + 2 or 1
+  local max_lines = math.max(1, h - min_body)
+  local divider_space = math.max(3, min_body + 1)
   local toggles = self.option_strip and self.option_strip:option_hints()
-  if h > 1 and (hints or (toggles and #toggles > 0) or message or counter ~= "") then
+  local palette = has_palette(self, hints, toggles)
+  if palette or (hints and #hints > 0) then
+    local close = not self.is_page and self.close_hint ~= false
+    local refresh = palette and (source or self.on_refresh) and self:binding("\18") == "refresh"
+    hints = ui.with_core_hints(hints or {}, close, refresh)
+  end
+  if self.footer_order and (self.selection_value or source) then
+    local selection = {
+      { "Ctrl+C", self.copy_label or "Copy", short = "Copy", action = "copy" },
+      { "Ctrl+V", "Send to work pane", short = "Send", action = "paste_work" },
+    }
+    for _, hint in ipairs(hints or {}) do selection[#selection + 1] = hint end
+    hints = selection
+  end
+  if h > 1 and (hints or palette or message or counter ~= "") then
     footer = ui.footer(w, {
-      hints = hints or {}, help = self.shortcuts ~= nil, count_width = ui.width(counter), message = message,
-      toggles = toggles,
-      accelerators = self.footer_accelerators, hits = self.footer_hits,
-      wrap = h >= 4, max_lines = h - 1, height = h, fit_message = self.fit_message,
+      hints = hints or {}, count_width = ui.width(counter), message = message,
+      toggles = toggles, palette = palette, order = self.footer_order,
+      hits = self.footer_hits,
+      wrap = max_lines >= 2 and h >= 4, max_lines = max_lines, height = h, fit_message = self.fit_message,
     })
     -- A notice rides on the divider when there is one, so every footer hint
     -- stays put; only panes too short for a divider lend it a footer row.
@@ -505,7 +595,7 @@ function app:frame(w, h)
       local text = ui.readable_error(styled and message.text or message,
         where and where.kind ~= "local" and ui.host and ui.host.label(where) or nil)
       local retry = self.on_refresh and (text:find("^Can't ") or (styled and message.style == "danger"))
-        and not text:find("F3", 1, true) and " · F3 Retry" or ""
+        and not text:find("⌃R", 1, true) and " · ⌃R Retry" or ""
       -- Shorten the message itself so the retry key always stays in view.
       local room = math.max(8, w - 6 - ui.width(retry))
       if ui.width(text) > room then text = ui.fit_head(text, room) end
@@ -515,21 +605,21 @@ function app:frame(w, h)
     if notice and message == notice then
       local shown = notice
       local plan = {
-        hints = hints or {}, help = self.shortcuts ~= nil, count_width = ui.width(counter), toggles = toggles,
-        wrap = h >= 4, max_lines = h - 1, height = h, fit_message = self.fit_message,
+        hints = hints or {}, count_width = ui.width(counter), toggles = toggles, palette = palette, order = self.footer_order,
+        wrap = max_lines >= 2 and h >= 4, max_lines = max_lines, height = h, fit_message = self.fit_message,
       }
-      self.footer_accelerators, self.footer_hits = {}, {}
-      plan.accelerators, plan.hits = self.footer_accelerators, self.footer_hits
+      self.footer_hits = {}
+      plan.hits = self.footer_hits
       footer = ui.footer(w, plan)
-      if h - #footer < 3 then
+      if h - #footer < divider_space then
         notice = nil
-        self.footer_accelerators, self.footer_hits = {}, {}
-        plan.accelerators, plan.hits = self.footer_accelerators, self.footer_hits
+        self.footer_hits = {}
+        plan.hits = self.footer_hits
         footer = ui.notice_footer(w, plan, shown)
       end
     end
   end
-  local divider = #footer > 0 and h - #footer >= 3 and self.footer_divider ~= false
+  local divider = #footer > 0 and h - #footer >= divider_space and self.footer_divider ~= false
   local height = h - #footer - (divider and 1 or 0)
   local header = self.body.axis == "height" and self.body[1] or self.body
   local inline = searching and (header.search_header or source and header == source.provider.input)
@@ -603,10 +693,7 @@ function app:handle(key, y, x)
     end
     return changed
   end
-  if key == "accelerator" and not self.help_top and self.footer_accelerators and self.footer_accelerators[y] then
-    key, y = self.footer_accelerators[y], nil
-  end
-  if key == "click" and not self.help_top and self.footer_offset and y > self.footer_offset then
+  if key == "click" and self.footer_offset and y > self.footer_offset then
     self.grab, self.search_drag = nil, nil
     for _, hit in ipairs(self.footer_hits) do
       if hit.row == y - self.footer_offset and x >= hit.first and x <= hit.last then
@@ -617,20 +704,26 @@ function app:handle(key, y, x)
     return false
   end
   local field, view = self:search_box()
-  if not self.help_top then
-    if key == "quit" and self.source then
-      self:end_source()
+  if key == "quit" and self.source then
+    self:end_source()
+    self.edit_notice = nil
+    return true
+  end
+  if field and self.filter_prompt == field and (key == "quit" or key == "clear") then
+    self.filter_prompt = nil
+    if field.value == "" then return true end
+  end
+  if (key == "search_source" or (key == "text" and y == "/")) and not self.source then
+    local provider = ui.resolve(view and view.source_search or self.source_search, self)
+    if provider then
+      self.source = ui.widget({ host = self.host, pulse = function() self:pulse() end }, reader)
+      ui.start_source(self, self.source, provider.view or view, provider, field and field.value or provider.initial_query)
       self.edit_notice = nil
       return true
-    end
-    if key == "text" and y == "/" and not self.source then
-      local provider = ui.resolve(view and view.source_search or self.source_search, self)
-      if provider then
-        self.source = ui.widget({ host = self.host, pulse = function() self:pulse() end }, reader)
-        ui.start_source(self, self.source, provider.view or view, provider, field and field.value or provider.initial_query)
-        self.edit_notice = nil
-        return true
-      end
+    elseif field and self.shortcuts and not self.is_card and field.value == "" and not self.filter_prompt then
+      -- A local list normally filters as you type. Slash also reveals its empty field.
+      self.filter_prompt = field
+      return true
     end
   end
   if self.source and (key == "idle" or not key) then return false end
@@ -646,7 +739,7 @@ function app:handle(key, y, x)
   if key == "drag" or key == "release" then
     local grab = self.grab
     if key == "release" then self.grab = nil end
-    if not grab or self.focus ~= grab.node or self.help_top then return false end
+    if not grab or self.focus ~= grab.node then return false end
     if grab.y == y and grab.x == x then return false end
     grab.y, grab.x = y, x
     for _, box in ipairs(self.boxes) do
@@ -658,7 +751,10 @@ function app:handle(key, y, x)
   end
   if key and key ~= "idle" then self.grab, self.edit_notice = nil, nil end
   if ui.notice_handle(self, key) then return true end
-  if ui.search_input(field, key, y, x, self.source and not self.help_top) then return true end
+  if field and (field.value ~= "" or self.filter_prompt) and (key == "page_up" or key == "page_down" or key == "last") then
+    return field:handle(key == "page_up" and "document_start" or "document_end")
+  end
+  if ui.search_input(field, key, y, x, self.source) then return true end
   local focus = field or self.focus
   if (key == "copy" or key == "cut") and focus and type(focus.selection) == "function"
     and focus:selection() then
@@ -667,25 +763,11 @@ function app:handle(key, y, x)
     else self:notify(err or "Cannot copy selection", "error") end
     return true
   end
-  if self.help_top then
-    if key ~= "close" then return ui.help_key(self, key, y, x) end
-    ui.help_key(self, "quit")
-  end
-  if key == "help" and self.shortcuts then
-    self.help_top = 1
-    self.guide_shortcuts = field and not self.source and ui.search_shortcuts(self.shortcuts) or self.shortcuts
-    if (view and view.source_search) or self.source_search then
-      self.guide_shortcuts = ui.source_shortcuts(self.guide_shortcuts, self.source)
-    end
-    if self.selection_value then self.guide_shortcuts = ui.selection_shortcuts(self.guide_shortcuts) end
-    self.guide_field = ui.field {
-      on_change = function() self.help_top = 1 end,
-    }
-    return true
-  end
+  if key == "palette" then return self:palette() end
   if self.option_strip and self.option_strip:activate_option(key) then return true end
   local source = self.source
   if source then
+    if source.provider.on_key and source.provider.on_key(source, key) then return true end
     if key == "accelerator" then return accelerate(self, y) end
     if key == "refresh" then
       if source.retry_more and source.cursor then
@@ -733,7 +815,6 @@ function app:handle(key, y, x)
     return true
   end
   if key == "refresh" and self:refresh() then return true end
-  if key == "palette" then return self:palette() end
   if key == "quit" or key == "close" then
     self:end_source()
     self:cancel_read()
@@ -765,21 +846,20 @@ function app:handle(key, y, x)
 end
 
 function app:binding(raw)
+  if #self.pages > 0 then return self.pages[#self.pages]:binding(raw) end
   local notice_action = ui.notice_binding(self, raw)
-  if notice_action and not self.help_top then return notice_action end
+  if notice_action then return notice_action end
   local field = self:search_box()
   local key = function_keys[raw] or raw
   local action = self.keys and (self.keys[key] or self.keys[raw])
   if field then
-    if raw == " " and field.value == "" and not self.help_top and not self.source then return action end
+    if raw == " " and field.value == "" and not self.source then return action end
     if #raw == 1 and raw:byte() >= 32 and raw:byte() < 127 then return nil end
-    if self.help_top and action == "close" then return "close" end
     if field.value ~= "" or self.source then
       local edit = ui.edit_key(field, raw)
       if edit then return edit end
     end
   end
-  if self.help_top then return defaults[key] end
   if self.selection_value or self.source then
     if raw == "\3" or raw == "[99;5u" then return "copy" end
     if raw == "\22" or raw == "[118;5u" then return "paste_work" end
@@ -810,6 +890,12 @@ function app:run(status, current)
     local function repaint(page)
       if frame and page:animate(frame, os.clock()) then ui.render(frame, drawn, h, row, col, w) end
     end
+    local function paint()
+      frame, row, col = current():frame(w, h)
+      ui.render(frame, drawn, h, row, col, w)
+      local page = visible_page()
+      if page.on_paint then page:on_paint() end
+    end
     while not current().closed do
       local page = visible_page()
       local clock, now = os.clock(), os.time()
@@ -828,13 +914,13 @@ function app:run(status, current)
       end
       if page.auto_refresh and ui.auto_refresh(page, clock) then dirty = true end
       if page.expire_notice and page:expire_notice(clock) then dirty = true end
-      if page.source and not page.help_top and page:poll_source(clock) then dirty = true end
+      if page.source and page:poll_source(clock) then dirty = true end
       if page.pending_read and page:poll_read() then dirty = true end
+      if page.readers and page:poll_named() then dirty = true end
       if current().closed then break end
       if page.needs_frame then page.needs_frame, dirty = nil, true end
       if dirty then
-        frame, row, col = current():frame(w, h)
-        ui.render(frame, drawn, h, row, col, w)
+        paint()
       elseif page.pulse_start or page.busy or page.loading or page.motion_active or page.notice_moving then
         repaint(page)
       end
@@ -876,8 +962,7 @@ function app:run(status, current)
       -- Show the result of input now, before the next pass runs ticks, polls
       -- or a plugin's refresh.
       if dirty and not current().closed then
-        frame, row, col = current():frame(w, h)
-        ui.render(frame, drawn, h, row, col, w)
+        paint()
         dirty = false
       end
       if page.closed or page ~= visible_page() then page.repaint = nil end
@@ -1006,53 +1091,69 @@ local function as_card(owner, dialog, layout)
   return owner:push(dialog)
 end
 
--- The action a footer hint runs: its own action, or what its F-key or ⌃letter is bound to.
-local function hint_action(app, hint)
-  if hint.action then return hint.action end
-  local key = tostring(hint[1] or "")
-  if key:match("^F%d+$") then return app.keys and app.keys[key] or defaults[key] end
-  local letter = ui.key_label(key):match("^⌃(%u)$")
-  if letter then
-    local raw = string.char(letter:byte() - 64)
-    return app.keys and app.keys[raw] or defaults[raw]
-  end
-  if key == "↵" or key == "Enter" then return "open" end
-end
-
 -- Commands for the palette: app.actions first, then footer hints and toggles, then
 -- shortcuts that name an action. Each is {label, key, section, action | run, enabled, reason}.
 function ui.palette_items(app)
   local items, seen = {}, {}
-  local skip = { palette = true, help = true, quit = true, close = true }
   local function add(item)
     if not item.label or item.label == "" then return end
-    local id = item.action or item.label
-    -- F10 opens the palette, so it never lists itself.
-    if seen[id] or skip[item.action] or ui.key_label(item.key or "") == "F10" then return end
+    if seen.cut and item.action ~= "cut" and ui.key_label(item.key):match("^⌃X") then return end
+    local id = item.id or item.action or item.label
+    if seen[id] or skip_command[item.action] then return end
+    if item.action == "paste_work" then item.label = ui.send_label(app) end
     seen[id] = true
     item.id = id
     items[#items + 1] = item
   end
-  for _, a in ipairs(ui.resolve(app.actions, app) or {}) do
+  local field = app:search_box() or app.focus
+  local selection = field and type(field.selection) == "function" and field:selection()
+  local editable = field and (field.single_line or field.active or field.editable)
+  if selection then
+    add { label = "Copy selection", key = "Ctrl+C", section = "Selection", action = "copy" }
+    if editable then add { label = "Cut", key = "Ctrl+X", section = "Selection", action = "cut" } end
+    add { label = "Select all", key = "Ctrl+A", section = "Selection", action = "select_all" }
+    if editable then add { label = "Undo", key = "Ctrl+Z", section = "Selection", action = "undo" } end
+  end
+  local hints, actions
+  if app.source then
+    -- Only offer commands that operate on the search results, never on a hidden selection.
+    hints = { ui.refresh_hint }
+    for _, hint in ipairs(app.source.provider.hints or {}) do hints[#hints + 1] = hint end
+    if app.source.ready and app.source.results:current() then
+      hints[#hints + 1] = { "↵", app.source:open_label() }
+    end
+  else
+    hints, actions = ui.resolve(app.hints, app), ui.resolve(app.actions, app)
+  end
+  for _, a in ipairs(actions or {}) do
     add { label = (ui.caption(ui.text(a.label or a[1]))), key = a.key or a[2], section = a.section or "Actions",
       action = a.action, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon }
   end
   local toggles = app.option_strip and app.option_strip:option_hints() or {}
-  for _, list in ipairs({ ui.resolve(app.hints, app) or {}, toggles }) do
+  for _, list in ipairs({ hints or {}, toggles }) do
     for _, hint in ipairs(list) do
       local action = hint_action(app, hint)
       if action then
         local label = (ui.caption(ui.text(hint[2])))
-        if hint.checked ~= nil then label = label .. (hint.checked and " · on" or " · off") end
+        if hint.checked ~= nil then label = ui.toggle_mark(hint.checked) .. " " .. label end
+        if hint.needs_space then label = label .. " · Needs more space" end
         add { label = label, key = hint[1], section = "Current view", action = action }
       end
     end
   end
-  local section = "Current view"
-  for _, entry in ipairs(app.shortcuts or {}) do
-    if entry.section then section = ui.text(entry.section)
-    elseif entry.action then add { label = ui.text(entry[2]), key = entry[1], section = section, action = entry.action } end
+  if app.selection_value or app.source then
+    local field = app:search_box() or app.focus
+    local value = field and field.selected_text and field:selected_text() or app:selected_value()
+    local enabled = value ~= nil and value ~= ""
+    add { label = app.copy_label or "Copy", key = "Ctrl+C", section = "Selection", action = "copy",
+      icon = app.icons ~= false and "" or nil, enabled = enabled, reason = "Nothing selected" }
+    add { label = "Send to work pane", key = "Ctrl+V", section = "Selection", action = "paste_work",
+      icon = app.icons ~= false and "" or nil, enabled = enabled, reason = "Nothing selected" }
   end
+  if app.on_refresh and not app.source then
+    add { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Current view" }
+  end
+  ui.palette_shortcuts(app, items, add)
   return items
 end
 
@@ -1061,7 +1162,7 @@ end
 function app:palette(opts)
   opts = opts or {}
   -- Cards (the palette itself, confirmations) never open a palette of their own.
-  if self.is_card then return false end
+  if self.is_card or self.palette_enabled == false then return false end
   local owner = self
   local items = ui.palette_items(self)
   if #items == 0 then return false end
@@ -1079,9 +1180,11 @@ function app:palette(opts)
   for _, item in ipairs(items) do
     local enabled = item.enabled == nil or ui.resolve(item.enabled, owner)
     item.disabled = not enabled
+    local keys = ui.key_label(item.key)
+    if item.alias then keys = keys .. " · " .. ui.key_label(item.alias) end
     local entry = {
-      label = item.label, icon = item.icon, item = item,
-      detail = item.disabled and item.reason or ui.key_label(item.key or ""),
+      label = item.label, icon = item.icon, item = item, keys = keys, order = #entries + 1,
+      detail = item.disabled and item.reason or keys,
       detail_style = item.disabled and "faint" or "key", style = item.disabled and "faint" or nil,
       section = rank[item.id] and "Recent" or item.section or "Current view",
     }
@@ -1091,18 +1194,23 @@ function app:palette(opts)
   table.sort(entries, function(a, b)
     if (a.section == "Recent") ~= (b.section == "Recent") then return a.section == "Recent" end
     if a.section == "Recent" then return rank[a.item.id] < rank[b.item.id] end
-    return false
+    return a.order < b.order
   end)
   local dialog
   local list = ui.grouped_list {
     -- Commands fill the card; headings take one row and gaps appear only when every group fits.
-    dense_groups = true,
+    dense_groups = true, hide_empty_groups = true,
     items = entries, groups = groups, open_on_click = true, icons = owner.icons,
     group_of = function(entry) return entry.section end,
     id_of = function(entry) return entry.item.id end,
-    search_text = function(entry) return entry.label .. " " .. (entry.item.key or "") .. " " .. entry.item.section end,
+    search_text = function(entry)
+      local item = entry.item
+      return table.concat({ entry.label, item.key or "", item.alias or "", entry.keys,
+        item.section, item.topic or "", item.description or "" }, " ")
+    end,
     on_open = function(_, entry)
       local item = entry.item
+      if item.reference then return end
       if item.disabled then
         dialog.edit_notice = item.reason or "Not available here"
         return
@@ -1116,18 +1224,64 @@ function app:palette(opts)
       if item.run then item.run(owner) else owner:handle(item.action) end
     end,
   }
+  -- The selected row already shows the shortcut. Keep the explanation brief
+  -- and leave the complete text searchable even on very narrow cards.
+  local description = ui.text_view{ focusable = false, style = "muted", render = function(text, w)
+    local lines = ui.wrap_words(text, w)
+    if #lines <= 2 then return lines end
+    return { lines[1], ui.fit_head(table.concat(lines, " ", 2), w) }
+  end }
+  local group_hint = { "Tab", "Group", action = "tab", reminder = true, navigation = true }
+  local run_hint = { "↵", "Run", "key", action = "open" }
+  local close_hint = { "Esc", "Close", "key", action = "quit" }
   dialog = ui.app {
-    body = list, card_title = opts.title or "Commands", footer_divider = false,
+    body = ui.column{ list, description }, card_title = opts.title or self.palette_title or "Actions", footer_divider = false,
     focus = list, search = list, close_hint = false,
-    hints = { { "↵", "Run", "key", action = "open" }, { "Esc", "Close", "key", action = "quit" } },
+    hints = function()
+      local entry = list:current()
+      if entry and not entry.item.reference then return { group_hint, run_hint, close_hint } end
+      return { group_hint, close_hint }
+    end,
+    on_layout = function(_, w, h)
+      local entry = list:current()
+      local item = entry and entry.item
+      description.hidden = h < 5 or not item
+      if description.hidden then return end
+      description.text = item.description or item.label
+      description:prepare(w)
+      description.height = math.min(#description.lines, math.floor(h / 3))
+    end,
+    on_key = function(_, key)
+      if key ~= "tab" and key ~= "backtab" then return false end
+      local sections = list.sections
+      for i, section in ipairs(sections) do
+        if list.index > section.start and list.index <= section.start + section.count then
+          local step = key == "tab" and 1 or -1
+          list:select(sections[(i - 1 + step) % #sections + 1].start + 1)
+          return true
+        end
+      end
+      return false
+    end,
   }
   return as_card(self, dialog, function(_, w, h)
     local cw = w < 50 and w or math.min(72, w - 4)
     local border = h >= 10 and cw >= 24
     -- Each group takes a heading and two spacing rows (group_layout).
-    local want = #entries + 2 * #groups + 2
+    local want = #entries + 2 * #groups + 4
     return cw, math.max(1, math.min(h - (border and 2 or 0), math.max(10, want))), border
   end) and true
+end
+
+-- Reserve Alt+C for Cancel, even if the caller explicitly marked a C.
+local function dialog_verb(label)
+  label = label or "OK"
+  local text, _, key = ui.caption(label)
+  if key and key ~= "c" then return label end
+  local at = text:lower():find("[a-bd-z0-9]")
+  local function escape(s) return (s:gsub("&", "&&")) end
+  if not at then return escape(text) end
+  return escape(text:sub(1, at - 1)) .. "&" .. escape(text:sub(at))
 end
 
 -- A centred card over the faint view. question is a string, or a list whose first line is
@@ -1150,8 +1304,7 @@ function app:prompt(opts)
   end
   field = ui.field { value = opts.value or "", placeholder = opts.placeholder, prefix = "› ", on_submit = submit }
   if field.value ~= "" then field:handle("select_all") end
-  local verb = opts.verb or "&OK"
-  if not verb:find("&", 1, true) then verb = "&" .. verb end
+  local verb = dialog_verb(opts.verb)
   local cancel_button = ui.button { label = "&Cancel", width = 10, on_press = function() owner:pop() end }
   local verb_button = ui.button { label = verb, width = ui.width((ui.caption(verb))) + 4, on_press = submit }
   local help = type(opts.help) == "table" and opts.help or (opts.help and { opts.help }) or {}
@@ -1179,10 +1332,7 @@ function app:confirm(question, accepted, opts)
   local title, detail = lines[1] or "", {}
   for i = 2, #lines do detail[#detail + 1] = lines[i] end
   for _, line in ipairs(opts.detail or {}) do detail[#detail + 1] = line end
-  local verb = opts.verb or "OK"
-  if not verb:find("&", 1, true) then
-    verb = verb:sub(1, 1):lower() == "c" and #verb > 1 and verb:sub(1, 1) .. "&" .. verb:sub(2) or "&" .. verb
-  end
+  local verb = dialog_verb(opts.verb)
   local cancel_button = ui.button { label = "&Cancel", width = 10, on_press = function() owner:pop() end }
   local verb_button = ui.button {
     label = verb, width = ui.width((ui.caption(verb))) + 4,
@@ -1195,12 +1345,29 @@ function app:confirm(question, accepted, opts)
   local copy = ui.widget({ height = 1, rows = {} }, {
     draw = function(self, w)
       local out = {}
-      for i, row in ipairs(self.rows) do out[i] = ui.line(w, row) end
+      for i = 1, self.height do out[i] = ui.line(w, self.rows[i + (self.offset or 0)] or {}) end
       return out
     end,
   })
   local dialog = ui.app {
-    focus = cancel_button, close_hint = false,
+    focus = cancel_button, close_hint = false, keys = opts.keys,
+    on_key = function(_, key)
+      if key == "confirm" and opts.keys then
+        if not verb_button.disabled then verb_button:on_press()
+        elseif opts.on_too_small then owner:pop() opts.on_too_small() end
+        return true
+      elseif key == "cancel" or (opts.cancel_on_input and
+          (key == "text" or key == "copy" or key == "paste_work" or key == "palette" or key == "insert")) then
+        owner:pop()
+        return true
+      end
+      local step = ({ up = -1, down = 1, wheel_up = -2, wheel_down = 2,
+        page_up = -copy.height, page_down = copy.height })[key]
+      if step then
+        copy.offset = math.max(0, math.min(#copy.rows - copy.height, (copy.offset or 0) + step))
+        return true
+      end
+    end,
     body = ui.column { copy, ui.row { height = 1, gap = 1, ui.label { text = "" }, cancel_button, verb_button } },
   }
   return as_card(self, dialog, function(_, w, h)
@@ -1227,10 +1394,11 @@ function app:confirm(question, accepted, opts)
     if #body > 0 then rows[#rows + 1] = {} end
     for _, row in ipairs(body) do rows[#rows + 1] = row end
     rows[#rows + 1] = {}
-    -- On short panes keep the question and the buttons, dropping details from the end.
     local frame_rows = border and 2 or 0
-    while #rows > 1 and #rows + 1 + frame_rows > h do table.remove(rows, #rows > 2 and #rows - 1 or #rows) end
-    copy.rows, copy.height = rows, #rows
-    return cw, #rows + 1, border
+    copy.rows, copy.height = rows, math.max(1, math.min(#rows, h - frame_rows - 1))
+    copy.offset = math.max(0, math.min(copy.offset or 0, #rows - copy.height))
+    verb_button.disabled = h < 2 or iw < cancel_button.width + verb_button.width + 1
+    if verb_button.disabled then dialog.focus = cancel_button end
+    return cw, copy.height + 1, border
   end)
 end

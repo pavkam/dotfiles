@@ -107,7 +107,8 @@ function M.new(ui, fs, icons)
         ui.row{ height = 1, new_pane },
       },
       search = panes, icons = icons, focus = panes,
-      on_key = function(page, key)
+      on_key = function(page, key, letter)
+        if key == "accelerator" and letter == "n" then new_pane.on_press() return true end
         if key == "down" and page.focus == panes and panes.index >= #panes.rows then
           page.focus = new_pane
           return true
@@ -121,7 +122,7 @@ function M.new(ui, fs, icons)
         columns[2].fit, columns[4].fit = math.min(22, math.floor(w / 4)), math.min(30, math.floor(w / 4))
         heading.hidden, page.body[2].hidden = h < 4, h < 6
       end,
-      hints = { { "↵", "Choose", "success", action = "open" }, { "Tab", "Switch", "accent" },
+      hints = { { "↵", "Choose", "success", action = "open" },
         { "Esc", "Back", "muted", action = "quit" } },
     })
   end
@@ -143,7 +144,7 @@ function M.new(ui, fs, icons)
       for i, pane in ipairs({source, destination}) do
         local loc, head, address = pane.loc, lines[2 * i - 1], lines[2 * i]
         local role = i == 1 and "From  " or "To    "
-        local id = ids[pane.id]
+        local id = pane.custom and "" or ids[pane.id]
         local label_width = split and math.max(1, w - 7 - ui.width(id)) or math.min(names, 22, math.floor(w / 5))
         local header = { { role, "muted" }, { id .. " ", "info" },
           { ui.fit_head(ui.text(pane_name(pane)), label_width, not split), "title" } }
@@ -166,17 +167,61 @@ function M.new(ui, fs, icons)
     local themed_icons = spec.icons
     if themed_icons == nil then themed_icons = icons end
     themed_icons = themed_icons ~= false
-    local replace = title == "Replace"
-    local peers, layout_peers = endpoints(spec.source, spec.destination, themed_icons, picked_ids[app])
-    local rows = {}
+    local replace, removing = title == "Replace", title == "Delete"
+    local danger = replace or removing
+    local peers, layout_peers
+    if removing then
+      peers = ui.label{ text = path_text(spec.source.loc), style = "muted", height = 1 }
+    else
+      local destination = spec.destination
+      -- The archive prompt accepts a different host or directory from the picked pane.
+      if (title == "Archive" or spec.members) and jobs[1] then
+        local target = jobs[1].to
+        local parent = target.path:match("^(.*)/[^/]+$")
+        if not parent or parent == "" then parent = "/" end
+        if target.host ~= destination.loc.host or parent ~= destination.loc.path then
+          destination = { id = destination.id, custom = true, label = "Custom path",
+            loc = { host = target.host, path = parent } }
+        end
+      end
+      peers, layout_peers = endpoints(spec.source, destination, themed_icons, picked_ids[app])
+    end
+    local rows, recursive = {}, false
     for i, job in ipairs(jobs) do
-      local source, dest = relative(job.from, spec.source.loc), relative(job.to, spec.destination.loc)
+      if job.directory then recursive = true end
+      local source = relative(job.from, spec.source.loc)
+      local dest = job.to and relative(job.to, spec.destination.loc)
       local suffix = job.directory and "/" or ""
-      rows[i] = { id = i, job = job, name = source .. suffix, renamed = dest ~= source and dest .. suffix or nil,
+      rows[i] = { id = i, job = job, name = source .. suffix, renamed = dest and dest ~= source and dest .. (title == "Archive" and "" or suffix) or nil,
         file_style = ui.file_style{ name = source, file = not job.directory } }
     end
 
+    -- Inspect one folder at a time. Include dotfiles and never follow symlinks.
+    -- These rows are read-only and cannot change the pending set of roots.
+    local function inspect(loc, directory)
+      local view
+      if directory then
+        local entries, err = fs.list(loc)
+        view = ui.list{
+          items = entries or {}, empty = err or "Empty folder",
+          format = function(e) return ui.display(e.name) .. (e.kind == "directory" and "/" or "") end,
+          on_open = function(_, e) inspect({ host = loc.host, path = e.path }, e.kind == "directory") end,
+        }
+      else
+        view = ui.rich_text{ paragraphs = { fs.format(loc) } }
+      end
+      app:push(ui.app{
+        body = ui.column{ ui.section{ title = directory and "Folder contents" or "Delete path" },
+          ui.label{ text = fs.format(loc), style = "muted", hidden = not directory }, view },
+        focus = view, selection_value = function()
+          local entry = directory and view:current()
+          return fs.format(entry and { host = loc.host, path = entry.path } or loc)
+        end,
+        hints = directory and { { "↵", "Inspect", action = "open" }, ui.close_hint } or { ui.close_hint },
+      })
+    end
     local function exact_paths(_, item)
+      if removing then return inspect(item.job.from, item.job.directory) end
       local paragraphs = {
         {{"Source  ", "heading"}, {host_name(item.job.from), host_style(item.job.from)}}, path_text(item.job.from), "",
         {{"Destination  ", "heading"}, {host_name(item.job.to), host_style(item.job.to)}}, path_text(item.job.to),
@@ -185,7 +230,7 @@ function M.new(ui, fs, icons)
       app:push(ui.app{
         body = ui.column{ ui.section{ title = title .. " paths", detail = item.id .. "/" .. #jobs }, reader },
         focus = reader, selection_value = function() return fs.format(item.job.to) end,
-        shortcuts = ui.reader_shortcuts{title = "Transfer paths"}, hints = { ui.select_hint, ui.close_hint },
+        shortcuts = ui.reader_shortcuts{title = "Transfer paths"}, hints = { ui.close_hint },
       })
     end
 
@@ -209,26 +254,53 @@ function M.new(ui, fs, icons)
       end,
     }
 
+    local function show_members()
+      local text, err = spec.members(jobs[1].from)
+      local lines = {}
+      for line in (text or ""):gmatch("[^\r\n]+") do lines[#lines + 1] = ui.display(line) end
+      local reader = ui.rich_text{ paragraphs = #lines > 0 and lines or { err or "Empty archive" } }
+      app:push(ui.app{ body = ui.column{ ui.section{ title = "Archive members" }, reader },
+        focus = reader, hints = { ui.close_hint }, shortcuts = ui.reader_shortcuts{ title = "Archive members" } })
+    end
     local cancel = ui.button{ label = "&Cancel", width = 10, on_press = function() app:pop() end }
     local commit = ui.button{ label = title == "Copy" and "C&opy" or "&" .. title,
-      width = ui.width(title) + 4, style = replace and "danger" or "success", disabled = #jobs == 0,
+      width = ui.width(title) + 4, style = danger and "danger" or "success", disabled = danger or #jobs == 0,
       on_press = function() app:pop() accept() end }
-    local heading = ui.section{ title = title .. " " .. #jobs .. (#jobs == 1 and " item" or " items") }
+    local heading = ui.section{ title = title .. " " .. #jobs .. (#jobs == 1 and " item" or " items")
+      .. (removing and recursive and " including folder contents" or "") }
     local manifest = ui.section{ title = "Items" }
-    local warning = ui.label{ text = "Overwrites existing files or links.", style = "warning", hidden = not replace }
+    local warning = ui.label{ style = "warning", hidden = not danger }
+    local function overwrite_notice(w)
+      local prefix = "Overwrite " .. #jobs .. " · "
+      local room = w - ui.width(prefix) - 3
+      local source, destination = host_name(spec.source.loc), host_name(spec.destination.loc)
+      if room < 4 then return "Overwrite " .. #jobs end
+      local left = math.min(ui.width(source), math.max(math.floor(room / 2), room - ui.width(destination)))
+      return prefix .. ui.fit_head(source, left) .. " → " .. ui.fit_tail(destination, room - left)
+    end
     return app:push(ui.app{
       body = ui.column{ heading, peers, warning, manifest, items, ui.row{height = 1, gap = 1, cancel, commit} },
-      focus = cancel,
+      focus = cancel, keys = spec.members and { F3 = "members" } or nil,
       hints = function(page)
-        if page.height >= 10 then return { { "↑↓", "Review", "accent" }, { "Tab", "Choose", "accent" },
-          { "Esc", "Cancel", "muted", action = "quit" } } end
+        if spec.members then return { { "F3", "Members", action = "members" }, { "Esc", "Cancel", action = "quit" } } end
+        if page.height >= 10 then return { { "Esc", "Cancel", "muted", action = "quit" } } end
       end,
       on_layout = function(page, w, h)
-        warning.hidden = not replace or h < 6
-        layout_peers(w, h - (warning.hidden and 0 or 1))
-        heading.hidden, peers.hidden = h < 5, h < 4
-        manifest.hidden, items.hidden = h < 7, h < 2
-        local hint = page.focus == items and "Enter for paths" or "↑↓ to review"
+        if removing then
+          local prefix = "Permanent · " .. #jobs .. " · "
+          warning.text = prefix .. ui.fit_tail(host_name(spec.source.loc), w - ui.width(prefix))
+        elseif replace then
+          warning.text = h >= 6 and w >= 35 and "Overwrites existing files or links." or overwrite_notice(w)
+        end
+        if danger then
+          -- Never leave an invisible destructive accelerator armed after a resize.
+          commit.disabled = #jobs == 0 or h < 3 or w < cancel.width + commit.width + 1
+          if commit.disabled and page.focus == commit then page.focus = cancel end
+        end
+        if layout_peers then layout_peers(w, h - (warning.hidden and 0 or 1)) end
+        heading.hidden, peers.hidden = h < (danger and 6 or 5), h < (danger and 5 or 4)
+        manifest.hidden, items.hidden = h < 7, h < (danger and 3 or 2)
+        local hint = page.focus == items and (removing and "Enter to inspect" or "Enter for paths") or "↑↓ to review"
         manifest.detail = #jobs > 1 and items:counter() .. " · " .. hint or hint
         local fixed = 1 + (heading.hidden and 0 or 1) + (peers.hidden and 0 or peers.height)
           + (warning.hidden and 0 or 1) + (manifest.hidden and 0 or 1)
@@ -241,6 +313,7 @@ function M.new(ui, fs, icons)
         items.height = math.max(1, math.min(count, available))
       end,
       on_key = function(page, key)
+        if key == "members" and spec.members then show_members() return true end
         if key == "left" or key == "right" then
           page.focus = page.focus == cancel and not commit.disabled and commit or cancel
           return true

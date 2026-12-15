@@ -2,7 +2,7 @@ local bundled = ...
 local launch_bundle = type(bundled) == "table" and rex.args
 local ui = { remote = not not launch_bundle }
 -- The same manifest drives local loading and remote source bundling.
-local modules = { "theme", "motion", "refresh", "controls", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "split", "app", "charts", "host" }
+local modules = { "theme", "motion", "refresh", "controls", "preferences", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "split", "app", "charts", "host" }
 local esc = "\27"
 local module_path = (debug.getinfo(1, "S").source:gsub("^@", ""))
 
@@ -147,43 +147,60 @@ function ui.key_label(key)
   return label
 end
 
--- 1 essential (Help, Close, Refresh, the primary action), 2 normal, 3 optional (reminders,
--- clipboard). The footer drops the highest number first when hints do not fit.
+-- Core commands use priority 0. Other priorities run from 1 (essential)
+-- to 3 (optional reminders), with later hints yielding first.
 function ui.hint_priority(hint)
   if hint.priority then return hint.priority end
   local key = ui.key_label(hint[1])
-  -- Toggles stay visible so their state does too.
-  if key == "F1" or key == "Esc" or key == "F3" or key == "↵" or hint.checked ~= nil then return 1 end
+  if key == "Esc" or key == "⌃R" then return 0 end
+  if key == "F3" or key == "↵" or hint.checked ~= nil then return 1 end
   if hint.reminder then return 3 end
   return 2
 end
 
--- Root screens always say how to close them.
-function ui.with_close_hint(hints)
+-- Add only missing commands. Keep contextual labels such as Esc Clear filter
+-- and never mutate a caller's shared hints when switching views.
+function ui.with_core_hints(hints, close, refresh)
   for _, hint in ipairs(hints) do
-    if ui.key_label(hint[1]):match("^Esc") then return hints end
+    local key = ui.key_label(hint[1])
+    if key:match("^Esc") then close = false end
+    if key == "⌃R" or hint.action == "refresh" then refresh = false end
   end
+  if not close and not refresh then return hints end
   local result = {}
   for i, hint in ipairs(hints) do result[i] = hint end
-  result[#result + 1] = ui.close_hint
+  if close then result[#result + 1] = ui.close_hint end
+  if refresh then result[#result + 1] = ui.refresh_hint end
   return result
 end
 
+function ui.toggle_mark(checked)
+  return checked and "●" or "○"
+end
+
+-- Actions leads, followed by navigation, then core commands (F keys in numerical order).
+local footer_order = { ["⌃P"] = 1, Tab = 2, ["/"] = 3, Type = 3, ["↵"] = 5, Esc = 6 }
+local arrows = { "↑", "↓", "←", "→" }
+local function footer_rank(key, number)
+  if footer_order[key] then return footer_order[key] end
+  for _, arrow in ipairs(arrows) do
+    if key:find(arrow, 1, true) then return 4 end
+  end
+  return number and 7 or 8
+end
+
 -- Measure terminal cells once. Painting and mouse hits use the same column starts.
-local function footer_group(hint, columns, order, options, dense)
+local function footer_group(hint, columns, order, dense)
   local key = ui.key_label(hint[1])
   local number = tonumber(key:match("^F(%d+)$"))
-  local label, at, letter = display((dense and hint.short) or hint[2])
-  if hint.action then label, at, letter = ui.caption(label) end
-  if letter and options.accelerators and not options.accelerators[letter] then
-    options.accelerators[letter] = hint.action
-  end
+  local label = display((dense and hint.short) or hint[2])
+  if hint.action then label = ui.caption(label) end
   local prefix = key
   -- Every key shares one ink. Only destructive keys keep danger.
   local key_style = hint[3] == "danger" and "1;" .. ui.theme.danger or ui.theme.key
   local styled = paint(key_style, key)
   if hint.checked ~= nil then
-    local mark = hint.checked and "[✓]" or "[ ]"
+    local mark = ui.toggle_mark(hint.checked)
     prefix = key .. " " .. mark
     styled = styled .. " " .. paint(ui.style(hint.checked and "success" or "muted"), mark)
   end
@@ -192,15 +209,13 @@ local function footer_group(hint, columns, order, options, dense)
   if room > 0 then
     label = ui.fit_head(label, room)
     cells = cells + 1 + width(label)
-    if at and label:sub(at, at):lower() == letter then
-      label = label:sub(1, at - 1) .. paint(ui.theme.accelerator, label:sub(at, at)) .. label:sub(at + 1)
-    end
     styled = styled .. " " .. label
   elseif cells > columns then
     prefix = ui.fit_head(key, columns)
     styled, cells = paint(key_style, prefix), width(prefix)
   end
-  return { text = styled, width = cells, hint = hint, order = order, number = number, priority = ui.hint_priority(hint) }
+  return { text = styled, width = cells, hint = hint, order = order, number = number,
+    rank = footer_rank(key, number), priority = ui.hint_priority(hint) }
 end
 
 local function footer_columns(groups, across, columns, last_limit, dense)
@@ -227,8 +242,7 @@ end
 local function footer_grid(groups, columns, last_limit, max_rows, dense)
   local n = #groups
   -- Within the fewest readable rows, try the most even split first (e.g. 6 + 6).
-  local first = dense and n > single_row_hints and math.min(2, max_rows) or 1
-  for rows = first, math.min(n, max_rows) do
+  for rows = 1, math.min(n, max_rows) do
     local most = rows == 1 and n or math.floor((n - 1) / (rows - 1))
     for across = math.ceil(n / rows), most do
       local starts, separator = footer_columns(groups, across, columns, last_limit, dense)
@@ -237,67 +251,99 @@ local function footer_grid(groups, columns, last_limit, max_rows, dense)
   end
 end
 
+-- Route clicks through the same binding as the key, including field-specific
+-- overrides. A hint with its own action always takes precedence.
+local footer_keys = { ["↵"] = "\r", Tab = "\t", ["↓"] = "[B", ["↑"] = "[A" }
+local function footer_hit(options, hint, row, first, last)
+  if not options.hits then return end
+  local label = ui.key_label(hint[1])
+  local action = hint.action or (label == "Esc" and "quit" or nil)
+  local key = footer_keys[label] or label:match("^F%d+$")
+  local letter = label:match("^⌃(%u)$")
+  if letter then key = string.char(letter:byte() - 64) end
+  if action or key then
+    options.hits[#options.hits + 1] = { row = row, first = first, last = last,
+      action = action, key = key or hint[1] }
+  end
+end
+
 local function footer_hints(hints, columns, options, count_width, max_rows, spare_rows)
-  local dense = options.help and #hints > single_row_hints
+  local dense = #hints > single_row_hints
   local groups = {}
-  for i, hint in ipairs(hints) do
-    if not (dense and hint.reminder and hint.checked == nil) then
-      groups[#groups + 1] = footer_group(hint, columns, i, options, dense)
+  if options.order then
+    -- A curated bar uses all available rows and full captions before abbreviating.
+    local by_key = {}
+    for _, hint in ipairs(hints) do
+      if not hint.menu_only then by_key[ui.key_label(hint[1])] = hint end
     end
+    for i, key in ipairs(options.order) do
+      local hint = by_key[ui.key_label(key)]
+      if hint then groups[#groups + 1] = footer_group(hint, columns, i, false) end
+    end
+    max_rows = spare_rows or max_rows
+  else
+    for i, hint in ipairs(hints) do
+      if not hint.menu_only then groups[#groups + 1] = footer_group(hint, columns, i, dense) end
+    end
+    table.sort(groups, function(a, b)
+      if a.rank ~= b.rank then return a.rank < b.rank end
+      if a.rank == 7 and a.number ~= b.number then return a.number < b.number end
+      return a.order < b.order
+    end)
   end
-  table.sort(groups, function(a, b)
-    if a.number ~= b.number then return (a.number or math.huge) < (b.number or math.huge) end
-    if dense and (a.hint.checked ~= nil) ~= (b.hint.checked ~= nil) then return a.hint.checked ~= nil end
-    return a.order < b.order
-  end)
   local limit = math.max(0, columns - count_width - (count_width > 0 and 1 or 0))
-  -- With Help present, "F1 More" marks hidden hints in the same cells as "F1 Help".
-  local help_index
-  for i, group in ipairs(groups) do
-    if group.number == 1 and group.hint[2] == "Help" then help_index = i end
-  end
-  local reserve = help_index and 0 or 2
+  local has_actions = groups[1] and groups[1].hint.action == "palette"
+  local reserve = has_actions and 0 or 2
   local across, starts, gap, more
+  local full_labels = options.order
   while #groups > 0 do
     across, starts, gap = footer_grid(groups, columns, limit - (more and reserve or 0), max_rows, dense)
     if across then break end
-    -- Drop the least important hint first, the later one on a tie, keeping Help to the end
+    if full_labels then
+      full_labels = nil
+      for i, group in ipairs(groups) do
+        if group.hint.short then groups[i] = footer_group(group.hint, columns, group.order, true) end
+      end
+      across, starts, gap = footer_grid(groups, columns, limit, max_rows, dense)
+      if across then break end
+    end
+    -- A core command may have a whole row but still collide with the counter.
+    -- Keep its clickable key when its label alone would force it off the bar.
+    local last = groups[#groups]
+    if last.priority == 0 and last.width > limit then
+      local cells = width(ui.key_label(last.hint[1]))
+      if cells <= limit then
+        groups[#groups] = footer_group(last.hint, cells, last.order, dense)
+        across, starts, gap = footer_grid(groups, columns, limit, max_rows, dense)
+        if across then break end
+      end
+    end
+    -- Drop the least important hint first, the later one on a tie, keeping Actions to the end
     -- and stateful controls ahead of plain hints of the same priority.
     local drop
     for i = #groups, 1, -1 do
       local group, best = groups[i], drop and groups[drop]
-      if group.number ~= 1 and (not best or group.priority > best.priority
+      if group.hint.action ~= "palette" and (not best or group.priority > best.priority
         or (group.priority == best.priority and best.hint.checked ~= nil and group.hint.checked == nil)) then
         drop = i
       end
     end
     drop = drop or #groups
-    if groups[drop].priority == 1 and spare_rows and spare_rows > max_rows then
+    if groups[drop].priority <= 1 and spare_rows and spare_rows > max_rows then
       -- Essential hints may take the rows held back for short panes before any is dropped.
       max_rows, spare_rows = spare_rows, nil
-    elseif groups[drop].hint.checked ~= nil then
-      -- Give the last checkbox the space otherwise used for its caption or the overflow mark.
-      local last = groups[#groups]
-      if last.width > limit and limit >= width(display(last.hint[1])) + 4 then
-        groups[#groups] = footer_group(last.hint, limit, last.order, options, dense)
+    elseif groups[drop].hint.checked ~= nil and groups[#groups].hint.checked ~= nil then
+      -- Fit the final toggle next to the counter before dropping it.
+      if last.width > limit and limit >= width(ui.key_label(last.hint[1])) + 2 then
+        groups[#groups] = footer_group(last.hint, limit, last.order, dense)
       end
       across, starts, gap = footer_grid(groups, columns, limit, max_rows, dense)
-      -- Only "F1 More" can still mark hidden hints without taking extra cells.
-      if across then more = more and help_index ~= nil break end
+      if across then more = false break end
       table.remove(groups, drop)
       more = true
     else
       table.remove(groups, drop)
       more = true
-    end
-  end
-  if more and help_index then
-    for i, group in ipairs(groups) do
-      if group.number == 1 and group.hint[2] == "Help" then
-        local hint = { group.hint[1], "More", group.hint[3], priority = 1 }
-        groups[i] = footer_group(hint, columns, group.order, options, dense)
-        more = false
-      end
     end
   end
   local lines, used = {}, 0
@@ -312,16 +358,16 @@ local function footer_hints(hints, columns, options, count_width, max_rows, spar
     end
     lines[row] = lines[row] .. group.text
     used = x + group.width - 1
-    if options.hits and (group.hint.action or group.number) then
-      options.hits[#options.hits + 1] = { row = row, first = x, last = used,
-        action = group.hint.action, key = group.hint[1] }
-    end
+    footer_hit(options, group.hint, row, x, used)
   end
   if #lines == 0 then
-    if hints[1] and hints[1][1] == "F1" and columns >= 2 then return { paint(ui.theme.key, "F1") } end
+    if has_actions and columns >= 2 then
+      footer_hit(options, ui.actions_hint, 1, 1, 2)
+      return { paint(ui.theme.key, "⌃P") }
+    end
     return { more and limit > 0 and paint(ui.theme.muted, "…") or "" }
   end
-  if more then lines[#lines] = lines[#lines] .. paint(ui.theme.muted, " …") end
+  if more and not has_actions then lines[#lines] = lines[#lines] .. paint(ui.theme.muted, " …") end
   return lines
 end
 
@@ -406,43 +452,45 @@ for _, name in ipairs(modules) do
   local load_module = type(bundled) == "table" and bundled[name] or assert(loadfile(module_dir .. name .. ".lua"))
   load_module(ui)
 end
--- Phone-size panes (breakpoint xs, under 60 columns). Viewers keep one line
+-- Phone-size panes (breakpoint xs, under 60 columns by default). Viewers keep one line
 -- per row there and move secondary details behind Enter; see "Compact panes"
 -- in lib/ui/README.md.
 -- Without an argument it asks about the pane the app last drew, so widgets in
 -- a narrow column of a wide pane keep their desktop layout.
-function ui.compact(w) return (ui.breakpoint(w or ui.pane_width or 80, 24)) == "xs" end
+function ui.compact(w)
+  return (ui.breakpoint(w or ui.pane_width or 80, 24, ui.pane_compact_max)) == "xs"
+end
 
-ui.views_hint = { "Tab", "Views", "key" }
+ui.actions_hint = { "Ctrl+P", "Actions", "key", action = "palette", priority = 0 }
+ui.views_hint = { "Tab", "Views", "key", priority = 1, action = "tab", navigation = true }
 ui.details_hint = { "↵", "Details ↓", "key" }
-ui.refresh_hint = { "F3", "Refresh", "key" }
-ui.move_hint = { "↑↓", "Move", "key", reminder = true }
-ui.tree_hint = { "←→", "Tree", "key", reminder = true }
-ui.keys_hint = { "F1", "Help", "key" }
-ui.close_hint = { "Esc", "Close", "key" }
-ui.guide_hints = { { "F1 / Esc", "Back", "key" }, { "↑↓", "Scroll", "key" } }
+ui.refresh_hint = { "Ctrl+R", "Refresh", "key", action = "refresh" }
+ui.move_hint = { "↑↓", "Move", "key", priority = 1, navigation = true }
+ui.tree_hint = { "←→", "Tree", "key", reminder = true, navigation = true }
+ui.close_hint = { "Esc", "Close", "key", action = "quit" }
 
 -- Plan the footer first so the caller can size its scrollable viewport.
 function ui.footer(columns, options)
   local count_width = options.count_width or 0
   local hints = options.hints or {}
   local toggles = options.toggles or {}
-  if (options.help and hints[1] ~= ui.keys_hint) or #toggles > 0 then
-    local ordered = options.help and { ui.keys_hint } or {}
+  if #toggles > 0 or options.palette then
+    local ordered = options.palette and { ui.actions_hint } or {}
     for _, hint in ipairs(toggles) do ordered[#ordered + 1] = hint end
     for _, hint in ipairs(hints) do
-      if not options.help or hint[1] ~= "F1" then ordered[#ordered + 1] = hint end
+      if not options.palette or hint.action ~= "palette" then ordered[#ordered + 1] = hint end
     end
     hints = ordered
   end
   local available = columns - count_width - (count_width > 0 and 1 or 0)
-  local help = hints[1] and hints[1][1]:match("^F1%f[%W]")
+  local actions_first = hints[1] and hints[1].action == "palette"
   -- Two footer rows at most; only essential hints may take a third.
   local max_rows = options.wrap and math.min(2, options.max_lines or 3) or 1
   local spare_rows = options.wrap and math.min(3, options.max_lines or 3) or 1
-  if help and columns < 2 then return { "" } end
-  if help and available < 2 and not (options.wrap and #hints > 1) then
-    return { paint(ui.theme.key, "F1") }
+  if actions_first and columns < 2 then return { "" } end
+  if actions_first and available < 2 and not (options.wrap and #hints > 1) then
+    footer_hit(options, ui.actions_hint, 1, 1, 2)
+    return { paint(ui.theme.key, "⌃P") }
   end
   if options.message then
     local fit_message = options.fit_message or fit_tail
@@ -451,27 +499,29 @@ function ui.footer(columns, options)
     local text = display(styled and options.message.text or options.message)
     local tone = ui.theme[styled and options.message.style or "warning"] or ui.theme.warning
     if options.wrap then
-      local actions = options.help and { ui.keys_hint } or {}
+      local actions = actions_first and { ui.actions_hint } or {}
       for _, hint in ipairs(hints) do
         if hint.checked ~= nil then actions[#actions + 1] = hint end
       end
-      if #actions > (options.help and 1 or 0) then
+      if #actions > (actions_first and 1 or 0) then
         local lines = footer_hints(actions, columns, options, 0, math.max(1, max_rows - 1))
         lines[#lines + 1] = paint(tone, fit_message(text, available))
         return lines
       end
     end
     local prefix = ""
-    if help then
-      prefix = paint(ui.theme.key, "F1")
-      if width(text) + 9 <= available then
-        prefix, available = prefix .. " Help  ", available - 9
+    if actions_first then
+      prefix = paint(ui.theme.key, "⌃P")
+      local labelled = width(text) + 12 <= available or (options.wrap and width(text) + 4 > available and columns >= 10)
+      footer_hit(options, ui.actions_hint, 1, 1, labelled and 10 or 2)
+      if width(text) + 12 <= available then
+        prefix, available = prefix .. " Actions  ", available - 12
       elseif options.wrap and width(text) + 4 > available then
-        return { prefix .. (columns >= 7 and " Help" or ""), paint(tone, fit_message(text, available)) }
+        return { prefix .. (columns >= 10 and " Actions" or ""), paint(tone, fit_message(text, available)) }
       elseif available >= 5 then
         prefix, available = prefix .. "  ", available - 4
       else
-        return { ui.line(columns, { { "F1", "key" } }) }
+        return { ui.line(columns, { { "⌃P", "key" } }) }
       end
     end
     return { prefix .. paint(tone, fit_message(text, available)) }

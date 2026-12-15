@@ -92,7 +92,7 @@ def inbox(t, args, with_context=False):
     watched, delivered = watches(t), deliveries(t)
     found = []
     for e in events(t.db):
-        if (e["id"] > max(acknowledged, first(positions.get(e.get("project")), 0))
+        if (t.live_project(e) and e["id"] > max(acknowledged, first(positions.get(e.get("project")), 0))
                 and (args.get("project") is None or e.get("project") == args["project"])
                 and (e["id"] in delivered or matching_watch(e, watched))):
             found.append(e)
@@ -137,7 +137,7 @@ def acknowledge(t, args):
     if cursor <= current:
         return {"acknowledged": current}
     event = t.db.events.get(cursor)
-    if (not event or (project is not None and event.get("project") != project)
+    if (not event or not t.live_project(event) or (project is not None and event.get("project") != project)
             or not (cursor in deliveries(t) or matching_watch(event, watches(t)))):
         fail("Acknowledge a matching inbox event ID")
     w = ensure_watcher(t.db, t.block)
@@ -284,7 +284,7 @@ def run(t, op, args):
         found = []
         for item_id, w in watches(t).items():
             row = t.db.items.get(item_id)
-            if row:
+            if row and t.live_project(row):
                 found.append({"id": item_id, "item": item_id, "starts_after": first(w.get("starts_after"), 0),
                               "kind": row.get("kind"), "title": row.get("title"), "deleted": first(row.get("deleted"), 0)})
         return t.page(found, args)
