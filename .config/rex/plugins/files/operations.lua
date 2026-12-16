@@ -106,7 +106,7 @@ local function new(fs, work)
     local moved
     moved, err = op(src, "detach", src.path, held, expected, src.parent)
     if not moved then
-      local empty = run(src, { "rmdir", hold })
+      local empty = fs.run(src, { "rmdir", hold }, timeout, exec)
       return nil, err .. (empty and "" or (". Check source at " .. display(src, held)))
     end
     local held_id, failure = op(src, "identity", held)
@@ -123,10 +123,12 @@ local function new(fs, work)
         end
       end
     end
-    local restored = op(src, "publish", held, src.parent)
+    -- Cancellation may stop verification after detach. Recovery must always
+    -- be allowed to publish the original back to its vacant name.
+    local restored = fs.backend_run(src, { "op", "publish", held, src.parent }, timeout, exec)
     local why = failure or "Source changed during copy"
     if not restored then return nil, why .. ". Check for the original at " .. display(src, held) end
-    return clean_result(src, hold, nil, why .. ". Original restored")
+    return clean_result(src, hold, nil, why == "Cancelled" and why or why .. ". Original restored")
   end
 
   local function transfer(from, to, move)
@@ -148,12 +150,13 @@ local function new(fs, work)
       local same
       same, err = op(src, "same-device", src.path, stage)
       if not same then return clean_result(dst, stage, nil, err) end
+      if work and work.cancelled then return clean_result(dst, stage, nil, "Cancelled") end
       if same == "yes\n" then
         -- Keep same-volume renames on the original inode. If rollback cannot
         -- reclaim its old name, preserve the original in the private stage.
         local moved, fail = op(dst, "rename-publish", src.path, dst.parent, stage, src.name, dst.name, src.parent)
         if not moved then
-          local empty = run(dst, { "rmdir", child(stage, "out"), child(stage, "back"), stage })
+          local empty = fs.run(dst, { "rmdir", child(stage, "out"), child(stage, "back"), stage }, timeout, exec)
           return nil, empty and fail or (fail .. ". Check the original and " .. display(dst, stage))
         end
         if moved == "restored\n" then return clean_result(dst, stage, nil, "Destination unavailable. Original restored") end
@@ -177,7 +180,10 @@ local function new(fs, work)
     if progress then return new(fs, progress).copy(src, dst) end
     return transfer(src, dst, false)
   end
-  function ops.move(src, dst) return transfer(src, dst, true) end
+  function ops.move(src, dst, progress)
+    if progress then return new(fs, progress).move(src, dst) end
+    return transfer(src, dst, true)
+  end
 
   -- Replacing is a separate command. Keep the old entry in place throughout
   -- the transfer, and compare its identity again before the final rename.

@@ -255,9 +255,9 @@ names to keep the file size or item type visible. Copy the original path.
 Use `app:prompt` for one editable value and `app:confirm` for a decision. Use
 `ui.form_field` in a larger form. Keep the same hierarchy in each plugin.
 
-- **Title** names the action in bold. The title and count share the border
-  background. A horizontal rule joins the edges above the body. Short
-  dialogs reclaim the rule row for controls.
+- **Title** names the action in bold in the top border. Set `card_title` and
+  optionally `card_detail` on a card. The right-aligned count gets room before
+  the title is clipped. Borderless forms keep a compact heading when it fits.
 - **Label** names the value in a few words, such as “Destination directory”.
   Keep it above the input in the accent color, even after the user starts typing.
   Reserve the right edge for a short hint or lookup status.
@@ -283,6 +283,23 @@ app:prompt{
   validate = resolve_directory, accepted = open_pane,
 }
 ```
+
+#### Transfers
+
+Use `ui.transfer_dialog(owner, opts)` for a source list and destination field.
+Pass `title`, `verb`, `source`, `items` and `run(work, value)`. Each item has a
+`name` relative to the shared source path and an optional `directory` flag.
+The dialog shows the item count in the border, folds the list above the field
+at 50 columns, and tracks completion on each row. `inspect(list, item, index)`
+can show the exact paths. Use `source_detail` and `detail` for pane identifiers.
+
+Set `value` and `read_only = true` to lock a chosen destination and start on
+Cancel. For typed paths, supply `complete` from `ui.path_completion`. The same
+dialog replaces completion with progress, locks the field and primary button
+and keeps Cancel active. Use `work.exec` for yielding subprocesses, `work:step`
+for counts, `work:log` for each outcome and `work.cancelled` at safe boundaries.
+The plugin owns validation, transfer, cleanup and recovery. Return a summary
+and optional list of errors, or `nil, message` to correct an invalid path.
 
 #### Dialog sizes
 

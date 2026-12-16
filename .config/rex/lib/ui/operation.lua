@@ -209,8 +209,8 @@ function ui.item_prompt(owner, opts)
   form.input.disabled = opts.read_only
   if opts.value and not opts.read_only then form.input:handle("select_all") end
 
-  local heading = ui.status{ left = { { opts.title, "title" } },
-    right = { { count .. (count == 1 and " item" or " items"), "muted" } } }
+  local detail = count .. (count == 1 and " item" or " items")
+  local heading = ui.status{ left = { { opts.title, "title" } }, right = { { detail, "muted" } } }
   local from = ui.status{ left = { { opts.source_label, "muted" } }, right = opts.source_detail }
   local source = ui.widget({ height = 1 }, {
     draw = function(_, w) return { ui.line(w, { { ui.fit_tail(opts.source, w), "title" } }) } end,
@@ -261,26 +261,25 @@ function ui.item_prompt(owner, opts)
       -- Extra height belongs below the field, not between it and the list.
       return math.max(form:height_for(page) + work:rows(), h - 1 - (3 + count))
     end }
-  local blank, below, rule = ui.label{ text = "" }, ui.label{ text = "" }, ui.rule()
+  local below = ui.label{ text = "" }
   local buttons = ui.dialog_buttons(cancel, primary)
-  local body = ui.column{ heading, blank, split, below, rule, buttons }
+  local body = ui.column{ heading, split, below, buttons }
   page = ui.app{
-    host = owner.host, body = body, focus = opts.read_only and cancel or form.input,
+    host = owner.host, body = body, card_title = opts.title, card_detail = detail,
+    focus = opts.read_only and cancel or form.input,
     close_hint = false, bracketed_paste = true,
     on_layout = function(_, w, h)
-      heading.hidden, buttons.hidden = h < 4, h < 2
+      heading.hidden, buttons.hidden = page.bordered or h < 4, h < 2
       -- A stacked split needs three source rows, a divider, then the field
       -- or progress. Leave space for the failure reason before adding gaps.
       split.min_height = work.errors and 7 or 6
       local side = ui.split_mode(split, w, h) == "side"
       local needed = form:height_for(page) + work:rows() + (side and 0 or 4)
-      blank.hidden, below.hidden = h < math.max(10, needed + 4), h < math.max(10, needed + 4)
-      page.heading_rows, page.heading_rule = heading.hidden and 0 or 1, not blank.hidden
-      rule.hidden = work.hidden or h < math.max(11, needed + 5)
-      local room = h - (heading.hidden and 1 or 2) - (blank.hidden and 0 or 2) - (rule.hidden and 0 or 1)
+      below.hidden = h < math.max(8, needed + 2)
+      local room = h - (heading.hidden and 1 or 2) - (below.hidden and 0 or 1)
       -- An exceptionally short pane must still expose the input and controls.
-      body[3] = ui.split_mode(split, w, room) == "hidden" and right or split
-      if body[3] == right then right.hidden, right.width, right.height = false, nil, nil end
+      body[2] = ui.split_mode(split, w, room) == "hidden" and right or split
+      if body[2] == right then right.hidden, right.width, right.height = false, nil, nil end
     end,
     on_key = function(self, key, y, x)
       if not work.hidden then return work:handle(key) end
@@ -309,7 +308,8 @@ function ui.item_prompt(owner, opts)
   }
   return owner:card(page, function(_, w, h)
     local width = opts.max_width and w or math.min(w, math.max(64, opts.min_width or 0))
-    local border = h >= 12 and width >= 30
+    local border = h >= 10 and width >= math.max(24, cancel.width + primary.width + 5)
+    page.bordered = border
     local inner = width - (border and 4 or 0)
     -- Give long source paths up to half the available space on wide panes.
     local available = inner - split.gutter - 1
@@ -320,7 +320,28 @@ function ui.item_prompt(owner, opts)
     local fields, matches = form:height_for(page)
     local base = wide and math.max(6, source_rows) or source_rows + 1 + fields - matches
     local rows = wide and math.max(base, fields + work:rows()) or base + matches + work:rows()
-    if not work.hidden then rows = rows + 1 end
-    return width, math.min(h - (border and 2 or 0), rows + 4), border, rows - base
+    return width, math.min(h - (border and 2 or 0), rows + (border and 2 or 3)), border, rows - base
   end, opts)
+end
+
+-- File transfers have one layout for editable paths, locked pane targets and
+-- inline progress. Callers own path resolution, validation and the operation.
+function ui.transfer_dialog(owner, opts)
+  local items = {}
+  for i, entry in ipairs(opts.items) do
+    local style = ui.file_style{ name = entry.name, file = not entry.directory }
+    items[i] = { id = i, label = entry.name .. (entry.directory and "/" or ""), data = entry,
+      icon = opts.icons ~= false and style.icon or nil, icon_style = style.color,
+      style = #opts.items > 1 and "warning" or entry.directory and "accent" or "text" }
+  end
+  return ui.item_prompt(owner, {
+    title = opts.title, verb = opts.verb, items = items, source = opts.source,
+    source_label = (opts.icons ~= false and ui.icon("folder_open") or "") .. "From",
+    source_detail = opts.source_detail, label = "Destination", detail = opts.detail,
+    value = opts.value, read_only = opts.read_only, placeholder = "Path or ssh://host/path",
+    inspect = opts.inspect and function(list, item) opts.inspect(list, item.data, item.id) end,
+    complete = opts.complete, run = opts.run,
+    min_width = opts.min_width or 50, min_height = opts.min_height or 30,
+    max_width = opts.max_width or 100, max_height = opts.max_height or 70,
+  })
 end

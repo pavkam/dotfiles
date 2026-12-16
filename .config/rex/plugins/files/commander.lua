@@ -80,8 +80,8 @@ local commands = {
   { "F2", "Path", "path", "Open a local or SSH path", "" },
   { "F3", "View", "preview", "Preview a file or folder", "" },
   { "F4", "Edit", "edit", "Open in editor", "" },
-  { "F5", "Copy", "transfer_copy", "Copy to another Files pane", "" },
-  { "F6", "Move", "move", "Move to another Files pane", "" },
+  { "F5", "Copy", "transfer_copy", "Copy to a path or Files pane", "" },
+  { "F6", "Move", "move", "Move to a path or Files pane", "" },
   { "F7", "New folder", "mkdir", "Create a directory", "󰉗" },
   { "F8", "Delete", "remove", "Delete marked or selected items", "" },
   { "F9", "Open as root", "root", "Use this folder as root", "" },
@@ -674,16 +674,17 @@ function M.new(ui, fs, ops, opts)
         return "Destination unavailable or changed. Choose again.", { "Select the destination again." }
       end
       local errors, completed, first_failed = {}, 0, nil
+      local step = method == "move" and "Moving  " or "Copying  "
       for i, job in ipairs(jobs) do
         local name = ui.display(job.from.path:match("[^/]+$"))
         if work then
           if work.cancelled then break end
-          work:step("Copying  " .. name, i - 1, #jobs)
+          work:step(step .. name, i - 1, #jobs)
         end
         local ok, err = ops[method](job.from, job.mode or job.to, work)
         if work then
           if not ok and err == "Cancelled" and work.cancelled then break end
-          work:step("Copying  " .. name, i, #jobs)
+          work:step(step .. name, i, #jobs)
           work:log(name, not ok)
         end
         if ok then
@@ -700,7 +701,9 @@ function M.new(ui, fs, ops, opts)
         end
       end
       local summary = ("%s · %d of %d completed"):format(title, completed, #jobs)
-      if work and work.cancelled then summary = "Cancelled · " .. completed .. " of " .. #jobs .. " copied" end
+      if work and work.cancelled then
+        summary = "Cancelled · " .. completed .. " of " .. #jobs .. (method == "move" and " moved" or " copied")
+      end
       local refresh_errors = refresh_after_write(jobs, method, work and work.exec)
       if first_failed or select_after then panel.list:select_id(first_failed or select_after) end
       for _, err in ipairs(refresh_errors) do errors[#errors + 1] = "Refresh · " .. ui.display(err) end
@@ -795,22 +798,23 @@ function M.new(ui, fs, ops, opts)
     return confirm_jobs(title, method, jobs, nil, transfer, work)
   end
 
-  local function copy_to_directory(transfer, choices)
+  local function transfer_to_directory(method, title, transfer, choices)
     local entries = recursive_selection()
     if not entries then return end
     local source, jobs = transfer.source, {}
     for i, e in ipairs(entries) do
       jobs[i] = { from = at(source.loc, e.path), directory = e.kind == "directory" }
     end
-    transfer_ui.copy(app, { source = source, jobs = jobs, complete = completion(source.loc, choices, true) },
+    transfer_ui.prompt(app, { move = method == "move", source = source, jobs = jobs,
+      complete = completion(source.loc, choices, true) },
       function(work, text)
         local loc, err = fs.parse(text, source.loc, work.exec)
         if not loc then return nil, err end
         local listing, failure, resolved = fs.list(loc, work.exec)
-        if work.cancelled then return "Copy cancelled" end
+        if work.cancelled then return title .. " cancelled" end
         if not listing then return nil, failure or "Cannot read directory" end
         transfer.destination.loc = resolved or loc
-        return batch("copy", "Copy", transfer, work, entries)
+        return batch(method, title, transfer, work, entries)
       end)
   end
 
@@ -858,7 +862,7 @@ function M.new(ui, fs, ops, opts)
     if not e then app:notify("Select the item to copy under a new name", "warning") return end
     local src, base = at(panel.loc, e.path), transfer.destination.loc
     local job = { from = src, directory = e.kind == "directory" }
-    transfer_ui.copy(app, { title = "Copy As", source = transfer.source, jobs = { job },
+    transfer_ui.prompt(app, { title = "Copy As", source = transfer.source, jobs = { job },
       value = fs.format(child(base, e.name)), complete = completion(base, choices) }, function(work, text)
       local dest, err = fs.parse(text, base, work.exec)
       if not dest then return nil, err end
@@ -1014,8 +1018,9 @@ function M.new(ui, fs, ops, opts)
     elseif key == "transfer_copy" or key == "replace" or key == "move" then
       local method = key == "transfer_copy" and "copy" or key
       local title = method:gsub("^%l", string.upper)
+      local function enter_path(transfer, choices) transfer_to_directory(method, title, transfer, choices) end
       choose_pane(title .. " to Files pane", function(transfer) batch(method, title, transfer) end, nil,
-        method == "copy" and copy_to_directory)
+        method ~= "replace" and enter_path or nil)
     elseif key == "copy_as" then choose_pane("Copy As to Files pane", copy_as, nil, copy_as)
     elseif key == "remove" then batch("remove", "Delete")
     elseif key == "chmod" then permissions()

@@ -760,7 +760,7 @@ do
   eq(#app.focus:selected_items(), 0)
   press(app, "F6")
   choose(app, server_id)
-  assert(frame(app):find("Move 1 item"))
+  assert(frame(app):match("╭─ Move files[^\n]*1 item"))
   accept(app)
   eq(t.writes[4].action, "move")
   eq(t.writes[4].to, "ssh://user@box/src/a")
@@ -780,6 +780,10 @@ for _, change in ipairs({ "navigate", "close" }) do
     if change == "close" then t.close(mirror_id) else path(t.apps[mirror_id], "file:///out") end
     if stage == "picker" then choose(app, mirror_id) else accept(app) end
     eq(#t.writes, 0, "Do not write after destination " .. change .. " during " .. stage)
+    if stage == "confirmation" then
+      assert(frame(app):find("Destination unavailable", 1, true))
+      app:handle("quit")
+    end
     eq(page(app), app)
     assert(notice_text(app) and notice_text(app):lower():find("pane"), "Explain the stale destination")
     eq(app.focus:selected_items()[1].name, "a")
@@ -1451,7 +1455,7 @@ for _, key in ipairs({ "F5", "F6" }) do
   press(app, "[2~")
   press(app, key)
   local picker = frame(app)
-  assert(picker:find("Exports", 1, true) and picker:find(key == "F5" and "Enter path" or "Open new", 1, true), picker)
+  assert(picker:find("Exports", 1, true) and picker:find("Enter path", 1, true), picker)
   enter(app) -- choose the only existing pane
   enter(app) -- default Cancel
   eq(page(app), app, "Cancel returns directly to the directory")
@@ -1471,7 +1475,7 @@ do
   local app = ui.app{ body = ui.label{ text = "" } }
   local jobs = {}
   local function review()
-    transfer.copy(app, { source = { loc = { path = "/src" } }, jobs = jobs }, function() error("unexpected copy") end)
+    transfer.prompt(app, { source = { loc = { path = "/src" } }, jobs = jobs }, function() error("unexpected copy") end)
   end
   for i = 1, 26 do
     jobs[i] = { from = { path = "/src/app/node_modules/@pkg-" .. i }, directory = true }
@@ -1479,26 +1483,26 @@ do
   review()
   assert(frame(app, 51, 17):match("From[^\n]*│[^\n]*Destination"), "Long paths still split at 51 columns")
   local small = frame(app, 90, 17)
-  assert(small:find("/src/app/node_modules", 1, true) and small:find("@pkg-7/", 1, true), small)
-  assert(small:find("… 19 more", 1, true) and not small:find("node_modules/", 1, true), small)
+  assert(small:find("/src/app/node_modules", 1, true) and small:find("@pkg-9/", 1, true), small)
+  assert(small:find("… 17 more", 1, true) and not small:find("node_modules/", 1, true), small)
   local input = page(app).focus
   app:handle("page_down")
   local next_page = frame(app, 90, 17)
-  assert(next_page:find("@pkg-8/", 1, true) and next_page:find("… 12 more", 1, true), next_page)
+  assert(next_page:find("@pkg-10/", 1, true) and next_page:find("… 8 more", 1, true), next_page)
   eq(page(app).focus, input, "Paging keeps focus in the destination")
   app:handle("page_down")
   frame(app, 90, 17)
   app:handle("page_down")
   local last = frame(app, 90, 17)
-  assert(last:find("@pkg-26/", 1, true) and last:find("19 above", 1, true), last)
+  assert(last:find("@pkg-26/", 1, true) and last:find("17 above", 1, true), last)
   local tall = frame(app, 140, 50)
   assert(tall:find("@pkg-1/", 1, true) and tall:find("@pkg-26/", 1, true) and not tall:find(" more"), tall)
   eq(ui.width(tall:match("╭[^\n]*╮")), 100, "Copy width is capped")
   local narrow = frame(app, 50, 20)
-  assert(narrow:match("@pkg%-22/.-↑ 15   … 4 more.-Destination"), narrow)
+  assert(narrow:match("@pkg%-26/.-↑ 17 above.-Destination"), narrow)
   app:handle("wheel_up", 8, 5)
   local scrolled = frame(app, 50, 20)
-  assert(scrolled:match("@pkg%-13/.-↑ 12   … 7 more"), scrolled)
+  assert(scrolled:match("@pkg%-15/.-↑ 14   … 3 more"), scrolled)
   eq(page(app).focus, input, "Wheel keeps focus in the destination")
   app:pop()
   for i = 27, 150 do jobs[i] = { from = { path = "/src/app/node_modules/file" .. i } } end
@@ -1506,13 +1510,43 @@ do
   local large = frame(app, 150, 110)
   local _, height = large:match("(╭.-╯)"):gsub("\n", "")
   eq(height + 1, 70, "Copy height is capped")
-  assert(large:find("… 90 more", 1, true), large)
+  assert(large:find("… 88 more", 1, true), large)
   app:pop()
   jobs = { { from = { path = "/src/app/lib/README" } }, { from = { path = "/src/app/library/README" } } }
   review()
   local mixed = frame(app, 110, 50)
   assert(mixed:find("lib/README", 1, true) and mixed:find("library/README", 1, true), mixed)
   eq(jobs[1].from.path, "/src/app/lib/README", "Display paths leave transfer sources intact")
+end
+
+-- F5/F6 and Actions share the same dialog. A custom destination is
+-- independent of any Files peer. Both input widths keep the item count.
+for _, test in ipairs({ { "F5", "Copy", "copy" }, { "F6", "Move", "move" } }) do
+  for _, path in ipairs({ "/out", "ssh://user@box/src" }) do
+    local t = fixture{ count = 1 }
+    local app = t.apps[work_id]
+    select_item(app, "a")
+    press(app, test[1])
+    local direct = frame(app, 100, 36)
+    app:handle("quit")
+    eq(#t.writes, 0)
+    app:handle("palette")
+    app:handle("insert", test[1])
+    enter(app)
+    eq(frame(app, 100, 36), direct, "Actions and shortcut open identical forms")
+    for _, width in ipairs{ 25, 36, 49, 51, 80, 140 } do
+      local card = frame(app, width, 22)
+      assert(card:match("╭─ " .. test[2] .. " files[^\n]*1 item ╮") and not card:find("├─", 1, true), card)
+      assert(card:find("Destination", 1, true) and card:find("Cancel", 1, true), card)
+    end
+    eq(page(app).focus.value, "")
+    app:handle("insert", path)
+    enter(app)
+    eq(#t.new_panes, 0)
+    eq(t.writes[1].action, test[3])
+    eq(t.writes[1].to, path .. "/a")
+    eq(#t.dirs["/src"], test[3] == "move" and 3 or 4)
+  end
 end
 
 -- A typed copy destination never needs a Files pane. Alt+N in the

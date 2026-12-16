@@ -179,15 +179,11 @@ function M.new(ui, fs, icons)
     return { host = base.host, path = common:sub(1, -2) }
   end
 
-  function transfer.copy(app, spec, run)
+  function transfer.prompt(app, spec, run)
     local root = copy_root(spec.source.loc, spec.jobs)
     local items = {}
     for i, job in ipairs(spec.jobs) do
-      local name = relative(job.from, root)
-      local style = ui.file_style{ name = job.from.path:match("[^/]+$") or name, file = not job.directory }
-      items[i] = { id = i, job = job, label = name .. (job.directory and "/" or ""),
-        icon = icons ~= false and style.icon or nil, icon_style = style.color,
-        style = #spec.jobs > 1 and "warning" or job.directory and "accent" or "text" }
+      items[i] = { id = i, job = job, name = relative(job.from, root), directory = job.directory }
     end
     local src = fs.format(root)
     local home = not root.host and os.getenv("HOME")
@@ -201,13 +197,12 @@ function M.new(ui, fs, icons)
       to = { { icons ~= false and host_icon(dest.loc) .. " " or "", host_style(dest.loc) },
         { caption and #caption > #ids[dest.id] and caption or ids[dest.id], "info" } }
     end
-    return ui.item_prompt(app, {
-      title = spec.title or "Copy files", items = items, inspect = spec.inspect,
-      min_width = 50, min_height = 30, max_width = 100, max_height = 70,
-      source = src, source_label = (icons ~= false and ui.icon("folder_open") or "") .. "From",
-      source_detail = from, label = "Destination", detail = to, read_only = spec.destination ~= nil,
+    return ui.transfer_dialog(app, {
+      title = spec.title or (spec.move and "Move files" or "Copy files"), verb = spec.move and "&Move" or "C&opy",
+      source = src, source_detail = from, items = items, inspect = spec.inspect, icons = icons,
+      detail = to, read_only = spec.destination ~= nil,
       value = spec.destination and fs.format(spec.destination.loc) or spec.value,
-      placeholder = "Path or ssh://host/path", complete = spec.complete, verb = "C&opy", run = run,
+      complete = spec.complete, run = run,
     })
   end
 
@@ -221,7 +216,7 @@ function M.new(ui, fs, icons)
     local peers, layout_peers
     if removing then
       peers = ui.label{ text = path_text(spec.source.loc), style = "muted", height = 1 }
-    elseif title ~= "Copy" then
+    elseif title ~= "Copy" and title ~= "Move" then
       local destination = spec.destination
       -- The archive prompt accepts a different host or directory from the picked pane.
       if (title == "Archive" or spec.members) and jobs[1] then
@@ -273,8 +268,8 @@ function M.new(ui, fs, icons)
       })
     end
 
-    if title == "Copy" then
-      return transfer.copy(app, { source = spec.source, destination = spec.destination,
+    if title == "Copy" or title == "Move" then
+      return transfer.prompt(app, { move = title == "Move", source = spec.source, destination = spec.destination,
         jobs = jobs, inspect = exact_paths }, accept)
     end
 

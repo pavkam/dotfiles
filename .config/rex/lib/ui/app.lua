@@ -1128,7 +1128,7 @@ local function card_frame(under, w, h, content, rows, cw, border, dialog, extra_
     return "\27[" .. raised .. "m" .. body .. "\27[0m"
   end
   local edge = ui.theme.border_focus
-  local title, heading = dialog.card_title, dialog.heading_rows or 0
+  local title = dialog.card_title
   local frame = {}
   for r = 1, h do
     local plain = ((under[r] or ""):gsub("\27%[[%d;]*m", ""))
@@ -1139,23 +1139,27 @@ local function card_frame(under, w, h, content, rows, cw, border, dialog, extra_
       local middle
       local index = row - (border and 1 or 0)
       if border and row == 1 and title and cw >= 12 then
-        -- The card's title sits in its top border, so it costs no row.
-        local label = ui.fit_head(ui.text(title), cw - 7)
-        middle = ui.paint(edge, "╭─ ") .. ui.paint(ui.theme.help_section, label)
-          .. ui.paint(edge, " " .. string.rep("─", cw - 5 - ui.width(label)) .. "╮")
+        -- Measure the count first. Keep both corners and a visible rule
+        -- between it and the title, including for wide Unicode characters.
+        local detail = ui.text(dialog.card_detail)
+        local icon = dialog.card_icon
+        local room = cw - 6 - (icon and ui.width(icon[1]) or 0)
+        if ui.width(detail) + 3 > room then detail = "" end
+        local tail = detail ~= "" and ui.width(detail) + 2 or 0
+        local label = ui.fit_head(ui.text(title), room - tail)
+        middle = ui.paint(edge, "╭─ ") .. (icon and ui.paint(ui.style(icon[2]), icon[1]) or "")
+          .. ui.paint(ui.theme.help_section, label)
+          .. ui.paint(edge, " " .. string.rep("─", room + 1 - tail - ui.width(label)))
+          .. (tail > 0 and ui.paint(ui.theme.muted, " " .. detail .. " ") or "") .. ui.paint(edge, "╮")
       elseif border and (row == 1 or row == ch) then
         middle = ui.paint(edge, (row == 1 and "╭" or "╰") .. string.rep("─", cw - 2) .. (row == 1 and "╮" or "╯"))
-      elseif heading > 0 and dialog.heading_rule and index == heading + 1 then
-        local rule = border and "├" .. string.rep("─", cw - 2) .. "┤" or string.rep("─", cw)
-        middle = ui.paint(edge, rule)
       else
         local line = content[index] or ""
         -- Footer rows stop at their last hint; pad every row to the card's inner width.
         local used = ui.width((line:gsub("\27%[[%d;]*m", "")))
         if used < iw then line = line .. string.rep(" ", iw - used) end
-        -- The heading shares the frame's background, including both insets.
         if border then line = " " .. line .. " " end
-        if index > heading then line = surface(line) end
+        line = surface(line)
         middle = border and ui.paint(edge, "│") .. line .. ui.paint(edge, "│") or line
       end
       local left, right = x0, w - x0 - cw
@@ -1461,29 +1465,32 @@ function app:prompt(opts)
   cancel = ui.button{ label = "&Cancel", width = 10, on_press = function() owner:pop() end }
   accept = ui.button{ label = verb, width = ui.width((ui.caption(verb))) + 4, on_press = submit }
   local title = ui.label{ text = opts.title or "", style = "title", bold = true }
-  local above, below = ui.label{ text = "" }, ui.label{ text = "" }
+  local below = ui.label{ text = "" }
   local buttons = ui.dialog_buttons(cancel, accept)
   dialog = ui.app{
     host = owner.host, focus = field, close_hint = false, bracketed_paste = true,
-    body = ui.column{ title, above, form, work or ui.label{ hidden = true }, below, buttons },
+    card_title = opts.title, body = ui.column{ title, form, work or ui.label{ hidden = true }, below, buttons },
     on_key = function(page, ...)
       if work and not work.hidden then return work:handle(...) end
       return form:handle(page, ...)
     end,
     on_layout = function(page, _, h)
-      title.hidden, buttons.hidden = h < 3, h < 2
+      title.hidden, buttons.hidden = page.bordered or not opts.title or h < 3, h < 2
       local running = work and not work.hidden
-      above.hidden, below.hidden = h < (running and 8 or 6), h < (running and 8 or 6)
-      page.heading_rows = not title.hidden and opts.title and 1 or 0
-      page.heading_rule = not above.hidden
-      if running then work.height = math.min(work:rows(), math.max(1, h - (above.hidden and 3 or 6))) end
+      below.hidden = h < (running and 7 or 5)
+      if running then
+        local extra = (title.hidden and 0 or 1) + (below.hidden and 0 or 1)
+        work.height = math.min(work:rows(), math.max(1, h - 3 - extra))
+      end
     end,
   }
   return as_card(self, dialog, function(page, cw, h)
     local rows, matches = form:height_for(page)
-    local border = h >= math.min(rows - matches + 4, 8) + 2 and cw - 4 >= cancel.width + accept.width + 1
+    local minimum = work and not work.hidden and 8 or math.min(rows - matches + 2, 7) + 2
+    local border = h >= minimum and cw - 4 >= cancel.width + accept.width + 1
+    page.bordered = border
     local extra = work and work:rows() or 0
-    return cw, math.min(h - (border and 2 or 0), rows + 4 + extra), border, matches + extra
+    return cw, math.min(h - (border and 2 or 0), rows + (border and 2 or 3) + extra), border, matches + extra
   end, opts, 64) and true
 end
 
@@ -1540,10 +1547,14 @@ function app:confirm(question, accepted, opts)
     local iw = math.max(1, cw - inset * 2)
     local icon = { "▲ ", opts.danger and "danger" or "warning" }
     local rows = {}
-    for i, part in ipairs(ui.wrap_words(ui.text(title), math.max(1, iw - 2))) do
-      rows[#rows + 1] = { i == 1 and icon or "  ", { part, "title" } }
+    -- Never truncate a confirmation question. When it wraps, continue the
+    -- remaining lines in the scrollable body, including after a resize.
+    dialog.card_title, dialog.card_icon = nil, nil
+    local room = border and cw - 8 or iw - 2
+    for i, part in ipairs(ui.wrap_words(ui.text(title), math.max(1, room))) do
+      if border and i == 1 then dialog.card_title, dialog.card_icon = part, icon
+      else rows[#rows + 1] = { not border and (i == 1 and icon or "  ") or "", { part, "title" } } end
     end
-    local title_rows = #rows
     local body = {}
     for _, line in ipairs(detail) do
       if type(line) == "table" then body[#body + 1] = line
@@ -1554,14 +1565,12 @@ function app:confirm(question, accepted, opts)
         for _, part in ipairs(parts) do body[#body + 1] = { { part, "muted" } } end
       end
     end
-    if #body > 0 then rows[#rows + 1] = {} end
+    if not border and #body > 0 then rows[#rows + 1] = {} end
     for _, row in ipairs(body) do rows[#rows + 1] = row end
-    gap.hidden = h < (#body > 0 and 5 or 3)
+    gap.hidden = #rows == 0 or h < (#body > 0 and 5 or 3)
     local actions = gap.hidden and 1 or 2
     copy.rows, copy.height = rows, math.max(1, math.min(math.max(#rows, min_h - inset - actions), h - inset - actions))
     copy.offset = math.max(0, math.min(copy.offset or 0, #rows - copy.height))
-    dialog.heading_rows = math.max(0, math.min(copy.height, title_rows - copy.offset))
-    dialog.heading_rule = #body > 0 and dialog.heading_rows < copy.height
     verb_button.disabled = h < 2 or iw < cancel_button.width + verb_button.width + 1
     if verb_button.disabled then dialog.focus = cancel_button end
     return cw, copy.height + actions, border

@@ -118,7 +118,7 @@ Files follows the folder and host of the work pane that opened it. The status ro
 
 In detail panes, the footer keeps **Ctrl+P Actions**, **Esc Close** and **Ctrl+R Refresh** where supported. Drag or use **Shift+arrows** to select text.
 
-Every Files tab starts with **Ctrl+P Actions** and **Esc Close**. In Files, the remaining commands are **Copy path**, **Send to work pane**, **Search**, **Refresh**, **Open**, **Properties**, **Details**, **View**, **Edit** and **Hidden**. Git tabs put **Search** before **Copy** and **Send to work pane**, followed by **Refresh**, **Open** and the filters. Narrow panes shorten labels first. Arrow keys, **Tab**, **Shift+Tab**, **Space** and **F8 Delete** still work in Files. Find their shortcuts in **Ctrl+P Actions**.
+Every Files tab starts with **Ctrl+P Actions** and **Esc Close**. In Files, the remaining commands are **Copy**, **Send**, **Search**, **Refresh**, **Open**, **Info**, **Details**, **View**, **Edit** and **Hidden**. Git tabs put **Search** before **Copy** and **Send**, followed by **Refresh**, **Open** and the filters. Arrow keys, **Tab**, **Shift+Tab**, **Space** and **F8 Delete** still work in Files. Find their shortcuts in **Ctrl+P Actions**.
 
 All Files tabs use the full pane width. At 50 columns or fewer each entry takes one line and the tab strip labels only the active tab. Wider panes show extra information in each row.
 
@@ -144,7 +144,7 @@ In **F2** and Files destination prompts, type part of a path to see suggestions.
 | --- | --- |
 | **Space / Insert** | Mark an entry and advance. File operations use the marks or the current entry. |
 | **Shift + navigation or click** | Mark a range of visible entries. Keep holding Shift to extend or shrink the range with arrows, Home, End, Page Up, Page Down or another click. |
-| **F5 / F6** | Copy or move marked items or the current entry. Choose an existing pane by label, block ID, host or directory. For Copy, **Alt+N** in the chooser enters a path directly. Move can open a new Files pane. For an existing name, choose **Copy As** or **Replace file** in Actions. |
+| **F5 / F6** | Copy or move marked items or the current entry. Choose an existing pane by label, block ID, host or directory. For either operation, **Alt+N** in the chooser enters a local or SSH path directly. With no other Files panes the destination field opens immediately. For an existing name, choose **Copy As** or **Replace file** in Actions. |
 | **F7 / F8** | Create a new folder, or delete selected entries and their contents. |
 | **Ctrl+N / Ctrl+E** | Create a file or rename the current entry. |
 | **Type / /** | Filter the listing or find paths recursively. |
@@ -155,7 +155,7 @@ In **F2** and Files destination prompts, type part of a path to see suggestions.
 | **F1 / Ctrl+P / F10** | Open all actions, including Copy As, permissions, symbolic links and archive creation or extraction. |
 | **F11** | Choose a Files pane to compare against. Review existing marks before replacing them with differences in name, kind, size or modification time. |
 
-Copy and Copy As keep the selected files beside the destination in one dialog. At 50 columns or less the list sits above the field. **From** shows the shared folder once. Use Page Up, Page Down or the wheel to review items beyond the visible count. The meter counts selected items and each file shows its own result. **■ Cancel** or **Esc** stops the queue at the next safe step. Completed copies stay in place.
+Copy, Copy As and Move keep the selected files beside the destination in one dialog. Choosing a Files pane locks its destination and starts on Cancel. Entering a path offers Tab completion. At 50 columns or less the list sits above the field. **From** shows the shared folder once. Use Page Up, Page Down or the wheel to review items beyond the visible count. The meter counts selected items and each file shows its own result. **■ Cancel** or **Esc** stops the queue at the next safe step. Completed items stay at their destinations. If cancellation interrupts a move during verification, Files restores the original before closing the dialog. If its old name is taken, the error identifies the recovery path.
 
 Transfers stream through `tar` using Bash. Moves between filesystems or hosts verify the copy with `sha256sum` or `shasum` before removing the source. Archive creation writes a gzip-compressed tar file. In the extraction review, **F3 Members** lists the archive contents before you confirm. Extraction writes to a new directory and uses the destination host's tar program. With `bsdtar`, ZIP files can be extracted there too. The Files manager stores saved directories on the viewer host under `${XDG_STATE_HOME:-~/.local/state}/rex/files/places`.
 

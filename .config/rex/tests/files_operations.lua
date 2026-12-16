@@ -281,6 +281,31 @@ local function test()
   assert(raced and raw(race, { "cat", race.path .. "/winner" }) == "winner")
   check_absent({ host = race.host, path = race.path .. "/" .. unusual })
 
+  -- Interrupt a cross-host Move after detach, with the original already
+  -- outside its old path. Cancellation must not block restoration or cleanup.
+  do
+    local original, sink = a("cancel move"), b("never published")
+    bytes(original, "still here")
+    local work, held, stage = { exec = rex.exec }, nil, nil
+    fs.backend_run = function(loc, argv, options, exec)
+      local value, err = original_run(loc, argv, options, exec)
+      if argv[2] == "detach" and value then
+        held = argv[4]:match("^(.*)/[^/]+$")
+        work.cancelled = true
+      elseif argv[2] == "temp" and loc.host == second and value then
+        stage = loc.parent .. "/" .. value:gsub("\n$", "")
+      end
+      return value, err
+    end
+    local ok, err = ops.move(original, sink, work)
+    fs.backend_run = original_run
+    assert(not ok and err == "Cancelled" and held and stage, err)
+    assert(command(original, "cat") == "still here")
+    check_absent(sink)
+    check_absent({ host = first, path = held })
+    check_absent({ host = second, path = stage })
+  end
+
   -- Mutate in place after copying. Roll back the source without publishing.
   local changed = a("changed during move")
   bytes(changed, "before")
