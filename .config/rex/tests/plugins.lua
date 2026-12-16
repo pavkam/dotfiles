@@ -1287,7 +1287,7 @@ local notes = {
 }
 local revision, copied, pasted, deleted = 1
 local blocks = {}
-local split, split_error
+local split, split_error, renamed
 local notes_host = {
   json = { decode = function() return notes end, encode = function(edit) return edit end },
   exec = function(argv, opts)
@@ -1316,6 +1316,7 @@ local notes_host = {
     return { ok = true }
   end,
   session = {
+    set_block_label = function(opts) renamed = opts.label return {} end,
     new_split = function(options)
       if split_error then return nil, split_error end
       check(not split, "One editor per open action")
@@ -1357,7 +1358,7 @@ local function open_note(id, action)
 end
 do
   local cwd = "/project/first"
-  local git, last = "visible"
+  local git, last, hide_home, hide_folder = "visible"
   local host = setmetatable({
     json = rex.json,
     block = { call = function(_, method)
@@ -1367,6 +1368,7 @@ do
     exec = function(argv)
       last = argv[#argv - 1]
       local text = rex.json.encode{ { id = "shared-id", text = last .. "\nbody" } }
+      if (last:match("^folder:") and hide_folder) or (not last:match("^folder:") and hide_home) then text = "[]" end
       if argv[#argv] == "inspect" then
         text = rex.json.encode{ path = "/data/notes.json", git = git, text = text }
       else check(argv[#argv] == "list" and last == "/data/notes.json") end
@@ -1376,15 +1378,34 @@ do
   local scoped = launch("notes", host, nil, { work_block = "work", directory = "/fallback" })
   for _, width in ipairs{ 32, 116 } do
     local view = screen(scoped, width, 20)
-    has(view, "Git · Not ignored")
-    has(view, "Folder")
-    has(view, "Home ─")
+    has(view, ui.icon("git") .. "Git · Not versioned")
+    has(view, ui.icon("folder") .. "Folder")
+    has(view, ui.icon("home") .. "Home ─")
     has(view, "folder:/project/first")
     has(view, "default")
   end
   check(scoped.focus:counter() == "1/2")
-  has(key(scoped, "new"), "Not ignored")
-  key(scoped, "quit")
+  check(scoped:binding("\8") == "new_home" and scoped:binding("[104;5u") == "new_home")
+  check(scoped:binding("\18") == "new_folder" and scoped:binding("[114;5u") == "new_folder")
+  local commands = {}
+  for _, entry in ipairs(ui.palette_items(scoped)) do
+    commands[entry.action or entry.id] = entry
+    check(entry.key ~= "Ctrl+N" and entry.key ~= "Alt+H" and entry.key ~= "Alt+F")
+  end
+  check(commands.new_home.key == "Ctrl+H" and commands.new_folder.key == "Ctrl+R")
+  check(commands.refresh and not commands.refresh.key)
+  key(scoped, scoped:binding("\18"))
+  local args = split.layout.block.options.command[4]
+  check(args.new_note and not args.note_id and args.note_store.target == "folder:/project/first" and #scoped.pages == 0)
+  split = nil
+  local draft = launch("notes", setmetatable({}, { __index = host }), nil, args)
+  local header = screen(draft, 100, 14)
+  has(header, "Repo")
+  has(header, "Git · Not versioned")
+  has(header, "/project/first")
+  check(draft.focus.active == draft.focus.title)
+  key(draft, "quit")
+  check(draft.closed)
   key(scoped, "open")
   local editor_args = split.layout.block.options.command[4]
   split = nil
@@ -1400,6 +1421,7 @@ do
   key(scoped, "clear")
   local results = source_results(scoped, "body")
   check(#results.results.rows == 2, "Search covers both sections")
+  check(scoped:binding("\18") == "refresh")
   has(screen(scoped), "Home ─")
   key(scoped, "quit")
   key(scoped, "click", 7, 6)
@@ -1409,16 +1431,32 @@ do
   check(last == "folder:/project/second" and editor_args.note_store.target == "folder:/project/first")
   check(scoped.focus:current().origin.target == "/data/notes.json")
   git = "tracked"
-  has(key(scoped, "refresh"), "Git · Tracked")
-  has(key(scoped, "accelerator", "f"), "Folder · Git · Tracked")
-  key(scoped, "quit")
-  has(key(scoped, "accelerator", "h"), "New note")
-  key(scoped, "quit")
+  has(key(scoped, "refresh"), "Git · Versioned")
+  key(scoped, "palette")
+  key(scoped, "text", "New note in repo")
+  key(scoped, "open")
+  check(split.layout.block.options.command[4].note_store.target == "folder:/project/second")
+  split = nil
+  key(scoped, scoped:binding("\8"))
+  check(split.layout.block.options.command[4].note_store.target == "/data/notes.json")
+  split = nil
+  hide_home = true
+  local only_folder = key(scoped, "refresh")
+  has(only_folder, ui.icon("folder") .. "Folder")
+  check(not only_folder:find("Home ─", 1, true))
+  hide_folder = true
+  local empty = key(scoped, "refresh")
+  has(empty, "No notes yet")
+  has(empty, "⌃H New in Home")
+  has(empty, "⌃R New in repo")
+  check(not empty:find("Home ─", 1, true) and not empty:find("Folder", 1, true))
+  check(not empty:find("⌃N", 1, true) and not empty:find("Alt+", 1, true))
+  hide_home = false
   local no_folder = launch("notes", host, nil, { directory = "/" })
   check(last == "default")
-  has(screen(no_folder), "Folder unavailable")
-  has(key(no_folder, "accelerator", "f"), "use Home")
-  has(key(no_folder, "new"), "New note")
+  check(not screen(no_folder):find("Folder", 1, true))
+  has(key(no_folder, no_folder:binding("\18")), "use Home")
+  check(not split)
 end
 check(source_results(notes_list, "continued"):selection_value() == notes[1].text)
 key(notes_list, "quit")
@@ -1428,7 +1466,7 @@ do
     local bar = footer(notes_list, width, 18)
     local pos = 1
     for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy", "⌃V Send", "/ Search",
-      "⌃R Refresh", "↵ Open", "⌃N New", "F8 Delete", "⌃E Rename" }) do
+      "↵ Open", "⌃H New home", "⌃R New repo", "F8 Delete", "⌃E Rename" }) do
       pos = bar:find(label, pos, true)
       check(pos, label .. " should appear in order in " .. bar)
     end
@@ -1602,18 +1640,26 @@ key(notes_list, "delete")
 has(key(notes_list, "accelerator", "d"), "Deleted")
 check(deleted == "b")
 has(screen(notes_list), "0/0")
-has(screen(notes_list), "New note")
+has(screen(notes_list), "No notes yet")
 do
-  check(notes_list:binding("\14") == "new" and notes_list:binding("[110;5u") == "new")
+  check(not notes_list:binding("\14") and not notes_list:binding("[110;5u"))
   check(notes_list:binding("\5") == "rename" and notes_list:binding("[101;5u") == "rename")
-  has(click_footer(notes_list, "⌃N New"), "New note")
-  key(notes_list, "quit")
-  check(#notes == 0 and not split)
-  key(notes_list, "new")
-  key(notes_list, "text", "Fresh")
-  key(notes_list, "open")
-  check(notes[1].text == "Fresh\n" and split.layout.block.options.command[4].note_id == "new")
+  click_footer(notes_list, "⌃H New home")
+  local args = split.layout.block.options.command[4]
+  check(#notes == 0 and args.new_note and #notes_list.pages == 0)
   split = nil
+  local fresh = launch("notes", setmetatable({}, { __index = notes_host }), nil, args)
+  has(screen(fresh), "Home")
+  key(fresh, "text", "Fresh")
+  key(fresh, "open")
+  check(fresh.focus.active == fresh.focus.body and #notes == 0)
+  key(fresh, "text", "Body")
+  has(key(fresh, "save"), "Saved")
+  check(renamed == ui.pane_title("📝 Note", "Fresh"))
+  check(#notes == 1 and notes[1].text == "Fresh\nBody" and not fresh.closed)
+  key(fresh, "text", " text")
+  key(fresh, "quit")
+  check(#notes == 1 and notes[1].text == "Fresh\nBody text" and fresh.closed)
   notes[1].text, revision = "Fresh\r\n\r\nline 2\n", revision + 1
   reread(notes_list)
   has(click_footer(notes_list, "Rename"), "Rename note")
@@ -1667,8 +1713,9 @@ has(key(notes_app, "down"), "↑ Title")
 check(notes_app.focus.value == "Title")
 key(notes_app, "up")
 key(notes_app, "open")
-check(notes_app.focus.active == notes_app.focus.title and notes_app.focus.value == "Title")
-key(notes_app, "click", 3, 1)
+check(notes_app.focus.active == notes_app.focus.body and notes_app.focus.value == "Title")
+key(notes_app, "up")
+key(notes_app, "click", 4, 1)
 check(notes_app.focus.active == notes_app.focus.body and notes_app.focus.value == "Title")
 key(notes_app, "text", "body")
 notes_app:on_tick(created + 125)

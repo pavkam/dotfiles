@@ -60,6 +60,9 @@ function ui:viewer_panes(host)
   function panes.command(args)
     return toolkit.relaunch(args, viewer, host)
   end
+  function panes.rename(label)
+    return host.session.set_block_label{ block_id = host.block_id, label = ui.display(label) }
+  end
   function panes.open(label, args, opts)
     local spec = {}
     for k, v in pairs(opts or {}) do spec[k] = v end

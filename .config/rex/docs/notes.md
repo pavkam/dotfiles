@@ -22,13 +22,15 @@ Notes captures text on demand because [Rex only delivers events to scripts](http
 
 **Folder** uses `.rex/notes.json` relative to the work pane’s current directory. Each subdirectory has its own list. Browsing creates no files. The first save creates the directory and file with private permissions. Writes lock the directory to avoid leaving a lock file in the checkout.
 
-Folder and Home appear under separate headings in one scrolling list. Use the arrow keys or click a note to select it. Filtering and search cover both sections. A directory change refreshes Folder and leaves Home in place. Every editor keeps the location where it opened.
+Folder and Home appear under separate headings in one scrolling list. Empty sections stay hidden. When both are empty, the list shows a single hint with both creation shortcuts. Use the arrow keys or click a note to select it. Filtering and search cover both sections. A directory change refreshes Folder and leaves Home in place. Every editor keeps the location where it opened.
 
-**Ctrl+N** creates a note in the selected note’s section. Without a selection it uses Folder when available, otherwise Home. **Alt+F** and **Alt+H** target Folder and Home directly. Folder is unavailable for `/` or an unknown work directory.
+**Ctrl+H** opens a new Home draft. **Ctrl+R** opens a draft for the current work directory. Folder is unavailable for `/` or an unknown work directory. Both shortcuts appear in **Actions**, alongside **Refresh**. Inside source search, **Ctrl+R** retries the search.
+
+New and existing notes use the same editor pane. Its header shows the destination. **Enter** moves from the title into the body. **F2** saves in place and updates the pane title. **Esc** saves and closes. Closing an empty draft leaves storage untouched.
 
 ## Git visibility
 
-Notes checks the index and ignore rules for the exact path before the first save and on refresh. **Ignored** appears in green, **Not ignored** in amber and **Tracked** in red. **Outside Git** means the directory is outside a checkout. **Unknown** means the check failed or Git is unavailable.
+Notes checks the index and ignore rules for the exact path before the first save and on refresh. **Versioned** means the file is in the index. **Not versioned** means the file is untracked and eligible to be added. **Ignored** means Git excludes the file. **Outside Git** means the directory is outside a checkout. **Unknown** means the check failed or Git is unavailable.
 
 Notes leaves Git settings alone. To keep untracked folder notes local, add the appropriate path to the repository’s `.git/info/exclude`. A file already tracked by Git stays tracked even if an ignore rule matches.
 

@@ -964,7 +964,8 @@ local function draw_continuous(self, w, h, focus)
         lines[#lines + 1] = group_empty(self, row.empty_group, w)
       else
         lines[#lines + 1] = ui.section_line(w, ui.resolve(row.title, row, w), {
-          inset = w > 1 and " " or "", detail = row.detail, detail_style = row.detail_style,
+          inset = w > 1 and not row.icon and " " or "", icon = self.icons ~= false and row.icon or nil,
+          detail = row.detail, detail_style = row.detail_style,
         })
       end
     elseif self.line_of[row] ~= i then

@@ -44,7 +44,7 @@ Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4
 
 Use `footer_order = ui.action_order{ "Ctrl+D", "F5" }` to append page actions to the standard shortcuts. For a page with a specific set of commands, set `footer_order` to a list of keys in display order, starting with `"Ctrl+P"`. Only matching hints appear in the bar. Other commands remain available in Actions. Give each action its full name and set `short` on hints or `footer_short` on tab checkboxes for the bar. For example, `{ "Ctrl+M", "Show merged", short = "Merged", action = "merged", checked = true }` displays **Show merged** in Actions and **Merged** in the bar at every width. Already compact names can serve both. Include `"Ctrl+C"` and `"Ctrl+V"` on pages with `selection_value` to show **Copy** and **Send**. The default Send command is **Send to work pane**. Diff readers set `send_with_ctrl_p` and use **F1** for Actions and **Ctrl+P** for Send in the bar. **Ctrl+V** remains an alias.
 
-Set `on_refresh` to refresh the active tab on **Ctrl+R**. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
+Set `on_refresh` to refresh the active tab on **Ctrl+R**. If the view binds that key to another action, Refresh stays in Actions without a shortcut. Set `refresh = false` in `ui.action_order` to position the new action explicitly. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
 
 ```lua
 local view = ui.text_view{ text = "" }
@@ -503,7 +503,7 @@ end,
 - Set `counter = true` when the root widget provides `:counter()`. A wrapped text view counts visible-width lines and updates its position after a resize. For a composite screen, supply a counter function.
 - Set `wheel_select = true` on a list or table to move the selection as the wheel scrolls. By default the wheel only scrolls the viewport.
 - A table column accepts `min_columns` to hide it and all following columns below a total table width. A formatter receives `(value, item, cell_width, selected)` and may return text or an array of styled spans. A style function receives `(item, value, selected)`. Set `row_bold(item, selected)` on the table to emphasize an entire row while preserving each cell’s colors.
-- Activity’s [Processes tab](../../plugins/activity/processes.lua) uses multiline records and a shared CPU chart to keep a process and its details together. Its [Ports tab](../../plugins/activity/ports.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui:viewer_panes(rex)` to open a multiline editor below the list. The editor reads the note by ID and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `ui.effects` so slow commands never block input.
+- Activity’s [Processes tab](../../plugins/activity/processes.lua) uses multiline records and a shared CPU chart to keep a process and its details together. Its [Ports tab](../../plugins/activity/ports.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui:viewer_panes(rex)` to open a multiline editor below the list. The editor starts a draft or reads the note by ID, and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `ui.effects` so slow commands never block input.
 
 ## Find the work pane's machine
 
@@ -901,7 +901,7 @@ Run `~/.dotfiles/install.sh --rex-only` on a new machine to link both `lib/ui.lu
 
 When **Enter** opens a selected item's contents or details, open the existing viewer in a focused pane directly below the list. Use **Esc** as the sole close shortcut. Keep the parent’s filter, scroll position and selection so closing the child returns to the same item. Enter on a group can still expand or collapse it in place.
 
-Capture `local panes = ui:viewer_panes(rex)` in the viewer entry file. Call `panes.open(label, options)` from the row handler. The toolkit keeps the remote bundle and original work pane, opens below the list and focuses the child. Pass a third argument such as `{ position = "right" }` or `{ position = "column" }` for a different placement. Pass identifiers and load the data in the child.
+Capture `local panes = ui:viewer_panes(rex)` in the viewer entry file. Call `panes.open(label, options)` from the row handler. The toolkit keeps the remote bundle and original work pane, opens below the list and focuses the child. Pass a third argument such as `{ position = "right" }` or `{ position = "column" }` for a different placement. Pass identifiers and load the data in the child. Use `panes.rename(label)` in the child to update its title after a save.
 
 Use `ui.open_pane` for another command and `ui.pane_toggle` for an owned child. Its opener returns the new block ID. Check the toggle periodically to reflect external closure. The shared controls own focus, close, zoom, hide and restore.
 

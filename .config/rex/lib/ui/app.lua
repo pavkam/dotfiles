@@ -481,7 +481,7 @@ function ui.action_order(extra)
     keys[#keys + 1] = "Ctrl+V"
   end
   if not extra.search_first then keys[#keys + 1] = "/" end
-  keys[#keys + 1] = "Ctrl+R"
+  if extra.refresh ~= false then keys[#keys + 1] = "Ctrl+R" end
   if extra.open ~= false then keys[#keys + 1] = "Enter" end
   for _, key in ipairs(extra) do keys[#keys + 1] = key end
   return keys
@@ -575,7 +575,7 @@ function app:frame(w, h)
       local where = self.where
       local text = ui.readable_error(styled and message.text or message,
         where and where.kind ~= "local" and ui.host and ui.host.label(where) or nil)
-      local retry = self.on_refresh and (text:find("^Can't ") or (styled and message.style == "danger"))
+      local retry = self.on_refresh and self:binding("\18") == "refresh" and (text:find("^Can't ") or (styled and message.style == "danger"))
         and not text:find("⌃R", 1, true) and " · ⌃R Retry" or ""
       -- Shorten the message itself so the retry key always stays in view.
       local room = math.max(8, w - 6 - ui.width(retry))
@@ -872,6 +872,7 @@ function app:binding(raw)
   if notice_action then return notice_action end
   local field = self:search_box()
   local key = function_keys[raw] or raw
+  if self.source and defaults[key] == "refresh" then return "refresh" end
   local action = self.keys and (self.keys[key] or self.keys[raw])
   if raw == "\4" or raw == "[100;5u" then
     if self.on_details then return "details" end
@@ -1276,7 +1277,8 @@ function ui.palette_items(app)
       icon = app.icons ~= false and "" or nil }
   end
   if app.on_refresh and not app.source then
-    add { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Current view" }
+    local key = app:binding("\18") == "refresh" and "Ctrl+R" or nil
+    add { label = "Refresh", key = key, action = "refresh", section = "Current view" }
   end
   ui.palette_shortcuts(app, items, add)
   if seen.paste_work then

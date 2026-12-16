@@ -105,7 +105,7 @@ The sidebars share the same habits:
 - **Esc** clears the filter. Press it again to close the help or the pane and go back to where you were. New panes take focus when they open. **Ctrl+U** also clears the filter.
 - **Ctrl+C** copies the highlighted text or the selected item.
 - **Ctrl+V** copies it and pastes it into a work pane in the same tab. If several panes qualify, choose one from the picker. You still press **Enter** yourself to submit.
-- **Ctrl+R** refreshes the current tab. A short sweep at the left of the footer divider shows it working.
+- **Ctrl+R** refreshes the current tab. In the Notes list use **Actions → Refresh**. A short sweep at the left of the footer divider shows it working.
 
 The details for each one are tucked away below.
 
@@ -237,12 +237,14 @@ Your own listeners come first. Sockets of other users show **—** as their proc
 <details>
 <summary><strong>Notes</strong></summary>
 
-Notes works on macOS and Linux and needs `python3`. **Folder** and **Home** share one scrolling list. Use the arrow keys to move between notes or search both sections at once.
+Notes works on macOS and Linux and needs `python3`. **Folder** and **Home** share one scrolling list. Empty sections stay hidden. Use the arrow keys to move between notes or search both sections at once.
 
-- **Folder** opens in the work pane’s current directory and follows directory changes. Notes creates `.rex/notes.json` there on the first save. In a Git checkout, check the colored status before saving. **Not ignored** means Git can add the notes file. **Tracked** means Git already tracks it. Notes leaves ignore rules unchanged.
+- **Folder** opens in the work pane’s current directory and follows directory changes. Notes creates `.rex/notes.json` there on the first save. In a Git checkout, the folder heading and editor show whether Git tracks the notes file (**Versioned**), can add it (**Not versioned**) or excludes it (**Ignored**). Notes leaves ignore rules unchanged.
 - **Home** keeps the existing personal list under `$XDG_DATA_HOME/rex/notes.json` (usually `~/.local/share/rex/notes.json`). Hosts that share a [Tasks master](#agent-tasks) use its Home list. Home stays available when the work directory is unknown or is `/`.
 
-**Ctrl+N** creates a note in the selected note’s section. **Alt+F** creates a Folder note and **Alt+H** creates a Home note, even in an empty section. An open editor keeps saving to its original location even when you change sections or directories. **Ctrl+E** renames the selected note while keeping its body intact.
+**Ctrl+H** starts a Home note. **Ctrl+R** starts a note in the work pane’s current directory, including a subdirectory of a repo. Both open a new editor pane immediately. Type the title, press **Enter** and write the body. The first save creates the note. **Esc** closes an empty draft without creating a file.
+
+**Ctrl+E** renames the selected note while keeping its body intact. Open editors keep their original save location when you change directories.
 
 For quick capture to **Home**, press **Alt+Space** and search for **Add Note**.
 

@@ -291,6 +291,7 @@ for kind, glyphs in pairs({
   vibe = { 0xF001, "♫", "V" }, agent = { 0xF007, "♙", "@" },
   project = { 0xF503, "◈", "#" }, lane = { 0xF0DB, "◇", "=" }, task = { 0xF0AE, "▪", "-" },
   comment = { 0xF075, "›", ">" }, progress = { 0xF0E8, "⊞", "+" }, repo = { 0xF401, "⊟", "R" },
+  home = { 0xF015, "⌂", "~" }, git = { 0xF1D3, "⋎", "G" },
   github = { 0xF09B, "G", "G" }, log = { 0xF489, "≡", ">" },
   branch = { 0xE725, "⋎", "Y" }, commit = { 0xF417, "●", "o" }, folder = { 0xF07B, "▸", "/" },
   merge = { 0xF419, "⋈", "M" }, author = { 0xF007, "♙", "A" }, worktree = { 0xF1BB, "♧", "W" },
