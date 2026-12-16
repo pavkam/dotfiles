@@ -2653,7 +2653,7 @@ if rex then
         args[name] = value
       end
     end
-    local host = { json = rex.json, args = args }
+    local host = { json = rex.json, exec = rex.exec, args = args }
     local env = setmetatable({ rex = host }, { __index = _G })
     env.loadstring = function(source, chunk)
       local compiled = setfenv(assert(loadstring(source, chunk)), env)

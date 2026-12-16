@@ -794,9 +794,23 @@ function ui.wrap_words(text, width)
   return lines
 end
 
+-- Rex sends the entire split as one control message. Compress before splitting
+-- into argv words. Base64 keeps the result ASCII through both JSON and rex do.
+local pack = [[
+import base64, sys, zlib
+sys.stdout.buffer.write(base64.b64encode(zlib.compress(sys.stdin.buffer.read())))
+]]
+
 local bootstrap = [[local parts = {}
 for i = 1, rex.args.parts do parts[i] = rex.args["part" .. i]:sub(2, -2) end
-local bundle = assert(rex.json.decode(table.concat(parts)))
+local result, err = rex.exec({ "python3", "-I", "-S", "-c", [=[
+import base64, sys, zlib
+sys.stdout.buffer.write(zlib.decompress(base64.b64decode(sys.stdin.buffer.read(), validate=True)))
+]=] }, { stdin = table.concat(parts), timeout = 30 })
+if not result or not result.ok then
+  error("Cannot unpack Rex viewer: " .. tostring(err or (result and result.stderr) or "python3 failed"), 0)
+end
+local bundle = assert(rex.json.decode(result.stdout))
 rex.args = bundle
 local ui = assert(loadstring(bundle.toolkit, "@rex-ui"))()
 ui.plugin_files = bundle.files
@@ -804,20 +818,18 @@ rex.args = bundle.options
 return assert(loadstring(bundle.viewer, "@viewer.lua"))(ui)]]
 
 local function bundled_command(toolkit, viewer, options, files)
-  local payload = assert(rex.json.encode{ toolkit = toolkit, viewer = viewer, options = options, files = files })
+  local bundle = assert(rex.json.encode{ toolkit = toolkit, viewer = viewer, options = options, files = files })
+  local result = ui.here():run({ "python3", "-I", "-S", "-c", pack }, { stdin = bundle, timeout = 30 })
+  if not result.ok then error("Cannot pack Rex viewer: " .. result.stderr, 0) end
+  local payload = result.stdout
   -- Keep the first positional argument path-free for Rex's script detection.
-  local command = { "rex", "do", "-e", bootstrap, "" }
-  local start, count = 1, 0
-  while start <= #payload do
-    local stop = math.min(start + 65535, #payload)
-    -- Each argument must be valid UTF-8 when Rex parses it.
-    while stop < #payload and payload:byte(stop + 1) >= 128 and payload:byte(stop + 1) < 192 do stop = stop - 1 end
-    count = count + 1
-    -- The markers preserve whitespace and keep numeric or JSON-like chunks as strings.
-    command[#command + 1] = "part" .. count .. "=~" .. payload:sub(start, stop) .. "~"
-    start = stop + 1
+  local size = 65536
+  local count = math.ceil(#payload / size)
+  local command = { "rex", "do", "-e", bootstrap, "parts=" .. count }
+  for i = 1, count do
+    -- The markers keep even an all-digit part a string.
+    command[#command + 1] = "part" .. i .. "=~" .. payload:sub((i - 1) * size + 1, i * size) .. "~"
   end
-  command[5] = "parts=" .. count
   return command
 end
 

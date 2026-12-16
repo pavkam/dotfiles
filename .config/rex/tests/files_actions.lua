@@ -45,6 +45,13 @@ for _, split in ipairs(splits) do
     "Files opens as a full-height right column")
 end
 
+-- Rex carries the entire split in one control event, even with multiple argv
+-- parts. Leave room for the event envelope, paths and future viewer growth.
+actions.open_files.run({ block_id = "work", server = "remote" }, {})
+local remote = splits[#splits]
+local bytes = #assert(real.json.encode(remote))
+check(bytes < 768 * 1024, "Remote Files split needs headroom below Rex's 1 MiB limit, got " .. bytes .. " bytes")
+
 local function run(name, args)
   local ok, result = pcall(actions[name].run, { block_id = "work" }, args)
   check(ok, name .. ": " .. tostring(result))

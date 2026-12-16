@@ -5,8 +5,8 @@ When the source pane lives on another Rex host, the viewer has to run there, but
 ```mermaid
 flowchart LR
   subgraph here["Your machine (Rex action)"]
-    src["ui.lua + lib/ui/*.lua<br/>viewer.lua<br/>plugin *.lua / *.py<br/>lib/dot/*"]
-    pack["ui.command(…, remote)<br/>JSON payload → chunks"]
+    src["ui.lua + lib/ui/*.lua<br/>viewer.lua<br/>plugin *.lua / *.py<br/>lib/dot/* + backend/"]
+    pack["ui.command(…, remote)<br/>JSON → zlib → Base64 → chunks"]
     src --> pack
   end
   pack -- "rex do -e &lt;bootstrap&gt; parts=N part1=~…~ …" --> boot
@@ -26,19 +26,19 @@ flowchart LR
 |---|---|---|
 | `toolkit` | `ui.lua`, each `lib/ui` module as a function, `lib/dot` modules under `__dot` | Rebuilt with `loadstring`; `dot.*` registered in `package.preload` |
 | `viewer` | the viewer's source | Called with the rebuilt `ui` |
-| `files` | every `.lua`/`.py` beside the viewer (except `init.lua`), plus `lib/dot/**` as `dot/…` | Written to the cache folder for helper processes and `dofile` |
+| `files` | every `.lua`/`.py` beside the viewer (except `init.lua`), `lib/dot/**` as `dot/…` and the Python backend sources | Written to the cache folder for helper processes and `dofile` |
 | `options` | the viewer's arguments | `rex.args` |
 
 ## How it travels
 
-- The payload is JSON, split into arguments of at most 64 KiB (`part1=~…~`, cut on UTF-8 boundaries) because Rex parses each argument separately.
-- `rex do -e <bootstrap>` on host B joins the parts, decodes them, rebuilds the toolkit and starts the viewer.
+- The sending machine compresses the JSON with zlib and Base64-encodes it. Each argument carries up to 64 KiB of ASCII data (`part1=~…~`).
+- `rex do -e <bootstrap>` on host B joins the parts, decodes and decompresses them, rebuilds the toolkit and starts the viewer. Both ends use the Python 3 standard library.
 - `ui.plugin_dir()` on B writes `files` once into `~/.cache/rex/plugins/<hash>/`, named by a hash of the contents, so later opens reuse it. The backend then runs from there as `python3 …/backend <plugin> …`.
 - `ui.relaunch` reuses the same bundle when a viewer reopens itself, for example to show another page.
 
 ## Costs and limits
 
-- The whole bundle is sent on **every open**, a few hundred KB. Only the file cache on B is reused.
+- Rex sends the entire split in one control message on **every open**. Splitting the command into arguments addresses the per-argument size limit. Compression keeps the full request under Rex's 1 MiB limit. The [Files action test](../tests/files_actions.lua) reserves headroom for the event wrapper and longer paths.
 - Compiled modules do not travel. Helpers use only `python3`'s standard library, so nothing needs installing on B.
 - Interpreters do not travel: host B needs `python3` for Python helpers and `lua` for Lua helpers.
 
