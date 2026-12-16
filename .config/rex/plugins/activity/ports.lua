@@ -638,6 +638,7 @@ function app:before_frame(w, h)
   self.counter = grid:counter()
   self.message, detail.left, detail.segments = nil, nil, nil
   self.palette_enabled = not form
+  self.footer_order = not form and options.shared.footer_order or nil
   if form then
     self.hints = { form.remove and { "↵", "Unmap", "danger" } or { "F2", "Save", "success" },
       { "Esc", "Cancel", "special" } }

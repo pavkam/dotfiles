@@ -1676,6 +1676,7 @@ process_host = {
         :gsub("Mon Feb  1 01:02:03 2021 developer", "@1612141323 developer")
       return { ok = true, stdout = remote .. "\n@@root\n100\n@@uid\n501\n" }
     end
+    if cmd[1] == "python3" and cmd[4] == "sample" then return { ok = true, stdout = "@@unsupported\nFixture\n" } end
     if cmd[1] == "python3" and cmd[3] == "activity" and cmd[4] == "pass" then
       -- The backend's single refresh pass, assembled from the commands it replaces.
       local function run(argv)
@@ -1707,7 +1708,12 @@ process_host = {
     return { ok = true, stdout = process(100, 1, "root") .. process(110, 100, "/usr/bin/" .. child) .. process(120, 110, "leaf") }
   end,
 }
-local processes = launch("activity", process_host)
+local function launch_processes(host)
+  local overview, current = launch("activity", host)
+  overview:handle("tab")
+  return current()
+end
+local processes = launch_processes(process_host)
 do
   screen(processes, 150, 18)
   local entry = processes.focus.items[2]
@@ -1722,7 +1728,7 @@ end
 do
   child = "claude"
   local isolated = { block = process_host.block, exec = process_host.exec }
-  local tree = launch("activity", isolated)
+  local tree = launch_processes(isolated)
   screen(tree, 120, 20)
   local row = tree.focus.items[2]
   check(row.name == child)
@@ -1823,7 +1829,9 @@ do
   key(pane, "backspace")
   check(not pane.closed)
   check(tostring(pane:selection_value()) == "110" and pane:selection_value() == processes:selection_value())
-  local detail = screen(pane, 92, 32)
+  local detail = screen(pane, 92, 44)
+  has(detail, "CPU %")
+  has(detail, "Memory")
   local bar = footer(pane, 92, 32)
   check(not bar:find("⇧←→ Select", 1, true))
   for _, hint in ipairs({ "⌃P Actions", "Esc Close", "⌃R Refresh" }) do has(bar, hint) end
@@ -1850,7 +1858,7 @@ do
   do
     local command = "/usr/bin/python3.12 server.py --port 3000 --token …"
     local row = 1
-    for line in detail:gmatch("[^\n]+") do
+    for line in (detail .. "\n"):gmatch("([^\n]*)\n") do
       if line:find(command, 1, true) then break end
       row = row + 1
     end
@@ -1899,10 +1907,10 @@ do
   key(pane, "refresh")
   for _, w in ipairs({ 1, 6, 24, 70, 150, 38 }) do screen(pane, w, 9) end
   pane:handle("document_end")
-  has(screen(pane, 38, 9), "leaf  120")
+  has(screen(pane, 38, 9), "Connections")
   child_cpu = "99.8"
   pane:handle("refresh")
-  has(screen(pane, 38, 9), "leaf  120")
+  has(screen(pane, 38, 9), "Connections")
   check(pane.focus.cursor == #pane.focus.value)
   child_cpu = "115.2"
   child = "other"
@@ -1995,7 +2003,7 @@ do
   -- The divider names the scope, F7 switches to every process the user owns,
   -- and a short tree hands its spare rows to the selected process.
   process_host.preferences = ui.preferences("activity", false)
-  local scoped = launch("activity", process_host)
+  local scoped = launch_processes(process_host)
   screen(scoped, 50, 6)
   check(scoped.focus.preview_hits[1], "Short Processes still shows a row")
   check(not screen(scoped, 140, 40):find("Working directory", 1, true))
@@ -2014,7 +2022,7 @@ do
   check(scoped:binding("F7") == "toggle_all" or scoped.keys.F7 == "toggle_all")
   key(scoped, "toggle_all")
   toggle_key(scoped, "F7", "All processes", true)
-  local reopened = launch("activity", process_host)
+  local reopened = launch_processes(process_host)
   toggle_key(reopened, "⌃D", "Details", true, 140, 40)
   toggle_key(reopened, "F7", "All processes", true, 140, 40)
   check(reopened.body[2].mode == "side")
@@ -2121,6 +2129,7 @@ do
     }
   end
   local prefs = ui.preferences("activity", false)
+  prefs:set("sampling", false)
   local tree, current_tab = launch("activity", {
     preferences = prefs, exec = exec, json = { decode = function() return { forwards = forwards } end },
   }, nil, {})
@@ -3904,7 +3913,8 @@ do
             nettops = nettops + 1
             text = nettop_output(nettops)
           elseif argv[3] == "activity" and argv[4] == "pass" then
-            text = ""
+            text = "1 0 0.1 4096 501 S 00:01 @1612141323 launchd\n"
+              .. "501 1 88.0 4096 501 R 00:01 @1612141323 Google Chrome\n@@args\n@@files\n@@metrics\n"
           elseif argv[3] == "activity" and argv[4] == "ports" then
             -- Ports' background scan: lsof found no listeners, Rex has no forwards.
             text = "@@lsof\n\n@@forwards\n{\"forwards\":[]}\n"
@@ -4009,7 +4019,7 @@ do
     check(split.anchor_id == "viewer" and split.direction == "vertical" and split.side == "after" and split.focus)
     local command = split.layout.block.options.command
     check(split.layout.block.label:find(tostring(pid), 1, true) and command[3] == "activity")
-    check(command[4].metrics_pid == pid and #activity.pages == 0 and not activity.closed)
+    check(command[4].detail_pid == pid and #activity.pages == 0 and not activity.closed)
     return command[4]
   end
   key(activity, "open")
@@ -4018,10 +4028,12 @@ do
   check(#args.history.cpu > 0 and args.history.network[1] == false)
   local child = launch("activity", fake_host(round_output), nil, args)
   local details = screen(child, 110, 34)
-  check(child.status.id == "process-metrics" and child:selection_value() == "501")
+  check(child.status.id == "process-details" and tostring(child:selection_value()) == "501")
   has(details, "PID 501")
-  has(details, "Related processes")
-  has(details, "Parent  launchd  1")
+  for _, label in ipairs({ "Command line", "Working directory", "Ancestry", "launchd  1", "CPU %", "Memory", "Connections" }) do
+    has(details, label)
+  end
+  check(not key(child, "TERM"):find("Send TERM", 1, true), "Dashboard selection cannot signal its root")
   has(details, "192.168.1.2:59529 → 104.18.4.104:443")
   has(key(child, child:binding("[112;5u")), "Actions")
   key(child, "quit")
@@ -4046,7 +4058,7 @@ do
     screen(activity, 140, 48)
   end
   ui.double_click_seconds = window
-  check(#splits == 2, "Double-click a connection to inspect its owning PID")
+  check(#splits == 2, "A double-click opens the connection owner exactly once")
   assert_split(501)
 
   -- Pages, then the wall's own keys.
@@ -4059,15 +4071,55 @@ do
   end
   page("Source terminal unavailable")
   page("No listening ports")
+  local function inspect_ranking(title)
+    has(screen(activity, 46, 12), title)
+    has(screen(activity, 120, 36), title)
+    local box
+    for _, b in ipairs(activity.boxes) do if b.node == activity.focus then box = b end end
+    check(box and box.h >= 2)
+    local before = #splits
+    local second = activity.focus.items[2].pid
+    key(activity, "click", box.y + 1, box.x + 2)
+    check(#splits == before + 1, "Single click inspects a ranked process")
+    assert_split(second)
+    local row = activity.focus.items[2]
+    local cpu, memory = row.cpu, row.footprint
+    row.cpu, row.footprint = 99999, 1e15
+    activity.focus:refresh()
+    check(activity.focus:current().pid == second and activity.focus.index == 1, "Selection follows the PID across a reorder")
+    row.cpu, row.footprint = cpu, memory
+    activity.focus:refresh()
+    key(activity, "first")
+    key(activity, "open")
+    check(#splits == before + 2)
+    assert_split(activity.focus.items[1].pid)
+  end
   has(page("Busy 86%"), "user 56%")
+  inspect_ranking("Busiest processes")
   has(page("Breakdown"), "compressed 5.8 GB")
+  inspect_ranking("Largest processes")
   has(page("Throughput"), "Per-process network from nettop")
   has(page("Current"), "IPC 1.95")
   has(page("CPU above 80%: Google Chrome"), "Swap grew by 100 MB")
+  key(activity, "first")
+  key(activity, "open")
+  check(#splits == 6 and not activity:selection_value(), "System-wide events have no PID")
   key(activity, "last")
   key(activity, "open")
-  check(#splits == 3)
+  check(#splits == 7)
   assert_split(501)
+  local event_rows = screen(activity, 120, 36)
+  for y, line in ipairs(ui.lines(event_rows)) do
+    if line:find("CPU above 80%: Google Chrome", 1, true) then key(activity, "click", y, 4) break end
+  end
+  check(#splits == 8, "Single click inspects the process behind an event")
+  assert_split(501)
+  local bar = footer(activity, 160, 30)
+  local at = 1
+  for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy", "⌃V Send", "⌃R Refresh", "↵ Inspect", "F5 Sampling" }) do
+    at = assert(bar:find(label, at, true), bar)
+  end
+  check(not bar:find("Tab Views", 1, true) and not bar:find("↑↓ Move", 1, true))
   page("focus: all")
   for _, letter in ipairs({ "f", "l", "r" }) do
     check(not activity:binding(letter))
@@ -4093,7 +4145,7 @@ do
   key(activity, "refresh")
   toggle_key(activity, "F5", "Sampling", false, 140, 36)
   toggle_key(activity, "F7", "Legend", false, 140, 36)
-  for _, hint in ipairs({ "⌃P Actions", "Tab Views", "F8 Focus", "F7 Legend", "F5 Sampling",
+  for _, hint in ipairs({ "⌃P Actions", "F8 Focus", "F7 Legend", "F5 Sampling",
     "⌃R Refresh", ui.close_hint[1] .. " Close" }) do has(paused, hint) end
   key(activity, activity:binding("[15~"))
   for _, w in ipairs({ 1, 9, 24, 60, 104, 105, 200 }) do
@@ -4106,11 +4158,14 @@ do
   end
 
   local linux_host, linux_counts = fake_host(function() error("macOS sampler on Linux") end, "Linux")
+  linux_host.preferences = ui.preferences("activity", false)
+  linux_host.preferences:set("sampling", false)
   local linux, linux_page = launch("activity", linux_host, nil, {})
   local linux_tabs = linux.body[1]
-  -- Linux has every view except Cycles; the process tree stays first and Overview follows Ports.
-  check(#linux_tabs.items == 8 and linux_tabs:current().id == "processes" and linux_tabs.items[3].id == "overview")
+  -- Linux has every view except Cycles, in the same order as macOS.
+  check(#linux_tabs.items == 8 and linux_tabs:current().id == "overview" and linux_tabs.items[2].id == "processes")
   key(linux, "tab")
+  key(linux_page(), "tab")
   has(screen(linux_page(), 100, 20), "No listening ports")
   check(linux_tabs:current().id == "ports" and linux_counts() == 0)
 
@@ -4135,14 +4190,12 @@ do
   end
   local dash_host = fake_host(linux_round, "Linux")
   local dash, dash_page = launch("activity", dash_host, nil, { interval = 1, source_block = "fixture" })
-  key(dash_page(), "tab")
-  key(dash_page(), "tab")
-  check(dash.body[1]:current().id == "overview", "Overview follows Ports on Linux")
+  check(dash.body[1]:current().id == "overview", "Overview opens first on Linux")
   local board = dash_page()
   for _ = 1, 3 do board:on_tick(os.time()) board:handle("idle") end
   local narrow = screen(board, 46, 40)
   -- Phone-width panes page through plain tabs instead of abbreviating them.
-  has(narrow, "‹  Overview  ›")
+  has(narrow, "Overview  ›  1/8")
   check(not narrow:find("Procs", 1, true), "Phone-width tabs show one full name, not abbreviations")
   has(screen(board, 90, 28), "box")
   local readings = {}
@@ -4175,6 +4228,23 @@ do
   -- Connections name their owner, or show a muted dash for another user's socket.
   has(wide, "curl")
   check(wide:match("● —[^\n]*5%.6%.7%.8:5555"), "A hidden connection owner reads as a dash")
+  local owner
+  dash_host.session = { new_split = function(spec)
+    owner = spec.layout.block.options.command[4].detail_pid
+    return { block_ids = { "detail" } }
+  end }
+  for y, line in ipairs(ui.lines(wide)) do
+    if line:find("5.6.7.8:5555", 1, true) or line:find("1.2.3.4:443", 1, true) then
+      screen(board, 180, 48)
+      owner = nil
+      key(board, "click", y, 4)
+      if line:find("5.6.7.8:5555", 1, true) then
+        check(not owner and not board:selection_value(), "A hidden connection owner cannot be inspected")
+      else
+        check(owner == 110, "One click inspects the visible Linux connection owner")
+      end
+    end
+  end
   local short = screen(board, 160, 14)
   check(short:match("\nCPU[^\n]+Mem[^\n]+Load"), "Short panes keep one row of gauges")
   has(short, "builder")
@@ -4195,6 +4265,8 @@ do
     if words:find("'activity' 'sample'", 1, true) and not refused then
       far_rounds = far_rounds + 1
       text = linux_round(far_rounds)
+    elseif words:find("'activity' 'pass' 'pane' '110'", 1, true) then
+      text = "110 100 8.0 4096 501 R 00:01 @1612141323 server\n@@root\n110\n"
     elseif words:find("'activity' 'ports'", 1, true) then
       text = "@@ss\n\n@@forwards\n{\"forwards\":[]}\n"
     end
@@ -4203,14 +4275,19 @@ do
     return { wait = function() return result end, running = function() return false end, kill = function() end }
   end
   local far, far_page = launch("activity", far_host, nil, { interval = 1, source_block = "fixture" })
-  key(far_page(), "tab")
-  key(far_page(), "tab")
   local far_board = far_page()
   for _ = 1, 3 do far_board:on_tick(os.time()) far_board:handle("idle") end
   local remote_view = screen(far_board, 120, 40)
   check(far_rounds > 0, "The dashboard sampler runs over ssh")
   has(remote_view, "rigbox")
   has(remote_view, "builder")
+  local remote_detail = launch("activity", far_host, nil, { source_block = "fixture", detail_pid = 110,
+    host_id = "ssh:rigbox" })
+  local combined = screen(remote_detail, 126, 46)
+  for _, label in ipairs({ "server", "PID 110", "Command line", "CPU %", "1.2.3.4:443" }) do has(combined, label) end
+  local wrong_host = launch("activity", far_host, nil, { source_block = "fixture", detail_pid = 110, host_id = "local" })
+  has(key(wrong_host, "refresh"), "Process host changed")
+  check(not wrong_host.pending_read and not wrong_host.focus.value:find("server", 1, true))
   refused = true
   key(far_board, "refresh")
   for _ = 1, 3 do far_board:handle("idle") end

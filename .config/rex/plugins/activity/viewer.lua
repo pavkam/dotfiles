@@ -13,7 +13,11 @@ end
 -- Pages register tab-row controls and a divider badge for their tab.
 local tab_options, tab_badges = {}, {}
 -- State the tabs share, such as the machine the work pane is on.
-local shared = { prefs = ui.preferences("activity") }
+local shared = {
+  prefs = ui.preferences("activity"),
+  footer_order = { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+V", "/", "Ctrl+R", "Enter", "Ctrl+D", "F5", "F7", "F8" },
+}
+local sampling_order = { "Ctrl+P", "Esc", "/", "Ctrl+R", "F5", "F7", "F8" }
 local function load_tab(name, tabs, navigate, system)
   -- On another Rex host the plugin's files arrive with the bundle (ui.command).
   local chunk = assert(loadfile(ui.plugin_dir() .. name .. ".lua"))
@@ -23,17 +27,13 @@ local function load_tab(name, tabs, navigate, system)
   })
 end
 
-if rex.args.detail_pid then
-  return load_tab("processes"):run{ id = "process-details", app = "rex-activity" }
-end
-
--- A live activity monitor for macOS: CPU, memory, network, CPU cycles,
+-- A live activity monitor for Linux and macOS: CPU, memory, network, CPU cycles,
 -- processes and connections, plus an animated wall that follows the load.
 -- Every reading comes from stock tools run as background jobs, so the pane
 -- keeps responding while top takes its one-second sample.
 local interval = math.max(1, math.min(60, tonumber(rex.args.interval) or 1))
 local network = rex.args.network ~= false
-local metrics_pid = tonumber(rex.args.metrics_pid)
+local metrics_pid = tonumber(rex.args.detail_pid)
 local history_size = 120
 local unpack = table.unpack or unpack
 
@@ -492,7 +492,7 @@ end
 
 local function event(at, text, pid, name)
   events[#events + 1] = { at = at, description = text .. (name or ""), pid = pid or 0,
-    label = name and text .. process_name(name), clock = ui.local_time(os.time(), "%H:%M:%S") }
+    name = name, label = name and text .. process_name(name), clock = ui.local_time(os.time(), "%H:%M:%S") }
   if #events > 50 then table.remove(events, 1) end
 end
 
@@ -630,7 +630,8 @@ local function sample_where()
   -- Resolve here rather than borrow Processes' answer, which only updates
   -- while its tab is on screen.
   if not work_block or not (ui.host and ui.host.where) then return nil end
-  if not resolved_at or os.clock() - resolved_at >= 2 then
+  -- A detail pane stays on the machine that owns the PID.
+  if not resolved_at or (not metrics_pid and os.clock() - resolved_at >= 2) then
     resolved, resolved_at = ui.host.where(rex, work_block, resolved, { discover = false }), os.clock()
   end
   return remote(resolved)
@@ -653,6 +654,10 @@ local function poll(manual)
   local changed = false
   local where = sample_where()
   local where_id = where and where.id or "local"
+  if metrics_pid and rex.args.host_id and rex.args.host_id ~= where_id then
+    sampler.host_changed, sampler.problem = true, "Process host changed"
+    return false
+  end
   if sampler.where_id and sampler.where_id ~= where_id then
     reset_samples()
     changed = true
@@ -814,8 +819,6 @@ local tab_items = {
   { id = "network", label = "&Network", short = "Net" }, { id = "cycles", label = "C&ycles", short = "Cyc" },
   { id = "events", label = "&Events", short = "Ev" }, { id = "wall", label = "&Wall" },
 }
--- On Linux the process tree stays the first view; the dashboard follows Ports.
-if system == "Linux" then table.insert(tab_items, 3, table.remove(tab_items, 1)) end
 for _, item in ipairs(tab_items) do
   local linux = system == "Linux" and item.id ~= "cycles"
   if not system or system == "Darwin" or linux or item.id == "processes" or item.id == "ports" then
@@ -1095,6 +1098,7 @@ local procs_title = ui.section{
 }
 
 local conns = ui.list{
+  open_on_click = true,
   items = {}, wheel_select = true, center_empty = true,
   empty = { text = network and "No established connections visible" or "Connections disabled", short = "None" },
   format = function(c)
@@ -1104,7 +1108,7 @@ local conns = ui.list{
       icon_style = c.process and "success" or "muted" }
   end,
   id_of = function(c) return c.pid .. " " .. c["local"] .. " " .. c.remote end,
-  on_open = function(_, c) if c.pid > 0 then open_process(c.pid) end end,
+  on_open = function(_, c) if c.pid > 0 then open_process(c.pid, c.process) end end,
 }
 local conns_title = ui.section{
   title = "Connections", height = 2,
@@ -1139,22 +1143,32 @@ local function chart_card(title, series, scale, opts)
       local values = series()[1].values
       local peak = 0
       for _, v in ipairs(values) do if v == v then peak = math.max(peak, v) end end
-      return { faint(scale(peak, #values)) }
+      return { faint(scale(peak, #values, values[#values])) }
     end, { height = 1 }),
   } }
 end
 
+-- The first five ranks are visible together. Keep the chosen PID as the
+-- ranking changes, and follow the leader until the user moves in the list.
 local function leaders(by, render)
-  return function()
-    if not rates then return { faint("Measuring…") } end
-    local lines = {}
-    for i, p in ipairs(ranked(by)) do
-      if i > 5 then break end
-      lines[#lines + 1] = { { process_name(p.name), "bright" }, { "  " .. render(p), "muted" } }
-    end
-    return lines
+  local view = ui.list{
+    height = 5, open_on_click = true, wheel_select = true, empty = "Measuring…",
+    id_of = function(p) return tostring(p.pid) end,
+    format = function(p)
+      return { label = process_name(p.name), detail = ("PID %d  %9s"):format(p.pid, render(p)) }
+    end,
+    on_open = function(_, p) open_process(p.pid, p.name) end,
+  }
+  function view:refresh()
+    self:set_items(ranked(by))
+    if not self.pinned then self:select(1) end
   end
+  return view
 end
+local rankings = {
+  cpu = leaders("cpu", function(p) return ("%.1f%%"):format(p.cpu) end),
+  memory = leaders("footprint", function(p) return size_text(p.footprint, 1024) end),
+}
 
 local cpu_page = ui.column{
   tabs,
@@ -1170,11 +1184,9 @@ local cpu_page = ui.column{
   chart_card("CPU activity", function()
     return { { values = hist.cpu, style = "red", fill = true }, { values = hist.sys, style = "yellow" } }
   end, function(_, n) return "red busy · yellow system  ·  0–100%  ·  " .. span_text(n) end, { ceiling = 1 }),
-  stats("Busiest processes", function()
-    local lines = leaders("cpu", function(p) return ("%.1f%%"):format(p.cpu) end)()
-    if not (rates and rates.linux) then lines[#lines + 1] = faint("System-wide CPU. macOS reports per-core load only to native code.") end
-    return lines
-  end, 8),
+  ui.section{ title = "Busiest processes" }, rankings.cpu,
+  ui.label{ text = "System-wide CPU. macOS reports per-core load only to native code.", style = "muted",
+    hidden = function() return rates and rates.linux end },
 }
 
 local mem_page = ui.column{
@@ -1197,7 +1209,7 @@ local mem_page = ui.column{
   end, 5),
   chart_card("Page-ins / second", function() return { { values = hist.pageins, style = "red", fill = true } } end,
     function(peak, n) return span_text(n) .. "  ·  auto scale from 0  ·  peak " .. count_text(peak) end),
-  stats("Largest processes", leaders("footprint", function(p) return size_text(p.footprint, 1024) end), 7),
+  ui.section{ title = "Largest processes" }, rankings.memory,
 }
 
 local net_page = ui.column{
@@ -1248,6 +1260,7 @@ local cycles_page = ui.column{
 }
 
 local event_list = ui.list{
+  open_on_click = true,
   items = {}, center_empty = true,
   empty = { text = "No threshold crossings yet  ·  CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB", short = "No events yet" },
   format = function(e)
@@ -1256,7 +1269,7 @@ local event_list = ui.list{
       icon_style = e.pid > 0 and "danger" or "warning" }
   end,
   id_of = function(e) return e.at .. e.description end,
-  on_open = function(_, e) if e.pid > 0 then open_process(e.pid) end end,
+  on_open = function(_, e) if e.pid > 0 then open_process(e.pid, e.name) end end,
 }
 local events_page = ui.column{
   tabs,
@@ -1505,7 +1518,9 @@ local keys = {
 }
 
 function open_process(pid, name)
-  local options = { metrics_pid = pid, interval = interval, network = network, source_block = work_block }
+  if pid <= 0 then return end
+  local options = { detail_pid = pid, interval = interval, network = network, source_block = work_block,
+    icons = rex.args.icons, host_id = sampler.where_id }
   local h = process_history[tostring(pid)]
   if h then
     local traffic = {}
@@ -1534,86 +1549,40 @@ local function process_metrics(pid)
       return { { values = h and h[key] or {}, style = key == "cpu" and "red" or key == "memory" and "green" or "magenta", fill = true } }
     end
   end
-  local header_line = ui.status{
-    left = function()
-      local p = find_process(pid)
-      return { { p and process_name(p.name) or "Process", "title" }, { "  PID " .. pid, "muted" } }
-    end,
-    right = function()
-      if not rates then return faint("measuring") end
-      if not find_process(pid) then return { { "exited", "warning" } } end
-      return sampler.paused and { { "paused", "warning" } } or { { "● ", "success" }, { "live", "muted" } }
-    end,
-  }
-  local summary = stats("Process", function()
-    local p = find_process(pid)
-    if not p then return { faint(rates and "This process is no longer visible." or "Measuring…") } end
-    return {
-      { { ("CPU %.1f%%"):format(p.cpu), "danger" }, { "  ·  memory " .. size_text(p.footprint, 1024), "text" } },
-      { { p.cycles > 0 and (count_text(p.cycles) .. " cycles/s  ·  IPC " .. ("%.2f"):format(p.ipc)) or "No cycles counted this sample", "text" } },
-      p.has_net and { { "Network ↓ " .. size_text(p.net_in) .. "/s  ↑ " .. size_text(p.net_out) .. "/s", "accent" } }
-        or faint(network and "Per-process network unavailable" or "Process network disabled"),
-    }
-  end, 5)
-  local related = stats("Related processes", function()
-    local p = find_process(pid)
-    local lines = {}
-    for _, other in ipairs(rates and rates.processes or {}) do
-      if p and other.pid == p.ppid then
-        table.insert(lines, 1, { { "Parent  ", "muted" }, { process_name(other.name), "bright" }, { "  " .. other.pid, "muted" } })
-      elseif other.ppid == pid and #lines < 5 then
-        lines[#lines + 1] = { { "Child   ", "muted" }, { process_name(other.name), "bright" }, { "  " .. other.pid, "muted" } }
-      end
-    end
-    if #lines == 0 then lines[1] = faint("No visible parent or child processes") end
-    return lines
-  end)
-  local sockets = stats("Connections", function()
+  local function connections()
     local lines = {}
     for _, c in ipairs(rates and rates.connections or {}) do
-      if c.pid == pid and c.remote ~= "" and #lines < 6 then
+      if c.pid == pid and c.remote ~= "" then
         lines[#lines + 1] = { { c["local"] .. " → " .. c.remote, "text" }, { "  " .. c.state:lower(), "muted" } }
       end
     end
     if #lines == 0 then lines[1] = faint(network and "No visible remote connections" or "Connections disabled") end
     return lines
-  end)
-  local scale = function(format)
-    return function(peak, n) return span_text(n) .. "  ·  peak " .. format(peak) end
   end
-  return ui.app{
-    body = ui.column{
-      header_line, ui.rule(), summary,
-      ui.row{ gap = 1,
-        chart_card("CPU %", history("cpu"), scale(function(v) return ("%.1f%%"):format(v) end), { min_ceiling = 1 }),
-        chart_card("Memory", history("memory"), scale(function(v) return size_text(v, 1024) end)),
-      },
-      ui.row{ gap = 1,
-        chart_card("Network/s", history("network"), scale(function(v) return size_text(v) .. "/s" end)),
-        ui.column{ related, sockets },
-      },
+  local scale = function(format)
+    return function(peak, n, current)
+      if not current or current ~= current then return "Measuring…" end
+      return format(current) .. "  ·  peak " .. format(peak) .. "  ·  " .. span_text(n)
+    end
+  end
+  local traffic = chart_card("Network/s", history("network"), scale(function(v) return size_text(v) .. "/s" end))
+  return {
+    charts = ui.row{ height = 6, gap = 1,
+      chart_card("CPU %", history("cpu"), scale(function(v) return ("%.1f%%"):format(v) end), { min_ceiling = 1 }),
+      chart_card("Memory", history("memory"), scale(function(v) return size_text(v, 1024) end)),
+      traffic,
     },
-    keys = { F5 = "pause" },
-    hints = function() return { pause_hint(), ui.refresh_hint, ui.close_hint } end,
-    message = function() return sampler.problem end,
-    on_refresh = refresh_sample,
-    shortcuts = {
-      title = "Process",
-      { "Esc", "Close details" },
-      { "F5", "Pause or resume sampling", short = "Toggle sampling" },
-      { "Ctrl+R", "Refresh process metrics", short = "Refresh metrics" },
-      { "Ctrl+C", "Copy the PID" },
-    },
-    selection_value = function() return tostring(pid) end,
-    on_tick = poll,
-    on_key = function(_, key)
-      if key == "idle" then return poll() end
-      if key == "pause" then
-        toggle_sampling()
-        return true
-      end
-      return false
+    snapshot = function()
+      local p = find_process(pid)
+      traffic.hidden = not (p and p.has_net)
+      return rates, p
     end,
+    where = sampler.where, host_changed = sampler.host_changed,
+    connections = connections, size = size_text, count = count_text,
+    poll = function() return poll() end, refresh = refresh_sample, toggle = toggle_sampling,
+    input = function() sampler.input = os.clock() end,
+    pause_hint = pause_hint, paused = function() return sampler.paused end,
+    problem = function() return sampler.problem end,
   }
 end
 
@@ -1626,7 +1595,8 @@ end
 
 if metrics_pid then
   poll()
-  return run_sampled(process_metrics(metrics_pid), "process-metrics")
+  shared.metrics = process_metrics(metrics_pid)
+  return run_sampled(load_tab("processes", nil, nil, system), "process-details")
 end
 
 -- Application -------------------------------------------------------------
@@ -1647,8 +1617,8 @@ function switch(index)
   tabs.index, active = index, pages[index]
   if bodies[active] then
     app.body = bodies[active]
-    app.focus = active == "overview" and procs or active == "events" and event_list or nil
-    update()
+    app.focus = active == "overview" and procs or active == "events" and event_list or rankings[active]
+    if not update() and rankings[active] then rankings[active]:refresh() end
   elseif not tools[active] then
     local page = load_tab(active, tabs, navigate, system)
     local tick = page.on_tick
@@ -1664,7 +1634,9 @@ end
 tabs.on_change = function(_, _, index) switch(index) end
 
 local function refresh_views()
+  if rankings[active] then rankings[active]:refresh() end
   if not rates then
+    event_list:set_items({})
     -- No readings (a remote host down or refusing): no stale rows either.
     procs:set_items({})
     conns:set_items({})
@@ -1736,6 +1708,10 @@ app = ui.app{
   focus = procs,
   keys = keys,
   shortcuts = shortcuts,
+  copy_label = "Copy PID",
+  before_frame = function(self)
+    self.footer_order = self:selection_value() and shared.footer_order or sampling_order
+  end,
   search = function() if active == "overview" then return procs end end,
   selection_value = function(self)
     local item = self.focus and self.focus.current and self.focus:current()
@@ -1753,11 +1729,9 @@ app = ui.app{
   fit_message = ui.fit_head,
   hints = function(self)
     local hints = { ui.views_hint }
-    if active == "overview" or active == "events" then
+    if active == "overview" or active == "events" or rankings[active] then
       if self:selection_value() then
-        hints[#hints + 1] = { "↵", "Metrics", action = "open" }
-        hints[#hints + 1] = { "Ctrl+C", "Copy PID", action = "copy" }
-        hints[#hints + 1] = { "Ctrl+V", "Send", action = "paste_work" }
+        hints[#hints + 1] = { "↵", "Inspect", action = "open" }
       end
       hints[#hints + 1] = ui.move_hint
       if active == "overview" and self.focus == procs then hints[#hints + 1] = { "⌃T", "Sort", "accent", menu_only = true } end
@@ -1774,6 +1748,13 @@ app = ui.app{
   on_refresh = refresh_sample,
   on_tick = function() return update() end,
   on_layout = function(self, w, h)
+    if rankings[active] then
+      local page = bodies[active]
+      page[2].hidden = h < 12
+      page[3].hidden = h < 16
+      rankings[active].height = math.max(1, math.min(5, h - tabs.height - 1))
+      return
+    end
     if active ~= "overview" then return end
     -- Only wide panes read users and command lines, for the extra columns.
     sampler.wide = w >= 120
@@ -1831,6 +1812,12 @@ app = ui.app{
       toggle_sampling()
       wall_state.last_frame = os.clock()
       return true
+    end
+    local ranking = rankings[active]
+    if ranking then
+      if key == "first" then ranking.pinned = false
+      elseif key == "up" or key == "down" or key == "page_up" or key == "page_down" or key == "last"
+        or key == "click" or key == "wheel_up" or key == "wheel_down" then ranking.pinned = true end
     end
     if active == "overview" then
       if key == "click" and pinned then

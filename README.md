@@ -195,11 +195,11 @@ Git Log marks commits with matching reviews, CI results, and open issues referen
 
 **Ctrl+Space → A** opens one monitor per Rex tab. Use **Tab** and **Shift+Tab**, or click a tab name, to move between views, including **Processes** and **Ports**.
 
-On macOS, **Overview** shows host-wide processes and connections. Its cards open CPU, memory, network and cycle charts. **Enter** or a double-click on a process, connection, or event with a PID opens live process metrics in a focused pane below. **Esc** closes that pane.
+Activity opens on **Overview** on Linux and macOS. Its cards lead to CPU, memory and network charts, plus cycle counters on macOS. **CPU** lists the busiest processes and **Memory** lists the largest. Move with the arrows or scroll to see more. **Home** resumes following the top process.
+
+**Enter** opens the same process pane from **Overview**, **Processes**, either ranked list, or an event or connection with a visible PID. You can also double-click a process or single-click a ranked row, connection or event. The pane combines live charts with the command, working directory, resource usage, ancestry and connections. **Esc** closes it.
 
 **F5** pauses or resumes sampling. On **Wall**, **F6** generates a new pattern, **F7** toggles the legend and **F8** cycles focus.
-
-On Linux, Activity opens on **Processes** and also offers **Ports**.
 
 #### Processes
 

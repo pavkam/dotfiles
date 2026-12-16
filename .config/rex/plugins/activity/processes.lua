@@ -73,7 +73,9 @@ local function build_snapshot(text, foreground, uid)
   end
 
   local root = foreground and by_pid[tostring(foreground.pid)]
-  if scope == "pane" and not root then return nil, "Waiting for the foreground process" end
+  if scope == "pane" and not root then
+    return nil, rex.args.detail_pid and "Process exited or changed" or "Waiting for the foreground process"
+  end
 
   local reachable = {}
   local function owned(entry) return scope == "pane" or entry.uid == uid end
@@ -503,6 +505,15 @@ end
 local function pass_command(where, metrics, known, again)
   local args = { "pass" }
   local function add(...) for _, word in ipairs({ ... }) do args[#args + 1] = tostring(word or "") end end
+  -- Dashboard PIDs need not belong to the work pane. Inspect their own
+  -- tree, making the selection its root (never a signal target).
+  if rex.args.detail_pid and not rex.args.detail_identity then
+    local pid = tonumber(rex.args.detail_pid)
+    add("pane", pid, "", known, again, pid)
+    local argv, problem = backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity", args)
+    if not argv then return nil, problem end
+    return argv, { pid = pid }
+  end
   if where then
     local port, shared = "", false
     if scope ~= "all" then port, shared = client_port(where) end
@@ -544,21 +555,30 @@ local function pass_snapshot(text, foreground, where)
 end
 
 -- A fresh snapshot read at once, for signals, details and search.
-local function sample(app, metrics)
+local function sample(app, metrics, done)
   local where = remote(app.where)
   local argv, foreground = pass_command(where, metrics and tostring(metrics) or nil, "", "")
-  if not argv then return nil, foreground end
-  local result, err = app:exec(argv, { timeout = where and 8 or 4 })
-  if not result or not result.ok then return nil, pass_failure(where, result, err) end
-  local fresh, problem, parts = pass_snapshot(result.stdout, foreground, where)
-  if fresh then
-    local files = parts.files or ""
-    local paths, executables = parse_files(files)
-    apply_args(parts.args or "", fresh.reachable, paths, executables, files_read(files))
-    local entry = metrics and fresh.reachable[tostring(metrics)]
-    if entry then parse_metrics(parts.metrics or "", entry) end
+  if not argv then
+    if done then return done(nil, foreground) end
+    return nil, foreground
   end
-  return fresh, problem
+  local function parse(result, err)
+    if not result or not result.ok then return nil, pass_failure(where, result, err) end
+    local fresh, problem, parts = pass_snapshot(result.stdout, foreground, where)
+    if fresh then
+      local files = parts.files or ""
+      local paths, executables = parse_files(files)
+      apply_args(parts.args or "", fresh.reachable, paths, executables, files_read(files))
+      local entry = metrics and fresh.reachable[tostring(metrics)]
+      if entry then parse_metrics(parts.metrics or "", entry) end
+    end
+    return fresh, problem
+  end
+  local opts = { timeout = where and 8 or 4 }
+  if done then
+    return app:read_async(argv, opts, function(result, err) return done(parse(result, err)) end)
+  end
+  return parse(app:exec(argv, opts))
 end
 
 local function refresh(app, reason)
@@ -795,6 +815,7 @@ app = ui.app {
   body = ui.column { tabs, browse, summary, timing, notice },
   keys = keys,
   option_strip = scope_box and tabs or nil,
+  footer_order = options.shared.footer_order, copy_label = "Copy PID",
   shortcuts = shortcuts,
   icons = icons,
   search = function() return tree end,
@@ -830,7 +851,7 @@ if options.shared then options.shared.where = function() return app.where end en
 -- Re-resolving the machine costs a few process calls: every 2 s while
 -- someone works in the pane, every 10 s once the refresh has backed off.
 local follow_opts
-if source_block and ui.host and ui.host.follow then
+if tabs and source_block and ui.host and ui.host.follow then
   follow_opts = { block = source_block, interval = 2 }
   follow_opts.on_change = function(self)
     snapshot, collapsed, message = nil, {}, nil
@@ -913,11 +934,24 @@ local function detail_rows(entry, snap, opts)
     field("◷", "CPU time", entry.cpu_time), field("▤", "Resident", memory(entry.rss), "special"),
     field("▥", "Virtual", entry.virtual),
   }
+  local live, metrics = opts.live, opts.metrics
   if opts.timing then
     -- The details pane has no process row above it: CPU belongs here too.
-    table.insert(resources, 1, field("", "CPU", ("%.1f%%"):format(entry.cpu), "focus"))
+    table.insert(resources, 1, field("", "CPU", ("%.1f%%"):format(live and live.cpu or entry.cpu), "focus"))
     resources[#resources + 1] = field("◴", "Started", start_time(entry.started))
     resources[#resources + 1] = field("◷", "Elapsed", entry.age)
+  end
+  if live then
+    if not opts.linux then
+      resources[#resources + 1] = field("▤", "Footprint", metrics.size(live.footprint, 1024))
+    end
+    if live.cycles > 0 then
+      resources[#resources + 1] = field("◷", "Cycles/s", metrics.count(live.cycles))
+      resources[#resources + 1] = field("", "IPC", ("%.2f"):format(live.ipc))
+    end
+    if live.has_net then
+      resources[#resources + 1] = field("↕", "Network", "↓ " .. metrics.size(live.net_in) .. "/s  ↑ " .. metrics.size(live.net_out) .. "/s")
+    end
   end
   local status = states[entry.state:sub(1, 1)] or { entry.state }
   local identity = {
@@ -934,6 +968,9 @@ local function detail_rows(entry, snap, opts)
     { title = heading("", "Resources"), fields = resources },
     { title = heading("", "Ancestry"), paragraphs = ancestry_rows(snap, entry) },
   }
+  if metrics then
+    sections[#sections + 1] = { title = heading("↔", "Connections"), paragraphs = metrics.connections() }
+  end
   if opts.history and #(entry.history or {}) > 1 then
     local rows = {}
     for _, line in ipairs(ui.sparkbars(entry.history, opts.history, opts.chart_rows or 4, 100)) do
@@ -950,43 +987,66 @@ local function process_details()
   local header, rule = ui.status{ icons = icons }, ui.rule()
   local body = ui.rich_text{ word_wrap = true }
   local latest, displayed, latest_snapshot, displayed_wide = {}, nil, nil, nil
-  local last_poll = 0
+  local metrics = options.shared.metrics
+  local identity, displayed_rates = rex.args.detail_identity, nil
   local root, unavailable
-  local bindings = with_signals{}
-  local viewer = ui.app{
-    body = ui.column{ header, rule, body },
-    keys = bindings,
-    selection_value = function() return latest.pid end,
-    hints = function() return process_hints(latest, root, true) end,
-    on_key = function(self, key) return signal_key(self, key, latest, root) end,
-    shortcuts = ui.reader_shortcuts{
-      title = "Process details",
-      { "Ctrl+R", "Refresh process" },
-      (table.unpack or unpack)(signal_help),
-    },
-    on_refresh = function(self)
-      last_poll = os.time()
-      local live, err = sample(self, pid)
-      local entry = live and live.reachable[tostring(pid)]
-      if not entry or entry.identity ~= rex.args.detail_identity then
-        root = nil
-        unavailable = err or "Process exited or changed"
-        return
-      end
+  local function received(live, err)
+    local entry = live and live.reachable[tostring(pid)]
+    if not entry or (identity and entry.identity ~= identity) then
+      root = nil
+      unavailable = err or "Process exited or changed"
+    else
+      identity = entry.identity
       entry.sampled = live.sampled
       root, unavailable = live.root, nil
       latest, latest_snapshot = entry, live
+    end
+    return true
+  end
+  local viewer = ui.app{
+    body = ui.column{ header, rule, metrics.charts, body }, focus = body,
+    keys = with_signals{ F5 = "pause" },
+    footer_order = options.shared.footer_order, copy_label = "Copy PID",
+    selection_value = function() return pid end,
+    hints = function()
+      local hints = process_hints(latest, root, true)
+      hints[#hints + 1] = metrics.pause_hint()
+      return hints
     end,
-    -- Every 2 s, slower when idle or hidden, and never mid-typing.
-    auto_refresh = { every = 2, idle_after = 15, run = function(self) self:refresh("auto") return true end },
+    on_tick = metrics.poll,
+    on_key = function(self, key)
+      if key == "idle" then return metrics.poll() end
+      metrics.input()
+      if key == "pause" then metrics.toggle() return true end
+      return signal_key(self, key, latest, root)
+    end,
+    shortcuts = ui.reader_shortcuts{
+      title = "Process details",
+      { "F5", "Pause or resume sampling", short = "Toggle sampling" },
+      { "Ctrl+R", "Refresh process" },
+      (table.unpack or unpack)(signal_help),
+    },
+    on_refresh = function(self, reason)
+      if metrics.host_changed then return end
+      if reason == "manual" then metrics.refresh() end
+      sample(self, pid, received)
+    end,
+    auto_refresh = { every = 2, idle_after = 15, run = function(self)
+      if metrics.host_changed or metrics.paused() or self.pending_read then return false end
+      self:refresh("auto")
+      return true
+    end },
     before_frame = function(self, w, h)
-      self.message = message or unavailable
+      self.message = message or unavailable or metrics.problem()
+      local rates, live = metrics.snapshot()
+      metrics.charts.hidden = metrics.host_changed or unavailable ~= nil or h < 17 or w < 38
       -- Keep the displayed snapshot under the pointer stable until copying is finished.
-      local wide = w >= 120
-      if (latest ~= displayed or wide ~= displayed_wide) and latest.pid and not body:selection() and not self.grab then
+      local wide = w >= 100
+      if (latest ~= displayed or wide ~= displayed_wide or rates ~= displayed_rates)
+        and latest.pid and not unavailable and not body:selection() and not self.grab then
         body:set_content(detail_rows(latest, latest_snapshot, { timing = true, columns = wide and 2 or nil,
-          history = wide and math.min(60, math.floor(w / 2) - 8) or nil }), true)
-        displayed, displayed_wide = latest, wide
+          live = live, linux = rates and rates.linux, metrics = metrics }), true)
+        displayed, displayed_wide, displayed_rates = latest, wide, rates
       end
       local entry = displayed or latest
       local program = entry.pid and program_for(entry) or generic
@@ -1003,7 +1063,8 @@ local function process_details()
       rule.hidden = h < 7
     end,
   }
-  if source_block and ui.host and ui.host.follow then ui.host.follow(viewer, { block = source_block, interval = 2 }) end
+  -- Keep the charts and the process pass on the same host for the lifetime of this pane.
+  viewer.where = metrics.where or ui.host.here(rex)
   viewer:refresh("initial")
   return viewer
 end
@@ -1011,10 +1072,12 @@ end
 if rex.args.detail_pid then return process_details() end
 
 local function inspect(entry)
-  -- Pass only the identity to the new pane. Read the masked command on its own host.
+  -- Pass identity and recent CPU samples. Read the masked command on its own host.
   local result, err = options.open_process(entry.pid, {
     source_block = source_block, detail_pid = entry.pid, detail_identity = entry.identity, icons = icons,
-    scope = scope,
+    scope = scope, host_id = remote(app.where) and app.where.id or "local",
+    interval = rex.args.interval, network = rex.args.network,
+    history = { cpu = entry.history or {}, memory = {}, network = {} },
   }, entry.name)
   if not result then
     message = err or "Cannot open process details"
