@@ -2494,20 +2494,18 @@ do
   end
   do
     local prefs = ui.preferences("tasks", false)
+    prefs:set("toggle_details", true) -- Saved by earlier viewers.
     local first = start({}, prefs)
-    toggle_key(first, "⌃D", "Details", false, 160, 28)
+    check(not footer(first, 160, 28):find("⌃D Details", 1, true))
+    check(not screen(first, 160, 28):find("Shared toolkit", 1, true))
     toggle_key(first, "F7", "Finished", true, 160, 28)
-    key(first, first:binding("\4"))
     key(first, first:binding("F7"))
     check(request.hide_finished, "Saving Finished still refreshes the current tab")
     key(first, "quit")
 
     local reopened = start({}, prefs)
     check(request.tab == "tree" and request.hide_finished, "Restore the filter before the first read")
-    toggle_key(reopened, "⌃D", "Details", true, 160, 28)
-    has(screen(reopened, 160, 28), "Shared toolkit")
     toggle_key(reopened, "F7", "Finished", false, 160, 28)
-    key(reopened, reopened:binding("\4"))
     key(reopened, reopened:binding("F7"))
     local again = start({}, prefs)
     check(not request.hide_finished and not screen(again, 160, 28):find("Shared toolkit", 1, true))
@@ -2579,7 +2577,7 @@ do
       check(not screen(board, width, 35):find("Content", 1, true) and tree.width == nil,
         "Progress uses the whole pane by default")
     end
-    local function project_tabs()
+    do
       local before = request
       key(board, board:binding("\r"))
       check(not split and #board.pages == 0 and request == before, "Projects have no open step")
@@ -2596,23 +2594,15 @@ do
       key(board, "accelerator", "p")
       check(#board.pages == 0 and not board.closed and board.focus == tree and tree:current() == other)
     end
-    project_tabs()
     local prior = request
-    has(click_footer(board, "⌃D Details", 160, 28), "Content")
-    has(screen(board, 160, 28), "Content")
-    check(tree.width and tree.width < 100 and request == prior, "Ctrl+D previews the current row without a read")
-    project_tabs()
-    key(board, board:binding("[20~"))
-    check(board.focus ~= tree)
-    project_tabs()
-    key(board, board:binding("[20~"))
-    key(board, board:binding("[100;5u"))
-    check(board.focus == tree and tree:current() == other and not screen(board, 160, 28):find("Content", 1, true))
-    has(key(board, board:binding("\4")), "Content")
+    for _, code in ipairs({ "\4", "[100;5u", "[20~" }) do
+      key(board, board:binding(code))
+      check(board.focus == tree and tree:current() == other and request == prior and not split)
+      check(not screen(board, 160, 28):find("Content", 1, true))
+    end
     key(board, "tab")
     check(request.tab == "history" and not request.id)
-    check(not footer(board, 160, 28):find("Details", 1, true))
-    has(key(board, "backtab"), "⌃D Details")
+    key(board, "backtab")
     tree:select_id(project.id)
     key(board, "right")
     tree:select_id(task.id)
@@ -2629,7 +2619,7 @@ do
   local page = source_results(board, "unloaded")
   has(page:selection_value(), "#500  A result from the board")
   has(screen(board, 92, 24), "◎ Task #500")
-  has(screen(board, 92, 24), "Source task description")
+  check(not screen(board, 92, 24):find("Source task description", 1, true))
   key(board, "open")
   check(split.layout.block.options.command[4].record_id == 500)
   key(board, "quit")
@@ -2775,7 +2765,7 @@ do
   local bar = footer(board, 132, 24)
   local previous = 0
   for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy", "⌃V Send", "/ Search", "⌃R Refresh",
-    "↵ Open", "⌃D Details", "F4 Comment", "F7 Finished", "F8 Activity" }) do
+    "↵ Open", "F4 Comment", "F7 Finished", "F8 Activity" }) do
     local at = bar:find(label, 1, true)
     check(at and at > previous, label .. " out of order in " .. bar)
     previous = at
@@ -2804,7 +2794,6 @@ do
   key(board, "accelerator", "p")
   toggle_key(board, "F7", "Finished", false)
   board = local_board
-  key(board, board:binding("\4"))
   has(screen(board):match("^[^\n]*"), "Progress")
   check(not screen(board):find("Agent Tasks", 1, true))
   searchable(board)
@@ -2892,9 +2881,9 @@ do
   check(board.focus:current() == lane)
   key(board, "right")
   check(board.focus:current() == task)
-  local preview = screen(board, 80, 24)
-  has(preview, "└─ ◎ Task #4  Review")
-  has(preview, "In review · Owner " .. ui.identity("Planner", "codex"))
+  local progress = screen(board, 80, 24)
+  has(progress, "└─ ◎ Task #4  Review")
+  has(progress, "In review · Owner " .. ui.identity("Planner", "codex"))
   do
     local graph = board.focus
     local function tree_lines(entity, width)
@@ -2917,7 +2906,7 @@ do
     check(not tree_lines(lane, 40):find("\n", 1, true), "A compact lane keeps one row")
     has(tree_lines(lane, 40), "◆ Design")
     has(tree_lines(lane, 40), "0/1")
-    check(not tree_lines(lane, 40):find("#3", 1, true), "Compact rows leave the number to the preview")
+    check(not tree_lines(lane, 40):find("#3", 1, true), "Compact rows omit the number")
     local finished = setmetatable({ completed = 1, total = 1 }, { __index = lane })
     has(tree_lines(finished, 80), "✓ Lane #3")
     has(tree_lines(finished, 80), "████████")
@@ -2941,67 +2930,16 @@ do
     sample.effective_status = "done"
     check(not tree_lines(sample, 45):find("\n", 1, true))
   end
-  has(preview, "Check the small pane")
-  has(preview, "Narrow layout ready")
-  has(preview, "task #4 updated")
-  local function property_column(label, value)
-    local line = assert(preview:match(label .. " +[^\n]*" .. value), preview)
-    return ui.width(line:sub(1, assert(line:find(value, 1, true)) - 1))
+  for _, width in ipairs({ 40, 80, 160 }) do
+    local frame = screen(board, width, 32)
+    has(frame, "◎ " .. (width == 40 and "" or "Task #4  ") .. "Review")
+    check(not frame:find(task.description, 1, true) and not frame:find("Narrow layout ready", 1, true))
+    check(not frame:find("⌃D Details", 1, true) and board.focus.width == nil)
+    check(board:selection_value() == "task #4 Review")
   end
-  local value_column = property_column("≡ Description", "Check the small pane")
-  check(property_column("◐ Status", "In review") == value_column)
-  check(property_column("› Comments", "Narrow layout ready") == value_column)
-  check(property_column("↻ History", "task #4 updated") == value_column)
-  check(preview:match("Check the small pane[^\n]*\n *\n› Comments"))
-  check(preview:match("Narrow layout ready[^\n]*\n *\n↻ History"))
-  for _, entity in ipairs({ project, lane }) do
-    board.focus:select_id(entity.id)
-    local frame = screen(board, 100, 28)
-    has(frame, "◴ Progress")
-    has(frame, entity == project and "0/1 lane" or "0/1 task")
-    local stacked = screen(board, 20, 40)
-    check(not stacked:find("Comments", 1, true) and stacked:find("Open", 1, true),
-      "A compact preview shows the status and description only")
-    check(screen(board, 70, 40):match("≡ Description +%S"), "Wider previews keep the property list")
-  end
-  board.focus:select_id(task.id)
-  local original = task.description
-  key(board, board:binding("[20~"))
-  check(not board:search_box() and board.focus.draggable)
-  key(board, "select_all")
-  local copied = board.focus:selected_text()
-  has(copied, "Description  Check the small pane")
-  has(copied, "Comments  Narrow layout ready  ·  Builder")
-  check(not copied:find("≡ Description", 1, true), "Copy excludes property icons and alignment padding")
-  key(board, "document_start")
-  key(board, board:binding("[1;6C"))
-  check(board.focus:selected_text())
-  copy_highlight(board, board.focus:selected_text())
-  key(board, board:binding("[20~"))
-  check(board.focus:current() == task and board:search_box())
-  local paragraphs = {}
-  for i = 1, 16 do paragraphs[i] = "Description line " .. i end
-  task.description = table.concat(paragraphs, "\n")
-  task.recent_comments[1].body = "Narrow layout ready\nChecked the footer."
-  board.pulse_start = nil -- Compare the layout with the refresh animation at rest.
-  local compact = screen(board, 44, 14)
-  has(compact, "◎ Review")
-  has(compact, "task #4")
-  has(compact, "Description line 1")
-  check(not compact:find("Narrow layout ready", 1, true), "Compact previews leave comments behind Enter")
-  check(not compact:find("Description line 16", 1, true))
-  has(screen(board, 70, 14), "Narrow layout ready")
-  local tall = screen(board, 44, 40)
-  has(tall, "Description line 16")
-  tall = screen(board, 70, 40)
-  has(tall, "Description line 16")
-  has(tall, "Checked the footer.")
-  has(tall, "task #4 updated")
-  check(not tall:find("Website", 1, true))
-  check(screen(board, 44, 14) == compact, "Resizing back should restore the compact preview")
-  task.description = original
   open_child()
   has(screen(board, 80, 40), "Recent comments")
+  has(screen(board, 80, 40), "Narrow layout ready")
   local function check_record_tabs(record)
     local header = board:frame(100, 32)[1]
     local tabs = board.body[2]
@@ -3098,21 +3036,18 @@ do
   for _, size in ipairs({ { 15, 5 }, { 32, 12 }, { 80, 24 } }) do screen(board, size[1], size[2]) end
   other.description = ""
   board = start({ store = "store", project = other.id, source_block = "fixture", source_label = "Planner" })
-  key(board, board:binding("\4"))
-  local function check_placeholders()
+  check(not screen(board, 80, 32):find("No description", 1, true))
+  key(board, "accelerator", "d")
+  do
     local frame = table.concat(board:frame(80, 32), "\n")
     for _, label in ipairs({ "No description", "No comments yet", "No changes yet" }) do
       has(frame, ui.paint(ui.style("muted"), label))
     end
   end
-  check_placeholders()
-  key(board, "accelerator", "d")
-  check_placeholders()
   local narrow = table.concat(board:frame(9, 40), "\n")
   has(narrow, ui.paint(ui.style("muted"), "descript"))
   key(board, "accelerator", "p")
   other.description = "No description"
-  has(table.concat(board:frame(80, 32), "\n"), ui.paint(ui.style("text"), other.description))
   key(board, "accelerator", "d")
   has(table.concat(board:frame(80, 32), "\n"), ui.paint(ui.style("text"), other.description))
   key(board, "accelerator", "p")
@@ -3416,33 +3351,6 @@ do
     return screen(app, 105, 22)
   end
   local board = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
-  local function check_reader_refresh(items, revision)
-    -- The user can enter a preview and start selecting after the poll starts.
-    local list = board.focus
-    board:on_tick(os.time() + 5)
-    check(jobs[#jobs].request.since == revision and not board.loading)
-    board:handle(board:binding("[20~"))
-    screen(board, 105, 22)
-    local reader = board.focus
-    check(reader ~= list and not board:search_box())
-    board:handle("right")
-    board:handle("select_right")
-    board:handle("select_right")
-    local selected, anchor, cursor = reader:selected_text(), reader.anchor, reader.cursor
-    check(selected and selected ~= reader.value)
-    local fresh = {}
-    for i, item in ipairs(items) do fresh[i] = setmetatable({}, { __index = item }) end
-    reply(board, { revision = revision + 1, items = fresh })
-    check(list:current() == fresh[1], "Apply the new revision even while reading")
-    check(board.focus == reader and reader.anchor == anchor and reader.cursor == cursor)
-    local copied
-    reader.on_copy = function(_, text) copied = text return true end
-    board:handle(board:binding("\3"))
-    check(copied == selected, "A quiet refresh preserved the exact highlighted text")
-    reader.on_copy = nil
-    board:handle(board:binding("[20~"))
-    check(board.focus == list)
-  end
   local function settle(view)
     local clock = os.clock
     os.clock = function() return clock() + 0.13 end
@@ -3504,14 +3412,15 @@ do
   check(jobs[#jobs] == poll, "No duplicate poll while waiting for SSH")
   waiting(board, key(board, "backtab"), "tree")
   check(poll.killed and not jobs[#jobs].request.since)
-  local task = { id = 5, kind = "task", title = "Publish a revision", effective_status = "done",
+  local task = { id = 5, kind = "task", title = "Publish a revision", status = "done", effective_status = "done",
     owner_program = "claude",
     owner_block = "block:w@hub.cloud", owner_agent = "Builder", agent = "Reviewer", block_id = "block:r@mac" }
   local project = { id = 1, kind = "project", title = "Cross-host", effective_status = "open", completed = 0,
     total = 1, agent = "Reviewer", block_id = "block:r@mac", coordinator = { agent = "Alex", block_id = "block:a@mac" } }
   local progress = reply(board, { revision = 4, items = { project, task } })
-  key(board, board:binding("\4"))
-  check_reader_refresh({ project, task }, 4)
+  board:on_tick(os.time() + 5)
+  check(jobs[#jobs].request.since == 4 and not board.loading)
+  reply(board, { revision = 5, items = { project, task } })
   do
     -- A live update marks only the changed row and keeps the selection by ID;
     -- an unchanged revision and a tab switch mark nothing.
@@ -3531,9 +3440,9 @@ do
   end
   has(screen(board, 64, 24), "Builder    hub.cloud")
   board.focus:select_id(task.id)
-  local compact_owner = screen(board, 40, 24)
-  has(compact_owner, "Owner " .. ui.identity("Builder", "claude"))
-  has(compact_owner, "hub.cloud")
+  local compact = screen(board, 40, 24)
+  has(compact, "✓ Publish a revision")
+  has(compact, "hub.cloud")
   board.focus:select_id(project.id)
   do
     local held = setmetatable({ effective_status = "unmet prerequisites",
@@ -3541,22 +3450,13 @@ do
     board:on_tick(os.time() + 3)
     reply(board, { revision = 6, items = { project, held } })
     board.focus:select_id(held.id)
-    has(screen(board, 64, 22), "Claim held by " .. ui.identity("Builder", "claude"))
-    local narrow = screen(board, 40, 22)
-    has(narrow, "Owner " .. ui.identity("Builder", "claude"))
-    has(narrow, "Blocked by task #9")
-    board:handle(board:binding("[20~"))
-    board:handle("select_right")
-    local reader = board.focus
-    local selection = reader:selected_text()
-    check(selection and selection ~= "")
+    local wide = screen(board, 80, 22)
+    has(wide, "Claim held by " .. ui.identity("Builder", "claude"))
+    has(wide, "Blocked by task #9")
+    has(screen(board, 40, 22), "Publish a revision")
     board:on_tick(os.time() + 3)
-    jobs[#jobs].result = { ok = true, stdout = { revision = 7, items = { project, held } } }
-    board:poll_read()
-    screen(board, 40, 22)
-    check(board.focus == reader and reader:selected_text() == selection,
-      "An owner and blocker both fit above the narrow preview and its F9 selection survives refresh")
-    board:handle(board:binding("[20~"))
+    reply(board, { revision = 7, items = { project, held } })
+    check(board.focus:current() == held, "A quiet refresh keeps the selected task")
   end
   has(key(board, "text", "hub.cloud"), "1/1")
   key(board, "clear")
@@ -3623,7 +3523,7 @@ do
     check(not switched:find("Third update", 1, true), "Changing project replaces the feed immediately")
     tree:select_id(child.id)
     check(not screen(live, 48, 10):find("Activity ·", 1, true))
-    has(key(live, live:binding("\4")), "Third update")
+    has(screen(live, 90, 22), "Third update")
     ui.set_motion(false)
     live:on_tick(os.time() + 3)
     local still = snapshot(3, { b, c, message(13, "Fourth update"), message(14, "Latest update") })
@@ -3638,11 +3538,27 @@ do
   has(reply(record, { item = task, items = {}, revision = 4 }), "No comments")
   check(not record.loading and record.focus ~= record.body[2])
   do
+    waiting(record, key(record, "backtab"), "details")
+    task.description = "Check the release"
+    reply(record, { revision = 4, item = task })
+    local reader = record.focus
+    record:on_tick(os.time() + 5)
+    check(jobs[#jobs].request.since == 4 and not record.loading)
+    record:handle("select_right")
+    record:handle("select_right")
+    local selected = reader:selected_text()
+    check(selected and selected ~= "")
+    reply(record, { revision = 5, item = task })
+    local copied
+    reader.on_copy = function(_, text) copied = text return true end
+    record:handle(record:binding("\3"))
+    check(copied == selected, "A quiet refresh preserves highlighted text in the detail pane")
+  end
+  do
     local tree = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
     local open = { revision = 4, item = project, items = { project, task } }
     local closed = { revision = 4, items = { project } }
     reply(tree, open)
-    key(tree, tree:binding("\4"))
     local function content()
       local rows = tree:frame(104, 23)
       return table.concat(rows, "\n", 1, tree.divider_row - 1)
@@ -3654,7 +3570,7 @@ do
     has(screen(tree), "Poll interrupted")
     tree:handle("left")
     local fold = jobs[#jobs]
-    check(fold.request.folded == "1" and content() == before, "Keep the full tree and preview visible during a fold")
+    check(fold.request.folded == "1" and content() == before, "Keep the full tree visible during a fold")
     tree:handle("right")
     check(fold.killed and not jobs[#jobs].request.folded and content() == before, "Superseding a fold keeps the current page")
     reply(tree, open)

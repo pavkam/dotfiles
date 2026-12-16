@@ -32,8 +32,8 @@ the arrows, search with **/** and open an event with **Enter**. **Esc** closes
 the pane. The command also works when the strip is too small to display.
 **History** keeps the full audit log. With reduced motion, updates appear immediately.
 
-Tasks remembers **Details** and **Finished** on this machine across boards and
-restarts. On first use, Details is off and Finished is on.
+Tasks remembers **Finished** on this machine across boards and restarts.
+On first use, Finished is on.
 
 Uncheck **Finished** in the bottom action bar or press **F7** to hide done, cancelled and superseded tasks
 and completed lanes and projects. It applies to
@@ -86,16 +86,11 @@ History empty.
 
 Use **↑ / ↓** to select a row. **← / →** fold or expand a branch and move
 between parents and children. Clicking a disclosure arrow also folds the branch.
-**Enter** or a double-click opens a lane or task in its own pane.
+Progress keeps the tree full width. **Enter** or a double-click opens a lane
+or task in its own pane. Selecting a row alone keeps you in the tree.
 For project information, press **Alt+D** for Details, **Alt+C** for Comments,
 **Alt+Q** for Prerequisites or **Alt+A** for Artifacts. **Alt+P** returns to
 Progress with the tree selection, folds and filter intact.
-
-Press **Ctrl+D** or click **Details** in the Progress footer to
-toggle a preview of the selected row. It appears beside the tree in wide panes
-and below it in narrower panes with enough height. The preview uses data already
-on the page. **F9** switches focus between the tree and the visible preview.
-**Enter** opens a lane or task from either one.
 
 The record’s **Details** tab
 shows the description, status or progress,
@@ -131,7 +126,7 @@ the full list in a pane below. **Enter** opens a prerequisite, the task holding
 a conflicting path, a file scope or an artifact reference. Projects and
 lanes retain their **Artifacts** tab.
 
-Drag or hold **Shift** with the arrows to select text in previews and detail
+Drag or hold **Shift** with the arrows to select text in detail
 panes. **Ctrl+A** selects the document. **Ctrl+C** copies the selection and
 **Ctrl+V** pastes it into the work pane. Copied text keeps its original line
 breaks across soft wraps and columns. With nothing highlighted, copying a

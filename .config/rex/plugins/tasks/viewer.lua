@@ -332,7 +332,6 @@ local function lists_work()
   return tree_active() or (state.tab == "work" and state.kind == "lane")
 end
 local prefs = ui.preferences("tasks")
-local show_details = ui.details_toggle(prefs)
 local finished = ui.checkbox{ label = "Finished", short = "Fin", shortcut = "F7",
   action = "toggle_finished", checked = true }
 local function has_children(item)
@@ -762,7 +761,6 @@ local function forget_deleted_project()
 end
 local tabs = ui.tabs{ items = {}, divider_segments = board_location, icons = rex.args.icons,
   options = function()
-    if tree_active() then return { show_details, finished } end
     if lists_work() then return { finished } end
   end }
 local heading = ui.status{}
@@ -1093,185 +1091,11 @@ if rex.args.entry_id then
   return entry_view:run{ id = child_status("tasks-entry"), app = "rex-tasks" }
 end
 
-local function event_line(event)
-  local text = event.kind .. " #" .. event.item .. " " .. event.action
-  if event.status then text = text .. " → " .. event.status end
-  return text
-end
-
 local function excerpt(comment) return comment.body .. (comment.truncated and "…" or "") end
-
-local function recent_lines(entries, format)
-  local spans, signature = {}, {}
-  for i, entry in ipairs(entries or {}) do
-    local text, name = format(entry) .. "  ·  ", author(entry)
-    signature[i] = text .. name
-    if i > 1 then spans[#spans + 1] = "\n" end
-    spans[#spans + 1] = text
-    spans[#spans + 1] = ui.identity_span(name)
-  end
-  return #spans > 0 and spans or "", table.concat(signature, "\n")
-end
 
 local function field_text(value, placeholder)
   if not value or value == "" then return { placeholder, "muted" } end
   return { value, "text" }
-end
-
-local preview = ui.rich_text{ word_wrap = true }
-local preview_rule = ui.rule()
-function preview:layout(item, w, budget)
-  local comments, messages = recent_lines(item.recent_comments, excerpt)
-  local history, changes = recent_lines(item.recent_history, event_line)
-  local activity = messages .. "\0" .. changes
-  if self.item == item and self.revision == state.revision and self.description == item.description
-    and self.activity == activity and self.layout_width == w and self.budget == budget
-    and self.titled == self.show_title and self.compact == ui.compact() then return end
-  self.compact = ui.compact()
-  self.item, self.revision, self.description, self.activity = item, state.revision, item.description, activity
-  self.titled = self.show_title
-  self.layout_width, self.budget = w, budget
-  if ui.compact() then return self:compact_layout(item, w, budget) end
-  local fields = {
-    { icon = "◐", label = "Status", value = title_case(item.effective_status), style = tone(item) },
-  }
-  if item.kind == "project" or item.kind == "lane" then
-    local tasks_done, tasks = project_tasks(item)
-    local value = progress_count(item)
-    if tasks_done then value = value .. "  ·  " .. tasks_done .. "/" .. tasks .. " tasks" end
-    fields[#fields + 1] = { icon = "◴", label = "Progress", value = value }
-  end
-  local function add(glyph, label, value, empty)
-    local span = field_text(value, empty)
-    fields[#fields + 1] = { icon = glyph, label = label, value = span[1], style = span[2] }
-  end
-  -- Bound the description before measuring it. Only a pane's worth can be seen here.
-  local description = item.description or ""
-  local stop = (budget + 2) * w * 4
-  if #description > stop then
-    while description:byte(stop + 1) and description:byte(stop + 1) >= 128
-      and description:byte(stop + 1) < 192 do stop = stop + 1 end
-    description = description:sub(1, stop) .. "…"
-  end
-  add("≡", "Description", description, "No description")
-  add(icons.comment, "Comments", comments, "No comments yet")
-  add("↻", "History", history, "No changes yet")
-
-  local doc = {}
-  local room = budget - 1 -- Leave a row for the divider above the preview.
-  if room > #fields and self.show_title ~= false then
-    local id = "   " .. item.kind .. " #" .. item.id
-    local glyph = icon(item) .. "  "
-    local title = ui.fit_head(item.title, math.max(1, w - 1 - ui.width(glyph .. id)))
-    doc[1] = { { glyph, color(item) }, { title, "title" },
-      { ui.fit_head(id, math.max(0, w - 1 - ui.width(glyph .. title))), "muted" } }
-    room = room - 1
-  end
-
-  -- Measure the actual property list. Its value column, hanging indents and
-  -- stacked labels on narrow panes come from the same layout used for display.
-  local group = ui.field_list(fields)
-  local sample = ui.rich_text{ word_wrap = true, paragraphs = { group } }
-  sample:prepare(w)
-  local row, ranges = 1, {}
-  for i, field in ipairs(sample.fields) do
-    local first = row
-    while sample.rows[row + 1] and sample.rows[row + 1].start <= field.body do row = row + 1 end
-    -- Reserve the label (which can wrap) and at least one row of its value.
-    room = room - (row - first + 1)
-    ranges[i] = { visible = row }
-    repeat row = row + 1 until not sample.rows[row] or sample.rows[row].start > field.stop
-    ranges[i].last = row - 1
-  end
-  -- Separate the heading and activity groups when the pane has space.
-  for _, i in ipairs({ 1, #fields - 1, #fields }) do
-    if room > 0 and (i > 1 or doc[1]) then fields[i].gap, room = true, room - 1 end
-  end
-  -- Share the remaining lines so a long description cannot push history out.
-  while room > 0 do
-    local prior = room
-    for _, range in ipairs(ranges) do
-      if room > 0 and range.visible < range.last then
-        range.visible, room = range.visible + 1, room - 1
-      end
-    end
-    if room == prior then break end
-  end
-  for i, range in ipairs(ranges) do
-    if range.visible < range.last then
-      local last = sample.rows[range.visible]
-      local body = sample.fields[i].body
-      local start = math.max(body, last.start)
-      local tail = ui.fit_head(sample.value:sub(start + 1, last.stop), math.max(0, last.room - 1))
-      local value = sample.value:sub(body + 1, start) .. tail:gsub("…$", "")
-      if type(fields[i].value) == "table" then
-        -- Keep copy metadata on complete and clipped bylines alike.
-        local visible, pos = {}, 0
-        for _, span in ipairs(fields[i].value) do
-          if pos >= #value then break end
-          local part = type(span) == "string" and span or span[1]
-          local clipped = part:sub(1, #value - pos)
-          visible[#visible + 1] = type(span) == "string" and clipped
-            or { clipped, span[2], copy_skip = span.copy_skip }
-          pos = pos + #part
-        end
-        visible[#visible + 1] = "…"
-        fields[i].value = visible
-      else fields[i].value = value .. "…" end
-    end
-  end
-  doc[#doc + 1] = group
-  self:set_content(doc)
-  self:prepare(w)
-  self.height = math.min(#self.rows, budget - 1)
-end
-
--- Compact panes: the full title the tree row cut, one status line, and as
--- much description as fits. Comments and history wait behind Enter.
-function preview:compact_layout(item, w, budget)
-  local status = { { icon(item) .. " ", color(item) }, { title_case(item.effective_status), tone(item) },
-    { "  ·  " .. item.kind .. " #" .. item.id, "muted" } }
-  if item.kind == "project" or item.kind == "lane" then
-    local tasks_done, tasks = project_tasks(item)
-    status[#status + 1] = { "  ·  " .. progress_count(item), "muted" }
-    if tasks_done then status[#status + 1] = { "  ·  " .. tasks_done .. "/" .. tasks .. " tasks", "muted" } end
-  else
-    local blocked = blocker_label(item)
-    if blocked then status[#status + 1] = { "  ·  " .. blocked, "warning" } end
-  end
-  -- Name who holds the item, with the machine when it is another one.
-  local role, agent, block = attribution(item)
-  if role ~= "Updated by" and agent and agent ~= "" then
-    status[#status + 1] = { "  ·  " .. role .. " ", "muted" }
-    status[#status + 1] = ui.identity_span(person(agent, block))
-  end
-  local doc = { { { item.title ~= "" and item.title or item.kind .. " #" .. item.id, "title" } }, status }
-  local description = (item.description or ""):gsub("%s+$", "")
-  -- Bound the description before measuring it; only a pane's worth can show.
-  local stop = (budget + 2) * w * 2
-  if #description > stop then
-    while description:byte(stop + 1) and description:byte(stop + 1) >= 128
-      and description:byte(stop + 1) < 192 do stop = stop + 1 end
-    description = description:sub(1, stop)
-  end
-  local offset = 0
-  for _, paragraph in ipairs(doc) do
-    for _, span in ipairs(paragraph) do offset = offset + #span[1] end
-    offset = offset + 1
-  end
-  doc[#doc + 1] = { { description ~= "" and description or "No description", description ~= "" and "text" or "muted" } }
-  self:set_content(doc)
-  self:prepare(w)
-  local limit = budget - 1
-  if description ~= "" and #self.rows > limit and limit >= 3 then
-    -- End the visible description on a whole word with an ellipsis.
-    local last = self.rows[limit]
-    local shown = self.value:sub(offset + 1, math.max(offset, last.stop)):gsub("%s*%S*$", "")
-    doc[#doc] = { { shown .. "…", "text" } }
-    self:set_content(doc)
-    self:prepare(w)
-  end
-  self.height = math.max(0, math.min(#self.rows, limit))
 end
 
 local function metadata(item)
@@ -1743,7 +1567,7 @@ local function comment(target)
 end
 
 local keys = {
-  F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F8 = "activity", F9 = "preview",
+  F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F8 = "activity",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
   ["\15"] = "comment", ["[111;5u"] = "comment",
   ["[57349u"] = "delete",
@@ -1758,25 +1582,14 @@ local shortcuts = {
   { "F5", "Open the local board or follow the work pane to its new host.", short = "Switch board" },
   { "Esc", "Close pane" },
   { section = "Progress" },
-  { "Ctrl+D", "Toggle preview" },
   { "← →", "Fold or expand a branch, or move to its parent or first child.", short = "Fold / expand" },
   { "F7", "Include finished work in Progress and Tasks.", short = "Show finished" },
-  { "F9", "Switch focus between the tree and the preview.", short = "Focus preview" },
   { section = "Records" },
   { "F4", "Add comment", alias = "Ctrl+O" },
   { "Drag / Shift+arrows", "Select text" },
   { "Ctrl+T / Ctrl+B", "Sort loaded rows by the next column or reverse the order.", short = "Sort / reverse" },
 }
-local board_body = ui.column{ tabs, records, details, preview_rule, preview, feed }
--- From the l breakpoint up, Progress shows the tree and its record side by side.
-local side_rule = ui.widget({ width = 3, focusable = false }, { draw = function(_, w, h)
-  local lines = {}
-  -- The rule takes the focus colour while the record beside it has focus.
-  local style = app and app.focus == preview and "focus" or ui.theme.border and "border" or "divider"
-  for i = 1, h do lines[i] = ui.line(w, { " ", { "│", style } }) end
-  return lines
-end })
-local board_wide = ui.column{ tabs, ui.row{ records, side_rule, preview }, feed }
+local board_body = ui.column{ tabs, records, details, feed }
 local record_nav = rex.args.collection and ui.rule{ segments = board_location, icons = rex.args.icons } or tabs
 local record_body = ui.column{ heading, record_nav, records, details }
 local loader = ui.loader{}
@@ -1796,7 +1609,7 @@ end
 app = ui.app{
   body = board_body,
   footer_order = { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+V", "/", "Ctrl+R", "Enter", "Ctrl+Enter",
-    "Ctrl+D", "F4", "F5", "F7", "F8" },
+    "F4", "F5", "F7", "F8" },
   actions = function()
     local actions = {}
     if state.id then
@@ -1837,7 +1650,7 @@ app = ui.app{
   } or shortcuts,
   search = function(self)
     if state.tab == "details" or (project_tab() and not scope_id()) then return end
-    if self.focus ~= preview and not waiting_for_page() and not state.unavailable then return list end
+    if not waiting_for_page() and not state.unavailable then return list end
   end,
   on_refresh = function() load_page{ keep_content = true } end,
   -- Probe for a new revision every second while in use, every 10 s when idle
@@ -1893,14 +1706,8 @@ function app:before_frame()
     end
   end
   self.body = state.id and record_body or board_body
-  records.width = nil
   -- On compact panes the task title leads and the lane name gives way.
   ready.columns[2].fit = ui.compact(self.size and self.size.width or 80) and 14 or 28
-  preview.hidden = not (tree_active() and show_details.checked and self.size.height >= 9 and self:current_item(list))
-  if not preview.hidden and self.size:at_least("l") and self.size.height >= 12 then
-    self.body = board_wide
-    records.width = math.max(48, math.floor((self.size.width - 3) * 0.5))
-  end
   heading.left = item and { { icon(item) .. "  ", color(item) }, { item.title ~= "" and item.title or "Comment", "title" } }
   local compact = ui.compact(self.size and self.size.width or 80)
   local location = item and (compact and "#" .. item.id or item.kind .. " #" .. item.id)
@@ -1937,13 +1744,12 @@ function app:before_frame()
   end
   local reading = state.tab == "details"
   list.hidden, details.hidden = reading, not reading
-  if reading then self.focus = details
-  elseif self.focus ~= preview or preview.hidden then self.focus = list end
+  self.focus = reading and details or list
   self.counter = not reading and (list:counter() .. (state.next_cursor and "+" or "")) or nil
   self.message = failure or read_only_message()
   self.hints = collection_title and { ui.refresh_hint } or { ui.views_hint, ui.refresh_hint }
   if not reading and list:current() then
-    if self.focus ~= preview then self.hints[#self.hints + 1] = ui.move_hint end
+    self.hints[#self.hints + 1] = ui.move_hint
     local label = (list == history or list == activity) and "View event" or list == ready and "View task" or "Open"
     if list ~= records or list:current().kind ~= "project" then
       self.hints[#self.hints + 1] = { "↵", label, "success" }
@@ -1957,15 +1763,9 @@ function app:before_frame()
   if not collection_title and target and target.kind ~= "comment" then
     self.hints[#self.hints + 1] = { "F4", "Comment", "info" }
   end
-  if tree_active() and self.focus ~= preview then
+  if tree_active() then
     self.hints[#self.hints + 1] = { "← →", "Fold", "accent", reminder = true }
   end
-  if tree_active() and not preview.hidden then
-    self.hints[#self.hints + 1] = { "F9", self.focus == preview and "Tree" or "Preview", "info", menu_only = true }
-  end
-  -- Mark the divider when the preview has focus, since its text has no cursor.
-  preview_rule.style = self.focus == preview and "focus" or nil
-  preview_rule.badge = self.focus == preview and { { "Details", "focus" } } or nil
   if feed:current() then
     self.hints[#self.hints + 1] = { "F8", "Open activity", short = "Activity", action = "activity" }
   end
@@ -1993,38 +1793,10 @@ function app:on_layout(width, height)
   -- Leave room below the title when the tabs, column headings and a data row still fit.
   heading.height = not collection_title and height >= 6 and 2 or 1
   local project = not waiting_for_page() and not state.unavailable and feed:current()
-  height = height - feed:layout(project, width, height)
-  if waiting_for_page() or state.unavailable then return end
-  if self.body ~= board_wide and height < 9 then
-    preview.hidden = true
-    if self.focus == preview then self.focus = list end
-  end
-  show_details.needs_space = show_details.checked and preview.hidden and tree_active() and list:current() ~= nil
-  preview_rule.hidden = preview.hidden or self.body == board_wide
-  if preview.hidden then return end
-  local item = self:current_item(list)
-  if self.body == board_wide then
-    preview.show_title = true
-    preview:layout(item, math.max(1, width - records.width - 3), height - tabs.height + 1)
-    preview.height = nil
-    return
-  end
-  local visible = self.source and self.source.display and self.source.results or list
-  local tree_height = tabs.height
-  for _, row in ipairs(visible.rows) do
-    tree_height = tree_height + #visible.render(row.item, math.max(0, width - 2))
-    if tree_height >= height then break end
-  end
-  -- Stacked under the tree, the preview skips the title the selected row
-  -- already shows, and takes about a third of a tall narrow pane.
-  preview.show_title = false
-  local share = ui.compact() and 0.3 or 0.45
-  local budget = math.max(math.floor(height * share + 0.5), height - tree_height)
-  preview:layout(item, width, budget)
+  feed:layout(project, width, height)
 end
 
--- The collection knows its actual viewport after drawing, including variable-height
--- tree rows and the space used by the preview. Request more as the edge comes into view.
+-- Request more rows when the edge of the variable-height tree comes into view.
 local draw_frame = app.frame
 function app:frame(w, h)
   while true do
@@ -2126,18 +1898,7 @@ function app:on_key(key)
     else self.edit_notice = (result and (result.stderr or ""):match("[^\n]+")) or err or "Cannot open the local board" end
     return true
   end
-  if key == "preview" and not preview.hidden then
-    self.focus = self.focus == preview and list or preview
-    return true
-  end
-  if self.focus == preview and key == "open" and list:current() then
-    -- Return to the tree, so coming back from the record pane continues there.
-    if tree_active() then self.focus = list end
-    list:on_open(list:current())
-    return true
-  end
   if tree_active() and (key == "left" or key == "right") then
-    if self.focus == preview then return false end
     return move_in_tree(key)
   end
   if key == "tab" or key == "backtab" then return tabs:handle(key) end
