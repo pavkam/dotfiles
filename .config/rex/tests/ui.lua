@@ -1281,6 +1281,32 @@ do
   eq(rich:selected_text(), "Mode  drwxr-xr-x  (0755)\nOwner  文  (UID 501)\nGroup  remote-界-maintainers  (GID 20)")
 end
 do
+  local rich = ui.rich_text{ word_wrap = true, paragraphs = { ui.field_list{
+    { label = "界.lua", cells = { { "+2", "success", align = "right" }, { "−9", "danger", align = "right" }, { "added" } } },
+    { label = "long/path/to/a/file.lua", cells = { { "+312", align = "right" }, { "−17", align = "right" }, { "removed" } } },
+  } } }
+  local app = ui.app{ body = rich, focus = rich }
+  for _, width in ipairs({ 80, 34, 24, 80 }) do
+    local found, col = 0
+    for y, line in ipairs(app:frame(width, 20)) do
+      local prefix, status = plain(line):match("^(.-−%d+  )(%a+)")
+      if prefix then
+        local x = ui.width(prefix) + 1
+        eq(x, col or x)
+        col, found = x, found + 1
+        app:handle("click", y, x)
+        app:handle("drag", y, x + #status)
+        app:handle("release", y, x + #status)
+        eq(rich:selected_text(), status)
+      end
+    end
+    eq(found, 2)
+  end
+  for _, w in ipairs({ 1, 4, 12, 20 }) do fits(rich, w, 24) end
+  rich:handle("select_all")
+  eq(rich:selected_text(), "界.lua  +2  −9  added\nlong/path/to/a/file.lua  +312  −17  removed")
+end
+do
   local long = "Run compatibility checks on the full integration build"
   local blocks = ui.detail_document{ title = "Build", byline = "CI", columns = 2,
     fields = { { label = "Status", value = "Running" } },

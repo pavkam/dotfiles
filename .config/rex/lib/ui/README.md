@@ -647,6 +647,8 @@ Click to place the native terminal cursor. Drag to select text in either directi
 
 In `ui.rich_text`, the arrows move the cursor, **Shift+arrows** extend the selection, and **Ctrl+A** selects the document. **Ctrl+C** copies the underlying plain text, including original tabs and line breaks. Soft wrapping and colors only affect display. The mouse wheel and Page Up/Down scroll independently of the selection.
 
+For aligned values in a field list, use `cells` in place of `value`. Each cell is a styled span such as `{ "+12", "success", align = "right" }`. The reader measures each column across the group, stacks long labels above their values and leaves alignment padding out of copied text.
+
 For selectable rows within a document, pass `items` on a section. Each item
 uses the field format with a stable `id` and an `on_open` callback. All wrapped
 lines belong to the same item. Click or use **↑/↓** to select a row, then

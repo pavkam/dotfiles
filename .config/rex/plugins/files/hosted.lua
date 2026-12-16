@@ -609,7 +609,7 @@ function M.new(ui, rex, target)
         end)
       end)
       file.action, file.copy = "File diff", row.path
-      if row.status ~= "modified" then file.value[#file.value + 1] = { "  " .. row.status, "muted" } end
+      if row.status ~= "modified" then file.cells[#file.cells + 1] = { row.status, "muted" } end
       return file
     end)
   end

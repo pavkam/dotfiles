@@ -567,7 +567,7 @@ function rich:prepare(w)
     for _, field in ipairs(self.fields) do
       local icon = field.icon_width > 0 and field.icon_width + 1 or 0
       if field.entry then icon = icon + 2 end
-      if not field.multiline and self.room - icon - field.width - 2 >= 8 then
+      if not field.multiline and self.room - icon - field.width - 2 >= (field.cell_width or 8) then
         fitting[field.group] = math.max(fitting[field.group] or 0, field.width)
       end
     end
@@ -584,17 +584,20 @@ function rich:prepare(w)
     local columns = field.columns
     local label_width = not columns and fitting[field.group] or field.label_width
     local aligned = icon_width + label_width + 2
-    local inline = not field.multiline and field.width <= label_width and self.room - aligned >= 8
+    local inline = not field.multiline and field.width <= label_width and self.room - aligned >= (field.cell_width or 8)
     if inline and columns then
       -- Choose one layout for the group. Stack labels if that lets the
       -- values fit, otherwise wrap long values within their own column.
       local space = self.room - aligned - columns.suffix - 2
       inline = space >= columns.value or (space >= 8 and space + label_width + 2 < columns.value)
-    elseif inline and ui.compact() and ui.width(self.value:sub(field.body + 1, field.stop)) > self.room - aligned then
+    elseif inline and ui.compact() and not field.cell_width
+        and ui.width(self.value:sub(field.body + 1, field.stop)) > self.room - aligned then
       -- Stack ordinary values that would wrap beside their labels.
       inline = false
     end
-    local indent = inline and aligned or icon_width
+    -- Long labels can occupy a separate line while their cells still line
+    -- up with shorter labels. Stack the whole group if no label fits.
+    local indent = (inline or field.cell_width and fitting[field.group]) and aligned or icon_width
     local function wrap(start, stop, inset, limit)
       local part = { value = self.value:sub(start + 1, stop), word_wrap = self.word_wrap }
       editor.prepare(part, limit and limit + 1 or w - inset)
@@ -708,21 +711,27 @@ function rich:set_content(paragraphs, keep_position)
       local group = #fields + 1
       local label_width, icon_width, old_column = 0, 0, 0
       local columns = { value = 0, suffix = 0 }
+      local widths, cell_width = {}, 0
       for _, f in ipairs(block.fields) do
         label_width = math.max(label_width, ui.width(f.label))
         icon_width = math.max(icon_width, ui.width(f.icon or "•"))
+        for i, cell in ipairs(f.cells or {}) do
+          widths[i] = math.max(widths[i] or 0, ui.width(cell[1]))
+        end
         if f.transition then
           local old = tostring(f.transition.before)
           if not old:find("[%c]") then old_column = math.max(old_column, ui.width(old)) end
         end
       end
+      for i, width in ipairs(widths) do cell_width = cell_width + width + (i > 1 and 2 or 0) end
       for _, f in ipairs(block.fields) do
         if f.gap and lines > 0 then paragraph("") end
         local start = lines > 0 and pos + 1 or pos
         local spans = { { f.label, f.label_style or "muted" }, "  " }
         local field = { group = group, start = start, body = start + #f.label + 2, icon = f.icon or "•",
           on_open = f.on_open, multiline = f.label:find("[\r\n\t]"),
-          width = ui.width(f.label), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width }
+          width = ui.width(f.label), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width,
+          cell_width = cell_width > 0 and cell_width or nil }
         if block.selectable then
           field.entry, field.id, field.index = f, assert(f.id, "Missing item ID"), #items + 1
           items[field.index] = field
@@ -734,6 +743,18 @@ function rich:set_content(paragraphs, keep_position)
           spans[#spans + 1] = { tostring(f.transition.after), "accent" }
           if not old:find("[%c]") then
             field.arrow_at, field.old_width, field.old_column = field.body + #old, ui.width(old), old_column
+          end
+        elseif f.cells then
+          local function pad(n)
+            if n > 0 then spans[#spans + 1] = { string.rep(" ", n), copy_skip = n } end
+          end
+          for i, cell in ipairs(f.cells) do
+            local spare = widths[i] - ui.width(cell[1])
+            local left = ui.align_offset(cell.align, spare)
+            if i > 1 then spans[#spans + 1] = "  " end
+            pad(left)
+            spans[#spans + 1] = cell
+            if i < #f.cells then pad(spare - left) end
           end
         elseif type(f.value) == "table" then
           for _, span in ipairs(f.value) do spans[#spans + 1] = span end

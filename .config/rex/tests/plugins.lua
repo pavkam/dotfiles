@@ -951,7 +951,7 @@ do
       local response = data
       if argv[5] == "file_patch" then response = { text = "@@ -1 +1 @@\n-old\n+patch" }
       elseif argv[5] == "pull_page" then
-        response = { items = { { path = "last.lua", status = "added", added = 1, removed = 0 } } }
+        response = { items = { { path = "last.lua", status = "added", added = 1234, removed = 980 } } }
       else check(argv[5] == "review") end
       return { ok = true, stdout = response }
     end }
@@ -988,6 +988,18 @@ do
     page:handle("down")
     has(key(page, "open"), "last.lua")
     check(request[5] == "pull_page" and request[8] == "files" and request[9] == "2")
+    for _, width in ipairs({ 124, 36, 27, 124 }) do
+      local lines = screen(page, width, 42)
+      local short = assert(lines:match("([^\n]*%+3 +−2 +renamed)"), lines)
+      local long = assert(lines:match("([^\n]*%+1234 +−980 +added)"), lines)
+      local function column(line, text)
+        return ui.width(line:sub(1, assert(line:find(text, 1, true)) - 1))
+      end
+      check(column(short, "3") == column(long, "4"), "Align additions on the last digit")
+      check(column(short, "2") == column(long, "0"), "Align deletions on the last digit")
+      check(column(short, "renamed") == column(long, "added"), "Align file states on the left")
+    end
+    has(page.focus:plain_text(), "old.lua → new.lua  +3  −2  renamed")
     data.runs = { items = {} }
     data.files = { items = {}, error = "File access denied" }
     key(page, "refresh")

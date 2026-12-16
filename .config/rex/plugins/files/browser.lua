@@ -250,12 +250,12 @@ end
 
 local function changed_file(sha, path, previous, added, removed, on_open)
   local delta = added == "-" and { { "Binary", "muted" } }
-    or { { "+" .. added, "success" }, "  ", { "−" .. removed, "danger" } }
+    or { { "+" .. added, "success", align = "right" }, { "−" .. removed, "danger", align = "right" } }
   local glyph = ui.file_style{ file = true, name = path:match("[^/]+$") or path }
   local label = ui.display(previous and previous .. " → " .. path or path)
   return { id = sha .. "\0" .. path, path = path, commit = sha,
     icon = icons and glyph.icon or "", icon_style = glyph.color,
-    label = label, label_style = "accent", value = delta, on_open = on_open }
+    label = label, label_style = "accent", cells = delta, on_open = on_open }
 end
 
 -- Returns sha, author, date, body, changed-file items and summary paragraphs.
