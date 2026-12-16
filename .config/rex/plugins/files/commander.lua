@@ -317,7 +317,7 @@ function M.new(ui, fs, ops, opts)
   end
   panel.list.source_search = {
     open_label = function(e) return e.is_dir and "Open folder here" or "View file" end,
-    title = "Find recursively",
+    title = "Find recursively", placeholder = "Search",
     copy = function(e) return fs.format(at(panel.loc, e.path)) end,
     open = function(e) return open_entry(e) end,
     run = function(page, query, cursor, done)
@@ -1070,10 +1070,10 @@ function M.new(ui, fs, ops, opts)
     return true
   end
 
-  local summary, selection = ui.status{}, ui.status{}
+  local summary = ui.summary()
   app = ui.app{
     compact_max = 50, navigation_hints = false, footer_order = M.footer_order,
-    body = ui.column{ panel.header, panel.list, summary, selection },
+    body = ui.column{ panel.header, panel.list, summary },
     option_strip = ui.option_strip{ hidden },
     on_details = function(_, entry) open_pane("info", at(panel.loc, entry.path), entry) end,
     keys = keys, focus = panel.list, search = panel.list, copy_label = "Copy path",
@@ -1142,7 +1142,6 @@ function M.new(ui, fs, ops, opts)
     end,
     on_layout = function(self, w, h)
       summary.hidden = h < 3 or self.source ~= nil
-      selection.hidden = true
       if summary.hidden then return end
       -- Before the first listing arrives (it loads in the background) there are no counts yet.
       local shown = panel.visible_roots or 0
@@ -1171,13 +1170,7 @@ function M.new(ui, fs, ops, opts)
       elseif entry then
         right = ui.file_summary(entry, w, opts.icons)
       end
-      local stack = #right > 0 and ui.measure(left) + 3 + ui.measure(right) > w
-      if stack and h >= 5 then
-        selection.hidden, selection.left = false, right
-        summary.left, summary.right = left, nil
-      elseif stack then
-        summary.left, summary.right = right, nil
-      else summary.left, summary.right = left, right end
+      summary:set(w, h, left, right)
     end,
   }
   -- files_reveal opens at a file's directory with the file selected. List the

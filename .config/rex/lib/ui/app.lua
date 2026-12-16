@@ -536,7 +536,7 @@ function app:frame(w, h)
   -- Compact is a property of the pane, not of a column inside it (ui.compact()).
   ui.pane_width, ui.pane_compact_max = w, self.compact_max
   if self.before_frame then self:before_frame(w, h) end
-  local counter = self.counter == true and self.body:counter(w) or ui.text(ui.resolve(self.counter, self))
+  local counter = self.counter == true and self.body:counter(w) or self.counter and ui.text(ui.resolve(self.counter, self)) or ""
   local notice = not self.edit_notice and ui.notice_message(self)
   local message = self.edit_notice or notice or ui.resolve(self.message, self)
   local hints = ui.resolve(self.hints, self)
@@ -544,7 +544,7 @@ function app:frame(w, h)
   local source = self.source
   if self.filter_prompt and (self.filter_prompt ~= field or field.value ~= "") then self.filter_prompt = nil end
   if source then
-    if source.display or source.due or source.pending_read then counter = source:counter() end
+    if self.counter ~= false and (source.display or source.due or source.pending_read) then counter = source:counter() end
     message = self.edit_notice or (source.message and (source.message .. " · ⌃R to retry"))
     hints = { { "/", source.provider.title, "info", short = "Search" } }
     if source.ready and source.results:current() then

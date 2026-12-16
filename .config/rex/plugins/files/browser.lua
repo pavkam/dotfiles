@@ -601,30 +601,27 @@ end
 
 -- One row per commit in wide or short panes: graph, subject and refs on the
 -- left, hash, author and age on the right. Graph link rows keep merges drawn.
-local function compact_commit_rows(item, w, selected, filtered)
-  local lane = filtered and "* " or item.graph
+local log_columns = {
+  { key = "subject", min = 12, format = function(subject, item, width, selected)
+    local row = graph(item.lane, width)
+    row[#row + 1] = { subject, selected and "selected" or "title" }
+    if item.refs ~= "" and width - ui.measure(row) >= 6 then
+      row[#row + 1] = { "  " .. branch_icon .. " " .. item.refs:gsub("HEAD %-> ", "HEAD → "), "success" }
+    end
+    return row
+  end },
+  { key = "hash", width = 8, style = "warning" },
+  { key = "author", width = 18, style = "accent" },
+  { key = "age", width = 10, align = "right", style = "muted" },
+}
+local function compact_commit_rows(item, w, filtered)
   local links = filtered and {} or item.links
-  local row = graph(lane, w)
   local date, due = ui.timestamp(item.date, { width = 10 })
   if due then next_log_time = math.min(due, next_log_time or due) end
-  -- Fixed widths keep hash, author and age in columns down the list.
-  local author = ui.fit_head(item.author, 18)
-  author = author .. string.rep(" ", 18 - ui.width(author))
-  local age = string.rep(" ", math.max(0, 10 - ui.width(date))) .. date
-  local right = { { item.hash:sub(1, 8) .. "  ", "warning" }, { author, "accent" }, { "  " .. age, "muted" } }
-  local refs = item.refs ~= "" and ("  " .. branch_icon .. " " .. item.refs:gsub("HEAD %-> ", "HEAD → ")) or ""
-  local room = w - ui.measure(row) - ui.measure(right) - 2
-  local subject = ui.fit_head(item.subject, math.max(8, room))
-  row[#row + 1] = { subject, selected and "selected" or "title" }
-  room = room - ui.width(subject)
-  if refs ~= "" and room >= 6 then
-    refs = ui.fit_head(refs, room)
-    row[#row + 1] = { refs, "success" }
-    room = room - ui.width(refs)
-  end
-  if room > 0 then row[#row + 1] = string.rep(" ", room + 2) end
-  for _, span in ipairs(right) do row[#row + 1] = span end
-  local rows = { row }
+  local rows = { { columns = log_columns, column_gap = 4, item = {
+    lane = filtered and "* " or item.graph, subject = item.subject, refs = item.refs,
+    hash = item.hash:sub(1, 8), author = item.author, age = date,
+  } } }
   for n = 1, #links do rows[#rows + 1] = graph(links[n], w) end
   return rows
 end
@@ -637,7 +634,7 @@ local function commit_rows(item, w, selected, filtered, height)
     row[#row + 1] = { item.subject, selected and "selected" or "title" }
     return { row }
   end
-  if w >= 110 or (height and height < 16 and w >= 64) then return compact_commit_rows(item, w, selected, filtered) end
+  if w >= 110 or (height and height < 16 and w >= 64) then return compact_commit_rows(item, w, filtered) end
   local continuation = filtered and "  " or lane:gsub("%*", item.root and " " or "|")
   local links = filtered and {} or item.links
   local title = graph(lane, w)
@@ -677,7 +674,8 @@ local function parse_log(raw, limit)
         break
       end
       last = { id = sha, hash = hash, author = author, date = tonumber(date) or date, subject = subject, refs = refs,
-        graph = lane, root = parents == "", links = {}, search = table.concat({ sha, author, refs, subject }, " ") }
+        graph = lane, root = parents == "", merge = parents:find(" ", 1, true) ~= nil,
+        links = {}, search = table.concat({ sha, author, refs, subject }, " ") }
       items[#items + 1] = last
     elseif last then
       last.links[#last.links + 1] = line
@@ -687,6 +685,104 @@ local function parse_log(raw, limit)
 end
 
 local git_footer = { "Ctrl+P", "Esc", "/", "Ctrl+C", "Ctrl+V", "Ctrl+R", "Enter", "Ctrl+D", "Ctrl+M", "Ctrl+A", "F7" }
+
+-- A new row array means the data, filter or tree folds changed. Moving the
+-- selection and resizing only need to format the cached totals.
+local summary = ui.summary()
+local function git_metrics(tab, view)
+  if view.metric_rows == view.rows then return view.metrics end
+  local metrics, total = {}, 0
+  local function add(icon, style, value, label, short)
+    metrics[#metrics + 1] = { icon = icon, style = style, value = tostring(value), label = label, short = short }
+  end
+  if tab == "log" then
+    local authors, people, merges = {}, 0, 0
+    for _, item in ipairs(view.items) do
+      if not item.more then
+        total = total + 1
+        if not authors[item.author] then authors[item.author], people = true, people + 1 end
+        if item.merge then merges = merges + 1 end
+      end
+    end
+    local more = #view.items > total
+    add("commit", "accent", total .. (more and "+" or ""), total == 1 and not more and "commit" or "commits", "cmt")
+    add("author", "info", people, people == 1 and "author" or "authors", "auth")
+    if merges > 0 then add("merge", "special", merges, merges == 1 and "merge" or "merges", "mrg") end
+  elseif tab == "worktrees" then
+    local detached, locked, prunable = 0, 0, 0
+    total = #view.items
+    for _, item in ipairs(view.items) do
+      if not item.branch and not item.bare then detached = detached + 1 end
+      if item.locked then locked = locked + 1 end
+      if item.prunable then prunable = prunable + 1 end
+    end
+    add("worktree", "accent", total, total == 1 and "worktree" or "worktrees", "wt")
+    if detached > 0 then add("commit", "info", detached, "detached", "det") end
+    if locked > 0 then add("pin", "warning", locked, "locked", "lock") end
+    if prunable > 0 then add("warning", "danger", prunable, "prunable", "prune") end
+  elseif tab == "branches" then
+    total = view.locals + view.remotes
+    add("branch", "accent", view.locals, "local", "loc")
+    add("remote", "info", view.remotes, "remote", "rem")
+  else
+    local function section(key, icon, style, label, short)
+      local group = hosted.data[key]
+      local count = #group.items
+      total = total + count
+      local value = group.error and "?" or count .. (group.next_cursor and "+" or "")
+      add(icon, style, value, label .. (value == "1" and "" or "s"), short)
+    end
+    local github = hosted.project.provider == "GitHub"
+    section("reviews", "review", "special", github and "PR" or "MR", github and "PR" or "MR")
+    section("issues", "issue", "info", "issue", "iss")
+    section("runs", "run", "success", github and "run" or "pipeline", "ci")
+  end
+  local shown = 0
+  for _, row in ipairs(view.rows) do
+    local item = row.item
+    if not item.children and not item.more and item.kind ~= "notice" then shown = shown + 1 end
+  end
+  if shown < total then add("visible", "bright", shown, "shown", "vis") end
+  view.metric_rows, view.metrics = view.rows, metrics
+  return metrics
+end
+
+local function git_selection(tab, item, w)
+  if not item or item.kind == "notice" then return {} end
+  local function selected(kind, color, name, detail)
+    return ui.item_summary(icons and ui.icon(kind) or "", color, name, detail, w)
+  end
+  if item.more then return selected("history", "accent", "Load more") end
+  if item.children then return selected("folder", "accent", item.label, "group") end
+  if tab == "log" then
+    return selected("commit", "warning", item.hash:sub(1, 8), item.author)
+  elseif tab == "worktrees" then
+    return selected("folder", "accent", item.path:match("([^/]+)/*$") or item.path,
+      item.bare and "bare" or item.commit_label or "No commits yet")
+  elseif tab == "branches" then
+    return selected("branch", "accent", item.name, item.hash:sub(1, 8))
+  end
+  local state = hosted:status(item.state)
+  return selected(item.kind, state[2], hosted:tag(item), state[1])
+end
+
+local function layout_summary(page, tab, view, w, h)
+  local source = page.source
+  summary.hidden = h < 3 or (source and not source.ready)
+    or (not source and tab == "log" and not view.loaded)
+    or (not source and tab == "hosted" and (not hosted.data or hosted.data.error))
+  if summary.hidden then return end
+  local metrics, item
+  if source then
+    local count = #source.results.items - (source.cursor and 1 or 0)
+    metrics = { { icon = "search", style = "accent", value = count .. (source.cursor and "+" or ""),
+      label = count == 1 and not source.cursor and "match" or "matches", short = "hits" } }
+    item = source:current()
+  else
+    metrics, item = git_metrics(tab, view), view:current()
+  end
+  summary:set(w, h, ui.metric_spans(metrics, w, icons), git_selection(tab, item, w))
+end
 
 local function merged_option(view, tab, reload)
   local option = ui.checkbox{ label = tab == "log" and "Merge commits" or "Show merged",
@@ -750,7 +846,7 @@ local function new_log_view(ref, label, limit)
   }
   merged_option(view, "log", load_log)
   view.source_search = {
-    title = "Commit messages · " .. view.label, more_label = "More matches",
+    title = "Commit messages · " .. view.label, placeholder = "Search", more_label = "More matches",
     copy = function(item) return item.id end,
     open = function(item) return view:on_open(item) end,
     run = function(page, query, cursor, done)
@@ -766,14 +862,6 @@ local function new_log_view(ref, label, limit)
       end, true)
     end,
   }
-  local counter = view.counter
-  function view:counter()
-    local last = self.items[#self.items]
-    if not last or not last.more then return counter(self) end
-    if self.query ~= "" then return counter(self) .. "+" end
-    if self.index == #self.items then return "More" end
-    return self.index .. "/" .. (#self.items - 1) .. "+"
-  end
   return view
 end
 
@@ -785,8 +873,9 @@ if rex.args.log_ref then
   app = ui.app{
     compact_max = compact_max, navigation_hints = false,
     footer_order = git_footer, option_strip = ui.option_strip(view.tab_options),
-    body = ui.column{ heading, view }, focus = view, keys = keys, icons = icons,
-    search = view, counter = function() return view:counter() end,
+    body = ui.column{ heading, view, summary }, focus = view, keys = keys, icons = icons,
+    search = view, counter = false,
+    on_layout = function(self, w, h) layout_summary(self, "log", view, w, h - 1) end,
     on_details = function(_, item) if not item.more then view:on_open(item) end end,
     busy = hosted_busy, on_tick = expire_notice,
     hints = function()
@@ -871,7 +960,7 @@ else
       return true
     end,
     open_label = function(item) return item.file and "View file" or "Open folder here" end,
-    title = "Find paths", placeholder = "Path…",
+    title = "Find paths", placeholder = "Search",
     run = function(page, query, cursor, done)
       -- The Files backend searches where the files are, here or over SSH.
       local args = { "find", files:directory(), query, tostring(cursor or 0) }
@@ -1062,7 +1151,8 @@ local function worktree_view(existing)
   end
   merged_option(view, "worktrees", worktree_view)
   view.source_search = {
-    title = "Git worktrees", open_label = function() return "Open files" end, copy = function(t) return ssh_host and fs.format(location(t.path)) or t.path end,
+    title = "Git worktrees", placeholder = "Search", open_label = function() return "Open files" end,
+    copy = function(t) return ssh_host and fs.format(location(t.path)) or t.path end,
     open = function(t) return view:on_open(t) end,
     run = function(_, query, _, done)
       local rows, err = read_worktrees()
@@ -1112,10 +1202,15 @@ end
 local function branch_view(existing)
   local branches, _, roots, current = read_branches()
   local count = branches and #branches or 0
+  local remotes = 0
+  for _, branch in ipairs(branches or {}) do
+    if branch.id:match("^refs/remotes/") then remotes = remotes + 1 end
+  end
   roots = roots or {}
   local label = count .. (count == 1 and " branch" or " branches")
   if existing then
     existing.label = label
+    existing.locals, existing.remotes = count - remotes, remotes
     existing:set_roots(roots)
     return existing
   end
@@ -1136,14 +1231,15 @@ local function branch_view(existing)
   end
   local view
   view = ui.tree{
-    roots = roots, label = label, empty = "No branches yet",
+    roots = roots, label = label, locals = count - remotes, remotes = remotes, empty = "No branches yet",
     search_text = function(b) return table.concat({ b.name, b.hash, b.upstream, b.subject }, " ") end,
     render = function(b, _, selected, height, flat) return branch_rows(b, selected, flat or view.query ~= "") end,
     on_open = function(_, b) open_log(b.id, b.name) end,
   }
   merged_option(view, "branches", branch_view)
   view.source_search = {
-    title = "Git branches", open_label = function() return "View log" end, label = function(b) return b.name end,
+    title = "Git branches", placeholder = "Search", open_label = function() return "View log" end,
+    label = function(b) return b.name end,
     open = function(b) return open_log(b.id, b.name) end,
     run = function(_, query, _, done)
       local rows, err = read_branches()
@@ -1253,6 +1349,7 @@ local function update_tabs()
   end
   return provider
 end
+local function file_counter() return files:counter() end
 local function switch(index)
   local provider = update_tabs()
   tabs.index = (repo or manager) and tabs.items[index] and index or 1
@@ -1302,7 +1399,8 @@ local function switch(index)
   keys.F3 = browsing and "preview" or nil
   keys["\8"], keys["[104;5u"] = browsing and "hidden" or nil, browsing and "hidden" or nil
   tabs.options = view.tab_options
-  app.body = not manager and not repo and files or browsing and ui.column{ tabs, files } or ui.column{ tabs, header, view }
+  app.body = not manager and not repo and files or browsing and ui.column{ tabs, files } or ui.column{ tabs, header, view, summary }
+  app.counter = browsing and file_counter or false
   app.shortcuts = browsing and shortcuts or git_shortcuts(active)
 end
 tabs.on_change = function(_, _, index) switch(index) end
@@ -1395,7 +1493,7 @@ app = ui.app{
     if active == "hosted" then return item.url end
     return ssh_host and item.path and fs.format(location(item.path)) or item.path
   end,
-  counter = function() return (pages[active] or files):counter() end,
+  counter = file_counter,
   message = function() return active == "files" and files.message or nil end,
   busy = hosted_busy, on_tick = expire_notice, on_refresh = refresh,
   before_frame = function()
@@ -1406,10 +1504,14 @@ app = ui.app{
       switch(1)
     end
   end,
-  on_layout = function(_, _, height)
+  on_layout = function(self, w, height)
     tabs.hidden = height <= 2
     tabs.height = height >= 4 and 2 or 1
     header.hidden = height <= 4 or active == "worktrees"
+    if active ~= "files" then
+      local available = height - (tabs.hidden and 0 or tabs.height) - (header.hidden and 0 or 1)
+      layout_summary(self, active, pages[active], w, available)
+    end
   end,
   on_key = function(_, key, value, x)
     if key == "idle" then return false end

@@ -246,6 +246,8 @@ entry supplies `icon`, `style`, `value`, and optionally `label` and `short`.
 When the labels no longer fit, the icons identify the values. With icons
 disabled, supply short unit names for the compact view.
 
+Place `ui.summary()` after the list in a column. Set its `hidden` flag when space is tight. During layout, call `summary:set(width, available_height, totals, selection)` with the height available to the list and summary together. It stacks the two span arrays when needed. Use `counter = false` on the app when the summary also covers search results.
+
 Use `ui.file_summary(entry, width, icons)` for the selected item in a Files
 status row. It uses the same icon and color as the listing and shortens long
 names to keep the file size or item type visible. Copy the original path.
@@ -737,6 +739,8 @@ grid:sort(3, true)
 ```
 
 Set `align` on each column to `"left"` (the default), `"center"` or `"right"`. The heading, formatted values and inline editor share that alignment. The table measures icons and text in terminal cells.
+
+Set `column_gap` to reserve a fixed number of cells between columns. The default is one. A multiline record can return `{ columns = columns, item = item, column_gap = 4 }` as its first line to use the table renderer. Use fixed and flexible widths for alignment across records. Subsequent lines are ordinary spans.
 
 Put important columns first. Narrow panes drop trailing columns. Use `value(item)` instead of `key` for computed values, `tail = true` for paths, and `sortable = false` to skip a column. Click a heading to sort or reverse. Bind `sort_next` and `sort_reverse` to control keys on searchable tables. Ports uses **Ctrl+T** and **Ctrl+B**. The source array stays in its original order.
 

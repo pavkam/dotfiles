@@ -122,6 +122,8 @@ Every Files tab starts with **Ctrl+P Actions** and **Esc Close**. In Files, the 
 
 All Files tabs use the full pane width. At 50 columns or fewer each entry takes one line and the tab strip labels only the active tab. Wider panes show extra information in each row.
 
+The summary above the shortcuts shows totals on the left and the selected item on the right. It stacks on narrow panes. Git Log counts loaded commits, authors and merges. Worktrees flags detached, locked and prunable checkouts. Branches counts local and remote refs. GitHub and GitLab count reviews, issues and runs or pipelines. A **+** means more entries are available. **Shown** counts entries left after filtering or folding groups. Press **/** to search and see the match count.
+
 **Ctrl+D Details** opens a separate pane and leaves the listing in place. In **Files** it opens Properties. In **Worktrees** it includes the branch and commit. In **Branches** it is an alias for **Enter** and opens the selected branch’s Git Log. In **Git Log** it opens the selected commit. In **GitHub** or **GitLab** it opens the selected activity.
 
 In **Files**, **Enter** opens files or expands and collapses folders. **F3 View** previews the selected file or shows folder details. **Ctrl+H** toggles hidden entries and **Ctrl+R** refreshes the listing. **F4** edits. Use **Space** to mark entries. Press **Ctrl+P** for transfers, sorting and other commands. Their direct shortcuts work even when the bottom bar has no room for them.

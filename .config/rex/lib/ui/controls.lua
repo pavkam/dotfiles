@@ -57,6 +57,30 @@ function ui.metric_spans(metrics, w, icons)
   return render(true, " ")
 end
 
+-- Share one line between totals and the selection. Stack them only when
+-- enough list rows remain, giving the selection priority in short panes.
+function ui.summary()
+  local totals, selection = ui.status{}, ui.status{}
+  local block = ui.column{ totals, selection }
+  function block:set(w, h, left, right)
+    local stack = #right > 0 and ui.measure(left) + 3 + ui.measure(right) > w
+    self.height = stack and h >= 5 and 2 or 1
+    selection.hidden, selection.left = self.height == 1, right
+    totals.left = stack and selection.hidden and right or left
+    totals.right = not stack and right or nil
+  end
+  return block
+end
+
+function ui.item_summary(icon, color, name, detail, columns)
+  name = ui.display(name)
+  detail = detail and detail ~= "" and " · " .. ui.display(detail) or ""
+  local min_name = math.min(4, ui.width(name))
+  if ui.width(detail) + min_name > columns then detail = "" end
+  if ui.width(icon .. detail) + min_name > columns then icon = "" end
+  return { { icon, color }, { ui.fit_head(name, columns - ui.width(icon .. detail)), "title" }, { detail, "muted" } }
+end
+
 -- The one section heading style: bold title, a rule to the edge and optional muted detail.
 -- Sections, grouped lists, detail documents and Help share it. Powerline segments are for locations only.
 function ui.section_line(w, title, opts)

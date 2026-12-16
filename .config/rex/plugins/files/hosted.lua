@@ -250,7 +250,7 @@ function M.new(ui, rex, target)
       title = host.project.provider .. " · " .. names[section],
       more_label = "More matches",
       open_label = function(row) return row.kind == "run" and "Open run" or "Details ↓" end,
-      placeholder = section == "activity" and "Search all activity…" or nil,
+      placeholder = "Search",
       open = open, copy = function(row) return row.url end,
       run = function(page, query, cursor, done)
         local project = assert(rex.json.encode(host.project))
@@ -641,7 +641,7 @@ function M.new(ui, rex, target)
     end
     if item.section == "related" then
       view.source_search = {
-        title = "Related activity · " .. (item.branch or item.sha:sub(1, 8)), open = open,
+        title = "Related activity · " .. (item.branch or item.sha:sub(1, 8)), placeholder = "Search", open = open,
         open_label = function(row) return row.kind == "run" and "Open run" or "Details ↓" end, copy = function(row) return row.url end,
         run = function(page, query, _, done)
           local project = assert(rex.json.encode(host.project))

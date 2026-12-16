@@ -66,7 +66,7 @@ local function measure_columns(view, width)
   local columns = view.columns
   local widths, weight, remaining = {}, 0, width
   for i, col in ipairs(columns) do
-    local gap = i == 1 and 0 or 1
+    local gap = i == 1 and 0 or (view.column_gap or 1)
     local n = col.width or col.min or 4
     if i > 1 and (remaining < n + gap or width + 2 < (col.min_columns or 0)) then break end
     widths[i] = math.min(n, remaining)
@@ -114,8 +114,9 @@ local function table_row(self, w, item, selected, focus, y)
   for i, size in ipairs(self.widths) do
     local col = self.columns[i]
     if i > 1 then
-      lines[#lines + 1] = ui.line(1, {}, { background = background })
-      used = used + 1
+      local gap = self.column_gap or 1
+      lines[#lines + 1] = ui.line(gap, {}, { background = background })
+      used = used + gap
     end
     local value, style, spans
     if header then
@@ -149,6 +150,14 @@ local function table_row(self, w, item, selected, focus, y)
   end
   lines[#lines + 1] = ui.line(w - used, {}, { background = background })
   return table.concat(lines)
+end
+
+-- A record can start with table cells and continue with free-form lines.
+-- Use the table's column sizing, gutter, clipping and selection background.
+function ui.table_record(row, w, selected, focus)
+  row.rows = { { item = row.item } }
+  row.widths = measure_columns(row, math.max(0, w - 2))
+  return table_row(row, w, row.item, selected, focus)
 end
 
 local view = { focusable = true }

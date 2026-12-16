@@ -337,6 +337,17 @@ do
     end
     toggle_key(page, shortcut, merges or "Merged", true, 120, 28)
     check(not bar:find("⌃L", 1, true) and not bar:find("⌃O", 1, true))
+    check(not bar:match("%d+/%d+"), "Git totals belong above the footer")
+    page:handle("search_source")
+    check(page.source.field.placeholder == "Search")
+    has(screen(page, 46, 20):match("^[^\n]*"), "Search")
+    page:handle("quit")
+  end
+  local function git_summary(page, ...)
+    local frame = page:frame(140, 28)
+    local line = frame[page.divider_row - 1]:gsub("\27%[[%d;]*m", "")
+    for _, text in ipairs({...}) do has(line, text) end
+    check(ui.width(line) == 140, "The summary spans the pane")
   end
   local function check_modes(page, active, secondary, detail)
     local selection = page:selection_value()
@@ -386,8 +397,25 @@ do
   check(screen(browser):match("\nM [^\n]*main%.lua"), "Git status starts the row")
   check(#commands == 3, "Git pages should load on demand")
   has(key(browser, "accelerator", "l"), "HEAD → main")
-  check_modes(browser, "Git Log", "Ada", "Changed files")
+  check_modes(browser, "Git Log", "HEAD → main", "Changed files")
   git_bar(browser, "Open", "Merges")
+  git_summary(browser, "2 commits", "2 authors", "1 merge", "abc1234 · Ada")
+  do
+    local item = browser.focus:current()
+    local subject, author = item.subject, item.author
+    item.subject, item.author = ("界x"):rep(60), ("name"):rep(8)
+    for _, size in ipairs({ { 116, 28 }, { 80, 14 } }) do
+      local text = screen(browser, size[1], size[2])
+      local first = assert(text:match("[^\n]*abc1234 +name[^\n]*"))
+      local second = assert(text:match("[^\n]*def1 +Bea[^\n]*"))
+      check(first:match("…    +abc1234    +name.-…    +today"), first)
+      for _, pair in ipairs({ { "abc1234", "def1" }, { "name", "Bea" } }) do
+        check(ui.width(first:sub(1, first:find(pair[1], 1, true) - 1)) ==
+          ui.width(second:sub(1, second:find(pair[2], 1, true) - 1)), "Git Log column alignment")
+      end
+    end
+    item.subject, item.author = subject, author
+  end
   click_footer(browser, "Merges")
   toggle_key(browser, "F7", "Merges", false)
   check(browser:selection_value() == "def1")
@@ -562,6 +590,7 @@ do
   key(detail, "quit")
   check(detail.closed and not browser.closed)
   has(key(browser, "text", "Bea"), "Add tabs")
+  git_summary(browser, "2 commits", "1 shown", "def1 · Bea")
   check(not screen(browser):find("Merge UI", 1, true))
   local worktrees = key(browser, "tab")
   check_modes(browser, "Worktrees", "Locked · review", "Current worktree")
@@ -569,6 +598,7 @@ do
   has(worktrees, " mirror  /   Detached   HEAD")
   has(worktrees, " linked tree  /   Detached   def1def1")
   git_bar(browser, "Open files")
+  git_summary(browser, "5 worktrees", "2 detached", "1 locked", "1 prunable", "repo · HEAD")
   click_footer(browser, "⌃D Details", 140, 28)
   local props = splits[#splits].layout.block.options.command[4]
   check(props.file_detail == "info" and props.location.path == "/repo" and props.worktree_fields[1].value == "main")
@@ -579,9 +609,11 @@ do
   has(filtered, "Detached")
   local worktree_search = source_results(browser, "feature/old")
   check(not worktree_search:current())
+  git_summary(browser, "0 matches")
   click_footer(browser, "⌃M")
   browser:poll_source(assert(worktree_search.due))
   check(worktree_search:current().path == "/old")
+  git_summary(browser, "1 match", "old · fed5")
   has(key(browser, "quit"), "feature/old")
   local log_action
   for _, entry in ipairs(ui.palette_items(browser)) do
@@ -604,6 +636,7 @@ do
   check(log_ref == linked_sha and log.status.id == "git-log-view")
   check(browser:selection_value() == "/linked tree" and log:selection_value() == "abc12345")
   git_bar(log, "Open", "Merges")
+  git_summary(log, "2 commits", "abc1234 · Ada")
   has(screen(log), "Merge UI")
   local nested_detail = open_child(log)
   has(screen(nested_detail), "2 files changed")
@@ -626,6 +659,7 @@ do
   has(key(browser, "tab"), "ahead 1")
   check_modes(browser, "Branches", "origin/main")
   git_bar(browser, "View log")
+  git_summary(browser, "2 local", "1 remote", "main · abc1234")
   do
     local expected = { ["Next view"] = "Tabs", ["Previous view"] = "Tabs",
       ["Fold / expand"] = "Navigate", ["Change page"] = "Navigate", ["Copy selection"] = "Selection",
@@ -658,6 +692,7 @@ do
   has(screen(browser), "Remotes")
   check(not screen(browser):find("HEAD", 1, true))
   has(key(browser, "text", "feature"), "feature/ui")
+  git_summary(browser, "1 shown", "feature/ui · def1")
   local branch_log, branch_args = open_child(browser, browser:binding("[100;5u"))
   check(browser:selection_value() == "feature/ui")
   check(scoped and branch_args.log_ref == "refs/heads/feature/ui")
@@ -711,8 +746,8 @@ do
     key(browser, "tab")
   end
   long = true
-  has(key(browser, "refresh"), "1/100+")
-  has(key(browser, "more"), "1/110")
+  has(key(browser, "refresh"), "100+ commits")
+  has(key(browser, "more"), "110 commits")
   key(browser, "refresh")
   has(key(browser, "last"), "Commit 110")
   has(key(browser, "click", 1, 80), "Commit 110")
@@ -789,9 +824,11 @@ do
   check(not strip:find("Merged", 1, true) and not strip:find("Active", 1, true))
   check(hosted.body[3] == tree, "The activity tree owns the list below the repository header")
   git_bar(hosted, "Collapse")
+  git_summary(hosted, "3 PRs", "0 issues", "1 run", "3 shown", "Pull requests · group")
   tree:select_id("runs")
   key(hosted, "right")
   tree:select_id("run:8")
+  git_summary(hosted, "Run #8 · ✓ Passed")
   has(footer(hosted, 150, 24), "Open run")
   key(hosted, hosted:binding("\4"))
   check(jobs_pane and jobs_pane.focus and jobs_pane.direction == "vertical")
@@ -812,6 +849,7 @@ do
   has(screen(hosted), "Review closed")
   key(hosted, hosted:binding("\1"))
   toggle_key(hosted, "⌃A", "Active", true)
+  git_summary(hosted, "3 PRs", "1 shown")
   check(not screen(hosted):find("Review closed", 1, true))
   has(screen(hosted), "Review open")
   check(not hosted_host.preferences:get("hosted_merged", true) and not hosted_host.preferences:get("hosted_closed", true))

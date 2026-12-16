@@ -272,13 +272,17 @@ function ui.records(opts)
       if self.whole_records and #lines > 0 and #lines + #rows(i) > h then break end
       for n, spans in ipairs(rows(i)) do
         if #lines >= h then return lines end
-        local parts = { { active and n == 1 and "❯ " or "  ", focused and "focus" or "muted" } }
-        for _, span in ipairs(spans) do
-          if active and type(span) == "table" and span[2] == "muted" then span = { span[1], "text" } end
-          parts[#parts + 1] = span
+        if n == 1 and spans.columns then
+          lines[#lines + 1] = ui.table_record(spans, w, active, focused)
+        else
+          local parts = { { active and n == 1 and "❯ " or "  ", focused and "focus" or "muted" } }
+          for _, span in ipairs(spans) do
+            if active and type(span) == "table" and span[2] == "muted" then span = { span[1], "text" } end
+            parts[#parts + 1] = span
+          end
+          lines[#lines + 1] = ui.line(w, parts,
+            { background = active and (focused and "selection" or "selection_inactive") or nil })
         end
-        lines[#lines + 1] = ui.line(w, parts,
-          { background = active and (focused and "selection" or "selection_inactive") or nil })
         self.preview_hits[#lines] = i
       end
       self.visible = i - self.top + 1

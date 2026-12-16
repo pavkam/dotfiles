@@ -113,14 +113,10 @@ end
 -- Fit the name first so a long filename cannot push its size or type off
 -- the status row. In a tiny pane the name takes precedence over decoration.
 function ui.file_summary(entry, columns, icons)
-  local name = ui.display(entry.name)
-  local detail = " · " .. (entry.kind == "file" and ui.file_size(entry.size) or entry.kind)
+  local detail = entry.kind == "file" and ui.file_size(entry.size) or entry.kind
   local style = ui.file_style{ file = not entry.is_dir, name = entry.name }
   local icon = icons ~= false and style.icon .. " " or ""
-  local min_name = math.min(4, ui.width(name))
-  if ui.width(detail) + min_name > columns then detail = "" end
-  if ui.width(icon .. detail) + min_name > columns then icon = "" end
-  return { { icon, style.color }, { ui.fit_head(name, columns - ui.width(icon .. detail)), "title" }, { detail, "muted" } }
+  return ui.item_summary(icon, style.color, entry.name, detail, columns)
 end
 
 local function join(directory, name) return directory:gsub("/$", "") .. "/" .. name end
