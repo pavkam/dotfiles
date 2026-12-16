@@ -370,7 +370,7 @@ do
   local tab_mark = "1;4;" .. ui.theme.tab_text .. ";" .. ui.theme.tab_background
   has(browser:frame(80, 18)[1], ui.paint(tab_mark, "F"))
   has(browser:frame(80, 18)[2], string.rep("─", 80))
-  check(screen(browser):match(" M [^\n]*main%.lua"), "Git status precedes the filename")
+  check(screen(browser):match("\nM [^\n]*main%.lua"), "Git status starts the row")
   check(#commands == 3, "Git pages should load on demand")
   has(key(browser, "accelerator", "l"), "HEAD → main")
   check_modes(browser, "Git Log", "Ada", "Changed files")

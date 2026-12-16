@@ -544,14 +544,14 @@ end, true)
 | `ui.editor` | Multiline UTF-8 editor with soft wrapping, undo and click positioning. Pass `value`, `on_change(editor, text)` and `word_wrap = true` to wrap at spaces where possible. `:set(text, cursor)` resets undo and takes a byte offset |
 | `ui.document` | Fixed title field, divider and word-wrapped multiline body. Pass `value`, `title_hint`, `placeholder`, `on_change(document, text)` and `on_copy(document, text)`. Use `:set(text)` to open another document |
 | `ui.split_document(text)` | Returns the title, body and first line ending. A single line gives an empty body and no separator. Additional line breaks stay in the body |
-| `ui.list` | Items may be strings or records with `label`, `badge` (a one-cell styled span before the icon), `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
+| `ui.list` | Items may be strings or records with `label`, `badge` (a one-cell styled span at the start of the row), `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
 | `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. An `optional` group shows only when it has items. Groups share the rows in proportion to their size; a group that cannot show every row puts “+N more” on its heading, and its window follows the selection. Return a group ID from `group_of(item)`. |
 | `ui.tabs` | Compact tabs with per-item `label`, `short` and `icon`, per-tab controls, optional `divider_badge` or `divider_segments`, and `on_change(tabs, item, index)`. Set the app’s `option_strip` to show checkbox shortcuts in its bottom action bar. |
 | `ui.records` | List navigation with multiline styled rows from `render(item, width, selected, viewport_height)` |
 | `ui.load_more_row(label, err)` | Renders an inline paging action in a record list or tree. The label defaults to **↓ Load more**. An optional error appears below the action so the user can retry. |
 | `ui.tree` | Nested records with stable IDs, expandable groups and a filter that searches hidden leaves |
 | `ui.table` | List navigation with responsive columns, aligned values, per-cell styles and stable sorting |
-| `ui.file_view` | Expandable file browser with lazy loading, directory navigation, fuzzy filtering and an optional `badge(entry)` returning a one-cell styled span before the icon |
+| `ui.file_view` | Expandable file browser with lazy loading, directory navigation, fuzzy filtering and an optional `badge(entry)` returning a one-cell styled span before the cursor and tree indentation. Return a space on clean rows for alignment. |
 | `ui.card` | Rounded panel with `title` and optional `right` spans in its top border and any widget tree as `body`. Set `on_press(card)` to make the whole card a button for clicks and Enter; a focused card highlights its border |
 | `ui.plot` | Braille time series, newest sample at the right edge, two samples per cell. `series` is a list or function returning `{values=, style=, fill=}`. Filled series shade below the line in a dim version of their style. All series share `ceiling` or the visible peak, never below `min_ceiling`. NaN leaves a gap |
 | `ui.chip_grid` | Grid of filled chips from `chips`, a list or function returning `{label=, fill=, ink=}`. `columns` is a number or `function(width, count)`; set `chip_width` instead for fixed-size chips that fill rows from the left. Optional `on_press` |
@@ -654,6 +654,11 @@ Both support `:current()`, `:select(i)`, `:counter()`, `:filter(text)`, and `:se
 For a checklist set `multiple = true` on a list. Space or a click on the checkbox toggles the current item. `on_toggle(view, item, marked)` receives changes. `:selected_items()` includes marked items hidden by the filter, in source order.
 
 Set `compact_marks = true` on a multiple-selection list for a two-cell mark gutter. A marked row shows a yellow check and filename. Clicking either gutter cell toggles the mark.
+
+Set `range_select = true` on a multiple-selection list or tree for Shift+navigation
+and Shift+click. Both extend from the same anchor in visible order. Reversing
+direction removes only marks added by the current gesture. Use
+`on_marks_changed(view)` to publish the count once after all row changes.
 
 ```lua
 local grid = ui.table{

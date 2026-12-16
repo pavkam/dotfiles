@@ -15,19 +15,22 @@ function ui.viewport(top, index, count, height, follow)
   return clamp(top, count - height + 1)
 end
 
+-- Reserve the first column even on clean rows. A leading badge must stay
+-- outside the cursor, mark gutter and tree guides at every depth.
+function ui.badge_cells(columns, badge)
+  return badge and columns >= 10 and 2 or 0
+end
+
 function ui.list_row(columns, item, selected, focus, marked, compact_marks, guide)
   local label = ui.item_label(item)
   local meta = type(item) == "table" and item or {}
-  local parts = { { selected and "❯ " or "  ", focus == false and "muted" or "focus" } }
+  local parts = ui.badge_cells(columns, meta.badge) > 0 and { meta.badge, " " } or {}
+  parts[#parts + 1] = { selected and "❯ " or "  ", focus == false and "muted" or "focus" }
   if marked ~= nil then
     if compact_marks then parts[#parts + 1] = { marked and "✓ " or "  ", "warning" }
     else parts[#parts + 1] = { marked and "[✓] " or "[ ] ", marked and "success" or "muted" } end
   end
   if guide then parts[#parts + 1] = { guide, "muted" } end
-  if meta.badge and columns >= 14 then
-    parts[#parts + 1] = meta.badge
-    parts[#parts + 1] = " "
-  end
   if meta.icon then parts[#parts + 1] = { meta.icon .. " ", meta.icon_style or "accent" } end
   parts[#parts + 1] = { label, compact_marks and marked and "warning" or meta.style or (selected and "selected" or "text") }
   local right = meta.detail and ui.text(meta.detail) or ""
@@ -168,20 +171,49 @@ function view:selected_items()
   return result
 end
 
+local function mark(self, row, checked)
+  self.marked[key(row.id)] = checked or nil
+  if self.on_toggle then self:on_toggle(row.item, checked) end
+end
+
 function view:toggle()
   local row = self.rows[self.index]
   if not row or not self.multiple then return false end
-  local k = key(row.id)
-  if self.marked[k] then
-    self.marked[k] = nil
-  else
-    self.marked[k] = true
-  end
-  if self.on_toggle then self:on_toggle(row.item, self.marked[k] == true) end
+  self.mark_range = nil
+  mark(self, row, not self:is_marked(row.id))
+  if self.on_marks_changed then self:on_marks_changed() end
   return true
 end
 
 function view:is_marked(id) return self.marked[key(id)] == true end
+
+-- Keyboard and pointer share one visible-row anchor. Only undo marks this
+-- gesture added, so shrinking the range preserves individually marked files.
+function view:extend_marks(index)
+  if not self.range_select or not self.multiple or not self.rows[index] then return false end
+  local range = self.mark_range or { anchor = self.index, added = {} }
+  local first, last = math.min(index, range.anchor), math.max(index, range.anchor)
+  local old_first, old_last = range.first or range.anchor, range.last or range.anchor - 1
+  local function update(a, b, checked)
+    for i = a, b do
+      local row = self.rows[i]
+      if (checked and not self:is_marked(row.id)) or (not checked and range.added[i]) then
+        range.added[i] = checked or nil
+        mark(self, row, checked)
+      end
+    end
+  end
+  -- Only visit the changed ends, even on a long Shift+arrow repeat.
+  update(old_first, first - 1, false)
+  update(last + 1, old_last, false)
+  update(first, old_first - 1, true)
+  update(old_last + 1, last, true)
+  range.first, range.last = first, last
+  self:select(index)
+  self.mark_range = range
+  if self.on_marks_changed then self:on_marks_changed() end
+  return true
+end
 
 function view:current()
   local row = self.rows[self.index]
@@ -198,6 +230,7 @@ function view:select_id(id)
 end
 function view:counter() return (#self.rows == 0 and 0 or self.index) .. "/" .. #self.rows end
 function view:select(index)
+  self.mark_range = nil
   local old = self.index
   self.index, self.follow = clamp(index, #self.rows), true
   if self.index ~= old and self.on_change then self:on_change(self:current(), self.index) end
@@ -355,6 +388,7 @@ end
 
 -- Rebuild only when data, filter or sort changes. Leave the source array alone.
 function view:set_items(items)
+  self.mark_range = nil
   if self.constructed then self.received = true end
   if self.highlight_changes then
     if rawget(self, "overlay") == false then self.overlay = nil end
@@ -554,12 +588,17 @@ end
 function list_line(self, i, w, focus)
   local row = self.rows[i]
   if self.draw_item and row.item ~= self.more_item then
-    return self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
+    local line, mark_x = self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
+    row.mark_x = mark_x
+    return line
   end
   local label = row.item == self.more_item and { label = "↓  Load more", style = "accent" }
     or self.format and self.format(row.item, i) or row.item
   local marked
-  if self.multiple then marked = self.marked[key(row.id)] == true end
+  if self.multiple then
+    marked = self.marked[key(row.id)] == true
+    row.mark_x = 3 + ui.badge_cells(w, type(label) == "table" and label.badge)
+  end
   return ui.list_row(w, label, i == self.index, focus, marked, self.compact_marks)
 end
 
@@ -656,8 +695,9 @@ function view:handle(key, y, x, click)
       if self.columns[i].sortable ~= false then return self:sort(i, false) end
     end
   end
-  if key == "click" then
+  if key == "click" or key == "shift_click" then
     if y == 1 and self.offset == 1 then
+      if key == "shift_click" then return false end
       for i, hit in ipairs(self.hits) do
         if x >= hit[1] and x <= hit[2] then return self:sort(i) end
       end
@@ -672,14 +712,23 @@ function view:handle(key, y, x, click)
     else index = self.top + y - self.offset - 1 end
     local row = index and self.rows[index]
     if not row then return false end
+    if key == "shift_click" then return self:extend_marks(index) end
     self:select(index)
-    if self.multiple and x >= 3 and x <= (self.compact_marks and 4 or 5) then return self:toggle() end
+    if self.multiple then
+      local start = row.mark_x or 3
+      if x >= start and x < start + (self.compact_marks and 2 or 3) then return self:toggle() end
+    end
     if self.on_row_click and self:on_row_click(row.item, y, x) then return true end
     return click(self, row.id)
   elseif not self.wheel_select and (key == "wheel_up" or key == "wheel_down") then
     self.top = ui.navigate(self.top, #self.rows, key)
     self.follow = false
     return true
+  end
+  if self.range_select and key then
+    local move = key:match("^select_(.+)$")
+    local target = move and ui.navigate(self.index, #self.rows, move, self.visible)
+    if target then return self:extend_marks(target) end
   end
   local index = ui.navigate(self.index, #self.rows, key, self.visible)
   if index then

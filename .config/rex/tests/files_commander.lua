@@ -151,7 +151,11 @@ local function fixture(opts)
         end
         return targets
       end,
-      set_marks = function(_, count) ctx.targets[id].marks = count return true end,
+      set_marks = function(_, count)
+        ctx.targets[id].marks = count
+        ctx.mark_updates = (ctx.mark_updates or 0) + 1
+        return true
+      end,
       publish = function(loc)
         ctx.targets[id].marks = 0
         ctx.targets[id].loc = snapshot(loc)
@@ -375,25 +379,129 @@ for _, icons in ipairs({ false, true }) do
   end
 end
 
--- Git state precedes the icon, with the same space reserved on clean rows.
+-- Git state always leads the row, ahead of cursor, marks and nested guides.
 for _, icons in ipairs({ false, true }) do
-  local badges = { sub = { "●", "warning" }, a = { "M", "warning" } }
+  local badges = { sub = { "●", "warning" }, a = { "M", "warning" }, deep = { "?", "success" } }
   local t = fixture{ count = 1, icons = icons, branch = function() return "main" end,
     badge = function(e) return badges[e.name] end }
   local app = t.apps[work_id]
-  for _, width in ipairs({ 50, 100, 180 }) do
+  for _, width in ipairs({ 24, 50, 100, 180 }) do
     local listing = frame(app, width)
     local folder, changed, clean = listing:match("^[^\n]*\n([^\n]*)\n([^\n]*)\n([^\n]*)")
-    assert(folder:match("▸ ● .*sub/"), folder)
-    assert(changed:match("^      M .*a%s+3 B"), changed)
+    assert(folder:match("^● ❯   ▸ .*sub/"), folder)
+    assert(changed:match("^M       .*a%s+3 B"), changed)
     eq(changed:find("a", 1, true), clean:find("b", 1, true), "Aligned names at " .. width)
   end
   press(app, "[B")
   press(app, "\3")
   eq(t.clipboard, "/src/a", "Copy excludes Git state")
   frame(app, 50)
-  app:handle("click", 2, 5)
-  assert(frame(app, 50):match("▾ ● .*sub/"), "Git badges preserve the folder toggle")
+  app:handle("click", 2, 7)
+  for _, width in ipairs({ 24, 50, 180 }) do
+    local expanded = frame(app, width)
+    assert(expanded:match("\n● ❯   ▾ .*sub/"), expanded)
+    assert(expanded:match("\n%?     └─ .*deep"), expanded)
+  end
+  app:handle("click", 3, 1)
+  eq(app.focus:current().name, "deep")
+  eq(#app.focus:selected_items(), 0, "Git cell only selects the row")
+  app:handle("click", 3, 5)
+  assert(frame(app, 50):match("\n%? ❯ ✓ └─ .*deep"), "Mark cell stays separate from Git")
+  eq(#app.focus:selected_items(), 1)
+  app:handle("click", 2, 7)
+  assert(frame(app, 50):match("\n● ❯   ▸ .*sub/"), "Click still folds the branch")
+end
+
+-- Visible ranges share an anchor across a nested tree, the keyboard and
+-- the mouse. Clicking a mark cell with Shift never toggles it individually.
+do
+  local t = fixture()
+  local app = t.apps[work_id]
+  local function marked(count, names)
+    local items, paths = app.focus:selected_items(), {}
+    eq(#items, count)
+    eq(t.targets[work_id].marks, count, "Published mark count")
+    for _, e in ipairs(items) do paths[#paths + 1] = e.name end
+    table.sort(paths)
+    eq(table.concat(paths, " "), names)
+    assert(frame(app, 52):find(count .. " marked", 1, true))
+  end
+  frame(app, 52)
+  press(app, "[C")
+  press(app, "[B") -- sub/deep is the anchor
+  frame(app, 52)
+  local updates = t.mark_updates or 0
+  press(app, "[1;2F")
+  marked(3, "a b deep")
+  eq(t.mark_updates, updates + 1, "One publication per range, including Shift+End")
+  app:handle("shift_click", 4, 3)
+  marked(2, "a deep")
+  press(app, "[1;2A")
+  marked(1, "deep")
+  app:handle("shift_click", 2, 5)
+  marked(2, "deep sub")
+  eq(#app.focus.rows, 4, "Shift+click on the disclosure keeps the folder expanded")
+  press(app, "[1;2C")
+  marked(1, "deep")
+  press(app, "[1;2D")
+  marked(2, "deep sub")
+  press(app, "[1;2B")
+  marked(1, "deep")
+  press(app, "[1;2B")
+  marked(2, "a deep")
+  eq(#t.opened, 0)
+  press(app, "F5")
+  choose(app, out_id)
+  local review = frame(app)
+  assert(review:find("2 items", 1, true), review)
+  app:handle("accelerator", "o")
+  eq(#t.writes, 2)
+  eq(t.writes[1].from, "/src/a")
+  eq(t.writes[2].from, "/src/sub/deep")
+  eq(#app.focus:selected_items(), 0)
+end
+do
+  local t = fixture{ count = 1 }
+  local app = t.apps[work_id]
+  for i = 1, 30 do
+    table.insert(t.dirs["/src"], entry(("/src/item-%02d"):format(i)))
+  end
+  press(app, "\18")
+  frame(app, 36, 12)
+  press(app, " ") -- Mark sub separately and advance to a.
+  local view = app.focus
+  local first = view.index
+  local page_size = view.visible
+  press(app, "[6;2~")
+  eq(view.index, first + page_size)
+  eq(#view:selected_items(), page_size + 2)
+  frame(app, 36, 12)
+  app:handle("wheel_down", 3, 14)
+  frame(app, 36, 12)
+  local target = view.top + 1
+  app:handle("shift_click", 3, 14)
+  eq(view.index, target, "Shift click uses the scrolled viewport")
+  eq(#view:selected_items(), target)
+  press(app, "[1;2H")
+  eq(#view:selected_items(), 2, "Shift+Home reverses past the anchor")
+  press(app, "[1;2B")
+  eq(#view:selected_items(), 2, "The independent mark survived shrinking")
+  press(app, "[1;2F")
+  eq(#view:selected_items(), #view.rows)
+  press(app, "[5;2~")
+  eq(#view:selected_items(), #view.rows - view.visible)
+  press(app, "[1;2H")
+  press(app, "[B")
+  press(app, "[B")
+  press(app, "[1;2B")
+  eq(#view:selected_items(), 4, "Ordinary navigation starts a separate range")
+  app:handle("insert", "item-2")
+  frame(app, 36, 12)
+  press(app, "[1;2B")
+  eq(#view:selected_items(), 6, "Shift+Down targets visible matches")
+  eq(view.query, "item-2")
+  press(app, "[1;2D")
+  eq(view.search_field:selected_text(), "2", "Horizontal selection edits an active filter")
 end
 
 -- Alt+W chooses which Rex pane receives the next keystroke. Path fields

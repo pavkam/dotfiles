@@ -132,22 +132,17 @@ function ui.file_row(columns, row, opts)
   local icon = icons and columns >= 7 and ((open and folder_open or style.icon) .. " ") or ""
   local mark = open and (icons and "" or "⌄") or (icons and "" or "›")
   local branch = columns >= 4 and (entry.file and "  " or mark .. " ") or ""
-  local badge = columns >= 14 and opts.badge
-  local room = columns - 1 - width(branch) - width(icon) - (badge and 2 or 0)
+  local badge = ui.badge_cells(columns, opts.badge)
+  local room = columns - 1 - width(branch) - width(icon) - badge
   local guide = fit_tail(row.guide or "", room - 3)
   room = room - width(guide)
   local suffix = room >= 2 and not entry.file and "/" or ""
   local link = entry.symlink and room - #suffix >= 4 and " ↗" or ""
   local full = display(entry.label or entry.name)
   local label = ui.fit_head(full, room - #suffix - width(link))
-  local parts = {
-    { opts.selected and "❯" or " ", opts.focus == false and "muted" or "focus" },
-    { guide .. branch, guide_style },
-  }
-  if badge then
-    parts[#parts + 1] = badge
-    parts[#parts + 1] = " "
-  end
+  local parts = badge > 0 and { opts.badge, " " } or {}
+  parts[#parts + 1] = { opts.selected and "❯" or " ", opts.focus == false and "muted" or "focus" }
+  parts[#parts + 1] = { guide .. branch, guide_style }
   parts[#parts + 1] = { icon, icon_style }
   local cursor = 1
   local match_end = label == full and #label or math.max(0, #label - #"…")

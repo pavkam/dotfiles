@@ -140,6 +140,23 @@ local function cases()
   toggle_key(origin, "F1", "Details", false)
   visible(origin, "F3 View")
   toggle_key(origin, "⌃H", "Hidden", false)
+  visible(origin, "move-me")
+  key(origin, "home")
+  key(origin, "shift+down")
+  visible(origin, "2 marked")
+  local first_row = 0
+  for row in (screen(origin) .. "\n"):gmatch("([^\n]*)\n") do
+    first_row = first_row + 1
+    if row:find("copy-me", 1, true) then
+      assert(row:find("? ", 1, true) == 1, "Git status must start the row")
+      break
+    end
+  end
+  command(origin, "send", ("\27[<4;12;%dM\27[<4;12;%dm"):format(first_row, first_row))
+  visible(origin, "1 marked")
+  key(origin, "space")
+  key(origin, "home")
+  visible(origin, "copy-me · 14 B")
   key(origin, "ctrl+h")
   toggle_key(origin, "⌃H", "Hidden", true)
   visible(origin, ".git/")

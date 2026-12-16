@@ -294,7 +294,8 @@ function M.new(ui, fs, ops, opts)
 
   panel.list = ui.tree{
     search_branches = true,
-    multiple = true, compact_marks = true, id_of = function(e) return e.path end, search_text = function(e) return e.name end,
+    multiple = true, compact_marks = true, range_select = true,
+    id_of = function(e) return e.path end, search_text = function(e) return e.name end,
     format = function(e) return item_label(e) end,
     on_expand = function(_, e)
       if not panel.children[e.path] then
@@ -305,7 +306,8 @@ function M.new(ui, fs, ops, opts)
       end
     end,
     on_open = function(_, e) open_entry(e) end,
-    on_toggle = function(_, e, marked) panel.marks[e.path] = marked and e or nil publish_marks() end,
+    on_toggle = function(_, e, marked) panel.marks[e.path] = marked and e or nil end,
+    on_marks_changed = publish_marks,
   }
   -- New or modified entries glow once after a refresh (ui.motion.glow).
   panel.list.highlight_changes = function(e)
@@ -985,6 +987,7 @@ function M.new(ui, fs, ops, opts)
   shortcuts[#shortcuts + 1] = { section = "Keys" }
   shortcuts[#shortcuts + 1] = { "↑ ↓ / PgUp PgDn", "Move the selection" }
   shortcuts[#shortcuts + 1] = { "← / →", "Fold / expand" }
+  shortcuts[#shortcuts + 1] = { "Shift+↑↓ / Shift+Click", "Extend marks with Shift and arrows, Home, End, Page Up, Page Down or click", short = "Mark range" }
   shortcuts[#shortcuts + 1] = { "Marks", "Hidden marks stay selected", short = "Hidden marks" }
   shortcuts[#shortcuts + 1] = { "Esc", "Close Files" }
 

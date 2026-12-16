@@ -149,6 +149,7 @@ In **F2** and Files destination prompts, type part of a path to see suggestions.
 | Key | Files action |
 | --- | --- |
 | **Space / Insert** | Mark an entry and advance. File operations use the marks or the current entry. |
+| **Shift + navigation or click** | Mark a range of visible entries. Keep holding Shift to extend or shrink the range with arrows, Home, End, Page Up, Page Down or another click. |
 | **F5 / F6** | Copy or move marked items or the current entry. Choose an existing pane by label, block ID, host or directory. For Copy, **Alt+N** in the chooser enters a path directly. Move can open a new Files pane. For an existing name, choose **Copy As** or **Replace file** in Actions. |
 | **F7 / F8** | Create a new folder, or delete selected entries and their contents. |
 | **Ctrl+N / Ctrl+E** | Create a file or rename the current entry. |
@@ -170,7 +171,7 @@ The **Open Files Tree & Git** palette action also opens **Files**. The Git views
 
 **F7 Merge commits** applies to Git Log and its branch and worktree logs. **F7 Show merged** in Branches and Worktrees controls branches already merged into the current HEAD. Each filter starts on. The current branch, current worktree and detached worktrees stay visible. On GitHub and GitLab the filter applies to merged reviews.
 
-- **Files** shows Git status badges to the left of changed files and their parent folders.
+- **Files** shows Git status in the first column. Changed files and their parent folders line up at every tree depth.
 - **Git Log** opens immediately and loads the commit graph in the background. Use **/** to search commit messages on the active ref or across all refs.
   - **Enter** opens a commit in a pane below. **Overview** has the message, changed files and line counts. Click a changed file in **Overview** or the Git Log preview to read its patch. In **Overview** you can also move to the file and press **Enter**. **Esc** returns to the list. Drag across a filename to select text. Click **Diff** or press **Tab** for the whole commit’s patch.
   - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. With nothing highlighted, **Ctrl+C** copies the commit ID. Each tab remembers its selection and scroll position.

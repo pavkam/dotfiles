@@ -315,12 +315,14 @@ function ui.tree(opts)
     function view.draw_item(node, w, selected, focus)
       local label = opts.format(node)
       local gutter = view.multiple and (view.compact_marks and 2 or 4) or 0
-      local guide = ui.fit_tail(node.guide, math.max(0, w - gutter - 10))
-      node.disclosure_x = 3 + gutter + ui.width(guide)
+      local badge = ui.badge_cells(w, type(label) == "table" and label.badge)
+      local guide = ui.fit_tail(node.guide, math.max(0, w - badge - gutter - 10))
+      local mark_x = 3 + badge
+      node.disclosure_x = mark_x + gutter + ui.width(guide)
       local prefix = guide .. (node.children and (folded(node) and "▸ " or "▾ ") or "  ")
       local marked
       if view.multiple then marked = view:is_marked(node.id) end
-      return ui.list_row(w, label, selected, focus, marked, view.compact_marks, prefix)
+      return ui.list_row(w, label, selected, focus, marked, view.compact_marks, prefix), mark_x
     end
   else
     opts.render_leaf = render
@@ -406,6 +408,15 @@ function ui.tree(opts)
   local handle = view.handle
   function view:handle(key, y, x, click)
     local node = self:current()
+    if node and self.range_select and self.query == "" then
+      if key == "select_left" and node.parent_id then
+        for i = self.index - 1, 1, -1 do
+          if self.rows[i].id == node.parent_id then return self:extend_marks(i) end
+        end
+      elseif key == "select_right" and node.children and not folded(node) and #node.children > 0 then
+        return self:extend_marks(self.index + 1)
+      end
+    end
     if node and self.query == "" and key == "left" then
       if node.children and not folded(node) then self:on_open(node)
       elseif node.parent_id then self:select_id(node.parent_id) end

@@ -79,9 +79,15 @@ local selection_keys = {
   ["\3"] = "copy", ["[99;5u"] = "copy", ["[99;9u"] = "copy",
   ["\24"] = "cut", ["[120;5u"] = "cut", ["[120;9u"] = "cut",
 }
+local range_keys = {
+  select_up = true, select_down = true, select_left = true, select_right = true,
+  select_first = true, select_last = true, select_page_up = true, select_page_down = true,
+}
 
 function ui.edit_key(widget, raw)
-  if not widget or widget.disabled or type(widget.selection) ~= "function" then return end
+  if not widget or widget.disabled then return end
+  if widget.range_select and range_keys[editing[raw]] then return editing[raw] end
+  if type(widget.selection) ~= "function" then return end
   if selection_keys[raw] and widget:selection() then return selection_keys[raw] end
   return editing[raw]
 end
@@ -757,6 +763,12 @@ function app:handle(key, y, x)
   if field and (field.value ~= "" or self.filter_prompt) and (key == "page_up" or key == "page_down" or key == "last") then
     return field:handle(key == "page_up" and "document_start" or "document_end")
   end
+  -- Shift+vertical movement targets the filtered list. Horizontal selection
+  -- stays with the active text field.
+  if not self.source and self.focus and self.focus.range_select
+    and (key == "select_up" or key == "select_down" or key == "select_page_up" or key == "select_page_down") then
+    return self.focus:handle(key, y, x)
+  end
   if ui.search_input(field, key, y, x, self.source) then return true end
   local focus = field or self.focus
   if (key == "copy" or key == "cut") and focus and type(focus.selection) == "function"
@@ -784,7 +796,7 @@ function app:handle(key, y, x)
     if key == "tab" or key == "backtab" then
       self:end_source()
     elseif key ~= "copy" and key ~= "paste_work" and key ~= "close" then
-      local mouse = key == "click" or key == "wheel_up" or key == "wheel_down"
+      local mouse = key == "click" or key == "shift_click" or key == "wheel_up" or key == "wheel_down"
       if mouse then
         local box = box_at(self.boxes, y, x)
         if box then
@@ -833,12 +845,13 @@ function app:handle(key, y, x)
     end
     return false
   end
-  if key == "click" or key == "wheel_up" or key == "wheel_down" then
+  if key == "click" or key == "shift_click" or key == "wheel_up" or key == "wheel_down" then
     local box = box_at(self.boxes, y, x)
     if not box then return false end
     local target = box.node
     if not target.focusable or target.disabled then return false end
-    if key == "click" then self.focus = target end
+    if key == "shift_click" and not target.range_select then return false end
+    if key == "click" or key == "shift_click" then self.focus = target end
     local handled, on_release = target:handle(key, y - box.y + 1, x - box.x + 1, click)
     if handled and key == "click" and target.draggable then
       -- A reader link activates only on a stationary release. Drag still selects text.
@@ -1119,7 +1132,7 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
   end
   function dialog:handle(key, y, x)
     if card and type(y) == "number" and type(x) == "number"
-      and (key == "click" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
+      and (key == "click" or key == "shift_click" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
       local cy, cx = y - card.y, x - card.x
       if cy < 1 or cy > card.rows or cx < 1 or cx > card.w then return false end
       return inner_handle(self, key, cy, cx)

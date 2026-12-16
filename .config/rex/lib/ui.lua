@@ -690,10 +690,11 @@ function ui.input(keys, options)
         end
         local button, column, row, event = sequence:match("^%[<(%d+);(%d+);(%d+)([Mm])$")
         if event == "m" then
-          if button == "0" then return "release", tonumber(row), tonumber(column) end
+          if button == "0" or button == "4" then return "release", tonumber(row), tonumber(column) end
           return
         end
         if button == "0" then return "click", tonumber(row), tonumber(column) end
+        if button == "4" then return "shift_click", tonumber(row), tonumber(column) end
         if button == "32" then return "drag", tonumber(row), tonumber(column) end
         if button == "64" then return "wheel_up", tonumber(row), tonumber(column) end
         if button == "65" then return "wheel_down", tonumber(row), tonumber(column) end
