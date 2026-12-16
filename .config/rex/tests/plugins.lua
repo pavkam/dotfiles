@@ -2348,6 +2348,7 @@ do
   local project = item(1, "project", "Rex", "Shared toolkit", nil, 1)
   local lane = item(3, "lane", "Design", "Approve the mockups", 1, 1)
   local task = item(4, "task", "Review", "Check the small pane", 3, 0, "in review")
+  lane.project, task.project = project.id, project.id
   task.owner_agent, task.owner_block = task.agent, task.block_id
   task.owner_program, task.pane_program = "codex", "codex"
   lane.last_child, task.last_child, task.lane = true, true, lane.id
@@ -2426,6 +2427,10 @@ do
     check(not frame:find("This pane", 1, true), "A remote pane never calls the local host its own")
     has(frame, "F5 Open local board")
     has(screen(remote_board, 46, 20), "⌃R Refresh")
+    has(key(remote_board, "accelerator", "d"), "Select a project in Progress")
+    has(key(remote_board, "accelerator", "a"), "Select a project in Progress")
+    check(not remote_board:selection_value())
+    has(key(remote_board, "accelerator", "p"), "No Rex Tasks board")
     local reports, focused = {}, nil
     empty_host.exec = function(argv)
       if argv[1] == "rex" then
@@ -2463,7 +2468,7 @@ do
     check(not frame:find("Local", 1, true), "The master badge replaces the local route")
     check(not frame:find("Local board", 1, true), "A routed board never calls itself local")
   end
-  local split, split_error, comment_layer
+  local split, comment_layer
   local parents = {}
   local function start(options, preferences)
     local host = {
@@ -2480,7 +2485,6 @@ do
       return { block_ids = { "editor" } }
     end, new_split = function(spec)
       check(spec.anchor_id == host.block_id and spec.direction == "vertical" and spec.side == "after" and spec.focus)
-      if split_error then return nil, split_error end
       split = spec
       return { block_ids = { "child" } }
     end }
@@ -2575,26 +2579,32 @@ do
       check(not screen(board, width, 35):find("Content", 1, true) and tree.width == nil,
         "Progress uses the whole pane by default")
     end
-    local function open_project()
-      has(key(board, board:binding("\r")), "Content")
-      check(not split and #board.pages == 1 and request.id == other.id and request.tab == "details")
-      local page = board.pages[1]
-      local strip = screen(board, 128, 24):match("^[^\n]*\n[^\n]*\n([^\n]*)")
-      check(not strip:find("Lanes") and not strip:find("History"))
-      has(strip, "Prerequisites")
-      has(footer(page, 128, 24), "Esc Back")
-      key(board, "quit")
+    local function project_tabs()
+      local before = request
+      key(board, board:binding("\r"))
+      check(not split and #board.pages == 0 and request == before, "Projects have no open step")
+      check(not footer(board, 160, 28):find("↵ Open", 1, true))
+      has(key(board, "accelerator", "d"), "Content")
+      check(request.id == other.id and request.tab == "details")
+      local strip = screen(board, 150, 24):match("^[^\n]*")
+      for _, label in ipairs({ "Progress", "History", "Ready", "Details", "Comments", "Prerequisites", "Artifacts" }) do
+        has(strip, label)
+      end
+      check(not strip:find("Lanes"))
+      key(board, "accelerator", "q")
+      check(request.id == other.id and request.tab == "dependencies")
+      key(board, "accelerator", "p")
       check(#board.pages == 0 and not board.closed and board.focus == tree and tree:current() == other)
     end
-    open_project()
+    project_tabs()
     local prior = request
     has(click_footer(board, "⌃D Details", 160, 28), "Content")
     has(screen(board, 160, 28), "Content")
     check(tree.width and tree.width < 100 and request == prior, "Ctrl+D previews the current row without a read")
-    open_project()
+    project_tabs()
     key(board, board:binding("[20~"))
     check(board.focus ~= tree)
-    open_project()
+    project_tabs()
     key(board, board:binding("[20~"))
     key(board, board:binding("[100;5u"))
     check(board.focus == tree and tree:current() == other and not screen(board, 160, 28):find("Content", 1, true))
@@ -2603,6 +2613,18 @@ do
     check(request.tab == "history" and not request.id)
     check(not footer(board, 160, 28):find("Details", 1, true))
     has(key(board, "backtab"), "⌃D Details")
+    tree:select_id(project.id)
+    key(board, "right")
+    tree:select_id(task.id)
+    has(key(board, "accelerator", "d"), "Shared toolkit")
+    check(board:selection_value() == "project #1 Rex")
+    feeds.comments = { item(6, "comment", "", "Check the board", project.id, 0) }
+    has(key(board, "accelerator", "c"), "Check the board")
+    check(request.id == project.id and request.tab == "comments")
+    check(board:selection_value() == "Check the board")
+    feeds.comments = nil
+    key(board, "accelerator", "p")
+    check(tree:current() == task, "Project tabs preserve the task selected in Progress")
   end
   local page = source_results(board, "unloaded")
   has(page:selection_value(), "#500  A result from the board")
@@ -2622,12 +2644,6 @@ do
       key(board, "click", row, 10)
     else
       key(board, action or "open")
-    end
-    if not split and selected.kind == "project" then
-      check(request.tab == "details" and request.id == selected.id and #board.pages == 1)
-      parents[#parents + 1] = board
-      board = board.pages[1]
-      return screen(board)
     end
     local block = assert(split).layout.block
     local args = block.options.command[4]
@@ -2755,6 +2771,7 @@ do
   end
   key(board, "quit")
   key(board, "quit")
+  board.focus:select_id(lane.id)
   local bar = footer(board, 132, 24)
   local previous = 0
   for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy", "⌃V Send", "/ Search", "⌃R Refresh",
@@ -2766,6 +2783,7 @@ do
   check(not bar:find("Tab Views", 1, true) and not bar:find("Move") and not bar:find("Fold"))
   local first = bar:match("^[^\n]*")
   check(not board:handle("click", board.footer_offset + 1, ui.width(first:match("^(.-)•")) + 1))
+  board.focus:select_id(project.id)
   click_footer(board, "Finished")
   toggle_key(board, "F7", "Finished", false)
   toggle_key(board, "F7", "Finished", false, 32, 16)
@@ -2779,11 +2797,11 @@ do
   screen(board, 12, 16)
   key(board, board:binding("[57370u"))
   check(request.tab == "tree" and request.hide_finished, "F7 works even when the checkbox cannot fit")
-  open_child()
-  check(request.board == "shared" and not split and board.is_page)
+  key(board, "accelerator", "d")
+  check(request.board == "shared" and not split and #board.pages == 0)
   key(board, "tab")
   check(request.tab == "comments" and not request.hide_finished)
-  close_child()
+  key(board, "accelerator", "p")
   toggle_key(board, "F7", "Finished", false)
   board = local_board
   key(board, board:binding("\4"))
@@ -2792,15 +2810,13 @@ do
   searchable(board)
   has(key(board, "text", "toolkit"), "1/1")
   has(screen(board), "Rex")
-  split_error = "Cannot allocate pane"
-  has(key(board, "open"), "Shared toolkit")
-  check(not split and #board.pages == 1, "Project details require no split")
-  key(board, "quit")
+  key(board, "click", 3, 10)
+  key(board, "click", 3, 10)
+  check(not split and #board.pages == 0 and request.tab == "tree")
+  has(key(board, "accelerator", "d"), "Shared toolkit")
+  key(board, "accelerator", "p")
   check(board.focus:current() == project and board:search_box().value == "toolkit")
-  split_error = nil
-  has(open_child(3), "Shared toolkit")
-  close_child()
-  check(board.focus:current() == project and board:search_box().value == "toolkit")
+  key(board, "clear")
   has(key(board, "tab"), "1/2")
   check(board:search_box().value == "")
   local log = screen(board, 100, 18)
@@ -3031,8 +3047,7 @@ do
     agent = event.agent, block_id = event.block_id, at = "2026-01-02T12:34:56.009Z" }
   project.recent_history = { lane_change, event }
   project.recent_comments = { { agent = "Builder", body = string.rep("Review the project ", 9) .. "end", truncated = true } }
-  has(open_child(), "Shared toolkit")
-  check_record_tabs(project)
+  has(key(board, "accelerator", "d"), "Shared toolkit")
   local wide = screen(board, 120, 32)
   check(wide:match("Description[^\n]*Progress"))
   check(wide:match("Recent comments[^\n]*Recent history"))
@@ -3066,7 +3081,7 @@ do
   board:handle("document_end")
   has(screen(board, 30, 10), "Task #4")
   board:handle("document_start")
-  has(close_child(), "1/2")
+  has(key(board, "accelerator", "p"), "1/2")
   paged = true
   key(board, "right")
   key(board, "right")
@@ -3091,20 +3106,20 @@ do
     end
   end
   check_placeholders()
-  open_child()
+  key(board, "accelerator", "d")
   check_placeholders()
   local narrow = table.concat(board:frame(9, 40), "\n")
   has(narrow, ui.paint(ui.style("muted"), "descript"))
-  close_child()
+  key(board, "accelerator", "p")
   other.description = "No description"
   has(table.concat(board:frame(80, 32), "\n"), ui.paint(ui.style("text"), other.description))
-  open_child()
+  key(board, "accelerator", "d")
   has(table.concat(board:frame(80, 32), "\n"), ui.paint(ui.style("text"), other.description))
-  close_child()
+  key(board, "accelerator", "p")
 
   local function show_tab(name)
     board:frame(150, 28)
-    local record = board.is_page or board.status.id == "tasks-record"
+    local record = board.status.id == "tasks-record"
     local y = record and 3 or 1
     local tabs = board.body[record and 2 or 1]
     for i, tab in ipairs(tabs.items) do
@@ -3141,7 +3156,10 @@ do
   board = start({ store = "store", project = project.id, source_block = "fixture", source_label = "Planner" })
   screen(board)
   local root_tabs = board.body[1].items
-  check(#root_tabs == 3 and root_tabs[1].key == "tree" and root_tabs[2].key == "history" and root_tabs[3].key == "ready")
+  check(#root_tabs == 7)
+  for i, name in ipairs({ "tree", "history", "ready", "details", "comments", "dependencies", "artifacts" }) do
+    check(root_tabs[i].key == name)
+  end
   project.watching = true -- A subscription from the agent API is independent of the viewer.
   local frame = screen(board, 120, 28)
   check(not frame:find("Watch", 1, true) and not screen(board, 45, 18):find("◉", 1, true))
@@ -3150,23 +3168,20 @@ do
   project.watching = false
   show_tab("tree")
   project.coordinator = { agent = "Lead", block_id = "block:lead" }
-  has(open_child(), "Coordinator " .. ui.identity("Lead", "agent"))
+  has(show_tab("details"), "Coordinator " .. ui.identity("Lead", "agent"))
   has(screen(board), "block:lead")
   has(key(board, "delete"), "Permanently delete project #1")
   key(board, "open")
   check(#board.pages == 0 and request.op ~= "delete", "Project deletion defaults to Cancel")
-  key(board, "palette")
-  has(key(board, "text", "project history"), "Project history")
-  key(board, "open")
-  check(not split and #board.pages == 1 and request.id == project.id and request.tab == "history")
-  key(board, "quit")
+  show_tab("history")
+  check(#board.pages == 0 and request.id == project.id and request.tab == "history")
   for _, tab in ipairs({ "comments", "dependencies", "artifacts" }) do
     show_tab(tab)
     key(board, "delete")
     check(#board.pages == 0 and request.op ~= "delete", "No parent deletion on " .. tab)
     for _, action in ipairs(board:actions()) do check(action.action ~= "delete") end
   end
-  close_child()
+  show_tab("tree")
   key(board, "palette")
   has(key(board, "text", "delete project"), "Delete project")
   has(key(board, "open"), "Permanently delete project #1")

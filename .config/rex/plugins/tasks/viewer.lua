@@ -3,9 +3,6 @@ local ui = ui or dofile(rex.args.ui_path)
 -- or the bundle's copy on another Rex host (ui points dot.backend at it). It
 -- forwards to the board's host itself (docs/tasks.md).
 local backend = require("dot.backend")
--- Each page owns its tabs, reads and selection. Pushing a project leaves the
--- board intact, including its tree folds, search results and scroll position.
-local function viewer(rex, embedded)
 local app, state, failure
 local last_poll = 0
 local board = rex.args.board
@@ -257,9 +254,17 @@ local function board_route(width)
   if extra and cells(list) + ui.width(extra.text) + 5 <= width then list[#list + 1] = extra end
   return list
 end
+-- Only project tabs follow the selection. Progress, History and Ready
+-- keep the scope the board was launched with.
+local project_tabs = { details = true, comments = true, dependencies = true, artifacts = true }
+local function project_tab() return not state.id and project_tabs[state.tab] end
+local function scope_id()
+  return state.id or (project_tab() and state.selected_project) or state.project
+end
 local function board_location(width)
-  if not state or not state.project then return board_route(width) end
-  local title = state.project_title or ("Project #" .. state.project)
+  local project = state and not state.id and scope_id()
+  if not project then return board_route(width) end
+  local title = state.item and state.item.title or (project == state.project and state.project_title) or ("Project #" .. project)
   local segments = board_route(math.min(width, math.max(ui.host.badge_min, math.floor(width * 0.6)))) or {}
   local room = width - 5
   for _, segment in ipairs(segments) do room = room - ui.width(segment.text) - 5 end
@@ -890,6 +895,11 @@ local function fetch(view, request, foreground, apply)
       return fetch(view, request, foreground, apply)
     end
     if data and data.deleted then
+      if view == app and project_tab() and scope_id() ~= state.project then
+        state.selected_project = nil
+        tabs:select(1)
+        return true
+      end
       view.closed = true
       return true
     end
@@ -1332,10 +1342,6 @@ local function open_pane(label, options)
   options.source_block = rex.args.source_block or rex.block_id
   options.source_label = rex.args.source_label
   options.source_pane_name, options.source_program = rex.args.source_pane_name, rex.args.source_program
-  if options.record_kind == "project" and not options.entry_id and options.collection ~= "timeline" then
-    local context = setmetatable({ args = options }, { __index = rex })
-    return app:push(viewer(context, true))
-  end
   local glyph = options.comment_target and "💬" or options.event_id and "🕓" or options.entry_tab and "📎"
     or options.collection and "📊" or ({ project = "📋", lane = "📂", task = "📌", comment = "💬" })[options.record_kind]
   local layout = { block = { flavor = "com.superlogical.terminal.shell", label = ui.pane_title((glyph or "📄") .. " " .. label),
@@ -1426,12 +1432,17 @@ local function describe(item, keep_position)
   details:set_content(ui.detail_document{ columns = 2, sections = sections }, keep_position)
 end
 
+-- Keep Progress alive while other tabs read their own rows. In particular,
+-- loading comments must not discard the selected task or its tree filter.
+local project_rows = ui.records{ center_empty = true, whole_records = true, wheel_select = true, highlight_changes = record_signature,
+  search_text = records.search_text, render = records.render, format = records.format }
 local function select_list()
-  list = collections[state.tab] or records
-  state.projects = nil
-  -- Several tabs share the record renderer. Each table owns its last result.
-  if list == records then list:set_items({}) end
-  if list.query ~= "" then list:filter("") end
+  list = collections[state.tab] or (project_tab() and project_rows or records)
+  state.projects, state.item = nil, nil
+  if not tree_active() then
+    if list == records or list == project_rows then list:set_items({}) end
+    if list.query ~= "" then list:filter("") end
+  end
   state.next_cursor, state.revision, state.watch_revision, state.stamp = nil, nil, nil, nil
   state.advance, state.more_error, state.fold_request = nil, nil, nil
 end
@@ -1446,27 +1457,25 @@ local function configure_tabs()
   end
   if rex.args.collection then
     if state.tab == "timeline" then collection_title = "Activity" end
-    if state.tab == "history" then collection_title = "History" end
     for _, resource in ipairs(resources) do
       if resource.key == state.tab then collection_title = resource.title end
     end
     assert(collection_title, "Unknown Tasks collection")
     return
   end
-  if kind then add("details", "&Details", "Det", "≡") end
   if not kind then
     add("tree", "&Progress", "Prog", glyph("progress"))
-  elseif kind == "lane" or kind == "task" then
-    local name = kind == "lane" and "Tas&ks" or "&Comments"
-    add("work", name, nil, "▦")
-  end
-  if kind == "project" or kind == "lane" then add("comments", "&Comments", "Chat", "›") end
-  if kind == "project" then add("dependencies", "&Prerequisites", "Deps", "⇢") end
-  if kind == "project" or kind == "lane" then add("artifacts", "&Artifacts", "Art", "⌁") end
-  if kind ~= "project" then add("history", "&History", "Hist", glyph("history")) end
-  if not kind then
+    add("history", "&History", "Hist", glyph("history"))
     add("ready", "&Ready", nil, glyph("ready"))
   end
+  add("details", "&Details", "Det", "≡")
+  if kind == "lane" or kind == "task" then
+    add("work", kind == "lane" and "Tas&ks" or "&Comments", nil, "▦")
+  end
+  if not kind or kind == "lane" then add("comments", "&Comments", "Chat", "›") end
+  if not kind then add("dependencies", "Prere&quisites", "Deps", "⇢") end
+  if not kind or kind == "lane" then add("artifacts", "&Artifacts", "Art", "⌁") end
+  if kind then add("history", "&History", "Hist", glyph("history")) end
   tabs.items = items
 end
 
@@ -1484,6 +1493,16 @@ function feed:open()
 end
 
 function records:on_open(item)
+  if item.kind == "project" then
+    if tree_active() and not app.source then return end
+    -- A project link in search, History or Prerequisites targets the
+    -- existing Details tab. Progress itself only selects the project.
+    if not state.id then
+      state.selected_project = item.id
+      return tabs:accelerate("d")
+    end
+    return
+  end
   local label = title_case(item.kind) .. " #" .. item.id
   if item.title and item.title ~= "" then label = label .. " · " .. ui.fit_head(item.title, 48) end
   open_pane(label, { record_id = item.id, record_kind = item.kind, hide_finished = not finished.checked })
@@ -1492,13 +1511,13 @@ function history:on_open(item)
   open_pane("History #" .. item.id .. " · " .. event_item(item), { event_id = item.id })
 end
 activity.on_open = history.on_open
-ready.on_open = records.on_open
+ready.on_open, project_rows.on_open = records.on_open, records.on_open
 function conflicts:on_open(item)
   records:on_open({ id = item.task, kind = "task", title = item.title })
 end
 local function open_entry(_, item)
   local label = state.tab == "artifacts" and "Artifact" or "File scope"
-  open_pane(ui.pane_title(label .. " #" .. item.id, item.title or item.path), { record_id = state.id, entry_tab = state.tab, entry_id = item.id })
+  open_pane(ui.pane_title(label .. " #" .. item.id, item.title or item.path), { record_id = scope_id(), entry_tab = state.tab, entry_id = item.id })
 end
 scopes.on_open, artifacts.on_open = open_entry, open_entry
 
@@ -1516,14 +1535,14 @@ local function board_search()
     title = (state.project_title or "Board") .. " · " .. (collection_title or ui.caption(tabs:current().label)), label = source_label,
     open = function(item) list:on_open(item) end,
     run = function(page, query, cursor, done)
-      local argv, opts = command({ op = "search", id = state.id or state.project, tab = state.tab,
+      local argv, opts = command({ op = "search", id = scope_id(), tab = state.tab,
         hide_finished = lists_work() and not finished.checked or nil,
         query = query, cursor = cursor, limit = 100 }, true)
       return ui.read_search_json(page, argv, opts, done)
     end,
   }
 end
-records.source_search = board_search
+records.source_search, project_rows.source_search = board_search, board_search
 for _, view in pairs(collections) do view.source_search = board_search end
 
 local function waiting_for_page()
@@ -1558,6 +1577,10 @@ local function load_page(options)
       return load_page(options)
     end, true)
   end
+  if project_tab() and not scope_id() then
+    app.loading, state.unavailable, failure = false, nil, nil
+    return false
+  end
   local folded = fold or state.folded
   local step = math.max(batch_size, math.min(100, (app.height or 0) - tabs.height))
   local target = options.after and batch_size or math.max(batch_size, #list.items + (extend and step or 0))
@@ -1578,7 +1601,7 @@ local function load_page(options)
     if not extend then state.advance = nil end
   end
   local function read(cursor, probe)
-    local request = { op = "screen", id = state.id or state.project, tab = state.tab,
+    local request = { op = "screen", id = scope_id(), tab = state.tab,
       hide_finished = lists_work() and not finished.checked or nil,
       limit = math.min(100, target - #items), cursor = cursor,
       since = probe and state.revision or nil, since_watch = probe and state.watch_revision or nil,
@@ -1623,7 +1646,7 @@ local function load_page(options)
 
       state.revision, state.watch_revision = data.revision, data.watch_revision
       state.item, state.next_cursor = data.item, data.next_cursor
-      if state.project and data.item then state.project_title = data.item.title end
+      if state.project and data.item and data.item.id == state.project then state.project_title = data.item.title end
       state.fold_request, state.more_error, state.unavailable, failure = nil, nil, nil, nil
       if tree_active() then
         state.projects = {}
@@ -1687,12 +1710,20 @@ local function load_more()
 end
 
 local function first_row() list:select(1) end
+local function tab_options()
+  if not tree_active() then return { after = first_row } end
+end
 
 function tabs:on_change(item)
+  if tree_active() then
+    local row = app:current_item(records)
+    state.selected_project = state.project or row and (row.project or (row.kind == "project" and row.id) or
+      (row.kind == "lane" and row.parent)) or nil
+  end
   app:end_source()
   state.tab = item.key
   select_list()
-  if type(rex.exec) ~= "table" or not rex.exec.start then return load_page{ after = first_row } end
+  if type(rex.exec) ~= "table" or not rex.exec.start then return load_page(tab_options()) end
   -- Show the tab immediately. Share any SSH discovery across rapid switches.
   if not rex.args.ssh then app:cancel_read() end
   if not state.tab_due then
@@ -1717,17 +1748,15 @@ local keys = {
   ["\15"] = "comment", ["[111;5u"] = "comment",
   ["[57349u"] = "delete",
 }
-local back = embedded and { "Esc", "Back", action = "quit" } or ui.close_hint
 local shortcuts = {
   title = "Agent Tasks",
   { section = "Navigate" },
   { "Tab / Shift+Tab", "Switch tabs" },
   { "↑ ↓", "Select row" },
-  { "Enter", "Open record" },
-  { "Double-click", "Open record" },
+  { "Double-click", "Open a lane or task" },
   { "Ctrl+R", "Refresh" },
   { "F5", "Open the local board or follow the work pane to its new host.", short = "Switch board" },
-  { "Esc", embedded and "Back" or "Close pane" },
+  { "Esc", "Close pane" },
   { section = "Progress" },
   { "Ctrl+D", "Toggle preview" },
   { "← →", "Fold or expand a branch, or move to its parent or first child.", short = "Fold / expand" },
@@ -1738,7 +1767,7 @@ local shortcuts = {
   { "Drag / Shift+arrows", "Select text" },
   { "Ctrl+T / Ctrl+B", "Sort loaded rows by the next column or reverse the order.", short = "Sort / reverse" },
 }
-local board_body = ui.column{ tabs, records, preview_rule, preview, feed }
+local board_body = ui.column{ tabs, records, details, preview_rule, preview, feed }
 -- From the l breakpoint up, Progress shows the tree and its record side by side.
 local side_rule = ui.widget({ width = 3, focusable = false }, { draw = function(_, w, h)
   local lines = {}
@@ -1752,6 +1781,7 @@ local record_nav = rex.args.collection and ui.rule{ segments = board_location, i
 local record_body = ui.column{ heading, record_nav, records, details }
 local loader = ui.loader{}
 local board_loading = ui.column{ tabs, loader }
+local no_project = ui.column{ tabs, ui.list{ center_empty = true, empty = "Select a project in Progress" } }
 local record_loading = ui.column{ heading, record_nav, loader }
 local unavailable = ui.list{ focusable = false, center_empty = true,
   empty = { text = "⚠  Board unavailable  ·  ⌃R to retry", short = "⚠  ⌃R to retry" } }
@@ -1776,11 +1806,6 @@ app = ui.app{
       end }
     end
     if waiting_for_page() or state.unavailable then return actions end
-    if state.kind == "project" and not collection_title then
-      actions[#actions + 1] = { label = "Project history", section = "Project", run = function()
-        open_pane("History", { record_id = state.id, record_kind = "project", collection = "history" })
-      end }
-    end
     if deletable_project() then
       actions[#actions + 1] = { label = "Delete project", key = "Delete", action = "delete", section = "Project" }
     end
@@ -1793,7 +1818,7 @@ app = ui.app{
     return actions
   end,
   selection_value = function()
-    if waiting_for_page() or state.unavailable then return end
+    if waiting_for_page() or state.unavailable or (project_tab() and not scope_id()) then return end
     local item = list:current()
     if state.tab == "details" then item = state.item end
     if not item then return end
@@ -1806,11 +1831,14 @@ app = ui.app{
   end,
   focus = list, keys = keys, option_strip = tabs,
   shortcuts = rex.args.collection and {
-    title = "Agent Tasks", { "Enter", "Open in pane" }, { "Ctrl+R", "Refresh" }, back,
+    title = "Agent Tasks", { "Enter", "Open in pane" }, { "Ctrl+R", "Refresh" }, ui.close_hint,
     (rex.args.collection ~= "dependencies" and rex.args.collection ~= "timeline") and
       { "Ctrl+T / Ctrl+B", "Sort / reverse" } or nil,
   } or shortcuts,
-  search = function(self) if state.tab ~= "details" and self.focus ~= preview and not waiting_for_page() and not state.unavailable then return list end end,
+  search = function(self)
+    if state.tab == "details" or (project_tab() and not scope_id()) then return end
+    if self.focus ~= preview and not waiting_for_page() and not state.unavailable then return list end
+  end,
   on_refresh = function() load_page{ keep_content = true } end,
   -- Probe for a new revision every second while in use, every 10 s when idle
   -- and every 30 s in a background tab. The long-poll read stays primary: the
@@ -1893,12 +1921,17 @@ function app:before_frame()
     local label = moved and moved.kind == "ssh" and (ui.host.label(moved) or "remote") or "local board"
     switch = { "F5", "Open " .. label, action = "local_board" }
   end
+  if project_tab() and not scope_id() and not waiting_for_page() then
+    self.body, self.focus, self.counter, self.message = no_project, tabs, nil, nil
+    self.hints = { ui.views_hint, ui.close_hint }
+    return
+  end
   if waiting_for_page() or state.unavailable then
-    local content = self.loading and (collections[state.tab] or loader) or unavailable
+    local content = self.loading and (not project_tab() and collections[state.tab] or loader) or unavailable
     board_loading[2], record_loading[3] = content, content
     self.body = state.id and record_loading or board_loading
     self.focus, self.counter, self.message = tabs, nil, failure
-    self.hints = collection_title and { ui.refresh_hint, back } or { ui.views_hint, ui.refresh_hint, back }
+    self.hints = collection_title and { ui.refresh_hint, ui.close_hint } or { ui.views_hint, ui.refresh_hint, ui.close_hint }
     if switch then self.hints[#self.hints + 1] = switch end
     return
   end
@@ -1912,13 +1945,15 @@ function app:before_frame()
   if not reading and list:current() then
     if self.focus ~= preview then self.hints[#self.hints + 1] = ui.move_hint end
     local label = (list == history or list == activity) and "View event" or list == ready and "View task" or "Open"
-    self.hints[#self.hints + 1] = { "↵", label, "success" }
+    if list ~= records or list:current().kind ~= "project" then
+      self.hints[#self.hints + 1] = { "↵", label, "success" }
+    end
     if history_target() then
       self.hints[#self.hints + 1] = { "Ctrl+Enter", "Open record", action = "root", priority = 3 }
     end
   end
   if switch then self.hints[#self.hints + 1] = switch end
-  local target = tree_active() and list:current() or (state.id and item)
+  local target = tree_active() and list:current() or ((state.id or project_tab()) and item)
   if not collection_title and target and target.kind ~= "comment" then
     self.hints[#self.hints + 1] = { "F4", "Comment", "info" }
   end
@@ -1934,7 +1969,7 @@ function app:before_frame()
   if feed:current() then
     self.hints[#self.hints + 1] = { "F8", "Open activity", short = "Activity", action = "activity" }
   end
-  self.hints[#self.hints + 1] = back
+  self.hints[#self.hints + 1] = ui.close_hint
   local empty = state.tab == "work" and (children[state.kind] or "projects") or state.tab
   if lists_work() and not finished.checked then
     records.empty = tree_active() and { title = "No unfinished work", key = "F7", hint = "Show finished" }
@@ -1950,7 +1985,7 @@ function app:before_frame()
         or { { "⌃R", "Refresh" }, { nil, "Agents start one with op=create kind=project" } },
     }
   else
-    records.empty = "No " .. empty
+    if list == project_rows then project_rows.empty = "No " .. empty else records.empty = "No " .. empty end
   end
 end
 
@@ -1992,9 +2027,6 @@ end
 -- tree rows and the space used by the preview. Request more as the edge comes into view.
 local draw_frame = app.frame
 function app:frame(w, h)
-  -- A project can disappear during a background read, without an Esc key.
-  local child = self.pages[#self.pages]
-  if child and child.closed then self:pop() end
   while true do
     local frame, row, col = draw_frame(self, w, h)
     if self.source or #self.pages > 0 or not state.next_cursor or (self.pending_read and not self.pending_read.revision_wait)
@@ -2029,6 +2061,7 @@ local function continue_at_edge(widget)
   end
 end
 continue_at_edge(records)
+continue_at_edge(project_rows)
 for _, widget in pairs(collections) do continue_at_edge(widget) end
 
 local function move_in_tree(key)
@@ -2069,7 +2102,7 @@ function app:on_key(key)
   if collection_title and (key == "tab" or key == "backtab" or key == "comment" or key == "delete") then return true end
   if key == "activity" and tree_active() then feed:open() return true end
   if key == "idle" and state.tab_due and os.clock() >= state.tab_due then
-    return load_page{ after = first_row }
+    return load_page(tab_options())
   end
   if key ~= "local_board" and (waiting_for_page() or state.unavailable) then
     if key == "tab" or key == "backtab" then return tabs:handle(key) end
@@ -2108,7 +2141,7 @@ function app:on_key(key)
     return move_in_tree(key)
   end
   if key == "tab" or key == "backtab" then return tabs:handle(key) end
-  local target = tree_active() and list:current() or (state.id and state.item)
+  local target = tree_active() and list:current() or ((state.id or project_tab()) and state.item)
   if key == "comment" and target then comment(target) return true end
   if key == "root" and list == history then
     local event = history_target()
@@ -2138,7 +2171,6 @@ state = { id = rex.args.record_id, kind = rex.args.record_kind, project = rex.ar
   tab = rex.args.collection or (rex.args.record_id and "details" or "tree"), folded = {} }
 configure_tabs()
 load_page()
-if embedded then return app end
 local root_status = rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"
 -- Follow the opener pane: when it enters or leaves ssh, say so and offer its
 -- board on F5. The open board stays until the user switches.
@@ -2170,6 +2202,3 @@ if rex.args.status_id and not state.id then
 end
 app:run{ id = state.id and child_status("tasks-record") or rex.args.status_id or root_status, app = "rex-tasks" }
 if loaded then io.write("\27]7501;state=clear:id=board-loaded\7") io.flush() end
-end
-
-return viewer(rex)

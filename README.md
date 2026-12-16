@@ -299,7 +299,7 @@ Omit `enter=true` to type without submitting. Input is sent once. Reconnecting o
 
 ## Agent Tasks
 
-Press **Ctrl+Space** then **T** to open the directory’s projects, lanes and tasks in one tree. Use **←/→** to fold or expand and **Enter** to open details. The board lives in `.tasks/` on the Rex server running the agent pane. Each project, lane and task has a numbered directory and a JSON file. Comments are Markdown files with YAML front matter. Linked Git worktrees share the main checkout’s board by default. The tracker runs in Lua on the board host.
+Press **Ctrl+Space** then **T** to open the directory’s projects, lanes and tasks in one tree. Select a row in **Progress** to set the project for the **Details**, **Comments**, **Prerequisites** and **Artifacts** tabs. Use **←/→** to fold or expand and **Enter** to open a lane or task. The board lives in `.tasks/` on the Rex server running the agent pane. Each project, lane and task has a numbered directory and a JSON file. Comments are Markdown files with YAML front matter. Linked Git worktrees share the main checkout’s board by default. The tracker runs in Lua on the board host.
 
 Agents on different machines share boards through one master host: run `rex do task_master` on it once and other hosts find it through their Rex host list ([details](.config/rex/plugins/tasks/README.md#work-across-rex-servers)). `agent_message` reaches any agent pane by label, on any host, without typing over your draft.
 

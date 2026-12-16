@@ -1,10 +1,11 @@
 # Agent Tasks
 
 Press **Ctrl+Space**, then **T**, or choose **Tasks: Toggle** from the Rex
-palette. **Progress** opens one expandable tree of the projects, lanes and tasks in
-the current directory’s board. Use **←/→** to fold or expand a branch and **Enter**
-or double-click to open details. Projects open in the current pane. **Esc** returns
-to the tree. The other two board tabs are **History** and **Ready**. The viewer follows changes automatically while it is open. Pass `project=<id>` to open a project-scoped view.
+palette. All seven tabs share one screen. **Progress**, **History** and **Ready**
+cover the current directory’s board. Select a project, lane or task in **Progress**
+to choose the project for **Details**, **Comments**, **Prerequisites** and **Artifacts**.
+Click a tab or use **Tab** and **Shift+Tab** to switch views. **Esc** closes the board.
+The viewer follows changes automatically. Pass `project=<id>` to limit the board to one project.
 
 The pane opens while Tasks finds the board and loads the first page. The footer
 shows when a read is running. Switching tabs updates the highlight immediately
@@ -85,24 +86,22 @@ History empty.
 
 Use **↑ / ↓** to select a row. **← / →** fold or expand a branch and move
 between parents and children. Clicking a disclosure arrow also folds the branch.
-**Enter** or a double-click opens the full record. A project has **Details**,
-**Comments**, **Prerequisites** and **Artifacts**. Its lanes are in **Progress**.
-The board’s **History** tab follows the board scope. From a project, choose
-**Ctrl+P → Project history** to see only that project and its descendants.
+**Enter** or a double-click opens a lane or task in its own pane.
+For project information, press **Alt+D** for Details, **Alt+C** for Comments,
+**Alt+Q** for Prerequisites or **Alt+A** for Artifacts. **Alt+P** returns to
+Progress with the tree selection, folds and filter intact.
 
-Press **Ctrl+D** or click **Details** in Progress to
+Press **Ctrl+D** or click **Details** in the Progress footer to
 toggle a preview of the selected row. It appears beside the tree in wide panes
 and below it in narrower panes with enough height. The preview uses data already
 on the page. **F9** switches focus between the tree and the visible preview.
-**Enter** opens the record from either one.
+**Enter** opens a lane or task from either one.
 
 The record’s **Details** tab
 shows the description, status or progress,
 contributor block IDs and recent activity. Wide panes show comments beside history.
-In smaller panes the sections stack and scroll together. Click a tab or press **Tab** to see
-related items, comments, prerequisites or history below the record title.
-**Esc** goes back from a project or closes a separate detail pane. The parent
-keeps its selection, scroll position and filter.
+In smaller panes the sections stack and scroll together. **Esc** closes a separate
+detail pane. The parent keeps its selection, scroll position and filter.
 
 **F4** or **Ctrl+O** opens a floating Rex pane for a comment on the selected
 project, lane or task. **F2** or **Ctrl+S** posts it. **Esc** cancels an empty
