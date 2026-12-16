@@ -213,6 +213,247 @@ do
   eq(#ui.lines(nil), 0, "lines of nil")
 end
 do
+  local owner = ui.app{ body = ui.label{ text = "" } }
+  local pending, submitted = {}, nil
+  owner:prompt{ title = "Copy to Files pane", label = "Destination directory", verb = "&Open pane",
+    placeholder = "Path or ssh://host/path", help = { { icon = "↗", label = "From", value = "/project/source" } },
+    complete = function(page, value, done, field)
+      eq(page.focus, field)
+      pending[#pending + 1] = { query = value, reply = done }
+    end,
+    accepted = function(value) submitted = value end }
+  local dialog = owner.pages[1]
+  local input = dialog.focus
+  local function row(frame, text)
+    for i, line in ipairs(frame) do if plain(line):find(text, 1, true) then return i end end
+    error("Missing " .. text .. "\n" .. plain(table.concat(frame, "\n")))
+  end
+  local saved_depth = ui.color_depth()
+  ui.set_color_depth(24)
+  for _, width in ipairs{ 42, 90 } do
+    local frame = owner:frame(width, 20)
+    for _, line in ipairs(frame) do eq(ui.width(plain(line)), width) end
+    local title = row(frame, "Copy to Files pane")
+    assert(frame[title]:find("\27%[1[;m]"), "Bold prompt title")
+    local label = row(frame, "Destination directory")
+    eq(label, title + 2)
+    eq(frame[title]:find(ui.theme.raised, 1, true), nil, "Heading uses the border background")
+    assert(frame[label]:find(ui.theme.raised, 1, true), "Body keeps its raised background")
+    eq(row(frame, "Tab complete"), label)
+    eq(row(frame, "› Path or ssh://host/path"), label + 1)
+    eq(row(frame, "╰─ ↗ From  /project/source"), label + 3)
+    eq(row(frame, "[ Cancel ] [ Open pane ]"), label + 5)
+    local border = plain(frame[title - 1]):match("╭(.-)╮")
+    assert(plain(frame[title + 1]):find("├" .. border .. "┤", 1, true), "Title rule meets both borders")
+    assert(not plain(frame[label + 4]):gsub("│", ""):find("%S"), "Empty row before buttons")
+  end
+  ui.set_color_depth(saved_depth)
+  local function settle()
+    dialog:animate({}, os.clock() + 1)
+    return owner:frame(90, 20)
+  end
+  owner:handle("insert", "a")
+  owner:handle("insert", "l")
+  eq(#pending, 0, "Typing does not run a lookup on each key")
+  local before = row(settle(), "› al")
+  eq(#pending, 1)
+  eq(pending[1].query, "al")
+  local matches = { { value = "alpha/" }, { value = "alpine/" } }
+  pending[1].reply(matches)
+  eq(row(owner:frame(90, 20), "› al"), before, "Suggestions leave the field in place")
+  owner:handle("down")
+  owner:handle("tab")
+  eq(input.value, "alpine/", "Tab accepts the highlighted match")
+  eq(submitted, nil)
+  owner:handle("undo")
+  eq(input.value, "al")
+  owner:handle("tab")
+  eq(#pending, 2, "Tab bypasses the debounce")
+  owner:handle("insert", "x")
+  owner:handle("backspace")
+  settle()
+  eq(pending[2].reply(matches), false, "A stale match cannot replace a newer edit")
+  eq(input.value, "al")
+  pending[3].reply(matches)
+  local frame = owner:frame(42, 15)
+  local y = row(frame, "alpine/")
+  owner:handle("click", y, 6)
+  eq(input.value, "alpine/", "Mouse acceptance is field-relative")
+  owner:handle("tab")
+  pending[4].reply({ { value = "alpine/src/" } })
+  eq(input.value, "alpine/src/", "Tab can await an outstanding result")
+  local copied
+  input.on_copy = function(_, text) copied = text return true end
+  owner:handle("select_all")
+  owner:frame(38, 5)
+  input:handle("copy")
+  eq(copied, "alpine/src/", "Copy excludes the label, prompt and help")
+  owner:handle("open")
+  eq(submitted, "alpine/src/")
+end
+do
+  -- Keep one form live for the entire operation, including cleanup.
+  local job = { busy = true, running = function(self) return self.busy end, wait = function() return true end }
+  local owner = ui.app{ host = { exec = { start = function() return job end } }, body = ui.label{ text = "" } }
+  local starts, finished = 0, false
+  owner:prompt{ title = "Copy", label = "Destination", value = "/out", verb = "C&opy",
+    run = function(work, value)
+      starts = starts + 1
+      eq(value, "/out")
+      work:step("Copying beta", 1, 2)
+      work:log("alpha")
+      assert(work.exec({ "pending" }))
+      assert(work.cancelled)
+      finished = true
+      return "Cancelled · 1 of 2 copied"
+    end }
+  local dialog = owner.pages[1]
+  local input = dialog.focus
+  local motion = ui.motion_enabled()
+  ui.set_motion(false)
+  owner:frame(80, 20)
+  owner:handle("open")
+  local op = dialog.operation
+  assert(op and input.disabled and op.verb.disabled and not op.cancel_button.disabled)
+  owner:handle("accelerator", "o")
+  owner:handle("insert", "ignored")
+  eq(input.value, "/out")
+  eq(starts, 1)
+  for _, size in ipairs{ { 80, 20 }, { 38, 12 }, { 32, 6 } } do
+    local frame = owner:frame(size[1], size[2])
+    local text = plain(table.concat(frame, "\n"))
+    assert(text:find("■ Cancel", 1, true) and text:find("50%", 1, true), text)
+    if size[2] > 6 then assert(text:find("✓ alpha", 1, true), text) end
+    for y, line in ipairs(frame) do
+      local at = plain(line):find("[ Copy ]", 1, true)
+      if at then owner:handle("click", y, ui.width(plain(line):sub(1, at - 1)) + 2) end
+    end
+    eq(starts, 1)
+  end
+  for y, line in ipairs(owner:frame(80, 20)) do
+    local at = plain(line):find("[ ■ Cancel ]", 1, true)
+    if at then owner:handle("click", y, ui.width(plain(line):sub(1, at - 1)) + 2) end
+  end
+  assert(op.cancelled and not finished)
+  eq(owner.pages[1], dialog, "Cancel lets the active step unwind")
+  job.busy = false
+  op:poll(os.clock())
+  assert(finished)
+  assert(plain(table.concat(owner:frame(80, 20))):find("Cancelled · 1 of 2 copied", 1, true))
+  op:poll(os.clock() + 2)
+  eq(#owner.pages, 0)
+  ui.set_motion(motion)
+end
+do
+  -- Bounds are outer sizes in pane cells, including the border.
+  local owner = ui.app{ body = ui.label{ text = "" } }
+  local function check_bounds(w, h, width, height)
+    local frame = owner:frame(w, h)
+    local top, bottom
+    for y, row in ipairs(frame) do
+      local line = plain(row)
+      local edge = line:match("╭.*╮")
+      if edge then
+        top = y
+        eq(ui.width(edge), width, "Outer dialog width")
+        eq(ui.width(line:match("^(.-)╭")), math.floor((w - width) / 2), "Horizontal centering")
+      elseif line:find("╰", 1, true) then bottom = y end
+    end
+    eq(top, math.floor((h - height) / 2) + 1, "Vertical centering")
+    eq(bottom - top + 1, height, "Outer dialog height")
+    return frame
+  end
+  local submitted
+  owner:prompt{ title = "Resize", label = "Field", value = "ok", verb = "Save",
+    min_width = 50, min_height = 30, max_width = "75%", max_height = "80%",
+    accepted = function(value) submitted = value end }
+  check_bounds(160, 80, 120, 30)
+  check_bounds(60, 34, 50, 30)
+  check_bounds(40, 12, 40, 12)
+  local frame = check_bounds(103, 60, 77, 30)
+  for y, row in ipairs(frame) do
+    local at = plain(row):find("[ Save ]", 1, true)
+    if at then owner:handle("click", y, ui.width(plain(row):sub(1, at - 1)) + 2) end
+  end
+  eq(submitted, "ok", "Click after resizing a percentage-sized dialog")
+  local details = {}
+  for i = 1, 90 do details[i] = "Detail " .. i end
+  owner:confirm("Review", function() end, { detail = details, max_width = 100, max_height = "70%" })
+  check_bounds(160, 51, 100, 35)
+  check_bounds(80, 31, 80, 21)
+  owner:handle("quit")
+  owner:card(ui.app{ body = ui.label{ text = "Small" } }, function() return 22, 3, true end,
+    { min_width = 50, min_height = 30 })
+  check_bounds(120, 40, 50, 30)
+  check_bounds(48, 17, 48, 17)
+  owner:pop()
+end
+do
+  -- Item operations keep the same source rows through lookup, resize and copy.
+  local job = { busy = true, running = function(self) return self.busy end, wait = function() end }
+  local owner = ui.app{ host = { exec = { start = function() return job end } }, body = ui.label{ text = "" } }
+  ui.item_prompt(owner, {
+    title = "Copy files", source_label = "From", source = "~/.dotfiles", label = "Destination", verb = "C&opy",
+    items = { { id = 1, label = "AGENTS.md" }, { id = 2, label = "install.sh" }, { id = 3, label = "README.md" } },
+    complete = function(_, _, reply)
+      reply{ { value = "/Applications/" }, { value = "/bin/" }, { value = "/cores/" }, { value = "/dev/" } }
+    end,
+    run = function(work, value)
+      eq(value, "/bin/")
+      work:step("Copying AGENTS.md", 1, 3)
+      work:log("AGENTS.md")
+      work:step("Copying install.sh", 2, 3)
+      work:log("install.sh")
+      work:step("Copying README.md", 2, 3)
+      work.exec({ "pending" })
+      work:step("Copying README.md", 3, 3)
+      work:log("README.md", true)
+      return "Copy · 2 of 3 completed", { "README.md already exists" }
+    end,
+  })
+  local page = owner.pages[1]
+  local input = page.focus
+  local function render(w, h)
+    return plain(table.concat(owner:frame(w, h or 24), "\n"))
+  end
+  local first = render(50)
+  owner:handle("insert", "/")
+  page:animate({}, os.clock() + 1)
+  render(50)
+  local narrow = render(50)
+  eq(select(2, first:sub(1, first:find("Destination")):gsub("\n", "")),
+    select(2, narrow:sub(1, narrow:find("Destination")):gsub("\n", "")), "Suggestions expand down")
+  assert(narrow:match("From.-~/%.dotfiles.-AGENTS%.md.-install%.sh.-README%.md.-Destination.-/dev/"), narrow)
+  for _, width in ipairs{ 51, 90 } do
+    local wide = render(width)
+    assert(wide:match("Copy files[^\n]*3 items") and wide:match("From[^\n]*│[^\n]*Destination"), wide)
+    assert(wide:match("AGENTS%.md[^\n]*│[^\n]*/bin/"), wide)
+  end
+  owner:handle("down")
+  owner:handle("tab")
+  eq(input.value, "/bin/")
+  owner:handle("open")
+  eq(owner.pages[1], page)
+  assert(input.disabled and page.operation.verb.disabled and not page.operation.cancel_button.disabled)
+  for _, size in ipairs{ { 90, 24 }, { 50, 24 }, { 40, 12 }, { 40, 6 } } do
+    local text = render(size[1], size[2])
+    assert(text:find("67%", 1, true) and text:find("2 of 3", 1, true) and text:find("■ Cancel", 1, true), text)
+    if size[2] == 24 then
+      assert(text:match("✓ AGENTS%.md.-✓ install%.sh.-› README%.md"), text)
+      assert(not text:find("/Applications/", 1, true))
+    end
+  end
+  job.busy = false
+  page.operation:poll(os.clock())
+  for _, size in ipairs{ { 90, 24 }, { 40, 12 }, { 40, 6 } } do
+    local text = render(size[1], size[2])
+    assert(text:find("README.md already exists", 1, true) and text:find("[ Close ]", 1, true), text)
+  end
+  assert(render(90):find("× README.md", 1, true))
+  owner:handle("quit")
+  eq(#owner.pages, 0)
+end
+do
   -- Confirmation: a centred card over the faint view, adjacent buttons, Cancel first.
   local list = ui.list{ items = { "alpha", "beta" } }
   local owner = ui.app{ body = list, focus = list, hints = { ui.actions_hint } }
@@ -299,7 +540,7 @@ do
   ui.mac = saved_mac
 end
 do
-  -- Design tokens: colour tiers, one key ink, one section style, no underlined headings.
+  -- Design tokens: colour tiers, regular key ink, one section style, no underlined headings.
   local saved = ui.color_depth()
   ui.set_color_depth(16)
   eq(ui.theme.raised, "", "raised has no fill on 16 colours")
@@ -319,7 +560,7 @@ do
   eq(ui.table_heading_style, ui.theme.table_heading)
   local row = ui.footer(80, { hints = { ui.actions_hint, { "Tab", "Views", "info" }, { "F8", "Delete", "danger" }, ui.close_hint } })[1]
   assert(row:find(ui.paint(ui.theme.key, "⌃P"), 1, true), "Actions uses the key ink")
-  assert(row:find(ui.paint(ui.theme.key, "Tab"), 1, true), "every key shares the key ink")
+  assert(row:find(ui.paint(ui.theme.key, "Tab"), 1, true), "regular actions share the key ink")
   assert(row:find(ui.paint("1;" .. ui.theme.danger, "F8"), 1, true), "destructive keys keep danger")
   assert(row:find(ui.paint(ui.theme.key, "Esc"), 1, true), "Close is not destructive")
   local heading = plain(ui.section_line(20, "Pinned", { inset = " ", detail = "2" }))
@@ -1032,7 +1273,7 @@ for _, notice in ipairs({ false, "Saved", "An error that takes more than one lin
   for _, w in ipairs({ 2, 3, 6, 8, 10, 18, 33, 80 }) do
     for _, h in ipairs({ 2, 6 }) do
       local frame = foot:frame(w, h)
-      local first = plain(frame[foot.footer_offset + 1]):match("^⌃P")
+      local first = plain(frame[foot.footer_offset + 1]):match("^%s*(⌃P)")
       eq(first, "⌃P")
       for _, line in pairs(frame) do assert(ui.width(plain(line)) <= w) end
     end
@@ -1093,13 +1334,27 @@ do
     local at = assert(line:find(label, 1, true), line)
     return ui.width(line:sub(1, at - 1)) + 1
   end
+  -- A narrow key shares the caption column with a wider key across the wrap.
+  local hints = { ui.actions_hint, ui.close_hint, ui.refresh_hint, { "Enter", "Open" },
+    { "Ctrl+G", "Properties" }, { "F1", "Details", checked = false, action = "toggle_details" } }
+  local hits = {}
+  local legend = ui.footer(49, { hints = hints, order = { "Ctrl+P", "Esc", "Ctrl+R", "Enter", "Ctrl+G", "F1" },
+    wrap = true, hits = hits })
+  eq(#legend, 2)
+  local top, bottom = plain(legend[1]), plain(legend[2])
+  for _, pair in ipairs{ { "Actions", "Open" }, { "Close", "Properties" }, { "Refresh", "Details" } } do
+    eq(col(top, pair[1]), col(bottom, pair[2]), pair[2] .. " column")
+  end
+  eq(hits[4].first, col(bottom, "↵"))
+  eq(hits[4].last, col(bottom, "Open") + 3)
+  eq(hits[6].last, col(bottom, "Details") + 6)
   -- Short panes cap the footer at two rows, so use a tall one for three.
   local frame = panel:frame(46, 24)
   eq(panel.footer_offset, 21)
   local first, second, third = plain(frame[22]), plain(frame[23]), plain(frame[24])
-  for _, keys in ipairs({ { "⌃P", "↵", "F7" }, { "Tab", "F2", "F10" }, { "/", "F3", "⌃R" } }) do
-    eq(col(first, keys[1]), col(second, keys[2]))
-    eq(col(second, keys[2]), col(third, keys[3]))
+  for _, labels in ipairs({ { "Actions", "Open", "Finished" }, { "Views", "Save", "Build" }, { "Filter", "View", "Refresh" } }) do
+    eq(col(first, labels[1]), col(second, labels[2]))
+    eq(col(second, labels[2]), col(third, labels[3]))
   end
   eq(third:sub(-4), "2/10")
   eq(panel:handle("click", 24, col(third, "Finished") + 7), true)
@@ -1120,7 +1375,7 @@ do
   panel.message = nil
   frame = panel:frame(14, 12)
   eq(plain(frame[11]):find("F7 ○", 1, true), 1)
-  eq(plain(frame[12]):find("⌃R", 1, true), 1)
+  eq(plain(frame[12]):find("⌃R", 1, true), 3)
   eq(plain(frame[12]):sub(-4), "2/10")
   eq(panel:handle("click", 11, 1), true)
   eq(finished.checked, true)
@@ -1141,7 +1396,7 @@ do
   local count = 0
   page.on_refresh = function() count = count + 1 end
   eq(legend(80), "⌃P Actions • Esc Close • ⌃R Refresh")
-  eq(legend(20), "⌃P Actions\nEsc Close\n⌃R Refresh")
+  eq(legend(20), " ⌃P Actions\nEsc Close\n ⌃R Refresh")
   page:handle("click", 12, 5)
   eq(count, 1)
   page.hints = { ui.close_hint, ui.refresh_hint }
@@ -1965,8 +2220,8 @@ do
   local wrapped = ui.footer(17, { hints = panel.hints, wrap = true, count_width = 3 })
   -- Narrow panes can use the third row to keep navigation visible.
   eq(#wrapped, 3)
-  eq(plain(wrapped[1]), "⌃P Actions")
-  eq(plain(wrapped[2]), "↑↓ Move")
+  eq(plain(wrapped[1]), " ⌃P Actions")
+  eq(plain(wrapped[2]), " ↑↓ Move")
   eq(plain(wrapped[3]), "Esc Close")
   eq(panel:binding("q"), nil)
   eq(panel:binding("j"), nil)

@@ -1,0 +1,326 @@
+local ui = ...
+
+-- A chronological tail. Only newly arrived rows animate, never a resize
+-- or a switch to another data source. The heading stays pinned.
+local activity = { focusable = false }
+function ui.activity_feed(opts)
+  return ui.widget(opts, activity)
+end
+
+function activity:update(scope, events)
+  local last = self.events and self.events[#self.events]
+  if self.scope ~= scope or not ui.motion_enabled() then
+    self.burst = nil
+  elseif #events > 0 and (not last or events[#events].id > last.id) then
+    -- Stage a batch one row at a time. The initial snapshot, a resize and
+    -- switching projects must never replay historical events.
+    local rows = {}
+    for _, e in ipairs(self.events) do rows[#rows + 1] = e end
+    self.burst = { rows = rows, first = #rows + 1, start = os.clock() }
+    for _, e in ipairs(events) do
+      if not last or e.id > last.id then rows[#rows + 1] = e end
+    end
+  end
+  self.scope, self.events = scope, events
+  return self.height
+end
+
+function activity:draw(w, h)
+  local lines = { self:heading(w) }
+  for i = 2, h do lines[i] = self.render(self.events[#self.events - h + i], w) end
+  if self.burst then
+    self.burst.lines = {}
+    for i, e in ipairs(self.burst.rows) do self.burst.lines[i] = self.render(e, w) end
+  end
+  return lines
+end
+
+function activity:overlay(lines, now, box)
+  local burst = self.burst
+  if not burst then return false end
+  local step = ui.motion.base
+  local elapsed = now - burst.start
+  if not ui.motion_enabled() or elapsed >= (#burst.rows - burst.first) * step + ui.motion.glow then
+    self.burst = nil
+    return false
+  end
+  local bottom = math.min(#burst.rows, burst.first + math.floor(elapsed / step))
+  for y = 2, #lines do
+    local i = bottom - #lines + y
+    local line = burst.lines[i]
+    if line then
+      local age = elapsed - (i - burst.first) * step
+      lines[y] = i >= burst.first and ui.glow_line(line, age) or line
+    else lines[y] = string.rep(" ", box.w) end
+  end
+  return now + 0.05
+end
+
+-- A dialog owns the job until it has finished cleanup. Unlike a replaceable
+-- preview, a write cannot just be killed when the user presses Escape.
+function ui.operation(opts)
+  opts = opts or {}
+  local meter = ui.progress{ value = 0, animate = true }
+  local work = ui.column{ hidden = true }
+  local gap = ui.label{ text = "" }
+  local interval = 0.08
+  local spinner = ui.spinner("braille", interval)
+  local feed = ui.activity_feed{
+    heading = function(_, w)
+      local text = work.summary or (work.cancelled and "Stopping safely…" or work.message or "Preparing…")
+      local count = work.total and not work.summary and ("  %d of %d"):format(work.done, work.total) or ""
+      local mark = work.summary and "" or spinner:frame() .. " "
+      return ui.line(w, { { mark, "accent" }, { ui.fit_head(text, math.max(0, w - #count - ui.width(mark)), true), "title" }, { count, "accent" } })
+    end,
+    render = function(e, w)
+      return ui.line(w, { { e.failed and "× " or "✓ ", e.failed and "danger" or "success" },
+        { ui.fit_tail(e.text, w - 2), "text" } })
+    end,
+  }
+  work[1], work[2], work[3] = gap, feed, meter
+  function work:step(message, done, total)
+    self.message, self.done, self.total = message, done, total
+    meter.value = total > 0 and done / total or 0
+  end
+  function work:log(text, failed)
+    if self.results then
+      self.results[self.done] = { failed = failed, at = os.clock() }
+      return
+    end
+    local events = {}
+    for i = math.max(1, #feed.events - 2), #feed.events do events[#events + 1] = feed.events[i] end
+    events[#events + 1] = { id = self.done, text = text, failed = failed }
+    feed:update(self, events)
+  end
+  function work:rows()
+    return self.hidden and 0 or 3 + (self.errors and 4 or #feed.events)
+  end
+  function work:arrange(_, h)
+    gap.hidden = h < self:rows()
+    feed.height = self.errors and 1 or math.min(#feed.events + 1, math.max(1, h - (gap.hidden and 1 or 2)))
+    meter.hidden = h < 2
+  end
+  function work:cancel()
+    self.cancelled = true
+    self.cancel_button.label = "■ Stopping"
+    self.cancel_button.disabled = true
+  end
+  function work:start(owner, page, cancel, verb, input, run)
+    if not self.hidden then return end
+    self.hidden, self.cancel_button, self.page = false, cancel, page
+    self.cancelled, self.async, self.message, self.total, meter.value = nil, nil, nil, nil, 0
+    self.results = opts.track_items and {} or nil
+    self.done = 0
+    page:notify(nil)
+    self.owner, self.verb, self.input = owner, verb, input
+    self.original = { press = cancel.on_press, label = cancel.label, width = cancel.width, focus = page.focus }
+    cancel.label, cancel.width = "■ &Cancel", 12
+    cancel.on_press = function() self:cancel() end
+    verb.disabled = true
+    if input then input.disabled = true end
+    page.focus, page.operation = cancel, self
+    feed:update(self, {})
+    self.thread = coroutine.create(function() return run(self) end)
+    self:poll(os.clock())
+  end
+  -- Compatible with the exec argument of dot.backend. Yield only between
+  -- subprocesses, so transaction logic and rollback stay in one place.
+  function work.exec(argv, options)
+    local exec = (work.page.host or rex).exec
+    if type(exec) ~= "table" or not exec.start then return exec(argv, options) end
+    local job, err = exec.start(argv, options)
+    if not job then return nil, err end
+    work.job, work.async = job, true
+    coroutine.yield()
+    return job:wait()
+  end
+  function work:poll(now)
+    if self.until_time then
+      if now >= self.until_time then self.owner:pop() end
+      return true
+    end
+    if self.job and self.job:running() then
+      if not ui.motion_enabled() or now < (self.redraw_at or 0) then return false end
+      self.redraw_at = now + interval
+      return true
+    end
+    self.job = nil
+    local ok, summary, errors = coroutine.resume(self.thread)
+    if coroutine.status(self.thread) ~= "dead" then return true end
+    local page, cancel, old = self.page, self.cancel_button, self.original
+    page.operation = nil
+    self.thread = nil
+    cancel.disabled, cancel.on_press, cancel.label, cancel.width = false, old.press, old.label, old.width
+    if not ok then errors, summary = { tostring(summary) }, "Operation failed" end
+    if not summary then
+      self.hidden, self.verb.disabled, page.focus = true, false, old.focus
+      if self.input then self.input.disabled = false end
+      page:notify(errors or "Check the value", "warning")
+      return true
+    end
+    self.summary, meter.animate = summary, false
+    cancel.label, cancel.width, page.focus = "&Close", 9, cancel
+    if errors and #errors > 0 then
+      self.errors = ui.text_view{ text = errors }
+      self[4] = self.errors
+      feed.burst = nil
+      self.errors.focusable = false
+    else
+      self.owner:notify(summary, self.cancelled and "info" or "success")
+      if self.async then
+        self.until_time, page.operation = now + ui.motion.slow + 0.15, self
+      else self.owner:pop() end
+    end
+    return true
+  end
+  function work:handle(key)
+    if self.hidden then return end
+    if key == "quit" or key == "close" then
+      if self.summary then self.owner:pop() else self:cancel() end
+      return true
+    end
+    if self.errors and (key == "up" or key == "down" or key == "page_up" or key == "page_down") then
+      return self.errors:handle(key)
+    end
+    if key ~= "click" and key ~= "accelerator" and key ~= "open" and key ~= "idle" then return true end
+  end
+  return work
+end
+
+-- The same items stay in view from selection through completion. The source
+-- list follows the running item while the field's matches give way to progress.
+function ui.item_prompt(owner, opts)
+  local work = ui.operation{ track_items = true }
+  local count = #opts.items
+  local page, form, primary
+  local cancel = ui.button{ label = "&Cancel", width = 10, style = "muted", on_press = function() owner:pop() end }
+  local function submit()
+    if primary.disabled then return end
+    form:clear_matches()
+    work:start(owner, page, cancel, primary, not opts.read_only and form.input or nil, function(progress)
+      return opts.run(progress, form.input.value)
+    end)
+  end
+  local verb = ui.caption(opts.verb)
+  primary = ui.button{ label = opts.verb, width = ui.width(verb) + 4, disabled = count == 0,
+    primary = function() return page.focus == form.input or page.focus == primary end, on_press = submit }
+  form = ui.form_field{ label = opts.label, detail = opts.detail, value = opts.value,
+    placeholder = opts.placeholder, complete = opts.complete, on_submit = submit }
+  form.input.disabled = opts.read_only
+  if opts.value and not opts.read_only then form.input:handle("select_all") end
+
+  local heading = ui.status{ left = { { opts.title, "title" } },
+    right = { { count .. (count == 1 and " item" or " items"), "muted" } } }
+  local from = ui.status{ left = { { opts.source_label, "muted" } }, right = opts.source_detail }
+  local source = ui.widget({ height = 1 }, {
+    draw = function(_, w) return { ui.line(w, { { ui.fit_tail(opts.source, w), "title" } }) } end,
+  })
+  local items = ui.list{
+    items = opts.items, focusable = opts.inspect ~= nil, on_open = opts.inspect, wheel_select = true,
+    draw_item = function(item, w, selected, focus)
+      local result = work.results and work.results[item.id]
+      local active = not work.hidden and not work.summary and work.total and item.id == work.done + 1
+      local mark, style = item.icon or "", item.icon_style or "muted"
+      if result then
+        mark, style = result.failed and "×" or "✓", result.failed and "danger" or "success"
+      elseif active then mark, style = "›", "accent" end
+      local prefix = mark ~= "" and mark .. " " or ""
+      local name = ui.fit_tail(item.label, w - ui.width(prefix))
+      local color = active and "title" or (not result and item.style) or "text"
+      local line = ui.line(w, { { prefix, style }, { name, color } },
+        { background = selected and focus and "selection" or nil })
+      if result and ui.motion_enabled() then return ui.glow_line(line, os.clock() - result.at) or line end
+      return line
+    end,
+  }
+  local space = ui.label{ text = "" }
+  local overflow = ui.label{ style = "muted", text = function()
+    local above = items.top - 1
+    local below = count - above - items.visible
+    if above == 0 then return "… " .. below .. " more" end
+    if below == 0 then return "↑ " .. above .. " above" end
+    return "↑ " .. above .. "   … " .. below .. " more"
+  end }
+  local left = ui.column{ from, source, space, items, overflow }
+  function left:arrange(_, h)
+    space.hidden = h < 4 or (h == 4 and count > 1)
+    overflow.hidden = h < 4 or count <= h - (space.hidden and 2 or 3)
+    if not work.hidden then items:select(math.min(count, work.done + 1)) end
+    items.disabled = not work.hidden
+  end
+  local right = ui.column{ form, work }
+  function right:arrange(_, h)
+    work.height = math.min(work:rows(), math.max(1, h - 2))
+    form.height = form:height_for(page)
+    form.hidden = not work.hidden and h < (work.errors and 5 or 4)
+    if form.hidden then work.height = h end
+  end
+  local split = ui.split{ master = left, detail = right, breakpoint = "xs", ratio = 0.39,
+    gutter = 2, min_master = 18, min_detail = 26, min_height = 5,
+    detail_height = function(_, h)
+      -- Extra height belongs below the field, not between it and the list.
+      return math.max(form:height_for(page) + work:rows(), h - 1 - (3 + count))
+    end }
+  local blank, below, rule = ui.label{ text = "" }, ui.label{ text = "" }, ui.rule()
+  local buttons = ui.dialog_buttons(cancel, primary)
+  local body = ui.column{ heading, blank, split, below, rule, buttons }
+  page = ui.app{
+    host = owner.host, body = body, focus = opts.read_only and cancel or form.input,
+    close_hint = false, bracketed_paste = true,
+    on_layout = function(_, w, h)
+      heading.hidden, buttons.hidden = h < 4, h < 2
+      -- A stacked split needs three source rows, a divider, then the field
+      -- or progress. Leave space for the failure reason before adding gaps.
+      split.min_height = work.errors and 7 or 6
+      local side = ui.split_mode(split, w, h) == "side"
+      local needed = form:height_for(page) + work:rows() + (side and 0 or 4)
+      blank.hidden, below.hidden = h < math.max(10, needed + 4), h < math.max(10, needed + 4)
+      page.heading_rows, page.heading_rule = heading.hidden and 0 or 1, not blank.hidden
+      rule.hidden = work.hidden or h < math.max(11, needed + 5)
+      local room = h - (heading.hidden and 1 or 2) - (blank.hidden and 0 or 2) - (rule.hidden and 0 or 1)
+      -- An exceptionally short pane must still expose the input and controls.
+      body[3] = ui.split_mode(split, w, room) == "hidden" and right or split
+      if body[3] == right then right.hidden, right.width, right.height = false, nil, nil end
+    end,
+    on_key = function(self, key, y, x)
+      if not work.hidden then return work:handle(key) end
+      if form:handle(self, key, y, x) then return true end
+      if opts.read_only then
+        if key == "left" or key == "right" then
+          self.focus = self.focus == cancel and primary or cancel
+          return true
+        end
+        if key == "first" or key == "last" or key == "up" or key == "down" then
+          self.focus = items
+          return items:handle(key)
+        end
+      end
+      -- Scroll the source list independently without taking focus from the field.
+      if key == "page_up" or key == "page_down" or key == "wheel_up" or key == "wheel_down" then
+        for _, box in ipairs(self.boxes) do
+          if box.node == items and (key == "page_up" or key == "page_down"
+            or (y and x and y >= box.y and y < box.y + box.h and x >= box.x and x < box.x + box.w)) then
+            items.top = ui.navigate(items.top, count, key, box.h)
+            return items:handle(key)
+          end
+        end
+      end
+    end,
+  }
+  return owner:card(page, function(_, w, h)
+    local width = opts.max_width and w or math.min(w, math.max(64, opts.min_width or 0))
+    local border = h >= 12 and width >= 30
+    local inner = width - (border and 4 or 0)
+    -- Give long source paths up to half the available space on wide panes.
+    local available = inner - split.gutter - 1
+    local preferred = math.min(ui.width(opts.source) + 1, math.floor(available / 2), available - split.min_detail)
+    split.min_master = width <= (opts.compact_max or 50) and width or math.max(18, preferred)
+    local wide = ui.split_mode(split, inner, h) == "side"
+    local source_rows = 3 + count
+    local fields, matches = form:height_for(page)
+    local base = wide and math.max(6, source_rows) or source_rows + 1 + fields - matches
+    local rows = wide and math.max(base, fields + work:rows()) or base + matches + work:rows()
+    if not work.hidden then rows = rows + 1 end
+    return width, math.min(h - (border and 2 or 0), rows + 4), border, rows - base
+  end, opts)
+end

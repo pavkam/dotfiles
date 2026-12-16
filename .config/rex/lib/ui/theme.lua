@@ -17,11 +17,12 @@ local defaults = {
   faint = { dim = true, fg = "bright_black" },
   -- Panels, cards and dialogs. 16-colour terminals get no fill and rely on a border.
   raised = { bg256 = 235, bg24 = "#25272a" },
+  input = { bg = "black", bg256 = 233, bg24 = "#101820" },
   -- The selected row of a view without focus: dimmer, so the focused view stands out.
   selection_inactive = { bg = "black", bg256 = 236, bg24 = "#272b2d" },
   border = { dim = true, fg = "bright_black" },
   border_focus = "cyan",
-  -- Footer and help key ink. Only destructive keys use danger instead.
+  -- Ordinary shortcut ink. Details uses state colors and destructive actions use danger.
   key = { bold = true, fg = "cyan" },
   -- Sequential load ramp, low to high.
   chart_1 = { dim = true, fg = "cyan" },
@@ -288,6 +289,8 @@ for kind, glyphs in pairs({
   comment = { 0xF075, "›", ">" }, progress = { 0xF0E8, "⊞", "+" }, repo = { 0xF401, "⊟", "R" },
   branch = { 0xE725, "⋎", "Y" }, commit = { 0xF417, "●", "o" }, folder = { 0xF07B, "▸", "/" },
   folder_open = { 0xF07C, "▾", "/" }, file = { 0xF016, "▫", "-" }, process = { 0xF489, "⚙", ">" },
+  link = { 0xF0C1, "↗", "@" }, other = { 0xF1B2, "◇", "?" },
+  storage = { 0xF0A0, "▣", "B" }, visible = { 0xF06E, "◉", "v" },
   port = { 0xF1E6, "⇄", ":" }, host = { 0xF233, "⌂", "@" }, ["local"] = { 0xF109, "⌂", "~" },
   remote = { 0xF233, "⇅", "@" }, pin = { 0xF08D, "✦", "*" }, history = { 0xF1DA, "↻", "h" },
   time = { 0xF017, "◷", "t" }, notification = { 0xF0E0, "✉", "!" }, ready = { 0xF10C, "○", "o" },

@@ -71,6 +71,11 @@ local function footer(app, w, h)
   local lines = app:frame(w, h)
   return table.concat(lines, "\n", assert(app.divider_row) + 1, h):gsub("\27%[[%d;]*m", "")
 end
+local function details_key(app, w, h, checked)
+  local frame = app:frame(w, h)
+  local bar = table.concat(frame, "\n", app.footer_offset + 1, h)
+  has(bar, ui.paint("1;" .. (checked and ui.theme.success or ui.theme.warning), "F1") .. " Details")
+end
 local function click_footer(app, label, w, h)
   w, h = w or 80, h or 18
   local frame = app:frame(w, h)
@@ -316,11 +321,11 @@ do
   end
   local function check_modes(page, active, secondary, detail)
     local selection = page:selection_value()
-    has(footer(page, 140, 28), "F1 ○ Details")
+    details_key(page, 140, 28, false)
     local split = page.body[#page.body]
     check(split.mode == "hidden", active .. " starts without preview")
     click_footer(page, "F1", 140, 28)
-    has(footer(page, 140, 28), "F1 ● Details")
+    details_key(page, 140, 28, true)
     local function draw(width)
       local frame = screen(page, width, 28)
       local strip = frame:match("^[^\n]+")
@@ -838,16 +843,16 @@ do
   check(#gallery.pages == 0, "Reset confirms just once")
   gallery.focus = tabs
   for _ = 1, 4 do key(gallery, "right") end
-  has(screen(gallery, 120, 30), "F1 ○ Details")
+  details_key(gallery, 120, 30, false)
   key(gallery, "toggle_details")
-  has(screen(gallery, 120, 30), "F1 ● Details")
+  details_key(gallery, 120, 30, true)
   screen(gallery, 50, 8)
   local needs_space = false
   for _, item in ipairs(ui.palette_items(gallery)) do
     if item.action == "toggle_details" then needs_space = item.label:find("Needs more space", 1, true) end
   end
   check(needs_space, "Compact gallery preserves the preview choice")
-  has(screen(gallery, 120, 30), "F1 ● Details")
+  details_key(gallery, 120, 30, true)
 end
 
 -- The browser picker keeps its query and editing focus while reloading history.
@@ -1046,14 +1051,14 @@ end
 check(source_results(notes_list, "continued"):selection_value() == notes[1].text)
 key(notes_list, "quit")
 common(notes_list, true)
-has(footer(notes_list, 140, 28), "F1 ○ Details")
+details_key(notes_list, 140, 28, false)
 check(notes_list.body[2].mode == "hidden")
 click_footer(notes_list, "F1", 140, 28)
-has(footer(notes_list, 140, 28), "F1 ● Details")
+details_key(notes_list, 140, 28, true)
 check(notes_list.body[2].mode == "side")
 do
   local another = launch("notes", notes_host, notes_file)
-  has(footer(another, 140, 28), "F1 ● Details")
+  details_key(another, 140, 28, true)
   check(another.body[2].mode == "side")
 end
 screen(notes_list, 35, 18)
@@ -1733,7 +1738,7 @@ do
   local all = key(scoped, "toggle_all")
   has(all, "● All processes")
   local reopened = launch("activity", process_host)
-  has(footer(reopened, 140, 40), "F1 ● Details")
+  details_key(reopened, 140, 40, true)
   has(footer(reopened, 140, 40), "F7 ● All processes")
   check(reopened.body[2].mode == "side")
   has(screen(scoped, 90, 40), "All processes · ")
@@ -2193,7 +2198,7 @@ do
   do
     local prefs = ui.preferences("tasks", false)
     local first = start({}, prefs)
-    has(footer(first, 160, 28), "F1 ○ Details")
+    details_key(first, 160, 28, false)
     has(footer(first, 160, 28), "F7 ● Finished")
     key(first, first:binding("F1"))
     key(first, first:binding("F7"))
@@ -2202,7 +2207,7 @@ do
 
     local reopened = start({}, prefs)
     check(request.tab == "tree" and request.hide_finished, "Restore the filter before the first read")
-    has(footer(reopened, 160, 28), "F1 ● Details")
+    details_key(reopened, 160, 28, true)
     has(screen(reopened, 160, 28), "Shared toolkit")
     has(footer(reopened, 160, 28), "F7 ○ Finished")
     key(reopened, reopened:binding("F1"))
@@ -2282,7 +2287,7 @@ do
     check(board.focus == tree and tree:current() == other, "Enter opens the selection directly")
     split = nil
     local prior = request
-    has(click_footer(board, "○ Details", 160, 28), "Content")
+    has(click_footer(board, "F1 Details", 160, 28), "Content")
     has(screen(board, 160, 28), "Content")
     check(tree.width and tree.width < 100 and request == prior, "F1 previews the current row without a read")
     key(board, board:binding("\r"))
@@ -2300,7 +2305,7 @@ do
     key(board, "tab")
     check(request.tab == "history" and not request.id)
     check(not footer(board, 160, 28):find("Details", 1, true))
-    has(key(board, "backtab"), "● Details")
+    has(key(board, "backtab"), "F1 Details")
   end
   local page = source_results(board, "unloaded")
   has(page:selection_value(), "#500  A result from the board")
@@ -2450,7 +2455,7 @@ do
   local bar = footer(board, 132, 24)
   local previous = 0
   for _, label in ipairs({ "⌃P Actions", "Tab Views", "/ Search", "↑↓ Move", "← → Fold", "↵ Open", "Esc Close",
-    "F1 ○ Details", "F4 Comment", "F7 ● Finished", "⌃R Refresh" }) do
+    "F1 Details", "F4 Comment", "F7 ● Finished", "⌃R Refresh" }) do
     local at = bar:find(label, 1, true)
     check(at and at > previous, label .. " out of order in " .. bar)
     previous = at

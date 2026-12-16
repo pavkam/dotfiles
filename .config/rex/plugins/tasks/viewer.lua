@@ -142,7 +142,6 @@ end
 
 -- Each project row carries a short, chronological tail of the same history
 -- snapshot as the tree. Following a selection never starts another request.
-local feed = { hidden = true, focusable = false }
 local feed_styles = {
   claim = { "●", "accent" }, finish = { "✓", "success" }, comment = { "›", "info" },
   review = { "◎", "special" }, handoff = { "⇄", "special" }, dependency = { "◷", "warning" },
@@ -160,62 +159,23 @@ local function feed_line(e, w)
     { "  " .. (e.text or ""), "text" } })
 end
 
+local feed = ui.activity_feed{
+  hidden = true, render = feed_line,
+  heading = function(self, w)
+    local label = "Activity · " .. ui.fit_head(self.title, math.max(1, w - 18)) .. " ↗"
+    return ui.line(w, { { "─ ", "divider" }, { label, "accent" },
+      { " " .. string.rep("─", math.max(0, w - ui.width(label) - 3)), "divider" } })
+  end,
+}
+
 function feed:layout(project, width, height)
   local events = project and project.feed
   self.hidden = not events or #events == 0 or height < 12 or width < 32
-  if self.hidden then
-    self.project, self.events, self.burst = nil, nil, nil
-    return 0
-  end
+  if self.hidden then self:update(nil, {}) return 0 end
   self.height = 1 + math.min(#events, math.max(2, math.floor(height / 7)))
-  local last = self.events and self.events[#self.events]
-  if self.project ~= project.id or not ui.motion_enabled() then
-    self.burst = nil
-  elseif last and events[#events].id > last.id then
-    -- Stage a batch one row at a time. The initial snapshot, a resize and
-    -- switching projects must never replay historical events.
-    local rows = {}
-    for _, e in ipairs(self.events) do rows[#rows + 1] = e end
-    self.burst = { rows = rows, first = #rows + 1, start = os.clock() }
-    for _, e in ipairs(events) do
-      if e.id > last.id then rows[#rows + 1] = e end
-    end
-  end
-  self.project, self.title, self.events = project.id, project.title, events
+  self.title = project.title
+  self:update(project.id, events)
   return self.height
-end
-
-function feed:draw(w, h)
-  local label = "Activity · " .. ui.fit_head(self.title, math.max(1, w - 18)) .. " ↗"
-  local lines = { ui.line(w, { { "─ ", "divider" }, { label, "accent" },
-    { " " .. string.rep("─", math.max(0, w - ui.width(label) - 3)), "divider" } }) }
-  for i = 2, h do lines[i] = feed_line(self.events[#self.events - h + i], w) end
-  if self.burst then
-    self.burst.lines = {}
-    for i, e in ipairs(self.burst.rows) do self.burst.lines[i] = feed_line(e, w) end
-  end
-  return lines
-end
-
-function feed:overlay(lines, now, box)
-  local burst = self.burst
-  if not burst then return false end
-  local step = ui.motion.base
-  local elapsed = now - burst.start
-  if not ui.motion_enabled() or elapsed >= (#burst.rows - burst.first) * step + ui.motion.glow then
-    self.burst = nil
-    return false
-  end
-  local bottom = math.min(#burst.rows, burst.first + math.floor(elapsed / step))
-  for y = 2, #lines do
-    local i = bottom - #lines + y
-    local line = burst.lines[i]
-    if line then
-      local age = elapsed - (i - burst.first) * step
-      lines[y] = i >= burst.first and ui.glow_line(line, age) or line
-    else lines[y] = string.rep(" ", box.w) end
-  end
-  return now + 0.05
 end
 
 local notice, notice_until

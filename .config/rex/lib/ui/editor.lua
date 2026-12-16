@@ -37,6 +37,10 @@ function editor:selected_text()
 end
 
 local function replace(self, first, last, inserted)
+  if self.single_line and inserted ~= "" then
+    inserted = ui.text((inserted:gsub("[\r\n\t]+", " ")))
+    if inserted == "" then return false end
+  end
   if first == last and inserted == "" then return false end
   local value = self.value
   local changed = value:sub(1, first) .. inserted .. value:sub(last + 1)
@@ -54,6 +58,11 @@ local function replace(self, first, last, inserted)
   self.view_start = nil
   if self.on_change then self:on_change(self.value) end
   return true
+end
+
+-- Replacing a suggestion is one edit. Undo restores the original cursor and selection.
+function editor:replace_value(text)
+  return replace(self, 0, #self.value, text)
 end
 
 function editor:prepare(w)
@@ -149,7 +158,7 @@ local function draw_text(self, parts, start, stop, newline, room)
   local function emit(a, b, style)
     if a < b then
       local text = self.value:sub(a + 1, b)
-      parts[#parts + 1] = { self.single_line and text or visible(text, room or self.room), style }
+      parts[#parts + 1] = { self.single_line and text or visible(text, room or self.room), style, opaque = style == "text_selection" }
     end
   end
   local function span(a, b, style)
@@ -208,7 +217,11 @@ local function draw_field(self, w, _, focus, align)
     if not self:selection() then caret = self.prefix_cells + ui.width(before) - self.skipped + 1 end
   end
   self.view_start, self.view_width = start, w
-  draw_text(self, parts, start, #self.value)
+  if self.disabled then
+    parts[#parts + 1] = { ui.fit_tail(self.value, math.max(0, w - self.prefix_cells)), "muted" }
+  else
+    draw_text(self, parts, start, #self.value)
+  end
   if self.value == "" then parts[#parts + 1] = { self.placeholder, "muted" } end
   -- Mouse hit testing and the caret share the rendered text's left padding.
   if align == "center" or align == "right" then
@@ -216,7 +229,7 @@ local function draw_field(self, w, _, focus, align)
     self.prefix_cells = self.prefix_cells + pad
     if caret then caret = caret + pad end
   end
-  local line = ui.line(w, parts, { align = align, style = self.disabled and "muted" or self.style or "text" })
+  local line = ui.line(w, parts, { align = align, background = self.background, style = self.disabled and "muted" or self.style or "text" })
   return { line }, caret and 1, caret
 end
 
@@ -438,7 +451,6 @@ function editor:handle(key, data, x)
     if not ok then return false, err or "Cannot copy selection" end
     if key == "cut" then return replace(self, a, b, "") end
   elseif key == "text" or key == "insert" then
-    if self.single_line then data = ui.text((data:gsub("[\r\n\t]+", " "))) end
     if data == "" then return false end
     return replace(self, first, last, data)
   elseif key == "open" and self.single_line then

@@ -2,7 +2,7 @@ local bundled = ...
 local launch_bundle = type(bundled) == "table" and rex.args
 local ui = { remote = not not launch_bundle }
 -- The same manifest drives local loading and remote source bundling.
-local modules = { "theme", "motion", "refresh", "controls", "preferences", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "split", "app", "charts", "host" }
+local modules = { "theme", "motion", "refresh", "controls", "preferences", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "split", "app", "charts", "host", "forms", "operation" }
 local esc = "\27"
 local module_path = (debug.getinfo(1, "S").source:gsub("^@", ""))
 
@@ -196,10 +196,11 @@ local function footer_group(hint, columns, order, dense)
   local label = display((dense and hint.short) or hint[2])
   if hint.action then label = ui.caption(label) end
   local prefix = key
-  -- Every key shares one ink. Only destructive keys keep danger.
+  local details = key == "F1" and hint.checked ~= nil
   local key_style = hint[3] == "danger" and "1;" .. ui.theme.danger or ui.theme.key
+  if details then key_style = "1;" .. (hint.checked and ui.theme.success or ui.theme.warning) end
   local styled = paint(key_style, key)
-  if hint.checked ~= nil then
+  if hint.checked ~= nil and not details then
     local mark = ui.toggle_mark(hint.checked)
     prefix = key .. " " .. mark
     styled = styled .. " " .. paint(ui.style(hint.checked and "success" or "muted"), mark)
@@ -214,22 +215,28 @@ local function footer_group(hint, columns, order, dense)
     prefix = ui.fit_head(key, columns)
     styled, cells = paint(key_style, prefix), width(prefix)
   end
-  return { text = styled, width = cells, hint = hint, order = order, number = number,
+  return { text = styled, width = cells, prefix = width(prefix), hint = hint, order = order, number = number,
     rank = footer_rank(key, number), priority = ui.hint_priority(hint) }
 end
 
 local function footer_columns(groups, across, columns, last_limit, dense)
-  local widths, starts = {}, { 1 }
+  -- Right-align shortcuts in each column so captions share a left edge.
+  local prefixes, widths, starts = {}, {}, { 1 }
   for i, group in ipairs(groups) do
     local col = (i - 1) % across + 1
-    widths[col] = math.max(widths[col] or 0, group.width)
+    prefixes[col] = math.max(prefixes[col] or 0, group.prefix)
+  end
+  for i, group in ipairs(groups) do
+    local col = (i - 1) % across + 1
+    group.indent = prefixes[col] - group.prefix
+    widths[col] = math.max(widths[col] or 0, group.indent + group.width)
   end
   for col = 2, across do starts[col] = starts[col - 1] + widths[col - 1] + hint_separator_width end
   local roomy = dense and across > 1
   for i, group in ipairs(groups) do
     local col = (i - 1) % across + 1
     local limit = i == #groups and last_limit or columns
-    local spare = limit - (starts[col] + group.width - 1)
+    local spare = limit - (starts[col] + group.indent + group.width - 1)
     if spare < 0 then return end
     if spare < extra_gap * (col - 1) then roomy = false end
   end
@@ -356,7 +363,8 @@ local function footer_hints(hints, columns, options, count_width, max_rows, spar
     if col > 1 then
       lines[row] = lines[row] .. string.rep(" ", x - used - 1 - gap_width) .. separator
     end
-    lines[row] = lines[row] .. group.text
+    x = x + group.indent
+    lines[row] = lines[row] .. string.rep(" ", group.indent) .. group.text
     used = x + group.width - 1
     footer_hit(options, group.hint, row, x, used)
   end

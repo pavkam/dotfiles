@@ -237,7 +237,136 @@ Phones show Rex panes about 46 to 50 columns wide, and a keyboard can leave 20 r
 - The app handles terminal setup, resize, changed-line rendering, mouse routing and focus. **Tab / Shift+Tab** move focus. **Esc** closes Actions, dismisses a nested page or exits the root app.
 - Use `hints` for a wrapped footer, `counter` for its right edge and `message` for a temporary warning. Each accepts a value or a function of the app. Set `shortcuts` to key and description pairs for **Actions**.
 - Add raw key mappings in `keys`, for example `keys = { ["\18"] = "refresh" }`. `on_key(app, action, value, column)` runs before normal dispatch on the active page. Return true to consume it. `value` holds typed text or the mouse row. Ignore idle events unless you need them.
-- `on_tick(app, now)` runs about once a second on the active page. Return true to redraw. Keep handlers quick. `app:push(another_app)` and `app:pop()` preserve underlying state. `app:confirm(question, callback, { verb = "Delete", danger = true, detail = lines })` draws a centred card over the faint view: a word-wrapped question, muted detail lines and adjacent `[ Cancel ] [ Delete ]` buttons. Pass a list as `question` to give the details after the question. Cancel starts focused and Esc cancels. Use arrows, page keys or the wheel to scroll long prompts. Alt plus the verb's letter or a click runs it when the buttons fit. `danger` draws the verb button in `danger` and `button_danger` when focused. The verb defaults to OK. `app:prompt{ title = "New folder", value = "", placeholder = "Name", caption = …, help = lines, verb = "Create", validate = fn, accepted = fn }` asks for one line in the same card: title, optional caption, a `›` field, optional muted help, then `[ Cancel ] [ verb ]`. Enter or the verb runs `validate(text)`, which returns the value or `nil` and a message shown as a notice; `accepted(value)` runs after the card closes. Esc cancels.
+- `on_tick(app, now)` runs about once a second on the active page. Return true to redraw. Keep handlers quick. `app:push(another_app)` and `app:pop()` preserve underlying state.
+
+Use `ui.metric_spans(metrics, width, icons)` for a status row of totals. Each
+entry supplies `icon`, `style`, `value`, and optionally `label` and `short`.
+When the labels no longer fit, the icons identify the values. With icons
+disabled, supply short unit names for the compact view.
+
+### Forms and dialogs
+
+Use `app:prompt` for one editable value and `app:confirm` for a decision. Use
+`ui.form_field` in a larger form. Keep the same hierarchy in each plugin.
+
+- **Title** names the action in bold. The title and count share the border
+  background. A horizontal rule joins the edges above the body. Short
+  dialogs reclaim the rule row for controls.
+- **Label** names the value in a few words, such as “Destination directory”.
+  Keep it above the input in the accent color, even after the user starts typing.
+  Reserve the right edge for a short hint or lookup status.
+- **Field** is the shaded row with a `›` marker. A muted placeholder shows an
+  example or accepted format. It disappears when the field has a value.
+- **Suggestions** appear immediately under the field. Keep focus and the
+  caret in the editor. Highlight one result and show up to four at a time.
+- **Supporting text** sits below the suggestions. Connect a context row to
+  the field with a slim `│` spacer and a `╰─` branch. Use an accent icon, a
+  muted label and two spaces before the value, as in `↗ From  /project/src`.
+  Preserve the end of long paths. Keep instructions brief and show validation
+  failures as notices.
+- **Actions** sit together on the right after one empty row. Put Cancel first
+  and use a specific verb for the primary action. On very short screens the
+  editor and controls take priority over spacing and supporting text.
+
+```lua
+app:prompt{
+  title = "Open directory", verb = "&Open",
+  label = "Destination directory", placeholder = "Path or ssh://host/path",
+  help = { { icon = "↗", label = "From", value = source.path } },
+  complete = ui.path_completion{ base = source, directories = true },
+  validate = resolve_directory, accepted = open_pane,
+}
+```
+
+#### Dialog sizes
+
+`app:prompt`, `app:confirm`, `app:palette` and `ui.item_prompt` accept the same
+four optional limits. They include the border and padding. Set minimums in
+cells and maximums in cells or as percentages of the enclosing Rex pane.
+
+```lua
+app:prompt{
+  title = "New file", label = "File name", accepted = create_file,
+  min_width = 50, min_height = 12, max_width = 100, max_height = "70%",
+}
+```
+
+On resize, each percentage rounds down to whole cells. The minimum wins if a
+percentage falls below it. The pane itself is always the hard limit. Standard
+dialogs use the configured maximum width and grow vertically with content.
+For a custom `app:card(page, layout, opts)`, the layout callback receives
+`page, max_width, max_height, min_width, min_height` in cells and returns the
+outer width, content rows and whether to draw a border.
+
+#### Field behavior
+
+The optional `value` starts selected. `help` accepts a string or a list of strings
+and label/value pairs. Enter or the primary button runs `validate(text)`. Return
+the parsed value or `nil, message` to keep the form open. `accepted(value)` runs
+after dismissal. Esc cancels. With completion, use ↑/↓ to choose a match, Tab
+or a click to insert it, and Shift+Tab to reach the buttons. Ctrl+Z undoes a
+completion. Ordinary fields keep Tab for focus traversal.
+
+For an inline form, add `local field = ui.form_field{ label = ..., complete = ... }`
+to a column, focus `field.input`, and forward `on_key(page, ...)` to
+`field:handle(page, ...)`. Read `field.input.value` on submission. A provider
+`complete(page, text, done, key)` returns results through
+`done({ { value = "...", label = "..." } })` or `done(nil, message)`. Labels are
+optional. Use `page:read_named(key, argv, opts, callback)` for cancellable work.
+The field waits 140 ms after typing and ignores stale replies. Tab requests
+immediate completion.
+
+`ui.path_completion{ base = { path = dir, host = authority }, directories = true }`
+resolves relative paths on the base host. Omit `host` for local paths and
+`directories` to include files. Pass `hosts` for additional SSH aliases and
+`where(location)` to reuse the pane's SSH options. The viewer reads OpenSSH
+aliases locally. An explicit `ssh://host/` starts path lookup on that host.
+
+`app:confirm(question, accepted, { verb = "Delete", danger = true, detail = lines })`
+wraps the question and scrolls longer details with arrows, page keys or the
+wheel. A list can also supply the question followed by its details. Cancel
+starts focused. Esc cancels. Alt plus the marked letter or a click runs the
+verb when both buttons fit. Reserve `danger` for destructive actions.
+
+### Keep work in the dialog
+
+For long operations, pass `run(work, value)` to `app:prompt` in place of the
+validation and acceptance callbacks. Validate before writing. Return
+`nil, message` to let the user correct the field. Return `summary, errors`
+when finished, with a list of messages for any failures. Errors stay in the
+card for review. Success briefly shows the final meter and returns focus.
+
+Use `work.exec(argv, options)` for each subprocess. Rex polls it while the
+dialog remains responsive. Call `work:step(label, done, total)` to update
+the meter and `work:log(item, failed)` for each completed item. The field
+and primary button are disabled while working. **■ Cancel** and **Esc** set
+`work.cancelled`. Check it before starting each step and before publishing
+a result. Let outstanding writes finish safely and clean up staging files.
+
+For a batch, use `ui.item_prompt(owner, opts)`. Supply `title`, `verb`, `source_label`,
+`source`, `items`, the destination field options (`label`, `value`, `placeholder`,
+`complete`) and `run(work, value)`. Give each item a one-based `id` in processing
+order and a `label`. Optional `icon`, `icon_style` and `style` set the glyph
+and colors. Page keys and the wheel scroll long lists without moving focus
+from the field. The count below the list tracks offscreen items.
+After each item, advance `work:step`
+before calling `work:log` so the result marks the corresponding row. For a
+fixed destination, set `read_only` and supply `inspect(list, item)` to review
+paths. Cancel starts focused in that case. The source list stacks above the
+field at `compact_max` columns or less (default 50).
+
+Custom cards use `app:card(page, layout)` and `ui.operation()`. Add the
+operation to the body before the buttons, reserve `work:rows()` rows and
+route keys through `work:handle(key)` while visible. Start with
+`work:start(owner, page, cancel, primary, input, run)`. Pass nil for a
+read-only review without an editor.
+
+The operation and Tasks share `ui.activity_feed{ heading = fn, render = fn }`.
+Supply `heading(self, width)` and `render(event, width)` returning styled
+lines. Call `feed:update(scope, events)` with an oldest-first snapshot of
+events with increasing IDs. Allow a row for the heading. New rows rise from
+the bottom with a brief glow. Switching scope resets the animation, and
+reduced motion displays updates immediately.
 
 ### Accelerators
 
@@ -255,7 +384,7 @@ Commands come from `actions = { { label = "&Archive", key = "Alt+A", section = "
 
 ### Footer hints
 
-A hint is `{ key, label, ink }`. Every key shares the `key` ink; give `"danger"` only for a destructive key. Write keys naturally: `ui.key_label` shows `Ctrl+X` as `⌃X`, `Enter` as `↵`, `⎋` as `Esc`, and `Alt+X` as `⌥X` on macOS only, in footers and in Actions. Set `ui.mac` to override the platform guess.
+A hint is `{ key, label, ink }`. Regular keys use `key`. F1 Details uses the toggle state color. Reserve `"danger"` for destructive keys. The formatter `ui.key_label` shows `Ctrl+X` as `⌃X`, `Enter` as `↵`, `⎋` as `Esc`, and `Alt+X` as `⌥X` on macOS only, in footers and in Actions. Set `ui.mac` to override the platform guess.
 
 Keep the footer focused on navigation and core commands. It orders available hints as **⌃P Actions**, **Tab**, **/**, arrows, **Enter**, **Esc** and core commands. Function keys within the core commands sort numerically. Use `actions` for secondary commands. Their key bindings stay active.
 
@@ -573,7 +702,7 @@ local tabs = ui.tabs{
 }
 ```
 
-Header buttons can specify a fixed cell `width`. The bottom bar sorts F keys numerically and balances actions across up to three aligned rows. A toggle uses **●** for on and **○** for off. When a movement or typing shortcut is already in Actions, mark its hint `reminder = true` to omit it from a crowded bar. Use `short` for a shorter caption there.
+Header buttons can specify a fixed cell `width`. The bottom bar sorts F keys numerically and balances actions across up to three rows. Shortcuts align right so the captions in each column start together. **F1 Details** uses a green key when on and amber when off. Other toggles use **●** for on and **○** for off. When a movement or typing shortcut is already in Actions, mark its hint `reminder = true` to omit it from a crowded bar. Use `short` for a shorter caption there.
 
 Click the key, icon or caption, or press the shortcut. For a toggle owned directly by a view, add `checked` and `action` to its footer hint, for example `{ "F7", "Legend", "accent", checked = show_legend, action = "toggle_legend" }`.
 Bind the shortcut to the control’s `action` in the app and pass `option_strip = tabs`. This keeps checkbox shortcuts active throughout the view and shows their state in the footer, including while searching.
@@ -627,7 +756,7 @@ Use shared roles for plugin UI. Rex resolves their ANSI colors against the activ
 
 The selected row is an accent tint (`selection`, about 15% cyan over a dark background on 256-colour and truecolor terminals, grey on 16). A view without focus draws its selected row in the dimmer `selection_inactive`, so the focused view reads at a glance. Muted and faint text on either band is promoted to `selected_muted`. On a light terminal theme, override both roles with `ui.set_theme`.
 
-Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Footer and shortcut keys all use `key`. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
+Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Ordinary footer shortcuts use `key`. F1 Details uses `success` when on and `warning` when off. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
 
 Section headings share one style: `ui.section`, `ui.grouped_list` group titles, `ui.detail_document` section titles and Actions all draw a bold title with a rule to the right edge. Call `ui.section_line(width, title, {inset=, icon=, detail=})` to draw one in a custom widget. Keep Powerline segments for location breadcrumbs.
 

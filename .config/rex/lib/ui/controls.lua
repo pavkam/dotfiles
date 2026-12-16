@@ -37,6 +37,26 @@ function ui.status(opts)
   end)
 end
 
+-- Keep each metric intact. Drop unit labels before tightening the gaps.
+function ui.metric_spans(metrics, w, icons)
+  local function render(compact, gap)
+    local spans = {}
+    for i, metric in ipairs(metrics) do
+      if i > 1 then spans[#spans + 1] = { gap, "muted" } end
+      local icon = icons ~= false and ui.icon(metric.icon) or ""
+      local unit = compact and (icons == false and metric.short or "") or metric.label
+      spans[#spans + 1] = { icon .. metric.value, metric.style }
+      if unit and unit ~= "" then spans[#spans + 1] = { " " .. unit, "muted" } end
+    end
+    return spans
+  end
+  local spans = render(false, " · ")
+  if ui.measure(spans) <= w then return spans end
+  spans = render(true, "  ")
+  if ui.measure(spans) <= w then return spans end
+  return render(true, " ")
+end
+
 -- The one section heading style: bold title, a rule to the edge and optional muted detail.
 -- Sections, grouped lists, detail documents and Help share it. Powerline segments are for locations only.
 function ui.section_line(w, title, opts)
@@ -161,7 +181,7 @@ function ui.caption_spans(text, at, style, parts)
   parts = parts or {}
   if at then
     parts[#parts + 1] = { text:sub(1, at - 1), style }
-    local mark = style == "tab_text" and ("1;4;" .. ui.theme.tab_text) or "accelerator"
+    local mark = (style == "tab_text" or style == "button") and ("1;4;" .. ui.theme[style]) or "accelerator"
     parts[#parts + 1] = { text:sub(at, at), mark }
     text = text:sub(at + 1)
   end
@@ -184,7 +204,10 @@ function ui.button(opts)
   return single(opts, function(self, w, focus)
     local style = self.disabled and "muted" or focus and (self.focus_style or "button") or self.style or "accent"
     local text, at = ui.caption(ui.resolve(self.label, self))
-    return ui.line(w, ui.caption_spans("[ " .. text .. " ]", not self.disabled and at and at + 2, style), { align = "center" })
+    local solid = not self.disabled and ui.resolve(self.primary, self)
+    local label = solid and ("  " .. text .. "  ") or ("[ " .. text .. " ]")
+    return ui.line(w, ui.caption_spans(label, not self.disabled and at and at + 2, solid and "button" or style),
+      { align = "center" })
   end, function(self, key, value)
     if self.disabled or not activate(key, value) then return false end
     if self.on_press then self:on_press() end

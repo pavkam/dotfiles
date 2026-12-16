@@ -324,7 +324,7 @@ end
 function app:animating()
   local page = self.pages[#self.pages]
   if page then return page:animating() end
-  return self.motion_active == true
+  return self.operation ~= nil or self.motion_active == true
 end
 
 function app:refresh(reason)
@@ -919,6 +919,7 @@ function app:run(status, current)
       if page.auto_refresh and ui.auto_refresh(page, clock) then dirty = true end
       if page.expire_notice and page:expire_notice(clock) then dirty = true end
       if page.source and page:poll_source(clock) then dirty = true end
+      if page.operation and page.operation:poll(clock) then dirty = true end
       if page.pending_read and page:poll_read() then dirty = true end
       if page.readers and page:poll_named() then dirty = true end
       if current().closed then break end
@@ -1013,13 +1014,15 @@ end
 
 -- Draw content (iw cells wide) as a card centred over the faint view underneath.
 -- Returns the frame and the card's content origin for mouse translation.
-local function card_frame(under, w, h, content, cw, border, title)
+local function card_frame(under, w, h, content, rows, cw, border, dialog, extra_rows)
   local inset = border and 2 or 0
   local iw = cw - inset * 2
-  local ch = #content + (border and 2 or 0)
-  local y0 = math.max(0, math.floor((h - ch) / 2))
+  -- A minimum height may leave undrawn rows between fixed-size controls.
+  local ch = rows + (border and 2 or 0)
+  -- Grow suggestions downwards so the editor stays under the pointer.
+  local y0 = math.max(0, math.min(h - ch, math.floor((h - ch + (extra_rows or 0)) / 2)))
   local x0 = math.max(0, math.floor((w - cw) / 2))
-  local card = { y = y0 + (border and 1 or 0), x = x0 + inset, rows = #content, w = iw }
+  local card = { y = y0 + (border and 1 or 0), x = x0 + inset, rows = rows, w = iw }
   local raised = ui.theme.raised
   -- Keep the card fill under every cell: re-add it after each code that does not set a background.
   local function surface(text)
@@ -1034,6 +1037,7 @@ local function card_frame(under, w, h, content, cw, border, title)
     return "\27[" .. raised .. "m" .. body .. "\27[0m"
   end
   local edge = ui.theme.border_focus
+  local title, heading = dialog.card_title, dialog.heading_rows or 0
   local frame = {}
   for r = 1, h do
     local plain = ((under[r] or ""):gsub("\27%[[%d;]*m", ""))
@@ -1042,6 +1046,7 @@ local function card_frame(under, w, h, content, cw, border, title)
       frame[r] = ui.paint(ui.theme.faint, slice_cells(plain, 1, w))
     else
       local middle
+      local index = row - (border and 1 or 0)
       if border and row == 1 and title and cw >= 12 then
         -- The card's title sits in its top border, so it costs no row.
         local label = ui.fit_head(ui.text(title), cw - 7)
@@ -1049,12 +1054,18 @@ local function card_frame(under, w, h, content, cw, border, title)
           .. ui.paint(edge, " " .. string.rep("─", cw - 5 - ui.width(label)) .. "╮")
       elseif border and (row == 1 or row == ch) then
         middle = ui.paint(edge, (row == 1 and "╭" or "╰") .. string.rep("─", cw - 2) .. (row == 1 and "╮" or "╯"))
+      elseif heading > 0 and dialog.heading_rule and index == heading + 1 then
+        local rule = border and "├" .. string.rep("─", cw - 2) .. "┤" or string.rep("─", cw)
+        middle = ui.paint(edge, rule)
       else
-        local line = content[row - (border and 1 or 0)] or ""
+        local line = content[index] or ""
         -- Footer rows stop at their last hint; pad every row to the card's inner width.
         local used = ui.width((line:gsub("\27%[[%d;]*m", "")))
         if used < iw then line = line .. string.rep(" ", iw - used) end
-        middle = border and ui.paint(edge, "│") .. surface(" " .. line .. " ") .. ui.paint(edge, "│") or surface(line)
+        -- The heading shares the frame's background, including both insets.
+        if border then line = " " .. line .. " " end
+        if index > heading then line = surface(line) end
+        middle = border and ui.paint(edge, "│") .. line .. ui.paint(edge, "│") or line
       end
       local left, right = x0, w - x0 - cw
       frame[r] = (left > 0 and ui.paint(ui.theme.faint, slice_cells(plain, 1, left)) or "") .. middle
@@ -1064,9 +1075,21 @@ local function card_frame(under, w, h, content, cw, border, title)
   return frame, card
 end
 
+-- Limits include the border. Percentages use the enclosing pane, recomputed
+-- on resize. A minimum can override a percentage but never the pane itself.
+local function card_bounds(available, minimum, maximum)
+  if type(maximum) == "string" then
+    local percent = assert(tonumber(maximum:match("^(%d+%.?%d*)%%$")), "Expected cells or a percentage")
+    maximum = math.floor(available * percent / 100)
+  end
+  local low = math.min(available, math.max(1, minimum or 1))
+  return low, math.min(available, math.max(low, maximum or available))
+end
+
 -- Run a pushed dialog app as a card over its owner: frame(w, h) supplies the content,
 -- and mouse events are mapped into the card.
-local function as_card(owner, dialog, layout)
+local function as_card(owner, dialog, layout, opts, default_width)
+  opts = opts or {}
   dialog.is_card = true
   local inner_frame, inner_handle = dialog.frame, dialog.handle
   local card
@@ -1075,11 +1098,22 @@ local function as_card(owner, dialog, layout)
     local top = table.remove(pages)
     local under = owner:frame(w, h)
     pages[#pages + 1] = top
-    local cw, rows, border = layout(self, w, h)
+    local min_w, max_w = card_bounds(w, opts.min_width, opts.max_width)
+    local min_h, max_h = card_bounds(h, opts.min_height, opts.max_height)
+    if default_width and not opts.max_width and w >= 50 then
+      max_w = math.max(min_w, math.min(default_width, w - 4))
+    end
+    local cw, rows, border, extra_rows = layout(self, max_w, max_h, min_w, min_h)
+    cw = math.max(min_w, math.min(cw, max_w))
+    border = border and cw >= 5 and max_h >= 3
+    local inset = border and 2 or 0
+    rows = math.max(min_h - inset, math.min(rows, max_h - inset))
+    -- Only the part of the expansion above the minimum can shift the card.
+    extra_rows = math.max(0, math.min(extra_rows or 0, rows + inset - min_h))
     local iw = cw - (border and 4 or 0)
     local content, row, col = inner_frame(self, iw, rows)
     local frame
-    frame, card = card_frame(under, w, h, content, cw, border, self.card_title)
+    frame, card = card_frame(under, w, h, content, rows, cw, border, self, extra_rows)
     if row and col then return frame, card.y + row, card.x + col end
     return frame
   end
@@ -1093,6 +1127,10 @@ local function as_card(owner, dialog, layout)
     return inner_handle(self, key, y, x)
   end
   return owner:push(dialog)
+end
+
+function app:card(dialog, layout, opts)
+  return as_card(self, dialog, layout, opts)
 end
 
 -- Commands for the palette: app.actions first, then footer hints and toggles, then
@@ -1268,13 +1306,12 @@ function app:palette(opts)
       return false
     end,
   }
-  return as_card(self, dialog, function(_, w, h)
-    local cw = w < 50 and w or math.min(72, w - 4)
+  return as_card(self, dialog, function(_, cw, h)
     local border = h >= 10 and cw >= 24
     -- Each group takes a heading and two spacing rows (group_layout).
     local want = #entries + 2 * #groups + 4
     return cw, math.max(1, math.min(h - (border and 2 or 0), math.max(10, want))), border
-  end) and true
+  end, opts, 72) and true
 end
 
 -- Reserve Alt+C for Cancel, even if the caller explicitly marked a C.
@@ -1288,45 +1325,62 @@ local function dialog_verb(label)
   return escape(text:sub(1, at - 1)) .. "&" .. escape(text:sub(at))
 end
 
--- A centred card over the faint view. question is a string, or a list whose first line is
--- the question and the rest are details. opts: verb ("Delete"), danger, detail (lines).
--- Cancel has the focus; Esc cancels; the verb button runs accepted.
--- A one-field card over the page, sized like confirm: title, optional caption,
--- the field, optional help, then Cancel and the verb on the right. validate
--- returns the value or nil and a message (shown as a notice); accepted gets it.
--- opts: title, value, placeholder, caption, help (string or lines), verb,
--- validate(text), accepted(value).
+function ui.dialog_buttons(cancel, verb)
+  return ui.row{ height = 1, gap = 1, ui.label{ text = "" }, cancel, verb }
+end
+
+-- A prompt uses the same labelled field as an inline form. Reserve the input
+-- and actions before spending rows on spacing, border and secondary text.
 function app:prompt(opts)
   local owner = self
-  local dialog, field
+  local dialog, form, field, cancel, accept
+  local work = opts.run and ui.operation()
   local function submit()
+    if field.disabled then return end
+    if work then
+      form:clear_matches()
+      return work:start(owner, dialog, cancel, accept, field, function(progress)
+        return opts.run(progress, field.value)
+      end)
+    end
     local value, err = field.value, nil
     if opts.validate then value, err = opts.validate(field.value) end
     if value == nil then dialog:notify(err or "Check the value", "warning") return end
     owner:pop()
     if opts.accepted then opts.accepted(value) end
   end
-  field = ui.field { value = opts.value or "", placeholder = opts.placeholder, prefix = "› ", on_submit = submit }
+  form = ui.form_field{ label = opts.label or opts.caption, help = opts.help, value = opts.value,
+    placeholder = opts.placeholder, complete = opts.complete, on_submit = submit }
+  field = form.input
   if field.value ~= "" then field:handle("select_all") end
   local verb = dialog_verb(opts.verb)
-  local cancel_button = ui.button { label = "&Cancel", width = 10, on_press = function() owner:pop() end }
-  local verb_button = ui.button { label = verb, width = ui.width((ui.caption(verb))) + 4, on_press = submit }
-  local help = type(opts.help) == "table" and opts.help or (opts.help and { opts.help }) or {}
-  local title = ui.label { text = opts.title or "", style = "title", height = 1 }
-  local caption = ui.label { text = opts.caption or "", style = "muted", height = 1, hidden = not opts.caption }
-  local notes = ui.text_view { text = table.concat(help, "\n"), style = "muted", focusable = false,
-    height = #help, hidden = #help == 0 }
-  dialog = ui.app {
-    focus = field, close_hint = false, bracketed_paste = true,
-    body = ui.column { title, caption, field, notes,
-      ui.row { height = 1, gap = 1, ui.label { text = "" }, cancel_button, verb_button } },
+  cancel = ui.button{ label = "&Cancel", width = 10, on_press = function() owner:pop() end }
+  accept = ui.button{ label = verb, width = ui.width((ui.caption(verb))) + 4, on_press = submit }
+  local title = ui.label{ text = opts.title or "", style = "title", bold = true }
+  local above, below = ui.label{ text = "" }, ui.label{ text = "" }
+  local buttons = ui.dialog_buttons(cancel, accept)
+  dialog = ui.app{
+    host = owner.host, focus = field, close_hint = false, bracketed_paste = true,
+    body = ui.column{ title, above, form, work or ui.label{ hidden = true }, below, buttons },
+    on_key = function(page, ...)
+      if work and not work.hidden then return work:handle(...) end
+      return form:handle(page, ...)
+    end,
+    on_layout = function(page, _, h)
+      title.hidden, buttons.hidden = h < 3, h < 2
+      local running = work and not work.hidden
+      above.hidden, below.hidden = h < (running and 8 or 6), h < (running and 8 or 6)
+      page.heading_rows = not title.hidden and opts.title and 1 or 0
+      page.heading_rule = not above.hidden
+      if running then work.height = math.min(work:rows(), math.max(1, h - (above.hidden and 3 or 6))) end
+    end,
   }
-  return as_card(self, dialog, function(_, w, h)
-    local cw = w < 50 and w or math.min(64, w - 4)
-    local rows = 3 + (opts.caption and 1 or 0) + #help
-    local border = h >= rows + 2 and cw >= 24
-    return cw, math.min(h - (border and 2 or 0), rows), border
-  end) and true
+  return as_card(self, dialog, function(page, cw, h)
+    local rows, matches = form:height_for(page)
+    local border = h >= math.min(rows - matches + 4, 8) + 2 and cw - 4 >= cancel.width + accept.width + 1
+    local extra = work and work:rows() or 0
+    return cw, math.min(h - (border and 2 or 0), rows + 4 + extra), border, matches + extra
+  end, opts, 64) and true
 end
 
 function app:confirm(question, accepted, opts)
@@ -1353,6 +1407,7 @@ function app:confirm(question, accepted, opts)
       return out
     end,
   })
+  local gap = ui.label{ text = "" }
   local dialog = ui.app {
     focus = cancel_button, close_hint = false, keys = opts.keys,
     on_key = function(_, key)
@@ -1372,12 +1427,11 @@ function app:confirm(question, accepted, opts)
         return true
       end
     end,
-    body = ui.column { copy, ui.row { height = 1, gap = 1, ui.label { text = "" }, cancel_button, verb_button } },
+    body = ui.column { copy, gap, ui.dialog_buttons(cancel_button, verb_button) },
   }
-  return as_card(self, dialog, function(_, w, h)
-    local cw = w < 50 and w or math.min(60, w - 4)
+  return as_card(self, dialog, function(_, cw, h, _, min_h)
     -- Drop the border before the buttons stop fitting side by side.
-    local border = h >= 5 and cw - 4 >= cancel_button.width + verb_button.width + 1
+    local border = h >= (#detail > 0 and 7 or 5) and cw - 4 >= cancel_button.width + verb_button.width + 1
     local inset = border and 2 or 0
     local iw = math.max(1, cw - inset * 2)
     local icon = { "▲ ", opts.danger and "danger" or "warning" }
@@ -1385,6 +1439,7 @@ function app:confirm(question, accepted, opts)
     for i, part in ipairs(ui.wrap_words(ui.text(title), math.max(1, iw - 2))) do
       rows[#rows + 1] = { i == 1 and icon or "  ", { part, "title" } }
     end
+    local title_rows = #rows
     local body = {}
     for _, line in ipairs(detail) do
       if type(line) == "table" then body[#body + 1] = line
@@ -1397,12 +1452,14 @@ function app:confirm(question, accepted, opts)
     end
     if #body > 0 then rows[#rows + 1] = {} end
     for _, row in ipairs(body) do rows[#rows + 1] = row end
-    rows[#rows + 1] = {}
-    local frame_rows = border and 2 or 0
-    copy.rows, copy.height = rows, math.max(1, math.min(#rows, h - frame_rows - 1))
+    gap.hidden = h < (#body > 0 and 5 or 3)
+    local actions = gap.hidden and 1 or 2
+    copy.rows, copy.height = rows, math.max(1, math.min(math.max(#rows, min_h - inset - actions), h - inset - actions))
     copy.offset = math.max(0, math.min(copy.offset or 0, #rows - copy.height))
+    dialog.heading_rows = math.max(0, math.min(copy.height, title_rows - copy.offset))
+    dialog.heading_rule = #body > 0 and dialog.heading_rows < copy.height
     verb_button.disabled = h < 2 or iw < cancel_button.width + verb_button.width + 1
     if verb_button.disabled then dialog.focus = cancel_button end
-    return cw, copy.height + 1, border
-  end)
+    return cw, copy.height + actions, border
+  end, opts, 60)
 end
