@@ -210,18 +210,39 @@ do
     return row, col
   end
   local y, x = draw(140, 81)
+  page:handle("hover", y + 1, x)
+  eq(menu.focus.index, 2, "Hover tracks the command under the pointer")
+  eq(ran, nil)
+  page:handle("hover", y - 1, x)
+  eq(menu.focus.index, 2, "Heading cannot become a command")
+  page:handle("hover", y + 1, x)
+  page:handle("down")
+  draw(140, 81)
+  eq(page:handle("hover", y + 1, x), false)
+  eq(menu.focus.index, 3, "A stationary pointer cannot overwrite keyboard navigation")
+  page:handle("first")
   page:handle("wheel_down", y, x)
   eq(menu.focus.index, 4)
   draw(46, 20)
   page:handle("page_down")
   assert(menu.focus.index > 4)
+  y, x = draw(46, 20)
+  local before = menu.focus.index
+  page:handle("hover", y - 1, x)
+  eq(menu.focus.index, before - 1, "Hover follows scrolled rows")
   draw(32, 12)
   page:handle("tab")
   eq(menu.focus:current().label, "Command 41")
   draw(32, 8)
   page:handle("backtab")
   eq(menu.focus:current().label, "Command 01")
-  page:handle("insert", "Command 79")
+  page:handle("insert", "Command 7")
+  y, x = draw(48, 22)
+  page:handle("hover", 1, 1)
+  page:handle("hover", y + 1, x + 1)
+  eq(menu.focus:current().label, "Command 71")
+  eq(ran, nil)
+  page:handle("insert", "9")
   y, x = draw(48, 22)
   eq(#menu.focus.rows, 1)
   page:handle("click", 1, 1)
@@ -351,6 +372,12 @@ do
   pending[3].reply(matches)
   local frame = owner:frame(42, 15)
   local y = row(frame, "alpine/")
+  owner:handle("hover", y, 6)
+  assert(owner:frame(42, 15)[y]:find(ui.theme.hover, 1, true), "Highlight the hovered completion")
+  eq(input.value, "al")
+  eq(dialog.focus, input)
+  owner:handle("hover", 1, 1)
+  eq(dialog.hover_node, nil, "Leaving a card clears hover")
   owner:handle("click", y, 6)
   eq(input.value, "alpine/", "Mouse acceptance is field-relative")
   owner:handle("tab")
@@ -645,7 +672,8 @@ do
   eq(plain(group:draw(12, 3, true)[1]), " Group ─────")
 end
 do
-  local bytes = "\27p\27P\27[112;3u\27[27;3;112~\27" .. "4p\27OP\27[1;4D\27[200~x\27p\27[201~\27"
+  local bytes = "\27p\27P\27[112;3u\27[27;3;112~\27" .. "4p\27OP\27[1;4D\27[200~x\27p\27[201~"
+    .. "\27[<35;7;12M\27[<4;9;4M\27[<4;9;4m\27[<32;10;2M\27"
   local offset, read = 0, io.read
   io.read = function()
     offset = offset + 1
@@ -665,6 +693,16 @@ do
   expect("select_word_left")
   expect("idle")
   expect("insert", "x\27p")
+  local function mouse(name, row, col)
+    local key, y, x = next_key()
+    eq(key, name)
+    eq(y, row)
+    eq(x, col)
+  end
+  mouse("hover", 12, 7)
+  mouse("shift_click", 4, 9)
+  mouse("release", 4, 9)
+  mouse("drag", 2, 10)
   expect("quit")
   io.read = read
 end
@@ -1173,6 +1211,72 @@ do
   eq(help.title, "Job")
   eq(help[1][1], "Ctrl+O")
   eq(help[#help][1], "Esc")
+end
+do
+  -- Item rows and paragraphs share one plain-text buffer. An item can wrap
+  -- across several display rows, move after a refresh or sit in column two.
+  local opened, copied
+  local name = "nested/long path/with 界 characters/notes.txt"
+  local files = {
+    { id = "one", label = "one.lua", value = "+1", icon = "L", on_open = function() opened = "one" end },
+    { id = "two", label = name, value = "+2", icon = "N", on_open = function() opened = "two" end },
+    { id = "three", label = "three", value = "Binary", icon = "", on_open = function() opened = "three" end },
+  }
+  local function content(heading, columns)
+    return ui.detail_document{ columns = columns, sections = {
+      { title = "Message", paragraphs = { heading } },
+      { title = "Changed files", items = files, paragraphs = { "3 files changed" } },
+    } }
+  end
+  local reader = ui.rich_text{ word_wrap = true, paragraphs = content("Test"),
+    on_copy = function(_, text) copied = text return true end }
+  local page = ui.app{ body = reader, focus = reader }
+  local function find(text, w)
+    for y, line in ipairs(page:frame(w, 30)) do
+      local at = plain(line):find(text, 1, true)
+      if at then return y, ui.width(plain(line):sub(1, at - 1)) + 1 end
+    end
+    error("Missing " .. text)
+  end
+  local y, x = find("+2", 21) -- value below the wrapped path
+  page:handle("hover", y, x)
+  eq(reader.hovered.id, "two")
+  eq(reader:current_item(), nil)
+  local top = find("nested", 21)
+  assert(top < y)
+  local frame = page:frame(21, 30)
+  for i = top, y do assert(frame[i]:find(ui.theme.hover, 1, true)) end
+  page:handle("click", y, x)
+  page:handle("release", y, x)
+  eq(opened, nil)
+  eq(reader:current_item().id, "two")
+  frame = page:frame(21, 30)
+  for i = top, y do assert(frame[i]:find(ui.theme.selection, 1, true)) end
+  assert(plain(frame[top]):find("❯ N nested", 1, true))
+  page:handle("down")
+  eq(reader:current_item().id, "three")
+  page:handle("up")
+  local short = plain(table.concat(reader:draw(21, 7, true), "\n"))
+  assert(short:find("❯ N nested", 1, true) and short:find("+2", 1, true), short)
+  reader:set_content(content("A new paragraph above\nwith another line", 2), true)
+  page:frame(128, 30)
+  eq(reader:current_item().id, "two", "Stable identities preserve the selection after relayout")
+  page:handle("open")
+  eq(opened, "two")
+  y, x = find("one.lua", 128)
+  page:handle("hover", y, x)
+  eq(reader.hovered.id, "one")
+  page:handle("click", y, x)
+  page:handle("drag", y, x + 3)
+  page:handle("release", y, x + 3)
+  page:handle("copy")
+  eq(copied, "one")
+  eq(opened, "two", "Drag does not open a list item")
+  page:handle("select_all")
+  page:handle("copy")
+  eq(copied, "Message\nA new paragraph above\nwith another line\n\nChanged files\none.lua  +1\n"
+    .. name .. "  +2\nthree  Binary\n3 files changed", "List decoration stays out of copied text")
+  for _, width in ipairs({ 1, 5, 9, 21, 38, 96, 142 }) do fits(reader, width, 30) end
 end
 editor:set("abcde")
 editor:draw(4, 4, true)
@@ -1735,6 +1839,46 @@ do
   eq(ui.palette_items(page)[1].label, "Copy")
 end
 do
+  -- Hover uses the same hit map as clicks, without stealing keyboard focus,
+  -- changing the current item, triggering an action or pairing two drags.
+  local input, opened = ui.field{ value = "keep" }, 0
+  local function open() opened = opened + 1 end
+  local list = ui.records{ items = { "first", "second" },
+    render = function(item) return { { item }, { "continued" } } end, on_open = open }
+  local page = ui.app{ body = ui.column{ input, list }, focus = input }
+  page:frame(45, 14)
+  local y = page.boxes[2].y
+  eq(page:handle("hover", y + 3, 3), true)
+  eq(page.focus, input)
+  eq(list:current(), "first")
+  eq(list.hovered.item, "second")
+  local frame = page:frame(45, 14)
+  assert(frame[y + 2]:find(ui.theme.hover, 1, true) and frame[y + 3]:find(ui.theme.hover, 1, true))
+  eq(page:handle("hover", y + 2, 10), false, "No redraw within a single record")
+  page:handle("hover", y + 4, 3)
+  eq(list.hovered, nil)
+  page:handle("click", y + 3, 3)
+  page:handle("hover", y, 4)
+  page:handle("click", y + 2, 4)
+  eq(opened, 1, "An unpressed move preserves a double-click pair")
+  local grid = ui.table{ columns = { { key = "name", title = "File" } },
+    items = { { name = "one" }, { name = "two" } } }
+  page = ui.app{ body = grid, focus = grid }
+  page:frame(40, 10)
+  eq(page:handle("hover", 1, 3), false, "Column headings are inert")
+  page:handle("hover", 3, 12)
+  assert(page:frame(40, 10)[3]:find(ui.theme.hover, 1, true))
+  eq(grid.index, 1)
+  local columns = ui.grouped_list{ items = { "a", "b" }, group_columns = 40,
+    groups = { { id = "a", title = "One" }, { id = "b", title = "Two" } }, group_of = function(v) return v end }
+  page = ui.app{ body = columns, focus = columns }
+  page:frame(60, 10)
+  page:handle("hover", 3, 40)
+  eq(columns.hovered.item, "b")
+  page:handle("hover", 3, 30)
+  eq(columns.hovered, nil, "Column gaps are inert")
+end
+do
   -- Groups share rows in proportion to their size, and a group that cannot
   -- show every row says how many are out of view on its heading.
   local items = {}
@@ -2095,6 +2239,10 @@ for _, icons in ipairs({ true, false }) do
     for i = 1, #directory do eq(matches[i], normal[i + 1], "Native Files row in source search") end
   end
   pane:frame(80, 12)
+  pane:handle("hover", 5, 14)
+  eq(pane.source.results.hovered.item.path, deep.path)
+  eq(pane.source.results.index, 1)
+  assert(pane:frame(80, 12)[5]:find(ui.theme.hover, 1, true))
   pane:handle("click", 5, 12)
   eq(pane.source:selection_value(), deep.path)
   local selected = pane.source.results:draw(80, 6, true)[4]

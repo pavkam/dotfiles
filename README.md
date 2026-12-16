@@ -101,7 +101,7 @@ The sidebars share the same habits:
 - **Type** to filter, including on Tasks pages and in **Actions**. Your query appears at the top right. **↑/↓** move through matches, **←/→** edit the query and **Enter** opens the selection.
 - **Alt + an underlined letter** activates the marked tab or control. Use the displayed key or click a footer action. In Activity, **Alt+P** opens Ports and **Alt+R** opens Processes. On macOS, the installer sets **Left Option** to send Alt if you haven't chosen an Option Key behavior in Rex. **Right Option** still types symbols in that configuration.
 - **/** searches the source behind the list. It starts with your current filter and updates a quarter of a second after you pause typing. Use **↑/↓** and **Enter** to open a result, **Load more** for the next page, and **Esc** to restore your filter and selection. Tasks searches the board behind the current tab. Ports, Processes, Notes and the browser picker search listeners and mappings, processes, saved notes and address history.
-- **Click** a row to select it, or **double-click** to open it. Second lines and previews count too. The browser picker opens an address on a single click.
+- Hover over a list row to highlight it. **Click** to select it or **double-click** to open it. Second lines and previews count too. In **Actions**, hovering also shows the command description. Actions and the browser picker open items on a single click.
 - **Esc** clears the filter. Press it again to close the help or the pane and go back to where you were. New panes take focus when they open. **Ctrl+U** also clears the filter.
 - **Ctrl+C** copies the highlighted text or the selected item.
 - **Ctrl+V** copies it and pastes it into the terminal you came from, then moves you there. You still press **Enter** yourself.
@@ -173,8 +173,9 @@ The **Open Files Tree & Git** palette action also opens **Files**. The Git views
 
 - **Files** shows Git status in the first column. Changed files and their parent folders line up at every tree depth.
 - **Git Log** opens immediately and loads the commit graph in the background. Use **/** to search commit messages on the active ref or across all refs.
-  - **Enter** opens a commit in a pane below. **Overview** has the message, changed files and line counts. Click a changed file in **Overview** or the Git Log preview to read its patch. In **Overview** you can also move to the file and press **Enter**. **Esc** returns to the list. Drag across a filename to select text. Click **Diff** or press **Tab** for the whole commit’s patch.
-  - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. With nothing highlighted, **Ctrl+C** copies the commit ID. Each tab remembers its selection and scroll position.
+  - **Enter** opens a commit in a pane below. Its **Overview** shows the message, changed files and line counts. **Diff** or **Tab** shows the whole patch.
+  - In the Git Log preview, **→** focuses **Changed files** and **←** returns to the commits. In **Overview**, press **↓** to reach the files. Click a file or use **↑/↓** to select it. **Enter** or a double-click opens its diff. **Esc** returns to the list.
+  - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. **Ctrl+C** copies selected text, then the selected file path or the commit ID if there’s no text selection. **Ctrl+Y** copies the commit ID. Each tab remembers its selection and scroll position.
   - **Ctrl+L** in the graph loads 100 older commits. In search, use **More matches** to continue. **Ctrl+G** returns to Files from a Git tab.
 - **Worktrees** shows each folder, branch and commit on one line.
   - A check marks the checkout open in Files. Worktrees at the same commit show **HEAD**. Others show a short commit ID.

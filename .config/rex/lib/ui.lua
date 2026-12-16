@@ -637,13 +637,14 @@ function ui.full_screen(status, options, run)
   io.write(esc .. "[?1049h")
   if options.kitty_keys then io.write(esc .. "[>1u") end
   if options.bracketed_paste then io.write(esc .. "[?2004h") end
-  io.write(esc .. "[?25l" .. esc .. "[?7l" .. esc .. "[?1002h" .. esc .. "[?1006h")
+  -- SGR coordinates and all-motion tracking include unpressed pointer moves.
+  io.write(esc .. "[?25l" .. esc .. "[?7l" .. esc .. "[?1003h" .. esc .. "[?1006h")
   io.write(esc .. "]7501;id=" .. status.id .. ":state=idle:app=" .. status.app .. "\7")
   io.flush()
   local ok, err = pcall(run)
   io.write(esc .. "]7501;state=clear:id=" .. status.id .. "\7")
   if options.bracketed_paste then io.write(esc .. "[?2004l") end
-  io.write(esc .. "[0m" .. esc .. "[?1006l" .. esc .. "[?1002l" .. esc .. "[?7h" .. esc .. "[?25h")
+  io.write(esc .. "[0m" .. esc .. "[?1006l" .. esc .. "[?1003l" .. esc .. "[?7h" .. esc .. "[?25h")
   if options.kitty_keys then io.write(esc .. "[<u") end
   io.write(esc .. "[?1049l")
   io.flush()
@@ -696,6 +697,7 @@ function ui.input(keys, options)
         if button == "0" then return "click", tonumber(row), tonumber(column) end
         if button == "4" then return "shift_click", tonumber(row), tonumber(column) end
         if button == "32" then return "drag", tonumber(row), tonumber(column) end
+        if button == "35" then return "hover", tonumber(row), tonumber(column) end
         if button == "64" then return "wheel_up", tonumber(row), tonumber(column) end
         if button == "65" then return "wheel_down", tonumber(row), tonumber(column) end
         return keys[sequence]

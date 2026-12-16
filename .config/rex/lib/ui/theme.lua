@@ -20,6 +20,7 @@ local defaults = {
   input = { bg = "black", bg256 = 233, bg24 = "#101820" },
   -- The selected row of a view without focus: dimmer, so the focused view stands out.
   selection_inactive = { bg = "black", bg256 = 236, bg24 = "#272b2d" },
+  hover = { bg = "black", bg256 = 236, bg24 = "#253035" },
   border = { dim = true, fg = "bright_black" },
   border_focus = "cyan",
   -- Ordinary shortcut ink. Toggles use state colors and destructive actions use danger.
@@ -242,7 +243,7 @@ function ui.line(columns, spans, options)
     if fitted ~= "" then
       local code = ui.style(style or opts.style)
       -- Muted ink and the row fill share the same terminal slot.
-      if (base == ui.theme.selection or base == ui.theme.selection_inactive)
+      if (base == ui.theme.selection or base == ui.theme.selection_inactive or base == ui.theme.hover)
         and (code == ui.theme.muted or code == ui.theme.divider or code == ui.theme.faint) then
         code = ui.theme.selected_muted
       end

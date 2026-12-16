@@ -477,11 +477,10 @@ do
   eq(#view:selected_items(), page_size + 2)
   frame(app, 36, 12)
   app:handle("wheel_down", 3, 14)
-  frame(app, 36, 12)
-  local target = view.top + 1
+  local visible = frame(app, 36, 12):match("^[^\n]*\n[^\n]*\n([^\n]*)")
   app:handle("shift_click", 3, 14)
-  eq(view.index, target, "Shift click uses the scrolled viewport")
-  eq(#view:selected_items(), target)
+  assert(visible:find(view:current().name, 1, true), "Shift click targets the visible row during scrolling")
+  eq(#view:selected_items(), view.index)
   press(app, "[1;2H")
   eq(#view:selected_items(), 2, "Shift+Home reverses past the anchor")
   press(app, "[1;2B")
@@ -582,6 +581,14 @@ do
     if box.node == app.focus then list = box end
   end
   assert(list, "Listing must receive mouse events")
+  app:handle("hover", list.y + 1, list.x + 2)
+  eq(app.focus.hovered.item.name, "a")
+  eq(app.focus:current().name, "sub", "Hovering the mark gutter leaves the cursor alone")
+  eq(#app.focus:selected_items(), 0)
+  assert(app:frame(100, 23)[list.y + 1]:find(ui.theme.hover, 1, true))
+  app:handle("hover", list.y + 6, list.x + 4)
+  eq(app.focus.hovered, nil, "Blank space clears hover")
+  eq(#t.opened, 0)
   app:handle("click", list.y + 1, list.x + 8)
   eq(app.focus:current().name, "a")
   app:handle("click", list.y + 1, list.x + 8)
@@ -1629,7 +1636,15 @@ for _, size in ipairs({ { 42, false }, { 110, true } }) do
   for i, choice in ipairs(choices.rows) do if choice.item.id == mirror_id then row = i end end
   assert(row, "Find the chosen duplicate")
   for _, box in ipairs(page(app).boxes) do
-    if box.node == choices then app:handle("click", box.y + row, box.x + 1) break end
+    if box.node == choices then
+      local selected = choices:current()
+      app:handle("hover", box.y + row, box.x + 1)
+      eq(choices.hovered.item.id, mirror_id)
+      eq(choices:current(), selected, "Hover leaves the filtered destination unchanged")
+      eq(#t.writes, 0)
+      app:handle("click", box.y + row, box.x + 1)
+      break
+    end
   end
   local confirmation = frame(app, width, 16)
   assert(confirmation:find("Copy files", 1, true) and confirmation:find("1 item", 1, true), confirmation)

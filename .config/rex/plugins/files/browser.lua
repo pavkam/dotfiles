@@ -241,7 +241,7 @@ local function file_diff(sha, path, previous)
   refresh(page)
 end
 
--- Returns sha, author, date, body, changed-file fields and summary paragraphs.
+-- Returns sha, author, date, body, changed-file items and summary paragraphs.
 local function parse_commit(raw)
   local sha, author, date, body, stats = raw:match("^([^%z]+)%z([^%z]*)%z([^%z]*)%z([^%z]*)%z(.*)$")
   if not sha then return end
@@ -266,7 +266,8 @@ local function parse_commit(raw)
         or { { "+" .. added, "success" }, "  ", { "−" .. removed, "danger" } }
       local glyph = ui.file_style{ file = true, name = path:match("[^/]+$") or path }
       local label = ui.display(previous and previous .. " → " .. path or path)
-      files[#files + 1] = { icon = icons and glyph.icon or "", icon_style = glyph.color,
+      files[#files + 1] = { id = sha .. "\0" .. path, path = path, commit = sha,
+        icon = icons and glyph.icon or "", icon_style = glyph.color,
         label = label, label_style = "accent", value = delta,
         on_open = function() file_diff(sha, path, previous) end }
     end
@@ -493,7 +494,7 @@ if rex.args.commit_id then
       links_section = { title = hosted.project.provider }
       sections[#sections + 1] = links_section
     end
-    sections[#sections + 1] = { title = "Changed files", fields = files, paragraphs = summary }
+    sections[#sections + 1] = { title = "Changed files", items = files, paragraphs = summary }
     authored, date_field = tonumber(date) or date, { icon = "◷", label = "Date" }
     document = { fields = { { icon = commit_icon, label = "Commit", value = sha },
       { icon = "♙", label = "Author", value = author }, date_field }, sections = sections }
@@ -554,9 +555,13 @@ if rex.args.commit_id then
       end
       return dirty
     end,
-    selection_value = function() return id end,
-    shortcuts = ui.reader_shortcuts{ title = "Commit", { "Tab / Shift+Tab", "Switch between Overview and Diff", short = "Switch tabs", alias = "Enter" },
-      { "Click / Enter", "View file diff" },
+    selection_value = function()
+      local selected = view == overview and overview:current_item()
+      return selected and selected.entry.path or id
+    end,
+    shortcuts = ui.reader_shortcuts{ title = "Commit", { "Tab / Shift+Tab", "Switch between Overview and Diff", short = "Switch tabs" },
+      { "↑ ↓", "Select a changed file", short = "Changed files" },
+      { "Double-click / Enter", "View the selected file diff", short = "File diff" },
       { "Ctrl+O", "Open related reviews, issues and CI runs", short = "Related activity" },
       { "Ctrl+R", "Refresh the current view", short = "Refresh" }, { "Ctrl+Y", "Copy the commit ID" } },
     on_layout = function(_, _, height)
@@ -1167,6 +1172,7 @@ local function git_shortcuts(tab)
     { "Ctrl+G", "Return to Files" }, { "Esc", "Close" },
   }
   if tab == "log" then
+    rows[#rows + 1] = { "→ / ←", "Focus changed files or return to commits", short = "Changed files" }
     rows[#rows + 1] = { "Ctrl+L", "Load 100 older commits", short = "100 older" }
     rows[#rows + 1] = { "F7", "Merge commits across logs", short = "Merge commits" }
   elseif tab == "hosted" then
@@ -1252,7 +1258,7 @@ local function detail_rows(item, result, err)
       { icon = "♙", label = "Author", value = author },
       { icon = "◷", label = "Date", value = (ui.timestamp(tonumber(date) or date)) } },
     sections = { { title = "Message", paragraphs = paragraphs },
-      { title = "Changed files", fields = files, paragraphs = summary } },
+      { title = "Changed files", items = files, paragraphs = summary } },
   }
 end
 local function show_detail(view, item)
@@ -1276,6 +1282,7 @@ local function show_detail(view, item)
   if app.source then return detail_view:set_content({ { { "Details return when the search ends", "faint" } } }) end
   app:read_named("detail", argv, { timeout = 5 }, function(result, err)
     if detail_token ~= token then return false end
+    if active == "log" and (not view:current() or view:current().id ~= item.id) then return false end
     detail_view:set_content(detail_rows(item, result, err))
     return true
   end)
@@ -1384,6 +1391,12 @@ local function refresh()
   end
 end
 
+local function selected_change()
+  if active ~= "log" or app.focus ~= detail_view then return end
+  local selected, commit = detail_view:current_item(), pages.log:current()
+  if selected and commit and selected.entry.commit == commit.id then return selected.entry end
+end
+
 local function hints()
   if active == "files" then
     local result = (manager or repo) and { ui.views_hint } or {}
@@ -1403,6 +1416,7 @@ local function hints()
   end
   local item = pages[active]:current()
   local action = item and item.more and (active == "log" and "100 older" or "Load more") or "Open"
+  if selected_change() then action = "File diff" end
   if item and active == "worktrees" then action = "Open files" end
   if item and active == "branches" and not item.children then action = "View log" end
   if item and item.children then
@@ -1437,11 +1451,16 @@ app = ui.app{
     end
     return entries
   end,
-  search = function() return pages[active] or files end,
+  search = function()
+    if active ~= "log" or app.focus ~= detail_view then return pages[active] or files end
+  end,
   selection_value = function()
     local item = (pages[active] or files):current()
     if not item or item.more then return end
-    if active == "log" then return item.id end
+    if active == "log" then
+      local change = selected_change()
+      return change and change.path or item.id
+    end
     if active == "branches" then return item.name or item.label end
     if active == "hosted" then return item.url end
     return ssh_host and item.path and fs.format(location(item.path)) or item.path
@@ -1492,6 +1511,23 @@ app = ui.app{
     if active == "files" then return false end
     local view = pages[active]
     local item = view:current()
+    if active == "log" and split and split.mode == "side" then
+      if key == "right" and app.focus == view and item then
+        local list = detail_view.item_list
+        if list and list.items[1].entry.commit == item.id then
+          detail_view:select_item(list.index)
+          app.focus = detail_view
+        end
+        return true
+      elseif key == "left" and app.focus == detail_view and not detail_view:selection() then
+        app.focus = view
+        return true
+      elseif key == "open" and app.focus == detail_view then
+        -- The previous commit can still be on screen during the preview debounce.
+        if selected_change() then detail_view:handle(key) end
+        return true
+      end
+    end
     if key == "source" then
       if not manager then files:handle("source") end
       switch(1)

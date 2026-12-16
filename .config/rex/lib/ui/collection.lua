@@ -105,7 +105,8 @@ local function table_row(self, w, item, selected, focus, y)
   end
   local header = item == nil
   local bold = not header and ui.resolve(self.row_bold, item, selected)
-  local background = selected and (focus and "selection" or "selection_inactive") or nil
+  local background = selected and (focus and "selection" or "selection_inactive")
+    or self.hovered and self.hovered.item == item and "hover" or nil
   local lines, used = {}, math.min(2, w)
   lines[1] = ui.line(
     used,
@@ -349,6 +350,7 @@ function view:overlay(lines, now, box)
       self.scroll = nil
     else
       local top = math.floor(scroll.from + (scroll.to - scroll.from) * ui.ease.out_cubic(t) + 0.5)
+      scroll.shown = top
       for k = 0, self.visible - 1 do
         local i, y = top + k, self.offset + k + 1
         if self.rows[i] then
@@ -377,7 +379,7 @@ function view:overlay(lines, now, box)
       if not next_at or due < next_at then next_at = due end
       local code = codes[step + 1]
       -- The selected row keeps its selection colours.
-      if i ~= self.index and code and code ~= "" then lines[line] = tint(lines[line], code) end
+      if i ~= self.index and row ~= self.hovered and code and code ~= "" then lines[line] = tint(lines[line], code) end
     end
   end
   for k, at in pairs(changed) do
@@ -585,7 +587,7 @@ function view:draw_empty(lines, w, h, indent)
   end
 end
 
-function list_line(self, i, w, focus)
+local function item_line(self, i, w, focus)
   local row = self.rows[i]
   if self.draw_item and row.item ~= self.more_item then
     local line, mark_x = self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
@@ -600,6 +602,12 @@ function list_line(self, i, w, focus)
     row.mark_x = 3 + ui.badge_cells(w, type(label) == "table" and label.badge)
   end
   return ui.list_row(w, label, i == self.index, focus, marked, self.compact_marks)
+end
+
+function list_line(self, i, w, focus)
+  local line = item_line(self, i, w, focus)
+  if self.hovered and self.rows[i] == self.hovered and i ~= self.index then return tint(line, ui.theme.hover) end
+  return line
 end
 
 function view:draw(w, h, focus)
@@ -649,7 +657,8 @@ function view:draw(w, h, focus)
         local parts = preview(i)
         local count = math.min(#parts, h - #lines)
         for n = 1, count do
-          lines[#lines + 1] = ui.line(w, { "    ", { parts[n], "muted" } })
+          lines[#lines + 1] = ui.line(w, { "    ", { parts[n], "muted" } },
+            { background = self.hovered == self.rows[i] and i ~= self.index and "hover" or nil })
           self.preview_hits[#lines] = i
         end
         if count == #parts then self.visible = i - self.top + 1 end
@@ -672,6 +681,25 @@ function view:edit_cell(column, field)
 end
 
 local jumps = { page_up = true, page_down = true, first = true, last = true, wheel_up = true, wheel_down = true }
+-- Clicks and motion must hit the same logical record, even on a continuation
+-- line, during a scroll, or in a multi-column grouped list.
+function view:row_at(y, x)
+  if self.preview_cols then
+    for _, col in ipairs(self.preview_cols) do
+      if x >= col.x and x < col.x + col.w then return col.hits[y] end
+    end
+  elseif self.preview_hits then return self.preview_hits[y]
+  elseif self.offset and y > self.offset and y <= self.offset + self.visible then
+    return (self.scroll and self.scroll.shown or self.top) + y - self.offset - 1
+  end
+end
+
+function view:hover_at(y, x)
+  if self.cell_editor then return end
+  local index = self:row_at(y, x)
+  return self.rows[index], index
+end
+
 function view:handle(key, y, x, click)
   click = click or ui.item_click(self, key)
   if self.disabled then return false end
@@ -703,13 +731,7 @@ function view:handle(key, y, x, click)
       end
       return false
     end
-    local index
-    if self.preview_cols then
-      for _, col in ipairs(self.preview_cols) do
-        if x >= col.x and x < col.x + col.w then index = col.hits[y] end
-      end
-    elseif self.preview_hits then index = self.preview_hits[y]
-    else index = self.top + y - self.offset - 1 end
+    local index = self:row_at(y, x)
     local row = index and self.rows[index]
     if not row then return false end
     if key == "shift_click" then return self:extend_marks(index) end

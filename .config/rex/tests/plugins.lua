@@ -235,7 +235,7 @@ do
   local splits, terminal_output = {}, {}
   local linked_sha = string.rep("def1", 10)
   local log_ref, empty_commit, fail_patch
-  local patch_reads, pathspec = 0
+  local patch_reads, pathspec, patch_args, file_stats = 0
   local host = { block = {}, session = { new_split = function(opts)
     splits[#splits + 1] = opts
     return {}
@@ -276,12 +276,13 @@ do
       if flags:find("--patch", 1, true) then
         check(flags:find("--format= ", 1, true) and flags:find("--diff-merges=first-parent", 1, true))
         patch_reads = patch_reads + 1
+        patch_args = argv
         pathspec = argv[#argv]
         if fail_patch then return { ok = false, stderr = "Cannot read patch" } end
         stdout = empty_commit and "" or "diff --git a/main.lua b/main.lua\n@@ -1 +1 @@\n-old line\n+new line\n"
           .. string.rep(" context\n", 40)
       else
-        local stats = empty_commit and "" or "\0\n3\t1\tmain.lua\0-\t-\timage.png\0 2 files changed, 3 insertions(+), 1 deletion(-)\n"
+        local stats = empty_commit and "" or file_stats or "\0\n3\t1\tmain.lua\0-\t-\timage.png\0 2 files changed, 3 insertions(+), 1 deletion(-)\n"
         check(flags:find("%at", 1, true), "Use the author instant for the shared timestamp formatter")
         stdout = fields("abc12345", "Ada", "1709166600", "Merge UI\n\nKeep the views together.\n", stats)
       end
@@ -362,6 +363,25 @@ do
     draw(119)
     local wide = draw(120)
     if detail then has(wide, detail) end
+    local list = page.focus
+    if list.preview_hits and #list.rows > 1 then
+      local target
+      for _, box in ipairs(page.boxes) do
+        if box.node == list then
+          for line, index in pairs(list.preview_hits) do
+            if index ~= list.index then
+              target = list.rows[index]
+              page:handle("hover", box.y + line - 1, box.x + 2)
+              break
+            end
+          end
+        end
+      end
+      check(target and list.hovered == target, active .. " hover targets a different visible record")
+      check(page.focus == list and page:selection_value() == selection, active .. " hover preserves focus and selection")
+      page:handle("hover", 1, 1)
+      check(list.hovered == nil)
+    end
     draw(50)
     screen(page)
   end
@@ -488,8 +508,19 @@ do
       detail:handle("drag", y, x + 4)
       detail:handle("release", y, x + 4)
       check(#detail.pages == 0 and detail.focus:selected_text() == "main", "Dragging a file must select text")
+      verify_copy("main")
+      detail:handle("hover", y, x)
+      check(#detail.pages == 0 and detail.focus:selected_text() == "main")
       detail:handle("click", y, x)
       detail:handle("release", y, x)
+      check(#detail.pages == 0 and detail:selection_value() == "main.lua", "Single click selects the file")
+      local selected = screen(detail, width, 32)
+      check(selected:match("❯ [^\n]*main%.lua"), selected)
+      detail:handle("down")
+      check(detail:selection_value() == "image.png")
+      detail:handle("up")
+      check(detail:selection_value() == "main.lua")
+      detail:handle("open")
       check(pathspec == ":(literal)main.lua" and #detail.pages == 1)
       has(screen(detail, width, 32), "+new line")
       key(detail, "quit")
@@ -499,6 +530,12 @@ do
       key(detail, "quit")
     end
     local y, x = hit(detail, 90, "image.png")
+    detail:handle("hover", y, x)
+    check(detail.focus.hovered.entry.path == "image.png" and detail:selection_value() == "main.lua")
+    has(detail:frame(90, 32)[y], ui.theme.hover)
+    detail:handle("click", y, x)
+    detail:handle("release", y, x)
+    check(detail:selection_value() == "image.png" and #detail.pages == 0)
     detail:handle("click", y, x)
     detail:handle("release", y, x)
     check(pathspec == ":(literal)image.png" and #detail.pages == 1)
@@ -506,6 +543,20 @@ do
     key(detail, "tab")
     check(detail.focus.top == diff_top and #splits == pane_count)
     key(detail, "backtab")
+  end
+  do
+    local original, renamed = "old\tfile.txt", "deep/folder/new [literal]*.txt"
+    file_stats = "\0\n1\t2\t\0" .. original .. "\0" .. renamed .. "\0"
+    key(detail, "refresh")
+    detail:handle("document_end")
+    screen(detail, 24, 12)
+    detail:handle("up")
+    check(detail:selection_value() == renamed)
+    detail:handle("open")
+    check(patch_args[#patch_args - 3] == "abc12345" and patch_args[#patch_args - 2] == "--")
+    check(patch_args[#patch_args - 1] == ":(literal)" .. original and pathspec == ":(literal)" .. renamed)
+    key(detail, "quit")
+    file_stats = nil
   end
   empty_commit = true
   has(key(detail, "refresh"), "No files changed")

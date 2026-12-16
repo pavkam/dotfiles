@@ -237,7 +237,18 @@ function editor:draw_row(i, w, caret)
   local row = self.rows[i]
   local style = self.title_line and row.line == 1 and "focus" or self.style
   local parts = {}
-  if row.indent then parts[1] = { row.prefix or string.rep(" ", row.indent), row.icon_style or "accent" } end
+  local background
+  if row.item then
+    local selected = self.active_item == row.item
+    if selected then background = self.item_focus and "selection" or "selection_inactive"
+    elseif self.hovered == row.item and not self:selection() then background = "hover" end
+    if row.gutter then
+      parts[1] = { selected and row.start == row.item.start and "❯ " or "  ", self.item_focus and "focus" or "muted" }
+    end
+  end
+  if row.indent then
+    parts[#parts + 1] = { row.prefix or string.rep(" ", row.indent - (row.gutter or 0)), row.icon_style or "accent" }
+  end
   if row.gap_at then
     draw_text(self, parts, row.start, row.gap_at)
     parts[#parts + 1] = string.rep(" ", row.gap)
@@ -262,7 +273,7 @@ function editor:draw_row(i, w, caret)
     if room > 0 then parts[#parts + 1] = { " " .. string.rep("─", room), "divider" } end
   end
   local col = caret and not self:selection() and math.min(w, column(self, row) + 1) or nil
-  return ui.line(w, parts, { style = style }), col
+  return ui.line(w, parts, { style = style, background = background }), col
 end
 
 function editor:draw(w, h, focus)
@@ -529,13 +540,15 @@ function ui.detail_document(spec)
     rows[#rows + 1] = ui.field_list(spec.fields)
   end
   for _, section in ipairs(spec.sections or {}) do
-    if (section.fields and #section.fields > 0) or (section.paragraphs and #section.paragraphs > 0) then
+    if (section.fields and #section.fields > 0) or (section.items and #section.items > 0)
+       or (section.paragraphs and #section.paragraphs > 0) then
       separate()
       if rows.sections then rows.sections[#rows + 1] = true end
       if section.title and section.title ~= "" then
         rows[#rows + 1] = { section_heading = section.title, on_open = section.on_open, shortcut = section.shortcut }
       end
       if section.fields and #section.fields > 0 then rows[#rows + 1] = ui.field_list(section.fields) end
+      if section.items and #section.items > 0 then rows[#rows + 1] = { fields = section.items, selectable = true } end
       for _, paragraph in ipairs(section.paragraphs or {}) do rows[#rows + 1] = paragraph end
     end
   end
@@ -554,6 +567,7 @@ function rich:prepare(w)
   if w >= 32 then
     for _, field in ipairs(self.fields) do
       local icon = field.icon_width > 0 and field.icon_width + 1 or 0
+      if field.entry then icon = icon + 2 end
       if not field.multiline and self.room - icon - field.width - 2 >= 8 then
         fitting[field.group] = math.max(fitting[field.group] or 0, field.width)
       end
@@ -564,8 +578,10 @@ function rich:prepare(w)
       rows[#rows + 1], index = base[index], index + 1
     end
     local line = base[index].line
-    local icon_width = field.icon_width > 0 and self.room >= field.icon_width + 3 and field.icon_width + 1 or 0
+    local gutter = field.entry and self.room >= 6 and 2 or 0
+    local icon_width = field.icon_width > 0 and self.room - gutter >= field.icon_width + 3 and field.icon_width + 1 or 0
     local icon = icon_width > 0 and field.icon .. string.rep(" ", icon_width - ui.width(field.icon)) or ""
+    icon_width = icon_width + gutter
     local label_width = fitting[field.group] or field.label_width
     local aligned = icon_width + label_width + 2
     local inline = not field.multiline and field.width <= label_width and self.room - aligned >= 8
@@ -603,8 +619,12 @@ function rich:prepare(w)
     else
       wrap(field.body, field.stop, indent)
     end
-    if field.on_open then
-      for i = first, #rows do rows[i].on_open = field.on_open end
+    if field.on_open or field.entry then
+      for i = first, #rows do
+        rows[i].on_open = field.on_open
+        if field.entry then rows[i].item, rows[i].gutter = field, gutter > 0 and gutter or nil end
+      end
+      field.first, field.last = first, #rows
     end
     local head = rows[first]
     head.prefix, head.indent, head.icon_style = icon, icon_width, field.icon_style
@@ -621,6 +641,8 @@ end
 function rich:set_content(paragraphs, keep_position)
   local chunks, runs, fields, pos, lines = {}, {}, {}, 0, 0
   local starts, rules = {}, {}
+  local previous = keep_position and self:current_item()
+  local items = {}
   local function paragraph(spans)
     if lines > 0 then chunks[#chunks + 1], pos = "\n", pos + 1 end
     lines = lines + 1
@@ -656,6 +678,10 @@ function rich:set_content(paragraphs, keep_position)
         local field = { group = group, start = start, body = start + #f.label + 2, icon = f.icon or "•",
           on_open = f.on_open, multiline = f.label:find("[\r\n\t]"),
           width = ui.width(f.label), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width }
+        if block.selectable then
+          field.entry, field.id, field.index = f, assert(f.id, "Missing item ID"), #items + 1
+          items[field.index] = field
+        end
         if f.transition then
           local old = tostring(f.transition.before)
           spans[#spans + 1] = old
@@ -695,6 +721,12 @@ function rich:set_content(paragraphs, keep_position)
     self.fields, self.rows = fields, nil
   end
   self.style_runs, self.section_starts, self.mapped_rows = runs, starts, nil
+  -- Keep one text buffer for drag selection and copying. The list navigates
+  -- logical items, independently of their number of wrapped display lines.
+  self.item_list = #items > 0 and ui.list{ items = items } or nil
+  if previous and self.item_list and self.item_list:select_id(previous.id) then
+    self.cursor = self.item_list:current().start
+  end
   -- Map heading offsets to buffer lines; a paragraph may span several lines.
   self.rule_lines = {}
   for start, block in pairs(rules) do
@@ -735,7 +767,7 @@ end
 -- those lines while the cursor moves in the adjacent list. Selection and
 -- caret overlays always go through the normal renderer.
 function rich:draw_row(i, w, caret)
-  if not self.cache_rows or caret or self.anchor then return editor.draw_row(self, i, w, caret) end
+  if not self.cache_rows or caret or self.anchor or self.rows[i].item then return editor.draw_row(self, i, w, caret) end
   local row = self.rows[i]
   if row.runs ~= self.style_runs or row.theme ~= ui.theme or row.columns ~= w then
     row.rendered = editor.draw_row(self, i, w, false)
@@ -747,6 +779,18 @@ end
 function rich:draw(w, h, focus)
   self.viewport_width = w
   local width = reader_layout(self, w)
+  self.active_item, self.item_focus = self:current_item(), focus
+  if self.active_item then
+    -- Keyboard movement should reveal the value below a wrapped label.
+    -- Leave the viewport still during pointer selection and free scrolling.
+    if not self.free_scroll and not self.show_caret then
+      local item = self.active_item
+      local first = self.positions and self.positions[item.first] or item.first
+      local last = self.positions and self.positions[item.last] or item.last
+      self.top = math.min(first, math.max(self.top, last - h + 1))
+    end
+    focus = false
+  end
   if self.sheet then
     local current = locate(self)
     self.page = h
@@ -783,19 +827,62 @@ end
 local scroll = { wheel_up = true, wheel_down = true, page_up = true, page_down = true }
 local mutations = { cut = true, text = true, insert = true, open = true, tab = true,
   clear = true, backspace = true, delete = true, undo = true }
+function rich:current_item()
+  if not self.item_list or not self.rows or self:selection() then return end
+  local i = locate(self)
+  local y = self.positions and self.positions[i] or i
+  if self.free_scroll and (y < self.top or y >= self.top + self.page) then return end
+  return self.rows[i].item
+end
+
+function rich:select_item(index)
+  if not self.item_list or not self.item_list.rows[index] then return false end
+  self.item_list:select(index)
+  self.cursor, self.anchor, self.goal = self.item_list:current().start, nil, nil
+  self.free_scroll, self.show_caret = false, false
+  return true
+end
+
+function rich:hover_at(y, x)
+  if not self.item_list then return end
+  local hit
+  if self.sheet then
+    local pair = self.sheet[self.top + y - 1]
+    if pair then
+      if x <= self.width then hit = pair[1]
+      elseif x > self.width + column_gap and x <= self.width * 2 + column_gap then hit = pair[2] end
+    end
+  elseif self.hits and x <= self.width then hit = self.hits[y] end
+  return hit and self.rows[hit].item
+end
+
 function rich:field_action()
-  if self.disabled or not self.rows or self:selection() or self.free_scroll then return end
+  if self.disabled or not self.rows or self:selection() then return end
+  if self.free_scroll and not self:current_item() then return end
   local row = self.rows[locate(self)]
   return row and row.on_open
 end
 
-function rich:handle(key, data, x)
+function rich:handle(key, data, x, click)
   if key == "open" then
     local action = self:field_action()
     if action then action() return true end
   end
   if not key or key == "idle" or self.disabled or mutations[key] then return false end
   reader_layout(self, self.viewport_width or self.width or 80)
+  if self.item_list and not self:selection() then
+    local current = self:current_item()
+    if current and (key == "up" or key == "down" or key == "first" or key == "last") then
+      return self:select_item(ui.navigate(current.index, #self.item_list.rows, key, self.page))
+    elseif (self.free_scroll or not self.show_caret) and (key == "up" or key == "down") then
+      local first, last
+      for _, item in ipairs(self.item_list.items) do
+        if item.first > self.top + self.page - 1 then break end
+        if item.last >= self.top then first, last = first or item.index, item.index end
+      end
+      return self:select_item(key == "up" and (last or #self.item_list.rows) or (first or 1))
+    end
+  end
   if scroll[key] then
     local count = #(self.sheet or self.rows)
     self.top = ui.viewport(ui.navigate(self.top, count, key, self.page), 1, count, self.page, false)
@@ -821,6 +908,11 @@ function rich:handle(key, data, x)
   if key == "click" and self.hits and x >= 1 and x <= self.width then
     local row = self.rows[self.hits[data]]
     on_release = row and row.on_open
+    if row and row.item then
+      local activate = click or ui.item_click(self, key)
+      self.item_list:select(row.item.index)
+      on_release = function() activate(self, row.item.id) end
+    end
     local rule = row and self.rule_lines[row.line]
     if rule and rule.on_open then rule.on_open() return true end
   end

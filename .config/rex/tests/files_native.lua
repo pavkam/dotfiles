@@ -36,6 +36,15 @@ local function visible(pane, text)
   local ok, err = pcall(wait_for, text, function() return screen(pane):find(text, 1, true) end)
   if not ok then error(err .. "\n" .. screen(pane)) end
 end
+local function find_row(pane, text)
+  visible(pane, text)
+  local y = 0
+  for line in (screen(pane) .. "\n"):gmatch("([^\n]*)\n") do
+    y = y + 1
+    if line:find(text, 1, true) then return y, line end
+  end
+  error("Missing row " .. text)
+end
 local function toggle_key(pane, shortcut, label, enabled)
   visible(pane, shortcut .. " " .. label)
   -- Rex captures the ANSI foreground as its palette index, even in truecolor.
@@ -144,14 +153,8 @@ local function cases()
   key(origin, "home")
   key(origin, "shift+down")
   visible(origin, "2 marked")
-  local first_row = 0
-  for row in (screen(origin) .. "\n"):gmatch("([^\n]*)\n") do
-    first_row = first_row + 1
-    if row:find("copy-me", 1, true) then
-      assert(row:find("? ", 1, true) == 1, "Git status must start the row")
-      break
-    end
-  end
+  local first_row, first_line = find_row(origin, "copy-me")
+  assert(first_line:find("? ", 1, true) == 1, "Git status must start the row")
   command(origin, "send", ("\27[<4;12;%dM\27[<4;12;%dm"):format(first_row, first_row))
   visible(origin, "1 marked")
   key(origin, "space")
@@ -171,6 +174,13 @@ local function cases()
   key(reopened, "escape")
   key(origin, "ctrl+p")
   visible(origin, "Actions · Files")
+  local pointer = ("\27[<35;14;%dM"):format(find_row(origin, "Open as root"))
+  command(origin, "send", pointer)
+  visible(origin, "Use this folder as root")
+  key(origin, "up")
+  visible(origin, "Open a local or SSH path")
+  command(origin, "send", pointer)
+  assert(not screen(origin):find("Use this folder as root", 1, true))
   command(origin, "send", "Ctrl+H")
   visible(origin, "Toggle dotfiles")
   key(origin, "enter")
@@ -461,6 +471,69 @@ local function cases()
   wait_for("copy card to close", function() return not screen(origin):find("[ Close ]", 1, true) end)
   assert(blocks() == before)
   assert(fs.run(fresh, { "cat", fresh.path .. "/completed/copy-me" }) == "copied exactly")
+
+  -- Reuse a path across commits. Choose files from both the Git Log split
+  -- and the narrow Commit pane, including a row below the initial viewport.
+  git("add", "--", "copy-me")
+  git("commit", "-qm", "First revision")
+  assert(fs.run(source, { "sh", "-ec", [[
+    cd "$1"
+    printf 'new revision\n' > copy-me
+    for n in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20; do
+      printf 'only in file %s\n' "$n" > "part-$n.txt"
+    done
+  ]], "test", source.path }))
+  git("add", "--", "copy-me", "part-*.txt")
+  git("commit", "-qm", "Second revision")
+  command(origin, "do", "com.superlogical.terminal.resize", "columns=150", "rows=28")
+  key(origin, "alt+o")
+  key(origin, "ctrl+r")
+  visible(origin, "Second revision")
+  key(origin, "home")
+  visible(origin, "part-01.txt")
+  key(origin, "right")
+  visible(origin, "File diff")
+  key(origin, "enter")
+  visible(origin, "+new revision")
+  assert(not screen(origin):find("only in file", 1, true))
+  key(origin, "escape")
+  key(origin, "left")
+  key(origin, "down")
+  wait_for("first revision details", function()
+    local text = screen(origin)
+    return text:find("copy-me", 1, true) and not text:find("part-01.txt", 1, true)
+  end)
+  key(origin, "right")
+  key(origin, "enter")
+  visible(origin, "+copied exactly")
+  assert(not screen(origin):find("+new revision", 1, true))
+  key(origin, "escape")
+  key(origin, "left")
+  key(origin, "up")
+  key(origin, "enter")
+  local commit
+  wait_for("second revision commit pane", function()
+    local all = rex.json.decode(run{ "rex", "block", "ls", "-s", shell.session, "--json" })
+    for _, block in ipairs(all.blocks) do
+      if block.label:find("🧩 Commit", 1, true) and block.label:find("Second revision", 1, true) then
+        commit = { session = shell.session, id = block.block_id }
+        return true
+      end
+    end
+  end)
+  command(commit, "do", "com.superlogical.terminal.resize", "columns=36", "rows=17")
+  visible(commit, "Changed files")
+  key(commit, "down")
+  key(commit, "end")
+  local row = find_row(commit, "part-19.txt")
+  local click = ("\27[<0;10;%dM\27[<0;10;%dm"):format(row, row)
+  command(commit, "send", click)
+  wait_for("selected changed file", function() return screen(commit):match("❯ [^\n]*part%-19%.txt") end)
+  key(commit, "enter")
+  visible(commit, "+only in file 19")
+  assert(not screen(commit):find("only in file 20", 1, true))
+  key(commit, "escape")
+  visible(commit, "part-19.txt")
 end
 
 local ok, err = xpcall(cases, debug.traceback)

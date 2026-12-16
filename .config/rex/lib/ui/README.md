@@ -539,7 +539,7 @@ end, true)
 | `ui.field` | Single-line UTF-8 editor with `prefix`, `placeholder`, `value`, `on_change(field, text)`, `on_submit(field, text)`. Ctrl+U clears. `:set(text)` changes the value silently |
 | `ui.text_view` | Scrollable wrapped text. Supply a string, a list of paragraphs, or a function returning either. Each paragraph can be a string or `{text, style}`. Wrapped lines keep the paragraph style. For a custom layout, pass `render(value, width)` to return display rows built with `ui.line`. Also supports `style`, `focus_style`, `line_style(line, index)` and `top` |
 | `ui.field_list` | A field group inside `ui.rich_text` paragraphs. Supply `icon`, `label`, and either `value` (text, a number, a boolean, or styled spans) or `transition = { before = "open", after = "done" }`. Transitions align the old value, arrow and new value in columns. Small panes wrap values below their labels. Optional `gap = true` adds a blank line. Copying omits icons and layout padding. |
-| `ui.detail_document` | Builds selectable paragraphs from a title, byline, fields and ordered sections. Each section accepts a title, fields and paragraphs. An optional `on_open` callback makes its heading clickable. The viewer binds the displayed `shortcut` and exposes it in Actions. The shortcut and ↗ stay out of copied text. Empty sections take no space. |
+| `ui.detail_document` | Builds selectable paragraphs from a title, byline, fields and ordered sections. Each section accepts a title, fields, list items and paragraphs. An optional `on_open` callback makes its heading clickable. The viewer binds the displayed `shortcut` and exposes it in Actions. The shortcut and ↗ stay out of copied text. Empty sections take no space. |
 | `ui.rich_text` | Selectable, read-only text. Supply `paragraphs` as a list of strings or lists of spans, e.g. `{ "Message", { { "+3", "success" }, " lines" } }`. Use `:set_content(paragraphs)` to refresh. A field with `on_open` activates on Enter or mouse release anywhere on its wrapped rows. Dragging selects text. Pass `true` as the second argument to retain the viewport and caret position when live text changes. `word_wrap = true` wraps at spaces and `max_width` limits the reading width in terminal cells. |
 | `ui.editor` | Multiline UTF-8 editor with soft wrapping, undo and click positioning. Pass `value`, `on_change(editor, text)` and `word_wrap = true` to wrap at spaces where possible. `:set(text, cursor)` resets undo and takes a byte offset |
 | `ui.document` | Fixed title field, divider and word-wrapped multiline body. Pass `value`, `title_hint`, `placeholder`, `on_change(document, text)` and `on_copy(document, text)`. Use `:set(text)` to open another document |
@@ -615,6 +615,13 @@ Click to place the native terminal cursor. Drag to select text in either directi
 
 In `ui.rich_text`, the arrows move the cursor, **Shift+arrows** extend the selection, and **Ctrl+A** selects the document. **Ctrl+C** copies the underlying plain text, including original tabs and line breaks. Soft wrapping and colors only affect display. The mouse wheel and Page Up/Down scroll independently of the selection.
 
+For selectable rows within a document, pass `items` on a section. Each item
+uses the field format with a stable `id` and an `on_open` callback. All wrapped
+lines belong to the same item. Click or use **↑/↓** to select a row, then
+press **Enter** or double-click to open it. Drag still selects plain text.
+Use `reader:select_item(index)` to move into the list from an adjacent view.
+`reader:current_item()` returns the selected record with its original `entry`.
+
 `ui.document` keeps the first line as the title and the remaining text as the body. **↓** from the title enters the body, **↑** on its first visual row returns to the title, and clicking either field places the cursor. Enter inserts a line break only in the body. Moving between fields leaves the stored text unchanged. Selection is local to the active field. Undo follows edit order across both fields.
 
 Both `ui.field` and `ui.editor` use the same selection and undo logic. Hold **Shift** with arrows, Home, End or Page Up/Down to select. **Alt+Shift+←/→** selects by word and **Ctrl+A** selects all. **Ctrl+C** copies, **Ctrl+X** cuts, and **Backspace** or **Delete** removes the selection. Typing or pasting replaces it. **Ctrl+Z** restores both the text and the selection. With no selection, the app keeps its own copy and cut bindings. Command-key equivalents work when the client forwards them.
@@ -648,6 +655,12 @@ A custom row control can return true from `on_row_click(view, item, row, column)
 Empty lists, tables, trees and record lists centre their message and next step in the rows below any headings; a body of four rows or fewer puts it on the first row instead. Set `center_empty = false` to keep it on the first row. For a shorter label or optional drawing, pass `empty = { text = "No mappings in this session", short = "No mappings", art = { "--[=  =]--" } }`. This form centers the message and drawing together. The drawing appears only when every row fits.
 
 For a multiline list, pass `preview = function(item) return item.body end` to `ui.list`. The default `preview_lines = 2` shows up to two muted, indented rows. Long text wraps, blank lines are skipped, and a click on a preview selects the same item as its title. Call `:set_items(items)` after changing preview text.
+
+Lists, tables, trees and records highlight the row under the pointer using
+their click targets. Hover preserves focus, selection and marks. The shared
+Actions menu uses `hover_select = true` so the description follows the pointer.
+Custom controls can provide `hover_at(y, x)` to return a row object and
+compare it with `self.hovered` when drawing. Return nil for headings and gaps.
 
 Both support `:current()`, `:select(i)`, `:counter()`, `:filter(text)`, and `:set_items(items)`. Use `:select_id(id)` to select a visible item by ID. Selection follows each item's `id` or the result of `id_of(item)` during refresh and sorting. Provide unique stable IDs for recreated records. `search_text(item)` overrides the default case-insensitive substring filter. `on_change(view, item, index)` handles selection movement. Enter calls `on_open(view, item, index)`. Set `open_on_click = true` for single-click activation.
 

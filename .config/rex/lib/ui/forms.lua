@@ -27,6 +27,7 @@ function ui.form_field(opts)
     end,
   })
   local menu = ui.widget({ items = {}, index = 1, top = 1 }, {
+    hover_at = function(self, y) return self.items[self.top + y - 1] end,
     draw = function(self, w, h)
       local lines = {}
       self.top = ui.viewport(self.top, self.index, #self.items, h, true)
@@ -35,7 +36,7 @@ function ui.form_field(opts)
         local row, selected = self.items[n], self.index == n
         lines[i] = ui.line(w, { { selected and "› " or "  ", "accent" },
           { row.label or row.value, selected and "selected" or "text" } },
-          { background = selected and "selection" or nil })
+          { background = selected and "selection" or self.hovered == row and "hover" or nil })
       end
       return lines
     end,
@@ -86,7 +87,7 @@ function ui.form_field(opts)
     if key == "click" then
       for _, box in ipairs(page.boxes) do
         if box.node == menu and y >= box.y and y < box.y + box.h and x >= box.x and x < box.x + box.w then
-          local row = menu.items[menu.top + y - box.y]
+          local row = menu:hover_at(y - box.y + 1)
           if row then take(row) end
           return true
         end
