@@ -71,10 +71,20 @@ local function footer(app, w, h)
   local lines = app:frame(w, h)
   return table.concat(lines, "\n", assert(app.divider_row) + 1, h):gsub("\27%[[%d;]*m", "")
 end
-local function details_key(app, w, h, checked)
+local function toggle_key(app, key_label, label, checked, w, h)
+  w, h = w or 80, h or 18
   local frame = app:frame(w, h)
   local bar = table.concat(frame, "\n", app.footer_offset + 1, h)
-  has(bar, ui.paint("1;" .. (checked and ui.theme.success or ui.theme.warning), "F1") .. " Details")
+  has(bar, ui.paint("1;" .. (checked and ui.theme.success or ui.theme.warning), key_label) .. " " .. label)
+  check(not bar:find("●", 1, true) and not bar:find("○", 1, true), "Toggle keys carry their own state")
+  for _, item in ipairs(ui.palette_items(app)) do
+    if ui.key_label(item.key) == key_label then
+      check(item.checked == checked, "Missing toggle state in Actions for " .. label)
+      check(not item.label:find("●", 1, true) and not item.label:find("○", 1, true))
+      return
+    end
+  end
+  error("Missing toggle action for " .. label)
 end
 local function click_footer(app, label, w, h)
   w, h = w or 80, h or 18
@@ -208,13 +218,13 @@ do
     return { status = "ok", path = "/src", entries = {
       { name = ".private" }, { name = ".env", file = true }, { name = "visible.txt", file = true } } }
   end } })
-  has(footer(hidden_files, 35, 14), "⌃H ● Hidden")
+  toggle_key(hidden_files, "⌃H", "Hidden", true, 35, 14)
   has(key(hidden_files, "right"), "nested.txt")
   key(hidden_files, hidden_files:binding("\8"))
-  has(footer(hidden_files, 35, 14), "⌃H ○ Hidden")
+  toggle_key(hidden_files, "⌃H", "Hidden", false, 35, 14)
   check(hidden_files:selection_value() == "/src/visible.txt" and hidden_files.focus:counter() == "1/1")
   key(hidden_files, "text", ".env")
-  has(footer(hidden_files, 35, 14), "⌃H ○ Hidden")
+  toggle_key(hidden_files, "⌃H", "Hidden", false, 35, 14)
   key(hidden_files, hidden_files:binding("[104;5u"))
   check(hidden_files:selection_value() == "/src/.env")
 end
@@ -314,18 +324,19 @@ do
     local bar = footer(page, 120, 28)
     local at = 1
     for _, hint in ipairs({ "⌃P Actions", "Esc Close", "/ Search", "⌃C Copy", "⌃V Send to work pane",
-        "⌃R Refresh", "↵ " .. (verb or "Open"), "F7 ● " .. (merges or "Show merged") }) do
+        "⌃R Refresh", "↵ " .. (verb or "Open"), "F7 " .. (merges or "Show merged") }) do
       at = assert(bar:find(hint, at, true), "Missing or misplaced " .. hint .. "\n" .. bar)
     end
+    toggle_key(page, "F7", merges or "Show merged", true, 120, 28)
     check(not bar:find("⌃L", 1, true) and not bar:find("⌃O", 1, true))
   end
   local function check_modes(page, active, secondary, detail)
     local selection = page:selection_value()
-    details_key(page, 140, 28, false)
+    toggle_key(page, "F1", "Details", false, 140, 28)
     local split = page.body[#page.body]
     check(split.mode == "hidden", active .. " starts without preview")
     click_footer(page, "F1", 140, 28)
-    details_key(page, 140, 28, true)
+    toggle_key(page, "F1", "Details", true, 140, 28)
     local function draw(width)
       local frame = screen(page, width, 28)
       local strip = frame:match("^[^\n]+")
@@ -364,7 +375,8 @@ do
   has(key(browser, "accelerator", "l"), "HEAD → main")
   check_modes(browser, "Git Log", "Ada", "Changed files")
   git_bar(browser, "Open", "Merge commits")
-  has(click_footer(browser, "Merge commits"), "F7 ○ Merge commits")
+  click_footer(browser, "Merge commits")
+  toggle_key(browser, "F7", "Merge commits", false)
   check(browser:selection_value() == "def1")
   check(not key(browser, "refresh"):find("Merge UI", 1, true))
   has(key(browser, browser:binding("F7")), "Merge UI")
@@ -714,8 +726,10 @@ do
   tree:select_id("runs")
   key(hosted, "left")
   tree:select_id("reviews")
-  has(key(hosted, hosted:binding("[18~")), "F7 ○ Show merged")
-  has(click_footer(hosted, "● Show closed"), "F8 ○ Show closed")
+  key(hosted, hosted:binding("[18~"))
+  toggle_key(hosted, "F7", "Show merged", false)
+  click_footer(hosted, "Show closed")
+  toggle_key(hosted, "F8", "Show closed", false)
   check(not hosted_host.preferences:get("hosted_merged", true) and not hosted_host.preferences:get("hosted_closed", true))
   check(hosted_host.preferences:get("hosted_details"))
   for _, w in ipairs({ 20, 32, 100 }) do
@@ -724,18 +738,19 @@ do
     for _, toggle in ipairs({ "Merged", "Closed" }) do
       if w == 20 then
         key(hosted, "palette")
-        has(key(hosted, "text", toggle), "○ Show " .. toggle:lower())
+        has(key(hosted, "text", toggle), "Show " .. toggle:lower())
+        check(hosted.pages[1].focus:current().item.checked == false)
         key(hosted, "quit")
         key(hosted, "quit")
       else
-        has(bar, (toggle == "Merged" and "F7" or "F8") .. " ○ " .. (w == 32 and toggle or "Show " .. toggle:lower()))
+        toggle_key(hosted, toggle == "Merged" and "F7" or "F8", w == 32 and toggle or "Show " .. toggle:lower(), false, w, 16)
       end
     end
   end
   check(hosted.focus == tree)
   has(key(hosted, "text", "filter"):match("^[^\n]+"), "filter")
   click_footer(hosted, "Show closed")
-  has(screen(hosted), "● Show closed")
+  toggle_key(hosted, "F8", "Show closed", true)
   check(tree.query == "filter" and hosted.focus == tree)
   key(hosted, "text", "/")
   local search = assert(hosted.source)
@@ -743,7 +758,7 @@ do
   local revision = search.revision
   click_footer(hosted, "F8")
   check(hosted.source == search and search.revision > revision and search.field.value == "filter")
-  has(footer(hosted, 40, 16), "F8 ○ Closed")
+  toggle_key(hosted, "F8", "Closed", false, 40, 16)
   check(hosted.focus == tree and #hosted.pages == 0)
   key(hosted, "quit")
   key(hosted, "clear")
@@ -780,9 +795,11 @@ do
   refresh_reads({ ["for-each-ref"] = 1 })
   key(hosted, "tab")
   check(hosted.focus == tree)
-  has(screen(hosted), "F8 ○ Show closed")
-  has(key(hosted, hosted:binding("[57371u")), "F8 ● Show closed")
-  has(key(hosted, hosted:binding("[57370u")), "F7 ● Show merged")
+  toggle_key(hosted, "F8", "Show closed", false)
+  key(hosted, hosted:binding("[57371u"))
+  toggle_key(hosted, "F8", "Show closed", true)
+  key(hosted, hosted:binding("[57370u"))
+  toggle_key(hosted, "F7", "Show merged", true)
   key(hosted, "tab")
   key(hosted, "tab")
   before = #jobs
@@ -843,16 +860,16 @@ do
   check(#gallery.pages == 0, "Reset confirms just once")
   gallery.focus = tabs
   for _ = 1, 4 do key(gallery, "right") end
-  details_key(gallery, 120, 30, false)
+  toggle_key(gallery, "F1", "Details", false, 120, 30)
   key(gallery, "toggle_details")
-  details_key(gallery, 120, 30, true)
+  toggle_key(gallery, "F1", "Details", true, 120, 30)
   screen(gallery, 50, 8)
   local needs_space = false
   for _, item in ipairs(ui.palette_items(gallery)) do
     if item.action == "toggle_details" then needs_space = item.label:find("Needs more space", 1, true) end
   end
   check(needs_space, "Compact gallery preserves the preview choice")
-  details_key(gallery, 120, 30, true)
+  toggle_key(gallery, "F1", "Details", true, 120, 30)
 end
 
 -- The browser picker keeps its query and editing focus while reloading history.
@@ -878,6 +895,7 @@ do
     end },
   })
   has(screen(picker), "example.org/1")
+  toggle_key(picker, "F2", "Pinned", false)
   has(screen(picker, 90, 18), "Local")
   key(picker, "accelerator", "p")
   check(not pinned_url)
@@ -921,7 +939,7 @@ do
   has(no_matches, "↵ Open")
   check(picker:selection_value() == "absent.invalid", "The field still copies its typed value")
   check(picker.body[3]:current().url == "https://absent.invalid", "A typed host is offered as an Open row")
-  check(not no_matches:find("F2 ○ Pinned", 1, true) and not no_matches:find("⌃D Remove", 1, true))
+  check(not no_matches:find("F2 Pinned", 1, true) and not no_matches:find("⌃D Remove", 1, true))
   key(picker, "quit")
   local addresses = picker.body[3]
   function addresses:on_open(item) chosen = item.url end
@@ -937,6 +955,7 @@ do
   has(addresses:draw(48, 1, true)[1], chosen)
   key(picker, "up")
   has(addresses:draw(48, 1, true)[1], "example.org/pinned")
+  toggle_key(picker, "F2", "Pinned", true)
   key(picker, "down")
   key(picker, picker:binding("\1"))
   check(picker.focus == field and field:selected_text() == "example", "Ctrl+A edits the query from history")
@@ -1051,14 +1070,14 @@ end
 check(source_results(notes_list, "continued"):selection_value() == notes[1].text)
 key(notes_list, "quit")
 common(notes_list, true)
-details_key(notes_list, 140, 28, false)
+toggle_key(notes_list, "F1", "Details", false, 140, 28)
 check(notes_list.body[2].mode == "hidden")
 click_footer(notes_list, "F1", 140, 28)
-details_key(notes_list, 140, 28, true)
+toggle_key(notes_list, "F1", "Details", true, 140, 28)
 check(notes_list.body[2].mode == "side")
 do
   local another = launch("notes", notes_host, notes_file)
-  details_key(another, 140, 28, true)
+  toggle_key(another, "F1", "Details", true, 140, 28)
   check(another.body[2].mode == "side")
 end
 screen(notes_list, 35, 18)
@@ -1558,7 +1577,8 @@ do
   key(pane, "palette")
   has(key(pane, "text", "reading"), "Select all")
   key(pane, "clear")
-  has(key(pane, "text", "signal"), "KILL")
+  key(pane, "text", "signal")
+  has(screen(pane, 80, 28), "KILL")
   key(pane, "clear")
   has(key(pane, "text", "Ctrl+K"), "Force a child process to stop")
   key(pane, "quit")
@@ -1728,18 +1748,18 @@ do
   local tall = screen(scoped, 90, 40)
   has(tall, "This pane · root · 3 processes")
   check(tall:find("Local%s+· This pane"), "A local pane leads with the shared Local badge: " .. (tall:match("[^\n]*This pane[^\n]*") or ""))
-  has(tall, "○ All processes")
+  toggle_key(scoped, "F7", "All processes", false, 90, 40)
   has(tall, "Details ")
   has(tall, "Working directory")
   has(tall, "/projects/demo folder")
   has(tall, "Sampled")
   check(not screen(scoped, 90, 12):find("Working directory", 1, true), "Short panes keep the tree only")
   check(scoped:binding("F7") == "toggle_all" or scoped.keys.F7 == "toggle_all")
-  local all = key(scoped, "toggle_all")
-  has(all, "● All processes")
+  key(scoped, "toggle_all")
+  toggle_key(scoped, "F7", "All processes", true)
   local reopened = launch("activity", process_host)
-  details_key(reopened, 140, 40, true)
-  has(footer(reopened, 140, 40), "F7 ● All processes")
+  toggle_key(reopened, "F1", "Details", true, 140, 40)
+  toggle_key(reopened, "F7", "All processes", true, 140, 40)
   check(reopened.body[2].mode == "side")
   has(screen(scoped, 90, 40), "All processes · ")
   has(screen(scoped, 90, 40), "3 processes")
@@ -1749,7 +1769,8 @@ do
   has(key(scoped, "first"), "1/3")
   has(key(scoped, "TERM"), "Select a running descendant")
   local scoped_source = source_results(scoped, "server.py")
-  has(key(scoped, "toggle_all"), "○ All processes")
+  key(scoped, "toggle_all")
+  toggle_key(scoped, "F7", "All processes", false)
   scoped:poll_source(assert(scoped_source.due))
   check(scoped_source:selection_value() == "110")
   key(scoped, "quit")
@@ -1869,12 +1890,14 @@ do
   has(owners, "2 listeners · 2 owners hidden")
   has(owners, "Owner hidden: another user's process (needs sudo)")
   check(not owners:find("Unknown process", 1, true), "Hidden owners read as a muted dash, not a name")
-  has(key(ports, "toggle_mine"), "● Mine only")
+  key(ports, "toggle_mine")
+  toggle_key(ports, "F7", "Mine only", true)
   check(prefs:get("toggle_mine"))
   check(#grid.rows == 0, "Mine only hides listeners of other users")
   local filtered_ports = source_results(ports, "8000")
   check(not filtered_ports:current(), "Mine only applies to source searches")
-  has(key(ports, "toggle_mine"), "○ Mine only")
+  key(ports, "toggle_mine")
+  toggle_key(ports, "F7", "Mine only", false)
   ports:poll_source(assert(filtered_ports.due))
   check(filtered_ports:selection_value() == "0.0.0.0:8000")
   key(ports, "quit")
@@ -2198,8 +2221,8 @@ do
   do
     local prefs = ui.preferences("tasks", false)
     local first = start({}, prefs)
-    details_key(first, 160, 28, false)
-    has(footer(first, 160, 28), "F7 ● Finished")
+    toggle_key(first, "F1", "Details", false, 160, 28)
+    toggle_key(first, "F7", "Finished", true, 160, 28)
     key(first, first:binding("F1"))
     key(first, first:binding("F7"))
     check(request.hide_finished, "Saving Finished still refreshes the current tab")
@@ -2207,14 +2230,14 @@ do
 
     local reopened = start({}, prefs)
     check(request.tab == "tree" and request.hide_finished, "Restore the filter before the first read")
-    details_key(reopened, 160, 28, true)
+    toggle_key(reopened, "F1", "Details", true, 160, 28)
     has(screen(reopened, 160, 28), "Shared toolkit")
-    has(footer(reopened, 160, 28), "F7 ○ Finished")
+    toggle_key(reopened, "F7", "Finished", false, 160, 28)
     key(reopened, reopened:binding("F1"))
     key(reopened, reopened:binding("F7"))
     local again = start({}, prefs)
     check(not request.hide_finished and not screen(again, 160, 28):find("Shared toolkit", 1, true))
-    has(footer(again, 160, 28), "F7 ● Finished")
+    toggle_key(again, "F7", "Finished", true, 160, 28)
   end
   do
     local parent = start({ source_block = "fixture", source_label = "Planner", board = "team",
@@ -2455,7 +2478,7 @@ do
   local bar = footer(board, 132, 24)
   local previous = 0
   for _, label in ipairs({ "⌃P Actions", "Tab Views", "/ Search", "↑↓ Move", "← → Fold", "↵ Open", "Esc Close",
-    "F1 Details", "F4 Comment", "F7 ● Finished", "⌃R Refresh" }) do
+    "F1 Details", "F4 Comment", "F7 Finished", "⌃R Refresh" }) do
     local at = bar:find(label, 1, true)
     check(at and at > previous, label .. " out of order in " .. bar)
     previous = at
@@ -2463,9 +2486,9 @@ do
   check(not bar:find("⌃C Copy", 1, true) and not bar:find("⌃V Send", 1, true))
   local first = bar:match("^[^\n]*")
   check(not board:handle("click", board.footer_offset + 1, ui.width(first:match("^(.-)•")) + 1))
-  click_footer(board, "● Finished")
-  has(screen(board), "○ Finished")
-  has(footer(board, 32, 16), "F7 ○ Finished")
+  click_footer(board, "Finished")
+  toggle_key(board, "F7", "Finished", false)
+  toggle_key(board, "F7", "Finished", false, 32, 16)
   check(request.tab == "tree" and request.hide_finished and board.focus:current() == project)
   local filtered = source_results(board, "unloaded")
   check(request.op == "search" and request.hide_finished)
@@ -2479,7 +2502,8 @@ do
   open_child()
   check(request.board == "shared" and split.layout.block.options.command[4].board == "shared")
   check(not request.hide_finished and split.layout.block.options.command[4].hide_finished)
-  has(key(board, "tab"), "○ Finished")
+  key(board, "tab")
+  toggle_key(board, "F7", "Finished", false)
   check(request.tab == "work" and request.hide_finished)
   close_child()
   board = local_board
@@ -3703,7 +3727,8 @@ do
   has(details, "192.168.1.2:59529 → 104.18.4.104:443")
   has(key(child, child:binding("[112;5u")), "Actions")
   key(child, "quit")
-  has(key(child, child:binding("F5")), "F5 ○ Sampling")
+  key(child, child:binding("F5"))
+  toggle_key(child, "F5", "Sampling", false)
   key(child, "quit")
   check(child.closed and not activity.closed and activity:selection_value() == "501" and procs.query == "Chrome")
   split_error = "Split unavailable"
@@ -3768,8 +3793,9 @@ do
   local paused = screen(activity, 140, 36)
   check(not host.preferences:get("wall_legend", true) and not host.preferences:get("sampling", true))
   key(activity, "refresh")
-  has(footer(activity, 140, 36), "F5 ○ Sampling")
-  for _, hint in ipairs({ "⌃P Actions", "Tab Views", "F8 Focus", "F7 ○ Legend", "F5 ○ Sampling",
+  toggle_key(activity, "F5", "Sampling", false, 140, 36)
+  toggle_key(activity, "F7", "Legend", false, 140, 36)
+  for _, hint in ipairs({ "⌃P Actions", "Tab Views", "F8 Focus", "F7 Legend", "F5 Sampling",
     "⌃R Refresh", ui.close_hint[1] .. " Close" }) do has(paused, hint) end
   key(activity, activity:binding("[15~"))
   for _, w in ipairs({ 1, 9, 24, 60, 104, 105, 200 }) do
@@ -4009,7 +4035,7 @@ do
   has(text, "8765   python3")
   check(picker.body[3]:current() ~= nil, "stale rows stay selectable")
   key(picker, "palette")
-  local card = screen(picker, 90, 28)
+  local card = screen(picker, 90, 72)
   local count = 0
   for _, name in ipairs({ "Open", "Pin", "Copy URL", "Remove from recent", "Clear recent", "external browser", "Refresh" }) do
     if card:find(name, 1, true) then count = count + 1 end

@@ -178,6 +178,12 @@ function ui.toggle_mark(checked)
   return checked and "●" or "○"
 end
 
+-- A false state is still a toggle. Only nil uses the ordinary shortcut ink.
+function ui.shortcut_style(checked, ink)
+  if checked ~= nil then return "1;" .. (checked and ui.theme.success or ui.theme.warning) end
+  return ink == "danger" and "1;" .. ui.theme.danger or ui.theme.key
+end
+
 -- Actions leads, followed by navigation, then core commands (F keys in numerical order).
 local footer_order = { ["⌃P"] = 1, Tab = 2, ["/"] = 3, Type = 3, ["↵"] = 5, Esc = 6 }
 local arrows = { "↑", "↓", "←", "→" }
@@ -195,25 +201,14 @@ local function footer_group(hint, columns, order, dense)
   local number = tonumber(key:match("^F(%d+)$"))
   local label = display((dense and hint.short) or hint[2])
   if hint.action then label = ui.caption(label) end
-  local prefix = key
-  local details = key == "F1" and hint.checked ~= nil
-  local key_style = hint[3] == "danger" and "1;" .. ui.theme.danger or ui.theme.key
-  if details then key_style = "1;" .. (hint.checked and ui.theme.success or ui.theme.warning) end
-  local styled = paint(key_style, key)
-  if hint.checked ~= nil and not details then
-    local mark = ui.toggle_mark(hint.checked)
-    prefix = key .. " " .. mark
-    styled = styled .. " " .. paint(ui.style(hint.checked and "success" or "muted"), mark)
-  end
+  local prefix = ui.fit_head(key, columns)
+  local styled = paint(ui.shortcut_style(hint.checked, hint[3]), prefix)
   local cells = width(prefix)
   local room = columns - cells - 1
   if room > 0 then
     label = ui.fit_head(label, room)
     cells = cells + 1 + width(label)
     styled = styled .. " " .. label
-  elseif cells > columns then
-    prefix = ui.fit_head(key, columns)
-    styled, cells = paint(key_style, prefix), width(prefix)
   end
   return { text = styled, width = cells, prefix = width(prefix), hint = hint, order = order, number = number,
     rank = footer_rank(key, number), priority = ui.hint_priority(hint) }

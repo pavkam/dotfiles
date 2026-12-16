@@ -186,6 +186,7 @@ local function fixture(opts)
     })
     panel.branch = opts.branch
     panel.badge = opts.badge
+    panel.following = opts.following
     app.host = { exec = function(_, request)
       ctx.clipboard = request.stdin
       return { ok = true }
@@ -318,12 +319,47 @@ do
       if row:find(ui.icon("storage"), 1, true) then summary = row end
     end
     assert(summary and ui.width((summary:gsub("\27%[[%d;]*m", ""))) <= width)
+    local gap = ui.icon_set() == "nerd" and "  " or " "
+    assert(summary:find(ui.glyph("visible") .. gap .. "5", 1, true), "Leave space after the eye")
     for _, metric in ipairs(metrics) do
       local icon, style, value, label = (table.unpack or unpack)(metric)
       assert(summary:find(ui.paint(ui.theme[style], ui.icon(icon) .. value), 1, true), icon)
       if label then eq(summary:find(" " .. label, 1, true) ~= nil, width == 140, icon) end
     end
   end
+end
+
+-- The summary shares the tree's icons. Only the name is shortened and
+-- neither its icon nor the status text belongs to the copied path.
+for _, icons in ipairs{ true, false } do
+  local t = fixture{ count = 1, icons = icons, following = "Build" }
+  local app = t.apps[work_id]
+  local long = string.rep("界", 22) .. ".lua"
+  table.insert(t.dirs["/src"], entry("/src/" .. long, "file", 42))
+  app:on_refresh()
+  local folder = ui.file_style{ file = false }.icon
+  local file = ui.file_style{ file = true, name = long }.icon
+  local wide = frame(app, 150, 20)
+  assert(wide:find("Following work pane Build (host & folder)", 1, true), wide)
+  for _, width in ipairs{ 30, 50, 150 } do
+    select_item(app, "sub")
+    local text = frame(app, width, 20)
+    local status = assert(text:match("[^\n]*sub · directory[^\n]*"), text)
+    eq(status:find(folder .. " sub", 1, true) ~= nil, icons)
+    if width == 30 then
+      assert(not text:find("Following", 1, true), text)
+      assert(text:find("52 B", 1, true), text)
+    end
+    select_item(app, long)
+    text = frame(app, width, 20)
+    status = assert(text:match("[^\n]* · 42 B[^\n]*"), text)
+    eq(status:find(file .. " 界", 1, true) ~= nil, icons)
+    eq(status:find("…", 1, true) ~= nil, width < 60)
+    press(app, "\3")
+    eq(t.clipboard, "/src/" .. long)
+  end
+  path(app, "/out")
+  assert(not frame(app, 150):find("Following", 1, true), "Manual navigation stops following")
 end
 
 -- A hidden branch must leave the path strip empty of any boolean label.
@@ -1418,7 +1454,7 @@ for _, icons in ipairs({ true, false }) do
   local app = t.apps[work_id]
   press(app, "F10")
   local menu = page(app).focus
-  local display = frame(app, 100, #menu.items + 20)
+  local display = frame(app, 100, 2 * (#menu.items + 24))
   for _, entry in ipairs(menu.items) do
     -- The palette card frames each row; read the text between its borders.
     local item, prefix = { label = entry.label, detail = entry.keys }
@@ -1529,7 +1565,7 @@ do
   press(app, "[114;5u")
   eq(#t.reads, 2)
   click_action(app, "hidden", 50)
-  assert(frame(app, 50):find("⌃H ● Hidden", 1, true))
+  assert(table.concat(app:frame(50, 23)):find(ui.paint("1;" .. ui.theme.success, "⌃H") .. " Hidden", 1, true))
   eq(app:binding("\127"), "backspace")
   eq(app:binding("[127u"), "backspace")
   eq(app:binding("F12"), nil)
@@ -1547,7 +1583,7 @@ do
     local at = 1
     for _, label in ipairs({ "⌃P Actions", "Esc Close", compact and "⌃C Copy" or "⌃C Copy path",
         compact and "⌃V Send" or "⌃V Send to work pane", "/ Search", "⌃R Refresh", "↵ Open", compact and "⌃G Info" or "⌃G Properties",
-        "F3 View", "F4 Edit", "⌃H ○ Hidden" }) do
+        "F3 View", "F4 Edit", "⌃H Hidden" }) do
       at = assert(text:find(label, at, true), "Missing or misplaced " .. label .. "\n" .. text)
     end
     assert(not text:find("F8 Delete", 1, true))
@@ -1566,11 +1602,13 @@ do
     app:handle("quit")
   end
   press(app, "\16")
-  assert(frame(app, 100, 48):find("○ Hidden", 1, true))
   app:handle("insert", "Ctrl+H")
+  assert(frame(app, 100, 48):find("Hidden", 1, true))
+  eq(page(app).focus:current().item.checked, false, "Hidden is off in Actions")
   enter(app)
   press(app, "[112;5u")
-  assert(frame(app, 100, 48):find("● Hidden", 1, true))
+  assert(frame(app, 100, 48):find("Hidden", 1, true))
+  eq(page(app).focus:current().item.checked, true, "Recently used Hidden is on in Actions")
   app:handle("quit")
   press(app, "\8")
   press(app, "F9")

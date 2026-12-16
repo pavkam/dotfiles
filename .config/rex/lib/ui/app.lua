@@ -1088,7 +1088,7 @@ end
 
 -- Run a pushed dialog app as a card over its owner: frame(w, h) supplies the content,
 -- and mouse events are mapped into the card.
-local function as_card(owner, dialog, layout, opts, default_width)
+local function as_card(owner, dialog, layout, opts, default_width, default_height)
   opts = opts or {}
   dialog.is_card = true
   local inner_frame, inner_handle = dialog.frame, dialog.handle
@@ -1099,7 +1099,7 @@ local function as_card(owner, dialog, layout, opts, default_width)
     local under = owner:frame(w, h)
     pages[#pages + 1] = top
     local min_w, max_w = card_bounds(w, opts.min_width, opts.max_width)
-    local min_h, max_h = card_bounds(h, opts.min_height, opts.max_height)
+    local min_h, max_h = card_bounds(h, opts.min_height, opts.max_height or default_height)
     if default_width and not opts.max_width and w >= 50 then
       max_w = math.max(min_w, math.min(default_width, w - 4))
     end
@@ -1141,9 +1141,15 @@ function ui.palette_items(app)
     if not item.label or item.label == "" then return end
     if seen.cut and item.action ~= "cut" and ui.key_label(item.key):match("^⌃X") then return end
     local id = item.id or item.action or item.label
-    if seen[id] or skip_command[item.action] then return end
+    if skip_command[item.action] then return end
+    -- Explicit commands own their label and section. Their footer control
+    -- still owns the current state, including false (e.g. Hidden and Pin).
+    if seen[id] then
+      if item.checked ~= nil then seen[id].checked = item.checked end
+      return
+    end
     if item.action == "paste_work" then item.label = ui.send_label(app) end
-    seen[id] = true
+    seen[id] = item
     item.id = id
     items[#items + 1] = item
   end
@@ -1169,7 +1175,7 @@ function ui.palette_items(app)
   end
   for _, a in ipairs(actions or {}) do
     add { label = (ui.caption(ui.text(a.label or a[1]))), key = a.key or a[2], section = a.section or "Actions",
-      action = a.action, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon }
+      action = a.action, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon, checked = ui.resolve(a.checked, app) }
   end
   local toggles = app.option_strip and app.option_strip:option_hints() or {}
   for _, list in ipairs({ hints or {}, toggles }) do
@@ -1177,9 +1183,8 @@ function ui.palette_items(app)
       local action = hint_action(app, hint)
       if action then
         local label = (ui.caption(ui.text(hint[2])))
-        if hint.checked ~= nil then label = ui.toggle_mark(hint.checked) .. " " .. label end
         if hint.needs_space then label = label .. " · Needs more space" end
-        add { label = label, key = hint[1], section = "Current view", action = action }
+        add { label = label, key = hint[1], section = "Current view", action = action, checked = hint.checked }
       end
     end
   end
@@ -1227,7 +1232,7 @@ function app:palette(opts)
     local entry = {
       label = item.label, icon = item.icon, item = item, keys = keys, order = #entries + 1,
       detail = item.disabled and item.reason or keys,
-      detail_style = item.disabled and "faint" or "key", style = item.disabled and "faint" or nil,
+      detail_style = item.disabled and "faint" or ui.shortcut_style(item.checked), style = item.disabled and "faint" or nil,
       section = rank[item.id] and "Recent" or item.section or "Current view",
     }
     group(entry.section)
@@ -1307,11 +1312,12 @@ function app:palette(opts)
     end,
   }
   return as_card(self, dialog, function(_, cw, h)
-    local border = h >= 10 and cw >= 24
-    -- Each group takes a heading and two spacing rows (group_layout).
-    local want = #entries + 2 * #groups + 4
-    return cw, math.max(1, math.min(h - (border and 2 or 0), math.max(10, want))), border
-  end, opts, 72) and true
+    local border = h >= 7 and cw >= 24
+    -- Dense groups need one heading each and one gap between groups.
+    -- Reserve up to two lines of help and the footer inside the card.
+    local want = #entries + 2 * #groups - 1 + 3
+    return cw, math.min(h - (border and 2 or 0), want), border
+  end, opts, 72, "50%") and true
 end
 
 -- Reserve Alt+C for Cancel, even if the caller explicitly marked a C.

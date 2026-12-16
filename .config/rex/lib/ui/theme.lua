@@ -22,7 +22,7 @@ local defaults = {
   selection_inactive = { bg = "black", bg256 = 236, bg24 = "#272b2d" },
   border = { dim = true, fg = "bright_black" },
   border_focus = "cyan",
-  -- Ordinary shortcut ink. Details uses state colors and destructive actions use danger.
+  -- Ordinary shortcut ink. Toggles use state colors and destructive actions use danger.
   key = { bold = true, fg = "cyan" },
   -- Sequential load ramp, low to high.
   chart_1 = { dim = true, fg = "cyan" },
@@ -319,5 +319,10 @@ function ui.glyph(kind, set)
   return glyphs[icon_sets[set or ui.icon_set()] or 1]
 end
 
--- The glyph followed by a space, ready to precede a label.
-function ui.icon(kind, set) return ui.glyph(kind, set) .. " " end
+-- The Nerd Font eye can overhang into the next cell. Keep a full blank
+-- cell between its ink and the value, even in compact status rows.
+function ui.icon(kind, set)
+  set = set or ui.icon_set()
+  local gap = kind == "visible" and set == "nerd" and "  " or " "
+  return ui.glyph(kind, set) .. gap
+end

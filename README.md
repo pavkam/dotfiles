@@ -90,11 +90,11 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 
 Files, Activity, Notes and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
 
-The bottom bar starts with **⌃P Actions** and prioritizes the current view’s main commands. Click **Actions** or press **Ctrl+P** to search commands and shortcuts by name or key. **Tab** and **Shift+Tab** switch groups, **Enter** runs a command and **Esc** clears the search or closes the menu. **F10** also opens Actions.
+The bottom bar starts with **⌃P Actions** and prioritizes the current view’s main commands. Click **Actions** or press **Ctrl+P** to search commands and shortcuts by name or key. The menu uses up to half the pane height. Scroll through long lists or use **Tab** and **Shift+Tab** to switch groups. **Enter** runs a command and **Esc** clears the search or closes the menu. **F10** also opens Actions.
 
 **F1 Details** toggles the inline preview in Files, Notes, Activity Processes and Tasks Progress. It starts off. Rex remembers each view’s setting across refreshes, resizing and reopening. Other toggles, including filters, sampling and the Wall legend, are also saved locally under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles`. When a preview cannot fit, **Actions** shows **Needs more space**. The preview returns when the pane grows.
 
-**F2** saves, **F3** previews the selection, **F4** edits, **F5** runs and **F6** builds or generates where those actions apply. A **●** means a toggle is on and **○** means it’s off. Click the key, icon or label to switch it.
+**F2** saves, **F3** previews the selection, **F4** edits, **F5** runs and **F6** builds or generates where those actions apply. In **Actions** and the bottom bar, a green shortcut key means the toggle is on and amber means it’s off. Click the key or label to switch it.
 
 The sidebars share the same habits:
 
@@ -112,7 +112,9 @@ The details for each one are tucked away below.
 <details>
 <summary><strong>Files and Git</strong></summary>
 
-**Ctrl+Space → F** opens the Files pane. Outside a Git repository the directory header replaces the tab strip. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. The header starts with the host and shortens a long path from the middle. File sizes line up on the right. The directory summary distinguishes folders, files, links, other entries, size and the visible count with icons and color. The **F1 Details** key is green when on and amber when off. Listings at least 80 columns wide also show permissions and modification times.
+**Ctrl+Space → F** opens the Files pane. Outside a Git repository the directory header replaces the tab strip. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. The header starts with the host and shortens a long path from the middle. File sizes line up on the right. The directory summary distinguishes folders, files, links, other entries, size and the visible count with icons and color. Listings at least 80 columns wide also show permissions and modification times.
+
+Files follows the folder and host of the work pane that opened it. The status row names that pane when space permits and shows the selected item with its file or folder icon. Navigating to another directory pauses following. Choose **Ctrl+P → Resume following** to return to the work pane’s current location.
 
 In detail panes, the footer keeps **Ctrl+P Actions**, **Esc Close** and **Ctrl+R Refresh** where supported. Drag or use **Shift+arrows** to select text.
 

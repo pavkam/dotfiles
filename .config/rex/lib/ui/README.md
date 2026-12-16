@@ -244,6 +244,10 @@ entry supplies `icon`, `style`, `value`, and optionally `label` and `short`.
 When the labels no longer fit, the icons identify the values. With icons
 disabled, supply short unit names for the compact view.
 
+Use `ui.file_summary(entry, width, icons)` for the selected item in a Files
+status row. It uses the same icon and color as the listing and shortens long
+names to keep the file size or item type visible. Copy the original path.
+
 ### Forms and dialogs
 
 Use `app:prompt` for one editable value and `app:confirm` for a decision. Use
@@ -378,13 +382,13 @@ Choose a unique accelerator per page. The full label defines the key at every pa
 
 ### Command palette
 
-**Ctrl+P** or a click on **⌃P Actions** opens a searchable card of the active page's commands, grouped by section, each with its key on the right. **F10** is an alias. Set `palette_title` to name the card and `palette_enabled = false` during a modal edit or confirmation. Type to filter by label, key, alias, section or description, **Enter** runs, **Esc** clears the query and then closes. Use a short verb or phrase for each row. For shortcuts that need an explanation, use `{ "F5", "Open the board on the new host.", short = "Switch board" }`. The card shows up to two lines for the current selection and searches the full text. Recently used commands lead an empty query. Call `app:palette{ title = "Actions" }` to open it from your own key.
+**Ctrl+P** or a click on **⌃P Actions** opens a searchable card of the active page's commands, grouped by section, each with its key on the right. The card uses up to half the pane height, including borders and footer. Long groups scroll with the selection. **F10** is an alias. Set `palette_title` to name the card and `palette_enabled = false` during a modal edit or confirmation. Type to filter by label, key, alias, section or description, **Enter** runs, **Esc** clears the query and then closes. Use a short verb or phrase for each row. For shortcuts that need an explanation, use `{ "F5", "Open the board on the new host.", short = "Switch board" }`. The card shows up to two lines for the current selection and searches the full text. Recently used commands lead an empty query. Call `app:palette{ title = "Actions" }` to open it from your own key.
 
 Commands come from `actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = fn | action = "archive", enabled = fn, reason = "Needs a remote" } }` (a list or a function of the app), then from footer hints whose key is bound to an action, then from `shortcuts` entries that carry `action`. Disabled commands stay listed, dimmed, with their reason. Use `menu_only = true` on a bound hint to include it only in the palette. Other shortcut entries describe the matching command or appear as reference rows for gestures and navigation.
 
 ### Footer hints
 
-A hint is `{ key, label, ink }`. Regular keys use `key`. F1 Details uses the toggle state color. Reserve `"danger"` for destructive keys. The formatter `ui.key_label` shows `Ctrl+X` as `⌃X`, `Enter` as `↵`, `⎋` as `Esc`, and `Alt+X` as `⌥X` on macOS only, in footers and in Actions. Set `ui.mac` to override the platform guess.
+A hint is `{ key, label, ink }`. Regular keys use `key`. For toggles, set `checked` to a boolean on the hint or action. The shared `ui.shortcut_style` colors the key green when on and amber when off in both the footer and Actions. Omit state dots. An explicit command with the same `action` as a hint inherits its state. Reserve `"danger"` for destructive keys. The formatter `ui.key_label` shows `Ctrl+X` as `⌃X`, `Enter` as `↵`, `⎋` as `Esc`, and `Alt+X` as `⌥X` on macOS only, in footers and in Actions. Set `ui.mac` to override the platform guess.
 
 Keep the footer focused on navigation and core commands. It orders available hints as **⌃P Actions**, **Tab**, **/**, arrows, **Enter**, **Esc** and core commands. Function keys within the core commands sort numerically. Use `actions` for secondary commands. Their key bindings stay active.
 
@@ -702,9 +706,9 @@ local tabs = ui.tabs{
 }
 ```
 
-Header buttons can specify a fixed cell `width`. The bottom bar sorts F keys numerically and balances actions across up to three rows. Shortcuts align right so the captions in each column start together. **F1 Details** uses a green key when on and amber when off. Other toggles use **●** for on and **○** for off. When a movement or typing shortcut is already in Actions, mark its hint `reminder = true` to omit it from a crowded bar. Use `short` for a shorter caption there.
+Header buttons can specify a fixed cell `width`. The bottom bar sorts F keys numerically and balances actions across up to three rows. Shortcuts align right so the captions in each column start together. When a movement or typing shortcut is already in Actions, mark its hint `reminder = true` to omit it from a crowded bar. Use `short` for a shorter caption there.
 
-Click the key, icon or caption, or press the shortcut. For a toggle owned directly by a view, add `checked` and `action` to its footer hint, for example `{ "F7", "Legend", "accent", checked = show_legend, action = "toggle_legend" }`.
+Click the key or caption, or press the shortcut. For a toggle owned directly by a view, add `checked` and `action` to its footer hint, for example `{ "F7", "Legend", "accent", checked = show_legend, action = "toggle_legend" }`.
 Bind the shortcut to the control’s `action` in the app and pass `option_strip = tabs`. This keeps checkbox shortcuts active throughout the view and shows their state in the footer, including while searching.
 
 `ui.records` uses the list API. Return an array of rows from `render`, each an array of spans. The widget draws the selection marker and measures the viewport in rows. Use `whole_records = true` to leave a partial record off the bottom. Keep the rendered height within the viewport height passed to `render`. A click anywhere on a record selects it. Double-click or press Enter to open it.
@@ -756,7 +760,7 @@ Use shared roles for plugin UI. Rex resolves their ANSI colors against the activ
 
 The selected row is an accent tint (`selection`, about 15% cyan over a dark background on 256-colour and truecolor terminals, grey on 16). A view without focus draws its selected row in the dimmer `selection_inactive`, so the focused view reads at a glance. Muted and faint text on either band is promoted to `selected_muted`. On a light terminal theme, override both roles with `ui.set_theme`.
 
-Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Ordinary footer shortcuts use `key`. F1 Details uses `success` when on and `warning` when off. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
+Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Ordinary shortcuts use `key`. Toggle keys use `success` when on and `warning` when off. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
 
 Section headings share one style: `ui.section`, `ui.grouped_list` group titles, `ui.detail_document` section titles and Actions all draw a bold title with a rule to the right edge. Call `ui.section_line(width, title, {inset=, icon=, detail=})` to draw one in a custom widget. Keep Powerline segments for location breadcrumbs.
 

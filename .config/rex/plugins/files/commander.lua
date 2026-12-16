@@ -64,6 +64,17 @@ local function directory_metrics(counts, shown)
   return metrics
 end
 
+-- Leave room for complete counts. Shorten the pane name before dropping
+-- the explanation, and omit the follow label if it would crowd out totals.
+local function follow_label(ui, name, room)
+  if not name then return "" end
+  local function fit(prefix, suffix)
+    local cells = math.min(28, room - ui.width(prefix .. suffix))
+    if cells >= math.min(8, ui.width(name)) then return prefix .. ui.fit_head(name, cells) .. suffix end
+  end
+  return fit("Following work pane ", " (host & folder) · ") or fit("Following pane ", " · ") or ""
+end
+
 -- Ctrl+P lists the commands and their shortcuts by intent.
 local sections = { "Navigate", "Create", "Transfer", "Change", "View" }
 local section_of = {
@@ -87,7 +98,7 @@ local commands = {
   { "F9", "Open as root", "root", "Use this folder as root", "" },
   { "F11", "Compare", "compare", "Mark differences between two panes", "" },
   { "Ctrl+R", "Refresh", "refresh", "Reload this directory", "" },
-  { "Ctrl+H", "Hidden", "hidden", "Toggle dotfiles" },
+  { "Ctrl+H", "Hidden", "hidden", "Toggle dotfiles", "" },
   { "Ctrl+D", "Hotlist", "hotlist", "Save or revisit a directory", "" },
   { "Alt+A", "Create archive", "archive", "Pack selection into a .tar.gz", "" },
   { "Alt+C", "Copy As", "copy_as", "Copy to a new path", "" },
@@ -1100,10 +1111,6 @@ function M.new(ui, fs, ops, opts)
           local key, label, action = c[1], c[2], c[3]
           if section_of[action] == name then
             local icon = opts.icons ~= false and c[5] or nil
-            if action == "hidden" then
-              local mark = ui.toggle_mark(panel.hidden)
-              if opts.icons == false then label = mark .. " " .. label else icon = mark end
-            end
             out[#out + 1] = { label = label, key = key, action = action, icon = icon, section = name }
           end
         end
@@ -1167,14 +1174,19 @@ function M.new(ui, fs, ops, opts)
           if not row.item.parent_id then shown = shown + 1 end
         end
       end
-      local following = panel.following and "Following " .. panel.following .. " · " or ""
       local left
       if panel.counts then
-        left = ui.metric_spans(directory_metrics(panel.counts, shown), w - ui.width(following), opts.icons)
+        local metrics = directory_metrics(panel.counts, shown)
+        local following = follow_label(ui, panel.following, w)
+        left = ui.metric_spans(metrics, w - ui.width(following), opts.icons)
+        if following ~= "" and ui.width(following) + ui.measure(left) > w then
+          following = follow_label(ui, panel.following, w - ui.measure(left))
+          left = ui.metric_spans(metrics, w - ui.width(following), opts.icons)
+        end
+        if following ~= "" then table.insert(left, 1, { following, "accent" }) end
       else
         left = { { self.loading and "Reading " .. fs.format(panel.loc) .. "…" or "Directory unavailable", "muted" } }
       end
-      if following ~= "" then table.insert(left, 1, { following, "accent" }) end
       local entry = panel.list:current()
       local right = {}
       if next(panel.marks) then
@@ -1185,8 +1197,7 @@ function M.new(ui, fs, ops, opts)
         end
         right = { { "✓ " .. count .. " marked" .. (unseen > 0 and " · " .. unseen .. " hidden" or ""), "warning" }, { marked.files > 0 and " · " .. marked.size .. " in files" or "", "muted" } }
       elseif entry then
-        right = { { ui.display(entry.name), "title" },
-          { " · " .. (entry.kind == "file" and ui.file_size(entry.size) or entry.kind), "muted" } }
+        right = ui.file_summary(entry, w, opts.icons)
       end
       local stack = #right > 0 and ui.measure(left) + 3 + ui.measure(right) > w
       if stack and h >= 5 then

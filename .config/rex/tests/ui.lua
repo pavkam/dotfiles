@@ -152,7 +152,7 @@ do
   eq(page:binding("[21~"), "palette", "F10 opens the palette when the plugin leaves it free")
   assert(page:handle("palette"))
   eq(#page.pages, 1)
-  local text = plain(table.concat(page:frame(90, 28), "\n"))
+  local text = plain(table.concat(page:frame(90, 60), "\n"))
   for _, want in ipairs({ "Archive", "Delete", "Edit", "Bold", "⌃B", "New folder", "⌃N", "Refresh", "Needs a remote" }) do
     assert(text:find(want, 1, true), want .. "\n" .. text)
   end
@@ -181,6 +181,80 @@ do
   local bound = ui.app{ body = list, focus = list, keys = { ["\16"] = "pin" }, hints = { ui.actions_hint } }
   eq(bound:binding("\16"), "pin", "a plugin's own Ctrl+P wins")
   eq(bound:binding("[21~"), "palette")
+end
+do
+  -- The half-height limit includes both borders and the footer. Keep the
+  -- cursor in view when a resize leaves room for only the active group.
+  local actions, ran = {}, nil
+  for i = 1, 80 do
+    local label = ("Command %02d"):format(i)
+    actions[i] = { label = label, section = i <= 40 and "First" or "Second",
+      run = function() ran = label end }
+  end
+  local page = ui.app{ body = ui.label{ text = "Underneath" }, actions = actions }
+  page:handle("palette")
+  local menu = page.pages[1]
+  local function draw(w, h)
+    local frame = page:frame(w, h)
+    local top, bottom, row, col
+    for i, styled in ipairs(frame) do
+      local line = plain(styled)
+      eq(ui.width(line), w)
+      if line:find("╭", 1, true) then top = i end
+      if line:find("╰", 1, true) then bottom = i end
+      local pos = line:find("❯ " .. menu.focus:current().label, 1, true)
+      if pos then row, col = i, ui.width(line:sub(1, pos - 1)) + 3 end
+    end
+    assert(row, "Selection scrolled out of the card")
+    eq(top and bottom - top + 1 or menu.height, math.floor(h / 2), "Actions height at " .. h)
+    return row, col
+  end
+  local y, x = draw(140, 81)
+  page:handle("wheel_down", y, x)
+  eq(menu.focus.index, 4)
+  draw(46, 20)
+  page:handle("page_down")
+  assert(menu.focus.index > 4)
+  draw(32, 12)
+  page:handle("tab")
+  eq(menu.focus:current().label, "Command 41")
+  draw(32, 8)
+  page:handle("backtab")
+  eq(menu.focus:current().label, "Command 01")
+  page:handle("insert", "Command 79")
+  y, x = draw(48, 22)
+  eq(#menu.focus.rows, 1)
+  page:handle("click", 1, 1)
+  eq(ran, nil, "An outside click misses the card")
+  page:handle("click", y, x)
+  eq(ran, "Command 79")
+  eq(#page.pages, 0)
+  local short = ui.app{ body = ui.label{ text = "Short" }, actions = { actions[1] } }
+  short:palette{ title = "Commands" }
+  short:frame(80, 90)
+  assert(short.pages[1].height + 2 < 45, "A short menu only uses its content height")
+end
+do
+  -- Explicit actions retain their placement, while an option or a hint can
+  -- supply the state. Selected, unselected and recent rows share the ink.
+  local hidden = ui.checkbox{ label = "Hidden", shortcut = "Ctrl+H", action = "hidden" }
+  local page = ui.app{ body = ui.label{ text = "Files" }, option_strip = ui.option_strip{ hidden },
+    actions = { { label = "Hidden", key = "Ctrl+H", action = "hidden", section = "View" } },
+    hints = { { "F7", "Legend", checked = true, action = "legend" } },
+    shortcuts = { { "F7", "Show or hide the legend", alias = "Ctrl+L" } } }
+  for _, checked in ipairs{ false, true } do
+    local ink = "1;" .. (checked and ui.theme.success or ui.theme.warning)
+    local footer = table.concat(page:frame(120, 42), "\n")
+    assert(footer:find(ui.paint(ink, "⌃H") .. " Hidden", 1, true))
+    page:handle("palette")
+    local frame = table.concat(page:frame(120, 42), "\n")
+    assert(not frame:find("○", 1, true) and not frame:find("●", 1, true))
+    assert(frame:find("\27%[" .. ink .. "[%d;]*m⌃H\27"), "Selected toggle in Actions")
+    assert(frame:find("\27%[1;" .. ui.theme.success .. "[%d;]*mF7 · ⌃L\27"), "Toggle alias in Actions")
+    eq(page.pages[1].focus:current().label, "Hidden")
+    page:handle("open")
+    eq(hidden.checked, not checked)
+  end
 end
 do
   -- A long shortcut description stays searchable beyond the two lines shown.
@@ -1366,16 +1440,16 @@ do
   frame = panel:frame(128, 12)
   eq(panel.footer_offset, 11)
   eq(panel:handle("click", 11, 1), false)
-  eq(panel:handle("click", 12, col(plain(frame[12]), "○")), true)
+  eq(panel:handle("click", 12, col(plain(frame[12]), "F7")), true)
   eq(finished.checked, true)
   panel.message = "Updated"
   frame = panel:frame(46, 12)
-  eq(panel:handle("click", 12, col(plain(frame[12]), "●")), true)
+  eq(panel:handle("click", 12, col(plain(frame[12]), "Finished")), true)
   eq(finished.checked, false)
   panel.message = nil
   frame = panel:frame(14, 12)
-  eq(plain(frame[11]):find("F7 ○", 1, true), 1)
-  eq(plain(frame[12]):find("⌃R", 1, true), 3)
+  eq(plain(frame[11]):find("F7 Finished", 1, true), 1)
+  eq(plain(frame[12]):find("⌃R", 1, true), 1)
   eq(plain(frame[12]):sub(-4), "2/10")
   eq(panel:handle("click", 11, 1), true)
   eq(finished.checked, true)
@@ -2150,7 +2224,7 @@ do
   eq(#options.option_boxes, 1)
   eq(options.option_boxes[1].control, button)
   local bar = plain(panel:frame(64, 8)[8])
-  local x = assert(bar:find("F7 ○ Merged", 1, true))
+  local x = ui.width(bar:sub(1, assert(bar:find("F7 Merged", 1, true)) - 1)) + 1
   eq(panel:handle("click", 8, x + 3), true)
   eq(option.checked, true)
   eq(changes, 1)

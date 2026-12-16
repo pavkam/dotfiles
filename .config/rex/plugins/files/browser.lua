@@ -1550,25 +1550,38 @@ if manager then
   local work_block = rex.args.work_block
   if not worktree_pane and work_block and ui.host and ui.host.follow and fs.locate then
     local home = not panel.loc.host and panel.loc or nil
-    local label = "#" .. work_block:sub(-8)
-    panel.following = label
+    -- Resolve the same name Rex shows for the work pane. Only look it up
+    -- on open and when following a new location, never on each repaint.
+    local function work_name()
+      local state = rex.session.list_blocks{}
+      for _, block in ipairs(state and state.blocks or {}) do
+        if block.block_id == work_block then
+          local name = ui.text(ui.pane_name(rex, block)):match("^%s*(.-)%s*$")
+          if name ~= "" and name ~= "shell" and name ~= "terminal" then return name end
+          break
+        end
+      end
+      return "#" .. work_block:sub(-8)
+    end
+    panel.following = work_name()
     local function reroot(page, where)
-      if not panel.following then return end
       local loc, err = fs.locate(where)
       -- Right after exit the local shell may not have reported its directory
       -- yet; go back to the local folder Files last showed.
       if not loc and where and where.kind == "local" then loc = home end
       if not loc then return page:notify(err, "warning") end
       if not panel.visit(loc) then panel.following = nil return end
-      panel.following = label
+      panel.following = work_name()
       if not panel.loc.host then home = panel.loc end
     end
     panel.resume = function()
-      panel.following = label
       reroot(manager, ui.host.where(rex, work_block))
     end
     -- A cd in the work pane moves the listing too, under the same rule.
-    ui.host.follow(manager, { block = work_block, on_change = reroot, on_cwd = reroot })
+    local function follow_change(page, where)
+      if panel.following then reroot(page, where) end
+    end
+    ui.host.follow(manager, { block = work_block, on_change = follow_change, on_cwd = follow_change })
     -- If the pane was already remote but Files opened locally, catch up once.
     local now = manager.where
     if now and now.kind ~= "local" and now.kind ~= "unreachable" and not panel.loc.host then reroot(manager, now) end
