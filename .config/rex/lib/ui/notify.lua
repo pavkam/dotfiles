@@ -9,7 +9,7 @@ local kinds = {
   error = { icon = "✗", style = "danger" },
   progress = { style = "accent" },
 }
-local spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local spinner = ui.spinner("braille", 0.1)
 
 -- Wall-clock seconds for expiry; tests replace it.
 ui.notice_clock = function() return os.time() end
@@ -45,7 +45,7 @@ function ui.notify(app, text, options)
     keys = opts.action and action_keys(opts.action.key),
     expires = ttl and ui.notice_clock() + ttl or nil,
   }
-  app.notice, app.notice_moving = notice, kind == "progress"
+  app.notice, app.notice_moving = notice, kind == "progress" and ui.motion_enabled()
   return notice
 end
 
@@ -85,7 +85,8 @@ function ui.expire_notice(app, now)
     return true
   end
   if notice.kind == "progress" then
-    local frame = math.floor((now or os.clock()) * 10) % #spinner + 1
+    app.notice_moving = ui.motion_enabled()
+    local frame = spinner:frame(now)
     if frame ~= notice.frame then notice.frame = frame return true end
   end
   return false
@@ -96,7 +97,7 @@ function ui.notice_message(app)
   local notice = app.notice
   if not notice then return end
   local kind = kinds[notice.kind]
-  local icon = kind.icon or spinner[notice.frame or 1]
+  local icon = kind.icon or notice.frame or spinner:frame(0)
   local text = icon .. " " .. (notice.kind == "error" and ui.readable_error(notice.text) or notice.text)
   if notice.action then
     text = text .. " · " .. key_caption(notice.action.key) .. " " .. (notice.action.label or "Undo")

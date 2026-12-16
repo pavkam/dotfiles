@@ -46,6 +46,7 @@ local function client(layout)
   ui.display, ui.fit_head = function(value) return value end, function(value) return value end
   assert(loadfile(root .. "/lib/ui/selection.lua"))(ui)
   assert(loadfile(root .. "/lib/ui/host.lua"))(ui)
+  assert(loadfile(root .. "/lib/ui/panes.lua"))(ui)
   assert(loadfile(root .. "/lib/ui/split.lua"))(ui)
   local sidebar = dofile(root .. "/lib/sidebar.lua")
   dofile(tasks.plugin .. "/init.lua").setup({ ui = ui, sidebar = sidebar, root = tasks.plugin, key = "ctrl+t" })

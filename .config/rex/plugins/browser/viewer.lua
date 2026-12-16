@@ -9,8 +9,8 @@ local app, message
 -- they open through a forward on the pane's own SSH connection.
 local place = ui.host and args.work_block and ui.host.where(rex, args.work_block, nil, { discover = false })
 if place and not (place.kind == "ssh" and place.ssh and not place.via) then place = nil end
-local function history(op, value)
-  local result, err = backend.run({ exec = function(argv, opts) return app:exec(argv, opts) end }, "browser", { op },
+local function history(op, value, exec)
+  local result, err = backend.run({ exec = exec or function(argv, opts) return app:exec(argv, opts) end }, "browser", { op },
     { stdin = value or "", timeout = 4 })
   if not result or not result.ok then
     message = err or (result and result.stderr or "History unavailable"):gsub("%s+$", "")
@@ -298,18 +298,25 @@ function app:binding(raw)
 end
 
 local function update(op, value)
+  if op == "list" then
+    return app:effect("history", function(exec)
+      local items = history(op, value, exec)
+      if items then list:set_items(with_fallback(items)) end
+    end)
+  end
+  app:cancel_named("history")
   local items = history(op, value)
   if items then list:set_items(with_fallback(items)) end
 end
 
 -- Ctrl+R re-reads history and retries the listener scan at once.
 function app:on_refresh(reason)
-  update("list")
   if reason ~= "initial" and listen_scan then
     if self.cancel_read then self:cancel_read() end
     listen_ports = nil -- Ctrl+R always re-reads owners
     listen_scan(self)
   end
+  update("list")
 end
 
 local function launch(url, original)
@@ -325,8 +332,7 @@ local function launch(url, original)
       if browser.pane and browser.pane.pane == args.target then
         result, err = rex.exec({ "terminal-browser", "new-tab", "--browser", browser.key, url }, { timeout = 6 })
         if not result or not result.ok then return nil, err or "Cannot open a browser tab" end
-        rex.session.set_block_label{ block_id = args.target, label = title }
-        rex.session.focus_block{ block_id = args.target }
+        ui.focus_pane(rex, args.target, title)
         return true
       end
     end
@@ -334,13 +340,7 @@ local function launch(url, original)
   end
 
   -- Split the picker itself. Its sibling takes over this space when the picker exits.
-  return rex.session.new_split{
-    anchor_id = rex.block_id, direction = "horizontal", side = "after", focus = true,
-    layout = { block = {
-      flavor = "com.superlogical.terminal.shell", label = title,
-      options = { command = { "terminal-browser", "open", url } },
-    } },
-  }
+  return ui.open_pane(rex, { position = "right", label = title, command = { "terminal-browser", "open", url } })
 end
 
 local browser_installed
@@ -537,7 +537,8 @@ if ui.host and ui.host.follow and args.work_block then
     tunnels, listening_items, listen_ports = {}, {}, nil
     list:set_items(with_fallback())
     -- A read still running for the old machine must not refill Listening.
-    if self.cancel_read then self:cancel_read() end
+    self:cancel_read()
+    update("list")
     scan_listeners(self)
   end })
 end

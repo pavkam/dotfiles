@@ -2,7 +2,7 @@ local bundled = ...
 local launch_bundle = type(bundled) == "table" and rex.args
 local ui = { remote = not not launch_bundle }
 -- The same manifest drives local loading and remote source bundling.
-local modules = { "theme", "motion", "refresh", "controls", "preferences", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "split", "app", "charts", "host", "forms", "operation" }
+local modules = { "theme", "motion", "effects", "refresh", "controls", "preferences", "collection", "navigation", "editor", "search", "document", "files", "help", "selection", "notify", "panes", "split", "app", "charts", "host", "forms", "operation" }
 local esc = "\27"
 local module_path = (debug.getinfo(1, "S").source:gsub("^@", ""))
 
@@ -956,12 +956,13 @@ if launch_bundle then
   require("dot.backend").locate = function() return ui.plugin_dir() .. "backend" end
 end
 
-function ui.relaunch(options)
-  options.work_block = rex.args.work_block or rex.args.source_block or options.work_block
+function ui.relaunch(options, viewer, host)
+  local parent = (host or rex).args
+  options.work_block = parent.work_block or parent.source_block or options.work_block
   if launch_bundle then
     return bundled_command(launch_bundle.toolkit, launch_bundle.viewer, options, launch_bundle.files)
   end
-  local viewer = debug.getinfo(2, "S").source:gsub("^@", "")
+  viewer = viewer or debug.getinfo(2, "S").source:gsub("^@", "")
   return ui.command(viewer, options)
 end
 

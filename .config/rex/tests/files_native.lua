@@ -125,8 +125,20 @@ local function isolated_files(source, directory, state)
     -- Match the native launcher's physical cwd (/tmp is a symlink on macOS).
     path = assert(fs.run(directory, { "realpath", directory.path })):gsub("\n$", ""),
   }))
+  -- Give the test time to capture the progress card and cancel after staging,
+  -- before a fast local rename commits. Only this disposable viewer uses it.
+  local delay = state.path .. "/python3"
+  local wrapper = assert(io.open(delay, "w"))
+  wrapper:write([=[#!/bin/sh
+if [ "$2/$3/$4" = "files/op/inspect" ] && [ -f "$XDG_STATE_HOME/cancel-test" ]; then sleep 1; fi
+PATH=${PATH#*:}
+exec python3 "$@"
+]=])
+  wrapper:close()
+  run{ "chmod", "700", delay }
   local args = { "rex", "split", "-s", source.session, "-b", source.id, "--cwd", directory.path,
-    "--label", "📁 Files", "--json", "--", "env", "XDG_STATE_HOME=" .. state.path }
+    "--label", "📁 Files", "--json", "--", "env", "XDG_STATE_HOME=" .. state.path,
+    "PATH=" .. state.path .. ":" .. os.getenv("PATH") }
   for _, word in ipairs(argv) do args[#args + 1] = word end
   local result = assert(rex.json.decode(run(args)))
   local pane = { id = result.block_ids[1], session = source.session }
@@ -500,6 +512,7 @@ local function cases()
   local function blocks() return #rex.json.decode(run{ "rex", "block", "ls", "-s", shell.session, "--json" }).blocks end
   local before = blocks()
   local fresh = temporary()
+  assert(io.open(state.path .. "/cancel-test", "w")):close()
   key(origin, "f5")
   visible(origin, "Copy to Files pane")
   key(origin, "alt+n")
@@ -512,7 +525,7 @@ local function cases()
   visible(origin, "■ Cancel")
   visible(origin, "Copying")
   key(origin, "escape")
-  visible(origin, "Cancelled")
+  visible(origin, "Cancelled · 0 of 1 copied")
   wait_for("cancel cleanup", function() return not screen(origin):find("[ Close ]", 1, true) end)
   assert(fs.run(fresh, { "ls", "-A", fresh.path .. "/completed" }) == "", "No staged or final file after Cancel")
   assert(blocks() == before)
@@ -527,7 +540,8 @@ local function cases()
   visible(origin, "Moving")
   visible(origin, "■ Cancel")
   key(origin, "escape")
-  visible(origin, "Cancelled")
+  visible(origin, "Cancelled · 0 of 1 moved")
+  assert(os.remove(state.path .. "/cancel-test"))
   wait_for("move cancellation", function() return not screen(origin):find("[ Close ]", 1, true) end)
   assert(fs.run(fresh, { "ls", "-A", fresh.path .. "/completed" }) == "", "Cancelled Move leaves no staging files")
   assert(fs.run(source, { "cat", source.path .. "/copy-me" }) == "copied exactly")

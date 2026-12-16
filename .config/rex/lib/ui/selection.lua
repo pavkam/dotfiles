@@ -157,7 +157,7 @@ local function paste(host, id, text)
   local sent, err = host.call("block.event", { session_id = host.session_id, block_id = id,
     event = { type = "paste", payload = { text = text } } })
   if not sent then return nil, err end
-  local _, focus_err = host.session.focus_block{ block_id = id }
+  local _, focus_err = ui.focus_pane(host, id)
   return true, focus_err
 end
 
@@ -202,12 +202,18 @@ function ui.copy_selection(app, focus, send)
   local empty
   if not text then text, empty = app:selected_value() end
   if not text or text == "" then app.edit_notice = empty or "Nothing selected" return end
-  text = tostring(text)
+  return app:copy_value(text, { send = send, describe = true })
+end
+
+-- Selection shortcuts and plugin commands (copy URL, SHA, etc.) share the
+-- clipboard, destination picker, paste checks and notice lifetime.
+local function transfer(app, text, options, exec)
   local host = app.host or rex
-  local copied, copy_err = ui.copy_text(text, host)
-  if not send then
+  local copied, copy_err = ui.copy_text(text, host, exec)
+  if not options.send then
     -- Name what was copied; the footer trims a long value.
-    if copied then app:notify("Copied " .. (text:match("^[^\r\n]*") or ""), "success")
+    local label = options.label or (options.describe and text:match("^[^\r\n]*"))
+    if copied then app:notify(label and "Copied " .. label or "Copied", "success")
     else app:notify(copy_err or "Cannot copy selection", "error") end
     return
   end
@@ -237,6 +243,13 @@ function ui.copy_selection(app, focus, send)
     if copied then feedback("Copied, nothing sent", "info")
     else feedback(copy_err or "Nothing sent") end
   end)
+end
+
+function ui.copy_value(app, text, options)
+  if text == nil or text == "" then return app:notify("Nothing selected", "warning") end
+  return app:effect("clipboard", function(exec)
+    transfer(app, tostring(text), options or {}, exec)
+  end, { quiet = true })
 end
 
 function ui.selection_shortcuts(source, send_with_ctrl_p)

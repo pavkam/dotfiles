@@ -1,6 +1,8 @@
 -- Each native Rex pane owns one listing. Only locations and notifications cross panes.
 local M = {}
-M.footer_order = { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+V", "/", "Ctrl+R", "Enter", "Ctrl+G", "Ctrl+D", "F3", "F4", "Ctrl+H" }
+function M.footer_order(ui)
+  return ui.action_order{ "Ctrl+G", "Ctrl+D", "F3", "F4", "Ctrl+H" }
+end
 
 local function at(loc, path) return { host = loc.host, path = path } end
 local function child(loc, name) return at(loc, loc.path:gsub("/$", "") .. "/" .. name) end
@@ -1072,7 +1074,7 @@ function M.new(ui, fs, ops, opts)
 
   local summary = ui.summary()
   app = ui.app{
-    compact_max = 50, navigation_hints = false, footer_order = M.footer_order,
+    compact_max = 50, navigation_hints = false, footer_order = M.footer_order(ui),
     body = ui.column{ panel.header, panel.list, summary },
     option_strip = ui.option_strip{ hidden },
     on_details = function(_, entry) open_pane("info", at(panel.loc, entry.path), entry) end,

@@ -25,16 +25,6 @@ function browser.setup(opts)
     end
   end
 
-  local function hide(target, layer)
-    if layer.kind == "tiled" then
-      if #layer.blocks == 1 then error("Keep another pane open before hiding the browser", 0) end
-      layer = assert(rex.session.float_block{ block_id = target, bounds = { 0.5, 0, 0.5, 1 } })
-    elseif #layer.blocks > 1 then
-      error("Move the browser out of the shared floating layer first", 0)
-    end
-    return assert(rex.session.set_layer_state{ layer_id = layer.layer_id, state = "minimized" })
-  end
-
   local function run(ctx, toggle, url)
     local source, blocks = sidebar.source(ctx, "Focus a terminal to open the browser")
     local current = picker.find(source, blocks)
@@ -46,12 +36,10 @@ function browser.setup(opts)
 
     local target, layer = find_browser(source.window_id)
     if target and layer.state == "minimized" then
-      local result = assert(rex.session.move_block{
-        block_id = target, anchor_block_id = source.block_id, direction = "horizontal", side = "after",
-      })
+      local result = assert(opts.ui.restore_pane(rex, source.block_id, target))
       if toggle then return result end
     elseif target and toggle then
-      return hide(target, layer)
+      return assert(opts.ui.hide_pane(rex, target, layer))
     end
     return picker.open(ctx, source, {
       label = label, target = target, url = url,

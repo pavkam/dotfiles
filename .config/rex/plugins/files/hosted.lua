@@ -29,7 +29,7 @@ end
 function M.new(ui, rex, target)
   target = type(target) == "table" and target or { exec = rex.exec }
   local backend = require("dot.backend")
-  local host = {}
+  local host = ui.effects(rex)
   local branch_glyph = ui.glyph("branch", "unicode")
   status_names.merged = branch_glyph .. " Merged" -- registry glyph; ⑂ lacks font coverage
 
@@ -47,51 +47,23 @@ function M.new(ui, rex, target)
     return { error = "Provider request failed. Press ⌃R to retry." }
   end
 
-  function host:detect(root, branch)
+  function host:detect(root, branch, exec)
     local argv = command("detect", root, branch)
-    local project = decode(argv and rex.exec(argv, { timeout = 5 }))
+    local project = decode(argv and (exec or rex.exec)(argv, { timeout = 5 }))
     if project.provider then self.project, self.head = project, branch end
   end
 
   function host:fetch(mode, apply, ...)
     -- Repeated reads of the same item coalesce.
     local key = mode .. "/" .. tostring((...) or "")
-    if not self.project or (self.pending and self.pending[key]) then return end
+    if not self.project or (self.readers and self.readers[key]) then return end
     local argv = command(mode, assert(rex.json.encode(self.project)), ...)
-    if not argv then
-      apply(decode(nil))
-    elseif type(rex.exec) == "table" and rex.exec.start then
-      local job = rex.exec.start(argv, { timeout = 24 })
-      if job then
-        self.pending = self.pending or {}
-        self.pending[key] = { job = job, apply = apply }
-        return
-      end
-      apply(decode(nil))
-    else
-      apply(decode(rex.exec(argv, { timeout = 24 })))
-    end
+    if not argv then return apply(decode(nil)) end
+    self:read_named(key, argv, { timeout = 24 }, function(result) apply(decode(result)) end)
   end
 
-  function host:poll()
-    local ready = {}
-    for key, request in pairs(self.pending or {}) do
-      if not request.job:running() then
-        ready[#ready + 1] = request
-        self.pending[key] = nil
-      end
-    end
-    if self.pending and not next(self.pending) then self.pending = nil end
-    for _, request in ipairs(ready) do request.apply(decode(request.job:wait())) end
-    return #ready > 0
-  end
-
-  function host:cancel()
-    for _, request in pairs(self.pending or {}) do
-      if request.job:running() then request.job:kill() end
-    end
-    self.pending = nil
-  end
+  function host:poll() return self:poll_named() end
+  function host:cancel() self:cancel_effects() end
 
   function host:set_activity(data)
     self.data = data
@@ -327,7 +299,7 @@ function M.new(ui, rex, target)
     end
     local function load_more(view, node, visited)
       local section = host.data[node.parent_id]
-      if not section or not section.next_cursor or (host.pending and host.pending["activity/"]) then return end
+      if not section or not section.next_cursor or (host.readers and host.readers["activity/"]) then return end
       visited = visited or {}
       visited[section.next_cursor] = true
       host:fetch("page", function(page)
@@ -571,7 +543,7 @@ function M.new(ui, rex, target)
         local sha = data[key .. "_sha"]
         rows[#rows + 1] = { id = "more:" .. key .. ":" .. group.next_cursor, label = "Load more", label_style = "accent",
           value = "", action = "Load more", on_open = function()
-            if host.pending then return end
+            if host.readers then return end
             host:fetch("pull_page", function(page)
               group.error = page.error
               if not page.error then
@@ -706,7 +678,7 @@ function M.new(ui, rex, target)
       end
     end
     local function refresh()
-      if self.pending then return end
+      if self.readers then return end
       if item.section == "related" then
         if item.commit_refs then return self:commit(item.sha, item.items, display, item.commit_refs) end
         return self:fetch("activity", function(data)
@@ -780,7 +752,7 @@ function M.new(ui, rex, target)
       body = body,
       focus = view, search = list and view or nil, counter = function(app) return view:counter(app.width) end,
       on_details = group and function(_, row) open(row) end or nil,
-      busy = function() return self.pending end,
+      busy = function() return self.readers end,
       on_tick = function(_, now)
         if self:poll() then return true end
         if next_date and now >= next_date and not view:selection() and not app.grab then document(snapshot, now) return true end
@@ -790,8 +762,7 @@ function M.new(ui, rex, target)
         if not row or not row.url or row.url == "" then return {} end
         return { { label = "Web ↗ · " .. self:tag(row), key = "Ctrl+O", action = "web", section = "Link" },
           { label = "Copy URL", section = "Link", run = function(owner)
-            local ok, err = ui.copy_text(row.url, owner.host or rex)
-            owner:notify(ok and "Copied URL" or err or "Cannot copy URL", ok and "success" or "error")
+            owner:copy_value(row.url, { label = "URL" })
           end } }
       end,
       keys = { ["\15"] = "web", ["[111;5u"] = "web" },

@@ -147,7 +147,7 @@ end
 
 ui.layout = layout
 
-local reader = {}
+local reader = ui.effects()
 local app = ui.widget({}, reader)
 local function draw_body(self, frame, w, h, top, header_width)
   local boxes, positions = {}, {}
@@ -197,6 +197,7 @@ local function draw_body(self, frame, w, h, top, header_width)
       segments[#segments + 1] = { pad = pad, box = box, index = i }
     end
   end
+  self:sync_effects(boxes)
   for row in pairs(self.segments) do self.composed[row] = frame[row] end
   return cursor_row, cursor_col
 end
@@ -228,7 +229,7 @@ end
 
 function app:pop()
   local page = table.remove(self.pages)
-  if page then page:end_source() page:cancel_read() end
+  if page then page:shutdown() end
   return page
 end
 
@@ -245,7 +246,7 @@ end
 
 local divider_spinner = ui.spinner("braille")
 local function sweep(self, frame, now)
-  local busy = self.refreshing or self.loading or self.readers or (self.source and self.source.pending_read) or ui.resolve(self.busy, self)
+  local busy = self.refreshing or self.loading or self.readers or (self.source and (self.source.pending_read or self.source.readers)) or ui.resolve(self.busy, self)
   if not self.pulse_start then
     if not busy then return false, false end
     self.pulse_start = now
@@ -335,29 +336,17 @@ end
 
 function app:refresh(reason)
   if not self.on_refresh then return false end
-  self.refreshing = true
   self:pulse()
-  local ok, err = pcall(self.on_refresh, self, reason or "manual")
-  self.refreshing = nil
-  if not ok then error(err, 0) end
-  return true
+  return self:effect("refresh", function(exec)
+    return self:on_refresh(reason or "manual", exec)
+  end, { quiet = true })
 end
 
--- Repaint between bounded waits without rerunning a layout or data callback.
--- The job retains the original command timeout and owns the sole execution.
+-- Refreshes and component effects suspend here, leaving the input loop free.
+-- Explicit operations outside a read retain their original ordering.
 function app:exec(argv, options)
-  if not self.refreshing or not self.repaint or type(rex.exec) ~= "table" or not rex.exec.start then
-    return rex.exec(argv, options)
-  end
-  self:repaint()
-  local job, err = rex.exec.start(argv, options)
-  if not job then return nil, err end
-  while true do
-    local result, failure = job:wait(0.065)
-    if result or failure ~= "timeout" then return result, failure end
-    if not job:running() then return job:wait() end
-    self:repaint()
-  end
+  local exec = self.effect_exec or (self.host or rex).exec
+  return exec(argv, options)
 end
 
 -- One replaceable read per page. A new selection must never wait for a
@@ -370,44 +359,7 @@ end
 
 function reader:cancel_read()
   cancel_single(self)
-  for _, child in pairs(self.readers or {}) do cancel_single(child) end
-  self.readers = nil
-end
-
--- Independent reads for branches of one view. Replacing a preview must
--- never cancel a directory listing, or wait behind an unrelated host.
-function app:cancel_named(key)
-  local child = self.readers and self.readers[key]
-  if not child then return end
-  cancel_single(child)
-  self.readers[key] = nil
-  if not next(self.readers) then self.readers = nil end
-end
-
-function app:read_named(key, argv, options, done)
-  self:cancel_named(key)
-  local child = ui.widget({ host = self.host, pulse = function() end }, reader)
-  child:read_async(argv, options, done, true)
-  if child.pending_read then
-    self.readers = self.readers or {}
-    self.readers[key] = child
-    self:pulse()
-  else
-    self.needs_frame = true
-  end
-end
-
-function app:poll_named()
-  local changed = false
-  local readers = self.readers
-  for key, child in pairs(readers) do
-    if child:poll_read() then
-      if readers[key] == child then readers[key] = nil end
-      changed = true
-    end
-  end
-  if self.readers == readers and not next(readers) then self.readers = nil end
-  return changed
+  self:cancel_effects()
 end
 
 function reader:read_async(argv, options, done, foreground)
@@ -468,7 +420,8 @@ function app:poll_source(now)
     source:load(false)
     return true
   end
-  return source:poll_read()
+  local changed = source.readers and source:poll_named(now)
+  return source:poll_read() or changed
 end
 
 function app:current_item(view)
@@ -517,6 +470,21 @@ local function has_palette(self, hints, toggles)
     if action and not skip_command[action] and action ~= "open" and hint ~= ui.source_hint then return true end
   end
   return false
+end
+
+-- Only actions present on the page appear, in the same order across viewers.
+function ui.action_order(extra)
+  local keys = { "Ctrl+P", "Esc" }
+  if extra.search_first then keys[#keys + 1] = "/" end
+  if extra.selection ~= false then
+    keys[#keys + 1] = "Ctrl+C"
+    keys[#keys + 1] = "Ctrl+V"
+  end
+  if not extra.search_first then keys[#keys + 1] = "/" end
+  keys[#keys + 1] = "Ctrl+R"
+  if extra.open ~= false then keys[#keys + 1] = "Enter" end
+  for _, key in ipairs(extra) do keys[#keys + 1] = key end
+  return keys
 end
 
 local function selection_hints(app)
@@ -805,6 +773,9 @@ function app:handle(key, y, x)
   local focus = field or self.focus
   if (key == "copy" or key == "cut") and focus and type(focus.selection) == "function"
     and focus:selection() then
+    if key == "copy" and focus.selected_text and not focus.on_copy then
+      return self:copy_value(focus:selected_text())
+    end
     local ok, err = focus:handle(key)
     if ok then self:notify(key == "copy" and "Copied" or "Cut", "success")
     else self:notify(err or "Cannot copy selection", "error") end
@@ -859,13 +830,10 @@ function app:handle(key, y, x)
       if key == "open" then self:end_source() end
     end
   end
-  if self.source and (key == "copy" or key == "paste_work") then
-    ui.copy_selection(self, focus, key == "paste_work")
-    return true
-  end
-  if self.on_key and self:on_key(key, y, x) then return true end
+  local transfer = key == "copy" or key == "paste_work"
+  if not (self.source and transfer) and self.on_key and self:on_key(key, y, x) then return true end
   if key == "accelerator" then return accelerate(self, y) end
-  if self.selection_value and (key == "copy" or key == "paste_work") then
+  if transfer and (self.source or self.selection_value) then
     ui.copy_selection(self, focus, key == "paste_work")
     return true
   end
@@ -930,6 +898,15 @@ function app:binding(raw)
   return ui.edit_key(self.focus, raw) or action or defaults[key]
 end
 
+-- A tab can own reads outside the visible page, such as a shared sampler.
+-- Close them even if the terminal disappears or a renderer raises an error.
+function app:shutdown()
+  for _, page in ipairs(self.pages) do page:shutdown() end
+  self:end_source()
+  self:cancel_read()
+  if self.on_exit then self:on_exit() end
+end
+
 function app:run(status, current)
   status = status or { id = "view", app = "rex-ui" }
   current = current or function() return self end
@@ -946,17 +923,32 @@ function app:run(status, current)
   local options = { idle = "idle", text = "utf8", kitty_keys = self.kitty_keys ~= false,
     bracketed_paste = self.bracketed_paste }
   local read = ui.input(keys, options)
-  ui.full_screen(status, options, function()
+  local ok, err = pcall(ui.full_screen, status, options, function()
     local drawn, w, h, checked, dirty = {}, 80, 24, nil, true
     local frame, row, col, sized, deadline
     local hangups = 0
+    local motion = ui.transitions()
+    local function render(now)
+      ui.render(motion:paint(frame, now), drawn, h, row, col, w)
+    end
     local function repaint(page)
-      if frame and page:animate(frame, os.clock()) then ui.render(frame, drawn, h, row, col, w) end
+      if not frame or page ~= visible_page() then return end
+      local clock = os.clock()
+      -- Card coordinates are relative to the dialog, not the terminal.
+      if page.is_card then
+        if page.motion_active then
+          frame, row, col = current():frame(w, h)
+          render(clock)
+        elseif motion:due(clock) then render(clock) end
+      elseif page:animate(frame, clock) or motion:due(clock) then
+        render(clock)
+      end
     end
     local function paint()
       frame, row, col = current():frame(w, h)
-      ui.render(frame, drawn, h, row, col, w)
-      local page = visible_page()
+      local page, clock = visible_page(), os.clock()
+      motion:observe(page, frame, w, h, clock)
+      render(clock)
       if page.on_paint then page:on_paint() end
     end
     while not current().closed do
@@ -980,16 +972,16 @@ function app:run(status, current)
       if page.source and page:poll_source(clock) then dirty = true end
       if page.operation and page.operation:poll(clock) then dirty = true end
       if page.pending_read and page:poll_read() then dirty = true end
-      if page.readers and page:poll_named() then dirty = true end
+      if page.readers and page:poll_named(clock) then dirty = true end
       if current().closed then break end
       if page.needs_frame then page.needs_frame, dirty = nil, true end
       if dirty then
         paint()
-      elseif page.pulse_start or page.busy or page.loading or page.motion_active or page.notice_moving then
+      elseif motion.active or page.pulse_start or page.busy or page.loading or page.motion_active or page.notice_moving then
         repaint(page)
       end
       page.repaint = repaint
-      local animating = frame ~= nil and (page:animating() or page.notice_moving == true)
+      local animating = frame ~= nil and (motion.active ~= nil or page.readers ~= nil or page:animating() or page.notice_moving == true)
       if animating ~= (deadline ~= nil) then
         -- One tty change per transition: poll input while frames run, block on it when idle.
         ui.input_wait(animating and 0 or ui.idle_tenths)
@@ -1000,14 +992,14 @@ function app:run(status, current)
         -- Frame mode: sleep to the next frame deadline, then drain queued input.
         deadline = math.max(deadline + ui.frame_seconds, os.clock())
         -- Stepped motion only (a change glow): wake at its next step, not every frame.
-        if page.motion_next and not page.motion_full and not page.notice_moving then
-          deadline = math.max(deadline, math.min(page.motion_next, os.clock() + 0.25))
+        if not motion.active and page.motion_next and not page.motion_full and not page.notice_moving and not page.readers then
+          deadline = math.max(deadline, math.min(page.motion_next, os.clock() + ui.size_interval))
         end
         local wait = deadline - os.clock()
         if wait > 0 and rex.sleep then rex.sleep(wait) end
         dirty = current():handle("idle") or false
         for _ = 1, 64 do
-          if current().closed then break end
+          if current().closed or visible_page() ~= page then break end
           local key, y, x = read()
           if key == "idle" then break end
           if key then ui.refresh_input(page, os.clock()) end
@@ -1032,9 +1024,11 @@ function app:run(status, current)
       if page.closed or page ~= visible_page() then page.repaint = nil end
     end
     if deadline then ui.input_wait(ui.idle_tenths) end
-    current():end_source()
-    current():cancel_read()
   end)
+  local last = current()
+  if last ~= self then last:shutdown() end
+  self:shutdown()
+  if not ok then error(err, 0) end
 end
 
 -- Idle passes wake every ui.idle_tenths of a second when no input arrives: ticks,
@@ -1042,6 +1036,7 @@ end
 ui.idle_tenths = ui.idle_tenths or 3
 
 -- Show action feedback in the footer: see ui.notify in notify.lua.
+function app:copy_value(text, options) return ui.copy_value(self, text, options) end
 function app:notify(text, options) return ui.notify(self, text, options) end
 function app:expire_notice(now) return ui.expire_notice(self, now) end
 

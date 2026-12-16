@@ -162,7 +162,7 @@ function M.new(host, fs, ui, open)
     local item, err = panes.get(id)
     if not item then return nil, err end
     if item.session_id == host.session_id then
-      local ok, failure = host.session.focus_block{ block_id = id }
+      local ok, failure = ui.focus_pane(host, id)
       return ok and true or nil, failure
     end
     local result, failure = exec{ "rex", "focus", "-s", item.session_id, id }

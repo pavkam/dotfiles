@@ -42,7 +42,7 @@ Use `ui.app` for each plugin screen. Give it a body and footer content. The appl
 
 Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4 = "edit" }`. The toolkit decodes legacy and Kitty terminal sequences. F1 and Ctrl+P open Actions, Ctrl+D invokes Details where available, F2 saves, F3 views, F4 edits, F5 runs and F6 builds or generates. Use Ctrl+H for hidden files, Tab/Shift+Tab for tabs, arrows for navigation, Enter to open and Esc to dismiss.
 
-For a page with a specific set of commands, set `footer_order` to a list of keys in display order, starting with `"Ctrl+P"`. Only matching hints appear in the bar. Other commands remain available in Actions. Give each action its full name and set `short` on hints or `footer_short` on tab checkboxes for the bar. For example, `{ "Ctrl+M", "Show merged", short = "Merged", action = "merged", checked = true }` displays **Show merged** in Actions and **Merged** in the bar at every width. Already compact names can serve both. Include `"Ctrl+C"` and `"Ctrl+V"` on pages with `selection_value` to show **Copy** and **Send**. The default Send command is **Send to work pane**. Diff readers set `send_with_ctrl_p` and use **F1** for Actions and **Ctrl+P** for Send in the bar. **Ctrl+V** remains an alias.
+Use `footer_order = ui.action_order{ "Ctrl+D", "F5" }` to append page actions to the standard shortcuts. For a page with a specific set of commands, set `footer_order` to a list of keys in display order, starting with `"Ctrl+P"`. Only matching hints appear in the bar. Other commands remain available in Actions. Give each action its full name and set `short` on hints or `footer_short` on tab checkboxes for the bar. For example, `{ "Ctrl+M", "Show merged", short = "Merged", action = "merged", checked = true }` displays **Show merged** in Actions and **Merged** in the bar at every width. Already compact names can serve both. Include `"Ctrl+C"` and `"Ctrl+V"` on pages with `selection_value` to show **Copy** and **Send**. The default Send command is **Send to work pane**. Diff readers set `send_with_ctrl_p` and use **F1** for Actions and **Ctrl+P** for Send in the bar. **Ctrl+V** remains an alias.
 
 Set `on_refresh` to refresh the active tab on **Ctrl+R**. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
 
@@ -62,15 +62,35 @@ screen:run()
 ```
 
 - `screen:refresh()` invokes the same callback as **Ctrl+R**, with reason `"manual"`. Use `self:refresh("auto")` from `on_tick` for periodic refreshes. Return true to redraw after updating data.
-- In the callback, use `self:exec(argv, options)` for external commands. It runs the command once and repaints the divider between timed waits. Command timeouts still apply. Input resumes when the callback returns.
+- In the callback, use `self:exec(argv, options)` for external commands. The callback suspends while each command runs. Input, painting and independent reads continue. A new refresh cancels the previous refresh. Hosts without background execution run the callback inline.
 - For a slow read, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. Use this only for replaceable reads, since cancelling a process cannot undo a write.
-- For navigation that needs remote data, update the selection first and flag the missing data. The app calls `on_paint(self)` after flushing each full frame. Check the flag there, clear it and start the read. Use `self:read_named(key, argv, options, done)` for independent branches. Each key replaces only its own previous read and completion redraws the page. Use `self:cancel_named(key)` when its branch folds. Closing the page cancels all reads.
+- Use `self:effect(key, function(exec) ... end)` for a chain of related reads and `self:read_named(key, argv, options, done)` for one command. A new request replaces only that key. Use `self:cancel_named(key)` when the result is no longer relevant. Keep edits, saves and transfers on their ordered operation paths.
 - Keep existing content visible when refreshing the same tab. A first read can leave the content area blank. Plugins that manage concurrent requests can set `busy = function() return pending end` on the app to drive the same divider for active work.
 - For quiet polling, omit `foreground` and skip a scheduled poll while `self.pending_read` is set. Returning true from `done` pulses the divider. A synchronous change detector can call `self:pulse()` when it sees new data.
 
+### Component effects
+
+Keep rendering local. Supply a widget with data, an optional dependency and a read that publishes the next value. The toolkit schedules the first read after drawing and cancels pending work when the dependency changes, the component is hidden or disabled, or its page closes. A repaint with the same dependency keeps the current read. This also applies inside cards.
+
+```lua
+local summary = ui.label{
+  text = "Loading…",
+  effect_key = function() return selected_id end,
+  debounce = 0.1,
+  effect = function(node, exec, id, page)
+    local result, err = exec({ "git", "show", "-s", "--format=%s", id }, { timeout = 3 })
+    node.text = result and result.ok and result.stdout or err or "Unavailable"
+  end,
+}
+```
+
+Use a stable value for `effect_key`. Keep intermediate results local until the last read completes. A completed effect redraws the page unless it returns false. Use `ui.effects(host)` for a data source shared across pages, poll it with `:poll_named()` and cancel it with `:cancel_effects()` on exit.
+
 ### Animation
 
-Animate cells, not layouts. A widget that moves defines `overlay(lines, now, box)`. After each layout the app hands it a fresh copy of the lines its `draw` returned. The overlay edits them in place for time `now` (`os.clock()` seconds) and returns true while it is still moving. The app rebuilds only the rows that changed, from the cached frame, without calling `draw` or any data callback. Keep an overlay under 2 ms at 180x48.
+The application animates changes to visibility, availability, checked state, status and rendered rows. The new text and hit targets take effect immediately. The highlight fades over `ui.motion.base`. First layout and resize stay still. Set `transitions = false` on a widget or page that provides its own feedback. Reduced motion disables these transitions.
+
+Keep custom animation in the toolkit. A widget that moves defines `overlay(lines, now, box)`. After each layout the app hands it a fresh copy of the lines its `draw` returned. The overlay edits them in place for time `now` (`os.clock()` seconds) and returns true while it is still moving. The app rebuilds only the rows that changed, from the cached frame, without calling `draw` or any data callback. Keep an overlay under 2 ms at 180x48.
 
 While the divider sweep or any overlay is moving, `app:animating()` is true and the run loop draws at 30 fps (`ui.frame_seconds`): it polls the terminal, sleeps to the next frame deadline, drains queued keys and sends one `"idle"` event per frame. When everything settles it blocks on input again, so an idle app does no frame work. The pane size is checked every 50 ms, so a resize re-layouts within about 100 ms.
 
@@ -115,7 +135,7 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 
 ### Eased fills and rolling counters
 
-- `ui.progress{ value = …, animate = true }`, `ui.meter{ animate = true }` and `ui.gauge{ animate = true }` ease their fill toward each new value over `ui.motion.slow` with eighth-block cells; the label follows the fill. `ui.progress_spans(width, fraction, style, key)` does the same for custom rows when given a stable key.
+- `ui.progress`, `ui.meter` and `ui.gauge` ease by default. Set `animate = false` to skip easing. They animate their fill toward each new value over `ui.motion.slow` with eighth-block cells; the label follows the fill. `ui.progress_spans(width, fraction, style, key)` does the same for custom rows when given a stable key.
 - `ui.animate_value(key, target, { monotonic = false })` returns the eased value for any number. The first value shows as is, so static screens never animate. A step backwards, such as a reset to 0 after a transfer, jumps unless `monotonic = false`.
 - `ui.rolling(key, number, fmt)` rolls a counter toward each new number in either direction; `fmt` is a `string.format` pattern or a function.
 - The app redraws every frame while any value is easing and stops when they settle. Reduced motion jumps straight to targets.
@@ -152,13 +172,13 @@ Every plugin view should get these from the toolkit rather than its own code:
 - **Live lists and tables:** `highlight_changes = true` or a signature of the fields the row displays, so new and changed rows glow once. Key rows by string IDs (`id_of`).
 - **Polling:** `auto_refresh = { every = … }` instead of counting seconds in `on_tick`. Return true from `run` only when data changed, and let a `read_async` `done` do the redraw. Use `on_tick` only for clock-driven text such as "5m ago".
 - **Background reads:** `read_async`, never a blocking `rex.exec` in a key handler or tick. The divider spins while one runs.
-- **Counts and meters:** `ui.progress{ animate = true }`, `ui.meter`/`ui.gauge{ animate = true }` and `ui.rolling` for numbers that move. Show "Scanning…" or "Loading…" instead of a zero before the first result.
+- **Counts and meters:** `ui.progress`, `ui.meter`, `ui.gauge` and `ui.rolling` for numbers that move. Show "Scanning…" or "Loading…" instead of a zero before the first result.
 - **Actions:** every key that does something answers with `app:notify` (success, error with the recovery key, or progress).
 - **Navigation:** tabs, page scrolling and refresh animate by themselves. Don't add motion that loops forever, except content that is itself live.
 - **Check it:** `screens.py <plugin> --burst 30 --burst-key <key>` for each motion (open, Tab, PgDn, Ctrl+R, a data change), and `REX_UI_MOTION=off` for the still frames tests compare.
 ### Action feedback
 
-Confirm an action in the pane that started it with `app:notify(text, options)`. The notice replaces the last footer row, so the footer keeps its height and the hints above stay put. A one-row footer keeps **⌃P Actions** in front of it.
+Confirm an action in the pane that started it with `app:notify(text, options)`. The notice uses the divider above the footer. When there is no room for a divider, it shares the footer with **⌃P Actions**.
 
 ```lua
 app:notify("Copied ~/.dotfiles/install.sh", "success")
@@ -481,7 +501,7 @@ end,
 - Set `counter = true` when the root widget provides `:counter()`. A wrapped text view counts visible-width lines and updates its position after a resize. For a composite screen, supply a counter function.
 - Set `wheel_select = true` on a list or table to move the selection as the wheel scrolls. By default the wheel only scrolls the viewport.
 - A table column accepts `min_columns` to hide it and all following columns below a total table width. A formatter receives `(value, item, cell_width, selected)` and may return text or an array of styled spans. A style function receives `(item, value, selected)`. Set `row_bold(item, selected)` on the table to emphasize an entire row while preserving each cell’s colors.
-- Activity’s [Processes tab](../../plugins/activity/processes.lua) uses multiline records and a shared CPU chart to keep a process and its details together. Its [Ports tab](../../plugins/activity/ports.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui.relaunch` to open a multiline editor below the list. The editor reads the note by ID and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `rex.exec.start` so slow commands never block input.
+- Activity’s [Processes tab](../../plugins/activity/processes.lua) uses multiline records and a shared CPU chart to keep a process and its details together. Its [Ports tab](../../plugins/activity/ports.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui:viewer_panes(rex)` to open a multiline editor below the list. The editor reads the note by ID and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `ui.effects` so slow commands never block input.
 
 ## Find the work pane's machine
 
@@ -578,6 +598,10 @@ end, true)
 | `ui.tree` | Nested records with stable IDs, expandable groups and a filter that searches hidden leaves |
 | `ui.table` | List navigation with responsive columns, aligned values, per-cell styles and stable sorting |
 | `ui.file_view` | Expandable file browser with lazy loading, directory navigation, fuzzy filtering and an optional `badge(entry)` returning a one-cell styled span before the cursor and tree indentation. Return a space on clean rows for alignment. |
+| `ui.rows(render, opts)` | Draw rows of plain text or spans from `render(width, height)` |
+| `ui.stats_card(title, rows, height)` | Place data rows in a titled card |
+| `ui.chart_card(title, series, caption, opts)` | Plot a series with a caption computed from its peak, length and latest value |
+| `ui.chip_wall` | Animate a grid from a seed, labels, color weights and live readings. Supply `data`, `colors` and an optional `pause` callback |
 | `ui.card` | Rounded panel with `title` and optional `right` spans in its top border and any widget tree as `body`. Set `on_press(card)` to make the whole card a button for clicks and Enter; a focused card highlights its border |
 | `ui.plot` | Braille time series, newest sample at the right edge, two samples per cell. `series` is a list or function returning `{values=, style=, fill=}`. Filled series shade below the line in a dim version of their style. All series share `ceiling` or the visible peak, never below `min_ceiling`. NaN leaves a gap |
 | `ui.chip_grid` | Grid of filled chips from `chips`, a list or function returning `{label=, fill=, ink=}`. `columns` is a number or `function(width, count)`; set `chip_width` instead for fixed-size chips that fill rows from the left. Optional `on_press` |
@@ -660,6 +684,8 @@ Use `reader:select_item(index)` to move into the list from an adjacent view.
 `ui.document` keeps the first line as the title and the remaining text as the body. **↓** from the title enters the body, **↑** on its first visual row returns to the title, and clicking either field places the cursor. Enter inserts a line break only in the body. Moving between fields leaves the stored text unchanged. Selection is local to the active field. Undo follows edit order across both fields.
 
 Both `ui.field` and `ui.editor` use the same selection and undo logic. Hold **Shift** with arrows, Home, End or Page Up/Down to select. **Alt+Shift+←/→** selects by word and **Ctrl+A** selects all. **Ctrl+C** copies, **Ctrl+X** cuts, and **Backspace** or **Delete** removes the selection. Typing or pasting replaces it. **Ctrl+Z** restores both the text and the selection. With no selection, the app keeps its own copy and cut bindings. Command-key equivalents work when the client forwards them.
+
+For a specific value such as a URL, use `app:copy_value(url, { send = true })` for the same clipboard, target selection and feedback as the standard Send action. Omit `send` to copy only.
 
 Set `selection_value = function(app) ... end` on a viewer to enable **Ctrl+C** and **Ctrl+V**. Return the selected item's plain-text value, or nil and an optional empty-state message. Highlighted text in a field takes precedence. The **Ctrl+P** palette lists **Copy** and **Send to work pane**. Its description names the destination when it can choose one. The callback runs when opening the palette or using the shortcut, so it should only read the current selection. **Ctrl+V** copies and sends a Rex paste event to the work pane in the same tab. The sidebar launcher records the opening block in `work_block`, and `ui.relaunch` passes it to child viewers. A single eligible pane receives the paste directly. With multiple destinations, the chooser puts the opener first. Send feedback expires after five seconds. The compact `ui.pick_work_pane` card filters by pane label, program name or block ID. Its list scrolls independently of the current view. Press Enter or click a target to paste and focus it. Cancelling after a successful copy leaves the clipboard intact and reports **Copied, nothing sent**.
 
@@ -868,7 +894,9 @@ Run `~/.dotfiles/install.sh --rex-only` on a new machine to link both `lib/ui.lu
 
 When **Enter** opens a selected item's contents or details, open the existing viewer in a focused pane directly below the list. Use **Esc** as the sole close shortcut. Keep the parent’s filter, scroll position and selection so closing the child returns to the same item. Enter on a group can still expand or collapse it in place.
 
-Use `ui.relaunch(options)` to build a command for a child pane running the same viewer with new options. The child uses the same source bundle on remote hosts. Files uses this to open a worktree’s file browser, a branch’s Git Log and a commit’s details.
+Capture `local panes = ui:viewer_panes(rex)` in the viewer entry file. Call `panes.open(label, options)` from the row handler. The toolkit keeps the remote bundle and original work pane, opens below the list and focuses the child. Pass a third argument such as `{ position = "right" }` or `{ position = "column" }` for a different placement. Pass identifiers and load the data in the child.
+
+Use `ui.open_pane` for another command and `ui.pane_toggle` for an owned child. Its opener returns the new block ID. Check the toggle periodically to reflect external closure. The shared controls own focus, close, zoom, hide and restore.
 
 Run the [checks](../../tests/ui.lua) from the dotfiles checkout.
 

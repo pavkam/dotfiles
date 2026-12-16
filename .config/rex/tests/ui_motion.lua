@@ -527,4 +527,62 @@ do
   eq(page:animating(), false, "A new location starts quiet")
 end
 
+do
+  local label = ui.label{ text = "ready", height = 1 }
+  local row = ui.label{ text = "temporary", height = 1, hidden = true }
+  local page = ui.app{ body = ui.column{ label, row } }
+  local motion = ui.transitions()
+  local function capture(now, width)
+    width = width or 46
+    local f = page:frame(width, 10)
+    motion:observe(page, f, width, 10, now)
+    local result = motion:paint(f, now)
+    for i = 1, 10 do
+      eq(plain(result[i] or ""):gsub(" +$", ""), plain(f[i] or ""):gsub(" +$", ""), "Only style changes")
+    end
+    return result
+  end
+  capture(1)
+  eq(motion.active, nil, "First frame is still")
+  row.hidden = false
+  capture(2)
+  eq(motion.active[2].kind, "appear")
+  label.disabled = true
+  capture(3)
+  eq(motion.active[1].kind, "disable")
+  label.disabled = false
+  capture(4)
+  eq(motion.active[1].kind, "enable")
+  label.text = "done"
+  capture(5)
+  eq(motion.active[1].kind, "change")
+  row.hidden = true
+  local hidden = capture(6)
+  eq(motion.active[2].kind, "disappear")
+  eq(plain(hidden[2]):find("%S"), nil, "No stale text")
+  eq(#page.boxes, 1, "No stale hit target")
+  eq(motion:due(6), false, "No duplicate repaint")
+  eq(motion:due(7), true, "Final frame due")
+  motion:paint(hidden, 7)
+  eq(motion.active, nil, "Stop repainting after the fade")
+  capture(8, 160)
+  eq(motion.active, nil, "Resize is still")
+  ui.set_motion(false)
+  label.text = "stopped"
+  capture(9, 160)
+  eq(motion.active, nil, "Reduced motion also covers data changes")
+  ui.set_motion(true)
+end
+do
+  local left, right = ui.label{ text = "left" }, ui.label{ text = "right" }
+  local page = ui.app{ body = ui.row{ left, right } }
+  local motion = ui.transitions()
+  motion:observe(page, page:frame(80, 8), 80, 8, 1)
+  left.text = "updated"
+  local frame = page:frame(80, 8)
+  motion:observe(page, frame, 80, 8, 2)
+  local other = page.boxes[2].lines[1]
+  eq(motion:paint(frame, 2)[1]:sub(-#other), other, "A sibling keeps its own styling")
+end
+
 print("ui_motion: " .. checks .. " checks passed")

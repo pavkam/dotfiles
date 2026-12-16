@@ -106,22 +106,28 @@ for _, make in ipairs({ { "table", table_app }, { "tree", tree_app }, { "records
   for _, size in ipairs(sizes) do
     local w, h = size[1], size[2]
     local app, view, change = make[2]()
-    local drawn, frame = {}, app:frame(w, h)
+    local motion, drawn, frame = ui.transitions(), {}
+    local function layout()
+      frame = app:frame(w, h)
+      motion:observe(app, frame, w, h, clock())
+    end
+    layout()
     ui.frame_delta(frame, drawn, h, nil, nil, w)
-    local frame_ms = time(15, function() frame = app:frame(w, h) end)
+    local frame_ms = time(15, layout)
     local move_ms = time(15, function(i)
       view:handle(i % 2 == 0 and "up" or "down")
-      frame = app:frame(w, h)
-      ui.frame_delta(frame, drawn, h, nil, nil, w)
+      layout()
+      ui.frame_delta(motion:paint(frame, clock()), drawn, h, nil, nil, w)
     end)
     -- The animated path: the divider sweep plus a change glow when the view has one.
     if change then change() end
-    frame = app:frame(w, h)
+    layout()
     local start = clock()
     app.pulse_start = start
     local overlay_ms = time(60, function(i)
-      app:animate(frame, start + i / 100)
-      ui.frame_delta(frame, drawn, h, nil, nil, w)
+      local now = start + i / 100
+      app:animate(frame, now)
+      ui.frame_delta(motion:paint(frame, now), drawn, h, nil, nil, w)
     end)
     record(name, w .. "x" .. h, frame_ms, move_ms, overlay_ms)
   end

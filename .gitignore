@@ -19,6 +19,7 @@
 !/.config/rex/tests/ui.lua
 !/.config/rex/tests/plugins.lua
 !/.config/rex/tests/ui_motion.lua
+!/.config/rex/tests/ui_effects.lua
 !/.config/rex/tests/ui_bench.lua
 !/.config/rex/tests/ui_bundle.lua
 !/.config/rex/tests/burst.lua

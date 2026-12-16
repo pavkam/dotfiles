@@ -53,7 +53,7 @@ function tasks.setup(opts)
               for _, status in ipairs(root and root.records or {}) do
                 if status.app == "rex-tasks" and (status.id or ""):match("^tasks%-view") then
                   if panes[status.id] then return panes[status.id].toggle(ctx, source, block.block_id) end
-                  assert(rex.session.focus_block{ block_id = block.block_id })
+                  assert(opts.ui.focus_pane(rex, block.block_id))
                   return { block_id = block.block_id }
                 end
               end
@@ -67,7 +67,7 @@ function tasks.setup(opts)
           local foreground = process and process.foreground
           if foreground and record.owner and foreground.name == "rex" and foreground.pid == record.owner.pid then
             if panes[id] then return panes[id].close(ctx, source, source.block_id) end
-            assert(rex.call("block.close", { session_id = ctx.session_id, block_id = source.block_id }))
+            assert(opts.ui.close_pane(rex, source.block_id, ctx.session_id))
             return { closed = source.block_id }
           end
         end

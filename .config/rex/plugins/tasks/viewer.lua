@@ -1,4 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path)
+local viewer_panes = ui:viewer_panes(rex)
 -- The store is the backend's tasks module on this machine: the checkout here,
 -- or the bundle's copy on another Rex host (ui points dot.backend at it). It
 -- forwards to the board's host itself (docs/tasks.md).
@@ -1168,27 +1169,10 @@ local function open_pane(label, options)
   options.source_pane_name, options.source_program = rex.args.source_pane_name, rex.args.source_program
   local glyph = options.comment_target and "💬" or options.event_id and "🕓" or options.entry_tab and "📎"
     or options.collection and "📊" or ({ project = "📋", lane = "📂", task = "📌", comment = "💬" })[options.record_kind]
-  local layout = { block = { flavor = "com.superlogical.terminal.shell", label = ui.pane_title((glyph or "📄") .. " " .. label),
-    options = { command = ui.relaunch(options) } } }
-  if options.comment_target then
-    local listed, err = rex.session.list_blocks{}
-    for _, block in ipairs(listed and listed.blocks or {}) do
-      if block.block_id == rex.block_id and block.window_id then
-        local result, problem = rex.session.new_layer{
-          window_id = block.window_id, bounds = { 0.2, 0.25, 0.6, 0.5 }, focus = true, layout = layout,
-        }
-        if not result then app.edit_notice = problem or "Cannot open comment editor" end
-        return
-      end
-    end
-    app.edit_notice = err or "Cannot find the Tasks tab"
-    return
-  end
-  local result, err = rex.session.new_split{
-    anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true, layout = layout,
-  }
-  if not result then app.edit_notice = err or "Cannot open details pane" end
-  return result and result.block_ids[1]
+  local title = ui.pane_title((glyph or "📄") .. " " .. label)
+  local result, err = viewer_panes.open(title, options, options.comment_target and { bounds = { 0.2, 0.25, 0.6, 0.5 } })
+  if not result then app.edit_notice = err or "Cannot open pane" end
+  return result and result.block_ids and result.block_ids[1]
 end
 
 local resources = {
@@ -1311,31 +1295,13 @@ function feed:current()
 end
 -- A board owns one Activity split. Its pane stays on the project it opened
 -- with, even when Progress moves to another project.
-function feed:check_pane()
-  if not self.pane_id then return false end
-  local listed, err = rex.session.list_blocks{}
-  if not listed then return false, err or "Cannot check Activity pane" end
-  for _, block in ipairs(listed.blocks) do
-    if block.block_id == self.pane_id then return false end
-  end
-  self.pane_id = nil
-  return true
-end
-function feed:toggle_pane()
-  -- Esc or a window close can remove the split between ticks.
-  local _, err = self:check_pane()
-  if err then app.edit_notice = err return end
-  if self.pane_id then
-    local closed, problem = rex.call("block.close", { session_id = rex.session_id, block_id = self.pane_id })
-    if closed then self.pane_id = nil else app.edit_notice = problem or "Cannot close Activity pane" end
-    return
-  end
-  local project = self:current()
+local activity_pane = ui.pane_toggle(rex, function()
+  local project = feed:current()
   if project then
-    self.pane_id = open_pane("Activity · " .. ui.fit_head(project.title, 48),
+    return open_pane("Activity · " .. ui.fit_head(project.title, 48),
       { record_id = project.id, record_kind = "project", collection = "timeline" })
   end
-end
+end)
 
 function records:on_open(item)
   if item.kind == "project" then
@@ -1404,8 +1370,8 @@ local batch_size = 25
 local function load_page(options)
   options = options or {}
   local quiet, extend, fold = options.quiet, options.extend, options.fold
-  if quiet and (app.pending_read or state.tab_due or state.unavailable) then return false end
-  state.tab_due = nil
+  if quiet and (app.pending_read or (app.readers and app.readers.tab) or state.unavailable) then return false end
+  app:cancel_named("tab")
   if rex.args.ssh then
     if app.pending_read then return false end
     state.keep_content, state.unavailable, failure = false, nil, nil
@@ -1416,12 +1382,13 @@ local function load_page(options)
     return app:read_async(argv, { timeout = 45 }, function(result, err)
       local target, problem = decode(result, err)
       if not target then
-        state.tab_due, state.unavailable, failure = nil, true, problem
+        app:cancel_named("tab")
+        state.unavailable, failure = true, problem
         return true
       end
       rex.args.repository, rex.args.ssh = target, nil
       pane_remote, remote = true, true
-      if state.tab_due then app.loading = true return true end
+      if app.readers and app.readers.tab then app.loading = true return true end
       return load_page(options)
     end, true)
   end
@@ -1574,12 +1541,9 @@ function tabs:on_change(item)
   if type(rex.exec) ~= "table" or not rex.exec.start then return load_page(tab_options()) end
   -- Show the tab immediately. Share any SSH discovery across rapid switches.
   if not rex.args.ssh then app:cancel_read() end
-  if not state.tab_due then
-    app:play{ settled = function() return not state.tab_due end }
-  end
-  state.tab_due, state.keep_content, state.unavailable, failure = os.clock() + 0.12, false, nil, nil
+  state.keep_content, state.unavailable, failure = false, nil, nil
   app.loading = true
-  app:pulse()
+  app:effect("tab", function() return load_page(tab_options()) end, { delay = ui.motion.fast })
 end
 
 local function comment(target)
@@ -1632,15 +1596,12 @@ local function deletable_project()
 end
 app = ui.app{
   body = board_body,
-  footer_order = { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+V", "/", "Ctrl+R", "Enter", "Ctrl+Enter",
+  footer_order = ui.action_order{ "Ctrl+Enter",
     "F4", "F5", "F7", "F8" },
   actions = function()
     local actions = {}
     if state.id then
-      actions[#actions + 1] = { label = "Zoom / restore", section = "View", run = function(owner)
-        local ok, err = rex.session.zoom_block{ block_id = rex.block_id }
-        if not ok then owner:notify(err or "Cannot zoom this pane", "warning") end
-      end }
+      actions[#actions + 1] = ui.zoom_action(rex)
     end
     if waiting_for_page() or state.unavailable then return actions end
     if deletable_project() then
@@ -1687,7 +1648,7 @@ app = ui.app{
       local reports = rex.block.call("com.superlogical.terminal", "program_status", { block_id = handoff.id })
       for _, record in ipairs(reports and reports.records or {}) do
         if record.app == "rex-tasks" and record.id == "board-loaded" then
-          local ok, problem = rex.session.focus_block{ block_id = handoff.id }
+          local ok, problem = ui.focus_pane(rex, handoff.id)
           handoff = nil
           if ok then self.closed = true else self.edit_notice = problem or "Cannot focus board" end
           return true
@@ -1699,7 +1660,7 @@ app = ui.app{
       end
     end
     local expired = expire_notice(now)
-    local pane_changed = feed:check_pane()
+    local pane_changed = activity_pane:check()
     -- Without the run loop's scheduler (embedded or tests), probe from the tick.
     local fetched = (not self.refresh_state and now - last_poll >= 1 and load_page{ quiet = true }) or expired or pane_changed
     fetched = poll_lane_totals() or fetched
@@ -1796,8 +1757,8 @@ function app:before_frame()
   if tree_active() then
     self.hints[#self.hints + 1] = { "← →", "Fold", "accent", reminder = true }
   end
-  if list == activity or (tree_active() and (feed.pane_id or feed:current())) then
-    local open = list == activity or feed.pane_id ~= nil
+  if list == activity or (tree_active() and (activity_pane.id or feed:current())) then
+    local open = list == activity or activity_pane.id ~= nil
     self.hints[#self.hints + 1] = { "F8", open and "Close activity" or "Open activity",
       short = "Activity", action = "activity", checked = open }
   end
@@ -1906,11 +1867,11 @@ function app:on_key(key)
   if collection_title and (key == "tab" or key == "backtab" or key == "comment" or key == "delete") then return true end
   if key == "activity" then
     if list == activity then self.closed = true
-    elseif tree_active() then feed:toggle_pane() end
+    elseif tree_active() then
+      local _, err = activity_pane:toggle()
+      if err then self.edit_notice = err end
+    end
     return true
-  end
-  if key == "idle" and state.tab_due and os.clock() >= state.tab_due then
-    return load_page(tab_options())
   end
   if key ~= "local_board" and (waiting_for_page() or state.unavailable) then
     if key == "tab" or key == "backtab" then return tabs:handle(key) end

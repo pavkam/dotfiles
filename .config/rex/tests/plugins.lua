@@ -843,15 +843,15 @@ do
       return host.block.call(...)
     end },
     exec = setmetatable({ start = function(argv)
-      local log = argv[1] == "git" and argv[12] == "log"
-      check(log or argv[5] == "activity" or argv[5] == "commit")
-      count(log and "log" or argv[5])
+      local git = argv[1] == "git"
+      check(git or argv[5] == "activity" or argv[5] == "commit")
+      count(git and argv[12] or argv[5])
       local job = {}
       function job:running() return not self.done end
       function job:kill() self.killed = true end
       function job:wait()
         check(self.done and not self.killed)
-        if log then return host.exec(argv) end
+        if git then return host.exec(argv) end
         return { ok = true, stdout = activities }
       end
       jobs[#jobs + 1] = job
@@ -870,6 +870,11 @@ do
   local function refresh_reads(expected)
     reads = {}
     key(hosted, hosted:binding("\18"))
+    for _ = 1, 4 do
+      if not (hosted.readers and hosted.readers.refs) then break end
+      if hosted.readers.refs.job then jobs[#jobs].done = true end
+      hosted:poll_named()
+    end
     for name, n in pairs(expected) do check(reads[name] == n, "Expected active read: " .. name) end
     for name in pairs(reads) do check(expected[name], "Refreshed an inactive source: " .. name) end
   end
@@ -965,14 +970,14 @@ do
   has(loading_log, "All refs")
   has(loading_log, "Loading…")
   check(#jobs == before, "Git Log paints before starting the history read")
-  hosted:on_paint()
+  hosted:poll_named()
   local slow = jobs[#jobs]
   local log_view = hosted.focus
   check(hosted.readers.log and slow and not slow.done)
   key(hosted, "backtab")
   check(slow.killed and not hosted.readers)
   key(hosted, "tab")
-  hosted:on_paint()
+  hosted:poll_named()
   jobs[#jobs].done = true
   check(hosted:poll_named())
   has(screen(hosted), "Commit 1")
@@ -997,7 +1002,7 @@ do
   key(hosted, "tab")
   key(hosted, "tab")
   before = #jobs
-  hosted:on_paint()
+  hosted:poll_named()
   check(hosted.focus == log_view and #jobs == before, "Reuse the loaded log on return")
 
   -- Follow PR rows through the real detail, split and diff controllers.
@@ -1090,6 +1095,9 @@ do
   local commit = launch("files", hosted_host, nil, {
     source_block = "fixture", path = "/repo", commit_id = "abc12345", project = project, ui_path = root .. "/lib/ui.lua",
   })
+  check(commit.readers.refresh and not commit.focus.loaded, "Commit opens before Git replies")
+  jobs[#jobs].done = true
+  check(commit:poll_named())
   local reader = commit.focus
   local index = assert(reader.value:find("main.lua", 1, true)) - 1
   reader.anchor, reader.cursor = index, index + #"main.lua"
@@ -1102,6 +1110,8 @@ do
   check(reads.show == 1 and reads.commit == 1, "Completing a hosted read should reuse local commit details")
   activities.issues.items, activities.runs.items = {}, {}
   key(commit, "refresh")
+  jobs[#jobs].done = true
+  check(commit:poll_named())
   jobs[#jobs].done = true
   commit:on_tick(os.time())
   has(screen(commit, 120, 32), "No related activity")
@@ -3499,10 +3509,7 @@ do
   end
   local board = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
   local function settle(view)
-    local clock = os.clock
-    os.clock = function() return clock() + 0.13 end
-    view:handle("idle")
-    os.clock = clock
+    view:poll_named(os.clock() + 0.13)
   end
   local function waiting(view, frame, tab)
     check(view.loading and view.pulse_start)
@@ -4028,7 +4035,7 @@ do
   end }
   local activity, current = launch("activity", host, nil, { interval = 1, source_block = "fixture" })
   local rounds, killed, nettops = counts()
-  check(rounds == 1 and killed == 1, "Activity starts one round and stops it when the viewer exits")
+  check(rounds == 1 and killed == 0, "Activity starts one round and consumes the finished sample")
   local first = screen(activity, 140, 40)
   has(first, "Apple M1  ·  8 cores  ·  16 GB")
   has(first, "measuring")
@@ -4437,8 +4444,11 @@ do
     if argv[4] == "list" then return { ok = true, stdout = "list" } end
     return { ok = true, stdout = "[]" }
   end })
-  function exec.start()
-    return { running = function() return false end, wait = function() return { ok = true, stdout = "@@ss\n" } end,
+  function exec.start(argv)
+    return { running = function() return false end, wait = function()
+      if argv[4] == "list" then return exec(argv) end
+      return { ok = true, stdout = "@@ss\n" }
+    end,
       kill = function() end }
   end
   local picker = launch("browser", { exec = exec, json = { decode = function(value)
@@ -4450,7 +4460,7 @@ do
     return {}
   end } }, io, { source_block = "fixture", history_store = store })
   local run = picker.auto_refresh.run
-  local function tick() run(picker) picker:poll_read() end
+  local function tick() run(picker) picker:poll_read() picker:poll_named() end
   tick() tick() tick()
   has(screen(picker, 90, 28), "example.org/a")
   key(picker, "text", "example")

@@ -1,4 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path)
+local viewer_panes = ui:viewer_panes(rex)
 local path = assert(rex.args.path)
 local note_id = rex.args.note_id
 local keys = {
@@ -62,15 +63,15 @@ if store_host and ui.host and ui.host.destination then
   end
 end
 local remote_store = store_where ~= nil
-local function store_run(op, stdin)
-  return require("dot.backend").run({ exec = rex.exec, host = ui.host, where = store_where,
+local function store_run(op, stdin, exec)
+  return require("dot.backend").run({ exec = exec or rex.exec, build_exec = exec, host = ui.host, where = store_where,
     command_opts = { connect_timeout = 5 } }, "notes", { store_where and "default" or path, op },
     { stdin = stdin or "", timeout = store_where and 10 or 5 })
 end
 
-local function read_notes()
+local function read_notes(exec)
   if remote_store then
-    local result, err = store_run("list")
+    local result, err = store_run("list", nil, exec)
     if result and result.ok then return result.stdout end
     return nil, err or (result and result.stderr ~= "" and result.stderr) or "Cannot reach the Notes host"
   end
@@ -173,7 +174,7 @@ local store_place = ui.host and (remote_store and rex.args.store_host and ui.hos
   or ui.host.here(rex))
 local location = ui.rule{ badge = function(w) return store_place and ui.host.badge(store_place, w, icons) end }
 local app = ui.app {
-  body = note_id and ui.label{ text = "Note unavailable", style = "muted" } or ui.column{ location, browse },
+  body = note_id and ui.label{ text = remote_store and "Loading…" or "Note unavailable", style = "muted" } or ui.column{ location, browse },
   focus = not note_id and list or nil,
   keys = note_id and edit_keys or keys,
   option_strip = details and ui.option_strip{ details } or nil,
@@ -233,23 +234,15 @@ function app:on_layout(w, h)
 end
 
 function list:on_open(item)
-  local command = ui.relaunch{
+  local result, err = viewer_panes.open(ui.pane_title("📝 Note", list.format(item).label, store_host), {
     source_block = rex.args.source_block or rex.block_id,
     path = path, store_host = store_host, icons = icons, note_id = item.id,
-  }
-  local result, err = rex.session.new_split{
-    anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
-    layout = { block = {
-      flavor = "com.superlogical.terminal.shell", label = ui.pane_title("📝 Note", list.format(item).label, store_host),
-      options = { command = command },
-    } },
-  }
+  })
   if not result then app.edit_notice = err or "Cannot open note editor" end
 end
 
-function app:on_refresh()
+local function apply_notes(self, contents, err)
   read_error = nil
-  local contents, err = read_notes()
   if not contents then
     read_error = err
     return
@@ -291,20 +284,32 @@ function app:on_refresh()
   end
 end
 
+function app:on_refresh(reason)
+  if not remote_store then return apply_notes(self, read_notes()) end
+  if reason == "auto" and self.readers and self.readers.notes then return end
+  self:effect("notes", function(exec)
+    local contents, err = read_notes(exec)
+    apply_notes(self, contents, err)
+  end, { quiet = reason == "auto" })
+end
+
 list.source_search = {
   title = "Notes", label = function(item) return list.format(item).label end,
   copy = function(item) return item.text end, open = function(item) list:on_open(item) end,
-  run = function(_, query, _, done)
-    app:on_refresh()
-    if read_error then return done(nil, read_error) end
-    return done(ui.match_items(list.items, query, list.search_text))
+  run = function(page, query, _, done)
+    app:cancel_named("notes")
+    return page:effect("search", function(exec)
+      apply_notes(app, read_notes(exec))
+      if read_error then return done(nil, read_error) end
+      return done(ui.match_items(list.items, query, list.search_text))
+    end)
   end,
 }
 
 -- Relative times ("5m ago") change on the minute without reading the store.
 function app:on_tick(now)
   display_time = now
-  if raw == nil and not read_error then
+  if raw == nil and not read_error and not self.source and not self.readers then
     self:on_refresh()
     return true
   end
@@ -314,7 +319,7 @@ end
 -- Re-read the store about once a second while active, less often when idle or hidden.
 app.auto_refresh = { every = remote_store and 3 or 1, run = function(self)
   local old, err = raw, read_error
-  self:on_refresh()
+  if not self.source then self:on_refresh("auto") end
   return raw ~= old or read_error ~= err
 end }
 
@@ -404,8 +409,6 @@ app.actions = function()
   local some = function() return list:current() ~= nil end
   return {
     { label = "Edit note", key = "F4", action = "open", section = "Note", enabled = some, reason = "No note selected" },
-    { label = "Send to work pane", key = "Ctrl+V", action = "paste_work", section = "Note", enabled = some,
-      reason = "No note selected" },
     { label = "Delete note", key = "Del", action = "delete", section = "Note", enabled = some, reason = "No note selected" },
     { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Notes" },
   }

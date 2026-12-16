@@ -339,12 +339,12 @@ function ui.clipboard_writer()
   return require("dot.tools.clipboard").write_argv(require("dot.sys").at())
 end
 
-function ui.copy_text(text, host)
+function ui.copy_text(text, host, exec)
   host = host or rex
   if ui.remote then return terminal_clipboard(text) end
   local writer = ui.clipboard_writer()
   if not writer then return terminal_clipboard(text) end
-  local result, err = host.exec(writer, { stdin = text, timeout = 3 })
+  local result, err = (exec or host.exec)(writer, { stdin = text, timeout = 3 })
   if result and result.ok then return true end
   -- Without a working desktop clipboard (a headless or SSH-only host), the
   -- viewer still runs in a Rex pane, so the terminal clipboard always works.

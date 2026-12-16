@@ -146,7 +146,7 @@ end
 function ui.progress(opts)
   return single(opts, function(self, w)
     local fraction = ui.resolve(self.value, self) or 0
-    if self.animate then fraction = ui.animate_value(self, fraction) end
+    if self.animate ~= false then fraction = ui.animate_value(self, fraction) end
     local label = w >= 9 and self.percent ~= false and string.format(" %3d%%", filled_units(100, fraction))
       or ""
     local cells = w - #label

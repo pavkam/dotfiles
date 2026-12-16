@@ -211,7 +211,7 @@ end
 -- Values that ease toward each new target, keyed by widget or by any stable
 -- key. The first value shows as is, so a static screen never animates.
 -- Progress is monotonic by default: a step backwards (a reset) jumps.
-local keyed = {}
+local keyed = setmetatable({}, { __mode = "k" })
 function ui.animate_value(key, target, opts)
   opts = opts or {}
   local now = os.clock()
@@ -249,4 +249,159 @@ function ui.rolling(key, number, fmt)
   if type(fmt) == "function" then return fmt(value) end
   if fmt then return string.format(fmt, value) end
   return tostring(math.floor(value + 0.5))
+end
+
+-- Presentation is separate from layout. Always paint the latest text and
+-- hit targets, fading only a surface tint. In particular a removed row never
+-- leaves a readable or clickable copy of its previous contents.
+local transitions = {}
+transitions.__index = transitions
+
+function ui.transitions()
+  return setmetatable({}, transitions)
+end
+
+local function mark(self, y, kind, now, node)
+  local change = self.active[y]
+  -- Streaming data must not continuously restart the same transition.
+  if not change or change.kind ~= kind or now - change.start >= ui.motion.base then
+    change = { kind = kind, start = now }
+    self.active[y] = change
+  end
+  if node then
+    change.nodes = change.nodes or {}
+    change.nodes[node] = true
+  else
+    change.nodes = nil
+  end
+end
+
+local function visible(line)
+  return line and line:gsub("\27%[[%d;]*m", ""):find("%S")
+end
+
+-- Observe only completed layouts. Cursor/selection moves, scrolling and
+-- animation-only repaints do not count as a new data snapshot.
+function transitions:observe(page, frame, w, h, now)
+  if not enabled or page.transitions == false then
+    self.active, self.nodes, self.lines = nil, nil, nil
+    return
+  end
+  local baseline = not self.nodes or self.width ~= w or self.height ~= h
+  local previous, old = self.nodes or {}, self.lines or {}
+  local active, nodes, lines, covered = self.active or {}, {}, {}, {}
+  self.active, self.nodes, self.lines = active, nodes, lines
+  self.width, self.height = w, h
+  local switched = self.page ~= page
+  self.page = page
+  if not page.is_card then
+    for _, box in ipairs(page.boxes or {}) do
+      local node = box.node
+      local prior = previous[node]
+      local state = { y = box.y, h = box.h, lines = box.lines, disabled = node.disabled,
+        checked = node.checked, status = node.status, rows = node.rows, count = node.rows and #node.rows }
+      nodes[node] = state
+      local kind
+      if not prior or switched then kind = "appear"
+      elseif prior.disabled ~= state.disabled then kind = state.disabled and "disable" or "enable"
+      elseif prior.checked ~= state.checked or prior.status ~= state.status then kind = "change" end
+      local skip = node.transitions == false or node.quiet or node.scroll or node.single_line or node.editable
+      local unchanged = prior and node.rows and prior.rows == state.rows and prior.count == state.count
+      for i = 1, box.h do
+        local y, line = box.y + i - 1, box.lines[i]
+        covered[y] = true
+        if not baseline and node.transitions ~= false then
+          if kind and visible(line) then
+            mark(self, y, kind, now, node)
+          elseif not skip and not unchanged and prior and line ~= prior.lines[i] then
+            local before, after = visible(prior.lines[i]), visible(line)
+            if before or after then
+              local removed = not after or (state.count and prior.count and state.count < prior.count)
+              mark(self, y, removed and "disappear" or (before and "change" or "appear"), now, node)
+            end
+          end
+        end
+      end
+    end
+  end
+  for node, box in pairs(previous) do
+    if not nodes[node] and node.transitions ~= false and not switched then
+      for i = 1, box.h do
+        local y = box.y + i - 1
+        covered[y] = true
+        if visible(box.lines[i]) then mark(self, y, "disappear", now) end
+      end
+    end
+  end
+  -- Footer controls, notices and floating cards are composed outside the
+  -- normal layout. Compare their final rows, excluding a running spinner.
+  for y = 1, h do
+    local line = frame[y]
+    lines[y] = line
+    if not covered[y] and (y ~= page.divider_row or page.notice_line or self.notice)
+      and (switched or line ~= old[y]) and not page.notice_moving then
+      if visible(line) or visible(old[y]) then
+        local leaving = self.card and not page.is_card or self.notice and not page.notice_line and y == page.divider_row
+        mark(self, y, leaving and "disappear" or (switched and "appear" or "change"), now)
+      end
+    end
+  end
+  self.card, self.notice = page.is_card, page.notice_line
+  if baseline or not next(active) then self.active = nil end
+end
+
+local tones = {
+  appear = { "#123039", "#102831", "#0e2029", "#0b1922" },
+  change = { "#1a303e", "#142936", "#10222c", "#0b1922" },
+  enable = { "#123a34", "#10312d", "#0d2526", "#0b1922" },
+  disable = { "#35302b", "#2a2928", "#1f2225", "#101923" },
+  disappear = { "#272c34", "#20252c", "#161f28", "#0b1922" },
+}
+local function transition_line(line, kind, step)
+  local depth = ui.color_depth()
+  local code
+  if depth == 24 then code = ui.style{ bg24 = tones[kind][step] }
+  elseif depth == 256 then code = "48;5;" .. (step < 3 and 236 or 234)
+  else code = step < 3 and "2" or "" end
+  if code == "" then return line end
+  return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
+end
+
+function transitions:due(now)
+  return self.active and (not enabled or not self.next_at or now >= self.next_at)
+end
+
+function transitions:paint(frame, now)
+  self.next_at = nil
+  if not enabled then self.active = nil end
+  if not self.active then return frame end
+  local output = {}
+  for y = 1, self.height do output[y] = frame[y] end
+  for y, change in pairs(self.active) do
+    local elapsed = (now - change.start) / ui.motion.base
+    if elapsed >= 1 or y > self.height then
+      self.active[y] = nil
+    else
+      local line = frame[y]
+      if not line or line == "" then line = string.rep(" ", self.width) end
+      local step = 1 + math.floor(4 * clamp(elapsed))
+      self.next_at = math.min(self.next_at or math.huge, change.start + step * ui.motion.base / 4)
+      local page = self.page
+      local segments = change.nodes and page.segments and page.segments[y]
+      if segments and #segments > 1 and page.composed[y] == line then
+        local parts = {}
+        for i, segment in ipairs(segments) do
+          local box = segment.box
+          local cells = box.shown[segment.index] or string.rep(" ", box.w)
+          if change.nodes[box.node] then cells = transition_line(cells, change.kind, step) end
+          parts[i] = segment.pad .. cells
+        end
+        output[y] = table.concat(parts)
+      else
+        output[y] = transition_line(line, change.kind, step)
+      end
+    end
+  end
+  if not next(self.active) then self.active = nil end
+  return output
 end

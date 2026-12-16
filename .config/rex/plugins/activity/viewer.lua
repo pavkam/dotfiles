@@ -1,13 +1,8 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
+local viewer_panes = ui:viewer_panes(rex)
 local function process_name(name) return ui.process_name(name, rex.args.icons) end
 local function open_process_pane(pid, options, name)
-  return rex.session.new_split{
-    anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
-    layout = { block = {
-      flavor = "com.superlogical.terminal.shell", label = ui.pane_title("📈 Process", "PID " .. pid, process_name(name)),
-      options = { command = ui.relaunch(options) },
-    } },
-  }
+  return viewer_panes.open(ui.pane_title("📈 Process", "PID " .. pid, process_name(name)), options)
 end
 
 -- Pages register tab-row controls and a divider badge for their tab.
@@ -15,9 +10,9 @@ local tab_options, tab_badges = {}, {}
 -- State the tabs share, such as the machine the work pane is on.
 local shared = {
   prefs = ui.preferences("activity"),
-  footer_order = { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+V", "/", "Ctrl+R", "Enter", "Ctrl+D", "F5", "F7", "F8" },
+  footer_order = ui.action_order{ "Ctrl+D", "F5", "F7", "F8" },
 }
-local sampling_order = { "Ctrl+P", "Esc", "/", "Ctrl+R", "F5", "F7", "F8" }
+local sampling_order = ui.action_order{ selection = false, open = false, "F5", "F7", "F8" }
 local function load_tab(name, tabs, navigate, system)
   -- On another Rex host the plugin's files arrive with the bundle (ui.command).
   local chunk = assert(loadfile(ui.plugin_dir() .. name .. ".lua"))
@@ -598,21 +593,11 @@ local function ingest(s, at)
   previous, previous_at, rates = s, at, r
 end
 
-local sampler = { paused = not shared.prefs:get("sampling", true), input = os.clock() }
+local sampler = ui.effects(rex)
+sampler.paused, sampler.input = not shared.prefs:get("sampling", true), os.clock()
 local function toggle_sampling()
   sampler.paused = not sampler.paused
   shared.prefs:set("sampling", not sampler.paused)
-end
-
--- Collect a finished job without blocking. Returns the result, or nil and
--- "running" while the job is still working.
-local function collect(job)
-  local result, failure = job:wait(0.001)
-  if not result and failure == "timeout" then
-    if job:running() then return nil, "running" end
-    result, failure = job:wait()
-  end
-  return result, failure
 end
 
 local function due(started, every) return not started or os.clock() - started >= (every or interval) end
@@ -640,9 +625,8 @@ end
 -- A different machine starts fresh: its history, rates, events and process
 -- counters say nothing about the one before.
 local function reset_samples()
-  if sampler.job then sampler.job:kill() end
-  if sampler.net_job then sampler.net_job:kill() end
-  sampler.job, sampler.net_job, sampler.started, sampler.net_started = nil, nil, nil, nil
+  sampler:cancel_effects()
+  sampler.started, sampler.net_started = nil, nil
   sampler.problem, sampler.unsupported = nil, nil
   rates, previous, previous_at, net_rates, net_previous, net_previous_at = nil, nil, nil, nil, nil, nil
   process_history, linux_previous = {}, {}
@@ -663,23 +647,9 @@ local function poll(manual)
     changed = true
   end
   sampler.where_id, sampler.where = where_id, where
-  if sampler.net_job then
-    local result = collect(sampler.net_job)
-    if result ~= nil or not sampler.net_job:running() then
-      sampler.net_job = nil
-      local net = result and result.stdout and parse_nettop(result.stdout)
-      if net then ingest_net(net, sampler.net_job_at) end
-    end
-  end
-  local job = sampler.job
-  if job then
-    local result, failure = collect(job)
-    if failure == "running" then return changed end
-    sampler.job = nil
-    changed = true
-    if sampler.job_where ~= where_id then
-      -- A round from the machine before the switch: drop it.
-    elseif result and (result.ok or (result.stdout or ""):find("\n@@top\n", 1, true)) then
+  changed = sampler:poll_named() or changed
+  local function receive(result, failure)
+    if result and (result.ok or (result.stdout or ""):find("\n@@top\n", 1, true)) then
       local s, problem = snapshot(result.stdout or "")
       if s then
         ingest(s, sampler.started)
@@ -710,32 +680,29 @@ local function poll(manual)
     sampler.hidden_at, sampler.hidden = os.clock(), ui.pane_hidden and ui.pane_hidden() or false
   end
   if sampler.hidden then every = math.max(every, 30) end
-  if not sampler.job and due(sampler.started, every) then
+  if not (sampler.readers and sampler.readers.sample) and due(sampler.started, every) then
     local argv, err = backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity",
       { "sample", tostring(interval), network and "1" or "0", sampler.wide and "1" or "0" })
-    sampler.job_where = where_id
-    local started
-    if not argv then
-      started = nil
-    elseif type(rex.exec) == "table" and rex.exec.start then
-      started, err = rex.exec.start(argv, { timeout = 30 })
+    sampler.started = os.clock()
+    if argv then
+      sampler:read_named("sample", argv, { timeout = 30 }, function(result, failure)
+        receive(result, failure)
+        changed = true
+      end)
     else
-      -- Hosts without background jobs run the round in place.
-      local result, failure = rex.exec(argv, { timeout = 30 })
-      started = { running = function() return false end, wait = function() return result, failure end, kill = function() end }
-    end
-    if started then
-      sampler.job, sampler.started = started, os.clock()
-    else
-      sampler.problem, sampler.started = "Cannot start sampling: " .. tostring(err), os.clock()
+      sampler.problem, changed = "Cannot start sampling: " .. tostring(err), true
     end
   end
   -- Wait for the first main round, so a Linux host never runs nettop.
-  -- nettop only ever describes this Mac.
-  if network and rates and not rates.linux and not where and not sampler.net_job and due(sampler.net_started) then
-    sampler.net_job = rex.exec.start(nettop_argv, { timeout = 60 })
-    sampler.net_started = os.clock()
-    sampler.net_job_at = sampler.net_started
+  if network and rates and not rates.linux and not where and not (sampler.readers and sampler.readers.network)
+    and due(sampler.net_started) then
+    local at = os.clock()
+    sampler.net_started = at
+    sampler:read_named("network", nettop_argv, { timeout = 60 }, function(result)
+      local net = result and result.stdout and parse_nettop(result.stdout)
+      if net then ingest_net(net, at) end
+      return false
+    end)
   end
   return changed
 end
@@ -753,17 +720,6 @@ end
 local function span_text(n) return ("last ~%.0fs"):format((rates and rates.interval or interval) * n) end
 
 -- Shared widgets ----------------------------------------------------------
-
--- Rows of styled spans from a function of the width.
-local function rows_view(render, opts)
-  opts = opts or {}
-  opts.draw = function(self, w, h)
-    local rows, lines = render(w, h) or {}, {}
-    for i = 1, h do lines[i] = ui.line(w, rows[i] or {}) end
-    return lines
-  end
-  return opts
-end
 
 local function plot(series, opts)
   opts = opts or {}
@@ -863,26 +819,20 @@ end
 
 local cpu_chips = ui.chip_grid{ chip_width = 5, center = false }
 -- Newest samples last, keeping only as many as fit.
-function cpu_chips.chips(self)
+function cpu_chips.chips(self, w, h)
   local all = sample_chips()
-  local keep = math.max(1, math.floor(((self.width or 20) + 1) / 6)) * (self.rows or 2)
+  local keep = self:layout(w, #all) * h
   local chips = {}
   for i = math.max(1, #all - keep + 1), #all do chips[#chips + 1] = all[i] end
   return chips
 end
-local grid_draw = cpu_chips.draw
-function cpu_chips:draw(w, h)
-  self.width, self.rows = w, h
-  return grid_draw(self, w, h)
-end
-
-local function memory_chips(self)
+local function memory_chips(self, w, h)
   if not rates then return {} end
   local m = rates.memory
   local parts = { fills.coral, fills.maroon, fills.salmon, fills.cream, fills.dim }
   local chips = {}
   -- Forty slices of RAM, or as many as the card can show.
-  local capacity = math.floor(((self.width or 60) + 1) / 3) * (self.rows or 2)
+  local capacity = self:layout(w, 40) * h
   for i, part in ipairs(ui.proportion({ m.app, m.wired, m.compressed, m.cached, m.free }, math.max(1, math.min(40, capacity)))) do
     chips[i] = { fill = parts[part] }
   end
@@ -890,11 +840,6 @@ local function memory_chips(self)
 end
 
 local mem_chips = ui.chip_grid{ chips = memory_chips, chip_width = 2 }
-mem_chips.draw = function(self, w, h)
-  self.width, self.rows = w, h
-  return grid_draw(self, w, h)
-end
-
 local memory_legend = {
   { "app", fills.coral }, { "wired", fills.maroon }, { "compressed", fills.salmon },
   { "cached", fills.cream }, { "free", fills.dim },
@@ -907,7 +852,7 @@ end
 
 local cpu_card_mac = card(function() return "CPU  " .. percent_text(rates and rates.cpu) end, nil, ui.column{
   cpu_chips,
-  rows_view(function()
+  ui.rows(function()
     if not rates then return { faint("Measuring…") } end
     local unit = rates.linux and rates.cores and #rates.cores > 0 and "core" or "sample"
     return { faint(("one chip per %s  ·  load %.1f"):format(unit, rates.load[1])) }
@@ -917,7 +862,7 @@ local cpu_card_mac = card(function() return "CPU  " .. percent_text(rates and ra
 local cpu_card_linux = card(function() return "CPU  " .. percent_text(rates and rates.cpu) end, nil, ui.column{
   cpu_chips,
   plot(function() return { { values = hist.cpu, style = "red", fill = true }, { values = hist.sys, style = "yellow" } } end, { ceiling = 1 }),
-  rows_view(function()
+  ui.rows(function()
     if not rates then return { faint("Measuring…") } end
     return { faint(("one chip per core  ·  load %.1f  ·  red busy, yellow system"):format(rates.load[1])) }
   end, { height = 1 }),
@@ -928,7 +873,7 @@ local mem_card = card(function()
   return "Memory  " .. (rates and size_text(rates.memory.used, 1024) .. " used" or "")
 end, nil, ui.column{
   mem_chips,
-  rows_view(function(w)
+  ui.rows(function(w)
     if not rates then return {} end
     -- Linux has no wired or compressed memory.
     local items = rates.linux and { memory_legend[1], memory_legend[4], memory_legend[5] } or memory_legend
@@ -949,9 +894,9 @@ local function throughput()
 end
 
 local net_card = card("Network", nil, ui.column{
-  rows_view(function() return { throughput() } end, { height = 1 }),
+  ui.rows(function() return { throughput() } end, { height = 1 }),
   plot(function() return { { values = hist.rx, style = "cyan", fill = true }, { values = hist.tx, style = "red", fill = true } } end),
-  rows_view(function()
+  ui.rows(function()
     if not network then return { faint("Process network disabled") } end
     if rates and not rates.nettop and not rates.linux then return { faint("Waiting for nettop") } end
     local top = rates and rates.interfaces[1]
@@ -961,12 +906,12 @@ local net_card = card("Network", nil, ui.column{
 }, "network")
 
 local cyc_card = card("Cycles", nil, ui.column{
-  rows_view(function()
+  ui.rows(function()
     if not rates then return {} end
     return { { { count_text(rates.cycles) .. " cycles/s", "danger" }, { ("   IPC %.2f"):format(rates.ipc), "text" } } }
   end, { height = 1 }),
   plot(function() return { { values = hist.cycles, style = "red", fill = true } } end),
-  rows_view(function()
+  ui.rows(function()
     if not rates then return {} end
     return { faint("page-ins " .. count_text(rates.pageins) .. "/s  ·  " .. span_text(#hist.cycles)) }
   end, { height = 1 }),
@@ -980,14 +925,14 @@ end
 local disk_card = card(function()
   return "Disk  " .. (rates and rates.disk_root and percent_text(root_fraction()) .. " used" or "")
 end, nil, ui.column{
-  rows_view(function(w)
+  ui.rows(function(w)
     local d = rates and rates.disk_root
     if not d then return { faint(rates and "No root filesystem reading" or "Measuring…") } end
     return { ui.gauge_spans(w, root_fraction(), { label = "/", value = size_text(d.total - d.used, 1024) .. " free",
       ramp = true, brackets = w >= 24 }) }
   end, { height = 1 }),
   plot(function() return { { values = hist.disk_read, style = "cyan", fill = true }, { values = hist.disk_write, style = "magenta" } } end),
-  rows_view(function()
+  ui.rows(function()
     if not rates then return {} end
     return { { { "read " .. size_text(rates.disk_read) .. "/s", "accent" }, { "  ·  write " .. size_text(rates.disk_write) .. "/s", "special" } } }
   end, { height = 1 }),
@@ -1012,12 +957,12 @@ local load_gauge = gauge("Load", function() return rates.load[1] / math.max(1, r
   function() return ("%.1f"):format(rates.load[1]) end)
 local disk_gauge = gauge("Disk", root_fraction, function() return percent_text(root_fraction()) end)
 disk_gauge.hidden = function() return not (rates and rates.disk_root) end
-local net_line = rows_view(function()
+local net_line = ui.rows(function()
   if not rates then return {} end
   return { { { "Net  ", "muted" }, unpack(throughput()) } }
 end, { height = 1 })
 local cpu_plot = plot(function() return { { values = hist.cpu, style = "red", fill = true } } end, { ceiling = 1 })
-local plot_caption = rows_view(function()
+local plot_caption = ui.rows(function()
   return { { { "CPU history", "muted" }, { "  100% ceiling  ·  " .. span_text(#hist.cpu), "faint" } } }
 end, { height = 1 })
 local narrow_cards = ui.column{ cpu_gauge, mem_gauge, swap_gauge, load_gauge, disk_gauge, net_line, plot_caption, cpu_plot }
@@ -1123,30 +1068,6 @@ local conns_title = ui.section{
 
 local overview = ui.column{ tabs, header, wide_cards, procs_title, procs, conns_title, conns }
 
--- Detail pages
-local function stats(title, lines, height)
-  return ui.card{ title = title, height = height, body = rows_view(function(w)
-    local rows = {}
-    for _, line in ipairs(lines(w) or {}) do
-      rows[#rows + 1] = type(line) == "string" and { line } or line
-    end
-    return rows
-  end) }
-end
-
-local function chart_card(title, series, scale, opts)
-  opts = opts or {}
-  return ui.card{ title = title, weight = opts.weight, body = ui.column{
-    plot(series, { ceiling = opts.ceiling, min_ceiling = opts.min_ceiling }),
-    rows_view(function()
-      local values = series()[1].values
-      local peak = 0
-      for _, v in ipairs(values) do if v == v then peak = math.max(peak, v) end end
-      return { faint(scale(peak, #values, values[#values])) }
-    end, { height = 1 }),
-  } }
-end
-
 -- The first five ranks are visible together. Keep the chosen PID as the
 -- ranking changes, and follow the leader until the user moves in the list.
 local function leaders(by, render)
@@ -1171,7 +1092,7 @@ local rankings = {
 
 local cpu_page = ui.column{
   tabs,
-  stats("CPU", function()
+  ui.stats_card("CPU", function()
     if not rates then return { faint("Measuring…") } end
     return {
       { { "Busy " .. percent_text(rates.cpu), "title" }, { "   user " .. percent_text(rates.user), "danger" },
@@ -1180,7 +1101,7 @@ local cpu_page = ui.column{
       faint(("%d processes  ·  %d running  ·  %d threads"):format(rates.tasks, rates.running, rates.threads)),
     }
   end, 5),
-  chart_card("CPU activity", function()
+  ui.chart_card("CPU activity", function()
     return { { values = hist.cpu, style = "red", fill = true }, { values = hist.sys, style = "yellow" } }
   end, function(_, n) return "red busy · yellow system  ·  0–100%  ·  " .. span_text(n) end, { ceiling = 1 }),
   ui.section{ title = "Busiest processes" }, rankings.cpu,
@@ -1190,7 +1111,7 @@ local cpu_page = ui.column{
 
 local mem_page = ui.column{
   tabs,
-  stats("Breakdown", function(w)
+  ui.stats_card("Breakdown", function(w)
     if not rates then return { faint("Measuring…") } end
     local m = rates.memory
     local strip = {}
@@ -1206,14 +1127,14 @@ local mem_page = ui.column{
         { "free " .. size_text(m.free, 1024) }, { "   swap " .. size_text(m.swap_used, 1024) .. " of " .. size_text(m.swap_total, 1024), "muted" } },
     }
   end, 5),
-  chart_card("Page-ins / second", function() return { { values = hist.pageins, style = "red", fill = true } } end,
+  ui.chart_card("Page-ins / second", function() return { { values = hist.pageins, style = "red", fill = true } } end,
     function(peak, n) return span_text(n) .. "  ·  auto scale from 0  ·  peak " .. count_text(peak) end),
   ui.section{ title = "Largest processes" }, rankings.memory,
 }
 
 local net_page = ui.column{
   tabs,
-  stats("Throughput", function()
+  ui.stats_card("Throughput", function()
     if not rates then return { faint("Measuring…") } end
     return {
       { { "Download " .. size_text(rates.rx) .. "/s", "accent" }, { "  ·  ", "muted" }, { "upload " .. size_text(rates.tx) .. "/s", "danger" } },
@@ -1222,12 +1143,12 @@ local net_page = ui.column{
     }
   end, 4),
   ui.row{ gap = 1,
-    chart_card("Download / second", function() return { { values = hist.rx, style = "cyan", fill = true } } end,
+    ui.chart_card("Download / second", function() return { { values = hist.rx, style = "cyan", fill = true } } end,
       function(peak, n) return span_text(n) .. "  ·  peak " .. size_text(peak) .. "/s" end),
-    chart_card("Upload / second", function() return { { values = hist.tx, style = "red", fill = true } } end,
+    ui.chart_card("Upload / second", function() return { { values = hist.tx, style = "red", fill = true } } end,
       function(peak, n) return span_text(n) .. "  ·  peak " .. size_text(peak) .. "/s" end),
   },
-  stats("Interfaces", function()
+  ui.stats_card("Interfaces", function()
     local lines = {}
     for _, i in ipairs(rates and rates.interfaces or {}) do
       lines[#lines + 1] = { { i.name, "bright" }, { "  ↓ " .. size_text(i["in"]) .. "/s  ↑ " .. size_text(i.out) .. "/s", "muted" } }
@@ -1239,7 +1160,7 @@ local net_page = ui.column{
 
 local cycles_page = ui.column{
   tabs,
-  stats("Current", function()
+  ui.stats_card("Current", function()
     if not rates then return { faint("Measuring…") } end
     return {
       { { count_text(rates.cycles) .. " cycles/s", "danger" }, { ("  ·  IPC %.2f  ·  %s instructions/s"):format(rates.ipc, count_text(rates.instructions)) } },
@@ -1247,12 +1168,12 @@ local cycles_page = ui.column{
       faint("Summed from readable process counters"),
     }
   end, 5),
-  chart_card("Cycles / second", function() return { { values = hist.cycles, style = "red", fill = true } } end,
+  ui.chart_card("Cycles / second", function() return { { values = hist.cycles, style = "red", fill = true } } end,
     function(peak, n) return span_text(n) .. "  ·  peak " .. count_text(peak) end),
   ui.row{ gap = 1,
-    chart_card("Instructions per cycle", function() return { { values = hist.ipc, style = "cyan", fill = true } } end,
+    ui.chart_card("Instructions per cycle", function() return { { values = hist.ipc, style = "cyan", fill = true } } end,
       function(peak, n) return span_text(n) .. "  ·  peak " .. ("%.2f"):format(peak) end),
-    chart_card("Disk / second", function()
+    ui.chart_card("Disk / second", function()
       return { { values = hist.disk_read, style = "cyan", fill = true }, { values = hist.disk_write, style = "magenta" } }
     end, function(_, n) return "cyan read · magenta write  ·  " .. span_text(n) end),
   },
@@ -1273,68 +1194,14 @@ local events_page = ui.column{
   tabs,
   ui.status{ left = { { "Activity events", "title" }, { "  ·  Enter opens the process involved", "muted" } } },
   event_list,
-  rows_view(function() return { faint("CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB") } end, { height = 1 }),
+  ui.rows(function() return { faint("CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB") } end, { height = 1 }),
 }
 
 -- Wall --------------------------------------------------------------------
 
--- Integer hashing that stays exact in doubles. A chip's numbers come from its
--- place on the wall and the seed, so they never change until the seed does.
-local M31 = 2147483647
-local function mix(x)
-  x = (x * 48271 + 12345) % M31
-  x = (x * 48271 + 67891) % M31
-  return (x * 69621) % M31
-end
-local function H(a, b, c, d)
-  local h = mix(math.floor(a or 0) % M31 + 1)
-  h = mix((h + math.floor(b or 0) * 7919) % M31)
-  h = mix((h + math.floor(c or 0) * 104729) % M31)
-  return mix((h + math.floor(d or 0) * 15485863) % M31)
-end
-local function U(h) return (h % 16777216) / 16777216 end
-local function hash_text(s)
-  local h = 5381
-  for i = 1, #s do h = (h * 33 + s:byte(i)) % M31 end
-  return h
-end
-
-local wall_state = { seed = nil, clock = 0, phase = 0, focus = 0, legend = shared.prefs:get("wall_legend", true), settled = false,
-  cpu = 0, cycles = 0, detail = 0, churn = 0, load = 0, weights = { 0, 0, 0, 0, 0, 0 }, labels = {} }
-local kinds = { fills.coral, fills.cyan, fills.cream, fills.maroon, fills.salmon, fills.dim }
-local two_pi = 2 * math.pi
-
-local function shape_of(seed)
-  local function range(k, lo, hi) return lo + (hi - lo) * U(H(seed, k)) end
-  return {
-    a1 = range(1, 0.8, 2.2), a2 = range(2, 0.8, 2.2), a3 = range(3, 1, 3), a4 = range(4, 1, 3),
-    p1 = range(5, 0, two_pi), p2 = range(6, 0, two_pi), p3 = range(7, 0, two_pi),
-    cx = range(8, 0.38, 0.62), cy = range(9, 0.38, 0.6), sx = range(10, 0.14, 0.24), sy = range(11, 0.2, 0.34),
-  }
-end
-
--- How lit a point of the wall is: a few waves and a drifting blob.
-local function field(s, u, v, phase, detail)
-  local f = 0.55 * math.sin(s.a1 * u * two_pi + s.p1 + 0.9 * phase) * math.cos(s.a2 * v * two_pi + s.p2 - 0.6 * phase)
-  f = f + 0.35 * math.sin((s.a3 * u + s.a4 * v) * two_pi + s.p3 + 0.5 * phase)
-  local cx = s.cx + 0.08 * math.sin(0.35 * phase + s.p3)
-  local cy = s.cy + 0.06 * math.cos(0.27 * phase + s.p1)
-  local dx, dy = (u - cx) / s.sx, (v - cy) / s.sy
-  f = f + 1.2 * math.exp(-(dx * dx + dy * dy))
-  return f + detail * math.sin(17 * u + 11 * v + 2 * phase)
-end
-
-local function pick_lit(weights, roll)
-  local total = 0
-  for i = 1, 5 do total = total + weights[i] end
-  local at = roll * total
-  for i = 1, 5 do
-    if at < weights[i] then return i end
-    at = at - weights[i]
-  end
-  return 5
-end
-
+local wall_state = { focus = 0, legend = shared.prefs:get("wall_legend", true) }
+local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+local ln10 = math.log(10)
 local function short_name(name)
   local s = name:match("^[^ (]+") or name
   return s:sub(1, 10)
@@ -1367,37 +1234,10 @@ local function wall_labels()
   return out
 end
 
-local function reroll()
-  local h = H(wall_state.seed or 1, math.floor(os.clock() * 1000))
-  for _, p in ipairs(rates and rates.processes or {}) do h = H(h, hash_text(p.name), p.pid) end
-  wall_state.seed = h
-end
-
-local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
-local ln10 = math.log(10)
-
--- Ease towards the latest reading so the wall never jumps.
-local function advance_wall(now)
-  local st = wall_state
-  local dt = st.last_frame and clamp(now - st.last_frame, 0, 0.25) or 0
-  st.last_frame = now
+local function wall_data()
   if not rates then return end
-  if not st.seed then
-    st.seed = H(hash_text(rates.cpu_model), math.floor(rates.memory.total / 1048576), rates.logical_cpus, rates.boot_time % M31)
-  end
-  if st.labels_at ~= rates.at then
-    st.labels, st.labels_at = wall_labels(), rates.at
-    -- Chips pick from the labels that fit their width, so short symbols
-    -- don't crowd out names on wide chips.
-    st.fits = {}
-    for room = 1, 8 do
-      local fit = {}
-      for _, label in ipairs(st.labels) do
-        if ui.width(label) <= room and ui.width(label) * 2 >= room - 1 then fit[#fit + 1] = label end
-      end
-      st.fits[room] = fit
-    end
-  end
+  local st = wall_state
+  if st.labels_at ~= rates.at then st.labels, st.labels_at = wall_labels(), rates.at end
   local m, total = rates.memory, math.max(1, rates.memory.total)
   local net = clamp(math.log(1 + rates.rx + rates.tx) / (7 * ln10), 0, 1)
   local cycles = clamp(math.log(1 + rates.cycles) / (10.5 * ln10), 0, 1)
@@ -1410,72 +1250,20 @@ local function advance_wall(now)
   if st.focus == 1 then targets[1] = targets[1] * 4 end
   if st.focus == 2 then for i = 3, 5 do targets[i] = targets[i] * 3 end end
   if st.focus == 3 then targets[2] = targets[2] * 6 end
-  local sum = 0
-  for _, w in ipairs(targets) do sum = sum + w end
-  local k = st.settled and 1 - math.exp(-dt / 0.7) or 1
-  local function ease(key, target) st[key] = st[key] + (target - st[key]) * k end
-  ease("cpu", rates.cpu)
-  ease("cycles", cycles)
-  ease("detail", clamp(rates.ipc / 2, 0, 1))
-  ease("churn", churn)
-  ease("load", load)
-  for i = 1, 6 do st.weights[i] = st.weights[i] + (targets[i] / sum - st.weights[i]) * k end
-  st.settled = true
-  if not sampler.paused then
-    st.clock = st.clock + dt
-    st.phase = st.phase + dt * (0.25 + 0.9 * st.cycles)
-  end
+  return {
+    seed = table.concat({ rates.cpu_model, rates.memory.total, rates.logical_cpus, rates.boot_time }, "/"),
+    revision = rates.at, labels = st.labels, weights = targets, speed = cycles,
+    detail = clamp(rates.ipc / 2, 0, 1), intensity = 0.9 * rates.cpu + 0.2 * math.min(load, 1), churn = churn,
+  }
 end
 
-local wall = { focusable = false }
-function wall:draw(w, h)
-  local st, lines = wall_state, {}
-  if rates and not st.seed then advance_wall(os.clock()) end
-  if not rates or not st.seed or w < 4 then
-    for y = 1, h do lines[y] = ui.line(w, y == math.floor(h / 2) and { { "Measuring…", "muted" } } or {}, { align = "center" }) end
-    return lines
-  end
-  local shape = shape_of(st.seed)
-  local scan = (st.clock * (0.05 + 0.1 * st.cycles)) % 1
-  local speed = 1 + st.churn
-  local detail = 0.3 * st.detail
-  for row = 1, h do
-    local v = (row - 0.5) / h
-    local spans, x, k = {}, 0, 0
-    while x < w do
-      local id = H(st.seed, row, k)
-      k = k + 1
-      local size = math.min(3 + id % 6, w - x)
-      if size < 2 then break end
-      local x0 = x
-      local u = (x0 + size / 2) / w
-      local period = 0.6 + 2.2 * U(H(id, 1))
-      local offset = U(H(id, 2)) * period
-      local tick = math.floor((st.clock * speed + offset) / period)
-      local roll = H(id, tick, 3)
-      local threshold = 0.56 - 0.9 * st.cpu - 0.2 * math.min(st.load, 1)
-      local sweeping = math.abs(u - scan) < 0.03
-      local lit = sweeping or field(shape, u, v, st.phase, detail) > threshold
-      local kind = 6
-      if lit then kind = sweeping and 3 or pick_lit(st.weights, U(roll)) end
-      if x0 > 0 then spans[#spans + 1] = " " end
-      if lit or U(H(roll, 5)) < 0.3 then
-        local label = ""
-        local fit = lit and st.fits and st.fits[math.min(8, size - 2)]
-        if fit and #fit > 0 then label = fit[H(roll, 9) % #fit + 1] end
-        for _, span in ipairs(ui.chip(label, kinds[kind], size)) do spans[#spans + 1] = span end
-      else
-        spans[#spans + 1] = string.rep(" ", size)
-      end
-      x = x0 + size + 1
-    end
-    lines[row] = ui.line(w, spans)
-  end
-  return lines
-end
+local wall = ui.chip_wall{
+  colors = { fills.coral, fills.cyan, fills.cream, fills.maroon, fills.salmon, fills.dim },
+  data = wall_data, pause = function() return sampler.paused end, empty = "Measuring…",
+}
 
 local focus_names = { [0] = "all", "CPU", "memory", "network" }
-local wall_legend = rows_view(function()
+local wall_legend = ui.rows(function()
   return {
     { { "focus: " .. focus_names[wall_state.focus], "accent" }, { "  ·  ", "muted" },
       unpack(ui.legend({ { "CPU", fills.coral }, { "network", fills.cyan }, { "cache", fills.cream },
@@ -1535,7 +1323,7 @@ local function pause_hint()
 end
 
 local function refresh_sample()
-  if sampler.job then return end
+  if sampler.readers and sampler.readers.sample then return end
   sampler.started, sampler.net_started = nil, nil
   poll(true)
 end
@@ -1563,11 +1351,11 @@ local function process_metrics(pid)
       return format(current) .. "  ·  peak " .. format(peak) .. "  ·  " .. span_text(n)
     end
   end
-  local traffic = chart_card("Network/s", history("network"), scale(function(v) return size_text(v) .. "/s" end))
+  local traffic = ui.chart_card("Network/s", history("network"), scale(function(v) return size_text(v) .. "/s" end))
   return {
     charts = ui.row{ height = 6, gap = 1,
-      chart_card("CPU %", history("cpu"), scale(function(v) return ("%.1f%%"):format(v) end), { min_ceiling = 1 }),
-      chart_card("Memory", history("memory"), scale(function(v) return size_text(v, 1024) end)),
+      ui.chart_card("CPU %", history("cpu"), scale(function(v) return ("%.1f%%"):format(v) end), { min_ceiling = 1 }),
+      ui.chart_card("Memory", history("memory"), scale(function(v) return size_text(v, 1024) end)),
       traffic,
     },
     snapshot = function()
@@ -1585,10 +1373,8 @@ local function process_metrics(pid)
 end
 
 local function run_sampled(viewer, id, current)
-  local ok, err = pcall(viewer.run, viewer, { id = id, app = "rex-activity" }, current)
-  if sampler.job then sampler.job:kill() end
-  if sampler.net_job then sampler.net_job:kill() end
-  if not ok then error(err, 0) end
+  viewer.on_exit = function() sampler:cancel_effects() end
+  return viewer:run({ id = id, app = "rex-activity" }, current)
 end
 
 if metrics_pid then
@@ -1798,17 +1584,11 @@ app = ui.app{
   on_key = function(self, key, value, x)
     if key ~= "idle" then sampler.input = os.clock() end
     if key == "idle" then
-      local changed = update()
-      if active == "wall" and not sampler.paused then
-        advance_wall(os.clock())
-        return true
-      end
-      return changed
+      return update()
     end
     if navigate(key, value, x) then return true end
     if key == "pause" then
       toggle_sampling()
-      wall_state.last_frame = os.clock()
       return true
     end
     local ranking = rankings[active]
@@ -1843,7 +1623,7 @@ app = ui.app{
       elseif key == "wall_legend" then
         wall_state.legend = not wall_state.legend
         shared.prefs:set("wall_legend", wall_state.legend)
-      elseif key == "wall_reroll" then reroll()
+      elseif key == "wall_reroll" then wall:reroll()
       else return false end
       return true
     end

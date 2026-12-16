@@ -18,6 +18,7 @@ put(plugin .. "viewer.lua", [[
 local dir = ui.plugin_dir()
 local helper = dofile(dir .. "helper.lua")
 assert(ui.form_field and ui.path_completion)
+assert(ui.effects and ui.transitions and ui.viewer_panes and ui.copy_value)
 assert(io.open(require("dot.backend").dir() .. "/rexbackend/_completion.py")):close()
 local f = assert(io.open(rex.args.out, "w"))
 f:write(dir, "\n", tostring(helper.answer), "\n", tostring(io.open(dir .. "tool.py") ~= nil), "\n",
@@ -86,6 +87,24 @@ check(first("a f") == "a folder/" and remote, "Relative paths use the active hos
 remote = false
 check(first("file://" .. home .. "/a") == "file://" .. home .. "/a%20folder/" and not remote,
   "Explicit file URIs always use the viewer host")
+
+-- The follow-up must survive the coroutine that queued it.
+local answers = {}
+local screen = ui.app{ body = ui.label{ text = "test" }, on_refresh = function(self)
+  answers[1] = assert(self:exec({ "printf", "one" })).stdout
+  self:effect("follow", function(exec)
+    answers[2] = assert(exec({ "printf", "two" })).stdout
+    answers[3] = assert(exec({ "printf", "three" })).stdout
+  end)
+end }
+screen:refresh()
+check(screen.readers and not answers[1], "Refresh returns before a read completes")
+local deadline = os.time() + 5
+while screen.readers and os.time() < deadline do
+  rex.sleep(0.01)
+  screen:poll_named()
+end
+check(table.concat(answers) == "onetwothree" and not screen.readers, "Nested reads finish in order")
 
 -- Independent viewer processes can update unrelated options in either order.
 local a, b = ui.preferences("files", temp), ui.preferences("files", temp)

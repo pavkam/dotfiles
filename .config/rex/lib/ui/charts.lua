@@ -79,7 +79,7 @@ function ui.chip_grid(opts)
     return columns, gap, math.max(1, math.floor((w - gap * (columns - 1)) / columns))
   end
   function methods:draw(w, h)
-    local chips = ui.resolve(self.chips, self) or {}
+    local chips = ui.resolve(self.chips, self, w, h) or {}
     local lines = {}
     if #chips == 0 then
       for i = 1, h do lines[i] = ui.line(w, {}) end
@@ -238,7 +238,7 @@ function ui.compose(node, w, h)
   for row = 1, h do
     lines[row] = (lines[row] or "") .. string.rep(" ", w - (positions[row] or 1) + 1)
   end
-  return lines
+  return lines, boxes
 end
 
 -- A rounded panel with a title in its top border and any widget tree inside.
@@ -256,7 +256,8 @@ function ui.card(opts)
     local border = focus and "border_focus" or self.border or "border"
     if w < 6 or h < 3 then
       local lines = { ui.line(w, spans(self.title, self)) }
-      local inner = ui.compose(self.body, w, h - 1)
+      local inner
+      inner, self.child_boxes = ui.compose(self.body, w, h - 1)
       for i = 1, h - 1 do lines[i + 1] = inner[i] end
       return lines
     end
@@ -276,7 +277,8 @@ function ui.card(opts)
     parts[#parts + 1] = edge(1, "╮")
     local lines = { table.concat(parts) }
     local pad = self.padding or 1
-    local inner = ui.compose(self.body, w - 2 - pad * 2, h - 2)
+    local inner
+    inner, self.child_boxes = ui.compose(self.body, w - 2 - pad * 2, h - 2)
     local left = ui.line(1 + pad, { { "│", border } })
     local right_edge = ui.line(1 + pad, { { "│", border } }, { align = "right" })
     for i = 1, h - 2 do lines[i + 1] = left .. inner[i] .. right_edge end
@@ -393,7 +395,7 @@ end
 function ui.meter(opts)
   return single_row(opts, function(self, w)
     local f = ui.resolve(self.value, self) or 0
-    if self.animate then f = ui.animate_value(self, f) end
+    if self.animate ~= false then f = ui.animate_value(self, f) end
     local label = self.percent and w >= 9 and " " .. string.format("%4s", percent(f)) or ""
     local spans = ui.meter_spans(w - ui.width(label), f, self)
     if label ~= "" then spans[#spans + 1] = { label, "title" } end
@@ -405,7 +407,7 @@ end
 function ui.gauge(opts)
   return single_row(opts, function(self, w)
     local f = ui.resolve(self.value, self) or 0
-    if self.animate then f = ui.animate_value(self, f) end
+    if self.animate ~= false then f = ui.animate_value(self, f) end
     return ui.gauge_spans(w, f, { label = ui.resolve(self.label, self), value = ui.resolve(self.detail, self, f),
       label_width = self.label_width, value_width = self.value_width, ramp = self.ramp, style = self.style,
       done = self.done, brackets = self.brackets })
@@ -484,4 +486,196 @@ function ui.braille_spark(samples, width, opts)
     end
   end
   return spans
+end
+
+-- Text and plots share the same clipping and sizing inside and outside cards.
+function ui.rows(render, opts)
+  return ui.widget(opts, {
+    draw = function(_, w, h)
+      local rows, lines = render(w, h) or {}, {}
+      for i = 1, h do
+        local row = rows[i] or {}
+        lines[i] = ui.line(w, type(row) == "string" and { row } or row)
+      end
+      return lines
+    end,
+  })
+end
+
+function ui.stats_card(title, rows, height)
+  return ui.card{ title = title, height = height, body = ui.rows(rows) }
+end
+
+function ui.chart_card(title, series, caption, opts)
+  opts = opts or {}
+  return ui.card{ title = title, weight = opts.weight, body = ui.column{
+    ui.plot{ series = series, ceiling = opts.ceiling, min_ceiling = opts.min_ceiling, stretch = true },
+    ui.rows(function()
+      local values = series()[1].values
+      local peak = 0
+      for _, v in ipairs(values) do if v == v then peak = math.max(peak, v) end end
+      return { { { caption(peak, #values, values[#values]), "muted" } } }
+    end, { height = 1 }),
+  } }
+end
+
+-- A seeded wall of chips. Callers provide labels, palette weights and
+-- normalized readings. The widget owns timing, interpolation and drawing.
+-- Integer hashing that stays exact in doubles. A chip's numbers come from its
+-- place on the wall and the seed, so they never change until the seed does.
+local M31 = 2147483647
+local function mix(x)
+  x = (x * 48271 + 12345) % M31
+  x = (x * 48271 + 67891) % M31
+  return (x * 69621) % M31
+end
+local function H(a, b, c, d)
+  local h = mix(math.floor(a or 0) % M31 + 1)
+  h = mix((h + math.floor(b or 0) * 7919) % M31)
+  h = mix((h + math.floor(c or 0) * 104729) % M31)
+  return mix((h + math.floor(d or 0) * 15485863) % M31)
+end
+local function U(h) return (h % 16777216) / 16777216 end
+local function hash_text(s)
+  local h = 5381
+  for i = 1, #s do h = (h * 33 + s:byte(i)) % M31 end
+  return h
+end
+
+local two_pi = 2 * math.pi
+
+local function shape_of(seed)
+  local function range(k, lo, hi) return lo + (hi - lo) * U(H(seed, k)) end
+  return {
+    a1 = range(1, 0.8, 2.2), a2 = range(2, 0.8, 2.2), a3 = range(3, 1, 3), a4 = range(4, 1, 3),
+    p1 = range(5, 0, two_pi), p2 = range(6, 0, two_pi), p3 = range(7, 0, two_pi),
+    cx = range(8, 0.38, 0.62), cy = range(9, 0.38, 0.6), sx = range(10, 0.14, 0.24), sy = range(11, 0.2, 0.34),
+  }
+end
+
+-- How lit a point of the wall is: a few waves and a drifting blob.
+local function field(s, u, v, phase, detail)
+  local f = 0.55 * math.sin(s.a1 * u * two_pi + s.p1 + 0.9 * phase) * math.cos(s.a2 * v * two_pi + s.p2 - 0.6 * phase)
+  f = f + 0.35 * math.sin((s.a3 * u + s.a4 * v) * two_pi + s.p3 + 0.5 * phase)
+  local cx = s.cx + 0.08 * math.sin(0.35 * phase + s.p3)
+  local cy = s.cy + 0.06 * math.cos(0.27 * phase + s.p1)
+  local dx, dy = (u - cx) / s.sx, (v - cy) / s.sy
+  f = f + 1.2 * math.exp(-(dx * dx + dy * dy))
+  return f + detail * math.sin(17 * u + 11 * v + 2 * phase)
+end
+
+local function pick_lit(weights, roll)
+  local total = 0
+  for i = 1, 5 do total = total + weights[i] end
+  local at = roll * total
+  for i = 1, 5 do
+    if at < weights[i] then return i end
+    at = at - weights[i]
+  end
+  return 5
+end
+
+local wall = { focusable = false, transitions = false }
+
+function ui.chip_wall(opts)
+  opts.state = { clock = 0, phase = 0, weights = {} }
+  return ui.widget(opts, wall)
+end
+
+function wall:reroll()
+  self.seed = H(self.seed or 1, math.floor(os.clock() * 1000))
+  self.shape = shape_of(self.seed)
+end
+
+local function wall_frame(self, w, h, now)
+  local st, lines, sample = self.state, {}, self.sample
+  if not sample or w < 4 then
+    for y = 1, h do
+      lines[y] = ui.line(w, y == math.floor(h / 2) and { { self.empty or "Loading…", "muted" } } or {}, { align = "center" })
+    end
+    return lines
+  end
+  local dt = st.last and math.max(0, math.min(now - st.last, 0.25)) or 0
+  local moving = ui.motion_enabled() and not self.paused
+  st.last = now
+  local k = moving and 1 - math.exp(-dt / 0.7) or 1
+  local function ease(value, target)
+    if not value then return target end
+    return value + (target - value) * k
+  end
+  for _, name in ipairs({ "speed", "detail", "intensity", "churn" }) do
+    st[name] = ease(st[name], sample[name] or 0)
+  end
+  for i, weight in ipairs(sample.weights) do st.weights[i] = ease(st.weights[i], weight) end
+  if moving then
+    st.clock = st.clock + dt
+    st.phase = st.phase + dt * (0.25 + 0.9 * st.speed)
+  end
+  local kinds, shape = self.colors, self.shape
+  local scan = (st.clock * (0.05 + 0.1 * st.speed)) % 1
+  local speed = 1 + st.churn
+  local detail = 0.3 * st.detail
+  for row = 1, h do
+    local v = (row - 0.5) / h
+    local spans, x, k = {}, 0, 0
+    while x < w do
+      local id = H(st.seed, row, k)
+      k = k + 1
+      local size = math.min(3 + id % 6, w - x)
+      if size < 2 then break end
+      local x0 = x
+      local u = (x0 + size / 2) / w
+      local period = 0.6 + 2.2 * U(H(id, 1))
+      local offset = U(H(id, 2)) * period
+      local tick = math.floor((st.clock * speed + offset) / period)
+      local roll = H(id, tick, 3)
+      local threshold = 0.56 - st.intensity
+      local sweeping = math.abs(u - scan) < 0.03
+      local lit = sweeping or field(shape, u, v, st.phase, detail) > threshold
+      local kind = 6
+      if lit then kind = sweeping and 3 or pick_lit(st.weights, U(roll)) end
+      if x0 > 0 then spans[#spans + 1] = " " end
+      if lit or U(H(roll, 5)) < 0.3 then
+        local label = ""
+        local fit = lit and self.fits and self.fits[math.min(8, size - 2)]
+        if fit and #fit > 0 then label = fit[H(roll, 9) % #fit + 1] end
+        for _, span in ipairs(ui.chip(label, kinds[kind], size)) do spans[#spans + 1] = span end
+      else
+        spans[#spans + 1] = string.rep(" ", size)
+      end
+      x = x0 + size + 1
+    end
+    lines[row] = ui.line(w, spans)
+  end
+  return lines
+end
+
+function wall:draw(w, h)
+  local sample = self.data()
+  self.sample, self.paused = sample, ui.resolve(self.pause, self)
+  if sample and not self.seed then
+    self.seed = hash_text(tostring(sample.seed or ""))
+    self.shape = shape_of(self.seed)
+  end
+  if sample and (not self.fits or self.revision ~= sample.revision) then
+    self.fits, self.revision = {}, sample.revision
+    for room = 1, 8 do
+      local fit = {}
+      for _, label in ipairs(sample.labels or {}) do
+        local width = ui.width(label)
+        if width <= room and width * 2 >= room - 1 then fit[#fit + 1] = label end
+      end
+      self.fits[room] = fit
+    end
+  end
+  self.lines = wall_frame(self, w, h, os.clock())
+  return self.lines
+end
+
+function wall:overlay(lines, now, box)
+  if not self.sample or self.paused or not ui.motion_enabled() then return false end
+  local interval = 0.1
+  if now >= self.state.last + interval then self.lines = wall_frame(self, box.w, box.h, now) end
+  for i = 1, box.h do lines[i] = self.lines[i] end
+  return self.state.last + interval
 end

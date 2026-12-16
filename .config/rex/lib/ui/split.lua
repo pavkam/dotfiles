@@ -1,28 +1,5 @@
 local ui = ...
 
--- Anchor to the tiled root of the calling pane's tab so the new pane spans
--- the full height, even when the caller is stacked or floating.
-function ui.open_right_column(block_id, spec)
-  local view, err = rex.session.view{}
-  if not view then return nil, err end
-  for _, window in ipairs(view.windows) do
-    local root, found
-    for _, layer in ipairs(window.layers) do
-      if layer.kind == "tiled" then root = layer.layout end
-      for _, block in ipairs(layer.blocks or {}) do
-        if block.block_id == block_id then found = true end
-      end
-    end
-    if found then
-      local anchor = root and (root.block_id or (root.split and root.split.split_id))
-      if not anchor then return nil, "Open a tiled pane in this tab before opening a sidebar" end
-      spec.anchor_id, spec.direction, spec.side = anchor, "horizontal", "after"
-      return rex.session.new_split(spec)
-    end
-  end
-  return nil, "The calling pane is no longer in a Rex tab"
-end
-
 -- Breakpoints by pane width: xs < 60, m 60-119, l 120-199, xl >= 200.
 -- short (< 16 rows) and tall (>= 40 rows) describe the height.
 local order = { xs = 1, m = 2, l = 3, xl = 4 }

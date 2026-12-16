@@ -66,13 +66,13 @@ function ui.auto_refresh(app, clock)
   local interval, mode = ui.refresh_interval(app, clock)
   if mode == "hidden" then state.resume = nil end
   state.mode = mode
-  if app.pending_read or app.refreshing then return false end
+  if app.pending_read or app.refreshing or (app.readers and app.readers.refresh) then return false end
   -- Let a burst of typing finish first, so input never waits on a refresh.
   if clock - state.input < option(config, "defer") then return false end
   if not state.resume and clock - state.last < interval then return false end
   state.last, state.resume = clock, nil
-  local run = config.run or function(self, reason) return self.on_refresh and self.on_refresh(self, reason) end
-  local changed = run(app, "auto")
+  if not config.run then return app:refresh("auto") end
+  local changed = config.run(app, "auto")
   if changed and app.pulse then app:pulse() end
   return not not changed
 end
