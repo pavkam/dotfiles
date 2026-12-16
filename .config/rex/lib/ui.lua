@@ -295,8 +295,8 @@ local function footer_hints(hints, columns, options, count_width, max_rows, spar
     end)
   end
   local limit = math.max(0, columns - count_width - (count_width > 0 and 1 or 0))
-  local has_actions = groups[1] and groups[1].hint.action == "palette"
-  local reserve = has_actions and 0 or 2
+  local actions = groups[1] and groups[1].hint.action == "palette" and groups[1].hint
+  local reserve = actions and 0 or 2
   local across, starts, gap, more
   while #groups > 0 do
     across, starts, gap = footer_grid(groups, columns, limit - (more and reserve or 0), max_rows, dense)
@@ -356,13 +356,13 @@ local function footer_hints(hints, columns, options, count_width, max_rows, spar
     footer_hit(options, group.hint, row, x, used)
   end
   if #lines == 0 then
-    if has_actions and columns >= 2 then
-      footer_hit(options, ui.actions_hint, 1, 1, 2)
-      return { paint(ui.theme.key, "⌃P") }
+    if actions and columns >= 2 then
+      footer_hit(options, actions, 1, 1, 2)
+      return { paint(ui.theme.key, ui.key_label(actions[1])) }
     end
     return { more and limit > 0 and paint(ui.theme.muted, "…") or "" }
   end
-  if more and not has_actions then lines[#lines] = lines[#lines] .. paint(ui.theme.muted, " …") end
+  if more and not actions then lines[#lines] = lines[#lines] .. paint(ui.theme.muted, " …") end
   return lines
 end
 
@@ -478,7 +478,7 @@ function ui.footer(columns, options)
   local hints = options.hints or {}
   local toggles = options.toggles or {}
   if #toggles > 0 or options.palette then
-    local ordered = options.palette and { ui.actions_hint } or {}
+    local ordered = options.palette and { type(options.palette) == "table" and options.palette or ui.actions_hint } or {}
     for _, hint in ipairs(toggles) do ordered[#ordered + 1] = hint end
     for _, hint in ipairs(hints) do
       if not options.palette or hint.action ~= "palette" then ordered[#ordered + 1] = hint end
@@ -487,13 +487,14 @@ function ui.footer(columns, options)
   end
   local available = columns - count_width - (count_width > 0 and 1 or 0)
   local actions_first = hints[1] and hints[1].action == "palette"
+  local actions_key = actions_first and ui.key_label(hints[1][1])
   -- Two footer rows at most; only essential hints may take a third.
   local max_rows = options.wrap and math.min(2, options.max_lines or 3) or 1
   local spare_rows = options.wrap and math.min(3, options.max_lines or 3) or 1
   if actions_first and columns < 2 then return { "" } end
   if actions_first and available < 2 and not (options.wrap and #hints > 1) then
-    footer_hit(options, ui.actions_hint, 1, 1, 2)
-    return { paint(ui.theme.key, "⌃P") }
+    footer_hit(options, hints[1], 1, 1, 2)
+    return { paint(ui.theme.key, actions_key) }
   end
   if options.message then
     local fit_message = options.fit_message or fit_tail
@@ -502,7 +503,7 @@ function ui.footer(columns, options)
     local text = display(styled and options.message.text or options.message)
     local tone = ui.theme[styled and options.message.style or "warning"] or ui.theme.warning
     if options.wrap then
-      local actions = actions_first and { ui.actions_hint } or {}
+      local actions = actions_first and { hints[1] } or {}
       for _, hint in ipairs(hints) do
         if hint.checked ~= nil then actions[#actions + 1] = hint end
       end
@@ -514,9 +515,9 @@ function ui.footer(columns, options)
     end
     local prefix = ""
     if actions_first then
-      prefix = paint(ui.theme.key, "⌃P")
+      prefix = paint(ui.theme.key, actions_key)
       local labelled = width(text) + 12 <= available or (options.wrap and width(text) + 4 > available and columns >= 10)
-      footer_hit(options, ui.actions_hint, 1, 1, labelled and 10 or 2)
+      footer_hit(options, hints[1], 1, 1, labelled and 10 or 2)
       if width(text) + 12 <= available then
         prefix, available = prefix .. " Actions  ", available - 12
       elseif options.wrap and width(text) + 4 > available then
@@ -524,7 +525,7 @@ function ui.footer(columns, options)
       elseif available >= 5 then
         prefix, available = prefix .. "  ", available - 4
       else
-        return { ui.line(columns, { { "⌃P", "key" } }) }
+        return { ui.line(columns, { { actions_key, "key" } }) }
       end
     end
     return { prefix .. paint(tone, fit_message(text, available)) }

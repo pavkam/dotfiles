@@ -219,33 +219,18 @@ local function patch_rows(raw)
   return rows
 end
 
-local function diff_page(owner, label, path, read_patch)
-  local reader = ui.rich_text{ paragraphs = { "Loading…" } }
-  local function refresh(page)
-    read_patch(page, function(raw, err)
-      reader:set_content(raw and patch_rows(raw) or { err or "Cannot read patch" })
-      return true
-    end)
-  end
-  local page = owner:push(ui.app{
-    host = rex, focus = reader, on_refresh = refresh,
-    body = ui.column{ ui.status{ segments = {
-      { text = "Diff" }, { text = label }, { text = ui.display(path), tail = true } } }, reader },
-    hints = { { "Esc", "Back", action = "quit" }, ui.refresh_hint },
-    counter = function(owner) return reader:counter(owner.width) end,
-    shortcuts = ui.reader_shortcuts{ title = "File diff" },
-  })
-  refresh(page)
+local open_diff
+local function diff_controls(page, enabled)
+  page.send_with_ctrl_p = enabled
+  page.copy_label = enabled and "Copy diff" or "Copy commit SHA"
+  page.send_label = enabled and "Send diff to work pane" or "Send commit SHA to work pane"
+  page.footer_order = enabled and { "F1", "Esc", "Ctrl+C", "Ctrl+P", "Ctrl+R", "Enter", "Ctrl+O" }
+    or { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+V", "Ctrl+R", "Enter", "Ctrl+O" }
 end
 
-local function file_diff(sha, path, previous)
-  diff_page(app, sha:sub(1, 8), path, function(page, done)
-    local argv = git_command(repo.root, (table.unpack or unpack)(patch_args(sha, path, previous)))
-    page:read_async(argv, { timeout = 20 }, function(result, err)
-      if result and result.ok then return done(result.stdout) end
-      return done(nil, err or (result and (result.stderr or ""):match("[^\r\n]+")))
-    end, true)
-  end)
+local function patch_value(raw)
+  if raw and raw ~= "" then return raw end
+  return nil, "No diff to copy"
 end
 
 local function changed_file(sha, path, previous, added, removed, on_open)
@@ -280,7 +265,7 @@ local function parse_commit(raw)
         if not path then break end
       end
       files[#files + 1] = changed_file(sha, path, previous, added, removed,
-        function() file_diff(sha, path, previous) end)
+        function() open_diff{ sha = sha, path = path, previous = previous, label = sha:sub(1, 8) } end)
     end
     i = i + 1
   end
@@ -405,6 +390,51 @@ local function open_viewer(label, options)
   end
 end
 
+-- Launch with file identifiers only. The reader loads the patch on its
+-- own host, so large diffs never travel in the split request.
+function open_diff(target)
+  return open_viewer(ui.pane_title("± Diff", target.label, target.path),
+    { path = repo.root, file_diff = target, project = target.number and hosted.project })
+end
+
+if rex.args.file_diff then
+  local target = rex.args.file_diff
+  local reader = ui.rich_text{ paragraphs = { "Loading…" } }
+  local patch
+  if rex.args.project then
+    hosted = new_host()
+    hosted.project = rex.args.project
+  end
+  local function refresh(page)
+    patch = nil
+    local function done(raw, err, truncated)
+      patch = raw
+      local rows = raw and patch_rows(raw) or { err or "Cannot read patch" }
+      if truncated then rows[#rows + 1] = { { "… Patch truncated", "warning" } } end
+      reader:set_content(rows)
+      return true
+    end
+    if hosted then return hosted:read_patch(page, target, done) end
+    local args = patch_args(target.sha, target.path, target.previous)
+    local argv = git_command(rex.args.path, (table.unpack or unpack)(args))
+    page:read_async(argv, { timeout = 20 }, function(result, err)
+      if result and result.ok then return done(result.stdout) end
+      return done(nil, err or (result and (result.stderr or ""):match("[^\r\n]+")))
+    end, true)
+  end
+  app = ui.app{
+    host = rex, focus = reader, on_refresh = refresh,
+    body = ui.column{ ui.status{ segments = {
+      { text = "Diff" }, { text = target.label }, { text = ui.display(target.path or "All files"), tail = true } } }, reader },
+    selection_value = function() return patch_value(patch) end,
+    counter = function(owner) return reader:counter(owner.width) end,
+    shortcuts = ui.reader_shortcuts{ title = "Diff" },
+  }
+  diff_controls(app, true)
+  app:refresh("initial")
+  return app:run{ id = "file-diff", app = "rex-files" }
+end
+
 local function open_hosted(item)
   local prefix = ({ group = "🔗", review = "🔀", issue = "📌", run = "⚙️" })[item.kind] or "📄"
   local label = item.kind == "group" and ui.pane_title(prefix .. " " .. item.title)
@@ -464,7 +494,7 @@ if rex.args.hosted_item then
     return open_hosted{ kind = "revision", number = row.id, title = row.subject, url = row.url }
   end
   return hosted:detail(rex.args.hosted_item, open_hosted, open_web,
-    { file = changed_file, diff = diff_page, commit = review_commit })
+    { file = changed_file, diff = open_diff, commit = review_commit })
 end
 
 local function open_log(ref, label)
@@ -527,8 +557,8 @@ if rex.args.commit_id then
     return overview_rows()
   end
   local function load_diff()
-    local raw = read((table.unpack or unpack)(patch_args(id)))
-    if raw then return patch_rows(raw) end
+    diff.patch = read((table.unpack or unpack)(patch_args(id)))
+    if diff.patch then return patch_rows(diff.patch) end
   end
   local function load_page()
     local rows
@@ -560,13 +590,14 @@ if rex.args.commit_id then
     app.pulse_start = nil
     view = index == 1 and overview or diff
     app.body[2], app.focus = view, view
+    diff_controls(app, view == diff)
     if not view.loaded then refresh_commit() end
   end
   app = ui.app{
     compact_max = compact_max, navigation_hints = false,
     body = ui.column{ tabs, overview }, focus = overview, keys = keys,
     hints = function()
-      local list = { { "↵", view == overview and (overview:field_action() and "File diff" or "Diff") or "Overview", action = "open" } }
+      local list = { { "↵", view == overview and "Diff" or "Overview", action = "open" } }
       if hosted and (#related > 0 or not hosted.pending) then list[#list + 1] = { "⌃O", "Related ↓", "info", action = "web" } end
       return list
     end,
@@ -582,12 +613,12 @@ if rex.args.commit_id then
       return dirty
     end,
     selection_value = function()
-      local selected = view == overview and overview:current_item()
-      return selected and selected.entry.path or id
+      if view == diff then return patch_value(diff.patch) end
+      return id
     end,
     shortcuts = ui.reader_shortcuts{ title = "Commit", { "Tab / Shift+Tab", "Switch between Overview and Diff", short = "Switch tabs" },
       { "↑ ↓", "Select a changed file", short = "Changed files" },
-      { "Double-click / Enter", "View the selected file diff", short = "File diff" },
+      { "Double-click / Enter", "Open the selected file diff in a pane", short = "Diff" },
       { "Ctrl+O", "Open related reviews, issues and CI runs", short = "Related activity" },
       { "Ctrl+R", "Refresh the current view", short = "Refresh" }, { "Ctrl+Y", "Copy the commit ID" } },
     on_layout = function(_, _, height)
@@ -596,7 +627,11 @@ if rex.args.commit_id then
     on_key = function(_, key, y, x)
       if key == "idle" then return false end
       message = nil
-      if key == "open" and view == overview and overview:field_action() then return overview:handle(key) end
+      if key == "open" and view == overview then
+        if overview:field_action() then return overview:handle(key) end
+        open_diff{ sha = id, label = id:sub(1, 8) }
+        return true
+      end
       if key == "tab" or key == "backtab" or key == "open"
         or (key == "click" and not tabs.hidden and y == 1) then
         return tabs:handle(key, y, x)
@@ -606,6 +641,7 @@ if rex.args.commit_id then
       return true
     end,
   }
+  diff_controls(app, false)
   refresh_commit()
   return app:run{ id = "commit-view", app = "rex-commit" }
 end

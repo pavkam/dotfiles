@@ -119,25 +119,17 @@ local function targets(host, only)
     if block.block_id == host.block_id and block.placement == "placed" then window = block.window_id break end
   end
   local origin = host.args.work_block or host.args.source_block
-  local items, others, agent, count = {}, {}, nil, 0
+  local items = {}
   for _, block in ipairs(blocks) do
     if window and block.window_id == window and block.placement == "placed" and (not only or only == block.block_id) then
-      if block.block_id == origin then
-        local opener = destination(host, block, origin)
-        if opener then return { opener }, nil, opener end
-      else
-        others[#others + 1] = block
+      local item = destination(host, block, origin)
+      if item then
+        -- Start the picker on the opener without bypassing other eligible panes.
+        if item.id == origin then table.insert(items, 1, item) else items[#items + 1] = item end
       end
     end
   end
-  for _, block in ipairs(others) do
-    local item = destination(host, block, origin)
-    if item then
-      items[#items + 1] = item
-      if item.agent then agent, count = item, count + 1 end
-    end
-  end
-  return items, nil, (count == 1 and agent) or (#items == 1 and items[1])
+  return items, nil, #items == 1 and items[1] or nil
 end
 
 function ui.send_label(app)
@@ -219,37 +211,40 @@ function ui.copy_selection(app, focus, send)
     else app:notify(copy_err or "Cannot copy selection", "error") end
     return
   end
-  app.edit_notice = copied and "Copied" or copy_err
-
+  local function feedback(message, kind)
+    app:notify(message, { kind = kind or "warning", ttl = 5 })
+  end
   local function finish(id)
     local sent, err = paste(host, id, text)
     if sent then
-      app.edit_notice = (copied and "Copied and pasted" or "Pasted · clipboard unavailable")
-        .. (err and " · " .. err or "")
+      local message = copied and "Copied and pasted" or "Pasted · clipboard unavailable"
+      feedback(message .. (err and " · " .. err or ""), copied and not err and "success" or "warning")
     else
-      app.edit_notice = (copied and "Copied · " or "") .. (err or "Could not paste")
+      feedback((copied and "Copied · " or "") .. (err or "Could not paste"))
     end
   end
   local items, err, preferred = targets(host)
   if preferred then finish(preferred.id) return end
   if not items or #items == 0 then
-    app.edit_notice = (copied and "Copied · " or "") .. (err or "No work pane in this tab")
+    feedback((copied and "Copied · " or "") .. (err or "No work pane in this tab"))
     return
   end
   ui.pick_work_pane(app, items, function(item)
     local valid, failure = targets(host, item.id)
     if valid and valid[1] then finish(item.id)
-    else app.edit_notice = failure or "Work pane no longer available" end
+    else feedback(failure or "Work pane no longer available") end
   end, function()
-    if copied then app.edit_notice = "Copied, nothing sent" end
+    if copied then feedback("Copied, nothing sent", "info")
+    else feedback(copy_err or "Nothing sent") end
   end)
 end
 
-function ui.selection_shortcuts(source)
+function ui.selection_shortcuts(source, send_with_ctrl_p)
   local result = { title = source.title }
   for _, row in ipairs(source) do result[#result + 1] = row end
   result[#result + 1] = { section = "Selection" }
   result[#result + 1] = { "Ctrl+C", "Copy text or the current item", short = "Copy" }
-  result[#result + 1] = { "Ctrl+V", "Paste selection into the work pane", short = "Send to work pane" }
+  result[#result + 1] = { send_with_ctrl_p and "Ctrl+P" or "Ctrl+V", "Paste selection into the work pane",
+    short = "Send to work pane", alias = send_with_ctrl_p and "Ctrl+V" or nil }
   return result
 end

@@ -90,7 +90,7 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 
 Files, Activity, Notes and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
 
-The bottom bar starts with **⌃P Actions** and prioritizes the current view’s main commands. Click **Actions** or press **F1** or **Ctrl+P** to search commands and shortcuts by name or key. The menu uses up to half the pane height. Scroll the entire menu with the wheel or scrollbar. Use **Tab** and **Shift+Tab** to switch groups. The bar keeps labels short at every width. Look for **Send** in the bar and **Send to work pane** in Actions. **Enter** runs a command and **Esc** clears the search or closes the menu. **F10** also opens Actions.
+The bottom bar starts with **⌃P Actions** (**F1** in diffs) and prioritizes the current view’s main commands. Click **Actions** or press **F1** to search commands and shortcuts by name or key. The menu uses up to half the pane height. Scroll the entire menu with the wheel or scrollbar. Use **Tab** and **Shift+Tab** to switch groups. The bar keeps labels short at every width. Look for **Send** in the bar and **Send to work pane** in Actions. **Enter** runs a command and **Esc** clears the search or closes the menu. **F10** also opens Actions.
 
 **Ctrl+D Details** opens a separate pane in Files. In Notes and Activity Processes it toggles the inline preview. It starts off. Rex remembers each view’s setting across refreshes, resizing and reopening. Other toggles, including filters, sampling and the Wall legend, are also saved locally under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles`. When a preview cannot fit, **Actions** shows **Needs more space**. The preview returns when the pane grows.
 
@@ -104,7 +104,7 @@ The sidebars share the same habits:
 - Click a row to select it or **double-click** to open it. Drag to move through rows or mark a range in Files. Second lines and previews count too. Actions and the browser picker open items on a single click.
 - **Esc** clears the filter. Press it again to close the help or the pane and go back to where you were. New panes take focus when they open. **Ctrl+U** also clears the filter.
 - **Ctrl+C** copies the highlighted text or the selected item.
-- **Ctrl+V** copies it and pastes it into the terminal you came from, then moves you there. You still press **Enter** yourself.
+- **Ctrl+V** copies it and pastes it into a work pane in the same tab. If several panes qualify, choose one from the picker. You still press **Enter** yourself to submit.
 - **Ctrl+R** refreshes the current tab. A short sweep at the left of the footer divider shows it working.
 
 The details for each one are tucked away below.
@@ -172,8 +172,9 @@ The **Open Files Tree & Git** palette action also opens **Files**. The Git views
 - **Files** shows Git status in the first column. Changed files and their parent folders line up at every tree depth.
 - **Git Log** opens immediately and loads the commit graph in the background. Use **/** to search commit messages on the active ref or across all refs.
   - **Enter** opens a commit in a pane below. Its **Overview** shows the message, changed files and line counts. **Diff** or **Tab** shows the whole patch.
-  - In **Overview**, press **↓** to reach **Changed files**. Click a file or use **↑/↓** to select it. **Enter** or a double-click opens its diff. **Esc** returns to the list.
-  - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. **Ctrl+C** copies selected text, then the selected file path or the commit ID if there’s no text selection. **Ctrl+Y** copies the commit ID. Each tab remembers its selection and scroll position.
+  - In **Overview**, press **↓** to reach **Changed files**. Click a file or use **↑/↓** to select it. **Enter** or a double-click opens its diff in a pane below. With no file selected, **Enter** opens the whole commit diff there. **Esc** closes the diff pane.
+  - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. **Ctrl+C** copies the selection or the full commit SHA in **Overview**. **Ctrl+V** sends the same text. **Ctrl+Y** copies the commit ID. Each tab remembers its selection and scroll position.
+  - In a diff pane or the **Diff** tab, **Ctrl+C** copies the patch and **Ctrl+P** or **Ctrl+V** sends it. Selected text takes precedence. **F1** opens Actions.
   - **Ctrl+L** in the graph loads 100 older commits. In search, use **More matches** to continue. **Ctrl+G** returns to Files from a Git tab.
 - **Worktrees** shows each folder, branch and commit on one line.
   - A check marks the checkout open in Files. Worktrees at the same commit show **HEAD**. Others show a short commit ID.
@@ -183,7 +184,7 @@ The **Open Files Tree & Git** palette action also opens **Files**. The Git views
   - Expand a group for pull or merge requests, open issues, or CI runs. Each group starts with 30 entries. Choose **↓ Load more** to append a page, or **Ctrl+R** to return to the newest entries. **Enter** on a run opens a pane below with its branch, commit and checks, failures first.
   - **Ctrl+M Merged** (**F7**) includes merged reviews. **Ctrl+A Active** (**F8**) hides closed reviews and leaves the Merged setting unchanged. Both filters are clickable in the footer. Open and draft reviews stay visible. Review searches and **Load more** skip pages containing only hidden states.
   - Type to filter loaded entries. **/** searches reviews, issues and CI runs together from anywhere in the tree. Find a run by name, branch, SHA, run number or status. Try `passed build` to match words across fields.
-  - GitHub pull request details list workflow runs for the head and merge commits, the PR’s commits and its changed files. Select a row with **↑/↓** and press **Enter**, or double-click it. Runs open checks and logs. Commits open the Git Log commit viewer, with a GitHub overview for commits missing locally. Files open the PR-wide patch for that path. **Esc** returns to the list. Choose **Load more** for the next page.
+  - GitHub pull request details list workflow runs for the head and merge commits, the PR’s commits and its changed files. Select a row with **↑/↓** and press **Enter**, or double-click it. Runs open checks and logs. Commits open the Git Log commit viewer, with a GitHub overview for commits missing locally. Files open the PR-wide patch for that path in a pane below. **Esc** closes that pane. Choose **Load more** for the next page.
   - GitHub run details show the workflow ID and the run number in the header, with the repository, branch and commit below. Paths in the title are highlighted.
   - Inside a run, **Enter** folds or expands a GitHub check. Open a step for its log, **All output** for the combined job log, or a GitLab job for its trace. **Esc** returns to the checks. **Ctrl+R** reloads the current view. Logs show up to the last 2,000 lines or 128,000 characters. When GitHub omits step names, the viewer marks timestamp matches as approximate.
   - **Ctrl+O** opens the selected record on the web. Drag or use **Shift+arrows** to select detail text, then **Ctrl+C** to copy.
@@ -273,7 +274,7 @@ With nothing highlighted, **Ctrl+C** copies whatever makes sense for the selecte
 | Agent Tasks | Task reference |
 | Browser picker | URL |
 
-**Ctrl+V** or **Ctrl+P → Send to work pane** sends the same value to the terminal that opened the sidebar, even from nested panes. If several terminals fit, type a pane label, program name or block ID in the picker and press **Enter**.
+**Ctrl+V** sends the same value from any of these views. A single eligible work pane receives the paste immediately. With multiple destinations the picker puts the original pane first. Type a pane label, program name or block ID and press **Enter**. The confirmation clears after five seconds.
 
 In Notes, Ports and the browser address field, drag or use **Shift+arrows** to select text. **Ctrl+A** selects the field, **Ctrl+C** copies and **Ctrl+X** cuts. Type or paste to replace the selection, or remove it with **Backspace** or **Delete**. **Ctrl+Z** restores the last edit and its selection.
 

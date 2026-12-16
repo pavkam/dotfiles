@@ -506,8 +506,10 @@ end
 
 -- Avoid building the command list (and evaluating its callbacks) on every repaint.
 local skip_command = { palette = true, help = true, quit = true, close = true, tab = true }
+local f1_actions = { "F1", "Actions", "key", action = "palette", priority = 0 }
 local function has_palette(self, hints, toggles)
   if self.is_card or self.palette_enabled == false then return false end
+  if self.send_with_ctrl_p then return f1_actions end
   if self.keys and self.keys["\16"] and self.keys["\16"] ~= "palette" then return false end
   if self.source or self.actions or self.shortcuts or self.on_details or self.on_refresh or self.selection_value or (toggles and #toggles > 0) then return true end
   for _, hint in ipairs(hints or {}) do
@@ -520,7 +522,8 @@ end
 local function selection_hints(app)
   return {
     { "Ctrl+C", app.copy_label or "Copy", short = "Copy", action = "copy", icon = "" },
-    { "Ctrl+V", "Send to work pane", short = "Send", action = "paste_work", icon = "" },
+    { app.send_with_ctrl_p and "Ctrl+P" or "Ctrl+V", app.send_label or "Send to work pane",
+      short = "Send", action = "paste_work", icon = "" },
   }
 end
 
@@ -922,6 +925,7 @@ function app:binding(raw)
   if self.selection_value or self.source then
     if raw == "\3" or raw == "[99;5u" then return "copy" end
     if raw == "\22" or raw == "[118;5u" then return "paste_work" end
+    if self.send_with_ctrl_p and (raw == "\16" or raw == "[112;5u") then return "paste_work" end
   end
   return ui.edit_key(self.focus, raw) or action or defaults[key]
 end

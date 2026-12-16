@@ -208,7 +208,7 @@ function ui.palette_shortcuts(app, items, add)
   if app.source or (view and view.source_search) or app.source_search then
     rows = ui.source_shortcuts(rows, app.source)
   end
-  if app.selection_value or app.source then rows = ui.selection_shortcuts(rows) end
+  if app.selection_value or app.source then rows = ui.selection_shortcuts(rows, app.send_with_ctrl_p) end
   local by_key = {}
   for _, item in ipairs(items) do
     if item.key then by_key[ui.key_label(item.key)] = item end
@@ -256,7 +256,8 @@ function ui.palette_shortcuts(app, items, add)
     else describe(entry[1], entry[2], entry.alias, entry.action, entry.short) end
   end
   section = "Rex"
-  describe("Ctrl+P", "Actions", "F1 / F10")
+  if app.send_with_ctrl_p then describe("F1", "Actions", "F10")
+  else describe("Ctrl+P", "Actions", "F1 / F10") end
   if not app.is_page then
     describe("Alt+Space", "Rex commands")
     describe("Ctrl+Space → Ctrl+V", "Split below")

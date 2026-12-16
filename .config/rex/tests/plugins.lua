@@ -427,6 +427,54 @@ do
   local detail, commit_args = open_child(browser, browser:binding("\4"))
   check(detail:selection_value() == browser:selection_value() and detail:selection_value() == "abc12345")
   check(commit_args.path == "/repo" and commit_args.commit_id == "abc12345")
+  local function transfer(page, expected, diff)
+    local original, clipboard, pasted = page.host
+    page.host = { block_id = "reader", session_id = "session", args = { work_block = "work" },
+      exec = function(_, opts) clipboard = opts.stdin return { ok = true } end,
+      session = { list_blocks = function() return { blocks = {
+        { block_id = "reader", window_id = "tab", placement = "placed" },
+        { block_id = "work", window_id = "tab", placement = "placed", creator_name = "com.superlogical.terminal" },
+      } } end, focus_block = function() return {} end },
+      block = { call = function(_, method)
+        if method == "program_status" then return { records = {} } end
+        if method == "modes" then return { modes = { { number = 2004, set = true } } } end
+        return { foreground = { name = "zsh" } }
+      end },
+      call = function(method, args)
+        check(method == "block.event" and args.block_id == "work" and args.event.type == "paste")
+        pasted = args.event.payload.text
+        return {}
+      end }
+    local bar = footer(page, 132, 28)
+    has(bar, diff and "F1 Actions" or "⌃P Actions")
+    has(bar, "⌃C Copy")
+    has(bar, diff and "⌃P Send" or "⌃V Send")
+    check(page:binding("F1") == "palette")
+    check(page:binding("\16") == (diff and "paste_work" or "palette"))
+    check(page:binding("[112;5u") == page:binding("\16"))
+    page:handle(page:binding("\3"))
+    check(clipboard == expected and not pasted)
+    page:handle(page:binding(diff and "\16" or "\22"))
+    check(clipboard == expected and pasted == expected)
+    if diff then
+      pasted = nil
+      page:handle(page:binding("[118;5u"))
+      check(pasted == expected)
+      local found
+      for _, item in ipairs(ui.palette_items(page)) do
+        if item.action == "paste_work" then
+          check(item.key == "Ctrl+P" and item.alias == "Ctrl+V")
+          found = true
+        end
+        check(not (item.key == "Ctrl+P" and item.label == "Actions"))
+      end
+      check(found)
+    end
+    page:notify(nil)
+    page.host = original
+  end
+  local raw_patch = "diff --git a/main.lua b/main.lua\n@@ -1 +1 @@\n-old line\n+new line\n" .. string.rep(" context\n", 40)
+  transfer(detail, "abc12345")
   local summary = screen(detail, 90, 24)
   has(summary, "Overview")
   has(summary, "Diff")
@@ -500,8 +548,9 @@ do
   has(patch, "diff --git a/main.lua b/main.lua")
   has(patch, "+new line")
   check(not patch:find("Keep the views together.", 1, true) and not patch:find("Changed files", 1, true))
+  transfer(detail, raw_patch, true)
   key(detail, detail:binding("\1"))
-  verify_copy("diff --git a/main.lua b/main.lua\n@@ -1 +1 @@\n-old line\n+new line\n" .. string.rep(" context\n", 40))
+  verify_copy(raw_patch)
   key(detail, detail:binding("[127u"))
   check(not detail.closed and detail.focus:selected_text() == copied)
   key(detail, "document_start")
@@ -514,6 +563,14 @@ do
   check(detail.focus.top == diff_top and patch_reads == 1 and #splits == pane_count)
   has(key(detail, "open"), "Message")
   do
+    local whole, args = open_child(detail)
+    check(args.file_diff.sha == "abc12345" and not args.file_diff.path)
+    has(screen(whole), "All files")
+    transfer(whole, raw_patch, true)
+    key(whole, "quit")
+    pane_count = #splits
+  end
+  do
     local function hit(page, width, name)
       local y = 0
       for line in (screen(page, width, 32) .. "\n"):gmatch("([^\n]*)\n") do
@@ -522,6 +579,20 @@ do
         if at then return y, ui.width(line:sub(1, at - 1)) + 1 end
       end
       error("Missing changed file " .. name)
+    end
+    local function selected_path()
+      return detail.focus:current_item().entry.path
+    end
+    local function verify_child(path)
+      local args = splits[#splits].layout.block.options.command[4]
+      check(args.file_diff.path == path and args.file_diff.sha == "abc12345")
+      check(not args.file_diff.patch and #detail.pages == 0 and not detail.closed)
+      local child = launch("files", { session = host.session, block = host.block, exec = host.exec }, nil, args)
+      check(child.status.id == "file-diff" and pathspec == ":(literal)" .. path)
+      has(screen(child, 32, 14), "+new line")
+      transfer(child, raw_patch, true)
+      key(child, "quit")
+      check(child.closed and selected_path() == path)
     end
     for _, width in ipairs({ 32, 120 }) do
       local y, x = hit(detail, width, "main.lua")
@@ -532,33 +603,28 @@ do
       verify_copy("main")
       detail:handle("click", y, x)
       detail:handle("release", y, x)
-      check(#detail.pages == 0 and detail:selection_value() == "main.lua", "Single click selects the file")
+      check(#detail.pages == 0 and selected_path() == "main.lua", "Single click selects the file")
       local selected = screen(detail, width, 32)
       check(selected:match("❯ [^\n]*main%.lua"), selected)
       detail:handle("down")
-      check(detail:selection_value() == "image.png")
+      check(selected_path() == "image.png")
       detail:handle("up")
-      check(detail:selection_value() == "main.lua")
+      check(selected_path() == "main.lua")
+      transfer(detail, "abc12345")
+      has(footer(detail, 120, 26), "↵ Diff")
       detail:handle("open")
-      check(pathspec == ":(literal)main.lua" and #detail.pages == 1)
-      has(screen(detail, width, 32), "+new line")
-      key(detail, "quit")
-      check(not detail.closed and #detail.pages == 0 and detail.focus == detail.body[2])
-      detail:handle("open")
-      check(#detail.pages == 1 and pathspec == ":(literal)main.lua")
-      key(detail, "quit")
+      verify_child("main.lua")
     end
     local y, x = hit(detail, 90, "image.png")
-    check(detail:selection_value() == "main.lua")
+    check(selected_path() == "main.lua")
     detail:handle("click", y, x)
     detail:handle("release", y, x)
-    check(detail:selection_value() == "image.png" and #detail.pages == 0)
+    check(selected_path() == "image.png" and #detail.pages == 0)
     detail:handle("click", y, x)
     detail:handle("release", y, x)
-    check(pathspec == ":(literal)image.png" and #detail.pages == 1)
-    key(detail, "quit")
+    verify_child("image.png")
     key(detail, "tab")
-    check(detail.focus.top == diff_top and #splits == pane_count)
+    check(detail.focus.top == diff_top and #splits == pane_count + 3)
     key(detail, "backtab")
   end
   do
@@ -568,21 +634,24 @@ do
     detail:handle("document_end")
     screen(detail, 24, 12)
     detail:handle("up")
-    check(detail:selection_value() == renamed)
-    detail:handle("open")
+    check(detail.focus:current_item().entry.path == renamed)
+    screen(detail) -- Settle the reflow from the narrow reader before comparing frames.
+    local child = open_child(detail)
     check(patch_args[#patch_args - 3] == "abc12345" and patch_args[#patch_args - 2] == "--")
     check(patch_args[#patch_args - 1] == ":(literal)" .. original and pathspec == ":(literal)" .. renamed)
-    key(detail, "quit")
+    key(child, "quit")
     file_stats = nil
   end
   empty_commit = true
   has(key(detail, "refresh"), "No files changed")
   key(detail, "tab")
   has(key(detail, "refresh"), "No changes in this commit")
+  check(not detail:selection_value())
   empty_commit = false
   fail_patch = true
   local retry_detail = open_child(browser)
   has(key(retry_detail, "tab"), "Cannot read patch")
+  check(not retry_detail:selection_value())
   key(retry_detail, "backtab")
   fail_patch = false
   has(key(retry_detail, "tab"), "+new line")
@@ -981,10 +1050,15 @@ do
     check(page:selection_value() == "new.lua" and #page.pages == 0)
     page:handle("click", y, x)
     page:handle("release", y, x)
-    has(screen(page), "+patch")
+    check(#page.pages == 0 and not page.closed)
+    local params = jobs_pane.layout.block.options.command[4]
+    check(params.file_diff.number == 4 and params.file_diff.path == "new.lua" and params.project == project)
+    local diff = launch("files", { session = fixture.session, json = fixture.json, exec = fixture.exec }, nil, params)
+    has(screen(diff), "+patch")
+    check(diff:selection_value() == "@@ -1 +1 @@\n-old\n+patch")
     check(request[5] == "file_patch" and request[10] == "new.lua")
-    key(page, "quit")
-    check(page:selection_value() == "new.lua")
+    key(diff, "quit")
+    check(page:selection_value() == "new.lua" and not page.closed)
     page:handle("down")
     has(key(page, "open"), "last.lua")
     check(request[5] == "pull_page" and request[8] == "files" and request[9] == "2")

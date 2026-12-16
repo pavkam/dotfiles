@@ -548,6 +548,15 @@ function M.new(ui, rex, target)
     return body
   end
 
+  function host:read_patch(page, target, done)
+    local argv = command("file_patch", assert(rex.json.encode(self.project)), target.number, target.index, target.blob, target.path)
+    if not argv then return done(nil, "Provider unavailable") end
+    page:read_async(argv, { timeout = 24 }, function(result)
+      local patch = decode(result)
+      return done(patch.text, patch.error, patch.truncated)
+    end, true)
+  end
+
   -- One selectable document keeps the PR description, CI, commits and paths
   -- together. Only the selected row is sent to a child viewer.
   local function review_sections(sections, data, item, owner, open, git, update)
@@ -598,17 +607,11 @@ function M.new(ui, rex, target)
     end)
     section("files", "Changed files", "No files changed", function(row)
       local file = git.file(item.number, row.path, row.previous ~= "" and row.previous, row.added, row.removed, function()
-        git.diff(owner, host:tag(item), row.path, function(page, done)
-          local argv = command("file_patch", assert(rex.json.encode(host.project)), item.number, row.index, row.blob, row.path)
-          if not argv then return done(nil, "Provider unavailable") end
-          page:read_async(argv, { timeout = 24 }, function(result)
-            local patch = decode(result)
-            if patch.truncated then patch.text = patch.text .. "\n… Patch truncated" end
-            return done(patch.text, patch.error)
-          end, true)
-        end)
+        local _, err = git.diff{ path = row.path, label = host:tag(item),
+          number = item.number, index = row.index, blob = row.blob }
+        if err then owner:notify(err, "error") end
       end)
-      file.action, file.copy = "File diff", row.path
+      file.action, file.copy = "Diff", row.path
       if row.status ~= "modified" then file.cells[#file.cells + 1] = { row.status, "muted" } end
       return file
     end)

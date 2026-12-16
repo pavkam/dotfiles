@@ -2846,23 +2846,41 @@ do
   local field = ui.field{ value = "filter" }
   local view = ui.app{ body = field, focus = field, host = host, selection_value = function() return value end }
   eq(plain(view:frame(80, 8)[8]), "⌃P Actions • Esc Close")
-  eq(ui.send_label(view), "Send to " .. ui.icon("shell") .. "work")
+  eq(ui.send_label(view), "Send to work pane")
   local function press(raw) view:handle(view:binding(raw)) end
   press("\3")
   eq(copied, value)
   eq(#sent, 0)
   eq(view.closed, nil)
+  local clock, now = ui.notice_clock, 10
+  ui.notice_clock = function() return now end
   press("[118;5u")
+  eq(#sent, 0)
+  eq(#view.pages[1].focus.items, 3)
+  eq(view.pages[1].focus:current().id, "work")
+  view:handle("open")
+  eq(view.notice.text, "Copied and pasted")
+  eq(view.notice.kind, "success")
+  now = 14
+  eq(view:expire_notice(), false)
+  now = 15
+  eq(view:expire_notice(), true)
+  eq(view.notice, nil)
+  ui.notice_clock = clock
   eq(sent[1].id, "work")
   eq(sent[1].text, value)
   eq(focused, "work")
   view:handle("select_all")
   press("\22")
   eq(copied, "filter")
+  view:handle("open")
   eq(sent[2].text, "filter")
   view:handle("right")
   opener.window_id = "elsewhere"
   press("\22")
+  eq(#sent, 2)
+  eq(#view.pages[1].focus.items, 2)
+  view:handle("open")
   eq(focused, agent.block_id)
   shell.app, shell.name, shell.label = "claude-code", "node", "Reviewer"
   eq(ui.pane_program(host, shell), "claude")
@@ -2883,7 +2901,7 @@ do
   view:handle("quit") -- Clear the chooser filter before dismissing it.
   eq(#view.pages, 1)
   view:handle("quit")
-  eq(view.edit_notice, "Copied, nothing sent")
+  eq(view.notice.text, "Copied, nothing sent")
   eq(#sent, 3)
   press("\22")
   view:handle("down")
@@ -2891,7 +2909,7 @@ do
   view:handle("open")
   eq(#view.pages, 0)
   eq(#sent, 3)
-  eq(view.edit_notice, "Work pane no longer available")
+  eq(view.notice.text, "Work pane no longer available")
   shell.window_id = "tab"
   press("\22")
   view:handle("down")
@@ -2899,6 +2917,7 @@ do
   eq(focused, shell.block_id)
   eq(#sent, 4)
   shell.placement = "detached"
+  eq(ui.send_label(view), "Send to " .. ui.icon("shell") .. "assistant")
   value = "line one\nline two"
   press("\22")
   eq(copied, value)
@@ -2912,7 +2931,7 @@ do
   agent.window_id = "elsewhere"
   value = "copy only"
   press("\22")
-  eq(view.edit_notice, "Copied · No work pane in this tab")
+  eq(view.notice.text, "Copied · No work pane in this tab")
   eq(copied, value)
   value = nil
   press("\3")

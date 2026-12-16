@@ -583,9 +583,21 @@ local function cases()
   command(commit, "send", click)
   wait_for("selected changed file", function() return screen(commit):match("❯ [^\n]*part%-19%.txt") end)
   key(commit, "enter")
-  visible(commit, "+only in file 19")
-  assert(not screen(commit):find("only in file 20", 1, true))
-  key(commit, "escape")
+  local patch
+  wait_for("file diff pane", function()
+    local all = rex.json.decode(run{ "rex", "block", "ls", "-s", shell.session, "--json" })
+    for _, block in ipairs(all.blocks) do
+      if block.label:find("± Diff", 1, true) and block.label:find("part-19.txt", 1, true) then
+        patch = { session = shell.session, id = block.block_id }
+        return true
+      end
+    end
+  end)
+  visible(patch, "+only in file 19")
+  visible(patch, "⌃P Send")
+  assert(not screen(patch):find("only in file 20", 1, true))
+  assert(screen(commit):match("❯ [^\n]*part%-19%.txt"))
+  key(patch, "escape")
   visible(commit, "part-19.txt")
 end
 
