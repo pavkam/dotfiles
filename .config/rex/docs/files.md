@@ -11,7 +11,7 @@ A file manager for local and SSH directories, with a Git view. **Ctrl+Space F** 
 | `commander.lua`, `directory_panes.lua`, `transfer_ui.lua` | Rex | Two-pane operations across panes and hosts |
 | `location.lua` | Rex | Locations, addresses and the transport: `fs.command`/`fs.run` for plain argv, `fs.backend_command`/`fs.backend_run` for the Files backend on the location's machine |
 | `operations.lua`, `archive.lua` | Rex | Orchestrate copy, move, replace, remove and archives as backend steps on each host |
-| `preview.lua`, `file_panes.lua` | Rex | Text preview, directory preview, opening files in Leaf or `$EDITOR` panes |
+| `file_panes.lua` | Rex | Properties, text and hex readers, opening files in Leaf or `$EDITOR` panes |
 | `watch.lua` | Rex | Change detection: `inotifywait` locally on Linux, otherwise `files mtimes` polling |
 | `places.lua` | Rex | Bookmarks in `$XDG_STATE_HOME/rex/files/places` on the viewer's host |
 | `hosted.lua` | Rex | Pull requests, issues and CI tab |

@@ -70,5 +70,5 @@ function ui.preferences(plugin, root)
 end
 
 function ui.details_toggle(prefs, key)
-  return prefs:bind(ui.checkbox{ label = "Details", shortcut = "F1", action = "toggle_details" }, key)
+  return prefs:bind(ui.checkbox{ label = "Details", shortcut = "Ctrl+D", action = "toggle_details" }, key)
 end

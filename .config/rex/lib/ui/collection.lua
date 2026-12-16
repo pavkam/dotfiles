@@ -33,19 +33,18 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks, guid
   if guide then parts[#parts + 1] = { guide, "muted" } end
   if meta.icon then parts[#parts + 1] = { meta.icon .. " ", meta.icon_style or "accent" } end
   parts[#parts + 1] = { label, compact_marks and marked and "warning" or meta.style or (selected and "selected" or "text") }
-  local right = meta.detail and ui.text(meta.detail) or ""
-  local n = ui.width(right)
+  local right = meta.detail
+  if right and type(right) ~= "table" then
+    right = { { ui.text(right), meta.detail_style or (selected and "selected" or "muted") } }
+  end
+  local n = right and ui.measure(right) or 0
   local background = selected and (focus == false and "selection_inactive" or "selection") or nil
   if n > 0 and n + 7 <= columns then
     -- detail_end pulls the detail in from the pane edge, next to the labels.
     local stop = meta.detail_end and math.max(n + 7, math.min(columns, meta.detail_end)) or columns
     return ui.line(stop - n - 1, parts, { background = background })
       .. ui.line(1, {}, { background = background })
-      .. ui.line(
-        n,
-        { { right, meta.detail_style or (selected and "selected" or "muted") } },
-        { background = background }
-      )
+      .. ui.line(n, right, { background = background })
       .. (stop < columns and ui.line(columns - stop, {}, { background = background }) or "")
   end
   return ui.line(columns, parts, { background = background })

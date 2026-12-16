@@ -243,7 +243,7 @@ local function with_signals(bindings)
   bindings["\11"], bindings["[107;5u"] = "KILL", "KILL"
   return bindings
 end
-local keys = with_signals{ F1 = "toggle_details", F7 = "toggle_all" }
+local keys = with_signals{ F7 = "toggle_all" }
 local confirm_keys = { ["\25"] = "confirm", ["[121;5u"] = "confirm",
   ["\22"] = "cancel", ["[118;5u"] = "cancel", ["\3"] = "cancel", ["[99;5u"] = "cancel" }
 local signal_help = {
@@ -267,7 +267,7 @@ local shortcuts = {
   { "Double-click", "Open details from either line of a process", short = "Open details" },
   { "Wheel", "Move three rows" },
   { "Ctrl+R", "Refresh the process tree", short = "Refresh tree" },
-  { "F1", "Toggle process preview", short = "Toggle preview" },
+  { "Ctrl+D", "Toggle process preview", short = "Toggle preview" },
   { "F7", "Show all your processes", short = "All processes" },
   { section = "Reading the tree" },
   { "Scope", "The badge under the tabs names the scope and counts its processes. All processes lists every process you own, busiest branches first.", short = "Process scope" },

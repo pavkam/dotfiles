@@ -160,17 +160,18 @@ end
 
 -- Add only missing commands. Keep contextual labels such as Esc Clear filter
 -- and never mutate a caller's shared hints when switching views.
-function ui.with_core_hints(hints, close, refresh)
+function ui.with_core_hints(hints, close, refresh, details)
   for _, hint in ipairs(hints) do
     local key = ui.key_label(hint[1])
     if key:match("^Esc") then close = false end
     if key == "⌃R" or hint.action == "refresh" then refresh = false end
   end
-  if not close and not refresh then return hints end
+  if not close and not refresh and not details then return hints end
   local result = {}
   for i, hint in ipairs(hints) do result[i] = hint end
   if close then result[#result + 1] = ui.close_hint end
   if refresh then result[#result + 1] = ui.refresh_hint end
+  if details then result[#result + 1] = ui.details_hint end
   return result
 end
 
@@ -425,10 +426,10 @@ function ui.timestamp(value, options)
   local seconds, fraction, digits = instant(value)
   if not seconds then return ui.text(value) end
   local age = ((opts.now or os.time()) - seconds) - fraction
-  if age >= 0 and age < 86400 then
-    local unit = age < 3600 and 60 or 3600
+  if age >= 0 and (age < 86400 or opts.days) then
+    local unit = age < 3600 and 60 or age < 86400 and 3600 or 86400
     local count = math.floor(age / unit)
-    local label = count == 0 and "just now" or count .. (unit == 60 and "m ago" or "h ago")
+    local label = count == 0 and "just now" or count .. (unit == 60 and "m ago" or unit == 3600 and "h ago" or "d ago")
     return label, seconds + (count + 1) * unit + math.ceil(fraction)
   end
   local width = opts.width or math.huge
@@ -474,6 +475,7 @@ end
 ui.actions_hint = { "Ctrl+P", "Actions", "key", action = "palette", priority = 0 }
 ui.views_hint = { "Tab", "Views", "key", priority = 1, action = "tab", navigation = true }
 ui.details_hint = { "↵", "Details ↓", "key" }
+ui.details_hint = { "Ctrl+D", "Details", "key", action = "details" }
 ui.refresh_hint = { "Ctrl+R", "Refresh", "key", action = "refresh" }
 ui.move_hint = { "↑↓", "Move", "key", priority = 1, navigation = true }
 ui.tree_hint = { "←→", "Tree", "key", reminder = true, navigation = true }

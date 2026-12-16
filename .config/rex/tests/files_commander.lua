@@ -344,7 +344,7 @@ for _, icons in ipairs{ true, false } do
   local folder = ui.file_style{ file = false }.icon
   local file = ui.file_style{ file = true, name = long }.icon
   local wide = frame(app, 150, 20)
-  assert(wide:find("Following work pane Build (host & folder)", 1, true), wide)
+  assert(not wide:find("Following", 1, true) and wide:find("52 B", 1, true), wide)
   for _, width in ipairs{ 30, 50, 150 } do
     select_item(app, "sub")
     local text = frame(app, width, 20)
@@ -410,6 +410,53 @@ for _, icons in ipairs({ false, true }) do
   eq(#app.focus:selected_items(), 1)
   app:handle("click", 2, 7)
   assert(frame(app, 50):match("\n● ❯   ▸ .*sub/"), "Click still folds the branch")
+end
+
+-- Esc clears marks and the Shift anchor without disturbing the viewport.
+for _, gesture in ipairs({ "one", "several", "keys", "mouse" }) do
+  local t = fixture{ count = 1 }
+  local app = t.apps[work_id]
+  for i = 1, 24 do table.insert(t.dirs["/src"], entry(("/src/item-%02d"):format(i))) end
+  press(app, "\18")
+  frame(app, 100, 14)
+  app:handle("last")
+  frame(app, 100, 14)
+  if gesture == "keys" then press(app, "[1;2A")
+  elseif gesture == "mouse" then app:handle("shift_click", 3, 14)
+  else
+    app.focus:toggle()
+    if gesture == "several" then app:handle("up") app.focus:toggle() end
+  end
+  frame(app, 100, 14)
+  local list = app.focus
+  local index, top = list.index, list.top
+  assert(#list:selected_items() >= (gesture == "one" and 1 or 2))
+  if gesture == "mouse" then
+    local esc
+    for _, hit in ipairs(app.footer_hits) do if hit.action == "quit" then esc = hit end end
+    assert(esc)
+    app:handle("click", app.footer_offset + esc.row, esc.first)
+  else app:handle("quit") end
+  frame(app, 100, 14)
+  assert(not app.closed and not list.mark_range and not next(list.marked))
+  eq(t.targets[work_id].marks, 0)
+  eq(#list:selected_items(), 0)
+  eq(list.index, index)
+  eq(list.top, top)
+  app:handle("quit")
+  assert(app.closed, "Esc with only a cursor closes Files")
+end
+do
+  local t = fixture{ count = 1 }
+  local app = t.apps[work_id]
+  frame(app)
+  app.focus:toggle()
+  app:handle("text", "sub")
+  app:handle("quit")
+  assert(not app.closed and #app.focus:selected_items() == 1 and app:search_box().value == "")
+  press(app, "F1")
+  app:handle("quit")
+  assert(not app.closed and #app.focus:selected_items() == 1 and #app.pages == 0)
 end
 
 -- Visible ranges share an anchor across a nested tree, the keyboard and
@@ -894,7 +941,7 @@ do
     eq(t.writes[#t.writes].action, item[2])
     eq(t.writes[#t.writes].from, "/src/" .. item[3])
   end
-  eq(app:binding("F1"), nil)
+  eq(app:binding("F1"), "palette")
   press(app, "\16")
   frame(app, 36, 8)
   app:handle("insert", "root")
@@ -1004,34 +1051,41 @@ for _, destination in ipairs({ "/src/sub", "ssh://user@box/src" }) do
   eq(#t.inbox[work_id], 0, "A discarded event sends no reply")
 end
 
+local function open_hotlist(app)
+  press(app, "F1")
+  frame(app)
+  app:handle("insert", "Hotlist")
+  enter(app)
+end
+
 -- The hotlist belongs to one view, and remembers the location's host.
 do
   local t = fixture()
   local app = t.apps[work_id]
   frame(app)
-  press(app, "\4")
+  open_hotlist(app)
   press(app, "F2")
   press(app, "F2")
   eq(#page(app).focus.items, 1, "Deduplicate current bookmark")
   app:handle("quit")
   path(app, "ssh://user@box/src")
-  press(app, "\4")
+  open_hotlist(app)
   press(app, "F2")
   eq(#page(app).focus.items, 2, "Both hosts can bookmark /src")
   app:handle("quit")
   path(app, "file:///src")
-  press(app, "\4")
+  open_hotlist(app)
   frame(app)
   press(app, "[B")
   enter(app)
   eq(app:selected_value(), "ssh://user@box/src/b")
-  press(app, "\4")
+  open_hotlist(app)
   press(app, "F8")
   eq(#page(app).focus.items, 1)
   eq(#t.writes, 0, "Removing a bookmark leaves the directory alone")
   local fresh = t.apps[server_id]
   frame(fresh)
-  press(fresh, "\4")
+  open_hotlist(fresh)
   eq(#page(fresh).focus.items, 0, "Independent view")
 end
 
@@ -1064,7 +1118,7 @@ do
   local app = t.apps[work_id]
   frame(app)
   eq(reads, 0, "Storage is lazy")
-  press(app, "\4")
+  open_hotlist(app)
   eq(reads, 1)
   eq(page(app).focus:current().label, "Remote source")
   app:handle("insert", "Remote")
@@ -1089,17 +1143,17 @@ do
 
   local peer = t.apps[server_id]
   frame(peer)
-  press(peer, "\4")
+  open_hotlist(peer)
   eq(#page(peer).focus.items, 2, "Second view reads the saved bookmark")
   press(peer, "F8")
   eq(#page(peer).focus.items, 1)
   read_error = "Bookmarks could not be read"
-  press(app, "\4")
+  open_hotlist(app)
   eq(#page(app).focus.items, 2, "Read failure preserves both cached entries")
   assert(frame(app):find(read_error, 1, true))
   app:handle("quit")
   read_error = nil
-  press(app, "\4")
+  open_hotlist(app)
   eq(#page(app).focus.items, 1, "Reopening sees peer removal")
   eq(page(app).focus:current().label, "/src")
   eq(reads, 4, "Exactly one read per hotlist opening")
@@ -1576,7 +1630,7 @@ for _, icons in ipairs({ true, false }) do
     for framed in display:gmatch("[^\n]+") do
       local line = framed:match("│(.*)│")
       local start = line and line:find(item.label, 1, true)
-      if start and line:gsub("%s+$", ""):sub(-#item.detail) == item.detail then
+      if start and (item.detail == "" or line:gsub("%s+$", ""):sub(-#item.detail) == item.detail) then
         prefix = line:sub(1, start - 1):gsub("❯", "")
         break
       end

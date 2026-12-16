@@ -76,6 +76,18 @@ function ui.file_style(entry)
   return named_styles[name] or extension_styles[extension] or generic
 end
 
+-- Keep the ten mode cells intact, including setuid, setgid and sticky bits.
+local permission_ink = { r = "success", w = "warning", x = "danger", ["-"] = "muted" }
+function ui.file_mode(mode)
+  local spans = {}
+  for i = 1, #mode do
+    local c = mode:sub(i, i)
+    local ink = i == 1 and (c == "-" and "muted" or "accent") or permission_ink[c] or "special"
+    spans[i] = { c, ink }
+  end
+  return spans
+end
+
 -- Fit the name first so a long filename cannot push its size or type off
 -- the status row. In a tiny pane the name takes precedence over decoration.
 function ui.file_summary(entry, columns, icons)

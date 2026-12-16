@@ -1663,7 +1663,6 @@ local function comment(target)
 end
 
 local keys = {
-  F1 = "toggle_details",
   F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F9 = "preview",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
   ["\15"] = "comment", ["[111;5u"] = "comment",
@@ -1680,7 +1679,7 @@ local shortcuts = {
   { "F5", "Open the local board or follow the work pane to its new host.", short = "Switch board" },
   { "Esc", "Close pane" },
   { section = "Progress" },
-  { "F1", "Toggle preview" },
+  { "Ctrl+D", "Toggle preview" },
   { "← →", "Fold or expand a branch, or move to its parent or first child.", short = "Fold / expand" },
   { "F7", "Include finished work in Progress, Lanes and Tasks.", short = "Show finished" },
   { "F9", "Switch focus between the tree and the preview.", short = "Focus preview" },

@@ -87,7 +87,7 @@ Use **↑ / ↓** to select a row. **← / →** fold or expand a branch and mov
 between parents and children. Clicking a disclosure arrow also folds the branch.
 **Enter** or a double-click opens the full record in a focused pane below.
 
-Press **F1** or click **Details** in Progress to
+Press **Ctrl+D** or click **Details** in Progress to
 toggle a preview of the selected row. It appears beside the tree in wide panes
 and below it in narrower panes with enough height. The preview uses data already
 on the page. **F9** switches focus between the tree and the visible preview.

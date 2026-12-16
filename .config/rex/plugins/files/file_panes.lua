@@ -112,7 +112,7 @@ end
 
 local kinds = { file = "File", directory = "Directory", link = "Symbolic link", other = "Special file" }
 
-local function properties(ui, loc, address, entry, icons)
+local function properties(ui, loc, address, entry, icons, worktree_fields)
   local function icon(nerd, fallback) return icons == false and fallback or nerd end
   local function identity(glyph, label, name, kind, id)
     local number = kind .. " " .. id
@@ -138,6 +138,7 @@ local function properties(ui, loc, address, entry, icons)
     files = { icon = icon("", "▤"), label = "Files", value = "Counting…", style = "muted" }
     location[#location + 1] = files
   end
+  for _, field in ipairs(worktree_fields or {}) do location[#location + 1] = field end
   local dates = {}
   local function date(glyph, label, time)
     if time then
@@ -179,10 +180,10 @@ function M.detail(ui, fs, args)
     return fs.info(loc, page, function(entry, err)
       if page.closed or current ~= request then return false end
       if entry then
-        request.rows, request.files = properties(ui, loc, address, entry, args.icons)
+        request.rows, request.files = properties(ui, loc, address, entry, args.icons, args.worktree_fields)
       else
         request.rows = ui.detail_document{
-          title = "Cannot read properties", byline = address, sections = {
+          title = "Cannot read properties", byline = address, fields = args.worktree_fields, sections = {
             { paragraphs = { { { err or "File unavailable", "warning" } } } },
           },
         }

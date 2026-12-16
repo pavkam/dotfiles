@@ -55,19 +55,15 @@ local small = draw(25, 6)
 assert(small:find("Merge requests") and small:find("Open issues") and small:find("Pipelines"))
 assert(small:find("MR !1") and not small:find("Text search"))
 do
-  local detail = ui.rich_text{}
-  local split = ui.split{ master = landing, detail = detail, collapse = "hidden",
-    on_select = function(_, node) detail:set_content(landing:detail_rows(node)) end }
-  local page = ui.app{ body = split, compact_max = 50, focus = landing }
+  local page = ui.app{ body = landing, compact_max = 50, focus = landing }
   landing:select_id(fork.id)
   local function frame(w)
     return (table.concat(page:frame(w, 24), "\n"):gsub("\27%[[%d;]*m", ""))
   end
   local mobile = frame(50)
   assert(mobile:find("MR !1") and mobile:find("Fork") and not mobile:find("topic → main", 1, true))
-  assert(frame(51):find("topic → main", 1, true) and split.mode == "hidden")
-  frame(120)
-  assert(split.mode == "side" and detail.value:find("Fork") and detail.value:find("topic → main", 1, true))
+  assert(frame(51):find("topic → main", 1, true))
+  assert(frame(120):find("topic → main", 1, true) and page.boxes[1].w == 120)
   assert(started == 1 and landing:current() == fork)
 end
 landing:select_id("reviews")

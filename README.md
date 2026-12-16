@@ -90,9 +90,9 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 
 Files, Activity, Notes and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
 
-The bottom bar starts with **⌃P Actions** and prioritizes the current view’s main commands. Click **Actions** or press **Ctrl+P** to search commands and shortcuts by name or key. The menu uses up to half the pane height. Scroll through long lists or use **Tab** and **Shift+Tab** to switch groups. **Enter** runs a command and **Esc** clears the search or closes the menu. **F10** also opens Actions.
+The bottom bar starts with **⌃P Actions** and prioritizes the current view’s main commands. Click **Actions** or press **F1** or **Ctrl+P** to search commands and shortcuts by name or key. The menu uses up to half the pane height. Scroll through long lists or use **Tab** and **Shift+Tab** to switch groups. **Enter** runs a command and **Esc** clears the search or closes the menu. **F10** also opens Actions.
 
-**F1 Details** toggles the inline preview in Files, Notes, Activity Processes and Tasks Progress. It starts off. Rex remembers each view’s setting across refreshes, resizing and reopening. Other toggles, including filters, sampling and the Wall legend, are also saved locally under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles`. When a preview cannot fit, **Actions** shows **Needs more space**. The preview returns when the pane grows.
+**Ctrl+D Details** opens a separate pane in Files. In Notes, Activity Processes and Tasks Progress it toggles the inline preview. It starts off. Rex remembers each view’s setting across refreshes, resizing and reopening. Other toggles, including filters, sampling and the Wall legend, are also saved locally under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles`. When a preview cannot fit, **Actions** shows **Needs more space**. The preview returns when the pane grows.
 
 **F2** saves, **F3** previews the selection, **F4** edits, **F5** runs and **F6** builds or generates where those actions apply. In **Actions** and the bottom bar, a green shortcut key means the toggle is on and amber means it’s off. Click the key or label to switch it.
 
@@ -112,25 +112,17 @@ The details for each one are tucked away below.
 <details>
 <summary><strong>Files and Git</strong></summary>
 
-**Ctrl+Space → F** opens the Files pane. Outside a Git repository the directory header replaces the tab strip. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. The header starts with the host and shortens a long path from the middle. File sizes line up on the right. The directory summary distinguishes folders, files, links, other entries, size and the visible count with icons and color. Listings at least 80 columns wide also show permissions and modification times.
+**Ctrl+Space → F** opens the Files pane. Outside a Git repository the directory header replaces the tab strip. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. The header starts with the host and shortens a long path from the middle. File sizes line up on the right. The directory summary distinguishes folders, files, links, other entries, size and the visible count with icons and color. Listings at least 80 columns wide also show color-coded permissions and the age of each change. The ages update while you browse. Sorting uses the exact modification time.
 
-Files follows the folder and host of the work pane that opened it. The status row names that pane when space permits and shows the selected item with its file or folder icon. Navigating to another directory pauses following. Choose **Ctrl+P → Resume following** to return to the work pane’s current location.
+Files follows the folder and host of the work pane that opened it. The status row shows the directory counts and the selected item with its file or folder icon. Navigating to another directory pauses following. Choose **Ctrl+P → Resume following** to return to the work pane’s current location.
 
 In detail panes, the footer keeps **Ctrl+P Actions**, **Esc Close** and **Ctrl+R Refresh** where supported. Drag or use **Shift+arrows** to select text.
 
 Every Files tab starts with **Ctrl+P Actions** and **Esc Close**. In Files, the remaining commands are **Copy path**, **Send to work pane**, **Search**, **Refresh**, **Open**, **Properties**, **Details**, **View**, **Edit** and **Hidden**. Git tabs put **Search** before **Copy** and **Send to work pane**, followed by **Refresh**, **Open** and the filters. Narrow panes shorten labels first. Arrow keys, **Tab**, **Shift+Tab**, **Space** and **F8 Delete** still work in Files. Find their shortcuts in **Ctrl+P Actions**.
 
-All Files tabs use the width of the whole pane.
+All Files tabs use the full pane width. At 50 columns or fewer each entry takes one line and the tab strip labels only the active tab. Wider panes show extra information in each row.
 
-| Pane width | Layout |
-| --- | --- |
-| Up to 50 columns | Mobile shows one line per entry and labels the active tab. With icons disabled, arrows switch tabs. |
-| 51–119 columns | Normal uses the full width for the list and keeps secondary information in the rows. |
-| 120 columns or more | Full shows the side preview when **F1 Details** is on and enough rows are available. Otherwise the list fills the pane. |
-
-Each Files tab remembers its own **F1** setting. With Details enabled in full view, **Files** previews the first lines of a file or a folder’s contents. **Git Log** shows the selected commit, **Branches** shows recent commits, and **Worktrees** shows the path, branch and revision. **GitHub** and **GitLab** show details from the loaded activity.
-
-The cursor moves immediately. After you pause for 120 ms, Files loads the preview in the background. If the viewer host has `bat` or `batcat`, it highlights code from the first 16 KiB, including files browsed over SSH. Otherwise Files shows plain text.
+**Ctrl+D Details** opens a separate pane and leaves the listing in place. In **Files** it opens Properties. In **Worktrees** it includes the branch and commit. In **Branches** it opens an interactive Git Log for that branch. In **Git Log** it opens the selected commit. In **GitHub** or **GitLab** it opens the selected activity.
 
 In **Files**, **Enter** opens files or expands and collapses folders. **F3 View** previews the selected file or shows folder details. **Ctrl+H** toggles hidden entries and **Ctrl+R** refreshes the listing. **F4** edits. Use **Space** to mark entries. Press **Ctrl+P** for transfers, sorting and other commands. Their direct shortcuts work even when the bottom bar has no room for them.
 
@@ -142,7 +134,7 @@ For directories, **Files** shows **Counting…** while the host counts regular f
 
 **Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **→** expands a folder or selects its first child. **←** folds it or selects its parent. **Ctrl+Enter** makes a folder the root, and **Backspace** goes up one directory. **F4** edits a file and **Ctrl+G Properties** opens its properties in a separate pane. Each action confirms itself on the line above the footer, for example “Previewing install.sh →” or “Copied /home/…/docs”.
 
-Marked entries have a yellow check beside the name. The status bar shows directory counts and the combined size of its immediate regular files. It also shows the current entry or the number and file size of marked entries, including marks inside folded folders or hidden by a filter.
+Marked entries have a yellow check beside the name. **Esc** dismisses an active filter or dialog first, then clears marks. With no marks left, **Esc** closes the pane. The status bar shows directory counts and the combined size of its immediate regular files. It also shows the current entry or the number and file size of marked entries, including marks inside folded folders or hidden by a filter.
 
 Use **F2** to enter a path on the active host, an SSH address such as `ssh://user@alias/path`, or `file:///path` to return to the Rex server's filesystem. An SSH address without a path opens the remote home directory. OpenSSH uses the viewer host's SSH configuration, known hosts and agent or key authentication. Directory browsing and transfers use noninteractive SSH. For a remote preview, the manager streams a temporary copy to Leaf on the viewer host and removes it when the pane closes. A built-in text and hex reader shows the first 32 KiB when Leaf is unavailable. **F4** edits the original file on its host.
 
@@ -158,9 +150,9 @@ In **F2** and Files destination prompts, type part of a path to see suggestions.
 | **Type / /** | Filter the listing or find paths recursively. |
 | **Ctrl+S / Ctrl+H** | Sort by name, size or time, or toggle hidden entries. |
 | **Alt+O / Alt+L** | Switch to Git Log or create a symbolic link from Files. |
-| **Ctrl+Y / Ctrl+D** | Revisit directory history or open the saved directory hotlist. |
+| **Ctrl+Y** | Revisit directory history. Choose **Hotlist** in Actions for saved directories. |
 | **F9** | Use the selected folder as the root. |
-| **Ctrl+P / F10** | Open all actions, including Copy As, permissions, symbolic links and archive creation or extraction. |
+| **F1 / Ctrl+P / F10** | Open all actions, including Copy As, permissions, symbolic links and archive creation or extraction. |
 | **F11** | Choose a Files pane to compare against. Review existing marks before replacing them with differences in name, kind, size or modification time. |
 
 Copy and Copy As keep the selected files beside the destination in one dialog. At 50 columns or less the list sits above the field. **From** shows the shared folder once. Use Page Up, Page Down or the wheel to review items beyond the visible count. The meter counts selected items and each file shows its own result. **■ Cancel** or **Esc** stops the queue at the next safe step. Completed copies stay in place.
@@ -176,7 +168,7 @@ The **Open Files Tree & Git** palette action also opens **Files**. The Git views
 - **Files** shows Git status in the first column. Changed files and their parent folders line up at every tree depth.
 - **Git Log** opens immediately and loads the commit graph in the background. Use **/** to search commit messages on the active ref or across all refs.
   - **Enter** opens a commit in a pane below. Its **Overview** shows the message, changed files and line counts. **Diff** or **Tab** shows the whole patch.
-  - In the Git Log preview, **→** focuses **Changed files** and **←** returns to the commits. In **Overview**, press **↓** to reach the files. Click a file or use **↑/↓** to select it. **Enter** or a double-click opens its diff. **Esc** returns to the list.
+  - In **Overview**, press **↓** to reach **Changed files**. Click a file or use **↑/↓** to select it. **Enter** or a double-click opens its diff. **Esc** returns to the list.
   - Drag or hold **Shift** with the arrow keys to select text. **Ctrl+A** selects the whole tab. **Ctrl+C** copies selected text, then the selected file path or the commit ID if there’s no text selection. **Ctrl+Y** copies the commit ID. Each tab remembers its selection and scroll position.
   - **Ctrl+L** in the graph loads 100 older commits. In search, use **More matches** to continue. **Ctrl+G** returns to Files from a Git tab.
 - **Worktrees** shows each folder, branch and commit on one line.
@@ -207,7 +199,7 @@ On Linux, Activity opens on **Processes** and also offers **Ports**.
 
 #### Processes
 
-This follows the foreground process and its children; the badge under the tabs names the scope and counts its processes. **F7** switches to **All processes**, every process you own, busiest branches first. Each one takes two lines: the process and its CPU usage, then the full command, working directory and resident memory. **F1** previews the selection beside a wide tree or below a narrower one when there is enough height.
+This follows the foreground process and its children; the badge under the tabs names the scope and counts its processes. **F7** switches to **All processes**, every process you own, busiest branches first. Each one takes two lines: the process and its CPU usage, then the full command, working directory and resident memory. **Ctrl+D** previews the selection beside a wide tree or below a narrower one when there is enough height.
 
 When the pane runs `ssh`, Processes follows it: the tree starts at the pane's shell on the remote machine, the badge names that machine, and signals run there. Entering or leaving ssh starts a fresh tree.
 
@@ -248,7 +240,7 @@ To add one, press **Alt+Space** and search for **Add Note**:
 
 Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel. Saving keeps focus in the terminal. At 50 columns or fewer, open the list yourself with **Ctrl+Space → N**.
 
-Notes shows up to two lines of body text under each title. **F1** switches to a preview beside the list or below it in narrower panes. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show the viewer’s local date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same local day. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
+Notes shows up to two lines of body text under each title. **Ctrl+D** switches to a preview beside the list or below it in narrower panes. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show the viewer’s local date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same local day. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
 
 **Enter** or a double-click opens the editor below the list, which keeps its filter and selection and updates when you save. The first line is the title.
 

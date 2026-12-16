@@ -150,9 +150,14 @@ local function common(app, details)
     screen(app, width, 18)
   end
   for _, raw in ipairs({ "F1", "OP", "[11~", "[57364u" }) do
-    check(app:binding(raw) == (details and "toggle_details" or nil), "Unexpected binding for " .. raw)
+    check(app:binding(raw) == "palette", "Unexpected binding for " .. raw)
   end
-  has(key(app, "palette"), "Actions")
+  if details then
+    for _, raw in ipairs({ "\4", "[100;5u" }) do
+      check(app:binding(raw) == (app.on_details and "details" or "toggle_details"), "Details binding")
+    end
+  end
+  has(key(app, app:binding("F1")), "Actions")
   for _, width in ipairs({ 1, 8, 18, 23, 33, 50, 96, 120 }) do screen(app, width, 8) end
   local list = app.pages[1].focus
   for _, entry in ipairs(list.items) do
@@ -333,11 +338,12 @@ do
   end
   local function check_modes(page, active, secondary, detail)
     local selection = page:selection_value()
-    toggle_key(page, "F1", "Details", false, 140, 28)
-    local split = page.body[#page.body]
-    check(split.mode == "hidden", active .. " starts without preview")
-    click_footer(page, "F1", 140, 28)
-    toggle_key(page, "F1", "Details", true, 140, 28)
+    check(page:binding("\4") == "details" and page:binding("[100;5u") == "details")
+    has(footer(page, 140, 28), "⌃D Details")
+    for _, item in ipairs(ui.palette_items(page)) do
+      if item.action == "details" then check(item.checked == nil and item.label == "Details") end
+      check(item.action ~= "toggle_details")
+    end
     local function draw(width)
       local frame = screen(page, width, 28)
       local strip = frame:match("^[^\n]+")
@@ -347,8 +353,11 @@ do
       for _, hint in ipairs({ "Tab ", "↑↓ Move", "Space Mark", "←→ Tree" }) do
         check(not legend:find(hint, 1, true), active .. " legend at " .. width .. ": " .. legend)
       end
-      local split = page.body[#page.body]
-      check(split.mode == (width >= 120 and "side" or "hidden"), active .. " detail at " .. width)
+      local full = false
+      for _, box in ipairs(page.boxes) do
+        if box.node == page.focus then full = box.w == width end
+      end
+      check(full, active .. " keeps the full pane at " .. width)
       check(page:selection_value() == selection, "Resizing keeps the selected " .. active .. " entry")
       return frame, strip
     end
@@ -362,7 +371,7 @@ do
     end
     draw(119)
     local wide = draw(120)
-    if detail then has(wide, detail) end
+    if detail then check(not wide:find(detail, 1, true), active .. " includes side detail") end
     local list = page.focus
     if list.preview_hits and #list.rows > 1 then
       local target
@@ -385,7 +394,7 @@ do
     draw(50)
     screen(page)
   end
-  check_modes(browser, "Files", "main ", "Path")
+  check_modes(browser, "Files", "main ", "Path  /repo")
   has(screen(browser), "Git Log")
   local tab_mark = "1;4;" .. ui.theme.tab_text .. ";" .. ui.theme.tab_background
   has(browser:frame(80, 18)[1], ui.paint(tab_mark, "F"))
@@ -403,7 +412,7 @@ do
   key(browser, "first")
   searchable(browser)
   has(screen(browser), "│╲")
-  local detail, commit_args = open_child(browser)
+  local detail, commit_args = open_child(browser, browser:binding("\4"))
   check(detail:selection_value() == browser:selection_value() and detail:selection_value() == "abc12345")
   check(commit_args.path == "/repo" and commit_args.commit_id == "abc12345")
   local summary = screen(detail, 90, 24)
@@ -580,6 +589,10 @@ do
   has(worktrees, " mirror  /   Detached   HEAD")
   has(worktrees, " linked tree  /   Detached   def1def1")
   git_bar(browser, "Open files")
+  click_footer(browser, "⌃D Details", 140, 28)
+  local props = splits[#splits].layout.block.options.command[4]
+  check(props.file_detail == "info" and props.location.path == "/repo" and props.worktree_fields[1].value == "main")
+  check(browser:selection_value() == "/repo")
   local filtered = click_footer(browser, "Show merged")
   check(not filtered:find("feature/old", 1, true))
   has(filtered, "repo  /")
@@ -631,7 +644,7 @@ do
   local _, head_args = open_child(browser, ctrl_l)
   check(head_args.log_ref == "abc12345" and head_args.log_label == "HEAD")
   has(key(browser, "tab"), "ahead 1")
-  check_modes(browser, "Branches", "origin/main", "Add tabs")
+  check_modes(browser, "Branches", "origin/main")
   git_bar(browser, "View log")
   has(click_footer(browser, "Show merged"), "2 branches")
   has(screen(browser), "ahead 1")
@@ -639,7 +652,7 @@ do
   has(screen(browser), "Remotes")
   check(not screen(browser):find("HEAD", 1, true))
   has(key(browser, "text", "feature"), "feature/ui")
-  local branch_log, branch_args = open_child(browser)
+  local branch_log, branch_args = open_child(browser, browser:binding("[100;5u"))
   check(browser:selection_value() == "feature/ui")
   check(scoped and branch_args.log_ref == "refs/heads/feature/ui")
   has(screen(branch_log), "Git Log  feature/ui")
@@ -760,17 +773,17 @@ do
   local tree = hosted.focus
   local count_jobs = #jobs
   check_modes(hosted, "GitHub", nil, "https://github.com/org/repo/pulls")
-  check(#jobs == count_jobs, "Hosted previews use loaded activity")
+  check(#jobs == count_jobs, "Resizing never starts a hosted detail read")
   local strip = screen(hosted):match("^[^\n]+")
   has(strip, "GitHub")
   check(not strip:find("Merged", 1, true) and not strip:find("Closed", 1, true))
-  check(hosted.body[3].master == tree, "The activity tree owns the list below the repository header")
+  check(hosted.body[3] == tree, "The activity tree owns the list below the repository header")
   git_bar(hosted, "Collapse")
   tree:select_id("runs")
   key(hosted, "right")
   tree:select_id("run:8")
   has(footer(hosted, 150, 24), "Open run")
-  key(hosted, "open")
+  key(hosted, hosted:binding("\4"))
   check(jobs_pane and jobs_pane.focus and jobs_pane.direction == "vertical")
   check(jobs_pane.layout.block.options.command[4].hosted_item.id == "run:8")
   check(tree:current().id == "run:8" and not tree:current().children and #jobs == count_jobs)
@@ -782,7 +795,7 @@ do
   click_footer(hosted, "Show closed")
   toggle_key(hosted, "F8", "Show closed", false)
   check(not hosted_host.preferences:get("hosted_merged", true) and not hosted_host.preferences:get("hosted_closed", true))
-  check(hosted_host.preferences:get("hosted_details"))
+  check(not hosted_host.preferences:get("hosted_details"))
   for _, w in ipairs({ 20, 32, 100 }) do
     local bar = footer(hosted, w, 16)
     for _, hint in ipairs({ "⌃P Actions", "Esc Close", "⌃R Refresh" }) do has(bar, hint) end
@@ -911,16 +924,16 @@ do
   check(#gallery.pages == 0, "Reset confirms just once")
   gallery.focus = tabs
   for _ = 1, 4 do key(gallery, "right") end
-  toggle_key(gallery, "F1", "Details", false, 120, 30)
+  toggle_key(gallery, "⌃D", "Details", false, 120, 30)
   key(gallery, "toggle_details")
-  toggle_key(gallery, "F1", "Details", true, 120, 30)
+  toggle_key(gallery, "⌃D", "Details", true, 120, 30)
   screen(gallery, 50, 8)
   local needs_space = false
   for _, item in ipairs(ui.palette_items(gallery)) do
     if item.action == "toggle_details" then needs_space = item.label:find("Needs more space", 1, true) end
   end
   check(needs_space, "Compact gallery preserves the preview choice")
-  toggle_key(gallery, "F1", "Details", true, 120, 30)
+  toggle_key(gallery, "⌃D", "Details", true, 120, 30)
 end
 
 -- The browser picker keeps its query and editing focus while reloading history.
@@ -1121,19 +1134,19 @@ end
 check(source_results(notes_list, "continued"):selection_value() == notes[1].text)
 key(notes_list, "quit")
 common(notes_list, true)
-toggle_key(notes_list, "F1", "Details", false, 140, 28)
+toggle_key(notes_list, "⌃D", "Details", false, 140, 28)
 check(notes_list.body[2].mode == "hidden")
-click_footer(notes_list, "F1", 140, 28)
-toggle_key(notes_list, "F1", "Details", true, 140, 28)
+click_footer(notes_list, "⌃D", 140, 28)
+toggle_key(notes_list, "⌃D", "Details", true, 140, 28)
 check(notes_list.body[2].mode == "side")
 do
   local another = launch("notes", notes_host, notes_file)
-  toggle_key(another, "F1", "Details", true, 140, 28)
+  toggle_key(another, "⌃D", "Details", true, 140, 28)
   check(another.body[2].mode == "side")
 end
 screen(notes_list, 35, 18)
 check(notes_list.body[2].mode == "below")
-key(notes_list, notes_list:binding("OP"))
+key(notes_list, notes_list:binding("[100;5u"))
 check(notes_list.body[2].mode == "hidden")
 searchable(notes_list)
 has(key(notes_list, "text", "CONTINUED"), "1/1")
@@ -1576,8 +1589,8 @@ check(not processes.focus.preview_hits[7])
 has(wide, "\n Started " .. os.date("%d %b %Y  %H:%M:%S", 1612141323))
 has(wide, "↵ Inspect")
 check(not wide:find("⌃K KILL", 1, true), "Root processes cannot be signalled")
-check(not wide:find("⌃D", 1, true))
-check(processes:binding("\4") == nil and processes:binding("[100;5u") == nil)
+has(wide, "⌃D Details")
+check(processes:binding("\4") == "toggle_details" and processes:binding("[100;5u") == "toggle_details")
 check(processes:binding("\r") == "open" and processes:binding("[13u") == "open")
 has(wide, "Sampled")
 has(wide, " python3.12")
@@ -1808,7 +1821,7 @@ do
   screen(scoped, 50, 6)
   check(scoped.focus.preview_hits[1], "Short Processes still shows a row")
   check(not screen(scoped, 140, 40):find("Working directory", 1, true))
-  click_footer(scoped, "F1", 140, 40)
+  click_footer(scoped, "⌃D", 140, 40)
   has(screen(scoped, 140, 40), "Working directory")
   check(scoped.body[2].mode == "side")
   local tall = screen(scoped, 90, 40)
@@ -1824,7 +1837,7 @@ do
   key(scoped, "toggle_all")
   toggle_key(scoped, "F7", "All processes", true)
   local reopened = launch("activity", process_host)
-  toggle_key(reopened, "F1", "Details", true, 140, 40)
+  toggle_key(reopened, "⌃D", "Details", true, 140, 40)
   toggle_key(reopened, "F7", "All processes", true, 140, 40)
   check(reopened.body[2].mode == "side")
   has(screen(scoped, 90, 40), "All processes · ")
@@ -2290,19 +2303,19 @@ do
   do
     local prefs = ui.preferences("tasks", false)
     local first = start({}, prefs)
-    toggle_key(first, "F1", "Details", false, 160, 28)
+    toggle_key(first, "⌃D", "Details", false, 160, 28)
     toggle_key(first, "F7", "Finished", true, 160, 28)
-    key(first, first:binding("F1"))
+    key(first, first:binding("\4"))
     key(first, first:binding("F7"))
     check(request.hide_finished, "Saving Finished still refreshes the current tab")
     key(first, "quit")
 
     local reopened = start({}, prefs)
     check(request.tab == "tree" and request.hide_finished, "Restore the filter before the first read")
-    toggle_key(reopened, "F1", "Details", true, 160, 28)
+    toggle_key(reopened, "⌃D", "Details", true, 160, 28)
     has(screen(reopened, 160, 28), "Shared toolkit")
     toggle_key(reopened, "F7", "Finished", false, 160, 28)
-    key(reopened, reopened:binding("F1"))
+    key(reopened, reopened:binding("\4"))
     key(reopened, reopened:binding("F7"))
     local again = start({}, prefs)
     check(not request.hide_finished and not screen(again, 160, 28):find("Shared toolkit", 1, true))
@@ -2379,9 +2392,9 @@ do
     check(board.focus == tree and tree:current() == other, "Enter opens the selection directly")
     split = nil
     local prior = request
-    has(click_footer(board, "F1 Details", 160, 28), "Content")
+    has(click_footer(board, "⌃D Details", 160, 28), "Content")
     has(screen(board, 160, 28), "Content")
-    check(tree.width and tree.width < 100 and request == prior, "F1 previews the current row without a read")
+    check(tree.width and tree.width < 100 and request == prior, "Ctrl+D previews the current row without a read")
     key(board, board:binding("\r"))
     check(split.layout.block.options.command[4].record_id == other.id and board.focus == tree)
     split = nil
@@ -2391,13 +2404,13 @@ do
     check(split.layout.block.options.command[4].record_id == other.id and board.focus == tree)
     split = nil
     key(board, board:binding("[20~"))
-    key(board, board:binding("OP"))
+    key(board, board:binding("[100;5u"))
     check(board.focus == tree and tree:current() == other and not screen(board, 160, 28):find("Content", 1, true))
-    has(key(board, board:binding("[57364u")), "Content")
+    has(key(board, board:binding("\4")), "Content")
     key(board, "tab")
     check(request.tab == "history" and not request.id)
     check(not footer(board, 160, 28):find("Details", 1, true))
-    has(key(board, "backtab"), "F1 Details")
+    has(key(board, "backtab"), "⌃D Details")
   end
   local page = source_results(board, "unloaded")
   has(page:selection_value(), "#500  A result from the board")
@@ -2547,7 +2560,7 @@ do
   local bar = footer(board, 132, 24)
   local previous = 0
   for _, label in ipairs({ "⌃P Actions", "Tab Views", "/ Search", "↑↓ Move", "← → Fold", "↵ Open", "Esc Close",
-    "F1 Details", "F4 Comment", "F7 Finished", "⌃R Refresh" }) do
+    "F4 Comment", "F7 Finished", "⌃D Details", "⌃R Refresh" }) do
     local at = bar:find(label, 1, true)
     check(at and at > previous, label .. " out of order in " .. bar)
     previous = at
@@ -2576,7 +2589,7 @@ do
   check(request.tab == "work" and request.hide_finished)
   close_child()
   board = local_board
-  key(board, board:binding("F1"))
+  key(board, board:binding("\4"))
   has(screen(board):match("^[^\n]*"), "Progress")
   check(not screen(board):find("Agent Tasks", 1, true))
   searchable(board)
@@ -2871,7 +2884,7 @@ do
   for _, size in ipairs({ { 15, 5 }, { 32, 12 }, { 80, 24 } }) do screen(board, size[1], size[2]) end
   other.description = ""
   board = start({ store = "store", project = other.id, source_block = "fixture", source_label = "Planner" })
-  key(board, board:binding("F1"))
+  key(board, board:binding("\4"))
   local function check_placeholders()
     local frame = table.concat(board:frame(80, 32), "\n")
     for _, label in ipairs({ "No description", "No comments yet", "No changes yet" }) do
@@ -3266,7 +3279,7 @@ do
   local project = { id = 1, kind = "project", title = "Cross-host", effective_status = "open", completed = 0,
     total = 1, agent = "Reviewer", block_id = "block:r@mac", coordinator = { agent = "Alex", block_id = "block:a@mac" } }
   local progress = reply(board, { revision = 4, items = { project, task } })
-  key(board, board:binding("F1"))
+  key(board, board:binding("\4"))
   check_reader_refresh({ project, task }, 4)
   do
     -- A live update marks only the changed row and keeps the selection by ID;
@@ -3379,7 +3392,7 @@ do
     check(not switched:find("Third update", 1, true), "Changing project replaces the feed immediately")
     tree:select_id(child.id)
     check(not screen(live, 48, 10):find("Activity ·", 1, true))
-    has(key(live, live:binding("F1")), "Third update")
+    has(key(live, live:binding("\4")), "Third update")
     ui.set_motion(false)
     live:on_tick(os.time() + 3)
     local still = snapshot(3, { b, c, message(13, "Fourth update"), message(14, "Latest update") })
@@ -3398,7 +3411,7 @@ do
     local open = { revision = 4, item = project, items = { project, task } }
     local closed = { revision = 4, items = { project } }
     reply(tree, open)
-    key(tree, tree:binding("F1"))
+    key(tree, tree:binding("\4"))
     local function content()
       local rows = tree:frame(104, 23)
       return table.concat(rows, "\n", 1, tree.divider_row - 1)

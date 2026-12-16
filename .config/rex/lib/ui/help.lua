@@ -233,7 +233,7 @@ function ui.palette_shortcuts(app, items, add)
     if entry.section then section = ui.text(entry.section)
     else describe(entry[1], entry[2], entry.alias, entry.action, entry.short) end
   end
-  describe("Ctrl+P", "Actions", "F10")
+  describe("Ctrl+P", "Actions", "F1 / F10")
   if not app.is_page then
     describe("Alt+Space", "Rex commands")
     describe("Ctrl+Space → Ctrl+V", "Split below")

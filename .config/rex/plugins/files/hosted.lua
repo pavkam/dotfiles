@@ -364,31 +364,6 @@ function M.new(ui, rex, target)
         elseif node.kind ~= "notice" then open(node) end
       end,
     }
-    -- A group previews its loaded children. Individual
-    -- records keep their full title and metadata even when the list clips them.
-    function view:detail_rows(node)
-      if node.kind == "notice" then return { { { node.title, node.style } } } end
-      local item = node
-      local rows
-      if node.kind == "group" then
-        rows = { { { node.label, "title" }, { "  " .. node.count, "muted" } } }
-      else
-        rows = render(item)
-        if item.author then rows[#rows + 1] = { { item.author, "accent" } } end
-        for _, check in ipairs(item.checks or {}) do
-          rows[#rows + 1] = { { check.title .. "  ", "text" }, host:status(check.state) }
-        end
-      end
-      if item.url then rows[#rows + 1] = { { item.url, "info" } } end
-      if node.children then
-        rows[#rows + 1] = ""
-        for _, child in ipairs(node.children) do
-          if child.kind == "notice" then rows[#rows + 1] = { { child.title, child.style } }
-          elseif not child.more then rows[#rows + 1] = summary(child) end
-        end
-      end
-      return rows
-    end
     function view.source_search()
       return source_search("activity", open, function(rows, query, first)
         if not first then return rows and visible_rows(rows) end
@@ -654,6 +629,7 @@ function M.new(ui, rex, target)
       compact_max = 50, navigation_hints = false,
       body = body,
       focus = view, search = list and view or nil, counter = function(app) return view:counter(app.width) end,
+      on_details = group and function(_, row) open(row) end or nil,
       busy = function() return self.pending end,
       on_tick = function(_, now)
         if self:poll() then return true end

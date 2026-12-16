@@ -19,7 +19,7 @@ local shortcuts = {
   { "Backspace", "Go up one directory" },
   { section = "Files and folders" },
   { "Enter", "Toggle a folder or preview a file", short = "Open / preview" },
-  { "F1", "Toggle side preview at 120+ columns", short = "Toggle preview" },
+  { "Ctrl+D", "Open details in a pane" },
   { "F4", "Edit the file in $EDITOR", short = "Edit file", alias = "Ctrl+E" },
   { "F3", "View the selected file", short = "View file" },
   { "Ctrl+H", "Toggle hidden entries", short = "Hidden" },
@@ -128,7 +128,6 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
       preferences = prefs,
       icons = icons, start = start, select = rex.args.select, open = open_entry, places = module("places").new(fs),
       panes = registry, transfer_ui = module("transfer_ui").new(ui, fs, icons),
-      preview = module("preview").new(ui, fs, { icons = icons, bat = ui.here():which("bat") or ui.here():which("batcat") }),
       watch = module("watch").new(ui, fs, rex),
     })
   end
@@ -687,7 +686,7 @@ local function parse_log(raw, limit)
   return items
 end
 
-local git_footer = { "Ctrl+P", "Esc", "/", "Ctrl+C", "Ctrl+V", "Ctrl+R", "Enter", "F1", "F7", "F8" }
+local git_footer = { "Ctrl+P", "Esc", "/", "Ctrl+C", "Ctrl+V", "Ctrl+R", "Enter", "Ctrl+D", "F7", "F8" }
 
 local function merged_option(view, tab, reload)
   local option = ui.checkbox{ label = tab == "log" and "Merge commits" or "Show merged", footer_short = tab == "log" and "Merges" or "Merged", shortcut = "F7",
@@ -787,6 +786,7 @@ if rex.args.log_ref then
     footer_order = git_footer, option_strip = ui.option_strip(view.tab_options),
     body = ui.column{ heading, view }, focus = view, keys = keys, icons = icons,
     search = view, counter = function() return view:counter() end,
+    on_details = function(_, item) if not item.more then view:on_open(item) end end,
     busy = hosted_busy, on_tick = expire_notice,
     hints = function()
       local item = view:current()
@@ -854,13 +854,6 @@ else
     function files:display_path(path) return fs.format(location(path)) end
   end
   files.badge = function(entry) return badges[entry.path] or (repo and " ") end
-  function files:detail_rows(entry)
-    local fields = { { label = "Path", value = self:display_path(entry.path) } }
-    local badge = badges[entry.path]
-    if badge then fields[#fields + 1] = { label = "Git", value = { badge } } end
-    return ui.detail_document{ title = entry.name, byline = entry.symlink and "Symbolic link"
-      or entry.file and "File" or "Directory", fields = fields }
-  end
   files.footer_order = module("commander").footer_order
   files.tab_options = { prefs:bind(ui.checkbox{ label = "Hidden", short = "H", shortcut = "Ctrl+H",
     action = "hidden", checked = files.show_hidden, on_change = function(_, checked)
@@ -1052,9 +1045,8 @@ local function worktree_view(existing)
       return open_viewer(title, { path = t.path, worktree = true })
     end,
   }
-  function view:detail_rows(t)
+  function view:open_details(t)
     local fields = {
-      { icon = folder_icon, label = "Path", value = files:display_path(t.path) },
       { icon = branch_icon, label = "Branch", value = t.branch and t.branch:gsub("^refs/heads/", "")
         or (t.bare and "Bare" or "Detached") },
     }
@@ -1064,8 +1056,8 @@ local function worktree_view(existing)
     for _, flag in ipairs({ { t.locked, "Locked" }, { t.prunable, "Prunable" } }) do
       if flag[1] then fields[#fields + 1] = { label = flag[2], value = flag[1] ~= "" and flag[1] or "Yes" } end
     end
-    return ui.detail_document{ title = t.path:match("[^/]+$") or t.path,
-      byline = t.current and "Current worktree" or t.main and "Primary worktree" or "Linked worktree", fields = fields }
+    return open_viewer(ui.pane_title("🌳 Worktree", t.path:match("[^/]+$") or t.path, ssh_host),
+      { file_detail = "info", location = location(t.path), worktree_fields = fields })
   end
   merged_option(view, "worktrees", worktree_view)
   view.source_search = {
@@ -1167,12 +1159,11 @@ local function git_shortcuts(tab)
     { section = "Git" },
     { "Tab", "Next view" }, { "Shift+Tab", "Previous view" },
     { "Double-click", "Open selection" }, { "Enter", "Open selection" },
-    { "F1", "Toggle side preview at 120+ columns", short = "Toggle preview" },
+    { "Ctrl+D", "Open details in a pane" },
     { "Ctrl+Y", "Copy selection" }, { "Ctrl+R", "Refresh tab" },
     { "Ctrl+G", "Return to Files" }, { "Esc", "Close" },
   }
   if tab == "log" then
-    rows[#rows + 1] = { "→ / ←", "Focus changed files or return to commits", short = "Changed files" }
     rows[#rows + 1] = { "Ctrl+L", "Load 100 older commits", short = "100 older" }
     rows[#rows + 1] = { "F7", "Merge commits across logs", short = "Merge commits" }
   elseif tab == "hosted" then
@@ -1229,81 +1220,27 @@ local function hosted_view()
 end
 local factories = { log = log_view, worktrees = worktree_view, branches = branch_view, hosted = hosted_view }
 
--- All Git tabs use the same split. Only commit and branch history require
--- another Git read. Worktrees and hosted activity use the loaded records.
-local detail_view = ui.rich_text{ paragraphs = {}, word_wrap = true }
-local detail_token
-local function detail_rows(item, result, err)
-  if not result or not result.ok then
-    return { { { err or (result and result.stderr ~= "" and result.stderr) or "Cannot read Git data", "warning" } } }
-  end
-  if active == "branches" then
-    local rows = { { { branch_icon .. " ", "accent" }, { item.name or item.label or "", "title" } }, "" }
-    for line in result.stdout:gmatch("[^\n]+") do
-      local hash, subject, age = line:match("^([^%z]*)%z([^%z]*)%z(.*)$")
-      if hash then
-        rows[#rows + 1] = { { hash .. "  ", "warning" }, subject, { "  " .. (ui.timestamp(tonumber(age) or age)), "faint" } }
-      end
+-- Only explicit requests open a reader. The list keeps its selection and
+-- scroll position, including when the request came from source search.
+local function open_details(_, item)
+  if item.more or item.kind == "notice" then return notice("Select an item first", "info") end
+  if active == "files" then
+    return open_viewer(ui.pane_title("📋 Properties", item.name, ssh_host),
+      { file_detail = "info", location = location(item.path) })
+  elseif active == "worktrees" then
+    return pages.worktrees:open_details(item)
+  elseif active == "branches" then
+    if item.children then return notice("Select a branch first", "info") end
+    return open_log(item.id, item.name)
+  elseif active == "hosted" then
+    if item.kind == "group" then
+      return open_hosted{ kind = "group", section = item.id, title = item.label, url = item.url }
     end
-    if #rows == 2 then rows[3] = { { "No commits", "muted" } } end
-    return rows
+    return open_hosted(item)
   end
-  local sha, author, date, body, files, summary = parse_commit(result.stdout)
-  if not sha then return { { { "Cannot read commit details", "warning" } } } end
-  local title, rest = body:match("^([^\n]*)\n?(.*)$")
-  local paragraphs = { { { title ~= "" and title or "(No commit subject)", "title" } } }
-  if rest ~= "" then paragraphs[#paragraphs + 1] = rest end
-  return ui.detail_document{
-    fields = { { icon = commit_icon, label = "Commit", value = sha:sub(1, 12) },
-      { icon = "♙", label = "Author", value = author },
-      { icon = "◷", label = "Date", value = (ui.timestamp(tonumber(date) or date)) } },
-    sections = { { title = "Message", paragraphs = paragraphs },
-      { title = "Changed files", items = files, paragraphs = summary } },
-  }
+  return pages.log:on_open(item)
 end
-local function show_detail(view, item)
-  local token = {}
-  detail_token = token
-  if not item or item.more then return detail_view:set_content({}) end
-  if view.detail_rows then return detail_view:set_content(view:detail_rows(item)) end
-  if item.children then
-    local rows = { { { item.label, "title" } }, "" }
-    for _, child in ipairs(item.children) do
-      rows[#rows + 1] = { { child.name or child.label, "accent" }, { "  " .. (child.subject or ""), "muted" } }
-    end
-    return detail_view:set_content(rows)
-  end
-  local argv
-  if active == "log" and item.id then argv = git_command(repo.root, (table.unpack or unpack)(show_args(item.id)))
-  elseif active == "branches" and (item.id or item.name) then
-    argv = git_command(repo.root, "log", "--no-color", "-n", "20", "--format=%h%x00%s%x00%at", item.id or item.name, "--")
-  end
-  if not argv then return detail_view:set_content({}) end
-  if app.source then return detail_view:set_content({ { { "Details return when the search ends", "faint" } } }) end
-  app:read_named("detail", argv, { timeout = 5 }, function(result, err)
-    if detail_token ~= token then return false end
-    if active == "log" and (not view:current() or view:current().id ~= item.id) then return false end
-    detail_view:set_content(detail_rows(item, result, err))
-    return true
-  end)
-end
-local split
-local function with_detail(view)
-  if not view.details_toggle then
-    view.details_toggle = ui.details_toggle(prefs, active .. "_details")
-    table.insert(view.tab_options, 1, view.details_toggle)
-  end
-  split = ui.split{ master = view, detail = detail_view, toggle = view.details_toggle, collapse = "hidden", min_side_height = 10,
-    on_hide = function()
-      detail_token = nil
-      app:cancel_named("detail")
-      detail_view:set_content({})
-    end,
-    on_select = function(owner, item)
-      if owner == split then show_detail(view, item) end
-    end }
-  return split
-end
+
 local switch_shortcut = manager and #manager.shortcuts + 1
 local function update_tabs()
   local provider = hosted and hosted.project and hosted.project.provider
@@ -1320,11 +1257,7 @@ local function switch(index)
   local next_tab = tabs:current().id
   if active ~= next_tab then
     app.on_paint = nil
-    if split then
-      split.due, split, detail_token = nil, nil, nil
-      app:cancel_read()
-      detail_view:set_content({})
-    end
+    app:cancel_read()
     app:end_source()
     if manager then manager:end_source() end
     if hosted then hosted:cancel() end
@@ -1355,12 +1288,10 @@ local function switch(index)
   app.copy_label = browsing and "Copy path" or nil
   keys["\7"] = browsing and "info" or "source"
   keys["[103;5u"] = keys["\7"]
-  keys.F1 = "toggle_details"
   keys.F3 = browsing and "preview" or nil
   keys["\8"], keys["[104;5u"] = browsing and "hidden" or nil, browsing and "hidden" or nil
   tabs.options = view.tab_options
-  app.body = not manager and not repo and with_detail(files) or active == "files" and ui.column{ tabs, with_detail(files) }
-    or ui.column{ tabs, header, with_detail(view) }
+  app.body = not manager and not repo and files or browsing and ui.column{ tabs, files } or ui.column{ tabs, header, view }
   app.shortcuts = browsing and shortcuts or git_shortcuts(active)
 end
 tabs.on_change = function(_, _, index) switch(index) end
@@ -1383,18 +1314,11 @@ local function refresh()
     switch(tabs.index)
     return
   end
-  if split then split.shown_once = nil end
   if active == "hosted" then view:refresh(true)
   elseif active == "log" then load_log(view)
   elseif active == "worktrees" then worktree_view(view)
   elseif active == "branches" then branch_view(view)
   end
-end
-
-local function selected_change()
-  if active ~= "log" or app.focus ~= detail_view then return end
-  local selected, commit = detail_view:current_item(), pages.log:current()
-  if selected and commit and selected.entry.commit == commit.id then return selected.entry end
 end
 
 local function hints()
@@ -1416,7 +1340,6 @@ local function hints()
   end
   local item = pages[active]:current()
   local action = item and item.more and (active == "log" and "100 older" or "Load more") or "Open"
-  if selected_change() then action = "File diff" end
   if item and active == "worktrees" then action = "Open files" end
   if item and active == "branches" and not item.children then action = "View log" end
   if item and item.children then
@@ -1451,16 +1374,12 @@ app = ui.app{
     end
     return entries
   end,
-  search = function()
-    if active ~= "log" or app.focus ~= detail_view then return pages[active] or files end
-  end,
+  search = function() return pages[active] or files end,
+  on_details = open_details,
   selection_value = function()
     local item = (pages[active] or files):current()
     if not item or item.more then return end
-    if active == "log" then
-      local change = selected_change()
-      return change and change.path or item.id
-    end
+    if active == "log" then return item.id end
     if active == "branches" then return item.name or item.label end
     if active == "hosted" then return item.url end
     return ssh_host and item.path and fs.format(location(item.path)) or item.path
@@ -1480,10 +1399,6 @@ app = ui.app{
     tabs.hidden = height <= 2
     tabs.height = height >= 4 and 2 or 1
     header.hidden = height <= 4 or active == "worktrees"
-    -- Hosted activity can arrive with the same selected ID.
-    if split and active == "hosted" and split.rows ~= split.master.rows then
-      split.rows, split.shown_once = split.master.rows, nil
-    end
   end,
   on_key = function(_, key, value, x)
     if key == "idle" then return false end
@@ -1494,7 +1409,7 @@ app = ui.app{
     end
     if active == "files" and key == "info" then
       local item = files:current()
-      if item then open_viewer(ui.pane_title("📋 Properties", item.name, ssh_host), { file_detail = "info", location = location(item.path) }) end
+      if item then open_details(app, item) end
       return true
     end
     if active == "files" and key == "preview" then
@@ -1511,23 +1426,6 @@ app = ui.app{
     if active == "files" then return false end
     local view = pages[active]
     local item = view:current()
-    if active == "log" and split and split.mode == "side" then
-      if key == "right" and app.focus == view and item then
-        local list = detail_view.item_list
-        if list and list.items[1].entry.commit == item.id then
-          detail_view:select_item(list.index)
-          app.focus = detail_view
-        end
-        return true
-      elseif key == "left" and app.focus == detail_view and not detail_view:selection() then
-        app.focus = view
-        return true
-      elseif key == "open" and app.focus == detail_view then
-        -- The previous commit can still be on screen during the preview debounce.
-        if selected_change() then detail_view:handle(key) end
-        return true
-      end
-    end
     if key == "source" then
       if not manager then files:handle("source") end
       switch(1)

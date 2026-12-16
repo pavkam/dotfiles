@@ -37,7 +37,7 @@ local defaults = {
   ["OF"] = "last",
   ["[4~"] = "last",
   ["[1;9C"] = "last",
-  -- Ctrl+P opens Actions. F10 remains an alias.
+  F1 = "palette",
   F10 = "palette",
   ["\16"] = "palette",
   ["[112;5u"] = "palette",
@@ -509,7 +509,7 @@ local skip_command = { palette = true, help = true, quit = true, close = true, t
 local function has_palette(self, hints, toggles)
   if self.is_card or self.palette_enabled == false then return false end
   if self.keys and self.keys["\16"] and self.keys["\16"] ~= "palette" then return false end
-  if self.source or self.actions or self.shortcuts or self.on_refresh or self.selection_value or (toggles and #toggles > 0) then return true end
+  if self.source or self.actions or self.shortcuts or self.on_details or self.on_refresh or self.selection_value or (toggles and #toggles > 0) then return true end
   for _, hint in ipairs(hints or {}) do
     local action = hint_action(self, hint)
     if action and not skip_command[action] and action ~= "open" and hint ~= ui.source_hint then return true end
@@ -575,7 +575,7 @@ function app:frame(w, h)
   if palette or (hints and #hints > 0) then
     local close = not self.is_page and self.close_hint ~= false
     local refresh = palette and (source or self.on_refresh) and self:binding("\18") == "refresh"
-    hints = ui.with_core_hints(hints or {}, close, refresh)
+    hints = ui.with_core_hints(hints or {}, close, refresh, self.on_details)
   end
   if self.footer_order and (self.selection_value or source) then
     local selection = {
@@ -817,6 +817,13 @@ function app:handle(key, y, x)
     return true
   end
   if key == "palette" then return self:palette() end
+  if key == "details" and self.on_details then
+    local target = self.source or self.focus
+    local item = target and target.current and target:current()
+    if item and (not self.source or self.source.ready) then self:on_details(item)
+    else self:notify("Select an item first", "warning") end
+    return true
+  end
   if self.option_strip and self.option_strip:activate_option(key) then return true end
   local source = self.source
   if source then
@@ -907,6 +914,14 @@ function app:binding(raw)
   local field = self:search_box()
   local key = function_keys[raw] or raw
   local action = self.keys and (self.keys[key] or self.keys[raw])
+  if raw == "\4" or raw == "[100;5u" then
+    if self.on_details then return "details" end
+    if self.option_strip then
+      for _, hint in ipairs(self.option_strip:option_hints()) do
+        if hint.action == "toggle_details" then return hint.action end
+      end
+    end
+  end
   if field then
     if raw == " " and field.value == "" and not self.source then return action end
     if #raw == 1 and raw:byte() >= 32 and raw:byte() < 127 then return nil end
@@ -1247,6 +1262,10 @@ function ui.palette_items(app)
       icon = app.icons ~= false and "" or nil, enabled = enabled, reason = "Nothing selected" }
     add { label = "Send to work pane", key = "Ctrl+V", section = "Selection", action = "paste_work",
       icon = app.icons ~= false and "" or nil, enabled = enabled, reason = "Nothing selected" }
+  end
+  if app.on_details then
+    add { label = ui.details_hint[2], key = ui.details_hint[1], action = "details", section = "Current view",
+      icon = app.icons ~= false and "" or nil }
   end
   if app.on_refresh and not app.source then
     add { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Current view" }

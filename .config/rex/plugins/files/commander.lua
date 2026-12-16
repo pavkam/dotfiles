@@ -1,6 +1,6 @@
 -- Each native Rex pane owns one listing. Only locations and notifications cross panes.
 local M = {}
-M.footer_order = { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+V", "/", "Ctrl+R", "Enter", "Ctrl+G", "F1", "F3", "F4", "Ctrl+H" }
+M.footer_order = { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+V", "/", "Ctrl+R", "Enter", "Ctrl+G", "Ctrl+D", "F3", "F4", "Ctrl+H" }
 
 local function at(loc, path) return { host = loc.host, path = path } end
 local function child(loc, name) return at(loc, loc.path:gsub("/$", "") .. "/" .. name) end
@@ -64,17 +64,6 @@ local function directory_metrics(counts, shown)
   return metrics
 end
 
--- Leave room for complete counts. Shorten the pane name before dropping
--- the explanation, and omit the follow label if it would crowd out totals.
-local function follow_label(ui, name, room)
-  if not name then return "" end
-  local function fit(prefix, suffix)
-    local cells = math.min(28, room - ui.width(prefix .. suffix))
-    if cells >= math.min(8, ui.width(name)) then return prefix .. ui.fit_head(name, cells) .. suffix end
-  end
-  return fit("Following work pane ", " (host & folder) · ") or fit("Following pane ", " · ") or ""
-end
-
 -- Ctrl+P lists the commands and their shortcuts by intent.
 local sections = { "Navigate", "Create", "Transfer", "Change", "View" }
 local section_of = {
@@ -99,7 +88,7 @@ local commands = {
   { "F11", "Compare", "compare", "Mark differences between two panes", "" },
   { "Ctrl+R", "Refresh", "refresh", "Reload this directory", "" },
   { "Ctrl+H", "Hidden", "hidden", "Toggle dotfiles", "" },
-  { "Ctrl+D", "Hotlist", "hotlist", "Save or revisit a directory", "" },
+  { "", "Hotlist", "hotlist", "Save or revisit a directory", "" },
   { "Alt+A", "Create archive", "archive", "Pack selection into a .tar.gz", "" },
   { "Alt+C", "Copy As", "copy_as", "Copy to a new path", "" },
   { "Alt+R", "Replace file", "replace", "Overwrite matching files or links", "" },
@@ -255,7 +244,7 @@ function M.new(ui, fs, ops, opts)
       app:notify(err, "error")
     else
       local name = ui.display(entry and entry.name or loc.path:match("[^/]+$") or loc.path)
-      app:notify((action == "edit" and "Editing " or "Previewing ") .. name .. " →", "success")
+      app:notify((action == "edit" and "Editing " or action == "info" and "Properties · " or "Previewing ") .. name .. " →", "success")
     end
     return ok, err
   end
@@ -278,10 +267,13 @@ function M.new(ui, fs, ops, opts)
     local style = ui.file_style{ file = not entry.is_dir, name = entry.name }
     local badge = panel.badge and panel.badge(entry)
     local detail = not entry.is_dir and entry.size and ui.file_size(entry.size) or nil
-    -- The split sets the actual list width before drawing the tree.
     if not recursive and (panel.list.width or panel.header_width or 0) >= 80 then
-      local when = ui.local_time(entry.mtime, "%Y-%m-%d %H:%M") or ""
-      detail = ("%9s  %10s  %16s"):format(detail or "", entry.mode or "", when)
+      local when, due = ui.timestamp(entry.mtime, { now = panel.now, days = true, width = 10 })
+      if due and (not panel.next_age or due < panel.next_age) then panel.next_age = due end
+      local spans = { { ("%9s  "):format(detail or ""), "muted" } }
+      for _, span in ipairs(ui.file_mode(entry.mode or "          ")) do spans[#spans + 1] = span end
+      spans[#spans + 1] = { ("  %10s"):format(when), "muted" }
+      detail = spans
     end
     return {
       label = name .. (entry.is_dir and "/" or "") .. (entry.kind == "link" and " ↗" or ""),
@@ -954,8 +946,6 @@ function M.new(ui, fs, ops, opts)
       populate()
       if app.source then app.source:schedule() end
     end })
-  local details = opts.preview and ui.details_toggle(prefs, "files_details")
-  if details then keys.F1 = details.action end
   local view_hint = { "F3", "View", action = "preview", priority = 1 }
   local hints = {
     { "↵", "Open", action = "open" },
@@ -983,13 +973,13 @@ function M.new(ui, fs, ops, opts)
       if section_of[c[3]] == name then shortcuts[#shortcuts + 1] = { c[1], c[4], short = c[2], alias = aliases[c[3]] } end
     end
   end
-  if details then shortcuts[#shortcuts + 1] = { "F1", "Toggle side preview at 120+ columns", short = "Toggle preview" } end
+  shortcuts[#shortcuts + 1] = { "Ctrl+D", "Open details in a pane" }
   shortcuts[#shortcuts + 1] = { section = "Keys" }
   shortcuts[#shortcuts + 1] = { "↑ ↓ / PgUp PgDn", "Move the selection" }
   shortcuts[#shortcuts + 1] = { "← / →", "Fold / expand" }
   shortcuts[#shortcuts + 1] = { "Shift+↑↓ / Shift+Click", "Extend marks with Shift and arrows, Home, End, Page Up, Page Down or click", short = "Mark range" }
   shortcuts[#shortcuts + 1] = { "Marks", "Hidden marks stay selected", short = "Hidden marks" }
-  shortcuts[#shortcuts + 1] = { "Esc", "Close Files" }
+  shortcuts[#shortcuts + 1] = { "Esc", "Clear marks or close Files" }
 
   local function view_entry(entry)
     if not entry then return app:notify("Select an item first", "warning") end
@@ -1006,7 +996,10 @@ function M.new(ui, fs, ops, opts)
   local function handle(self, key, y)
     if key == "accelerator" then key = alt_keys[y] or key end
     local entry = panel.list:current()
-    if key == "switch_pane" then
+    if key == "quit" and next(panel.marks) then
+      panel.marks, panel.list.marked, panel.list.mark_range = {}, {}, nil
+      publish_marks()
+    elseif key == "switch_pane" then
       choose_pane("Switch to Files pane", function(transfer)
         local ok, err = panes.focus(transfer.destination.id)
         if not ok then self:notify(err or "Could not focus the selected Files pane", "warning") end
@@ -1073,34 +1066,11 @@ function M.new(ui, fs, ops, opts)
   end
 
   local summary, selection = ui.status{}, ui.status{}
-  -- From 120 columns the listing shares the pane with a preview of the
-  -- selected entry; narrower or short panes keep the plain listing.
-  local listing, split, ready = panel.list, nil, nil
-  if opts.preview then
-    split = ui.split{ master = panel.list, detail = opts.preview.view, toggle = details, collapse = "hidden", min_side_height = 10,
-      on_select = function(_, e) ready = e and e.path end }
-    listing = split
-  end
-
-  -- Start work only after painting the new cursor. Cancel a superseded read
-  -- immediately, even while the next selection is still being debounced.
-  local function preview_after_paint(self)
-    local preview = opts.preview
-    local e = split.mode == "side" and not self.source and panel.list:current() or nil
-    if preview.entry == e then return end
-    if e and e.path ~= ready then
-      -- Keep the last completed preview while scrolling. A quick round trip
-      -- can then reuse it without another read or a flash of empty space.
-      if not (self.readers and self.readers.preview) then return end
-      e = nil
-    end
-    self:cancel_named("preview")
-    self.needs_frame = preview:show(e, e and at(panel.loc, e.path), self, e and panel.badge and panel.badge(e))
-  end
   app = ui.app{
     compact_max = 50, navigation_hints = false, footer_order = M.footer_order,
-    body = ui.column{ panel.header, listing, summary, selection },
-    option_strip = ui.option_strip{ hidden, details },
+    body = ui.column{ panel.header, panel.list, summary, selection },
+    option_strip = ui.option_strip{ hidden },
+    on_details = function(_, entry) open_pane("info", at(panel.loc, entry.path), entry) end,
     keys = keys, focus = panel.list, search = panel.list, copy_label = "Copy path",
     hints = hints, shortcuts = shortcuts, icons = opts.icons,
     palette_title = "Actions · Files",
@@ -1121,11 +1091,12 @@ function M.new(ui, fs, ops, opts)
       return out
     end,
     before_frame = function(_, w)
-      panel.header_width = w
+      panel.header_width, panel.now, panel.next_age = w, os.time(), nil
     end,
-    on_paint = split and preview_after_paint or nil,
     on_key = handle,
-    on_tick = poll_panes,
+    on_tick = function(_, now)
+      return poll_panes() or (panel.next_age ~= nil and (now or os.time()) >= panel.next_age)
+    end,
     -- Check the directory watcher about five times a second; the scheduler
     -- backs off when idle or hidden. Re-list in place when something changed.
     auto_refresh = opts.watch and { every = 0.1, run = function(self)
@@ -1159,7 +1130,6 @@ function M.new(ui, fs, ops, opts)
     end } or nil,
     on_refresh = function()
       visit(panel.loc)
-      if split then split.shown_key, split.shown_once = nil, nil end
     end,
     selection_value = function()
       local e = panel.list:current()
@@ -1180,13 +1150,7 @@ function M.new(ui, fs, ops, opts)
       local left
       if panel.counts then
         local metrics = directory_metrics(panel.counts, shown)
-        local following = follow_label(ui, panel.following, w)
-        left = ui.metric_spans(metrics, w - ui.width(following), opts.icons)
-        if following ~= "" and ui.width(following) + ui.measure(left) > w then
-          following = follow_label(ui, panel.following, w - ui.measure(left))
-          left = ui.metric_spans(metrics, w - ui.width(following), opts.icons)
-        end
-        if following ~= "" then table.insert(left, 1, { following, "accent" }) end
+        left = ui.metric_spans(metrics, w, opts.icons)
       else
         left = { { self.loading and "Reading " .. fs.format(panel.loc) .. "…" or "Directory unavailable", "muted" } }
       end

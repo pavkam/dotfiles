@@ -2,11 +2,11 @@ local ui = ui or dofile(rex.args.ui_path)
 local path = assert(rex.args.path)
 local note_id = rex.args.note_id
 local keys = {
-  F1 = "toggle_details", F4 = "open",
+  F4 = "open",
   ["[57349u"] = "delete",
 }
 local edit_keys = setmetatable({
-  F1 = false, F2 = "save", F4 = false,
+  F2 = "save", F4 = false,
   ["\19"] = "save",
   ["[115;5u"] = "save",
   ["[115;9u"] = "save",
@@ -148,7 +148,7 @@ local editing = ui.column{ editor, metadata, second_line }
 
 -- The optional preview sits beside the list on wide panes and stacks on narrower panes.
 local details = not note_id and ui.details_toggle(ui.preferences("notes"))
-if details then shortcuts[#shortcuts + 1] = { "F1", "Toggle preview" } end
+if details then shortcuts[#shortcuts + 1] = { "Ctrl+D", "Toggle preview" } end
 local preview = ui.rich_text{ paragraphs = {}, word_wrap = true }
 local browse = ui.split{
   master = list, detail = preview, toggle = details, ratio = 0.42, min_master = 36, min_detail = 30, breakpoint = "l",

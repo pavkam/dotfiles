@@ -40,7 +40,7 @@ app:run{ id = "targets-view", app = "rex-targets" }
 
 Use `ui.app` for each plugin screen. Give it a body and footer content. The application sizes the body, reserves the divider and footer, puts **⌃P Actions** first, and draws the counter at the right edge. The same layout handles resize, nested pages and refresh feedback.
 
-Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4 = "edit" }`. The toolkit decodes legacy and Kitty terminal sequences. Ctrl+P opens Actions, F1 toggles Details where available, F2 saves, F3 views, F4 edits, F5 runs and F6 builds or generates. Use Ctrl+H for hidden files, Tab/Shift+Tab for tabs, arrows for navigation, Enter to open and Esc to dismiss.
+Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4 = "edit" }`. The toolkit decodes legacy and Kitty terminal sequences. F1 and Ctrl+P open Actions, Ctrl+D invokes Details where available, F2 saves, F3 views, F4 edits, F5 runs and F6 builds or generates. Use Ctrl+H for hidden files, Tab/Shift+Tab for tabs, arrows for navigation, Enter to open and Esc to dismiss.
 
 For a page with a specific set of commands, set `footer_order` to a list of keys in display order, starting with `"Ctrl+P"`. Only matching hints appear in the bar. Other commands remain available in Actions. The bar tries full labels across up to three rows, then uses `short` on hints or `footer_short` on tab checkboxes before dropping lower-priority hints. Include `"Ctrl+C"` and `"Ctrl+V"` on pages with `selection_value` to show Copy and Send to work pane.
 
@@ -190,23 +190,25 @@ empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" }
 
 `ui.breakpoint(w, h)` names the pane width: `xs` below 60 columns, `m` up to 119, `l` from 120 and `xl` from 200. Its second and third results are `short` (under 16 rows) and `tall` (40 rows or more). Set `compact_max` on `ui.app` to override the last compact column for that pane. For example, Files uses `compact_max = 50`, so normal layout starts at 51. The app sets `app.size` before `before_frame` and `on_layout` run, with `name`, `short`, `tall`, `width`, `height` and `size:at_least("l")`.
 
-Use `ui.split` for optional details. Bind **F1** to a checkbox from `ui.details_toggle` and share it with the footer and the split. The default is off. Hiding the split cancels pending selection updates. Use `on_hide` to cancel any active detail read.
+Set `on_details = function(app, item) ... end` to open a dedicated reader for the selected row. The toolkit handles **Ctrl+D**, the Details hint, the Actions entry and the current search result. Files uses this form on every tab and keeps the primary list full width.
+
+Use `ui.split` for optional inline details. Share a checkbox from `ui.details_toggle` between the footer and split. The toolkit binds **Ctrl+D** while the control is available. The default is off. Hiding the split cancels pending selection updates. Use `on_hide` to cancel any active detail read.
 
 `ui.preferences(plugin)` stores one boolean per key under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles/<plugin>` on the viewer host. Bind a checkbox after defining its change handler and before the first load. `prefs:bind(control, key)` defaults to the control’s action name. Use distinct keys for independent tabs. Restoration sets `checked` without firing the handler. Use `prefs:get(key, default)` and `prefs:set(key, value)` for toggles drawn without a checkbox. For isolated tests, pass a temporary root or `false` as the second argument to `ui.preferences` for in-memory settings.
 
 ```lua
-local prefs = ui.preferences("files")
-local details = ui.details_toggle(prefs, "files_details")
+local prefs = ui.preferences("notes")
+local details = ui.details_toggle(prefs)
 local preview = ui.rich_text{ paragraphs = {} }
 local body = ui.split{
-  master = files, detail = preview, toggle = details,
+  master = notes, detail = preview, toggle = details,
   ratio = 0.42, min_master = 40, min_detail = 30, breakpoint = "l",
   collapse = "below",            -- or "hidden" to keep Enter opening a child pane
   detail_height = 12,            -- rows when stacked; a function(split, height) also works
   on_select = function(split, item) preview:set_content(describe(item)) end,
 }
 local page = ui.app{
-  body = body, focus = files, keys = { F1 = details.action },
+  body = body, focus = notes,
   option_strip = ui.option_strip{ details }, -- or include details in the active tab’s options
 }
 ```
@@ -654,6 +656,7 @@ for local calendar days. Unrecognized inputs return nil here and pass through
 unchanged in `ui.timestamp`. Keep original values for sorting and storage.
 Leave source text, logs and user content as received.
 
+Pass `days = true` to keep showing elapsed days after 24 hours, as in Files listings.
 Pass `width` for a table cell, `precise = true` to keep fractional seconds in
 a full timestamp, or `now` to supply the comparison time in Unix seconds.
 `next_change` is the next whole Unix second when the label can change. An
@@ -772,6 +775,8 @@ local files = assert(ui.file_view{
 ```
 
 The default provider uses Rex's terminal `list_dir` method. Pass `path` for a different root and `icons = false` for plain chevrons. A custom `list_dir(path, block_id)` returns `{status="ok", path="/root", entries={{name="src"}, {name="main.lua", file=true}}}` or `nil, reason`. Return fresh entries since the view adds paths, labels and sorts them. Optional fields include `home`, `truncated` and `entry.symlink`.
+
+A list row’s `detail` accepts text or styled spans. Use `ui.file_mode(mode)` for a ten-character Unix mode with distinct colors for read, write, execute, special bits and file type.
 
 Use `ui.file_size(bytes)` for the same binary units and precision in listings, previews and detail panes.
 

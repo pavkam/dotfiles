@@ -1565,9 +1565,9 @@ do
   end
   -- A narrow key shares the caption column with a wider key across the wrap.
   local hints = { ui.actions_hint, ui.close_hint, ui.refresh_hint, { "Enter", "Open" },
-    { "Ctrl+G", "Properties" }, { "F1", "Details", checked = false, action = "toggle_details" } }
+    { "Ctrl+G", "Properties" }, { "Ctrl+D", "Details", checked = false, action = "toggle_details" } }
   local hits = {}
-  local legend = ui.footer(49, { hints = hints, order = { "Ctrl+P", "Esc", "Ctrl+R", "Enter", "Ctrl+G", "F1" },
+  local legend = ui.footer(49, { hints = hints, order = { "Ctrl+P", "Esc", "Ctrl+R", "Enter", "Ctrl+G", "Ctrl+D" },
     wrap = true, hits = hits })
   eq(#legend, 2)
   local top, bottom = plain(legend[1]), plain(legend[2])
@@ -1650,7 +1650,8 @@ do
   local still, row, col = panel:frame(42, 8)
   local divider = panel.divider_row
   eq(divider, 7)
-  for _, raw in ipairs({ "F1", "OP", "[11~", "[57364u", "OR", "[R", "[13~", "[57366u" }) do eq(panel:binding(raw), nil) end
+  for _, raw in ipairs({ "F1", "OP", "[11~", "[57364u" }) do eq(panel:binding(raw), "palette") end
+  for _, raw in ipairs({ "OR", "[R", "[13~", "[57366u" }) do eq(panel:binding(raw), nil) end
   for _, raw in ipairs({ "\18", "[114;5u" }) do eq(panel:binding(raw), "refresh") end
   eq(panel:handle(panel:binding("[114;5u")), true)
   eq(reason, "manual")
