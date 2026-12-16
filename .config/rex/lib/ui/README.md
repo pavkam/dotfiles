@@ -101,6 +101,7 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 ### Loading states
 
 - `ui.loader{ label = "Loading…" }` is the body for a first read: one still, muted line. Nothing in the content area moves; the divider spinner already says work is under way. Swap it for the real view when the data arrives.
+- To show loading only in the footer, use `ui.loader{ label = "" }` or set `loading_label = ""` on a list or table. Tables keep their column headings.
 - A list, table or tree with no rows draws the same line under its real headings while its page's foreground read runs (`read_async(..., true)` sets `app.loading`), or while `view.loading` is true. Content replaces it in place.
 - While a page is busy (`busy`, `loading`, `refreshing` or a pending source read), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
 - Reduced motion holds the spinner on a fixed glyph. `ui.loading_line(w, label)` draws the placeholder line for custom views.

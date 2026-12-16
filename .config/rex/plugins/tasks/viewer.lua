@@ -1388,7 +1388,10 @@ local function board_search()
   }
 end
 records.source_search, project_rows.source_search = board_search, board_search
-for _, view in pairs(collections) do view.source_search = board_search end
+for _, view in pairs(collections) do
+  view.source_search = board_search
+  view.loading_label = "" -- The footer divider already shows the pending read.
+end
 
 local function waiting_for_page()
   return app.loading and not state.keep_content
@@ -1613,7 +1616,7 @@ local shortcuts = {
 local board_body = ui.column{ tabs, records, details, feed }
 local record_nav = rex.args.collection and ui.rule{ segments = board_location, icons = rex.args.icons } or tabs
 local record_body = ui.column{ heading, record_nav, records, details }
-local loader = ui.loader{}
+local loader = ui.loader{ label = "" }
 local board_loading = ui.column{ tabs, loader }
 local no_project = ui.column{ tabs, ui.list{ center_empty = true, empty = "Select a project in Progress" } }
 local record_loading = ui.column{ heading, record_nav, loader }
@@ -1756,7 +1759,12 @@ function app:before_frame()
     return
   end
   if waiting_for_page() or state.unavailable then
-    local content = self.loading and (not project_tab() and collections[state.tab] or loader) or unavailable
+    local content = unavailable
+    if self.loading then
+      -- Keep cached rows and table headings, without showing another project's data.
+      local reusable = not project_tab() and (tree_active() or collections[state.tab])
+      content = reusable and (list.columns or list.received) and list or loader
+    end
     board_loading[2], record_loading[3] = content, content
     self.body = state.id and record_loading or board_loading
     self.focus, self.counter, self.message = tabs, nil, failure

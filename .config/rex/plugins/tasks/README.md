@@ -8,7 +8,7 @@ Click a tab or use **Tab** and **Shift+Tab** to switch views. **Esc** closes the
 The viewer follows changes automatically. Pass `project=<id>` to limit the board to one project.
 
 The pane opens while Tasks finds the board and loads the first page. The footer
-shows when a read is running. Switching tabs updates the highlight immediately
+divider shows loading progress. Switching tabs updates the highlight immediately
 and waits 120 ms before reading the selected tab. **Ctrl+R** refreshes immediately.
 
 When the work pane changes hosts, the open board stays on its original host.

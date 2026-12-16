@@ -273,7 +273,7 @@ local protocol = {
     return mark .. "  " .. value
   end,
 }
--- Fitted to the widest address (at most 42), so the process sits beside it.
+-- Fit the address to keep the mapped port close to the listener.
 local address = { title = "Address", key = "address", min = 5, tail = true, fit = 42 }
 local mapped = {
   title = "Mapped port", width = 12, align = "right",
@@ -288,7 +288,7 @@ local mapped = {
   end,
 }
 local process_column = {
-  title = "Process", key = "name", min = 7, min_columns = 42,
+  title = "Process", key = "name", min = 7, min_columns = 42, align = "right",
   format = function(value, row) return row.display_name or value end,
   style = function(row, _, selected)
     if not row.owned and not row.mapping then return selected and "selected_muted" or "muted" end

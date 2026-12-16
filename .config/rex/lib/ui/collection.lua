@@ -701,7 +701,7 @@ function view:draw(w, h, focus)
   if moving and rawget(self, "overlay") == false then self.overlay, self.overlay_borrowed = nil, true
   elseif not moving and self.overlay_borrowed then self.overlay, self.overlay_borrowed = false, nil end
   if loading then
-    lines[#lines + 1] = ui.loading_line(w)
+    lines[#lines + 1] = ui.loading_line(w, self.loading_label)
     for _ = 2, self.visible do lines[#lines + 1] = string.rep(" ", w) end
   elseif #self.rows == 0 and self.visible > 0 then
     self:draw_empty(lines, w, self.visible)

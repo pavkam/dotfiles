@@ -2176,12 +2176,15 @@ do
   has(frame[4], "0.0.0.0:8000")
   check(ports:selection_value() == "0.0.0.0:8000")
   has(frame[5], "—")
-  for _, width in ipairs({ 60, 80, 130 }) do
-    local heading, listener = screen(ports, width, 18):match("^[^\n]*\n[^\n]*\n([^\n]*)\n([^\n]*)")
-    -- Process is the flexible column beside the fitted ones: no wide gap before it.
-    check(heading:find("Process", 1, true) and not heading:find("Mapped port%s%s%s%s%s%s%s%s%s+Process"),
-      "Process sits next to the fitted columns")
+  grid.rows[1].item.display_name = "python3"
+  for _, width in ipairs({ 40, 60, 80, 130 }) do
+    local rows = ports:frame(width, 18)
+    for i, label in ipairs({ "Process", "python3", "—" }) do
+      local plain = rows[2 + i]:gsub("\27%[[%d;]*m", "")
+      check(plain:sub(-#label) == label, "Right-align Process at " .. width .. " columns")
+    end
   end
+  grid.rows[1].item.display_name = nil
   key(ports, "backspace")
   check(ports:search_box() and #closed == 0, "Unmapped listeners ignore Backspace")
   check(not screen(ports):find("Mappings", 1, true))
@@ -3420,10 +3423,12 @@ do
   end
   local function waiting(view, frame, tab)
     check(view.loading and view.pulse_start)
-    check(select(2, frame:gsub("Loading…", "")) == 1 and frame:find("━", 1, true),
-      "One still Loading… line and the footer sweep indicate a pending read")
+    check(not frame:find("Loading", 1, true), "Keep loading feedback out of the tab content")
+    local lines = view:frame(80, 18)
+    has(lines[view.divider_row], "━")
     settle(view)
     check(jobs[#jobs].request.tab == tab and view.pending_read)
+    check(not screen(view, 44, 12):find("Loading", 1, true))
   end
   local initial = screen(board)
   waiting(board, initial, "tree")
@@ -3431,8 +3436,8 @@ do
   check(#jobs == 1 and not initial:find("No projects", 1, true))
   local tabs = board.body[1]
   local pending = key(board, "click", 1, tabs.hits[2][1])
-  check(pending:match("Item[^\n]*Change[^\n]*When[^\n]*\n%s*Loading…"),
-    "History keeps its headings above the first loading row")
+  check(pending:match("Item[^\n]*Change[^\n]*When") and not pending:find("Loading", 1, true),
+    "History keeps its headings while the footer shows progress")
   has(screen(board, 44, 12), "Change")
   check(jobs[1].killed and tabs.index == 2 and #jobs == 1)
   board:on_tick(os.time() + 5)
@@ -3815,7 +3820,7 @@ do
     local view = open_ssh()
     local discovery = jobs[#jobs]
     check(discovery.resolving)
-    has(screen(view, 44, 12), "Loading…")
+    check(view.loading and not screen(view, 44, 12):find("Loading", 1, true))
     key(view, "tab")
     settle(view)
     check(jobs[#jobs] == discovery and not discovery.killed)
@@ -3826,7 +3831,7 @@ do
     key(view, "tab")
     local target = { host = "box", path = "/project", command = { "ssh" } }
     jobs[#jobs].result = { ok = true, stdout = target }
-    has(screen(view, 150, 26), "Loading…")
+    check(not screen(view, 150, 26):find("Loading", 1, true) and view.loading)
     check(jobs[#jobs].resolving)
     settle(view)
     check(jobs[#jobs].request.tab == "ready" and jobs[#jobs].request.repository == target)
