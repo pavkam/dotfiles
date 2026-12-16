@@ -1821,6 +1821,12 @@ do
     local w, h = size[1], size[2]
     app:handle("palette")
     local menu = page(app).focus
+    for index, row in ipairs(menu.rows) do
+      if row.item.item.action == "path" then menu:select(index) break end
+    end
+    local path = frame(app, w, h)
+    assert(path:match("│ +│[^\n]*\n[^\n]*│ +Open a local or SSH path +│[^\n]*\n[^\n]*│ +│"),
+      "Keep one blank row above and below the Path help in Files Actions\n" .. path)
     for _ = 1, #menu.sections do
       if menu:current().section == "Transfer" then break end
       app:handle("tab")

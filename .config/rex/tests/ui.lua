@@ -221,6 +221,12 @@ do
     local bx = ui.width(plain(frame[first]):sub(1, thumb - 1)) + 1
     local last, middle = first + bar.height - 1, first + math.floor(bar.height / 2)
     local footer = menu.footer_offset
+    assert(plain(frame[last + 1]):match("│%s+│"), "One blank row above Actions help")
+    assert(plain(frame[last + 2]):find("Command 01", 1, true), "Help immediately follows the gap")
+    assert(plain(frame[last + 3]):match("│%s+│"), "One-line help keeps its bottom padding")
+    page:handle("click", last + 1, bx)
+    page:handle("release", last + 1, bx)
+    eq(ran, nil, "The help gap is outside the list and scrollbar")
     eq(bar.count, #list.rows + #list.sections, "Headings count toward the thumb length")
     eq(bar.first, 1)
     eq(bar.size, math.max(1, math.floor(bar.height ^ 2 / bar.count + 0.5)))
@@ -274,6 +280,11 @@ do
   eq(menu.focus.hovered.item.label, "Command 02")
   local painted = page:frame(140, 81)
   assert(painted[y+1]:find(ui.theme.hover, 1, true) and not painted[y]:find(ui.theme.hover, 1, true))
+  local shifted_y, shifted_x = draw(154, 81)
+  eq(menu.focus.hovered, nil, "Recentering the same-sized card clears stale hover")
+  page:handle("hover", shifted_y + 1, shifted_x)
+  eq(menu.focus.hovered.item.label, "Command 02", "Hover follows the new screen position")
+  y, x = draw(140, 81)
   page:handle("hover", y, x)
   assert(not page:frame(140, 81)[y]:find(ui.theme.hover, 1, true))
   eq(ran, nil)
@@ -363,6 +374,8 @@ do
   page:frame(42, 18)
   local menu = page.pages[1]
   local explanation = menu.body[2]
+  local list_box, help_box = menu.boxes[1], menu.boxes[2]
+  eq(help_box.y - list_box.y - list_box.h, 1, "Wrapped help has a blank row above it")
   eq(#explanation.lines, 2)
   assert(explanation.lines[2]:find("…", 1, true))
   page:handle("insert", "externally")

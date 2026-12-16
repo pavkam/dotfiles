@@ -524,6 +524,13 @@ local function selection_hints(app)
   }
 end
 
+-- Pointer positions are relative to the current layout. A resize can put
+-- the same local cell under a different physical mouse position.
+local function reset_pointer(self)
+  self.pointer_y, self.pointer_x = nil, nil
+  if self.hover_node then self.hover_node.hovered, self.hover_node = nil, nil end
+end
+
 function app:frame(w, h)
   local page = self.pages[#self.pages]
   if page then return page:frame(w, h) end
@@ -531,6 +538,7 @@ function app:frame(w, h)
   self.footer_hits, self.footer_offset = {}, nil
   self.divider_row, self.search_x = nil, nil
   if w < 1 or h < 1 then return frame end
+  if self.width ~= w or self.height ~= h then reset_pointer(self) end
   self.width, self.height = w, h
   self.size = ui.size(w, h, self.compact_max)
   -- Compact is a property of the pane, not of a column inside it (ui.compact()).
@@ -1189,6 +1197,8 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
   local inner_frame, inner_handle = dialog.frame, dialog.handle
   local card
   function dialog:frame(w, h)
+    -- A fixed-size card can move even when its own dimensions stay the same.
+    if owner.width ~= w or owner.height ~= h then reset_pointer(self) end
     local pages = owner.pages
     local top = table.remove(pages)
     local under = owner:frame(w, h)
@@ -1385,7 +1395,7 @@ function app:palette(opts)
   local run_hint = { "↵", "Run", "key", action = "open" }
   local close_hint = { "Esc", "Close", "key", action = "quit" }
   dialog = ui.app {
-    body = ui.column{ list, description }, card_title = opts.title or self.palette_title or "Actions", footer_divider = false,
+    body = ui.column{ list, description, gap = 1 }, card_title = opts.title or self.palette_title or "Actions", footer_divider = false,
     focus = list, search = list, show_search = true, close_hint = false, footer_lines = 1,
     hints = function()
       local entry = list:current()
@@ -1417,7 +1427,8 @@ function app:palette(opts)
   return as_card(self, dialog, function(_, cw, h)
     local border = h >= 7 and cw >= 24
     -- Keep the frame stable while filtering and moving between groups.
-    local want = #entries + #groups + 4
+    -- Search, one blank row above help, two help lines and the footer.
+    local want = #entries + #groups + 5
     return cw, math.min(h - (border and 2 or 0), want), border
   end, opts, 72, "50%") and true
 end
