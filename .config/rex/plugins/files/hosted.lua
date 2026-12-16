@@ -10,6 +10,21 @@ local status_names = { success = "✓ Passed", passed = "✓ Passed", failed = "
   merged = "Merged", running = "▶ Running", ["in progress"] = "▶ Running", draft = "◇ Draft" }
 local function state_name(state) return status_names[state] or state:gsub("^%l", string.upper) end
 
+-- Only the explicit reference to this workflow moves into the breadcrumb.
+-- Bare issue numbers, release versions and other workflows remain in the title.
+local function workflow_title(text, id)
+  if not id then return text end
+  local first, last = text:lower():find("%f[%w_]workflow%s+#" .. id .. "%f[^%w_]")
+  if not first or text:sub(last + 1):match("^%.%d") then return text end
+  local before, after = text:sub(1, first - 1), text:sub(last + 1)
+  local pair = before:sub(-1) .. after:sub(1, 1)
+  if pair == "()" or pair == "[]" then before, after = before:sub(1, -2), after:sub(2) end
+  before, after = before:gsub("%s+$", ""), after:gsub("^%s+", "")
+  if before == "" then return (after:gsub("^[:|,%-]%s*", ""):gsub("^·%s*", ""):gsub("^—%s*", "")) end
+  if after == "" then return (before:gsub("%s*[:|,%-]$", ""):gsub("%s*·$", ""):gsub("%s*—$", "")) end
+  return before .. (after:match("^[:.,]") and "" or " ") .. after
+end
+
 -- target: where the Files backend runs (dot.backend), this machine by default.
 function M.new(ui, rex, target)
   target = type(target) == "table" and target or { exec = rex.exec }
@@ -471,13 +486,17 @@ function M.new(ui, rex, target)
           table.insert(job.children, { id = job.id .. "/" .. step.number, job = job, step = step,
             title = step.title, state = step.state })
         end
-        table.insert(job.children, { id = job.id .. "/log", job = job, title = "All output" })
+        table.insert(job.children, { id = job.id .. "/log", job = job, log = true, title = "All output" })
       end
     end
     return jobs
   end
 
   local function check_line(row)
+    if row.log then
+      local icon = ui.icon("log", rex.args and rex.args.icons == false and "unicode" or nil)
+      return { { icon, "muted" }, { row.title, "accent" } }
+    end
     if not row.state then return { { row.title, "accent" } } end
     local spans = { host:status(row.state), "  ", { row.title, row.job and "text" or "title" } }
     for _, field in ipairs({ "stage", "duration", "reason" }) do
@@ -485,6 +504,44 @@ function M.new(ui, rex, target)
     end
     if row.allowed then spans[#spans + 1] = { "  Allowed failure", "warning" } end
     return spans
+  end
+
+  local function github_run(current, view)
+    local icons = rex.args and rex.args.icons
+    local brand = icons == false and "GitHub" or ui.glyph("github")
+    local header, continuation = ui.status{ icons = icons }, ui.status{}
+    local title, subject, context = ui.status{}, ui.status{}, ui.status{}
+    local checks = ui.section{ title = "Checks" }
+    local body = ui.column{ header, continuation, title, subject, context, checks, view }
+    function body:arrange(w, h)
+      local run = current()
+      -- The API run ID is for fetching the checks. The human run number
+      -- belongs to this workflow and can be quite different.
+      local id = tostring(run.workflow or ""):match("^%d+$")
+      local workflow = id and "Workflow #" .. id or "Workflow"
+      local number = run.sequence and "Run #" .. run.sequence or "Run"
+      local wrap = ui.width(brand .. workflow .. number) + 2 > w and h >= 5
+      header.segments = { { text = brand }, { text = workflow }, not wrap and { text = number } or nil }
+      continuation.hidden = not wrap
+      continuation.left = { { "› ", "muted" }, { number, "title" } }
+
+      local name = workflow_title(run.title, id)
+      local detail = workflow_title(run.display_title or "", id)
+      if name == "" then name, detail = detail, "" end
+      title.left = ui.path_spans(name, "title")
+      table.insert(title.left, 1, "  ")
+      table.insert(title.left, 1, host:status(run.state))
+      subject.left = ui.path_spans(detail, "text")
+      context.left = { { ui.fit_tail(host.project.path, w), "title" },
+        { "  " .. branch_glyph .. " " .. ref_name(run.branch), "accent" }, { "  " .. run.sha:sub(1, 8), "muted" } }
+
+      -- Keep a check selectable even in a very short pane.
+      local room = h - (wrap and 2 or 1)
+      header.hidden, context.hidden, title.hidden = h < 2, room < 2, room < 3
+      checks.hidden = room < 4
+      subject.hidden = room < 5 or detail == "" or name == detail
+    end
+    return body
   end
 
   function host:detail(item, open, web)
@@ -610,7 +667,9 @@ function M.new(ui, rex, target)
     local header = ui.status{ icons = rex.args and rex.args.icons, segments = {
       { text = label }, { text = self.project.provider }, { text = self.project.path, tail = true } } }
     local body = list and ui.column{ header, view } or view
-    if is_run then
+    if is_run and self.project.provider == "GitHub" then
+      body = github_run(current, view)
+    elseif is_run then
       body = ui.column{ header,
         ui.status{ left = function() return { self:status(item.state), "  ", { item.title, "title" } } end },
         ui.status{ left = function()

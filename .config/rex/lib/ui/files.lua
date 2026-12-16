@@ -76,6 +76,28 @@ function ui.file_style(entry)
   return named_styles[name] or extension_styles[extension] or generic
 end
 
+-- Keep prose, delimiters and line numbers byte-for-byte. Highlight paths
+-- and known file names without styling a URL, a fraction or a release number.
+function ui.path_spans(text, normal, highlight)
+  local spans, from = {}, 1
+  local function emit(stop, ink)
+    if stop >= from then spans[#spans + 1] = { text:sub(from, stop), ink } end
+    from = stop + 1
+  end
+  for first, token in text:gmatch("()([^%s%[%]%(%){},;\"'<>\096]+)") do
+    local path = token:gsub("[%.:!?]+$", ""):gsub(":%d+$", "")
+    local name = path:lower()
+    local known = named_styles[name] or extension_styles[name:match("%.([^.]+)$")]
+    local nested = path:match("/[^/]") and not path:match("^[%d/]+$")
+    if (known or nested) and not path:find("://", 1, true) then
+      emit(first - 1, normal)
+      emit(first + #path - 1, highlight or "accent")
+    end
+  end
+  emit(#text, normal)
+  return spans
+end
+
 -- Keep the ten mode cells intact, including setuid, setgid and sticky bits.
 local permission_ink = { r = "success", w = "warning", x = "danger", ["-"] = "muted" }
 function ui.file_mode(mode)

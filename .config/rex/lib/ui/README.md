@@ -250,6 +250,10 @@ Use `ui.file_summary(entry, width, icons)` for the selected item in a Files
 status row. It uses the same icon and color as the listing and shortens long
 names to keep the file size or item type visible. Copy the original path.
 
+Use `ui.path_spans(text, normal, highlight)` to highlight embedded paths and
+recognized file names in a title. It preserves the original text, including
+punctuation, and defaults to the accent color for paths.
+
 ### Forms and dialogs
 
 Use `app:prompt` for one editable value and `app:confirm` for a decision. Use

@@ -103,6 +103,9 @@ class HostedTests(unittest.TestCase):
                        display_title="Dependency refresh", ref="release/v2", head_branch="release/v2",
                        sha="abc123def", head_sha="abc123def", status="success", conclusion="success",
                        web_url="", html_url="", updated_at="")
+            item = repo.run_entry(row)
+            self.assertEqual((item["number"], item["sequence"], item["workflow"]),
+                             (7001, 4, "19" if repo.github else "release/v2"))
             rows = {"workflow_runs": [row]} if repo.github else [row]
             queries = ["go_modules", "passed GRAPH", "RELEASE/v2 abc123", "#4", "7001"]
             queries.append("refresh WORKFLOW" if repo.github else "pipeline update")

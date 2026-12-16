@@ -179,6 +179,7 @@ The **Open Files Tree & Git** palette action also opens **Files**. The Git views
   - Expand a group for pull or merge requests, open issues, or CI runs. Each group starts with 30 entries. Choose **↓ Load more** to append a page, or **Ctrl+R** to return to the newest entries. **Enter** on a run opens a pane below with its branch, commit and checks, failures first.
   - Click **Show merged** or **Show closed** in the bottom action bar, or use **F7** and **F8**, to toggle those review states. Open and draft reviews stay visible. Review searches and **Load more** skip pages containing only hidden states.
   - Type to filter loaded entries. **/** searches reviews, issues and CI runs together from anywhere in the tree. Find a run by name, branch, SHA, run number or status. Try `passed build` to match words across fields.
+  - GitHub run details show the workflow ID and the run number in the header, with the repository, branch and commit below. Paths in the title are highlighted.
   - Inside a run, **Enter** folds or expands a GitHub check. Open a step for its log, **All output** for the combined job log, or a GitLab job for its trace. **Esc** returns to the checks. **Ctrl+R** reloads the current view. Logs show up to the last 2,000 lines or 128,000 characters. When GitHub omits step names, the viewer marks timestamp matches as approximate.
   - **Ctrl+O** opens the selected record on the web. Drag or use **Shift+arrows** to select detail text, then **Ctrl+C** to copy.
 

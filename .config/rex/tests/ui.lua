@@ -2366,6 +2366,17 @@ eq(ui.file_style { name = "script.LUA", file = true }.color, "blue")
 eq(ui.file_style { name = "src" }.color, "accent")
 ui.file_type("★", "danger", "abc")
 eq(ui.file_style { name = "x.abc", file = true }.icon, "★")
+do
+  local title = "Update (.github/workflows/test.yml), 'src/主.lua:12' and README.md v2.3.1 (3/4) https://example.invalid/a.lua"
+  local raw, paths = {}, {}
+  for _, span in ipairs(ui.path_spans(title, "title", "info")) do
+    raw[#raw + 1] = span[1]
+    if span[2] == "info" then paths[#paths + 1] = span[1] else eq(span[2], "title") end
+  end
+  eq(table.concat(raw), title, "highlighted title keeps exact punctuation and spacing")
+  eq(table.concat(paths, " "), ".github/workflows/test.yml src/主.lua README.md",
+    "only file names and paths get highlighted")
+end
 
 do
   local pane = ui.app{ body = files }

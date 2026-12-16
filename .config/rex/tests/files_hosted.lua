@@ -377,6 +377,67 @@ do
   assert(pane.pages[1]:poll_read())
   assert(capture(pane.pages[1], 120, 20):find("combined job log"))
 end
+-- The API ID, workflow ID and human run sequence are deliberately different.
+do
+  local activity = run(7001, "19", "success")
+  activity.sequence, activity.url = 4, "provider/run/7001"
+  activity.title = "Workflow #19: Update .github/workflows/check.yml (#42)"
+  activity.display_title = "Publish src/app.lua v2.3.1 and #19 [Workflow #19]"
+  local data = { run = activity, checks = { items = { job } } }
+  local pane = reader(activity, data)
+  for _, width in ipairs({ 22, 32, 50, 120 }) do
+    local frame = capture(pane, width, 20)
+    local brand = assert(frame:find(ui.glyph("github"), 1, true), frame)
+    local workflow = assert(frame:find("Workflow #19", brand, true), frame)
+    assert(frame:find("Run #4", workflow, true) and not frame:find("Run #7001", 1, true), frame)
+    assert(not frame:find("Workflow #19", workflow + 1, true), frame)
+    assert(frame:find("org/repo", 1, true) and frame:find(ui.icon("log") .. "All output", 1, true), frame)
+    assert(pane:selection_value() == activity.url)
+    if width >= 50 then
+      assert(frame:find("Update .github/workflows/check.yml (#42)", 1, true), frame)
+      assert(frame:find("Publish src/app.lua v2.3.1 and #19", 1, true), frame)
+      local ansi = table.concat(pane:frame(width, 20), "\n")
+      for _, path in ipairs({ ".github/workflows/check.yml", "src/app.lua" }) do
+        assert(ansi:find(ui.paint(ui.theme.accent, path), 1, true), ansi)
+      end
+    end
+  end
+  assert(activity.title:match("^Workflow #19") and activity.display_title:match("%[Workflow #19%]$"))
+  local frame = capture(pane, 80, 18)
+  local _, row = frame:sub(1, assert(frame:find("All output", 1, true))):gsub("\n", "")
+  pane:handle("click", row + 1, 11)
+  pane:handle("release", row + 1, 11)
+  assert(pane.focus:current().title == "All output" and pane.focus:current().id == "job:22/log")
+  reply = { text = "full output\nline two" }
+  pane:handle("open")
+  local log = assert(pane.pages[1])
+  assert(log:poll_read())
+  capture(log, 32, 18)
+  assert(copy_all(log) == reply.text)
+  pane:handle("quit")
+
+  local refreshed = run(7001, "12345678", "success")
+  refreshed.sequence = 5
+  refreshed.title = "(Workflow #12345678) Fix Workflow #123456789 and #4"
+  refreshed.display_title = "Workflow #12345678.2"
+  reply = { run = refreshed, checks = data.checks }
+  pane:handle("refresh")
+  assert(detail_host:poll())
+  local narrow = capture(pane, 22, 18)
+  assert(narrow:find("Workflow #12345678", 1, true) and narrow:find("Run #5", 1, true), narrow)
+  local wide = capture(pane, 120, 18)
+  assert(wide:find("Fix Workflow #123456789 and #4", 1, true), wide)
+  assert(wide:find("Workflow #12345678.2", 1, true), wide)
+  assert(not wide:find("(Workflow #12345678)", 1, true), wide)
+  for height = 4, 12 do capture(pane, 24, height) end
+
+  rex.args = { icons = false }
+  local fallback = reader(activity, data)
+  local plain = capture(fallback, 40, 18)
+  assert(plain:find("GitHub › Workflow #19 › Run #4", 1, true), plain)
+  assert(plain:find(ui.icon("log", "unicode") .. "All output", 1, true), plain)
+  rex.args = nil
+end
 local since = os.time() - 125
 local result = { title = "Compile", state = "in_progress", fields = { { "Started", os.date("!%Y-%m-%dT%H:%M:%SZ", since) } },
   steps = { { title = "Checkout", state = "success" }, { title = "Build the executable", state = "in_progress" },
