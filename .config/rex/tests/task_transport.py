@@ -163,7 +163,9 @@ class MasterTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Both simulated hosts share a filesystem. Match the physical Git root
+        # even when macOS gives the worker a symlinked temporary directory.
+        self.root = Path(tmp.name).resolve()
         git = ["git", "-c", "user.name=Test", "-c", "user.email=user@example.invalid", "-c", "commit.gpgsign=false"]
         self.checkout = self.root / "home/src/game"
         subprocess.run([*git, "init", "-q", str(self.checkout)], check=True)
@@ -204,11 +206,13 @@ class MasterTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in listed["items"]], [project], "a clone elsewhere sees the same board")
         lane = self.cli({"op": "create", "kind": "lane", "parent": project, "title": "Work"})["id"]
         self.cli({"op": "create", "kind": "task", "parent": lane, "title": "Claim me", "status": "todo"})
-        self.assertTrue(self.cli({"op": "claim", "project": project})["claimed"])
+        self.assertTrue(self.cli({"op": "claim", "project": project, "pane_name": "Builder",
+                                  "pane_program": "codex"})["claimed"])
         self.assertFalse(self.cli({"op": "claim", "project": project}, directory=self.clone)["claimed"],
                          "claims conflict across hosts on the master's transaction")
         task = self.cli({"op": "list", "kind": "task", "project": project})["items"][0]
         self.assertEqual(task["owner_block"], BLOCK + "@worker", "the master records the claimer's own host")
+        self.assertEqual((task["owner_pane_name"], task["owner_program"]), ("Builder", "codex"))
         route = self.cli({"op": "screen", "tab": "tree"}, viewer=True)["route"]
         self.assertEqual((route["master"], route["host"]), ("hub", "hub"))
         self.assertNotIn("read_only", route)

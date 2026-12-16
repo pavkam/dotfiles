@@ -57,6 +57,7 @@ def conflicts(t, task, first_only=False):
                     row["owner_block"] = item.get("owner_block") if has_owner else item.get("block_id")
                     row["owner_agent"] = (item.get("owner_agent") if first(item.get("owner_agent"), "") != ""
                                           else item.get("agent"))
+                    row["owner_program"] = item.get("owner_program" if has_owner else "pane_program", "")
                     row["owner_pane_name"] = (first(item.get("owner_pane_name"), "") if has_owner
                                               else first(item.get("pane_name"), ""))
                     result.append({k: v for k, v in row.items() if v is not None})

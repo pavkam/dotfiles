@@ -36,6 +36,23 @@ class HistoricalBoardTests(unittest.TestCase):
     def run_op(self, op, **args):
         return self.t.run(dict(args, op=op))
 
+    def test_program_type_survives_renames_and_handoffs(self):
+        # Both agents have custom labels. A later comment must not replace
+        # the program that owns the task, even after its pane has closed.
+        writer = engine.new(self.db, "block:test", "Builder", "Work", "codex")
+        task = writer.run({"op": "claim", "project": 30})["task"]
+        self.assertEqual((task["owner_program"], task["owner_agent"]), ("codex", "Builder"))
+        reader = engine.new(self.db, "block:other", "Reviewer", "Work", "claude")
+        reader.run({"op": "update", "id": task["id"], "description": "Reviewing"})
+        shown = reader.run({"op": "get", "id": task["id"]})
+        self.assertEqual((shown["pane_program"], shown["owner_program"]), ("claude", "codex"))
+        events = reader.run({"op": "history", "id": task["id"]})["items"]
+        self.assertIn("codex", [e.get("pane_program") for e in events])
+        self.assertEqual(events[0]["pane_program"], "claude")
+        self.assertEqual(events[0]["pane_name"], "Work")
+        reader.run({"op": "update", "id": task["id"], "status": "todo"})
+        self.assertEqual(reader.run({"op": "get", "id": task["id"]})["owner_program"], "")
+
     def test_history_titles_and_tree(self):
         db, run = self.db, self.run_op
         self.assertEqual(self.t.pane_name, "Build")

@@ -177,7 +177,7 @@ def run(t, op, args):
     from .values import next_id
     reminder_id = next_id(last)
     rows.append({"id": reminder_id, "project": project["id"], "due": due, "description": message,
-                 "block_id": t.block, "agent": t.agent, "pane_name": first(t.pane_name, ""),
+                 "block_id": t.block, "agent": t.agent, "pane_name": first(t.pane_name, ""), "pane_program": t.pane_program,
                  "status": "scheduled", "event": None})
     t.log(project, "reminder scheduled", {"reminder": [None, reminder_id], "due": [None, due],
                                           "description": [None, message]})
@@ -196,7 +196,8 @@ def publish(db, now):
         if not project or deleted is True or (not isinstance(deleted, bool) and deleted == 1):
             row["status"] = "cancelled"
             continue
-        t = engine.new(db, first(row.get("block_id"), ""), first(row.get("agent"), ""), first(row.get("pane_name"), ""))
+        t = engine.new(db, first(row.get("block_id"), ""), first(row.get("agent"), ""), first(row.get("pane_name"), ""),
+                       row.get("pane_program"))
         description = first(row.get("description"), "")
         event = t.log(project, "delivery reminder", {"reminder": [None, row["id"]],
                                                      "description": [None, description], "due": [None, row["due"]]})

@@ -93,9 +93,9 @@ def first(value, default):
 
 DEFAULTS = {
     "title": "", "description": "", "icon": "", "color": "", "status": "",
-    "owner_block": "", "owner_agent": "", "owner_pane_name": "", "effective_status": "",
+    "owner_block": "", "owner_agent": "", "owner_pane_name": "", "owner_program": "", "effective_status": "",
     "satisfied": 0, "completed": 0, "total": 0, "deleted": 0, "version": 0,
-    "block_id": "", "agent": "", "pane_name": "", "priority": 0,
+    "block_id": "", "agent": "", "pane_name": "", "pane_program": "", "priority": 0,
 }
 
 ITEM_NULLABLE = ("project", "lane", "parent", "superseded_by")

@@ -83,10 +83,14 @@ local function block_label(block)
     block_labels_at, block_labels = now, {}
     local listed = rex.session.list_blocks{}
     for _, entry in ipairs(listed and listed.blocks or {}) do
-      if entry.block_id and entry.label and entry.label ~= "" then block_labels[entry.block_id] = entry.label end
+      if entry.block_id then block_labels[entry.block_id] = { pane = entry } end
     end
   end
-  return block_labels[(block:gsub("@[^@]+$", ""))]
+  local found = block_labels[(block:gsub("@[^@]+$", ""))]
+  if found then
+    if found.program == nil then found.program = ui.pane_program(rex, found.pane) or false end
+    return found.pane.label, found.program
+  end
 end
 local generic_roles = { [""] = true, shell = true, agent = true, terminal = true }
 -- A short name for a person or agent: its agent label, else its pane label, else
@@ -110,10 +114,27 @@ local function pane_actor(agent, name, block)
   end
   return short ~= "" and short or ui.fit_head(name, 20)
 end
-local function actor(item) return pane_actor(item.agent, item.pane_name, item.block_id) end
-local function author(item) return person(actor(item), item.block_id) end
-local function owner_name(item) return pane_actor(item.owner_agent, item.owner_pane_name, item.owner_block) end
-local function owner(item) return person(owner_name(item), item.owner_block) end
+local function identity(item, held, raw)
+  local agent, pane, block, program
+  if held then
+    agent, pane, block, program = item.owner_agent, item.owner_pane_name, item.owner_block, item.owner_program
+  else
+    agent, pane, block, program = item.agent, item.pane_name, item.block_id, item.pane_program
+  end
+  local name = pane_actor(agent, pane, block) or ""
+  if raw then return name end
+  -- A snapshot wins over a new foreground program on the same block.
+  -- Older records can use a live pane or an explicit program name.
+  if not program or program == "" then
+    local _, live = block_label(block)
+    program = live or ui.program_kind(pane) or ui.program_kind(agent) or "agent"
+  end
+  return ui.identity(name, program, rex.args.icons)
+end
+local function actor(item, raw) return identity(item, false, raw) end
+local function author(item, raw) return person(actor(item, raw), item.block_id) end
+local function owner_name(item, raw) return identity(item, true, raw) end
+local function owner(item, raw) return person(owner_name(item, raw), item.owner_block) end
 local function contact(item)
   return named_pane(item.pane_name) and author(item) or author(item) .. "  ·  " .. item.block_id
 end
@@ -544,7 +565,7 @@ end
 local function record_signature(item)
   return table.concat({ item.kind or "", item.effective_status or "", tostring(item.priority or ""), item.title or "",
     tostring(item.satisfied or ""), tostring(item.completed or ""), tostring(item.total or ""),
-    item.owner_agent or "", item.owner_block or "" }, "\31")
+    item.owner_agent or "", item.owner_block or "", item.owner_program or "", item.pane_program or "" }, "\31")
 end
 local list
 local records = ui.records{
@@ -554,7 +575,8 @@ local records = ui.records{
     local _, _, title, detail = row_parts(item)
     local _, agent, block = attribution(item)
     return table.concat({ title, detail, item.description or "", item.kind or "", item.id or "",
-      agent or "", block or "", blocker_label(item) or "" }, " ")
+      agent or "", block or "", item.agent or "", item.owner_agent or "", item.pane_name or "",
+      item.owner_pane_name or "", blocker_label(item) or "" }, " ")
   end,
   format = function(item)
     local glyph, style, title, detail = row_parts(item)
@@ -640,9 +662,10 @@ local history = ui.table{
     { title = "Change", value = event_change, min = 8, fit = 32, weight = 1, format = history_change },
     { title = "When", key = "at", min = 8, fit = 23, weight = 1,
       format = function(at, _, width) return event_time(at, { width = width }) end },
-    { title = "Agent", value = actor, min = 11, min_columns = 60, fit = 32, weight = 1, style = "info",
-      format = function(name, _, width)
-        if ui.width(name) > width and name:match("^agent%-.") then return name:sub(7) end
+    { title = "Agent", value = function(e) return actor(e, true) end, min = 11, min_columns = 60, fit = 32, weight = 1, style = "info",
+      format = function(_, e, width)
+        local name = actor(e)
+        if ui.width(name) > width then return (name:gsub("^(%S+ )agent%-(.)", "%1%2")) end
         return name
       end },
     { title = "Host", value = function(e) return machine(e.block_id) or "" end,
@@ -650,7 +673,7 @@ local history = ui.table{
       style = function(e) local _, style = machine(e.block_id) return style or "muted" end },
   },
   search_text = function(event)
-    return table.concat({ event_item(event), event_change(event), event.at, actor(event), event.block_id or "", event.id }, " ")
+    return table.concat({ event_item(event), event_change(event), event.at, actor(event, true), event.agent or "", event.pane_name or "", event.block_id or "", event.id }, " ")
   end,
 }
 
@@ -682,7 +705,8 @@ local conflicts = ui.table{
   wheel_select = true, center_empty = true, empty = "No overlapping claims",
   columns = {
     { title = "Held path", key = "path", min = 10, weight = 2, tail = true },
-    { title = "Claimed by", value = owner, min = 10, style = "info" },
+    { title = "Claimed by", value = function(e) return owner(e, true) end, min = 10, style = "info",
+      format = function(_, e) return owner(e) end },
     { title = "Holding task", value = function(t) return "#" .. t.task .. " " .. t.title end, min = 12, weight = 2 },
     { title = "Repository", key = "repo", min = 10, tail = true },
   },
@@ -693,7 +717,8 @@ local artifacts = ui.table{
     { title = "Artifact", key = "title", min = 10, weight = 2 },
     { title = "Kind", key = "kind", min = 7, style = "accent" },
     { title = "Location", key = "location", min = 12, weight = 3, tail = true },
-    { title = "Added by", value = author, min = 8 },
+    { title = "Added by", value = function(e) return author(e, true) end, min = 8,
+      format = function(_, e) return author(e) end },
   },
 }
 -- The pop-out reads the same contributions as the project strip, with
@@ -704,7 +729,7 @@ end
 local activity = ui.records{
   wheel_select = true, center_empty = true, empty = "No project activity",
   search_text = function(e)
-    return table.concat({ author(e), e.summary, e.subject_id, activity_text(e), e.at }, " ")
+    return table.concat({ author(e, true), e.agent or "", e.pane_name or "", e.summary, e.subject_id, activity_text(e), e.at }, " ")
   end,
   render = function(e, width)
     local mark = feed_styles[e.category] or { "◇", "accent" }
@@ -798,13 +823,14 @@ end
 
 local function write_command(request)
   -- A board writes on behalf of its opener. A rename since opening applies to this contribution.
-  request.pane_name = rex.args.source_pane_name
+  request.pane_name, request.pane_program = rex.args.source_pane_name, rex.args.source_program
   local source = rex.args.source_block or rex.block_id
   local label
   local state = rex.session.list_blocks and rex.session.list_blocks{}
   for _, block in ipairs(state and state.blocks or {}) do
     if block.block_id == source then
       request.pane_name = ui.pane_name(rex, block)
+      request.pane_program = ui.pane_program(rex, block)
       label = block.label
       break
     end
@@ -906,7 +932,7 @@ local function event_document(event, pane)
   if comment then subject = subject .. " " .. event.action .. (parent and " on " .. parent or "")
   else subject = subject .. "  ·  " .. (actions[event.action] or title_case(event.action)) end
   local stamp = event_time(event.at, { precise = true })
-  local byline = { { author(event), "info" }, { "  ·  " .. stamp, "muted" } }
+  local byline = { ui.identity_span(author(event)), { "  ·  " .. stamp, "muted" } }
   if parent and not comment then byline[#byline + 1] = { "  ·  " .. parent, "muted" } end
   local sections = {}
   local body = changes.description
@@ -927,7 +953,8 @@ local function event_document(event, pane)
   for key, change in pairs(changes) do
     local shown = identity[key] ~= nil and identity[key] == change.after or
       ((key == "project" or key == "lane") and change.after == event.parent)
-    if key ~= "description" and not (created and shown and change.before == nil) then
+    if key ~= "description" and key ~= "owner_program" and not key:match("pane_program$")
+        and not (created and shown and change.before == nil) then
       keys[#keys + 1] = key
     end
   end
@@ -966,7 +993,7 @@ if rex.args.event_id then
   end
   local event_view = ui.app{
     body = reader_body(body), focus = body, on_layout = layout_reader,
-    selection_value = function() return message or (body.value ~= "" and body.value) end,
+    selection_value = function() return message or (body.value ~= "" and body:plain_text()) end,
     shortcuts = ui.reader_shortcuts{ title = "History" },
     on_refresh = function(self)
       return fetch(self, { op = "event", id = rex.args.event_id, live = live_reads or nil }, true, function(event, err)
@@ -1058,20 +1085,21 @@ end
 local function event_line(event)
   local text = event.kind .. " #" .. event.item .. " " .. event.action
   if event.status then text = text .. " → " .. event.status end
-  return text .. "  ·  " .. author(event)
+  return text
 end
 
 local function excerpt(comment) return comment.body .. (comment.truncated and "…" or "") end
 
-local function recent_lines(item)
-  local comments, history = {}, {}
-  for _, c in ipairs(item.recent_comments or {}) do
-    comments[#comments + 1] = excerpt(c) .. "  ·  " .. author(c)
+local function recent_lines(entries, format)
+  local spans, signature = {}, {}
+  for i, entry in ipairs(entries or {}) do
+    local text, name = format(entry) .. "  ·  ", author(entry)
+    signature[i] = text .. name
+    if i > 1 then spans[#spans + 1] = "\n" end
+    spans[#spans + 1] = text
+    spans[#spans + 1] = ui.identity_span(name)
   end
-  for _, event in ipairs(item.recent_history or {}) do
-    history[#history + 1] = event_line(event)
-  end
-  return comments, history
+  return #spans > 0 and spans or "", table.concat(signature, "\n")
 end
 
 local function field_text(value, placeholder)
@@ -1082,8 +1110,9 @@ end
 local preview = ui.rich_text{ word_wrap = true }
 local preview_rule = ui.rule()
 function preview:layout(item, w, budget)
-  local comments, history = recent_lines(item)
-  local activity = table.concat(comments, "\n") .. "\0" .. table.concat(history, "\n")
+  local comments, messages = recent_lines(item.recent_comments, excerpt)
+  local history, changes = recent_lines(item.recent_history, event_line)
+  local activity = messages .. "\0" .. changes
   if self.item == item and self.revision == state.revision and self.description == item.description
     and self.activity == activity and self.layout_width == w and self.budget == budget
     and self.titled == self.show_title and self.compact == ui.compact() then return end
@@ -1114,8 +1143,8 @@ function preview:layout(item, w, budget)
     description = description:sub(1, stop) .. "…"
   end
   add("≡", "Description", description, "No description")
-  add(icons.comment, "Comments", table.concat(comments, "\n"), "No comments yet")
-  add("↻", "History", table.concat(history, "\n"), "No changes yet")
+  add(icons.comment, "Comments", comments, "No comments yet")
+  add("↻", "History", history, "No changes yet")
 
   local doc = {}
   local room = budget - 1 -- Leave a row for the divider above the preview.
@@ -1163,7 +1192,21 @@ function preview:layout(item, w, budget)
       local body = sample.fields[i].body
       local start = math.max(body, last.start)
       local tail = ui.fit_head(sample.value:sub(start + 1, last.stop), math.max(0, last.room - 1))
-      fields[i].value = sample.value:sub(body + 1, start) .. tail:gsub("…$", "") .. "…"
+      local value = sample.value:sub(body + 1, start) .. tail:gsub("…$", "")
+      if type(fields[i].value) == "table" then
+        -- Keep copy metadata on complete and clipped bylines alike.
+        local visible, pos = {}, 0
+        for _, span in ipairs(fields[i].value) do
+          if pos >= #value then break end
+          local part = type(span) == "string" and span or span[1]
+          local clipped = part:sub(1, #value - pos)
+          visible[#visible + 1] = type(span) == "string" and clipped
+            or { clipped, span[2], copy_skip = span.copy_skip }
+          pos = pos + #part
+        end
+        visible[#visible + 1] = "…"
+        fields[i].value = visible
+      else fields[i].value = value .. "…" end
     end
   end
   doc[#doc + 1] = group
@@ -1189,7 +1232,7 @@ function preview:compact_layout(item, w, budget)
   local role, agent, block = attribution(item)
   if role ~= "Updated by" and agent and agent ~= "" then
     status[#status + 1] = { "  ·  " .. role .. " ", "muted" }
-    status[#status + 1] = { person(agent, block), "info" }
+    status[#status + 1] = ui.identity_span(person(agent, block))
   end
   local doc = { { { item.title ~= "" and item.title or item.kind .. " #" .. item.id, "title" } }, status }
   local description = (item.description or ""):gsub("%s+$", "")
@@ -1234,14 +1277,14 @@ local function metadata(item)
     if item.superseded_by then rows[#rows + 1] = "Superseded by #" .. item.superseded_by end
   end
   local function byline(label, agent, block, name)
-    rows[#rows + 1] = { { label .. " ", "muted" }, { person(agent, block), "info" } }
+    rows[#rows + 1] = { { label .. " ", "muted" }, ui.identity_span(person(agent, block)) }
     if not named_pane(name) then rows[#rows + 1] = styled(block, "muted") end
   end
   rows[#rows + 1] = ""
   if item.coordinator then
     byline("Coordinator", actor(item.coordinator), item.coordinator.block_id, item.coordinator.pane_name)
   end
-  if item.owner_block ~= "" and item.owner_block == item.block_id and owner_name(item) == actor(item) then
+  if item.owner_block ~= "" and item.owner_block == item.block_id and owner_name(item, true) == actor(item, true) then
     byline("Claimed and last updated by", actor(item), item.block_id, item.pane_name)
   else
     if item.owner_block ~= "" then byline("Claimed by", owner_name(item), item.owner_block, item.owner_pane_name) end
@@ -1254,7 +1297,7 @@ local function comment_rows(item)
   local rows = {}
   for i, c in ipairs(item.recent_comments or {}) do
     if i > 1 then rows[#rows + 1] = "" end
-    rows[#rows + 1] = styled(author(c), "info")
+    rows[#rows + 1] = { ui.identity_span(author(c)) }
     rows[#rows + 1] = excerpt(c)
   end
   if #rows == 0 then rows[1] = styled("No comments yet", "muted") end
@@ -1265,9 +1308,9 @@ local function history_rows(item, now)
   local rows, prior, last_stamp = {}
   for _, event in ipairs(item.recent_history or {}) do
     local stamp = ui.local_time(event.at) or event.at
-    if not prior or actor(prior) ~= actor(event) or prior.block_id ~= event.block_id or last_stamp ~= stamp then
+    if not prior or actor(prior, true) ~= actor(event, true) or prior.block_id ~= event.block_id or last_stamp ~= stamp then
       if prior then rows[#rows + 1] = "" end
-      rows[#rows + 1] = styled(author(event) .. " · " .. event_time(event.at, { now = now }), "muted")
+      rows[#rows + 1] = { ui.identity_span(author(event) .. " · " .. event_time(event.at, { now = now }), "muted") }
     end
     local action = event.action == "state" and "Status changed" or title_case(event.action)
     if event.status then
@@ -1287,7 +1330,7 @@ local function open_pane(label, options)
   options.icons = rex.args.icons
   options.source_block = rex.args.source_block or rex.block_id
   options.source_label = rex.args.source_label
-  options.source_pane_name = rex.args.source_pane_name
+  options.source_pane_name, options.source_program = rex.args.source_pane_name, rex.args.source_program
   local glyph = options.comment_target and "💬" or options.event_id and "🕓" or options.entry_tab and "📎"
     or options.collection and "📊" or ({ project = "📋", lane = "📂", task = "📌", comment = "💬" })[options.record_kind]
   local layout = { block = { flavor = "com.superlogical.terminal.shell", label = ui.pane_title((glyph or "📄") .. " " .. label),
@@ -1322,7 +1365,7 @@ local resources = {
     row = function(r) return { { r.repo .. "  ", "muted" }, { r.path, "text" } } end },
   { key = "conflicts", title = "Conflicts", letter = "n", icon = "⊘",
     row = function(r)
-      return { { "#" .. r.task .. " " .. r.title, "warning" }, { "  " .. owner(r), "info" },
+      return { { "#" .. r.task .. " " .. r.title, "warning" }, "  ", ui.identity_span(owner(r)),
         { "  " .. r.repo .. "  " .. r.path, "text" } }
     end },
   { key = "artifacts", title = "Artifacts", letter = "a", icon = "⌁",
@@ -1349,7 +1392,7 @@ local function describe(item, keep_position)
     local parent = parent_label(item)
     local latest = (item.recent_history or {})[1]
     local byline = { { latest and latest.action == "created" and "Posted by " or "Last updated by ", "muted" },
-      { author(item), "info" } }
+      ui.identity_span(author(item)) }
     if latest and latest.at then
       byline[#byline + 1] = { "  ·  " .. event_time(latest.at, { now = details.as_of }), "muted" }
     end
@@ -1454,7 +1497,7 @@ end
 scopes.on_open, artifacts.on_open = open_entry, open_entry
 
 local function source_label(item)
-  if list == activity then return author(item) .. "  " .. item.summary .. " #" .. item.subject_id .. "  " .. activity_text(item) end
+  if list == activity then return author(item, true) .. "  " .. item.summary .. " #" .. item.subject_id .. "  " .. activity_text(item) end
   if list == history then return event_item(item) .. "  " .. event_change(item) end
   if list == scopes or list == conflicts then return item.repo .. "  " .. item.path end
   if list == artifacts then return item.title .. "  " .. item.location end

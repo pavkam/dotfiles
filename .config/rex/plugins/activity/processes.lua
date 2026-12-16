@@ -289,15 +289,17 @@ local snapshot, message
 local collapsed = {}
 
 local programs = {
-  zsh = { "", "accent" }, bash = { "", "accent" }, sh = { "", "accent" }, fish = { "", "accent" },
-  codex = { "", "focus" }, claude = { "", "special" }, rex = { "", "special" },
+  rex = { "", "special" },
   python = { "", "warning" }, node = { "", "success" }, npm = { "", "danger" },
   git = { "", "danger" }, ruby = { "", "danger" }, java = { "", "warning" },
   docker = { "", "info" }, vim = { "", "success" }, nvim = { "", "success" },
 }
 local generic = { "", "accent" }
 local function program_for(entry)
-  return programs[entry.name:lower():gsub("^%-", ""):gsub("[%d.]+$", "")] or generic
+  local name = entry.name:lower():gsub("^%-", ""):gsub("[%d.]+$", "")
+  local kind = ui.program_kind(name)
+  if kind then return { ui.identity_glyph(kind, icons), kind == "shell" and "accent" or "special", true } end
+  return programs[name] or generic
 end
 local states = {
   R = { "Running", "success" }, S = { "Sleeping", "accent" }, I = { "Idle", "muted" },
@@ -361,7 +363,7 @@ local function record(entry, w, selected, height, searching)
   local folded = not filtered and collapsed[entry.identity]
   local mark = #entry.children > 0 and (folded and "▸ " or "▾ ") or "  "
   local program = program_for(entry)
-  local icon = left >= 9 and glyph(program[1]) or ""
+  local icon = program[3] and program[1] .. " " or left >= 9 and glyph(program[1]) or ""
   local prefix = not filtered and left >= 6 and mark or ""
   entry.toggle = not filtered and #entry.children > 0 and prefix ~= "" and ui.width(guide) + 3 or nil
   local title = { { guide, "muted" }, { prefix, "accent" }, { icon, program[2] } }

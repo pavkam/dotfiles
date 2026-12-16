@@ -68,13 +68,18 @@ def status(value):
     return value
 
 
-def actor(db, block, agent, pane_name):
+def actor(db, block, agent, pane_name, pane_program=""):
     if pane_name is None:
         pane_name = ""
-    return Tracker(db, block or "", agent or "", clean(pane_name, "pane_name"))
+    # A display hint from the originating terminal, independent of the label.
+    # Older events and callers may have no program information.
+    if (not isinstance(pane_program, str) or len(pane_program) > 32
+            or not pane_program.isascii() or not pane_program.isalnum()):
+        pane_program = ""
+    return Tracker(db, block or "", agent or "", clean(pane_name, "pane_name"), pane_program)
 
 
-def new(db, block, agent, pane_name):
+def new(db, block, agent, pane_name, pane_program=""):
     # A restored item can predate priority, ownership and snapshot pane names.
     for row in db.items.values():
         for key, default in DEFAULTS.items():
@@ -85,7 +90,7 @@ def new(db, block, agent, pane_name):
     for key in ("dependencies", "task_scopes", "reminders"):
         if db.state.get(key) is None:
             db.state[key] = []
-    return actor(db, block, agent, pane_name)
+    return actor(db, block, agent, pane_name, pane_program)
 
 
 def cancel_reminders(db, project):
@@ -192,7 +197,8 @@ def response(result):
 
 
 class Tracker:
-    def __init__(self, db, block, agent, pane_name):
+    def __init__(self, db, block, agent, pane_name, pane_program=""):
+        self.pane_program = pane_program
         self.db, self.block, self.agent, self.pane_name = db, block, agent, pane_name
 
     def item(self, item_id, allowed=None, archived=False):
@@ -216,14 +222,19 @@ class Tracker:
                  "kind": row.get("kind"), "id": event_id, "item": row.get("id"), "action": action,
                  "agent": self.agent, "pane_name": self.pane_name, "block_id": self.block,
                  "changes": changes, "at": system.utc_stamp()}
+        if self.pane_program:
+            event["pane_program"] = self.pane_program
         add_event(self.db, event)
         target = self.db.items[row["id"]]
+        target["pane_program"] = self.pane_program
         target["version"], target["block_id"], target["agent"], target["pane_name"] = (
             event_id, self.block, self.agent, self.pane_name)
         return event_id
 
     def change(self, item, values, action):
         row = self.db.items[item["id"]]
+        if "owner_block" in values:
+            values["owner_program"] = self.pane_program if values["owner_block"] else ""
         changes = {}
         for key, value in values.items():
             if not same(row.get(key), value):
@@ -289,7 +300,8 @@ class Tracker:
         author = self
         if is_new:
             author = actor(self.db, row["block_id"] if row.get("block_id") != "" else "files",
-                           row["agent"] if row.get("agent") != "" else "File edit", row.get("pane_name"))
+                           row["agent"] if row.get("agent") != "" else "File edit",
+                           row.get("pane_name"), row.get("pane_program"))
         author.log(row, "created" if is_new else "updated", changes)
 
     def archive_file(self, item_id, index):
@@ -389,6 +401,7 @@ class Tracker:
             assign(row, key, value)
         if kind == "task" and row["status"] in ACTIVE:
             row["owner_block"], row["owner_agent"], row["owner_pane_name"] = self.block, self.agent, self.pane_name
+            row["owner_program"] = self.pane_program
         last = self.db.state.get("item_floor") or 0
         for item_id in self.db.items:
             last = max(last, item_id)
@@ -583,6 +596,8 @@ class Tracker:
                 body, truncated = prefix(r.get("description") or "", 240)
                 entry = {"agent": r.get("agent"), "block_id": r.get("block_id"), "pane_name": r.get("pane_name"),
                          "body": body}
+                if r.get("pane_program"):
+                    entry["pane_program"] = r["pane_program"]
                 if truncated:
                     entry["truncated"] = True
                 item["recent_comments"].append(entry)
@@ -592,7 +607,7 @@ class Tracker:
             state = change.get("after")
             entry = {"action": e.get("action"), "kind": e.get("kind"), "item": e.get("item"),
                      "agent": e.get("agent"), "block_id": e.get("block_id"), "pane_name": e.get("pane_name"),
-                     "at": e.get("at")}
+                     "at": e.get("at"), "pane_program": e.get("pane_program")}
             if state is not None and state != "":
                 entry["status"] = state
             item["recent_history"].append({k: v for k, v in entry.items() if v is not None})
@@ -715,6 +730,7 @@ class Tracker:
                 if found:
                     e = found[0]
                     result["activity"] = {"id": e["id"], "agent": e.get("agent"), "pane_name": e.get("pane_name"),
+                                          "pane_program": e.get("pane_program", ""), "block_id": e.get("block_id"),
                                           "summary": e.get("summary"), "subject_id": e.get("subject_id"),
                                           "subject_title": e.get("subject_title")}
         return result

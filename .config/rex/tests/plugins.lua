@@ -1488,6 +1488,7 @@ do
   local host = { action = function(a) actions[a.name] = a.run end, bind = function() end,
     block = { call = function(_, method, args)
       if method == "list_dir" then return { status = "ok", path = "/checkout" } end
+      if method == "program_status" then return { records = { { app = "node", effective_app = "claude-code" } } } end
       check(method == "title" and args.block_id == source.block_id)
       return { title = title }
     end },
@@ -1507,6 +1508,7 @@ do
     check(argv[1] == "python3" and argv[2]:find("/backend$") and argv[3] == "tasks"
       and argv[4] == source.block_id and argv[5] == "Reviewer")
     check(sent.directory == "/checkout")
+    check(sent.pane_program == "claude")
     return sent.pane_name
   end
   check(claim() == "Review queue")
@@ -1588,6 +1590,17 @@ process_host = {
   end,
 }
 local processes = launch("activity", process_host)
+do
+  screen(processes, 150, 18)
+  local entry = processes.focus.items[2]
+  local original = entry.name
+  for _, name in ipairs{ "codex", "claude", "zsh" } do
+    entry.name = name
+    for _, w in ipairs{ 52, 150 } do has(screen(processes, w, 18), ui.identity(name, name)) end
+    check(entry.name == name)
+  end
+  entry.name = original
+end
 check(source_results(processes, "server.py"):selection_value() == "110")
 key(processes, "quit")
 common(processes, true)
@@ -1915,7 +1928,7 @@ end
 -- All forward operations are simulated. No real listeners or tunnels are changed.
 do
   local forwards, closed, started = {}, {}, {}
-  local listening, busy, delay = true, false, false
+  local listening, busy, delay, owners_fixture = true, false, false, ""
   local function mapping(id, port, target)
     return { block_id = id, state = "active", direction = "local", listen = "127.0.0.1:" .. port,
       connect = target or "127.0.0.1:8000" }
@@ -1928,7 +1941,7 @@ do
       return { ok = true, stdout = "@@ss\n" .. _({ "ss" }).stdout }
     end
     if argv[1] == "ss" then
-      local tcp = listening and "tcp LISTEN 0 1 0.0.0.0:8000 *:*\n" or ""
+      local tcp = listening and "tcp LISTEN 0 1 0.0.0.0:8000 *:*" .. owners_fixture .. "\n" or ""
       return { ok = true, stdout = tcp .. "udp UNCONN 0 1 127.0.0.1:8001 *:*\n" }
     end
     assert(argv[1] == "rex" and argv[2] == "forward" and argv[5] == "test")
@@ -2169,6 +2182,16 @@ do
   key(ports, ports:binding("\20"))
   has(screen(ports), "↑")
   has(key(ports, ports:binding("\2")), "↓")
+  listening, owners_fixture = true, ' users:(("codex",pid=128,fd=4),("bash",pid=137,fd=5))'
+  key(ports, "refresh")
+  ports:poll_read()
+  key(ports, "toggle_mine")
+  key(ports, "first")
+  local owned = screen(ports, 140, 18)
+  has(owned, ui.identity("bash", "shell") .. ", " .. ui.identity("codex", "codex"))
+  has(owned, ui.identity("codex (128)", "codex"))
+  check(grid:current().name == "bash, codex" and grid:current().search:find("codex (128)", 1, true),
+    "Listener search keeps raw process names and IDs")
 end
 
 do
@@ -2184,11 +2207,12 @@ do
   local lane = item(3, "lane", "Design", "Approve the mockups", 1, 1)
   local task = item(4, "task", "Review", "Check the small pane", 3, 0, "in review")
   task.owner_agent, task.owner_block = task.agent, task.block_id
+  task.owner_program, task.pane_program = "codex", "codex"
   lane.last_child, task.last_child, task.lane = true, true, lane.id
   local other = item(2, "project", "Website", "Content", nil, 0)
   local comment = item(5, "comment", "", "Narrow layout ready", task.id, 0)
   local by_id = { project, other, lane, task, comment }
-  local event = { action = "updated", kind = "task", item = task.id, agent = "Reviewer",
+  local event = { action = "updated", kind = "task", item = task.id, agent = "Reviewer", pane_program = "shell",
     block_id = "block:review", at = "2026-01-02T12:34:56Z" }
   local events = {
     { id = 2, item = 4, kind = "task", action = "updated", changes = { status = { before = "todo", after = "done" } },
@@ -2246,7 +2270,7 @@ do
     data.items = rows
     return data
   end
-  task.recent_comments = { { agent = "Builder", body = "Narrow layout ready" } }
+  task.recent_comments = { { agent = "Builder", pane_program = "claude", body = "Narrow layout ready" } }
   task.recent_history = { event }
   do
     -- A pane inside ssh names its machine and folder, and an empty board says where it looked.
@@ -2648,7 +2672,7 @@ do
       { id = 5, kind = "task", item = 49, action = "attached", changes = {} },
       { id = 6, kind = "task", item = 49, action = "scope", changes = {} },
     }
-    for _, row in ipairs(rows) do row.at, row.agent = events[1].at, "Planner" end
+    for _, row in ipairs(rows) do row.at, row.agent, row.pane_program = events[1].at, "Planner", "codex" end
     rows[1].pane_name, rows[1].block_id = "Release preparation and verification", "block:writer@builder"
     history:set_items(rows)
     history:select(1)
@@ -2665,7 +2689,7 @@ do
     local before = history.widths
     local wide = screen(board, 165, 18)
     -- A long pane title stays in the record; the Agent column names the agent.
-    has(wide, "Planner")
+    has(wide, ui.identity("Planner", "codex"))
     check(not wide:find("Release preparation and verification", 1, true), "History shows the short agent name")
     check(wide:match("Host\n") and wide:match("builder\n"), "Align the Host heading and values at the right edge")
     for i, size in ipairs(before) do
@@ -2701,7 +2725,7 @@ do
   check(board.focus:current() == task)
   local preview = screen(board, 80, 24)
   has(preview, "└─ ◎ Task #4  Review")
-  has(preview, "In review · Owner Planner")
+  has(preview, "In review · Owner " .. ui.identity("Planner", "codex"))
   do
     local graph = board.focus
     local function tree_lines(entity, width)
@@ -2735,7 +2759,7 @@ do
     local sample = setmetatable({ effective_status = "unmet prerequisites",
       blocker = { id = 9, kind = "task", title = "Approve mockups", count = 2 } }, { __index = task })
     local waiting = tree_lines(sample, 80)
-    has(waiting, "Claim held by Planner")
+    has(waiting, "Claim held by " .. ui.identity("Planner", "codex"))
     has(waiting, "Blocked by task #9 (+1 more) · Approve mockups")
     sample.blocker, sample.effective_status, sample.owner_block = nil, "blocked", ""
     local manual = tree_lines(sample, 64)
@@ -2830,11 +2854,11 @@ do
   local styled = table.concat(board:frame(100, 32), "\n")
   has(styled, ui.paint(ui.style("heading"), "Recent comments"))
   has(styled, ui.paint(ui.style("special"), "◎ In review"))
-  has(styled, ui.paint(ui.style("info"), "Builder"))
+  has(styled, ui.paint(ui.style("info"), ui.identity("Builder", "claude")))
   has(styled, ui.paint(ui.style("muted"), task.block_id))
-  has(screen(board, 100, 32), "Claimed and last updated by Planner")
+  has(screen(board, 100, 32), "Claimed and last updated by " .. ui.identity("Planner", "codex"))
   local reviewer_time = os.date("%Y-%m-%d %H:%M:%S %Z", 1767357296)
-  has(styled, ui.paint(ui.style("muted"), "Reviewer · " .. reviewer_time))
+  has(styled, ui.paint(ui.style("muted"), ui.identity("Reviewer", "shell") .. " · " .. reviewer_time))
   key(board, "tab")
   open_child()
   check_record_tabs(comment)
@@ -2973,7 +2997,7 @@ do
   project.watching = false
   show_tab("tree")
   project.coordinator = { agent = "Lead", block_id = "block:lead" }
-  has(open_child(), "Coordinator Lead")
+  has(open_child(), "Coordinator " .. ui.identity("Lead", "agent"))
   has(screen(board), "block:lead")
   has(key(board, "delete"), "Permanently delete project #1")
   key(board, "open")
@@ -3114,7 +3138,7 @@ do
   task.related = nil
   do
     local update = { id = 2, item = task.id, kind = "task", category = "comment", summary = "Left a comment", subject_id = task.id,
-      agent = "Planner", at = event.at, text = "Here is the latest update", detail = "Here is the latest update" }
+      agent = "Planner", pane_program = "codex", at = event.at, text = "Here is the latest update", detail = "Here is the latest update" }
     project.feed, feeds.timeline = { update }, { update }
     local original = board.focus:current()
     local frame = board:frame(105, 24)
@@ -3128,7 +3152,10 @@ do
     parents[#parents + 1] = board
     board = start(args)
     has(screen(board, 50, 24), update.detail)
+    has(screen(board, 50, 24), ui.identity("Planner", "codex"))
+    has(screen(board, 130, 24), ui.identity("Planner", "codex"))
     has(board:selection_value(), update.detail)
+    check(board:selection_value():match("^Planner  "), "Activity copies the raw agent name")
     local hints = footer(board, 120, 24)
     check(not hints:find("Tab Views", 1, true) and not hints:find("F4 Comment", 1, true))
     check(request.tab == "timeline" and request.id == project.id)
@@ -3297,6 +3324,7 @@ do
   waiting(board, key(board, "backtab"), "tree")
   check(poll.killed and not jobs[#jobs].request.since)
   local task = { id = 5, kind = "task", title = "Publish a revision", effective_status = "done",
+    owner_program = "claude",
     owner_block = "block:w@hub.cloud", owner_agent = "Builder", agent = "Reviewer", block_id = "block:r@mac" }
   local project = { id = 1, kind = "project", title = "Cross-host", effective_status = "open", completed = 0,
     total = 1, agent = "Reviewer", block_id = "block:r@mac", coordinator = { agent = "Alex", block_id = "block:a@mac" } }
@@ -3323,7 +3351,7 @@ do
   has(screen(board, 64, 24), "Builder    hub.cloud")
   board.focus:select_id(task.id)
   local compact_owner = screen(board, 40, 24)
-  has(compact_owner, "Owner Builder")
+  has(compact_owner, "Owner " .. ui.identity("Builder", "claude"))
   has(compact_owner, "hub.cloud")
   board.focus:select_id(project.id)
   do
@@ -3332,9 +3360,9 @@ do
     board:on_tick(os.time() + 3)
     reply(board, { revision = 6, items = { project, held } })
     board.focus:select_id(held.id)
-    has(screen(board, 64, 22), "Claim held by Builder")
+    has(screen(board, 64, 22), "Claim held by " .. ui.identity("Builder", "claude"))
     local narrow = screen(board, 40, 22)
-    has(narrow, "Owner Builder")
+    has(narrow, "Owner " .. ui.identity("Builder", "claude"))
     has(narrow, "Blocked by task #9")
     board:handle(board:binding("[20~"))
     board:handle("select_right")
@@ -3582,7 +3610,7 @@ do
     local activity = { summary = "Claimed task", subject_id = 12, subject_title = "Ship",
       agent = "Builder", pane_name = "Alpha" }
     local changed = reply(local_view, { revision = 2, items = {}, activity = activity })
-    has(changed, "Claimed task #12 · Alpha · Builder")
+    has(changed, "Claimed task #12 · " .. ui.identity("Alpha · Builder", "agent"))
     has(changed, "No history")
     local_view:on_tick(os.time() + 2)
     local emptied = reply(local_view, { revision = 3, items = {} })

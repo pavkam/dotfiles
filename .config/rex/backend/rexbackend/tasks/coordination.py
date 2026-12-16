@@ -6,7 +6,7 @@ from .values import copy, event_record, events, fail, first, has_control, is_int
 PROJECTS = {"project"}
 SCOPES = {"project", "lane", "task"}
 ANCESTORS = ("item", "parent", "lane", "project")
-IDENTITY = ("block_id", "agent", "pane_name")
+IDENTITY = ("block_id", "agent", "pane_name", "pane_program")
 
 
 def rows(db, name):
@@ -155,8 +155,11 @@ def coordinator(t, project):
     row, _ = find(rows(t.db, "coordinators"), "project", project)
     if row is None:
         return None
-    return {"agent": first(row.get("agent"), ""), "block_id": first(row.get("block_id"), ""),
-            "pane_name": first(row.get("pane_name"), "")}
+    result = {"agent": first(row.get("agent"), ""), "block_id": first(row.get("block_id"), ""),
+              "pane_name": first(row.get("pane_name"), "")}
+    if row.get("pane_program"):
+        result["pane_program"] = row["pane_program"]
+    return result
 
 
 def assign_coordinator(t, args, enabled):
@@ -169,6 +172,8 @@ def assign_coordinator(t, args, enabled):
     new = None
     if enabled:
         new = {"agent": t.agent, "block_id": t.block, "pane_name": first(t.pane_name, "")}
+        if t.pane_program:
+            new["pane_program"] = t.pane_program
         set_watch(t, project["id"], True)
     changes, changed = {}, False
     for key in IDENTITY:
@@ -242,6 +247,7 @@ def artifact(t, op, args):
         if row is None:
             fail("No matching artifact on this item")
         if not removed(row):
+            row["pane_program"] = t.pane_program
             row["removed"], row["agent"], row["block_id"], row["pane_name"] = 1, t.agent, t.block, first(t.pane_name, "")
             t.log(item, "detached", {"artifact": pair(aid, None), "location": pair(row.get("location"), None)})
         return {"id": aid, "item": item["id"], "removed": True}
@@ -252,7 +258,7 @@ def artifact(t, op, args):
     fresh = old is None or removed(old)
     aid = old["id"] if old is not None else _next_id(items)
     row = {"id": aid, "item": item["id"], "removed": 0, "location": location,
-           "agent": t.agent, "block_id": t.block, "pane_name": first(t.pane_name, "")}
+           "agent": t.agent, "block_id": t.block, "pane_name": first(t.pane_name, ""), "pane_program": t.pane_program}
     changes = {}
     for key, default in (("description", ""), ("kind", "link"), ("title", location)):
         value = args.get(key)

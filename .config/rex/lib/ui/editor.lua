@@ -655,7 +655,29 @@ function rich:prepare(w)
   self.rows = rows
 end
 
+-- Omit display-only span prefixes, even for a drag starting inside one.
+-- Positions and wrapping still use the exact text painted on screen.
+function rich:plain_text(first, last)
+  first, last = first or 0, last or #self.value
+  if not self.copy_gaps then return self.value:sub(first + 1, last) end
+  local chunks = {}
+  for _, gap in ipairs(self.copy_gaps) do
+    if gap[1] >= last then break end
+    if gap[2] > first then
+      chunks[#chunks + 1] = self.value:sub(first + 1, gap[1])
+      first = gap[2]
+    end
+  end
+  chunks[#chunks + 1] = self.value:sub(first + 1, last)
+  return table.concat(chunks)
+end
+function rich:selected_text()
+  local first, last = self:selection()
+  if first then return self:plain_text(first, last) end
+end
+
 function rich:set_content(paragraphs, keep_position)
+  self.copy_gaps = nil
   local chunks, runs, fields, pos, lines = {}, {}, {}, 0, 0
   local starts, rules = {}, {}
   local previous = keep_position and self:current_item()
@@ -665,7 +687,13 @@ function rich:set_content(paragraphs, keep_position)
     lines = lines + 1
     for _, span in ipairs(type(spans) == "string" and { spans } or spans) do
       local text, style = span, nil
-      if type(span) == "table" then text, style = span[1], span[2] end
+      if type(span) == "table" then
+        text, style = span[1], span[2]
+        if span.copy_skip then
+          self.copy_gaps = self.copy_gaps or {}
+          self.copy_gaps[#self.copy_gaps + 1] = { pos, pos + math.min(#text, span.copy_skip) }
+        end
+      end
       chunks[#chunks + 1] = text
       if style and #text > 0 then
         runs[#runs + 1] = { start = pos, stop = pos + #text, style = style }

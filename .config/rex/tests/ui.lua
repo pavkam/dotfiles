@@ -2700,6 +2700,91 @@ if rex then
     eq(child_args.source_block, nil)
   end
 end
+do
+  -- Icons belong to the renderer. Neither search nor the paste callback
+  -- receives a decorated name, even for a custom label on a wrapper process.
+  for _, set in ipairs{ "nerd", "unicode", "ascii" } do
+    local old = ui.icon_set()
+    ui.set_icons(set)
+    local seen = {}
+    for _, kind in ipairs{ "codex", "claude-code", "bash", "gemini-cli", "copilot", "crush", "aider",
+        "pi", "vibe", "opencode", "unknown" } do
+      local icon = ui.identity_glyph(kind)
+      eq(ui.width(icon), 1)
+      eq(seen[icon], nil)
+      seen[icon] = true
+      eq(ui.identity("Dev", kind), icon .. " Dev")
+    end
+    eq(ui.identity_glyph("-zsh"), ui.identity_glyph("bash"))
+    ui.set_icons(old)
+  end
+  local reader = ui.rich_text{ paragraphs = {
+    { "Owner ", ui.identity_span(ui.identity("Build", "codex")), " · ", ui.identity_span(ui.identity("Docs", "claude")) },
+    "Raw " .. ui.glyph("shell") .. " text",
+  } }
+  for _, w in ipairs({ 9, 80 }) do
+    reader:draw(w, 10, true)
+    reader:handle("select_all")
+    eq(reader:selected_text(), "Owner Build · Docs\nRaw " .. ui.glyph("shell") .. " text")
+    eq(reader:plain_text(6, 6 + #ui.icon("codex")), "")
+    eq(reader:plain_text(6, 6 + #ui.icon("codex") + 2), "Bu")
+  end
+  local targets, rows, chosen = {}, {}, nil
+  for i = 1, 32 do
+    rows[i] = "Source " .. i
+    targets[i] = { id = ("block:%06d"):format(i), label = "Work " .. i,
+      program = i == 1 and "codex" or i == 2 and "claude" or "fish" }
+  end
+  local list = ui.list{ items = rows }
+  local owner = ui.app{ body = list, focus = list }
+  list:select(30)
+  owner:frame(36, 12)
+  local top = list.top
+  local function pick(items)
+    ui.pick_work_pane(owner, items, function(item) chosen = item end)
+    return owner.pages[1]
+  end
+  local popup = pick({ targets[1], targets[2] })
+  for _, w in ipairs{ 25, 36, 132 } do
+    local frame = owner:frame(w, 12)
+    local text = plain(table.concat(frame, "\n"))
+    assert(text:find("╭─ Paste into work pane", 1, true) or w == 25)
+    assert(text:find(ui.identity("Work 1", "codex"), 1, true), text)
+    assert(text:find(ui.identity("Work 2", "claude"), 1, true), text)
+    eq(popup.height, 4)
+    eq(popup.focus.bar, nil)
+    for _, line in ipairs(frame) do eq(ui.width(plain(line)), w) end
+  end
+  owner:handle("quit")
+  owner:frame(36, 12)
+  eq(list.top, top)
+  eq(list.index, 30)
+  eq(chosen, nil)
+  popup = pick(targets)
+  owner:frame(36, 14)
+  eq(popup.focus.bar.first, 1)
+  owner:handle("last")
+  owner:frame(36, 14)
+  eq(popup.focus.bar.last, popup.focus.bar.height)
+  owner:handle("insert", "Work 22")
+  local frame = owner:frame(36, 14)
+  eq(popup.focus.bar, nil)
+  eq(popup.focus:current().label, "Work 22")
+  for y, line in ipairs(frame) do
+    local pos = plain(line):find(ui.identity("Work 22", "fish"), 1, true)
+    if pos then
+      local x = ui.width(plain(line):sub(1, pos - 1)) + 1
+      owner:handle("click", y, x)
+      eq(chosen, nil)
+      owner:handle("release", y, x)
+      break
+    end
+  end
+  eq(chosen, targets[22])
+  eq(chosen.label, "Work 22")
+  eq(#owner.pages, 0)
+end
+
 -- Drive the same key handlers as a viewer, using a clipboard and live pane
 -- inventory owned by the fixture. A paste event must never submit the text.
 do
@@ -2744,7 +2829,7 @@ do
   local field = ui.field{ value = "filter" }
   local view = ui.app{ body = field, focus = field, host = host, selection_value = function() return value end }
   eq(plain(view:frame(80, 8)[8]), "⌃P Actions • Esc Close")
-  eq(ui.send_label(view), "Send to work")
+  eq(ui.send_label(view), "Send to " .. ui.icon("shell") .. "work")
   local function press(raw) view:handle(view:binding(raw)) end
   press("\3")
   eq(copied, value)
@@ -2762,6 +2847,14 @@ do
   opener.window_id = "elsewhere"
   press("\22")
   eq(focused, agent.block_id)
+  shell.app, shell.name, shell.label = "claude-code", "node", "Reviewer"
+  eq(ui.pane_program(host, shell), "claude")
+  press("\22")
+  local review = plain(table.concat(view:frame(70, 20), "\n"))
+  assert(review:find(ui.identity("Reviewer", "claude"), 1, true) and review:find(ui.identity("assistant", "codex"), 1, true), review)
+  view:handle("quit")
+  eq(#sent, 3)
+  shell.app, shell.name, shell.label = nil, "fish", "terminal"
   agent.app, agent.name = nil, "bash"
   eq(ui.send_label(view), "Send to work pane")
   press("\22")

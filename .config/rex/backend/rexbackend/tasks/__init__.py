@@ -33,6 +33,7 @@ def local_request(block, agent, request, pane):
     path = repository.board(request.get("repository") or request.get("directory"))
     request.pop("repository", None)
     request.pop("directory", None)
+    program = request.pop("pane_program", "")
     op = request.get("op")
     waiting = op == "wait"
     polling = op in ("screen", "revision")
@@ -48,7 +49,7 @@ def local_request(block, agent, request, pane):
 
     def read():
         return files.transaction(path, engine.is_write(request["op"]),
-                                 lambda db: engine.new(db, block, agent, pane).run(request))
+                                 lambda db: engine.new(db, block, agent, pane, program).run(request))
 
     if waiting or polling:
         reminders.ensure_clock(path, False)

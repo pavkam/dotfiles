@@ -652,7 +652,7 @@ Use `reader:select_item(index)` to move into the list from an adjacent view.
 
 Both `ui.field` and `ui.editor` use the same selection and undo logic. Hold **Shift** with arrows, Home, End or Page Up/Down to select. **Alt+Shift+←/→** selects by word and **Ctrl+A** selects all. **Ctrl+C** copies, **Ctrl+X** cuts, and **Backspace** or **Delete** removes the selection. Typing or pasting replaces it. **Ctrl+Z** restores both the text and the selection. With no selection, the app keeps its own copy and cut bindings. Command-key equivalents work when the client forwards them.
 
-Set `selection_value = function(app) ... end` on a viewer to enable **Ctrl+C** and **Ctrl+V**. Return the selected item's plain-text value, or nil and an optional empty-state message. Highlighted text in a field takes precedence. The **Ctrl+P** palette lists **Copy** and names the destination for **Send** when it can choose one. The callback runs when opening the palette or using the shortcut, so it should only read the current selection. **Ctrl+V** copies and sends a Rex paste event to the work pane in the same tab. The sidebar launcher records the opening block in `work_block`, and `ui.relaunch` passes it to child viewers. If it is unavailable, the viewer prefers a sole agent, then a sole shell, and offers a chooser when several destinations fit. The chooser filters by pane label, program name or block ID. Cancelling after a successful copy leaves the clipboard intact and reports **Copied, nothing sent**.
+Set `selection_value = function(app) ... end` on a viewer to enable **Ctrl+C** and **Ctrl+V**. Return the selected item's plain-text value, or nil and an optional empty-state message. Highlighted text in a field takes precedence. The **Ctrl+P** palette lists **Copy** and **Send to work pane**. Its description names the destination when it can choose one. The callback runs when opening the palette or using the shortcut, so it should only read the current selection. **Ctrl+V** copies and sends a Rex paste event to the work pane in the same tab. The sidebar launcher records the opening block in `work_block`, and `ui.relaunch` passes it to child viewers. If it is unavailable, the viewer prefers a sole agent, then a sole shell, and offers a chooser when several destinations fit. The compact `ui.pick_work_pane` card filters by pane label, program name or block ID. Its list scrolls independently of the current view. Press Enter or click a target to paste and focus it. Cancelling after a successful copy leaves the clipboard intact and reports **Copied, nothing sent**.
 
 Use `bracketed_paste = true` on the app to paste as one undoable edit. Fields turn pasted line breaks and tabs into spaces. The optional `accept(widget, proposed_value)` callback validates the entire result before changing the value. Pass `shortcuts = ui.edit_shortcuts{ ... }` to include the shared editing shortcuts in Actions.
 
@@ -679,6 +679,17 @@ a full timestamp, or `now` to supply the comparison time in Unix seconds.
 `next_change` is the next whole Unix second when the label can change. An
 `on_tick` handler can redraw at that time without fetching data. For a
 permanent label, `next_change` is nil.
+
+### Agent and shell names
+
+Use `ui.identity(name, program, icons)` for a one-cell program icon followed
+by one space and the visible name. Read `ui.pane_program(rex, block)` when
+the pane is live. It checks the effective app before the foreground process,
+so custom labels and wrappers keep their actual type. For a renderer with a
+separate icon slot, use `ui.identity_glyph(program, icons)`. Keep original
+names in the data, sort, search and clipboard callbacks. Wrap a rendered
+byline in `ui.identity_span` when adding it to a rich text reader. Its
+`plain_text()` and selected text omit the display prefix.
 
 ### Lists and tables
 

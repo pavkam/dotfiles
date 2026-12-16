@@ -3,6 +3,56 @@ local terminal = "com.superlogical.terminal"
 local agents = { codex = true, claude = true, opencode = true, gemini = true, aider = true,
   copilot = true, crush = true, pi = true, vibe = true }
 local shells = { sh = true, bash = true, zsh = true, fish = true, dash = true, nu = true, pwsh = true }
+local aliases = { ["claude-code"] = "claude", ["claude code"] = "claude", ["codex-cli"] = "codex",
+  ["gemini-cli"] = "gemini", ["github-copilot"] = "copilot", ["copilot-cli"] = "copilot",
+  ["mistral-vibe"] = "vibe", ["opencode-cli"] = "opencode", terminal = "shell" }
+
+-- Names belong to the user. Keep the program type separate so a custom
+-- pane label, wrapper process or remote task author keeps its real icon.
+function ui.program_kind(name)
+  if type(name) ~= "string" then return end
+  local program = name:lower():gsub("^.*/", ""):gsub("^%-", ""):gsub(" %(board%)$", "")
+  program = aliases[program] or program
+  if shells[program] or program == "shell" then return "shell" end
+  if agents[program] then return program end
+end
+
+function ui.identity_glyph(program, icons)
+  local set = icons == false and "unicode" or nil
+  return ui.glyph(ui.program_kind(program) or "agent", set)
+end
+
+function ui.identity(name, program, icons)
+  if not name or name == "" then return "" end
+  return ui.identity_glyph(program or name, icons) .. " " .. ui.display(name)
+end
+
+-- Mark the prefix on a rendered byline as display-only for text selection.
+function ui.identity_span(rendered, style)
+  local gap = rendered:find(" ", 1, true)
+  return { rendered, style or "info", copy_skip = gap and ui.width(rendered:sub(1, gap - 1)) == 1 and gap or nil }
+end
+
+-- Prefer the terminal's application report over node, python or a login shell.
+local function reported_agent(status)
+  for _, record in ipairs(status and status.records or {}) do
+    local kind = ui.program_kind(record.effective_app) or ui.program_kind(record.app)
+    if agents[kind] then return kind end
+  end
+end
+
+function ui.pane_program(host, block)
+  if not (host.block and host.block.call and block and block.block_id) then return end
+  if block.creator_name and block.creator_name ~= terminal then return end
+  local args = { block_id = block.block_id }
+  local ok, status = pcall(host.block.call, terminal, "program_status", args)
+  local agent = ok and type(status) == "table" and reported_agent(status)
+  if agent then return agent end
+  local live, process = pcall(host.block.call, terminal, "process", args)
+  local fg = live and type(process) == "table" and process.foreground
+  if type(fg) == "table" then return ui.program_kind(fg.name) end
+end
+
 local viewers = { ["rex-files"] = true, ["rex-git-log"] = true, ["rex-commit"] = true, ["rex-tasks"] = true,
   ["rex-activity"] = true, ["rex-browser"] = true, ["rex-notes"] = true, ["rex-ui"] = true }
 
@@ -36,20 +86,21 @@ local function destination(host, block, origin)
   if label:match("^task%-") or label:match("^media%-") then return end
   local status = host.block.call(terminal, "program_status", { block_id = id })
   if not status then return end
-  local agent
+  local agent = reported_agent(status)
   for _, report in ipairs(status.records or {}) do
     local name = report.effective_app or report.app
     if viewers[name] or viewers[report.app] then return end
-    if agents[name] then agent = name end
   end
   local process = host.block.call(terminal, "process", { block_id = id })
   local fg = process and process.foreground
   if not fg and not agent then return end
   local name = fg and fg.name or ""
   if name == "rex" then return end
-  agent = agent or (agents[name] and name)
-  if id == origin or agent or shells[name] then
-    return { id = id, label = label, program = agent or name, agent = agent }
+  local kind = ui.program_kind(name)
+  agent = agent or (agents[kind] and kind)
+  if id == origin or agent or kind == "shell" then
+    local program = agent or name
+    return { id = id, label = label ~= "" and label or program, program = program, agent = agent }
   end
 end
 
@@ -86,7 +137,7 @@ function ui.send_label(app)
   local host = app.host or rex
   if host and host.session and host.session.list_blocks and host.args and host.block and host.block.call then
     local _, _, target = targets(host)
-    if target then return "Send to " .. ui.fit_head(ui.display(target.label), 28) end
+    if target then return "Send to " .. ui.fit_head(ui.identity(target.label, target.program, app.icons), 28) end
   end
   return "Send to work pane"
 end
@@ -109,6 +160,41 @@ local function paste(host, id, text)
   if not sent then return nil, err end
   local _, focus_err = host.session.focus_block{ block_id = id }
   return true, focus_err
+end
+
+-- Ask only when there is no unique destination. The owner stays mounted
+-- behind the card, with its own focus, filter, cursor and scroll position.
+function ui.pick_work_pane(app, items, choose, cancel)
+  local width = 32
+  for _, item in ipairs(items) do
+    width = math.max(width, ui.width(item.label) + ui.width(item.program) + 21)
+  end
+  local list = ui.list{
+    items = items, open_on_click = true, wheel_select = true, scrollbar = true,
+    search_text = function(item) return item.label .. " " .. item.program .. " " .. item.id end,
+    draw_item = function(item, w, selected, focus)
+      local id, label = item.id:sub(-6), ui.identity(item.label, item.program, app.icons)
+      local detail = item.program .. "  " .. id
+      if ui.width(detail) + math.min(12, ui.width(label)) + 3 > w then detail = id end
+      return ui.list_row(w, { label = label, detail = detail }, selected, focus)
+    end,
+    on_open = function(_, item) app:pop() choose(item) end,
+  }
+  local picker = ui.app{
+    card_title = "Paste into work pane", body = list, focus = list, search = list,
+    icons = app.icons, show_search = true, close_hint = false, footer_lines = 1, footer_divider = false,
+    on_key = function(_, key)
+      if key == "quit" and list.query == "" and cancel then cancel() end
+    end,
+    hints = function()
+      return { { "↵", "Paste", "success", action = "open" },
+        list.query ~= "" and ui.clear_filter_hint or { "Esc", "Cancel", "muted", action = "quit" } }
+    end,
+  }
+  return app:card(picker, function(_, w, h)
+    local border = w >= 18 and h >= 5
+    return math.min(w, width), #items + 2, border
+  end, { max_width = 68, min_height = math.min(6, #items + 4), max_height = "60%" })
 end
 
 function ui.copy_selection(app, focus, send)
@@ -143,27 +229,13 @@ function ui.copy_selection(app, focus, send)
     app.edit_notice = (copied and "Copied · " or "") .. (err or "No work pane in this tab")
     return
   end
-  local list = ui.list{
-    items = items,
-    search_text = function(item) return item.label .. " " .. item.program .. " " .. item.id end,
-    format = function(item)
-      return { label = item.label, detail = item.program .. "  " .. item.id:sub(-6) }
-    end,
-  }
-  function list:on_open(item)
-    app:pop()
+  ui.pick_work_pane(app, items, function(item)
     local valid, failure = targets(host, item.id)
     if valid and valid[1] then finish(item.id)
     else app.edit_notice = failure or "Work pane no longer available" end
-  end
-  app:push(ui.app{ body = ui.column{ ui.label{ text = "Paste into work pane", style = "title" }, list },
-    focus = list, search = list,
-    on_key = function(_, key)
-      if key == "quit" and copied then app.edit_notice = "Copied, nothing sent" end
-    end,
-    shortcuts = { title = "Paste into work pane",
-      { "Enter", "Paste into the selected pane and focus it", short = "Paste and focus" }, { "Esc", "Cancel" } },
-    hints = { { "↵", "Paste", "success" }, ui.move_hint, { "Esc", "Cancel", "muted" } } })
+  end, function()
+    if copied then app.edit_notice = "Copied, nothing sent" end
+  end)
 end
 
 function ui.selection_shortcuts(source)

@@ -1,9 +1,13 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
+local function process_name(name)
+  if ui.program_kind(name) then return ui.identity(name, name, rex.args.icons) end
+  return name
+end
 local function open_process_pane(pid, options, name)
   return rex.session.new_split{
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
     layout = { block = {
-      flavor = "com.superlogical.terminal.shell", label = ui.pane_title("📈 Process", "PID " .. pid, name),
+      flavor = "com.superlogical.terminal.shell", label = ui.pane_title("📈 Process", "PID " .. pid, process_name(name)),
       options = { command = ui.relaunch(options) },
     } },
   }
@@ -1037,7 +1041,7 @@ local procs = ui.table{
   search_text = function(p) return p.name .. " " .. p.pid end,
   empty = { text = "Waiting for the first sample", short = "Measuring" }, center_empty = true,
   columns = {
-    { title = "Process", key = "name", min = 10, weight = 1,
+    { title = "Process", key = "name", min = 10, weight = 1, format = process_name,
       style = function(_, _, selected) return selected and "selected" or "bright" end },
     -- Numbers take their widest value; the names and commands share the rest.
     { title = "PID", key = "pid", fit = 8, align = "right", sort_key = "pid",
@@ -1098,7 +1102,7 @@ local conns = ui.list{
   format = function(c)
     -- Another user's socket has no visible owner without root: a muted dash.
     return { label = c.process or "—", style = not c.process and "muted" or nil,
-      detail = c["local"] .. "  →  " .. c.remote .. "   " .. c.protocol, icon = "●",
+      detail = c["local"] .. "  →  " .. c.remote .. "   " .. c.protocol, icon = ui.program_kind(c.process) and ui.identity_glyph(c.process, rex.args.icons) or "●",
       icon_style = c.process and "success" or "muted" }
   end,
   id_of = function(c) return c.pid .. " " .. c["local"] .. " " .. c.remote end,
@@ -1148,7 +1152,7 @@ local function leaders(by, render)
     local lines = {}
     for i, p in ipairs(ranked(by)) do
       if i > 5 then break end
-      lines[#lines + 1] = { { p.name, "bright" }, { "  " .. render(p), "muted" } }
+      lines[#lines + 1] = { { process_name(p.name), "bright" }, { "  " .. render(p), "muted" } }
     end
     return lines
   end
@@ -1535,7 +1539,7 @@ local function process_metrics(pid)
   local header_line = ui.status{
     left = function()
       local p = find_process(pid)
-      return { { p and p.name or "Process", "title" }, { "  PID " .. pid, "muted" } }
+      return { { p and process_name(p.name) or "Process", "title" }, { "  PID " .. pid, "muted" } }
     end,
     right = function()
       if not rates then return faint("measuring") end

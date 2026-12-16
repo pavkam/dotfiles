@@ -60,7 +60,8 @@ def start(a):
     check(system.block(a.get("block")), "Expected the coordinator's full Rex block ID")
 
     def run(db):
-        t = engine.new(db, a["block"] + "@" + transport.alias(a.get("origin")), a.get("agent"), a.get("pane_name"))
+        t = engine.new(db, a["block"] + "@" + transport.alias(a.get("origin")), a.get("agent"),
+                       a.get("pane_name"), a.get("pane_program"))
         existing = t.rows("project", {"title": a.get("title")})
         check(len(existing) <= 1, "Several projects have this title. Choose a unique title")
         lanes = {}
@@ -173,7 +174,7 @@ def setup(block, a):
             "op": "start", "title": a["title"], "description": a.get("description") or "",
             "repository": target["repository"], "hosts": participants, "block": block,
             "origin": routes["Coordinator"]["origin"], "agent": a.get("agent") or "Coordinator",
-            "pane_name": a.get("pane_name") or ""})
+            "pane_name": a.get("pane_name") or "", "pane_program": a.get("pane_program") or ""})
         out["board"], out["authority"], out["title"], out["participants"] = board, hub, a["title"], []
         for name in participants:
             row = {"host": "local" if name == "Coordinator" else name, "board": "local" if name == hub else board,

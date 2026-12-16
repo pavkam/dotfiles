@@ -36,7 +36,10 @@ def owner_at(db, item, through, stop_at_release):
         if e["id"] <= through and change:
             block = change[1]
             if block is not None and block != "":
-                return {"block_id": block, "agent": first(e.get("agent"), ""), "pane_name": first(e.get("pane_name"), "")}
+                owner = {"block_id": block, "agent": first(e.get("agent"), ""), "pane_name": first(e.get("pane_name"), "")}
+                if e.get("pane_program"):
+                    owner["pane_program"] = e["pane_program"]
+                return owner
             if stop_at_release:
                 return None
     return None
@@ -154,6 +157,8 @@ def project_feeds(t, rows):
         entry = contribution(t, event)
         message = {k: entry.get(k) for k in ("id", "at", "category", "summary", "subject_id",
                                              "agent", "pane_name", "block_id")}
+        if entry.get("pane_program"):
+            message["pane_program"] = entry["pane_program"]
         message["text"] = entry["detail"] if entry["category"] == "comment" else entry["subject_title"]
         feed.insert(0, message)
         if len(feed) == 4:

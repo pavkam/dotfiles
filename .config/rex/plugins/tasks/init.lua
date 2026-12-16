@@ -109,7 +109,8 @@ function tasks.setup(opts)
     return pane.open(ctx, source, { board = board,
       project = project, project_title = args and args.title, status_id = status_id, source_block = source.block_id,
       repository = repository, directory = cwd, ssh = ssh,
-      source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source) },
+      source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source),
+      source_program = opts.ui.pane_program(rex, source) },
       { focus = not keep_open and not (args and args.handoff), cwd = cwd,
         detail = place and (place .. " · " .. detail) or detail })
   end
@@ -134,6 +135,7 @@ function tasks.setup(opts)
       local source = sidebar.source(ctx, "Target the coordinating agent's pane")
       args.directory = directory(source)
       args.pane_name = opts.ui.pane_name(rex, source)
+      args.pane_program = opts.ui.pane_program(rex, source)
       -- The GUI server can have a different PATH from a terminal.
       local inventory, problem = rex.call("hosts.list", {})
       if not inventory then error(problem, 0) end
@@ -272,6 +274,7 @@ function tasks.setup(opts)
       end)
       args.directory = directory(source)
       args.pane_name = opts.ui.pane_name(rex, source)
+      args.pane_program = opts.ui.pane_program(rex, source)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0
       local timeout = 8 + math.max(0, math.min(wait, 60))
       if args.board and args.board ~= "local" then timeout = timeout + 8 end

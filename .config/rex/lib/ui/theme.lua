@@ -286,6 +286,10 @@ function ui.register_icon(kind, nerd, unicode, ascii)
   ui.icons[kind] = glyphs
 end
 for kind, glyphs in pairs({
+  codex = { 0xF121, "⌘", "C" }, claude = { 0xF069, "✳", "*" }, shell = { 0xF489, "›", ">" },
+  gemini = { 0xF0E7, "✦", "G" }, copilot = { 0xF4B8, "◉", "P" }, opencode = { 0xF1B2, "▣", "O" },
+  aider = { 0xF0D0, "✧", "A" }, crush = { 0xF004, "♥", "H" }, pi = { "π", "π", "p" },
+  vibe = { 0xF001, "♫", "V" }, agent = { 0xF007, "♙", "@" },
   project = { 0xF503, "◈", "#" }, lane = { 0xF0DB, "◇", "=" }, task = { 0xF0AE, "▪", "-" },
   comment = { 0xF075, "›", ">" }, progress = { 0xF0E8, "⊞", "+" }, repo = { 0xF401, "⊟", "R" },
   branch = { 0xE725, "⋎", "Y" }, commit = { 0xF417, "●", "o" }, folder = { 0xF07B, "▸", "/" },

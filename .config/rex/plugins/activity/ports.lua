@@ -69,18 +69,26 @@ end
 local function listener_rows(listeners)
   local rows = {}
   for _, row in pairs(listeners) do
-    local names, processes, seen = {}, {}, {}
+    local names, processes, seen, identities = {}, {}, {}, {}
     for pid, name in pairs(row.owners) do
       if name == "" then name = "PID " .. pid end
       if not seen[name] then names[#names + 1], seen[name] = name, true end
-      processes[#processes + 1] = name .. " (" .. pid .. ")"
+      local label = name .. " (" .. pid .. ")"
+      processes[#processes + 1] = label
+      if ui.program_kind(name) then identities[label] = ui.identity(label, name, icons) end
     end
     table.sort(names)
     table.sort(processes)
     row.owned = #names > 0
     row.name = row.owned and table.concat(names, ", ") or "—"
+    for i, name in ipairs(names) do
+      if ui.program_kind(name) then names[i] = ui.identity(name, name, icons) end
+    end
+    row.display_name = row.owned and table.concat(names, ", ") or nil
+    row.search = (row.id .. " " .. table.concat(processes, "  ·  ")):lower()
+    for i, label in ipairs(processes) do processes[i] = identities[label] or label end
     row.detail = row.owned and table.concat(processes, "  ·  ") or nil
-    row.search = (row.id .. " " .. (row.detail or "")):lower()
+    if not next(identities) then row.process_icon = glyph.process end
     rows[#rows + 1] = row
   end
   table.sort(rows, function(a, b)
@@ -187,7 +195,7 @@ local function combine(listeners, mappings)
       for _, segment in ipairs(row.segments) do row.search = row.search .. " " .. segment.text end
     end
     row.segments = row.segments or {}
-    if row.detail then row.segments[#row.segments + 1] = { text = row.detail, icon = glyph.process }
+    if row.detail then row.segments[#row.segments + 1] = { text = row.detail, icon = row.process_icon }
     elseif listener and not listener.owned and not mapping then
       row.segments[#row.segments + 1] = { text = "Owner hidden: another user's process (needs sudo)", style = "muted" }
     end
@@ -283,6 +291,7 @@ local mapped = {
 }
 local process_column = {
   title = "Process", key = "name", min = 7, min_columns = 42,
+  format = function(value, row) return row.display_name or value end,
   style = function(row, _, selected)
     if not row.owned and not row.mapping then return selected and "selected_muted" or "muted" end
     return not selected and "bright" or nil
