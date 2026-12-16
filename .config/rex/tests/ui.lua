@@ -1141,6 +1141,40 @@ do
   eq(rich:selected_text(), "Completed  8 → 9\nStatus  open → done\nWide  界 → next")
 end
 do
+  local rich = ui.rich_text{ word_wrap = true, paragraphs = { ui.field_list{
+    { label = "Mode", value = "drwxr-xr-x", suffix = "(0755)", style = "accent" },
+    { label = "Owner", value = "文", suffix = "(UID 501)" },
+    { label = "Group", value = "remote-界-maintainers", suffix = "(GID 20)" },
+  } } }
+  local app = ui.app{ body = rich, focus = rich }
+  for _, w in ipairs({ 52, 33, 26, 20, 52 }) do
+    local frame, column, matches = app:frame(w, 24), nil, 0
+    for y, row in ipairs(frame) do
+      local prefix, suffix = plain(row):match("^(.-)(%b())")
+      if prefix then
+        local x = ui.width(prefix) + 1
+        eq(x, column or x)
+        column, matches = x, matches + 1
+        app:handle("click", y, x)
+        app:handle("drag", y, x + ui.width(suffix))
+        app:handle("release", y, x + ui.width(suffix))
+        eq(rich:selected_text(), suffix)
+        if w == 52 and suffix == "(UID 501)" then
+          local start = ui.width(prefix:match("^(.-)文")) + 1
+          app:handle("click", y, start)
+          app:handle("drag", y, x + ui.width(suffix))
+          app:handle("release", y, x + ui.width(suffix))
+          eq(rich:selected_text(), "文  (UID 501)")
+        end
+      end
+    end
+    eq(matches, 3)
+  end
+  for _, w in ipairs({ 1, 2, 5, 12, 20, 28, 42, 80 }) do fits(rich, w, 30) end
+  rich:handle("select_all")
+  eq(rich:selected_text(), "Mode  drwxr-xr-x  (0755)\nOwner  文  (UID 501)\nGroup  remote-界-maintainers  (GID 20)")
+end
+do
   local long = "Run compatibility checks on the full integration build"
   local blocks = ui.detail_document{ title = "Build", byline = "CI", columns = 2,
     fields = { { label = "Status", value = "Running" } },

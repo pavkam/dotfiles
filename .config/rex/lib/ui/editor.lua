@@ -122,7 +122,7 @@ end
 
 local function column(self, row)
   local gap = row.gap_at and self.cursor > row.gap_at and row.gap or 0
-  if row.arrow_at and self.cursor > row.arrow_at then gap = gap + row.arrow_gap end
+  if row.pad_at and self.cursor > row.pad_at then gap = gap + row.pad end
   return (row.indent or 0) + gap + ui.width(visible(self.value:sub(row.start + 1, self.cursor), row.room or self.room))
 end
 
@@ -132,7 +132,7 @@ local function at_column(self, row, x, dragging)
   while pos < row.stop do
     local char = next_char(self.value, pos)
     if pos == row.gap_at then x = x - row.gap end
-    if pos == row.arrow_at then x = x - row.arrow_gap end
+    if pos == row.pad_at then x = x - row.pad end
     x = x - ui.width(visible(char, row.room or self.room))
     if x < 0 or (row.soft and not dragging and pos + #char == row.stop) then break end
     pos = pos + #char
@@ -254,10 +254,10 @@ function editor:draw_row(i, w, caret)
     parts[#parts + 1] = string.rep(" ", row.gap)
   end
   local start = row.gap_at or row.start
-  if row.arrow_at then
-    draw_text(self, parts, start, row.arrow_at)
-    parts[#parts + 1] = string.rep(" ", row.arrow_gap)
-    start = row.arrow_at
+  if row.pad_at then
+    draw_text(self, parts, start, row.pad_at)
+    parts[#parts + 1] = string.rep(" ", row.pad)
+    start = row.pad_at
   end
   draw_text(self, parts, start, row.stop, not row.soft, row.room)
   -- Section headings extend to the edge with the shared rule. It is not part of the text.
@@ -582,18 +582,23 @@ function rich:prepare(w)
     local icon_width = field.icon_width > 0 and self.room - gutter >= field.icon_width + 3 and field.icon_width + 1 or 0
     local icon = icon_width > 0 and field.icon .. string.rep(" ", icon_width - ui.width(field.icon)) or ""
     icon_width = icon_width + gutter
-    local label_width = fitting[field.group] or field.label_width
+    local columns = field.columns
+    local label_width = not columns and fitting[field.group] or field.label_width
     local aligned = icon_width + label_width + 2
     local inline = not field.multiline and field.width <= label_width and self.room - aligned >= 8
-    -- Compact panes stack a value that would wrap under its label, so it
-    -- reads at full width instead of in a narrow column.
-    if inline and ui.compact() and ui.width(self.value:sub(field.body + 1, field.stop)) > self.room - aligned then
+    if inline and columns then
+      -- Choose one layout for the group. Stack labels if that lets the
+      -- values fit, otherwise wrap long values within their own column.
+      local space = self.room - aligned - columns.suffix - 2
+      inline = space >= columns.value or (space >= 8 and space + label_width + 2 < columns.value)
+    elseif inline and ui.compact() and ui.width(self.value:sub(field.body + 1, field.stop)) > self.room - aligned then
+      -- Stack ordinary values that would wrap beside their labels.
       inline = false
     end
     local indent = inline and aligned or icon_width
-    local function wrap(start, stop, inset)
+    local function wrap(start, stop, inset, limit)
       local part = { value = self.value:sub(start + 1, stop), word_wrap = self.word_wrap }
-      editor.prepare(part, w - inset)
+      editor.prepare(part, limit and limit + 1 or w - inset)
       for _, row in ipairs(part.rows) do
         row.start, row.stop = start + row.start, start + row.stop
         row.line, row.indent = line + row.line - 1, inset
@@ -615,7 +620,19 @@ function rich:prepare(w)
       wrap(field.arrow_at + #arrow, field.stop, after_indent)
       local row = rows[i]
       row.start, row.indent = field.body, indent
-      row.arrow_at, row.arrow_gap = field.arrow_at, field.old_column - field.old_width
+      row.pad_at, row.pad = field.arrow_at, field.old_column - field.old_width
+    elseif columns then
+      local width = math.min(columns.value, self.room - indent - columns.suffix - 2)
+      if width >= math.min(8, columns.value) then
+        wrap(field.body, field.suffix_at, indent, width)
+        local tail = rows[#rows]
+        tail.pad_at, tail.pad = tail.stop, width - ui.width(self.value:sub(tail.start + 1, tail.stop))
+        tail.stop = field.stop
+      else
+        wrap(field.body, field.suffix_at, indent)
+        rows[#rows].stop, rows[#rows].soft = field.suffix_at + 2, true
+        wrap(field.suffix_at + 2, field.stop, indent)
+      end
     else
       wrap(field.body, field.stop, indent)
     end
@@ -663,6 +680,7 @@ function rich:set_content(paragraphs, keep_position)
     if type(block) == "table" and block.fields then
       local group = #fields + 1
       local label_width, icon_width, old_column = 0, 0, 0
+      local columns = { value = 0, suffix = 0 }
       for _, f in ipairs(block.fields) do
         label_width = math.max(label_width, ui.width(f.label))
         icon_width = math.max(icon_width, ui.width(f.icon or "•"))
@@ -692,7 +710,17 @@ function rich:set_content(paragraphs, keep_position)
           end
         elseif type(f.value) == "table" then
           for _, span in ipairs(f.value) do spans[#spans + 1] = span end
-        else spans[#spans + 1] = { tostring(f.value), f.style or "text" } end
+        else
+          local value = tostring(f.value)
+          spans[#spans + 1] = { value, f.style or "text" }
+          if f.suffix then
+            local suffix = tostring(f.suffix)
+            spans[#spans + 1] = { "  " .. suffix, f.suffix_style or "muted" }
+            columns.value = math.max(columns.value, ui.width(value))
+            columns.suffix = math.max(columns.suffix, ui.width(suffix))
+            field.columns, field.suffix_at = columns, field.body + #value
+          end
+        end
         paragraph(spans)
         field.stop = pos
         fields[#fields + 1] = field

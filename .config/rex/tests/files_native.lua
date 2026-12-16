@@ -1,6 +1,7 @@
 -- rex --timeout 3m do "$PWD/.config/rex/tests/files_native.lua" [ssh=host-alias]
 -- Uses disposable Rex sessions and owned temporary directories on the chosen hosts.
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/")
+local ui = dofile(root .. "/lib/ui.lua")
 local fs = dofile(root .. "/plugins/files/location.lua")
 local sessions, directories = {}, {}
 local here = { path = "/" }
@@ -35,6 +36,18 @@ local function screen(pane) return command(pane, "capture", "--trim") end
 local function visible(pane, text)
   local ok, err = pcall(wait_for, text, function() return screen(pane):find(text, 1, true) end)
   if not ok then error(err .. "\n" .. screen(pane)) end
+end
+-- A viewer that opens a child owns that terminal. A separate CLI resize can
+-- succeed without changing its size. Own only the disposable reader under test.
+local function resize_reader(pane, width, height, title)
+  assert(rex.session.attach{ session_id = pane.session })
+  assert(rex.session.own_block{ session_id = pane.session, block_ids = { pane.id } })
+  assert(rex.block.call("com.superlogical.terminal", "resize", {
+    session_id = pane.session, block_id = pane.id, columns = width, rows = height }))
+  wait_for(title .. " at " .. width .. " columns", function()
+    local heading = screen(pane):match("\n(" .. title .. "[^\n]*)")
+    return heading and ui.width(heading) == width
+  end)
 end
 local function find_row(pane, text)
   visible(pane, text)
@@ -88,7 +101,6 @@ end
 -- Toggle tests use the real viewer with an isolated state directory. Other
 -- panes still exercise the registered open_files action and its routing.
 local function isolated_files(source, directory, state)
-  local ui = dofile(root .. "/lib/ui.lua")
   local panes = dofile(root .. "/plugins/files/directory_panes.lua")
   local argv = panes.command(ui.command(root .. "/plugins/files/browser.lua", {
     source_block = source.id, work_block = source.id, manager = true,
@@ -233,7 +245,16 @@ local function cases()
   visible(properties, "14 bytes")
   assert(fs.run(source, { "chmod", "600", source.path .. "/copy-me" }))
   key(properties, "ctrl+r")
-  visible(properties, "-rw-------  (0600)")
+  visible(properties, "(0600)")
+  for _, width in ipairs({ 36, 120 }) do
+    resize_reader(properties, width, 30, "Timestamps")
+    local text = screen(properties)
+    assert(text:match("Timestamps.-\nPermissions") and text:find("-rw-------", 1, true))
+    local mode = assert(text:match("\n([^\n]-)%(0600%)"))
+    local owner = assert(text:match("\n([^\n]-)%(UID %d+%)"))
+    local group = assert(text:match("\n([^\n]-)%(GID %d+%)"))
+    assert(ui.width(mode) == ui.width(owner) and ui.width(mode) == ui.width(group))
+  end
   key(properties, "escape")
   key(origin, "alt+o")
   visible(origin, "Directory tab fixture")
@@ -521,8 +542,7 @@ local function cases()
       end
     end
   end)
-  command(commit, "do", "com.superlogical.terminal.resize", "columns=36", "rows=17")
-  visible(commit, "Changed files")
+  resize_reader(commit, 36, 17, "Changed files")
   key(commit, "down")
   key(commit, "end")
   local row = find_row(commit, "part-19.txt")

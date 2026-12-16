@@ -136,7 +136,7 @@ In **Files**, **Enter** opens files or expands and collapses folders. **F3 View*
 
 **F8** reviews every marked path, including filtered or folded entries, or the current entry if nothing is marked. Use **↑/↓** and **Enter** to inspect a path or browse folder contents before permanent deletion. **Cancel** is selected by default.
 
-**Ctrl+G** opens Properties for the selected file, directory or symbolic link. The pane shows the full path, link target when applicable, size, timestamps in UTC and permissions in symbolic and octal form. Owner and group names come from the host that owns the file. **Ctrl+C** copies the path or the text you select. **Ctrl+R** refreshes the properties.
+**Ctrl+G** opens Properties for the selected file, directory or symbolic link. The pane shows the full path, link target when applicable, size and timestamps in UTC. **Permissions** appears below **Timestamps**. The octal mode, UID and GID line up beside the symbolic mode, owner and group. Names come from the host that owns the file. **Ctrl+C** copies the path or the text you select. **Ctrl+R** refreshes the properties.
 
 **Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **→** expands a folder or selects its first child. **←** folds it or selects its parent. **Ctrl+Enter** makes a folder the root, and **Backspace** goes up one directory. **F4** edits a file and **Ctrl+G Properties** opens its properties in a separate pane. Each action confirms itself on the line above the footer, for example “Previewing install.sh →” or “Copied /home/…/docs”.
 

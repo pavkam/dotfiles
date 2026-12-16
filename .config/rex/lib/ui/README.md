@@ -590,6 +590,13 @@ role to the icon. Supply the actual name and value so wrapping and copying can
 use the same text. With `columns = 2`, sections form pairs when the reader has
 at least 96 cells. On smaller screens they stack in the original reading order.
 
+For a third column, give a single-line value a `suffix`, for example
+`{ label = "Owner", value = "writer", suffix = "(UID 501)" }`. The reader
+aligns suffixes after the widest value in the field group, measured in
+terminal cells. It stacks labels or wraps long values when space is tight.
+`suffix_style` defaults to `"muted"`. Copied text keeps two spaces between
+columns, regardless of the display width.
+
 Use `ui.reader_shortcuts{ title = "…" }` to put selection and scrolling in
 Actions. A standard reader needs no explicit footer hints. It shows **⌃P Actions**
 and **Esc Close**, plus **⌃R Refresh** when it has an `on_refresh` callback. Set the app's `selection_value`

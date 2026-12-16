@@ -114,9 +114,9 @@ local kinds = { file = "File", directory = "Directory", link = "Symbolic link", 
 
 local function properties(ui, loc, address, entry, icons)
   local function icon(nerd, fallback) return icons == false and fallback or nerd end
-  local function identity(name, id, kind)
-    if not name then return kind .. " " .. id end
-    return { { name, "text" }, { "  (" .. kind .. " " .. id .. ")", "muted" } }
+  local function identity(glyph, label, name, kind, id)
+    local number = kind .. " " .. id
+    return { icon = glyph, label = label, value = name or number, suffix = name and "(" .. number .. ")" }
   end
   local name = ui.display(loc.path:match("[^/]+$") or "/")
   local style = ui.file_style{ name = name, file = not entry.is_dir }
@@ -143,16 +143,15 @@ local function properties(ui, loc, address, entry, icons)
   date("", "Created", entry.birthtime)
   date("", "Accessed", entry.atime)
   date("", "Changed", entry.ctime)
-  local mode = { { entry.mode, "accent" } }
-  if entry.octal then mode[#mode + 1] = { "  (" .. entry.octal .. ")", "text" } end
   return ui.detail_document{
-    title = name, byline = summary, fields = location, columns = 2,
+    title = name, byline = summary, fields = location,
     sections = {
       { title = "Timestamps", fields = dates },
       { title = "Permissions", fields = {
-        { icon = icon("", "◇"), label = "Mode", value = mode },
-        { icon = icon("", "♙"), label = "Owner", value = identity(entry.owner, entry.uid, "UID") },
-        { icon = icon("", "≡"), label = "Group", value = identity(entry.group, entry.gid, "GID") },
+        { icon = icon("", "◇"), label = "Mode", value = entry.mode, style = "accent",
+          suffix = entry.octal and "(" .. entry.octal .. ")", suffix_style = "text" },
+        identity(icon("", "♙"), "Owner", entry.owner, "UID", entry.uid),
+        identity(icon("", "≡"), "Group", entry.group, "GID", entry.gid),
       } },
     },
   }

@@ -65,16 +65,40 @@ local function frame(width, height)
   end
   return table.concat(lines, "\n")
 end
-for _, w in ipairs({ 8, 27, 50, 51, 95, 96, 120 }) do
+local function permissions(text, octal, mode, widest)
+  local function position(fragment)
+    local y = 0
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+      y = y + 1
+      local x = line:find(fragment, 1, true)
+      if x then return y, ui.width(line:sub(1, x - 1)) + 1 end
+    end
+    error("Missing " .. fragment .. "\n" .. text)
+  end
+  local timestamps = position("Timestamps")
+  local heading = position("Permissions")
+  assert(timestamps < heading and position("Changed") < heading, text)
+  local first, middle, last = position("Mode"), position("Owner"), position("Group")
+  assert(heading < first and first < middle and middle < last, text)
+  local y, col = position("(" .. octal .. ")")
+  local owner_y, owner_col = position("(UID 501)")
+  local group_y, group_col = position("(GID 20)")
+  assert(y < owner_y and owner_y < group_y and col == owner_col and col == group_col, text)
+  if widest then
+    local _, start = position(mode)
+    assert(y == first and owner_y == middle and group_y == last and last == first + 2, text)
+    assert(col == start + ui.width(widest) + 2, text)
+  end
+end
+for _, w in ipairs({ 8, 27, 32, 50, 51, 95, 96, 120 }) do
   frame(w, 9)
   local text = frame(w, 32)
   assert((app.size.name == "xs") == (w <= 50))
+  if w >= 27 then permissions(text, "0640", "-rw-r-----", w >= 32 and "-rw-r-----") end
   if w >= 50 then
     assert(text:find("report.txt", 1, true) and text:find("5.6 KiB (5698 bytes)", 1, true))
     assert(text:find("2025-01-01 00:00:00 UTC", 1, true))
-    assert(text:find("writer  (UID 501)", 1, true) and text:find("team  (GID 20)", 1, true))
-    assert(text:find("-rw-r-----  (0640)", 1, true))
-    assert((text:match("Timestamps[^\n]*Permissions") ~= nil) == (w >= 96))
+    assert(text:find("writer", 1, true) and text:find("team", 1, true))
     assert(not text:find("Tab ", 1, true) and not text:find(" Move", 1, true))
     assert(text:find("⌃P Actions • Esc Close • ⌃R Refresh", 1, true), text)
   end
@@ -87,6 +111,7 @@ app:handle("select_all")
 app:handle("copy")
 assert(copied == app.focus.value and copied:find(fs.format(ssh), 1, true))
 assert(copied:find("Timestamps", 1, true) < copied:find("Permissions", 1, true))
+assert(copied:find("Mode  -rw-r-----  (0640)\nOwner  writer  (UID 501)\nGroup  team  (GID 20)", 1, true))
 assert(not copied:find("─", 1, true) and not copied:find("\27", 1, true))
 app:handle("click", 1, 1)
 app:handle("drag", 1, 7)
@@ -96,6 +121,23 @@ assert(copied == "report", tostring(copied))
 app:handle("select_all")
 app:handle("copy")
 assert(copied == app.focus.value)
+for _, owners in ipairs({ { "writer", "team" }, { "owner-界-operations", "ops" },
+  { "ops", "remote-files-界-maintainers" } }) do
+  local owner, group = owners[1], owners[2]
+  local mode, widest = "drwxr-xr-x", "drwxr-xr-x"
+  for _, value in ipairs(owners) do if ui.width(value) > ui.width(widest) then widest = value end end
+  wire = table.concat({ mode .. " 96 1 501 20 1", "", "0755", owner, group, "2", "3", "4" }, "\0")
+  app:handle("refresh")
+  for _, w in ipairs({ 120, 27, 36, 50, 96 }) do
+    local text = frame(w, 40)
+    assert(text:find("Directory", 1, true))
+    permissions(text, "0755", mode, w >= 50 and widest)
+    app:handle("select_all")
+    app:handle("copy")
+    assert(copied:find("Mode  " .. mode .. "  (0755)\nOwner  " .. owner ..
+      "  (UID 501)\nGroup  " .. group .. "  (GID 20)", 1, true))
+  end
+end
 wire = "lrwxrwxrwx 6 1 404 405 0\0absent"
 app:handle(app:binding("\18"))
 assert(frame(50, 24):find("Symbolic link", 1, true))
