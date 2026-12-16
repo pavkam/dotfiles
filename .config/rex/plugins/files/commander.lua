@@ -280,7 +280,7 @@ function M.new(ui, fs, ops, opts)
     local detail = not entry.is_dir and entry.size and ui.file_size(entry.size) or nil
     -- The split sets the actual list width before drawing the tree.
     if not recursive and (panel.list.width or panel.header_width or 0) >= 80 then
-      local when = entry.mtime and os.date("%Y-%m-%d %H:%M", entry.mtime) or ""
+      local when = ui.local_time(entry.mtime, "%Y-%m-%d %H:%M") or ""
       detail = ("%9s  %10s  %16s"):format(detail or "", entry.mode or "", when)
     end
     return {

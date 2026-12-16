@@ -387,30 +387,42 @@ local function days_before_year(year)
   return 365 * y + math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400)
 end
 
--- os.time interprets a date table in the host's local timezone. Count UTC days
--- from the epoch so the same timestamp also works across DST, SSH and midnight.
-local function utc_timestamp(value)
-  local y, m, d, h, min, s, fraction = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)(.-)Z$")
+-- os.time interprets date tables in the viewer's zone. Count days from the
+-- epoch and subtract the source offset before asking os.date for local time.
+local function instant(value)
+  if type(value) == "number" then
+    local seconds = math.floor(value)
+    return seconds, value - seconds
+  end
+  if type(value) ~= "string" then return end
+  local y, m, d, h, min, s, fraction, zone = value:match(
+    "^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)([.%d]*)([Zz+%-].*)$")
   if not y or (fraction ~= "" and not fraction:match("^%.%d+$")) then return end
+  local offset = 0
+  if zone ~= "Z" and zone ~= "z" then
+    local sign, hours, minutes = zone:match("^([+%-])(%d%d):?(%d%d)$")
+    if not sign or tonumber(hours) > 23 or tonumber(minutes) > 59 then return end
+    offset = (tonumber(hours) * 3600 + tonumber(minutes) * 60) * (sign == "-" and -1 or 1)
+  end
   y, m, d, h, min, s = tonumber(y), tonumber(m), tonumber(d), tonumber(h), tonumber(min), tonumber(s)
   if m < 1 or m > 12 or h > 23 or min > 59 or s > 59 then return end
   local leap = y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0)
   if d < 1 or d > month_start[m + 1] - month_start[m] + (leap and m == 2 and 1 or 0) then return end
   local days = days_before_year(y) - days_before_year(1970) + month_start[m] + d - 1
   if leap and m > 2 then days = days + 1 end
-  return days * 86400 + h * 3600 + min * 60 + s, tonumber(fraction) or 0
+  return days * 86400 + h * 3600 + min * 60 + s - offset, tonumber(fraction) or 0, fraction
+end
+
+-- Absolute times use the viewer's zone at the instant, including its DST rule.
+function ui.local_time(value, format)
+  local seconds = instant(value)
+  if seconds then return os.date(format or "%Y-%m-%d %H:%M:%S %Z", seconds) end
 end
 
 -- Return the display text and the next whole Unix second when it can change.
 function ui.timestamp(value, options)
   local opts = options or {}
-  local seconds, fraction
-  if type(value) == "number" then
-    seconds = math.floor(value)
-    fraction = value - seconds
-  elseif type(value) == "string" then
-    seconds, fraction = utc_timestamp(value)
-  end
+  local seconds, fraction, digits = instant(value)
   if not seconds then return ui.text(value) end
   local age = ((opts.now or os.time()) - seconds) - fraction
   if age >= 0 and age < 86400 then
@@ -419,23 +431,18 @@ function ui.timestamp(value, options)
     local label = count == 0 and "just now" or count .. (unit == 60 and "m ago" or "h ago")
     return label, seconds + (count + 1) * unit + math.ceil(fraction)
   end
-  local text
-  if type(value) == "string" then
-    text = value:sub(1, 10) .. " " .. value:sub(12, opts.precise and -2 or 19)
-  else
-    text = os.date("!%Y-%m-%d %H:%M:%S", seconds)
-    if opts.precise and fraction ~= 0 then
-      local digits = ("%09d"):format(math.floor(fraction * 1e9))
-      text = text .. ("." .. digits):gsub("%.?0+$", "")
+  local width = opts.width or math.huge
+  local due = age < 0 and seconds + math.ceil(fraction) or nil
+  if width < 19 then return ui.local_time(seconds, width < 10 and "%y-%m-%d" or "%Y-%m-%d"), due end
+  local text = ui.local_time(seconds)
+  if width < #text then return text:sub(1, 19), due end
+  if opts.precise then
+    if not digits and fraction ~= 0 then
+      digits = (".%09d"):format(math.floor(fraction * 1e9)):gsub("%.?0+$", "")
     end
+    if digits and #text + #digits <= width then text = text:sub(1, 19) .. digits .. text:sub(20) end
   end
-  local width = opts.width
-  if not width or width >= #text + 4 then text = text .. " UTC"
-  elseif width >= 23 then text = text:sub(1, 19) .. " UTC"
-  elseif width >= 19 then text = text:sub(1, 19)
-  elseif width >= 10 then text = text:sub(1, 10)
-  else text = text:sub(3, 10) end
-  return text, age < 0 and seconds + math.ceil(fraction) or nil
+  return text, due
 end
 
 -- dot.* (lib/dot): OS access and tool modules. A bundled viewer carries their

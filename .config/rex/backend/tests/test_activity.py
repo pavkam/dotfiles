@@ -42,8 +42,16 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(activity.span(3725), "01:02:05")
         self.assertEqual(activity.span(2 * 86400 + 61), "2-00:01:01")
 
-    def test_lstart_matches_ps(self):
-        self.assertRegex(activity.lstart(0), r"^\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4}$")
+    def test_lstart_matches_ps_in_utc_on_any_host(self):
+        self.assertEqual(activity.lstart(1735689600), "Wed Jan  1 00:00:00 2025")
+        self.assertEqual(activity.lstart(1751328000), "Tue Jul  1 00:00:00 2025")
+        with patch.dict(activity.ENV, TZ="America/New_York"), patch.object(activity.subprocess, "run") as run:
+            run.return_value.stdout = b""
+            for fields in (activity.FIELDS, activity.ARGS, ["-o", "lstart=", "-o", "user="]):
+                activity.run(["/bin/ps"] + fields)
+                self.assertEqual(run.call_args[1]["env"]["TZ"], "UTC0")
+            activity.run(["/bin/ps", "-o", "args="])
+            self.assertEqual(run.call_args[1]["env"]["TZ"], "America/New_York")
 
     def test_tree_has_descendants_and_eight_ancestors(self):
         parents = {pid: pid - 1 for pid in range(1, 21)}

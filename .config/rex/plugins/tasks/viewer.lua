@@ -150,11 +150,11 @@ local feed_styles = {
 local function feed_line(e, w)
   local mark = feed_styles[e.category] or { "◇", "accent" }
   local name = ui.fit_head(actor(e) or "Agent", math.min(22, math.floor(w / 4)))
-  local clock = (e.at or ""):match("T(%d%d:%d%d:%d%d)")
+  local clock = w >= 66 and ui.local_time(e.at, "%H:%M:%S")
   local summary = e.category == "comment" and (e.summary == "Edited a comment" and "Edited comment" or "Comment") or e.summary
   local action = summary .. " #" .. e.subject_id
   if w < 52 and e.category == "comment" then action = "#" .. e.subject_id end
-  return ui.line(w, { " ", { clock and w >= 66 and clock .. "  " or "", "muted" },
+  return ui.line(w, { " ", { clock and clock .. "  " or "", "muted" },
     { mark[1] .. " ", mark[2] }, { name .. "  ", "title" }, { action, mark[2] },
     { "  " .. (e.text or ""), "text" } })
 end
@@ -248,7 +248,7 @@ end
 -- say so, and when it was last in sync, instead of failing every read.
 local function read_only_message()
   if not route.read_only then return end
-  local since = type(route.last_sync) == "string" and route.last_sync:match("T(%d%d:%d%d)") or nil
+  local since = ui.local_time(route.last_sync, "%H:%M")
   return "Board on " .. (route.master or "the master host") .. " is unreachable · read-only"
     .. (since and " since " .. since or "") .. " · ⌃R Retry"
 end
@@ -1264,7 +1264,7 @@ end
 local function history_rows(item, now)
   local rows, prior, last_stamp = {}
   for _, event in ipairs(item.recent_history or {}) do
-    local stamp = event.at:sub(1, 19)
+    local stamp = ui.local_time(event.at) or event.at
     if not prior or actor(prior) ~= actor(event) or prior.block_id ~= event.block_id or last_stamp ~= stamp then
       if prior then rows[#rows + 1] = "" end
       rows[#rows + 1] = styled(author(event) .. " · " .. event_time(event.at, { now = now }), "muted")

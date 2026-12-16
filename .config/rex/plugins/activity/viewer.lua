@@ -490,7 +490,7 @@ for _, key in ipairs({ "cpu", "user", "sys", "samples", "rx", "tx", "cycles", "i
 end
 
 local function event(at, text, pid)
-  events[#events + 1] = { at = at, description = text, pid = pid or 0, clock = os.date("%H:%M:%S") }
+  events[#events + 1] = { at = at, description = text, pid = pid or 0, clock = ui.local_time(os.time(), "%H:%M:%S") }
   if #events > 50 then table.remove(events, 1) end
 end
 

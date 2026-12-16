@@ -882,8 +882,9 @@ end
 do
   local event = "2024-02-29T00:30:00.250Z"
   local start = 1709166600
+  local full = os.date("%Y-%m-%d %H:%M:%S %Z", start)
   local function check_time(now, label, next_change)
-    for _, value in ipairs({ event, start + 0.25 }) do
+    for _, value in ipairs({ event, start + 0.25, "2024-02-28T19:30:00.250-05:00", "2024-02-29T06:15:00.250+0545" }) do
       local shown, due = ui.timestamp(value, { now = now, precise = true })
       eq(shown, label)
       eq(due, next_change)
@@ -891,7 +892,7 @@ do
   end
   -- Strings preserve source precision. Unix seconds have no trailing zeroes.
   local future, due = ui.timestamp(event, { now = start, precise = true })
-  eq(future, "2024-02-29 00:30:00.250 UTC")
+  eq(future, os.date("%Y-%m-%d %H:%M:%S.250 %Z", start))
   eq(due, start + 1)
   check_time(start + 0.25, "just now", start + 61)
   check_time(start + 60.25, "1m ago", start + 121)
@@ -899,16 +900,32 @@ do
   check_time(start + 3600.25, "1h ago", start + 7201)
   check_time(start + 86400, "23h ago", start + 86401)
   local cutoff = start + 86400.25
-  for _, case in ipairs({ { 8, "24-02-29" }, { 10, "2024-02-29" }, { 19, "2024-02-29 00:30:00" },
-    { 23, "2024-02-29 00:30:00 UTC" } }) do
+  for _, case in ipairs({ { 8, os.date("%y-%m-%d", start) }, { 10, os.date("%Y-%m-%d", start) },
+    { 19, full:sub(1, 19) }, { #full - 1, full:sub(1, 19) }, { #full, full } }) do
     local shown, next_change = ui.timestamp(event, { now = cutoff, width = case[1] })
     eq(shown, case[2])
     eq(next_change, nil)
   end
-  eq(ui.timestamp(start + 0.25, { now = cutoff, precise = true }), "2024-02-29 00:30:00.25 UTC")
+  eq(ui.timestamp(start + 0.25, { now = cutoff, precise = true }), os.date("%Y-%m-%d %H:%M:%S.25 %Z", start))
   eq(ui.timestamp(event, { now = cutoff, precise = true }), future)
-  eq(ui.timestamp("2100-02-29T00:00:00Z"), "2100-02-29T00:00:00Z")
-  eq(ui.timestamp("pending"), "pending")
+  eq(ui.timestamp("2024-02-28T21:00:00.250-03:30", { now = cutoff, precise = true }), future)
+  eq(ui.timestamp(event, { now = cutoff, precise = true, width = #future - 1 }), full)
+  eq(ui.local_time(event, "%H:%M"), os.date("%H:%M", start))
+  for _, pair in ipairs({
+    { 1735689600, "2024-12-31T19:00:00-05:00" }, { 1751328000, "2025-07-01T05:45:00+05:45" },
+    { 1741503599, "2025-03-09T01:59:59-05:00" }, { 1741503600, "2025-03-09T03:00:00-04:00" },
+    { 1762063199, "2025-11-02T01:59:59-04:00" }, { 1762063200, "2025-11-02T01:00:00-05:00" },
+  }) do
+    local expected = os.date("%Y-%m-%d %H:%M:%S %Z", pair[1])
+    eq(ui.local_time(pair[1]), expected)
+    eq(ui.local_time(pair[2]), expected)
+    eq(ui.timestamp(pair[2], { now = pair[1] + 86400 }), expected)
+  end
+  for _, raw in ipairs({ "2100-02-29T00:00:00Z", "pending", "2025-01-01T00:00:00", "2025-01-01T00:00:00+24:00",
+    "2025-01-01T00:00:00-02:60", "2025-01-01T00:00:00.Z", "log 2025-01-01T00:00:00Z" }) do
+    eq(ui.timestamp(raw), raw)
+    eq(ui.local_time(raw), nil)
+  end
   eq(ui.timestamp(nil), "")
 end
 do

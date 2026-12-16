@@ -642,10 +642,17 @@ Use `bracketed_paste = true` on the app to paste as one undoable edit. Fields tu
 ### Timestamps
 
 Use `local label, next_change = ui.timestamp(value, options)` for event times in
-tables and detail panes. Pass Unix seconds or a UTC string such as
-`2024-02-29T00:30:00.250Z`. An event under 24 hours old reads `just now`,
-`12m ago` or `3h ago`. At exactly 24 hours it switches to a UTC date.
-Future timestamps also use UTC.
+tables and detail panes. Pass Unix seconds or an ISO timestamp with a zone
+such as `2024-02-29T00:30:00.250Z` or `2024-02-28T19:30:00.250-05:00`.
+An event under 24 hours old reads `just now`, `12m ago` or `3h ago`. Older
+and future events use the viewer’s local date and time, with the zone in
+effect on that date. This also applies to events from SSH hosts and services.
+
+Use `ui.local_time(value)` for an exact timestamp even for a recent event.
+Pass an optional date format such as `"%H:%M"` for a clock or `"%Y-%m-%d"`
+for local calendar days. Unrecognized inputs return nil here and pass through
+unchanged in `ui.timestamp`. Keep original values for sorting and storage.
+Leave source text, logs and user content as received.
 
 Pass `width` for a table cell, `precise = true` to keep fractional seconds in
 a full timestamp, or `now` to supply the comparison time in Unix seconds.

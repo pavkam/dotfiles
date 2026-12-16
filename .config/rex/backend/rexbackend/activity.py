@@ -29,9 +29,12 @@ MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 
 def run(argv, merge=False):
     """A program's output as text, or None when it cannot start. Never a shell."""
+    # ps lstart has no offset. Give all three process passes the same UTC
+    # clock so a viewer on another host can localize the start unambiguously.
+    env = dict(ENV, TZ="UTC0") if "lstart=" in argv else ENV
     try:
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT if merge else subprocess.DEVNULL, env=ENV)
+                              stderr=subprocess.STDOUT if merge else subprocess.DEVNULL, env=env)
     except OSError:
         return None
     return done.stdout.decode("utf-8", "replace"), done.returncode
@@ -243,7 +246,7 @@ def span(seconds):
 
 
 def lstart(epoch):
-    t = time.localtime(epoch)
+    t = time.gmtime(epoch)
     return "%s %s %2d %02d:%02d:%02d %d" % (DAYS[t.tm_wday], MONTHS[t.tm_mon - 1], t.tm_mday,
                                             t.tm_hour, t.tm_min, t.tm_sec, t.tm_year)
 

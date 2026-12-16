@@ -409,7 +409,7 @@ do
   local summary = screen(detail, 90, 24)
   has(summary, "Overview")
   has(summary, "Diff")
-  has(summary, "2024-02-29 00:30:00 UTC")
+  has(summary, os.date("%Y-%m-%d %H:%M:%S %Z", 1709166600))
   has(summary, "Keep the views together.")
   check(summary:find("Message", 1, true) < summary:find("Merge UI", 1, true))
   check(summary:find("Keep the views together.", 1, true) < summary:find("Changed files", 1, true))
@@ -1042,7 +1042,7 @@ do
 end
 
 local created, changed, saved_at = 1700000000, 1700100000, 1700300000
-local function note_date(v) return os.date("!%Y-%m-%d", v) end
+local function note_date(v) return os.date("%Y-%m-%d", v) end
 -- Notes re-reads its store on the auto-refresh pass; the scheduler pulses the divider on a change.
 local function reread(app) if app.auto_refresh.run(app) then app:pulse() end return app end
 local notes = {
@@ -1159,6 +1159,17 @@ has(overview, "\n    continued")
 has(overview, "\n   second")
 has(overview, " " .. note_date(created))
 has(overview, " " .. note_date(changed))
+do
+  -- Cross UTC midnight, then local midnight, without changing either stored time.
+  for _, midnight in ipairs({ 1735689600, os.time{ year = 2025, month = 1, day = 1, hour = 0 } }) do
+    notes[1].created_at, notes[1].updated_at = midnight - 60, midnight + 60
+    local view = screen(notes_list, 90, 20)
+    local same = note_date(midnight - 60) == note_date(midnight + 60)
+    check(not view:find(" ", 1, true) == same, view)
+    has(view, " " .. note_date(midnight + 60))
+  end
+  notes[1].created_at, notes[1].updated_at = created, changed
+end
 has(screen(notes_list, 35, 15), " " .. note_date(changed))
 screen(notes_list)
 has(key(notes_list, "copy"), "Copied")
@@ -1172,7 +1183,7 @@ has(opened, "↑ Title")
 has(opened, "F2 Save")
 has(opened, "Created " .. note_date(created))
 has(opened, "Updated " .. note_date(changed))
-has(opened, os.date("!%H:%M:%S UTC", changed))
+has(opened, os.date("%H:%M:%S %Z", changed))
 for _, width in ipairs({ 20, 24, 32, 47, 58, 60, 61, 80 }) do
   local detail = screen(notes_app, width, 14)
   has(detail, "Created " .. note_date(created))
@@ -1503,7 +1514,11 @@ process_host = {
       -- The backend's boot check answers ok; the pass is the local one rooted at 100.
       if not words:find("'activity' 'pass'", 1, true) then return { ok = true, stdout = "" } end
       local pass = process_host.exec({ "python3", "backend", "activity", "pass", "pane", "100", "", "", "", "100" })
-      return { ok = true, stdout = pass.stdout .. "\n@@root\n100\n@@uid\n501\n" }
+      -- A Linux host sends the table and metrics as epochs and the command
+      -- lines with ps-style UTC timestamps. They identify the same process.
+      local remote = pass.stdout:gsub("00:01 Mon Feb  1 01:02:03 2021", "00:01 @1612141323")
+        :gsub("Mon Feb  1 01:02:03 2021 developer", "@1612141323 developer")
+      return { ok = true, stdout = remote .. "\n@@root\n100\n@@uid\n501\n" }
     end
     if cmd[1] == "python3" and cmd[3] == "activity" and cmd[4] == "pass" then
       -- The backend's single refresh pass, assembled from the commands it replaces.
@@ -1558,7 +1573,7 @@ has(plain_row(7), "leaf")
 check(not wide:find("dyld", 1, true))
 for i = 1, 6 do check(processes.focus.preview_hits[i] == math.ceil(i / 2)) end
 check(not processes.focus.preview_hits[7])
-has(wide, "\n Started 01 Feb 2021  01:02:03")
+has(wide, "\n Started " .. os.date("%d %b %Y  %H:%M:%S", 1612141323))
 has(wide, "↵ Inspect")
 check(not wide:find("⌃K KILL", 1, true), "Root processes cannot be signalled")
 check(not wide:find("⌃D", 1, true))
@@ -1835,6 +1850,9 @@ do
   has(far, "SSH → rigbox")
   check(not far:find("Local%s+·"), "An SSH pane never shows the Local badge")
   has(far, "This pane · root · 3 processes")
+  local remote_timing = screen(scoped, 150, 40)
+  has(remote_timing, os.date("%d %b %Y  %H:%M:%S", 1612141323))
+  has(remote_timing, "root --watch files")
   check(remote_calls[#remote_calls]:find("'session'", 1, true), "The remote pass finds the pane's session")
   key(scoped, "down")
   has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
@@ -2240,7 +2258,7 @@ do
     local routed = launch("tasks", master_host, nil, { store = "store", source_block = "fixture" })
     local frame = screen(routed, 100, 20)
     has(frame, "SSH → aelita")
-    has(frame, "read-only since 14:02")
+    has(frame, "read-only since " .. os.date("%H:%M", 1797170520))
     check(not frame:find("Local", 1, true), "The master badge replaces the local route")
     check(not frame:find("Local board", 1, true), "A routed board never calls itself local")
   end
@@ -2438,7 +2456,7 @@ do
     local pane = start{ store = "store", event_id = e.id }
     local rendered = screen(pane, 80, 20)
     has(rendered, "Comment #9 created on Project #1")
-    has(rendered, "Review queue · Writer  ·  2026-01-02 12:34:56.747 UTC")
+    has(rendered, "Review queue · Writer  ·  " .. os.date("%Y-%m-%d %H:%M:%S.747 %Z", 1767357296))
     has(pane.focus.value, "Pane  Review queue")
     check(not rendered:find("block:writer", 1, true))
     has(rendered, "First paragraph.")
@@ -2498,7 +2516,7 @@ do
       { 3600, "1h ago" }, { 86399, "23h ago" }, { 86400 }, { -60 } }) do
       e.at = stamp(case[1])
       key(pane, "refresh")
-      has(pane.focus.value, case[2] or e.at:gsub("T", " "):gsub("Z$", " UTC"))
+      has(pane.focus.value, case[2] or os.date("%Y-%m-%d %H:%M:%S %Z", now - case[1]))
     end
     e.at = stamp(86399)
     key(pane, "refresh")
@@ -2509,7 +2527,7 @@ do
     check(pane.focus:selected_text() == selection)
     key(pane, "document_start")
     pane:on_tick(now)
-    has(pane.focus.value, (e.at:gsub("T", " "):gsub("Z$", " UTC")))
+    has(pane.focus.value, os.date("%Y-%m-%d %H:%M:%S %Z", now - 86400))
     os.time = real_time
     table.remove(events)
   end
@@ -2574,7 +2592,7 @@ do
   has(key(board, "tab"), "1/2")
   check(board:search_box().value == "")
   local log = screen(board, 100, 18)
-  for _, text in ipairs({ "Item", "Change", "When", "Agent", "updated → done", "2026-01-02 12:34:56" }) do
+  for _, text in ipairs({ "Item", "Change", "When", "Agent", "updated → done", os.date("%Y-%m-%d %H:%M:%S", 1767357296) }) do
     has(log, text)
   end
   has(log, "▪ task #4")
@@ -2780,7 +2798,8 @@ do
   has(styled, ui.paint(ui.style("info"), "Builder"))
   has(styled, ui.paint(ui.style("muted"), task.block_id))
   has(screen(board, 100, 32), "Claimed and last updated by Planner")
-  has(styled, ui.paint(ui.style("muted"), "Reviewer · 2026-01-02 12:34:56 UTC"))
+  local reviewer_time = os.date("%Y-%m-%d %H:%M:%S %Z", 1767357296)
+  has(styled, ui.paint(ui.style("muted"), "Reviewer · " .. reviewer_time))
   key(board, "tab")
   open_child()
   check_record_tabs(comment)
@@ -2821,11 +2840,12 @@ do
   has(wide, "end…")
   has(wide, "Lane #3 → Done")
   has(wide, "Task #4 Updated")
-  local _, stamps = wide:gsub("2026%-01%-02 12:34:56 UTC", "")
+  local pattern = reviewer_time:gsub("(%W)", "%%%1")
+  local _, stamps = wide:gsub(pattern, "")
   check(stamps == 1, "One byline per contributor and displayed second")
   lane_change.block_id = "block:another-reviewer"
   key(board, "refresh")
-  local _, different = screen(board, 119, 32):gsub("2026%-01%-02 12:34:56 UTC", "")
+  local _, different = screen(board, 119, 32):gsub(pattern, "")
   check(different == 2, "Separate Rex blocks keep their own history bylines")
   local narrow = screen(board, 42, 48)
   check(not narrow:match("Recent comments[^\n]*Recent history"))
@@ -3330,6 +3350,7 @@ do
     local a, b, c = message(10, "First update"), message(11, "Second update"), message(12, "Third update")
     local first = snapshot(1, { a })
     has(first, "Activity · Cross-host")
+    has(first, os.date("%H:%M:%S", 1767268800))
     has(first, "First update")
     check(not first:find("Separate project", 1, true))
     local tree = live.focus

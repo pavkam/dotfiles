@@ -136,7 +136,7 @@ In **Files**, **Enter** opens files or expands and collapses folders. **F3 View*
 
 **F8** reviews every marked path, including filtered or folded entries, or the current entry if nothing is marked. Use **↑/↓** and **Enter** to inspect a path or browse folder contents before permanent deletion. **Cancel** is selected by default.
 
-**Ctrl+G** opens Properties for the selected file, directory or symbolic link. The pane shows the full path, link target when applicable, size and timestamps in UTC. **Permissions** appears below **Timestamps**. The octal mode, UID and GID line up beside the symbolic mode, owner and group. Names come from the host that owns the file. **Ctrl+C** copies the path or the text you select. **Ctrl+R** refreshes the properties.
+**Ctrl+G** opens Properties for the selected file, directory or symbolic link. The pane shows the full path, link target when applicable, size and exact timestamps in the viewer’s local time zone, including files on SSH hosts. **Permissions** appears below **Timestamps**. The octal mode, UID and GID line up beside the symbolic mode, owner and group. Names come from the host that owns the file. **Ctrl+C** copies the path or the text you select. **Ctrl+R** refreshes the properties.
 
 For directories, **Files** shows **Counting…** while the host counts regular files in this folder and its subfolders, including hidden files. It skips symlinks and special files. **Incomplete** means some entries couldn’t be read. **Unavailable** means the scan failed. Refreshing restarts the count and closing Properties cancels it.
 
@@ -248,7 +248,7 @@ To add one, press **Alt+Space** and search for **Add Note**:
 
 Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel. Saving keeps focus in the terminal. At 50 columns or fewer, open the list yourself with **Ctrl+Space → N**.
 
-Notes shows up to two lines of body text under each title. **F1** switches to a preview beside the list or below it in narrower panes. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show a UTC date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same UTC day. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
+Notes shows up to two lines of body text under each title. **F1** switches to a preview beside the list or below it in narrower panes. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show the viewer’s local date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same local day. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
 
 **Enter** or a double-click opens the editor below the list, which keeps its filter and selection and updates when you save. The first line is the title.
 

@@ -18,7 +18,7 @@ function M.new(ui, fs, opts)
     local icon = opts.icons ~= false and style.icon or (entry.is_dir and glyph("folder") or glyph("file"))
     local facts = {}
     if not entry.is_dir and entry.size then facts[#facts + 1] = { ui.file_size(entry.size), "muted" } end
-    if entry.mtime then facts[#facts + 1] = { os.date("%Y-%m-%d %H:%M", entry.mtime), "muted" } end
+    if entry.mtime then facts[#facts + 1] = { ui.local_time(entry.mtime, "%Y-%m-%d %H:%M"), "muted" } end
     if entry.mode then facts[#facts + 1] = { entry.mode, "faint" } end
     if badge then facts[#facts + 1] = { badge[1], badge[2] } end
     local line = {}

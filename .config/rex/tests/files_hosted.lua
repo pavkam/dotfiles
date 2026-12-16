@@ -430,7 +430,8 @@ assert(page.focus.value:find("3m ago", 1, true))
 for _, finish in ipairs({ { "success", "✓ Passed" }, { "failure", "× Failed" } }) do
   local old = copy_all(page)
   page:on_refresh()
-  reply = { state = finish[1], fields = { { "Finished", "2024-01-02T16:17:18Z" } },
+  local source = finish[1] == "success" and "2024-01-02T16:17:18Z" or "2024-01-02T21:47:18+05:30"
+  reply = { state = finish[1], fields = { { "Finished", source }, { "Reason", source } },
     steps = { { title = "Build the executable", state = finish[1] } } }
   assert(page:on_tick(os.time()) and page.focus:selected_text() == old)
   page:handle("left")
@@ -438,7 +439,8 @@ for _, finish in ipairs({ { "success", "✓ Passed" }, { "failure", "× Failed" 
   capture(page, 24, 20)
   local updated = copy_all(page)
   assert(updated:find("Status  " .. finish[2], 1, true))
-  assert(updated:find("Finished  2024-01-02 16:17:18 UTC", 1, true))
+  assert(updated:find("Finished  " .. os.date("%Y-%m-%d %H:%M:%S %Z", 1704212238), 1, true))
+  assert(updated:find("Reason  " .. source, 1, true) and reply.fields[1][2] == source)
   assert(updated:find("Steps\nBuild the executable  " .. finish[2], 1, true))
   local last_style = page.focus.style_runs[#page.focus.style_runs]
   assert(last_style.style == (finish[1] == "success" and "success" or "danger"))

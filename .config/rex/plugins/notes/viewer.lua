@@ -128,7 +128,8 @@ local list = ui.list {
     local detail
     if list_width >= 32 and (updated or created) then
       detail = (updated and pencil or calendar) .. " " .. stamp(updated or created, 10)
-      if list_width >= 58 and created and updated and math.floor(created / 86400) ~= math.floor(updated / 86400) then
+      if list_width >= 58 and created and updated
+        and ui.local_time(created, "%Y-%m-%d") ~= ui.local_time(updated, "%Y-%m-%d") then
         detail = calendar .. " " .. stamp(created, 10) .. "   " .. detail
       end
     end

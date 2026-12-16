@@ -109,8 +109,8 @@ The board stays in place while you type. If posting fails, the draft stays open.
 History shows the item, change, time and agent in a sortable table.
 **Enter** opens the event below. **Ctrl+Enter** opens the changed record, except
 on deletion events. In Ready, **Enter** opens a task without claiming it.
-Events under 24 hours old show their age in History and record details. At 24 hours they switch to a UTC date. The event pane includes
-the full UTC timestamp for those events.
+Events under 24 hours old show their age in History and record details. At 24 hours they switch to the viewer’s local date. The event pane includes
+the full local timestamp for those events, including the time zone.
 Item icons distinguish projects, lanes, tasks and comments. The change icon shows
 the action or, for status updates, the resulting status.
 Item, Change, When and Agent fit their contents and share the remaining

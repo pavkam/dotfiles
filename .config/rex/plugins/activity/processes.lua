@@ -31,12 +31,12 @@ local function source_foreground()
   return foreground or false
 end
 
--- ps's lstart text for a start time read from /proc as an epoch, so both
--- passes name a process the same way: "Sat Dec 13 19:06:03 2026".
+-- Match the backend's UTC ps lstart for process identity. Only convert it
+-- to the viewer's zone when rendering the selected process.
 local day_names = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }
 local month_names = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 local function lstart_of(epoch)
-  local t = os.date("*t", tonumber(epoch))
+  local t = os.date("!*t", tonumber(epoch))
   return ("%s %s %2d %02d:%02d:%02d %d"):format(day_names[t.wday], month_names[t.month], t.day, t.hour, t.min, t.sec, t.year)
 end
 
@@ -59,7 +59,6 @@ local function build_snapshot(text, foreground, uid)
       pid, ppid = tonumber(pid), tonumber(ppid)
       local entry = {
         key = key, pid = pid, ppid = ppid, cpu = tonumber(cpu), rss = tonumber(rss), uid = tonumber(uid),
-        epoch = epoch and true or nil,
         state = state, age = age,
         started = started, name = command:match("[^/]+$") or command,
         executable = command:sub(1, 1) == "/" and ui.text(command) or nil,
@@ -117,7 +116,7 @@ local function build_snapshot(text, foreground, uid)
     up = by_pid[tostring(up.ppid)]
   end
   return { root = root, roots = roots, reachable = reachable, count = count, ancestors = ancestors,
-    sampled = os.date("%H:%M:%S") }
+    sampled = ui.local_time(os.time(), "%H:%M:%S") }
 end
 
 
@@ -214,8 +213,7 @@ local function apply_args(text, entries, paths, executables, read)
   for _, line in ipairs(ui.lines(text)) do
     local id, started, command = line:match("^%s*(%d+)%s+(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
     local entry = id and entries[id]
-    -- /proc rows carry an exact start; ps prints it in its own time zone.
-    if entry and (entry.started == started or entry.epoch) then
+    if entry and entry.started == started then
       if not read or read[entry.key] then entry.cwd = paths[entry.key] end
       local path = entry.executable or executables[entry.key] or entry.binary
       entry.binary = path
@@ -843,8 +841,13 @@ end
 
 local function start_time(value)
   local month, day, clock, year = value:match("^%a+%s+(%a+)%s+(%d+)%s+(%S+)%s+(%d+)$")
-  if not month then return value end
-  return ("%02d %s %s  %s"):format(tonumber(day), month, year, clock)
+  for i, name in ipairs(month_names) do
+    if month == name then
+      local utc = ("%s-%02d-%02dT%sZ"):format(year, i, tonumber(day), clock)
+      return ui.local_time(utc, "%d %b %Y  %H:%M:%S") or value
+    end
+  end
+  return value
 end
 
 function parse_metrics(text, entry)

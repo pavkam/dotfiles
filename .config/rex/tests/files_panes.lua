@@ -40,7 +40,7 @@ assert(open("preview", ssh, file) and last.command[4].file_detail == "preview")
 ui.here = real_here
 
 local wire = table.concat({ "-rw-r----- 5698 1735689600 501 20 0", "", "0640", "writer", "team",
-  "1735689601", "1735689602", "1735689500" }, "\0")
+  "1751328000", "1751328002", "1735689500" }, "\0")
 function fs.backend_command(loc, args)
   assert(loc == ssh and args[1] == "info" and args[2] == ssh.path and args[3] == "--details")
   return args
@@ -99,7 +99,7 @@ for _, w in ipairs({ 8, 27, 32, 50, 51, 95, 96, 120 }) do
   if w >= 27 then permissions(text, "0640", "-rw-r-----", w >= 32 and "-rw-r-----") end
   if w >= 50 then
     assert(text:find("report.txt", 1, true) and text:find("5.6 KiB (5698 bytes)", 1, true))
-    assert(text:find("2025-01-01 00:00:00 UTC", 1, true))
+    assert(text:find(os.date("%Y-%m-%d %H:%M:%S %Z", 1735689600), 1, true))
     assert(text:find("writer", 1, true) and text:find("team", 1, true))
     assert(not text:find("Tab ", 1, true) and not text:find(" Move", 1, true))
     assert(text:find("⌃P Actions • Esc Close • ⌃R Refresh", 1, true), text)
@@ -112,6 +112,9 @@ assert(copied == fs.format(ssh))
 app:handle("select_all")
 app:handle("copy")
 assert(copied == app.focus.value and copied:find(fs.format(ssh), 1, true))
+for name, epoch in pairs({ Modified = 1735689600, Created = 1735689500, Accessed = 1751328000, Changed = 1751328002 }) do
+  assert(copied:find(name .. "  " .. os.date("%Y-%m-%d %H:%M:%S %Z", epoch), 1, true), copied)
+end
 assert(copied:find("Timestamps", 1, true) < copied:find("Permissions", 1, true))
 assert(copied:find("Mode  -rw-r-----  (0640)\nOwner  writer  (UID 501)\nGroup  team  (GID 20)", 1, true))
 assert(not copied:find("─", 1, true) and not copied:find("\27", 1, true))

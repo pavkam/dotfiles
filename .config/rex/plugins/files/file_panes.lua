@@ -141,7 +141,7 @@ local function properties(ui, loc, address, entry, icons)
   local dates = {}
   local function date(glyph, label, time)
     if time then
-      dates[#dates + 1] = { icon = icon(glyph, "◷"), label = label, value = os.date("!%Y-%m-%d %H:%M:%S UTC", time) }
+      dates[#dates + 1] = { icon = icon(glyph, "◷"), label = label, value = ui.local_time(time) }
     end
   end
   date("", "Modified", entry.mtime)
