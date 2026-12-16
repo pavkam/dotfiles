@@ -25,11 +25,16 @@ The **Activity** strip above the Progress footer follows the selected row’s
 project. A project-scoped board always follows that project. New messages
 arrive at the bottom and briefly glow. The strip shows up to four recent
 updates, including comment excerpts, claims, reviews and completions.
-Press **F8**, click **Activity** in the footer or choose **Ctrl+P → Open activity**
-to follow that project below Progress. The pane stays on the chosen project
-when you move in the tree. New events appear first. Browse older entries with
-the arrows, search with **/** and open an event with **Enter**. **Esc** closes
-the pane. The command also works when the strip is too small to display.
+Press **F8** or click **Activity** in the footer to toggle the Activity pane
+below Progress. The key is green while the pane is open and amber when closed.
+**Ctrl+P** offers **Open activity** or **Close activity** accordingly.
+The pane stays on the chosen project when you move in the tree. Press **F8**
+in either pane to close Activity, or press **Esc** in Activity. To follow
+another project, select it in Progress and reopen Activity.
+
+New events appear first. Browse older entries with the arrows, search with
+**/** and open an event with **Enter**. The toggle works even when the strip
+is too small to display.
 **History** keeps the full audit log. With reduced motion, updates appear immediately.
 
 Tasks remembers **Finished** on this machine across boards and restarts.

@@ -3261,13 +3261,16 @@ do
     end
     check(heading and heading:match("^Activity · Rex ") and not heading:find("↗") and not split)
     check(board:binding("[19~") == "activity" and board:binding("[57371u") == "activity")
+    toggle_key(board, "F8", "Activity", false, 132, 24)
     key(board, board:binding("F8"))
+    toggle_key(board, "F8", "Activity", true, 132, 24)
     local args = assert(split).layout.block.options.command[4]
     check(args.collection == "timeline" and args.record_id == project.id)
     check(board.focus:current() == original)
     parents[#parents + 1] = board
     board = start(args)
     has(screen(board, 50, 24), update.detail)
+    toggle_key(board, "F8", "Activity", true, 132, 24)
     has(screen(board, 50, 24), ui.identity("Planner", "codex"))
     has(screen(board, 130, 24), ui.identity("Planner", "codex"))
     has(board:selection_value(), update.detail)
@@ -3295,6 +3298,8 @@ do
     click_footer(board, "Close", 120, 24)
     check(board.closed, "Clicking Esc Close dismisses Activity")
     close_child()
+    tick()
+    toggle_key(board, "F8", "Activity", false, 132, 24)
     screen(board, 48, 9)
     split = nil
     board:handle("palette")
@@ -3302,7 +3307,63 @@ do
     key(board, "open")
     check(assert(split).layout.block.options.command[4].record_id == project.id)
     check(board.focus:current() == original)
+    local timeline = start(split.layout.block.options.command[4])
+    key(timeline, timeline:binding("F8"))
+    check(timeline.closed, "F8 closes the focused Activity pane")
+    tick()
     project.feed, feeds.timeline = nil, nil
+  end
+  do
+    local root = start({})
+    local host = root.host
+    local opened, closed, pane = 0, 0
+    local fail_open, fail_close
+    host.session.new_split = function(spec)
+      if fail_open then return nil, "Split failed" end
+      check(not pane, "Only one Activity pane per board")
+      opened = opened + 1
+      pane = { block_id = "activity-" .. opened, project = spec.layout.block.options.command[4].record_id }
+      return { block_ids = { pane.block_id } }
+    end
+    host.session.list_blocks = function()
+      return { blocks = { { block_id = "another-board-activity" }, pane } }
+    end
+    host.call = function(method, args)
+      check(method == "block.close" and args.session_id == host.session_id and args.block_id == pane.block_id)
+      if fail_close then return nil, "Close failed" end
+      closed, pane = closed + 1, nil
+      return {}
+    end
+    local function activity_key(on)
+      toggle_key(root, "F8", "Activity", on, 132, 24)
+    end
+    activity_key(false)
+    click_footer(root, "Activity", 132, 24)
+    check(pane.project == project.id)
+    activity_key(true)
+    root.focus:select_id(other.id)
+    key(root, root:binding("F8"))
+    check(opened == 1 and closed == 1)
+    activity_key(false)
+    fail_open = true
+    key(root, "activity")
+    activity_key(false)
+    fail_open = false
+    key(root, "activity")
+    check(pane.project == other.id)
+    fail_close = true
+    click_footer(root, "F8", 132, 24)
+    activity_key(true)
+    fail_close = false
+    pane = nil -- Closed manually just before the next key, without an intervening tick.
+    key(root, "activity")
+    check(opened == 3 and closed == 1)
+    activity_key(true)
+    root:handle("palette")
+    has(key(root, "text", "close activity"), "Close activity")
+    key(root, "open")
+    check(closed == 2 and not root.closed)
+    activity_key(false)
   end
 
   has(show_tab("ready"), "No tasks ready to claim")

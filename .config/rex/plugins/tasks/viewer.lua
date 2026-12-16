@@ -1188,6 +1188,7 @@ local function open_pane(label, options)
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true, layout = layout,
   }
   if not result then app.edit_notice = err or "Cannot open details pane" end
+  return result and result.block_ids[1]
 end
 
 local resources = {
@@ -1308,10 +1309,30 @@ function feed:current()
   local selected = app:current_item(list)
   return selected and state.projects[state.project or selected.project or selected.id]
 end
-function feed:open()
+-- A board owns one Activity split. Its pane stays on the project it opened
+-- with, even when Progress moves to another project.
+function feed:check_pane()
+  if not self.pane_id then return false end
+  local listed, err = rex.session.list_blocks{}
+  if not listed then return false, err or "Cannot check Activity pane" end
+  for _, block in ipairs(listed.blocks) do
+    if block.block_id == self.pane_id then return false end
+  end
+  self.pane_id = nil
+  return true
+end
+function feed:toggle_pane()
+  -- Esc or a window close can remove the split between ticks.
+  local _, err = self:check_pane()
+  if err then app.edit_notice = err return end
+  if self.pane_id then
+    local closed, problem = rex.call("block.close", { session_id = rex.session_id, block_id = self.pane_id })
+    if closed then self.pane_id = nil else app.edit_notice = problem or "Cannot close Activity pane" end
+    return
+  end
   local project = self:current()
   if project then
-    open_pane("Activity · " .. ui.fit_head(project.title, 48),
+    self.pane_id = open_pane("Activity · " .. ui.fit_head(project.title, 48),
       { record_id = project.id, record_kind = "project", collection = "timeline" })
   end
 end
@@ -1675,8 +1696,9 @@ app = ui.app{
       end
     end
     local expired = expire_notice(now)
+    local pane_changed = feed:check_pane()
     -- Without the run loop's scheduler (embedded or tests), probe from the tick.
-    local fetched = (not self.refresh_state and now - last_poll >= 1 and load_page{ quiet = true }) or expired
+    local fetched = (not self.refresh_state and now - last_poll >= 1 and load_page{ quiet = true }) or expired or pane_changed
     fetched = poll_lane_totals() or fetched
     if now < next_time_change then return fetched end
     local reader = state.tab == "details" and details
@@ -1766,8 +1788,10 @@ function app:before_frame()
   if tree_active() then
     self.hints[#self.hints + 1] = { "← →", "Fold", "accent", reminder = true }
   end
-  if feed:current() then
-    self.hints[#self.hints + 1] = { "F8", "Open activity", short = "Activity", action = "activity" }
+  if list == activity or (tree_active() and (feed.pane_id or feed:current())) then
+    local open = list == activity or feed.pane_id ~= nil
+    self.hints[#self.hints + 1] = { "F8", open and "Close activity" or "Open activity",
+      short = "Activity", action = "activity", checked = open }
   end
   self.hints[#self.hints + 1] = ui.close_hint
   local empty = state.tab == "work" and (children[state.kind] or "projects") or state.tab
@@ -1872,7 +1896,11 @@ end
 
 function app:on_key(key)
   if collection_title and (key == "tab" or key == "backtab" or key == "comment" or key == "delete") then return true end
-  if key == "activity" and tree_active() then feed:open() return true end
+  if key == "activity" then
+    if list == activity then self.closed = true
+    elseif tree_active() then feed:toggle_pane() end
+    return true
+  end
   if key == "idle" and state.tab_due and os.clock() >= state.tab_due then
     return load_page(tab_options())
   end
