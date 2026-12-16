@@ -9,6 +9,7 @@ dofile(files .. "/init.lua").setup{
   sidebar = sidebar,
   browser = files .. "/browser.lua",
   key = "ctrl+space>f",
+  log_key = "ctrl+space>g",
 }
 
 -- Notes works on every platform: selections come from the terminal itself,

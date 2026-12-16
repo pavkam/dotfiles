@@ -1600,7 +1600,10 @@ if manager then
     layout(self, w, h - (tabs.hidden and 0 or tabs.height))
   end
   function manager:on_key(key, y, x)
-    if key == "tab" or key == "backtab" then
+    if key == "accelerator" and y == "o" and not repo then
+      self:notify("Not in a Git working tree", "warning")
+      return true
+    elseif key == "tab" or key == "backtab" then
       return #tabs.items == 1 or tabs:handle(key, y, x)
     elseif key == "click" and not tabs.hidden and y <= tabs.height then
       return tabs:handle(key, y, x)
@@ -1665,7 +1668,7 @@ if manager then
     if not watch_git_at or now - watch_git_at >= 5 then watch_git_at, directory = now, nil end
   end
   update_directory_context()
-  switch(1)
+  switch(rex.args.git_log and 2 or 1)
   local tick = app.on_tick
   function app:on_tick(now)
     local updated = manager:on_tick(now)

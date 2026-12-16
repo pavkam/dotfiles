@@ -22,20 +22,56 @@ function M.setup(opts)
   local viewer = assert(opts.browser, "Pass the absolute path to browser.lua")
   local directories = dofile((viewer:gsub("browser%.lua$", "directory_panes.lua")))
   local here = viewer:gsub("browser%.lua$", "")
-  -- target (agent actions): { loc = location, select = path, ssh_options = argv }.
+  -- A Rex connection routes block calls to the target, but rex.exec would
+  -- check the sender's filesystem. Look for a checkout on the pane's host.
+  local function remote_checkout(block, path)
+    while path do
+      local listing, err = rex.block.call(sidebar.terminal, "list_dir", {
+        block_id = block, path = path, prefix = ".git", files = true,
+      })
+      if not listing then error(err, 0) end
+      for _, entry in ipairs(listing.entries or {}) do
+        if entry.name == ".git" then
+          if entry.file then return true end -- Linked worktree or submodule.
+          local git, problem = rex.block.call(sidebar.terminal, "list_dir", {
+            block_id = block, path = path .. "/.git", prefix = "HEAD", files = true,
+          })
+          if not git then error(problem, 0) end
+          for _, ref in ipairs(git.entries or {}) do
+            if ref.name == "HEAD" and ref.file then return true end
+          end
+        end
+      end
+      if path == "/" or path:match("/%.git$") then break end
+      path = path:match("^(.*)/[^/]+/?$")
+      if path == "" then path = "/" end
+    end
+    return false
+  end
+  -- Agent actions can specify a location and selection. Git Log uses the work pane.
   local function open(ctx, target)
     local source = sidebar.source(ctx, "Focus a terminal to open Files")
+    local log = target and target.git_log
+    local browsing = not (target and target.loc)
+      and sidebar.has_status(source.block_id, { id = "files-directory", app = "rex-files" })
+    if log and browsing then
+      -- Alt+O uses the directory being browsed, including after an SSH jump.
+      local sent, err = rex.block.call(sidebar.terminal, "write", { block_id = source.block_id, data = "\27o" })
+      if not sent then error(err, 0) end
+      return { block_id = source.block_id }
+    end
     local directory, err = rex.block.call(sidebar.terminal, "list_dir", { block_id = source.block_id, limit = 1 })
     if not directory then error(err, 0) end
     if directory.status ~= "ok" then error("Cannot read the terminal’s directory (" .. directory.status .. ")", 0) end
     local args = { source_block = source.block_id, work_block = source.block_id, path = directory.path,
       manager = true, icons = opts.icons ~= false }
+    local fs
     -- When invoked from a Files pane, its browsed location may be on SSH and
     -- differ from the viewer process's cwd. Resolve it on the viewer host.
     if target and target.loc then
       args.path, args.select, args.work_block = target.loc.path, target.select, nil
       if target.loc.host then args.ssh_host, args.ssh_options = target.loc.host, target.ssh_options end
-    elseif sidebar.has_status(source.block_id, { id = "files-directory", app = "rex-files" }) then
+    elseif browsing then
       args.start_from, args.work_block = source.block_id, nil
     elseif opts.ui.host then
       -- A pane running plain ssh still lists the local shell's directory.
@@ -44,11 +80,25 @@ function M.setup(opts)
       local where = host.where(rex, source.block_id)
       if where.kind == "ssh" and where.ssh and not where.via and host.destination(where.ssh.dest) then
         -- The Files backend there resolves the remote shell's directory.
-        local fs = assert(loadfile(here .. "location.lua"))(opts.ui)
+        fs = assert(loadfile(here .. "location.lua"))(opts.ui)
         local loc, problem = fs.locate(where)
         if not loc then error("Cannot open " .. where.label .. ": " .. tostring(problem), 0) end
         args.ssh_host, args.ssh_options, args.path = where.ssh.dest, where.ssh.argv, loc.path
       end
+    end
+    if log then
+      local checkout
+      if ctx.server and not args.ssh_host then
+        checkout = remote_checkout(source.block_id, args.path)
+      else
+        fs = fs or assert(loadfile(here .. "location.lua"))(opts.ui)
+        local inside = fs.run({ host = args.ssh_host, path = args.path },
+          { "git", "--no-optional-locks", "-C", args.path, "rev-parse", "--is-inside-work-tree" }, { timeout = 5 })
+        checkout = inside and inside:match("^true%s*$")
+      end
+      -- Rex presents action errors as a notice. Never create a fallback pane.
+      if not checkout then error("Not in a Git working tree", 0) end
+      args.git_log = true
     end
     -- ui.command bundles Files' modules and helpers for another Rex host.
     local command = directories.command(opts.ui.command(viewer, args, ctx.server))
@@ -63,6 +113,12 @@ function M.setup(opts)
     description = "Open a native file pane for a local or SSH directory",
     keywords = "commander browse directory explorer local ssh remote copy move rename delete mkdir",
     run = function(ctx) return open(ctx) end,
+  }
+  rex.action{
+    name = "open_git_log", title = "Open Git Log",
+    description = "Open Files on the Git Log tab for the current directory",
+    keywords = "files git history commits",
+    run = function(ctx) return open(ctx, { git_log = true }) end,
   }
   rex.action{
     name = "open_files_tree", title = "Open Files Tree & Git",
@@ -148,6 +204,7 @@ function M.setup(opts)
   rex.bind("cmd+down", "files_scroll_page", { direction = "down" })
   rex.bind("cmd+right", "files_jump_bottom")
   if opts.key then rex.bind(opts.key, "open_files") end
+  if opts.log_key then rex.bind(opts.log_key, "open_git_log") end
 end
 
 return M

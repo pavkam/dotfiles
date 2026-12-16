@@ -104,10 +104,13 @@ local function new_session(dir)
   sessions[#sessions + 1] = created.session_id
   return { session = created.session_id, id = created.initial_windows[1].block_ids[1] }
 end
-local function new_files(source)
-  local args = { "rex", "do", "-s", source.session, "-b", source.id, rex.args.launcher or "open_files", "--json" }
-  if rex.args.launcher then args[#args + 1] = "--action"; args[#args + 1] = "open_files" end
-  local result = assert(rex.json.decode(run(args)))
+local function action(source, name)
+  local args = { "rex", "do", "-s", source.session, "-b", source.id, rex.args.launcher or name, "--json" }
+  if rex.args.launcher then args[#args + 1] = "--action"; args[#args + 1] = name end
+  return assert(rex.json.decode(run(args)))
+end
+local function new_files(source, name)
+  local result = action(source, name or "open_files")
   assert(#result.block_ids == 1, "Each invocation opens exactly one Files block")
   local pane = { id = result.block_ids[1], session = source.session }
   visible(pane, "⌃P")
@@ -167,7 +170,14 @@ local function cases()
     block_id = shell.id, label = "Build" }) }
   local second = new_session(source)
   local state = temporary()
-  local origin, duplicate = isolated_files(shell, source, state), new_files(shell)
+  local origin, duplicate = isolated_files(shell, source, state), new_files(shell, "open_git_log")
+  visible(duplicate, "Directory tab fixture")
+  key(duplicate, "shift+tab")
+  visible(duplicate, "⌃G Info")
+  assert(action(duplicate, "open_git_log").block_id == duplicate.id)
+  visible(duplicate, "Directory tab fixture")
+  key(duplicate, "shift+tab")
+  visible(duplicate, "⌃G Info")
   command(origin, "do", "com.superlogical.terminal.resize", "columns=50", "rows=28")
   visible(origin, "⌃P Actions")
   visible(origin, "⌃C Copy")

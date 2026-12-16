@@ -2,11 +2,13 @@
 
 A file manager for local and SSH directories, with a Git view. **Ctrl+Space F** opens it beside the focused pane, at that pane's directory. A pane running plain `ssh` opens the remote shell's directory.
 
+**Ctrl+Space G** opens Git Log directly. In Files it switches the current pane to Git Log. Outside a working tree it shows a notice and leaves the layout unchanged.
+
 ## Parts
 
 | Part | Runtime | Role |
 |---|---|---|
-| `init.lua` | Rex | Actions (`open_files`, `open_files_tree`, agent `files_list`/`info`/`copy`/`move`/`open`/`reveal`), page-key forwarding |
+| `init.lua` | Rex | Actions (`open_files`, `open_git_log`, `open_files_tree`, agent `files_list`/`info`/`copy`/`move`/`open`/`reveal`), page-key forwarding |
 | `browser.lua` | Rex | The viewer: tabs for Files, Git Log, Worktrees and a GitHub/GitLab tab; search; detail pane |
 | `commander.lua`, `directory_panes.lua`, `transfer_ui.lua` | Rex | Two-pane operations across panes and hosts |
 | `location.lua` | Rex | Locations, addresses and the transport: `fs.command`/`fs.run` for plain argv, `fs.backend_command`/`fs.backend_run` for the Files backend on the location's machine |
