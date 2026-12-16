@@ -239,7 +239,9 @@ Your own listeners come first. Sockets of other users show **—** as their proc
 
 Notes works on macOS and Linux and needs `python3`. When the Rex hosts share a [Tasks master](#agent-tasks), every host reads and writes the notes kept there, so the list is the same wherever you open it. Otherwise notes stay on the machine where you wrote them.
 
-To add one, press **Alt+Space** and search for **Add Note**:
+In the Notes list, **Ctrl+N** asks for a title and opens the new note below the list. **Ctrl+E** renames the selected note while keeping its body intact.
+
+You can also press **Alt+Space** and search for **Add Note**.
 
 - **Add Note…** lets you type the body.
 - **Add Note from Clipboard** reads the system clipboard on the Rex server. If it has no text, Notes asks the pane for the most recent text a program copied there (OSC 52). Rex keeps that copy for about a minute.
@@ -255,7 +257,7 @@ Notes shows up to two lines of body text under each title. **Ctrl+D** switches t
 - **F2** saves. **Esc** saves and closes.
 - **Ctrl+Z** undoes the last edit.
 - **Ctrl+X** twice, with nothing selected, discards your edits and reloads the saved note. **Ctrl+P → Discard changes** asks first.
-- In the list, **Delete** or **Ctrl+P → Delete note** asks you to confirm the selected note by title.
+- In the list, **F8** or **Ctrl+P → Delete note** asks for confirmation by title. **Delete** does the same when the filter is empty.
 - **Ctrl+C** copies the selection, or the whole body if nothing is highlighted, including unsaved edits. An empty body leaves the clipboard alone.
 
 </details>

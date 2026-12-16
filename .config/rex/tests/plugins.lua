@@ -1293,6 +1293,10 @@ local notes_host = {
   exec = function(argv, opts)
     if argv[1] == "pbcopy" then
       copied = opts.stdin
+    elseif argv[#argv] == "add" then
+      table.insert(notes, 1, { id = "new", text = opts.stdin })
+      revision = revision + 1
+      return { ok = true, stdout = "new\n" }
     elseif argv[#argv] == "edit" then
       local edit = opts.stdin
       for _, note in ipairs(notes) do
@@ -1357,14 +1361,36 @@ end
 check(source_results(notes_list, "continued"):selection_value() == notes[1].text)
 key(notes_list, "quit")
 common(notes_list, true)
-toggle_key(notes_list, "⌃D", "Details", false, 140, 28)
-check(notes_list.body[2].mode == "hidden")
-click_footer(notes_list, "⌃D", 140, 28)
-toggle_key(notes_list, "⌃D", "Details", true, 140, 28)
-check(notes_list.body[2].mode == "side")
 do
+  for _, width in ipairs({ 80, 160 }) do
+    local bar = footer(notes_list, width, 18)
+    local pos = 1
+    for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy", "⌃V Send", "/ Search",
+      "⌃R Refresh", "↵ Open", "⌃N New", "F8 Delete", "⌃E Rename" }) do
+      pos = bar:find(label, pos, true)
+      check(pos, label .. " should appear in order in " .. bar)
+    end
+    check(not bar:find("Details", 1, true))
+  end
+  has(footer(notes_list, 32, 15), "⌃P Actions")
+  local function preview_option(page, checked)
+    for _, entry in ipairs(ui.palette_items(page)) do
+      if entry.action == "toggle_details" then
+        check(entry.checked == checked)
+        return
+      end
+    end
+    error("Notes preview should be available from Actions")
+  end
+  preview_option(notes_list, false)
+  check(notes_list.body[2].mode == "hidden")
+  key(notes_list, notes_list:binding("\4"))
+  screen(notes_list, 140, 28)
+  preview_option(notes_list, true)
+  check(notes_list.body[2].mode == "side")
   local another = launch("notes", notes_host, notes_file)
-  toggle_key(another, "⌃D", "Details", true, 140, 28)
+  screen(another, 140, 28)
+  preview_option(another, true)
   check(another.body[2].mode == "side")
 end
 screen(notes_list, 35, 18)
@@ -1514,7 +1540,45 @@ key(notes_list, "delete")
 has(key(notes_list, "accelerator", "d"), "Deleted")
 check(deleted == "b")
 has(screen(notes_list), "0/0")
-has(screen(notes_list), "Add Note")
+has(screen(notes_list), "New note")
+do
+  check(notes_list:binding("\14") == "new" and notes_list:binding("[110;5u") == "new")
+  check(notes_list:binding("\5") == "rename" and notes_list:binding("[101;5u") == "rename")
+  has(click_footer(notes_list, "⌃N New"), "New note")
+  key(notes_list, "quit")
+  check(#notes == 0 and not split)
+  key(notes_list, "new")
+  key(notes_list, "text", "Fresh")
+  key(notes_list, "open")
+  check(notes[1].text == "Fresh\n" and split.layout.block.options.command[4].note_id == "new")
+  split = nil
+  notes[1].text, revision = "Fresh\r\n\r\nline 2\n", revision + 1
+  reread(notes_list)
+  has(click_footer(notes_list, "Rename"), "Rename note")
+  check(notes_list.pages[1].focus:selected_text() == "Fresh")
+  key(notes_list, "text", "Updated")
+  key(notes_list, "open")
+  check(notes[1].text == "Updated\r\n\r\nline 2\n" and not split)
+  has(click_footer(notes_list, "F8 Delete"), "Delete “Updated”?")
+  key(notes_list, "quit")
+  check(notes[1].id == "new")
+  check(notes_list:binding("[57349u") == "delete" and notes_list:binding("[3~") == "delete")
+  key(notes_list, "text", "Updated")
+  key(notes_list, "left")
+  key(notes_list, notes_list:binding("[3~"))
+  check(notes_list:search_box().value == "Update" and #notes_list.pages == 0)
+  has(key(notes_list, notes_list:binding("F8")), "Delete “Updated”?")
+  key(notes_list, "quit")
+  key(notes_list, "clear")
+  key(notes_list, "palette")
+  key(notes_list, "text", "Rename note")
+  has(key(notes_list, "open"), "Rename note")
+  key(notes_list, "text", "Stale")
+  notes, revision = { { id = "new", text = "Changed elsewhere" } }, revision + 1
+  has(key(notes_list, "open"), "Edit conflict")
+  check(notes[1].text == "Changed elsewhere" and notes_list.pages[1].focus.value == "Stale")
+  key(notes_list, "quit")
+end
 notes, revision = { { id = "c", text = "Title", created_at = created, updated_at = created } }, revision + 1
 reread(notes_list)
 has(screen(notes_list), " " .. note_date(created))

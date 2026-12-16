@@ -3,11 +3,12 @@ local viewer_panes = ui:viewer_panes(rex)
 local path = assert(rex.args.path)
 local note_id = rex.args.note_id
 local keys = {
-  F4 = "open",
-  ["[57349u"] = "delete",
+  F4 = "open", F8 = "delete_note", ["[57349u"] = "delete",
+  ["\14"] = "new", ["[110;5u"] = "new",
+  ["\5"] = "rename", ["[101;5u"] = "rename",
 }
-local edit_keys = setmetatable({
-  F2 = "save", F4 = false,
+local edit_keys = {
+  F2 = "save",
   ["\19"] = "save",
   ["[115;5u"] = "save",
   ["[115;9u"] = "save",
@@ -17,22 +18,21 @@ local edit_keys = setmetatable({
   ["[120;5u"] = "discard",
   ["[1;9A"] = "document_start",
   ["[1;9B"] = "document_end",
-}, { __index = keys })
-local hints = { { "↵", "Edit", "success", action = "open" }, ui.refresh_hint, ui.close_hint }
+}
+local new_hint = { "Ctrl+N", "New note", short = "New", action = "new", section = "Note" }
+local hints = {
+  { "Enter", "Open note", short = "Open", action = "open", section = "Note" },
+  new_hint,
+  { "F8", "Delete note", "danger", short = "Delete", action = "delete_note", section = "Note" },
+  { "Ctrl+E", "Rename note", short = "Rename", action = "rename", section = "Note" },
+}
 local edit_hints = {
   { "↓", "Body", "accent" },
   { "F2", "Save", "success", action = "save" },
   { "Esc", "Save & close", "accent" },
 }
-local shortcuts = {
-  title = "Notes",
-  { section = "Add a note" },
-  { "Ctrl+Space → Enter", "Capture selected text, then choose a title", short = "Capture selection" },
-  { "Alt+Space", "Search “Add Note” to type a note or save clipboard text", short = "Add note" },
-  { section = "Notes" },
-  { "F4", "Edit in a pane below the list", short = "Edit below", alias = "Enter / Double-click" },
-  { "Delete", "Delete the selected note with an empty filter", short = "Delete note", style = "danger" },
-  { "Ctrl+R", "Refresh notes and keep unsaved edits", short = "Refresh notes" },
+local shortcuts = note_id and {
+  title = "Note editor",
   { section = "Editing" },
   { "↓", "Move from the title to the body, even when empty", short = "Go to body" },
   { "↑", "Return to the title from the first body row", short = "Go to title" },
@@ -42,10 +42,22 @@ local shortcuts = {
   { "Esc", "Save and close the editor pane", short = "Save and close" },
   { "Ctrl+X twice", "Discard edits when nothing is selected", short = "Discard edits", style = "danger" },
   { "⌘V", "Insert clipboard text or replace the selection", short = "Paste" },
+  { "Ctrl+R", "Refresh and keep unsaved edits", short = "Refresh note" },
+} or {
+  title = "Notes",
+  { section = "Add a note" },
+  { "Ctrl+Space → Enter", "Capture selected text, then choose a title", short = "Capture selection" },
+  { "Alt+Space", "Search “Add Note” to type a note or save clipboard text", short = "Add note" },
+  { section = "Notes" },
+  { "Enter", "Edit in a pane below the list", short = "Open note", alias = "F4 / Double-click" },
+  { "Ctrl+N", "Choose a title and open the new note", short = "New note" },
+  { "F8", "Confirm deletion of the selected note", short = "Delete note", alias = "Delete" },
+  { "Ctrl+E", "Change the title and keep the body", short = "Rename note" },
+  { "Ctrl+R", "Refresh the list", short = "Refresh notes" },
   { section = "Navigation" },
-  { "↑ ↓", "Move between notes or lines", short = "Move up / down" },
+  { "↑ ↓", "Move between notes", short = "Move up / down" },
   { "PgUp PgDn", "Move one page" },
-  { "Home End", "Go to the start or end of the list or line", short = "Start / end" },
+  { "Home End", "Go to the start or end of the list", short = "Start / end" },
   { "Wheel", "Move three rows" },
   { section = "Pane" },
   { "Ctrl+Space → n", "Toggle Notes" },
@@ -120,7 +132,7 @@ end
 
 local list_width = 0
 local list = ui.list {
-  empty = { title = "No notes yet", key = "Alt+Space", hint = "Add Note" },
+  empty = { title = "No notes yet", key = "Ctrl+N", hint = "New note" },
   -- New and edited notes glow once when another pane or the capture action writes them.
   highlight_changes = function(item) return tostring(item.updated_at) .. "\0" .. item.text end,
   format = function(item)
@@ -177,6 +189,8 @@ local app = ui.app {
   body = note_id and ui.label{ text = remote_store and "Loading…" or "Note unavailable", style = "muted" } or ui.column{ location, browse },
   focus = not note_id and list or nil,
   keys = note_id and edit_keys or keys,
+  footer_order = note_id and ui.action_order{ open = false, "F2", "↓", "↑", "Enter" }
+    or ui.action_order{ "Ctrl+N", "F8", "Ctrl+E" },
   option_strip = details and ui.option_strip{ details } or nil,
   selection_value = function()
     local item = list:current()
@@ -193,7 +207,7 @@ local app = ui.app {
   hints = function()
     if not draft then
       if note_id then return { ui.close_hint } end
-      if not list:current() then return { ui.close_hint } end
+      if not list:current() then return { new_hint } end
       return hints
     end
     if editor.active == editor.title then
@@ -329,22 +343,51 @@ local function notify(text, kind)
   app:notify(text, { kind = kind or "success", ttl = 4 })
 end
 
+local function write_note(item, text, exec)
+  local payload, err = text
+  if item then
+    payload, err = rex.json.encode({ id = item.id, original = item.text, text = text })
+    if not payload then return nil, err end
+  end
+  local result, failure = store_run(item and "edit" or "add", payload, exec)
+  if not result or not result.ok then
+    local reason = failure or (result and result.stderr or ""):gsub("%s+$", "")
+    return nil, reason ~= "" and reason or "Cannot save note"
+  end
+  if item then return item.id end
+  local id = (result.stdout or ""):match("%S+")
+  if not id then return nil, "Missing new note ID" end
+  return id
+end
+
+local function title_prompt(item)
+  -- Preserve everything after the first line, including its exact line ending.
+  local title = item and ui.split_document(item.text)
+  local suffix = item and item.text:sub(#title + 1) or "\n"
+  app:prompt{
+    title = item and "Rename note" or "New note", label = "Title",
+    value = title, placeholder = "Unnamed", verb = item and "Rename" or "Create",
+    run = function(work, value)
+      value = value:match("^%s*(.-)%s*$")
+      if value == "" then value = "Unnamed" end
+      local text = value .. suffix
+      local id, err = write_note(item, text, work.exec)
+      if not id then return nil, err end
+      app:refresh("change")
+      if not item then list:on_open{ id = id, text = text } end
+      return item and "Note renamed" or "Note created"
+    end,
+  }
+end
+
 local function save()
   if not dirty() then return true end
   if not editor.value:find("%S") then
     message = "Empty note. Ctrl+X twice to discard"
     return false
   end
-  local payload, err = rex.json.encode({ id = draft.id, original = draft.text, text = editor.value })
-  if not payload then
-    message = err
-    return false
-  end
-  local result, failure = store_run("edit", payload)
-  if not result or not result.ok then
-    message = failure or (result.stderr or "Cannot save note"):gsub("%s+$", "")
-    return false
-  end
+  local id, err = write_note(draft, editor.value)
+  if not id then message = err return false end
   draft = { id = draft.id, text = editor.value }
   app:refresh("change")
   return true
@@ -380,7 +423,11 @@ function app:on_key(action)
     end
   elseif draft and action == "tab" then
     editor:handle("tab")
-  elseif not draft and item and action == "delete" then
+  elseif not note_id and action == "new" then
+    title_prompt()
+  elseif item and action == "rename" then
+    title_prompt(item)
+  elseif item and (action == "delete" or action == "delete_note") then
     local title = item.text:match("^[^\r\n]*")
     local name = title:find("%S") and "“" .. ui.fit_head(title, 60) .. "”" or "this untitled note"
     self:confirm("Delete " .. name .. "?", function()
@@ -399,18 +446,12 @@ function app:on_key(action)
 end
 
 -- Ctrl+P lists the commands with their keys.
-app.actions = function()
-  if note_id then
-    return { { label = "Save", key = "F2", action = "save", section = "Note" },
-      { label = "Undo", key = "Ctrl+Z", action = "undo", section = "Note" },
-      { label = "Discard changes", key = "Ctrl+X twice", action = "confirm_discard", section = "Note",
-        enabled = dirty, reason = "No unsaved changes" } }
-  end
-  local some = function() return list:current() ~= nil end
-  return {
-    { label = "Edit note", key = "F4", action = "open", section = "Note", enabled = some, reason = "No note selected" },
-    { label = "Delete note", key = "Del", action = "delete", section = "Note", enabled = some, reason = "No note selected" },
-    { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Notes" },
+if note_id then
+  app.actions = {
+    { label = "Save", key = "F2", action = "save", section = "Note" },
+    { label = "Undo", key = "Ctrl+Z", action = "undo", section = "Note" },
+    { label = "Discard changes", key = "Ctrl+X twice", action = "confirm_discard", section = "Note",
+      enabled = dirty, reason = "No unsaved changes" },
   }
 end
 
