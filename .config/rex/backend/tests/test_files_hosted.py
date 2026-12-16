@@ -49,6 +49,50 @@ class HostedTests(unittest.TestCase):
         row.update(state="closed", merged_at="2026-01-01")
         self.assertEqual(self.gh.review(row)["merged_sha"], "merge")
 
+    def test_pull_details_use_exact_revisions_and_keep_independent_sections(self):
+        head, merge = "a" * 40, "b" * 40
+        pr = dict(head=dict(sha=head, ref="topic"), base=dict(ref="main", repo=dict(id=1)),
+                  title="Feature", number=4, state="closed", html_url="", merged_at="2026-01-01",
+                  merge_commit_sha=merge, updated_at="", changed_files=101, commits=1, additions=8, deletions=3)
+        file = dict(filename="a.txt", previous_filename="old", status="renamed", additions=8,
+                    deletions=3, sha="blob", patch="@@ -1 +1 @@\n+example")
+        commit = dict(message="Update\n\nBody", author=dict(name="Ada", date="2026-01-01"))
+
+        def page(resource, cursor, per_page):
+            if resource == "pulls/4/files":
+                return [file], "2"
+            if resource == "pulls/4/commits":
+                return [dict(sha=head, commit=commit)], None
+            if resource == "actions/runs?head_sha=" + merge:
+                raise ValueError("Access denied")
+            self.assertEqual(resource, "actions/runs?head_sha=" + head)
+            runs = [dict(id=i, run_number=i - 100, workflow_id=7, name="Test", head_sha=head, head_branch="topic",
+                         html_url="", conclusion="success", updated_at="") for i in [102, 101]]
+            return {"workflow_runs": runs}, None
+
+        with patch.object(self.gh, "api", return_value=pr), patch.object(self.gh, "rest_page", side_effect=page):
+            detail = self.gh.detail("review", 4)
+        self.assertEqual(detail["merged_runs"]["error"], "Access denied")
+        self.assertEqual([r["sequence"] for r in detail["runs"]["items"]], [2, 1])
+        self.assertEqual(detail["commits"]["items"][0]["subject"], "Update")
+        self.assertEqual(detail["files_total"], 101)
+        self.assertEqual(detail["files"]["next_cursor"], "2")
+        self.assertNotIn("patch", detail["files"]["items"][0])
+        with patch.object(self.gh, "rest_page", return_value=([file], None)) as read:
+            row = self.gh.pull_page("4", "files", "2")["items"][0]
+            self.assertEqual((row["index"], row["previous"]), (101, "old"))
+            self.assertEqual(self.gh.file_patch("4", "101", "blob", "a.txt")["text"], file["patch"])
+            read.assert_called_with("pulls/4/files", "101", per_page=1)
+            self.assertIn("error", self.gh.file_patch("4", "101", "stale", "a.txt"))
+            self.assertIn("error", self.gh.file_patch("4", "101", "blob", "other"))
+        with patch.object(self.gh, "rest_page", return_value=(dict(files=[file], commit=commit), None)) as read:
+            revision = self.gh.revision(head)
+            self.assertEqual(revision["body"], "Body")
+            self.assertEqual(revision["files"]["items"][0]["path"], "a.txt")
+            del file["patch"]
+            self.assertIn("error", self.gh.file_patch(head, "1", "blob", "a.txt"))
+            read.assert_called_with("commits/" + head, "1", per_page=1)
+
     def test_activity_pages_use_provider_continuations(self):
         for repo in (self.gl, self.gh):
             row = (dict(id=5, name="Run", head_branch="main", head_sha="abc", conclusion="success",

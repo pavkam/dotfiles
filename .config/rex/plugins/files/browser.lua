@@ -219,25 +219,43 @@ local function patch_rows(raw)
   return rows
 end
 
-local function file_diff(sha, path, previous)
+local function diff_page(owner, label, path, read_patch)
   local reader = ui.rich_text{ paragraphs = { "Loading…" } }
   local function refresh(page)
-    local argv = git_command(repo.root, (table.unpack or unpack)(patch_args(sha, path, previous)))
-    page:read_async(argv, { timeout = 20 }, function(result, err)
-      if result and result.ok then reader:set_content(patch_rows(result.stdout))
-      else reader:set_content({ err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read patch" }) end
+    read_patch(page, function(raw, err)
+      reader:set_content(raw and patch_rows(raw) or { err or "Cannot read patch" })
       return true
-    end, true)
+    end)
   end
-  local page = app:push(ui.app{
+  local page = owner:push(ui.app{
     host = rex, focus = reader, on_refresh = refresh,
     body = ui.column{ ui.status{ segments = {
-      { text = "Diff" }, { text = sha:sub(1, 8) }, { text = ui.display(path), tail = true } } }, reader },
+      { text = "Diff" }, { text = label }, { text = ui.display(path), tail = true } } }, reader },
     hints = { { "Esc", "Back", action = "quit" }, ui.refresh_hint },
     counter = function(owner) return reader:counter(owner.width) end,
     shortcuts = ui.reader_shortcuts{ title = "File diff" },
   })
   refresh(page)
+end
+
+local function file_diff(sha, path, previous)
+  diff_page(app, sha:sub(1, 8), path, function(page, done)
+    local argv = git_command(repo.root, (table.unpack or unpack)(patch_args(sha, path, previous)))
+    page:read_async(argv, { timeout = 20 }, function(result, err)
+      if result and result.ok then return done(result.stdout) end
+      return done(nil, err or (result and (result.stderr or ""):match("[^\r\n]+")))
+    end, true)
+  end)
+end
+
+local function changed_file(sha, path, previous, added, removed, on_open)
+  local delta = added == "-" and { { "Binary", "muted" } }
+    or { { "+" .. added, "success" }, "  ", { "−" .. removed, "danger" } }
+  local glyph = ui.file_style{ file = true, name = path:match("[^/]+$") or path }
+  local label = ui.display(previous and previous .. " → " .. path or path)
+  return { id = sha .. "\0" .. path, path = path, commit = sha,
+    icon = icons and glyph.icon or "", icon_style = glyph.color,
+    label = label, label_style = "accent", value = delta, on_open = on_open }
 end
 
 -- Returns sha, author, date, body, changed-file items and summary paragraphs.
@@ -261,14 +279,8 @@ local function parse_commit(raw)
         previous, path, i = records[i + 1], records[i + 2], i + 2
         if not path then break end
       end
-      local delta = added == "-" and { { "Binary", "muted" } }
-        or { { "+" .. added, "success" }, "  ", { "−" .. removed, "danger" } }
-      local glyph = ui.file_style{ file = true, name = path:match("[^/]+$") or path }
-      local label = ui.display(previous and previous .. " → " .. path or path)
-      files[#files + 1] = { id = sha .. "\0" .. path, path = path, commit = sha,
-        icon = icons and glyph.icon or "", icon_style = glyph.color,
-        label = label, label_style = "accent", value = delta,
-        on_open = function() file_diff(sha, path, previous) end }
+      files[#files + 1] = changed_file(sha, path, previous, added, removed,
+        function() file_diff(sha, path, previous) end)
     end
     i = i + 1
   end
@@ -433,11 +445,26 @@ local function open_web(url)
   if not result or not result.ok then return "Cannot open the web page" end
 end
 
+local function open_commit(item)
+  local context = hosted and hosted:related(item.id, nil, item.subject) or {}
+  return open_viewer(ui.pane_title("🧩 Commit", item.hash, item.subject), { path = repo.root, commit_id = item.id,
+    project = hosted and hosted.project, hosted_context = context })
+end
+
 if rex.args.hosted_item then
   repo = { root = assert(rex.args.path) }
   hosted = new_host()
   hosted.project = rex.args.project
-  return hosted:detail(rex.args.hosted_item, open_hosted, open_web)
+  local function review_commit(row)
+    -- Forks and shallow clones may have no local object for a PR commit.
+    local result = rex.exec(git_command(repo.root, "cat-file", "-e", row.id), { timeout = 5 })
+    if result and result.ok then
+      return open_commit{ id = row.id, hash = row.id:sub(1, 8), subject = row.subject }
+    end
+    return open_hosted{ kind = "revision", number = row.id, title = row.subject, url = row.url }
+  end
+  return hosted:detail(rex.args.hosted_item, open_hosted, open_web,
+    { file = changed_file, diff = diff_page, commit = review_commit })
 end
 
 local function open_log(ref, label)
@@ -836,12 +863,7 @@ local function new_log_view(ref, label, limit)
     search_text = function(item) return item.search or "" end,
     render = function(item, w, selected, height, flat) return commit_rows(item, w, selected, flat or view.query ~= "", height) end,
     on_open = function(self, item)
-      if item.more then more(self)
-      else
-        local context = hosted and hosted:related(item.id, nil, item.subject) or {}
-        return open_viewer(ui.pane_title("🧩 Commit", item.hash, item.subject), { path = repo.root, commit_id = item.id,
-          project = hosted and hosted.project, hosted_context = context })
-      end
+      if item.more then more(self) else return open_commit(item) end
     end,
   }
   merged_option(view, "log", load_log)

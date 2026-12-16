@@ -11,6 +11,7 @@ from email.parser import Parser
 from urllib.parse import quote, urlsplit
 
 LIMIT = 30
+PULL_PAGE_SIZE = 100
 
 
 class NotFound(ValueError):
@@ -375,6 +376,71 @@ class Repository:
         return {"text": text[-128000:], "approximate": approximate,
                 "truncated": len(lines) > 2000 or len(text) > 128000}
 
+    def pull_page(self, number, section, cursor=None):
+        """Keep patches out of the list response, including for large PRs."""
+        if section == "commits":
+            rows, more = self.rest_page(f"pulls/{int(number)}/commits", cursor, per_page=PULL_PAGE_SIZE)
+            items = []
+            for row in rows:
+                commit = row["commit"]
+                author = commit.get("author") or {}
+                sha = row["sha"]
+                if not re.fullmatch(r"[a-fA-F0-9]{40,64}", sha):
+                    raise ValueError("Invalid commit ID")
+                items.append(dict(id=sha, subject=clean(commit["message"].partition("\n")[0]),
+                                  url=f"https://{self.host}/{self.path}/commit/{sha}",
+                                  author=clean(author.get("name")), date=utc_time(author.get("date"))))
+        elif section == "files":
+            rows, more = self.file_page(number, cursor)
+            return self.file_list(rows, more, cursor)
+        elif section == "runs" and re.fullmatch(r"[a-fA-F0-9]{40,64}", str(number)):
+            rows, more = self.rest_page(f"actions/runs?head_sha={number}", cursor, per_page=PULL_PAGE_SIZE)
+            items = [self.run_entry(r) for r in rows["workflow_runs"]]
+        else:
+            raise ValueError("Invalid pull request section")
+        result = {"items": items}
+        if more:
+            result["next_cursor"] = more
+        return result
+
+    @staticmethod
+    def file_list(rows, more, cursor):
+        # A one-file page retrieves just this patch when the reader opens.
+        offset = (int(cursor or 1) - 1) * PULL_PAGE_SIZE
+        items = [dict(path=r["filename"], previous=r.get("previous_filename") or "",
+                      added=r["additions"], removed=r["deletions"], status=r["status"],
+                      index=offset + i, blob=r["sha"]) for i, r in enumerate(rows, 1)]
+        return dict(items=items, next_cursor=more) if more else dict(items=items)
+
+    def revision(self, sha):
+        if not re.fullmatch(r"[a-fA-F0-9]{40,64}", sha):
+            raise ValueError("Invalid commit ID")
+        row, more = self.rest_page(f"commits/{sha}", None, per_page=PULL_PAGE_SIZE)
+        commit = row["commit"]
+        author = commit.get("author") or {}
+        title, _, body = commit["message"].partition("\n")
+        return dict(title=clean(title), body=body.strip()[:16000], author=clean(author.get("name")),
+                    fields=[["Commit", sha], ["Created", utc_time(author.get("date"))]],
+                    files=self.file_list(row["files"], more, None))
+
+    def file_page(self, number, cursor, per_page=PULL_PAGE_SIZE):
+        if re.fullmatch(r"[a-fA-F0-9]{40,64}", str(number)):
+            row, more = self.rest_page(f"commits/{number}", cursor, per_page=per_page)
+            return row["files"], more
+        return self.rest_page(f"pulls/{int(number)}/files", cursor, per_page=per_page)
+
+    def file_patch(self, number, index, blob, path):
+        rows, _ = self.file_page(number, index, per_page=1)
+        for row in rows:
+            if row["filename"] == path and row["sha"] == blob:
+                patch = row.get("patch")
+                if not patch:
+                    return {"error": "GitHub supplied no text patch for this file."}
+                # Keep tabs and line breaks but never pass terminal control sequences.
+                patch = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", patch)
+                return {"text": patch[:256000], "truncated": len(patch) > 256000}
+        return {"error": "File changed. Refresh the overview and try again."}
+
     def detail(self, kind, number):
         if kind == "job":
             path = "actions/jobs/" if self.github else "jobs/"
@@ -399,17 +465,20 @@ class Repository:
             detail.update(state=review["state"], branch=review["branch"], target=review["target"])
             if review["sha"]:
                 detail["fields"].append(["Head", review["sha"][:8]])
-            pipeline = row.get("head_pipeline") or row.get("pipeline")
-            if pipeline:
-                detail["checks"] = [{"title": "Pipeline", "state": clean(pipeline["status"])}]
-            elif self.github and review["sha"]:
-                try:
-                    checks = {}
-                    for run in self.runs(review["sha"]):
-                        checks.setdefault(run["workflow"], {"title": run["title"], "state": run["state"]})
-                    detail["checks"] = list(checks.values())
-                except (ValueError, OSError, KeyError) as exc:
-                    detail["check_error"] = str(exc)
+            if self.github:
+                detail.update(commits_total=row.get("commits"), files_total=row.get("changed_files"),
+                              additions=row.get("additions"), deletions=row.get("deletions"))
+                groups = {"files": lambda: self.pull_page(number, "files"),
+                          "commits": lambda: self.pull_page(number, "commits")}
+                for name, sha in (("runs", review["sha"]), ("merged_runs", review.get("merged_sha"))):
+                    if sha and (name == "runs" or sha != review["sha"]):
+                        detail[name + "_sha"] = sha
+                        groups[name] = lambda sha=sha: self.pull_page(sha, "runs")
+                detail.update(self.groups(groups))
+            else:
+                pipeline = row.get("head_pipeline") or row.get("pipeline")
+                if pipeline:
+                    detail["checks"] = [{"title": "Pipeline", "state": clean(pipeline["status"])}]
         return detail
 
     @staticmethod
@@ -441,6 +510,12 @@ def main(args):
         return repo.commit(*params[1:])
     if mode in {"issues", "reviews", "runs"}:
         return repo.activity_page(mode)
+    if mode == "revision":
+        return repo.revision(params[1])
+    if mode == "pull_page":
+        return repo.pull_page(*params[1:])
+    if mode == "file_patch":
+        return repo.file_patch(*params[1:])
     if mode == "jobs":
         return {"items": repo.jobs(int(params[1]))}
     if mode == "run":

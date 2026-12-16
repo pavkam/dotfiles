@@ -126,6 +126,7 @@ function M.new(ui, rex, target)
   function host:tag(item)
     if item.kind == "review" then
       return (self.project.provider == "GitHub" and "PR #" or "MR !") .. item.number
+    elseif item.kind == "revision" then return "Commit " .. item.number:sub(1, 8)
     elseif item.kind == "issue" then return "#" .. item.number
     elseif item.kind == "run" then return (self.project.provider == "GitHub" and "Run #" or "Pipeline #") .. (item.sequence or item.number)
     elseif item.kind == "group" then return item.title end
@@ -221,8 +222,7 @@ function M.new(ui, rex, target)
   local function ref_name(ref)
     return (ref or ""):gsub("^refs/merge%-requests/(%d+)/[%a]+$", "MR !%1")
   end
-  local function render(item)
-    local tag = item.kind == "run" and "#" .. item.sequence or host:tag(item)
+  local function activity_meta(item)
     local info = item.stage or ref_name(item.branch)
     if item.kind == "run" and info == item.title then info = "" end
     if item.target then info = info .. " → " .. item.target end
@@ -237,9 +237,13 @@ function M.new(ui, rex, target)
     if item.allowed then meta[#meta + 1] = { "  ·  allowed to fail", "muted" } end
     if item.duration then meta[#meta + 1] = { "  ·  " .. item.duration, "muted" } end
     if item.updated and item.updated ~= "" then meta[#meta + 1] = { "  ·  " .. ui.timestamp(item.updated), "muted" } end
+    return meta
+  end
+  local function render(item)
+    local tag = item.kind == "run" and "#" .. item.sequence or host:tag(item)
     local title = { { item.title, "title" } }
     if item.kind ~= "job" then table.insert(title, 1, { tag .. "  ", "accent" }) end
-    return { title, meta }
+    return { title, activity_meta(item) }
   end
 
   local function source_search(section, open, prepare_rows)
@@ -544,7 +548,73 @@ function M.new(ui, rex, target)
     return body
   end
 
-  function host:detail(item, open, web)
+  -- One selectable document keeps the PR description, CI, commits and paths
+  -- together. Only the selected row is sent to a child viewer.
+  local function review_sections(sections, data, item, owner, open, git, update)
+    local function section(key, title, empty, entry)
+      local group = data[key]
+      if not group then return end
+      local total = data[key .. "_total"]
+      if total then title = title .. " · " .. total end
+      local rows, notes = {}, {}
+      for _, row in ipairs(group.items) do rows[#rows + 1] = entry(row) end
+      if group.next_cursor then
+        local sha = data[key .. "_sha"]
+        rows[#rows + 1] = { id = "more:" .. key .. ":" .. group.next_cursor, label = "Load more", label_style = "accent",
+          value = "", action = "Load more", on_open = function()
+            if host.pending then return end
+            host:fetch("pull_page", function(page)
+              group.error = page.error
+              if not page.error then
+                for _, row in ipairs(page.items) do group.items[#group.items + 1] = row end
+                group.next_cursor = page.next_cursor
+              end
+              update(data)
+            end, sha or item.number, sha and "runs" or key, group.next_cursor)
+          end }
+      elseif total and #rows < total and not group.error then
+        notes[1] = { { "GitHub returned " .. #rows .. " of " .. total, "warning" } }
+      elseif #rows == 0 then
+        notes[1] = { { empty, "muted" } }
+      end
+      if group.error then notes[1] = { { group.error, "warning" } } end
+      sections[#sections + 1] = { title = title, items = rows, paragraphs = notes }
+    end
+    local function run(row)
+      local meta = activity_meta(row)
+      table.insert(meta, 1, { row.title .. "  ", "title" })
+      return { id = row.id, label = host:tag(row), label_style = "accent", icon = "▶",
+        value = meta,
+        action = "Open run", copy = row.url, on_open = function() open(row) end }
+    end
+    section("runs", "Workflow runs", "No workflow runs for this head commit", run)
+    if data.merged_runs and (data.merged_runs.error or #data.merged_runs.items > 0) then
+      section("merged_runs", "Merge commit runs", "No runs for the merge commit", run)
+    end
+    section("commits", "Commits", "No commits", function(row)
+      return { id = row.id, label = row.id:sub(1, 8), label_style = "warning", icon = "●",
+        value = { { row.subject, "title" }, { "  " .. row.author, "accent" }, { "  " .. ui.timestamp(row.date), "muted" } },
+        action = "Open commit", copy = row.id, on_open = function() git.commit(row) end }
+    end)
+    section("files", "Changed files", "No files changed", function(row)
+      local file = git.file(item.number, row.path, row.previous ~= "" and row.previous, row.added, row.removed, function()
+        git.diff(owner, host:tag(item), row.path, function(page, done)
+          local argv = command("file_patch", assert(rex.json.encode(host.project)), item.number, row.index, row.blob, row.path)
+          if not argv then return done(nil, "Provider unavailable") end
+          page:read_async(argv, { timeout = 24 }, function(result)
+            local patch = decode(result)
+            if patch.truncated then patch.text = patch.text .. "\n… Patch truncated" end
+            return done(patch.text, patch.error)
+          end, true)
+        end)
+      end)
+      file.action, file.copy = "File diff", row.path
+      if row.status ~= "modified" then file.value[#file.value + 1] = { "  " .. row.status, "muted" } end
+      return file
+    end)
+  end
+
+  function host:detail(item, open, web, git)
     local app
     local is_run, group = item.kind == "run", item.kind == "group"
     local list = group or is_run
@@ -558,10 +628,17 @@ function M.new(ui, rex, target)
       empty = "", on_open = function(_, row) open(row) end } or ui.rich_text{ word_wrap = true }
     if group and item.section ~= "related" then view.source_search = source_search(item.section, open)
     end
-    local message, snapshot, next_date
+    local message, snapshot, next_date, display
     local function document(data, now)
       next_date = nil
-      local fields = { { icon = "◐", label = "Status", value = { self:status(data.state or item.state) } } }
+      local fields = {}
+      if data.state or item.state then
+        fields[1] = { icon = "◐", label = "Status", value = { self:status(data.state or item.state) } }
+      end
+      if data.additions and data.deletions then
+        fields[#fields + 1] = { icon = "±", label = "Changes", value = {
+          { "+" .. data.additions, "success" }, { "  −" .. data.deletions, "danger" } } }
+      end
       if data.author and data.author ~= "" then
         fields[#fields + 1] = { icon = "@", label = "Author", value = data.author }
       end
@@ -585,7 +662,7 @@ function M.new(ui, rex, target)
           label = name, value = value }
       end
       local checks, steps, paragraphs = {}, {}, {}
-      for _, run in ipairs(data.checks or item.checks or {}) do
+      for _, run in ipairs(data.checks or (not data.runs and item.checks) or {}) do
         checks[#checks + 1] = { label = run.title, value = { self:status(run.state) } }
       end
       if data.check_error then
@@ -598,13 +675,15 @@ function M.new(ui, rex, target)
         for line in (data.body:gsub("\r\n", "\n") .. "\n"):gmatch("(.-)\n") do paragraphs[#paragraphs + 1] = line end
       end
       local ref = item.kind == "job" and "Job #" .. item.number or label
+      local sections = { { title = "Description", paragraphs = paragraphs },
+        { title = "Checks", fields = checks }, { title = "Steps", fields = steps } }
+      if data.files then review_sections(sections, data, item, app, open, git, display) end
       view:set_content(ui.detail_document{
         title = data.title or item.title, byline = ref .. "  ·  " .. self.project.provider .. "  ·  " .. self.project.path,
-        fields = fields, sections = { { title = "Description", paragraphs = paragraphs },
-          { title = "Checks", fields = checks }, { title = "Steps", fields = steps } },
+        fields = fields, sections = sections,
       }, true)
     end
-    local function display(data)
+    display = function(data)
       if is_run then
         if data.run and not data.run.error then item = data.run end
         message = data.run and data.run.error
@@ -620,10 +699,11 @@ function M.new(ui, rex, target)
         if data.error then return end
         snapshot = data
         -- Finish a copy against the visible document before applying new bytes.
-        if view:selection() then next_date = 0 else document(data) end
+        if view:selection() or app.grab then next_date = 0 else document(data) end
       end
     end
     local function refresh()
+      if self.pending then return end
       if item.section == "related" then
         if item.commit_refs then return self:commit(item.sha, item.items, display, item.commit_refs) end
         return self:fetch("activity", function(data)
@@ -682,7 +762,15 @@ function M.new(ui, rex, target)
     if item.section == "related" then
       body = ui.column{ header, ui.label{ text = "Loaded matches · / Search provider · ⌃R Refresh", style = "muted" }, view }
     end
+    local function selected()
+      local active = not list and view:current_item()
+      return active and active.entry
+    end
     local shortcuts = { title = label, { "Ctrl+R", "Refresh details" } }
+    if self.project.provider == "GitHub" and (item.kind == "review" or item.kind == "revision") then
+      shortcuts[#shortcuts + 1] = { "↑ ↓", "Select an item" }
+      shortcuts[#shortcuts + 1] = { "Double-click / Enter", "Open the selected item", short = "Open" }
+    end
     if list then shortcuts[#shortcuts + 1] = { "Esc", "Close this pane" } else ui.reader_shortcuts(shortcuts) end
     app = ui.app{
       compact_max = 50, navigation_hints = false,
@@ -692,7 +780,7 @@ function M.new(ui, rex, target)
       busy = function() return self.pending end,
       on_tick = function(_, now)
         if self:poll() then return true end
-        if next_date and now >= next_date and not view:selection() then document(snapshot, now) return true end
+        if next_date and now >= next_date and not view:selection() and not app.grab then document(snapshot, now) return true end
       end, on_refresh = refresh,
       actions = function()
         local row = current()
@@ -707,6 +795,8 @@ function M.new(ui, rex, target)
       hints = function()
         local row = current()
         local hints = {}
+        local entry = selected()
+        if entry then hints[#hints + 1] = { "↵", entry.action, "success", action = "open" } end
         if list and view:current() then
           local node = view:current()
           local action = node.kind == "run" and "Open run" or "Details ↓"
@@ -718,7 +808,10 @@ function M.new(ui, rex, target)
       end,
       message = function() return message end,
       shortcuts = shortcuts,
-      selection_value = function() local row = current() return row and row.url end,
+      selection_value = function()
+        local entry, row = selected(), current()
+        return entry and entry.copy or row and row.url
+      end,
       on_key = function(_, key)
         if key == "web" then
           local row = current()

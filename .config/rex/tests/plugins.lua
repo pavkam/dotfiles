@@ -931,6 +931,72 @@ do
   hosted:on_paint()
   check(hosted.focus == log_view and #jobs == before, "Reuse the loaded log on return")
 
+  -- Follow PR rows through the real detail, split and diff controllers.
+  do
+    local sha = string.rep("a", 40)
+    local pr = { kind = "review", number = 4, title = "Review", state = "open" }
+    local run = activities.runs.items[1]
+    run.url = "https://github.com/org/repo/actions/runs/8"
+    local data = { commits = { items = { { id = sha, subject = "Update", author = "Ada", date = "" } } },
+      runs = { items = { run } }, runs_sha = sha, files_total = 2,
+      files = { items = { { path = "new.lua", previous = "old.lua", status = "renamed",
+        added = 3, removed = 2, index = 1, blob = "blob" } }, next_cursor = "2" } }
+    local available, request = true
+    local fixture = { session = hosted_host.session, json = hosted_host.json, exec = function(argv)
+      if argv[1] == "git" then
+        check(argv[12] == "cat-file" and argv[14] == sha)
+        return { ok = available }
+      end
+      request = argv
+      local response = data
+      if argv[5] == "file_patch" then response = { text = "@@ -1 +1 @@\n-old\n+patch" }
+      elseif argv[5] == "pull_page" then
+        response = { items = { { path = "last.lua", status = "added", added = 1, removed = 0 } } }
+      else check(argv[5] == "review") end
+      return { ok = true, stdout = response }
+    end }
+    local page = launch("files", fixture, nil, { path = "/repo", project = project, hosted_item = pr })
+    for _, width in ipairs({ 36, 124 }) do
+      local frame = screen(page, width, 36)
+      for _, part in ipairs({ "Workflow runs", "Run #8", "Build", "Passed", "Commits", "Update",
+        "Changed files · 2", "old.lua → new.lua", "Load more" }) do has(frame, part) end
+    end
+    page:handle("down")
+    check(page:selection_value() == run.url)
+    page:handle("open")
+    check(jobs_pane.layout.block.options.command[4].hosted_item == run)
+    page:handle("down")
+    check(page:selection_value() == sha)
+    page:handle("open")
+    check(jobs_pane.layout.block.options.command[4].commit_id == sha)
+    available = false
+    page:handle("open")
+    check(jobs_pane.layout.block.options.command[4].hosted_item.kind == "revision")
+    local frame = screen(page, 124, 36)
+    local prefix = frame:match("^(.-)old%.lua")
+    local y = select(2, prefix:gsub("\n", "")) + 1
+    local x = ui.width(prefix:match("[^\n]*$")) + 1
+    page:handle("click", y, x)
+    page:handle("release", y, x)
+    check(page:selection_value() == "new.lua" and #page.pages == 0)
+    page:handle("click", y, x)
+    page:handle("release", y, x)
+    has(screen(page), "+patch")
+    check(request[5] == "file_patch" and request[10] == "new.lua")
+    key(page, "quit")
+    check(page:selection_value() == "new.lua")
+    page:handle("down")
+    has(key(page, "open"), "last.lua")
+    check(request[5] == "pull_page" and request[8] == "files" and request[9] == "2")
+    data.runs = { items = {} }
+    data.files = { items = {}, error = "File access denied" }
+    key(page, "refresh")
+    local refreshed = screen(page, 124, 36)
+    has(refreshed, "No workflow runs")
+    has(refreshed, "File access denied")
+    has(refreshed, "Update")
+  end
+
   -- A late provider response may add a section above the user's selected filename.
   -- Keep its original text stable until the selection is released.
   reads = {}
