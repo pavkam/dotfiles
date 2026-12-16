@@ -1,8 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
-local function process_name(name)
-  if ui.program_kind(name) then return ui.identity(name, name, rex.args.icons) end
-  return name
-end
+local function process_name(name) return ui.process_name(name, rex.args.icons) end
 local function open_process_pane(pid, options, name)
   return rex.session.new_split{
     anchor_id = rex.block_id, direction = "vertical", side = "after", ratio = 0.45, focus = true,
@@ -493,8 +490,9 @@ for _, key in ipairs({ "cpu", "user", "sys", "samples", "rx", "tx", "cycles", "i
   hist[key] = {}
 end
 
-local function event(at, text, pid)
-  events[#events + 1] = { at = at, description = text, pid = pid or 0, clock = ui.local_time(os.time(), "%H:%M:%S") }
+local function event(at, text, pid, name)
+  events[#events + 1] = { at = at, description = text .. (name or ""), pid = pid or 0,
+    label = name and text .. process_name(name), clock = ui.local_time(os.time(), "%H:%M:%S") }
   if #events > 50 then table.remove(events, 1) end
 end
 
@@ -562,7 +560,7 @@ local function ingest(s, at)
   end
   local last = function(list) return list[#list] end
   if r.cpu >= 0.8 and (not last(hist.cpu) or last(hist.cpu) < 0.8) then
-    event(at, "CPU above 80%" .. (top and ": " .. top.name or ""), top and top.pid)
+    event(at, "CPU above 80%" .. (top and ": " or ""), top and top.pid, top and top.name)
   end
   if r.rx + r.tx >= 10e6 and (not last(hist.rx) or last(hist.rx) + last(hist.tx) < 10e6) then
     event(at, "Network above 10 MB/s")
@@ -1254,7 +1252,7 @@ local event_list = ui.list{
   empty = { text = "No threshold crossings yet  ·  CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB", short = "No events yet" },
   format = function(e)
     local ago = rates and math.max(0, rates.at - e.at) or 0
-    return { label = e.description, detail = ("%.0fs ago  ·  %s"):format(ago, e.clock), icon = "◆",
+    return { label = e.label or e.description, detail = ("%.0fs ago  ·  %s"):format(ago, e.clock), icon = "◆",
       icon_style = e.pid > 0 and "danger" or "warning" }
   end,
   id_of = function(e) return e.at .. e.description end,
@@ -1335,7 +1333,7 @@ local function wall_labels()
   local out, seen = {}, {}
   for i, p in ipairs(ranked("cpu")) do
     if i > 40 then break end
-    local name = short_name(p.name)
+    local name = process_name(short_name(p.name))
     if name ~= "" and not seen[name] then
       seen[name] = true
       out[#out + 1] = name
@@ -1562,9 +1560,9 @@ local function process_metrics(pid)
     local lines = {}
     for _, other in ipairs(rates and rates.processes or {}) do
       if p and other.pid == p.ppid then
-        table.insert(lines, 1, { { "Parent  ", "muted" }, { other.name, "bright" }, { "  " .. other.pid, "muted" } })
+        table.insert(lines, 1, { { "Parent  ", "muted" }, { process_name(other.name), "bright" }, { "  " .. other.pid, "muted" } })
       elseif other.ppid == pid and #lines < 5 then
-        lines[#lines + 1] = { { "Child   ", "muted" }, { other.name, "bright" }, { "  " .. other.pid, "muted" } }
+        lines[#lines + 1] = { { "Child   ", "muted" }, { process_name(other.name), "bright" }, { "  " .. other.pid, "muted" } }
       end
     end
     if #lines == 0 then lines[1] = faint("No visible parent or child processes") end

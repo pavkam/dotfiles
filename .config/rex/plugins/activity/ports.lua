@@ -81,9 +81,7 @@ local function listener_rows(listeners)
     table.sort(processes)
     row.owned = #names > 0
     row.name = row.owned and table.concat(names, ", ") or "—"
-    for i, name in ipairs(names) do
-      if ui.program_kind(name) then names[i] = ui.identity(name, name, icons) end
-    end
+    for i, name in ipairs(names) do names[i] = ui.process_name(name, icons) end
     row.display_name = row.owned and table.concat(names, ", ") or nil
     row.search = (row.id .. " " .. table.concat(processes, "  ·  ")):lower()
     for i, label in ipairs(processes) do processes[i] = identities[label] or label end

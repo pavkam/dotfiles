@@ -1601,6 +1601,30 @@ do
   end
   entry.name = original
 end
+do
+  child = "claude"
+  local isolated = { block = process_host.block, exec = process_host.exec }
+  local tree = launch("activity", isolated)
+  screen(tree, 120, 20)
+  local row = tree.focus.items[2]
+  check(row.name == child)
+  local results = source_results(tree, child)
+  has(screen(tree, 70, 18), ui.identity(child, child))
+  check(results:selection_value() == "110")
+  key(tree, "quit")
+  for _, width in ipairs({ 48, 140 }) do
+    local pane = launch("activity", isolated, nil, { source_block = "fixture", detail_pid = 110,
+      detail_identity = row.identity, icons = width == 140 })
+    screen(pane, width, 42)
+    has(pane.focus.value, ui.identity(child, child, width == 140) .. "  110")
+    pane:handle("select_all")
+    local raw = pane.focus:selected_text()
+    has(raw, "└─ claude  110")
+    check(not raw:find(ui.identity(child, child, width == 140), 1, true),
+      "Ancestry copies raw names in both layouts")
+  end
+  child = "python3.12"
+end
 check(source_results(processes, "server.py"):selection_value() == "110")
 key(processes, "quit")
 common(processes, true)

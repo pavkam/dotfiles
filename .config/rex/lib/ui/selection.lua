@@ -27,6 +27,13 @@ function ui.identity(name, program, icons)
   return ui.identity_glyph(program or name, icons) .. " " .. ui.display(name)
 end
 
+-- A process table mixes shells and agents with ordinary executables.
+function ui.process_name(name, icons)
+  local kind = ui.program_kind(name)
+  if kind then return ui.identity(name, kind, icons) end
+  return name
+end
+
 -- Mark the prefix on a rendered byline as display-only for text selection.
 function ui.identity_span(rendered, style)
   local gap = rendered:find(" ", 1, true)

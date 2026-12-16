@@ -690,7 +690,9 @@ Use `ui.identity(name, program, icons)` for a one-cell program icon followed
 by one space and the visible name. Read `ui.pane_program(rex, block)` when
 the pane is live. It checks the effective app before the foreground process,
 so custom labels and wrappers keep their actual type. For a renderer with a
-separate icon slot, use `ui.identity_glyph(program, icons)`. Keep original
+separate icon slot, use `ui.identity_glyph(program, icons)`. In a mixed
+process list, `ui.process_name(name, icons)` decorates known agent and shell
+names and leaves other executables unchanged. Keep original
 names in the data, sort, search and clipboard callbacks. Wrap a rendered
 byline in `ui.identity_span` when adding it to a rich text reader. Its
 `plain_text()` and selected text omit the display prefix.

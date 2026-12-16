@@ -694,7 +694,7 @@ local function signal_key(self, key, entry, root)
     local where = remote(self.where) or ui.host.here(rex)
     local host = ui.host.label(where) or where.label or "Local"
     local target = { pid = entry.pid, identity = entry.identity, signal = key, host = host, host_id = where.id }
-    self:confirm({ ("⌃Y Send %s to %d?"):format(key, entry.pid), host .. " · " .. ui.display(entry.name) },
+    self:confirm({ ("⌃Y Send %s to %d?"):format(key, entry.pid), host .. " · " .. ui.process_name(ui.display(entry.name), icons) },
       function()
         local current = remote(self.where) or ui.host.here(rex)
         if current.id ~= target.host_id or (ui.host.label(current) or current.label or "Local") ~= target.host then
@@ -773,7 +773,7 @@ function scope_spans(available)
     { { name, "accent" }, { " · " .. n, "text" } },
     { { "All", "accent" }, { " · " .. n, "text" } },
   } or {
-    { { name, "accent" }, { " · " .. (snapshot and snapshot.root and snapshot.root.name .. " · " or "")
+    { { name, "accent" }, { " · " .. (snapshot and snapshot.root and ui.process_name(snapshot.root.name, icons) .. " · " or "")
       .. count_text(n, "process"), "text" } },
     { { name, "accent" }, { " · " .. count_text(n, "process"), "text" } },
     { { "Pane", "accent" }, { " · " .. n, "text" } },
@@ -870,6 +870,10 @@ end
 -- The chain from the top of the pane (multiplexer, shell, ...) down to the
 -- entry, then its children: a small tree that says what runs where.
 local function ancestry_rows(snap, entry)
+  local function name_span(name, style)
+    if ui.program_kind(name) then return ui.identity_span(ui.identity(name, name, icons), style) end
+    return { name or "?", style }
+  end
   local chain, node = {}, entry
   while node and #chain < 32 do
     table.insert(chain, 1, node)
@@ -883,12 +887,12 @@ local function ancestry_rows(snap, entry)
   for i, item in ipairs(chain) do
     local indent = i == 1 and "" or string.rep("   ", i - 2) .. "└─ "
     local style = item == entry and "bright" or item == (snap and snap.root) and "accent" or "text"
-    rows[#rows + 1] = { { indent, "muted" }, { item.name or "?", style }, { "  " .. item.pid, "muted" } }
+    rows[#rows + 1] = { { indent, "muted" }, name_span(item.name, style), { "  " .. item.pid, "muted" } }
   end
   local depth = string.rep("   ", math.max(0, #chain - 1))
   for i, child in ipairs(entry.children or {}) do
     local branch = i == #entry.children and "└─ " or "├─ "
-    rows[#rows + 1] = { { depth .. branch, "muted" }, { child.name, "text" }, { "  " .. child.pid, "muted" },
+    rows[#rows + 1] = { { depth .. branch, "muted" }, name_span(child.name, "text"), { "  " .. child.pid, "muted" },
       { ("  %.1f%%"):format(child.cpu), "accent" }, { "  " .. memory(child.rss), "special" } }
   end
   return rows
@@ -986,7 +990,9 @@ local function process_details()
       end
       local entry = displayed or latest
       local program = entry.pid and program_for(entry) or generic
-      header.segments = { { text = entry.name or "Process", icon = program[1] }, { text = "PID " .. pid } }
+      local name = entry.name or "Process"
+      local label = program[3] and { text = ui.process_name(name, icons) } or { text = name, icon = program[1] }
+      header.segments = { label, { text = "PID " .. pid } }
       header.right = {}
       if entry.pid and w >= 36 then
         header.right = unavailable and { { "Last sample", "warning" } } or state(entry.state, 17)
@@ -1019,7 +1025,7 @@ end
 tree.source_search = {
   open_label = function() return "Inspect" end,
   title = scope == "all" and "All processes" or "Foreground processes",
-  label = function(item) return item.pid .. "  " .. item.name end,
+  label = function(item) return item.pid .. "  " .. ui.process_name(item.name, icons) end,
   copy = function(item) return tostring(item.pid) end, open = inspect,
   run = function(_, query, _, done)
     local live, err = sample(app)
