@@ -11,7 +11,7 @@ Hi! This is my terminal setup for macOS and Linux: the shell, the editor setting
 - **Shell:** Zsh with Oh My Zsh, Powerlevel10k and `fzf`, plus an optional [start menu](#start-menu) that gets you into a repository quickly.
 - **Rex:** [shared keybindings](.config/rex/dotfiles.lua), sidebars for [files and Git, Activity and notes](#rex-sidebars), a [task board for agents](#agent-tasks) and a [browser](#browser).
 - **Editors:** a small, plugin-free [Neovim](#neovim) setup, stock Vim, and VS Code settings.
-- **Tools:** Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf and [terminal-browser](https://terminal-browser.sh/).
+- **Tools:** Rust, Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf and [terminal-browser](https://terminal-browser.sh/).
 - **Everyday settings:** Git, Docker, `bat`, `htop` and Midnight Commander. Standalone tmux sessions keep their own settings.
 
 There's also a cat. You can [turn it off](#start-menu), but why would you?
@@ -407,10 +407,11 @@ Everything in [.agents/skills](.agents/skills) is linked into `~/.agents/skills`
 
 Shared agent instructions live in [.agents/instructions](.agents/instructions), linked to `~/.agents/instructions`. The installer adds a session-start hook to Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) that loads them, so your own `CLAUDE.md` and `AGENTS.md` stay local and untouched. Top-level `*.md` files load in every session. Files in [rex/](.agents/instructions/rex) load only inside a Rex pane and teach agents how to name sessions and tabs, run tasks and subagents in panes, and show files in Leaf. Codex may ask you to trust the new hook the first time it runs.
 
-### Python, Node.js and the keypad
+### Python, Node.js, Rust and the keypad
 
 - **Python:** pyenv shims pick the version. Zsh activates project environments named `.venv`, `venv` or `.virtualenv`.
 - **Node.js:** NVM uses the nearest `.nvmrc`, or your default version. If a project's version is missing, run `nvm install` there.
+- **Rust:** the installer sets up stable Rust with Cargo, Clippy and rustfmt through [rustup](https://rustup.rs) and keeps an existing Rust install. Run `rustup update` for newer versions.
 - **macOS keypad:** `8`, `4`, `2` and `6` act as Up, Left, Down and Right. A [LaunchAgent](Library/LaunchAgents/com.local.KeyRemapping.plist) sets this at login.
 
 ## For agents

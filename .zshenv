@@ -62,6 +62,8 @@ fi
 [[ -d "$HOME/.dotnet/tools" ]] && path=("$HOME/.dotnet/tools" "${path[@]}")
 [[ -r "$HOME/.zshenv.local" ]] && source "$HOME/.zshenv.local"
 
+[[ -d "${CARGO_HOME:-$HOME/.cargo}/bin" ]] && path=("${CARGO_HOME:-$HOME/.cargo}/bin" "${path[@]}")
+
 export PYENV_ROOT="${PYENV_ROOT:-$HOME/.pyenv}"
 for _pyenv_bin in "$HOME/.local/share/pyenv/bin" "$PYENV_ROOT/bin"; do
     [[ -x "$_pyenv_bin/pyenv" ]] && path=("$_pyenv_bin" "${path[@]}")

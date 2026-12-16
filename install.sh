@@ -39,6 +39,7 @@ ZSH_SYNTAX_HIGHLIGHTING_GIT_REPO="https://github.com/zsh-users/zsh-syntax-highli
 NVM_INSTALL_URL="https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh"
 PY_ENV_GIT_REPO="https://github.com/pyenv/pyenv.git"
 PY_ENV_VIRTUALENV_GIT_REPO="https://github.com/pyenv/pyenv-virtualenv.git"
+RUSTUP_INSTALL_URL="https://sh.rustup.rs"
 CLAUDE_CODE_INSTALL_URL="https://claude.ai/install.sh"
 TERMINAL_BROWSER_INSTALL_URL="https://terminal-browser.sh/install"
 LEAF_INSTALL_URL="https://leaf.dipxsy.app"
@@ -50,7 +51,7 @@ LEAF_FORMULA="deepanshumishraa/tap/leaf"
 function list_sections() {
   cat <<'EOF'
   packages  System packages via Homebrew, Pacman, or APT
-  tools     Python shims, Node.js, and standalone developer tools
+  tools     Python shims, Node.js, Rust, and standalone developer tools
   npm       Global npm packages managed by these dotfiles
   shell     Zsh configuration, Oh My Zsh, and plugins
   config    Shared Git, terminal, and other application settings
@@ -267,8 +268,21 @@ function run_downloaded_installer() (
   local script
   script=$(mktemp "${TMPDIR:-/tmp}/dotfiles-installer.XXXXXX") || return 1
   trap 'rm -f -- "$script"' EXIT
-  run curl -fsSL "$1" -o "$script" && run "$2" "$script"
+  run curl -fsSL "$1" -o "$script" && run "$2" "$script" "${@:3}"
 )
+
+# Keep an existing Rust install. .zshenv adds Cargo's bin folder to PATH, so rustup leaves profiles alone.
+function install_rust() {
+  export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+  if ! command -v rustup >/dev/null && ! command -v cargo >/dev/null; then
+    roll "Installing Rust with rustup..."
+    run_downloaded_installer "$RUSTUP_INSTALL_URL" sh -y --no-modify-path || err "Failed to install Rust."
+  fi
+  if command -v rustup >/dev/null && ! run rustup default; then
+    roll "Selecting the stable Rust toolchain..."
+    run rustup default stable || err "Failed to set the default Rust toolchain."
+  fi
+}
 
 function install_terminal_browser() {
   local browser skill_dir
@@ -852,6 +866,8 @@ function install_tools_section() {
     run nvm alias default "$installed_node" || err "Failed to set the default Node.js version."
   fi
   run nvm use --silent default || err "Failed to select the default Node.js version."
+
+  install_rust
 
   if [ -n "$DISTRO_ARCH$DISTRO_DEBIAN" ]; then
     case $(uname -m) in
