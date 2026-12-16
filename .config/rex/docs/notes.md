@@ -1,6 +1,11 @@
 # Notes
 
-Quick capture shared by every pane. **Ctrl+Space Enter** saves the selected terminal text, **Ctrl+Space N** opens the list, and the palette has "add a note" and "from clipboard" actions. Agents use `notes_add`, `notes_list` and `notes_read`.
+**Ctrl+Space N** opens the list. Agents use `notes_add`, `notes_list` and `notes_read`.
+
+Notes captures text on demand because [Rex only delivers events to scripts](https://www.superlogical.com/rex/docs/automate/lua-events).
+
+- On a local Mac, **Ctrl+Space Enter** asks the client to copy the current selection and saves it only if the pasteboard revision changes.
+- **Add Note from Clipboard** reads the server's system clipboard. If it has no text, Notes reads the pane's latest program copy through `clipboard_read`.
 
 ## Parts
 

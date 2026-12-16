@@ -242,8 +242,8 @@ Notes works on macOS and Linux and needs `python3`. When the Rex hosts share a [
 To add one, press **Alt+Space** and search for **Add Note**:
 
 - **Add Note…** lets you type the body.
-- **Add Note from Clipboard** uses copied text: the system clipboard where there is one, otherwise the last text a program in the pane copied.
-- **Add Note from Selection** uses the text you last selected with the mouse in the terminal. **Ctrl+Space** then **Enter** does the same. It works from any client and on any server, because the terminal reports the selection itself.
+- **Add Note from Clipboard** reads the system clipboard on the Rex server. If it has no text, Notes asks the pane for the most recent text a program copied there (OSC 52). Rex keeps that copy for about a minute.
+- **Add Note from Selection** copies the current terminal selection when the Rex app and server share the same Mac clipboard. **Ctrl+Space** then **Enter** does the same. On other hosts, copy the text and paste it into **Add Note…**.
 
 Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel. Saving keeps focus in the terminal. At 50 columns or fewer, open the list yourself with **Ctrl+Space → N**.
 

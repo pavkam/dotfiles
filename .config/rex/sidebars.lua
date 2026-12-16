@@ -12,8 +12,7 @@ dofile(files .. "/init.lua").setup{
   log_key = "ctrl+space>g",
 }
 
--- Notes works on every platform: selections come from the terminal itself,
--- and the store follows the Tasks master when one is known.
+-- Notes follows the Tasks master when one is known.
 local notes = root .. "/plugins/notes"
 dofile(notes .. "/init.lua").setup{
   ui = ui,

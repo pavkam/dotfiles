@@ -1,5 +1,5 @@
 -- Notes store routing: local by default, the Tasks master over ssh when one
--- is named, and the selection/clipboard capture from terminal events.
+-- is named, and clipboard capture on a host without a desktop.
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 -- The plugin loads dot.* from lib/, as the toolkit arranges in a Rex session.
 package.path = root .. "/lib/?.lua;" .. package.path
@@ -7,7 +7,7 @@ local checks = 0
 local function check(ok, msg) checks = checks + 1 assert(ok, msg) end
 
 local opts_missing, installed = false, false
-local function load(opts)
+local function load(opts, read_copy)
   local actions, calls, handlers = {}, {}, {}
   local host = {
     action = function(spec) actions[spec.name] = spec.run end,
@@ -18,7 +18,7 @@ local function load(opts)
       return text == "[]" and {} or { { id = "a1", text = "Title\nbody" } }
     end },
     exec = function(argv, opts)
-      if argv[1] == "sh" then return { ok = false, code = 127 } end -- no desktop clipboard here
+      if argv[1] == "wl-paste" or argv[1] == "xclip" or argv[1] == "xsel" then return { ok = false } end
       calls[#calls + 1] = { argv = argv, stdin = opts and opts.stdin }
       -- opts.missing: the remote host has no backend blob until one is installed.
       if opts_missing and argv[1] == "ssh" and argv[#argv] ~= "--install" and not installed then
@@ -27,7 +27,11 @@ local function load(opts)
       if argv[#argv] == "--install" then installed = true end
       return { ok = true, stdout = "a1\n" }
     end,
-    block = { call = function(_, method, args) return method == "blob_read" and { text = "big selection" } or nil end },
+    block = { call = function(terminal, method, args)
+      if method == "size" then return { columns = 40 } end
+      assert(terminal == "com.superlogical.terminal" and method == "clipboard_read" and args.block_id == "work")
+      return read_copy(args)
+    end },
     ui = { input = function(o) if o.title == "Note Title" then return "Saved", "ok" end end },
   }
   local file = assert(io.open(root .. "/plugins/notes/init.lua"))
@@ -35,7 +39,8 @@ local function load(opts)
   file:close()
   local source = { block_id = "work", window_id = "w" }
   local pane = { find = function() end, open = function() return {} end }
-  opts.sidebar = { new = function() return pane end, source = function() return source end, is_terminal = function() return true end }
+  opts.sidebar = { terminal = "com.superlogical.terminal", new = function() return pane end,
+    source = function() return source end, is_terminal = function() return true end }
   opts.viewer = root .. "/plugins/notes/viewer.lua"
   opts.capture_key, opts.key, opts.mac = "c", "k", false
   plugin.setup(opts)
@@ -94,17 +99,29 @@ actions.notes_add(nil, { text = "hello" })
 check(calls[#calls].argv[1] == "python3", "No master found: stay local")
 rex.exec({ "rm", "-rf", dir })
 
--- Selections reported by the terminal become notes without any clipboard.
-local handlers
-actions, calls, handlers = load({ master = false })
-check(handlers["terminal.selection_copied"] and handlers["terminal.clipboard_written"], "Listen for selections and copies")
-handlers["terminal.selection_copied"]({}, { block_id = "work", text = "selected words" })
-actions.save_note({ block_id = "work" })
-check(calls[#calls].stdin == "Saved\nselected words", "Save the remembered selection under its title")
-handlers["terminal.selection_copied"]({}, { block_id = "work", id = 7 })
-actions.save_note({ block_id = "work" })
-check(calls[#calls].stdin == "Saved\nbig selection", "Read a large selection by its ID")
-handlers["terminal.clipboard_written"]({}, { block_id = "work", text = "yanked text" })
-actions.add_note_from_clipboard({ block_id = "work" })
-check(calls[#calls].stdin == "Saved\nyanked text", "Fall back to the pane's last program copy")
+-- Rex exposes rex.on in init.lua but warns and never dispatches events there.
+local handlers, reads = nil, 0
+local first = "copied ✓\n"
+local last = { id = 7, data = "second line", eof = true }
+actions, calls, handlers = load({ master = false }, function(args)
+  reads = reads + 1
+  if (args.offset or 0) == 0 then
+    assert(not args.id, "Ask for the newest copy on each invocation")
+    return { id = 7, data = first, eof = false }
+  end
+  assert(args.id == 7 and args.offset == #first, "Continue the same copy at the byte offset")
+  return last
+end)
+check(next(handlers) == nil and reads == 0, "Config setup must not register event handlers or read the clipboard")
+local ctx = { block_id = "work", client_id = "remote" }
+actions.add_note_from_clipboard(ctx)
+check(reads == 2 and calls[1].stdin == "Saved\n" .. first .. "second line", "Save the complete program copy")
+last.id = 8
+local ok, err = pcall(actions.add_note_from_clipboard, ctx)
+check(not ok and err:find("Copy some text") and #calls == 1, "Never mix two program copies")
+last = nil
+ok, err = pcall(actions.add_note_from_clipboard, ctx)
+check(not ok and err:find("Copy some text") and reads == 6 and #calls == 1, "Never save a partial copy")
+ok, err = pcall(actions.save_note, ctx)
+check(not ok and err:find("Paste the text") and reads == 6 and #calls == 1, "A program copy is not a selection")
 print("Notes routing passed (" .. checks .. " checks)")

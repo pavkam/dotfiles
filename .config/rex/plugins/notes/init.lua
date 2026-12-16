@@ -52,27 +52,19 @@ function notes.setup(opts)
   local opening = {}
   local copying = false
 
-  -- Each terminal's last mouse selection and last program copy (OSC 52), as
-  -- the terminal reports them. Capture needs no OS clipboard on any platform.
-  local recent = { selection = {}, copy = {} }
-  local function remember(kind)
-    return function(_, event)
-      if type(event) ~= "table" or not event.block_id then return end
-      recent[kind][event.block_id] = { text = event.text, id = event.id, at = os.time() }
-    end
-  end
-  if rex.on then
-    pcall(rex.on, "terminal.selection_copied", remember("selection"))
-    pcall(rex.on, "terminal.clipboard_written", remember("copy"))
-  end
-  local function recalled(kind, block_id, max_age)
-    local entry = recent[kind][block_id]
-    if not entry or os.time() - entry.at > (max_age or 900) then return nil end
-    if entry.text then return entry.text end
-    if entry.id then
-      local method = kind == "selection" and "blob_read" or "clipboard_read"
-      local read = rex.block.call("com.superlogical.terminal", method, { block_id = block_id, id = entry.id })
-      return read and (read.text or read.data)
+  -- Config actions receive no terminal events. Read the latest OSC 52 copy
+  -- on demand and keep its ID across chunks if another copy arrives.
+  local function program_copy(block_id)
+    local parts, id, offset = {}, nil, 0
+    while true do
+      local part = rex.block.call(sidebar.terminal, "clipboard_read", {
+        block_id = block_id, id = id, offset = offset,
+      })
+      if not part or not part.id or (id and part.id ~= id) then return nil end
+      if not part.data or part.data == "" then return nil end
+      parts[#parts + 1] = part.data
+      if part.eof then return table.concat(parts) end
+      id, offset = part.id, offset + #part.data
     end
   end
 
@@ -193,8 +185,8 @@ function notes.setup(opts)
     run = function(ctx)
       local source = source_terminal(ctx)
       local text = system_clipboard()
-      if not text or not text:find("%S") then text = recalled("copy", source.block_id) end
-      if not text or not text:find("%S") then error("Copy some text first, or use Add Note from Selection", 0) end
+      if not text or not text:find("%S") then text = program_copy(source.block_id) end
+      if not text or not text:find("%S") then error("Copy some text first, or paste it into Add Note…", 0) end
       return save(ctx, source, text)
     end,
   }
@@ -207,13 +199,9 @@ function notes.setup(opts)
     run = function(ctx)
       local source = source_terminal(ctx)
       if pane.find(source, { source }) then error("Focus the terminal beside Notes", 0) end
-      -- The terminal reports each finished mouse selection, on any platform.
-      local selected = recalled("selection", source.block_id)
-      if selected and selected:find("%S") then return save(ctx, source, selected) end
-      -- Keyboard selections (copy mode) reach only the client's clipboard,
-      -- which this machine can read on a Mac.
+      -- Only use text copied by this request, never a previous clipboard value.
       if not ctx.client_id or not on_mac() then
-        error("Select text in the terminal with the mouse first", 0)
+        error("Selection capture needs a local Mac client. Paste the text into Add Note… instead", 0)
       end
       if copying then error("A selection is already being copied", 0) end
       copying = true
