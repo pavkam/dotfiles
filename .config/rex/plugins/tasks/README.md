@@ -3,8 +3,8 @@
 Press **Ctrl+Space**, then **T**, or choose **Tasks: Toggle** from the Rex
 palette. **Progress** opens one expandable tree of the projects, lanes and tasks in
 the current directory’s board. Use **←/→** to fold or expand a branch and **Enter**
-or double-click to open its details below. The other two tabs are **History** and
-**Ready**. The viewer follows changes automatically while it is open. Pass `project=<id>` to open a project-scoped view.
+or double-click to open details. Projects open in the current pane. **Esc** returns
+to the tree. The other two board tabs are **History** and **Ready**. The viewer follows changes automatically while it is open. Pass `project=<id>` to open a project-scoped view.
 
 The pane opens while Tasks finds the board and loads the first page. The footer
 shows when a read is running. Switching tabs updates the highlight immediately
@@ -18,13 +18,13 @@ From a record, **Ctrl+Space → T** focuses its parent board. Use
 
 Within Progress, project bars count completed lanes and lane bars count closed
 tasks. Expand a lane to see its tasks. Wider panes show each record’s ID beside
-its kind. Enter opens the selected record in a detail pane below.
+its kind. Lane and task records open in a pane below.
 
 The **Activity** strip above the Progress footer follows the selected row’s
 project. A project-scoped board always follows that project. New messages
 arrive at the bottom and briefly glow. The strip shows up to four recent
 updates, including comment excerpts, claims, reviews and completions.
-Click the **Activity ↗** heading or choose **Ctrl+P → Open activity**
+Press **F8**, click **Activity** in the footer or choose **Ctrl+P → Open activity**
 to follow that project below Progress. The pane stays on the chosen project
 when you move in the tree. New events appear first. Browse older entries with
 the arrows, search with **/** and open an event with **Enter**. **Esc** closes
@@ -36,7 +36,7 @@ restarts. On first use, Details is off and Finished is on.
 
 Uncheck **Finished** in the bottom action bar or press **F7** to hide done, cancelled and superseded tasks
 and completed lanes and projects. It applies to
-Progress, Lanes and Tasks, including their search results. A record opened from
+Progress and the Tasks list inside a lane, including their search results. A record opened from
 the board inherits the setting. Progress bars still count all children.
 
 Active tasks show their workflow stage and claim owner below the title. A task
@@ -85,7 +85,10 @@ History empty.
 
 Use **↑ / ↓** to select a row. **← / →** fold or expand a branch and move
 between parents and children. Clicking a disclosure arrow also folds the branch.
-**Enter** or a double-click opens the full record in a focused pane below.
+**Enter** or a double-click opens the full record. A project has **Details**,
+**Comments**, **Prerequisites** and **Artifacts**. Its lanes are in **Progress**.
+The board’s **History** tab follows the board scope. From a project, choose
+**Ctrl+P → Project history** to see only that project and its descendants.
 
 Press **Ctrl+D** or click **Details** in Progress to
 toggle a preview of the selected row. It appears beside the tree in wide panes
@@ -98,8 +101,8 @@ shows the description, status or progress,
 contributor block IDs and recent activity. Wide panes show comments beside history.
 In smaller panes the sections stack and scroll together. Click a tab or press **Tab** to see
 related items, comments, prerequisites or history below the record title.
-Opening a related record creates a child pane of its own. **Esc** closes the detail
-pane. The parent keeps its selection, scroll position, and filter.
+**Esc** goes back from a project or closes a separate detail pane. The parent
+keeps its selection, scroll position and filter.
 
 **F4** or **Ctrl+O** opens a floating Rex pane for a comment on the selected
 project, lane or task. **F2** or **Ctrl+S** posts it. **Esc** cancels an empty

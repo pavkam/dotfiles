@@ -2575,22 +2575,26 @@ do
       check(not screen(board, width, 35):find("Content", 1, true) and tree.width == nil,
         "Progress uses the whole pane by default")
     end
-    key(board, board:binding("\r"))
-    check(split.layout.block.options.command[4].record_id == other.id)
-    check(board.focus == tree and tree:current() == other, "Enter opens the selection directly")
-    split = nil
+    local function open_project()
+      has(key(board, board:binding("\r")), "Content")
+      check(not split and #board.pages == 1 and request.id == other.id and request.tab == "details")
+      local page = board.pages[1]
+      local strip = screen(board, 128, 24):match("^[^\n]*\n[^\n]*\n([^\n]*)")
+      check(not strip:find("Lanes") and not strip:find("History"))
+      has(strip, "Prerequisites")
+      has(footer(page, 128, 24), "Esc Back")
+      key(board, "quit")
+      check(#board.pages == 0 and not board.closed and board.focus == tree and tree:current() == other)
+    end
+    open_project()
     local prior = request
     has(click_footer(board, "⌃D Details", 160, 28), "Content")
     has(screen(board, 160, 28), "Content")
     check(tree.width and tree.width < 100 and request == prior, "Ctrl+D previews the current row without a read")
-    key(board, board:binding("\r"))
-    check(split.layout.block.options.command[4].record_id == other.id and board.focus == tree)
-    split = nil
+    open_project()
     key(board, board:binding("[20~"))
     check(board.focus ~= tree)
-    key(board, board:binding("\r"))
-    check(split.layout.block.options.command[4].record_id == other.id and board.focus == tree)
-    split = nil
+    open_project()
     key(board, board:binding("[20~"))
     key(board, board:binding("[100;5u"))
     check(board.focus == tree and tree:current() == other and not screen(board, 160, 28):find("Content", 1, true))
@@ -2618,6 +2622,12 @@ do
       key(board, "click", row, 10)
     else
       key(board, action or "open")
+    end
+    if not split and selected.kind == "project" then
+      check(request.tab == "details" and request.id == selected.id and #board.pages == 1)
+      parents[#parents + 1] = board
+      board = board.pages[1]
+      return screen(board)
     end
     local block = assert(split).layout.block
     local args = block.options.command[4]
@@ -2747,13 +2757,13 @@ do
   key(board, "quit")
   local bar = footer(board, 132, 24)
   local previous = 0
-  for _, label in ipairs({ "⌃P Actions", "Tab Views", "/ Search", "↑↓ Move", "← → Fold", "↵ Open", "Esc Close",
-    "F4 Comment", "F7 Finished", "⌃D Details", "⌃R Refresh" }) do
+  for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy", "⌃V Send", "/ Search", "⌃R Refresh",
+    "↵ Open", "⌃D Details", "F4 Comment", "F7 Finished", "F8 Activity" }) do
     local at = bar:find(label, 1, true)
     check(at and at > previous, label .. " out of order in " .. bar)
     previous = at
   end
-  check(not bar:find("⌃C Copy", 1, true) and not bar:find("⌃V Send", 1, true))
+  check(not bar:find("Tab Views", 1, true) and not bar:find("Move") and not bar:find("Fold"))
   local first = bar:match("^[^\n]*")
   check(not board:handle("click", board.footer_offset + 1, ui.width(first:match("^(.-)•")) + 1))
   click_footer(board, "Finished")
@@ -2770,12 +2780,11 @@ do
   key(board, board:binding("[57370u"))
   check(request.tab == "tree" and request.hide_finished, "F7 works even when the checkbox cannot fit")
   open_child()
-  check(request.board == "shared" and split.layout.block.options.command[4].board == "shared")
-  check(not request.hide_finished and split.layout.block.options.command[4].hide_finished)
+  check(request.board == "shared" and not split and board.is_page)
   key(board, "tab")
-  toggle_key(board, "F7", "Finished", false)
-  check(request.tab == "work" and request.hide_finished)
+  check(request.tab == "comments" and not request.hide_finished)
   close_child()
+  toggle_key(board, "F7", "Finished", false)
   board = local_board
   key(board, board:binding("\4"))
   has(screen(board):match("^[^\n]*"), "Progress")
@@ -2784,7 +2793,9 @@ do
   has(key(board, "text", "toolkit"), "1/1")
   has(screen(board), "Rex")
   split_error = "Cannot allocate pane"
-  has(key(board, "open"), split_error)
+  has(key(board, "open"), "Shared toolkit")
+  check(not split and #board.pages == 1, "Project details require no split")
+  key(board, "quit")
   check(board.focus:current() == project and board:search_box().value == "toolkit")
   split_error = nil
   has(open_child(3), "Shared toolkit")
@@ -3093,7 +3104,7 @@ do
 
   local function show_tab(name)
     board:frame(150, 28)
-    local record = board.status.id == "tasks-record"
+    local record = board.is_page or board.status.id == "tasks-record"
     local y = record and 3 or 1
     local tabs = board.body[record and 2 or 1]
     for i, tab in ipairs(tabs.items) do
@@ -3144,7 +3155,12 @@ do
   has(key(board, "delete"), "Permanently delete project #1")
   key(board, "open")
   check(#board.pages == 0 and request.op ~= "delete", "Project deletion defaults to Cancel")
-  for _, tab in ipairs({ "work", "comments", "dependencies", "artifacts", "history" }) do
+  key(board, "palette")
+  has(key(board, "text", "project history"), "Project history")
+  key(board, "open")
+  check(not split and #board.pages == 1 and request.id == project.id and request.tab == "history")
+  key(board, "quit")
+  for _, tab in ipairs({ "comments", "dependencies", "artifacts" }) do
     show_tab(tab)
     key(board, "delete")
     check(#board.pages == 0 and request.op ~= "delete", "No parent deletion on " .. tab)
@@ -3285,9 +3301,17 @@ do
     local original = board.focus:current()
     local frame = board:frame(105, 24)
     split = nil
+    local heading
     for y, line in ipairs(frame) do
-      if line:find("Activity · Rex", 1, true) then board:handle("click", y, 4) break end
+      if line:find("Activity · Rex", 1, true) then
+        heading = line:gsub("\27%[[%d;]*m", "")
+        board:handle("click", y, 4)
+        break
+      end
     end
+    check(heading and heading:match("^Activity · Rex ") and not heading:find("↗") and not split)
+    check(board:binding("[19~") == "activity" and board:binding("[57371u") == "activity")
+    key(board, board:binding("F8"))
     local args = assert(split).layout.block.options.command[4]
     check(args.collection == "timeline" and args.record_id == project.id)
     check(board.focus:current() == original)
