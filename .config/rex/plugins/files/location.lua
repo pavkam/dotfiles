@@ -334,4 +334,17 @@ function fs.info(loc, page, done)
   end, true)
 end
 
+function fs.count_files(loc, page, done)
+  if not valid_location(loc) then return done(nil, "Invalid file location") end
+  local command, err = fs.backend_command(loc, { "count", loc.path })
+  if not command then return done(nil, err) end
+  return page:read_async(command, { timeout = 3600 }, function(result, failure)
+    local raw, problem = command_output("count", result, failure)
+    if not raw then return done(nil, problem) end
+    local total, status = raw:match("^(%d+) (%a+)\n$")
+    if status ~= "complete" and status ~= "incomplete" then return done(nil, "Invalid file count") end
+    return done({ total = tonumber(total), complete = status == "complete" })
+  end, true)
+end
+
 return fs

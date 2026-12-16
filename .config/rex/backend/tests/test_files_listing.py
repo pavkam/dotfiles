@@ -126,6 +126,33 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(files("info", str(self.root / "broken"), "--details").stdout.split(b"\0")[1], b"absent")
         self.assertEqual(listing.account_name(mock.Mock(side_effect=KeyError), 123), b"")
 
+    def test_recursive_count(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        self.assertEqual(files("count", str(empty)).stdout, b"0 complete\n")
+        (self.root / "file link").symlink_to("plain")
+        (self.root / "Mixed Folder" / "loop").symlink_to("..")
+        (self.root / "Mixed Folder" / "nested").mkdir()
+        (self.root / "Mixed Folder" / "nested" / "more").touch()
+        # Include dot directories, not links or the FIFO.
+        self.assertEqual(files("count", self.tmp.name, timeout=10).stdout, b"5 complete\n")
+        for name in ("dir link", "dir link/", "plain", "broken", "gone"):
+            result = files("count", os.path.join(self.tmp.name, name))
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every directory")
+    def test_unreadable_count_is_never_reported_as_empty(self):
+        parent = self.root / "parent"
+        parent.mkdir()
+        blocked = parent / "blocked"
+        blocked.mkdir(mode=0)
+        try:
+            self.assertEqual(files("count", str(parent)).stdout, b"0 incomplete\n")
+            self.assertEqual(files("count", self.tmp.name).stdout, b"4 incomplete\n")
+            self.assertEqual(files("count", str(blocked)).returncode, 1)
+        finally:
+            blocked.chmod(0o700)
+
     def test_hexdump_and_cat(self):
         self.assertEqual(files("hexdump", str(self.root / "plain"), "2").stdout, b"6162")
         self.assertEqual(files("cat", str(self.root / "plain")).stdout, b"abc")

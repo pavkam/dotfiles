@@ -57,6 +57,8 @@ end
 local bytes
 function fs.backend_run(_, args) assert(args[1] == "hexdump") return bytes end
 local app = panes.detail(ui, fs, { location = ssh, file_detail = "info" })
+app:on_paint()
+assert(not app.focus.value:find("Files  ", 1, true))
 local function frame(width, height)
   local lines = app:frame(width, height)
   for i, line in ipairs(lines) do
@@ -143,12 +145,92 @@ app:handle(app:binding("\18"))
 assert(frame(50, 24):find("Symbolic link", 1, true))
 assert(app.focus.value:find("Target  absent", 1, true) and app.focus.value:find("UID 404", 1, true))
 assert(not app.focus.value:find("Created", 1, true))
+wire = "lrwxrwxrwx 6 1 404 405 1\0folder"
+app:handle("refresh")
+app:on_paint() -- A link to a directory must not start a walk.
+assert(not app.focus.value:find("Files  ", 1, true))
 wire = nil
 app:handle("refresh")
 assert(frame(50, 18):find("Cannot read properties", 1, true))
 wire = "drwxr-xr-x 96 1 0 0 1\0"
 app:handle("refresh")
 assert(frame(50, 18):find("Directory · Entry size  96 bytes", 1, true))
+
+-- Control both reads independently, including callbacks after cancellation.
+do
+  local jobs = {}
+  function fs.backend_command(loc, args)
+    assert(loc == ssh and args[2] == ssh.path)
+    assert((args[1] == "info" and args[3] == "--details") or (args[1] == "count" and #args == 2))
+    return args
+  end
+  app.host.exec = { start = function(argv)
+    local job = { name = argv[1] }
+    function job:running() return not self.result and not self.killed end
+    function job:kill() self.killed = true end
+    function job:wait() return assert(self.result) end
+    jobs[#jobs + 1] = job
+    return job
+  end }
+  local function finish(output)
+    local job = assert(app.pending_read).job
+    job.result = { ok = true, stdout = output }
+    assert(app:poll_read())
+  end
+  local function start()
+    local n = #jobs
+    app:handle("refresh")
+    app:on_paint()
+    assert(#jobs == n + 1 and jobs[n + 1].name == "info")
+    finish(wire)
+    local text = frame(36, 32)
+    assert(text:find("Files  Counting…", 1, true) and text:find("Permissions", 1, true))
+    assert(#jobs == n + 1)
+    app:on_paint()
+    app:on_paint()
+    assert(#jobs == n + 2 and jobs[n + 2].name == "count")
+    assert(not app:poll_read())
+    return app.pending_read
+  end
+  local stale = start()
+  start()
+  assert(stale.job.killed and not stale.done({ ok = true, stdout = "999 complete\n" }))
+  assert(app.focus.value:find("Counting…", 1, true))
+  finish("0 complete\n")
+  assert(frame(36, 32):find("Files  0 ", 1, true))
+  start()
+  app:handle("click", 1, 1)
+  app:handle("drag", 1, 7)
+  finish("1031 complete\n")
+  app:handle("release", 1, 7)
+  app:handle("copy")
+  assert(copied == "report" and not app:on_tick())
+  app:handle("click", 1, 1)
+  app:handle("release", 1, 1)
+  assert(app:on_tick() and frame(120, 32):find("Files  1031", 1, true))
+  app:handle("select_all")
+  app:handle("copy")
+  assert(copied:find("Files  1031\n", 1, true))
+  start()
+  finish("0 incomplete\n")
+  assert(app.focus.value:find("Files  Incomplete\n", 1, true))
+  start()
+  finish("7 incomplete\n")
+  assert(app.focus.value:find("Incomplete · 7 found", 1, true))
+  start()
+  finish("0 compl")
+  assert(app.focus.value:find("Files  Unavailable", 1, true) and app.notice)
+  start()
+  assert(not app.notice)
+  app.pending_read.job.result = { ok = false, stderr = "Folder is unreadable" }
+  assert(app:poll_read() and app.focus.value:find("Files  Unavailable", 1, true))
+  assert(app.notice.text == "Folder is unreadable")
+  stale = start()
+  app:handle("quit")
+  assert(app.closed and stale.job.killed and not app.pending_read)
+  assert(not stale.done({ ok = true, stdout = "55 complete\n" }))
+  assert(app.focus.value:find("Counting…", 1, true))
+end
 
 bytes = "4100ff42"
 app = panes.detail(ui, fs, { location = ssh, file_detail = "preview" })

@@ -92,6 +92,37 @@ def search(path, query, show_hidden):
         raise fail_os(exc)
 
 
+def count_files(path):
+    """Count regular entries, including dotfiles. Never send the tree to the viewer."""
+    # Check again on open in case a pending directory became a symlink.
+    def children(directory):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with os.scandir(fd) as entries:
+                yield from entries
+        finally:
+            os.close(fd)
+
+    root = path.rstrip("/") or path
+    pending, total, complete = [root], 0, True
+    while pending:
+        directory = pending.pop()
+        try:
+            for entry in children(directory):
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        total += 1
+                    elif entry.is_dir(follow_symlinks=False):
+                        pending.append(os.path.join(directory, entry.name))
+                except OSError:
+                    complete = False
+        except OSError as exc:
+            if directory == root:
+                raise fail_os(exc, root)
+            complete = False
+    out().write(b"%d %s\n" % (total, b"complete" if complete else b"incomplete"))
+
+
 def account_name(lookup, number):
     try:
         return os.fsencode(lookup(number)[0])

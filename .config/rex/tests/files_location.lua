@@ -79,6 +79,16 @@ local function check_async(loc)
     return fs.search_async(page, loc, query, false, done)
   end }
   local app = ui.app{ body = view, search = view }
+  local count
+  fs.count_files(loc, app, function(result, err)
+    count = assert(result, err)
+    return true
+  end)
+  eq(count, nil)
+  assert(app.pending_read.job:wait(30))
+  assert(app:poll_read())
+  eq(count.total, 1031) -- Includes both hidden trees, skips links, loops and the FIFO.
+  eq(count.complete, true)
   app:handle("text", "/")
   local source = app.source
   app:handle("text", "many/")

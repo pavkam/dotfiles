@@ -3,6 +3,7 @@
   files list <dir>                                 directory listing (framed, see listing.py)
   files search <dir> <query> [hidden]              recursive path search, same frames
   files info <path> [--details]                    metadata, link target and optional account names and dates
+  files count <dir>                                recursive regular file count and completeness
   files mtimes <path…>                             mtime per path, for change polling
   files peek <dir>                                 the first 200 names, for the preview
   files hexdump <file> <bytes>                     the head of a file as hex
@@ -30,6 +31,8 @@ def run(command, rest):
         listing.search(rest[0], rest[1], rest[2:3] == ["hidden"])
     elif command == "info":
         listing.info(rest[0], details=rest[1:] == ["--details"])
+    elif command == "count":
+        listing.count_files(rest[0])
     elif command == "mtimes":
         listing.mtimes(rest)
     elif command == "peek":
@@ -88,6 +91,6 @@ def main(args):
         except BrokenPipeError:
             pass
     if status is None:
-        sys.stderr.write("Usage: files <list|search|info|mtimes|peek|hexdump|cat|locate|anchor|op|archive|places|find|hosted> <args…>\n")
+        sys.stderr.write("Usage: files <list|search|info|count|mtimes|peek|hexdump|cat|locate|anchor|op|archive|places|find|hosted> <args…>\n")
         return 2
     return status

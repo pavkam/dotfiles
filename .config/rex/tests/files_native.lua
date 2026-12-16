@@ -49,6 +49,20 @@ local function resize_reader(pane, width, height, title)
     return heading and ui.width(heading) == width
   end)
 end
+local function open_properties(pane, name)
+  key(pane, "ctrl+g")
+  local properties
+  wait_for("properties pane for " .. name, function()
+    local blocks = assert(rex.json.decode(run{ "rex", "block", "ls", "-s", pane.session, "--json" }))
+    for _, block in ipairs(blocks.blocks) do
+      if block.label == "📋 Properties · " .. name then
+        properties = { session = pane.session, id = block.block_id }
+        return true
+      end
+    end
+  end)
+  return properties
+end
 local function find_row(pane, text)
   visible(pane, text)
   local y = 0
@@ -229,20 +243,11 @@ local function cases()
     assert(not listing:find(label, 1, true), "Unexpected Files hint: " .. label)
   end
   key(origin, "home")
-  key(origin, "ctrl+g")
-  local properties
-  wait_for("file properties pane", function()
-    local blocks = assert(rex.json.decode(run{ "rex", "block", "ls", "-s", shell.session, "--json" }))
-    for _, block in ipairs(blocks.blocks) do
-      if block.label == "📋 Properties · copy-me" then
-        properties = { session = shell.session, id = block.block_id }
-        return true
-      end
-    end
-  end)
+  local properties = open_properties(origin, "copy-me")
   visible(properties, "Timestamps")
   visible(properties, "Permissions")
   visible(properties, "14 bytes")
+  assert(not screen(properties):find("Files  ", 1, true))
   assert(fs.run(source, { "chmod", "600", source.path .. "/copy-me" }))
   key(properties, "ctrl+r")
   visible(properties, "(0600)")
@@ -330,7 +335,26 @@ local function cases()
   command(origin, "do", "com.superlogical.terminal.resize", "columns=119", "rows=28")
   assert(not screen(origin):match("^[^\n]*%f[%a]Tree%f[%A]"), "Files is the only filesystem tab")
   assert(fs.run(source, { "mkdir", source.path .. "/folder" }))
-  assert(fs.run(source, { "touch", source.path .. "/folder/nested" }))
+  key(origin, "ctrl+r")
+  visible(origin, "folder/")
+  key(origin, "home")
+  local folder = open_properties(origin, "folder")
+  visible(folder, "Files  0")
+  assert(fs.run(source, { "sh", "-ec", [[
+    cd "$1"
+    : > nested
+    mkdir -p .hidden/deep
+    ln -s .. .hidden/loop
+    i=0
+    while [ "$i" -lt 2048 ]; do : > ".hidden/deep/$i"; i=$((i+1)); done
+  ]], "test", source.path .. "/folder" }))
+  key(folder, "ctrl+r")
+  visible(folder, "Files  2049")
+  resize_reader(folder, 36, 30, "Timestamps")
+  visible(folder, "Files  2049")
+  visible(folder, "Permissions")
+  key(folder, "escape")
+  assert(fs.run(source, { "rm", "-rf", source.path .. "/folder/.hidden" }))
   key(origin, "ctrl+r")
   visible(origin, "folder/")
   key(origin, "home")

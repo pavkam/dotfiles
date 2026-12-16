@@ -138,6 +138,8 @@ In **Files**, **Enter** opens files or expands and collapses folders. **F3 View*
 
 **Ctrl+G** opens Properties for the selected file, directory or symbolic link. The pane shows the full path, link target when applicable, size and timestamps in UTC. **Permissions** appears below **Timestamps**. The octal mode, UID and GID line up beside the symbolic mode, owner and group. Names come from the host that owns the file. **Ctrl+C** copies the path or the text you select. **Ctrl+R** refreshes the properties.
 
+For directories, **Files** shows **Counting…** while the host counts regular files in this folder and its subfolders, including hidden files. It skips symlinks and special files. **Incomplete** means some entries couldn’t be read. **Unavailable** means the scan failed. Refreshing restarts the count and closing Properties cancels it.
+
 **Alt+N** opens another Files pane at the current location. **Alt+W** chooses a pane to focus, including one in another Rex tab or session. Rex labels each pane with the directory name and a short block ID. **→** expands a folder or selects its first child. **←** folds it or selects its parent. **Ctrl+Enter** makes a folder the root, and **Backspace** goes up one directory. **F4** edits a file and **Ctrl+G Properties** opens its properties in a separate pane. Each action confirms itself on the line above the footer, for example “Previewing install.sh →” or “Copied /home/…/docs”.
 
 Marked entries have a yellow check beside the name. The status bar shows directory counts and the combined size of its immediate regular files. It also shows the current entry or the number and file size of marked entries, including marks inside folded folders or hidden by a filter.

@@ -133,6 +133,11 @@ local function properties(ui, loc, address, entry, icons)
   if entry.target then
     location[#location + 1] = { icon = icon("", "↗"), label = "Target", value = entry.target, style = "accent" }
   end
+  local files
+  if entry.kind == "directory" then
+    files = { icon = icon("", "▤"), label = "Files", value = "Counting…", style = "muted" }
+    location[#location + 1] = files
+  end
   local dates = {}
   local function date(glyph, label, time)
     if time then
@@ -154,7 +159,7 @@ local function properties(ui, loc, address, entry, icons)
         identity(icon("", "≡"), "Group", entry.group, "GID", entry.gid),
       } },
     },
-  }
+  }, files
 end
 
 function M.detail(ui, fs, args)
@@ -165,14 +170,55 @@ function M.detail(ui, fs, args)
   if not info then
     body = ui.column{ ui.status{ segments = { { text = "Preview" }, { text = address, tail = true } } }, reader }
   end
-  local function show_info(entry, err)
-    local rows = entry and properties(ui, loc, address, entry, args.icons) or ui.detail_document{
-      title = "Cannot read properties", byline = address, sections = {
-        { paragraphs = { { { err or "File unavailable", "warning" } } } },
-      },
-    }
-    reader:set_content(rows, true)
+  local current
+  local function refresh_info(page)
+    page:cancel_read()
+    if current and current.warning and current.warning == page.notice then page:notify(nil) end
+    local request = {}
+    current = request
+    return fs.info(loc, page, function(entry, err)
+      if page.closed or current ~= request then return false end
+      if entry then
+        request.rows, request.files = properties(ui, loc, address, entry, args.icons)
+      else
+        request.rows = ui.detail_document{
+          title = "Cannot read properties", byline = address, sections = {
+            { paragraphs = { { { err or "File unavailable", "warning" } } } },
+          },
+        }
+      end
+      reader:set_content(request.rows, true)
+      return true
+    end)
+  end
+  local function show_count(page)
+    -- Let a drag or a text selection finish before changing buffer offsets.
+    if not current or not current.ready or page.grab or reader:selection() then return false end
+    current.ready = nil
+    reader:set_content(current.rows, true)
     return true
+  end
+  local function start_count(page)
+    -- Paint the metadata and placeholder before starting the recursive read.
+    local request = current
+    if not request or not request.files or request.started or page.closed then return end
+    request.started = true
+    fs.count_files(loc, page, function(result, err)
+      if page.closed or current ~= request then return false end
+      local field = request.files
+      if not result then
+        field.value, field.style = "Unavailable", "warning"
+        if err then request.warning = page:notify(err, "warning") end
+      elseif not result.complete then
+        field.value, field.style = "Incomplete", "warning"
+        if result.total > 0 then field.value = field.value .. " · " .. result.total .. " found" end
+      else
+        field.value, field.style = tostring(result.total), "text"
+      end
+      request.ready = true
+      if show_count(page) then page.needs_frame = true end
+      return true
+    end)
   end
   local app = ui.app{
     compact_max = 50, navigation_hints = false, icons = args.icons,
@@ -181,8 +227,9 @@ function M.detail(ui, fs, args)
     counter = function(self) return reader:counter(self.width) end,
     shortcuts = ui.reader_shortcuts{ title = info and "File properties" or "File preview",
       { "Ctrl+R", info and "Refresh properties" or "Read the file again" } },
+    on_paint = info and start_count, on_tick = info and show_count,
     on_refresh = function(self)
-      if info then return fs.info(loc, self, show_info) end
+      if info then return refresh_info(self) end
       local value, err = preview(ui, fs, loc)
       local rows = {}
       if value then
