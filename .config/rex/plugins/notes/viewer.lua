@@ -1,6 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path)
 local viewer_panes = ui:viewer_panes(rex)
-local path = assert(rex.args.path)
 local note_id = rex.args.note_id
 local keys = {
   F4 = "open", F8 = "delete_note", ["[57349u"] = "delete",
@@ -64,38 +63,52 @@ local shortcuts = note_id and {
   { "Esc", "Close Notes" },
 }
 
--- The store runs the backend's notes module: here, or on the Tasks master
--- over SSH when store_host names it (docs/notes.md).
-local store_host = rex.args.store_host
-local store_where
-if store_host and ui.host and ui.host.destination then
-  local destination, port = ui.host.destination(store_host)
+-- Home follows the configured Notes host. Folder follows the work pane.
+-- An editor receives a snapshot so a later cd cannot redirect a save.
+local home = { target = rex.args.path or "default", host = rex.args.store_host }
+if home.host then
+  local destination, port = ui.host.destination(home.host)
   if destination then
-    store_where = { kind = "ssh", id = "ssh:" .. store_host, label = store_host, ssh = { dest = destination, port = port } }
+    home.where = { kind = "ssh", id = "ssh:" .. home.host, label = home.host, ssh = { dest = destination, port = port } }
+    home.target = "default"
   end
 end
-local remote_store = store_where ~= nil
-local function store_run(op, stdin, exec)
-  return require("dot.backend").run({ exec = exec or rex.exec, build_exec = exec, host = ui.host, where = store_where,
-    command_opts = { connect_timeout = 5 } }, "notes", { store_where and "default" or path, op },
-    { stdin = stdin or "", timeout = store_where and 10 or 5 })
+local store = rex.args.note_store or home
+local function folder_store(where)
+  local dir = where.cwd
+  if not dir or dir == "/" or not (dir:match("^/") or dir == "~" or dir:match("^~/")) then return end
+  local folder = { target = "folder:" .. dir, directory = dir }
+  if where.kind == "ssh" then
+    if not where.ssh or where.via or not ui.host.destination(where.ssh.dest) then return end
+    folder.host = where.ssh.dest
+    folder.where = { kind = "ssh", id = where.id, ssh = where.ssh, label = where.label }
+  elseif where.kind ~= "local" then return end
+  return folder
 end
 
+local function store_run(op, stdin, exec)
+  if not store then return nil, "Choose a work folder or switch to Home." end
+  return require("dot.backend").run({ exec = exec or rex.exec, build_exec = exec, host = ui.host, where = store.where,
+    command_opts = { connect_timeout = 5 } }, "notes", { store.target, op },
+    { stdin = stdin or "", timeout = store.where and 10 or 5 })
+end
+
+local git_state
 local function read_notes(exec)
-  if remote_store then
-    local result, err = store_run("list", nil, exec)
-    if result and result.ok then return result.stdout end
-    return nil, err or (result and result.stderr ~= "" and result.stderr) or "Cannot reach the Notes host"
+  local inspect = store and not note_id and (store.directory or store.target == "default")
+  local result, err = store_run(inspect and "inspect" or "list", nil, exec)
+  if not result or not result.ok then
+    if inspect then git_state = "unknown" end
+    return nil, err or (result and result.stderr ~= "" and result.stderr) or "Cannot read notes"
   end
-  local file, err, code = io.open(path, "r")
-  if not file then
-    -- Rex's Lua runtime can report the generic IO error number for missing files.
-    if code == 2 or (err and err:match(": no such file or directory$")) then return "[]" end
-    return nil, err
-  end
-  local raw, read_err = file:read("*a")
-  file:close()
-  return raw, read_err
+  if not inspect then return result.stdout end
+  local report = rex.json.decode(result.stdout)
+  if type(report) ~= "table" or not report.path then return nil, "Cannot read notes" end
+  -- A new Rex split can have a different XDG_DATA_HOME from this viewer.
+  -- Pin Home to the path resolved by the backend on the storage host.
+  if store == home then store.target = report.path end
+  git_state = report.git
+  return report.text
 end
 
 local raw, message, expires, read_error
@@ -180,13 +193,29 @@ local function date_segment(icon, label, value, width)
   return { text = label .. " " .. stamp(value, width - #label - 1), icon = icon }
 end
 
--- Where the shared store lives and how Notes reaches it: Local, SSH → the
--- Tasks master (the backend runs there over SSH) or Rex → host (a bundled viewer).
-local store_place = ui.host and (remote_store and rex.args.store_host and ui.host.remote_place(rex.args.store_host)
-  or ui.host.here(rex))
-local location = ui.rule{ badge = function(w) return store_place and ui.host.badge(store_place, w, icons) end }
+local function badge(w)
+  local place = store and store.host and ui.host.remote_place(store.host) or ui.host.here(rex)
+  return ui.host.badge(place, w, icons)
+end
+local states = {
+  outside = { "Outside Git", "muted" }, ignored = { "Git · Ignored", "success" },
+  visible = { "Git · Not ignored", "warning" }, tracked = { "Git · Tracked", "danger" },
+  unknown = { "Git · Unknown", "warning" }, checking = { "Checking Git…", "muted" },
+}
+local tabs = not note_id and not rex.args.path and ui.tabs{
+  icons = icons, divider_badge = badge,
+  items = { { label = "&Home" }, { label = "&Folder" } },
+}
+local location = tabs and ui.status{} or ui.rule{ badge = badge }
+local browser = ui.column{ location, browse }
+if tabs then
+  table.insert(browser, 1, tabs)
+  shortcuts[#shortcuts + 1] = { section = "Sections" }
+  shortcuts[#shortcuts + 1] = { "Tab", "Next section", action = "tab" }
+  shortcuts[#shortcuts + 1] = { "Shift+Tab", "Previous section", action = "backtab" }
+end
 local app = ui.app {
-  body = note_id and ui.label{ text = remote_store and "Loading…" or "Note unavailable", style = "muted" } or ui.column{ location, browse },
+  body = note_id and ui.label{ text = "", style = "muted" } or browser,
   focus = not note_id and list or nil,
   keys = note_id and edit_keys or keys,
   footer_order = note_id and ui.action_order{ open = false, "F2", "↓", "↑", "Enter" }
@@ -201,7 +230,7 @@ local app = ui.app {
   bracketed_paste = true,
   counter = function(self)
     if not note_id then return list:counter() end
-    if not draft then return "" end
+    if not draft then return read_error and "" or "Loading…" end
     return (dirty() and "● " or "") .. editor:counter(self.width)
   end,
   hints = function()
@@ -224,8 +253,15 @@ local app = ui.app {
 
 function app:on_layout(w, h)
   list_width, next_change = w, nil
+  if tabs and not location.hidden then
+    local status = store and states[git_state or "checking"]
+    local dir = store and store.directory or "Folder unavailable"
+    location.right = { status }
+    location.left = { { ui.fit_tail(ui.text(dir), w - ui.measure(location.right) - 1), "accent" } }
+  end
   -- The preview pane replaces the in-list previews when it is beside the list.
-  local mode, master = ui.split_mode(browse, w, h - 1, self)
+  local header = (tabs and tabs.height or 0) + (location.hidden and 0 or 1)
+  local mode, master = ui.split_mode(browse, w, h - header, self)
   list.preview = mode == "hidden" and body_of or nil
   if mode == "side" then list_width = master end
   if not draft then return end
@@ -248,9 +284,9 @@ function app:on_layout(w, h)
 end
 
 function list:on_open(item)
-  local result, err = viewer_panes.open(ui.pane_title("📝 Note", list.format(item).label, store_host), {
+  local result, err = viewer_panes.open(ui.pane_title("📝 Note", list.format(item).label, store.host), {
     source_block = rex.args.source_block or rex.block_id,
-    path = path, store_host = store_host, icons = icons, note_id = item.id,
+    note_store = store, icons = icons, note_id = item.id,
   })
   if not result then app.edit_notice = err or "Cannot open note editor" end
 end
@@ -298,20 +334,20 @@ local function apply_notes(self, contents, err)
   end
 end
 
-function app:on_refresh(reason)
-  if not remote_store then return apply_notes(self, read_notes()) end
-  if reason == "auto" and self.readers and self.readers.notes then return end
-  self:effect("notes", function(exec)
-    local contents, err = read_notes(exec)
-    apply_notes(self, contents, err)
-  end, { quiet = reason == "auto" })
+function app:on_refresh(_, exec)
+  apply_notes(self, read_notes(exec))
+end
+
+local function background_read(self)
+  if self.source or (self.readers and self.readers.refresh) then return end
+  self:effect("refresh", function(exec) self:on_refresh("auto", exec) end, { quiet = true })
 end
 
 list.source_search = {
   title = "Notes", label = function(item) return list.format(item).label end,
   copy = function(item) return item.text end, open = function(item) list:on_open(item) end,
   run = function(page, query, _, done)
-    app:cancel_named("notes")
+    app:cancel_named("refresh")
     return page:effect("search", function(exec)
       apply_notes(app, read_notes(exec))
       if read_error then return done(nil, read_error) end
@@ -324,16 +360,16 @@ list.source_search = {
 function app:on_tick(now)
   display_time = now
   if raw == nil and not read_error and not self.source and not self.readers then
-    self:on_refresh()
+    background_read(self)
     return true
   end
   return (next_change and now >= next_change) or false
 end
 
--- Re-read the store about once a second while active, less often when idle or hidden.
-app.auto_refresh = { every = remote_store and 3 or 1, run = function(self)
+-- Re-read less often when idle or hidden.
+app.auto_refresh = { every = 3, run = function(self)
   local old, err = raw, read_error
-  if not self.source then self:on_refresh("auto") end
+  background_read(self)
   return raw ~= old or read_error ~= err
 end }
 
@@ -364,8 +400,12 @@ local function title_prompt(item)
   -- Preserve everything after the first line, including its exact line ending.
   local title = item and ui.split_document(item.text)
   local suffix = item and item.text:sub(#title + 1) or "\n"
+  local help
+  if store and store.directory then
+    help = states[git_state or "checking"][1] .. " · .rex/notes.json"
+  end
   app:prompt{
-    title = item and "Rename note" or "New note", label = "Title",
+    help = help, title = item and "Rename note" or "New note", label = "Title",
     value = title, placeholder = "Unnamed", verb = item and "Rename" or "Create",
     run = function(work, value)
       value = value:match("^%s*(.-)%s*$")
@@ -396,11 +436,11 @@ end
 local function reload_note()
   editor:set(draft.text)
   raw = nil
-  app:on_refresh()
+  app:refresh()
   if not read_error and not app.closed then notify("Changes discarded") end
 end
 
-function app:on_key(action)
+function app:on_key(action, y, x)
   if not action or action == "idle" then return false end
   local confirm = discarding and expires and os.time() < expires
   discarding, message, expires = nil, nil, nil
@@ -423,7 +463,14 @@ function app:on_key(action)
     end
   elseif draft and action == "tab" then
     editor:handle("tab")
+  elseif tabs and (action == "tab" or action == "backtab" or (action == "click" and y == 1)) then
+    return tabs:handle(action, y, x)
   elseif not note_id and action == "new" then
+    if not store then self:notify("Choose a work folder or switch to Home.", "warning") return true end
+    if store.target == "default" or (store.directory and not git_state) then
+      self:notify(read_error or "Checking note storage…", "info")
+      return true
+    end
     title_prompt()
   elseif item and action == "rename" then
     title_prompt(item)
@@ -455,6 +502,33 @@ if note_id then
   }
 end
 
--- Show the notes (or the note being edited) on the first frame.
-app:on_refresh()
+if tabs then
+  local function switch()
+    app:end_source()
+    app:cancel_read()
+    app:notify(nil)
+    raw, message, read_error, git_state = nil, nil, nil, nil
+    list:filter("")
+    list:set_items({})
+    app.focus = list
+    location.hidden = tabs.index == 1
+    if location.hidden then store = home else store = folder_store(app.where) end
+    app:refresh("section")
+  end
+  function tabs:on_change() switch() end
+  local function follow()
+    if tabs.index == 2 then switch() end
+  end
+  if rex.args.work_block then
+    ui.host.follow(app, { rex = rex, block = rex.args.work_block, on_change = follow, on_cwd = follow })
+  end
+  if not app.where or app.where.kind == "unreachable" then
+    app.where = { kind = "local", id = "local" }
+  end
+  if app.where.kind == "local" and not app.where.cwd then app.where.cwd = rex.args.directory end
+  if rex.args.section ~= "home" and folder_store(app.where) then tabs.index = 2 end
+  switch()
+else
+  app:refresh()
+end
 app:run { id = note_id and "note-editor" or "notes-view", app = "rex-notes" }

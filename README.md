@@ -237,11 +237,14 @@ Your own listeners come first. Sockets of other users show **—** as their proc
 <details>
 <summary><strong>Notes</strong></summary>
 
-Notes works on macOS and Linux and needs `python3`. When the Rex hosts share a [Tasks master](#agent-tasks), every host reads and writes the notes kept there, so the list is the same wherever you open it. Otherwise notes stay on the machine where you wrote them.
+Notes works on macOS and Linux and needs `python3`. Use **Tab** or **Shift+Tab** to switch between **Folder** and **Home**.
 
-In the Notes list, **Ctrl+N** asks for a title and opens the new note below the list. **Ctrl+E** renames the selected note while keeping its body intact.
+- **Folder** opens in the work pane’s current directory and follows directory changes. Notes creates `.rex/notes.json` there on the first save. In a Git checkout, check the colored status before saving. **Not ignored** means Git can add the notes file. **Tracked** means Git already tracks it. Notes leaves ignore rules unchanged.
+- **Home** keeps the existing personal list under `$XDG_DATA_HOME/rex/notes.json` (usually `~/.local/share/rex/notes.json`). Hosts that share a [Tasks master](#agent-tasks) use its Home list. Notes starts on Home when the work directory is unavailable or is `/`.
 
-You can also press **Alt+Space** and search for **Add Note**.
+In the Notes list, **Ctrl+N** asks for a title and opens the new note below the list in the selected section. An open editor keeps saving to its original location even when you change sections or directories. **Ctrl+E** renames the selected note while keeping its body intact.
+
+For quick capture to **Home**, press **Alt+Space** and search for **Add Note**.
 
 - **Add Note…** lets you type the body.
 - **Add Note from Clipboard** reads the system clipboard on the Rex server. If it has no text, Notes asks the pane for the most recent text a program copied there (OSC 52). Rex keeps that copy for about a minute.

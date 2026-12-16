@@ -1293,6 +1293,8 @@ local notes_host = {
   exec = function(argv, opts)
     if argv[1] == "pbcopy" then
       copied = opts.stdin
+    elseif argv[#argv] == "list" then
+      return { ok = true, stdout = tostring(revision) }
     elseif argv[#argv] == "add" then
       table.insert(notes, 1, { id = "new", text = opts.stdin })
       revision = revision + 1
@@ -1335,13 +1337,8 @@ local notes_host = {
     return {}
   end,
 }
-local notes_file = {
-  open = function()
-    return { read = function() return tostring(revision) end, close = function() end }
-  end,
-}
 notes_host.preferences = ui.preferences("notes", false)
-local notes_list = launch("notes", notes_host, notes_file)
+local notes_list = launch("notes", notes_host)
 local function open_note(id, action)
   key(notes_list, action or "open", 2, 6)
   check(split and split.anchor_id == "viewer" and split.focus)
@@ -1352,11 +1349,59 @@ local function open_note(id, action)
   local command = block.options.command
   local args = command[4]
   check(command[3] == "notes" and args.note_id == id and not args.text and not args.title)
-  check(args.source_block == "fixture" and args.path == "notes" and args.store == nil)
-  local child = launch("notes", setmetatable({}, { __index = notes_host }), notes_file, args)
+  check(args.source_block == "fixture" and args.note_store.target == "notes" and args.store == nil)
+  local child = launch("notes", setmetatable({}, { __index = notes_host }), nil, args)
   check(child.status.id == "note-editor" and not child:search_box())
   check(notes_list.status.id == "notes-view" and not notes_list.closed)
   return child
+end
+do
+  local cwd = "/project/first"
+  local git, last = "visible"
+  local host = setmetatable({
+    json = rex.json,
+    block = { call = function(_, method)
+      if method == "process" then return { foreground = { name = "bash", pid = 1 }, child = { pid = 1 } } end
+      if method == "list_dir" then return { status = "ok", path = cwd } end
+    end },
+    exec = function(argv)
+      last = argv[#argv - 1]
+      local text = rex.json.encode{ { id = "shared-id", text = last .. "\nbody" } }
+      if argv[#argv] == "inspect" then
+        text = rex.json.encode{ path = "/data/notes.json", git = git, text = text }
+      else check(argv[#argv] == "list" and last == "/data/notes.json") end
+      return { ok = true, stdout = text }
+    end,
+  }, { __index = notes_host })
+  local scoped = launch("notes", host, nil, { work_block = "work", directory = "/fallback" })
+  has(screen(scoped, 116, 20), "Git · Not ignored")
+  has(screen(scoped, 32, 16), "first")
+  check(last == "folder:/project/first")
+  has(key(scoped, "new"), "Not ignored")
+  key(scoped, "quit")
+  key(scoped, "open")
+  local editor_args = split.layout.block.options.command[4]
+  split = nil
+  key(scoped, "text", "first")
+  has(key(scoped, "tab"), "default")
+  check(last == "default" and scoped.focus.query == "")
+  git = "ignored"
+  has(key(scoped, "backtab"), "Git · Ignored")
+  cwd = "/project/second"
+  scoped:on_tick(os.time() + 3)
+  check(last == "folder:/project/second" and editor_args.note_store.target == "folder:/project/first")
+  git = "tracked"
+  has(key(scoped, "refresh"), "Git · Tracked")
+  local tabs = scoped.body[1]
+  has(key(scoped, "click", 1, tabs.hits[1][1]), "/data/notes.json")
+  key(scoped, "open")
+  check(split.layout.block.options.command[4].note_store.target == "/data/notes.json")
+  split = nil
+  has(key(scoped, "accelerator", "f"), "/project/second")
+  local no_folder = launch("notes", host, nil, { directory = "/" })
+  check(last == "default")
+  has(key(no_folder, "tab"), "Folder unavailable")
+  has(key(no_folder, "new"), "switch to Home")
 end
 check(source_results(notes_list, "continued"):selection_value() == notes[1].text)
 key(notes_list, "quit")
@@ -1388,7 +1433,7 @@ do
   screen(notes_list, 140, 28)
   preview_option(notes_list, true)
   check(notes_list.body[2].mode == "side")
-  local another = launch("notes", notes_host, notes_file)
+  local another = launch("notes", notes_host)
   screen(another, 140, 28)
   preview_option(another, true)
   check(another.body[2].mode == "side")

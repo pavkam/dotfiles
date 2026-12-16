@@ -1090,7 +1090,18 @@ local function card_frame(under, w, h, content, rows, cw, border, dialog, extra_
     end)
     return "\27[" .. raised .. "m" .. body .. "\27[0m"
   end
+  -- Keep the card's local rows separate from the dimmed backdrop. A fade
+  -- replaces only the inner cells of the row that owns the changed widget.
+  local left, right = {}, {}
+  card.content = content
+  function card.render(index, line)
+    local used = ui.width((line:gsub("\27%[[%d;]*m", "")))
+    if used < iw then line = line .. string.rep(" ", iw - used) end
+    if border then line = " " .. line .. " " end
+    return left[index] .. surface(line) .. right[index]
+  end
   local edge = ui.theme.border_focus
+  local side = border and ui.paint(edge, "│") or ""
   local title = dialog.card_title
   local frame = {}
   for r = 1, h do
@@ -1099,6 +1110,9 @@ local function card_frame(under, w, h, content, rows, cw, border, dialog, extra_
     if row < 1 or row > ch then
       frame[r] = ui.paint(ui.theme.faint, slice_cells(plain, 1, w))
     else
+      local prefix = x0 > 0 and ui.paint(ui.theme.faint, slice_cells(plain, 1, x0)) or ""
+      local gap = w - x0 - cw
+      local suffix = gap > 0 and ui.paint(ui.theme.faint, slice_cells(plain, x0 + cw + 1, gap)) or ""
       local middle
       local index = row - (border and 1 or 0)
       if border and row == 1 and title and cw >= 12 then
@@ -1117,17 +1131,10 @@ local function card_frame(under, w, h, content, rows, cw, border, dialog, extra_
       elseif border and (row == 1 or row == ch) then
         middle = ui.paint(edge, (row == 1 and "╭" or "╰") .. string.rep("─", cw - 2) .. (row == 1 and "╮" or "╯"))
       else
-        local line = content[index] or ""
-        -- Footer rows stop at their last hint; pad every row to the card's inner width.
-        local used = ui.width((line:gsub("\27%[[%d;]*m", "")))
-        if used < iw then line = line .. string.rep(" ", iw - used) end
-        if border then line = " " .. line .. " " end
-        line = surface(line)
-        middle = border and ui.paint(edge, "│") .. line .. ui.paint(edge, "│") or line
+        left[index], right[index] = prefix .. side, side .. suffix
+        frame[r] = card.render(index, content[index] or "")
       end
-      local left, right = x0, w - x0 - cw
-      frame[r] = (left > 0 and ui.paint(ui.theme.faint, slice_cells(plain, 1, left)) or "") .. middle
-        .. (right > 0 and ui.paint(ui.theme.faint, slice_cells(plain, x0 + cw + 1, right)) or "")
+      if middle then frame[r] = prefix .. middle .. suffix end
     end
   end
   return frame, card
@@ -1150,13 +1157,17 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
   opts = opts or {}
   dialog.is_card = true
   local inner_frame, inner_handle = dialog.frame, dialog.handle
-  local card
+  local card, under, width, height
   function dialog:frame(w, h)
-    -- A fixed-size card can move even when its own dimensions stay the same.
-    local pages = owner.pages
-    local top = table.remove(pages)
-    local under = owner:frame(w, h)
-    pages[#pages + 1] = top
+    if #self.pages > 0 then return self.pages[#self.pages]:frame(w, h) end
+    -- Freeze the parent for the lifetime of the dialog. Only a terminal
+    -- resize needs another layout of the covered page.
+    if not under or w ~= width or h ~= height then
+      local pages = owner.pages
+      local top = table.remove(pages)
+      under, width, height = owner:frame(w, h), w, h
+      pages[#pages + 1] = top
+    end
     local min_w, max_w = card_bounds(w, opts.min_width, opts.max_width)
     local min_h, max_h = card_bounds(h, opts.min_height, opts.max_height or default_height)
     if default_width and not opts.max_width and w >= 50 then
@@ -1173,11 +1184,12 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
     local content, row, col = inner_frame(self, iw, rows)
     local frame
     frame, card = card_frame(under, w, h, content, rows, cw, border, self, extra_rows)
+    self.card_layer = card
     if row and col then return frame, card.y + row, card.x + col end
     return frame
   end
   function dialog:handle(key, y, x)
-    if card and type(y) == "number" and type(x) == "number"
+    if #self.pages == 0 and card and type(y) == "number" and type(x) == "number"
       and (key == "click" or key == "shift_click" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
       local cy, cx = y - card.y, x - card.x
       if not self.grab and (cy < 1 or cy > card.rows or cx < 1 or cx > card.w) then return false end
@@ -1412,9 +1424,20 @@ end
 function app:prompt(opts)
   local owner = self
   local dialog, form, field, cancel, accept
-  local work = opts.run and ui.operation()
+  -- Keep validation and save errors with the field, above the buttons.
+  local problem, lines
+  local function invalid(text) problem = ui.display(ui.readable_error(text)) end
+  local feedback = ui.rows(function()
+    local rows = {}
+    for i, line in ipairs(lines) do
+      rows[i] = { { (i == 1 and "⚠ " or "  ") .. line, "warning" } }
+    end
+    return rows
+  end, { hidden = true })
+  local work = opts.run and ui.operation{ on_invalid = invalid }
   local function submit()
     if field.disabled then return end
+    problem = nil
     if work then
       form:clear_matches()
       return work:start(owner, dialog, cancel, accept, field, function(progress)
@@ -1423,12 +1446,13 @@ function app:prompt(opts)
     end
     local value, err = field.value, nil
     if opts.validate then value, err = opts.validate(field.value) end
-    if value == nil then dialog:notify(err or "Check the value", "warning") return end
+    if value == nil then invalid(err or "Check the value") return end
     owner:pop()
     if opts.accepted then opts.accepted(value) end
   end
   form = ui.form_field{ label = opts.label or opts.caption, help = opts.help, value = opts.value,
-    placeholder = opts.placeholder, complete = opts.complete, on_submit = submit }
+    placeholder = opts.placeholder, complete = opts.complete, on_submit = submit,
+    on_change = function() problem = nil end }
   field = form.input
   if field.value ~= "" then field:handle("select_all") end
   local verb = dialog_verb(opts.verb)
@@ -1439,7 +1463,7 @@ function app:prompt(opts)
   local buttons = ui.dialog_buttons(cancel, accept)
   dialog = ui.app{
     host = owner.host, focus = field, close_hint = false, bracketed_paste = true,
-    card_title = opts.title, body = ui.column{ title, form, work or ui.label{ hidden = true }, below, buttons },
+    card_title = opts.title, body = ui.column{ title, form, feedback, work or ui.label{ hidden = true }, below, buttons },
     on_key = function(page, ...)
       if work and not work.hidden then return work:handle(...) end
       return form:handle(page, ...)
@@ -1447,7 +1471,10 @@ function app:prompt(opts)
     on_layout = function(page, _, h)
       title.hidden, buttons.hidden = page.bordered or not opts.title or h < 3, h < 2
       local running = work and not work.hidden
-      below.hidden = h < (running and 7 or 5)
+      local room = h - (title.hidden and 0 or 1) - (buttons.hidden and 0 or 1) - 1
+      feedback.height = math.max(0, math.min(#lines, room))
+      feedback.hidden = feedback.height == 0
+      below.hidden = h - feedback.height < (running and 7 or 5)
       if running then
         local extra = (title.hidden and 0 or 1) + (below.hidden and 0 or 1)
         work.height = math.min(work:rows(), math.max(1, h - 3 - extra))
@@ -1459,7 +1486,9 @@ function app:prompt(opts)
     local minimum = work and not work.hidden and 8 or math.min(rows - matches + 2, 7) + 2
     local border = h >= minimum and cw - 4 >= cancel.width + accept.width + 1
     page.bordered = border
-    local extra = work and work:rows() or 0
+    local width = math.max(1, cw - (border and 4 or 0) - 2)
+    lines = problem and ui.wrap_words(problem, width) or {}
+    local extra = (work and work:rows() or 0) + #lines
     return cw, math.min(h - (border and 2 or 0), rows + (border and 2 or 3) + extra), border, matches + extra
   end, opts, 64) and true
 end

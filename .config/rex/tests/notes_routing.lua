@@ -28,6 +28,10 @@ local function load(opts, read_copy)
       return { ok = true, stdout = "a1\n" }
     end,
     block = { call = function(terminal, method, args)
+      if method == "list_dir" then
+        assert(args.block_id == "work" and args.limit == 1)
+        return { status = "ok", path = "/work/project" }
+      end
       if method == "size" then return { columns = 40 } end
       assert(terminal == "com.superlogical.terminal" and method == "clipboard_read" and args.block_id == "work")
       return read_copy(args)
@@ -38,7 +42,7 @@ local function load(opts, read_copy)
   local plugin = assert((loadstring or load)("local rex = ...\n" .. file:read("*a"), "@notes"))(host)
   file:close()
   local source = { block_id = "work", window_id = "w" }
-  local pane = { find = function() end, open = function() return {} end }
+  local pane = { find = function() end, open = function(_, _, args, options) return { args = args, options = options } end }
   opts.sidebar = { terminal = "com.superlogical.terminal", new = function() return pane end,
     source = function() return source end, is_terminal = function() return true end }
   opts.viewer = root .. "/plugins/notes/viewer.lua"
@@ -52,6 +56,11 @@ local actions, calls = load({ master = false })
 actions.notes_add(nil, { text = "hello" })
 check(calls[1].argv[1] == "python3" and calls[1].argv[2]:find("/backend$") and calls[1].argv[3] == "notes"
   and calls[#calls].argv[#calls[#calls].argv] == "add", "Local store by default")
+
+local opened = actions.open_notes({ server = "remote" })
+check(opened.args.directory == "/work/project" and opened.options.cwd == "/work/project"
+  and opened.args.section == "folder" and not opened.args.path, "Use the work pane directory without shipping the sender's home")
+check(calls[1].argv[4] == "default", "The backend resolves the local Home store")
 
 -- A master: the same operation runs over ssh, with the store's own path there.
 local commanded

@@ -44,6 +44,8 @@ do
     "Can't reach 127.0.0.1: authentication failed (key rejected)")
   eq(ui.readable_error("Connection timed out during banner exchange%0D%0AConnection to rigbox port 2299 timed out", "rigbox"),
     "Can't reach rigbox: timed out")
+  eq(ui.readable_error("Cannot update Notes: [Errno 13] Permission denied: '/path'"),
+    "Access denied. Check file and folder permissions.")
   eq(ui.readable_error("line one\r\nline two"), "line one line two")
   local list = ui.list{ items = { "a" } }
   local page = ui.app{ body = list, focus = list, hints = { ui.actions_hint, ui.refresh_hint }, on_refresh = function() end,
@@ -533,6 +535,29 @@ do
   op:poll(os.clock() + 2)
   eq(#owner.pages, 0)
   ui.set_motion(motion)
+end
+do
+  local owner = ui.app{ body = ui.label{ text = "Background" } }
+  local saved
+  owner:prompt{ title = "New note", label = "Title", verb = "Create",
+    run = function(_, value)
+      if value == "Draft" then return nil, "No permission to write notes here. Check folder permissions." end
+      saved = value
+      return "Created"
+    end }
+  owner:frame(38, 12)
+  owner:handle("text", "Draft")
+  owner:handle("open")
+  for _, width in ipairs{ 38, 112 } do
+    local text = plain(table.concat(owner:frame(width, 12), "\n"))
+    assert(text:find("Draft") and text:find("No permission") and text:find("permissions%.") and
+      text:find("permissions%.") < text:find("Cancel"), text)
+    eq(owner.pages[1].focus.value, "Draft")
+  end
+  owner:handle("text", "2")
+  assert(not plain(table.concat(owner:frame(38, 12))):find("permission"))
+  owner:handle("open")
+  eq(saved, "Draft2")
 end
 do
   -- Bounds are outer sizes in pane cells, including the border.

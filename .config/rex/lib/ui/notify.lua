@@ -65,6 +65,9 @@ function ui.readable_error(text, label)
   text = tostring(text or "")
   text = text:gsub("%%0[Dd]%%0[Aa]", " "):gsub("%%0[AaDd]", " "):gsub("[\r\n]+", " "):gsub("%s%s+", " ")
   text = text:match("^%s*(.-)%s*$")
+  if text:find("[Errno 13] Permission denied", 1, true) then
+    return "Access denied. Check file and folder permissions."
+  end
   for _, entry in ipairs(ssh_reasons) do
     if text:find(entry[1], 1, true) then
       local host = text:match("[%w._-]+@([%w._-]+):") or text:match("Connection to ([%w._:-]+) ")

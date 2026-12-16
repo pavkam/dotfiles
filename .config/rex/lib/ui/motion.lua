@@ -287,38 +287,39 @@ function transitions:observe(page, frame, w, h, now)
     self.active, self.nodes, self.lines = nil, nil, nil
     return
   end
-  local baseline = not self.nodes or self.width ~= w or self.height ~= h
-  local previous, old = self.nodes or {}, self.lines or {}
-  local active, nodes, lines, covered = self.active or {}, {}, {}, {}
-  self.active, self.nodes, self.lines = active, nodes, lines
-  self.width, self.height = w, h
   local switched = self.page ~= page
-  self.page = page
-  if not page.is_card then
-    for _, box in ipairs(page.boxes or {}) do
-      local node = box.node
-      local prior = previous[node]
-      local state = { y = box.y, h = box.h, lines = box.lines, disabled = node.disabled,
-        checked = node.checked, status = node.status, rows = node.rows, count = node.rows and #node.rows }
-      nodes[node] = state
-      local kind
-      if not prior or switched then kind = "appear"
-      elseif prior.disabled ~= state.disabled then kind = state.disabled and "disable" or "enable"
-      elseif prior.checked ~= state.checked or prior.status ~= state.status then kind = "change" end
-      local skip = node.transitions == false or node.quiet or node.scroll or node.single_line or node.editable
-      local unchanged = prior and node.rows and prior.rows == state.rows and prior.count == state.count
-      for i = 1, box.h do
-        local y, line = box.y + i - 1, box.lines[i]
-        covered[y] = true
-        if not baseline and node.transitions ~= false then
-          if kind and visible(line) then
-            mark(self, y, kind, now, node)
-          elseif not skip and not unchanged and prior and line ~= prior.lines[i] then
-            local before, after = visible(prior.lines[i]), visible(line)
-            if before or after then
-              local removed = not after or (state.count and prior.count and state.count < prior.count)
-              mark(self, y, removed and "disappear" or (before and "change" or "appear"), now, node)
-            end
+  -- Returning from a dialog reveals an existing page. Never treat its
+  -- backdrop as newly inserted content or reuse another page's row fades.
+  local baseline = not self.nodes or self.width ~= w or self.height ~= h or (switched and self.page and self.page.is_card)
+  local previous, old = self.nodes or {}, self.lines or {}
+  local active, nodes, lines, covered = not switched and self.active or {}, {}, {}, {}
+  self.active, self.nodes, self.lines = active, nodes, lines
+  self.page, self.width, self.height = page, w, h
+  local layer = page.card_layer
+  if layer then frame, h = layer.content, layer.rows end
+  for _, box in ipairs(page.boxes or {}) do
+    local node = box.node
+    local prior = previous[node]
+    local state = { y = box.y, h = box.h, lines = box.lines, disabled = node.disabled,
+      checked = node.checked, status = node.status, rows = node.rows, count = node.rows and #node.rows }
+    nodes[node] = state
+    local kind
+    if not prior or switched then kind = "appear"
+    elseif prior.disabled ~= state.disabled then kind = state.disabled and "disable" or "enable"
+    elseif prior.checked ~= state.checked or prior.status ~= state.status then kind = "change" end
+    local skip = node.transitions == false or node.quiet or node.scroll or node.single_line or node.editable
+    local unchanged = prior and node.rows and prior.rows == state.rows and prior.count == state.count
+    for i = 1, box.h do
+      local y, line = box.y + i - 1, box.lines[i]
+      covered[y] = true
+      if not baseline and node.transitions ~= false then
+        if kind and visible(line) then
+          mark(self, y, kind, now, node)
+        elseif not skip and not unchanged and prior and line ~= prior.lines[i] then
+          local before, after = visible(prior.lines[i]), visible(line)
+          if before or after then
+            local removed = not after or (state.count and prior.count and state.count < prior.count)
+            mark(self, y, removed and "disappear" or (before and "change" or "appear"), now, node)
           end
         end
       end
@@ -333,7 +334,7 @@ function transitions:observe(page, frame, w, h, now)
       end
     end
   end
-  -- Footer controls, notices and floating cards are composed outside the
+  -- Footer controls and notices are composed outside the
   -- normal layout. Compare their final rows, excluding a running spinner.
   for y = 1, h do
     local line = frame[y]
@@ -341,12 +342,12 @@ function transitions:observe(page, frame, w, h, now)
     if not covered[y] and (y ~= page.divider_row or page.notice_line or self.notice)
       and (switched or line ~= old[y]) and not page.notice_moving then
       if visible(line) or visible(old[y]) then
-        local leaving = self.card and not page.is_card or self.notice and not page.notice_line and y == page.divider_row
+        local leaving = self.notice and not page.notice_line and y == page.divider_row
         mark(self, y, leaving and "disappear" or (switched and "appear" or "change"), now)
       end
     end
   end
-  self.card, self.notice = page.is_card, page.notice_line
+  self.notice = page.notice_line
   if baseline or not next(active) then self.active = nil end
 end
 
@@ -377,16 +378,19 @@ function transitions:paint(frame, now)
   if not self.active then return frame end
   local output = {}
   for y = 1, self.height do output[y] = frame[y] end
+  local page = self.page
+  local layer = page.card_layer
+  local content = layer and layer.content or frame
+  local height = layer and layer.rows or self.height
   for y, change in pairs(self.active) do
     local elapsed = (now - change.start) / ui.motion.base
-    if elapsed >= 1 or y > self.height then
+    if elapsed >= 1 or y > height then
       self.active[y] = nil
     else
-      local line = frame[y]
-      if not line or line == "" then line = string.rep(" ", self.width) end
+      local line = content[y]
+      if not line or line == "" then line = string.rep(" ", layer and layer.w or self.width) end
       local step = 1 + math.floor(4 * clamp(elapsed))
       self.next_at = math.min(self.next_at or math.huge, change.start + step * ui.motion.base / 4)
-      local page = self.page
       local segments = change.nodes and page.segments and page.segments[y]
       if segments and #segments > 1 and page.composed[y] == line then
         local parts = {}
@@ -396,10 +400,12 @@ function transitions:paint(frame, now)
           if change.nodes[box.node] then cells = transition_line(cells, change.kind, step) end
           parts[i] = segment.pad .. cells
         end
-        output[y] = table.concat(parts)
+        line = table.concat(parts)
       else
-        output[y] = transition_line(line, change.kind, step)
+        line = transition_line(line, change.kind, step)
       end
+      if layer then output[layer.y + y] = layer.render(y, line)
+      else output[y] = line end
     end
   end
   if not next(self.active) then self.active = nil end

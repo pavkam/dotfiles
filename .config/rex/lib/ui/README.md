@@ -295,8 +295,10 @@ Use `app:prompt` for one editable value and `app:confirm` for a decision. Use
 - **Supporting text** sits below the suggestions. Connect a context row to
   the field with a slim `│` spacer and a `╰─` branch. Use an accent icon, a
   muted label and two spaces before the value, as in `↗ From  /project/src`.
-  Preserve the end of long paths. Keep instructions brief and show validation
-  failures as notices.
+  Preserve the end of long paths. Keep instructions brief. Prompts wrap
+  validation and save errors above the buttons and keep the field editable.
+  Editing the value clears the error. While a dialog is open, transitions apply
+  only to its contents. Resizing refreshes the dimmed background.
 - **Actions** sit together on the right after one empty row. Put Cancel first
   and use a specific verb for the primary action. On very short screens the
   editor and controls take priority over spacing and supporting text.

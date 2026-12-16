@@ -155,7 +155,8 @@ function ui.operation(opts)
     if not summary then
       self.hidden, self.verb.disabled, page.focus = true, false, old.focus
       if self.input then self.input.disabled = false end
-      page:notify(errors or "Check the value", "warning")
+      if opts.on_invalid then opts.on_invalid(errors or "Check the value")
+      else page:notify(errors or "Check the value", "warning") end
       return true
     end
     self.summary, meter.animate = summary, false

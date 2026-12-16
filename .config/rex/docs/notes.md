@@ -16,22 +16,26 @@ Notes captures text on demand because [Rex only delivers events to scripts](http
 | `backend/rexbackend/notes.py` | Python ([backend](backend.md)) | Reads and updates `notes.json` under an `fcntl.flock` lock, with atomic writes |
 | `agent.lua` | Rex | Plain tables for the agent actions |
 
-## Data
+## Storage
 
-`$XDG_DATA_HOME/rex/notes.json` (default `~/.local/share/rex/notes.json`) on the machine that owns the store. When a Tasks master is known (from `task-boards.json`, `REX_TASKS_MASTER` or discovery), Notes uses the master's store, so every host shares one list.
+**Home** uses `$XDG_DATA_HOME/rex/notes.json`, with `~/.local/share/rex/notes.json` as the default. The backend resolves that path on the machine that stores the notes. Quick capture and agent actions use Home. A Tasks master configured through `task-boards.json`, `REX_TASKS_MASTER` or discovery shares Home across hosts.
+
+**Folder** uses `.rex/notes.json` relative to the work pane’s current directory. Each subdirectory has its own list. Browsing creates no files. The first save creates the directory and file with private permissions. Writes lock the directory to avoid leaving a lock file in the checkout.
+
+Use **Tab**, **Shift+Tab** or click a section. Opening Notes selects Folder when the work pane reports a usable directory. It selects Home for an unknown directory or `/`. The Folder list follows the work pane. Every editor keeps the location where it opened.
+
+## Git visibility
+
+Notes checks the index and ignore rules for the exact path before the first save and on refresh. **Ignored** appears in green, **Not ignored** in amber and **Tracked** in red. **Outside Git** means the directory is outside a checkout. **Unknown** means the check failed or Git is unavailable.
+
+Notes leaves Git settings alone. To keep untracked folder notes local, add the appropriate path to the repository’s `.git/info/exclude`. A file already tracked by Git stays tracked even if an ignore rule matches.
 
 ## Placement
 
-```mermaid
-flowchart LR
-  i["init.lua / viewer.lua<br/>dot.backend.run"] -->|"no master: python3 backend notes &lt;path&gt; &lt;op&gt;"| local[("notes.json here")]
-  i -->|"master known: ssh master python3 -c boot &lt;sha&gt; notes default &lt;op&gt;"| master[("notes.json on the master")]
-```
-
-| Placement | Viewer runs | Store runs |
+| Work pane | Home | Folder |
 |---|---|---|
-| Local | here | here, or on the master over SSH |
-| Rex host | there | there, or on the master over SSH |
-| Plain SSH | here | here, or on the master (the pane's host does not matter) |
+| Local | Local or Tasks master | Work pane directory |
+| Rex host | Rex host or Tasks master | Directory on the Rex host |
+| Plain SSH | Viewer host or Tasks master | SSH host when the shell reports its directory |
 
-The master needs only `python3`. The backend blob is shipped once per version and cached there ([Backend](backend.md)).
+SSH targets need `python3`. The [backend](backend.md) is shipped once per version and cached there.

@@ -46,9 +46,6 @@ function notes.setup(opts)
     label = "📝 Notes",
     full_height = true, ratio = 0.68,
   }
-  local data_home = os.getenv("XDG_DATA_HOME")
-  if not data_home or data_home == "" then data_home = os.getenv("HOME") .. "/.local/share" end
-  local path = data_home .. "/rex/notes.json"
   local opening = {}
   local copying = false
 
@@ -68,7 +65,7 @@ function notes.setup(opts)
     end
   end
 
-  -- One Notes store for every host: the Tasks master when one is known,
+  -- Home notes use the shared store: the Tasks master when one is known,
   -- otherwise this machine. The master is read from the same settings and
   -- cache Tasks uses; Notes never probes hosts itself.
   local function read_json(file_path)
@@ -111,7 +108,7 @@ function notes.setup(opts)
   local function store_exec(op, stdin)
     local where = store_place()
     return require("dot.backend").run({ exec = rex.exec, host = opts.ui and opts.ui.host, where = where,
-      command_opts = { connect_timeout = 5 } }, "notes", { where and "default" or path, op },
+      command_opts = { connect_timeout = 5 } }, "notes", { "default", op },
       { stdin = stdin or "", timeout = 10 })
   end
 
@@ -134,12 +131,16 @@ function notes.setup(opts)
         return { block_id = existing }
       end
       local _, remote = store_place()
+      -- The work pane knows its directory even when the shortcut runs on a
+      -- different machine. Resolve Home on the store host, never on the sender.
+      local dir = rex.block.call(sidebar.terminal, "list_dir", { block_id = current.block_id, limit = 1 })
+      local cwd = dir and dir.status == "ok" and dir.path or nil
       return pane.open(ctx, current, {
         source_block = current.block_id,
-        path = path,
+        directory = cwd, section = toggle and "folder" or "home",
         store_host = remote,
         icons = opts.icons ~= false,
-      }, { focus = toggle, detail = remote or "Local" })
+      }, { focus = toggle, cwd = cwd })
     end)
     opening[tab] = nil
     if not ok then error(result, 0) end

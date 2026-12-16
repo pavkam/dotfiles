@@ -585,4 +585,56 @@ do
   eq(motion:paint(frame, 2)[1]:sub(-#other), other, "A sibling keeps its own styling")
 end
 
+do
+  local draws, value = 0, "original"
+  local parent = ui.app{ body = ui.rows(function()
+    draws = draws + 1
+    return { value, "backdrop" }
+  end) }
+  local motion = ui.transitions()
+  local function render(page, time, width)
+    width = width or 96
+    local frame = parent:frame(width, 20)
+    motion:observe(page, frame, width, 20, time)
+    local painted = motion:paint(frame, time)
+    local layer = page.card_layer
+    for y, line in ipairs(frame) do
+      if layer and y > layer.y and y <= layer.y + layer.rows then
+        local prefix = line:match("^(.-)│")
+        local suffix = line:match(".*│(.*)$")
+        if prefix then
+          eq(painted[y]:sub(1, #prefix), prefix, "The left backdrop stays still")
+          eq(painted[y]:sub(-#suffix), suffix, "The right backdrop stays still")
+        end
+      else
+        eq(painted[y], line, "No transition outside the active dialog")
+      end
+    end
+    return painted
+  end
+  render(parent, 1)
+  parent:prompt{ title = "New note", label = "Title", placeholder = "Unnamed", verb = "Create" }
+  local dialog = parent.pages[1]
+  render(dialog, 2)
+  local initial = draws
+  value = "updated"
+  parent:handle("text", "a")
+  render(dialog, 3)
+  parent:handle("text", "b")
+  local frame = render(dialog, 4)
+  eq(dialog.focus.value, "ab")
+  eq(motion.active, nil, "Typing never starts a row transition")
+  eq(draws, initial, "Typing does not redraw the parent")
+  eq(plain(frame[1]):find("original", 1, true), 1)
+  dialog.focus.disabled = true
+  render(dialog, 5)
+  eq(motion.active ~= nil, true, "Changes inside the dialog still animate")
+  render(dialog, 6, 80)
+  eq(draws, initial + 1, "Resize refreshes the backdrop")
+  parent:handle("quit")
+  frame = render(parent, 7, 80)
+  eq(motion.active, nil, "Dismissing a dialog does not flash the whole pane")
+  eq(plain(frame[1]):find("updated", 1, true), 1)
+end
+
 print("ui_motion: " .. checks .. " checks passed")
