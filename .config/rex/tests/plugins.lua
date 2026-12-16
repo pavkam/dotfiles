@@ -4124,16 +4124,22 @@ do
   local _, newline_count = before_socket:gsub("\n", "")
   -- A full dashboard render runs between the clicks; on a busy host it can take longer
   -- than a real double click allows, so widen the window for this check.
-  local window = ui.double_click_seconds
-  ui.double_click_seconds = 10
-  for _ = 1, 2 do
-    activity:handle("click", newline_count + 1, 4)
-    activity:handle("release", newline_count + 1, 4)
-    screen(activity, 140, 48)
+  local function inspect_row(y, x, pid)
+    local window, before = ui.double_click_seconds, #splits
+    ui.double_click_seconds = 10
+    local function click()
+      activity:handle("click", y, x)
+      activity:handle("release", y, x)
+      screen(activity, activity.width, activity.height)
+    end
+    click()
+    check(#splits == before and activity:selection_value() == tostring(pid), "One click only selects the PID")
+    click()
+    ui.double_click_seconds = window
+    check(#splits == before + 1, "Double-click opens process details once")
+    assert_split(pid)
   end
-  ui.double_click_seconds = window
-  check(#splits == 2, "A double-click opens the connection owner exactly once")
-  assert_split(501)
+  inspect_row(newline_count + 1, 4, 501)
 
   -- Pages, then the wall's own keys.
   local function page(label)
@@ -4145,17 +4151,14 @@ do
   end
   page("Source terminal unavailable")
   page("No listening ports")
-  local function inspect_ranking(title)
-    has(screen(activity, 46, 12), title)
-    has(screen(activity, 120, 36), title)
+  local function inspect_ranking(title, w, h)
+    has(screen(activity, w, h), title)
     local box
     for _, b in ipairs(activity.boxes) do if b.node == activity.focus then box = b end end
     check(box and box.h >= 2)
     local before = #splits
     local second = activity.focus.items[2].pid
-    key(activity, "click", box.y + 1, box.x + 2)
-    check(#splits == before + 1, "Single click inspects a ranked process")
-    assert_split(second)
+    inspect_row(box.y + 1, box.x + 2, second)
     local row = activity.focus.items[2]
     local cpu, memory = row.cpu, row.footprint
     row.cpu, row.footprint = 99999, 1e15
@@ -4169,9 +4172,9 @@ do
     assert_split(activity.focus.items[1].pid)
   end
   has(page("Busy 86%"), "user 56%")
-  inspect_ranking("Busiest processes")
+  inspect_ranking("Busiest processes", 46, 12)
   has(page("Breakdown"), "compressed 5.8 GB")
-  inspect_ranking("Largest processes")
+  inspect_ranking("Largest processes", 120, 36)
   has(page("Throughput"), "Per-process network from nettop")
   has(page("Current"), "IPC 1.95")
   has(page("CPU above 80%: Google Chrome"), "Swap grew by 100 MB")
@@ -4184,10 +4187,9 @@ do
   assert_split(501)
   local event_rows = screen(activity, 120, 36)
   for y, line in ipairs(ui.lines(event_rows)) do
-    if line:find("CPU above 80%: Google Chrome", 1, true) then key(activity, "click", y, 4) break end
+    if line:find("CPU above 80%: Google Chrome", 1, true) then inspect_row(y, 4, 501) break end
   end
-  check(#splits == 8, "Single click inspects the process behind an event")
-  assert_split(501)
+  check(#splits == 8)
   local bar = footer(activity, 160, 30)
   local at = 1
   for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy", "⌃V Send", "⌃R Refresh", "↵ Inspect", "F5 Sampling" }) do
@@ -4311,11 +4313,15 @@ do
     if line:find("5.6.7.8:5555", 1, true) or line:find("1.2.3.4:443", 1, true) then
       screen(board, 180, 48)
       owner = nil
-      key(board, "click", y, 4)
+      board:handle("click", y, 4)
+      board:handle("release", y, 4)
+      screen(board, 180, 48)
+      check(not owner, "One click only selects a connection")
+      board:handle("open")
       if line:find("5.6.7.8:5555", 1, true) then
         check(not owner and not board:selection_value(), "A hidden connection owner cannot be inspected")
       else
-        check(owner == 110, "One click inspects the visible Linux connection owner")
+        check(owner == 110, "Enter inspects the visible Linux connection owner")
       end
     end
   end

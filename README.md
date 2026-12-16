@@ -200,7 +200,7 @@ Git Log marks commits with matching reviews, CI results, and open issues referen
 
 Activity opens on **Overview** on Linux and macOS. Its cards lead to CPU, memory and network charts, plus cycle counters on macOS. **CPU** lists the busiest processes and **Memory** lists the largest. Move with the arrows or scroll to see more. **Home** resumes following the top process.
 
-**Enter** opens the same process pane from **Overview**, **Processes**, either ranked list, or an event or connection with a visible PID. You can also double-click a process or single-click a ranked row, connection or event. The pane combines live charts with the command, working directory, resource usage, ancestry and connections. **Esc** closes it.
+Click once to select a row. **Enter** or a double-click opens the same process pane from **Overview**, **Processes**, either ranked list, or an event or connection with a visible PID. The pane combines live charts with the command, working directory, resource usage, ancestry and connections. **Esc** closes it.
 
 **F5** pauses or resumes sampling. On **Wall**, **F6** generates a new pattern, **F7** toggles the legend and **F8** cycles focus.
 

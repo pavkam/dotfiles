@@ -1098,7 +1098,6 @@ local procs_title = ui.section{
 }
 
 local conns = ui.list{
-  open_on_click = true,
   items = {}, wheel_select = true, center_empty = true,
   empty = { text = network and "No established connections visible" or "Connections disabled", short = "None" },
   format = function(c)
@@ -1152,7 +1151,7 @@ end
 -- ranking changes, and follow the leader until the user moves in the list.
 local function leaders(by, render)
   local view = ui.list{
-    height = 5, open_on_click = true, wheel_select = true, empty = "Measuring…",
+    height = 5, wheel_select = true, empty = "Measuring…",
     id_of = function(p) return tostring(p.pid) end,
     format = function(p)
       return { label = process_name(p.name), detail = ("PID %d  %9s"):format(p.pid, render(p)) }
@@ -1260,7 +1259,6 @@ local cycles_page = ui.column{
 }
 
 local event_list = ui.list{
-  open_on_click = true,
   items = {}, center_empty = true,
   empty = { text = "No threshold crossings yet  ·  CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB", short = "No events yet" },
   format = function(e)
@@ -1670,7 +1668,7 @@ local shortcuts = {
   title = "Terminal Activity",
   { section = "Pages" },
   { "Tab Shift+Tab", "Switch tabs" },
-  { "Click", "Open a card's page, a tab or a process", short = "Open item" },
+  { "Click", "Open a card or tab, or select a row", short = "Open or select" },
   { section = "Processes" },
   { "↑ ↓", "Select a process. The list follows the busiest process until you move", short = "Select process" },
   { "Home", "Follow the busiest process again", short = "Follow busiest" },
