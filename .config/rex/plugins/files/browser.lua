@@ -1607,6 +1607,9 @@ if manager then
       if not loc and where and where.kind == "local" then loc = home end
       if not loc then return page:notify(err, "warning") end
       if not panel.visit(loc) then panel.following = nil return end
+      -- Resume can run between host polls. Compare the next cd against the
+      -- folder we just opened, even if it returns to the last polled path.
+      page.where = where
       panel.following = work_name()
       if not panel.loc.host then home = panel.loc end
     end
