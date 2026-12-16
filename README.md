@@ -237,12 +237,12 @@ Your own listeners come first. Sockets of other users show **—** as their proc
 <details>
 <summary><strong>Notes</strong></summary>
 
-Notes works on macOS and Linux and needs `python3`. Use **Tab** or **Shift+Tab** to switch between **Folder** and **Home**.
+Notes works on macOS and Linux and needs `python3`. **Folder** and **Home** share one scrolling list. Use the arrow keys to move between notes or search both sections at once.
 
 - **Folder** opens in the work pane’s current directory and follows directory changes. Notes creates `.rex/notes.json` there on the first save. In a Git checkout, check the colored status before saving. **Not ignored** means Git can add the notes file. **Tracked** means Git already tracks it. Notes leaves ignore rules unchanged.
-- **Home** keeps the existing personal list under `$XDG_DATA_HOME/rex/notes.json` (usually `~/.local/share/rex/notes.json`). Hosts that share a [Tasks master](#agent-tasks) use its Home list. Notes starts on Home when the work directory is unavailable or is `/`.
+- **Home** keeps the existing personal list under `$XDG_DATA_HOME/rex/notes.json` (usually `~/.local/share/rex/notes.json`). Hosts that share a [Tasks master](#agent-tasks) use its Home list. Home stays available when the work directory is unknown or is `/`.
 
-In the Notes list, **Ctrl+N** asks for a title and opens the new note below the list in the selected section. An open editor keeps saving to its original location even when you change sections or directories. **Ctrl+E** renames the selected note while keeping its body intact.
+**Ctrl+N** creates a note in the selected note’s section. **Alt+F** creates a Folder note and **Alt+H** creates a Home note, even in an empty section. An open editor keeps saving to its original location even when you change sections or directories. **Ctrl+E** renames the selected note while keeping its body intact.
 
 For quick capture to **Home**, press **Alt+Space** and search for **Add Note**.
 

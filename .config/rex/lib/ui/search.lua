@@ -128,6 +128,8 @@ function ui.start_source(app, source, view, provider, query)
   local more = {}
   local function id(item)
     if item == more then return more end
+    -- Grouped items can share a backend ID across different sources.
+    if view.groups and view.id_of then return view.id_of(item) end
     return (type(item) == "table" and item.id) or (view.id_of and view.id_of(item)) or item
   end
   local opts = { id_of = id, wheel_select = true, center_empty = true, empty = "No matches", more_item = more,
@@ -142,6 +144,10 @@ function ui.start_source(app, source, view, provider, query)
   elseif view.groups then
     opts.groups, opts.group_of, opts.format, opts.icons = view.groups, view.group_of, view.format, view.icons
     opts.hide_empty_groups = true
+    if view.continuous then
+      opts.continuous, opts.scrollbar, opts.group_gap = true, view.scrollbar, view.group_gap
+      opts.preview, opts.preview_lines = view.preview, view.preview_lines
+    end
     results = ui.grouped_list(opts)
   elseif provider.render or view.render then
     local render = provider.render or view.render_leaf or view.render

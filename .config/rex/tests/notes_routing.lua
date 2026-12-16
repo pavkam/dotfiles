@@ -59,7 +59,7 @@ check(calls[1].argv[1] == "python3" and calls[1].argv[2]:find("/backend$") and c
 
 local opened = actions.open_notes({ server = "remote" })
 check(opened.args.directory == "/work/project" and opened.options.cwd == "/work/project"
-  and opened.args.section == "folder" and not opened.args.path, "Use the work pane directory without shipping the sender's home")
+  and not opened.args.section and not opened.args.path, "Use the work pane directory without shipping the sender's home")
 check(calls[1].argv[4] == "default", "The backend resolves the local Home store")
 
 -- A master: the same operation runs over ssh, with the store's own path there.

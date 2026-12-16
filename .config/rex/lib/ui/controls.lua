@@ -98,7 +98,7 @@ function ui.section_line(w, title, opts)
   if icon ~= "" then spans[#spans + 1] = { icon .. " ", opts.icon_style or "accent" } end
   spans[#spans + 1] = { title, opts.style or "help_section" }
   spans[#spans + 1] = { " " .. string.rep("─", math.max(0, rule_width)), "divider" }
-  spans[#spans + 1] = { show_detail and " " .. detail or "", "muted" }
+  spans[#spans + 1] = { show_detail and " " .. detail or "", opts.detail_style or "muted" }
   return ui.line(w, spans)
 end
 

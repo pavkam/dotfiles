@@ -1374,34 +1374,51 @@ do
     end,
   }, { __index = notes_host })
   local scoped = launch("notes", host, nil, { work_block = "work", directory = "/fallback" })
-  has(screen(scoped, 116, 20), "Git · Not ignored")
-  has(screen(scoped, 32, 16), "first")
-  check(last == "folder:/project/first")
+  for _, width in ipairs{ 32, 116 } do
+    local view = screen(scoped, width, 20)
+    has(view, "Git · Not ignored")
+    has(view, "Folder")
+    has(view, "Home ─")
+    has(view, "folder:/project/first")
+    has(view, "default")
+  end
+  check(scoped.focus:counter() == "1/2")
   has(key(scoped, "new"), "Not ignored")
   key(scoped, "quit")
   key(scoped, "open")
   local editor_args = split.layout.block.options.command[4]
   split = nil
-  key(scoped, "text", "first")
-  has(key(scoped, "tab"), "default")
-  check(last == "default" and scoped.focus.query == "")
+  key(scoped, "down")
+  check(scoped.focus:current().text == "default\nbody")
   git = "ignored"
-  has(key(scoped, "backtab"), "Git · Ignored")
-  cwd = "/project/second"
-  scoped:on_tick(os.time() + 3)
-  check(last == "folder:/project/second" and editor_args.note_store.target == "folder:/project/first")
-  git = "tracked"
-  has(key(scoped, "refresh"), "Git · Tracked")
-  local tabs = scoped.body[1]
-  has(key(scoped, "click", 1, tabs.hits[1][1]), "/data/notes.json")
+  has(key(scoped, "refresh"), "Git · Ignored")
+  check(scoped.focus:current().text == "/data/notes.json\nbody", "Same note ID in different stores stays distinct")
   key(scoped, "open")
   check(split.layout.block.options.command[4].note_store.target == "/data/notes.json")
   split = nil
-  has(key(scoped, "accelerator", "f"), "/project/second")
+  has(key(scoped, "text", "first"), "1/1")
+  key(scoped, "clear")
+  local results = source_results(scoped, "body")
+  check(#results.results.rows == 2, "Search covers both sections")
+  has(screen(scoped), "Home ─")
+  key(scoped, "quit")
+  key(scoped, "click", 7, 6)
+  check(scoped.focus:current().origin.target == "/data/notes.json", "Preview click selects Home")
+  cwd = "/project/second"
+  scoped:on_tick(os.time() + 3)
+  check(last == "folder:/project/second" and editor_args.note_store.target == "folder:/project/first")
+  check(scoped.focus:current().origin.target == "/data/notes.json")
+  git = "tracked"
+  has(key(scoped, "refresh"), "Git · Tracked")
+  has(key(scoped, "accelerator", "f"), "Folder · Git · Tracked")
+  key(scoped, "quit")
+  has(key(scoped, "accelerator", "h"), "New note")
+  key(scoped, "quit")
   local no_folder = launch("notes", host, nil, { directory = "/" })
   check(last == "default")
-  has(key(no_folder, "tab"), "Folder unavailable")
-  has(key(no_folder, "new"), "switch to Home")
+  has(screen(no_folder), "Folder unavailable")
+  has(key(no_folder, "accelerator", "f"), "use Home")
+  has(key(no_folder, "new"), "New note")
 end
 check(source_results(notes_list, "continued"):selection_value() == notes[1].text)
 key(notes_list, "quit")

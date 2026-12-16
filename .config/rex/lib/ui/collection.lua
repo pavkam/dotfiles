@@ -255,7 +255,7 @@ local function group_rows(self)
     bucket[#bucket + 1] = row
   end
   self.rows, self.sections, self.preview_hits = {}, {}, {}
-  if self.continuous then self.lines, self.line_of, self.line_top = {}, {}, 1 end
+  if self.continuous then self.lines, self.line_of, self.line_top, self.base_lines = {}, {}, 1, nil end
   for _, group in ipairs(self.groups) do
     local bucket = buckets[group.id]
     if #bucket > 0 or (self.query == "" and not self.hide_empty_groups and not group.optional) then
@@ -263,6 +263,7 @@ local function group_rows(self)
       if self.continuous then
         if self.group_gap and #self.lines > 0 then self.lines[#self.lines + 1] = false end
         self.lines[#self.lines + 1] = group
+        if #bucket == 0 and group.empty then self.lines[#self.lines + 1] = { empty_group = group } end
       end
       for _, row in ipairs(bucket) do
         self.rows[#self.rows + 1] = row
@@ -655,6 +656,7 @@ local function press_bar(self, y)
     local bottom = top + current.height - 1
     if view.continuous then
       local selected = view.line_of[view.index]
+      if not selected then view.line_top = top return true end
       local pos = math.max(top, math.min(bottom, selected))
       -- A scrollbar move can land on both a spacer and a heading.
       local step = pos == top and 1 or -1
@@ -895,12 +897,59 @@ local function group_layout(sections, index, h)
   return sections
 end
 
+local function group_empty(self, group, w)
+  local state = ui.empty_state(group.empty, "", self)
+  local row = { "  ", { state.title, "muted" } }
+  local spans = ui.empty_actions(state.actions, w - 5 - ui.width(state.title))
+  if #spans > 0 then
+    row[#row + 1] = { " · ", "muted" }
+    for _, span in ipairs(spans) do row[#row + 1] = span end
+  end
+  return ui.line(w, row)
+end
+
+-- Map each preview line to its parent item. Keep the unwrapped stream so a
+-- resize or a preview toggle only rebuilds the line map, never the selection.
+local function group_previews(self, w, h)
+  local limit = self.preview and math.min(self.preview_lines or 2, h - 1) or 0
+  local width = w - 4
+  if width < 4 then limit = 0 end
+  if not self.base_lines and limit == 0 then return end
+  self.base_lines = self.base_lines or self.lines
+  local lines = {}
+  for _, index in ipairs(self.base_lines) do
+    lines[#lines + 1] = index
+    if type(index) == "number" then
+      local row = self.rows[index]
+      self.line_of[index] = #lines
+      if limit > 0 and row.item ~= self.more_item then
+        row.preview = preview_lines(self.preview(row.item, index), width, limit)
+        for _ = 1, #row.preview do lines[#lines + 1] = index end
+      end
+    end
+  end
+  self.lines = lines
+end
+
 -- Render one uninterrupted stream of headings and items. Row indices stay
 -- independent of headings, so arrows, filtering and Tab all share selection.
 local function draw_continuous(self, w, h, focus)
   local lines = {}
+  if not self.base_lines or self.wrap_width ~= w or self.wrap_height ~= h or self.wrap_preview ~= self.preview then
+    self.wrap_width, self.wrap_height, self.wrap_preview = w, h, self.preview
+    group_previews(self, w, h)
+    if self.scrollbar and #self.lines > h then group_previews(self, w - 2, h) end
+  end
   local index = self.line_of[self.index]
-  local top = ui.viewport(self.line_top, index, #self.lines, h)
+  local top = ui.viewport(self.line_top, index or 1, #self.lines, h, index ~= nil)
+  if index and self.preview then
+    -- Bring the selected body into view too. At the end, reveal any
+    -- trailing empty section if it fits alongside the selected note.
+    local last = index
+    while self.lines[last + 1] == self.index do last = last + 1 end
+    if self.index == #self.rows and #self.lines - index < h then last = #self.lines end
+    top = math.max(top, last - h + 1)
+  end
   -- Reveal the heading when navigating up to a group. A dragged thumb
   -- owns its exact top line, even if it lands just below a heading.
   if index == top and h > 1 and top < self.line_top and type(self.lines[top - 1]) == "table" then top = top - 1 end
@@ -911,7 +960,16 @@ local function draw_continuous(self, w, h, focus)
     if row == false then
       lines[#lines + 1] = string.rep(" ", w)
     elseif type(row) == "table" then
-      lines[#lines + 1] = ui.section_line(w, row.title, { inset = w > 1 and " " or "" })
+      if row.empty_group then
+        lines[#lines + 1] = group_empty(self, row.empty_group, w)
+      else
+        lines[#lines + 1] = ui.section_line(w, ui.resolve(row.title, row, w), {
+          inset = w > 1 and " " or "", detail = row.detail, detail_style = row.detail_style,
+        })
+      end
+    elseif self.line_of[row] ~= i then
+      lines[#lines + 1] = ui.line(w, { "    ", { self.rows[row].preview[i - self.line_of[row]], "muted" } })
+      self.preview_hits[#lines] = row
     else
       lines[#lines + 1] = list_line(self, row, w, focus)
       self.preview_hits[#lines] = row
@@ -947,14 +1005,7 @@ local function draw_section(self, section, w, height, focus, lines, hits)
     if height >= 3 then lines[#lines + 1] = blank end
   end
   if section.count == 0 then
-    local state = ui.empty_state(group.empty, "", self)
-    local row = { "  ", { state.title, "muted" } }
-    local spans = ui.empty_actions(state.actions, w - 5 - ui.width(state.title))
-    if #spans > 0 then
-      row[#row + 1] = { " · ", "muted" }
-      for _, span in ipairs(spans) do row[#row + 1] = span end
-    end
-    lines[#lines + 1] = ui.line(w, row)
+    lines[#lines + 1] = group_empty(self, group, w)
     return
   end
   for i = top, last do
@@ -1009,7 +1060,7 @@ end
 
 function ui.grouped_list(opts)
   assert(opts.groups and #opts.groups > 0 and opts.group_of, "A grouped list needs groups and group_of")
-  assert(not opts.preview and not opts.columns, "Grouped lists use single-line items")
+  assert(not opts.columns and (not opts.preview or opts.continuous), "Grouped previews require a continuous list")
   opts.group_tops = {}
   for _, group in ipairs(opts.groups) do
     assert(group.id and group.title and not opts.group_tops[group.id], "Each group needs a unique ID and a title")

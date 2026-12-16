@@ -78,6 +78,36 @@ do
   assert(not plain(narrow[1]):find("Two", 1, true), "narrow panes stack groups")
 end
 do
+  local count = 0
+  local list = ui.grouped_list{
+    groups = { { id = "a", title = "Alpha", detail = "Ignored", detail_style = "success", empty = "No A" },
+      { id = "b", title = "Beta", empty = "No B" } },
+    group_of = function(item) return item:sub(1, 1) end, continuous = true, scrollbar = true, group_gap = true,
+    preview = function(item) count = count + 1 return item .. " preview" end,
+  }
+  local empty = list:draw(36, 8, true)
+  assert(plain(empty[1]):find("Alpha ─") and plain(empty[1]):find("Ignored"))
+  assert(plain(empty[2]):find("No A") and plain(empty[5]):find("No B"))
+  eq(list:counter(), "0/0")
+  list:set_items{ "a1", "a2", "b1" }
+  local lines = list:draw(32, 12, true)
+  eq(list:row_at(1, 4), nil)
+  eq(list:row_at(5, 4), 2)
+  eq(list:row_at(7, 4), nil)
+  eq(list:row_at(9, 4), 3)
+  list:handle("click", 9, 4)
+  eq(list:current(), "b1")
+  lines = list:draw(24, 5, true)
+  assert(plain(lines[5]):find("b1 preview") and list.bar)
+  local cached = count
+  list:draw(24, 5, true)
+  eq(count, cached, "Reuse wrapped previews between frames")
+  list.preview = nil
+  lines = list:draw(36, 10, true)
+  eq(list:row_at(6, 4), 3)
+  eq(list:current(), "b1")
+end
+do
   -- Shortcut formatting: two balanced columns of whole sections from 120 columns, long keys wrap in a key column.
   local shortcuts = { { section = "Moving" } }
   for i = 1, 8 do shortcuts[#shortcuts + 1] = { "Key" .. i, "Move somewhere useful " .. i } end

@@ -73,7 +73,8 @@ if home.host then
     home.target = "default"
   end
 end
-local store = rex.args.note_store or home
+local editor_store = rex.args.note_store or home
+local grouped = not note_id and not rex.args.path
 local function folder_store(where)
   local dir = where.cwd
   if not dir or dir == "/" or not (dir:match("^/") or dir == "~" or dir:match("^~/")) then return end
@@ -86,19 +87,19 @@ local function folder_store(where)
   return folder
 end
 
-local function store_run(op, stdin, exec)
+local function store_run(store, op, stdin, exec)
   if not store then return nil, "Choose a work folder or switch to Home." end
   return require("dot.backend").run({ exec = exec or rex.exec, build_exec = exec, host = ui.host, where = store.where,
     command_opts = { connect_timeout = 5 } }, "notes", { store.target, op },
     { stdin = stdin or "", timeout = store.where and 10 or 5 })
 end
 
-local git_state
-local function read_notes(exec)
+local function read_notes(group, exec)
+  local store = group.store
   local inspect = store and not note_id and (store.directory or store.target == "default")
-  local result, err = store_run(inspect and "inspect" or "list", nil, exec)
+  local result, err = store_run(store, inspect and "inspect" or "list", nil, exec)
   if not result or not result.ok then
-    if inspect then git_state = "unknown" end
+    if inspect then group.git = "unknown" end
     return nil, err or (result and result.stderr ~= "" and result.stderr) or "Cannot read notes"
   end
   if not inspect then return result.stdout end
@@ -107,11 +108,11 @@ local function read_notes(exec)
   -- A new Rex split can have a different XDG_DATA_HOME from this viewer.
   -- Pin Home to the path resolved by the backend on the storage host.
   if store == home then store.target = report.path end
-  git_state = report.git
+  group.git = report.git
   return report.text
 end
 
-local raw, message, expires, read_error
+local message, expires
 local editor = ui.document { title_hint = "Unnamed", placeholder = "Write a note…" }
 local draft, discarding
 local function dirty() return draft and draft.text ~= editor.value end
@@ -143,8 +144,37 @@ local function stamp(value, width)
   return text
 end
 
+local states = {
+  outside = { "Outside Git", "muted" }, ignored = { "Git · Ignored", "success" },
+  visible = { "Git · Not ignored", "warning" }, tracked = { "Git · Tracked", "danger" },
+  unknown = { "Git · Unknown", "warning" }, checking = { "Checking Git…", "muted" },
+}
+local personal = { id = "home", title = "Home", store = editor_store, detail = home.host }
+local folder = { id = "folder", title = function(group, width)
+  local dir = group.store and group.store.directory
+  local room = math.min(math.floor(width * 0.4), width - ui.width(group.detail or "") - 14)
+  if not dir or room < 4 then return "Folder" end
+  local title = ui.text(dir)
+  if ui.width(title) > room then title = title:match("([^/]+)/?$") or title end
+  return "Folder · " .. ui.fit_tail(title, room)
+end }
+local groups = grouped and { folder, personal } or { personal }
+local function group_of(item) return item.origin.directory and "folder" or "home" end
+local function empty(group, key)
+  return function()
+    if not group.store then return "Folder unavailable" end
+    if group.error then return ui.readable_error(group.error) end
+    if not group.raw then return "Loading…" end
+    return { title = "No notes yet", key = key, hint = "New note" }
+  end
+end
+personal.empty, folder.empty = empty(personal, "Alt+H"), empty(folder, "Alt+F")
 local list_width = 0
-local list = ui.list {
+local collection = grouped and ui.grouped_list or ui.list
+local list = collection {
+  groups = grouped and groups or nil, group_of = grouped and group_of or nil,
+  continuous = grouped, group_gap = grouped, scrollbar = grouped,
+  id_of = grouped and function(item) return group_of(item) .. ":" .. item.id end or nil,
   empty = { title = "No notes yet", key = "Ctrl+N", hint = "New note" },
   -- New and edited notes glow once when another pane or the capture action writes them.
   highlight_changes = function(item) return tostring(item.updated_at) .. "\0" .. item.text end,
@@ -193,26 +223,13 @@ local function date_segment(icon, label, value, width)
   return { text = label .. " " .. stamp(value, width - #label - 1), icon = icon }
 end
 
-local function badge(w)
-  local place = store and store.host and ui.host.remote_place(store.host) or ui.host.here(rex)
-  return ui.host.badge(place, w, icons)
-end
-local states = {
-  outside = { "Outside Git", "muted" }, ignored = { "Git · Ignored", "success" },
-  visible = { "Git · Not ignored", "warning" }, tracked = { "Git · Tracked", "danger" },
-  unknown = { "Git · Unknown", "warning" }, checking = { "Checking Git…", "muted" },
-}
-local tabs = not note_id and not rex.args.path and ui.tabs{
-  icons = icons, divider_badge = badge,
-  items = { { label = "&Home" }, { label = "&Folder" } },
-}
-local location = tabs and ui.status{} or ui.rule{ badge = badge }
-local browser = ui.column{ location, browse }
-if tabs then
-  table.insert(browser, 1, tabs)
-  shortcuts[#shortcuts + 1] = { section = "Sections" }
-  shortcuts[#shortcuts + 1] = { "Tab", "Next section", action = "tab" }
-  shortcuts[#shortcuts + 1] = { "Shift+Tab", "Previous section", action = "backtab" }
+local browser = browse
+if not grouped then
+  local location = ui.rule{ badge = function(w)
+    local place = home.host and ui.host.remote_place(home.host) or ui.host.here(rex)
+    return ui.host.badge(place, w, icons)
+  end }
+  browser = ui.column{ location, browse }
 end
 local app = ui.app {
   body = note_id and ui.label{ text = "", style = "muted" } or browser,
@@ -230,7 +247,7 @@ local app = ui.app {
   bracketed_paste = true,
   counter = function(self)
     if not note_id then return list:counter() end
-    if not draft then return read_error and "" or "Loading…" end
+    if not draft then return personal.error and "" or "Loading…" end
     return (dirty() and "● " or "") .. editor:counter(self.width)
   end,
   hints = function()
@@ -248,19 +265,17 @@ local app = ui.app {
     end
     return edit_hints
   end,
-  message = function() return message or read_error end,
+  message = function() return message or personal.error or folder.error end,
 }
 
 function app:on_layout(w, h)
   list_width, next_change = w, nil
-  if tabs and not location.hidden then
-    local status = store and states[git_state or "checking"]
-    local dir = store and store.directory or "Folder unavailable"
-    location.right = { status }
-    location.left = { { ui.fit_tail(ui.text(dir), w - ui.measure(location.right) - 1), "accent" } }
+  if grouped then
+    local status = folder.store and states[folder.git or "checking"]
+    folder.detail, folder.detail_style = status and status[1], status and status[2]
   end
   -- The preview pane replaces the in-list previews when it is beside the list.
-  local header = (tabs and tabs.height or 0) + (location.hidden and 0 or 1)
+  local header = grouped and 0 or 1
   local mode, master = ui.split_mode(browse, w, h - header, self)
   list.preview = mode == "hidden" and body_of or nil
   if mode == "side" then list_width = master end
@@ -284,6 +299,7 @@ function app:on_layout(w, h)
 end
 
 function list:on_open(item)
+  local store = item.origin
   local result, err = viewer_panes.open(ui.pane_title("📝 Note", list.format(item).label, store.host), {
     source_block = rex.args.source_block or rex.block_id,
     note_store = store, icons = icons, note_id = item.id,
@@ -291,29 +307,36 @@ function list:on_open(item)
   if not result then app.edit_notice = err or "Cannot open note editor" end
 end
 
-local function apply_notes(self, contents, err)
-  read_error = nil
-  if not contents then
-    read_error = err
-    return
+local function combine()
+  local items = {}
+  for _, group in ipairs(groups) do
+    for _, item in ipairs(group.items or {}) do items[#items + 1] = item end
   end
-  if contents == raw then return end
+  list:set_items(items)
+end
+
+local function apply_notes(self, group, contents, err)
+  group.error = nil
+  if not contents then group.error = err return end
+  if contents == group.raw then return end
   local data = rex.json.decode(contents)
   if type(data) ~= "table" then
-    read_error = "Cannot read Notes JSON"
+    group.error = "Cannot read Notes JSON"
     return
   end
   local selected
   for _, item in ipairs(data) do
     if type(item) ~= "table" or type(item.id) ~= "string" or type(item.text) ~= "string" then
-      read_error = "Invalid entry in Notes JSON"
+      group.error = "Invalid entry in Notes JSON"
       return
     end
+    item.origin = group.store
     if item.id == note_id then selected = item end
   end
-  raw = contents
+  group.raw = contents
   if not note_id then
-    list:set_items(data)
+    group.items = data
+    combine()
   elseif not selected then
     if dirty() then
       message = "Deleted elsewhere. Ctrl+C copies body"
@@ -334,43 +357,44 @@ local function apply_notes(self, contents, err)
   end
 end
 
-function app:on_refresh(_, exec)
-  apply_notes(self, read_notes(exec))
+-- Each store owns a cancellable read. A slow Home host cannot hold up Folder.
+local function refresh_group(group, quiet)
+  if not group.store or (quiet and app.readers and app.readers[group.id]) then return end
+  app:effect(group.id, function(exec)
+    apply_notes(app, group, read_notes(group, exec))
+  end, { quiet = quiet })
 end
 
-local function background_read(self)
-  if self.source or (self.readers and self.readers.refresh) then return end
-  self:effect("refresh", function(exec) self:on_refresh("auto", exec) end, { quiet = true })
+function app:on_refresh(reason)
+  for _, group in ipairs(groups) do refresh_group(group, reason == "auto") end
 end
 
 list.source_search = {
   title = "Notes", label = function(item) return list.format(item).label end,
   copy = function(item) return item.text end, open = function(item) list:on_open(item) end,
   run = function(page, query, _, done)
-    app:cancel_named("refresh")
     return page:effect("search", function(exec)
-      apply_notes(app, read_notes(exec))
-      if read_error then return done(nil, read_error) end
+      for _, group in ipairs(groups) do
+        if group.store then
+          app:cancel_named(group.id)
+          apply_notes(app, group, read_notes(group, exec))
+        end
+      end
+      if #list.items == 0 and (personal.error or folder.error) then return done(nil, personal.error or folder.error) end
       return done(ui.match_items(list.items, query, list.search_text))
     end)
   end,
 }
 
--- Relative times ("5m ago") change on the minute without reading the store.
 function app:on_tick(now)
   display_time = now
-  if raw == nil and not read_error and not self.source and not self.readers then
-    background_read(self)
-    return true
-  end
   return (next_change and now >= next_change) or false
 end
 
--- Re-read less often when idle or hidden.
 app.auto_refresh = { every = 3, run = function(self)
-  local old, err = raw, read_error
-  background_read(self)
-  return raw ~= old or read_error ~= err
+  local old, other, err = personal.raw, folder.raw, personal.error or folder.error
+  if not self.source then self:on_refresh("auto") end
+  return personal.raw ~= old or folder.raw ~= other or (personal.error or folder.error) ~= err
 end }
 
 -- Notices: success and info expire; a warning holds the discard confirmation window.
@@ -379,13 +403,13 @@ local function notify(text, kind)
   app:notify(text, { kind = kind or "success", ttl = 4 })
 end
 
-local function write_note(item, text, exec)
+local function write_note(store, item, text, exec)
   local payload, err = text
   if item then
     payload, err = rex.json.encode({ id = item.id, original = item.text, text = text })
     if not payload then return nil, err end
   end
-  local result, failure = store_run(item and "edit" or "add", payload, exec)
+  local result, failure = store_run(store, item and "edit" or "add", payload, exec)
   if not result or not result.ok then
     local reason = failure or (result and result.stderr or ""):gsub("%s+$", "")
     return nil, reason ~= "" and reason or "Cannot save note"
@@ -396,13 +420,13 @@ local function write_note(item, text, exec)
   return id
 end
 
-local function title_prompt(item)
+local function title_prompt(store, item)
   -- Preserve everything after the first line, including its exact line ending.
   local title = item and ui.split_document(item.text)
   local suffix = item and item.text:sub(#title + 1) or "\n"
   local help
-  if store and store.directory then
-    help = states[git_state or "checking"][1] .. " · .rex/notes.json"
+  if grouped then
+    help = store.directory and ("Folder · " .. states[folder.git or "checking"][1] .. " · .rex/notes.json") or "Home"
   end
   app:prompt{
     help = help, title = item and "Rename note" or "New note", label = "Title",
@@ -411,10 +435,10 @@ local function title_prompt(item)
       value = value:match("^%s*(.-)%s*$")
       if value == "" then value = "Unnamed" end
       local text = value .. suffix
-      local id, err = write_note(item, text, work.exec)
+      local id, err = write_note(store, item, text, work.exec)
       if not id then return nil, err end
       app:refresh("change")
-      if not item then list:on_open{ id = id, text = text } end
+      if not item then list:on_open{ id = id, text = text, origin = store } end
       return item and "Note renamed" or "Note created"
     end,
   }
@@ -426,7 +450,7 @@ local function save()
     message = "Empty note. Ctrl+X twice to discard"
     return false
   end
-  local id, err = write_note(draft, editor.value)
+  local id, err = write_note(editor_store, draft, editor.value)
   if not id then message = err return false end
   draft = { id = draft.id, text = editor.value }
   app:refresh("change")
@@ -435,9 +459,9 @@ end
 
 local function reload_note()
   editor:set(draft.text)
-  raw = nil
+  personal.raw = nil
   app:refresh()
-  if not read_error and not app.closed then notify("Changes discarded") end
+  if not personal.error and not app.closed then notify("Changes discarded") end
 end
 
 function app:on_key(action, y, x)
@@ -463,22 +487,21 @@ function app:on_key(action, y, x)
     end
   elseif draft and action == "tab" then
     editor:handle("tab")
-  elseif tabs and (action == "tab" or action == "backtab" or (action == "click" and y == 1)) then
-    return tabs:handle(action, y, x)
-  elseif not note_id and action == "new" then
-    if not store then self:notify("Choose a work folder or switch to Home.", "warning") return true end
-    if store.target == "default" or (store.directory and not git_state) then
-      self:notify(read_error or "Checking note storage…", "info")
-      return true
-    end
-    title_prompt()
+  elseif not note_id and (action == "new" or action == "new_folder" or action == "new_home") then
+    local group = folder.store and folder or personal
+    if action == "new_folder" then group = folder
+    elseif action == "new_home" then group = personal
+    elseif item then group = item.origin.directory and folder or personal end
+    if not group.store then self:notify("Choose a work folder or use Home.", "warning") return true end
+    if not group.raw then self:notify(group.error or "Checking note storage…", "info") return true end
+    title_prompt(group.store)
   elseif item and action == "rename" then
-    title_prompt(item)
+    title_prompt(item.origin, item)
   elseif item and (action == "delete" or action == "delete_note") then
     local title = item.text:match("^[^\r\n]*")
     local name = title:find("%S") and "“" .. ui.fit_head(title, 60) .. "”" or "this untitled note"
     self:confirm("Delete " .. name .. "?", function()
-      local result, err = store_run("delete", item.id)
+      local result, err = store_run(item.origin, "delete", item.id)
       if result and result.ok then
         app:refresh("change")
         notify("Deleted " .. name)
@@ -502,22 +525,22 @@ if note_id then
   }
 end
 
-if tabs then
-  local function switch()
-    app:end_source()
-    app:cancel_read()
-    app:notify(nil)
-    raw, message, read_error, git_state = nil, nil, nil, nil
-    list:filter("")
-    list:set_items({})
-    app.focus = list
-    location.hidden = tabs.index == 1
-    if location.hidden then store = home else store = folder_store(app.where) end
-    app:refresh("section")
+if grouped then
+  app.actions = {
+    { label = "New folder note", key = "Alt+F", action = "new_folder", section = "Note" },
+    { label = "New home note", key = "Alt+H", action = "new_home", section = "Note" },
+  }
+  function list:accelerate(letter)
+    if letter == "h" or letter == "f" then return app:on_key(letter == "h" and "new_home" or "new_folder") end
+    return false
   end
-  function tabs:on_change() switch() end
   local function follow()
-    if tabs.index == 2 then switch() end
+    app:end_source()
+    app:cancel_named(folder.id)
+    folder.store = folder_store(app.where)
+    folder.items, folder.raw, folder.error, folder.git = nil, nil, nil, nil
+    combine()
+    refresh_group(folder)
   end
   if rex.args.work_block then
     ui.host.follow(app, { rex = rex, block = rex.args.work_block, on_change = follow, on_cwd = follow })
@@ -526,9 +549,7 @@ if tabs then
     app.where = { kind = "local", id = "local" }
   end
   if app.where.kind == "local" and not app.where.cwd then app.where.cwd = rex.args.directory end
-  if rex.args.section ~= "home" and folder_store(app.where) then tabs.index = 2 end
-  switch()
-else
-  app:refresh()
+  folder.store = folder_store(app.where)
 end
+app:on_refresh()
 app:run { id = note_id and "note-editor" or "notes-view", app = "rex-notes" }

@@ -137,7 +137,7 @@ function notes.setup(opts)
       local cwd = dir and dir.status == "ok" and dir.path or nil
       return pane.open(ctx, current, {
         source_block = current.block_id,
-        directory = cwd, section = toggle and "folder" or "home",
+        directory = cwd,
         store_host = remote,
         icons = opts.icons ~= false,
       }, { focus = toggle, cwd = cwd })

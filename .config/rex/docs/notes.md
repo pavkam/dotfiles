@@ -22,7 +22,9 @@ Notes captures text on demand because [Rex only delivers events to scripts](http
 
 **Folder** uses `.rex/notes.json` relative to the work pane’s current directory. Each subdirectory has its own list. Browsing creates no files. The first save creates the directory and file with private permissions. Writes lock the directory to avoid leaving a lock file in the checkout.
 
-Use **Tab**, **Shift+Tab** or click a section. Opening Notes selects Folder when the work pane reports a usable directory. It selects Home for an unknown directory or `/`. The Folder list follows the work pane. Every editor keeps the location where it opened.
+Folder and Home appear under separate headings in one scrolling list. Use the arrow keys or click a note to select it. Filtering and search cover both sections. A directory change refreshes Folder and leaves Home in place. Every editor keeps the location where it opened.
+
+**Ctrl+N** creates a note in the selected note’s section. Without a selection it uses Folder when available, otherwise Home. **Alt+F** and **Alt+H** target Folder and Home directly. Folder is unavailable for `/` or an unknown work directory.
 
 ## Git visibility
 

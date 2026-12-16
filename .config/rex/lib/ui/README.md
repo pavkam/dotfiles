@@ -593,7 +593,7 @@ end, true)
 | `ui.document` | Fixed title field, divider and word-wrapped multiline body. Pass `value`, `title_hint`, `placeholder`, `on_change(document, text)` and `on_copy(document, text)`. Use `:set(text)` to open another document |
 | `ui.split_document(text)` | Returns the title, body and first line ending. A single line gives an empty body and no separator. Additional line breaks stay in the body |
 | `ui.list` | Items may be strings or records with `label`, `badge` (a one-cell styled span at the start of the row), `icon`, `detail`, `style`, `icon_style`, `detail_style`. Use `format(item, index)` to adapt data |
-| `ui.grouped_list` | List single-line items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. An `optional` group shows only when it has items. Groups share the rows in proportion to their size; a group that cannot show every row puts “+N more” on its heading, and its window follows the selection. Return a group ID from `group_of(item)`. |
+| `ui.grouped_list` | List items under ordered headings. Each group has a unique `id`, a `title`, and optional `empty` text. An `optional` group shows only when it has items. Groups share the rows in proportion to their size; a group that cannot show every row puts “+N more” on its heading, and its window follows the selection. Return a group ID from `group_of(item)`. |
 | `ui.tabs` | Compact tabs with per-item `label`, `short` and `icon`, per-tab controls, optional `divider_badge` or `divider_segments`, and `on_change(tabs, item, index)`. Set the app’s `option_strip` to show checkbox shortcuts in its bottom action bar. |
 | `ui.records` | List navigation with multiline styled rows from `render(item, width, selected, viewport_height)` |
 | `ui.load_more_row(label, err)` | Renders an inline paging action in a record list or tree. The label defaults to **↓ Load more**. An optional error appears below the action so the user can retry. |
@@ -616,6 +616,11 @@ The [Browser picker](../../plugins/browser/viewer.lua) lists Pinned and Recent i
 `groups`. Items keep their input order within each group. Arrow keys and the mouse wheel move one
 selection across groups, skipping headings and empty messages. Each group keeps its own scroll
 position. Supply `id_of(item)` to preserve selection when refreshing the list.
+
+With `continuous = true`, headings and rows share a single viewport and optional
+scrollbar. Set `group_gap` for blank lines between sections. A group can supply
+`title(group, width)`, `detail`, `detail_style` and an `empty` message. The list’s
+`preview(item)` and `preview_lines` add body rows that select their parent item.
 
 A filter searches all groups and hides those with no matches. When the pane is too short to fit
 every heading and a row beneath each, it shows the active group. With one line available, it
