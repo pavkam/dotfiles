@@ -22,7 +22,7 @@ local shortcuts = {
   { "F1", "Toggle side preview at 120+ columns", short = "Toggle preview" },
   { "F4", "Edit the file in $EDITOR", short = "Edit file", alias = "Ctrl+E" },
   { "F3", "View the selected file", short = "View file" },
-  { "Ctrl+H", "Toggle hidden entries", short = "Show hidden" },
+  { "Ctrl+H", "Toggle hidden entries", short = "Hidden" },
   { "Ctrl+Enter", "Use this folder as the root", short = "Set root" },
   { "Ctrl+G", "Show properties" },
   { "", "Return to source directory", short = "Return to source", action = "source" },
@@ -857,7 +857,7 @@ else
       or entry.file and "File" or "Directory", fields = fields }
   end
   files.footer_order = module("commander").footer_order
-  files.tab_options = { prefs:bind(ui.checkbox{ label = "Show Hidden", footer_short = "Hidden", short = "H", shortcut = "Ctrl+H",
+  files.tab_options = { prefs:bind(ui.checkbox{ label = "Hidden", short = "H", shortcut = "Ctrl+H",
     action = "hidden", checked = files.show_hidden, on_change = function(_, checked)
       files:set_show_hidden(checked)
       if app.source then app.source:schedule() end
@@ -1297,10 +1297,14 @@ local function with_detail(view)
     end }
   return split
 end
+local switch_shortcut = manager and #manager.shortcuts + 1
 local function update_tabs()
   local provider = hosted and hosted.project and hosted.project.provider
   tab_items[hosted_index] = provider and { id = "hosted", label = "&" .. provider, icon = provider == "GitHub" and "" or "" } or nil
   tabs.items = manager and not repo and { tab_items[1] } or tab_items
+  if manager then
+    manager.shortcuts[switch_shortcut] = #tabs.items > 1 and { "Tab / Shift+Tab", "Switch views" } or nil
+  end
   return provider
 end
 local function switch(index)
@@ -1523,11 +1527,13 @@ if manager then
     before(self, w, h)
   end
   function manager:on_layout(w, h)
-    tabs.hidden, tabs.height = h < 3, h >= 5 and 2 or 1
+    tabs.hidden, tabs.height = #tabs.items < 2 or h < 3, h >= 5 and 2 or 1
     layout(self, w, h - (tabs.hidden and 0 or tabs.height))
   end
   function manager:on_key(key, y, x)
-    if key == "tab" or key == "backtab" or (key == "click" and not tabs.hidden and y <= tabs.height) then
+    if key == "tab" or key == "backtab" then
+      return #tabs.items == 1 or tabs:handle(key, y, x)
+    elseif key == "click" and not tabs.hidden and y <= tabs.height then
       return tabs:handle(key, y, x)
     end
     return handle(self, key, y, x)

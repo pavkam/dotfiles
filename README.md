@@ -112,11 +112,11 @@ The details for each one are tucked away below.
 <details>
 <summary><strong>Files and Git</strong></summary>
 
-**Ctrl+Space → F** opens the tabbed Files pane. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. The header starts with the host and shortens a long path from the middle. File sizes line up on the right. Listings at least 80 columns wide also show permissions and modification times.
+**Ctrl+Space → F** opens the Files pane. Outside a Git repository the directory header replaces the tab strip. **Files** lists the directory as an expandable tree. Mark files and use file operations at any depth. In a Git repository, the same pane includes Git Log, Worktrees, Branches and a GitHub or GitLab tab when available. **Tab** and **Shift+Tab** switch views and preserve the directory’s marks, cursor and filter. The header starts with the host and shortens a long path from the middle. File sizes line up on the right. The directory summary distinguishes folders, files, links, other entries, size and the visible count with icons and color. The **F1 Details** key is green when on and amber when off. Listings at least 80 columns wide also show permissions and modification times.
 
 In detail panes, the footer keeps **Ctrl+P Actions**, **Esc Close** and **Ctrl+R Refresh** where supported. Drag or use **Shift+arrows** to select text.
 
-Every Files tab starts with **Ctrl+P Actions** and **Esc Close**. In Files, the remaining commands are **Copy path**, **Send to work pane**, **Search**, **Refresh**, **Open**, **Properties**, **Details**, **View**, **Edit** and **Show Hidden**. Git tabs put **Search** before **Copy** and **Send to work pane**, followed by **Refresh**, **Open** and the filters. Narrow panes shorten labels first. Arrow keys, **Tab**, **Shift+Tab**, **Space** and **F8 Delete** still work in Files. Find their shortcuts in **Ctrl+P Actions**.
+Every Files tab starts with **Ctrl+P Actions** and **Esc Close**. In Files, the remaining commands are **Copy path**, **Send to work pane**, **Search**, **Refresh**, **Open**, **Properties**, **Details**, **View**, **Edit** and **Hidden**. Git tabs put **Search** before **Copy** and **Send to work pane**, followed by **Refresh**, **Open** and the filters. Narrow panes shorten labels first. Arrow keys, **Tab**, **Shift+Tab**, **Space** and **F8 Delete** still work in Files. Find their shortcuts in **Ctrl+P Actions**.
 
 All Files tabs use the width of the whole pane.
 
@@ -142,10 +142,12 @@ Marked entries have a yellow check beside the name. The status bar shows directo
 
 Use **F2** to enter a path on the active host, an SSH address such as `ssh://user@alias/path`, or `file:///path` to return to the Rex server's filesystem. An SSH address without a path opens the remote home directory. OpenSSH uses the viewer host's SSH configuration, known hosts and agent or key authentication. Directory browsing and transfers use noninteractive SSH. For a remote preview, the manager streams a temporary copy to Leaf on the viewer host and removes it when the pane closes. A built-in text and hex reader shows the first 32 KiB when Leaf is unavailable. **F4** edits the original file on its host.
 
+In **F2** and Files destination prompts, type part of a path to see suggestions. Use **↑/↓** to choose one and **Tab** or a click to fill it in. **Enter** submits. Type `ssh://` for SSH aliases, then complete directories after the host's slash. Use `ssh://alias/~/` to browse from the remote home. **Shift+Tab** reaches the buttons.
+
 | Key | Files action |
 | --- | --- |
 | **Space / Insert** | Mark an entry and advance. File operations use the marks or the current entry. |
-| **F5 / F6** | Copy or move marked items or the current entry. Pick a destination by its Rex label, block ID, host or directory, or open a new Files pane. Review the selection and destination before confirming. For an existing name, choose **Copy As** or **Replace file** in Actions. |
+| **F5 / F6** | Copy or move marked items or the current entry. Choose an existing pane by label, block ID, host or directory. For Copy, **Alt+N** in the chooser enters a path directly. Move can open a new Files pane. For an existing name, choose **Copy As** or **Replace file** in Actions. |
 | **F7 / F8** | Create a new folder, or delete selected entries and their contents. |
 | **Ctrl+N / Ctrl+E** | Create a file or rename the current entry. |
 | **Type / /** | Filter the listing or find paths recursively. |
@@ -155,6 +157,8 @@ Use **F2** to enter a path on the active host, an SSH address such as `ssh://use
 | **F9** | Use the selected folder as the root. |
 | **Ctrl+P / F10** | Open all actions, including Copy As, permissions, symbolic links and archive creation or extraction. |
 | **F11** | Choose a Files pane to compare against. Review existing marks before replacing them with differences in name, kind, size or modification time. |
+
+Copy and Copy As keep the selected files beside the destination in one dialog. At 50 columns or less the list sits above the field. **From** shows the shared folder once. Use Page Up, Page Down or the wheel to review items beyond the visible count. The meter counts selected items and each file shows its own result. **■ Cancel** or **Esc** stops the queue at the next safe step. Completed copies stay in place.
 
 Transfers stream through `tar` using Bash. Moves between filesystems or hosts verify the copy with `sha256sum` or `shasum` before removing the source. Archive creation writes a gzip-compressed tar file. In the extraction review, **F3 Members** lists the archive contents before you confirm. Extraction writes to a new directory and uses the destination host's tar program. With `bsdtar`, ZIP files can be extracted there too. The Files manager stores saved directories on the viewer host under `${XDG_STATE_HOME:-~/.local/state}/rex/files/places`.
 

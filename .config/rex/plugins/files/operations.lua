@@ -17,9 +17,17 @@ end
 -- Every step on a host is one "files op" request to the backend there
 -- (backend/rexbackend/files/ops.py). This module orders the steps across
 -- hosts and decides what to roll back.
-local function new(fs)
-  local function op(loc, ...) return fs.backend_run(loc, { "op", ... }, timeout) end
-  local function run(loc, argv) return fs.run(loc, argv, timeout) end
+local function new(fs, work)
+  local exec = work and work.exec
+  local function op(loc, ...)
+    local step = ...
+    if work and work.cancelled and step ~= "discard" then return nil, "Cancelled" end
+    return fs.backend_run(loc, { "op", ... }, timeout, exec)
+  end
+  local function run(loc, argv)
+    if work and work.cancelled then return nil, "Cancelled" end
+    return fs.run(loc, argv, timeout, exec)
+  end
   local function display(loc, path) return fs.format({ host = loc.host, path = path }) end
 
   local function temp(loc, refuse_existing)
@@ -55,14 +63,15 @@ local function new(fs)
       -- here, so both SSH clients use this host's OpenSSH config, and the
       -- archive goes directly between their file descriptors.
       local pack, unpack
-      pack, err = fs.backend_command(src, { "op", "tar-pack", src.parent, src.name })
+      pack, err = fs.backend_command(src, { "op", "tar-pack", src.parent, src.name }, exec)
       if not pack then return nil, err end
-      unpack, err = fs.backend_command(dst, { "op", "tar-unpack", incoming })
+      unpack, err = fs.backend_command(dst, { "op", "tar-unpack", incoming }, exec)
       if not unpack then return nil, err end
       local args = { "op", "pipe", tostring(#pack) }
       for _, word in ipairs(pack) do args[#args + 1] = word end
       for _, word in ipairs(unpack) do args[#args + 1] = word end
-      copied, err = fs.backend_run({ path = "/" }, args, timeout)
+      if work and work.cancelled then return nil, "Cancelled" end
+      copied, err = fs.backend_run({ path = "/" }, args, timeout, exec)
     end
     if not copied then return nil, err end
     local payload = child(child(stage, "out"), dst.name)
@@ -164,7 +173,10 @@ local function new(fs)
   end
 
   local ops = {}
-  function ops.copy(src, dst) return transfer(src, dst, false) end
+  function ops.copy(src, dst, progress)
+    if progress then return new(fs, progress).copy(src, dst) end
+    return transfer(src, dst, false)
+  end
   function ops.move(src, dst) return transfer(src, dst, true) end
 
   -- Replacing is a separate command. Keep the old entry in place throughout

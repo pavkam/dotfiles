@@ -117,6 +117,24 @@ local function test()
   raw(target, { "ln", "-s", "./" .. unusual, target.path })
   local dangling = here("source [*]'tree/dangling")
   raw(dangling, { "ln", "-s", "missing\n\n", dangling.path })
+  -- Simulate cancellation while the local tar pipeline is active. Its staged
+  -- result must be discarded instead of being published after the command exits.
+  local progress, staging = {}, nil
+  function progress.exec(argv, options)
+    local result, err = rex.exec(argv, options)
+    if argv[5] == "copy-local" then
+      staging = argv[#argv]:match("^(.*)/incoming$")
+      progress.cancelled = true
+    end
+    return result, err
+  end
+  local cancelled = here("cancelled")
+  local ok, err = ops.copy(tree, cancelled, progress)
+  assert(not ok and err == "Cancelled" and staging, err)
+  check_absent(cancelled)
+  check_absent({ path = staging })
+  assert(raw(leaf, { "cat", leaf.path }) == data)
+
   local routes = { here("local copy"), a("upload"), a("same host"), b("two endpoints"), here("download") }
   local last = tree
   for _, dst in ipairs(routes) do

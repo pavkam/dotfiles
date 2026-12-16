@@ -20,7 +20,9 @@ A file manager for local and SSH directories, with a Git view. **Ctrl+Space F** 
 
 ## Backend
 
-All data work runs in the `files` package of the [Python backend](backend.md), on the machine that holds the files: `python3 <backend> files …` here or on another Rex host, the SHA-named zipapp over SSH. Lua never sends shell scripts or inline Python.
+The `files` package of the [Python backend](backend.md) runs on the machine that holds the files. It uses `python3 <backend> files …` here or on another Rex host and the SHA-named zipapp over SSH.
+
+Path suggestions use the [shared form field](../lib/ui/README.md#forms-and-dialogs). The toolkit reads literal Host aliases from the viewer's OpenSSH config and included files and adds hosts from Files history and open panes. For a remote path, it streams the read-only `rexbackend/_completion.py` helper to `python3 -` over noninteractive SSH. Typing a path never installs a backend on a new host. Directory pickers restrict matches to directories. Copy As and other file paths also include files.
 
 | Module | Commands | Used by |
 |---|---|---|
@@ -34,6 +36,29 @@ All data work runs in the `files` package of the [Python backend](backend.md), o
 - **Operations** stay steps, not one big request. `operations.lua` decides the order, verifies, and rolls back; every step works on one host and never follows a symbolic link. A move across volumes copies, compares `fingerprint` digests of both trees, detaches the source, publishes, and only then removes the original.
 - **System tools** stay where they define the format: `tar` (and `bsdtar` for zip) for archives and transfers, `sftp`'s `lsetstat` as the last `chmod` fallback. The head of a file for the preview is a plain `head -c` argv.
 - **Kept as shell:** pane launchers, which start an interactive program rather than read data: the `$EDITOR` launcher, the remote Leaf preview (it streams `files cat` into a temporary file and opens it), directory pane launches, and the argument decoder for non-UTF-8 names in split requests.
+
+## Copy dialog
+
+**F5** offers existing Files panes and **Enter path** (Alt+N). Without peers
+it starts in the directory field. Copy and Copy As show the source and selected
+items on the left, with the destination on the right. At 50 columns or less
+the source moves above the field. The dialog uses 50×30 through 100×70 cells,
+shrinking to fit smaller panes. **From** shows the common parent of the marked
+items. The rows show paths relative to that folder, so sibling folders appear
+by name and files in different directories remain distinguishable. Page Up,
+Page Down or the wheel scrolls the list. The count below it shows how many
+items are out of view. For a fixed pane, use the arrows and Enter
+to review an item's full paths. The plugin checks the pane identity before
+writing. For a typed path, Tab accepts a suggestion.
+
+Progress replaces suggestions in the same dialog. The source list follows the
+current item and marks each result with ✓ or ×. Errors stay open for review.
+
+The [shared operation component](../lib/ui/README.md#keep-work-in-the-dialog)
+runs the same staged copy steps through a yielding executor. The meter counts
+selected roots, including a whole directory as one item. Cancellation waits
+for the current command, stops the queue and discards unpublished results.
+Already published copies stay in place. Only successes lose their marks.
 
 ## Copying between hosts
 

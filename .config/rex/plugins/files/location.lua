@@ -76,10 +76,10 @@ end
 
 -- The Files backend (dot.backend) on loc's machine. Remote argv goes through
 -- fs.command, so the pane's ssh options and the connect timeout apply.
-function fs.backend(loc)
+function fs.backend(loc, exec)
   local where = fs.where(loc)
   local via = where and { command = function(_, words) return fs.command(loc, words) end }
-  return { exec = rex.exec, host = via or host, where = where, command_opts = { connect_timeout = 5 } }
+  return { exec = exec or rex.exec, build_exec = exec, host = via or host, where = where, command_opts = { connect_timeout = 5 } }
 end
 
 -- A Files location for a ui.host place: the local cwd, or the remote shell's
@@ -113,25 +113,25 @@ local function command_output(name, result, failure)
   return nil, printable(detail:gsub("[\r\n]+$", ""))
 end
 
-function fs.run(loc, argv, opts)
+function fs.run(loc, argv, opts, exec)
   local command, err = fs.command(loc, argv)
   if not command then return nil, err end
-  return command_output(argv[1], rex.exec(command, opts or { timeout = 30 }))
+  return command_output(argv[1], (exec or rex.exec)(command, opts or { timeout = 30 }))
 end
 
 -- The argv that runs "files <args…>" in the backend on loc's machine.
-function fs.backend_command(loc, args)
+function fs.backend_command(loc, args, exec)
   if not valid_location(loc) then return nil, "Invalid file location" end
-  return dot_backend().command(fs.backend(loc), "files", args)
+  return dot_backend().command(fs.backend(loc, exec), "files", args)
 end
 
 -- Runs "files <args…>" there: its stdout, or nil and a readable message.
-function fs.backend_run(loc, args, opts)
+function fs.backend_run(loc, args, opts, exec)
   if not valid_location(loc) then return nil, "Invalid file location" end
   for _, word in ipairs(args) do
     if type(word) ~= "string" or word:find("%z") then return nil, "Invalid file argument" end
   end
-  return command_output("files", dot_backend().run(fs.backend(loc), "files", args, opts or { timeout = 30 }))
+  return command_output("files", dot_backend().run(fs.backend(loc, exec), "files", args, opts or { timeout = 30 }))
 end
 
 -- The command_output reading for callers that start a backend job themselves.
@@ -171,7 +171,7 @@ local function normalize(path)
   return "/" .. table.concat(parts, "/")
 end
 
-function fs.parse(text, base)
+function fs.parse(text, base, exec)
   if type(text) ~= "string" or text == "" or text:find("%z") then return nil, "Enter a file location" end
   if base and not valid_location(base) then return nil, "Invalid base location" end
   local host, path = base and base.host, text
@@ -193,7 +193,7 @@ function fs.parse(text, base)
   if home or path:sub(1, 1) ~= "/" then
     local anchor = base and base.path
     if home or not anchor then
-      anchor, err = fs.backend_run({ host = host, path = "/" }, { "anchor", home and "home" or "cwd" })
+      anchor, err = fs.backend_run({ host = host, path = "/" }, { "anchor", home and "home" or "cwd" }, nil, exec)
       if not anchor then return nil, err end
       if anchor:sub(1, 1) ~= "/" or anchor:find("%z") then return nil, "Could not resolve the base directory" end
     end
@@ -247,21 +247,21 @@ local function decode_scan(loc, data, err)
   return nil, "Incomplete directory listing"
 end
 
-local function scan(loc, action, query, hidden)
+local function scan(loc, action, query, hidden, exec)
   local argv, err = scan_argv(loc, action, query, hidden)
   if not argv then return nil, err end
   -- A remote host that stops answering reads as a timeout, not a hang.
   local limit = loc.host and action == "list" and 20 or 30
   local started = os.time()
-  local data, err = fs.backend_run(loc, argv, { timeout = limit })
+  local data, err = fs.backend_run(loc, argv, { timeout = limit }, exec)
   if not data and os.time() - started >= limit - 1 then
     err = ("Listing timed out after %d s · ⌃R to retry"):format(limit)
   end
   return decode_scan(loc, data, err)
 end
 
-function fs.list(loc)
-  local entries, err = scan(loc, "list")
+function fs.list(loc, exec)
+  local entries, err = scan(loc, "list", nil, nil, exec)
   if not entries then return nil, err end
   return entries, nil, loc
 end

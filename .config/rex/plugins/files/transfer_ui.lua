@@ -58,7 +58,7 @@ function M.new(ui, fs, icons)
     return pane.session_name or "Other session", 3
   end
 
-  function transfer.pick(app, title, targets, on_pick, on_new, here)
+  function transfer.pick(app, title, targets, on_pick, on_new, here, path_label)
     local ids = pane_ids(targets)
     picked_ids[app] = nil
     if #targets == 0 then return on_new() end
@@ -99,7 +99,7 @@ function M.new(ui, fs, icons)
       end,
     }
     local heading = ui.status{ segments = { { text = title } }, icons = icons }
-    local new_pane = ui.button{ label = "Open &new Files pane", width = 23,
+    local new_pane = ui.button{ label = path_label or "Open &new Files pane", width = path_label and 14 or 23,
       on_press = function() app:pop() on_new() end }
     return app:push(ui.app{
       body = ui.column{
@@ -143,13 +143,13 @@ function M.new(ui, fs, icons)
       group.height = split and 4 or 2
       for i, pane in ipairs({source, destination}) do
         local loc, head, address = pane.loc, lines[2 * i - 1], lines[2 * i]
-        local role = i == 1 and "From  " or "To    "
+        local role = i == 1 and "↗ From  " or "↘ To    "
         local id = pane.custom and "" or ids[pane.id]
         local label_width = split and math.max(1, w - 7 - ui.width(id)) or math.min(names, 22, math.floor(w / 5))
         local header = { { role, "muted" }, { id .. " ", "info" },
           { ui.fit_head(ui.text(pane_name(pane)), label_width, not split), "title" } }
         head.left, address.hidden = header, not split
-        local row = split and { "      " } or header
+        local row = split and { "        " } or header
         if not split then row[#row + 1] = "  " end
         local symbol = themed_icons and host_icon(loc) .. " " or ""
         local host_width = math.min(hosts + ui.width(symbol), math.max(5, math.floor(w / 3)))
@@ -162,6 +162,55 @@ function M.new(ui, fs, icons)
     return group, layout
   end
 
+  -- Marks can be several levels below the open pane. Collapse only complete
+  -- shared directories, keeping each item's remaining path unambiguous.
+  local function copy_root(base, jobs)
+    if #jobs == 0 then return base end
+    local prefix = base.path:gsub("/+$", "") .. "/"
+    local common = jobs[1].from.path:match("^.*/")
+    for _, job in ipairs(jobs) do
+      local loc = job.from
+      if loc.host ~= base.host or loc.path:sub(1, #prefix) ~= prefix then return base end
+      while #common > #prefix and loc.path:sub(1, #common) ~= common do
+        common = common:sub(1, -2):match("^.*/")
+      end
+      if #common <= #prefix then return base end
+    end
+    return { host = base.host, path = common:sub(1, -2) }
+  end
+
+  function transfer.copy(app, spec, run)
+    local root = copy_root(spec.source.loc, spec.jobs)
+    local items = {}
+    for i, job in ipairs(spec.jobs) do
+      local name = relative(job.from, root)
+      local style = ui.file_style{ name = job.from.path:match("[^/]+$") or name, file = not job.directory }
+      items[i] = { id = i, job = job, label = name .. (job.directory and "/" or ""),
+        icon = icons ~= false and style.icon or nil, icon_style = style.color,
+        style = #spec.jobs > 1 and "warning" or job.directory and "accent" or "text" }
+    end
+    local src = fs.format(root)
+    local home = not root.host and os.getenv("HOME")
+    if home and (src == home or src:sub(1, #home + 1) == home .. "/") then src = "~" .. src:sub(#home + 1) end
+    local from, to
+    if spec.destination then
+      local ids = pane_ids({ spec.source, spec.destination })
+      local dest = spec.destination
+      local caption = picked_ids[app] and picked_ids[app][dest.id]
+      from = { { ids[spec.source.id], "info" } }
+      to = { { icons ~= false and host_icon(dest.loc) .. " " or "", host_style(dest.loc) },
+        { caption and #caption > #ids[dest.id] and caption or ids[dest.id], "info" } }
+    end
+    return ui.item_prompt(app, {
+      title = spec.title or "Copy files", items = items, inspect = spec.inspect,
+      min_width = 50, min_height = 30, max_width = 100, max_height = 70,
+      source = src, source_label = (icons ~= false and ui.icon("folder_open") or "") .. "From",
+      source_detail = from, label = "Destination", detail = to, read_only = spec.destination ~= nil,
+      value = spec.destination and fs.format(spec.destination.loc) or spec.value,
+      placeholder = "Path or ssh://host/path", complete = spec.complete, verb = "C&opy", run = run,
+    })
+  end
+
   function transfer.confirm(app, spec, accept)
     local title, jobs = spec.title, spec.jobs
     local themed_icons = spec.icons
@@ -172,7 +221,7 @@ function M.new(ui, fs, icons)
     local peers, layout_peers
     if removing then
       peers = ui.label{ text = path_text(spec.source.loc), style = "muted", height = 1 }
-    else
+    elseif title ~= "Copy" then
       local destination = spec.destination
       -- The archive prompt accepts a different host or directory from the picked pane.
       if (title == "Archive" or spec.members) and jobs[1] then
@@ -186,16 +235,6 @@ function M.new(ui, fs, icons)
       end
       peers, layout_peers = endpoints(spec.source, destination, themed_icons, picked_ids[app])
     end
-    local rows, recursive = {}, false
-    for i, job in ipairs(jobs) do
-      if job.directory then recursive = true end
-      local source = relative(job.from, spec.source.loc)
-      local dest = job.to and relative(job.to, spec.destination.loc)
-      local suffix = job.directory and "/" or ""
-      rows[i] = { id = i, job = job, name = source .. suffix, renamed = dest and dest ~= source and dest .. (title == "Archive" and "" or suffix) or nil,
-        file_style = ui.file_style{ name = source, file = not job.directory } }
-    end
-
     -- Inspect one folder at a time. Include dotfiles and never follow symlinks.
     -- These rows are read-only and cannot change the pending set of roots.
     local function inspect(loc, directory)
@@ -234,6 +273,21 @@ function M.new(ui, fs, icons)
       })
     end
 
+    if title == "Copy" then
+      return transfer.copy(app, { source = spec.source, destination = spec.destination,
+        jobs = jobs, inspect = exact_paths }, accept)
+    end
+
+    local rows, recursive = {}, false
+    for i, job in ipairs(jobs) do
+      if job.directory then recursive = true end
+      local source = relative(job.from, spec.source.loc)
+      local dest = job.to and relative(job.to, spec.destination.loc)
+      local suffix = job.directory and "/" or ""
+      rows[i] = { id = i, job = job, name = source .. suffix, renamed = dest and dest ~= source and dest .. (title == "Archive" and "" or suffix) or nil,
+        file_style = ui.file_style{ name = source, file = not job.directory } }
+    end
+
     local function split_name(item, w)
       local icon_width = themed_icons and ui.width(item.file_style.icon) + 1 or 0
       return item.renamed and icon_width + ui.width(item.name) + 3 + ui.width(item.renamed) > w
@@ -263,8 +317,8 @@ function M.new(ui, fs, icons)
         focus = reader, hints = { ui.close_hint }, shortcuts = ui.reader_shortcuts{ title = "Archive members" } })
     end
     local cancel = ui.button{ label = "&Cancel", width = 10, on_press = function() app:pop() end }
-    local commit = ui.button{ label = title == "Copy" and "C&opy" or "&" .. title,
-      width = ui.width(title) + 4, style = danger and "danger" or "success", disabled = danger or #jobs == 0,
+    local commit = ui.button{ label = "&" .. title, width = ui.width(title) + 4,
+      style = danger and "danger" or "success", disabled = danger or #jobs == 0,
       on_press = function() app:pop() accept() end }
     local heading = ui.section{ title = title .. " " .. #jobs .. (#jobs == 1 and " item" or " items")
       .. (removing and recursive and " including folder contents" or "") }
@@ -279,7 +333,7 @@ function M.new(ui, fs, icons)
       return prefix .. ui.fit_head(source, left) .. " → " .. ui.fit_tail(destination, room - left)
     end
     return app:push(ui.app{
-      body = ui.column{ heading, peers, warning, manifest, items, ui.row{height = 1, gap = 1, cancel, commit} },
+      body = ui.column{ heading, peers, warning, manifest, items, ui.row{ height = 1, gap = 1, cancel, commit } },
       focus = cancel, keys = spec.members and { F3 = "members" } or nil,
       hints = function(page)
         if spec.members then return { { "F3", "Members", action = "members" }, { "Esc", "Cancel", action = "quit" } } end

@@ -218,7 +218,8 @@ local function frame(app, width, height)
   if active.footer_offset then
     for i = active.footer_offset + 1, #rows do
       for _, label in ipairs({ "Tab ", "↑↓ Move", "↑↓←→ Move", "Space Mark" }) do
-        assert(not rows[i]:find(label, 1, true), "Unexpected navigation hint " .. rows[i])
+        local line = rows[i]:gsub("Tab complete", "")
+        assert(not line:find(label, 1, true), "Unexpected navigation hint " .. rows[i])
       end
     end
   end
@@ -300,6 +301,31 @@ local function deliver(t, id, kind, from, to)
   return redraw
 end
 
+-- Color and identify each category independently, including the visible count.
+do
+  local t = fixture{ count = 1, icons = true }
+  local app = t.apps[work_id]
+  local entries = t.dirs["/src"]
+  entries[#entries + 1] = entry("/src/link", "link")
+  entries[#entries + 1] = entry("/src/pipe", "other")
+  app:on_refresh()
+  local metrics = { { "folder", "accent", "1", "folder" }, { "file", "info", "3", "files" },
+    { "link", "special", "1", "link" }, { "other", "warning", "1", "other" },
+    { "storage", "success", "10 B" }, { "visible", "bright", "5", "shown" } }
+  for _, width in ipairs{ 50, 140 } do
+    local summary
+    for _, row in ipairs(app:frame(width, 20)) do
+      if row:find(ui.icon("storage"), 1, true) then summary = row end
+    end
+    assert(summary and ui.width((summary:gsub("\27%[[%d;]*m", ""))) <= width)
+    for _, metric in ipairs(metrics) do
+      local icon, style, value, label = (table.unpack or unpack)(metric)
+      assert(summary:find(ui.paint(ui.theme[style], ui.icon(icon) .. value), 1, true), icon)
+      if label then eq(summary:find(" " .. label, 1, true) ~= nil, width == 140, icon) end
+    end
+  end
+end
+
 -- A hidden branch must leave the path strip empty of any boolean label.
 for _, icons in ipairs({ false, true }) do
   local t = fixture{ count = 1, icons = icons, branch = function() return "main" end }
@@ -375,10 +401,10 @@ do
   press(app, "F2")
   frame(app)
   local field = page(app).focus
-  press(app, "\t")
-  assert(page(app).focus ~= field, "Tab moves from the path field to its button")
   press(app, "[Z")
-  eq(page(app).focus, field, "Shift+Tab returns to the field")
+  assert(page(app).focus ~= field, "Shift+Tab reaches the button from the path field")
+  press(app, "\t")
+  eq(page(app).focus, field, "Tab returns from the button to the field")
   eq(t.focused, work_id, "Field navigation retains native focus")
   app:handle("quit")
   frame(app)
@@ -1009,7 +1035,7 @@ do
   press(app, "F5")
   choose(app, server_id)
   local question = frame(app)
-  assert(question:find("Copy 3 items", 1, true) and question:find("sub/", 1, true), question)
+  assert(question:find("Copy files", 1, true) and question:find("3 items", 1, true) and question:find("sub/", 1, true), question)
   for i, name in ipairs({ "sub", ".hidden", "b" }) do
     check_paths(app, i, "/src/" .. name, "ssh://user@box/src/" .. name)
   end
@@ -1023,13 +1049,12 @@ do
   assert(frame(app):find("1 marked · 1 hidden · 7 B in files", 1, true))
   app:handle("accelerator", "c")
   choose(app, server_id)
+  local rename = frame(app, 90, 20)
+  assert(rename:match("Copy As[^\n]*1 item") and rename:match("From[^\n]*│[^\n]*Destination"), rename)
   eq(page(app).focus.value, "ssh://user@box/src/b")
   app:handle("insert", "b copy")
   enter(app)
-  assert(frame(app):find("b → b copy", 1, true))
-  check_paths(app, 1, "/src/b", "ssh://user@box/src/b copy")
-  frame(app)
-  app:handle("accelerator", "o")
+  eq(page(app), app, "Copy As finishes in the destination dialog")
   eq(#t.writes, 4)
   eq(t.writes[4].from, "/src/b")
   eq(t.writes[4].to, "ssh://user@box/src/b copy")
@@ -1218,7 +1243,7 @@ for _, key in ipairs({ "F5", "F6" }) do
   press(app, "[2~")
   press(app, key)
   local picker = frame(app)
-  assert(picker:find("Exports", 1, true) and picker:find("Open new", 1, true), picker)
+  assert(picker:find("Exports", 1, true) and picker:find(key == "F5" and "Enter path" or "Open new", 1, true), picker)
   enter(app) -- choose the only existing pane
   enter(app) -- default Cancel
   eq(page(app), app, "Cancel returns directly to the directory")
@@ -1232,15 +1257,65 @@ for _, key in ipairs({ "F5", "F6" }) do
   eq(#t.writes, 0)
 end
 
--- When no destinations exist, a transfer can open a new background Files
--- pane, validate its path, and operate on the returned identity. Alt+N opens
--- an independent, focused pane at the current directory.
+-- Show a common directory once and count only items outside the viewport.
+do
+  local transfer = transfer_ui.new(ui, { format = format }, true)
+  local app = ui.app{ body = ui.label{ text = "" } }
+  local jobs = {}
+  local function review()
+    transfer.copy(app, { source = { loc = { path = "/src" } }, jobs = jobs }, function() error("unexpected copy") end)
+  end
+  for i = 1, 26 do
+    jobs[i] = { from = { path = "/src/app/node_modules/@pkg-" .. i }, directory = true }
+  end
+  review()
+  assert(frame(app, 51, 17):match("From[^\n]*│[^\n]*Destination"), "Long paths still split at 51 columns")
+  local small = frame(app, 90, 17)
+  assert(small:find("/src/app/node_modules", 1, true) and small:find("@pkg-7/", 1, true), small)
+  assert(small:find("… 19 more", 1, true) and not small:find("node_modules/", 1, true), small)
+  local input = page(app).focus
+  app:handle("page_down")
+  local next_page = frame(app, 90, 17)
+  assert(next_page:find("@pkg-8/", 1, true) and next_page:find("… 12 more", 1, true), next_page)
+  eq(page(app).focus, input, "Paging keeps focus in the destination")
+  app:handle("page_down")
+  frame(app, 90, 17)
+  app:handle("page_down")
+  local last = frame(app, 90, 17)
+  assert(last:find("@pkg-26/", 1, true) and last:find("19 above", 1, true), last)
+  local tall = frame(app, 140, 50)
+  assert(tall:find("@pkg-1/", 1, true) and tall:find("@pkg-26/", 1, true) and not tall:find(" more"), tall)
+  eq(ui.width(tall:match("╭[^\n]*╮")), 100, "Copy width is capped")
+  local narrow = frame(app, 50, 20)
+  assert(narrow:match("@pkg%-22/.-↑ 15   … 4 more.-Destination"), narrow)
+  app:handle("wheel_up", 8, 5)
+  local scrolled = frame(app, 50, 20)
+  assert(scrolled:match("@pkg%-13/.-↑ 12   … 7 more"), scrolled)
+  eq(page(app).focus, input, "Wheel keeps focus in the destination")
+  app:pop()
+  for i = 27, 150 do jobs[i] = { from = { path = "/src/app/node_modules/file" .. i } } end
+  review()
+  local large = frame(app, 150, 110)
+  local _, height = large:match("(╭.-╯)"):gsub("\n", "")
+  eq(height + 1, 70, "Copy height is capped")
+  assert(large:find("… 90 more", 1, true), large)
+  app:pop()
+  jobs = { { from = { path = "/src/app/lib/README" } }, { from = { path = "/src/app/library/README" } } }
+  review()
+  local mixed = frame(app, 110, 50)
+  assert(mixed:find("lib/README", 1, true) and mixed:find("library/README", 1, true), mixed)
+  eq(jobs[1].from.path, "/src/app/lib/README", "Display paths leave transfer sources intact")
+end
+
+-- A typed copy destination never needs a Files pane. Alt+N in the
+-- directory still explicitly opens a focused pane.
 do
   local t = fixture{ count = 1 }
   local app = t.apps[work_id]
   select_item(app, "a")
   press(app, "F5")
-  assert(frame(app):find("Directory for the new Files pane", 1, true))
+  local card = frame(app)
+  assert(card:find("Copy files", 1, true) and card:find("Destination", 1, true), card)
   eq(page(app).focus.value, "", "Start directly in the destination field when there are no peers")
   app:handle("insert", "/missing")
   enter(app)
@@ -1249,24 +1324,19 @@ do
   page(app).focus:handle("select_all")
   app:handle("insert", "/out")
   enter(app)
-  local opened = assert(t.new_panes[1])
-  eq(opened.focus, false)
+  eq(#t.new_panes, 0)
   eq(t.focused, work_id)
-  eq(format(t.targets[opened.id].loc), "/out")
-  accept(app)
   eq(t.writes[1].to, "/out/a")
-  eq(t.inbox[opened.id][1].source_id, work_id)
   press(app, " ")
   app:handle("accelerator", "n")
-  local focused = assert(t.new_panes[2])
+  local focused = assert(t.new_panes[1])
   eq(focused.focus, true)
   eq(t.focused, focused.id)
   eq(format(t.targets[focused.id].loc), "/src")
   eq(#t.apps[focused.id].focus:selected_items(), 0, "New directory view starts with its own marks")
 end
 
--- Creating another pane at an already listed directory binds the transfer
--- to its returned ID, even if the older pane closes before confirmation.
+-- Entering a path explicitly is independent of any pane at that directory.
 do
   local t = fixture()
   local app = t.apps[other_work_id]
@@ -1282,19 +1352,14 @@ do
   press(app, "[Z")
   eq(page(app).focus, choices)
   press(app, "[B")
-  eq(page(app).focus, new_button, "Down from the final filtered match focuses Open new Files pane")
+  eq(page(app).focus, new_button, "Down from the final filtered match focuses Enter path")
   enter(app)
   app:handle("insert", "/out")
-  enter(app)
-  local opened = assert(t.new_panes[1])
-  eq(opened.focus, false)
-  local question = frame(app)
-  assert(question:find("#" .. opened.id:sub(-9), 1, true), "Confirm the newly opened pane's ID")
   t.close(out_id)
-  accept(app)
+  enter(app)
+  eq(#t.new_panes, 0)
   eq(t.writes[1].from, "/src/b")
   eq(t.writes[1].to, "/out/b")
-  eq(t.inbox[opened.id][1].source_id, other_work_id)
 end
 
 -- A different pane at exactly the same host/path is useful for navigation,
@@ -1423,16 +1488,13 @@ for _, size in ipairs({ { 42, false }, { 110, true } }) do
     if box.node == choices then app:handle("click", box.y + row, box.x + 1) break end
   end
   local confirmation = frame(app, width, 16)
-  assert(confirmation:find("Copy 1 item", 1, true), confirmation)
+  assert(confirmation:find("Copy files", 1, true) and confirmation:find("1 item", 1, true), confirmation)
   assert(confirmation:find("#" .. work_id:sub(-9), 1, true) and confirmation:find("#" .. mirror_id:sub(-9), 1, true), confirmation)
   eq(confirmation:find("", 1, true) ~= nil, icons, "Confirmation respects the host icon setting")
   eq(confirmation:find(ui.file_style{ file = true, name = "a" }.icon, 1, true) ~= nil, icons, "Manifest file icon")
-  for _, box in ipairs(page(app).boxes) do
-    if box.node.label and ui.caption(box.node.label) == "Copy" then
-      app:handle("click", box.y, box.x + 1)
-      break
-    end
-  end
+  local _, y = confirmation:sub(1, assert(confirmation:find("[ Copy ]", 1, true))):gsub("\n", "")
+  local line = ui.lines(confirmation, "\n", true)[y + 1]
+  app:handle("click", y + 1, ui.width(line:sub(1, line:find("[ Copy ]", 1, true) - 1)) + 2)
   eq(t.writes[1].to, "ssh://user@box/src/a", "Clicked the transfer button")
 end
 
@@ -1485,7 +1547,7 @@ do
     local at = 1
     for _, label in ipairs({ "⌃P Actions", "Esc Close", compact and "⌃C Copy" or "⌃C Copy path",
         compact and "⌃V Send" or "⌃V Send to work pane", "/ Search", "⌃R Refresh", "↵ Open", compact and "⌃G Info" or "⌃G Properties",
-        "F3 View", "F4 Edit", compact and "⌃H ○ Hidden" or "⌃H ○ Show Hidden" }) do
+        "F3 View", "F4 Edit", "⌃H ○ Hidden" }) do
       at = assert(text:find(label, at, true), "Missing or misplaced " .. label .. "\n" .. text)
     end
     assert(not text:find("F8 Delete", 1, true))
@@ -1504,11 +1566,11 @@ do
     app:handle("quit")
   end
   press(app, "\16")
-  assert(frame(app, 100, 48):find("○ Show hidden", 1, true))
+  assert(frame(app, 100, 48):find("○ Hidden", 1, true))
   app:handle("insert", "Ctrl+H")
   enter(app)
   press(app, "[112;5u")
-  assert(frame(app, 100, 48):find("● Show hidden", 1, true))
+  assert(frame(app, 100, 48):find("● Hidden", 1, true))
   app:handle("quit")
   press(app, "\8")
   press(app, "F9")
