@@ -122,7 +122,7 @@ Every Files tab starts with **Ctrl+P Actions** and **Esc Close**. In Files, the 
 
 All Files tabs use the full pane width. At 50 columns or fewer each entry takes one line and the tab strip labels only the active tab. Wider panes show extra information in each row.
 
-**Ctrl+D Details** opens a separate pane and leaves the listing in place. In **Files** it opens Properties. In **Worktrees** it includes the branch and commit. In **Branches** it opens an interactive Git Log for that branch. In **Git Log** it opens the selected commit. In **GitHub** or **GitLab** it opens the selected activity.
+**Ctrl+D Details** opens a separate pane and leaves the listing in place. In **Files** it opens Properties. In **Worktrees** it includes the branch and commit. In **Branches** it is an alias for **Enter** and opens the selected branch’s Git Log. In **Git Log** it opens the selected commit. In **GitHub** or **GitLab** it opens the selected activity.
 
 In **Files**, **Enter** opens files or expands and collapses folders. **F3 View** previews the selected file or shows folder details. **Ctrl+H** toggles hidden entries and **Ctrl+R** refreshes the listing. **F4** edits. Use **Space** to mark entries. Press **Ctrl+P** for transfers, sorting and other commands. Their direct shortcuts work even when the bottom bar has no room for them.
 
@@ -163,7 +163,7 @@ The **Open Files Tree & Git** palette action also opens **Files**. The Git views
 
 **Ctrl+C** copies the selected path, commit ID, branch name or URL. **Ctrl+V** sends it to the work pane. **Ctrl+Y** also copies in Git views.
 
-**F7 Merge commits** applies to Git Log and its branch and worktree logs. **F7 Show merged** in Branches and Worktrees controls branches already merged into the current HEAD. Each filter starts on. The current branch, current worktree and detached worktrees stay visible. On GitHub and GitLab the filter applies to merged reviews.
+**F7 Merge commits** applies to Git Log and its branch and worktree logs. **Ctrl+M Merged** in Branches and Worktrees controls branches already merged into the current HEAD. **F7** also toggles Merged. Each filter starts on. The current branch, current worktree and detached worktrees stay visible. On GitHub and GitLab the filter applies to merged reviews.
 
 - **Files** shows Git status in the first column. Changed files and their parent folders line up at every tree depth.
 - **Git Log** opens immediately and loads the commit graph in the background. Use **/** to search commit messages on the active ref or across all refs.
@@ -177,7 +177,7 @@ The **Open Files Tree & Git** palette action also opens **Files**. The Git views
 - **Branches** groups local and remote branches by name. **←/→** fold and expand groups. **Enter** opens a branch's history in a pane below.
 - **GitHub** or **GitLab** appears when the checkout has a matching remote and the host has `gh` or `glab`. Files uses the CLI’s existing sign-in. For a self-hosted service, set `GH_HOST` or `GITLAB_HOST` to the remote’s hostname.
   - Expand a group for pull or merge requests, open issues, or CI runs. Each group starts with 30 entries. Choose **↓ Load more** to append a page, or **Ctrl+R** to return to the newest entries. **Enter** on a run opens a pane below with its branch, commit and checks, failures first.
-  - Click **Show merged** or **Show closed** in the bottom action bar, or use **F7** and **F8**, to toggle those review states. Open and draft reviews stay visible. Review searches and **Load more** skip pages containing only hidden states.
+  - **Ctrl+M Merged** (**F7**) includes merged reviews. **Ctrl+A Active** (**F8**) hides closed reviews and leaves the Merged setting unchanged. Both filters are clickable in the footer. Open and draft reviews stay visible. Review searches and **Load more** skip pages containing only hidden states.
   - Type to filter loaded entries. **/** searches reviews, issues and CI runs together from anywhere in the tree. Find a run by name, branch, SHA, run number or status. Try `passed build` to match words across fields.
   - GitHub run details show the workflow ID and the run number in the header, with the repository, branch and commit below. Paths in the title are highlighted.
   - Inside a run, **Enter** folds or expands a GitHub check. Open a step for its log, **All output** for the combined job log, or a GitLab job for its trace. **Esc** returns to the checks. **Ctrl+R** reloads the current view. Logs show up to the last 2,000 lines or 128,000 characters. When GitHub omits step names, the viewer marks timestamp matches as approximate.

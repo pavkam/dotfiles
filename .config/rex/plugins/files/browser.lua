@@ -43,7 +43,7 @@ local keys = {
   ["\1"] = "first", ["[97;5u"] = "first",
   ["\25"] = "yank", ["[121;5u"] = "yank",
   ["\12"] = "more", ["[108;5u"] = "more",
-  F4 = "edit", F7 = "toggle_merged", F8 = "toggle_closed",
+  F4 = "edit", F7 = "toggle_merged", F8 = "toggle_active",
 }
 
 local editor_launcher = [[
@@ -686,10 +686,11 @@ local function parse_log(raw, limit)
   return items
 end
 
-local git_footer = { "Ctrl+P", "Esc", "/", "Ctrl+C", "Ctrl+V", "Ctrl+R", "Enter", "Ctrl+D", "F7", "F8" }
+local git_footer = { "Ctrl+P", "Esc", "/", "Ctrl+C", "Ctrl+V", "Ctrl+R", "Enter", "Ctrl+D", "Ctrl+M", "Ctrl+A", "F7" }
 
 local function merged_option(view, tab, reload)
-  local option = ui.checkbox{ label = tab == "log" and "Merge commits" or "Show merged", footer_short = tab == "log" and "Merges" or "Merged", shortcut = "F7",
+  local option = ui.checkbox{ label = tab == "log" and "Merge commits" or "Show merged",
+    footer_short = tab == "log" and "Merges" or "Merged", shortcut = tab == "log" and "F7" or "Ctrl+M",
     action = "toggle_merged", checked = true, on_change = function()
       reload(view)
       if app.source and app.source.view == view then app.source:schedule() end
@@ -1158,20 +1159,20 @@ local function git_shortcuts(tab)
   local rows = {
     { section = "Git" },
     { "Tab", "Next view" }, { "Shift+Tab", "Previous view" },
-    { "Enter", "Open selection", alias = "Double-click" },
-    { "Ctrl+D", "Open details in a pane" },
+    { "Enter", "Open selection", alias = tab == "branches" and "Ctrl+D / Double-click" or "Double-click" },
     { "Ctrl+Y", "Copy selection" }, { "Ctrl+R", "Refresh tab" },
     { "Ctrl+G", "Return to Files" }, { "Esc", "Close" },
   }
+  if tab ~= "branches" then rows[#rows + 1] = { "Ctrl+D", "Open details in a pane" } end
   if tab == "log" then
     rows[#rows + 1] = { "Ctrl+L", "Load 100 older commits", short = "100 older" }
     rows[#rows + 1] = { "F7", "Merge commits across logs", short = "Merge commits" }
   elseif tab == "hosted" then
     rows[#rows + 1] = { "← →", "Toggle activity groups", short = "Fold / expand" }
-    rows[#rows + 1] = { "F7", "Include merged reviews", short = "Show merged" }
-    rows[#rows + 1] = { "F8", "Include closed reviews", short = "Show closed" }
+    rows[#rows + 1] = { "Ctrl+M", "Include merged reviews", alias = "F7" }
+    rows[#rows + 1] = { "Ctrl+A", "Hide closed reviews", alias = "F8" }
   else
-    rows[#rows + 1] = { "F7", "Include branches merged into HEAD", short = "Show merged" }
+    rows[#rows + 1] = { "Ctrl+M", "Include branches merged into HEAD", alias = "F7" }
     if tab == "worktrees" then rows[#rows + 1] = { "Ctrl+L", "Open worktree log" }
     else rows[#rows + 1] = { "← →", "Toggle branch groups", short = "Fold / expand" } end
   end
@@ -1205,17 +1206,21 @@ local header = ui.status{
 local function hosted_view()
   local view = hosted:overview(open_hosted)
   local function checkbox(state, label, shortcut, action)
-    local box = ui.checkbox{ label = "Show " .. state, footer_short = label, shortcut = shortcut,
-      action = action, checked = true, on_change = function(_, checked)
-      view:show_review_state(state, checked)
+    -- Preserve the existing inclusion preferences. Active excludes closed reviews.
+    local key = "hosted_" .. state
+    local inverted = state == "closed"
+    local included = prefs:get(key, true)
+    if not included then view:show_review_state(state, false) end
+    return ui.checkbox{ label = "Show " .. label:lower(), footer_short = label, shortcut = shortcut,
+      action = action, checked = included ~= inverted, on_change = function(_, checked)
+      prefs:set(key, checked ~= inverted)
+      view:show_review_state(state, checked ~= inverted)
       if app.source and app.source.view == view then app.source:schedule() end
       app.focus = view
     end }
-    prefs:bind(box, "hosted_" .. state)
-    if not box.checked then view:show_review_state(state, false) end
-    return box
   end
-  view.tab_options = { checkbox("merged", "Merged", "F7", "toggle_merged"), checkbox("closed", "Closed", "F8", "toggle_closed") }
+  view.tab_options = { checkbox("merged", "Merged", "Ctrl+M", "toggle_merged"),
+    checkbox("closed", "Active", "Ctrl+A", "toggle_active") }
   return view
 end
 local factories = { log = log_view, worktrees = worktree_view, branches = branch_view, hosted = hosted_view }
@@ -1229,9 +1234,6 @@ local function open_details(_, item)
       { file_detail = "info", location = location(item.path) })
   elseif active == "worktrees" then
     return pages.worktrees:open_details(item)
-  elseif active == "branches" then
-    if item.children then return notice("Select a branch first", "info") end
-    return open_log(item.id, item.name)
   elseif active == "hosted" then
     if item.kind == "group" then
       return open_hosted{ kind = "group", section = item.id, title = item.label, url = item.url }
@@ -1285,6 +1287,15 @@ local function switch(index)
   app.focus = view
   local browsing = active == "files"
   app.footer_order = browsing and files.footer_order or git_footer
+  -- Branches has one open action for both keys, including in search results.
+  app.on_details = active ~= "branches" and open_details or nil
+  keys["\4"] = active == "branches" and "open" or nil
+  keys["[100;5u"] = keys["\4"]
+  -- Rex reports Ctrl+M separately from the carriage return sent by Enter.
+  keys["[109;5u"] = (active == "branches" or active == "worktrees" or active == "hosted") and "toggle_merged" or nil
+  keys["\1"] = active == "hosted" and "toggle_active" or "first"
+  keys["[97;5u"] = keys["\1"]
+  app.filter_select_all = active ~= "hosted"
   app.copy_label = browsing and "Copy path" or nil
   keys["\7"] = browsing and "info" or "source"
   keys["[103;5u"] = keys["\7"]

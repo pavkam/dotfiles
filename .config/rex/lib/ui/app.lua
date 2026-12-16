@@ -915,6 +915,7 @@ function app:binding(raw)
     if #raw == 1 and raw:byte() >= 32 and raw:byte() < 127 then return nil end
     if field.value ~= "" or self.source then
       local edit = ui.edit_key(field, raw)
+      if edit == "select_all" and self.filter_select_all == false and action then return action end
       if edit then return edit end
     end
   end
@@ -1218,7 +1219,9 @@ function ui.palette_items(app)
   if selection then
     add { label = "Copy selection", key = "Ctrl+C", section = "Selection", action = "copy" }
     if editable then add { label = "Cut", key = "Ctrl+X", section = "Selection", action = "cut" } end
-    add { label = "Select all", key = "Ctrl+A", section = "Selection", action = "select_all" }
+    if app.filter_select_all ~= false then
+      add { label = "Select all", key = "Ctrl+A", section = "Selection", action = "select_all" }
+    end
     if editable then add { label = "Undo", key = "Ctrl+Z", section = "Selection", action = "undo" } end
   end
   local hints, actions
@@ -1313,7 +1316,7 @@ function app:palette(opts)
   end)
   local dialog
   local list = ui.grouped_list {
-    continuous = true, scrollbar = true, hide_empty_groups = true,
+    continuous = true, group_gap = true, scrollbar = true, hide_empty_groups = true,
     items = entries, groups = groups, open_on_click = true, icons = owner.icons,
     group_of = function(entry) return entry.section end,
     id_of = function(entry) return entry.item.id end,
@@ -1340,10 +1343,11 @@ function app:palette(opts)
   }
   -- The selected row already shows the shortcut. Keep the explanation brief
   -- and leave the complete text searchable even on very narrow cards.
-  local description = ui.text_view{ focusable = false, style = "muted", render = function(text, w)
+  local description = ui.text_view{ focusable = false, render = function(text, w)
     local lines = ui.wrap_words(text, w)
-    if #lines <= 2 then return lines end
-    return { lines[1], ui.fit_head(table.concat(lines, " ", 2), w) }
+    if #lines > 2 then lines = { lines[1], ui.fit_head(table.concat(lines, " ", 2), w) } end
+    for i, line in ipairs(lines) do lines[i] = ui.paint("3", line) end
+    return lines
   end }
   local group_hint = { "Tab", "Group", action = "tab", reminder = true, navigation = true }
   local run_hint = { "↵", "Run", "key", action = "open" }
@@ -1378,11 +1382,13 @@ function app:palette(opts)
       return false
     end,
   }
+  -- Measure the unfiltered list once, including group headings and gaps.
+  local list_height = #list.lines
   return as_card(self, dialog, function(_, cw, h)
     local border = h >= 7 and cw >= 24
     -- Keep the frame stable while filtering and moving between groups.
     -- Search, one blank row above help, two help lines and the footer.
-    local want = #entries + #groups + 5
+    local want = list_height + 5
     return cw, math.min(h - (border and 2 or 0), want), border
   end, opts, 72, "50%") and true
 end

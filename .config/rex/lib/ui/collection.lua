@@ -251,7 +251,10 @@ local function group_rows(self)
     local bucket = buckets[group.id]
     if #bucket > 0 or (self.query == "" and not self.hide_empty_groups and not group.optional) then
       self.sections[#self.sections + 1] = { group = group, start = #self.rows, count = #bucket }
-      if self.continuous then self.lines[#self.lines + 1] = group end
+      if self.continuous then
+        if self.group_gap and #self.lines > 0 then self.lines[#self.lines + 1] = false end
+        self.lines[#self.lines + 1] = group
+      end
       for _, row in ipairs(bucket) do
         self.rows[#self.rows + 1] = row
         if self.continuous then
@@ -644,7 +647,10 @@ local function press_bar(self, y)
     if view.continuous then
       local selected = view.line_of[view.index]
       local pos = math.max(top, math.min(bottom, selected))
-      if type(view.lines[pos]) ~= "number" then pos = pos == top and pos + 1 or pos - 1 end
+      -- A scrollbar move can land on both a spacer and a heading.
+      local step = pos == top and 1 or -1
+      while view.lines[pos] ~= nil and type(view.lines[pos]) ~= "number" do pos = pos + step end
+      if not view.lines[pos] then return false end
       view:select(view.lines[pos])
       view.line_top = top
     else
@@ -893,7 +899,9 @@ local function draw_continuous(self, w, h, focus)
   w = scrollbar(self, w, h, top, #self.lines)
   for i = top, math.min(top + h - 1, #self.lines) do
     local row = self.lines[i]
-    if type(row) == "table" then
+    if row == false then
+      lines[#lines + 1] = string.rep(" ", w)
+    elseif type(row) == "table" then
       lines[#lines + 1] = ui.section_line(w, row.title, { inset = w > 1 and " " or "" })
     else
       lines[#lines + 1] = list_line(self, row, w, focus)

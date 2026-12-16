@@ -312,9 +312,9 @@ local function cases()
       visible(child, linked.path:match("[^/]+$"))
       key(child, "escape")
     end
-    toggle_key(origin, "F7", "Show merged", true)
-    key(origin, "f7")
-    toggle_key(origin, "F7", "Show merged", false)
+    toggle_key(origin, "⌃M", "Show merged", true)
+    key(origin, tab == "alt+b" and "ctrl+m" or "f7")
+    toggle_key(origin, "⌃M", "Show merged", false)
     visible(origin, "main")
     wait_for("merged branch to leave the listing", function() return not screen(origin):find("integrated", 1, true) end)
   end
@@ -327,8 +327,8 @@ local function cases()
   toggle_key(restored, "⌃H", "Hidden", false)
   for _, tab in ipairs({ "alt+o", "alt+t", "alt+b" }) do
     key(restored, tab)
-    visible(restored, "⌃D Details")
-    toggle_key(restored, "F7", tab == "alt+o" and "Merge commits" or "Show merged", false)
+    visible(restored, tab == "alt+b" and "↵ View log" or "⌃D Details")
+    toggle_key(restored, tab == "alt+o" and "F7" or "⌃M", tab == "alt+o" and "Merge commits" or "Show merged", false)
   end
   key(restored, "escape")
   key(origin, "alt+f")

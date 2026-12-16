@@ -204,7 +204,7 @@ end
 function ui.palette_shortcuts(app, items, add)
   local field, view = app:search_box()
   local rows = app.source and {} or app.shortcuts or {}
-  if field and not app.source then rows = ui.search_shortcuts(rows) end
+  if field and not app.source then rows = ui.search_shortcuts(rows, app.filter_select_all) end
   if app.source or (view and view.source_search) or app.source_search then
     rows = ui.source_shortcuts(rows, app.source)
   end

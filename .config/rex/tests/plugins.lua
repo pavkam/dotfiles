@@ -328,19 +328,21 @@ do
     return child, args
   end
   local function git_bar(page, verb, merges)
+    local shortcut = merges == "Merges" and "F7" or "⌃M"
     local bar = footer(page, 120, 28)
     local at = 1
     for _, hint in ipairs({ "⌃P Actions", "Esc Close", "/ Search", "⌃C Copy", "⌃V Send",
-        "⌃R Refresh", "↵ " .. (verb or "Open"), "F7 " .. (merges or "Merged") }) do
+        "⌃R Refresh", "↵ " .. (verb or "Open"), shortcut .. " " .. (merges or "Merged") }) do
       at = assert(bar:find(hint, at, true), "Missing or misplaced " .. hint .. "\n" .. bar)
     end
-    toggle_key(page, "F7", merges or "Merged", true, 120, 28)
+    toggle_key(page, shortcut, merges or "Merged", true, 120, 28)
     check(not bar:find("⌃L", 1, true) and not bar:find("⌃O", 1, true))
   end
   local function check_modes(page, active, secondary, detail)
     local selection = page:selection_value()
-    check(page:binding("\4") == "details" and page:binding("[100;5u") == "details")
-    has(footer(page, 140, 28), "⌃D Details")
+    local details = active == "Branches" and "open" or "details"
+    check(page:binding("\4") == details and page:binding("[100;5u") == details)
+    check((footer(page, 140, 28):find("⌃D Details", 1, true) ~= nil) == (active ~= "Branches"))
     for _, item in ipairs(ui.palette_items(page)) do
       if item.action == "details" then check(item.checked == nil and item.label == "Details") end
       check(item.action ~= "toggle_details")
@@ -577,7 +579,7 @@ do
   has(filtered, "Detached")
   local worktree_search = source_results(browser, "feature/old")
   check(not worktree_search:current())
-  click_footer(browser, "F7")
+  click_footer(browser, "⌃M")
   browser:poll_source(assert(worktree_search.due))
   check(worktree_search:current().path == "/old")
   has(key(browser, "quit"), "feature/old")
@@ -633,6 +635,9 @@ do
     local aliases = 0
     for _, item in ipairs(ui.palette_items(browser)) do
       check(item.section ~= "Shortcuts")
+      check(item.action ~= "details" and item.key ~= "Ctrl+D" and item.key ~= "F7")
+      if item.action == "open" then check(item.key == "Enter" and item.alias:find("Ctrl+D", 1, true)) end
+      if item.action == "toggle_merged" then check(item.key == "Ctrl+M" and item.alias == "F7") end
       if item.label == "Actions" then
         aliases = aliases + 1
         check(item.key == "Ctrl+P" and item.alias:find("F1", 1, true))
@@ -646,7 +651,10 @@ do
   end
   has(click_footer(browser, "Merged"), "2 branches")
   has(screen(browser), "ahead 1")
-  has(key(browser, "toggle_merged"), "3 branches")
+  has(key(browser, browser:binding("[109;5u")), "3 branches")
+  has(key(browser, browser:binding("[18~")), "2 branches")
+  has(click_footer(browser, "⌃M"), "3 branches")
+  check(browser:binding("\r") == "open" and browser:binding("[13u") == "open")
   has(screen(browser), "Remotes")
   check(not screen(browser):find("HEAD", 1, true))
   has(key(browser, "text", "feature"), "feature/ui")
@@ -716,6 +724,10 @@ do
   local function count(name) reads[name] = (reads[name] or 0) + 1 end
   local project = { provider = "GitHub", host = "github.com", path = "org/repo", remote = "origin" }
   local activities = { reviews = { items = {} }, issues = { items = {} }, runs = { items = {} } }
+  for i, state in ipairs({ "open", "closed", "merged" }) do
+    activities.reviews.items[i] = { kind = "review", id = "review:" .. i, number = i,
+      state = state, title = "Review " .. state }
+  end
   local jobs_pane
   activities.runs.items[1] = { kind = "run", id = "run:8", number = 8, sequence = 8, title = "Build",
     workflow = "Build", state = "success", sha = string.rep("a", 40), branch = "main" }
@@ -774,7 +786,7 @@ do
   check(#jobs == count_jobs, "Resizing never starts a hosted detail read")
   local strip = screen(hosted):match("^[^\n]+")
   has(strip, "GitHub")
-  check(not strip:find("Merged", 1, true) and not strip:find("Closed", 1, true))
+  check(not strip:find("Merged", 1, true) and not strip:find("Active", 1, true))
   check(hosted.body[3] == tree, "The activity tree owns the list below the repository header")
   git_bar(hosted, "Collapse")
   tree:select_id("runs")
@@ -788,39 +800,49 @@ do
   tree:select_id("runs")
   key(hosted, "left")
   tree:select_id("reviews")
-  key(hosted, hosted:binding("[18~"))
-  toggle_key(hosted, "F7", "Merged", false)
-  click_footer(hosted, "Closed")
-  toggle_key(hosted, "F8", "Closed", false)
+  for _, item in ipairs(ui.palette_items(hosted)) do
+    if item.key == "Ctrl+A" then check(item.action == "toggle_active" and item.alias == "F8") end
+    if item.key == "Ctrl+M" then check(item.action == "toggle_merged" and item.alias == "F7") end
+  end
+  toggle_key(hosted, "⌃A", "Active", false)
+  has(screen(hosted), "Review closed")
+  key(hosted, hosted:binding("[109;5u"))
+  toggle_key(hosted, "⌃M", "Merged", false)
+  check(not screen(hosted):find("Review merged", 1, true))
+  has(screen(hosted), "Review closed")
+  key(hosted, hosted:binding("\1"))
+  toggle_key(hosted, "⌃A", "Active", true)
+  check(not screen(hosted):find("Review closed", 1, true))
+  has(screen(hosted), "Review open")
   check(not hosted_host.preferences:get("hosted_merged", true) and not hosted_host.preferences:get("hosted_closed", true))
   check(not hosted_host.preferences:get("hosted_details"))
   for _, w in ipairs({ 20, 32, 100 }) do
     local bar = footer(hosted, w, 16)
     for _, hint in ipairs({ "⌃P Actions", "Esc Close", "⌃R Refresh" }) do has(bar, hint) end
-    for _, toggle in ipairs({ "Merged", "Closed" }) do
+    for _, toggle in ipairs({ "Merged", "Active" }) do
       if w == 20 then
         key(hosted, "palette")
         has(key(hosted, "text", toggle), "Show " .. toggle:lower())
-        check(hosted.pages[1].focus:current().item.checked == false)
+        check(hosted.pages[1].focus:current().item.checked == (toggle == "Active"))
         key(hosted, "quit")
         key(hosted, "quit")
       else
-        toggle_key(hosted, toggle == "Merged" and "F7" or "F8", toggle, false, w, 16)
+        toggle_key(hosted, toggle == "Merged" and "⌃M" or "⌃A", toggle, toggle == "Active", w, 16)
       end
     end
   end
   check(hosted.focus == tree)
   has(key(hosted, "text", "filter"):match("^[^\n]+"), "filter")
-  click_footer(hosted, "Closed")
-  toggle_key(hosted, "F8", "Closed", true)
+  key(hosted, hosted:binding("[97;5u"))
+  toggle_key(hosted, "⌃A", "Active", false)
   check(tree.query == "filter" and hosted.focus == tree)
   key(hosted, "text", "/")
   local search = assert(hosted.source)
   has(screen(hosted), "All activity")
   local revision = search.revision
-  click_footer(hosted, "F8")
+  click_footer(hosted, "⌃A")
   check(hosted.source == search and search.revision > revision and search.field.value == "filter")
-  toggle_key(hosted, "F8", "Closed", false, 40, 16)
+  toggle_key(hosted, "⌃A", "Active", true, 40, 16)
   check(hosted.focus == tree and #hosted.pages == 0)
   key(hosted, "quit")
   key(hosted, "clear")
@@ -857,11 +879,14 @@ do
   refresh_reads({ ["for-each-ref"] = 1 })
   key(hosted, "tab")
   check(hosted.focus == tree)
-  toggle_key(hosted, "F8", "Closed", false)
+  toggle_key(hosted, "⌃A", "Active", true)
   key(hosted, hosted:binding("[57371u"))
-  toggle_key(hosted, "F8", "Closed", true)
+  toggle_key(hosted, "⌃A", "Active", false)
+  has(screen(hosted), "Review closed")
   key(hosted, hosted:binding("[57370u"))
-  toggle_key(hosted, "F7", "Merged", true)
+  toggle_key(hosted, "⌃M", "Merged", true)
+  has(screen(hosted), "Review merged")
+  activities.reviews.items = {}
   key(hosted, "tab")
   key(hosted, "tab")
   before = #jobs

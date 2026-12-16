@@ -75,7 +75,7 @@ function ui.draw_search(app, field, frame, w)
   return col and 1, col and left + col
 end
 
-function ui.search_shortcuts(source)
+function ui.search_shortcuts(source, select_all)
   local shortcuts = { title = source.title }
   for _, row in ipairs(source) do shortcuts[#shortcuts + 1] = row end
   shortcuts[#shortcuts + 1] = { section = "Search" }
@@ -83,7 +83,7 @@ function ui.search_shortcuts(source)
   shortcuts[#shortcuts + 1] = { "↑ ↓", "Select match" }
   shortcuts[#shortcuts + 1] = { "← →", "Move filter cursor" }
   shortcuts[#shortcuts + 1] = { "Backspace", "Delete character" }
-  shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select filter text" }
+  if select_all ~= false then shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select filter text" } end
   shortcuts[#shortcuts + 1] = { "Esc", "Clear the filter", short = "Clear filter", alias = "Ctrl+U" }
   return shortcuts
 end
