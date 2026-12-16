@@ -524,13 +524,6 @@ local function selection_hints(app)
   }
 end
 
--- Pointer positions are relative to the current layout. A resize can put
--- the same local cell under a different physical mouse position.
-local function reset_pointer(self)
-  self.pointer_y, self.pointer_x = nil, nil
-  if self.hover_node then self.hover_node.hovered, self.hover_node = nil, nil end
-end
-
 function app:frame(w, h)
   local page = self.pages[#self.pages]
   if page then return page:frame(w, h) end
@@ -538,7 +531,6 @@ function app:frame(w, h)
   self.footer_hits, self.footer_offset = {}, nil
   self.divider_row, self.search_x = nil, nil
   if w < 1 or h < 1 then return frame end
-  if self.width ~= w or self.height ~= h then reset_pointer(self) end
   self.width, self.height = w, h
   self.size = ui.size(w, h, self.compact_max)
   -- Compact is a property of the pane, not of a column inside it (ui.compact()).
@@ -669,7 +661,7 @@ end
 -- Two clicks on one row within this many seconds (os.clock is wall time in Rex) count as a double click.
 ui.double_click_seconds = ui.double_click_seconds or 0.4
 function ui.item_click(owner, key)
-  if not key or key == "idle" or key == "release" or key == "hover" then return end
+  if not key or key == "idle" or key == "release" then return end
   local previous = owner.last_click
   owner.last_click = nil
   if key ~= "click" then return end
@@ -703,34 +695,6 @@ local function box_at(boxes, y, x)
   end
 end
 
--- Move only the hover fill. The keyboard cursor, focus, drag owner and
--- double-click pair belong to the user.
-local function hover(self, y, x)
-  if self.grab or self.search_drag or not self.boxes then return false end
-  if self.pointer_y == y and self.pointer_x == x then return false end
-  self.pointer_y, self.pointer_x = y, x
-  local box = box_at(self.boxes, y, x)
-  local node = box and box.node
-  local item
-  if node then
-    local row, col = y - box.y + 1, x - box.x + 1
-    if self.source and node == self.source.view and self.source.display then
-      if node.draw_header then row = row - 1 end
-      node = self.source.ready and self.source.results or nil
-    end
-    if row > 0 and node and node.hover_at and not node.disabled then item = node:hover_at(row, col) end
-  end
-  local previous = self.hover_node
-  if not item then node = nil end
-  if previous == node and (not node or node.hovered == item) then return false end
-  if previous then previous.hovered = nil end
-  self.hover_node = node
-  if node then
-    node.hovered = item
-  end
-  return true
-end
-
 local function accelerate(self, letter)
   for _, box in ipairs(self.boxes or {}) do
     -- Source search takes over the body but leaves the tab strip interactive.
@@ -760,15 +724,6 @@ function app:handle(key, y, x)
       return true
     end
     return changed
-  end
-  if key == "hover" then return hover(self, y, x) end
-  if key and key ~= "idle" and key ~= "release" then
-    if key == "click" or key == "shift_click" or key == "wheel_up" or key == "wheel_down" then
-      self.pointer_y, self.pointer_x = y, x
-    end
-    if self.hover_node then
-      self.hover_node.hovered, self.hover_node, self.needs_frame = nil, nil, true
-    end
   end
   if key == "click" and self.footer_offset and y > self.footer_offset then
     self.grab, self.search_drag = nil, nil
@@ -1050,7 +1005,7 @@ function app:run(status, current)
           if current().closed then break end
           local key, y, x = read()
           if key == "idle" then break end
-          if key and key ~= "hover" then ui.refresh_input(page, os.clock()) end
+          if key then ui.refresh_input(page, os.clock()) end
           if current():handle(key, y, x) then dirty = true end
         end
       else
@@ -1060,7 +1015,7 @@ function app:run(status, current)
         -- the pane closed under the viewer. Stop instead of spinning.
         hangups = key == "idle" and os.clock() - started < 0.005 and hangups + 1 or 0
         if hangups >= 200 then break end
-        if key and key ~= "idle" and key ~= "hover" then ui.refresh_input(page, os.clock()) end
+        if key and key ~= "idle" then ui.refresh_input(page, os.clock()) end
         dirty = current():handle(key, y, x)
       end
       -- Show the result of input now, before the next pass runs ticks, polls
@@ -1198,7 +1153,6 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
   local card
   function dialog:frame(w, h)
     -- A fixed-size card can move even when its own dimensions stay the same.
-    if owner.width ~= w or owner.height ~= h then reset_pointer(self) end
     local pages = owner.pages
     local top = table.remove(pages)
     local under = owner:frame(w, h)
@@ -1224,9 +1178,9 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
   end
   function dialog:handle(key, y, x)
     if card and type(y) == "number" and type(x) == "number"
-      and (key == "click" or key == "shift_click" or key == "hover" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
+      and (key == "click" or key == "shift_click" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
       local cy, cx = y - card.y, x - card.x
-      if key ~= "hover" and not self.grab and (cy < 1 or cy > card.rows or cx < 1 or cx > card.w) then return false end
+      if not self.grab and (cy < 1 or cy > card.rows or cx < 1 or cx > card.w) then return false end
       return inner_handle(self, key, cy, cx)
     end
     return inner_handle(self, key, y, x)
@@ -1404,7 +1358,7 @@ function app:palette(opts)
       return { group_hint, close }
     end,
     on_layout = function(_, w, h)
-      local entry = list.hovered and list.hovered.item or list:current()
+      local entry = list:current()
       description.hidden = h < 5
       if description.hidden then return end
       description.text = entry and (entry.item.description or entry.label) or ""

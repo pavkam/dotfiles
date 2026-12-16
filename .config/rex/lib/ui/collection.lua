@@ -104,8 +104,7 @@ local function table_row(self, w, item, selected, focus, y)
   end
   local header = item == nil
   local bold = not header and ui.resolve(self.row_bold, item, selected)
-  local background = selected and (focus and "selection" or "selection_inactive")
-    or self.hovered and self.hovered.item == item and "hover" or nil
+  local background = selected and (focus and "selection" or "selection_inactive") or nil
   local lines, used = {}, math.min(2, w)
   lines[1] = ui.line(
     used,
@@ -386,7 +385,7 @@ function view:overlay(lines, now, box)
       if not next_at or due < next_at then next_at = due end
       local code = codes[step + 1]
       -- The selected row keeps its selection colours.
-      if i ~= self.index and row ~= self.hovered and code and code ~= "" then lines[line] = tint(lines[line], code) end
+      if i ~= self.index and code and code ~= "" then lines[line] = tint(lines[line], code) end
     end
   end
   for k, at in pairs(changed) do
@@ -594,7 +593,7 @@ function view:draw_empty(lines, w, h, indent)
   end
 end
 
-local function item_line(self, i, w, focus)
+function list_line(self, i, w, focus)
   local row = self.rows[i]
   if self.draw_item and row.item ~= self.more_item then
     local line, mark_x = self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
@@ -611,30 +610,15 @@ local function item_line(self, i, w, focus)
   return ui.list_row(w, label, i == self.index, focus, marked, self.compact_marks)
 end
 
-function list_line(self, i, w, focus)
-  local line = item_line(self, i, w, focus)
-  if self.hovered and self.rows[i] == self.hovered and i ~= self.index then
-    -- Custom renderers can include their own muted spans. Lift their ink
-    -- just as ui.line does for a row drawn directly on a filled background.
-    line = line:gsub("\27%[([%d;]+)m", function(code)
-      if code == ui.theme.muted or code == ui.theme.divider or code == ui.theme.faint then
-        return "\27[" .. ui.theme.selected_muted .. "m"
-      end
-    end)
-    return tint(line, ui.theme.hover)
-  end
-  return line
-end
-
 -- A list and its scrollbar share one viewport, measured in display lines.
 -- For a continuous grouped list, headings occupy lines but never receive focus.
 local function scrollbar(self, w, h, top, count)
   self.bar = nil
-  if not self.scrollbar or count <= h or h < 2 or w < 2 then return w end
+  if not self.scrollbar or count <= h or h < 2 or w < 3 then return w end
   local size = math.max(1, math.min(h - 1, math.floor(h * h / count + 0.5)))
   local first = 1 + math.floor((top - 1) * (h - size) / (count - h) + 0.5)
   self.bar = { x = w, height = h, count = count, size = size, first = first, last = first + size - 1 }
-  return w - 1
+  return w - 2 -- Leave one blank cell between the content and the track.
 end
 
 local function paint_bar(self, lines)
@@ -642,7 +626,7 @@ local function paint_bar(self, lines)
   if not bar then return end
   local track, thumb = ui.paint(ui.theme.muted, "│"), ui.paint(ui.theme.accent, "█")
   for y = 1, bar.height do
-    lines[y] = lines[y] .. (y >= bar.first and y <= bar.last and thumb or track)
+    lines[y] = lines[y] .. " " .. (y >= bar.first and y <= bar.last and thumb or track)
   end
 end
 
@@ -721,8 +705,7 @@ function view:draw(w, h, focus)
         local parts = preview(i)
         local count = math.min(#parts, h - #lines)
         for n = 1, count do
-          lines[#lines + 1] = ui.line(w, { "    ", { parts[n], "muted" } },
-            { background = self.hovered == self.rows[i] and i ~= self.index and "hover" or nil })
+          lines[#lines + 1] = ui.line(w, { "    ", { parts[n], "muted" } })
           self.preview_hits[#lines] = i
         end
         if count == #parts then self.visible = i - self.top + 1 end
@@ -749,7 +732,7 @@ local jumps = { page_up = true, page_down = true, first = true, last = true, whe
 -- Clicks and motion must hit the same logical record, even on a continuation
 -- line, during a scroll, or in a multi-column grouped list.
 function view:row_at(y, x)
-  if self.bar and x == self.bar.x then return end
+  if self.bar and x >= self.bar.x - 1 then return end
   if self.preview_cols then
     for _, col in ipairs(self.preview_cols) do
       if x >= col.x and x < col.x + col.w then return col.hits[y] end
@@ -758,12 +741,6 @@ function view:row_at(y, x)
   elseif self.offset and y > self.offset and y <= self.offset + self.visible then
     return (self.scroll and self.scroll.shown or self.top) + y - self.offset - 1
   end
-end
-
-function view:hover_at(y, x)
-  if self.cell_editor then return end
-  local index = self:row_at(y, x)
-  return self.rows[index], index
 end
 
 function view:drag_to(y, x)

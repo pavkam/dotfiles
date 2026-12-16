@@ -189,8 +189,7 @@ function ui.file_row(columns, row, opts)
   end
   parts[#parts + 1] = { label:sub(cursor) .. suffix, name_style }
   parts[#parts + 1] = { link, "special" }
-  local style = { background = opts.selected and (opts.focus == false and "selection_inactive" or "selection")
-    or opts.hovered and "hover" or nil }
+  local style = { background = opts.selected and (opts.focus == false and "selection_inactive" or "selection") or nil }
   return ui.line(columns, parts, style)
 end
 
@@ -351,7 +350,7 @@ function ui.file_view(opts)
   end
   local function draw_row(row, columns, selected, focus)
     return ui.file_row(columns, row, {
-      selected = selected, focus = focus, icons = show_icons, hovered = view.hovered == row,
+      selected = selected, focus = focus, icons = show_icons,
       expanded = expanded[row.entry.path], badge = view.badge and view.badge(row.entry),
     })
   end
@@ -396,12 +395,12 @@ function ui.file_view(opts)
     return active
   end
 
-  function view:hover_at(y)
+  function view:row_at(y)
     if y >= 2 and y <= visible_rows + 1 then return shown[top + y - 2], top + y - 2 end
   end
 
   function view:drag_to(y)
-    local row, index = self:hover_at(y)
+    local row, index = self:row_at(y)
     if not row or index == selected then return false end
     move_selection(index)
     return true
@@ -414,7 +413,7 @@ function ui.file_view(opts)
     local height = visible_rows
     if action == "drag" then return self:drag_to(value) end
     if action == "click" then
-      local row, index = self:hover_at(value)
+      local row, index = self:row_at(value)
       if not row then return false end
       move_selection(index)
       return click(self, row.entry.path)

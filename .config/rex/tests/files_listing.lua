@@ -58,9 +58,6 @@ for _, host in ipairs({ false, "test-host" }) do
       assert(rows[4]:find(ui.paint(ui.style("special"), "s"), 1, true))
     end
   end
-  app:handle("hover", 4, 9)
-  local plain, rows = draw(140)
-  assert(rows[4]:find(ui.theme.hover, 1, true) and plain[4]:find("-rwsr-Sr-t", 1, true))
   app:handle("down")
   draw(140)
   assert(not app:on_tick(now))

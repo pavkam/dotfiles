@@ -183,12 +183,27 @@ do
   eq(bound:binding("[21~"), "palette")
 end
 do
+  local list = ui.list{ scrollbar = true, items = {
+    { label = "One", detail = "F1" }, { label = "Two", detail = "F2" }, { label = "Three", detail = "F3" },
+  } }
+  local lines = list:draw(20, 2, true)
+  eq(plain(lines[1]), "❯ One           F1 █")
+  eq(plain(lines[2]), "  Two           F2 │")
+  eq(list:row_at(2, 18), 2)
+  eq(list:row_at(2, 19), nil, "The blank cell is not selectable")
+  eq(list:row_at(2, 20), nil)
+  lines = list:draw(20, 3, true)
+  eq(plain(lines[1]), "❯ One             F1", "Fitting the list restores both cells")
+  eq(list:row_at(2, 20), 2)
+  for w = 1, 3 do fits(list, w, 2) end
+end
+do
   -- The half-height limit includes both borders and the footer. Keep the
   -- cursor in view as a single stream of commands scrolls past its headings.
   local actions, ran = {}, nil
   for i = 1, 80 do
     local label = ("Command %02d"):format(i)
-    actions[i] = { label = label, section = i <= 40 and "First" or "Second",
+    actions[i] = { label = label, key = i == 1 and "F8" or nil, section = i <= 40 and "First" or "Second",
       run = function() ran = label end }
   end
   local page = ui.app{ body = ui.label{ text = "Underneath" }, actions = actions }
@@ -221,6 +236,13 @@ do
     local bx = ui.width(plain(frame[first]):sub(1, thumb - 1)) + 1
     local last, middle = first + bar.height - 1, first + math.floor(bar.height / 2)
     local footer = menu.footer_offset
+    assert(plain(frame[first]):find("─ █", 1, true), "A blank cell separates the rule and thumb")
+    assert(plain(frame[y]):find("F8 " .. (bar.last > 1 and "█" or "│"), 1, true),
+      "One blank cell separates shortcuts and the scrollbar")
+    page:handle("click", y + 1, bx - 1)
+    page:handle("release", y + 1, bx - 1)
+    eq(list.index, 1, "The scrollbar gap is outside the row hit area")
+    eq(ran, nil)
     assert(plain(frame[last + 1]):match("│%s+│"), "One blank row above Actions help")
     assert(plain(frame[last + 2]):find("Command 01", 1, true), "Help immediately follows the gap")
     assert(plain(frame[last + 3]):match("│%s+│"), "One-line help keeps its bottom padding")
@@ -275,26 +297,11 @@ do
     page:handle("first")
   end
   local y, x = draw(140, 81)
-  page:handle("hover", y + 1, x)
-  eq(menu.focus.index, 1, "Hover cannot replace the selected command")
-  eq(menu.focus.hovered.item.label, "Command 02")
-  local painted = page:frame(140, 81)
-  assert(painted[y+1]:find(ui.theme.hover, 1, true) and not painted[y]:find(ui.theme.hover, 1, true))
-  local shifted_y, shifted_x = draw(154, 81)
-  eq(menu.focus.hovered, nil, "Recentering the same-sized card clears stale hover")
-  page:handle("hover", shifted_y + 1, shifted_x)
-  eq(menu.focus.hovered.item.label, "Command 02", "Hover follows the new screen position")
-  y, x = draw(140, 81)
-  page:handle("hover", y, x)
-  assert(not page:frame(140, 81)[y]:find(ui.theme.hover, 1, true))
-  eq(ran, nil)
-  page:handle("hover", y - 1, x)
-  eq(menu.focus.hovered, nil, "Heading cannot become a command")
-  page:handle("hover", y + 1, x)
   page:handle("down")
-  draw(140, 81)
-  eq(page:handle("hover", y + 1, x), false)
-  eq(menu.focus.index, 2, "A stationary pointer cannot overwrite keyboard navigation")
+  local moved = page:frame(140, 81)
+  eq(menu.focus.index, 2)
+  assert(plain(moved[y + 1]):find("❯ Command 02", 1, true))
+  eq(ran, nil)
   page:handle("first")
   page:handle("wheel_down", y, x)
   eq(menu.focus.index, 4)
@@ -303,9 +310,6 @@ do
   assert(menu.focus.index > 4)
   y, x = draw(46, 20)
   local before = menu.focus.index
-  page:handle("hover", y - 1, x)
-  eq(menu.focus.hovered.item, menu.focus.rows[before - 1].item, "Hover follows scrolled rows")
-  eq(menu.focus.index, before)
   page:handle("click", y - 1, x)
   eq(menu.focus.index, before - 1)
   page:handle("drag", y, x)
@@ -320,10 +324,7 @@ do
   eq(menu.focus:current().label, "Command 01")
   page:handle("insert", "Command 7")
   y, x = draw(48, 22)
-  page:handle("hover", 1, 1)
-  page:handle("hover", y + 1, x + 1)
   eq(menu.focus:current().label, "Command 70")
-  eq(menu.focus.hovered.item.label, "Command 71")
   eq(ran, nil)
   page:handle("insert", "9")
   y, x = draw(48, 22)
@@ -460,12 +461,8 @@ do
   pending[3].reply(matches)
   local frame = owner:frame(42, 15)
   local y = row(frame, "alpine/")
-  owner:handle("hover", y, 6)
-  assert(owner:frame(42, 15)[y]:find(ui.theme.hover, 1, true), "Highlight the hovered completion")
   eq(input.value, "al")
   eq(dialog.focus, input)
-  owner:handle("hover", 1, 1)
-  eq(dialog.hover_node, nil, "Leaving a card clears hover")
   owner:handle("click", y, 6)
   eq(input.value, "alpine/", "Mouse acceptance is field-relative")
   owner:handle("tab")
@@ -787,7 +784,7 @@ do
     eq(y, row)
     eq(x, col)
   end
-  mouse("hover", 12, 7)
+  expect(nil) -- SGR motion with no button down produces no action.
   mouse("shift_click", 4, 9)
   mouse("release", 4, 9)
   mouse("drag", 2, 10)
@@ -1378,18 +1375,14 @@ do
     error("Missing " .. text)
   end
   local y, x = find("+2", 21) -- value below the wrapped path
-  page:handle("hover", y, x)
-  eq(reader.hovered.id, "two")
   eq(reader:current_item(), nil)
   local top = find("nested", 21)
   assert(top < y)
-  local frame = page:frame(21, 30)
-  for i = top, y do assert(frame[i]:find(ui.theme.hover, 1, true)) end
   page:handle("click", y, x)
   page:handle("release", y, x)
   eq(opened, nil)
   eq(reader:current_item().id, "two")
-  frame = page:frame(21, 30)
+  local frame = page:frame(21, 30)
   for i = top, y do assert(frame[i]:find(ui.theme.selection, 1, true)) end
   assert(plain(frame[top]):find("❯ N nested", 1, true))
   page:handle("down")
@@ -1403,8 +1396,6 @@ do
   page:handle("open")
   eq(opened, "two")
   y, x = find("one.lua", 128)
-  page:handle("hover", y, x)
-  eq(reader.hovered.id, "one")
   page:handle("click", y, x)
   page:handle("drag", y, x + 3)
   page:handle("release", y, x + 3)
@@ -1979,8 +1970,7 @@ do
   eq(ui.palette_items(page)[1].label, "Copy")
 end
 do
-  -- Hover uses the same hit map as clicks, without stealing keyboard focus,
-  -- changing the current item, triggering an action or pairing two drags.
+  -- Clicking either line of a record targets the same item.
   local input, opened = ui.field{ value = "keep" }, 0
   local function open() opened = opened + 1 end
   local list = ui.records{ items = { "first", "second" },
@@ -1988,37 +1978,13 @@ do
   local page = ui.app{ body = ui.column{ input, list }, focus = input }
   page:frame(45, 14)
   local y = page.boxes[2].y
-  eq(page:handle("hover", y + 3, 3), true)
-  eq(page.focus, input)
-  eq(list:current(), "first")
-  eq(list.hovered.item, "second")
-  local frame = page:frame(45, 14)
-  assert(frame[y + 2]:find(ui.theme.hover, 1, true) and frame[y + 3]:find(ui.theme.hover, 1, true))
-  eq(page:handle("hover", y + 2, 10), false, "No redraw within a single record")
-  page:handle("hover", y + 4, 3)
-  eq(list.hovered, nil)
   page:handle("click", y + 3, 3)
   page:handle("release", y + 3, 3)
-  page:handle("hover", y, 4)
+  eq(page.focus, list)
+  eq(list:current(), "second")
   page:handle("click", y + 2, 4)
   page:handle("release", y + 2, 4)
-  eq(opened, 1, "An unpressed move preserves a double-click pair")
-  local grid = ui.table{ columns = { { key = "name", title = "File" } },
-    items = { { name = "one" }, { name = "two" } } }
-  page = ui.app{ body = grid, focus = grid }
-  page:frame(40, 10)
-  eq(page:handle("hover", 1, 3), false, "Column headings are inert")
-  page:handle("hover", 3, 12)
-  assert(page:frame(40, 10)[3]:find(ui.theme.hover, 1, true))
-  eq(grid.index, 1)
-  local columns = ui.grouped_list{ items = { "a", "b" }, group_columns = 40,
-    groups = { { id = "a", title = "One" }, { id = "b", title = "Two" } }, group_of = function(v) return v end }
-  page = ui.app{ body = columns, focus = columns }
-  page:frame(60, 10)
-  page:handle("hover", 3, 40)
-  eq(columns.hovered.item, "b")
-  page:handle("hover", 3, 30)
-  eq(columns.hovered, nil, "Column gaps are inert")
+  eq(opened, 1, "Double-click across two lines of the same record")
 end
 do
   -- The same capture logic runs in scrolled lists, tables, records and trees.
@@ -2035,7 +2001,7 @@ do
     app:frame(38, 9)
     local positions = {}
     for y = 1, 9 do
-      local _, index = view:hover_at(y, 12)
+      local index = view:row_at(y, 12)
       if index and not positions[index] then positions[index] = y end
     end
     local a, b, c = assert(positions[14]), assert(positions[15]), assert(positions[16])
@@ -2053,7 +2019,7 @@ do
     app:handle("drag", a, 12)
     app:handle("release", a, 12)
     eq(view.index, 14)
-    app:handle("hover", c, 12)
+    app:handle("drag", c, 12) -- No button held after release.
     eq(view.index, 14)
     eq(opened, 0)
   end
@@ -2433,10 +2399,7 @@ for _, icons in ipairs({ true, false }) do
     for i = 1, #directory do eq(matches[i], normal[i + 1], "Native Files row in source search") end
   end
   pane:frame(80, 12)
-  pane:handle("hover", 5, 14)
-  eq(pane.source.results.hovered.item.path, deep.path)
   eq(pane.source.results.index, 1)
-  assert(pane:frame(80, 12)[5]:find(ui.theme.hover, 1, true))
   pane:handle("click", 5, 12)
   eq(pane.source:selection_value(), deep.path)
   local selected = pane.source.results:draw(80, 6, true)[4]

@@ -240,8 +240,7 @@ function editor:draw_row(i, w, caret)
   local background
   if row.item then
     local selected = self.active_item == row.item
-    if selected then background = self.item_focus and "selection" or "selection_inactive"
-    elseif self.hovered == row.item and not self:selection() then background = "hover" end
+    if selected then background = self.item_focus and "selection" or "selection_inactive" end
     if row.gutter then
       parts[1] = { selected and row.start == row.item.start and "❯ " or "  ", self.item_focus and "focus" or "muted" }
     end
@@ -897,19 +896,6 @@ function rich:select_item(index)
   self.cursor, self.anchor, self.goal = self.item_list:current().start, nil, nil
   self.free_scroll, self.show_caret = false, false
   return true
-end
-
-function rich:hover_at(y, x)
-  if not self.item_list then return end
-  local hit
-  if self.sheet then
-    local pair = self.sheet[self.top + y - 1]
-    if pair then
-      if x <= self.width then hit = pair[1]
-      elseif x > self.width + column_gap and x <= self.width * 2 + column_gap then hit = pair[2] end
-    end
-  elseif self.hits and x <= self.width then hit = self.hits[y] end
-  return hit and self.rows[hit].item
 end
 
 function rich:field_action()

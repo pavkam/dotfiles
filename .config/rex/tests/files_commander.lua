@@ -628,13 +628,8 @@ do
     if box.node == app.focus then list = box end
   end
   assert(list, "Listing must receive mouse events")
-  app:handle("hover", list.y + 1, list.x + 2)
-  eq(app.focus.hovered.item.name, "a")
-  eq(app.focus:current().name, "sub", "Hovering the mark gutter leaves the cursor alone")
+  eq(app.focus:current().name, "sub")
   eq(#app.focus:selected_items(), 0)
-  assert(app:frame(100, 23)[list.y + 1]:find(ui.theme.hover, 1, true))
-  app:handle("hover", list.y + 6, list.x + 4)
-  eq(app.focus.hovered, nil, "Blank space clears hover")
   eq(#t.opened, 0)
   app:handle("click", list.y + 1, list.x + 8)
   app:handle("release", list.y + 1, list.x + 8)
@@ -1729,10 +1724,6 @@ for _, size in ipairs({ { 42, false }, { 110, true } }) do
   assert(row, "Find the chosen duplicate")
   for _, box in ipairs(page(app).boxes) do
     if box.node == choices then
-      local selected = choices:current()
-      app:handle("hover", box.y + row, box.x + 1)
-      eq(choices.hovered.item.id, mirror_id)
-      eq(choices:current(), selected, "Hover leaves the filtered destination unchanged")
       eq(#t.writes, 0)
       app:handle("click", box.y + row, box.x + 1)
       app:handle("release", box.y + row, box.x + 1)

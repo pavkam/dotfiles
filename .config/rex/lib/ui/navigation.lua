@@ -278,8 +278,7 @@ function ui.records(opts)
           parts[#parts + 1] = span
         end
         lines[#lines + 1] = ui.line(w, parts,
-          { background = active and (focused and "selection" or "selection_inactive")
-            or self.hovered == self.rows[i] and "hover" or nil })
+          { background = active and (focused and "selection" or "selection_inactive") or nil })
         self.preview_hits[#lines] = i
       end
       self.visible = i - self.top + 1

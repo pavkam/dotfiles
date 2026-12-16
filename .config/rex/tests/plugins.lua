@@ -373,25 +373,6 @@ do
     draw(119)
     local wide = draw(120)
     if detail then check(not wide:find(detail, 1, true), active .. " includes side detail") end
-    local list = page.focus
-    if list.preview_hits and #list.rows > 1 then
-      local target
-      for _, box in ipairs(page.boxes) do
-        if box.node == list then
-          for line, index in pairs(list.preview_hits) do
-            if index ~= list.index then
-              target = list.rows[index]
-              page:handle("hover", box.y + line - 1, box.x + 2)
-              break
-            end
-          end
-        end
-      end
-      check(target and list.hovered == target, active .. " hover targets a different visible record")
-      check(page.focus == list and page:selection_value() == selection, active .. " hover preserves focus and selection")
-      page:handle("hover", 1, 1)
-      check(list.hovered == nil)
-    end
     draw(50)
     screen(page)
   end
@@ -519,8 +500,6 @@ do
       detail:handle("release", y, x + 4)
       check(#detail.pages == 0 and detail.focus:selected_text() == "main", "Dragging a file must select text")
       verify_copy("main")
-      detail:handle("hover", y, x)
-      check(#detail.pages == 0 and detail.focus:selected_text() == "main")
       detail:handle("click", y, x)
       detail:handle("release", y, x)
       check(#detail.pages == 0 and detail:selection_value() == "main.lua", "Single click selects the file")
@@ -540,9 +519,7 @@ do
       key(detail, "quit")
     end
     local y, x = hit(detail, 90, "image.png")
-    detail:handle("hover", y, x)
-    check(detail.focus.hovered.entry.path == "image.png" and detail:selection_value() == "main.lua")
-    has(detail:frame(90, 32)[y], ui.theme.hover)
+    check(detail:selection_value() == "main.lua")
     detail:handle("click", y, x)
     detail:handle("release", y, x)
     check(detail:selection_value() == "image.png" and #detail.pages == 0)
