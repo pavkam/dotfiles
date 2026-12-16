@@ -184,7 +184,7 @@ do
 end
 do
   -- The half-height limit includes both borders and the footer. Keep the
-  -- cursor in view when a resize leaves room for only the active group.
+  -- cursor in view as a single stream of commands scrolls past its headings.
   local actions, ran = {}, nil
   for i = 1, 80 do
     local label = ("Command %02d"):format(i)
@@ -209,17 +209,81 @@ do
     eq(top and bottom - top + 1 or menu.height, math.floor(h / 2), "Actions height at " .. h)
     return row, col
   end
+  for _, size in ipairs({ { 46, 24 }, { 140, 81 } }) do
+    local w, h = size[1], size[2]
+    local list = menu.focus
+    page:handle("first")
+    local y = draw(w, h)
+    local frame, caret = page:frame(w, h)
+    local first = y - 1
+    local bar = assert(list.bar)
+    local thumb = assert(plain(frame[first]):find("█", 1, true))
+    local bx = ui.width(plain(frame[first]):sub(1, thumb - 1)) + 1
+    local last, middle = first + bar.height - 1, first + math.floor(bar.height / 2)
+    local footer = menu.footer_offset
+    eq(bar.count, #list.rows + #list.sections, "Headings count toward the thumb length")
+    eq(bar.first, 1)
+    eq(bar.size, math.max(1, math.floor(bar.height ^ 2 / bar.count + 0.5)))
+    assert(not plain(table.concat(frame, "\n")):find("%+%d+ more"))
+    page:handle("click", first, bx)
+    page:handle("drag", middle, bx)
+    draw(w, h)
+    assert(list.bar.first > 1 and list.bar.last < bar.height)
+    page:handle("drag", last, bx)
+    page:handle("release", last, bx)
+    draw(w, h)
+    eq(list.bar.last, bar.height)
+    eq(list.line_top, bar.count - bar.height + 1)
+    page:handle("click", first, bx)
+    page:handle("release", first, bx)
+    draw(w, h)
+    eq(list.line_top, 1, "Click the track to return to the top")
+    list:select(40)
+    draw(w, h)
+    page:handle("down")
+    draw(w, h)
+    eq(list.index, 41)
+    eq(list.lines[list.line_of[41] - 1].title, "Second")
+    page:handle("up")
+    eq(list.index, 40)
+    page:handle("tab")
+    draw(w, h)
+    eq(list.index, 41)
+    page:handle("backtab")
+    draw(w, h)
+    eq(list.bar.first, 1)
+    page:handle("last")
+    draw(w, h)
+    eq(list.bar.last, bar.height)
+    page:handle("insert", "Command 69")
+    local _, filtered_caret = page:frame(w, h)
+    eq(filtered_caret, caret)
+    eq(menu.footer_offset, footer)
+    eq(list.bar, nil)
+    page:handle("insert", "zzz")
+    page:frame(w, h)
+    eq(list.bar, nil)
+    eq(menu.footer_offset, footer)
+    page:handle("clear")
+    eq(ran, nil)
+    page:handle("first")
+  end
   local y, x = draw(140, 81)
   page:handle("hover", y + 1, x)
-  eq(menu.focus.index, 2, "Hover tracks the command under the pointer")
+  eq(menu.focus.index, 1, "Hover cannot replace the selected command")
+  eq(menu.focus.hovered.item.label, "Command 02")
+  local painted = page:frame(140, 81)
+  assert(painted[y+1]:find(ui.theme.hover, 1, true) and not painted[y]:find(ui.theme.hover, 1, true))
+  page:handle("hover", y, x)
+  assert(not page:frame(140, 81)[y]:find(ui.theme.hover, 1, true))
   eq(ran, nil)
   page:handle("hover", y - 1, x)
-  eq(menu.focus.index, 2, "Heading cannot become a command")
+  eq(menu.focus.hovered, nil, "Heading cannot become a command")
   page:handle("hover", y + 1, x)
   page:handle("down")
   draw(140, 81)
   eq(page:handle("hover", y + 1, x), false)
-  eq(menu.focus.index, 3, "A stationary pointer cannot overwrite keyboard navigation")
+  eq(menu.focus.index, 2, "A stationary pointer cannot overwrite keyboard navigation")
   page:handle("first")
   page:handle("wheel_down", y, x)
   eq(menu.focus.index, 4)
@@ -229,7 +293,14 @@ do
   y, x = draw(46, 20)
   local before = menu.focus.index
   page:handle("hover", y - 1, x)
-  eq(menu.focus.index, before - 1, "Hover follows scrolled rows")
+  eq(menu.focus.hovered.item, menu.focus.rows[before - 1].item, "Hover follows scrolled rows")
+  eq(menu.focus.index, before)
+  page:handle("click", y - 1, x)
+  eq(menu.focus.index, before - 1)
+  page:handle("drag", y, x)
+  eq(menu.focus.index, before)
+  page:handle("release", y, x)
+  eq(ran, nil, "Dragging across commands never runs one")
   draw(32, 12)
   page:handle("tab")
   eq(menu.focus:current().label, "Command 41")
@@ -240,7 +311,8 @@ do
   y, x = draw(48, 22)
   page:handle("hover", 1, 1)
   page:handle("hover", y + 1, x + 1)
-  eq(menu.focus:current().label, "Command 71")
+  eq(menu.focus:current().label, "Command 70")
+  eq(menu.focus.hovered.item.label, "Command 71")
   eq(ran, nil)
   page:handle("insert", "9")
   y, x = draw(48, 22)
@@ -248,11 +320,14 @@ do
   page:handle("click", 1, 1)
   eq(ran, nil, "An outside click misses the card")
   page:handle("click", y, x)
+  eq(ran, nil)
+  page:handle("release", y, x)
   eq(ran, "Command 79")
   eq(#page.pages, 0)
   local short = ui.app{ body = ui.label{ text = "Short" }, actions = { actions[1] } }
   short:palette{ title = "Commands" }
   short:frame(80, 90)
+  eq(short.pages[1].focus.bar, nil)
   assert(short.pages[1].height + 2 < 45, "A short menu only uses its content height")
 end
 do
@@ -1751,7 +1826,7 @@ do
   eq(note:selected_text(), "by train\nTake the ferry")
   panel:handle("palette")
   lines, row = panel:frame(32, 8)
-  eq(row, nil)
+  eq(row, 3, "The Actions prompt owns the caret")
 
   local wrapped = ui.editor { value = "abc界d\r\nxy" }
   local area = ui.app { body = wrapped }
@@ -1910,8 +1985,10 @@ do
   page:handle("hover", y + 4, 3)
   eq(list.hovered, nil)
   page:handle("click", y + 3, 3)
+  page:handle("release", y + 3, 3)
   page:handle("hover", y, 4)
   page:handle("click", y + 2, 4)
+  page:handle("release", y + 2, 4)
   eq(opened, 1, "An unpressed move preserves a double-click pair")
   local grid = ui.table{ columns = { { key = "name", title = "File" } },
     items = { { name = "one" }, { name = "two" } } }
@@ -1929,6 +2006,44 @@ do
   eq(columns.hovered.item, "b")
   page:handle("hover", 3, 30)
   eq(columns.hovered, nil, "Column gaps are inert")
+end
+do
+  -- The same capture logic runs in scrolled lists, tables, records and trees.
+  local items, opened = {}, 0
+  for i = 1, 18 do items[i] = { id = i, label = "File " .. i } end
+  local function open() opened = opened + 1 end
+  local tree = ui.tree{ roots = items, multiple = true, range_select = true, format = function(v) return v end, on_open = open }
+  for _, view in ipairs({ ui.list{ items = items, open_on_click = true, on_open = open },
+      ui.table{ columns = { { key = "label", title = "File" } }, items = items, on_open = open },
+      ui.records{ items = items, render = function(item) return { { item.label }, { "next" } } end, on_open = open },
+      tree }) do
+    local app = ui.app{ body = view, focus = view }
+    view:select(16)
+    app:frame(38, 9)
+    local positions = {}
+    for y = 1, 9 do
+      local _, index = view:hover_at(y, 12)
+      if index and not positions[index] then positions[index] = y end
+    end
+    local a, b, c = assert(positions[14]), assert(positions[15]), assert(positions[16])
+    app:handle("click", a, 12)
+    eq(view.index, 14)
+    app:handle("drag", c, 12)
+    eq(view.index, 16)
+    if view == tree then eq(#view:selected_items(), 3) end
+    app:frame(38, 9)
+    app:handle("drag", b, 12)
+    app:handle("release", b, 12)
+    eq(view.index, 15)
+    if view == tree then eq(#view:selected_items(), 2) end
+    app:handle("click", c, 12)
+    app:handle("drag", a, 12)
+    app:handle("release", a, 12)
+    eq(view.index, 14)
+    app:handle("hover", c, 12)
+    eq(view.index, 14)
+    eq(opened, 0)
+  end
 end
 do
   -- Groups share rows in proportion to their size, and a group that cannot
@@ -2264,9 +2379,12 @@ do
   pane:handle("release", 3, 8)
   eq(opened, nil)
   pane:handle("click", 3, 8)
+  pane:handle("release", 3, 8)
   eq(opened, "/test/dir/foo bar.md")
   pane:handle("click", 2, 8)
+  pane:handle("release", 2, 8)
   pane:handle("click", 2, 8)
+  pane:handle("release", 2, 8)
   eq(files:counter(), "1/3", "double-click folds the directory")
 end
 
@@ -2748,6 +2866,7 @@ do
   app:handle("click", 2, 3)
   app:handle("release", 2, 3)
   app:handle("click", 2, 3)
+  app:handle("release", 2, 3)
   eq(opened, 1)
   app:handle("select_all")
   app:handle("insert", "fail")

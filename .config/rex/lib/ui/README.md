@@ -42,7 +42,7 @@ Use `ui.app` for each plugin screen. Give it a body and footer content. The appl
 
 Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4 = "edit" }`. The toolkit decodes legacy and Kitty terminal sequences. F1 and Ctrl+P open Actions, Ctrl+D invokes Details where available, F2 saves, F3 views, F4 edits, F5 runs and F6 builds or generates. Use Ctrl+H for hidden files, Tab/Shift+Tab for tabs, arrows for navigation, Enter to open and Esc to dismiss.
 
-For a page with a specific set of commands, set `footer_order` to a list of keys in display order, starting with `"Ctrl+P"`. Only matching hints appear in the bar. Other commands remain available in Actions. The bar tries full labels across up to three rows, then uses `short` on hints or `footer_short` on tab checkboxes before dropping lower-priority hints. Include `"Ctrl+C"` and `"Ctrl+V"` on pages with `selection_value` to show Copy and Send to work pane.
+For a page with a specific set of commands, set `footer_order` to a list of keys in display order, starting with `"Ctrl+P"`. Only matching hints appear in the bar. Other commands remain available in Actions. Give each action its full name and set `short` on hints or `footer_short` on tab checkboxes for the bar. For example, `{ "F7", "Show merged", short = "Merged", action = "merged", checked = true }` displays **Show merged** in Actions and **Merged** in the bar at every width. Already compact names can serve both. Include `"Ctrl+C"` and `"Ctrl+V"` on pages with `selection_value` to show **Copy** and **Send**. The full Send command is **Send to work pane**.
 
 Set `on_refresh` to refresh the active tab on **Ctrl+R**. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
 
@@ -384,7 +384,7 @@ Choose a unique accelerator per page. The full label defines the key at every pa
 
 ### Command palette
 
-**Ctrl+P** or a click on **⌃P Actions** opens a searchable card of the active page's commands, grouped by section, each with its key on the right. The card uses up to half the pane height, including borders and footer. Long groups scroll with the selection. **F10** is an alias. Set `palette_title` to name the card and `palette_enabled = false` during a modal edit or confirmation. Type to filter by label, key, alias, section or description, **Enter** runs, **Esc** clears the query and then closes. Use a short verb or phrase for each row. For shortcuts that need an explanation, use `{ "F5", "Open the board on the new host.", short = "Switch board" }`. The card shows up to two lines for the current selection and searches the full text. Recently used commands lead an empty query. Call `app:palette{ title = "Actions" }` to open it from your own key.
+**F1**, **Ctrl+P** or a click on **⌃P Actions** opens a searchable card of the active page's commands, grouped by section, each with its key on the right. The card uses up to half the pane height, including borders and footer. All headings and rows scroll together between the fixed prompt and footer. **Tab** and **Shift+Tab** jump between groups. A proportional scrollbar appears on overflow. Drag its thumb or click the track to reposition the list. Use the same behavior with `ui.grouped_list{ continuous = true, scrollbar = true, ... }` or set `scrollbar = true` on a plain single-line list. Group shortcuts by purpose. Use Tabs, Navigate, Selection, Search, Rex or Panes for the shared gestures and keep plugin actions in their own sections. **F10** is an alias. Set `palette_title` to name the card and `palette_enabled = false` during a modal edit or confirmation. Type to filter by label, key, alias, section or description, **Enter** runs, **Esc** clears the query and then closes. Use a short verb or phrase for each row. For shortcuts that need an explanation, use `{ "F5", "Open the board on the new host.", short = "Switch board" }`. The card shows up to two lines for the current selection and searches the full text. Recently used commands lead an empty query. Call `app:palette{ title = "Actions" }` to open it from your own key.
 
 Commands come from `actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = fn | action = "archive", enabled = fn, reason = "Needs a remote" } }` (a list or a function of the app), then from footer hints whose key is bound to an action, then from `shortcuts` entries that carry `action`. Disabled commands stay listed, dimmed, with their reason. Use `menu_only = true` on a bound hint to include it only in the palette. Other shortcut entries describe the matching command or appear as reference rows for gestures and navigation.
 
@@ -665,7 +665,7 @@ permanent label, `next_change` is nil.
 
 ### Lists and tables
 
-A click selects a row. **Double-click** runs the same action as **Enter**, including the app’s key handler. This applies to lists, tables, multiline records, trees and the file browser. Both clicks must hit the same item in the same widget within 400 ms. A redraw can replace the underlying object between clicks if its ID stays the same. Typing, dragging, scrolling or clicking elsewhere cancels the pair.
+Press to select a row immediately. Drag to move the cursor or extend a range from the pressed row on lists with `range_select = true`. Only a stationary release activates a row. **Double-click** runs the same action as **Enter**, including the app’s key handler. This applies to lists, tables, multiline records, trees and the file browser. Both clicks must hit the same item in the same widget within 400 ms. A redraw can replace the underlying object between clicks if its ID stays the same. Typing, dragging, scrolling or clicking elsewhere cancels the pair.
 
 A custom row control can return true from `on_row_click(view, item, row, column)` to consume the click. Processes and Tasks use this for disclosure arrows. Table headers, checkboxes and inline editors already handle their own clicks. For a custom widget, the app passes a fourth argument to `:handle(key, row, column, click)` on mouse presses. Select the item and return `click(self, stable_id)` to use the shared behavior. Forward this argument when wrapping a widget’s handler.
 
@@ -674,8 +674,9 @@ Empty lists, tables, trees and record lists centre their message and next step i
 For a multiline list, pass `preview = function(item) return item.body end` to `ui.list`. The default `preview_lines = 2` shows up to two muted, indented rows. Long text wraps, blank lines are skipped, and a click on a preview selects the same item as its title. Call `:set_items(items)` after changing preview text.
 
 Lists, tables, trees and records highlight the row under the pointer using
-their click targets. Hover preserves focus, selection and marks. The shared
-Actions menu uses `hover_select = true` so the description follows the pointer.
+their click targets. Hover preserves focus, selection and marks. The lighter
+hover background leaves the selection visible. In Actions the description
+follows the pointer independently of keyboard navigation.
 Custom controls can provide `hover_at(y, x)` to return a row object and
 compare it with `self.hovered` when drawing. Return nil for headings and gaps.
 

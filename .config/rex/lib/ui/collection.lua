@@ -247,11 +247,19 @@ local function group_rows(self)
     bucket[#bucket + 1] = row
   end
   self.rows, self.sections, self.preview_hits = {}, {}, {}
+  if self.continuous then self.lines, self.line_of, self.line_top = {}, {}, 1 end
   for _, group in ipairs(self.groups) do
     local bucket = buckets[group.id]
     if #bucket > 0 or (self.query == "" and not self.hide_empty_groups and not group.optional) then
       self.sections[#self.sections + 1] = { group = group, start = #self.rows, count = #bucket }
-      for _, row in ipairs(bucket) do self.rows[#self.rows + 1] = row end
+      if self.continuous then self.lines[#self.lines + 1] = group end
+      for _, row in ipairs(bucket) do
+        self.rows[#self.rows + 1] = row
+        if self.continuous then
+          self.lines[#self.lines + 1] = #self.rows
+          self.line_of[#self.rows] = #self.lines
+        end
+      end
     end
   end
 end
@@ -605,8 +613,64 @@ end
 
 function list_line(self, i, w, focus)
   local line = item_line(self, i, w, focus)
-  if self.hovered and self.rows[i] == self.hovered and i ~= self.index then return tint(line, ui.theme.hover) end
+  if self.hovered and self.rows[i] == self.hovered and i ~= self.index then
+    -- Custom renderers can include their own muted spans. Lift their ink
+    -- just as ui.line does for a row drawn directly on a filled background.
+    line = line:gsub("\27%[([%d;]+)m", function(code)
+      if code == ui.theme.muted or code == ui.theme.divider or code == ui.theme.faint then
+        return "\27[" .. ui.theme.selected_muted .. "m"
+      end
+    end)
+    return tint(line, ui.theme.hover)
+  end
   return line
+end
+
+-- A list and its scrollbar share one viewport, measured in display lines.
+-- For a continuous grouped list, headings occupy lines but never receive focus.
+local function scrollbar(self, w, h, top, count)
+  self.bar = nil
+  if not self.scrollbar or count <= h or h < 2 or w < 2 then return w end
+  local size = math.max(1, math.min(h - 1, math.floor(h * h / count + 0.5)))
+  local first = 1 + math.floor((top - 1) * (h - size) / (count - h) + 0.5)
+  self.bar = { x = w, height = h, count = count, size = size, first = first, last = first + size - 1 }
+  return w - 1
+end
+
+local function paint_bar(self, lines)
+  local bar = self.bar
+  if not bar then return end
+  local track, thumb = ui.paint(ui.theme.muted, "│"), ui.paint(ui.theme.accent, "█")
+  for y = 1, bar.height do
+    lines[y] = lines[y] .. (y >= bar.first and y <= bar.last and thumb or track)
+  end
+end
+
+local function press_bar(self, y)
+  local bar = self.bar
+  local hit = y >= bar.first and y <= bar.last
+  local offset = hit and y - bar.first or math.floor(bar.size / 2)
+  local function move(view, row)
+    local current = view.bar
+    if not current then return false end
+    local travel = current.height - current.size
+    local ratio = math.max(0, math.min(1, (row - offset - 1) / travel))
+    local top = 1 + math.floor(ratio * (current.count - current.height) + 0.5)
+    local bottom = top + current.height - 1
+    if view.continuous then
+      local selected = view.line_of[view.index]
+      local pos = math.max(top, math.min(bottom, selected))
+      if type(view.lines[pos]) ~= "number" then pos = pos == top and pos + 1 or pos - 1 end
+      view:select(view.lines[pos])
+      view.line_top = top
+    else
+      view:select(math.max(top, math.min(bottom, view.index)))
+      view.top = top
+    end
+    return true
+  end
+  if not hit then move(self, y) end
+  return true, nil, move
 end
 
 function view:draw(w, h, focus)
@@ -622,9 +686,10 @@ function view:draw(w, h, focus)
   local preview = self.preview and not self.columns and layout_previews(self, w, h)
   self.preview_hits = preview and {} or nil
   if not preview then self.top = ui.viewport(self.top, self.index, #self.rows, self.visible, self.follow) end
+  if not self.columns and not preview then w = scrollbar(self, w, h, self.top, #self.rows) end
   local from = self.scroll_from
   self.scroll_from = nil
-  if from and not preview and math.abs(from - self.top) > 1 and ui.motion_enabled() then
+  if from and not self.bar and not preview and math.abs(from - self.top) > 1 and ui.motion_enabled() then
     self.scroll = { from = from, to = self.top, start = os.clock() }
   elseif from then
     self.scroll = nil
@@ -664,6 +729,7 @@ function view:draw(w, h, focus)
       end
     end
   end
+  paint_bar(self, lines)
   if edit and edit.caret then return lines, edit.y, edit.caret end
   return lines
 end
@@ -683,6 +749,7 @@ local jumps = { page_up = true, page_down = true, first = true, last = true, whe
 -- Clicks and motion must hit the same logical record, even on a continuation
 -- line, during a scroll, or in a multi-column grouped list.
 function view:row_at(y, x)
+  if self.bar and x == self.bar.x then return end
   if self.preview_cols then
     for _, col in ipairs(self.preview_cols) do
       if x >= col.x and x < col.x + col.w then return col.hits[y] end
@@ -699,6 +766,14 @@ function view:hover_at(y, x)
   return self.rows[index], index
 end
 
+function view:drag_to(y, x)
+  local index = self:row_at(y, x)
+  if not index or not self.rows[index] or index == self.index then return false end
+  if self.range_select then return self:extend_marks(index) end
+  self:select(index)
+  return true
+end
+
 function view:handle(key, y, x, click)
   click = click or ui.item_click(self, key)
   if self.disabled then return false end
@@ -713,6 +788,8 @@ function view:handle(key, y, x, click)
     end
     return edit.field:handle(key, y, x)
   end
+  if key == "drag" then return self:drag_to(y, x) end
+  if key == "click" and self.bar and x == self.bar.x then return press_bar(self, y) end
   if self.multiple and key == "text" and y == " " then return self:toggle() end
   if self.columns and (key == "sort_next" or key == "sort_reverse"
     or key == "text" and (y == "s" or y == "S")) then
@@ -826,51 +903,36 @@ local function group_layout(sections, index, h)
   return sections
 end
 
--- dense_groups: a heading row and its rows, no blank under headings. Rows are
--- water-filled by group size; a blank separates groups only when all fit whole.
-local function dense_layout(sections, index, h)
-  local n, active = #sections, sections[#sections]
-  for _, section in ipairs(sections) do
-    if index > section.start and index <= section.start + section.count then active = section end
-    section.gap = false
+-- Render one uninterrupted stream of headings and items. Row indices stay
+-- independent of headings, so arrows, filtering and Tab all share selection.
+local function draw_continuous(self, w, h, focus)
+  local lines = {}
+  local index = self.line_of[self.index]
+  local top = ui.viewport(self.line_top, index, #self.lines, h)
+  -- Reveal the heading when navigating up to a group. A dragged thumb
+  -- owns its exact top line, even if it lands just below a heading.
+  if index == top and h > 1 and top < self.line_top and type(self.lines[top - 1]) == "table" then top = top - 1 end
+  self.line_top = top
+  w = scrollbar(self, w, h, top, #self.lines)
+  for i = top, math.min(top + h - 1, #self.lines) do
+    local row = self.lines[i]
+    if type(row) == "table" then
+      lines[#lines + 1] = ui.section_line(w, row.title, { inset = w > 1 and " " or "" })
+    else
+      lines[#lines + 1] = list_line(self, row, w, focus)
+      self.preview_hits[#lines] = row
+      self.visible = self.visible + 1
+    end
   end
-  if h < 2 * n then
-    active.height = math.max(1, h)
-    return { active }
-  end
-  local wants, full = {}, 0
-  for i, section in ipairs(sections) do
-    wants[i] = math.max(1, section.count)
-    full = full + wants[i]
-  end
-  if h >= n + full + (n - 1) then
-    for i, section in ipairs(sections) do section.height, section.gap = 1 + wants[i], i > 1 end
-    return sections
-  end
-  -- Water-fill the rows left after one heading each: small groups show whole,
-  -- large ones share what remains evenly.
-  local budget, order = h - n, {}
-  for i = 1, n do order[i] = i end
-  table.sort(order, function(a, b) return wants[a] < wants[b] end)
-  local give = {}
-  for k, i in ipairs(order) do
-    local level = math.floor(budget / (n - k + 1))
-    give[i] = math.max(1, math.min(wants[i], level))
-    budget = budget - give[i]
-  end
-  for k = #order, 1, -1 do
-    local i = order[k]
-    while budget > 0 and give[i] < wants[i] do give[i], budget = give[i] + 1, budget - 1 end
-  end
-  for i, section in ipairs(sections) do section.height = 1 + give[i] end
-  return sections
+  paint_bar(self, lines)
+  return lines
 end
 
 -- Draw one group: heading, optional blank, then its rows or its empty message.
 local function draw_section(self, section, w, height, focus, lines, hits)
   local group = section.group
   local blank = string.rep(" ", w)
-  local capacity = math.max(1, height - (self.dense_groups and 1 or 2))
+  local capacity = math.max(1, height - 2)
   local selected = self.index - section.start
   local active = selected >= 1 and selected <= section.count
   local top, last
@@ -888,7 +950,7 @@ local function draw_section(self, section, w, height, focus, lines, hits)
       inset = w > 1 and " " or "", icon = self.icons ~= false and group.icon or nil,
       detail = hidden > 0 and ("+" .. hidden .. " more") or nil,
     })
-    if height >= 3 and not self.dense_groups then lines[#lines + 1] = blank end
+    if height >= 3 then lines[#lines + 1] = blank end
   end
   if section.count == 0 then
     local state = ui.empty_state(group.empty, "", self)
@@ -910,13 +972,14 @@ end
 
 local function draw_groups(self, w, h, focus)
   local lines = {}
-  self.preview_hits, self.preview_cols, self.visible = {}, nil, 0
+  self.preview_hits, self.preview_cols, self.visible, self.bar = {}, nil, 0, nil
   if h < 1 then return lines end
   if #self.sections == 0 then
     self:draw_empty(lines, w, h)
     return lines
   end
   local blank = string.rep(" ", w)
+  if self.continuous then return draw_continuous(self, w, h, focus) end
   -- Wide panes: one column per group, side by side, when group_columns cells fit them.
   local n = #self.sections
   if self.group_columns and w >= self.group_columns and n >= 2 and n <= (self.max_group_columns or 3) and h >= 3 then
@@ -940,13 +1003,6 @@ local function draw_groups(self, w, h, focus)
         if i < n then parts[#parts + 1] = string.rep(" ", gap) end
       end
       lines[row] = table.concat(parts)
-    end
-    return lines
-  end
-  if self.dense_groups then
-    for _, section in ipairs(dense_layout(self.sections, self.index, h)) do
-      if section.gap then lines[#lines + 1] = blank end
-      draw_section(self, section, w, section.height, focus, lines, self.preview_hits)
     end
     return lines
   end

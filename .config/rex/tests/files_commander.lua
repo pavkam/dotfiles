@@ -637,8 +637,10 @@ do
   eq(app.focus.hovered, nil, "Blank space clears hover")
   eq(#t.opened, 0)
   app:handle("click", list.y + 1, list.x + 8)
+  app:handle("release", list.y + 1, list.x + 8)
   eq(app.focus:current().name, "a")
   app:handle("click", list.y + 1, list.x + 8)
+  app:handle("release", list.y + 1, list.x + 8)
   eq(t.opened[1][1], "preview", "Double-click runs Enter")
   eq(t.opened[1][2], "/src/a")
   app:handle("click", list.y + 1, list.x + 2)
@@ -688,6 +690,7 @@ for _, width in ipairs({ 37, 100 }) do
   for _, box in ipairs(app.boxes) do
     if box.node == app.focus then
       app:handle("click", box.y, box.x + 4)
+      app:handle("release", box.y, box.x + 4)
       break
     end
   end
@@ -1671,6 +1674,7 @@ for _, size in ipairs({ { 42, false }, { 110, true } }) do
     local x = line:find("Copy", 1, true)
     if x and line:find("F5", 1, true) then
       app:handle("click", y, ui.width(line:sub(1, x - 1)) + 1)
+      app:handle("release", y, ui.width(line:sub(1, x - 1)) + 1)
       break
     end
   end
@@ -1697,6 +1701,7 @@ for _, size in ipairs({ { 42, false }, { 110, true } }) do
       eq(choices:current(), selected, "Hover leaves the filtered destination unchanged")
       eq(#t.writes, 0)
       app:handle("click", box.y + row, box.x + 1)
+      app:handle("release", box.y + row, box.x + 1)
       break
     end
   end
@@ -1756,10 +1761,10 @@ do
   frame(app, 41, 12)
   press(app, " ")
   local narrow = frame(app, 50, 12)
-  local function check_bar(text, compact)
+  local function check_bar(text)
     local at = 1
-    for _, label in ipairs({ "⌃P Actions", "Esc Close", compact and "⌃C Copy" or "⌃C Copy path",
-        compact and "⌃V Send" or "⌃V Send to work pane", "/ Search", "⌃R Refresh", "↵ Open", compact and "⌃G Info" or "⌃G Properties",
+    for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy",
+        "⌃V Send", "/ Search", "⌃R Refresh", "↵ Open", "⌃G Info",
         "F3 View", "F4 Edit", "⌃H Hidden" }) do
       at = assert(text:find(label, at, true), "Missing or misplaced " .. label .. "\n" .. text)
     end
@@ -1770,8 +1775,34 @@ do
       assert(found, "Missing click target " .. action)
     end
   end
-  check_bar(narrow, true)
-  check_bar(frame(app, 140, 24), false)
+  check_bar(narrow)
+  check_bar(frame(app, 140, 24))
+  local full = {}
+  for _, action in ipairs(ui.palette_items(app)) do if action.action then full[action.action] = action.label end end
+  eq(full.copy, "Copy path")
+  eq(full.paste_work, "Send to work pane")
+  eq(full.info, "Properties")
+  eq(full.hidden, "Show hidden files")
+  for _, size in ipairs({ { 36, 18 }, { 128, 60 } }) do
+    local w, h = size[1], size[2]
+    app:handle("palette")
+    local menu = page(app).focus
+    for _ = 1, #menu.sections do
+      if menu:current().section == "Transfer" then break end
+      app:handle("tab")
+    end
+    eq(menu:current().label, "Copy")
+    local transfer = frame(app, w, h)
+    assert(transfer:find("Copy", 1, true) and not transfer:find("%+%d+ more"))
+    app:handle("down")
+    eq(menu:current().label, "Move")
+    assert(frame(app, w, h):find("Move", 1, true))
+    app:handle("down")
+    eq(menu:current().label, "Compare")
+    app:handle("up")
+    eq(menu:current().label, "Move")
+    app:handle("quit")
+  end
   eq(app:binding("F8"), "remove")
   for _, width in ipairs({ 37, 41, 50, 120 }) do
     click_action(app, "palette", width, 12)

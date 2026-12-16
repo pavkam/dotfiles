@@ -20,7 +20,7 @@ local defaults = {
   input = { bg = "black", bg256 = 233, bg24 = "#101820" },
   -- The selected row of a view without focus: dimmer, so the focused view stands out.
   selection_inactive = { bg = "black", bg256 = 236, bg24 = "#272b2d" },
-  hover = { bg = "black", bg256 = 236, bg24 = "#253035" },
+  hover = { bg = "blue", bg256 = 239, bg24 = "#3b474a" },
   border = { dim = true, fg = "bright_black" },
   border_focus = "cyan",
   -- Ordinary shortcut ink. Toggles use state colors and destructive actions use danger.

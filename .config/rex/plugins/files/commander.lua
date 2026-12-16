@@ -87,7 +87,7 @@ local commands = {
   { "F9", "Open as root", "root", "Use this folder as root", "" },
   { "F11", "Compare", "compare", "Mark differences between two panes", "" },
   { "Ctrl+R", "Refresh", "refresh", "Reload this directory", "" },
-  { "Ctrl+H", "Hidden", "hidden", "Toggle dotfiles", "" },
+  { "Ctrl+H", "Show hidden files", "hidden", "Toggle dotfiles", "" },
   { "", "Hotlist", "hotlist", "Save or revisit a directory", "" },
   { "Alt+A", "Create archive", "archive", "Pack selection into a .tar.gz", "" },
   { "Alt+C", "Copy As", "copy_as", "Copy to a new path", "" },
@@ -940,7 +940,7 @@ function M.new(ui, fs, ops, opts)
   end
 
   local keys = { [" "] = "mark", ["[2~"] = "mark", ["[57348u"] = "mark" }
-  local hidden = prefs:bind(ui.checkbox{ label = "Hidden", shortcut = "Ctrl+H",
+  local hidden = prefs:bind(ui.checkbox{ label = "Show hidden files", footer_short = "Hidden", shortcut = "Ctrl+H",
     checked = panel.hidden, action = "hidden", on_change = function(_, checked)
       panel.hidden = checked
       populate()

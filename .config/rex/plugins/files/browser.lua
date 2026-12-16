@@ -855,7 +855,7 @@ else
   end
   files.badge = function(entry) return badges[entry.path] or (repo and " ") end
   files.footer_order = module("commander").footer_order
-  files.tab_options = { prefs:bind(ui.checkbox{ label = "Hidden", short = "H", shortcut = "Ctrl+H",
+  files.tab_options = { prefs:bind(ui.checkbox{ label = "Show hidden files", footer_short = "Hidden", shortcut = "Ctrl+H",
     action = "hidden", checked = files.show_hidden, on_change = function(_, checked)
       files:set_show_hidden(checked)
       if app.source then app.source:schedule() end
@@ -1158,7 +1158,7 @@ local function git_shortcuts(tab)
   local rows = {
     { section = "Git" },
     { "Tab", "Next view" }, { "Shift+Tab", "Previous view" },
-    { "Double-click", "Open selection" }, { "Enter", "Open selection" },
+    { "Enter", "Open selection", alias = "Double-click" },
     { "Ctrl+D", "Open details in a pane" },
     { "Ctrl+Y", "Copy selection" }, { "Ctrl+R", "Refresh tab" },
     { "Ctrl+G", "Return to Files" }, { "Esc", "Close" },

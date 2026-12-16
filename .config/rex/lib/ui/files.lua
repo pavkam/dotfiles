@@ -378,11 +378,19 @@ function ui.file_view(opts)
     if y >= 2 and y <= visible_rows + 1 then return shown[top + y - 2], top + y - 2 end
   end
 
+  function view:drag_to(y)
+    local row, index = self:hover_at(y)
+    if not row or index == selected then return false end
+    move_selection(index)
+    return true
+  end
+
   function view:handle(action, value, _, click)
     click = click or ui.item_click(self, action)
     if self.disabled or action == "idle" then return false end
     self.message = nil
     local height = visible_rows
+    if action == "drag" then return self:drag_to(value) end
     if action == "click" then
       local row, index = self:hover_at(value)
       if not row then return false end

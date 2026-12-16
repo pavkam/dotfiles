@@ -517,6 +517,13 @@ local function has_palette(self, hints, toggles)
   return false
 end
 
+local function selection_hints(app)
+  return {
+    { "Ctrl+C", app.copy_label or "Copy", short = "Copy", action = "copy", icon = "" },
+    { "Ctrl+V", "Send to work pane", short = "Send", action = "paste_work", icon = "" },
+  }
+end
+
 function app:frame(w, h)
   local page = self.pages[#self.pages]
   if page then return page:frame(w, h) end
@@ -546,7 +553,7 @@ function app:frame(w, h)
     end
     hints[#hints + 1] = { "Esc", "Back to filter", "muted", action = "quit" }
     for _, hint in ipairs(source.provider.hints or {}) do hints[#hints + 1] = hint end
-  elseif field then
+  elseif field and not self.show_search then
     local empty = view.current and not view:current()
     hints = ui.search_hints(hints or {}, field.value ~= "" or self.filter_prompt ~= nil, empty,
       view.source_search or self.source_search, self.shortcuts and not self.is_card)
@@ -563,12 +570,12 @@ function app:frame(w, h)
   -- Keep a filtered row in place while its cell owns the keyboard and caret.
   local editing = self.focus and self.focus.cell_editor
   if editing then field = self.focus.search_field end
-  local searching = field and (field.value ~= "" or source or self.filter_prompt)
+  local searching = field and (field.value ~= "" or source or self.filter_prompt or self.show_search)
   local footer = {}
   -- A tab strip and its route take two rows. Leave space for the active
   -- record and a possible heading before wrapping shortcuts or adding a rule.
   local min_body = self.option_strip and self.option_strip.height and self.option_strip.height + 2 or 1
-  local max_lines = math.max(1, h - min_body)
+  local max_lines = math.max(1, math.min(h - min_body, self.footer_lines or h))
   local divider_space = math.max(3, min_body + 1)
   local toggles = self.option_strip and self.option_strip:option_hints()
   local palette = has_palette(self, hints, toggles)
@@ -578,10 +585,7 @@ function app:frame(w, h)
     hints = ui.with_core_hints(hints or {}, close, refresh, self.on_details)
   end
   if self.footer_order and (self.selection_value or source) then
-    local selection = {
-      { "Ctrl+C", self.copy_label or "Copy", short = "Copy", action = "copy" },
-      { "Ctrl+V", "Send to work pane", short = "Send", action = "paste_work" },
-    }
+    local selection = selection_hints(self)
     for _, hint in ipairs(hints or {}) do selection[#selection + 1] = hint end
     hints = selection
   end
@@ -665,11 +669,22 @@ function ui.item_click(owner, key)
   return function(view, id)
     local double = previous and previous.view == view and previous.id == id
       and now - previous.time <= ui.double_click_seconds
-    -- Single-click views have already opened the item on the first press.
-    if (double and not view.open_on_click) or (not double and view.open_on_click) then
-      owner:handle(owner.binding and owner:binding("\r") or "open")
+    local open = double and not view.open_on_click or not double and view.open_on_click
+    local pair = not double and { view = view, id = id, time = now } or nil
+    owner.last_click = pair
+    local function activate()
+      if open then
+        owner:handle(owner.binding and owner:binding("\r") or "open")
+        owner.last_click = pair
+      end
     end
-    if not double then owner.last_click = { view = view, id = id, time = now } end
+    -- A primary press selects immediately. Even a single-click menu waits
+    -- for a stationary release before running an action.
+    if view.drag_to and owner ~= view then
+      local item = view:current()
+      return true, open and function() if view:current() == item then activate() end end or nil, view.drag_to
+    end
+    activate()
     return true
   end
 end
@@ -681,21 +696,21 @@ local function box_at(boxes, y, x)
 end
 
 -- Move only the hover fill. The keyboard cursor, focus, drag owner and
--- double-click pair belong to the user. Command menus opt into following.
+-- double-click pair belong to the user.
 local function hover(self, y, x)
   if self.grab or self.search_drag or not self.boxes then return false end
   if self.pointer_y == y and self.pointer_x == x then return false end
   self.pointer_y, self.pointer_x = y, x
   local box = box_at(self.boxes, y, x)
   local node = box and box.node
-  local item, index
+  local item
   if node then
     local row, col = y - box.y + 1, x - box.x + 1
     if self.source and node == self.source.view and self.source.display then
       if node.draw_header then row = row - 1 end
       node = self.source.ready and self.source.results or nil
     end
-    if row > 0 and node and node.hover_at and not node.disabled then item, index = node:hover_at(row, col) end
+    if row > 0 and node and node.hover_at and not node.disabled then item = node:hover_at(row, col) end
   end
   local previous = self.hover_node
   if not item then node = nil end
@@ -704,7 +719,6 @@ local function hover(self, y, x)
   self.hover_node = node
   if node then
     node.hovered = item
-    if node.hover_select and index then node:select(index) end
   end
   return true
 end
@@ -715,6 +729,17 @@ local function accelerate(self, letter)
     if (not self.source or box.node.activate_option) and ui.accelerate(box.node, letter) then return true end
   end
   return false
+end
+
+-- Capture motion for the row, scrollbar or text field under the press.
+-- Search results share the source widget's layout box below its header.
+local function pointer(self, box, target, key, y, x, click, inset)
+  local handled, release, drag = target:handle(key, y - box.y + 1 - (inset or 0), x - box.x + 1, click)
+  if handled and key == "click" and (target.draggable or drag) then
+    self.grab = { node = target, box = box.node, focus = self.focus, inset = inset or 0,
+      y = y, x = x, on_release = type(release) == "function" and release, drag = drag }
+  end
+  return handled
 end
 
 function app:handle(key, y, x)
@@ -778,20 +803,23 @@ function app:handle(key, y, x)
     return field:handle(key, 1, x - self.search_x + 1)
   end
   if key == "release" then self.search_drag = nil end
-  -- Keep motion and release with the editor that received the press, even
+  -- Keep motion and release with the widget that received the press, even
   -- over a neighboring button or list. Never replay a drag as a new click.
   if key == "drag" or key == "release" then
     local grab = self.grab
     if key == "release" then self.grab = nil end
-    if not grab or self.focus ~= grab.node then return false end
+    if not grab or self.focus ~= grab.focus then return false end
     if grab.y == y and grab.x == x then
       if key == "release" and grab.on_release then grab.on_release() return true end
       return false
     end
+    self.last_click = nil
     grab.y, grab.x, grab.on_release = y, x, nil
     for _, box in ipairs(self.boxes) do
-      if box.node == grab.node then
-        return box.node:handle("drag", y - box.y + 1, x - box.x + 1)
+      if box.node == grab.box then
+        local row, col = y - box.y + 1 - grab.inset, x - box.x + 1
+        if grab.drag then return grab.drag(grab.node, row, col) end
+        return grab.node:handle("drag", row, col)
       end
     end
     return false
@@ -849,7 +877,8 @@ function app:handle(key, y, x)
           if node.activate_option then return node:handle(key, row, col) end
           if node == source.view and source.display then
             if node.draw_header then row = row - 1 end
-            return row > 0 and source.ready and source.results:handle(key, row, col, click)
+            return row > 0 and source.ready
+              and pointer(self, box, source.results, key, y, x, click, node.draw_header and 1 or 0)
           end
         end
       else
@@ -897,11 +926,7 @@ function app:handle(key, y, x)
     if not target.focusable or target.disabled then return false end
     if key == "shift_click" and not target.range_select then return false end
     if key == "click" or key == "shift_click" then self.focus = target end
-    local handled, on_release = target:handle(key, y - box.y + 1, x - box.x + 1, click)
-    if handled and key == "click" and target.draggable then
-      -- A reader link activates only on a stationary release. Drag still selects text.
-      self.grab = { node = target, y = y, x = x, on_release = type(on_release) == "function" and on_release }
-    end
+    pointer(self, box, target, key, y, x, click)
     return true
   end
   return self.focus and not self.focus.disabled and self.focus:handle(key, y, x)
@@ -1187,7 +1212,7 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
     if card and type(y) == "number" and type(x) == "number"
       and (key == "click" or key == "shift_click" or key == "hover" or key == "drag" or key == "release" or key == "wheel_up" or key == "wheel_down") then
       local cy, cx = y - card.y, x - card.x
-      if key ~= "hover" and (cy < 1 or cy > card.rows or cx < 1 or cx > card.w) then return false end
+      if key ~= "hover" and not self.grab and (cy < 1 or cy > card.rows or cx < 1 or cx > card.w) then return false end
       return inner_handle(self, key, cy, cx)
     end
     return inner_handle(self, key, y, x)
@@ -1212,9 +1237,9 @@ function ui.palette_items(app)
     -- still owns the current state, including false (e.g. Hidden and Pin).
     if seen[id] then
       if item.checked ~= nil then seen[id].checked = item.checked end
+      if item.short then seen[id].short = item.short end
       return
     end
-    if item.action == "paste_work" then item.label = ui.send_label(app) end
     seen[id] = item
     item.id = id
     items[#items + 1] = item
@@ -1240,7 +1265,7 @@ function ui.palette_items(app)
     hints, actions = ui.resolve(app.hints, app), ui.resolve(app.actions, app)
   end
   for _, a in ipairs(actions or {}) do
-    add { label = (ui.caption(ui.text(a.label or a[1]))), key = a.key or a[2], section = a.section or "Actions",
+    add { label = (ui.caption(ui.text(a.label or a[1]))), key = a.key or a[2], section = a.section or "Current view", short = a.short,
       action = a.action, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon, checked = ui.resolve(a.checked, app) }
   end
   local toggles = app.option_strip and app.option_strip:option_hints() or {}
@@ -1250,7 +1275,8 @@ function ui.palette_items(app)
       if action then
         local label = (ui.caption(ui.text(hint[2])))
         if hint.needs_space then label = label .. " · Needs more space" end
-        add { label = label, key = hint[1], section = "Current view", action = action, checked = hint.checked }
+        add { label = label, short = hint.short, key = hint[1], section = hint.section or "Current view",
+          action = action, checked = hint.checked }
       end
     end
   end
@@ -1258,10 +1284,10 @@ function ui.palette_items(app)
     local field = app:search_box() or app.focus
     local value = field and field.selected_text and field:selected_text() or app:selected_value()
     local enabled = value ~= nil and value ~= ""
-    add { label = app.copy_label or "Copy", key = "Ctrl+C", section = "Selection", action = "copy",
-      icon = app.icons ~= false and "" or nil, enabled = enabled, reason = "Nothing selected" }
-    add { label = "Send to work pane", key = "Ctrl+V", section = "Selection", action = "paste_work",
-      icon = app.icons ~= false and "" or nil, enabled = enabled, reason = "Nothing selected" }
+    for _, hint in ipairs(selection_hints(app)) do
+      add { label = hint[2], short = hint.short, key = hint[1], section = "Selection", action = hint.action,
+        icon = app.icons ~= false and hint.icon or nil, enabled = enabled, reason = "Nothing selected" }
+    end
   end
   if app.on_details then
     add { label = ui.details_hint[2], key = ui.details_hint[1], action = "details", section = "Current view",
@@ -1271,6 +1297,10 @@ function ui.palette_items(app)
     add { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Current view" }
   end
   ui.palette_shortcuts(app, items, add)
+  if seen.paste_work then
+    local destination = ui.send_label(app)
+    if destination ~= seen.paste_work.label then seen.paste_work.description = destination end
+  end
   return items
 end
 
@@ -1315,14 +1345,13 @@ function app:palette(opts)
   end)
   local dialog
   local list = ui.grouped_list {
-    -- Commands fill the card; headings take one row and gaps appear only when every group fits.
-    dense_groups = true, hide_empty_groups = true,
-    items = entries, groups = groups, open_on_click = true, hover_select = true, icons = owner.icons,
+    continuous = true, scrollbar = true, hide_empty_groups = true,
+    items = entries, groups = groups, open_on_click = true, icons = owner.icons,
     group_of = function(entry) return entry.section end,
     id_of = function(entry) return entry.item.id end,
     search_text = function(entry)
       local item = entry.item
-      return table.concat({ entry.label, item.key or "", item.alias or "", entry.keys,
+      return table.concat({ entry.label, item.short or "", item.key or "", item.alias or "", entry.keys,
         item.section, item.topic or "", item.description or "" }, " ")
     end,
     on_open = function(_, entry)
@@ -1353,20 +1382,20 @@ function app:palette(opts)
   local close_hint = { "Esc", "Close", "key", action = "quit" }
   dialog = ui.app {
     body = ui.column{ list, description }, card_title = opts.title or self.palette_title or "Actions", footer_divider = false,
-    focus = list, search = list, close_hint = false,
+    focus = list, search = list, show_search = true, close_hint = false, footer_lines = 1,
     hints = function()
       local entry = list:current()
-      if entry and not entry.item.reference then return { group_hint, run_hint, close_hint } end
-      return { group_hint, close_hint }
+      local close = list.query ~= "" and ui.clear_filter_hint or close_hint
+      if entry and not entry.item.reference then return { group_hint, run_hint, close } end
+      return { group_hint, close }
     end,
     on_layout = function(_, w, h)
-      local entry = list:current()
-      local item = entry and entry.item
-      description.hidden = h < 5 or not item
+      local entry = list.hovered and list.hovered.item or list:current()
+      description.hidden = h < 5
       if description.hidden then return end
-      description.text = item.description or item.label
+      description.text = entry and (entry.item.description or entry.label) or ""
       description:prepare(w)
-      description.height = math.min(#description.lines, math.floor(h / 3))
+      description.height = 2
     end,
     on_key = function(_, key)
       if key ~= "tab" and key ~= "backtab" then return false end
@@ -1383,9 +1412,8 @@ function app:palette(opts)
   }
   return as_card(self, dialog, function(_, cw, h)
     local border = h >= 7 and cw >= 24
-    -- Dense groups need one heading each and one gap between groups.
-    -- Reserve up to two lines of help and the footer inside the card.
-    local want = #entries + 2 * #groups - 1 + 3
+    -- Keep the frame stable while filtering and moving between groups.
+    local want = #entries + #groups + 4
     return cw, math.min(h - (border and 2 or 0), want), border
   end, opts, 72, "50%") and true
 end

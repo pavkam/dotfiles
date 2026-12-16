@@ -65,6 +65,7 @@ local function screen(app, w, h)
 end
 local function key(app, action, y, x)
   app:handle(action, y, x)
+  if action == "click" then app:handle("release", y, x) end
   return screen(app)
 end
 local function footer(app, w, h)
@@ -329,11 +330,11 @@ do
   local function git_bar(page, verb, merges)
     local bar = footer(page, 120, 28)
     local at = 1
-    for _, hint in ipairs({ "⌃P Actions", "Esc Close", "/ Search", "⌃C Copy", "⌃V Send to work pane",
-        "⌃R Refresh", "↵ " .. (verb or "Open"), "F7 " .. (merges or "Show merged") }) do
+    for _, hint in ipairs({ "⌃P Actions", "Esc Close", "/ Search", "⌃C Copy", "⌃V Send",
+        "⌃R Refresh", "↵ " .. (verb or "Open"), "F7 " .. (merges or "Merged") }) do
       at = assert(bar:find(hint, at, true), "Missing or misplaced " .. hint .. "\n" .. bar)
     end
-    toggle_key(page, "F7", merges or "Show merged", true, 120, 28)
+    toggle_key(page, "F7", merges or "Merged", true, 120, 28)
     check(not bar:find("⌃L", 1, true) and not bar:find("⌃O", 1, true))
   end
   local function check_modes(page, active, secondary, detail)
@@ -403,9 +404,9 @@ do
   check(#commands == 3, "Git pages should load on demand")
   has(key(browser, "accelerator", "l"), "HEAD → main")
   check_modes(browser, "Git Log", "Ada", "Changed files")
-  git_bar(browser, "Open", "Merge commits")
-  click_footer(browser, "Merge commits")
-  toggle_key(browser, "F7", "Merge commits", false)
+  git_bar(browser, "Open", "Merges")
+  click_footer(browser, "Merges")
+  toggle_key(browser, "F7", "Merges", false)
   check(browser:selection_value() == "def1")
   check(not key(browser, "refresh"):find("Merge UI", 1, true))
   has(key(browser, browser:binding("F7")), "Merge UI")
@@ -593,7 +594,7 @@ do
   local props = splits[#splits].layout.block.options.command[4]
   check(props.file_detail == "info" and props.location.path == "/repo" and props.worktree_fields[1].value == "main")
   check(browser:selection_value() == "/repo")
-  local filtered = click_footer(browser, "Show merged")
+  local filtered = click_footer(browser, "Merged")
   check(not filtered:find("feature/old", 1, true))
   has(filtered, "repo  /")
   has(filtered, "Detached")
@@ -623,7 +624,7 @@ do
   check(child_args.path == "/repo" and child_args.log_ref == linked_sha and child_args.log_label == "def1def1")
   check(log_ref == linked_sha and log.status.id == "git-log-view")
   check(browser:selection_value() == "/linked tree" and log:selection_value() == "abc12345")
-  git_bar(log, "Open", "Merge commits")
+  git_bar(log, "Open", "Merges")
   has(screen(log), "Merge UI")
   local nested_detail = open_child(log)
   has(screen(nested_detail), "2 files changed")
@@ -646,7 +647,27 @@ do
   has(key(browser, "tab"), "ahead 1")
   check_modes(browser, "Branches", "origin/main")
   git_bar(browser, "View log")
-  has(click_footer(browser, "Show merged"), "2 branches")
+  do
+    local expected = { ["Next view"] = "Tabs", ["Previous view"] = "Tabs",
+      ["Fold / expand"] = "Navigate", ["Change page"] = "Navigate", ["Copy selection"] = "Selection",
+      ["Select match"] = "Search", ["Move filter cursor"] = "Search", ["Clear filter"] = "Search",
+      ["Rex commands"] = "Rex", ["Split right"] = "Panes", ["Split below"] = "Panes",
+      ["Actions"] = "Rex", ["Send to work pane"] = "Selection", ["Show merged"] = "Git" }
+    local aliases = 0
+    for _, item in ipairs(ui.palette_items(browser)) do
+      check(item.section ~= "Shortcuts")
+      if item.label == "Actions" then
+        aliases = aliases + 1
+        check(item.key == "Ctrl+P" and item.alias:find("F1", 1, true))
+      end
+      if expected[item.label] then
+        check(item.section == expected[item.label], item.label .. " grouped under " .. item.section)
+        expected[item.label] = nil
+      end
+    end
+    check(aliases == 1 and not next(expected), "Missing Branches action " .. tostring(next(expected)))
+  end
+  has(click_footer(browser, "Merged"), "2 branches")
   has(screen(browser), "ahead 1")
   has(key(browser, "toggle_merged"), "3 branches")
   has(screen(browser), "Remotes")
@@ -672,9 +693,9 @@ do
   has(terminal_output[#terminal_output], "\27]7;file:///linked%20tree\27\\")
   local child_screen = screen(child_files)
   has(child_screen, "/linked tree")
-  has(footer(child_files, 120, 28), "⌃C Copy path")
+  has(footer(child_files, 120, 28), "⌃C Copy")
   check(child_files:binding("\7") == "info")
-  click_footer(child_files, "Properties", 120, 28)
+  click_footer(child_files, "Info", 120, 28)
   local info = splits[#splits].layout.block.options.command[4]
   check(info.file_detail == "info" and info.location.path == "/linked tree/main.lua")
   check(not child_screen:find("Worktrees", 1, true))
@@ -791,9 +812,9 @@ do
   key(hosted, "left")
   tree:select_id("reviews")
   key(hosted, hosted:binding("[18~"))
-  toggle_key(hosted, "F7", "Show merged", false)
-  click_footer(hosted, "Show closed")
-  toggle_key(hosted, "F8", "Show closed", false)
+  toggle_key(hosted, "F7", "Merged", false)
+  click_footer(hosted, "Closed")
+  toggle_key(hosted, "F8", "Closed", false)
   check(not hosted_host.preferences:get("hosted_merged", true) and not hosted_host.preferences:get("hosted_closed", true))
   check(not hosted_host.preferences:get("hosted_details"))
   for _, w in ipairs({ 20, 32, 100 }) do
@@ -807,14 +828,14 @@ do
         key(hosted, "quit")
         key(hosted, "quit")
       else
-        toggle_key(hosted, toggle == "Merged" and "F7" or "F8", w == 32 and toggle or "Show " .. toggle:lower(), false, w, 16)
+        toggle_key(hosted, toggle == "Merged" and "F7" or "F8", toggle, false, w, 16)
       end
     end
   end
   check(hosted.focus == tree)
   has(key(hosted, "text", "filter"):match("^[^\n]+"), "filter")
-  click_footer(hosted, "Show closed")
-  toggle_key(hosted, "F8", "Show closed", true)
+  click_footer(hosted, "Closed")
+  toggle_key(hosted, "F8", "Closed", true)
   check(tree.query == "filter" and hosted.focus == tree)
   key(hosted, "text", "/")
   local search = assert(hosted.source)
@@ -859,11 +880,11 @@ do
   refresh_reads({ ["for-each-ref"] = 1 })
   key(hosted, "tab")
   check(hosted.focus == tree)
-  toggle_key(hosted, "F8", "Show closed", false)
+  toggle_key(hosted, "F8", "Closed", false)
   key(hosted, hosted:binding("[57371u"))
-  toggle_key(hosted, "F8", "Show closed", true)
+  toggle_key(hosted, "F8", "Closed", true)
   key(hosted, hosted:binding("[57370u"))
-  toggle_key(hosted, "F7", "Show merged", true)
+  toggle_key(hosted, "F7", "Merged", true)
   key(hosted, "tab")
   key(hosted, "tab")
   before = #jobs
@@ -1217,7 +1238,9 @@ check(notes_app.focus.value == "first\nntinued")
 key(notes_app, "undo")
 check(notes_app.focus:selected_text() == "co")
 key(notes_app, "left")
-has(key(notes_app, notes_app:binding("\16")), "Discard changes")
+key(notes_app, notes_app:binding("\16"))
+has(key(notes_app, "text", "Discard changes"), "Discard changes")
+key(notes_app, "quit")
 key(notes_app, "quit")
 has(key(notes_app, notes_app:binding("\22")), "No work pane")
 check(notes_app.keys.j == nil and notes_app.keys["?"] == nil)
@@ -1654,7 +1677,7 @@ do
   -- Ancestry: the pane's root, the selected process, then its children.
   has(pane.focus.value, "root  100\n└─ python3.12  110\n   └─ leaf  120")
   key(pane, "palette")
-  has(key(pane, "text", "reading"), "Select all")
+  has(key(pane, "text", "Select all"), "Select all")
   key(pane, "clear")
   key(pane, "text", "signal")
   has(screen(pane, 80, 28), "KILL")
@@ -2063,8 +2086,7 @@ do
   key(ports, "backspace")
   has(ports:frame(80, 18)[4], "9999")
   key(ports, "click", 4, x)
-  key(ports, "release", 4, x)
-  key(ports, "click", 4, x)
+  ports:handle("click", 4, x)
   check(grid.cell_editor and #started == 0, "Double-click inside an editor never submits")
   key(ports, "drag", 4, x + 4)
   key(ports, "release", 4, x + 4)
@@ -3032,7 +3054,7 @@ do
   check(request.cursor == 25 and request.id == task.id)
   check(board:selection_value() == "lib/file-26")
   key(board, "palette")
-  has(key(board, "text", "reading"), "Select all")
+  has(key(board, "text", "Select all"), "Select all")
   key(board, "quit")
   key(board, "quit")
   board:handle(board:binding("\1"))

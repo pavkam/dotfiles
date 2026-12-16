@@ -197,10 +197,10 @@ local function footer_rank(key, number)
 end
 
 -- Measure terminal cells once. Painting and mouse hits use the same column starts.
-local function footer_group(hint, columns, order, dense)
+local function footer_group(hint, columns, order)
   local key = ui.key_label(hint[1])
   local number = tonumber(key:match("^F(%d+)$"))
-  local label = display((dense and hint.short) or hint[2])
+  local label = display(hint.short or hint[2])
   if hint.action then label = ui.caption(label) end
   local prefix = ui.fit_head(key, columns)
   local styled = paint(ui.shortcut_style(hint.checked, hint[3]), prefix)
@@ -274,19 +274,19 @@ local function footer_hints(hints, columns, options, count_width, max_rows, spar
   local dense = #hints > single_row_hints
   local groups = {}
   if options.order then
-    -- A curated bar uses all available rows and full captions before abbreviating.
+    -- A curated bar uses the same compact names at every width.
     local by_key = {}
     for _, hint in ipairs(hints) do
       if not hint.menu_only then by_key[ui.key_label(hint[1])] = hint end
     end
     for i, key in ipairs(options.order) do
       local hint = by_key[ui.key_label(key)]
-      if hint then groups[#groups + 1] = footer_group(hint, columns, i, false) end
+      if hint then groups[#groups + 1] = footer_group(hint, columns, i) end
     end
     max_rows = spare_rows or max_rows
   else
     for i, hint in ipairs(hints) do
-      if not hint.menu_only then groups[#groups + 1] = footer_group(hint, columns, i, dense) end
+      if not hint.menu_only then groups[#groups + 1] = footer_group(hint, columns, i) end
     end
     table.sort(groups, function(a, b)
       if a.rank ~= b.rank then return a.rank < b.rank end
@@ -298,25 +298,16 @@ local function footer_hints(hints, columns, options, count_width, max_rows, spar
   local has_actions = groups[1] and groups[1].hint.action == "palette"
   local reserve = has_actions and 0 or 2
   local across, starts, gap, more
-  local full_labels = options.order
   while #groups > 0 do
     across, starts, gap = footer_grid(groups, columns, limit - (more and reserve or 0), max_rows, dense)
     if across then break end
-    if full_labels then
-      full_labels = nil
-      for i, group in ipairs(groups) do
-        if group.hint.short then groups[i] = footer_group(group.hint, columns, group.order, true) end
-      end
-      across, starts, gap = footer_grid(groups, columns, limit, max_rows, dense)
-      if across then break end
-    end
     -- A core command may have a whole row but still collide with the counter.
     -- Keep its clickable key when its label alone would force it off the bar.
     local last = groups[#groups]
     if last.priority == 0 and last.width > limit then
       local cells = width(ui.key_label(last.hint[1]))
       if cells <= limit then
-        groups[#groups] = footer_group(last.hint, cells, last.order, dense)
+        groups[#groups] = footer_group(last.hint, cells, last.order)
         across, starts, gap = footer_grid(groups, columns, limit, max_rows, dense)
         if across then break end
       end
@@ -338,7 +329,7 @@ local function footer_hints(hints, columns, options, count_width, max_rows, spar
     elseif groups[drop].hint.checked ~= nil and groups[#groups].hint.checked ~= nil then
       -- Fit the final toggle next to the counter before dropping it.
       if last.width > limit and limit >= width(ui.key_label(last.hint[1])) + 2 then
-        groups[#groups] = footer_group(last.hint, limit, last.order, dense)
+        groups[#groups] = footer_group(last.hint, limit, last.order)
       end
       across, starts, gap = footer_grid(groups, columns, limit, max_rows, dense)
       if across then more = false break end

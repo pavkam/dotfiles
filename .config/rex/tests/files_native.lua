@@ -72,7 +72,8 @@ local function find_row(pane, text)
   end
   error("Missing row " .. text)
 end
-local function toggle_key(pane, shortcut, label, enabled)
+local function toggle_key(pane, shortcut, full, enabled)
+  local label = ({ ["Show merged"] = "Merged", ["Merge commits"] = "Merges" })[full] or full
   visible(pane, shortcut .. " " .. label)
   -- Rex captures the ANSI foreground as its palette index, even in truecolor.
   local ink = enabled and "2" or "3"
@@ -80,9 +81,9 @@ local function toggle_key(pane, shortcut, label, enabled)
     local vt = command(pane, "capture", "--format=vt", "--trim")
     return vt:find("\27[38;5;" .. ink .. "m" .. shortcut .. "\27[0m " .. label, 1, true)
   end)
-  if label == "Show merged" then
+  if full == "Show merged" then
     key(pane, "ctrl+p")
-    command(pane, "send", label)
+    command(pane, "send", full)
     wait_for("Show merged key in Actions", function()
       local vt = command(pane, "capture", "--format=vt", "--trim")
       for line in vt:gmatch("[^\n]+") do
@@ -214,8 +215,8 @@ local function cases()
   toggle_key(origin, "⌃H", "Hidden", false)
   command(origin, "do", "com.superlogical.terminal.resize", "columns=120", "rows=28")
   visible(origin, "Git Log")
-  visible(origin, "⌃C Copy path")
-  visible(origin, "⌃V Send to work pane")
+  visible(origin, "⌃C Copy")
+  visible(origin, "⌃V Send")
   toggle_key(origin, "⌃H", "Hidden", false)
   visible(origin, "⌃R Refresh")
   assert(not screen(origin):find("Following", 1, true))
