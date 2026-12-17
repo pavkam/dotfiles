@@ -2739,11 +2739,16 @@ do
   end
   local split, comment_layer
   local parents = {}
+  local written
   local function start(options, preferences)
     local host = {
       preferences = preferences,
       exec = function() return { ok = true, stdout = "board" } end,
-      json = { encode = function(args) request = args return args.op end, decode = reply },
+      json = { encode = function(args)
+        request = args
+        if args.op == "update" or args.op == "cancel" then written = args end
+        return args.op
+      end, decode = reply },
     }
     host.session = { list_blocks = function()
       return { blocks = { { block_id = "unrelated", window_id = "other" },
@@ -3256,20 +3261,21 @@ do
   project.recent_comments = { { agent = "Builder", body = string.rep("Review the project ", 9) .. "end", truncated = true } }
   has(key(board, "accelerator", "d"), "Shared toolkit")
   local wide = screen(board, 120, 32)
-  check(wide:match("Description[^\n]*Progress"))
-  check(wide:match("Recent comments[^\n]*Recent history"))
+  check(not wide:match("Progress[^\n]*Description"), "Progress sits above Description, not beside it")
+  check(wide:find("Progress", 1, true) < wide:find("Description", 1, true))
+  check(wide:match("Description[^\n]*Recent comments"))
   local box
   for _, b in ipairs(board.boxes) do if b.node == board.focus then box = b end end
-  local right = board.focus.width + 5
-  board:handle("click", box.y, right)
-  board:handle("drag", box.y, right + 8)
-  board:handle("release", box.y, right + 8)
+  local left = box.x
+  board:handle("click", box.y, left)
+  board:handle("drag", box.y, left + 8)
+  board:handle("release", box.y, left + 8)
   copy_highlight(board, "Progress")
   screen(board, 38, 22)
   copy_highlight(board, "Progress")
   screen(board, 120, 32)
   board:handle(board:binding("\1"))
-  check(board.focus:selected_text():find("Description\nShared toolkit\n\nProgress", 1, true))
+  check(board.focus:selected_text():find("Progress.*\n\nDescription\nShared toolkit"))
   board:handle("document_start")
   has(wide, "end…")
   has(wide, "Lane #3 → Done")
@@ -3393,8 +3399,44 @@ do
   board.focus:select_id(task.id)
   key(board, "delete")
   check(#board.pages == 0, "Task selection cannot delete its project")
+  do
+    local bar = footer(board, 120, 24)
+    has(bar, "⌃B Block") has(bar, "⌃X Cancel")
+    check(board:binding("\24") == "cancel" and board:binding("[120;5u") == "cancel")
+    key(board, "block")
+    check(written.op == "update" and written.id == task.id and written.status == "blocked")
+    has(key(board, "cancel"), "Mark task #" .. task.id)
+    key(board, "open")
+    check(#board.pages == 0 and written.op == "update", "Cancelling defaults to keeping the task")
+    key(board, "cancel")
+    board.pages[1]:handle("tab")
+    key(board, "open")
+    check(written.op == "cancel" and written.id == task.id and #board.pages == 0)
+    board.focus:select_id(lane.id)
+    local names = {}
+    for _, action in ipairs(board:actions()) do names[#names + 1] = action.label end
+    has(table.concat(names, "|"), "Cancel lane")
+    check(not table.concat(names, "|"):find("Block task", 1, true))
+    key(board, "cancel")
+    board.pages[1]:handle("tab")
+    key(board, "open")
+    check(written.op == "cancel" and written.id == lane.id and #board.pages == 0)
+    board.focus:select_id(task.id)
+  end
   task.priority = -2
   has(open_child(), "Priority -2")
+  do
+    local bar = footer(board, 120, 24)
+    has(bar, "⌃B Block") has(bar, "⌃X Cancel")
+    written = nil
+    key(board, board:binding("\2"))
+    check(written and written.op == "update" and written.id == task.id and written.status == "blocked")
+    written = nil
+    key(board, board:binding("\24"))
+    key(board, "tab")
+    key(board, "open")
+    check(written and written.op == "cancel" and written.id == task.id)
+  end
   check(not screen(board):find("Watch", 1, true))
   do
     check(#board.body[2].items == 3, "Tasks have Details, Comments and History")
@@ -3422,7 +3464,7 @@ do
     split = nil
     local frame = board:frame(120, 35)
     for y, line in ipairs(frame) do
-      if line:find("File scopes", 1, true) then board:handle("click", y, 65) break end
+      if line:find("File scopes", 1, true) then board:handle("click", y, 2) break end
     end
     check(assert(split).layout.block.options.command[4].collection == "scopes")
   end

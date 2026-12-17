@@ -1428,6 +1428,15 @@ do
     app:handle("document_start")
   end
   eq(opened, 2, "Only the clickable heading opens, in either layout")
+  reader:set_content(ui.detail_document{ columns = 2, lead = true, sections = {
+    { title = "Status", paragraphs = { "Open" } },
+    { title = "Notes", paragraphs = { "one\ntwo" } },
+    { title = "Files", paragraphs = { "README" } },
+  } })
+  local lead = {}
+  for _, line in ipairs(app:frame(120, 12)) do lead[#lead + 1] = plain(line) end
+  eq(lead[1]:match("^Status") ~= nil and lead[1]:match("Notes") == nil, true, "A lead section takes its own rows")
+  eq((lead[4]:match("^Notes.*Files")) ~= nil, true, "Later sections pair below it")
   local help = ui.reader_shortcuts{ title = "Job", { "Ctrl+O", "Open job" } }
   eq(help.title, "Job")
   eq(help[1][1], "Ctrl+O")

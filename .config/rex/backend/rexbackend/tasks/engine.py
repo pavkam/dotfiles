@@ -21,7 +21,7 @@ FIELDS = "title description color icon status superseded_by"
 EDITABLE = words(FIELDS)
 PAGING = "limit cursor"
 OPTIONS = {
-    "create": "kind parent " + FIELDS, "update": "id version " + FIELDS, "delete": "id version",
+    "create": "kind parent " + FIELDS, "update": "id version " + FIELDS, "delete": "id version", "cancel": "id version",
     "depend": "id requires", "undepend": "id requires", "get": "id",
     "list": "kind parent project lane status " + PAGING,
     "dependencies": "id " + PAGING, "history": "id " + PAGING, "event": "id live",
@@ -39,7 +39,7 @@ OPTIONS = {
     "remind": "project due delay description", "reminders": "project " + PAGING, "cancel_reminder": "id",
 }
 OPTIONS = {op: words(keys) for op, keys in OPTIONS.items()}
-WRITES = words("create update delete depend undepend claim prioritize scope unscope watch unwatch ack "
+WRITES = words("create update delete cancel depend undepend claim prioritize scope unscope watch unwatch ack "
                "attach detach coordinate uncoordinate remind cancel_reminder")
 SCHEDULED = words("claim queue prioritize scope unscope scopes conflicts")
 COORDINATED = words("watch unwatch watches inbox wait ack attach detach artifacts coordinate uncoordinate brief")
@@ -499,6 +499,17 @@ class Tracker:
             roots += [task["id"] for task in self.rows("task", {"project": item["id"]})]
         self.refresh(roots)
 
+    def cancel(self, item):
+        if item["kind"] == "task":
+            tasks = [item]
+        elif item["kind"] == "lane":
+            tasks = self.rows("task", {"parent": item["id"]})
+        else:
+            fail("Only a task or lane can be cancelled")
+        for task in tasks:
+            if task.get("status") not in CLOSED:
+                self.update(self.item(task["id"]), {"status": "cancelled"})
+
     def mutate(self, op, args):
         if op == "create":
             return self.create(args)
@@ -506,7 +517,9 @@ class Tracker:
         version(item, args)
         if op == "delete":
             return self.delete_project(item)
-        if op == "update":
+        if op == "cancel":
+            self.cancel(item)
+        elif op == "update":
             self.update(item, args)
         else:
             self.dependency(item, op, args)

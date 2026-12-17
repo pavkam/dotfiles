@@ -646,6 +646,8 @@ entity names such as steps or files. An optional `icon_style` applies a theme
 role to the icon. Supply the actual name and value so wrapping and copying can
 use the same text. With `columns = 2`, sections form pairs when the reader has
 at least 96 cells. On smaller screens they stack in the original reading order.
+Add `lead = true` to keep the first section on its own rows above the pairs, so a
+short summary does not leave half a row empty.
 
 For a third column, give a single-line value a `suffix`, for example
 `{ label = "Owner", value = "writer", suffix = "(UID 501)" }`. The reader

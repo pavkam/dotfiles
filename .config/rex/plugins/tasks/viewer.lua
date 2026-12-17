@@ -333,7 +333,7 @@ local function lists_work()
   return tree_active() or (state.tab == "work" and state.kind == "lane")
 end
 local prefs = ui.preferences("tasks")
-local finished = ui.checkbox{ label = "Finished", short = "Fin", shortcut = "F7",
+local finished = ui.checkbox{ label = "Show finished", short = "Finished", footer_short = "Finished", shortcut = "F7",
   action = "toggle_finished", checked = true }
 local function has_children(item)
   return item.kind ~= "task" and item.total > (finished.checked and 0 or item.completed)
@@ -1223,7 +1223,7 @@ local function describe(item, keep_position)
     } }, keep_position)
     return
   end
-  local sections = { { title = "Description", paragraphs = { { body } } }, metadata(item) }
+  local sections = { metadata(item), { title = "Description", paragraphs = { { body } } } }
   if item.kind == "task" then
     for _, resource in ipairs(resources) do
       local page = item.related and item.related[resource.key]
@@ -1238,7 +1238,7 @@ local function describe(item, keep_position)
   end
   sections[#sections + 1] = comment_rows(item)
   sections[#sections + 1] = history_rows(item, details.as_of)
-  details:set_content(ui.detail_document{ columns = 2, sections = sections }, keep_position)
+  details:set_content(ui.detail_document{ columns = 2, lead = true, sections = sections }, keep_position)
 end
 
 -- Keep Progress alive while other tabs read their own rows. In particular,
@@ -1559,6 +1559,7 @@ local keys = {
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
   ["\15"] = "comment", ["[111;5u"] = "comment",
   ["[57349u"] = "delete",
+  ["\24"] = "cancel", ["[120;5u"] = "cancel",
 }
 local shortcuts = {
   title = "Agent Tasks",
@@ -1574,6 +1575,8 @@ local shortcuts = {
   { "F7", "Include finished work in Progress and Tasks.", short = "Show finished" },
   { section = "Records" },
   { "F4", "Add comment", alias = "Ctrl+O" },
+  { "Ctrl+B", "Mark the selected task as blocked.", short = "Block" },
+  { "Ctrl+X", "Cancel the selected task, or every unfinished task in a lane.", short = "Cancel" },
   { "Drag / Shift+arrows", "Select text" },
   { "Ctrl+T / Ctrl+B", "Sort loaded rows by the next column or reverse the order.", short = "Sort / reverse" },
 }
@@ -1594,9 +1597,25 @@ local function deletable_project()
   elseif state.tab == "details" and app.focus == details then project = state.item end
   if project and project.kind == "project" then return project end
 end
+local closed_statuses = { done = true, cancelled = true, superseded = true }
+-- The task or lane that Block and Cancel act on: the selected row of the
+-- outline, or the record open in a Details pane.
+local function status_target()
+  if collection_title or waiting_for_page() or state.unavailable or app.source then return end
+  local item
+  if tree_active() then item = records:current()
+  elseif state.tab == "details" then item = state.item end
+  if item and (item.kind == "task" or item.kind == "lane") then return item end
+end
+local function can_block(item)
+  return item and item.kind == "task" and item.status ~= "blocked" and not closed_statuses[item.status]
+end
+local function can_cancel(item)
+  return item and not closed_statuses[item.kind == "task" and item.status or item.effective_status]
+end
 app = ui.app{
   body = board_body,
-  footer_order = ui.action_order{ "Ctrl+Enter",
+  footer_order = ui.action_order{ "Ctrl+Enter", "Ctrl+B", "Ctrl+X",
     "F4", "F5", "F7", "F8" },
   actions = function()
     local actions = {}
@@ -1606,6 +1625,15 @@ app = ui.app{
     if waiting_for_page() or state.unavailable then return actions end
     if deletable_project() then
       actions[#actions + 1] = { label = "Delete project", key = "Delete", action = "delete", section = "Project" }
+    end
+    local target = status_target()
+    if can_block(target) then
+      actions[#actions + 1] = { label = "Block task", short = "Block", key = "Ctrl+B", action = "block",
+        section = "Status" }
+    end
+    if can_cancel(target) then
+      actions[#actions + 1] = { label = "Cancel " .. target.kind, short = "Cancel", key = "Ctrl+X",
+        action = "cancel", section = "Status" }
     end
     if state.kind == "task" and state.tab == "details" then
       for _, resource in ipairs(resources) do
@@ -1751,6 +1779,13 @@ function app:before_frame()
   end
   if switch then self.hints[#self.hints + 1] = switch end
   local target = tree_active() and list:current() or ((state.id or project_tab()) and item)
+  local status_item = status_target()
+  if can_block(status_item) then
+    self.hints[#self.hints + 1] = { "Ctrl+B", "Block task", "warning", short = "Block", action = "block" }
+  end
+  if can_cancel(status_item) then
+    self.hints[#self.hints + 1] = { "Ctrl+X", "Cancel " .. status_item.kind, "danger", short = "Cancel", action = "cancel" }
+  end
   if not collection_title and target and target.kind ~= "comment" then
     self.hints[#self.hints + 1] = { "F4", "Comment", "info" }
   end
@@ -1904,6 +1939,27 @@ function app:on_key(key)
   if key == "root" and list == history then
     local event = history_target()
     if event then records:on_open({ kind = event.kind, id = event.item }) end
+    return true
+  end
+  if key == "block" or key == "cancel" or key == "cut" or key == "sort_reverse" then
+    local item = status_target()
+    local block = key == "block" or key == "sort_reverse"
+    if not item or (block and not can_block(item)) or (not block and not can_cancel(item)) then
+      return key ~= "sort_reverse"
+    end
+    local function write(request)
+      request.id, request.version = item.id, item.version
+      local result, err = decode(rex.exec(write_command(request)))
+      if result then load_page{ keep_content = true } else failure = err end
+    end
+    if block then
+      write{ op = "update", status = "blocked" }
+    else
+      self:confirm({ "Mark " .. item.kind .. " #" .. item.id .. " “" .. item.title .. "” as cancelled?",
+        "Board · " .. (board or "local"),
+        item.kind == "lane" and "Every unfinished task in this lane is cancelled." or "The task is marked cancelled." },
+        function() write{ op = "cancel" } end, { danger = true, verb = "Mark cancelled" })
+    end
     return true
   end
   if key == "delete" then

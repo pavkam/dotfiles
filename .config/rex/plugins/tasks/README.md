@@ -45,6 +45,12 @@ and completed lanes and projects. It applies to
 Progress and the Tasks list inside a lane, including their search results. A record opened from
 the board inherits the setting. Progress bars still count all children.
 
+Press **Ctrl+B** to mark the selected task as blocked, or **Ctrl+X** to cancel a
+task or lane. A lane cancels every unfinished task it holds, and finished tasks
+keep their status. Cancelling asks for confirmation. Both work on the selected row
+of Progress and on the record open in a Details pane, and appear in Actions under
+**Status**. In sortable tables **Ctrl+B** still reverses the order.
+
 Active tasks show their workflow stage and claim owner below the title. A task
 waiting on prerequisites names the first blocker and counts any others. Open
 **Prerequisites** in task Details for the full list, including inherited project dependencies.
@@ -208,6 +214,7 @@ acknowledgements belong to the caller's block.
 | `revision` | Returns the latest committed event ID. Pass `since` and an optional record `id` for the most recent contribution in scope since that revision. |
 | `search` | Pass `query` and the active `tab`, with its `id` or timeline `actor_event` when applicable. Results use the same cursor and scope as the tab. Search on `tree` includes folded work and comments within the requested scope and pages by item ID. In the viewer, press **/** and type. The active tab updates after a short pause. **Enter** opens the selected match and **Esc** restores the original list. |
 | `screen` | Optional item `id`, `tab`, `limit`, `cursor`. Root API views are `projects`, `tree`, `history`, `timeline`, `inbox`, and `ready`. Record API views include `details`, `work`, `comments`, `dependencies`, `history`, `timeline`, `artifacts`, `scopes`, and `conflicts` where applicable. Timeline accepts the same `actor_event` filter as the API. The root `tree` tab returns rows in outline order plus ancestor `context` on continuation pages. Pass `folded` as comma-separated branch IDs to hide their descendants. On the same view, pass the last `revision` as `since` and any `watch_revision` as `since_watch` to detect both public and private changes. With `screen` or `revision`, use `since` and `timeout=0..60` to wait for a commit. |
+| `cancel` | Task or lane `id`, optional `version`. Cancels the task, or every unfinished task in the lane. Finished tasks keep their status. |
 | `delete` | Project `id`, optional `version`. Permanently removes the project, its descendants, history and coordination data. Releases dependencies on the deleted work. |
 
 Use `tab=tree` for the board. The API also accepts `tab=projects` for clients that need a project summary. Pass a project `id` to scope `tree`, `history`, `timeline`, `inbox` and `ready` to that project.

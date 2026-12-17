@@ -523,7 +523,7 @@ end
 -- follow the visible document, including across section boundaries.
 function ui.detail_document(spec)
   local rows = {}
-  if spec.columns == 2 then rows.sections = {} end
+  if spec.columns == 2 then rows.sections = {} rows.lead = spec.lead and 1 or 0 end
   local function heading(value, style)
     if value and value ~= "" then
       rows[#rows + 1] = type(value) == "string" and { { value, style } } or value
@@ -797,6 +797,7 @@ function rich:set_content(paragraphs, keep_position)
     self.fields, self.rows = fields, nil
   end
   self.style_runs, self.section_starts, self.mapped_rows = runs, starts, nil
+  self.lead_sections = paragraphs.lead or 0
   -- Keep one text buffer for drag selection and copying. The list navigates
   -- logical items, independently of their number of wrapped display lines.
   self.item_list = #items > 0 and ui.list{ items = items } or nil
@@ -823,10 +824,11 @@ local function reader_layout(self, w)
     -- visual cells to wrapped source rows changes when sections sit side by side.
     local sheet, positions = {}, {}
     local section, y, pair_top, col = 0, 0, 1, 1
+    local lead = self.lead_sections or 0
     for i, row in ipairs(self.rows) do
       if self.section_starts[section + 1] and row.start >= self.section_starts[section + 1] then
         section = section + 1
-        col = (section - 1) % 2 + 1
+        col = section <= lead and 1 or (section - lead - 1) % 2 + 1
         if col == 1 then pair_top = #sheet + 1 end
         y = pair_top - 1
       end

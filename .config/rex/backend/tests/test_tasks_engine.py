@@ -112,6 +112,20 @@ class HistoricalBoardTests(unittest.TestCase):
                 self.t.run(request)
             self.assertEqual(self.db.revision, revision)
 
+    def test_cancel_task_and_lane(self):
+        run, items = self.run_op, self.db.items
+        run("update", id=6, status="done")
+        run("cancel", id=2)
+        self.assertEqual(items[2]["status"], "cancelled")
+        run("update", id=2, status="todo")
+        run("cancel", id=10)
+        self.assertEqual((items[6]["status"], items[2]["status"]), ("done", "cancelled"))
+        revision = self.db.revision
+        run("cancel", id=10)
+        self.assertEqual(self.db.revision, revision)
+        with self.assertRaises(Failure):
+            run("cancel", id=30)
+
     def test_queue_supersede_comments_and_file_edits(self):
         db, run = self.db, self.run_op
         page = run("queue", project=30, limit=1)
