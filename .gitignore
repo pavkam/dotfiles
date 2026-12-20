@@ -81,6 +81,8 @@
 !/.config/rex/plugins/files/watch.lua
 !/.config/rex/plugins/files/agent.lua
 !/.config/rex/plugins/files/hosted.py
+!/.config/rex/plugins/agent_usage/
+!/.config/rex/plugins/agent_usage/*.lua
 !/.config/rex/plugins/activity/
 !/.config/rex/plugins/activity/init.lua
 !/.config/rex/plugins/activity/viewer.lua

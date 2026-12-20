@@ -569,9 +569,9 @@ end, true)
 | --- | --- |
 | `ui.label` | `text` string or function, `style`, `align` left, center or right |
 | `ui.status` | `left` and `right` strings, span arrays or functions. For a segmented left side, pass `segments` as a list or a function returning one. The right side takes priority |
-| `ui.rule()` | Horizontal divider with optional `style`. Supply `badge` for styled spans or `segments` for a right-aligned Powerline strip. Either can be a function of available width. |
+| `ui.rule()` | Horizontal divider with optional `style`. Supply `badge` for right-aligned spans and `left` for a summary. Both accept functions of available width. The summary takes priority when both cannot fit. Use `segments` alone for a Powerline strip. |
 | `ui.section` | A horizontal rule connects the `title` to optional right-aligned `detail` text when it fits. Pass a function for live detail. The heading uses one row by default. Set `height = 2` for a blank row above it. |
-| `ui.sparkbars(samples, width, height, ceiling)` | Returns a list of chart rows, top first, with eight vertical levels per cell. Pass a fixed ceiling to compare charts. |
+| `ui.sparkbars(samples, width, height, ceiling, opts)` | Returns chart rows, top first, with eight vertical levels per cell. Pass a fixed ceiling to compare charts. Set `bar_width` and `gap` in cells for wider, spaced bars. |
 | `ui.sparkline(samples, width, ceiling)` | Fixed-width text for a row of nonnegative measurements, oldest first. Omit the ceiling to scale to the visible peak. |
 | `ui.progress` | `value` fraction or function, `style`, optional `percent = false` |
 | `ui.progress_spans(width, fraction, style)` | The same progress bar embedded in a table row, tree or selectable document. The bar fills its last cell when the work finishes. |
@@ -585,7 +585,7 @@ end, true)
 | `ui.checkbox` | `label`, `checked`, `on_change(box, checked)` |
 | `ui.selector` | Inline choices with `items`, `index`, `on_change(selector, item, index)`, `:select(i)` and `:current()` |
 | `ui.field` | Single-line UTF-8 editor with `prefix`, `placeholder`, `value`, `on_change(field, text)`, `on_submit(field, text)`. Ctrl+U clears. `:set(text)` changes the value silently |
-| `ui.text_view` | Scrollable wrapped text. Supply a string, a list of paragraphs, or a function returning either. Each paragraph can be a string or `{text, style}`. Wrapped lines keep the paragraph style. For a custom layout, pass `render(value, width)` to return display rows built with `ui.line`. Also supports `style`, `focus_style`, `line_style(line, index)` and `top` |
+| `ui.text_view` | Scrollable wrapped text. Supply a string, a list of paragraphs, or a function returning either. Each paragraph can be a string or `{text, style}`. Wrapped lines keep the paragraph style. Use `scrollbar = true` for a draggable track on overflow. A custom `render(value, width, height)` returns display rows and optionally a click handler receiving the document row and column. Also supports `style`, `focus_style`, `line_style(line, index)` and `top` |
 | `ui.field_list` | A field group inside `ui.rich_text` paragraphs. Supply `icon`, `label`, and either `value` (text, a number, a boolean, or styled spans) or `transition = { before = "open", after = "done" }`. Transitions align the old value, arrow and new value in columns. Small panes wrap values below their labels. Optional `gap = true` adds a blank line. Copying omits icons and layout padding. |
 | `ui.detail_document` | Builds selectable paragraphs from a title, byline, fields and ordered sections. Each section accepts a title, fields, list items and paragraphs. An optional `on_open` callback makes its heading clickable. The viewer binds the displayed `shortcut` and exposes it in Actions. The shortcut and ↗ stay out of copied text. Empty sections take no space. |
 | `ui.rich_text` | Selectable, read-only text. Supply `paragraphs` as a list of strings or lists of spans, e.g. `{ "Message", { { "+3", "success" }, " lines" } }`. Use `:set_content(paragraphs)` to refresh. A field with `on_open` activates on Enter or mouse release anywhere on its wrapped rows. Dragging selects text. Pass `true` as the second argument to retain the viewport and caret position when live text changes. `word_wrap = true` wraps at spaces and `max_width` limits the reading width in terminal cells. |
@@ -605,12 +605,16 @@ end, true)
 | `ui.chart_card(title, series, caption, opts)` | Plot a series with a caption computed from its peak, length and latest value |
 | `ui.chip_wall` | Animate a grid from a seed, labels, color weights and live readings. Supply `data`, `colors` and an optional `pause` callback |
 | `ui.card` | Rounded panel with `title` and optional `right` spans in its top border and any widget tree as `body`. Set `on_press(card)` to make the whole card a button for clicks and Enter; a focused card highlights its border |
-| `ui.plot` | Braille time series, newest sample at the right edge, two samples per cell. `series` is a list or function returning `{values=, style=, fill=}`. Filled series shade below the line in a dim version of their style. All series share `ceiling` or the visible peak, never below `min_ceiling`. NaN leaves a gap |
+| `ui.plot` | Braille time series, newest sample at the right edge, two samples per cell. `series` is a list or function returning `{values=, style=, fill=}`. Filled series shade below the line in a dim version of their style. All series share `ceiling` or the visible peak, never below `min_ceiling`. NaN leaves a gap. Set `stretch = true` to span the plot and `on_sample(index)` to inspect points with `ui.chart_click`. |
+| `ui.bar_chart` | Draws `values` in equal bins that fill the width. Supply `gap`, `ceiling`, `style(index, value)`, `labels(index, width)` and `on_sample(index)` as needed. |
+| `ui.chart_axis(width, count, labels, gap)` | Returns spans for tick labels. Omit the gap for a stretched line plot. A label callback returns text and an optional style. |
+| `ui.chart_click(boxes, row, column)` | Routes a click to the sample under it using the boxes returned by `ui.compose`, including nested cards. |
+| `ui.padded_icon(kind, set)` | Leaves a visible space after Nerd Font glyphs that extend into a second cell. Unicode and ASCII use one space. |
 | `ui.chip_grid` | Grid of filled chips from `chips`, a list or function returning `{label=, fill=, ink=}`. `columns` is a number or `function(width, count)`; set `chip_width` instead for fixed-size chips that fill rows from the left. Optional `on_press` |
 | `ui.chip(label, fill, width, ink)` | Spans for one chip: half-block caps around a centered label on a filled background. `fill` is a palette name, index or `#RRGGBB`, since theme roles cannot become backgrounds. `ui.chip_ink(fill)` picks black or bright white ink |
 | `ui.legend(items, style)` | Spans for `{label, fill}` pairs, each drawn as a colored square and its label |
 | `ui.proportion(amounts, count)` | Splits `count` cells between amounts and returns each cell's part index, for strips and chip grids |
-| `ui.compose(node, w, h)` | Lays out a widget tree in a rectangle and returns its rows, as cards do for their bodies |
+| `ui.compose(node, w, h)` | Lays out a widget tree in a rectangle and returns its rows and widget boxes |
 
 The [Browser picker](../../plugins/browser/viewer.lua) lists Pinned and Recent in the order given by
 `groups`. Items keep their input order within each group. Arrow keys and the mouse wheel move one

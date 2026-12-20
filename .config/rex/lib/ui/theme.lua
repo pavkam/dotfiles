@@ -287,6 +287,7 @@ end
 for kind, glyphs in pairs({
   codex = { 0xF121, "⌘", "C" }, claude = { 0xF069, "✳", "*" }, shell = { 0xF489, "›", ">" },
   gemini = { 0xF0E7, "✦", "G" }, copilot = { 0xF4B8, "◉", "P" }, opencode = { 0xF1B2, "▣", "O" },
+  cursor = { 0xF245, "➤", ">" }, key = { 0xF084, "⚿", "K" }, subscription = { 0xF09D, "▤", "$" },
   aider = { 0xF0D0, "✧", "A" }, crush = { 0xF004, "♥", "H" }, pi = { "π", "π", "p" },
   vibe = { 0xF001, "♫", "V" }, agent = { 0xF007, "♙", "@" },
   project = { 0xF503, "◈", "#" }, lane = { 0xF0DB, "◇", "=" }, task = { 0xF0AE, "▪", "-" },
@@ -327,10 +328,14 @@ function ui.glyph(kind, set)
   return glyphs[icon_sets[set or ui.icon_set()] or 1]
 end
 
--- The Nerd Font eye can overhang into the next cell. Keep a full blank
--- cell between its ink and the value, even in compact status rows.
-function ui.icon(kind, set)
+-- Reserve one visible space after a glyph that overhangs its cell in a
+-- Nerd Font. Unicode and ASCII icons stay one cell wide.
+function ui.padded_icon(kind, set)
   set = set or ui.icon_set()
-  local gap = kind == "visible" and set == "nerd" and "  " or " "
-  return ui.glyph(kind, set) .. gap
+  return ui.glyph(kind, set) .. (set == "nerd" and "  " or " ")
+end
+
+function ui.icon(kind, set)
+  if kind == "visible" then return ui.padded_icon(kind, set) end
+  return ui.glyph(kind, set) .. " "
 end

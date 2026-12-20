@@ -9,7 +9,7 @@ Hi! This is my terminal setup for macOS and Linux: the shell, the editor setting
 ## What's inside
 
 - **Shell:** Zsh with Oh My Zsh, Powerlevel10k and `fzf`, plus an optional [start menu](#start-menu) that gets you into a repository quickly.
-- **Rex:** [shared keybindings](.config/rex/dotfiles.lua), sidebars for [files and Git, Activity and notes](#rex-sidebars), a [task board for agents](#agent-tasks) and a [browser](#browser).
+- **Rex:** [shared keybindings](.config/rex/dotfiles.lua), sidebars for [files and Git, Activity and notes](#rex-sidebars), a [task board for agents](#agent-tasks), an [agent usage dashboard](#agent-usage) and a [browser](#browser).
 - **Editors:** a small, plugin-free [Neovim](#neovim) setup, stock Vim, and VS Code settings.
 - **Tools:** Rust, Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf and [terminal-browser](https://terminal-browser.sh/).
 - **Everyday settings:** Git, Docker, `bat`, `htop` and Midnight Commander. Standalone tmux sessions keep their own settings.
@@ -306,6 +306,19 @@ rex do tmux_send host=devbox pane='1234/$0:@0.%0' text='pwd' enter=true --json
 ```
 
 Omit `enter=true` to type without submitting. Input is sent once. Reconnecting only reattaches the terminal.
+
+### Agent Usage
+
+Open the Rex command palette with **Alt+Space** and choose **Agent Usage**. Rex lists Codex, Claude Code, OpenCode and Cursor when it finds them on the pane’s host. Each agent’s history and allowance appear independently. The footer divider shows when reads are in progress.
+
+**Today**, **7 days** (including today) and **Month** follow the host’s local calendar. Select a row to see the last seven days. **Enter**, **Ctrl+D** or a double-click opens a separate Rex pane with allowance gauges, daily totals over 30 days, hourly activity and a comparison with the previous week through the same time of day. Click a chart for a value, use **Ctrl+C** to copy exact counts or **Esc** to close the pane. **Ctrl+R** refreshes the current pane.
+
+- **Codex** uses local sessions and the Codex app server. Compressed sessions need Python 3.14+ or the `zstd` command.
+- **Claude Code** uses local sessions and Claude’s own `/usage` report. A recent report for the current account can be reused for up to a minute. The gauges show only the limits and reset times Claude reports.
+- **OpenCode** reads its local message store. OpenCode Go provides limits through its configured Go key or `OPENCODE_GO_API_KEY`. Other providers manage their own allowances.
+- **Cursor** counts distinct requests with locally tracked code edits. For a broader history, save a Cursor usage export to `${XDG_CONFIG_HOME:-~/.config}/rex/cursor-usage.csv`. The export takes precedence and shows tokens when it includes a `Total Tokens` column, otherwise events. Its totals cover only the exported date range. The CLI reports the plan name. Remaining limits are in Cursor Settings.
+
+Codex and Claude scans cache usage counts, timestamps and fingerprints of sessions under `${XDG_CACHE_HOME:-~/.cache}/rex/agent-usage`. Message text stays out of the cache.
 
 ## Agent Tasks
 

@@ -2287,6 +2287,9 @@ do
   eq(chart[2], "  ▄███")
   eq(chart[3], "·▆████")
   eq(ui.sparkbars({ 25 }, 3, 2, 100)[2], "  ▄")
+  local spaced = ui.sparkbars({ 25, 0, 50, 100 }, 8, 2, 100, { bar_width = 2, gap = 1 })
+  eq(spaced[1], "      ██")
+  eq(spaced[2], "·· ██ ██")
 end
 eq(ui.sparkline({}, 3), "   ")
 eq(ui.sparkline({ 0, 25, 100, 150 }, 4, 100), "·▂██")
@@ -3423,6 +3426,62 @@ do
   eq(page.notice, nil)
   eq(page.notice_moving, nil)
   ui.notice_clock = saved_clock
+end
+
+do
+  eq(ui.padded_icon("time", "nerd"), ui.glyph("time", "nerd") .. "  ")
+  eq(ui.padded_icon("key", "ascii"), "K ")
+  eq(ui.padded_icon("subscription", "unicode"), "▤ ")
+  local rule = ui.rule{ left = function(width) return { width >= 12 and "Full summary" or "Summary" } end,
+    badge = { "Local" } }
+  local wide = plain(rule:draw(35, 1)[1])
+  assert(wide:match("^Full summary ") and wide:find("Local", 1, true))
+  eq(plain(rule:draw(8, 1)[1]), "Summary ")
+  for _, width in ipairs({ 1, 3, 4, 5, 8, 17, 30 }) do fits(rule, width, 1) end
+
+  local hit
+  local bars = ui.bar_chart{ values = { 0, 50, 100 }, gap = 1, style = function(i) return i == 2 and "danger" end,
+    labels = function(i) return ({ "A", "B", "C" })[i] end, on_sample = function(i) hit = i end }
+  local lines, boxes = ui.compose(ui.card{ title = "Chart", body = bars }, 15, 5)
+  eq(plain(lines[3]), "│ ··· ███ ███ │")
+  eq(plain(lines[4]), "│  A   B   C  │")
+  eq(ui.chart_click(boxes, 3, 7), true)
+  eq(hit, 2)
+  eq(ui.chart_click(boxes, 3, 6), false, "The space between bars has no value")
+  eq(ui.chart_click(boxes, 1, 7), false)
+  for _, w in ipairs({ 1, 2, 5, 7, 26, 100 }) do fits(bars, w, 3) end
+  local values = { 1, 7, 3, 5 }
+  local plot = ui.plot{ series = { { values = values } }, stretch = true, on_sample = function(i) hit = i end }
+  lines, boxes = ui.compose(plot, 70, 2)
+  eq(ui.chart_click(boxes, 2, 1), true)
+  eq(hit, 1)
+  eq(ui.chart_click(boxes, 1, 70), true)
+  eq(hit, 4)
+  plot.series = {}
+  lines, boxes = ui.compose(plot, 40, 2)
+  eq(ui.chart_click(boxes, 1, 20), false)
+
+  local pos, height
+  local view = ui.text_view{ text = "report", scrollbar = true, render = function(_, w, h)
+    height = h
+    local rows = {}
+    for i = 1, 12 do rows[i] = ui.line(w, { tostring(i) }) end
+    return rows, function(y, x) pos = { y, x } return true end
+  end }
+  fits(view, 20, 5)
+  eq(height, 5)
+  eq(view.content_width, 18)
+  eq(view:handle("last"), true)
+  fits(view, 20, 5)
+  eq(view:handle("click", 2, 3), true)
+  eq(pos[1], 9)
+  eq(pos[2], 3)
+  eq(view:handle("click", 1, 20), true)
+  eq(view.top, 1)
+  fits(view, 20, 15)
+  eq(height, 15)
+  eq(view.content_width, 20)
+  eq(view.bar, nil)
 end
 
 print("Passed " .. checks .. " UI checks")

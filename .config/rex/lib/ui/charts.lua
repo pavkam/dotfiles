@@ -134,6 +134,16 @@ function ui.plot(opts)
   function methods:draw(w, h)
     local series = ui.resolve(self.series, self) or {}
     local columns, rows = w * 2, h * 4
+    if self.on_sample then
+      local n = #(series[1] and series[1].values or {})
+      self.sample_at = function(x)
+        if n == 0 then return end
+        if self.stretch and n < columns then
+          return 1 + math.floor((x * 2 - 1.5) * (n - 1) / (columns - 1) + 0.5)
+        end
+        return n - columns + x * 2
+      end
+    end
     local low = self.floor or 0
     local high = ui.resolve(self.ceiling, self)
     if not high then
@@ -239,6 +249,26 @@ function ui.compose(node, w, h)
     lines[row] = (lines[row] or "") .. string.rep(" ", w - (positions[row] or 1) + 1)
   end
   return lines, boxes
+end
+
+-- Route a click through the same composed card boxes used to draw the charts.
+function ui.chart_click(boxes, y, x)
+  for _, box in ipairs(boxes or {}) do
+    local row, col = y - box.y + 1, x - box.x + 1
+    if row >= 1 and row <= box.h and col >= 1 and col <= box.w then
+      local node = box.node
+      if node.child_boxes then
+        local pad = box.w >= 6 and box.h >= 3 and (node.padding or 1) + 1 or 0
+        return ui.chart_click(node.child_boxes, row - 1, col - pad)
+      end
+      if node.on_sample and node.sample_at then
+        local i = node.sample_at(col)
+        if i and i >= 1 then node.on_sample(i) return true end
+      end
+      break
+    end
+  end
+  return false
 end
 
 -- A rounded panel with a title in its top border and any widget tree inside.
@@ -500,6 +530,62 @@ function ui.rows(render, opts)
       return lines
     end,
   })
+end
+
+-- Keep tick labels on their sample, pulling the outer labels inside the plot.
+function ui.chart_axis(width, count, labels, bar_gap)
+  local spans, used = {}, 0
+  local final = count > 1 and labels(count, width)
+  local last = final and width - ui.width(final)
+  for i = 1, count do
+    local label, style = labels(i, width)
+    if label then
+      local size = ui.width(label)
+      local center = bar_gap and (i - 0.5) * (width + bar_gap) / count - bar_gap / 2
+        or (i - 1) * (width - 1) / math.max(1, count - 1) + 0.5
+      local left = math.min(width - size, math.max(0, math.floor(center - size / 2 + 0.5)))
+      if left >= used and (used == 0 or left > used) and (i == count or not last or left + size < last) then
+        spans[#spans + 1] = { string.rep(" ", left - used) .. label, style or "muted" }
+        used = left + size
+      end
+    end
+  end
+  return spans
+end
+
+-- Equal time bins share the available width, including any spare cells.
+function ui.bar_chart(opts)
+  local chart
+  chart = ui.rows(function(w, h)
+    local values = ui.resolve(opts.values) or {}
+    local n = #values
+    chart.sample_at = nil
+    if n == 0 then return {} end
+    local gap = math.min(ui.resolve(opts.gap, w) or 1, math.max(0, math.floor((w - n) / math.max(1, n - 1))))
+    if opts.on_sample then
+      chart.sample_at = function(x)
+        local i = math.ceil(x * n / (w + gap))
+        if x <= math.floor(i * (w + gap) / n) - gap then return i end
+      end
+    end
+    local rows = {}
+    local labels = h > 1 and opts.labels and ui.chart_axis(w, n, opts.labels, gap)
+    local axis = labels and #labels > 0
+    for y, bars in ipairs(ui.sparkbars(values, n, h - (axis and 1 or 0), ui.resolve(opts.ceiling))) do
+      local spans, i = {}, 0
+      for glyph in bars:gmatch(ui.utf8_char) do
+        local first = math.floor(i * (w + gap) / n)
+        i = i + 1
+        local size = math.floor(i * (w + gap) / n) - first - gap
+        local style = ui.resolve(opts.style, i, values[i]) or "accent"
+        spans[#spans + 1] = { string.rep(glyph, size) .. (i < n and string.rep(" ", gap) or ""), style }
+      end
+      rows[y] = spans
+    end
+    if axis then rows[h] = labels end
+    return rows
+  end, { on_sample = opts.on_sample })
+  return chart
 end
 
 function ui.stats_card(title, rows, height)

@@ -665,7 +665,7 @@ local function press_bar(self, y)
       view:select(view.lines[pos])
       view.line_top = top
     else
-      view:select(math.max(top, math.min(bottom, view.index)))
+      if view.select then view:select(math.max(top, math.min(bottom, view.index))) end
       view.top = top
     end
     return true
@@ -673,6 +673,9 @@ local function press_bar(self, y)
   if not hit then move(self, y) end
   return true, nil, move
 end
+
+-- Read-only views share the same thumb and track, without selecting a row.
+ui.scrollbar = { layout = scrollbar, paint = paint_bar, press = press_bar }
 
 function view:draw(w, h, focus)
   local lines = {}

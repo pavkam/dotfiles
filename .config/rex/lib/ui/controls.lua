@@ -122,9 +122,21 @@ function ui.rule(opts)
     end
     local available = w - 4 -- Two ends, one cell of padding at either end.
     local badge = available > 0 and ui.resolve(self.badge, available)
-    if not badge or #badge == 0 then return ui.line(w, { string.rep("─", w) }, { style = style }) end
-    local size = math.min(ui.measure(badge), available)
-    return ui.line(w - size - 4, { string.rep("─", w - size - 4) }, { style = style })
+    local size = badge and #badge > 0 and math.min(ui.measure(badge), available) or 0
+    local room = size > 0 and w - size - 4 or w
+    local left = ui.resolve(self.left, math.max(0, room - 1)) or {}
+    local used = ui.measure(left)
+    -- Keep a complete summary when even the compact version needs the full row.
+    if size > 0 and used > 0 and used >= room then
+      room, size = w, 0
+      left = ui.resolve(self.left, w) or {}
+      used = ui.measure(left)
+    end
+    local prefix = used > 0 and math.min(room, used + 1) or 0
+    local line = ui.line(prefix, left)
+      .. ui.line(room - prefix, { string.rep("─", room - prefix) }, { style = style })
+    if size == 0 then return line end
+    return line
       .. ui.paint(ui.selection.edge, "")
       .. ui.line(size + 2, badge, { align = "center", background = "selection" })
       .. ui.paint(ui.selection.edge, "")
@@ -158,21 +170,28 @@ end
 
 -- Oldest to newest, right-aligned. Use a fixed ceiling for comparable rows.
 local bars = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
-function ui.sparkbars(samples, width, height, ceiling)
+function ui.sparkbars(samples, width, height, ceiling, opts)
+  opts = opts or {}
+  local bar_width, gap = opts.bar_width or 1, opts.gap or 0
+  local visible = math.floor((width + gap) / (bar_width + gap))
+  local start = math.max(1, #samples - visible + 1)
+  local shown = #samples - start + 1
+  local padding = width - shown * bar_width - math.max(0, shown - 1) * gap
+  local spacing = string.rep(" ", gap)
   local rows = {}
-  local start = math.max(1, #samples - width + 1)
   if not ceiling then
     ceiling = 0
     for i = start, #samples do ceiling = math.max(ceiling, samples[i]) end
   end
   for row = 1, height do
-    local parts = { string.rep(" ", math.max(0, width - #samples)) }
+    local parts = {}
     local base = (height - row) * #bars
     for i = start, #samples do
       local level = ceiling > 0 and math.ceil(samples[i] / ceiling * height * #bars) or 0
-      parts[#parts + 1] = level > base and bars[math.min(level - base, #bars)] or row == height and "·" or " "
+      local glyph = level > base and bars[math.min(level - base, #bars)] or row == height and "·" or " "
+      parts[#parts + 1] = string.rep(glyph, bar_width)
     end
-    rows[row] = table.concat(parts)
+    rows[row] = string.rep(" ", padding) .. table.concat(parts, spacing)
   end
   return rows
 end
@@ -340,35 +359,43 @@ end
 function ui.text_view(opts)
   local methods = { focusable = true }
   opts.top = 1
-  function methods:prepare(w)
-    local text = ui.resolve(self.text, self) or ""
-    if self.last_text ~= text or self.last_width ~= w then
-      self.styles = nil
-      if self.render then
-        self.lines = self.render(text, w)
-      elseif type(text) == "table" then
-        -- Each paragraph is plain text or {text, style}. Wrapped rows inherit its style.
-        self.lines, self.styles = {}, {}
-        for _, paragraph in ipairs(text) do
-          local styled = type(paragraph) == "table"
-          local value = styled and paragraph[1] or paragraph
-          for _, row in ipairs(ui.wrap_text(value:gsub("\r\n", "\n"), w)) do
-            self.lines[#self.lines + 1] = row
-            if styled then self.styles[#self.lines] = paragraph[2] end
-          end
+  local function wrap(self, text, w, h)
+    self.styles, self.on_line_click = nil, nil
+    if self.render then
+      self.lines, self.on_line_click = self.render(text, w, h)
+    elseif type(text) == "table" then
+      -- Each paragraph is plain text or {text, style}. Wrapped rows inherit its style.
+      self.lines, self.styles = {}, {}
+      for _, paragraph in ipairs(text) do
+        local styled = type(paragraph) == "table"
+        local value = styled and paragraph[1] or paragraph
+        for _, row in ipairs(ui.wrap_text(value:gsub("\r\n", "\n"), w)) do
+          self.lines[#self.lines + 1] = row
+          if styled then self.styles[#self.lines] = paragraph[2] end
         end
-      else
-        self.lines = ui.wrap_text(tostring(text):gsub("\r\n", "\n"), w)
       end
-      self.last_text, self.last_width = text, w
+    else
+      self.lines = ui.wrap_text(tostring(text):gsub("\r\n", "\n"), w)
+    end
+  end
+  function methods:prepare(w, h)
+    local text = ui.resolve(self.text, self) or ""
+    if self.last_text ~= text or self.last_width ~= w or self.last_height ~= h then
+      wrap(self, text, w, h)
+      self.content_width = w
+      if self.scrollbar and h then
+        self.content_width = ui.scrollbar.layout(self, w, h, 1, #self.lines)
+        if self.content_width < w then wrap(self, text, self.content_width, h) end
+      end
+      self.last_text, self.last_width, self.last_height = text, w, h
     end
   end
   function methods:counter(w)
-    if w then self:prepare(w) end
+    if w then self:prepare(w, self.page) end
     return self.top .. "/" .. #self.lines
   end
   function methods:draw(w, h, focus)
-    self:prepare(w)
+    self:prepare(w, h)
     self.page = h
     self.top = ui.viewport(self.top, 1, #self.lines, h, false)
     local lines = {}
@@ -376,13 +403,21 @@ function ui.text_view(opts)
       local row = self.lines[i]
       if not self.render then
         local style = self.styles and self.styles[i] or self.line_style and self.line_style(row, i)
-        row = ui.line(w, { row }, { style = style or focus and self.focus_style or self.style })
+        row = ui.line(self.content_width, { row }, { style = style or focus and self.focus_style or self.style })
       end
       lines[#lines + 1] = row
     end
+    if self.scrollbar then
+      ui.scrollbar.layout(self, w, h, self.top, #self.lines)
+      ui.scrollbar.paint(self, lines)
+    end
     return lines
   end
-  function methods:handle(key)
+  function methods:handle(key, y, x)
+    if key == "click" and self.bar and x == self.bar.x then return ui.scrollbar.press(self, y) end
+    if key == "click" and type(self.on_line_click) == "function" and x <= self.content_width then
+      return self.on_line_click(self.top + y - 1, x)
+    end
     local n = ui.navigate(self.top, #self.lines, key, self.page)
     if not n then return false end
     self.top = ui.viewport(n, 1, #self.lines, self.page, false)

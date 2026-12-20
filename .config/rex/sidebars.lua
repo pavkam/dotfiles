@@ -30,6 +30,13 @@ dofile(activity .. "/init.lua").setup{
   key = "ctrl+space>a",
 }
 
+local agent_usage = root .. "/plugins/agent_usage"
+dofile(agent_usage .. "/init.lua").setup{
+  ui = ui,
+  sidebar = sidebar,
+  viewer = agent_usage .. "/viewer.lua",
+}
+
 local tmux = root .. "/plugins/tmux"
 dofile(tmux .. "/init.lua").setup{
   ui = ui,
