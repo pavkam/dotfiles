@@ -398,6 +398,7 @@ This repository holds the parts that work on any machine. Your own paths, hosts 
 | Aliases and shell functions | `~/.zshrc.local` |
 | SSH hosts, identities and credentials | Your own SSH config. The shared defaults are included after it. |
 | Rex hosts and private settings | Rex's `init.lua`, or a `local.lua` loaded with `require("local")` |
+| Docker settings and logins | `~/.docker/config.json`. The installer copies the [shared one](.docker/config.json) if you have none, then leaves yours alone. |
 | Private or project-specific agent skills | Your agent's own skills folder |
 
 ### SSH connection sharing

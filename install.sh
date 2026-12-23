@@ -983,6 +983,22 @@ function remove_stale_links() {
   } 2>/dev/null)
 }
 
+# Docker saves its own settings and logins in this file, so each machine keeps a private copy. The
+# shared file is only a starting point. A link from an earlier install becomes a copy of its contents.
+function configure_docker_config() {
+  local source_full="$DOTFILES_DIR/.docker/config.json" target_full="$HOME/.docker/config.json"
+  local new_file="$HOME/.docker/config.json.dotfiles.$$"
+  if [ -e "$target_full" ] && [ ! "$target_full" -ef "$source_full" ]; then
+    return 0
+  fi
+  roll "Copying the starting Docker settings..."
+  force_dir "$target_full"
+  if ! { run cp "$source_full" "$new_file" && run chmod 600 "$new_file" && run mv -f "$new_file" "$target_full"; }; then
+    rm -f -- "$new_file"
+    err "Failed to create '$target_full'."
+  fi
+}
+
 function configure_shared_files() {
   roll "Linking shared settings..."
 
@@ -998,7 +1014,7 @@ function configure_shared_files() {
   link .config/mc
   link .config/htop
   link .config/bat
-  link .docker/config.json
+  configure_docker_config
   link .docker/daemon.json
   link .docker/features.json
 
