@@ -48,7 +48,6 @@ APPS = {
     ".config/gcloud": ("", "gcloud"), ".local/share/claude": ("Claude", "claude"),
     ".local/share/cursor-agent": ("Cursor", "cursor-agent"),
     ".local/share/opencode": ("", "opencode"), "Cursor": ("Cursor", "cursor-agent"),
-    ".local/share/mnemosyne-venv": ("", "mnemosyne"),
     "RealtimeBoard": ("Miro", ""), "com.elgato.StreamDeck": ("Stream Deck", ""),
     "BraveSoftware": ("Brave Browser", ""), "zoom.us": ("zoom.us", ""),
 }

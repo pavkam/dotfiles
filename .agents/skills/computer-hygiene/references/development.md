@@ -22,7 +22,7 @@ Claude Code and Cursor Agent can leave complete releases in `~/.local/share/{cla
 
 Skill installers can create dozens of hidden tool directories in one run. Look under `~/.<tool>/skills/`, `~/.config/<tool>/skills/` and nested paths such as `~/.pi/agent/skills/`. A cluster of matching timestamps is a quick way to find candidates.
 
-For an apparently unused agent, inspect the *whole* tool directory, including hidden files and symlinks. For physical copies, compare the entire skill tree with its installed source (often `~/.agents/skills/<name>`) using `diff -qr "$shared_skill" "$candidate_skill"` after checking both trees for links. Verify that installed agents still discover their skills. A directory containing only a confirmed duplicate can be retired as a unit. A sibling such as `mcp.json`, `mnemosyne/` or a modified reference changes that decision. Count the folders cleared separately from bytes reclaimed.
+For an apparently unused agent, inspect the *whole* tool directory, including hidden files and symlinks. For physical copies, compare the entire skill tree with its installed source (often `~/.agents/skills/<name>`) using `diff -qr "$shared_skill" "$candidate_skill"` after checking both trees for links. Verify that installed agents still discover their skills. A directory containing only a confirmed duplicate can be retired as a unit. A sibling such as `mcp.json`, a plugin folder or a modified reference changes that decision. Count the folders cleared separately from bytes reclaimed.
 
 ## Worktrees and tests
 
