@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tell the user something, or ask them, through the server that collects it.
+"""Tell the user something, or ask them, through Cockpit.
 
   notify --type question --sender release-bot --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
   notify --type progress --sender build --emoji 🔨 --value 60
@@ -14,6 +14,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -23,6 +24,8 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -45,7 +48,7 @@ LIFE = 30 * 24 * 3600
 
 HOOK_DELAY = 30             # an agent that waits for less than this needs no signal
 
-CALL_TIMEOUT = 30
+CALL_TIMEOUT = 60           # Cockpit answers once Apple has
 FIRST_RETRY, LAST_RETRY = 2, 60
 WAIT_CHUNK = 240
 STILL_WAITING = 3
@@ -59,33 +62,45 @@ PROBLEM = STATE / "problem"
 # --- the server --------------------------------------------------------------
 
 def server():
-    """The ssh destination from NOTIFY_SERVER, or "local" on the server itself."""
+    """Where Cockpit listens. NOTIFY_SERVER names its machine, or is "local" on that machine itself."""
     name = os.environ.get("NOTIFY_SERVER")
     if not name and shutil.which("zsh"):
         # Apps started outside a shell, and shells older than the setting, don't have it.
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             name = subprocess.run(["zsh", "-c", 'printf %s "$NOTIFY_SERVER"'], text=True, timeout=10,
                                   stdin=subprocess.DEVNULL, capture_output=True).stdout.strip()
-    return name or None
+    if not name:
+        return None
+    if "://" in name:
+        return name.rstrip("/")
+    # Tailscale publishes Cockpit's own port to the user's devices.
+    return "http://127.0.0.1:18791" if name == "local" else f"http://{name}:8790"
 
 
-def ask_server(words, text="", timeout=CALL_TIMEOUT):
-    """Run one command there. The words are safe for a shell; free text only travels on stdin."""
-    name = server()
-    if name is None:
-        return 1, "", "NOTIFY_SERVER is not set. Add it to ~/.zshenv.local."
-    if name == "local":
-        command = [str(Path("~/.local/bin/notify-inbox").expanduser()), *words]
-    else:
-        # Use a shared connection, but never become one: it would keep our pipes open.
-        command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ControlMaster=no",
-                   "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "--", name,
-                   " ".join(["~/.local/bin/notify-inbox", *words])]
+def ask_server(method, path="", body=None, timeout=CALL_TIMEOUT):
+    """Make one request: how it went (0, 1 = try again, or REFUSED), what it says, and what is wrong."""
+    address = server()
+    if address is None:
+        return 1, None, "NOTIFY_SERVER is not set. Add it to ~/.zshenv.local."
+    request = urllib.request.Request(f"{address}/internal/notifications{path}", method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
     try:
-        done = subprocess.run(command, input=text.encode(), capture_output=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return 1, "", f"no answer from the server ({type(error).__name__})"
-    return done.returncode, done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace").strip()
+        # Never through a proxy: this stays between the user's own machines.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as reply:
+            return 0, json.load(reply)["data"], ""
+    except urllib.error.HTTPError as error:
+        with error:
+            try:
+                problem = json.load(error)["error"]
+                code, reason = problem["code"], problem.get("message") or problem["code"]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                code, reason = None, f"the server answered {error.code}"
+        # Only Cockpit itself can refuse for good. While it restarts or is updated, others answer for it.
+        final = 400 <= error.code < 500 and error.code not in (408, 425, 429) and code not in (None, "route_not_found")
+        return REFUSED if final else 1, None, reason
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+        return 1, None, f"no answer from the server ({type(error).__name__})"
 
 
 # --- the outbox --------------------------------------------------------------
@@ -110,12 +125,16 @@ def pending():
     return [(path, item) for path, item in found if item]
 
 
-def queue(words, text="", *, kind=None, ident=None, sender=None, delay=0):
+def queue(method, path, body, *, kind=None, ident=None, sender=None, delay=0):
     now = time.time()
     save(OUTBOX / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json",
-         {"words": words, "text": text, "type": kind, "id": ident, "sender": sender, "after": now + delay,
-          "until": now + (MOMENTARY_LIFE if kind in MOMENTARY else LIFE)})
+         {"method": method, "path": path, "body": body, "type": kind, "id": ident, "sender": sender,
+          "after": now + delay, "until": now + (MOMENTARY_LIFE if kind in MOMENTARY else LIFE)})
     start_delivery()
+
+
+def clear(ident):
+    queue("PUT", f"/{ident}", {"state": "cleared"})
 
 
 def withdraw(matches):
@@ -125,7 +144,7 @@ def withdraw(matches):
             path.unlink(missing_ok=True)
             # A try that seemed to fail may have arrived all the same.
             if item["type"] == "attention" and item["after"] < time.time() + 5:
-                queue(["clear", "--id", item["id"]])
+                clear(item["id"])
 
 
 def start_delivery():
@@ -156,7 +175,7 @@ def deliver_all():
                 refuse(item, "the server could not be reached for 30 days")
             path.unlink(missing_ok=True)
             continue
-        code, _, error = ask_server(item["words"], item["text"])
+        code, _, error = ask_server(item["method"], item["path"], item["body"])
         if code in (0, REFUSED):
             if code == REFUSED:
                 refuse(item, error)
@@ -194,7 +213,7 @@ def successor_waits():
 
 def deliver():
     # One process delivers and at most one waits to take over. The one that waits was started later, so
-    # its ssh agent or server address may work where the first one's no longer does.
+    # its server address may work where the first one's no longer does.
     done = True
     while done and pending():
         turn = take("next")
@@ -250,7 +269,7 @@ def settle(pattern):
         withdraw(lambda item, ident=waiting["id"]: item["id"] == ident)
         # Close to the end of the delay it may be on its way already.
         if waiting["since"] + HOOK_DELAY < time.time() + 5:
-            queue(["clear", "--id", waiting["id"]])
+            clear(waiting["id"])
 
 
 def forget_old(folder, life):
@@ -277,15 +296,14 @@ def handle_hook(event, agent, data):
 
     if event == "blocked":
         where, message = describe(agent, data)
-        name = re.sub(r"[^A-Za-z0-9._-]+", "-", "-".join(filter(None, (agent, where["project"]))))[:55] + f"-{session[:6]}"
+        name = "-".join(filter(None, (agent, where["project"])))
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", name)[:55] + f"-{session[:6]}"
         ident = str(uuid.uuid4())
         # An agent shows one prompt at a time, so a new one means that the last is over.
         settle(f"{session}-{member}-*.json")
         # The ID in the name keeps two hooks that run at once from overwriting each other's.
         save(WAITING / f"{prompt}-{ident}.json", {"id": ident, "since": time.time()})
-        queue(["send"], compact({"id": ident, "type": "attention", "sender": name, "emoji": "✋",
-                                 "message": message, **where}),
-              kind="attention", ident=ident, sender=name, delay=HOOK_DELAY)
+        post(ident, {"type": "attention", "name": name, "emoji": "✋", **where}, {"body": message}, delay=HOOK_DELAY)
         return
 
     # Another tool or a helper that finishes says nothing about the one that waits.
@@ -339,11 +357,15 @@ def link(text):
     raise argparse.ArgumentTypeError("use an https address in plain ASCII, without a user name")
 
 
-def compact(fields):
-    """As JSON, without what is empty and with names cut to what the server takes."""
+def post(ident, source, fields, delay=0):
+    """Queue a notification, without what is empty and with names cut to what the server takes."""
     for name, most in (("host", 64), ("project", 100)):
-        fields[name] = " ".join(plain(fields[name]).split())[:most].strip()
-    return json.dumps({k: v for k, v in fields.items() if v})
+        source[name] = " ".join(plain(source[name]).split())[:most].strip()
+    body = {"requestId": ident, "source": source, **fields}
+    for part in (source, body):
+        for name in [name for name, value in part.items() if not value]:
+            del part[name]
+    queue("POST", "", body, kind=source["type"], ident=ident, sender=source["name"], delay=delay)
 
 
 def number(lowest, highest):
@@ -412,6 +434,8 @@ def check(parser, args):
             parser.error("keep each choice on one line of up to 100 characters")
         if (args.type == "progress") != (args.value is not None):
             parser.error("--value goes with --type progress, which needs it")
+    if action == "answer" and args.text is not None and not 0 < len(args.text.strip()) <= 1000:
+        parser.error("--text must have 1 to 1000 characters")
     if action == "answer" and (args.choice is None) == (args.text is None):
         parser.error("answer with either --choice NUMBER or --text WORDS")
     if action == "answer" and args.choice and not re.fullmatch("[1-6]", "".join(args.choice)):
@@ -435,14 +459,14 @@ def send(parser, args):
             parser.error("the message must have 1 to 1000 characters")
     ident = str(uuid.uuid4())
     host, project = place()
-    fields = {"id": ident, "type": args.type, "sender": args.sender, "emoji": args.emoji, "message": message,
-              "choices": args.choice, "value": args.value, "host": host, "project": args.project or project,
-              "link": args.link and {"url": args.link}}
+    source = {"type": args.type, "name": args.sender, "emoji": args.emoji, "host": host,
+              "project": args.project or project}
+    fields = {"body": message, "choices": args.choice, "value": args.value, "link": args.link and {"url": args.link}}
     if args.type not in ("question", "info"):
         # The server ends these when something newer arrives, so there is no point in sending them now.
         over = MOMENTARY | {"attention"}
         withdraw(lambda item: item["sender"] == args.sender and item["type"] in over)
-    queue(["send"], compact(fields), kind=args.type, ident=ident, sender=args.sender)
+    post(ident, source, fields)
     print(ident)
 
 
@@ -476,31 +500,37 @@ def wait(ident, seconds):
             time.sleep(min(1, left))
             continue
         chunk = max(1, min(WAIT_CHUNK, round(left)))
-        code, out, error = ask_server(["wait", ident, "--timeout", str(chunk)], timeout=chunk + CALL_TIMEOUT)
+        code, item, error = ask_server("GET", f"/{ident}?wait={chunk}", timeout=chunk + CALL_TIMEOUT)
+        if code == 0 and item["state"] == "open":
+            continue
         if code == 0:
-            print(out, end="")
+            show(item)
             return 0
         if code == REFUSED:
             print(f"notify: {error}", file=sys.stderr)
             return REFUSED
-        if code != STILL_WAITING:
-            time.sleep(max(0, min(5, end - time.monotonic())))
+        time.sleep(max(0, min(5, end - time.monotonic())))
 
 
-def relay(words, text=""):
-    """Run a command there and show what it says."""
-    code, out, error = ask_server(words, text)
-    print(out, end="")
-    if error:
+def show(value):
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def relay(method, path="", body=None):
+    """Make a request and show what it says."""
+    code, value, error = ask_server(method, path, body)
+    if code == 0:
+        show(value)
+    else:
         print(f"notify: {error}", file=sys.stderr)
-    return code if code in (0, REFUSED) else 1
+    return code
 
 
 def status():
     print(f"to deliver: {len(pending())}")
     if problem := load(PROBLEM):
         print(f"last problem: {problem}")
-    return relay(["status"])
+    return relay("GET", "/status")
 
 
 def main():
@@ -525,16 +555,19 @@ def main():
     if action == "wait":
         return wait(args.wait, args.timeout or 300)
     if action == "answer":
-        return relay(["answer", args.answer, *(["--choice", args.choice[0]] if args.choice else ["--text", "-"])],
-                     args.text or "")
+        given = {"choice": int(args.choice[0])} if args.choice else {"answer": args.text.strip()}
+        return relay("PUT", f"/{args.answer}", {"state": "answered", **given})
     if action == "clear":
-        words = ["--all"] if args.all else ["--id", args.id] if args.id else ["--sender", args.sender]
         # What failed or succeeded is still news, so it goes out all the same.
         withdraw(lambda item: item["type"] in MOMENTARY | {"question", "attention"} and
                  (args.all or item["id"] == args.id or item["sender"] == args.sender))
-        return queue(["clear", *words], sender=args.sender)
+        if args.id:
+            return clear(args.id)
+        # With an ID of its own, so that a second try can't end what was asked in the meantime.
+        which = {"all": True} if args.all else {"sender": args.sender}
+        return queue("POST", "/clear", {"requestId": str(uuid.uuid4()), **which})
     if action == "list":
-        return relay(["list"])
+        return relay("GET")
     return status()
 
 

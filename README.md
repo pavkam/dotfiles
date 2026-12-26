@@ -434,7 +434,7 @@ Shared agent instructions live in [.agents/instructions](.agents/instructions), 
 
 ### Agent notifications
 
-`notify` lets a coding agent on any machine reach you when you aren't looking at its session. It sends a question with choices, a result or progress to one server that you choose, which passes it on to your phone and a signal lamp.
+`notify` lets a coding agent on any machine reach you when you aren't looking at its session. It sends a question with choices, a result or progress to Cockpit on a server that you choose, which passes it on to your phone and a signal lamp.
 
 ```sh
 notify --type question --sender release-bot --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
@@ -444,10 +444,10 @@ notify --list
 It returns at once and delivers in the background, so a slow or missing connection never holds up an agent. Questions and messages are kept and tried again for up to 30 days, progress for a minute. After a restart, the next `notify` call or agent hook resumes delivery. Name the server in `~/.zshenv.local`; without it nothing is sent:
 
 ```sh
-export NOTIFY_SERVER=user@server.example # or "local" on the server itself
+export NOTIFY_SERVER=server.example # or "local" on the server itself
 ```
 
-The server needs a `~/.local/bin/notify-inbox` command that you can run over SSH without a password.
+Cockpit listens on a private port of that server, and Tailscale publishes it to your own devices as port 8790: `tailscale serve --bg --http=8790 18791`. There is no password, so keep the port off any other network. For a different port, give a full address such as `http://server.example:9000`.
 
 The installer links the command and the [notify skill](.agents/skills/notify/SKILL.md), and adds hooks to the agents you have. Claude Code, Codex and OpenCode signal when they have waited 30 seconds for your permission, and stop when they go on. Cursor has no hook for that, so it only learns about the command. Codex asks you to review new hooks: run `/hooks` in it once.
 
