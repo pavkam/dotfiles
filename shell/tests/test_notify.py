@@ -85,15 +85,37 @@ class Notify(unittest.TestCase):
     def test_prompt_isolation_and_privacy(self):
         def event(member):
             return {"session_id": "s", "agent_id": member, "tool_name": "AskUserQuestion",
-                    "cwd": "/private/path", "tool_input": {"questions": [{"question": "private text"}]}}
+                    "cwd": "/private/path", "tool_input": {"questions": [{"question": "Which one?"}]}}
         for name in ("left", "right"):
             self.cli.handle_hook("blocked", "opencode", event(name))
         items = [item for path, item in self.cli.pending()]
-        self.assertTrue(items[0]["sender"].startswith("OpenCode-prompt-"))
+        self.assertRegex(items[0]["sender"], "^OpenCode in path #[0-9a-f]{4}$")
+        self.assertEqual(items[0]["body"]["body"], "OpenCode asks: Which one?")
         self.assertNotEqual(items[0]["sender"], items[1]["sender"])
         self.assertNotIn("private", json.dumps(items))
+        for given, said in [(dict(command="secret", description="Run the tests"), ": Run the tests"),
+                            (dict(command="secret"), ""), (dict(description="secret"), ""), ("secret", ""),
+                            (dict(file_path="/secret/a.ts", content="secret"), ": a.ts")]:
+            data = dict(event("left"), tool_name="Tool", tool_input=given)
+            self.assertEqual(self.cli.describe("Claude", data)[1], "Claude wants to use Tool" + said)
         self.cli.handle_hook("resumed", "opencode", dict(event("left"), hook_event_name="PostToolUse"))
         self.assertEqual([item for _, item in self.cli.pending()], [items[1]])
+
+    def test_claude_alerts_only_for_a_prompt_that_stays_open(self):
+        asks = {"session_id": "s", "tool_name": "Bash", "cwd": "/work", "hook_event_name": "PermissionRequest"}
+        still_open = {"session_id": "s", "hook_event_name": "Notification"}
+        ends = dict(asks, hook_event_name="PostToolUse")
+        self.cli.handle_hook("blocked", "claude", asks)
+        self.assertEqual(self.cli.pending(), [])
+        self.cli.handle_hook("resumed", "claude", ends)
+        self.cli.handle_hook("blocked", "claude", still_open)
+        self.assertEqual(self.cli.pending(), [])
+        self.cli.handle_hook("blocked", "claude", asks)
+        self.cli.handle_hook("blocked", "claude", still_open)
+        self.cli.handle_hook("blocked", "claude", still_open)
+        self.assertEqual([item["type"] for _, item in self.cli.pending()], ["attention"])
+        self.cli.handle_hook("resumed", "claude", ends)
+        self.assertEqual(self.cli.pending(), [])
 
     def test_question_and_unicode(self):
         code, ident = self.call("--type", "question", "--sender", "build", "--emoji", "🚀",

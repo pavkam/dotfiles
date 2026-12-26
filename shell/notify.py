@@ -304,14 +304,20 @@ def place(folder=None):
 
 def describe(agent, data):
     tool = str(data.get("tool_name") or "")
-    # The phone may show the preview on its lock screen. Leave free-form prompt text in the session.
-    what = "needs your input in the session"
-    if tool == "AskUserQuestion":
-        what = "has a question for you in the session"
+    given = data.get("tool_input")
+    given = given if isinstance(given, dict) else {}
+    questions = given.get("questions") if tool == "AskUserQuestion" else None
+    what = f"wants to use {tool}" if tool else "is waiting for you"
+    # Say what it is for, but never the command or the content itself: those can hold secrets.
+    detail = given.get("description") if "command" in given else Path(str(given.get("file_path") or "")).name
+    if tool and detail:
+        what += f": {detail}"
+    if questions:
+        what = "asks: " + " / ".join(str(question.get("question")) for question in questions)
     elif tool == "ExitPlanMode":
         what = "has a plan for you to approve"
     host, project = place(data.get("cwd"))
-    return {"host": host, "project": project}, f"{agent} {what}"
+    return {"host": host, "project": project}, plain(f"{agent} {what}").strip()[:1000]
 
 
 def settle(pattern):
@@ -319,7 +325,7 @@ def settle(pattern):
     for path in WAITING.glob(pattern):
         waiting = load(path)
         path.unlink(missing_ok=True)
-        if not waiting:
+        if not waiting or "ask" in waiting:
             continue
         removed = withdraw(lambda item, ident=waiting["id"]: item["id"] == ident)
         # Close to the end of the delay it may be on its way already.
@@ -349,17 +355,38 @@ def handle_hook(event, agent, data):
     member = digest(str(data.get("agent_id") or ""))
     prompt = f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}"
 
+    if event == "blocked" and data.get("hook_event_name") == "Notification":
+        # Claude's prompt is still open and nobody has typed for some seconds.
+        asked = [(waiting["since"], path, waiting) for path in WAITING.glob(f"{session}-*.json")
+                 if (waiting := load(path)) and "ask" in waiting]
+        if asked:
+            since, path, waiting = max(asked, key=lambda one: one[0])
+            source, message = waiting.pop("ask")
+            save(path, waiting)
+            post(waiting["id"], source, {"body": message}, delay=max(0, since + HOOK_DELAY - time.time()))
+        return
+
     if event == "blocked":
         client = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode"}.get(agent, "Session")
         where, message = describe(client, data)
-        # Cockpit replaces earlier signals from a sender. Prompts can overlap within a session.
-        name = f"{client}-prompt-{digest(prompt)}"
+        name = f"{client} in {where['project']}" if where["project"] else client
+        # Cockpit replaces earlier signals from a sender. Prompts can overlap within a session, so each
+        # has a mark of its own.
+        name = " ".join(plain(name).split())[:55].strip() + f" #{digest(prompt)[:4]}"
+        source = {"type": "attention", "name": name, "emoji": "✋", **where}
         ident = str(uuid.uuid4())
+        waiting = {"id": ident, "since": time.time()}
+        # Claude asks here too when the prompt is settled at once, and says nothing more until the tool
+        # ends. A long command would look like a prompt that waits, so its Notification has to confirm it.
+        confirmed = agent != "claude" or data.get("tool_name") in ("AskUserQuestion", "ExitPlanMode")
+        if not confirmed:
+            waiting["ask"] = [source, message]
         # An agent shows one prompt at a time, so a new one means that the last is over.
         settle(f"{session}-{member}-*.json")
         # The ID in the name keeps two hooks that run at once from overwriting each other's.
-        save(WAITING / f"{prompt}-{ident}.json", {"id": ident, "since": time.time()})
-        post(ident, {"type": "attention", "name": name, "emoji": "✋", **where}, {"body": message}, delay=HOOK_DELAY)
+        save(WAITING / f"{prompt}-{ident}.json", waiting)
+        if confirmed:
+            post(ident, source, {"body": message}, delay=HOOK_DELAY)
         return
 
     # Another tool or a helper that finishes says nothing about the one that waits.

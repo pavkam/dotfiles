@@ -29,6 +29,9 @@ def wanted(agent):
     if agent == "cursor":
         return [("sessionStart", ".agents/instructions/load", {"command": CURSOR, "timeout": 5})]
     events = [("PermissionRequest", "blocked"), *((event, "resumed") for event in RESUMED[agent])]
+    if agent == "claude":
+        # Claude says so when a prompt has been open for some seconds.
+        events.append(("Notification", "blocked"))
     found = []
     for event, what in events:
         call = f"{SCRIPT}\" {what} {agent}"
@@ -36,7 +39,10 @@ def wanted(agent):
         # Nothing outlives the session's end, so that one is waited for.
         if event != "SessionEnd":
             hook["async"] = True
-        found.append((event, call, {"hooks": [hook]}))
+        entry = {"hooks": [hook]}
+        if event == "Notification":
+            entry["matcher"] = "permission_prompt"
+        found.append((event, call, entry))
     return found
 
 
