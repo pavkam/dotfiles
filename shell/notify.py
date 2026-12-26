@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Tell the user something, or ask them, through Cockpit.
 
-  notify --type question --sender release-bot --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
+  notify --type question --sender checkout-release --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
   notify --type progress --sender build --emoji 🔨 --value 60
   notify --type failed --sender build --emoji 🔨 --message "Tests fail on main" --link https://ci.example/1
   notify --wait ID [--timeout SECONDS]
-  notify --clear --sender release-bot
+  notify --get ID
+  notify --clear --id ID
 
-It prints the notification's ID and returns at once. Delivery goes on in the
+Sending prints the request ID and returns at once. Delivery goes on in the
 background and tries again while the server can't be reached.
 """
 import argparse
@@ -41,6 +42,7 @@ TYPES = {
 NEEDS_MESSAGE = {"question", "attention", "failed", "success", "info"}
 # These only matter now, so a newer one replaces them and they are not worth delivering late.
 MOMENTARY = {"progress", "working", "meeting", "person"}
+PHONE_RESULTS = {"accepted", "muted", "disabled", "no_devices", "unavailable", "partial_or_failed", "unknown"}
 MOMENTARY_LIFE = 60
 LIFE = 30 * 24 * 3600
 
@@ -57,6 +59,7 @@ REFUSED = 2
 STATE = Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() / "notify"
 OUTBOX, WAITING, REFUSALS = STATE / "outbox", STATE / "waiting", STATE / "refused"
 PROBLEM = STATE / "problem"
+CLEAR_FAILURES = STATE / "clear-failures"
 
 
 # --- the server --------------------------------------------------------------
@@ -78,6 +81,36 @@ def server():
     return name if ":" in name else f"{name}:8790"
 
 
+def valid_id(value):
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def confirmed(method, path, body, data):
+    """Only dequeue a write when the receipt belongs to this request."""
+    if method == "GET" and not path:
+        return isinstance(data, list)
+    if not isinstance(data, dict):
+        return False
+    if method == "GET":
+        if path == "/status":
+            return data.get("service") == "running" and isinstance(data.get("problems"), dict)
+        return data.get("id") == path[1:].split("?")[0] and data.get("state") in (
+            "sent", "open", "cleared", "replaced", "answered", "expired")
+    if method == "PUT":
+        return (data.get("requestId") == path[1:] and data.get("state") == body["state"]
+                and type(data.get("stateAt")) is int and data["stateAt"] >= 0)
+    if path == "/clear":
+        return isinstance(data.get("cleared"), list) and all(map(valid_id, data["cleared"]))
+    if data.get("requestId") != body["requestId"] or not isinstance(data.get("duplicate"), bool):
+        return False
+    if body["source"]["type"] in MOMENTARY:
+        return "id" in data and data["id"] is None and data.get("push") == "not_sent"
+    return valid_id(data.get("id")) and isinstance(data.get("push"), str) and data["push"] in PHONE_RESULTS
+
+
 def ask_server(method, path="", body=None, wait=0):
     """Make one request: how it went (0, 1 = try again, or REFUSED), what it says, and what is wrong."""
     address = server()
@@ -88,20 +121,27 @@ def ask_server(method, path="", body=None, wait=0):
         with contextlib.closing(http.client.HTTPConnection(address, timeout=CONNECT_TIMEOUT)) as connection:
             connection.connect()
             connection.sock.settimeout(ALERT_TIMEOUT if method == "POST" else ANSWER_TIMEOUT + wait)
-            connection.request(method, f"/internal/notifications{path}", body and json.dumps(body),
+            payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+            connection.request(method, f"/internal/notifications{path}", payload,
                                {"Content-Type": "application/json"})
             reply = connection.getresponse()
             status = reply.status
             answer = json.load(reply)
         if 200 <= status < 300:
-            return 0, answer["data"], ""
-        code, reason = answer["error"]["code"], answer["error"]["message"]
+            if confirmed(method, path, body, answer["data"]):
+                return 0, answer["data"], ""
+            return 1, None, "no matching receipt from Cockpit"
+        error = answer["error"]
+        if not isinstance(error, dict) or not isinstance(error.get("code"), str) or not error["code"].strip():
+            raise ValueError()
+        code = error["code"]
+        reason = plain(str(error.get("message") or code))[:300]
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         reason = f"the server answered {status}" if status else f"no answer from the server ({type(error).__name__})"
     # Only Cockpit itself can refuse for good, and not when just the setup is wrong (403). While it
     # restarts or is updated, others answer for it.
     final = code not in (None, "route_not_found") and 400 <= status < 500 and status not in (403, 408, 425, 429)
-    return REFUSED if final else 1, None, reason
+    return (REFUSED, code, reason) if final else (1, None, reason)
 
 
 # --- the outbox --------------------------------------------------------------
@@ -126,26 +166,29 @@ def pending():
     return [(path, item) for path, item in found if item]
 
 
-def queue(method, path, body, *, kind=None, ident=None, sender=None, delay=0):
+def queue(method, path, body, *, kind=None, ident=None, sender=None, delay=0, withdrawn=False):
     now = time.time()
     save(OUTBOX / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json",
          {"method": method, "path": path, "body": body, "type": kind, "id": ident, "sender": sender,
-          "after": now + delay, "until": now + (MOMENTARY_LIFE if kind in MOMENTARY else LIFE)})
+          "after": now + delay, "withdrawn": withdrawn, "until": now + (MOMENTARY_LIFE if kind in MOMENTARY else LIFE)})
     start_delivery()
 
 
-def clear(ident):
-    queue("PUT", f"/{ident}", {"state": "cleared"})
+def clear(ident, withdrawn=False):
+    queue("PUT", f"/{ident}", {"state": "cleared"}, withdrawn=withdrawn)
 
 
-def withdraw(matches):
+def withdraw(matches, *, replacing=False):
     """Take back what is over before it was delivered, so it can't ring the phone late."""
+    removed = set()
     for path, item in pending():
         if item["type"] and matches(item):
             path.unlink(missing_ok=True)
-            # A try that seemed to fail may have arrived all the same.
-            if item["type"] == "attention" and item["after"] < time.time() + 5:
-                clear(item["id"])
+            removed.add(item["id"])
+            # A timed-out attention may have arrived even if the replacement never does.
+            if replacing and item["type"] == "attention" and item["after"] < time.time() + 5:
+                clear(item["id"], withdrawn=True)
+    return removed
 
 
 def start_delivery():
@@ -153,9 +196,19 @@ def start_delivery():
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def refuse(item, reason):
-    if item["id"]:
-        save(REFUSALS / f"{item['id']}.json", {"sender": item["sender"], "reason": reason})
+def record_result(item, error):
+    """Keep failed clears separate from delivery of the original notice."""
+    if item["type"]:
+        if error:
+            save(REFUSALS / f"{item['id']}.json", {"sender": item["sender"], "reason": error})
+        return
+    target = ({"id": item["path"][1:]} if item["method"] == "PUT" else
+              {k: v for k, v in item["body"].items() if k != "requestId"})
+    path = CLEAR_FAILURES / (digest(json.dumps(target)) + ".json")
+    if error:
+        save(path, {"target": target, "reason": error})
+    else:
+        path.unlink(missing_ok=True)
 
 
 def deliver_all():
@@ -173,13 +226,14 @@ def deliver_all():
         path, item = due[0]
         if item["until"] < now:
             if item["type"] not in MOMENTARY:
-                refuse(item, "the server could not be reached for 30 days")
+                record_result(item, "the server could not be reached for 30 days")
             path.unlink(missing_ok=True)
             continue
-        code, _, error = ask_server(item["method"], item["path"], item["body"])
+        code, result, error = ask_server(item["method"], item["path"], item["body"])
         if code in (0, REFUSED):
-            if code == REFUSED:
-                refuse(item, error)
+            if item.get("withdrawn") and result == "notification_not_found":
+                error = ""  # The cancelled notice never reached the server.
+            record_result(item, error)
             path.unlink(missing_ok=True)
             PROBLEM.unlink(missing_ok=True)
             retry = FIRST_RETRY
@@ -250,14 +304,14 @@ def place(folder=None):
 
 def describe(agent, data):
     tool = str(data.get("tool_name") or "")
-    questions = (data.get("tool_input") or {}).get("questions") if tool == "AskUserQuestion" else None
-    what = f"wants to use {tool}" if tool else "is waiting for you"
-    if questions:
-        what = "asks: " + " / ".join(str(question.get("question")) for question in questions)
+    # The phone may show the preview on its lock screen. Leave free-form prompt text in the session.
+    what = "needs your input in the session"
+    if tool == "AskUserQuestion":
+        what = "has a question for you in the session"
     elif tool == "ExitPlanMode":
         what = "has a plan for you to approve"
     host, project = place(data.get("cwd"))
-    return {"host": host, "project": project}, plain(f"{agent.capitalize()} {what}").strip()[:1000]
+    return {"host": host, "project": project}, f"{agent} {what}"
 
 
 def settle(pattern):
@@ -267,10 +321,10 @@ def settle(pattern):
         path.unlink(missing_ok=True)
         if not waiting:
             continue
-        withdraw(lambda item, ident=waiting["id"]: item["id"] == ident)
+        removed = withdraw(lambda item, ident=waiting["id"]: item["id"] == ident)
         # Close to the end of the delay it may be on its way already.
         if waiting["since"] + HOOK_DELAY < time.time() + 5:
-            clear(waiting["id"])
+            clear(waiting["id"], withdrawn=waiting["id"] in removed)
 
 
 def forget_old(folder, life):
@@ -296,9 +350,10 @@ def handle_hook(event, agent, data):
     prompt = f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}"
 
     if event == "blocked":
-        where, message = describe(agent, data)
-        name = "-".join(filter(None, (agent, where["project"])))
-        name = re.sub(r"[^A-Za-z0-9._-]+", "-", name)[:55] + f"-{session[:6]}"
+        client = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode"}.get(agent, "Session")
+        where, message = describe(client, data)
+        # Cockpit replaces earlier signals from a sender. Prompts can overlap within a session.
+        name = f"{client}-prompt-{digest(prompt)}"
         ident = str(uuid.uuid4())
         # An agent shows one prompt at a time, so a new one means that the last is over.
         settle(f"{session}-{member}-*.json")
@@ -385,6 +440,7 @@ def build_parser():
         + "\n\nexit status: 0 done, 1 try again later, 2 the call is wrong, 3 still waiting")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--type", choices=TYPES, metavar="TYPE", help="send a notification of this type (see below)")
+    action.add_argument("--get", type=identifier, metavar="ID", help="check the state and phone result of a notice")
     action.add_argument("--wait", type=identifier, metavar="ID", help="wait until a question is settled and print it")
     action.add_argument("--answer", type=identifier, metavar="ID", help="answer a question, with --choice or --text")
     action.add_argument("--clear", action="store_true", help="end what --id, --sender or --all names")
@@ -392,7 +448,7 @@ def build_parser():
     action.add_argument("--status", action="store_true", help="say whether everything works")
     action.add_argument("--hook", nargs=2, metavar=("blocked|resumed", "AGENT"), help=argparse.SUPPRESS)
     action.add_argument("--deliver", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--sender", type=sender, help="who you are; keep it the same for one piece of work")
+    parser.add_argument("--sender", type=sender, help="a stable name for this piece of work, used in the title")
     parser.add_argument("--emoji", type=emoji, help="one emoji that says what it is about; always needed")
     parser.add_argument("--message", help="what to say, up to 1000 characters; - reads stdin")
     parser.add_argument("--choice", action="append", help="an answer to offer, 2 to 6 times; with --answer, its number")
@@ -402,7 +458,7 @@ def build_parser():
     parser.add_argument("--timeout", type=number(1, 86400), help="seconds to wait (300)")
     parser.add_argument("--text", help="an answer in words")
     parser.add_argument("--id", type=identifier)
-    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--all", action="store_true", help="clear open requests from every sender")
     return parser
 
 
@@ -415,7 +471,7 @@ ALLOWED = {
 
 
 def check(parser, args):
-    action = next(name for name in ("type", "wait", "answer", "clear", "list", "status", "hook", "deliver")
+    action = next(name for name in ("type", "get", "wait", "answer", "clear", "list", "status", "hook", "deliver")
                   if getattr(args, name))
     for option in ("sender", "emoji", "message", "choice", "value", "link", "project", "timeout", "text", "id",
                    "all"):
@@ -453,7 +509,7 @@ def plain(text):
 
 
 def send(parser, args):
-    message = sys.stdin.read() if args.message == "-" else args.message
+    message = sys.stdin.buffer.read().decode("utf-8") if args.message == "-" else args.message
     if message is not None:
         message = plain(message).strip()
         if not message or len(message) > 1000:
@@ -466,7 +522,7 @@ def send(parser, args):
     if args.type not in ("question", "info"):
         # The server ends these when something newer arrives, so there is no point in sending them now.
         over = MOMENTARY | {"attention"}
-        withdraw(lambda item: item["sender"] == args.sender and item["type"] in over)
+        withdraw(lambda item: item["sender"] == args.sender and item["type"] in over, replacing=True)
     post(ident, source, fields)
     print(ident)
 
@@ -532,12 +588,21 @@ def status():
     print(f"to deliver: {len(pending())}")
     if problem := load(PROBLEM):
         print(f"last problem: {problem}")
+    forget_old(CLEAR_FAILURES, LIFE)
+    for path in sorted(CLEAR_FAILURES.glob("*.json")):
+        if failure := load(path):
+            print("clear failed:", json.dumps(failure, ensure_ascii=False))
     return relay("GET", "/status")
 
 
 def main():
     parser = build_parser()
     args = parser.parse_args()
+    try:
+        for word in sys.argv[1:]:
+            word.encode("utf-8")
+    except UnicodeError:
+        parser.error("use valid UTF-8 for command arguments")
     action = check(parser, args)
     os.umask(0o077)
     if action == "deliver":
@@ -546,6 +611,8 @@ def main():
         # Without a server there is nobody to tell. An agent must never notice its hook.
         return hook(*args.hook) if server() else None
     if server() is None:
+        if action == "status":
+            return status()
         print("notify: NOTIFY_SERVER is not set. Add it to ~/.zshenv.local.", file=sys.stderr)
         return 1
     if pending():
@@ -553,7 +620,17 @@ def main():
         start_delivery()
     if action == "type":
         tell_refusals(args.sender)
-        return send(parser, args)
+        try:
+            return send(parser, args)
+        except UnicodeError:
+            parser.error("use valid UTF-8 for the message")
+    if action == "get":
+        if reason := refusal(args.get):
+            print(f"notify: not delivered: {reason}", file=sys.stderr)
+            return REFUSED
+        if any(item["id"] == args.get for _, item in pending()):
+            return show({"id": args.get, "state": "queued"})
+        return relay("GET", f"/{args.get}")
     if action == "wait":
         return wait(args.wait, args.timeout or 300)
     if action == "answer":
@@ -561,10 +638,10 @@ def main():
         return relay("PUT", f"/{args.answer}", {"state": "answered", **given})
     if action == "clear":
         # What failed or succeeded is still news, so it goes out all the same.
-        withdraw(lambda item: item["type"] in MOMENTARY | {"question", "attention"} and
-                 (args.all or item["id"] == args.id or item["sender"] == args.sender))
+        removed = withdraw(lambda item: item["type"] in MOMENTARY | {"question", "attention"} and
+                           (args.all or item["id"] == args.id or item["sender"] == args.sender))
         if args.id:
-            return clear(args.id)
+            return clear(args.id, withdrawn=args.id in removed)
         # With an ID of its own, so that a second try can't end what was asked in the meantime.
         which = {"all": True} if args.all else {"sender": args.sender}
         return queue("POST", "/clear", {"requestId": str(uuid.uuid4()), **which})

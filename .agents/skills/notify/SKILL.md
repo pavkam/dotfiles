@@ -1,62 +1,34 @@
 ---
 name: notify
-description: Reach the user away from this session, on their phone and a signal lamp, with the notify command. Use when you are blocked on a decision or an action of theirs, when long work they are waiting for finishes or fails, to show its progress, or when they ask to be told, pinged or notified.
+description: Sends Cockpit notices, questions and lamp signals when the user needs to act, is waiting for an outcome, or asks for an update away from the session.
 allowed-tools: Bash(notify:*)
 ---
 
 # Notify the user
 
-`notify` works on every machine and returns at once. Delivery goes on in the background.
+Use `notify` for decisions, blockers, significant failures and outcomes the user is waiting for. If another agent assigned the work, report to that agent. Respect quiet hours and skip routine or duplicate alerts.
 
-```sh
-notify --type question --sender checkout-release --emoji 🚀 \
-  --message "Checkout 2.4 passed its tests. Deploy it to production now?" \
-  --choice "Deploy now" --choice "Wait until Monday"
-```
+## Choose a source
 
-It prints an ID. `--sender` and `--emoji` are always needed.
+Use a stable sender that names the work, such as `checkout-release`, and one emoji. Give independent tasks separate senders. Cockpit builds the title from the sender, so include the tool name there when required. The machine and current project accompany the notice. Override the project when needed and add a safe HTTPS link if useful.
 
-## Choose the type
+Keep the message short and safe for a lock screen. Leave out secrets, private data and credentials in links. For multiline text, `--message -` reads UTF-8 from standard input.
 
-| Type | When | Also give |
-| --- | --- | --- |
-| `question` | You need an answer | `--message`, and 2 to 6 `--choice` unless they should write it |
-| `attention` | You are stuck until they do something, such as sign in | `--message` |
-| `failed` | Something they count on failed and you can't fix it | `--message` |
-| `success` | Something they are waiting for is done | `--message` |
-| `info` | They asked to be told, and there is nothing to do | `--message` |
-| `progress` | They follow long work | `--value` 1 to 100, again as it grows |
+| Type | When to use it |
+| --- | --- |
+| question | A decision is needed. Offer two to six distinct choices or ask for free text. |
+| attention | The user needs to act, for example to sign in or approve a prompt. |
+| failed, success | An important outcome is ready. |
+| info | The user requested an update and no action is needed. |
+| progress | Show 1–100 percent on the lamp when the user wants progress. |
+| working, meeting, person | Lamp signals for an explicit request or a dedicated integration. |
 
-`working`, `meeting` and `person` only light the lamp. Use them when the user or a tool built for them asks for it.
+The first four rows require a message and create phone notices. The other types only affect the lamp. The next update from the same sender replaces earlier signals, except questions. An info notice leaves signals alone.
 
-All but `progress`, `working`, `meeting` and `person` ring the phone. Send what the user would want to be interrupted for, once. Finishing an ordinary turn isn't that. If another agent gave you the work, tell that agent and leave the user to it.
+## Follow through
 
-## Write it for a phone
+The printed ID identifies the queued request. Let the command retry automatically with that ID. A new send creates a new request and can ring twice. Check an ID with `--get`. A phone result of `accepted` means Apple accepted delivery. It does not show whether the user read it. Use `--status` for queue and delivery problems. Report unresolved delivery in the session.
 
-- Say what happened and what you need in one or two sentences that make sense without this session. Name the project.
-- Make each choice an action, with the one you recommend first.
-- The machine and the project of the current folder go along by themselves. Use `--project` when it is about another one, and `--link` for the pull request, run or page it is about.
-- Never include secrets, tokens or private data.
-- Pick the emoji for the subject, such as 🚀 for a release or 🔑 for a sign-in.
-- Choose a sender that names the work, such as `checkout-release`, and keep it. What a sender says next replaces what it said before, except its questions.
-- For text with quotes or `$`, use `--message -` and give it on stdin from a quoted here-document.
+Ask the question in the session and direct the user there to reply. Use `--wait` with the printed ID when an answer is needed. Choice numbers start at one. Check the answer itself. A cleared question or a null answer gives no approval. Exit 3 means the wait timed out, possibly during an outage. Continue unrelated work.
 
-## Get the answer
-
-```sh
-notify --wait <id> --timeout 540
-```
-
-- It prints the question as JSON. `answer.choice` is the number of the choice, or null for their own words in `answer.text`. With `state` `cleared` there is no answer: they dealt with it another way, so don't assume a yes.
-- Exit 3 means they haven't answered yet. Run it again, in the background if you can, or go on with work that doesn't depend on it.
-- Ask in this session too. If they answer here, clear the question.
-
-## Clean up
-
-As soon as it is settled, end what you sent. A question ends by itself when it is answered through `notify`.
-
-```sh
-notify --clear --sender checkout-release
-```
-
-`notify --list` shows what is open and `notify --status` what is wrong. If `NOTIFY_SERVER` is not set on this machine, tell the user here instead.
+When the user answers in the session, record the answer or clear that specific ID. Clear by sender only when all its requests are settled. Use `notify --help` for options. If the private server is unconfigured, tell the user in the session.

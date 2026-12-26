@@ -437,11 +437,11 @@ Shared agent instructions live in [.agents/instructions](.agents/instructions), 
 `notify` lets a coding agent on any machine reach you when you aren't looking at its session. It sends a question with choices, a result or progress to Cockpit on a server that you choose, which passes it on to your phone and a signal lamp.
 
 ```sh
-notify --type question --sender release-bot --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
+notify --type question --sender checkout-release --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
 notify --list
 ```
 
-It returns at once and delivers in the background, so a slow or missing connection never holds up an agent. Questions and messages are kept and tried again for up to 30 days, progress for a minute. After a restart, the next `notify` call or agent hook resumes delivery. Name the server in `~/.zshenv.local`; without it nothing is sent:
+The printed ID confirms queuing. Use `notify --get ID` to check the phone result and `notify --status` for delivery problems and rejected clears. The command retries unconfirmed deliveries in the background with the same request ID for up to 30 days, or one minute for lamp signals. After a restart, the next `notify` call or agent hook resumes delivery. Set the server in `~/.zshenv.local` to enable delivery.
 
 ```sh
 export NOTIFY_SERVER=server.example # or "local" on the server itself
