@@ -64,8 +64,9 @@ PROBLEM = STATE / "problem"
 def server():
     """Where Cockpit listens. NOTIFY_SERVER names its machine, or is "local" on that machine itself."""
     name = os.environ.get("NOTIFY_SERVER")
-    if not name and shutil.which("zsh"):
-        # Apps started outside a shell, and shells older than the setting, don't have it.
+    if shutil.which("zsh"):
+        # A new shell has the current setting. A long session keeps the one it started with, and apps
+        # started outside a shell have none.
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             name = subprocess.run(["zsh", "-c", 'printf %s "$NOTIFY_SERVER"'], text=True, timeout=10,
                                   stdin=subprocess.DEVNULL, capture_output=True).stdout.strip()
