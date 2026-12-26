@@ -14,6 +14,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -43,7 +44,6 @@ MOMENTARY_LIFE = 60
 LIFE = 30 * 24 * 3600
 
 HOOK_DELAY = 30             # an agent that waits for less than this needs no signal
-HOOK_LIFE = 12 * 3600       # the server forgets a waiting agent after this too
 
 CALL_TIMEOUT = 30
 FIRST_RETRY, LAST_RETRY = 2, 60
@@ -212,20 +212,23 @@ def digest(*parts):
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
 
 
-def place(folder):
-    """The machine, and the project that this folder belongs to."""
+def place(folder=None):
+    """The machine, and the project of this folder or the current one, when that can be told."""
     host = socket.gethostname().split(".")[0]
-    home = Path.home()
-    for candidate in (folder, *folder.parents):
-        if candidate == home:
-            break
-        if (candidate / ".git").exists():
-            return host, candidate.name
-    return host, folder.name if folder != home else ""
+    # The folder may be gone or closed to us. That must not cost the user the message.
+    with contextlib.suppress(OSError):
+        folder, home = Path(folder or os.getcwd()), Path.home()
+        for candidate in (folder, *folder.parents):
+            if candidate == home:
+                break
+            if (candidate / ".git").exists():
+                return host, candidate.name
+        if folder != home:
+            return host, folder.name
+    return host, ""
 
 
 def describe(agent, data):
-    folder = Path(str(data.get("cwd") or os.getcwd()))
     tool = str(data.get("tool_name") or "")
     questions = (data.get("tool_input") or {}).get("questions") if tool == "AskUserQuestion" else None
     what = f"wants to use {tool}" if tool else "is waiting for you"
@@ -233,7 +236,7 @@ def describe(agent, data):
         what = "asks: " + " / ".join(str(question.get("question")) for question in questions)
     elif tool == "ExitPlanMode":
         what = "has a plan for you to approve"
-    host, project = place(folder)
+    host, project = place(data.get("cwd"))
     return {"host": host, "project": project}, f"{agent.capitalize()} {what}\n\nIn {project or '~'} on {host}"[:1000]
 
 
@@ -274,7 +277,7 @@ def handle_hook(event, agent, data):
 
     if event == "blocked":
         where, message = describe(agent, data)
-        name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{agent}-{where['project']}")[:55] + f"-{session[:6]}"
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", "-".join(filter(None, (agent, where["project"]))))[:55] + f"-{session[:6]}"
         ident = str(uuid.uuid4())
         # An agent shows one prompt at a time, so a new one means that the last is over.
         settle(f"{session}-{member}-*.json")
@@ -294,7 +297,7 @@ def handle_hook(event, agent, data):
     else:
         pattern = f"{session}-*.json"
     settle(pattern)
-    forget_old(WAITING, HOOK_LIFE)
+    forget_old(WAITING, LIFE)
     forget_old(REFUSALS, LIFE)
 
 
@@ -326,9 +329,14 @@ def identifier(text):
 
 
 def link(text):
-    if not re.fullmatch(r"https://[^\s/]\S{0,1990}", text):
-        raise argparse.ArgumentTypeError("use an https address")
-    return text
+    # Stricter than the server, so that the caller hears of a mistake while it can still fix it.
+    parts = re.fullmatch(r"https://([A-Za-z0-9_.-]+)(?::([0-9]{1,5}))?(?:[/?#][!-~]*)?", text)
+    with contextlib.suppress(ValueError):
+        if parts and len(text) <= 2000 and int(parts[2] or 0) < 65536:
+            if not re.search(r"(^|\.)[A-Za-z][A-Za-z0-9_-]*$", parts[1]):
+                ipaddress.IPv4Address(parts[1])
+            return text
+    raise argparse.ArgumentTypeError("use an https address in plain ASCII, without a user name")
 
 
 def compact(fields):
@@ -426,7 +434,7 @@ def send(parser, args):
         if not message or len(message) > 1000:
             parser.error("the message must have 1 to 1000 characters")
     ident = str(uuid.uuid4())
-    host, project = place(Path.cwd())
+    host, project = place()
     fields = {"id": ident, "type": args.type, "sender": args.sender, "emoji": args.emoji, "message": message,
               "choices": args.choice, "value": args.value, "host": host, "project": args.project or project,
               "link": args.link and {"url": args.link}}
