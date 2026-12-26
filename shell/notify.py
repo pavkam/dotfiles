@@ -10,7 +10,8 @@
   notify --clear --id ID
 
 Sending prints the request ID and returns at once. Delivery goes on in the
-background and tries again while the server can't be reached.
+background and tries again while the server can't be reached. Credentials in text
+are masked, but pictures, PDFs and other files can't be checked: do that yourself.
 """
 import argparse
 import contextlib
@@ -62,7 +63,9 @@ REFUSED = 2
 # What Cockpit takes. Characters are Unicode code points, sizes are bytes.
 MESSAGE, DETAILS = 300, 50_000
 FACTS, LINKS, FILES, CHARTS = 12, 6, 8, 4
-FILE_SIZE, ALL_FILES_SIZE, CHART_SIZE = 25 * 2**20, 50 * 2**20, 200_000
+FILE_SIZE, ALL_FILES_SIZE, REQUEST_SIZE = 25 * 2**20, 50 * 2**20, 512 * 2**10
+DAY = 24 * 3600
+TOO_LARGE = f"A file can have {FILE_SIZE // 2**20} MiB, all together {ALL_FILES_SIZE // 2**20} MiB"
 LANGUAGES = {
     "bash": "sh bash zsh", "c": "c h", "css": "css", "diff": "diff patch", "go": "go", "html": "html",
     "javascript": "js mjs cjs", "json": "json", "jsx": "jsx", "markdown": "md", "powershell": "ps1", "python": "py",
@@ -130,18 +133,27 @@ def confirmed(method, path, body, data):
 
 def upload(ident, attachment):
     """Bring one file to the server, unless an earlier try did."""
-    path, digest_ = ATTACHED / ident / attachment["sha256"], attachment["sha256"]
-    target = f"/files/{ident}/{digest_}"
-    code, _, _ = ask_server("HEAD", target)
-    return (0, None, "") if code == 0 else ask_server("PUT", target, path)
+    path = ATTACHED / ident / attachment["sha256"]
+    target = f"/files/{ident}/{attachment['sha256']}"
+    if ask_server("HEAD", target)[0] == 0:
+        return 0, None, ""
+    if not path.is_file():
+        # Trying again can't help, and would hold up everything behind it.
+        return REFUSED, None, "the copy to send is gone"
+    return ask_server("PUT", target, path)
 
 
-def deliver_item(item):
+def deliver_item(path, item):
     for attachment in (item["body"] or {}).get("attachments", ()):
         if attachment["kind"] == "file":
             code, result, error = upload(item["id"], attachment)
+            if not path.exists():
+                break
             if code:
                 return code, result, f"{attachment['filename']}: {error}"
+    if not path.exists():
+        # It was taken back while its files were on their way.
+        return 0, None, ""
     return ask_server(item["method"], item["path"], item["body"])
 
 
@@ -160,7 +172,8 @@ def ask_server(method, path="", body=None, wait=0):
             connection.sock.settimeout(ALERT_TIMEOUT if method == "POST" else ANSWER_TIMEOUT + wait)
             if isinstance(body, Path):
                 connection.sock.settimeout(ALERT_TIMEOUT)
-                with open(body, "rb") as payload:
+                # A server that refuses early closes the line, and its answer says why.
+                with open(body, "rb") as payload, contextlib.suppress(BrokenPipeError, ConnectionResetError):
                     connection.request(method, f"/internal/notifications{path}", payload,
                                        {"Content-Type": "application/octet-stream",
                                         "Content-Length": str(body.stat().st_size)})
@@ -284,7 +297,7 @@ def deliver_all():
                 record_result(item, "the server could not be reached for 30 days")
             drop(path, item)
             continue
-        code, result, error = deliver_item(item)
+        code, result, error = deliver_item(path, item)
         if code in (0, REFUSED):
             if item.get("withdrawn") and result == "notification_not_found":
                 error = ""  # The cancelled notice never reached the server.
@@ -333,6 +346,7 @@ def deliver():
             lock = take("lock", wait=True)
         with lock:
             done = deliver_all()
+    forget_copies()
 
 
 # --- agents that wait at a prompt --------------------------------------------
@@ -357,6 +371,23 @@ def place(folder=None):
     return host, ""
 
 
+SHELLS = ("bash", "powershell", "shell", "local_shell", "exec_command", "monitor")
+CODE = r"(?ms)(?P<code>^ {0,3}(?P<fence>`{3,}|~{3,}).*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)" \
+       r"|(?<!`)(?P<tick>`+)(?!`).*?(?<!`)(?P=tick)(?!`))"
+PLACE = r"!(?=\[[^\]]*\]\(<?(?P<kind>file|chart):(?P<name>[^)>\s]+))"
+
+
+def places(text, change):
+    """Call this for every image outside code that names an attachment, and put its answer for the !."""
+    if "file:" not in text and "chart:" not in text:
+        return text
+    return re.sub(f"{CODE}|{PLACE}", lambda found: found[0] if found["code"] else change(found), text)
+
+
+def without_places(text):
+    return places(text, lambda found: "")
+
+
 def fenced(text, language=""):
     """A Markdown code block that nothing inside can close."""
     longest = max(map(len, re.findall("`+", text)), default=0)
@@ -370,59 +401,93 @@ def language_of(name):
 
 
 def changes(edits):
-    """What an edit replaces, as a diff."""
+    """What an edit replaces, as a diff that also shows changed line ends."""
     parts = []
     for edit in edits:
-        old, new = (str(edit.get(name) or "").splitlines() for name in ("old_string", "new_string"))
+        old, new = (text.replace("\r", "␍").split("\n") if text else []
+                    for text in (str(edit.get(name) or "") for name in ("old_string", "new_string")))
         parts += list(difflib.unified_diff(old, new, lineterm="", n=3))[2:]
     return "\n".join(parts)
 
 
+def ask_text(questions):
+    parts = []
+    for question in questions:
+        text = str(question.get("question")).strip()
+        parts.append(text if "\n" in text else f"**{text}**")
+        if question.get("multiSelect"):
+            parts.append("Several answers are possible.")
+        for option in question.get("options") or ():
+            about = option.get("description")
+            parts.append(f"- **{option.get('label')}**" + (f": {about}" if about else ""))
+            if option.get("preview"):
+                parts.append(fenced(plain(str(option["preview"])).strip("\n")))
+    # An image that names an attachment has none here, and would be refused. It becomes a plain link.
+    return without_places("\n\n".join(parts))
+
+
 def evidence(tool, given):
-    """All that the prompt is about: the text, its language (None: it is Markdown) and a file name for it."""
+    """What the prompt is about: the text, its language (None: it is Markdown), a file name for it, and the
+    fields it covers."""
     name = Path(str(given.get("file_path") or "")).name
     command = given.get("command")
     if tool == "AskUserQuestion":
-        parts = []
-        for question in given.get("questions") or ():
-            parts.append(f"**{question.get('question')}**")
-            for option in question.get("options") or ():
-                about = option.get("description")
-                parts.append(f"- **{option.get('label')}**" + (f": {about}" if about else ""))
-        return "\n\n".join(parts), None, "questions.md"
-    if tool == "ExitPlanMode":
-        return str(given.get("plan") or ""), None, "plan.md"
-    if command:
+        return ask_text(given["questions"]), None, "questions.md", {"questions"}
+    if tool == "ExitPlanMode" and given.get("plan"):
+        return without_places(str(given["plan"])), None, "plan.md", {"plan"}
+    if tool == "apply_patch" and isinstance(command, str):
+        return command, "diff", "change.diff", {"command"}
+    if tool.lower() in SHELLS and command:
         command = shlex.join(map(str, command)) if isinstance(command, list) else str(command)
         if command.startswith("*** Begin Patch"):
-            return command, "diff", "change.diff"
-        return command, "powershell" if "powershell" in tool.lower() else "bash", "command.txt"
+            return command, "diff", "change.diff", {"command"}
+        return command, "powershell" if tool.lower() == "powershell" else "bash", "command.txt", {"command"}
     if tool == "REPL" and given.get("code"):
-        return str(given["code"]), "javascript", "script.js"
+        return str(given["code"]), "javascript", "script.js", {"code"}
     if "new_string" in given or given.get("edits"):
-        return changes(given.get("edits") or [given]), "diff", "change.diff"
+        text = changes(given.get("edits") or [given])
+        return text, "diff", "change.diff", {"edits"} if given.get("edits") else {"old_string", "new_string"}
     if name and "content" in given:
-        return str(given["content"]), language_of(name), name
-    return (json.dumps(given, indent=2, ensure_ascii=False) if given else ""), "json", "input.json"
+        return str(given["content"]), language_of(name), name, {"content"}
+    return "", "", "", set()
 
 
-def show_all(tool, given):
+def as_json(value):
+    return json.dumps(value, indent=2, ensure_ascii=False)
+
+
+def show_all(tool, given, body):
     """The details of a prompt. What doesn't fit is attached whole, and the details say so."""
     try:
-        text, language, filename = evidence(tool, given)
-    except (AttributeError, TypeError):
+        text, language, filename, covered = evidence(tool, given)
+    except (AttributeError, KeyError, TypeError):
         # An agent may change its tools. Then show what it gave as it is.
-        text, language, filename = json.dumps(given, indent=2, ensure_ascii=False), "json", "input.json"
+        text, language, filename, covered = "", "", "", set()
     text = plain(text).strip("\n")
     if not text.strip():
-        return {}
+        covered = set()
+    # What the text leaves out is part of what the user approves.
+    rest = {name: value for name, value in given.items()
+            if name not in covered and value not in (None, False, "", [], {})
+            and name != "file_path" and not (name == "description" and short(str(value)) in body)}
+    if not covered:
+        if not rest:
+            return {}
+        text, language, filename, rest = plain(as_json(rest)), "json", "input.json", {}
     details = text if language is None else fenced(text, language)
+    if rest:
+        details += "\n\n" + fenced(plain(as_json(rest)), "json")
     if len(details) <= DETAILS:
         return {"details": details}
-    note = f"This is only the start. All of it is in the attached file {filename}."
-    start = text[:DETAILS // 2]
-    return {"details": f"{note}\n\n{fenced(start, language or 'markdown')}",
-            "files": [{"name": "all", "filename": filename, "text": text}]}
+    if rest:
+        text += "\n\n" + plain(as_json(rest))
+    if len(text.encode()) > FILE_SIZE:
+        note, files = "This is only the start. All of it is too large to send, so look at it in the session.", []
+    else:
+        note = f"This is only the start. All of it is in the attached file {filename}."
+        files = [{"name": "all", "filename": filename, "text": text}]
+    start = fenced(text[:DETAILS // 2], "markdown" if language is None else language)
+    return {"details": f"{note}\n\n{start}" if len(start) < DETAILS - 200 else note, "files": files}
 
 
 def short(text, most=MESSAGE):
@@ -437,7 +502,8 @@ def describe(agent, data):
     questions = given.get("questions") if tool == "AskUserQuestion" else None
     what = f"wants to use {tool}" if tool else "is waiting for you"
     # Rows and the lock screen show only this, so it says what it is for and leaves the rest to the details.
-    detail = given.get("description") if "command" in given else Path(str(given.get("file_path") or "")).name
+    purpose = given.get("description") if tool == "REPL" or tool.lower() in SHELLS else None
+    detail = purpose or Path(str(given.get("file_path") or "")).name
     if tool and detail:
         what += f": {detail}"
     if isinstance(questions, list):
@@ -445,7 +511,8 @@ def describe(agent, data):
     elif tool == "ExitPlanMode":
         what = "has a plan for you to approve"
     host, project = place(data.get("cwd"))
-    fields = {"body": short(f"{agent} {what}"), **show_all(tool, given)}
+    body = short(f"{agent} {what}")
+    fields = {"body": body, **show_all(tool, given, body)}
     home = f"^{re.escape(str(Path.home()))}(?=/|$)"
     facts = {"File": given.get("file_path"), "Folder": data.get("cwd")}
     fields["facts"] = [{"label": label, "value": short(re.sub(home, "~", str(value)), 500)}
@@ -464,6 +531,15 @@ def settle(pattern):
         # Close to the end of the delay it may be on its way already.
         if waiting["since"] + HOOK_DELAY < time.time() + 5:
             clear(waiting["id"], withdrawn=waiting["id"] in removed)
+
+
+def forget_copies():
+    """A send that was killed leaves its copies behind. Nothing in the queue names them."""
+    known = {item["id"] for _, item in pending()}
+    for folder in ATTACHED.glob("*"):
+        with contextlib.suppress(FileNotFoundError):
+            if folder.name not in known and folder.stat().st_mtime < time.time() - DAY:
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 def forget_old(folder, life):
@@ -496,7 +572,7 @@ def handle_hook(event, agent, data):
             since, path, waiting = max(asked, key=lambda one: one[0])
             source, fields = waiting.pop("ask")
             save(path, waiting)
-            post(waiting["id"], source, fields, delay=max(0, since + HOOK_DELAY - time.time()))
+            post(pack(waiting["id"], source, fields), delay=max(0, since + HOOK_DELAY - time.time()))
         return
 
     if event == "blocked":
@@ -519,7 +595,7 @@ def handle_hook(event, agent, data):
         # The ID in the name keeps two hooks that run at once from overwriting each other's.
         save(WAITING / f"{prompt}-{ident}.json", waiting)
         if confirmed:
-            post(ident, source, fields, delay=HOOK_DELAY)
+            post(pack(ident, source, fields), delay=HOOK_DELAY)
         return
 
     # Another tool or a helper that finishes says nothing about the one that waits.
@@ -531,6 +607,11 @@ def handle_hook(event, agent, data):
     else:
         pattern = f"{session}-*.json"
     settle(pattern)
+    # A session that was killed says nothing more. What its prompt was about may be private.
+    for path in WAITING.glob("*.json"):
+        waiting = load(path)
+        if waiting and "ask" in waiting and waiting["since"] < time.time() - DAY:
+            path.unlink(missing_ok=True)
     forget_old(WAITING, LIFE)
     forget_old(REFUSALS, LIFE)
 
@@ -591,18 +672,32 @@ def keep_copy(ident, file):
             **({"caption": file["caption"]} if file.get("caption") else {})}
 
 
-def post(ident, source, fields, delay=0):
-    """Queue a notification, without what is empty and with names cut to what the server takes."""
+def pack(ident, source, fields):
+    """Make the request, without what is empty and with names cut to what the server takes."""
     fields = dict(fields)
-    fields["attachments"] = [entry if entry.get("kind") == "chart" else keep_copy(ident, entry)
-                             for entry in fields.pop("files", ())]
-    for name, most in (("host", 64), ("project", 100)):
-        source[name] = " ".join(plain(source[name]).split())[:most].strip()
-    body = {"requestId": ident, "source": source, **fields}
-    for part in (source, body):
-        for name in [name for name, value in part.items() if not value]:
-            del part[name]
-    queue("POST", "", body, kind=source["type"], ident=ident, sender=source["name"], delay=delay)
+    files = fields.pop("files", ())
+    try:
+        fields["attachments"] = [entry if entry.get("kind") == "chart" else keep_copy(ident, entry) for entry in files]
+        sizes = [copy.stat().st_size for copy in (ATTACHED / ident).glob("*")]
+        if any(size > FILE_SIZE for size in sizes) or sum(sizes) > ALL_FILES_SIZE:
+            raise ValueError(TOO_LARGE)
+        for name, most in (("host", 64), ("project", 100)):
+            source[name] = " ".join(plain(source[name]).split())[:most].strip()
+        body = {"requestId": ident, "source": source, **fields}
+        for part in (source, body):
+            for name in [name for name, value in part.items() if not value]:
+                del part[name]
+        if len(json.dumps(body, ensure_ascii=False).encode()) > REQUEST_SIZE:
+            raise ValueError(f"the text and charts are larger than {REQUEST_SIZE // 2**10} KiB together")
+    except BaseException:
+        shutil.rmtree(ATTACHED / ident, ignore_errors=True)
+        raise
+    return body
+
+
+def post(body, delay=0):
+    source = body["source"]
+    queue("POST", "", body, kind=source["type"], ident=body["requestId"], sender=source["name"], delay=delay)
 
 
 class Attach(argparse.Action):
@@ -714,12 +809,12 @@ def plain(text):
 def read_details(parser, path):
     try:
         text = sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
-        text = plain(text.decode("utf-8")).strip()
+        text = plain(text.decode("utf-8-sig")).strip("\n")
     except OSError as error:
         parser.error(f"--details: {error.strerror}: {path}")
     except UnicodeDecodeError:
         parser.error("--details must be UTF-8 text")
-    if not 0 < len(text) <= DETAILS:
+    if not text.strip() or len(text) > DETAILS:
         parser.error(f"--details must have 1 to {DETAILS} characters; attach a longer text with --file")
     return text
 
@@ -750,12 +845,17 @@ def read_links(parser, links):
     return found
 
 
+def no_constant(name):
+    raise ValueError(f"{name} is not a number")
+
+
 def read_attachments(parser, attach):
     found, names, size = [], set(), 0
     for kind, given, *caption in attach or ():
         named = re.fullmatch("([a-z0-9][a-z0-9-]{0,31})=(.+)", given)
         name, path = (named[1], Path(named[2])) if named and not Path(given).exists() else (None, Path(given))
-        path = path.expanduser()
+        with contextlib.suppress(RuntimeError):
+            path = path.expanduser()
         if not path.is_file():
             parser.error(f"--{kind}: no such file: {path}")
         if caption and not (0 < len(caption[0].strip()) <= 200 and caption[0].isprintable()):
@@ -767,37 +867,38 @@ def read_attachments(parser, attach):
             name = next(n for n in (base, *(f"{base}-{i}" for i in range(2, 99))) if n not in names)
         names.add(name)
         entry = {"name": name, **({"caption": caption[0].strip()} if caption else {})}
-        limit = CHART_SIZE if kind == "chart" else FILE_SIZE
+        limit = REQUEST_SIZE if kind == "chart" else FILE_SIZE
         try:
             with open(path, "rb") as opened:
                 length = os.fstat(opened.fileno()).st_size
                 if not 0 < length <= limit:
-                    parser.error(f"{path.name} is empty or larger than {limit // 1000} kB")
+                    parser.error(f"{path.name} is empty or larger than {limit // 2**10} KiB")
                 if kind == "chart":
-                    chart = json.loads(opened.read())
+                    chart = json.loads(opened.read(), parse_constant=no_constant)
         except OSError as error:
             parser.error(f"--{kind}: {error.strerror}: {path}")
-        except ValueError:
-            parser.error(f"--chart: {path.name} is not JSON")
+        except ValueError as error:
+            parser.error(f"--chart: {path.name} is not valid JSON: {error}")
         if kind == "chart":
             if not (isinstance(chart, dict) and set(chart) == {"type", "props"} and isinstance(chart["props"], dict)):
                 parser.error(f'--chart: {path.name} must be {{"type": "BarChart", "props": {{...}}}}')
             found.append({"kind": "chart", **entry, "chart": chart})
         else:
             size += length
-            found.append({**entry, "path": str(path.resolve()), "filename": plain(path.name)[-200:]})
+            shown = " ".join(plain(path.name).split())[-200:] or "file"
+            found.append({**entry, "path": str(path.resolve()), "filename": shown})
     charts = sum(entry.get("kind") == "chart" for entry in found)
     if charts > CHARTS or len(found) - charts > FILES or size > ALL_FILES_SIZE:
-        parser.error(f"attach up to {CHARTS} charts and {FILES} files, {ALL_FILES_SIZE // 2**20} MiB together")
+        parser.error(f"attach up to {CHARTS} charts and {FILES} files. {TOO_LARGE}")
     return found
 
 
 def check_places(parser, details, attached):
     """A name in the details that nothing has is a mistake the caller can still fix."""
-    text = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)", "", details)
-    text = re.sub(r"(?s)(`+)(?!`).*?(?<!`)\1(?!`)", "", text)
     have = {("chart" if entry.get("kind") == "chart" else "file", entry["name"]) for entry in attached}
-    for kind, name in re.findall(r"!\[[^\]]*\]\((file|chart):([^)\s]+)", text):
+    shown = []
+    places(details, lambda found: shown.append((found["kind"], found["name"])) or "!")
+    for kind, name in shown:
         if (kind, name) not in have:
             parser.error(f"the details show {kind}:{name}, but no --{kind} is called that; have: "
                          + (", ".join(sorted(":".join(one) for one in have)) or "none"))
@@ -809,7 +910,7 @@ def send(parser, args):
         message = plain(message).strip()
         if not message or len(message) > MESSAGE:
             parser.error(f"the message must have 1 to {MESSAGE} characters; put the rest in --details")
-    details = read_details(parser, args.details) if args.details else None
+    details = read_details(parser, args.details) if args.details is not None else None
     attached = read_attachments(parser, args.attach)
     check_places(parser, details or "", attached)
     ident = str(uuid.uuid4())
@@ -818,11 +919,16 @@ def send(parser, args):
               "project": args.project or project}
     fields = {"body": message, "choices": args.choice, "value": args.value, "details": details,
               "facts": read_facts(parser, args.fact), "links": read_links(parser, args.link), "files": attached}
+    try:
+        body = pack(ident, source, fields)
+    except (OSError, ValueError) as error:
+        print(f"notify: not sent: {error}", file=sys.stderr)
+        return REFUSED if isinstance(error, ValueError) else 1
     if args.type not in ("question", "info"):
         # The server ends these when something newer arrives, so there is no point in sending them now.
         over = MOMENTARY | {"attention"}
         withdraw(lambda item: item["sender"] == args.sender and item["type"] in over, replacing=True)
-    post(ident, source, fields)
+    post(body)
     print(ident)
 
 

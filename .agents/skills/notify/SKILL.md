@@ -30,10 +30,10 @@ The first four rows can carry the content below. They require a message and crea
 - `--details FILE` (or `-` for standard input) takes Markdown: headings, lists, tables and code. Put code and commands in fenced blocks that name their language, and changes in a `diff` block. Show the lines that matter, such as the failing test and its error, instead of a whole log.
 - `--fact "Tests=212 passed"` adds a key fact, such as a branch, a duration or a cost.
 - `--file shot.png "What it shows"` attaches a screenshot, PDF, log or other file. A picture often says more than a paragraph about it.
-- `--chart chart.json "What it shows"` draws numbers. The file has the `type` and `props` of an Aelita artifact chart, such as `{"type": "BarChart", "props": {"title": "Build time", "data": [{"label": "Mon", "value": 12}], "unit": "min"}}`.
+- `--chart chart.json "What it shows"` draws numbers. The file has a `type` (LineChart, AreaChart, BarChart, PieChart, DonutChart, ScatterChart, Heatmap, Sparkline or Gauge) and its `props`, such as `{"type": "BarChart", "props": {"title": "Build time", "data": [{"label": "Mon", "value": 12}], "unit": "min"}}`.
 - `--link URL "Title"` adds a page, such as a pull request or a run.
 
-Repeat an option to add more. To place a file or chart within the details, name it with `--file shot=shot.png` and write `![What it shows](file:shot)` or `![What it shows](chart:NAME)`. The rest follows the text in the order given. Pictures from the web are only shown as links.
+Repeat an option to add more, up to 12 facts, 6 links, 4 charts and 8 files of 25 MiB each and 50 MiB together. To place a file or chart within the details, name it with `--file shot=shot.png` and write `![What it shows](file:shot)` or `![What it shows](chart:NAME)`. The rest follows the text in the order given. Pictures from the web are only shown as links.
 
 Cockpit masks credentials in text and text files. It can't look into pictures, PDFs or other files, so check those yourself, and never send a secret on purpose.
 

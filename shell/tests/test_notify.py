@@ -120,12 +120,38 @@ class Notify(unittest.TestCase):
             ("AskUserQuestion", dict(questions=["odd"]), "Claude asks: odd",
              '```json\n{\n  "questions": [\n    "odd"\n  ]\n}\n```'),
             ("Bash", "odd", "Claude wants to use Bash", None),
+            ("mcp__f__edit", dict(command="create", path="/etc/x", file_text="all of it"),
+             "Claude wants to use mcp__f__edit",
+             '```json\n{\n  "command": "create",\n  "path": "/etc/x",\n  "file_text": "all of it"\n}\n```'),
+            ("Bash", dict(command="x", description="Try", dangerouslyDisableSandbox=True, run_in_background=False),
+             "Claude wants to use Bash: Try",
+             '```bash\nx\n```\n\n```json\n{\n  "dangerouslyDisableSandbox": true\n}\n```'),
+            ("Edit", dict(file_path="/a.py", old_string="a", new_string="b", replace_all=True),
+             "Claude wants to use Edit: a.py",
+             '```diff\n@@ -1 +1 @@\n-a\n+b\n```\n\n```json\n{\n  "replace_all": true\n}\n```'),
+            ("Edit", dict(file_path="/a.py", old_string="a\r\n", new_string="a\n"), "Claude wants to use Edit: a.py",
+             "```diff\n@@ -1,2 +1,2 @@\n-a␍\n+a\n \n```"),
+            ("ExitPlanMode", dict(plan="See ![d](file:arch) and `![x](file:y)`"),
+             "Claude has a plan for you to approve", "See [d](file:arch) and `![x](file:y)`"),
+            ("AskUserQuestion", dict(questions=[dict(question="Which?\n```\na\n```", multiSelect=True,
+                                                     options=[dict(label="A", preview="p")])]),
+             "Claude asks: Which? ``` a ```",
+             "Which?\n```\na\n```\n\nSeveral answers are possible.\n\n- **A**\n\n```\np\n```"),
+            ("REPL", dict(code="1", description="Count"), "Claude wants to use REPL: Count", "```javascript\n1\n```"),
         ]:
             with self.subTest(tool=tool, details=details):
                 fields = described(tool, given)
                 self.assertEqual((fields["body"], fields.get("details")), (body, details))
         self.assertIn({"label": "Folder", "value": "/work/app"}, fields["facts"])
-        self.assertEqual(len(described("Bash", dict(command="x", description="🚀" * 400))["body"]), 300)
+        long = described("Bash", dict(command="x", description="🚀" * 400))
+        self.assertEqual(len(long["body"]), 300)
+        self.assertIn("🚀" * 400, long["details"])
+        for text in ("`" * 30_000, "`" * 60_000, "x" * 60_000):
+            fields = described("Write", dict(file_path="/a", content=text))
+            self.assertLessEqual(len(fields["details"]), self.cli.DETAILS)
+            self.assertEqual(fields["files"][0]["text"], text)
+        with patch.object(self.cli, "FILE_SIZE", 1000):
+            self.assertEqual(described("Write", dict(file_path="/a", content="x" * 60_000))["files"], [])
 
     def test_a_long_command_is_attached_whole(self):
         command = "echo ``` 🚀\n" * 9000
@@ -170,6 +196,41 @@ class Notify(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.call("--type", "working", "--sender", "a", "--emoji", "🔨", "--fact", "a=b")
         self.assertEqual(len(self.cli.pending()), 1)
+
+    def test_a_send_that_fails_changes_nothing(self):
+        door = ["--sender", "a", "--emoji", "🔑", "--message", "Open the door"]
+        self.call("--type", "attention", *door)
+        before = self.cli.pending()
+        log = Path(os.environ["HOME"], "a.log")
+        log.write_text("text")
+        with patch("shutil.copyfile", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.call("--type", "failed", *door, "--file", str(log))[0], 1)
+        with patch.object(self.cli, "keep_copy", side_effect=lambda ident, file: log.write_text("x" * 2000) and
+                          (self.cli.ATTACHED / ident).mkdir(parents=True) or log.rename(
+                              self.cli.ATTACHED / ident / "copy") and {}), patch.object(self.cli, "FILE_SIZE", 1000):
+            self.assertEqual(self.call("--type", "failed", *door, "--file", str(log))[0], 2)
+        self.assertEqual(self.cli.pending(), before)
+        self.assertEqual(list(self.cli.ATTACHED.glob("*")), [])
+        chart = Path(os.environ["HOME"], "c.json")
+        chart.write_text('{"type": "Gauge", "props": {"value": NaN}}')
+        with self.assertRaises(SystemExit):
+            self.call("--type", "info", *door, "--chart", str(chart))
+
+    def test_private_text_does_not_stay(self):
+        asks = dict(session_id="gone", tool_name="Write", cwd="/work", hook_event_name="PermissionRequest",
+                    tool_input=dict(file_path="/work/.env", content="private"))
+        self.cli.handle_hook("blocked", "claude", asks)
+        old = self.cli.ATTACHED / self.id
+        old.mkdir(parents=True)
+        other = dict(session_id="other", hook_event_name="Stop")
+        self.cli.handle_hook("resumed", "claude", other)
+        self.cli.forget_copies()
+        self.assertEqual((len(list(self.cli.WAITING.glob("*"))), old.exists()), (1, True))
+        os.utime(old, (0, 0))
+        with patch("time.time", return_value=self.cli.time.time() + 2 * self.cli.DAY):
+            self.cli.handle_hook("resumed", "claude", other)
+            self.cli.forget_copies()
+        self.assertEqual((len(list(self.cli.WAITING.glob("*"))), old.exists()), (0, False))
 
     def test_claude_alerts_only_for_a_prompt_that_stays_open(self):
         asks = {"session_id": "s", "tool_name": "Bash", "cwd": "/work", "hook_event_name": "PermissionRequest"}
