@@ -1192,9 +1192,42 @@ function configure_agent_instructions() {
   fi
 }
 
+function add_notify_hooks() {
+  local agent=$1 settings=$2 backup suffix=0
+  backup="$BACKUP_DIR/${settings#"$HOME"/}"
+  while [ -e "$backup" ]; do
+    suffix=$((suffix + 1))
+    backup="$BACKUP_DIR/${settings#"$HOME"/}.$suffix"
+  done
+  roll "Adding the notify hooks to '$settings'..." "Hooking ${settings##*/}"
+  run python3 "$DOTFILES_DIR/shell/add-agent-hooks.py" "$agent" "$settings" "$backup" ||
+    warn "Could not add the notify hooks to '$settings'. See '$LOG_FILE'."
+}
+
+function configure_notify() {
+  # The server's address stays local: NOTIFY_SERVER in ~/.zshenv.local.
+  if ! command -v python3 &>/dev/null; then
+    warn "Skipping notify: python3 is missing."
+    return 0
+  fi
+  link shell/notify.py .local/bin/notify
+  link .agents/hooks/notify
+  add_notify_hooks claude "$HOME/.claude/settings.json"
+  if [ -d "$HOME/.codex" ]; then
+    add_notify_hooks codex "$HOME/.codex/hooks.json"
+  fi
+  if [ -d "$HOME/.cursor" ]; then
+    add_notify_hooks cursor "$HOME/.cursor/hooks.json"
+  fi
+  if [ -d "$HOME/.config/opencode" ]; then
+    link .config/opencode/plugins/notify.ts
+  fi
+}
+
 function install_skills_section() {
   configure_agent_skills || err "Failed to link agent skills."
   configure_agent_instructions || err "Failed to set up shared agent instructions."
+  configure_notify || err "Failed to set up notify."
 }
 
 function update_checkout() {

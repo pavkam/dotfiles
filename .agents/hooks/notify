@@ -1,0 +1,8 @@
+#!/bin/sh
+# Called by coding agents' hooks: notify blocked|resumed AGENT, with the hook's JSON on stdin.
+# Says when an agent waits at a prompt, and that it goes on. Never fails and never prints.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/notify/waiting
+# This runs after every tool call, so stop early when nothing waits.
+[ "$1" = blocked ] || ls "$state"/*.json >/dev/null 2>&1 || exit 0
+"$HOME/.local/bin/notify" --hook "$1" "$2" >/dev/null 2>&1
+exit 0

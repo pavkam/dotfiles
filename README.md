@@ -432,6 +432,25 @@ Everything in [.agents/skills](.agents/skills) is linked into `~/.agents/skills`
 
 Shared agent instructions live in [.agents/instructions](.agents/instructions), linked to `~/.agents/instructions`. The installer adds a session-start hook to Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) that loads them, so your own `CLAUDE.md` and `AGENTS.md` stay local and untouched. Top-level `*.md` files load in every session. Files in [rex/](.agents/instructions/rex) load only inside a Rex pane and teach agents how to name sessions and tabs, run tasks and subagents in panes, and show files in Leaf. Codex may ask you to trust the new hook the first time it runs.
 
+### Agent notifications
+
+`notify` lets a coding agent on any machine reach you when you aren't looking at its session. It sends a question with choices, a result or progress to one server that you choose, which passes it on to your phone and a signal lamp.
+
+```sh
+notify --type question --sender release-bot --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
+notify --list
+```
+
+It returns at once and delivers in the background, so a slow or missing connection never holds up an agent. Name the server in `~/.zshenv.local`; without it nothing is sent:
+
+```sh
+export NOTIFY_SERVER=user@server.example # or "local" on the server itself
+```
+
+The server needs a `~/.local/bin/notify-inbox` command that you can run over SSH without a password.
+
+The installer links the command and the [notify skill](.agents/skills/notify/SKILL.md), and adds hooks to the agents you have. Claude Code, Codex and OpenCode signal when they have waited 30 seconds for your permission, and stop when they go on. Cursor has no hook for that, so it only learns about the command. Codex asks you to review new hooks: run `/hooks` in it once.
+
 ### Python, Node.js, Rust and the keypad
 
 - **Python:** pyenv shims pick the version. Zsh activates project environments named `.venv`, `venv` or `.virtualenv`.
