@@ -468,8 +468,8 @@ def show_all(tool, given, body):
         covered = set()
     # What the text leaves out is part of what the user approves.
     rest = {name: value for name, value in given.items()
-            if name not in covered and value not in (None, False, "", [], {})
-            and name != "file_path" and not (name == "description" and short(str(value)) in body)}
+            if name not in covered and name != "file_path"
+            and not (name == "description" and short(str(value)) in body)}
     if not covered:
         if not rest:
             return {}
