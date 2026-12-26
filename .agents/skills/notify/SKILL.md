@@ -28,7 +28,7 @@ The first four rows can carry the content below. They require a message and crea
 `--message` is all that a list or the lock screen shows, up to 300 characters. It must make sense alone: what happened, and what you need. Leave out private data. Put everything else on the notice's page, so the user can judge it on the phone without opening the session:
 
 - `--details FILE` (or `-` for standard input) takes Markdown: headings, lists, tables and code. Put code and commands in fenced blocks that name their language, and changes in a `diff` block. Show the lines that matter, such as the failing test and its error, instead of a whole log.
-- `--fact "Tests=212 passed"` adds a key fact, such as a branch, a duration or a cost.
+- `--fact "Commit=1a2b3c4"` adds a key fact, such as a commit, an exit code or a cost. Say what the message doesn't: repeat nothing from it, nor the project and computer, which the page always shows.
 - `--file shot.png "What it shows"` attaches a screenshot, PDF, log or other file. A picture often says more than a paragraph about it.
 - `--chart chart.json "What it shows"` draws numbers. The file has a `type` (LineChart, AreaChart, BarChart, PieChart, DonutChart, ScatterChart, Heatmap, Sparkline or Gauge) and its `props`, such as `{"type": "BarChart", "props": {"title": "Build time", "data": [{"label": "Mon", "value": 12}], "unit": "min"}}`.
 - `--link URL "Title"` adds a page, such as a pull request or a run.
