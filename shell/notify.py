@@ -253,7 +253,7 @@ def hook(event, agent):
     data = json.load(sys.stdin)
     session = digest(agent, str(data.get("session_id")))
     member = digest(str(data.get("agent_id") or ""))
-    marker = f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}.json"
+    prompt = f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}"
 
     if event == "blocked":
         folder, message = describe(agent, data)
@@ -261,7 +261,8 @@ def hook(event, agent):
         ident = str(uuid.uuid4())
         # An agent shows one prompt at a time, so a new one means that the last is over.
         settle(f"{session}-{member}-*.json")
-        save(WAITING / marker, {"id": ident, "since": time.time()})
+        # The ID in the name keeps two hooks that run at once from overwriting each other's.
+        save(WAITING / f"{prompt}-{ident}.json", {"id": ident, "since": time.time()})
         queue(["send"], json.dumps({"id": ident, "type": "attention", "sender": name, "emoji": "✋",
                                     "message": message}),
               kind="attention", ident=ident, sender=name, delay=HOOK_DELAY)
@@ -270,7 +271,7 @@ def hook(event, agent):
     # Another tool or a helper that finishes says nothing about the one that waits.
     name = str(data.get("hook_event_name"))
     if name.startswith("PostToolUse"):
-        pattern = marker
+        pattern = f"{prompt}-*.json"
     elif name in ("Stop", "SubagentStop"):
         pattern = f"{session}-{member}-*.json"
     else:
@@ -486,8 +487,8 @@ def main():
                      args.text or "")
     if action == "clear":
         words = ["--all"] if args.all else ["--id", args.id] if args.id else ["--sender", args.sender]
-        # News is not something to clear, so it still goes out.
-        withdraw(lambda item: item["type"] != "info" and
+        # What failed or succeeded is still news, so it goes out all the same.
+        withdraw(lambda item: item["type"] in MOMENTARY | {"question", "attention"} and
                  (args.all or item["id"] == args.id or item["sender"] == args.sender))
         return queue(["clear", *words], sender=args.sender)
     if action == "list":
