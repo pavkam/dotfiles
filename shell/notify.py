@@ -3,6 +3,7 @@
 
   notify --type question --sender release-bot --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
   notify --type progress --sender build --emoji 🔨 --value 60
+  notify --type failed --sender build --emoji 🔨 --message "Tests fail on main" --link https://ci.example/1
   notify --wait ID [--timeout SECONDS]
   notify --clear --sender release-bot
 
@@ -211,6 +212,18 @@ def digest(*parts):
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
 
 
+def place(folder):
+    """The machine, and the project that this folder belongs to."""
+    host = socket.gethostname().split(".")[0]
+    home = Path.home()
+    for candidate in (folder, *folder.parents):
+        if candidate == home:
+            break
+        if (candidate / ".git").exists():
+            return host, candidate.name
+    return host, folder.name if folder != home else ""
+
+
 def describe(agent, data):
     folder = Path(str(data.get("cwd") or os.getcwd()))
     tool = str(data.get("tool_name") or "")
@@ -220,8 +233,8 @@ def describe(agent, data):
         what = "asks: " + " / ".join(str(question.get("question")) for question in questions)
     elif tool == "ExitPlanMode":
         what = "has a plan for you to approve"
-    host = socket.gethostname().split(".")[0]
-    return folder.name, f"{agent.capitalize()} {what}\n\nIn {folder.name or '/'} on {host}"[:1000]
+    host, project = place(folder)
+    return {"host": host, "project": project}, f"{agent.capitalize()} {what}\n\nIn {project or '~'} on {host}"[:1000]
 
 
 def settle(pattern):
@@ -260,15 +273,15 @@ def handle_hook(event, agent, data):
     prompt = f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}"
 
     if event == "blocked":
-        folder, message = describe(agent, data)
-        name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{agent}-{folder}")[:55] + f"-{session[:6]}"
+        where, message = describe(agent, data)
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{agent}-{where['project']}")[:55] + f"-{session[:6]}"
         ident = str(uuid.uuid4())
         # An agent shows one prompt at a time, so a new one means that the last is over.
         settle(f"{session}-{member}-*.json")
         # The ID in the name keeps two hooks that run at once from overwriting each other's.
         save(WAITING / f"{prompt}-{ident}.json", {"id": ident, "since": time.time()})
-        queue(["send"], json.dumps({"id": ident, "type": "attention", "sender": name, "emoji": "✋",
-                                    "message": message}),
+        queue(["send"], compact({"id": ident, "type": "attention", "sender": name, "emoji": "✋",
+                                 "message": message, **where}),
               kind="attention", ident=ident, sender=name, delay=HOOK_DELAY)
         return
 
@@ -312,6 +325,19 @@ def identifier(text):
         raise argparse.ArgumentTypeError("use the ID that notify printed") from None
 
 
+def link(text):
+    if not re.fullmatch(r"https://[^\s/]\S{0,1990}", text):
+        raise argparse.ArgumentTypeError("use an https address")
+    return text
+
+
+def compact(fields):
+    """As JSON, without what is empty and with names cut to what the server takes."""
+    for name, most in (("host", 64), ("project", 100)):
+        fields[name] = " ".join(plain(fields[name]).split())[:most].strip()
+    return json.dumps({k: v for k, v in fields.items() if v})
+
+
 def number(lowest, highest):
     def parse(text):
         if not re.fullmatch(r"[0-9]{1,5}", text) or not lowest <= int(text) <= highest:
@@ -340,6 +366,8 @@ def build_parser():
     parser.add_argument("--message", help="what to say, up to 1000 characters; - reads stdin")
     parser.add_argument("--choice", action="append", help="an answer to offer, 2 to 6 times; with --answer, its number")
     parser.add_argument("--value", type=number(1, 100), help="percent done, for progress")
+    parser.add_argument("--link", type=link, help="the page it is about, such as a pull request or a failed run")
+    parser.add_argument("--project", help="what it is about, when that isn't the current folder's project")
     parser.add_argument("--timeout", type=number(1, 86400), help="seconds to wait (300)")
     parser.add_argument("--text", help="an answer in words")
     parser.add_argument("--id", type=identifier)
@@ -348,7 +376,7 @@ def build_parser():
 
 
 ALLOWED = {
-    "type": {"sender", "emoji", "message", "choice", "value"},
+    "type": {"sender", "emoji", "message", "choice", "value", "link", "project"},
     "wait": {"timeout"},
     "answer": {"choice", "text"},
     "clear": {"id", "sender", "all"},
@@ -358,7 +386,8 @@ ALLOWED = {
 def check(parser, args):
     action = next(name for name in ("type", "wait", "answer", "clear", "list", "status", "hook", "deliver")
                   if getattr(args, name))
-    for option in ("sender", "emoji", "message", "choice", "value", "timeout", "text", "id", "all"):
+    for option in ("sender", "emoji", "message", "choice", "value", "link", "project", "timeout", "text", "id",
+                   "all"):
         if getattr(args, option) not in (None, False) and option not in ALLOWED.get(action, ()):
             parser.error(f"--{option} does not go with --{action}")
     if action == "type":
@@ -397,14 +426,15 @@ def send(parser, args):
         if not message or len(message) > 1000:
             parser.error("the message must have 1 to 1000 characters")
     ident = str(uuid.uuid4())
+    host, project = place(Path.cwd())
     fields = {"id": ident, "type": args.type, "sender": args.sender, "emoji": args.emoji, "message": message,
-              "choices": args.choice, "value": args.value}
+              "choices": args.choice, "value": args.value, "host": host, "project": args.project or project,
+              "link": args.link and {"url": args.link}}
     if args.type not in ("question", "info"):
         # The server ends these when something newer arrives, so there is no point in sending them now.
         over = MOMENTARY | {"attention"}
         withdraw(lambda item: item["sender"] == args.sender and item["type"] in over)
-    queue(["send"], json.dumps({k: v for k, v in fields.items() if v is not None}),
-          kind=args.type, ident=ident, sender=args.sender)
+    queue(["send"], compact(fields), kind=args.type, ident=ident, sender=args.sender)
     print(ident)
 
 

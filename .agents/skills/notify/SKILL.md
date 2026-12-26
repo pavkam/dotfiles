@@ -35,6 +35,7 @@ All but `progress`, `working`, `meeting` and `person` ring the phone. Send what 
 
 - Say what happened and what you need in one or two sentences that make sense without this session. Name the project.
 - Make each choice an action, with the one you recommend first.
+- The machine and the project of the current folder go along by themselves. Use `--project` when it is about another one, and `--link` for the pull request, run or page it is about.
 - Never include secrets, tokens or private data.
 - Pick the emoji for the subject, such as 🚀 for a release or 🔑 for a sign-in.
 - Choose a sender that names the work, such as `checkout-release`, and keep it. What a sender says next replaces what it said before, except its questions.
