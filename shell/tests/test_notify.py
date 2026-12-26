@@ -251,6 +251,12 @@ class Notify(unittest.TestCase):
         self.cli.handle_hook("resumed", "claude", ends)
         self.assertEqual(self.cli.pending(), [])
 
+    def test_a_chosen_computer_name_is_shown(self):
+        with patch("socket.gethostname", return_value="D12345.local"):
+            self.assertEqual(self.cli.place("/work/app"), ("D12345", "app"))
+            with patch.dict(os.environ, NOTIFY_HOST="Work Mac"):
+                self.assertEqual(self.cli.place("/work/app"), ("Work Mac", "app"))
+
     def test_question_and_unicode(self):
         code, ident = self.call("--type", "question", "--sender", "build", "--emoji", "🚀",
                                 "--message", "🚀" * 300, "--choice", "Go", "--choice", "Wait",

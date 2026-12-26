@@ -449,6 +449,7 @@ The printed ID confirms queuing. Use `notify --get ID` to check the phone result
 
 ```sh
 export NOTIFY_SERVER=server.example # or "local" on the server itself
+export NOTIFY_HOST="Work Mac"       # optional, when the computer's own name says little
 ```
 
 Cockpit listens on a private port of that server, and Tailscale publishes it to your own devices as port 8790: `tailscale serve --bg --http=8790 18791`. There is no password, so keep the port off any other network. For a different port, add it, as in `server.example:9000`. The name must be the one that Cockpit is set up to answer to.

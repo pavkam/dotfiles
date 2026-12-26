@@ -82,15 +82,20 @@ ATTACHED = STATE / "files"
 
 # --- the server --------------------------------------------------------------
 
-def server():
-    """Where Cockpit listens. NOTIFY_SERVER names its machine, or is "local" on that machine itself."""
-    name = os.environ.get("NOTIFY_SERVER")
+def setting(name):
+    value = os.environ.get(name)
     if shutil.which("zsh"):
         # A new shell has the current setting. A long session keeps the one it started with, and apps
         # started outside a shell have none.
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            name = subprocess.run(["zsh", "-c", 'printf %s "$NOTIFY_SERVER"'], text=True, timeout=10,
-                                  stdin=subprocess.DEVNULL, capture_output=True).stdout.strip()
+            value = subprocess.run(["zsh", "-c", f'printf %s "${name}"'], text=True, timeout=10,
+                                   stdin=subprocess.DEVNULL, capture_output=True).stdout.strip()
+    return value
+
+
+def server():
+    """Where Cockpit listens. NOTIFY_SERVER names its machine, or is "local" on that machine itself."""
+    name = setting("NOTIFY_SERVER")
     if not name:
         return None
     if name == "local":
@@ -357,7 +362,8 @@ def digest(*parts):
 
 def place(folder=None):
     """The machine, and the project of this folder or the current one, when that can be told."""
-    host = socket.gethostname().split(".")[0]
+    # A company may name its machines after their serial numbers.
+    host = setting("NOTIFY_HOST") or socket.gethostname().split(".")[0]
     # The folder may be gone or closed to us. That must not cost the user the message.
     with contextlib.suppress(OSError):
         folder, home = Path(folder or os.getcwd()), Path.home()
