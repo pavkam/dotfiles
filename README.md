@@ -447,7 +447,7 @@ It returns at once and delivers in the background, so a slow or missing connecti
 export NOTIFY_SERVER=server.example # or "local" on the server itself
 ```
 
-Cockpit listens on a private port of that server, and Tailscale publishes it to your own devices as port 8790: `tailscale serve --bg --http=8790 18791`. There is no password, so keep the port off any other network. For a different port, give a full address such as `http://server.example:9000`.
+Cockpit listens on a private port of that server, and Tailscale publishes it to your own devices as port 8790: `tailscale serve --bg --http=8790 18791`. There is no password, so keep the port off any other network. For a different port, add it, as in `server.example:9000`. The name must be the one that Cockpit is set up to answer to.
 
 The installer links the command and the [notify skill](.agents/skills/notify/SKILL.md), and adds hooks to the agents you have. Claude Code, Codex and OpenCode signal when they have waited 30 seconds for your permission, and stop when they go on. Cursor has no hook for that, so it only learns about the command. Codex asks you to review new hooks: run `/hooks` in it once.
 

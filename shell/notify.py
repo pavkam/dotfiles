@@ -24,8 +24,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -48,7 +46,9 @@ LIFE = 30 * 24 * 3600
 
 HOOK_DELAY = 30             # an agent that waits for less than this needs no signal
 
-CALL_TIMEOUT = 60           # Cockpit answers once Apple has
+CONNECT_TIMEOUT = 5
+ANSWER_TIMEOUT = 10
+ALERT_TIMEOUT = 60          # Cockpit answers once Apple has
 FIRST_RETRY, LAST_RETRY = 2, 60
 WAIT_CHUNK = 240
 STILL_WAITING = 3
@@ -71,36 +71,35 @@ def server():
                                   stdin=subprocess.DEVNULL, capture_output=True).stdout.strip()
     if not name:
         return None
-    if "://" in name:
-        return name.rstrip("/")
+    if name == "local":
+        return "127.0.0.1:18791"
     # Tailscale publishes Cockpit's own port to the user's devices.
-    return "http://127.0.0.1:18791" if name == "local" else f"http://{name}:8790"
+    return name if ":" in name else f"{name}:8790"
 
 
-def ask_server(method, path="", body=None, timeout=CALL_TIMEOUT):
+def ask_server(method, path="", body=None, wait=0):
     """Make one request: how it went (0, 1 = try again, or REFUSED), what it says, and what is wrong."""
     address = server()
     if address is None:
         return 1, None, "NOTIFY_SERVER is not set. Add it to ~/.zshenv.local."
-    request = urllib.request.Request(f"{address}/internal/notifications{path}", method=method,
-                                     data=None if body is None else json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"})
+    status = code = None
     try:
-        # Never through a proxy: this stays between the user's own machines.
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as reply:
-            return 0, json.load(reply)["data"], ""
-    except urllib.error.HTTPError as error:
-        with error:
-            try:
-                problem = json.load(error)["error"]
-                code, reason = problem["code"], problem.get("message") or problem["code"]
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                code, reason = None, f"the server answered {error.code}"
-        # Only Cockpit itself can refuse for good. While it restarts or is updated, others answer for it.
-        final = 400 <= error.code < 500 and error.code not in (408, 425, 429) and code not in (None, "route_not_found")
-        return REFUSED if final else 1, None, reason
+        with contextlib.closing(http.client.HTTPConnection(address, timeout=CONNECT_TIMEOUT)) as connection:
+            connection.connect()
+            connection.sock.settimeout(ALERT_TIMEOUT if method == "POST" else ANSWER_TIMEOUT + wait)
+            connection.request(method, f"/internal/notifications{path}", body and json.dumps(body),
+                               {"Content-Type": "application/json"})
+            reply = connection.getresponse()
+            status, answer = reply.status, json.load(reply)
+        if 200 <= status < 300:
+            return 0, answer["data"], ""
+        code, reason = answer["error"]["code"], answer["error"]["message"]
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
-        return 1, None, f"no answer from the server ({type(error).__name__})"
+        reason = f"the server answered {status}" if status else f"no answer from the server ({type(error).__name__})"
+    # Only Cockpit itself can refuse for good, and not when just the setup is wrong (403). While it
+    # restarts or is updated, others answer for it.
+    final = code not in (None, "route_not_found") and 400 <= status < 500 and status not in (403, 408, 425, 429)
+    return REFUSED if final else 1, None, reason
 
 
 # --- the outbox --------------------------------------------------------------
@@ -183,7 +182,7 @@ def deliver_all():
             PROBLEM.unlink(missing_ok=True)
             retry = FIRST_RETRY
         else:
-            save(PROBLEM, error or f"the server answered {code}")
+            save(PROBLEM, error)
             for _ in range(retry):
                 if successor_waits():
                     return False
@@ -256,7 +255,7 @@ def describe(agent, data):
     elif tool == "ExitPlanMode":
         what = "has a plan for you to approve"
     host, project = place(data.get("cwd"))
-    return {"host": host, "project": project}, f"{agent.capitalize()} {what}\n\nIn {project or '~'} on {host}"[:1000]
+    return {"host": host, "project": project}, plain(f"{agent.capitalize()} {what}").strip()[:1000]
 
 
 def settle(pattern):
@@ -500,8 +499,9 @@ def wait(ident, seconds):
             time.sleep(min(1, left))
             continue
         chunk = max(1, min(WAIT_CHUNK, round(left)))
-        code, item, error = ask_server("GET", f"/{ident}?wait={chunk}", timeout=chunk + CALL_TIMEOUT)
+        code, item, error = ask_server("GET", f"/{ident}?wait={chunk}", wait=chunk)
         if code == 0 and item["state"] == "open":
+            time.sleep(1)
             continue
         if code == 0:
             show(item)
