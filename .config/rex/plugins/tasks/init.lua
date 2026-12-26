@@ -38,8 +38,9 @@ function tasks.setup(opts)
     local source, blocks = sidebar.source(ctx, "Focus a pane to open Agent Tasks")
     local project = args and args.project
     if project and project < 1 then error("Choose a positive project ID", 0) end
-    local base = board_status(board)
-    if not project and not keep_open and not (args and args.repository) then
+    local decisions = args and args.decisions
+    local base = (decisions and "decisions-" or "") .. board_status(board)
+    if not decisions and not project and not keep_open and not (args and args.repository) then
       local reports = rex.block.call(sidebar.terminal, "program_status", { block_id = source.block_id })
       for _, record in ipairs(reports and reports.records or {}) do
         local id = record.id or ""
@@ -92,7 +93,7 @@ function tasks.setup(opts)
       pane = sidebar.new{
         ui = opts.ui, viewer = opts.root .. "/viewer.lua",
         status = { id = status_id, app = "rex-tasks" },
-        label = "📋 Tasks",
+        label = decisions and "Decisions" or "📋 Tasks",
         full_height = true, ratio = 0.58,
       }
       panes[status_id] = pane
@@ -107,6 +108,7 @@ function tasks.setup(opts)
       or folder:match("([^/]+)/*$") or folder
     local place = board ~= "local" and board or (ssh and ssh.label) or ctx.server
     return pane.open(ctx, source, { board = board,
+      collection = decisions and "decisions" or nil,
       project = project, project_title = args and args.title, status_id = status_id, source_block = source.block_id,
       repository = repository, directory = cwd, ssh = ssh,
       source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source),
@@ -126,6 +128,18 @@ function tasks.setup(opts)
     end,
   }
   rex.bind(opts.key, "open_tasks")
+
+  rex.action{
+    name = "open_decisions", title = "Tasks: Decisions",
+    description = "Open questions awaiting a user decision",
+    keywords = "tasks decisions questions unblock lead",
+    args = { board = "string?", project = "integer?", repository = "string?", local_board = "boolean?" },
+    run = function(ctx, args)
+      args = args or {}
+      args.decisions = true
+      return show_board(ctx, args)
+    end,
+  }
 
   rex.action{
     name = "task_project", title = "Start a shared Tasks project",
@@ -176,8 +190,6 @@ function tasks.setup(opts)
   end
   rex.action{ name = "task_contact", title = "Register a Codex task contact",
     args = { thread = "string" }, run = peer }
-  rex.action{ name = "task_message", title = "Queue a message for a Codex peer",
-    args = { message = "string" }, run = peer }
 
   -- Mark this host as the Tasks master (once), so every other Rex host finds
   -- it through its own host list (docs/tasks.md).
@@ -214,10 +226,21 @@ function tasks.setup(opts)
       if (record.effective_app or record.app) == "codex" and record.owner and record.owner.pid then
         local result = store_run({ "--peer", block_id, tostring(record.owner.pid), "codex" },
           { stdin = assert(rex.json.encode({ message = text })), timeout = 8 })
-        return result and result.ok
+        if result and result.ok then return true end
+        -- Only a missing registration is safe to retry through the terminal.
+        if result and (result.stderr or ""):find("no registered thread", 1, true) then return "unregistered" end
+        return false
       end
     end
   end
+  rex.action{ name = "task_message", title = "Deliver a Tasks notice to an agent",
+    args = { message = "string" },
+    run = function(ctx, args)
+      local source = sidebar.source(ctx, "Target the receiving agent's Rex block")
+      local receipt = messages().deliver_local(source.block_id, args.message, nil, nil, codex_queue)
+      receipt.queued = receipt.status == "queued" or receipt.status == "delivered"
+      return receipt
+    end }
   rex.action{
     name = "agent_message", title = "Message an agent",
     description = "Send a message to an agent pane by label or block ID, on this or another Rex host",
@@ -298,7 +321,7 @@ function tasks.setup(opts)
       query = "string?", tab = "string?", live = "boolean?", since = "integer?", since_watch = "integer?", folded = "string?", actor_event = "integer?",
       hide_finished = "boolean?",
       due = "string?", delay = "integer?", location = "string?", artifact = "integer?", timeout = "integer?",
-      wip = "integer?", member = "integer?", role = "string?",
+      wip = "integer?", member = "integer?", role = "string?", ttl = "integer?", question = "integer?",
       priority = "integer?", repo = "string?", path = "string?", revision = "integer?",
     },
     run = function(ctx, args)

@@ -14,6 +14,52 @@ import time
 from . import coordination, jsonx, system
 from .values import fail, first, is_int, number, trim
 
+LEAD_INTERVAL = 600
+
+
+def schedule_leads(db):
+    """Keep one deadline per active coordinator, independent of board viewers."""
+    leads = db.state.get("coordinators") or []
+    if not leads and not db.state.get("lead_notices"):
+        return
+    tasks = {r["id"]: r["project"] for r in db.items.values() if r.get("kind") == "task" and not r.get("deleted")
+             and r.get("status") in ("todo", "in progress", "in review", "integrating", "blocked", "needs decision")}
+    active = set(tasks.values())
+    for row in leads:
+        if row["project"] in active and system.block(row["block_id"].split("@")[0]):
+            row.setdefault("check_at", int(time.time()) + LEAD_INTERVAL)
+        else:
+            row.pop("check_at", None)
+    if db.state.get("lead_notices"):
+        projects = {row["project"] for row in leads}
+        db.state["lead_notices"] = [
+            n for n in db.state["lead_notices"] if n["project"] in projects and n["task"] in tasks
+            and db.items[n["task"]]["status"] in ("todo", "in progress")]
+
+
+def lead_notice(db):
+    """Claim before sending. Retries must never submit a message twice."""
+    leads = db.state.get("coordinators") or []
+    now = int(time.time())
+    pending = db.state.get("lead_notices") or []
+    for note in pending:
+        if note.get("due", 0) > now:
+            continue
+        lead = lookup(leads, "project", note["project"])
+        if lead:
+            pending.remove(note)
+            return {"block_id": lead["block_id"], "note": note,
+                    "message": "[Tasks · project #%d] User decision on task #%d. Read comment #%d, "
+                               "check the handoff and resume when ready." % (
+                                   note["project"], note["task"], note["comment"])}
+    for row in leads:
+        if row.get("check_at") is not None and row["check_at"] <= now:
+            row["check_at"] = now + LEAD_INTERVAL
+            return {"block_id": row["block_id"],
+                    "message": "[Tasks · project #%d] Lead check-in. Check the other agents, open questions, "
+                               "reviews and ready work. Redistribute tasks if needed. Respect user holds, "
+                               "WIP and file ownership." % row["project"]}
+
 
 def civil_days(y, m, d):
     """March-based Gregorian calendar, so OS local time and daylight saving
@@ -210,6 +256,9 @@ def publish(db, now):
 
 
 def claim(db):
+    notice = lead_notice(db)
+    if notice:
+        return notice
     rows, deliveries = records(db)
     found = None
     for d in deliveries:
@@ -246,7 +295,9 @@ def next_wake(path):
     for d in state.get("reminder_deliveries") or []:
         if first(d.get("status"), "pending") == "pending":
             return 0
-    due = None
+    deadlines = [lead["check_at"] for lead in state.get("coordinators") or [] if "check_at" in lead]
+    deadlines.extend(n.get("due", 0) for n in state.get("lead_notices") or [])
+    due = min(deadlines, default=None)
     for row in state.get("reminders") or []:
         if first(row.get("status"), "scheduled") == "scheduled" and (due is None or row["due"] < due):
             due = row["due"]
@@ -266,6 +317,7 @@ def tick(boardpath, send=None):
     path = board_path(boardpath)
 
     def first_pass(db):
+        schedule_leads(db)
         publish(db, int(time.time()))
         return claim(db)
     delivery = transaction(path, True, first_pass)
@@ -281,7 +333,13 @@ def tick(boardpath, send=None):
             ok, queued = False, None
 
         def settle(db, delivery=delivery, ok=ok, queued=queued, attempt=attempt):
-            if ok and queued is True:
+            # Only a confirmed draft hold guarantees that no paste was attempted.
+            if queued == "held" and "note" in delivery:
+                note = delivery["note"]
+                if note.get("attempts", 0) < 20:
+                    note.update(due=int(time.time()) + 30, attempts=note.get("attempts", 0) + 1)
+                    db.state.setdefault("lead_notices", []).append(note)
+            if ok and queued is True and "event" in delivery:
                 for d in db.state["reminder_deliveries"]:
                     if d.get("event") == delivery["event"] and d.get("block_id") == delivery["block_id"]:
                         d["status"] = "queued"
@@ -319,11 +377,18 @@ def ensure_clock(boardpath, schedule_changed):
         previous = os.umask(0o077)
         try:
             with open(signal, "w") as handle:
-                handle.write("%d %d\n" % (os.getpid(), int(time.time())))
+                handle.write("%d %d\n" % (os.getpid(), time.time_ns()))
         finally:
             os.umask(previous)
     if not pending:
         return
+    # Frequent board reads should not spawn another process for a running clock.
+    if found:
+        with open(signal, "rb") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
     system.detach(entry() + ["tasks", "--supervise", path])
 
 

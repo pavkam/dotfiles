@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
@@ -195,6 +196,65 @@ class CoordinationTests(unittest.TestCase):
             with self.assertRaisesRegex(Failure, "already sent"):
                 a.run({"op": "cancel_reminder", "id": found["id"]})
         files.transaction(path, True, check)
+
+    def test_lead_clock_and_decisions_follow_takeover(self):
+        path = self.tmp + "/.tasks"
+        lead = "block:12345678-1234-1234-1234-000000000001"
+        replacement = "block:12345678-1234-1234-1234-000000000002@peer"
+        calls = []
+
+        def action(who, op, **args):
+            def execute(db):
+                t = tracker(db, who)
+                t.viewer = who == OBSERVER
+                return t.run(dict(op=op, **args))
+            return files.transaction(path, engine.is_write(op), execute)
+
+        def submit(block, message):
+            calls.append((block, message))
+            return "held" if len(calls) == 2 else True
+
+        with patch.object(reminders.time, "time", return_value=1000) as now:
+            project = action(lead, "create", kind="project", title="Delivery")["id"]
+            lane = action(lead, "create", kind="lane", title="Main", parent=project)["id"]
+            action(lead, "team", project=project, wip=1)
+            task = action(lead, "create", kind="task", parent=lane, title="Build")
+            self.assertIsNone(reminders.next_wake(path))
+            action(lead, "update", id=task["id"], status="todo")
+            action(PEER, "create", kind="comment", parent=task["id"], description="Contributor")
+            revision = action(lead, "revision")["revision"]
+            now.return_value += reminders.LEAD_INTERVAL - 1
+            self.assertEqual(reminders.tick(path, submit), 1)
+            self.assertFalse(calls)
+            now.return_value += 1
+            reminders.tick(path, submit)
+            reminders.tick(path, submit)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], lead)
+            self.assertIn("Redistribute", calls[0][1])
+            self.assertEqual(action(lead, "revision")["revision"], revision)
+            task = action(lead, "get", id=task["id"])
+            action(OBSERVER, "block", id=task["id"], version=task["version"])
+            task = action(lead, "get", id=task["id"])
+            action(OBSERVER, "decide", id=task["id"], version=task["version"], description="Private answer",
+                   recipient_version=task["recipient_version"])
+            self.assertEqual(reminders.tick(path, submit), 30)
+            self.assertNotIn("Private answer", calls[1][1])
+            self.assertIn("Read comment", calls[1][1])
+            action(replacement, "recover", project=project, version=action(lead, "get", id=project)["version"],
+                   description="Handoff")
+            now.return_value += 30
+            reminders.tick(path, submit)
+            self.assertEqual(calls[2], (replacement, calls[1][1]))
+            now.return_value += reminders.LEAD_INTERVAL * 2
+            reminders.tick(path, submit)
+            self.assertEqual(len(calls), 4, "No backlog of missed checks")
+            self.assertEqual(calls[3][0], replacement)
+            action(replacement, "cancel", id=task["id"])
+            self.assertIsNone(reminders.next_wake(path))
+            action(replacement, "uncoordinate", id=project)
+            self.assertIsNone(reminders.tick(path, submit))
+            self.assertEqual(len(calls), 4)
 
     def test_clock_ticks_on_deadlines_and_signal_changes(self):
         path = self.tmp + "/timer/.tasks"

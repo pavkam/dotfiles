@@ -2640,7 +2640,7 @@ do
     elseif request.op == "event" then
       for _, entry in ipairs(events) do if entry.id == request.id then return entry end end
     end
-    local data = { revision = revision, watch_revision = watch_revision }
+    local data = { revision = revision, watch_revision = watch_revision, decision_count = #(feeds.decisions or {}) }
     if request.since == revision and request.since_watch == watch_revision then return data end
     data.item = by_id[request.id]
     if request.tab == "details" then return data end
@@ -2747,7 +2747,7 @@ do
       exec = function() return { ok = true, stdout = "board" } end,
       json = { encode = function(args)
         request = args
-        if args.op == "update" or args.op == "cancel" then written = args end
+        if args.op == "update" or args.op == "block" or args.op == "cancel" then written = args end
         return args.op
       end, decode = reply },
     }
@@ -2834,6 +2834,90 @@ do
     check(form.closed and parent.focus == focus and not parent.closed)
     comment_layer = nil
   end
+  do
+    local pending = item(8, "task", "Release", "Build", lane.id, 0, "needs decision")
+    pending.project, pending.version, pending.recipient_version = project.id, 18, 3
+    pending.decision_request = "Ship the import feature now? " .. string.rep("Additional details. ", 20)
+    pending.ttl, pending.return_limit, pending.destination = 1, 3, "lead queue"
+    pending.coordinator = { agent = "Lead", block_id = "block:lead" }
+    feeds.decisions = { pending }
+    local root = start({ store = "store", source_block = "fixture", project = project.id, board = "shared" })
+    screen(root)
+    root.focus:select_id(task.id)
+    for _, width in ipairs({ 20, 24, 26, 32 }) do
+      has(footer(root, width, 14), "⌃B Block")
+      task.status = "blocked"
+      has(footer(root, width, 14), "⌃B Decide")
+      task.status = "in review"
+    end
+    root.focus:select_id(project.id)
+    key(root, "left")
+    has(footer(root, 32, 14), "Decisions 1")
+    click_footer(root, "Decisions", 32, 14)
+    local args = split.layout.block.options.command[4]
+    check(args.collection == "decisions" and args.project == project.id and args.board == "shared")
+    local pane = start(args)
+    check(request.id == project.id and request.tab == "decisions")
+    has(screen(pane, 90, 22), "Ship the import feature now?")
+    has(footer(pane, 32, 14), "Decide")
+    check(pane:selection_value() == pending.decision_request)
+    click_footer(pane, "Decide", 32, 14)
+    args = comment_layer.layout.block.options.command[4]
+    check(args.decision_id == pending.id and args.board == "shared" and not args.decision_request)
+    comment_layer = nil
+    key(pane, "open")
+    check(comment_layer.layout.block.options.command[4].decision_id == pending.id)
+    local writes, job = 0
+    local host = { session = {}, json = { encode = function(v) return v end, decode = function(v) return v end },
+      exec = { start = function(command, opts)
+        job = { request = opts.stdin, running = function(self) return not self.result end,
+          wait = function(self) return self.result end }
+        if opts.stdin.op == "get" then job.result = { ok = true, stdout = pending }
+        else
+          check(command[#command] == "--viewer")
+          writes = writes + 1
+        end
+        return job
+      end } }
+    local form = launch("tasks", host, nil, args)
+    has(screen(form, 32, 11), "Queue for Lead")
+    has(footer(form, 20, 9), "F2 Decide")
+    has(screen(form, 120, 26), "Returns used 2/3")
+    screen(form, 32, 11)
+    local body, editor = form.body[2], form.focus
+    check(body.page >= 2 and body.bar and body.top == 1)
+    form:handle("wheel_down", 2, 1)
+    screen(form, 32, 11)
+    check(body.top > 1 and form.focus == editor)
+    body.top = 1
+    screen(form, 32, 11)
+    form:handle("click", 1 + body.page, body.bar.x)
+    form:handle("release", 1 + body.page, body.bar.x)
+    screen(form, 32, 11)
+    check(body.top > 1 and form.focus == editor)
+    has(key(form, form:binding("F2")), "Write a decision first")
+    key(form, "text", "Wait for QA\nThen ship.")
+    has(key(form, "quit"), "Discard the decision on task #8?")
+    key(form, "open")
+    check(not form.closed and writes == 0)
+    click_footer(form, "Decide", 32, 14)
+    key(form, form:binding("F2"))
+    check(writes == 1 and job.request.op == "decide" and job.request.version == 18)
+    check(job.request.id == 8 and job.request.recipient_version == 3 and job.request.board == "shared")
+    job.result = { ok = false, stderr = "Version changed" }
+    has(screen(form), "Version changed")
+    pending.version = 20
+    key(form, "refresh")
+    check(form.focus.value == "Wait for QA\nThen ship." and not form.closed)
+    key(form, form:binding("\19"))
+    check(writes == 2 and job.request.version == 20 and job.request.description == "Wait for QA\nThen ship.")
+    job.result = { ok = true, stdout = { id = 8 } }
+    form:poll_read()
+    check(form.closed and not pane.closed)
+    feeds.decisions = {}
+    has(key(pane, "refresh"), "No decisions waiting")
+    split, comment_layer = nil, nil
+  end
   local board = start({ store = "store", source_block = "fixture", source_label = "Planner" })
   do
     check(request.tab == "tree" and not request.id)
@@ -2870,11 +2954,14 @@ do
       check(#board.pages == 0 and not board.closed and board.focus == tree and tree:current() == other)
     end
     local prior = request
-    for _, code in ipairs({ "\4", "[100;5u", "[20~" }) do
+    for _, code in ipairs({ "\4", "[100;5u" }) do
       key(board, board:binding(code))
       check(board.focus == tree and tree:current() == other and request == prior and not split)
       check(not screen(board, 160, 28):find("Content", 1, true))
     end
+    key(board, board:binding("[20~"))
+    check(split.layout.block.options.command[4].collection == "decisions" and tree:current() == other)
+    split = nil
     key(board, "tab")
     check(request.tab == "history" and not request.id)
     key(board, "backtab")
@@ -3401,14 +3488,24 @@ do
   key(board, "delete")
   check(#board.pages == 0, "Task selection cannot delete its project")
   do
+    for _, width in ipairs({ 20, 24, 28, 32, 42, 120 }) do
+      has(footer(board, width, 16), "⌃B Block")
+      click_footer(board, "Block", width, 16)
+      check(written.op == "block" and written.id == task.id)
+      task.status = "blocked"
+      has(footer(board, width, 16), "⌃B Decide")
+      click_footer(board, "⌃B", width, 16)
+      check(comment_layer.layout.block.options.command[4].decision_id == task.id)
+      task.status, comment_layer = "in review", nil
+    end
     local bar = footer(board, 120, 24)
     has(bar, "⌃B Block") has(bar, "⌃X Cancel")
     check(board:binding("\24") == "cancel" and board:binding("[120;5u") == "cancel")
     key(board, "block")
-    check(written.op == "update" and written.id == task.id and written.status == "blocked")
+    check(written.op == "block" and written.id == task.id)
     has(key(board, "cancel"), "Mark task #" .. task.id)
     key(board, "open")
-    check(#board.pages == 0 and written.op == "update", "Cancelling defaults to keeping the task")
+    check(#board.pages == 0 and written.op == "block", "Cancelling defaults to keeping the task")
     key(board, "cancel")
     board.pages[1]:handle("tab")
     key(board, "open")
@@ -3431,7 +3528,7 @@ do
     has(bar, "⌃B Block") has(bar, "⌃X Cancel")
     written = nil
     key(board, board:binding("\2"))
-    check(written and written.op == "update" and written.id == task.id and written.status == "blocked")
+    check(written and written.op == "block" and written.id == task.id)
     written = nil
     key(board, board:binding("\24"))
     key(board, "tab")

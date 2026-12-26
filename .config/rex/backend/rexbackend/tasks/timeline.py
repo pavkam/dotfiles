@@ -36,6 +36,10 @@ def owner_at(db, item, through, stop_at_release):
         if e["id"] <= through and change:
             block = change[1]
             if block is not None and block != "":
+                if e["action"] == "decided":
+                    fields = e["changes"]
+                    return {"block_id": block, "agent": fields["owner_agent"][1],
+                            "pane_name": fields["owner_pane_name"][1], "pane_program": fields["owner_program"][1]}
                 owner = {"block_id": block, "agent": first(e.get("agent"), ""), "pane_name": first(e.get("pane_name"), "")}
                 if e.get("pane_program"):
                     owner["pane_program"] = e["pane_program"]
@@ -62,6 +66,15 @@ def describe(db, event, changes):
         return "comment", "Left a comment" if action == "created" else "Edited a comment", field("description")
     if action == "claimed":
         return "claim", "Claimed task", None
+    if action == "decided":
+        detail = "Queued for lead" if field("lead_only") else "Returned to queue"
+        if field("status") == "in progress":
+            detail = "Assigned to " + (field("owner_agent") or "lead")
+        return "handoff", "User decided", detail
+    if action == "blocked by user":
+        return "dependency", "Blocked by user", None
+    if field("status") == "needs decision":
+        return "dependency", "Needs decision", field("decision_request")
     if edit and kind == "task":
         state, previous, current = field("status"), field("owner_block", 1), field("owner_block")
         if state in ("todo", "backlog") and text(previous) and not text(current):

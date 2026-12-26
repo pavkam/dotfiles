@@ -127,6 +127,7 @@ class TransportTests(unittest.TestCase):
         self.assertIn("rex do -b " + BLOCK + " task_message --args - --json", argv[-1])
         self.assertEqual(payload, {"message": message})
         self.assertFalse(notify(BLOCK, "Ping", '{"queued":false}'))
+        self.assertEqual(notify(BLOCK, "Ping", '{"queued":false,"status":"held"}'), "held")
         receipt.unlink()
         self.assertFalse(notify(BLOCK + "@-invalid", "Ping", '{"queued":true}'))
         self.assertFalse(receipt.exists())

@@ -74,7 +74,7 @@ def snapshot(t, group):
     work = []
     for task in active(t, group):
         row = {k: task.get(k) for k in ("id", "title", "lane", "owner_block", "owner_pane_name",
-                                         "status", "effective_status", "version")}
+                                         "status", "effective_status", "version", "ttl", "return_limit", "user_hold")}
         row["reviews"] = reviews(group, task)
         if task["status"] == "in review":
             row["missing_reviews"] = missing_reviews(group, task)
@@ -88,13 +88,21 @@ def snapshot(t, group):
         row = by_id.pop(event.get("parent") if event["kind"] == "comment" else event["item"], None)
         if row:
             row["last_event"], row["at"] = event["id"], event["at"]
-    actions = [{"action": "answer", "id": q["id"], "task": q["task"]} for q in group["questions"]]
+    pending = t.rows("task", {"project": group["project"], "status": "needs decision"})
+    escalated = {r.get("decision_question") for r in pending}
+    actions = [{"action": "answer", "id": q["id"], "task": q["task"]}
+               for q in group["questions"] if q["id"] not in escalated]
+    actions.extend({"action": "await user decision", "task": r["id"]} for r in pending)
+    holds = t.rows("task", {"project": group["project"], "status": "blocked", "user_hold": True})
+    actions.extend({"action": "await user release", "task": r["id"]} for r in holds)
     actions.extend({"action": "assign", "member": m["member"]} for m in group["members"] if m["role"] == "pending")
     registered = {m["block_id"] for m in group["members"] if m["role"] == "builder"}
     registered.add(lead(t, group).get("block_id"))
     for row in work:
         if row["owner_block"] not in registered:
             actions.append({"action": "check orphaned claim", "task": row["id"]})
+        if row["status"] == "needs decision" or row.get("user_hold"):
+            continue
         state = row["effective_status"]
         if state == "in review":
             action = "review" if row["missing_reviews"] else "decide"
@@ -107,12 +115,14 @@ def snapshot(t, group):
         actions.append({"action": action, "task": row["id"]})
     if len(work) < group["wip"]:
         ready = scheduling.ready_rows(t, {"project": group["project"]}, group["wip"] - len(work), public=True)
-        actions.extend({"action": "dispatch", "task": r["id"], "lane": r["lane"]} for r in ready)
+        actions.extend({"action": "lead claim" if r.get("lead_only") else "dispatch",
+                        "task": r["id"], "lane": r["lane"]} for r in ready)
     if not actions:
         state = t.db.items[group["project"]]["effective_status"]
         actions.append({"action": "finish" if state == "done" else "check backlog, prerequisites and conflicts"})
     return {"wip": group["wip"], "used": len(work), "lead": lead(t, group), "members": group["members"],
             "questions": group["questions"], "active": work, "role": member(t, group).get("role", "observer"),
+            "decisions": pending, "lead_queue": t.rows("task", {"project": group["project"], "lead_only": True}),
             "next": actions}
 
 
@@ -126,6 +136,10 @@ def configure(t, project, group, args):
         if active(t, group):
             fail("Finish or return existing claims before starting team mode")
         t.db.state.setdefault("teams", []).append(group)
+        from . import decisions
+        for task in t.rows("task", {"project": project["id"]}):
+            if "ttl" not in task and task["status"] not in ("done", "cancelled", "superseded"):
+                t.change(task, decisions.budget(decisions.DEFAULT_TTL), "set return limit")
         t.refresh([project["id"]])
     if limit < len(active(t, group)):
         fail("WIP cannot be lower than the number of active tasks")
@@ -202,6 +216,9 @@ def collaborate(t, op, args):
         question = next((q for q in group["questions"] if q["id"] == item["id"]), None)
         if not question:
             fail("No open question with that comment ID")
+        task = t.item(question["task"])
+        if task["status"] == "needs decision" and task.get("decision_question") == item["id"]:
+            fail("This question is awaiting a user decision")
         group["questions"].remove(question)
         return comment(t, t.item(question["task"]), "Decision on #%d: %s" % (item["id"], text))
     actor = member(t, group)
@@ -260,7 +277,7 @@ def evidence(t, item):
     fresh = set()
     for event in reversed(events(t.db, item["id"])):
         old, new = event["changes"].get("status", (None, None))
-        if event["action"] == "claimed" or (old in ("in review", "integrating") and new != "integrating"):
+        if event["action"] in ("claimed", "decided") or (old in ("in review", "integrating") and new != "integrating"):
             break
         if event["action"] in ("attached", "artifact updated"):
             fresh.add(event["changes"]["artifact"][1])
@@ -337,7 +354,8 @@ def guard(t, op, args):
     if op == "create":
         if args.get("kind") == "comment":
             return
-        if args.get("kind") == "task" and args.get("status", "backlog") not in ("backlog", "todo", "blocked"):
+        if args.get("kind") == "task" and args.get("status", "backlog") not in (
+                "backlog", "todo", "blocked", "needs decision"):
             fail("Create planned work and use claim to start it")
     if op == "update":
         if item["kind"] == "comment":

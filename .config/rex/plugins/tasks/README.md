@@ -45,11 +45,31 @@ and completed lanes and projects. It applies to
 Progress and the Tasks list inside a lane, including their search results. A record opened from
 the board inherits the setting. Progress bars still count all children.
 
-Press **Ctrl+B** to mark the selected task as blocked, or **Ctrl+X** to cancel a
-task or lane. A lane cancels every unfinished task it holds, and finished tasks
-keep their status. Cancelling asks for confirmation. Both work on the selected row
-of Progress and on the record open in a Details pane, and appear in Actions under
-**Status**. In sortable tables **Ctrl+B** still reverses the order.
+Click **Block** or press **Ctrl+B** on a task in Progress or Details to pause it.
+This keeps the claim and prevents agents from resuming the task. The button
+changes to **Decide**. In sortable tables **Ctrl+B** still reverses the order.
+**Ctrl+X** asks for confirmation before cancelling a task or every unfinished
+task in a lane.
+
+### Questions for you
+
+Press **F9** in Progress or choose **Tasks: Decisions** in Rex. A separate pane
+lists only tasks marked **Needs decision** on this board or in the selected
+project scope. The count includes folded work and tasks waiting on prerequisites.
+Use **Enter** or click **Decide** on a question. The same action is on the
+Progress and Details bars for both blocked tasks and requests for a decision.
+
+Read the question and destination, type your decision and press **F2** or
+**Ctrl+S**. Scroll long questions with **PgUp/PgDn** or the mouse.
+**Esc** asks before discarding a draft. If a task or lead changed, **Ctrl+R**
+reloads the question without losing your text. Check the new context before saving.
+
+Saving records one decision comment and lifts the hold together. The lead
+gets a notice pointing to the answer. The task goes into progress with the
+current lead when capacity, prerequisites and file scopes allow it. Otherwise
+**Queued for lead** reserves the next claim for the lead, even after takeover.
+Without a coordinator, an ordinary project returns the task to its general queue.
+User decisions start a fresh submission. Attach new evidence before review.
 
 Active tasks show their workflow stage and claim owner below the title. A task
 waiting on prerequisites names the first blocker and counts any others. Open
@@ -254,6 +274,13 @@ tracker op=update id="$task" version="$integration" status=done
   remain in task comments. Answering does not change task status. Resume
   blocked work explicitly. Use a direct message for urgency and the board
   for the decision.
+- **User decisions.** Only the lead escalates a choice the user must make.
+  Keep the affected task and describe the choice, recommendation and impact.
+  Link one open question on that task when relevant. Saving the decision
+  answers only that question. Other questions remain for the lead. For a
+  standalone question create a task in the appropriate lane with status
+  `needs decision` and the question in `description`. The Decisions pane
+  excludes ordinary member questions and routine blocks.
 - **Review.** Submit from in progress with a fresh artifact reference.
   Use an immutable commit or patch plus the tests and base revision. A
   reviewer records findings against the task version returned by submission.
@@ -272,7 +299,33 @@ tracker op=update id="$task" version="$integration" status=done
   and checks in a comment. If conflict resolution or a failed check changes the
   submission, return to progress for another review. The tracker never runs Git.
 
+### Limit returns
+
+Priority orders eligible work. **TTL** counts remaining returns. Team tasks
+start at three. Ordinary tasks have no limit unless one is set. Returning
+a claim to todo or backlog, or sending a submission back for rework, spends
+one return. A pause between review and rework still counts once. First claims,
+normal pauses, edits, questions and forward progress spend none.
+
+At zero the task switches to **Needs decision**, retaining its claim and file
+reservations. A user decision restores the exhausted budget. Other decisions
+preserve the remaining count. Check **Returns used** in Details. The lead can
+change the limit before exhaustion without erasing returns already used.
+
 ### Keep the team moving
+
+Every ten minutes the board clock asks the current coordinator to check
+agents and redistribute work as needed. This runs while a project has
+unfinished work beyond backlog, even with no viewer open. Release, deletion
+or closing the last active task stops it. A missed interval never creates
+a backlog of pings. A check-in never changes claims.
+
+On a user decision, read the comment and check the new assignment. The team
+brief lists pending `decisions` and the `lead_queue`. Verify the previous
+writer has stopped and preserve changes before resuming or redistributing.
+If a draft prevents delivery, the clock retries a decision notice every
+30 seconds for up to ten minutes. The decision stays on the board regardless
+of pane delivery.
 
 Read the brief on startup, after handoffs and after each bounded wait. The
 `team.next` list suggests actions for the lead even on timeout. Resolve questions and
@@ -319,6 +372,8 @@ updated plugin everywhere and verify the actual work before release.
 | `join` | `project`. Register this block as pending or refresh its existing entry. |
 | `assign` | `project`, numeric `member`, `role=builder\|reviewer\|ux\|remove`, optional `lane` and project `version`. |
 | `ask`, `answer` | Task ID for a question, question comment ID for its answer, both in `id`. Supply `description`. |
+| `request_decision` | Task `id`, current `version`, question in `description` and optional open question comment ID in `question`. Moves the task to Needs decision. |
+| `ttl` | Task `id`, current `version` and positive integer `ttl` for the total return limit. The task reports remaining `ttl` and original `return_limit`. |
 | `review` | Task `id`, submitted task `version` and findings in `description`. Returns the review comment. |
 | `recover` | `project`, current project `version`, replacement reason in `description`. Returns the team snapshot. |
 | `brief`, `wait` | With `project`, includes `team` on managed projects. Read empty lists as absent or empty collections in Rex JSON. |
@@ -360,7 +415,8 @@ acknowledgements belong to the caller's block.
 | --- | --- |
 | `create` | `kind=project\|lane\|task\|comment`. A lane takes a project `parent`, a task takes a lane, and a comment takes a project, lane or task. Work items require `title`. A comment requires its body in `description`. |
 | `get`, `update` | `id`. Update any combination of `title`, `description`, `color` (#RRGGBB), `icon`, or the task's `status` and `superseded_by`. Pass the last observed `version` to detect intervening changes. |
-| `list` | Required `kind`, optional `project`, `lane`, `parent`, effective `status`, `limit` and `cursor`. |
+| `list` | Required `kind`, optional `project`, `lane`, `parent`, effective `status`, `limit` and `cursor`. The `needs decision` filter checks workflow status even with unmet prerequisites. |
+| `screen` with `tab=decisions` | Optional project `id` and paging. Returns the pending questions, their destinations and a total `decision_count`. |
 | `claim` | Required `project`, optional `lane`. Takes the highest-priority eligible todo task (oldest ID on a tie), sets it in progress and records its owner. Returns `claimed` and, on success, `task`. Returning a task to todo or backlog clears its claim. |
 | `queue` | Required `project`, optional `lane`, `limit`, `cursor`, `revision`. Returns claimable tasks in claim order. Pass the first page’s revision on later pages for a consistent traversal. A revision mismatch asks the caller to restart. |
 | `prioritize` | Task `id`, signed 32-bit integer `priority`, optional `version`. The default is zero. |
@@ -372,7 +428,7 @@ acknowledgements belong to the caller's block.
 | `watches`, `inbox` | Optional paging. Lists this block’s subscriptions or unread matching events, oldest first. Pass `project` to scope inbox and wait. Overlapping subscriptions deliver each event once. |
 | `wait` | Same result as `inbox`, plus `timed_out`. Waits for matching unread changes up to `timeout` seconds (0–60, default 15). |
 | `remind` | Project `project`, reminder text in `description`, and either `delay` in seconds or an ISO 8601 `due` time with timezone. Returns the reminder ID and Unix deadline. |
-| `reminders`, `cancel_reminder` | List by `project` with optional paging. Each row includes its status, notification recipient count and confirmed Codex queue count. Cancel a scheduled reminder by its reminder `id`. |
+| `reminders`, `cancel_reminder` | List by `project` with optional paging. Each row includes its status, recipient count and confirmed agent delivery count. Cancel a scheduled reminder by its reminder `id`. |
 | `ack` | `cursor` is the last processed inbox event ID. Marks matching events through that ID as read for this block. Supply `project` to acknowledge only that project. Retrying is safe. |
 | `attach` | Item `id`, `location`, optional `title`, `kind`, `description`, `version`. The same item and location identify an artifact. Identical writes keep its ID, author and version. Changed metadata records an attributed edit. |
 | `artifacts`, `detach` | List with `id` and optional paging. Detach with the owning item’s `id`, the `artifact` ID and optional item `version`. The audit history retains the reference. |
@@ -444,7 +500,7 @@ rex do -b "$REX_BLOCK" task_tracker op=remind project=42 delay=1800 'description
 Use the real project ID and add `board=<alias>` for a shared board. The authority runs
 one Rex timer while reminders are pending, independently of open viewers. When due,
 every Rex block that has contributed to the project by then receives one durable notification.
-The reminder also goes to each reachable registered Codex thread, including SSH contacts.
+The reminder also goes to each reachable agent, including SSH contacts.
 A closed pane or unreachable return route leaves the reminder in the agent’s inbox. Project deletion
 removes pending reminders and inbox entries. After an authority restart, the next Tasks request resumes overdue work.
 Deadlines and cancellation appear in project History.
@@ -574,8 +630,12 @@ or `failed`. It never types over a draft or into a pane without an agent. A held
 message is retried for 24 h, and `rex do agent_message flush=true` retries now.
 A message for a host this one can't reach goes to the master (`held_on` in the
 receipt). The master keeps it until that host's agents next use the tracker.
-A Codex agent registers its thread at startup and after switching threads so
-messages reach its queue:
+A registered Codex thread receives messages through its native queue. When
+there is no registration, the extension can paste into an empty Codex prompt.
+For terminal delivery it waits **500 ms** before sending Enter separately,
+checking the agent and pasted text again. If the local check fails, it skips
+Enter. A lost remote receipt can still cause a retry. Check the board before
+repeating a handoff. Register at startup and after switching threads.
 
 ```sh
 rex do -b "$REX_BLOCK" task_contact thread="$CODEX_THREAD_ID"
@@ -583,7 +643,9 @@ rex do -b "$REX_BLOCK" task_contact thread="$CODEX_THREAD_ID"
 
 ## Status and completion
 
-Tasks start in `backlog`. The writable statuses are `backlog`, `todo`,
+Tasks start in `backlog`. Supply an optional positive `ttl` at creation.
+Create a question with `needs decision` or escalate an existing task with
+`request_decision`. The other writable statuses are `backlog`, `todo`,
 `blocked`, `in progress`, `in review`, `integrating`, `done`, `cancelled`
 and `superseded`. The API also accepts `superseeded`. Superseding requires
 another task's ID in `superseded_by` in the same write. Cycles, including

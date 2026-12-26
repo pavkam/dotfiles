@@ -166,6 +166,8 @@ def notify(address, message):
             result = jsonx.decode(out)
     except Exception:
         return False
+    if isinstance(result, dict) and result.get("status") == "held":
+        return "held"
     return isinstance(result, dict) and result.get("queued") is True
 
 

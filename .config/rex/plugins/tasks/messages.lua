@@ -73,7 +73,7 @@ local function agent_of(block)
   local status = rex.block.call(terminal, "program_status", { block_id = block.block_id, session_id = block.session_id }) or {}
   for _, record in ipairs(status.records or {}) do
     local name = record.effective_app or record.app
-    if name == "claude-code" or name == "codex" then return name, record.state end
+    if name == "claude-code" or name == "codex" then return name, record.state, record.owner and record.owner.pid end
   end
 end
 
@@ -110,21 +110,36 @@ end
 -- Claude Code shows the input on the row that starts with ❯. Text there that
 -- is not a placeholder is the user's draft.
 local placeholders = { "^Press up to edit queued messages", '^Try "', "^Type a message", "^$" }
-function M.has_draft(screen)
+local function composer(screen, app)
   local rows = {}
   for line in (screen or ""):gmatch("[^\n]+") do rows[#rows + 1] = line end
   for i = #rows, math.max(1, #rows - 12), -1 do
-    -- Box edges are multi-byte, so remove them before matching the row.
-    local text = rows[i]:gsub("│", ""):match("^%s*|?%s*❯[%s\194\160]*(.-)%s*|?%s*$")
+    local text
+    if app == "codex" then
+      text = rows[i]:match("^%s*›%s*(.-)%s*$")
+    else
+      text = rows[i]:gsub("│", ""):match("^%s*|?%s*❯[%s\194\160]*(.-)%s*|?%s*$")
+    end
     if text then
-      text = text:gsub("\194\160", " "):match("^%s*(.-)%s*$")
-      for _, pattern in ipairs(placeholders) do
-        if text:find(pattern) then return false end
+      if app then
+        for j = i + 1, #rows do
+          if rows[j]:match("^%s*──") or rows[j]:match("^%s*╰") or rows[j]:match("^%s*$") then break end
+          text = text .. " " .. rows[j]
+        end
       end
-      return true
+      return text:gsub("\194\160", " "):match("^%s*(.-)%s*$")
     end
   end
-  return false
+end
+
+function M.has_draft(screen, app)
+  local text = composer(screen, app)
+  if not text then return app ~= nil end -- Unknown prompt or modal.
+  if app == "codex" then return text ~= "" and text ~= "Ask Codex to do anything" end
+  for _, pattern in ipairs(placeholders) do
+    if text:find(pattern) then return false end
+  end
+  return true
 end
 
 local function format_message(message, from, from_block)
@@ -135,23 +150,41 @@ end
 function M.deliver_local(block_id, message, from, from_block, codex)
   local block = find_block(block_id)
   if not block then return { status = "failed", reason = "No such pane on this host", block = block_id } end
-  local app, state = agent_of(block)
+  local app, state, pid = agent_of(block)
+  local text = from and format_message(message, from, from_block) or message
   if app == "codex" and codex then
-    local ok, result = pcall(codex, block_id, format_message(message, from, from_block))
-    if ok and result then return { status = "queued", block = block_id, app = app } end
-    return { status = "failed", block = block_id, reason = "Codex queue unavailable" }
+    local ok, result = pcall(codex, block_id, text)
+    if ok and result == true then return { status = "queued", block = block_id, app = app } end
+    if not ok or result ~= "unregistered" then
+      return { status = "failed", block = block_id, reason = "Codex queue unavailable" }
+    end
   end
-  if app ~= "claude-code" then
+  if app ~= "claude-code" and app ~= "codex" then
     return { status = "failed", block = block_id, reason = "The pane is not running an agent" }
   end
-  local screen = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "text" })
-  if M.has_draft(screen and screen.content) then
+  local function screen()
+    local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "text" })
+    return view and view.content
+  end
+  if M.has_draft(screen(), app) then
     return { status = "held", block = block_id, reason = "A draft is in progress" }
   end
-  local ok, err = pcall(rex.call, "block.event", { session_id = block.session_id, block_id = block_id,
-    event = { type = "paste", payload = { text = format_message(message, from, from_block) } } })
-  if not ok then return { status = "failed", block = block_id, reason = tostring(err) } end
-  rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = "\r" })
+  local ok, result, err = pcall(rex.call, "block.event", { session_id = block.session_id, block_id = block_id,
+    event = { type = "paste", payload = { text = text } } })
+  if not ok or err then return { status = "failed", block = block_id, reason = tostring(err or result) } end
+  -- Keep Enter out of Codex's paste burst. Do not retry an uncertain submission.
+  if rex.sleep then rex.sleep(0.5) else rex.exec({ "sleep", "0.5" }) end
+  local current, _, owner = agent_of(block)
+  if app ~= current or pid ~= owner then
+    return { status = "failed", block = block_id, reason = "Agent changed before Enter" }
+  end
+  -- The terminal wraps long messages. Check every non-whitespace character.
+  local input = composer(screen(), app)
+  if not input or input:gsub("%s", "") ~= text:gsub("%s", "") then
+    return { status = "failed", block = block_id, reason = "Input changed or paste not visible. Check the draft" }
+  end
+  local sent, problem = rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = "\r" })
+  if not sent and problem then return { status = "failed", block = block_id, reason = tostring(problem) } end
   return { status = state == "working" and "queued" or "delivered", block = block_id, app = app }
 end
 

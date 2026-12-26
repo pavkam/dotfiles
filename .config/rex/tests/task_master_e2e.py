@@ -86,6 +86,29 @@ class MasterEndToEnd(unittest.TestCase):
             return json.loads(run.stdout)
         return run
 
+    def test_decide_from_client_for_authority_lead(self):
+        lead, viewer = f"block:{uuid.uuid4()}", f"block:{uuid.uuid4()}"
+        project = self.store("rigrex", dict(op="create", kind="project", title="Question"), lead)["id"]
+        self.store("rigrex", dict(op="team", project=project, wip=1), lead)
+        lane = self.store("rigrex", dict(op="create", kind="lane", parent=project, title="Work"), lead)["id"]
+        task = self.store("rigrex", dict(op="create", kind="task", parent=lane, title="Scope",
+                                         status="needs decision", description="Include migration?"), lead)
+        question = self.store("rigmac", dict(op="screen", tab="decisions", id=project), viewer, viewer=True)["items"][0]
+        self.assertEqual(question["id"], task["id"])
+        decision = dict(op="decide", id=task["id"], version=question["version"],
+                        recipient_version=question["recipient_version"], description="Defer to next release")
+        denied = self.store("rigmac", dict(decision, _viewer_action=True), viewer, check=False)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("interactive board", denied.stderr)
+        result = self.store("rigmac", decision, viewer, viewer=True)
+        self.assertEqual(result["status"], "in progress")
+        self.assertEqual(result["owner_block"], question["coordinator"]["block_id"])
+        local = self.store("rigrex", dict(op="get", id=task["id"]), lead)
+        self.assertEqual(local["owner_block"], lead)
+        self.assertEqual(local["block_id"], viewer + "@rigmac")
+        self.store("rigrex", dict(op="cancel", id=task["id"]), lead)
+        self.store("rigrex", dict(op="uncoordinate", id=project), lead)
+
     def test_one_board_across_hosts(self):
         mac, rex = f"block:{uuid.uuid4()}", f"block:{uuid.uuid4()}"
         title = f"E2E {uuid.uuid4().hex[:8]}"

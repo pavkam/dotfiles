@@ -1,5 +1,5 @@
 """One request runs against one locked board snapshot. The caller commits on success."""
-from . import coordination, scheduling, system, team, timeline
+from . import coordination, decisions, scheduling, system, team, timeline
 from .values import (DEFAULTS, add_event, assign, clean, copy, event_record, events, fail, first, is_int,
                      item_record, lua_string, next_id, number, ordered, page_size, pair, prefix, same, trim,
                      casefold, version)
@@ -15,13 +15,13 @@ TASKS = {"task"}
 PROJECTS = {"project"}
 CLOSED = words("done cancelled superseded")
 ACTIVE = {"in progress", "in review", "integrating"}
-STATUSES = {"backlog", "todo", "blocked"} | CLOSED | ACTIVE
+STATUSES = {"backlog", "todo", "blocked", decisions.PENDING} | CLOSED | ACTIVE
 
 FIELDS = "title description color icon status superseded_by"
 EDITABLE = words(FIELDS)
 PAGING = "limit cursor"
 OPTIONS = {
-    "create": "kind parent " + FIELDS, "update": "id version " + FIELDS, "delete": "id version", "cancel": "id version",
+    "create": "kind parent ttl " + FIELDS, "update": "id version " + FIELDS, "delete": "id version", "cancel": "id version",
     "depend": "id requires", "undepend": "id requires", "get": "id",
     "list": "kind parent project lane status " + PAGING,
     "dependencies": "id " + PAGING, "history": "id " + PAGING, "event": "id live",
@@ -39,9 +39,10 @@ OPTIONS = {
     "remind": "project due delay description", "reminders": "project " + PAGING, "cancel_reminder": "id",
 }
 OPTIONS.update(team.OPTIONS)
+OPTIONS.update(decisions.OPTIONS)
 OPTIONS = {op: words(keys) for op, keys in OPTIONS.items()}
 WRITES = words("create update delete cancel depend undepend claim prioritize scope unscope watch unwatch ack "
-               "attach detach coordinate uncoordinate remind cancel_reminder") | set(team.OPTIONS)
+               "attach detach coordinate uncoordinate remind cancel_reminder") | set(team.OPTIONS) | set(decisions.OPTIONS)
 SCHEDULED = words("claim queue prioritize scope unscope scopes conflicts")
 COORDINATED = words("watch unwatch watches inbox wait ack attach detach artifacts coordinate uncoordinate brief")
 REMINDERS = words("remind reminders cancel_reminder")
@@ -65,7 +66,7 @@ def status(value):
         return "superseded"
     if value not in STATUSES:
         fail("status must be one of backlog, blocked, cancelled, done, in progress, in review, integrating, "
-             "superseded, todo")
+             "needs decision, superseded, todo")
     return value
 
 
@@ -82,12 +83,16 @@ def actor(db, block, agent, pane_name, pane_program=""):
 
 def new(db, block, agent, pane_name, pane_program=""):
     # A restored item can predate priority, ownership and snapshot pane names.
+    managed = {row["project"] for row in db.state.get("teams", [])}
     for row in db.items.values():
         for key, default in DEFAULTS.items():
             if key not in row:
                 row[key] = default
         if row.get("kind") == "task" and row.get("status") == "":
             row["status"] = "backlog"
+        if (row.get("kind") == "task" and row.get("project") in managed and "ttl" not in row
+                and row.get("status") not in CLOSED and not row.get("deleted")):
+            row.update(decisions.budget(decisions.DEFAULT_TTL))
     for key in ("dependencies", "task_scopes", "reminders"):
         if db.state.get(key) is None:
             db.state[key] = []
@@ -144,7 +149,8 @@ def recompute(t, item, links):
 
 SEARCH_KEYS = ("title", "description", "kind", "id", "effective_status", "agent", "owner_agent",
                "pane_name", "owner_pane_name", "at", "block_id", "action", "changes", "summary", "detail",
-               "subject_title", "category", "notification", "path", "repo", "location", "relation")
+               "subject_title", "category", "notification", "path", "repo", "location", "relation",
+               "decision_request", "project_title")
 
 
 def contains(text, needle):
@@ -202,6 +208,8 @@ def response(result):
 
 
 class Tracker:
+    viewer = False
+
     def __init__(self, db, block, agent, pane_name, pane_program=""):
         self.pane_program = pane_program
         self.db, self.block, self.agent, self.pane_name = db, block, agent, pane_name
@@ -238,11 +246,12 @@ class Tracker:
 
     def change(self, item, values, action):
         row = self.db.items[item["id"]]
-        if "owner_block" in values:
+        if "owner_block" in values and "owner_program" not in values:
             values["owner_program"] = self.pane_program if values["owner_block"] else ""
         changes = {}
         for key, value in values.items():
-            if not same(row.get(key), value):
+            # A user handoff has a different author and assignee. Keep a complete owner snapshot.
+            if not same(row.get(key), value) or (action == "decided" and values["owner_block"] and key.startswith("owner_")):
                 changes[key] = pair(row.get(key), value)
         if not changes:
             return False
@@ -404,6 +413,7 @@ class Tracker:
             row["status"] = "backlog"
         for key, value in self.fields(args, row).items():
             assign(row, key, value)
+        decisions.initialize(self, row, args)
         if kind == "task" and row["status"] in ACTIVE:
             row["owner_block"], row["owner_agent"], row["owner_pane_name"] = self.block, self.agent, self.pane_name
             row["owner_program"] = self.pane_program
@@ -472,6 +482,8 @@ class Tracker:
         if not any(key in EDITABLE for key in args):
             fail("Specify a field to update")
         values = self.fields(args, item)
+        if item["kind"] == "task":
+            decisions.transition(item, values)
         state = values.get("status")
         if state in ("todo", "backlog") or (state == "blocked" and item.get("status") in CLOSED):
             values["owner_block"], values["owner_agent"], values["owner_pane_name"] = "", "", ""
@@ -556,7 +568,7 @@ class Tracker:
             state = "superseded" if args["status"] == "superseeded" else args["status"]
             if state not in STATUSES and state not in ("open", "unmet prerequisites"):
                 fail("Unknown status")
-            filters["effective_status"] = state
+            filters["status" if state == decisions.PENDING else "effective_status"] = state
         rows = [row for row in self.rows(args["kind"], filters) if visible(row, args)]
         return self.page(rows, args, args["kind"] == "comment")
 
@@ -607,6 +619,7 @@ class Tracker:
         return self.page(self.prerequisites(self.item(args.get("id"), {"task", "project"})), args)
 
     def activity(self, item):
+        decisions.context(self, item)
         comments = self.page(self.rows("comment", {"parent": item["id"]}), {"limit": 2}, True)
         if comments["count"] > 0:
             item["recent_comments"] = []
@@ -697,7 +710,7 @@ class Tracker:
                         and visible(subject or {}, args)):
                     text = " ".join(lua_string(part) for part in (
                         row["kind"], "#%d" % row["id"], row.get("title"), row.get("description"),
-                        row.get("effective_status"), row.get("agent"), row.get("owner_agent"),
+                        row.get("effective_status"), row.get("decision_request"), row.get("agent"), row.get("owner_agent"),
                         row.get("pane_name"), row.get("owner_pane_name")))
                     if contains(text, needle):
                         rows.append(row)
@@ -772,10 +785,22 @@ class Tracker:
         if tab is None:
             tab = "tree" if not header else ("details" if header["kind"] == "comment" else "work")
         project_view = not header or header["kind"] == "project"
+        if project_view and tab in ("tree", "decisions"):
+            revision["decision_count"] = sum(
+                1 for row in self.db.items.values() if row.get("kind") == "task" and not row["deleted"]
+                and row["status"] == decisions.PENDING and (not header or row["project"] == header["id"]))
         if tab == "projects" and not header:
             result = self.projects(args)
         elif tab == "tree" and project_view:
             result = self.tree(args, header and header["id"])
+        elif tab == "decisions" and project_view:
+            filters = {"status": decisions.PENDING}
+            if header:
+                filters["project"] = header["id"]
+            result = self.page(self.rows("task", filters), page)
+            for item in result["items"]:
+                decisions.context(self, item)
+                item["project_title"] = self.db.items[item["project"]]["title"]
         elif tab == "ready" and project_view:
             if header:
                 page["project"] = header["id"]
@@ -836,6 +861,7 @@ class Tracker:
     def read(self, op, args):
         if op == "get":
             item = self.item(args.get("id"))
+            decisions.context(self, item)
             if item["kind"] == "project":
                 item["coordinator"] = coordination.coordinator(self, item["id"])
             return item
@@ -900,6 +926,8 @@ class Tracker:
             self.agent = clean(self.agent, "agent")
             if op in team.OPTIONS:
                 return response(team.run(self, op, args))
+            if op in decisions.OPTIONS:
+                return response(decisions.run(self, op, args))
             if self.db.state.get("teams"):
                 team.guard(self, op, args)
         if op in REMINDERS:

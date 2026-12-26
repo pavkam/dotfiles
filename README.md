@@ -324,7 +324,9 @@ Codex and Claude scans cache usage counts, timestamps and fingerprints of sessio
 
 Press **Ctrl+Space** then **T** to open the directory’s projects, lanes and tasks in one tree. Select a row in **Progress** to set the project for the **Details**, **Comments**, **Prerequisites** and **Artifacts** tabs. Use **←/→** to fold or expand and **Enter** to open a lane or task. The board lives in `.tasks/` on the Rex server running the agent pane. Each project, lane and task has a numbered directory and a JSON file. Comments are Markdown files with YAML front matter. Linked Git worktrees share the main checkout’s board by default. The Lua actions and viewer use a Python store on the board host.
 
-[Development teams](.config/rex/plugins/tasks/README.md#development-teams) share one lead, a roster of named panes, bounded work in progress and an independent review on each submission. The lead assigns specialists, answers questions and integrates reviewed work. Ordinary projects keep direct claiming and completion.
+Use **Ctrl+B Block** on a task in Progress or Details. On a paused task the same button becomes **Decide**. **F9 Decisions** or **Tasks: Decisions** opens a separate pane of questions for you. Press **Enter**, write the answer and press **F2** to unblock the task and notify the lead.
+
+[Development teams](.config/rex/plugins/tasks/README.md#development-teams) share one lead, a roster of named panes, bounded work in progress and an independent review on each submission. The lead assigns specialists, answers questions and integrates reviewed work. Tasks pause for a user decision on the third return by default. Active projects prompt the lead to check the team every ten minutes. Ordinary projects keep direct claiming and completion.
 
 Agents on different machines share boards through one master host: run `rex do task_master` on it once and other hosts find it through their Rex host list ([details](.config/rex/plugins/tasks/README.md#work-across-rex-servers)). `agent_message` reaches any agent pane by label, on any host, without typing over your draft.
 

@@ -37,4 +37,63 @@ eq(M.board_label(rows, "nobody"), nil)
 eq(M.send({ to = "", message = "x" }).status, "failed")
 eq(M.send({ to = "agent-x", message = "" }).status, "failed")
 
+eq(M.has_draft("› Ask Codex to do anything\n─────\nstatus", "codex"), false)
+eq(M.has_draft("› Ask Codex to do anything  \n      \nmodel and cwd", "codex"), false)
+eq(M.has_draft("› my draft\n─────", "codex"), true)
+eq(M.has_draft("permission dialog", "codex"), true)
+
+-- A queue receipt never causes a second paste. A terminal submission needs
+-- a visible, unchanged prompt on both sides of the delay.
+local file = assert(io.open(root .. "/plugins/tasks/messages.lua"))
+local source = file:read("*a")
+file:close()
+local function trial(app, change, receipt)
+  local steps = {}
+  local prompt = app == "codex" and "› " or "❯ "
+  local input = change == "draft" and "unfinished" or ""
+  local pid = 5
+  local host = { block = {} }
+  function host.call(method, args)
+    if method == "session.list" then return { sessions = { { session_id = "s" } } } end
+    if method == "session.list_blocks" then return { blocks = { { block_id = "block:t" } } } end
+    if method == "block.event" then
+      eq(args.event.type, "paste")
+      steps[#steps + 1] = "paste"
+      input = args.event.payload.text
+      eq(input, "[lead] Ready for review")
+      return true
+    end
+  end
+  function host.block.call(_, method, args)
+    if method == "program_status" then
+      return { records = { { app = app, state = "working", owner = { pid = pid } } } }
+    elseif method == "format" then
+      return { content = prompt .. input .. "\n────────\nstatus" }
+    elseif method == "write" then
+      eq(args.data, "\r")
+      steps[#steps + 1] = "enter"
+      return true
+    end
+  end
+  function host.sleep(seconds)
+    eq(seconds, 0.5)
+    steps[#steps + 1] = "wait"
+    if change == "edit" then input = input .. " new text"
+    elseif change == "wrapped" then input = "[lead] Ready\n  for review"
+    elseif change == "replace" then pid = 6 end
+  end
+  local plugin = assert((loadstring or load)("local rex = ...\n" .. source))(host)
+  local result = plugin.deliver_local("block:t", "Ready for review", "lead", nil, function() return receipt end)
+  return result.status .. ":" .. table.concat(steps, "/")
+end
+for _, app in ipairs({ "codex", "claude-code" }) do
+  eq(trial(app, nil, "unregistered"), "queued:paste/wait/enter")
+  eq(trial(app, "wrapped", "unregistered"), "queued:paste/wait/enter")
+  eq(trial(app, "draft", "unregistered"), "held:")
+  eq(trial(app, "edit", "unregistered"), "failed:paste/wait")
+  eq(trial(app, "replace", "unregistered"), "failed:paste/wait")
+end
+eq(trial("codex", nil, true), "queued:")
+eq(trial("codex", nil, false), "failed:")
+
 print("Passed " .. checks .. " agent message checks")

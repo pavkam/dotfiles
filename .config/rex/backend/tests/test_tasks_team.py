@@ -44,6 +44,156 @@ class TeamTests(unittest.TestCase):
     def brief(self):
         return self.lead("brief", project=self.p)["team"]
 
+    def viewer(self, op, task, **args):
+        def write(db):
+            tracker = engine.new(db, "block:viewer", "Viewer (board)", "Board", "shell")
+            tracker.viewer = True
+            return tracker.run(dict(op=op, id=task["id"], version=task["version"], **args))
+        return files.transaction(self.path, True, write)
+
+    def decide(self, task, text="Proceed"):
+        return self.viewer("decide", task, recipient_version=task["recipient_version"], description=text)
+
+    def test_return_budget_is_not_priority_or_a_timer(self):
+        task = self.lead("claim", project=self.p)["task"]
+        self.assertEqual(task["ttl"], 3)
+        for invalid in (0, -1, True, "1"):
+            with self.assertRaises(Failure):
+                self.lead("ttl", id=self.a, ttl=invalid, version=task["version"])
+        self.lead("ttl", id=self.a, ttl=2, version=task["version"])
+        self.lead("prioritize", id=self.a, priority=99)
+        for state in ("blocked", "blocked", "in progress"):
+            self.assertEqual(self.lead("update", id=self.a, status=state)["ttl"], 2)
+        self.lead("attach", id=self.a, location="commit:1")
+        self.lead("update", id=self.a, status="in review")
+        self.lead("update", id=self.a, status="blocked")
+        task = self.lead("update", id=self.a, status="in progress")
+        self.assertEqual((task["ttl"], task["priority"]), (1, 99))
+        task = self.lead("ttl", id=self.a, version=task["version"], ttl=2)
+        self.assertEqual(task["ttl"], 1)
+        self.lead("scope", id=self.a, repo="code", path="src")
+        self.lead("scope", id=self.b, repo="code", path="src/lib")
+        task = self.lead("update", id=self.a, status="todo")
+        self.assertEqual((task["ttl"], task["status"], task["owner_block"]), (0, "needs decision", "block:lead"))
+        self.assertEqual(self.brief()["used"], 1)
+        self.assertEqual(self.lead("conflicts", id=self.b)["count"], 1)
+        for state in ("in progress", "todo", "backlog", "blocked"):
+            with self.assertRaisesRegex(Failure, "user decision"):
+                self.lead("update", id=self.a, status=state)
+        with self.assertRaises(Failure):
+            self.lead("ttl", id=self.a, ttl=10, version=task["version"])
+        self.lead("cancel", id=self.a)
+        reopened = self.lead("update", id=self.a, status="todo")
+        self.assertEqual((reopened["status"], reopened["owner_block"]), ("needs decision", ""))
+        self.assertEqual(self.decide(self.lead("get", id=self.a))["ttl"], 2)
+
+    def test_only_the_escalated_question_closes(self):
+        self.enroll("worker", "builder")
+        self.api("worker", "claim", project=self.p)
+        self.lead("attach", id=self.a, location="commit:1")
+
+        def ask():
+            return self.api("worker", "ask", id=self.a, description="Choose one")["id"]
+        question = ask()
+        request = dict(id=self.a, version=self.lead("get", id=self.a)["version"], description="Which release?",
+                       question=question)
+        with self.assertRaisesRegex(Failure, "lead"):
+            self.api("worker", "request_decision", **request)
+        self.lead("request_decision", **request)
+        with self.assertRaisesRegex(Failure, "user"):
+            self.lead("answer", id=question, description="Bypass")
+        task = self.lead("screen", tab="decisions", id=self.p)["items"][0]
+        self.assertEqual(task["decision_request"], "Which release?")
+        self.assertEqual(self.lead("screen", tab="tree", folded=str(self.p))["decision_count"], 1)
+        self.assertEqual(self.lead("search", tab="decisions", query="release")["count"], 1)
+        other = ask()  # A later member question is for the lead, outside the user's decision.
+        with self.assertRaises(Failure):
+            self.decide(task, " \n")
+        with self.assertRaisesRegex(Failure, "interactive"):
+            self.lead("decide", id=self.a, version=task["version"], description="Bypass",
+                      recipient_version=task["recipient_version"])
+        done = self.decide(task, "First release\nRun checks")
+        self.assertEqual((done["status"], done["owner_block"], done["owner_pane_name"], done["owner_program"]),
+                         ("in progress", "block:lead", "agent-lead", ""))
+        self.assertEqual(self.lead("screen", tab="decisions")["count"], 0)
+        self.assertEqual([q["id"] for q in self.brief()["questions"]], [other])
+        self.assertEqual(self.brief()["active"][0]["prior_artifacts"], ["commit:1"])
+        with self.assertRaisesRegex(Failure, "Attach"):
+            self.lead("update", id=self.a, status="in review")
+        with self.assertRaisesRegex(Failure, "owner"):
+            self.api("worker", "update", id=self.a, status="todo")
+        with self.assertRaisesRegex(Failure, "Version"):
+            self.decide(task)
+        comments = self.lead("list", kind="comment", parent=self.a)["items"]
+        self.assertEqual([c["description"] for c in comments if c["description"].startswith("User decision")],
+                         ["User decision on #%d: First release\nRun checks" % question])
+
+    def test_cancel_drops_question_link(self):
+        task = self.lead("claim", project=self.p)["task"]
+        question = self.lead("ask", id=self.a, description="What?")["id"]
+        self.lead("request_decision", id=self.a, version=task["version"], description="Please choose", question=question)
+        self.lead("cancel", id=self.a)
+        self.lead("update", id=self.a, status="todo")
+        self.viewer("block", self.lead("get", id=self.a))
+        task = self.lead("get", id=self.a)
+        self.assertNotIn("decision_request", task)
+        self.decide(task)
+        self.assertEqual(self.brief()["questions"][0]["id"], question)
+
+    def test_busy_lead_recovery_and_exclusive_queue(self):
+        self.enroll("worker", "builder")
+        task = self.lead("claim", project=self.p)["task"]
+        self.viewer("block", self.lead("get", id=self.b))
+        hold = self.lead("get", id=self.b)
+        self.assertIn({"action": "await user release", "task": self.b}, self.brief()["next"])
+        with self.assertRaisesRegex(Failure, "user decision"):
+            self.lead("update", id=self.b, status="todo")
+        self.assertTrue(self.decide(hold)["lead_only"])
+        self.assertEqual(self.brief()["used"], 1)
+        self.assertEqual(self.brief()["lead_queue"][0]["id"], self.b)
+        self.viewer("block", self.lead("get", id=self.b))
+        self.assertFalse(self.brief()["lead_queue"])
+        self.decide(self.lead("get", id=self.b))
+        self.viewer("block", task)
+        stale = self.lead("get", id=self.a)
+        self.api("fresh", "recover", project=self.p, version=self.lead("get", id=self.p)["version"],
+                 description="Lead replaced")
+        with self.assertRaisesRegex(Failure, "lead changed"):
+            self.decide(stale)
+        self.assertEqual(self.decide(self.lead("get", id=self.a))["owner_block"], "block:fresh")
+        self.api("fresh", "cancel", id=self.a)
+        self.assertFalse(self.api("worker", "claim", project=self.p)["claimed"])
+        self.assertEqual(self.brief()["next"][0]["action"], "lead claim")
+        claimed = self.api("fresh", "claim", project=self.p)["task"]
+        self.assertEqual(claimed["id"], self.b)
+        self.assertNotIn("lead_only", claimed)
+
+    def test_decisions_filter_and_prerequisite(self):
+        task = self.lead("create", kind="task", parent=self.lane, title="Decision", status="needs decision",
+                         description="Ship it?", ttl=1)
+        self.lead("depend", id=task["id"], requires=self.a)
+        self.assertEqual(self.lead("list", kind="task", status="needs decision")["count"], 1)
+        row = self.lead("screen", tab="decisions")["items"][0]
+        self.assertEqual(row["effective_status"], "unmet prerequisites")
+        self.assertEqual(row["destination"], "lead queue")
+        self.assertTrue(self.decide(row)["lead_only"])
+        self.assertNotIn(row["id"], [r["id"] for r in self.lead("queue", project=self.p)["items"]])
+        self.lead("undepend", id=row["id"], requires=self.a)
+        self.assertIn(row["id"], [r["id"] for r in self.lead("queue", project=self.p)["items"]])
+
+    def test_ordinary_board_opt_in_and_no_lead(self):
+        project = self.lead("create", kind="project", title="Solo")["id"]
+        lane = self.lead("create", kind="lane", title="Lane", parent=project)["id"]
+        task = self.lead("create", kind="task", title="Task", parent=lane, status="in progress")
+        self.assertNotIn("ttl", task)
+        self.lead("ttl", id=task["id"], ttl=1, version=task["version"])
+        self.lead("update", id=task["id"], status="backlog")
+        self.assertFalse(self.lead("screen", tab="decisions", id=self.p)["items"])
+        row = self.lead("screen", tab="decisions", id=project)["items"][0]
+        self.assertEqual(row["destination"], "general queue")
+        result = self.decide(row)
+        self.assertEqual((result["status"], result["owner_block"], result["ttl"]), ("todo", "", 1))
+
     def test_pending_member_and_lane(self):
         worker = "one@east"
         second = self.lead("create", kind="lane", title="Docs", parent=self.p)["id"]

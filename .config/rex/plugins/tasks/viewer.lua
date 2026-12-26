@@ -20,13 +20,13 @@ local route = {}
 local colors = {
   done = "success", cancelled = "muted", superseded = "muted", todo = "accent",
   ["in progress"] = "focus", ["in review"] = "special", integrating = "info",
-  blocked = "danger", ["unmet prerequisites"] = "warning",
+  blocked = "danger", ["needs decision"] = "warning", ["unmet prerequisites"] = "warning",
 }
 -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
 local function glyph(kind) return ui.glyph(kind, "unicode") end
 local icons = { project = glyph("project"), lane = glyph("lane"), task = glyph("task"), comment = glyph("comment") }
 local status_icons = {
-  backlog = "·", todo = "○", blocked = "⊘", ["unmet prerequisites"] = "◷",
+  backlog = "·", todo = "○", blocked = "⊘", ["needs decision"] = "?", ["unmet prerequisites"] = "◷",
   ["in progress"] = "◐", ["in review"] = "◎", integrating = "⇄",
   done = "✓", cancelled = "×", superseded = "↪",
 }
@@ -39,6 +39,7 @@ local function lane_state(item)
 end
 local lane_marks = { empty = { "◇", "muted" }, active = { "◆", "accent" }, done = { "✓", "success" } }
 local function icon(item)
+  if item.status == "needs decision" then return "?" end
   if item.kind == "task" then return status_icons[item.effective_status] or icons.task end
   if item.icon and item.icon ~= "" then return item.icon end
   if item.kind == "lane" then return lane_marks[lane_state(item)][1] end
@@ -375,7 +376,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
         end
         work[#work + 1] = { (#work > 1 and "  " or "") .. badge, ink }
       end
-    elseif phase ~= "Manually blocked" then
+    elseif phase ~= "Manually blocked" and not item.lead_only and item.status ~= "needs decision" then
       work[#work + 1] = { " · Unassigned", "muted" }
     end
     lines[#lines + 1] = work
@@ -422,7 +423,9 @@ local function compact_tree_row(item, width, flat)
   end
   local right = {}
   if item.kind == "task" then
-    if (item.priority or 0) >= 80 then right[#right + 1] = { "P" .. item.priority, "muted" } end
+    if item.status == "needs decision" then right[#right + 1] = { "Decide", "warning" }
+    elseif item.lead_only then right[#right + 1] = { "Lead", "info" }
+    elseif (item.priority or 0) >= 80 then right[#right + 1] = { "P" .. item.priority, "muted" } end
   elseif item.total == 0 then
     right[#right + 1] = { "empty", "faint" }
   else
@@ -490,6 +493,9 @@ local function tree_row(item, width, flat)
   local blocked = blocker_label(item)
   if item.kind == "task" then
     local phase = task_phases[item.effective_status]
+    if item.status == "needs decision" then phase = "Needs decision"
+    elseif item.lead_only then phase = "Queued for lead"
+    elseif item.user_hold then phase = "Blocked by user" end
     local status = not (phase or blocked) and other_statuses[item.effective_status] or nil
     if columns then
       local priority = item.priority and item.priority ~= 0 and "P" .. item.priority or ""
@@ -582,13 +588,23 @@ local records = ui.records{
     local _, agent, block = attribution(item)
     return table.concat({ title, detail, item.description or "", item.kind or "", item.id or "",
       agent or "", block or "", item.agent or "", item.owner_agent or "", item.pane_name or "",
-      item.owner_pane_name or "", blocker_label(item) or "" }, " ")
+      item.owner_pane_name or "", blocker_label(item) or "", item.decision_request or "", item.project_title or "" }, " ")
   end,
   format = function(item)
     local glyph, style, title, detail = row_parts(item)
     return { icon = glyph, icon_style = style, label = title, detail = detail }
   end,
   render = function(item, width, _, _, flat)
+    if state.tab == "decisions" then
+      local rows = { { { "? #" .. item.id .. "  ", "warning" }, { item.title, "title" } } }
+      local lines = ui.wrap_words(item.decision_request or item.description, math.max(1, width - 2))
+      for i = 1, math.min(3, #lines) do
+        rows[#rows + 1] = { { "  " .. lines[i] .. (i == 3 and #lines > 3 and "…" or ""), "text" } }
+      end
+      rows[#rows + 1] = { { "  " .. (item.project_title or "Project #" .. item.project) .. "  ·  ", "muted" },
+        { item.coordinator and actor(item.coordinator, true) or "No lead", "info" } }
+      return rows
+    end
     if tree_active() and item.kind ~= "comment" then
       local filtered = flat or (list and list.query and list.query ~= "")
       local rows = tree_row(item, width, filtered)
@@ -840,7 +856,82 @@ local function write_command(request)
       break
     end
   end
-  return command(request, false, label)
+  return command(request, request.op == "block" or request.op == "decide", label)
+end
+
+local function returns(item)
+  if item.return_limit then return ("Returns used %d/%d"):format(item.return_limit - item.ttl, item.return_limit) end
+end
+
+-- Read the whole question in the editor. Only the task ID travels in pane arguments.
+if rex.args.decision_id then
+  local id, task = rex.args.decision_id
+  local header = ui.status{ left = { { "Decision #" .. id, "warning" } } }
+  local question = ui.text_view{ text = "Loading question…", height = 3, scrollbar = true }
+  local destination = ui.status{ left = {} }
+  local editor = ui.editor{ value = "", word_wrap = true }
+  local form = ui.app{
+    body = ui.column{ header, question, destination, ui.rule{ left = { { "Your decision ", "accent" } } }, editor },
+    focus = editor, bracketed_paste = true,
+    selection_value = function() return editor.value end,
+    keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
+    hints = { { "F2", "Decide", "success", priority = 0 }, { "Esc", "Cancel", "muted" }, ui.refresh_hint },
+    shortcuts = ui.edit_shortcuts{ title = "Decision", { "F2", "Save decision and unblock", alias = "Ctrl+S" },
+      { "PgUp / PgDn", "Scroll question" }, { "Ctrl+R", "Reload question and keep draft" }, { "Esc", "Cancel" } },
+  }
+  function form:on_layout(_, height)
+    question.height = math.max(1, math.min(8, math.floor((height - 3) / 2)))
+  end
+  function form:before_frame()
+    -- Scroll the question with the mouse without redirecting the next keystroke.
+    self.focus = editor
+  end
+  function form:on_refresh()
+    if self.pending_read then return end
+    local argv, opts = command({ op = "get", id = id }, true)
+    task = nil
+    self:read_async(argv, opts, function(result, err)
+      local item, problem = decode(result, err)
+      if not item or not item.destination or item.read_only then
+        question.text = problem or (item and item.read_only and "Read-only board" or "This task no longer needs a decision")
+        destination.left = {}
+        return true
+      end
+      task = item
+      header.left = { { "#" .. id .. "  ", "warning" }, { item.title, "title" } }
+      local text = item.decision_request or (item.user_hold and "You blocked this task. How should it resume?"
+        or "This task is blocked. How should it resume?")
+      question.top, question.text = 1, { text }
+      if returns(item) then question.text[#question.text + 1] = { returns(item), "muted" } end
+      local lead = item.coordinator and actor(item.coordinator, true)
+      local target = not lead and "No lead · Return to queue"
+        or (item.destination == "lead queue" and "Queue for " or "Assign to ") .. lead
+      destination.left = { { "→ " .. target, "info" } }
+      self.edit_notice = nil
+      return true
+    end, true)
+  end
+  function form:on_key(key)
+    if self.pending_read then return key ~= "idle" end
+    if key == "quit" and editor.value:find("%S") then
+      self:confirm("Discard the decision on task #" .. id .. "?", function() self.closed = true end,
+        { danger = true, verb = "Discard" })
+      return true
+    end
+    if key == "page_up" or key == "page_down" then return question:handle(key) end
+    if key ~= "save" then return false end
+    if not task then self.edit_notice = "Refresh the question first" return true end
+    if not editor.value:find("%S") then self.edit_notice = "Write a decision first" return true end
+    local argv, opts = write_command{ op = "decide", id = id, version = task.version,
+      recipient_version = task.recipient_version, description = editor.value }
+    return self:read_async(argv, opts, function(result, err)
+      local posted, problem = decode(result, err)
+      if posted then self.closed = true else self.edit_notice = problem or "Could not save decision" end
+      return true
+    end, true)
+  end
+  form:on_refresh()
+  return form:run{ id = child_status("tasks-decision"), app = "rex-tasks" }
 end
 
 -- The board keeps watching in its own pane while the floating editor is open.
@@ -1109,6 +1200,9 @@ local function metadata(item)
   else
     rows[#rows + 1] = styled(icon(item) .. " " .. title_case(item.effective_status), tone(item))
     if item.priority ~= nil then rows[#rows + 1] = "Priority " .. item.priority end
+    if returns(item) then rows[#rows + 1] = returns(item) end
+    if item.lead_only then rows[#rows + 1] = styled("Queued for lead", "info") end
+    if item.user_hold then rows[#rows + 1] = styled("Blocked by user", "warning") end
     if item.effective_status ~= item.status then rows[#rows + 1] = "Workflow · " .. item.status end
     if item.superseded_by then rows[#rows + 1] = "Superseded by #" .. item.superseded_by end
   end
@@ -1170,7 +1264,9 @@ local function open_pane(label, options)
   local glyph = options.comment_target and "💬" or options.event_id and "🕓" or options.entry_tab and "📎"
     or options.collection and "📊" or ({ project = "📋", lane = "📂", task = "📌", comment = "💬" })[options.record_kind]
   local title = ui.pane_title((glyph or "📄") .. " " .. label)
-  local result, err = viewer_panes.open(title, options, options.comment_target and { bounds = { 0.2, 0.25, 0.6, 0.5 } })
+  local floating = options.decision_id and { bounds = { 0.1, 0.15, 0.8, 0.7 } }
+    or options.comment_target and { bounds = { 0.2, 0.25, 0.6, 0.5 } }
+  local result, err = viewer_panes.open(title, options, floating)
   if not result then app.edit_notice = err or "Cannot open pane" end
   return result and result.block_ids and result.block_ids[1]
 end
@@ -1224,6 +1320,9 @@ local function describe(item, keep_position)
     return
   end
   local sections = { metadata(item), { title = "Description", paragraphs = { { body } } } }
+  if item.decision_request then
+    table.insert(sections, 1, { title = "Needs decision", paragraphs = { item.decision_request } })
+  end
   if item.kind == "task" then
     for _, resource in ipairs(resources) do
       local page = item.related and item.related[resource.key]
@@ -1266,6 +1365,7 @@ local function configure_tabs()
   end
   if rex.args.collection then
     if state.tab == "timeline" then collection_title = "Activity" end
+    if state.tab == "decisions" then collection_title = "Decisions" end
     for _, resource in ipairs(resources) do
       if resource.key == state.tab then collection_title = resource.title end
     end
@@ -1303,7 +1403,17 @@ local activity_pane = ui.pane_toggle(rex, function()
   end
 end)
 
+local decision_pane = ui.pane_toggle(rex, function()
+  return open_pane("Decisions", { collection = "decisions", project = state.project, project_title = state.project_title })
+end)
+
+local function decide(item)
+  if route.read_only then app.edit_notice = read_only_message() return end
+  open_pane("Decision · Task #" .. item.id, { decision_id = item.id })
+end
+
 function records:on_open(item)
+  if state.tab == "decisions" then return decide(item) end
   if item.kind == "project" then
     if tree_active() and not app.source then return end
     -- A project link in search, History or Prerequisites targets the
@@ -1461,6 +1571,7 @@ local function load_page(options)
 
       state.revision, state.watch_revision = data.revision, data.watch_revision
       state.item, state.next_cursor = data.item, data.next_cursor
+      if data.decision_count then state.decision_count = data.decision_count end
       if state.project and data.item and data.item.id == state.project then state.project_title = data.item.title end
       state.fold_request, state.more_error, state.unavailable, failure = nil, nil, nil, nil
       if tree_active() then
@@ -1555,7 +1666,7 @@ local function comment(target)
 end
 
 local keys = {
-  F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F8 = "activity",
+  F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F8 = "activity", F9 = "decisions",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
   ["\15"] = "comment", ["[111;5u"] = "comment",
   ["[57349u"] = "delete",
@@ -1575,7 +1686,6 @@ local shortcuts = {
   { "F7", "Include finished work in Progress and Tasks.", short = "Show finished" },
   { section = "Records" },
   { "F4", "Add comment", alias = "Ctrl+O" },
-  { "Ctrl+B", "Mark the selected task as blocked.", short = "Block" },
   { "Ctrl+X", "Cancel the selected task, or every unfinished task in a lane.", short = "Cancel" },
   { "Drag / Shift+arrows", "Select text" },
   { "Ctrl+T / Ctrl+B", "Sort loaded rows by the next column or reverse the order.", short = "Sort / reverse" },
@@ -1601,22 +1711,25 @@ local closed_statuses = { done = true, cancelled = true, superseded = true }
 -- The task or lane that Block and Cancel act on: the selected row of the
 -- outline, or the record open in a Details pane.
 local function status_target()
-  if collection_title or waiting_for_page() or state.unavailable or app.source then return end
+  if (collection_title and state.tab ~= "decisions") or waiting_for_page() or state.unavailable
+      or app.source or route.read_only then return end
   local item
-  if tree_active() then item = records:current()
+  if tree_active() or state.tab == "decisions" then item = records:current()
   elseif state.tab == "details" then item = state.item end
   if item and (item.kind == "task" or item.kind == "lane") then return item end
 end
-local function can_block(item)
-  return item and item.kind == "task" and item.status ~= "blocked" and not closed_statuses[item.status]
+local function status_action(item)
+  if not item or item.kind ~= "task" or closed_statuses[item.status] then return end
+  if item.status == "blocked" or item.status == "needs decision" then return "Decide" end
+  return "Block"
 end
 local function can_cancel(item)
-  return item and not closed_statuses[item.kind == "task" and item.status or item.effective_status]
+  return not collection_title and item and not closed_statuses[item.kind == "task" and item.status or item.effective_status]
 end
 app = ui.app{
   body = board_body,
   footer_order = ui.action_order{ "Ctrl+Enter", "Ctrl+B", "Ctrl+X",
-    "F4", "F5", "F7", "F8" },
+    "F4", "F5", "F7", "F8", "F9" },
   actions = function()
     local actions = {}
     if state.id then
@@ -1627,9 +1740,16 @@ app = ui.app{
       actions[#actions + 1] = { label = "Delete project", key = "Delete", action = "delete", section = "Project" }
     end
     local target = status_target()
-    if can_block(target) then
-      actions[#actions + 1] = { label = "Block task", short = "Block", key = "Ctrl+B", action = "block",
+    local verb = status_action(target)
+    if verb then
+      actions[#actions + 1] = { label = verb == "Block" and "Block task" or "Write decision and unblock",
+        short = verb, key = "Ctrl+B", action = "block",
         section = "Status" }
+    end
+    if tree_active() then
+      actions[#actions + 1] = { label = decision_pane.id and "Close decisions" or "Open pending decisions",
+        short = "Decisions", key = "F9", checked = decision_pane.id ~= nil,
+        action = "decisions", section = "Open in pane" }
     end
     if can_cancel(target) then
       actions[#actions + 1] = { label = "Cancel " .. target.kind, short = "Cancel", key = "Ctrl+X",
@@ -1649,6 +1769,7 @@ app = ui.app{
     if state.tab == "details" then item = state.item end
     if not item then return end
     if list == activity then return source_label(item) end
+    if state.tab == "decisions" then return item.decision_request or item.description end
     if state.tab == "history" then return event_item(item) .. " " .. event_change(item) end
     if state.tab == "scopes" or state.tab == "conflicts" then return item.path end
     if state.tab == "artifacts" then return item.location end
@@ -1657,8 +1778,9 @@ app = ui.app{
   end,
   focus = list, keys = keys, option_strip = tabs,
   shortcuts = rex.args.collection and {
-    title = "Agent Tasks", { "Enter", "Open in pane" }, { "Ctrl+R", "Refresh" }, ui.close_hint,
-    (rex.args.collection ~= "dependencies" and rex.args.collection ~= "timeline") and
+    title = "Agent Tasks", { "Enter", rex.args.collection == "decisions" and "Write decision" or "Open in pane" },
+    { "Ctrl+R", "Refresh" }, ui.close_hint,
+    (rex.args.collection ~= "dependencies" and rex.args.collection ~= "timeline" and rex.args.collection ~= "decisions") and
       { "Ctrl+T / Ctrl+B", "Sort / reverse" } or nil,
   } or shortcuts,
   search = function(self)
@@ -1688,7 +1810,7 @@ app = ui.app{
       end
     end
     local expired = expire_notice(now)
-    local pane_changed = activity_pane:check()
+    local pane_changed = activity_pane:check() or decision_pane:check()
     -- Without the run loop's scheduler (embedded or tests), probe from the tick.
     local fetched = (not self.refresh_state and now - last_poll >= 1 and load_page{ quiet = true }) or expired or pane_changed
     fetched = poll_lane_totals() or fetched
@@ -1719,7 +1841,7 @@ function app:before_frame()
       host_column.min_columns = stamped and host_column.base_min_columns or math.huge
     end
   end
-  self.body = state.id and record_body or board_body
+  self.body = (state.id or collection_title) and record_body or board_body
   -- On compact panes the task title leads and the lane name gives way.
   ready.columns[2].fit = ui.compact(self.size and self.size.width or 80) and 14 or 28
   heading.left = item and { { icon(item) .. "  ", color(item) }, { item.title ~= "" and item.title or "Comment", "title" } }
@@ -1738,7 +1860,7 @@ function app:before_frame()
     heading.left, heading.right = { { (parent_label(item) or "") .. " › ", "info" }, { "Comment #" .. item.id, "title" } }, nil
   end
   local switch
-  if not state.id and (pane_remote or moved) then
+  if not state.id and not collection_title and (pane_remote or moved) then
     local label = moved and moved.kind == "ssh" and (ui.host.label(moved) or "remote") or "local board"
     switch = { "F5", "Open " .. label, action = "local_board" }
   end
@@ -1755,7 +1877,7 @@ function app:before_frame()
       content = reusable and (list.columns or list.received) and list or loader
     end
     board_loading[2], record_loading[3] = content, content
-    self.body = state.id and record_loading or board_loading
+    self.body = (state.id or collection_title) and record_loading or board_loading
     self.focus, self.counter, self.message = tabs, nil, failure
     self.hints = collection_title and { ui.refresh_hint, ui.close_hint } or { ui.views_hint, ui.refresh_hint, ui.close_hint }
     if switch then self.hints[#self.hints + 1] = switch end
@@ -1770,7 +1892,7 @@ function app:before_frame()
   if not reading and list:current() then
     self.hints[#self.hints + 1] = ui.move_hint
     local label = (list == history or list == activity) and "View event" or list == ready and "View task" or "Open"
-    if list ~= records or list:current().kind ~= "project" then
+    if state.tab ~= "decisions" and (list ~= records or list:current().kind ~= "project") then
       self.hints[#self.hints + 1] = { "↵", label, "success" }
     end
     if history_target() then
@@ -1780,8 +1902,12 @@ function app:before_frame()
   if switch then self.hints[#self.hints + 1] = switch end
   local target = tree_active() and list:current() or ((state.id or project_tab()) and item)
   local status_item = status_target()
-  if can_block(status_item) then
-    self.hints[#self.hints + 1] = { "Ctrl+B", "Block task", "warning", short = "Block", action = "block" }
+  local verb = status_action(status_item)
+  if verb then
+    -- In a single-column footer keep the task action alongside Actions, even
+    -- when the pending count and other core commands need the same rows.
+    self.hints[#self.hints + 1] = { state.tab == "decisions" and "↵" or "Ctrl+B", verb,
+      verb == "Block" and "warning" or "success", action = "block", priority = -1 }
   end
   if can_cancel(status_item) then
     self.hints[#self.hints + 1] = { "Ctrl+X", "Cancel " .. status_item.kind, "danger", short = "Cancel", action = "cancel" }
@@ -1791,6 +1917,10 @@ function app:before_frame()
   end
   if tree_active() then
     self.hints[#self.hints + 1] = { "← →", "Fold", "accent", reminder = true }
+    local count = state.decision_count or 0
+    self.hints[#self.hints + 1] = { "F9", decision_pane.id and "Close decisions" or "Open pending decisions",
+      short = count > 0 and ("Decisions " .. count) or "Decisions", checked = decision_pane.id ~= nil,
+      action = "decisions", priority = count > 0 and 0 or 2 }
   end
   if list == activity or (tree_active() and (activity_pane.id or feed:current())) then
     local open = list == activity or activity_pane.id ~= nil
@@ -1799,7 +1929,9 @@ function app:before_frame()
   end
   self.hints[#self.hints + 1] = ui.close_hint
   local empty = state.tab == "work" and (children[state.kind] or "projects") or state.tab
-  if lists_work() and not finished.checked then
+  if state.tab == "decisions" then
+    records.empty = "No decisions waiting"
+  elseif lists_work() and not finished.checked then
     records.empty = tree_active() and { title = "No unfinished work", key = "F7", hint = "Show finished" }
       or "No unfinished " .. empty
   elseif tree_active() then
@@ -1900,6 +2032,14 @@ end
 
 function app:on_key(key)
   if collection_title and (key == "tab" or key == "backtab" or key == "comment" or key == "delete") then return true end
+  if key == "decisions" then
+    if state.tab == "decisions" then self.closed = true
+    elseif tree_active() then
+      local _, err = decision_pane:toggle()
+      if err then self.edit_notice = err end
+    end
+    return true
+  end
   if key == "activity" then
     if list == activity then self.closed = true
     elseif tree_active() then
@@ -1913,7 +2053,7 @@ function app:on_key(key)
     return key ~= "accelerator" and key ~= "click" and key ~= "refresh" and key ~= "quit" and key ~= "close" and key ~= "idle"
   end
   if key == "refresh" and not self.refresh then return load_page() end
-  if key == "local_board" and not state.id and (pane_remote or moved) then
+  if key == "local_board" and not state.id and not collection_title and (pane_remote or moved) then
     -- Hand over to the board for where the pane is now (or this machine's
     -- board from an ssh pane), then close.
     if handoff then return true end
@@ -1944,7 +2084,7 @@ function app:on_key(key)
   if key == "block" or key == "cancel" or key == "cut" or key == "sort_reverse" then
     local item = status_target()
     local block = key == "block" or key == "sort_reverse"
-    if not item or (block and not can_block(item)) or (not block and not can_cancel(item)) then
+    if not item or (block and not status_action(item)) or (not block and not can_cancel(item)) then
       return key ~= "sort_reverse"
     end
     local function write(request)
@@ -1953,7 +2093,7 @@ function app:on_key(key)
       if result then load_page{ keep_content = true } else failure = err end
     end
     if block then
-      write{ op = "update", status = "blocked" }
+      if status_action(item) == "Decide" then decide(item) else write{ op = "block" } end
     else
       self:confirm({ "Mark " .. item.kind .. " #" .. item.id .. " “" .. item.title .. "” as cancelled?",
         "Board · " .. (board or "local"),
@@ -1988,7 +2128,7 @@ load_page()
 local root_status = rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"
 -- Follow the opener pane: when it enters or leaves ssh, say so and offer its
 -- board on F5. The open board stays until the user switches.
-if not state.id and board == "local" and ui.host and ui.host.follow and rex.args.source_block then
+if not state.id and not collection_title and board == "local" and ui.host and ui.host.follow and rex.args.source_block then
   app.where = rex.args.ssh or { kind = "local", id = "local", label = "Local" }
   ui.host.follow(app, { rex = rex, block = rex.args.source_block, interval = 2, peek = true, on_change = function(self, where)
     local here = pane_remote and rex.args.repository.id or rex.args.ssh and rex.args.ssh.id or "local"
@@ -2014,5 +2154,6 @@ if rex.args.status_id and not state.id then
     end
   end
 end
-app:run{ id = state.id and child_status("tasks-record") or rex.args.status_id or root_status, app = "rex-tasks" }
+app:run{ id = state.id and child_status("tasks-record") or rex.args.status_id
+  or collection_title and child_status("tasks-questions") or root_status, app = "rex-tasks" }
 if loaded then io.write("\27]7501;state=clear:id=board-loaded\7") io.flush() end

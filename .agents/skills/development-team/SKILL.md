@@ -15,6 +15,8 @@ Use the projects skill for a shared development board unless the user or project
 
 Start with one slot for serial work. Increase the project limit for independent builders with disjoint paths. Inspect the roster and pending actions after handoffs and bounded waits. Reassign abandoned claims only after preserving changes and verifying the old writer has stopped. Use the same task for independent reviews. Register reviewers without taking build slots.
 
+Members ask the lead. For a decision only the user can make, the lead puts the question on a **Needs decision** task and continues independent work. Respect user blocks and return limits. On a check-in or decision, verify live agents and claims, pick up work reserved for the lead and redistribute as needed.
+
 ## The team
 
 | Role | How many | Does |

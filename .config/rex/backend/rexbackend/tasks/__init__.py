@@ -33,6 +33,7 @@ def local_request(block, agent, request, pane):
     request.pop("repository", None)
     request.pop("directory", None)
     program = request.pop("pane_program", "")
+    viewer = request.pop("_viewer_action", False) is True
     op = request.get("op")
     waiting = op == "wait"
     polling = op in ("screen", "revision")
@@ -44,9 +45,13 @@ def local_request(block, agent, request, pane):
             raise Failure("timeout must be 0 through 60 seconds")
         request.pop("timeout", None)
 
+    def run(db):
+        tracker = engine.new(db, block, agent, pane, program)
+        tracker.viewer = viewer
+        return tracker.run(request)
+
     def read():
-        return files.transaction(path, engine.is_write(request["op"]),
-                                 lambda db: engine.new(db, block, agent, pane, program).run(request))
+        return files.transaction(path, engine.is_write(request["op"]), run)
 
     if waiting or polling:
         reminders.ensure_clock(path, False)
@@ -91,7 +96,8 @@ def local_request(block, agent, request, pane):
     if polling and seconds > 0:
         result["stamp"] = system.file_digest(path + "/.board.json")
     if not (waiting or polling):
-        reminders.ensure_clock(path, op in ("remind", "cancel_reminder", "delete"))
+        reminders.ensure_clock(path, op in ("remind", "cancel_reminder", "delete", "decide", "uncoordinate",
+                                            "coordinate", "recover", "cancel", "update"))
     return result
 
 
@@ -128,6 +134,9 @@ def request(args):
     block = args[0] if args else ""
     agent = args[1] if len(args) > 1 else ""
     viewer = len(args) > 2 and args[2] == "--viewer"
+    req.pop("_viewer_action", None)
+    if viewer and req.get("op") in ("block", "decide"):
+        req["_viewer_action"] = True
     if board != "local":
         return transport.forward(board, block, agent, req, viewer, pane)
     if isinstance(req.get("repository"), dict):

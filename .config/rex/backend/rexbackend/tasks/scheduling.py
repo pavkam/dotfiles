@@ -32,7 +32,8 @@ def scope_key(args):
 
 def holding(item):
     return bool(item) and first(item.get("deleted"), 0) == 0 and (
-        item.get("status") in ACTIVE or (item.get("status") == "blocked" and first(item.get("owner_block"), "") != ""))
+        item.get("status") in ACTIVE or (item.get("status") in ("blocked", "needs decision")
+                                         and first(item.get("owner_block"), "") != ""))
 
 
 def overlaps(a, b):
@@ -110,6 +111,14 @@ def ready_rows(t, args, limit, public=False):
             eligibility[key] = not group or not team.capacity(t, group, row["lane"], public)
         if not eligibility[key]:
             continue
+        if row.get("lead_only"):
+            from .coordination import coordinator
+            lead = coordinator(t, row["project"])
+            if not lead or (not public and lead["block_id"] != t.block):
+                continue
+            group = team.policy(t, row["project"])
+            if group and any(r["owner_block"] == lead["block_id"] for r in team.active(t, group)):
+                continue
         if ((boundary is None or row["priority"] < priority
              or (row["priority"] == priority and row["id"] > boundary))
                 and not conflicts(t, row["id"], True)):
@@ -175,7 +184,7 @@ def run(t, op, args):
             return {"claimed": False, **({"reason": found["reason"]} if group else {})}
         task = found["items"][0]
         t.change(task, {"status": "in progress", "owner_block": t.block, "owner_agent": t.agent,
-                        "owner_pane_name": t.pane_name}, "claimed")
+                        "owner_pane_name": t.pane_name, "lead_only": None}, "claimed")
         t.refresh([task["id"]])
         return {"claimed": True, "task": t.item(task["id"])}
     item = t.item(args.get("id"), {"task"})
