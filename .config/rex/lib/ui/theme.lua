@@ -293,7 +293,7 @@ for kind, glyphs in pairs({
   project = { 0xF503, "◈", "#" }, lane = { 0xF0DB, "◇", "=" }, task = { 0xF0AE, "▪", "-" },
   comment = { 0xF075, "›", ">" }, progress = { 0xF0E8, "⊞", "+" }, repo = { 0xF401, "⊟", "R" },
   home = { 0xF015, "⌂", "~" }, git = { 0xF1D3, "⋎", "G" },
-  github = { 0xF09B, "G", "G" }, log = { 0xF489, "≡", ">" },
+  github = { 0xF09B, "G", "G" }, gitlab = { 0xF296, "L", "L" }, log = { 0xF489, "≡", ">" },
   branch = { 0xE725, "⋎", "Y" }, commit = { 0xF417, "●", "o" }, folder = { 0xF07B, "▸", "/" },
   merge = { 0xF419, "⋈", "M" }, author = { 0xF007, "♙", "A" }, worktree = { 0xF1BB, "♧", "W" },
   review = { 0xF407, "⇄", "P" }, issue = { 0xF41B, "◉", "I" }, run = { 0xF04B, "▶", ">" },

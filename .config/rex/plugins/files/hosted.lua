@@ -182,6 +182,10 @@ function M.new(ui, rex, target)
     for state, badge in pairs(counts) do
       badge[1] = "CI " .. state_name(state) .. (badge.count > 1 and " ×" .. badge.count or "") .. "  "
     end
+    -- Name the host once at the head of the row, as the hosted tab does.
+    if #spans > 0 and self.project and not (rex.args and rex.args.icons == false) then
+      table.insert(spans, 1, { ui.glyph(self.project.provider == "GitHub" and "github" or "gitlab") .. " ", "muted" })
+    end
     return spans
   end
 

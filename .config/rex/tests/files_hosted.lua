@@ -42,7 +42,14 @@ assert(#exact == 3 and exact[1] == issue and exact[2] == current and exact[3] ==
 assert(#host:related("different", nil, "Other owner/repo#3") == 0)
 assert(table.concat(host:issue_refs("Fix #3 & #3, then #11; skip group/repo#12"), ",") == "3,11")
 assert(#host:related("upstream") == 1)
-assert(#host:badges(sha) == 2)
+local marks = host:badges(sha)
+assert(#marks == 3 and marks[1][1] == ui.glyph("gitlab") .. " ", "The provider logo leads the badge row")
+host.project.provider = "GitHub"
+assert(host:badges(sha)[1][1] == ui.glyph("github") .. " ")
+host.project.provider = "GitLab"
+rex.args = { icons = false }
+assert(#host:badges(sha) == 2, "No logo without icons")
+rex.args = nil
 local function draw(w, h)
   local text = {}
   for i, line in ipairs(landing:draw(w, h, true)) do

@@ -1102,8 +1102,9 @@ local function worktree_rows(t, w, selected)
   if spare >= 4 then row[#row + 1] = { "  " .. ui.fit_tail(parent, spare), "muted" } end
   field(branch_icon, ui.fit_tail(branch, branch_width), "accent")
   if not t.bare then field(commit_icon, hash, "warning") end
-  if t.current then row[#row + 1] = { " ✓", "success" }
-  elseif t.main then rows[#rows + 1] = { { "Primary worktree", "muted" } } end
+  if t.current then row[#row + 1] = { " ✓", "success" } end
+  local fields = #rows
+  if t.main and not t.current then rows[#rows + 1] = { { "Primary worktree", "muted" } } end
   local marks = hosted and hosted:badges(t.HEAD, t.host_branch)
   if marks and #marks > 0 then rows[#rows + 1] = marks end
   for _, flag in ipairs({ { t.locked, "Locked", "warning" }, { t.prunable, "Prunable", "danger" } }) do
@@ -1112,6 +1113,8 @@ local function worktree_rows(t, w, selected)
       rows[#rows + 1] = { { label, style }, { reason ~= "" and " · " .. reason or "", "text" } }
     end
   end
+  -- Detail rows line up with the folder name, as branch rows do under theirs.
+  for i = fields + 1, #rows do table.insert(rows[i], 1, "  ") end
   return rows
 end
 
@@ -1276,7 +1279,10 @@ local function branch_view()
     if b.upstream ~= "" then rows[3] = { { "  → " .. b.upstream, "info" } } end
     if hosted and hosted.project then
       local marks = hosted:badges(b.hash, b.host_branch, b.subject)
-      if #marks > 0 then rows[#rows + 1] = marks end
+      if #marks > 0 then
+        table.insert(marks, 1, "  ")
+        rows[#rows + 1] = marks
+      end
     end
     return rows
   end
