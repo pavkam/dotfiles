@@ -438,8 +438,12 @@ Shared agent instructions live in [.agents/instructions](.agents/instructions), 
 
 ```sh
 notify --type question --sender checkout-release --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
+notify --type failed --sender checkout-release --emoji 🚀 --message "The release build fails on two tests" \
+  --details report.md --fact "Branch=main" --file screen.png "The broken page" --link https://ci.example/1 "The run"
 notify --list
 ```
+
+The message is what a list or the lock screen shows. Details in Markdown, key facts, pictures and other files, charts and links go on the notice's own page. When an agent waits for your permission, that page has the whole command, question, plan or change. Cockpit masks credentials in text, but can't look into pictures or PDFs.
 
 The printed ID confirms queuing. Use `notify --get ID` to check the phone result and `notify --status` for delivery problems and rejected clears. The command retries unconfirmed deliveries in the background with the same request ID for up to 30 days, or one minute for lamp signals. After a restart, the next `notify` call or agent hook resumes delivery. Set the server in `~/.zshenv.local` to enable delivery.
 

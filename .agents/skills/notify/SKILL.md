@@ -10,9 +10,7 @@ Use `notify` for decisions, blockers, significant failures and outcomes the user
 
 ## Choose a source
 
-Use a stable sender that names the work, such as `checkout-release`, and one emoji. Give independent tasks separate senders. Cockpit builds the title from the sender, so include the tool name there when required. The machine and current project accompany the notice. Override the project when needed and add a safe HTTPS link if useful.
-
-Keep the message short and safe for a lock screen. Leave out secrets, private data and credentials in links. For multiline text, `--message -` reads UTF-8 from standard input.
+Use a stable sender that names the work, such as `checkout-release`, and one emoji. Give independent tasks separate senders. Cockpit builds the title from the sender, so include the tool name there when required. The machine and current project accompany the notice. Override the project when needed.
 
 | Type | When to use it |
 | --- | --- |
@@ -23,7 +21,21 @@ Keep the message short and safe for a lock screen. Leave out secrets, private da
 | progress | Show 1–100 percent on the lamp when the user wants progress. |
 | working, meeting, person | Lamp signals for an explicit request or a dedicated integration. |
 
-The first four rows require a message and create phone notices. The other types only affect the lamp. The next update from the same sender replaces earlier signals, except questions. An info notice leaves signals alone.
+The first four rows can carry the content below. They require a message and create phone notices. The other types only affect the lamp. The next update from the same sender replaces earlier signals, except questions. An info notice leaves signals alone.
+
+## Give the user what they need to decide
+
+`--message` is all that a list or the lock screen shows, up to 300 characters. It must make sense alone: what happened, and what you need. Leave out private data. Put everything else on the notice's page, so the user can judge it on the phone without opening the session:
+
+- `--details FILE` (or `-` for standard input) takes Markdown: headings, lists, tables and code. Put code and commands in fenced blocks that name their language, and changes in a `diff` block. Show the lines that matter, such as the failing test and its error, instead of a whole log.
+- `--fact "Tests=212 passed"` adds a key fact, such as a branch, a duration or a cost.
+- `--file shot.png "What it shows"` attaches a screenshot, PDF, log or other file. A picture often says more than a paragraph about it.
+- `--chart chart.json "What it shows"` draws numbers. The file has the `type` and `props` of an Aelita artifact chart, such as `{"type": "BarChart", "props": {"title": "Build time", "data": [{"label": "Mon", "value": 12}], "unit": "min"}}`.
+- `--link URL "Title"` adds a page, such as a pull request or a run.
+
+Repeat an option to add more. To place a file or chart within the details, name it with `--file shot=shot.png` and write `![What it shows](file:shot)` or `![What it shows](chart:NAME)`. The rest follows the text in the order given. Pictures from the web are only shown as links.
+
+Cockpit masks credentials in text and text files. It can't look into pictures, PDFs or other files, so check those yourself, and never send a secret on purpose.
 
 ## Follow through
 

@@ -82,7 +82,7 @@ class Notify(unittest.TestCase):
         self.assertEqual([json.loads(call.args[2]) for call in attempts], [first, first, second])
         self.assertEqual(self.cli.pending(), [])
 
-    def test_prompt_isolation_and_privacy(self):
+    def test_prompts_are_told_apart(self):
         def event(member):
             return {"session_id": "s", "agent_id": member, "tool_name": "AskUserQuestion",
                     "cwd": "/private/path", "tool_input": {"questions": [{"question": "Which one?"}]}}
@@ -92,14 +92,84 @@ class Notify(unittest.TestCase):
         self.assertRegex(items[0]["sender"], "^OpenCode in path #[0-9a-f]{4}$")
         self.assertEqual(items[0]["body"]["body"], "OpenCode asks: Which one?")
         self.assertNotEqual(items[0]["sender"], items[1]["sender"])
-        self.assertNotIn("private", json.dumps(items))
-        for given, said in [(dict(command="secret", description="Run the tests"), ": Run the tests"),
-                            (dict(command="secret"), ""), (dict(description="secret"), ""), ("secret", ""),
-                            (dict(file_path="/secret/a.ts", content="secret"), ": a.ts")]:
-            data = dict(event("left"), tool_name="Tool", tool_input=given)
-            self.assertEqual(self.cli.describe("Claude", data)[1], "Claude wants to use Tool" + said)
+        self.assertNotEqual(items[0]["body"]["requestId"], items[1]["body"]["requestId"])
         self.cli.handle_hook("resumed", "opencode", dict(event("left"), hook_event_name="PostToolUse"))
         self.assertEqual([item for _, item in self.cli.pending()], [items[1]])
+
+    def test_prompt_details(self):
+        def described(tool, given):
+            return self.cli.describe("Claude", dict(tool_name=tool, tool_input=given, cwd="/work/app"))[1]
+        for tool, given, body, details in [
+            ("Bash", dict(command="ls -l", description="List it"), "Claude wants to use Bash: List it",
+             "```bash\nls -l\n```"),
+            ("Bash", dict(command="cat <<'E'\n````\nE"), "Claude wants to use Bash",
+             "`````bash\ncat <<'E'\n````\nE\n`````"),
+            ("shell", dict(command=["echo", "a b"]), "Claude wants to use shell", "```bash\necho 'a b'\n```"),
+            ("REPL", dict(code="1 + 1"), "Claude wants to use REPL", "```javascript\n1 + 1\n```"),
+            ("Edit", dict(file_path="/work/app/a.py", old_string="x = 1", new_string="x = 2"),
+             "Claude wants to use Edit: a.py", "```diff\n@@ -1 +1 @@\n-x = 1\n+x = 2\n```"),
+            ("Write", dict(file_path="/work/app/b.rs", content="fn main() {}"), "Claude wants to use Write: b.rs",
+             "```rust\nfn main() {}\n```"),
+            ("Write", dict(file_path="/work/app/LICENSE", content="Free"), "Claude wants to use Write: LICENSE",
+             "```\nFree\n```"),
+            ("mcp__x__add", dict(title="Hi"), "Claude wants to use mcp__x__add", '```json\n{\n  "title": "Hi"\n}\n```'),
+            ("ExitPlanMode", dict(plan="# Plan"), "Claude has a plan for you to approve", "# Plan"),
+            ("AskUserQuestion", dict(questions=[dict(question="Which?", options=[dict(label="A", description="first"),
+                                                                                dict(label="B")])]),
+             "Claude asks: Which?", "**Which?**\n\n- **A**: first\n\n- **B**"),
+            ("AskUserQuestion", dict(questions=["odd"]), "Claude asks: odd",
+             '```json\n{\n  "questions": [\n    "odd"\n  ]\n}\n```'),
+            ("Bash", "odd", "Claude wants to use Bash", None),
+        ]:
+            with self.subTest(tool=tool, details=details):
+                fields = described(tool, given)
+                self.assertEqual((fields["body"], fields.get("details")), (body, details))
+        self.assertIn({"label": "Folder", "value": "/work/app"}, fields["facts"])
+        self.assertEqual(len(described("Bash", dict(command="x", description="🚀" * 400))["body"]), 300)
+
+    def test_a_long_command_is_attached_whole(self):
+        command = "echo ``` 🚀\n" * 9000
+        event = dict(session_id="s", tool_name="Bash", cwd="/work", tool_input=dict(command=command))
+        self.cli.handle_hook("blocked", "codex", event)
+        body = self.cli.pending()[0][1]["body"]
+        self.assertLessEqual(len(body["details"]), self.cli.DETAILS)
+        self.assertIn("only the start", body["details"].splitlines()[0])
+        attached = body["attachments"][0]
+        self.assertEqual(attached["filename"], "command.txt")
+        kept = self.cli.ATTACHED / body["requestId"] / attached["sha256"]
+        self.assertEqual(kept.read_text(), command.strip("\n"))
+        self.cli.handle_hook("resumed", "codex", dict(event, hook_event_name="PostToolUse"))
+        self.assertFalse(kept.parent.exists())
+
+    def test_rich_content(self):
+        folder = Path(os.environ["HOME"])
+        (folder / "Shot 1.png").write_bytes(b"png")
+        (folder / "run.log").write_text("log")
+        (folder / "c.json").write_text('{"type": "Gauge", "props": {"value": 3}}')
+        (folder / "d.md").write_text("See ![](file:shot-1) and ![](chart:speed)\n\n```md\n![](file:none)\n```\n")
+        send = ["--type", "failed", "--sender", "build", "--emoji", "🔨", "--message", "Broken"]
+        good = [*send, "--details", str(folder / "d.md"), "--fact", "Tests=3 = bad", "--link", "https://a.test/1",
+                "--link", "https://a.test/2", "The run", "--file", str(folder / "Shot 1.png"), "The page",
+                "--chart", f"speed={folder / 'c.json'}", "--file", str(folder / "run.log")]
+        code, ident = self.call(*good)
+        self.assertEqual(code, 0)
+        body = self.cli.pending()[0][1]["body"]
+        self.assertEqual(body["facts"], [{"label": "Tests", "value": "3 = bad"}])
+        self.assertEqual(body["links"], [{"url": "https://a.test/1"}, {"url": "https://a.test/2", "title": "The run"}])
+        self.assertEqual([(a["kind"], a["name"], a.get("caption")) for a in body["attachments"]],
+                         [("file", "shot-1", "The page"), ("chart", "speed", None), ("file", "run", None)])
+        (folder / "run.log").unlink()
+        self.assertEqual((self.cli.ATTACHED / ident / body["attachments"][2]["sha256"]).read_text(), "log")
+        (folder / "bad.md").write_text("![](file:nope)")
+        for wrong in (["--details", str(folder / "bad.md")], ["--file", str(folder / "gone")], ["--fact", "x"],
+                      ["--chart", str(folder / "d.md")], ["--link", "http://a.test"], ["--details", str(folder)],
+                      ["--file", str(folder / "d.md"), "one", "two"], ["--fact", "a=b"] * 13):
+            with self.subTest(wrong=wrong), self.assertRaises(SystemExit) as caught:
+                self.call(*send, *wrong)
+            self.assertEqual(caught.exception.code, 2)
+        with self.assertRaises(SystemExit):
+            self.call("--type", "working", "--sender", "a", "--emoji", "🔨", "--fact", "a=b")
+        self.assertEqual(len(self.cli.pending()), 1)
 
     def test_claude_alerts_only_for_a_prompt_that_stays_open(self):
         asks = {"session_id": "s", "tool_name": "Bash", "cwd": "/work", "hook_event_name": "PermissionRequest"}
@@ -119,13 +189,13 @@ class Notify(unittest.TestCase):
 
     def test_question_and_unicode(self):
         code, ident = self.call("--type", "question", "--sender", "build", "--emoji", "🚀",
-                                "--message", "🚀" * 1000, "--choice", "Go", "--choice", "Wait",
+                                "--message", "🚀" * 300, "--choice", "Go", "--choice", "Wait",
                                 "--link", "https://example.test/1", "--project", "Example")
         self.assertEqual(code, 0)
         body = self.cli.pending()[0][1]["body"]
         self.assertEqual(body["source"]["project"], "Example")
         self.assertEqual(body["requestId"], ident)
-        self.assertEqual(body["link"], {"url": "https://example.test/1"})
+        self.assertEqual(body["links"], [{"url": "https://example.test/1"}])
         self.assertEqual(body["choices"], ["Go", "Wait"])
         self.assertNotIn("agentId", body)
         self.assertEqual(json.loads(self.call("--get", ident)[1])["state"], "queued")
@@ -206,11 +276,11 @@ class Notify(unittest.TestCase):
 
     def test_valid_unicode_fits_the_wire_limit(self):
         question = dict(self.post, source=dict(self.post["source"], type="question"),
-                        body="🚀" * 1000, choices=[str(i) + "🌕" * 99 for i in range(6)])
+                        body="🚀" * 300, details="🚀" * 50_000, choices=[str(i) + "🌕" * 99 for i in range(6)])
         self.reply(201, {"data": self.receipt})
         self.assertEqual(self.cli.ask_server("POST", "", question)[0], 0)
         data = self.conn.request.call_args.args[2]
-        self.assertLessEqual(len(data), 16 * 1024)
+        self.assertLessEqual(len(data), 512 * 1024)
         self.assertEqual(json.loads(data), question)
 
 

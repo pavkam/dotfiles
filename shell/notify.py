@@ -3,7 +3,8 @@
 
   notify --type question --sender checkout-release --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
   notify --type progress --sender build --emoji 🔨 --value 60
-  notify --type failed --sender build --emoji 🔨 --message "Tests fail on main" --link https://ci.example/1
+  notify --type failed --sender build --emoji 🔨 --message "3 tests fail on main" --details report.md \\
+      --fact "Branch=main" --file screen.png "What the page shows" --link https://ci.example/1 "The run"
   notify --wait ID [--timeout SECONDS]
   notify --get ID
   notify --clear --id ID
@@ -13,6 +14,7 @@ background and tries again while the server can't be reached.
 """
 import argparse
 import contextlib
+import difflib
 import fcntl
 import hashlib
 import http.client
@@ -20,6 +22,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -56,10 +59,22 @@ WAIT_CHUNK = 240
 STILL_WAITING = 3
 REFUSED = 2
 
+# What Cockpit takes. Characters are Unicode code points, sizes are bytes.
+MESSAGE, DETAILS = 300, 50_000
+FACTS, LINKS, FILES, CHARTS = 12, 6, 8, 4
+FILE_SIZE, ALL_FILES_SIZE, CHART_SIZE = 25 * 2**20, 50 * 2**20, 200_000
+LANGUAGES = {
+    "bash": "sh bash zsh", "c": "c h", "css": "css", "diff": "diff patch", "go": "go", "html": "html",
+    "javascript": "js mjs cjs", "json": "json", "jsx": "jsx", "markdown": "md", "powershell": "ps1", "python": "py",
+    "rust": "rs", "sql": "sql", "swift": "swift", "toml": "toml", "tsx": "tsx", "typescript": "ts mts cts",
+    "yaml": "yaml yml",
+}
+
 STATE = Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() / "notify"
 OUTBOX, WAITING, REFUSALS = STATE / "outbox", STATE / "waiting", STATE / "refused"
 PROBLEM = STATE / "problem"
 CLEAR_FAILURES = STATE / "clear-failures"
+ATTACHED = STATE / "files"
 
 
 # --- the server --------------------------------------------------------------
@@ -99,6 +114,8 @@ def confirmed(method, path, body, data):
             return data.get("service") == "running" and isinstance(data.get("problems"), dict)
         return data.get("id") == path[1:].split("?")[0] and data.get("state") in (
             "sent", "open", "cleared", "replaced", "answered", "expired")
+    if path.startswith("/files/"):
+        return data.get("sha256") == path.rsplit("/", 1)[1]
     if method == "PUT":
         return (data.get("requestId") == path[1:] and data.get("state") == body["state"]
                 and type(data.get("stateAt")) is int and data["stateAt"] >= 0)
@@ -111,8 +128,28 @@ def confirmed(method, path, body, data):
     return valid_id(data.get("id")) and isinstance(data.get("push"), str) and data["push"] in PHONE_RESULTS
 
 
+def upload(ident, attachment):
+    """Bring one file to the server, unless an earlier try did."""
+    path, digest_ = ATTACHED / ident / attachment["sha256"], attachment["sha256"]
+    target = f"/files/{ident}/{digest_}"
+    code, _, _ = ask_server("HEAD", target)
+    return (0, None, "") if code == 0 else ask_server("PUT", target, path)
+
+
+def deliver_item(item):
+    for attachment in (item["body"] or {}).get("attachments", ()):
+        if attachment["kind"] == "file":
+            code, result, error = upload(item["id"], attachment)
+            if code:
+                return code, result, f"{attachment['filename']}: {error}"
+    return ask_server(item["method"], item["path"], item["body"])
+
+
 def ask_server(method, path="", body=None, wait=0):
-    """Make one request: how it went (0, 1 = try again, or REFUSED), what it says, and what is wrong."""
+    """Make one request: how it went (0, 1 = try again, or REFUSED), what it says, and what is wrong.
+
+    The body is JSON, or the path of a file to send as it is.
+    """
     address = server()
     if address is None:
         return 1, None, "NOTIFY_SERVER is not set. Add it to ~/.zshenv.local."
@@ -121,11 +158,20 @@ def ask_server(method, path="", body=None, wait=0):
         with contextlib.closing(http.client.HTTPConnection(address, timeout=CONNECT_TIMEOUT)) as connection:
             connection.connect()
             connection.sock.settimeout(ALERT_TIMEOUT if method == "POST" else ANSWER_TIMEOUT + wait)
-            payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-            connection.request(method, f"/internal/notifications{path}", payload,
-                               {"Content-Type": "application/json"})
+            if isinstance(body, Path):
+                connection.sock.settimeout(ALERT_TIMEOUT)
+                with open(body, "rb") as payload:
+                    connection.request(method, f"/internal/notifications{path}", payload,
+                                       {"Content-Type": "application/octet-stream",
+                                        "Content-Length": str(body.stat().st_size)})
+            else:
+                payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+                connection.request(method, f"/internal/notifications{path}", payload,
+                                   {"Content-Type": "application/json"})
             reply = connection.getresponse()
             status = reply.status
+            if method == "HEAD":
+                return (0 if status == 200 else 1), None, ""
             answer = json.load(reply)
         if 200 <= status < 300:
             if confirmed(method, path, body, answer["data"]):
@@ -140,7 +186,9 @@ def ask_server(method, path="", body=None, wait=0):
         reason = f"the server answered {status}" if status else f"no answer from the server ({type(error).__name__})"
     # Only Cockpit itself can refuse for good, and not when just the setup is wrong (403). While it
     # restarts or is updated, others answer for it.
-    final = code not in (None, "route_not_found") and 400 <= status < 500 and status not in (403, 408, 425, 429)
+    # A file that is gone there is brought again with the next try.
+    final = (code not in (None, "route_not_found", "file_missing") and 400 <= status < 500
+             and status not in (403, 408, 425, 429))
     return (REFUSED, code, reason) if final else (1, None, reason)
 
 
@@ -178,12 +226,19 @@ def clear(ident, withdrawn=False):
     queue("PUT", f"/{ident}", {"state": "cleared"}, withdrawn=withdrawn)
 
 
+def drop(path, item):
+    """This one is over, and so are the copies of its files."""
+    path.unlink(missing_ok=True)
+    if item["type"]:
+        shutil.rmtree(ATTACHED / item["id"], ignore_errors=True)
+
+
 def withdraw(matches, *, replacing=False):
     """Take back what is over before it was delivered, so it can't ring the phone late."""
     removed = set()
     for path, item in pending():
         if item["type"] and matches(item):
-            path.unlink(missing_ok=True)
+            drop(path, item)
             removed.add(item["id"])
             # A timed-out attention may have arrived even if the replacement never does.
             if replacing and item["type"] == "attention" and item["after"] < time.time() + 5:
@@ -227,14 +282,14 @@ def deliver_all():
         if item["until"] < now:
             if item["type"] not in MOMENTARY:
                 record_result(item, "the server could not be reached for 30 days")
-            path.unlink(missing_ok=True)
+            drop(path, item)
             continue
-        code, result, error = ask_server(item["method"], item["path"], item["body"])
+        code, result, error = deliver_item(item)
         if code in (0, REFUSED):
             if item.get("withdrawn") and result == "notification_not_found":
                 error = ""  # The cancelled notice never reached the server.
             record_result(item, error)
-            path.unlink(missing_ok=True)
+            drop(path, item)
             PROBLEM.unlink(missing_ok=True)
             retry = FIRST_RETRY
         else:
@@ -302,22 +357,100 @@ def place(folder=None):
     return host, ""
 
 
+def fenced(text, language=""):
+    """A Markdown code block that nothing inside can close."""
+    longest = max(map(len, re.findall("`+", text)), default=0)
+    mark = "`" * max(3, longest + 1)
+    return f"{mark}{language}\n{text}\n{mark}"
+
+
+def language_of(name):
+    ending = Path(name).suffix[1:].lower()
+    return next((language for language, endings in LANGUAGES.items() if ending in endings.split()), "")
+
+
+def changes(edits):
+    """What an edit replaces, as a diff."""
+    parts = []
+    for edit in edits:
+        old, new = (str(edit.get(name) or "").splitlines() for name in ("old_string", "new_string"))
+        parts += list(difflib.unified_diff(old, new, lineterm="", n=3))[2:]
+    return "\n".join(parts)
+
+
+def evidence(tool, given):
+    """All that the prompt is about: the text, its language (None: it is Markdown) and a file name for it."""
+    name = Path(str(given.get("file_path") or "")).name
+    command = given.get("command")
+    if tool == "AskUserQuestion":
+        parts = []
+        for question in given.get("questions") or ():
+            parts.append(f"**{question.get('question')}**")
+            for option in question.get("options") or ():
+                about = option.get("description")
+                parts.append(f"- **{option.get('label')}**" + (f": {about}" if about else ""))
+        return "\n\n".join(parts), None, "questions.md"
+    if tool == "ExitPlanMode":
+        return str(given.get("plan") or ""), None, "plan.md"
+    if command:
+        command = shlex.join(map(str, command)) if isinstance(command, list) else str(command)
+        if command.startswith("*** Begin Patch"):
+            return command, "diff", "change.diff"
+        return command, "powershell" if "powershell" in tool.lower() else "bash", "command.txt"
+    if tool == "REPL" and given.get("code"):
+        return str(given["code"]), "javascript", "script.js"
+    if "new_string" in given or given.get("edits"):
+        return changes(given.get("edits") or [given]), "diff", "change.diff"
+    if name and "content" in given:
+        return str(given["content"]), language_of(name), name
+    return (json.dumps(given, indent=2, ensure_ascii=False) if given else ""), "json", "input.json"
+
+
+def show_all(tool, given):
+    """The details of a prompt. What doesn't fit is attached whole, and the details say so."""
+    try:
+        text, language, filename = evidence(tool, given)
+    except (AttributeError, TypeError):
+        # An agent may change its tools. Then show what it gave as it is.
+        text, language, filename = json.dumps(given, indent=2, ensure_ascii=False), "json", "input.json"
+    text = plain(text).strip("\n")
+    if not text.strip():
+        return {}
+    details = text if language is None else fenced(text, language)
+    if len(details) <= DETAILS:
+        return {"details": details}
+    note = f"This is only the start. All of it is in the attached file {filename}."
+    start = text[:DETAILS // 2]
+    return {"details": f"{note}\n\n{fenced(start, language or 'markdown')}",
+            "files": [{"name": "all", "filename": filename, "text": text}]}
+
+
+def short(text, most=MESSAGE):
+    text = " ".join(plain(text).split())
+    return text if len(text) <= most else text[:most - 1].rstrip() + "…"
+
+
 def describe(agent, data):
     tool = str(data.get("tool_name") or "")
     given = data.get("tool_input")
     given = given if isinstance(given, dict) else {}
     questions = given.get("questions") if tool == "AskUserQuestion" else None
     what = f"wants to use {tool}" if tool else "is waiting for you"
-    # Say what it is for, but never the command or the content itself: those can hold secrets.
+    # Rows and the lock screen show only this, so it says what it is for and leaves the rest to the details.
     detail = given.get("description") if "command" in given else Path(str(given.get("file_path") or "")).name
     if tool and detail:
         what += f": {detail}"
-    if questions:
-        what = "asks: " + " / ".join(str(question.get("question")) for question in questions)
+    if isinstance(questions, list):
+        what = "asks: " + " / ".join(str(q.get("question") if isinstance(q, dict) else q) for q in questions)
     elif tool == "ExitPlanMode":
         what = "has a plan for you to approve"
     host, project = place(data.get("cwd"))
-    return {"host": host, "project": project}, plain(f"{agent} {what}").strip()[:1000]
+    fields = {"body": short(f"{agent} {what}"), **show_all(tool, given)}
+    home = f"^{re.escape(str(Path.home()))}(?=/|$)"
+    facts = {"File": given.get("file_path"), "Folder": data.get("cwd")}
+    fields["facts"] = [{"label": label, "value": short(re.sub(home, "~", str(value)), 500)}
+                       for label, value in facts.items() if value]
+    return {"host": host, "project": project}, fields
 
 
 def settle(pattern):
@@ -361,14 +494,14 @@ def handle_hook(event, agent, data):
                  if (waiting := load(path)) and "ask" in waiting]
         if asked:
             since, path, waiting = max(asked, key=lambda one: one[0])
-            source, message = waiting.pop("ask")
+            source, fields = waiting.pop("ask")
             save(path, waiting)
-            post(waiting["id"], source, {"body": message}, delay=max(0, since + HOOK_DELAY - time.time()))
+            post(waiting["id"], source, fields, delay=max(0, since + HOOK_DELAY - time.time()))
         return
 
     if event == "blocked":
         client = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode"}.get(agent, "Session")
-        where, message = describe(client, data)
+        where, fields = describe(client, data)
         name = f"{client} in {where['project']}" if where["project"] else client
         # Cockpit replaces earlier signals from a sender. Prompts can overlap within a session, so each
         # has a mark of its own.
@@ -380,13 +513,13 @@ def handle_hook(event, agent, data):
         # ends. A long command would look like a prompt that waits, so its Notification has to confirm it.
         confirmed = agent != "claude" or data.get("tool_name") in ("AskUserQuestion", "ExitPlanMode")
         if not confirmed:
-            waiting["ask"] = [source, message]
+            waiting["ask"] = [source, fields]
         # An agent shows one prompt at a time, so a new one means that the last is over.
         settle(f"{session}-{member}-*.json")
         # The ID in the name keeps two hooks that run at once from overwriting each other's.
         save(WAITING / f"{prompt}-{ident}.json", waiting)
         if confirmed:
-            post(ident, source, {"body": message}, delay=HOOK_DELAY)
+            post(ident, source, fields, delay=HOOK_DELAY)
         return
 
     # Another tool or a helper that finishes says nothing about the one that waits.
@@ -440,8 +573,29 @@ def link(text):
     raise argparse.ArgumentTypeError("use an https address in plain ASCII, without a user name")
 
 
+def keep_copy(ident, file):
+    """Copy a file as it is now, since it may change or go before the server can be reached."""
+    folder = ATTACHED / ident
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fresh = folder / f".{uuid.uuid4().hex}"
+    if "text" in file:
+        fresh.write_text(file["text"], encoding="utf-8")
+    else:
+        shutil.copyfile(file["path"], fresh)
+    total = hashlib.sha256()
+    with open(fresh, "rb") as copy:
+        while part := copy.read(2**20):
+            total.update(part)
+    fresh.replace(folder / total.hexdigest())
+    return {"kind": "file", "name": file["name"], "sha256": total.hexdigest(), "filename": file["filename"],
+            **({"caption": file["caption"]} if file.get("caption") else {})}
+
+
 def post(ident, source, fields, delay=0):
     """Queue a notification, without what is empty and with names cut to what the server takes."""
+    fields = dict(fields)
+    fields["attachments"] = [entry if entry.get("kind") == "chart" else keep_copy(ident, entry)
+                             for entry in fields.pop("files", ())]
     for name, most in (("host", 64), ("project", 100)):
         source[name] = " ".join(plain(source[name]).split())[:most].strip()
     body = {"requestId": ident, "source": source, **fields}
@@ -449,6 +603,16 @@ def post(ident, source, fields, delay=0):
         for name in [name for name, value in part.items() if not value]:
             del part[name]
     queue("POST", "", body, kind=source["type"], ident=ident, sender=source["name"], delay=delay)
+
+
+class Attach(argparse.Action):
+    """--file and --chart share one list, so what is given first comes first."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if len(values) > 2:
+            parser.error(f"{option_string} takes [NAME=]PATH and a caption; quote a caption with spaces")
+        before = getattr(namespace, "attach") or []
+        namespace.attach = [*before, (option_string[2:], *values)]
 
 
 def number(lowest, highest):
@@ -477,10 +641,17 @@ def build_parser():
     action.add_argument("--deliver", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--sender", type=sender, help="a stable name for this piece of work, used in the title")
     parser.add_argument("--emoji", type=emoji, help="one emoji that says what it is about; always needed")
-    parser.add_argument("--message", help="what to say, up to 1000 characters; - reads stdin")
+    parser.add_argument("--message", help=f"what happened and what you need, up to {MESSAGE} characters; - reads stdin")
+    parser.add_argument("--details", metavar="PATH", help="a Markdown file with the rest, for the page; - reads stdin")
+    parser.add_argument("--fact", action="append", metavar="LABEL=VALUE", help=f"a key fact, up to {FACTS} times")
+    parser.add_argument("--file", action=Attach, dest="attach", nargs="+", metavar=("[NAME=]PATH", "CAPTION"),
+                        help=f"a picture, PDF, log or other file, up to {FILES} times")
+    parser.add_argument("--chart", action=Attach, dest="attach", nargs="+", metavar=("[NAME=]PATH", "CAPTION"),
+                        help=f'a chart as JSON, {{"type": "BarChart", "props": {{...}}}}, up to {CHARTS} times')
     parser.add_argument("--choice", action="append", help="an answer to offer, 2 to 6 times; with --answer, its number")
     parser.add_argument("--value", type=number(1, 100), help="percent done, for progress")
-    parser.add_argument("--link", type=link, help="the page it is about, such as a pull request or a failed run")
+    parser.add_argument("--link", action="append", nargs="+", metavar=("URL", "TITLE"),
+                        help=f"a page it is about, such as a pull request, up to {LINKS} times")
     parser.add_argument("--project", help="what it is about, when that isn't the current folder's project")
     parser.add_argument("--timeout", type=number(1, 86400), help="seconds to wait (300)")
     parser.add_argument("--text", help="an answer in words")
@@ -490,7 +661,7 @@ def build_parser():
 
 
 ALLOWED = {
-    "type": {"sender", "emoji", "message", "choice", "value", "link", "project"},
+    "type": {"sender", "emoji", "message", "details", "fact", "attach", "choice", "value", "link", "project"},
     "wait": {"timeout"},
     "answer": {"choice", "text"},
     "clear": {"id", "sender", "all"},
@@ -500,16 +671,20 @@ ALLOWED = {
 def check(parser, args):
     action = next(name for name in ("type", "get", "wait", "answer", "clear", "list", "status", "hook", "deliver")
                   if getattr(args, name))
-    for option in ("sender", "emoji", "message", "choice", "value", "link", "project", "timeout", "text", "id",
-                   "all"):
+    for option in ("sender", "emoji", "message", "details", "fact", "attach", "choice", "value", "link", "project",
+                   "timeout", "text", "id", "all"):
         if getattr(args, option) not in (None, False) and option not in ALLOWED.get(action, ()):
-            parser.error(f"--{option} does not go with --{action}")
+            parser.error(f"--{'file or --chart' if option == 'attach' else option} does not go with --{action}")
     if action == "type":
         for option in ("sender", "emoji"):
             if not getattr(args, option):
                 parser.error(f"--{option} is always needed" + (", such as --emoji 🚀" if option == "emoji" else ""))
         if args.type in NEEDS_MESSAGE and not args.message:
             parser.error(f"--type {args.type} needs --message")
+        if args.type not in NEEDS_MESSAGE and (args.details or args.fact or args.attach or args.link):
+            parser.error(f"--type {args.type} only lights the lamp, so it takes no details, facts, files or links")
+        if args.message == args.details == "-":
+            parser.error("only one of --message and --details can read stdin")
         if args.choice and args.type != "question":
             parser.error("--choice only goes with --type question")
         if args.choice and not (2 <= len(args.choice) <= 6 and len(set(args.choice)) == len(args.choice)):
@@ -532,20 +707,117 @@ def check(parser, args):
 def plain(text):
     """Build output comes with colours and other control characters, which the server refuses."""
     text = re.sub("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)?)", "", text)
-    return re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+    text = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+    return text.encode("utf-8", "replace").decode()
+
+
+def read_details(parser, path):
+    try:
+        text = sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
+        text = plain(text.decode("utf-8")).strip()
+    except OSError as error:
+        parser.error(f"--details: {error.strerror}: {path}")
+    except UnicodeDecodeError:
+        parser.error("--details must be UTF-8 text")
+    if not 0 < len(text) <= DETAILS:
+        parser.error(f"--details must have 1 to {DETAILS} characters; attach a longer text with --file")
+    return text
+
+
+def read_facts(parser, facts):
+    found = []
+    for fact in facts or ():
+        label, _, value = (part.strip() for part in fact.partition("="))
+        if not (0 < len(label) <= 64 and 0 < len(value) <= 500 and (label + value).isprintable()):
+            parser.error("write each fact on one line as LABEL=VALUE, up to 64 and 500 characters")
+        found.append({"label": label, "value": value})
+    if len(found) > FACTS:
+        parser.error(f"give up to {FACTS} facts")
+    return found
+
+
+def read_links(parser, links):
+    found = []
+    for url, *title in links or ():
+        try:
+            found.append({"url": link(url), **({"title": title[0].strip()} if title else {})})
+        except argparse.ArgumentTypeError as error:
+            parser.error(f"--link: {error}")
+        if len(title) > 1 or title and not (0 < len(title[0].strip()) <= 100 and title[0].isprintable()):
+            parser.error("--link takes a URL and a title on one line of up to 100 characters; quote the title")
+    if len(found) > LINKS:
+        parser.error(f"give up to {LINKS} links")
+    return found
+
+
+def read_attachments(parser, attach):
+    found, names, size = [], set(), 0
+    for kind, given, *caption in attach or ():
+        named = re.fullmatch("([a-z0-9][a-z0-9-]{0,31})=(.+)", given)
+        name, path = (named[1], Path(named[2])) if named and not Path(given).exists() else (None, Path(given))
+        path = path.expanduser()
+        if not path.is_file():
+            parser.error(f"--{kind}: no such file: {path}")
+        if caption and not (0 < len(caption[0].strip()) <= 200 and caption[0].isprintable()):
+            parser.error("keep a caption on one line of up to 200 characters")
+        if name in names:
+            parser.error(f"two attachments are called {name}")
+        if not name:
+            base = re.sub("[^a-z0-9]+", "-", path.stem.lower()).strip("-")[:28].strip("-") or kind
+            name = next(n for n in (base, *(f"{base}-{i}" for i in range(2, 99))) if n not in names)
+        names.add(name)
+        entry = {"name": name, **({"caption": caption[0].strip()} if caption else {})}
+        limit = CHART_SIZE if kind == "chart" else FILE_SIZE
+        try:
+            with open(path, "rb") as opened:
+                length = os.fstat(opened.fileno()).st_size
+                if not 0 < length <= limit:
+                    parser.error(f"{path.name} is empty or larger than {limit // 1000} kB")
+                if kind == "chart":
+                    chart = json.loads(opened.read())
+        except OSError as error:
+            parser.error(f"--{kind}: {error.strerror}: {path}")
+        except ValueError:
+            parser.error(f"--chart: {path.name} is not JSON")
+        if kind == "chart":
+            if not (isinstance(chart, dict) and set(chart) == {"type", "props"} and isinstance(chart["props"], dict)):
+                parser.error(f'--chart: {path.name} must be {{"type": "BarChart", "props": {{...}}}}')
+            found.append({"kind": "chart", **entry, "chart": chart})
+        else:
+            size += length
+            found.append({**entry, "path": str(path.resolve()), "filename": plain(path.name)[-200:]})
+    charts = sum(entry.get("kind") == "chart" for entry in found)
+    if charts > CHARTS or len(found) - charts > FILES or size > ALL_FILES_SIZE:
+        parser.error(f"attach up to {CHARTS} charts and {FILES} files, {ALL_FILES_SIZE // 2**20} MiB together")
+    return found
+
+
+def check_places(parser, details, attached):
+    """A name in the details that nothing has is a mistake the caller can still fix."""
+    text = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)", "", details)
+    text = re.sub(r"(?s)(`+)(?!`).*?(?<!`)\1(?!`)", "", text)
+    have = {("chart" if entry.get("kind") == "chart" else "file", entry["name"]) for entry in attached}
+    for kind, name in re.findall(r"!\[[^\]]*\]\((file|chart):([^)\s]+)", text):
+        if (kind, name) not in have:
+            parser.error(f"the details show {kind}:{name}, but no --{kind} is called that; have: "
+                         + (", ".join(sorted(":".join(one) for one in have)) or "none"))
 
 
 def send(parser, args):
     message = sys.stdin.buffer.read().decode("utf-8") if args.message == "-" else args.message
     if message is not None:
         message = plain(message).strip()
-        if not message or len(message) > 1000:
-            parser.error("the message must have 1 to 1000 characters")
+        if not message or len(message) > MESSAGE:
+            parser.error(f"the message must have 1 to {MESSAGE} characters; put the rest in --details")
+    details = read_details(parser, args.details) if args.details else None
+    attached = read_attachments(parser, args.attach)
+    check_places(parser, details or "", attached)
     ident = str(uuid.uuid4())
     host, project = place()
     source = {"type": args.type, "name": args.sender, "emoji": args.emoji, "host": host,
               "project": args.project or project}
-    fields = {"body": message, "choices": args.choice, "value": args.value, "link": args.link and {"url": args.link}}
+    fields = {"body": message, "choices": args.choice, "value": args.value, "details": details,
+              "facts": read_facts(parser, args.fact), "links": read_links(parser, args.link), "files": attached}
     if args.type not in ("question", "info"):
         # The server ends these when something newer arrives, so there is no point in sending them now.
         over = MOMENTARY | {"attention"}
