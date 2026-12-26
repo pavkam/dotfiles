@@ -174,6 +174,7 @@ def deliver_all():
 
 def take(name, wait=False):
     """An open file that holds this lock, or None when another process has it."""
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock = open(STATE / name, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
@@ -193,7 +194,6 @@ def successor_waits():
 def deliver():
     # One process delivers and at most one waits to take over. The one that waits was started later, so
     # its ssh agent or server address may work where the first one's no longer does.
-    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     done = True
     while done and pending():
         turn = take("next")
@@ -248,9 +248,13 @@ def hook(event, agent):
     """An agent's own hook says that it waits for the user (blocked) or goes on (resumed)."""
     if pending():
         start_delivery()
-    if event == "resumed" and not any(WAITING.glob("*.json")):
-        return
     data = json.load(sys.stdin)
+    # Agents run their hooks side by side. One at a time, none can settle an alert that is half made.
+    with take("hooks", wait=True):
+        handle_hook(event, agent, data)
+
+
+def handle_hook(event, agent, data):
     session = digest(agent, str(data.get("session_id")))
     member = digest(str(data.get("agent_id") or ""))
     prompt = f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}"
@@ -272,7 +276,7 @@ def hook(event, agent):
     name = str(data.get("hook_event_name"))
     if name.startswith("PostToolUse"):
         pattern = f"{prompt}-*.json"
-    elif name in ("Stop", "SubagentStop"):
+    elif name in ("Stop", "StopFailure", "SubagentStop", "PostToolBatch"):
         pattern = f"{session}-{member}-*.json"
     else:
         pattern = f"{session}-*.json"

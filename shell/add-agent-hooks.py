@@ -14,7 +14,9 @@ import tempfile
 
 SCRIPT = ".agents/hooks/notify"
 RESUMED = {
-    "claude": ["PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd"],
+    # Only Interrupt and PostToolBatch tell that a prompt was denied.
+    "claude": ["PostToolUse", "PostToolUseFailure", "PostToolBatch", "UserPromptSubmit", "Stop", "StopFailure",
+               "SubagentStop", "Interrupt", "SessionEnd"],
     "codex": ["PostToolUse", "UserPromptSubmit", "Stop", "SessionEnd", "Interrupt"],
 }
 # Cursor has no event for a waiting prompt, so it only learns how to reach the user.
