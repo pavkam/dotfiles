@@ -90,7 +90,8 @@ def ask_server(method, path="", body=None, wait=0):
             connection.request(method, f"/internal/notifications{path}", body and json.dumps(body),
                                {"Content-Type": "application/json"})
             reply = connection.getresponse()
-            status, answer = reply.status, json.load(reply)
+            status = reply.status
+            answer = json.load(reply)
         if 200 <= status < 300:
             return 0, answer["data"], ""
         code, reason = answer["error"]["code"], answer["error"]["message"]
