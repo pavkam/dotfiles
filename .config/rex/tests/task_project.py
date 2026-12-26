@@ -99,6 +99,37 @@ exec /bin/sh -c "$2"
         for host in ("desk", "review"):
             self.assertFalse((self.root / host / "game/.tasks").exists())
 
+    def test_team_roles_across_authority_and_remote_panes(self):
+        plan = self.project(pane_name="agent-lead")
+        project = plan["id"]
+        lead, builder, reviewer = plan["participants"]
+        self.assertIn("join", builder["handoff"])
+        self.api(lead, "team", project=project, wip=1)
+        for participant, role in [(builder, "builder"), (reviewer, "reviewer")]:
+            row = self.api(participant, "join", project=project, pane_name="agent-" + role)
+            self.api(lead, "assign", project=project, member=row["member"], role=role, lane=builder["lane"])
+        # The same block UUID on two hosts must retain two distinct roles.
+        team = self.api(lead, "brief", project=project)["team"]
+        self.assertEqual([m["block_id"] for m in team["members"]], [OTHER + "@builder", OTHER + "@review"])
+        task = self.api(lead, "create", kind="task", parent=builder["lane"], title="Code", status="todo")["id"]
+        self.assertFalse(self.api(reviewer, "claim", project=project)["claimed"])
+        self.assertTrue(self.api(builder, "claim", project=project)["claimed"])
+        question = self.api(builder, "ask", id=task, description="Target?")
+        pending = self.api(lead, "wait", project=project, timeout=0)["team"]["questions"]
+        self.assertEqual(pending[0]["block_id"], OTHER + "@builder")
+        self.api(lead, "answer", id=question["id"], description="Portable")
+        self.api(builder, "attach", id=task, location="commit")
+        submitted = self.api(builder, "update", id=task, status="in review")
+        self.api(reviewer, "review", id=task, version=submitted["version"], description="Checked")
+        self.api(lead, "update", id=task, status="integrating")
+        self.api(lead, "update", id=task, status="done")
+        summary = self.api(builder, "brief", project=project)["team"]
+        self.assertEqual(summary["used"], 0)
+        self.assertEqual(summary["next"], [{"action": "finish"}])
+        self.assertEqual(self.api(lead, "get", id=project)["effective_status"], "done")
+        self.api(lead, "uncoordinate", id=project)
+        self.assertIsNone(self.api(builder, "brief", project=project)["coordinator"])
+
     def test_route_selection_and_private_settings(self):
         path = self.root / "desk/config/rex/task-boards.json"
         path.write_text(json.dumps({"boards": {"other": "example"}, "origin": "desktop", "extra": True}))

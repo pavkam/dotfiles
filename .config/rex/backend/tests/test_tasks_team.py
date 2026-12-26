@@ -1,0 +1,292 @@
+"""Team policy across real board transactions, including independent claimants."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+from rexbackend.tasks import engine, files  # noqa: E402
+from rexbackend.tasks.values import Failure  # noqa: E402
+
+
+class TeamTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        (self.root / ".git").mkdir()
+        self.path = str(self.root / ".tasks")
+        self.p = self.lead("create", kind="project", title="Team")["id"]
+        self.lead("team", project=self.p, wip=1)
+        self.lane = self.lead("create", kind="lane", title="Code", parent=self.p)["id"]
+        self.a, self.b = self.task("One"), self.task("Two")
+
+    def api(self, who, op, **args):
+        def run(db):
+            # All participants present the same agent string. It confers no rights.
+            return engine.new(db, "block:" + who, "lead", "agent-" + who).run(dict(op=op, **args))
+        return files.transaction(self.path, engine.is_write(op), run)
+
+    def lead(self, op, **args):
+        return self.api("lead", op, **args)
+
+    def task(self, title, lane=None):
+        return self.lead("create", kind="task", parent=lane or self.lane, title=title, status="todo")["id"]
+
+    def enroll(self, who, role, **args):
+        entry = self.api(who, "join", project=self.p)
+        return self.lead("assign", project=self.p, member=entry["member"], role=role, **args)
+
+    def brief(self):
+        return self.lead("brief", project=self.p)["team"]
+
+    def test_pending_member_and_lane(self):
+        worker = "one@east"
+        second = self.lead("create", kind="lane", title="Docs", parent=self.p)["id"]
+        doc = self.task("Doc", second)
+        row = self.api(worker, "join", project=self.p)
+        self.assertEqual(self.api(worker, "join", project=self.p), row)
+        self.assertEqual(self.brief()["next"][0], {"action": "assign", "member": row["member"]})
+        self.assertFalse(self.api(worker, "claim", project=self.p)["claimed"])
+        with self.assertRaisesRegex(Failure, "lead"):
+            self.api(worker, "assign", project=self.p, member=row["member"], role="builder")
+        self.enroll(worker, "builder", lane=second)
+        self.assertFalse(self.api("one@west", "claim", project=self.p)["claimed"])
+        self.assertIn("lane", self.api(worker, "queue", project=self.p, lane=self.lane)["reason"])
+        self.assertEqual([r["id"] for r in self.api(worker, "queue", project=self.p)["items"]], [doc])
+        self.assertEqual(self.api(worker, "claim", project=self.p)["task"]["id"], doc)
+        with self.assertRaisesRegex(Failure, "return"):
+            self.lead("assign", project=self.p, member=row["member"], role="remove")
+        self.lead("update", id=doc, status="todo")
+        self.lead("assign", project=self.p, member=row["member"], role="remove")
+        self.assertFalse(self.api(worker, "claim", project=self.p)["claimed"])
+
+    def test_concurrent_claim_and_held_work(self):
+        for who in ("a", "b"):
+            self.enroll(who, "builder")
+
+        def claim(who):
+            proc = subprocess.run([sys.executable, "-B", str(BACKEND), "tasks", "block:" + who, who],
+                                  input=json.dumps(dict(op="claim", project=self.p, repository=str(self.root))),
+                                  capture_output=True, text=True, check=True)
+            return json.loads(proc.stdout)
+        with ThreadPoolExecutor(2) as pool:
+            result = list(pool.map(claim, ("a", "b")))
+        self.assertEqual(sum(r["claimed"] for r in result), 1)
+        self.assertIn("WIP", next(r["reason"] for r in result if not r["claimed"]))
+        self.assertEqual(self.lead("screen", tab="ready")["count"], 0)
+        self.lead("update", id=self.a, status="blocked")
+        self.lead("depend", id=self.a, requires=self.b)
+        self.assertIn("WIP", self.lead("queue", project=self.p)["reason"])
+        self.lead("team", project=self.p, wip=2)
+        owner = self.lead("get", id=self.a)["owner_block"].split(":")[1]
+        self.assertIn("holding", self.api(owner, "claim", project=self.p)["reason"])
+        self.assertEqual(self.lead("claim", project=self.p)["task"]["id"], self.b)
+        with self.assertRaisesRegex(Failure, "WIP"):
+            self.lead("team", project=self.p, wip=1)
+
+    def test_no_shortcuts_through_legacy_writes(self):
+        self.enroll("worker", "builder")
+        self.api("worker", "claim", project=self.p)
+        version = self.lead("get", id=self.p)["version"]
+        for op, args in [
+            ("update", dict(id=self.a, status="done")), ("update", dict(id=self.b, status="in progress")),
+            ("create", dict(kind="task", parent=self.lane, title="Extra", status="done")),
+            ("create", dict(kind="lane", parent=self.p, title="Mine")), ("cancel", dict(id=self.lane)),
+            ("delete", dict(id=self.p)), ("coordinate", dict(id=self.p, version=version)),
+            ("uncoordinate", dict(id=self.p, version=version)), ("team", dict(project=self.p, wip=8)),
+            ("scope", dict(id=self.a, repo="a", path=".")), ("depend", dict(id=self.a, requires=self.b)),
+            ("prioritize", dict(id=self.b, priority=10)), ("remind", dict(project=self.p, delay=1, description="x")),
+            ("recover", dict(project=self.p, version=version, description="No")),
+        ]:
+            with self.subTest(op=op, args=args), self.assertRaises(Failure):
+                self.api("worker", op, **args)
+        with self.assertRaisesRegex(Failure, "owner"):
+            self.api("other", "update", id=self.a, status="blocked")
+        with self.assertRaisesRegex(Failure, "claim"):
+            self.lead("update", id=self.b, status="in progress")
+        with self.assertRaisesRegex(Failure, "claim"):
+            self.lead("create", kind="task", parent=self.lane, status="in progress", title="Skip")
+        self.assertEqual(self.lead("get", id=self.a)["status"], "in progress")
+        self.assertEqual(self.lead("get", id=self.p)["version"], version)
+
+    def test_lead_builds_review_then_rework(self):
+        self.enroll("reviewer", "reviewer")
+        self.enroll("ux", "ux")
+        self.lead("claim", project=self.p)
+        with self.assertRaisesRegex(Failure, "deliverable"):
+            self.lead("update", id=self.a, status="in review")
+        self.lead("attach", id=self.a, location="commit1")
+        first = self.lead("update", id=self.a, status="in review")["version"]
+        self.assertFalse(self.api("reviewer", "claim", project=self.p)["claimed"])
+        with self.assertRaisesRegex(Failure, "independent"):
+            self.lead("review", id=self.a, version=first, description="OK")
+        self.api("ux", "review", id=self.a, version=first, description="Looks fine")
+        with self.assertRaisesRegex(Failure, "independent"):
+            self.lead("update", id=self.a, status="integrating")
+        self.api("reviewer", "review", id=self.a, version=first, description="Fix and resubmit")
+        with self.assertRaisesRegex(Failure, "in progress"):
+            self.lead("attach", id=self.a, location="commit1", title="Changed")
+        self.lead("update", id=self.a, status="in progress")
+        with self.assertRaisesRegex(Failure, "deliverable"):
+            self.lead("update", id=self.a, status="in review")
+        self.lead("attach", id=self.a, location="commit2")
+        second = self.lead("update", id=self.a, status="in review")["version"]
+        with self.assertRaisesRegex(Failure, "Version"):
+            self.api("reviewer", "review", id=self.a, version=first, description="Stale")
+        with self.assertRaisesRegex(Failure, "independent"):
+            self.lead("update", id=self.a, status="integrating")
+        self.api("reviewer", "review", id=self.a, version=second, description="Fixed")
+        current = self.brief()["active"][0]
+        self.assertEqual(current["missing_reviews"], ["ux"])
+        self.assertEqual(current["artifacts"], ["commit2"])
+        self.assertEqual(current["prior_artifacts"], ["commit1"])
+        with self.assertRaisesRegex(Failure, "ux"):
+            self.lead("update", id=self.a, status="integrating")
+        self.api("ux", "review", id=self.a, version=second, description="Retested")
+        self.assertEqual(self.brief()["next"][0]["action"], "decide")
+        with self.assertRaisesRegex(Failure, "Integrate"):
+            self.lead("update", id=self.a, status="done")
+        self.lead("update", id=self.a, status="integrating")
+        self.assertFalse(self.lead("claim", project=self.p)["claimed"])
+        self.lead("update", id=self.a, status="done")
+        self.assertEqual(self.lead("claim", project=self.p)["task"]["id"], self.b)
+
+    def test_durable_question_scoped_wait_and_recovery(self):
+        self.enroll("builder", "builder")
+        self.enroll("tester", "reviewer")
+        self.api("builder", "claim", project=self.p)
+        q = self.api("builder", "ask", id=self.a, description="Which target?")
+        self.lead("ack", project=self.p, cursor=q["version"])
+        other = self.lead("create", kind="project", title="Separate")
+        self.lead("watch", id=other["id"], since=0)
+        page = self.lead("wait", project=self.p, timeout=0)
+        self.assertTrue(page["timed_out"])
+        self.assertEqual(page["team"]["questions"][0]["id"], q["id"])
+        self.assertGreater(self.lead("inbox", project=other["id"])["count"], 0)
+        self.api("builder", "attach", id=self.a, location="change")
+        version = self.api("builder", "update", id=self.a, status="in review")["version"]
+        self.api("tester", "review", id=self.a, version=version, description="Tests passed")
+        with self.assertRaisesRegex(Failure, "questions"):
+            self.lead("update", id=self.a, status="integrating")
+        p = self.lead("get", id=self.p)
+        with self.assertRaisesRegex(Failure, "Version"):
+            self.api("new", "recover", project=self.p, version=p["version"] - 1, description="Stale")
+        state = self.api("new", "recover", project=self.p, version=p["version"], description="Confirmed exit")
+        self.assertEqual(state["questions"][0]["id"], q["id"])
+        self.assertEqual(state["active"][0]["artifacts"], ["change"])
+        with self.assertRaisesRegex(Failure, "lead"):
+            self.lead("answer", id=q["id"], description="Stale")
+        self.api("new", "answer", id=q["id"], description="Linux")
+        with self.assertRaisesRegex(Failure, "open question"):
+            self.api("new", "answer", id=q["id"], description="Duplicate")
+        self.api("new", "update", id=self.a, status="integrating")
+        self.api("new", "update", id=self.a, status="done")
+
+    def test_abandoned_claim_and_cleanup(self):
+        self.enroll("gone", "builder")
+        self.api("gone", "claim", project=self.p)
+        self.api("gone", "attach", id=self.a, location="old")
+        self.lead("update", id=self.a, status="todo")
+        self.lead("claim", project=self.p)
+        with self.assertRaisesRegex(Failure, "deliverable"):
+            self.lead("update", id=self.a, status="in review")
+        with self.assertRaisesRegex(Failure, "Finish"):
+            self.lead("uncoordinate", id=self.p)
+        self.lead("cancel", id=self.lane)
+        self.lead("uncoordinate", id=self.p)
+        self.assertFalse(self.brief()["members"])
+        self.lead("team", project=self.p, wip=2)
+        self.lead("delete", id=self.p)
+        self.assertFalse(json.loads((self.root / ".tasks/.board.json").read_text())["teams"])
+
+    def test_orphaned_lead_cannot_continue_writing(self):
+        self.lead("claim", project=self.p)
+        p = self.lead("get", id=self.p)
+        snapshot = self.api("next", "recover", project=self.p, version=p["version"], description="Lead left")
+        self.assertEqual(snapshot["next"][0]["action"], "check orphaned claim")
+        with self.assertRaises(Failure):
+            self.lead("update", id=self.a, status="todo")
+        with self.assertRaises(Failure):
+            self.lead("attach", id=self.a, location="late")
+        self.api("next", "update", id=self.a, status="todo")
+        self.assertTrue(self.api("next", "claim", project=self.p)["claimed"])
+
+    def test_parallel_claims_still_respect_paths_and_prerequisites(self):
+        self.lead("team", project=self.p, wip=3)
+        for who in ("a", "b", "c"):
+            self.enroll(who, "builder")
+        self.lead("scope", id=self.a, repo="repo", path="src")
+        self.lead("scope", id=self.b, repo="repo", path="src/lib")
+        other = self.task("Independent")
+        dependent = self.task("Dependent")
+        self.lead("depend", id=dependent, requires=self.a)
+        self.assertEqual(self.api("a", "claim", project=self.p)["task"]["id"], self.a)
+        self.assertEqual(self.api("b", "claim", project=self.p)["task"]["id"], other)
+        self.assertFalse(self.api("c", "claim", project=self.p)["claimed"])
+        self.assertEqual(self.api("c", "conflicts", id=self.b)["items"][0]["owner_block"], "block:a")
+        self.assertEqual(self.brief()["used"], 2)
+
+    def test_concurrent_integrations_serialize(self):
+        self.lead("team", project=self.p, wip=2)
+        self.enroll("reviewer", "reviewer")
+        for who in ("one", "two"):
+            self.enroll(who, "builder")
+            task = self.api(who, "claim", project=self.p)["task"]["id"]
+            self.api(who, "attach", id=task, location=who)
+            version = self.api(who, "update", id=task, status="in review")["version"]
+            self.api("reviewer", "review", id=task, version=version, description="Tested")
+
+        def integrate(task):
+            try:
+                self.lead("update", id=task, status="integrating")
+                return True
+            except Failure as error:
+                self.assertIn("Finish integration", str(error))
+                return False
+        with ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(integrate, (self.a, self.b)))
+        self.assertEqual(sum(outcomes), 1)
+        first, later = (self.a, self.b) if outcomes[0] else (self.b, self.a)
+        self.lead("update", id=first, status="done")
+        self.assertTrue(integrate(later))
+
+    def test_independent_review_after_handoff(self):
+        for who in ("writer", "no_edits"):
+            self.enroll(who, "builder")
+            self.api(who, "claim", project=self.p)
+            if who == "writer":
+                self.api(who, "attach", id=self.a, location="patch")
+            self.api(who, "update", id=self.a, status="todo")
+            self.enroll(who, "reviewer")
+        self.lead("claim", project=self.p)
+        self.lead("attach", id=self.a, location="verification")
+        version = self.lead("update", id=self.a, status="in review")["version"]
+        with self.assertRaisesRegex(Failure, "independent"):
+            self.api("writer", "review", id=self.a, version=version, description="My work")
+        self.api("no_edits", "review", id=self.a, version=version, description="Verified")
+        self.lead("update", id=self.a, status="integrating")
+        self.assertEqual(self.brief()["active"][0]["artifacts"], ["verification"])
+
+    def test_adopting_an_existing_project_recomputes_empty_lanes(self):
+        p = self.lead("create", kind="project", title="Old")["id"]
+        self.lead("create", kind="lane", title="Reviewer", parent=p)
+        lane = self.lead("create", kind="lane", title="Build", parent=p)["id"]
+        self.lead("create", kind="task", parent=lane, title="Finished", status="done")
+        self.assertEqual(self.lead("get", id=p)["effective_status"], "open")
+        self.lead("team", project=p, wip=1)
+        self.assertEqual(self.lead("get", id=p)["effective_status"], "done")
+        self.lead("uncoordinate", id=p)
+
+    def test_existing_open_project_stays_flexible(self):
+        p = self.lead("create", kind="project", title="Ad hoc")["id"]
+        lane = self.api("guest", "create", kind="lane", title="Explore", parent=p)["id"]
+        task = self.api("guest", "create", kind="task", title="Try", parent=lane, status="in progress")
+        with self.assertRaisesRegex(Failure, "existing claims"):
+            self.lead("team", project=p, wip=1)
+        self.lead("update", id=task["id"], status="done")
+        self.assertNotIn("team", self.lead("brief", project=p))

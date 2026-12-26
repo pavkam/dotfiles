@@ -250,6 +250,43 @@ function tasks.setup(opts)
     end,
   }
 
+  -- Precompute the name for the roster, but rename only the caller and
+  -- only after the authority accepts its registration.
+  local function registration_label(op, source, blocks)
+    if op ~= "team" and op ~= "join" and op ~= "recover" then return end
+    local used = {}
+    for _, other in ipairs(blocks) do
+      if other.block_id ~= source.block_id and other.label then used[other.label] = true end
+    end
+    local name = source.label or ""
+    if name:match("^agent%-%w[%w_-]*$") and not used[name] then return end
+    local base = op == "join" and "agent-member" or "agent-lead"
+    if used[base] or op == "join" then base = base .. "-" .. source.block_id:sub(-8) end
+    local candidate, i = base, 2
+    while used[candidate] do candidate, i = base .. "-" .. i, i + 1 end
+    return candidate
+  end
+
+  -- A roster is historical. Add live hints only for exact local matches.
+  -- Missing from this session does not mean a remote worker has stopped.
+  local function annotate_team(team)
+    local current = rex.session.list_blocks{}
+    if not current then return end
+    local live = {}
+    for _, block in ipairs(current.blocks or {}) do live[block.block_id] = block end
+    local function annotate(row)
+      if not row or not row.block_id or row.block_id:find("@", 1, true) then return end
+      local block = live[row.block_id]
+      row.in_session = block ~= nil
+      if block then
+        row.live_name = block.label
+        row.live_program = opts.ui.pane_program(rex, block)
+      end
+    end
+    annotate(team.lead)
+    for _, row in ipairs(team.members or {}) do annotate(row) end
+  end
+
   rex.action{
     name = "task_tracker", title = "Agent Tasks API",
     description = "Read or update the tracker from an agent's Rex block",
@@ -261,11 +298,13 @@ function tasks.setup(opts)
       query = "string?", tab = "string?", live = "boolean?", since = "integer?", since_watch = "integer?", folded = "string?", actor_event = "integer?",
       hide_finished = "boolean?",
       due = "string?", delay = "integer?", location = "string?", artifact = "integer?", timeout = "integer?",
+      wip = "integer?", member = "integer?", role = "string?",
       priority = "integer?", repo = "string?", path = "string?", revision = "integer?",
     },
     run = function(ctx, args)
-      local source = sidebar.source(ctx, "Target the calling agent's Rex block")
-      local actor = args.agent or source.label or "agent"
+      local source, blocks = sidebar.source(ctx, "Target the calling agent's Rex block")
+      local label = registration_label(args.op, source, blocks)
+      local actor = args.agent or label or source.label or "agent"
       args.agent = nil
       -- Retry held agent messages while agents are active (at most every 15 s).
       pcall(function()
@@ -273,7 +312,7 @@ function tasks.setup(opts)
         messages().collect(false, codex_queue) -- messages the master holds for this host
       end)
       args.directory = directory(source)
-      args.pane_name = opts.ui.pane_name(rex, source)
+      args.pane_name = label or opts.ui.pane_name(rex, source)
       args.pane_program = opts.ui.pane_program(rex, source)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0
       local timeout = 8 + math.max(0, math.min(wait, 60))
@@ -282,6 +321,11 @@ function tasks.setup(opts)
         { stdin = assert(rex.json.encode(args)), timeout = timeout })
       if not result or not result.ok then error(err or (result and result.stderr) or "Tracker unavailable", 0) end
       local reply = assert(rex.json.decode(result.stdout))
+      if label then
+        local ok, problem = rex.session.set_block_label{ block_id = source.block_id, label = label }
+        if not ok then reply.label_error = problem or "Registered, but could not label this pane" end
+      end
+      if reply.team or reply.wip then annotate_team(reply.team or reply) end
       -- Rex encodes an empty Lua table as {}. Keep items consistently array-typed when present.
       if reply.count == 0 then reply.items = nil end
       return reply

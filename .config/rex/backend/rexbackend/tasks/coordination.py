@@ -86,6 +86,8 @@ def matching_watch(event, watched):
 def inbox(t, args, with_context=False):
     if not t.block:
         fail("An inbox needs an originating Rex block")
+    if args.get("project") is not None:
+        t.item(args["project"], PROJECTS)
     acknowledged, _ = watch_state(t)
     positions = {p.get("project"): p.get("acknowledged") for p in rows(t.db, "project_read_positions")
                  if p.get("block_id") == t.block}
@@ -208,6 +210,10 @@ def brief(t, args):
             lane["statuses"][state] = lane["statuses"].get(state, 0) + 1
     lanes["project"], lanes["coordinator"], lanes["version"] = (
         project["id"], coordinator(t, project["id"]), project.get("version"))
+    from . import team
+    group = team.policy(t, project["id"])
+    if group:
+        lanes["team"] = team.snapshot(t, group)
     return lanes
 
 
@@ -301,6 +307,11 @@ def run(t, op, args):
             fail("timeout must be 0 through 60 seconds")
         page = inbox(t, args)
         page["timed_out"] = len(page["items"]) == 0
+        if args.get("project") is not None:
+            from . import team
+            group = team.policy(t, args["project"])
+            if group:
+                page["team"] = team.snapshot(t, group)
         return page
     if op == "ack":
         return acknowledge(t, args)

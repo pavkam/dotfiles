@@ -184,8 +184,9 @@ def setup(block, a):
             if name != "Coordinator":
                 row["handoff"] = (
                     "Use Rex Tasks from your own pane on %s. Include board=%s on every task_tracker call.%s "
-                    "Run op=watch id=%d since=0, then op=claim project=%d lane=%d. Post evidence and update the "
-                    "claimed task.") % (name, row["board"],
+                    "Run op=watch id=%d since=0 and read the brief. In team mode join and wait for the lead's "
+                    "assignment. Only builders claim with op=claim project=%d lane=%d. Post evidence and send "
+                    "questions to the lead. The lead integrates team work.") % (name, row["board"],
                                         (" Start in directory " + row["repository"] + ".") if row.get("repository") else "",
                                         out["id"], out["id"], row["lane"])
             out["participants"].append({k: v for k, v in row.items() if v is not None})

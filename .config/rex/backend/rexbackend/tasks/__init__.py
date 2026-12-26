@@ -13,7 +13,6 @@
 
 Errors are one line on stderr and exit status 1. See docs/tasks.md.
 """
-import os
 import sys
 import time
 
@@ -44,8 +43,6 @@ def local_request(block, agent, request, pane):
         if not is_int(seconds) or not 0 <= seconds <= 60:
             raise Failure("timeout must be 0 through 60 seconds")
         request.pop("timeout", None)
-        if waiting:
-            request["op"] = "inbox"
 
     def read():
         return files.transaction(path, engine.is_write(request["op"]),

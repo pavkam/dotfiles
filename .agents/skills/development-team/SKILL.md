@@ -9,6 +9,12 @@ You are the lead. You run the whole job: plan the work, keep the board true, get
 
 **If another agent gave you this work, you are a member, not the lead.** A brief that names a role, a lead or a parent agent means that, even when it arrives as an ordinary prompt. Do your role, use the board you were given, and don't form a team of your own.
 
+## In Rex
+
+Use the projects skill for a shared development board unless the user or project specifies a different tracker. Follow the [team workflow](~/.config/rex/plugins/tasks/README.md#development-teams). Start or resume one project, name the lead and launch named members. Register each verified block and assign its function before work. The lead is the only user contact. Members send decisions, blockers and findings to the lead and propose extra work there. The lead adds tasks, resolves questions, keeps the pipeline moving and checks the merged result.
+
+Start with one slot for serial work. Increase the project limit for independent builders with disjoint paths. Inspect the roster and pending actions after handoffs and bounded waits. Reassign abandoned claims only after preserving changes and verifying the old writer has stopped. Use the same task for independent reviews. Register reviewers without taking build slots.
+
 ## The team
 
 | Role | How many | Does |
@@ -40,7 +46,7 @@ Use one board for working tasks. When the project's tracker holds the main issue
 2. The built-in subagent or team feature.
 3. Another agent CLI run as a separate process.
 
-If you can't spawn agents, review your own work in a separate pass that starts from the request and the diff. Tell the user the review wasn't independent.
+If spawning fails, try another supported way to get an independent reviewer. A managed Rex team needs one to integrate. If none can join, preserve the submission, report the blocker and keep working on other eligible tasks. Elsewhere, review your own work in a separate pass and disclose the missing independent review.
 
 ## 2. Plan the work on the board
 
@@ -60,7 +66,7 @@ Split the work into tasks that one agent can finish and someone else can check. 
 
 Keep comments short and factual, with links to commits, test results or screenshots. Never put secrets in them. Add new comments rather than rewriting old ones. If the board has no comments, keep a dated log under the task.
 
-Claim a task before starting it. Anyone who finds more work adds a task instead of widening their own. The lead decides whether it belongs to this work or is a follow-up.
+Builders claim before starting. Team reviewers record their checks on the existing submission. Anyone who finds more work proposes a task to the lead instead of widening their own. The lead decides whether it belongs to this work or is a follow-up.
 
 Two agents must never edit the same files at once. Give builders separate areas, or separate worktrees.
 
@@ -76,7 +82,7 @@ A member knows only what you tell it. Put this in every brief:
 - the user's request, in the user's words
 - where the change is: the diff, branch or files, and how to run it
 - the project's rules and design documents to read
-- the board, how to claim, update and add tasks, and that it must log its work as comments
+- the board, how to claim or review, update and propose tasks, and where to log its work
 - how to report back, when it is finished, and for a reviewer, which of the two rounds this is
 
 Give the reviewers the request and the change, not your opinion of it. Reviewers don't edit the work. They may run tests and the app.
@@ -89,16 +95,16 @@ Give the reviewers the request and the change, not your opinion of it. Reviewers
 
 1. Build one task, or one group of related tasks, and run its checks yourself. Never hand over work you know is broken.
 2. Move it to *in review* and point the reviewers at a version that won't move: a commit, or a separate worktree. If there is neither, leave those files alone until the review ends.
-3. Each reviewer comments its findings on that task, or that it found none: where each one is, what goes wrong and in what case, the evidence, and how serious it is.
+3. Each reviewer records findings or a clean review on the submitted version. Include the location, failure case, evidence and severity.
    - **Must fix:** wrong, unsafe, or not what was asked.
    - **Should fix:** a real problem that could wait.
    - **Optional:** a matter of taste.
 4. Check each finding against the code before acting. Fix it, or decline it, and reply on the task with what you did and why. Add a new task only for work you put off.
 5. Ask the reviewer to check the fixes and any *must fix* you declined, and nothing else. New findings outside those count only if they are *must fix*.
 
-While one task is in review, you can build the next one if it touches different files.
+While one task is in review, another free builder can take independent work when capacity allows.
 
-**Two rounds at most.** The first round is the full review and your fixes. The second is the check of those fixes and any last correction. There is no third, because reviewers can always find something else. Skip the second when the first found nothing that must be fixed.
+**Two review rounds.** Start with a full review. Recheck only fixes and disputed findings in round two. Skip it for an unchanged submission with nothing to recheck. For a final correction in team mode, have the independent reviewer verify the exact corrected submission before integration. Keep that check limited to the correction.
 
 **The lead decides when to move on.** A reviewer's approval isn't needed. Move on when the checks pass and you judge the result good enough for what the user asked. After the second round, fix what still matters, record what is worth doing later, and drop the rest. If you move on with a *must fix* open or disputed, tell the user. Ask them first if it risks data, security or something that can't be undone.
 

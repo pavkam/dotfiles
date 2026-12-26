@@ -15,10 +15,19 @@ local function client(layout)
     action = function(spec) fake.actions[spec.name] = spec end,
     bind = function() end,
     exec = function(argv, options)
+      if fake.tracker and argv[3] == "tasks" then
+        fake.request = json.decode(options.stdin)
+        return fake.tracker()
+      end
       fake.execs[#fake.execs + 1] = argv
       return { ok = false, stderr = "unexpected exec" }
     end,
     session = {
+      set_block_label = function(args)
+        fake.rename = args
+        pane.label = args.label
+        return {}
+      end,
       list_blocks = function() return { blocks = fake.blocks or { pane } } end,
       focus_block = function(args) fake.focus = args.block_id return {} end,
       view = function() return { windows = {
@@ -50,6 +59,7 @@ local function client(layout)
   assert(loadfile(root .. "/lib/ui/split.lua"))(ui)
   local sidebar = dofile(root .. "/lib/sidebar.lua")
   dofile(tasks.plugin .. "/init.lua").setup({ ui = ui, sidebar = sidebar, root = tasks.plugin, key = "ctrl+t" })
+  fake.pane = pane
   function fake.toggle(ctx, args) return fake.actions.open_tasks.run(ctx, args or {}) end
   return fake
 end
@@ -58,6 +68,38 @@ describe("Tasks palette actions", function()
   local saved
   before_each(function() saved = _G.rex end)
   after_each(function() _G.rex = saved end)
+
+  it("names the registering pane and distinguishes roster snapshots from live labels", function()
+    local fake = client({})
+    local ctx = { block_id = fake.pane.block_id }
+    fake.pane.block_id, ctx.block_id = "block:12345678", "block:12345678"
+    fake.blocks = { fake.pane, { block_id = "block:other", label = "agent-lead" } }
+    fake.tracker = function()
+      return { ok = true, stdout = json.encode({ wip = 1, lead = { block_id = ctx.block_id },
+        members = { { block_id = "block:other", pane_name = "agent-old" },
+          { block_id = "block:closed" }, { block_id = "block:worker@remote" } } }) }
+    end
+    local run = fake.actions.task_tracker.run
+    local reply = run(ctx, { op = "team", project = 1, wip = 1 })
+    assert.are.equal("agent-lead-12345678", fake.request.pane_name)
+    assert.are.same({ block_id = ctx.block_id, label = fake.request.pane_name }, fake.rename)
+    assert.are.equal(fake.rename.label, reply.lead.live_name)
+    assert.are.equal("shell", reply.lead.live_program)
+    assert.are.equal("agent-old", reply.members[1].pane_name)
+    assert.are.equal("agent-lead", reply.members[1].live_name)
+    assert.is_false(reply.members[2].in_session)
+    assert.is_nil(reply.members[3].in_session)
+    fake.rename, fake.pane.label = nil, "agent-tests"
+    run(ctx, { op = "join", project = 1 })
+    assert.is_nil(fake.rename)
+    fake.pane.label = "shell"
+    run(ctx, { op = "join", project = 1 })
+    assert.are.equal("agent-member-12345678", fake.rename.label)
+    fake.rename, fake.pane.label = nil, "shell"
+    fake.tracker = function() return { ok = false, stderr = "Rejected" } end
+    assert.has_error(function() run(ctx, { op = "team", project = 1, wip = 1 }) end, "Rejected")
+    assert.is_nil(fake.rename)
+  end)
 
   it("groups the board and master commands under Tasks", function()
     local actions = client({ block_id = "block:pane" }).actions

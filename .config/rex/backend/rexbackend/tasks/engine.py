@@ -1,5 +1,5 @@
 """One request runs against one locked board snapshot. The caller commits on success."""
-from . import coordination, scheduling, system, timeline
+from . import coordination, scheduling, system, team, timeline
 from .values import (DEFAULTS, add_event, assign, clean, copy, event_record, events, fail, first, is_int,
                      item_record, lua_string, next_id, number, ordered, page_size, pair, prefix, same, trim,
                      casefold, version)
@@ -31,16 +31,17 @@ OPTIONS = {
     "claim": "project lane", "queue": "project lane revision " + PAGING, "prioritize": "id priority version",
     "scope": "id repo path version", "unscope": "id repo path version", "scopes": "id " + PAGING,
     "conflicts": "id " + PAGING,
-    "watch": "id since", "unwatch": "id", "watches": PAGING, "inbox": PAGING, "wait": "timeout " + PAGING,
+    "watch": "id since", "unwatch": "id", "watches": PAGING, "inbox": "project " + PAGING, "wait": "timeout project " + PAGING,
     "ack": "cursor project", "attach": "id location kind title description version",
     "detach": "id artifact version",
     "artifacts": "id " + PAGING, "coordinate": "id version", "uncoordinate": "id version",
     "brief": "project " + PAGING,
     "remind": "project due delay description", "reminders": "project " + PAGING, "cancel_reminder": "id",
 }
+OPTIONS.update(team.OPTIONS)
 OPTIONS = {op: words(keys) for op, keys in OPTIONS.items()}
 WRITES = words("create update delete cancel depend undepend claim prioritize scope unscope watch unwatch ack "
-               "attach detach coordinate uncoordinate remind cancel_reminder")
+               "attach detach coordinate uncoordinate remind cancel_reminder") | set(team.OPTIONS)
 SCHEDULED = words("claim queue prioritize scope unscope scopes conflicts")
 COORDINATED = words("watch unwatch watches inbox wait ack attach detach artifacts coordinate uncoordinate brief")
 REMINDERS = words("remind reminders cancel_reminder")
@@ -120,6 +121,10 @@ def recompute(t, item, links):
     for link in links:
         row = link["row"]
         if link["relation"] == "child":
+            # Named-host setup also creates lanes for people who only review.
+            # Count a team lane from the moment it has work, even after release.
+            if item["kind"] == "project" and not row["total"] and team.policy(t, item["id"]):
+                continue
             total += 1
             if row.get("effective_status") in CLOSED:
                 completed += 1
@@ -439,7 +444,7 @@ class Tracker:
         db.state["dependencies"] = links
         for name, field in (("watches", "item"), ("task_scopes", "task"), ("artifacts", "item"),
                             ("coordinators", "project"), ("project_read_positions", "project"),
-                            ("reminders", "project")):
+                            ("reminders", "project"), ("teams", "project")):
             rows = db.state.get(name) or []
             if name == "reminders" and rows:
                 db.state["reminder_floor"] = max(db.state.get("reminder_floor", 0), max(r["id"] for r in rows))
@@ -893,6 +898,10 @@ class Tracker:
             if not isinstance(self.block, str) or not (self.block.startswith("block:") and len(self.block) > 6):
                 fail("A mutation needs its originating Rex block")
             self.agent = clean(self.agent, "agent")
+            if op in team.OPTIONS:
+                return response(team.run(self, op, args))
+            if self.db.state.get("teams"):
+                team.guard(self, op, args)
         if op in REMINDERS:
             from . import reminders
             result = reminders.run(self, op, args)

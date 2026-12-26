@@ -153,9 +153,179 @@ briefly show the change in the divider when space permits.
 An open history entry keeps its original text while showing new activity
 on that record. Scrolling, tab changes and text selection take priority over the background read.
 
+## Development teams
+
+Choose the workflow per project. Existing projects keep their current rules.
+For a new development project in Rex, the agent receiving the request is
+the lead. It opens or resumes the board, sets the limit, launches members in
+named panes and assigns their roles. A member joins the supplied project.
+Only the lead asks the user for decisions, integrates changes and reports back.
+
+| Pattern | Setup | How work moves |
+| --- | --- | --- |
+| Solo exploration or existing free-form board | Ordinary project | Claim and finish directly. Coordination is optional. |
+| Lead builds, reviewer checks | Team with one slot | The lead claims, an independent reviewer checks the submission in place, the lead integrates. |
+| Parallel delivery | One slot per independent builder | Assign lanes and declare disjoint paths. Integrate reviewed commits one at a time and test the combined tree. |
+| Shared pool | Builders without lane restrictions | Builders pull the highest-priority eligible work. The project limit and one claim per builder still apply. |
+| Specialist pipeline | Restrict a member to a lane | Link downstream tasks to completed upstream tasks. Reviewers can cover a lane or the project without a build slot. |
+| Interrupted or distributed work | Same board and project | Recover ownership using the brief, history, saved artifacts and verified pane identities. Use the same backend version on each host. |
+
+### Start and staff a project
+
+Use the full session and block IDs verified for **your** pane. Pass the same
+repository or explicit remote route on every call. Each member runs its own
+commands. The examples below use the same local checkout in each pane.
+Replace the variables with the IDs returned by the board. On resume, read the
+brief and existing work before creating anything.
+
+```sh
+tracker() { rex --timeout 35s do -s "$session" -b "$block" task_tracker repository="$repo" --json "$@"; }
+
+# Lead, new project only
+project=$(tracker op=create kind=project title="Search indexing" | jq -r .id)
+tracker op=team project="$project" wip=1
+lane=$(tracker op=create kind=lane parent="$project" title="Index" | jq -r .id)
+task=$(tracker op=create kind=task parent="$lane" title="Build index" | jq -r .id)
+tracker op=scope id="$task" repo=search path=src/index
+tracker op=update id="$task" status=todo
+
+# Each new member
+tracker op=join project="$project"
+
+# Lead, after matching each pending registration to its full block
+tracker op=brief project="$project"
+tracker op=assign project="$project" member="$builder" role=builder lane="$lane"
+tracker op=assign project="$project" member="$reviewer" role=reviewer
+```
+
+Team mode starts on an unclaimed project. An existing coordinator must start
+it. Starting or refreshing a team and joining it subscribe the caller to the
+project. A member number is the event ID of its registration. Only the lead
+can assign it. Pending members cannot claim. A builder can claim once, even
+if the project has more capacity. An assigned lane restricts claiming,
+questions and review. Omit the lane on reassignment to cover the project.
+The lead can claim in any lane. Return or finish a claim before changing its
+owner's role. Use `role=remove` to retire a registration.
+
+Rex preserves distinct `agent-<purpose>` labels on registration and supplies
+one when missing or duplicated in the session. The brief records the lead,
+member numbers, roles, lanes, pane names and full block IDs. Local
+`in_session`, `live_name` and `live_program` are observations at read time.
+An absent pane may have moved. A remote block may have no live fields.
+After a rename, refresh the registration with the same operation. Check
+`label_error` if a registration succeeded but the pane could not be renamed.
+Use block IDs for decisions and routing. Labels and the caller's `agent`
+string grant no privileges.
+
+### Work, ask and review
+
+```sh
+# Builder, or lead when building
+tracker op=claim project="$project" lane="$lane"
+# Use the returned task ID. A failed claim has no task.
+tracker op=ask id="$task" description="Keep the old index during rebuild? I recommend yes."
+
+# Lead, using the question comment ID from the brief
+tracker op=answer id="$question" description="Keep it until verification passes. Builder can resume."
+
+# Owner, after testing and committing in its own worktree
+tracker op=attach id="$task" kind=commit location="$commit" description="Index tests passed"
+tracker op=update id="$task" "status=in review"
+
+# Independent reviewer, after inspecting the exact commit
+tracker op=review id="$task" version="$submission" description="Index and rollback tests passed."
+
+# Lead, after reading the findings
+tracker op=update id="$task" version="$submission" status=integrating
+# Merge the reviewed commit, resolve conflicts and run combined checks here.
+tracker op=update id="$task" version="$integration" status=done
+```
+
+- **Flow control.** The Ready tab shows dispatchable tasks. The API queue
+  filters further by caller. Empty team queues and unsuccessful claims give
+  a reason. The same lock covers claims, file reservations and capacity.
+  Review, integration, owned blocks and active work hidden by dependencies
+  retain their slots. If blocked work holds the last slot needed for its
+  prerequisite, preserve the patch and return the task to the queue with its
+  dependency set. Never release a live writer on a timeout.
+- **Questions.** Ask on an active task before integration. Pause explicitly
+  if necessary. A question remains in the brief after acknowledgement and
+  after lead recovery. The lead answers once by question ID. Both messages
+  remain in task comments. Answering does not change task status. Resume
+  blocked work explicitly. Use a direct message for urgency and the board
+  for the decision.
+- **Review.** Submit from in progress with a fresh artifact reference.
+  Use an immutable commit or patch plus the tests and base revision. A
+  reviewer records findings against the task version returned by submission.
+  Assign a separate UX reviewer to lanes with user-facing changes. An
+  unrestricted UX assignment covers all lanes. Review does not claim another
+  task. Integration requires a correctness review plus any assigned UX review.
+  A pane that contributed artifact evidence to the task cannot later review it.
+  The lead judges the findings and records the disposition of objections. Questions
+  must be resolved before integration. Comments leave the submitted version
+  unchanged. Rework requires a return to in progress, fresh evidence and a new
+  review. The board stores references, so check the actual revision before merging.
+- **Integration.** Only the lead moves a reviewed task to integrating.
+  The board permits one integration at a time per team project. Use
+  that response's version for completion. Integrate one exact change at a time
+  on a clean target, test the combined result, and record the resulting commit
+  and checks in a comment. If conflict resolution or a failed check changes the
+  submission, return to progress for another review. The tracker never runs Git.
+
+### Keep the team moving
+
+Read the brief on startup, after handoffs and after each bounded wait. The
+`team.next` list suggests actions for the lead even on timeout. Resolve questions and
+pending registrations, check overdue owners, dispatch eligible work and drain
+reviews before starting more. Inspect the active tasks' last event times,
+artifacts and review comment IDs. The active row separates current `artifacts`
+from `prior_artifacts` left by earlier owners or submissions. An old event
+is a prompt to investigate.
+
+```sh
+tracker op=wait project="$project" timeout=10
+# Process each event, then acknowledge only through the last one handled.
+tracker op=ack project="$project" cursor="$last"
+tracker op=brief project="$project"
+```
+
+On an empty queue, check the lane, WIP, unmet dependencies, manually blocked
+work and file conflicts across projects. A cancelled prerequisite stays
+unsatisfied. When a worker disappears, check its pane and worktree, preserve
+its changes, confirm it stopped writing, then return the task to todo for a
+fresh claim. Resolve pending questions and remove the old registration.
+
+For a missing or deliberately replaced lead, verify the handoff first.
+A fresh pane outside the team uses `op=recover project=… version=… description=…`
+with the current **project** version and a reason. It takes the single lead
+position and starts watching. Check history, open questions, reviews and
+orphaned claims immediately. A version alone cannot displace a team lead via
+ordinary coordination. Finish a completed team with `op=uncoordinate id=…`,
+then remove watches. The project retains its rules. A new lead can reopen
+the released team with `op=team`.
+
+**Limits.** Team mode coordinates cooperative agents using this tracker.
+The lead must stay active to dispatch work and decide. A wait returns state
+and suggested next steps. It cannot wake a terminated lead, verify a human
+decision, stop a direct filesystem edit, authenticate someone selecting a
+different pane, or prevent an older backend from writing. Use the same
+updated plugin everywhere and verify the actual work before release.
+
+### Team operations
+
+| Operation | Inputs and result |
+| --- | --- |
+| `team` | `project`, positive `wip`, optional project `version`. Start or resize the team without dropping below active usage. |
+| `join` | `project`. Register this block as pending or refresh its existing entry. |
+| `assign` | `project`, numeric `member`, `role=builder\|reviewer\|ux\|remove`, optional `lane` and project `version`. |
+| `ask`, `answer` | Task ID for a question, question comment ID for its answer, both in `id`. Supply `description`. |
+| `review` | Task `id`, submitted task `version` and findings in `description`. Returns the review comment. |
+| `recover` | `project`, current project `version`, replacement reason in `description`. Returns the team snapshot. |
+| `brief`, `wait` | With `project`, includes `team` on managed projects. Read empty lists as absent or empty collections in Rex JSON. |
+
 ## Plan and claim work
 
-Run from the agent's Rex pane. Each contribution records the full block ID and the pane name at the time of the action.
+The direct-completion example below uses an ordinary project. Run from the agent's Rex pane. Each contribution records the full block ID and the pane name at the time of the action.
 A named Rex pane uses its label. A default shell pane uses its terminal title when available.
 Claims keep the name used when the work was taken. Later edits and comments keep their own snapshots.
 An explicit `agent` remains a separate role. Older history retains its original agent and block ID.
@@ -196,10 +366,10 @@ acknowledgements belong to the caller's block.
 | `prioritize` | Task `id`, signed 32-bit integer `priority`, optional `version`. The default is zero. |
 | `scope`, `unscope` | Task `id`, `repo`, `path`, optional `version`. Declare or remove a repo-relative path. Returns the task and its updated version. |
 | `scopes`, `conflicts` | Task `id` and optional paging. Lists its declarations or the overlapping reservations, including the task, owner and Rex block to contact. |
-| `coordinate`, `uncoordinate` | Project `id`, optional `version`. Register or release the coordinator. A takeover requires the current project version. Taking the role watches the project. |
+| `coordinate`, `uncoordinate` | Project `id`, optional `version`. Register or release the coordinator. A takeover on an ordinary project requires the current project version. Team projects use explicit recovery. Taking the role watches the project. |
 | `brief` | Required `project`, optional paging. Returns coordinator contact, project version and per-lane counts by effective task status. Use `queue` for file-aware availability. |
 | `watch`, `unwatch` | Item `id` for a project, lane or task. A new watch defaults to future changes. With `watch`, pass an optional `since` event ID (zero for full replay). Retrying preserves the original starting point. |
-| `watches`, `inbox` | Optional paging. Lists this block’s subscriptions or unread matching events, oldest first. Overlapping subscriptions deliver each event once. |
+| `watches`, `inbox` | Optional paging. Lists this block’s subscriptions or unread matching events, oldest first. Pass `project` to scope inbox and wait. Overlapping subscriptions deliver each event once. |
 | `wait` | Same result as `inbox`, plus `timed_out`. Waits for matching unread changes up to `timeout` seconds (0–60, default 15). |
 | `remind` | Project `project`, reminder text in `description`, and either `delay` in seconds or an ISO 8601 `due` time with timezone. Returns the reminder ID and Unix deadline. |
 | `reminders`, `cancel_reminder` | List by `project` with optional paging. Each row includes its status, notification recipient count and confirmed Codex queue count. Cancel a scheduled reminder by its reminder `id`. |
@@ -339,8 +509,11 @@ before creating a project. It never falls back to a private local project.
 Setup adds missing board aliases to the participating workers' private
 `${XDG_CONFIG_HOME:-~/.config}/rex/task-boards.json` and preserves existing
 routes. The host that owns the files uses `board=local`. Use the returned
-board on every call from each agent's own Rex pane. Workers claim tasks from
+board on every call from each agent's own Rex pane. Builders claim tasks from
 their assigned lane and post comments, blockers and results on those tasks.
+In team mode all members join before assignment. Reviewers check existing
+submissions without claiming them. Only lanes containing tasks count toward
+team completion, so an unused host lane never needs a placeholder task.
 The coordinator watches the project inbox and uses `op=brief` to follow progress.
 
 ### Optional manual routing
@@ -385,6 +558,11 @@ For a long poll, give the Rex CLI more time than the requested wait plus SSH set
 An artifact path still refers to the host or worktree where its author put it.
 
 ### Message an agent
+
+For a direct terminal handoff to Codex, check for a draft, send the text,
+wait one second and issue a separate Enter key event. Confirm the pane
+accepted the message. An API queue receipt already covers delivery to the
+queue. Sending Enter into an unrelated draft can submit the wrong message.
 
 ```sh
 rex do -b "$REX_BLOCK" agent_message to="<label|block:ID[@host]>" "message=[$label $REX_BLOCK] Ready for review" --json
