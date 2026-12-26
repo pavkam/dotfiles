@@ -10,6 +10,7 @@ export default Plugin.define({
   id: "dotfiles.notify",
   setup(ctx) {
     const stop = new AbortController()
+    const open = new Map<string, string>()
 
     function tell(event: "blocked" | "resumed", session: string, prompt: string) {
       const child = spawn(script, [event, "opencode"], { stdio: ["pipe", "ignore", "ignore"] })
@@ -33,10 +34,15 @@ export default Plugin.define({
         const asked = event.type === "permission.asked" || event.type === "form.created"
         const session = data.sessionID ?? data.form?.sessionID
         const prompt = data.requestID ?? data.formID ?? data.form?.id ?? data.id
+        if (asked) open.set(String(prompt), String(session))
+        else open.delete(String(prompt))
         tell(asked ? "blocked" : "resumed", String(session), String(prompt))
       }
     })().catch(() => {})
 
-    return () => stop.abort()
+    return () => {
+      stop.abort()
+      for (const [prompt, session] of open) tell("resumed", session, prompt)
+    }
   },
 })

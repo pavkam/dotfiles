@@ -39,7 +39,7 @@ NEEDS_MESSAGE = {"question", "attention", "failed", "success", "info"}
 # These only matter now, so a newer one replaces them and they are not worth delivering late.
 MOMENTARY = {"progress", "working", "meeting", "person"}
 MOMENTARY_LIFE = 60
-LIFE = 24 * 3600
+LIFE = 30 * 24 * 3600
 
 HOOK_DELAY = 30             # an agent that waits for less than this needs no signal
 HOOK_LIFE = 12 * 3600       # the server forgets a waiting agent after this too
@@ -109,15 +109,25 @@ def pending():
     return [(path, item) for path, item in found if item]
 
 
-def queue(words, text="", *, ident=None, sender=None, momentary=False, delay=0):
+def queue(words, text="", *, kind=None, ident=None, sender=None, delay=0):
     now = time.time()
-    if momentary:
-        for path, item in pending():
-            if item["momentary"] and item["sender"] == sender:
-                path.unlink(missing_ok=True)
     save(OUTBOX / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json",
-         {"words": words, "text": text, "id": ident, "sender": sender, "momentary": momentary,
-          "after": now + delay, "until": now + (MOMENTARY_LIFE if momentary else LIFE)})
+         {"words": words, "text": text, "type": kind, "id": ident, "sender": sender, "after": now + delay,
+          "until": now + (MOMENTARY_LIFE if kind in MOMENTARY else LIFE)})
+    start_delivery()
+
+
+def withdraw(matches):
+    """Take back what is over before it was delivered, so it can't ring the phone late."""
+    for path, item in pending():
+        if item["type"] and matches(item):
+            path.unlink(missing_ok=True)
+            # A try that seemed to fail may have arrived all the same.
+            if item["type"] == "attention" and item["after"] < time.time() + 5:
+                queue(["clear", "--id", item["id"]])
+
+
+def start_delivery():
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "--deliver"], cwd="/", start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -128,7 +138,10 @@ def refuse(item, reason):
 
 
 def deliver_all():
-    """Deliver in order until the outbox is empty. A failure holds up the rest, so order is kept."""
+    """Deliver in order until the outbox is empty. A failure holds up the rest, so order is kept.
+
+    Says False when it can't get through and a newer process is waiting to try.
+    """
     retry = FIRST_RETRY
     while items := pending():
         now = time.time()
@@ -138,8 +151,8 @@ def deliver_all():
             continue
         path, item = due[0]
         if item["until"] < now:
-            if not item["momentary"]:
-                refuse(item, "the server could not be reached for a day")
+            if item["type"] not in MOMENTARY:
+                refuse(item, "the server could not be reached for 30 days")
             path.unlink(missing_ok=True)
             continue
         code, _, error = ask_server(item["words"], item["text"])
@@ -151,19 +164,45 @@ def deliver_all():
             retry = FIRST_RETRY
         else:
             save(PROBLEM, error or f"the server answered {code}")
-            time.sleep(retry)
+            for _ in range(retry):
+                if successor_waits():
+                    return False
+                time.sleep(1)
             retry = min(LAST_RETRY, retry * 2)
+    return True
+
+
+def take(name, wait=False):
+    """An open file that holds this lock, or None when another process has it."""
+    lock = open(STATE / name, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
+
+def successor_waits():
+    lock = take("next")
+    if lock:
+        lock.close()
+    return lock is None
 
 
 def deliver():
-    # Look again after letting go of the lock: something may have arrived in between.
-    while pending():
-        with open(STATE / "lock", "w") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return
-            deliver_all()
+    # One process delivers and at most one waits to take over. The one that waits was started later, so
+    # its ssh agent or server address may work where the first one's no longer does.
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    done = True
+    while done and pending():
+        turn = take("next")
+        if turn is None:
+            return
+        with turn:
+            lock = take("lock", wait=True)
+        with lock:
+            done = deliver_all()
 
 
 # --- agents that wait at a prompt --------------------------------------------
@@ -185,45 +224,60 @@ def describe(agent, data):
     return folder.name, f"{agent.capitalize()} {what}\n\nIn {folder.name or '/'} on {host}"[:1000]
 
 
+def settle(pattern):
+    """The prompts that these markers stand for are over."""
+    for path in WAITING.glob(pattern):
+        waiting = load(path)
+        path.unlink(missing_ok=True)
+        if not waiting:
+            continue
+        withdraw(lambda item, ident=waiting["id"]: item["id"] == ident)
+        # Close to the end of the delay it may be on its way already.
+        if waiting["since"] + HOOK_DELAY < time.time() + 5:
+            queue(["clear", "--id", waiting["id"]])
+
+
+def forget_old(folder, life):
+    for path in folder.glob("*.json"):
+        with contextlib.suppress(FileNotFoundError):
+            if path.stat().st_mtime < time.time() - life:
+                path.unlink()
+
+
 def hook(event, agent):
     """An agent's own hook says that it waits for the user (blocked) or goes on (resumed)."""
+    if pending():
+        start_delivery()
+    if event == "resumed" and not any(WAITING.glob("*.json")):
+        return
     data = json.load(sys.stdin)
     session = digest(agent, str(data.get("session_id")))
     member = digest(str(data.get("agent_id") or ""))
     marker = f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}.json"
-    now = time.time()
 
     if event == "blocked":
         folder, message = describe(agent, data)
         name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{agent}-{folder}")[:55] + f"-{session[:6]}"
         ident = str(uuid.uuid4())
-        save(WAITING / marker, {"id": ident, "since": now})
+        # An agent shows one prompt at a time, so a new one means that the last is over.
+        settle(f"{session}-{member}-*.json")
+        save(WAITING / marker, {"id": ident, "since": time.time()})
         queue(["send"], json.dumps({"id": ident, "type": "attention", "sender": name, "emoji": "✋",
-                                    "message": message}), ident=ident, sender=name, delay=HOOK_DELAY)
+                                    "message": message}),
+              kind="attention", ident=ident, sender=name, delay=HOOK_DELAY)
         return
 
     # Another tool or a helper that finishes says nothing about the one that waits.
     name = str(data.get("hook_event_name"))
     if name.startswith("PostToolUse"):
         pattern = marker
-    elif name == "Stop":
+    elif name in ("Stop", "SubagentStop"):
         pattern = f"{session}-{member}-*.json"
     else:
         pattern = f"{session}-*.json"
-    for path in WAITING.glob(pattern):
-        waiting = load(path)
-        path.unlink(missing_ok=True)
-        if not waiting:
-            continue
-        unsent = [p for p, item in pending() if item["id"] == waiting["id"] and item["after"] > now]
-        for item in unsent:
-            item.unlink(missing_ok=True)
-        if not unsent:
-            queue(["clear", "--id", waiting["id"]])
-    for path in WAITING.glob("*.json"):
-        with contextlib.suppress(FileNotFoundError):
-            if path.stat().st_mtime < now - HOOK_LIFE:
-                path.unlink()
+    settle(pattern)
+    forget_old(WAITING, HOOK_LIFE)
+    forget_old(REFUSALS, LIFE)
 
 
 # --- command line ------------------------------------------------------------
@@ -234,7 +288,8 @@ def emoji(text):
     keycap = re.fullmatch("[0-9#*]\u20e3", plain)
     flag = re.fullmatch("[\U0001f1e6-\U0001f1ff]{2}", plain)
     parts = plain.split("\u200d")
-    if keycap or flag or all(len(p) == 1 and not p.isascii() and not p.isalnum() and not p.isspace() for p in parts):
+    if keycap or flag or all(p == "ℹ" or len(p) == 1 and not p.isascii() and not p.isalnum() and not p.isspace()
+                              for p in parts):
         return text
     raise argparse.ArgumentTypeError("use exactly one emoji, such as 🚀")
 
@@ -324,17 +379,27 @@ def check(parser, args):
     return action
 
 
+def plain(text):
+    """Build output comes with colours and other control characters, which the server refuses."""
+    text = re.sub("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)?)", "", text)
+    return re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+
+
 def send(parser, args):
     message = sys.stdin.read() if args.message == "-" else args.message
     if message is not None:
-        message = message.strip()
+        message = plain(message).strip()
         if not message or len(message) > 1000:
             parser.error("the message must have 1 to 1000 characters")
     ident = str(uuid.uuid4())
     fields = {"id": ident, "type": args.type, "sender": args.sender, "emoji": args.emoji, "message": message,
               "choices": args.choice, "value": args.value}
+    if args.type not in ("question", "info"):
+        # The server ends these when something newer arrives, so there is no point in sending them now.
+        over = MOMENTARY | {"attention"}
+        withdraw(lambda item: item["sender"] == args.sender and item["type"] in over)
     queue(["send"], json.dumps({k: v for k, v in fields.items() if v is not None}),
-          ident=ident, sender=args.sender, momentary=args.type in MOMENTARY)
+          kind=args.type, ident=ident, sender=args.sender)
     print(ident)
 
 
@@ -408,6 +473,9 @@ def main():
     if server() is None:
         print("notify: NOTIFY_SERVER is not set. Add it to ~/.zshenv.local.", file=sys.stderr)
         return 1
+    if pending():
+        # What a restart left behind goes out with the next call, whatever it is.
+        start_delivery()
     if action == "type":
         tell_refusals(args.sender)
         return send(parser, args)
@@ -418,6 +486,9 @@ def main():
                      args.text or "")
     if action == "clear":
         words = ["--all"] if args.all else ["--id", args.id] if args.id else ["--sender", args.sender]
+        # News is not something to clear, so it still goes out.
+        withdraw(lambda item: item["type"] != "info" and
+                 (args.all or item["id"] == args.id or item["sender"] == args.sender))
         return queue(["clear", *words], sender=args.sender)
     if action == "list":
         return relay(["list"])

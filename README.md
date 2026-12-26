@@ -441,7 +441,7 @@ notify --type question --sender release-bot --emoji 🚀 --message "Deploy now?"
 notify --list
 ```
 
-It returns at once and delivers in the background, so a slow or missing connection never holds up an agent. Name the server in `~/.zshenv.local`; without it nothing is sent:
+It returns at once and delivers in the background, so a slow or missing connection never holds up an agent. Questions and messages are kept and tried again for up to 30 days, progress for a minute. After a restart, the next `notify` call or agent hook resumes delivery. Name the server in `~/.zshenv.local`; without it nothing is sent:
 
 ```sh
 export NOTIFY_SERVER=user@server.example # or "local" on the server itself
