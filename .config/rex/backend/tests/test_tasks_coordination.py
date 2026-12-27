@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-from rexbackend.tasks import coordination as notices, engine, files, reminders, system  # noqa: E402
+from rexbackend.tasks import coordination as notices, engine, files, local_request, reminders, system  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
 
 LEAD, PEER, OBSERVER = "block:lead", "block:peer@test", "block:reader"
@@ -24,6 +24,235 @@ def tracker(db, block):
 
 def actors(db):
     return tracker(db, LEAD), tracker(db, PEER), tracker(db, OBSERVER)
+
+
+class LeadClockTests(unittest.TestCase):
+    lead = "block:12345678-1234-1234-1234-000000000001"
+    replacement = "block:12345678-1234-1234-1234-000000000002@peer"
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = os.path.realpath(directory.name) + "/.tasks"
+        clock = patch.object(reminders.time, "time", return_value=1000)
+        self.now = clock.start()
+        self.addCleanup(clock.stop)
+        self.calls = []
+        self.project = self.action("create", kind="project", title="Delivery")["id"]
+        self.lane = self.action("create", kind="lane", title="Main", parent=self.project)["id"]
+
+    def action(self, op, who=None, **args):
+        def execute(db):
+            t = tracker(db, who or self.lead)
+            t.viewer = who == OBSERVER
+            return t.run(dict(op=op, **args))
+        return files.transaction(self.path, engine.is_write(op), execute)
+
+    def enroll(self, who, role, **args):
+        member = self.action("join", who, project=self.project)["member"]
+        self.action("assign", project=self.project, member=member, role=role, **args)
+        return member
+
+    def submit(self, task, attempt=1):
+        self.action("attach", id=task, location="commit:%d" % attempt)
+        return self.action("update", id=task, status="in review")["version"]
+
+    def tick(self, seconds=reminders.LEAD_INTERVAL):
+        self.now.return_value += seconds
+        return reminders.tick(self.path, lambda block, message: self.calls.append((block, message)))
+
+    def test_quiet_until_a_member_or_question_needs_the_lead(self):
+        self.action("team", project=self.project, wip=1)
+        builder = self.action("join", PEER, project=self.project)
+        self.tick()
+        self.assertEqual(len(self.calls), 1, "A waiting member needs an assignment")
+        self.action("assign", project=self.project, member=builder["member"], role="builder")
+        self.assertIsNone(reminders.next_wake(self.path))
+        task = self.action("create", kind="task", parent=self.lane, title="Build", status="todo")["id"]
+        self.action("claim", PEER, project=self.project)
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.calls), 3, "A teammate is working")
+        self.action("update", PEER, id=task, status="blocked")
+        self.assertIsNone(reminders.next_wake(self.path))
+        question = self.action("ask", PEER, id=task, description="Choose a release")
+        self.tick()
+        self.assertEqual(len(self.calls), 4, "A blocked teammate asked a question")
+        self.action("request_decision", id=task, question=question["id"], description="Please choose",
+                    version=self.action("get", id=task)["version"])
+        self.assertIsNone(self.tick(), "Only the user can answer the escalated question")
+        other = self.action("ask", PEER, id=task, description="Which build?")
+        self.assertIsNotNone(reminders.next_wake(self.path))
+        self.action("answer", id=other["id"], description="The first")
+        self.assertIsNone(self.tick())
+        self.assertEqual(len(self.calls), 4)
+
+    def test_quiet_holds_keep_ordinary_reminders_and_direct_decisions(self):
+        self.action("team", project=self.project, wip=2)
+        first = self.action("create", kind="task", parent=self.lane, title="One", status="todo")["id"]
+        self.action("claim", project=self.project)
+        self.assertIsNone(reminders.next_wake(self.path), "The lead alone has nobody to check")
+        second = self.action("create", kind="task", parent=self.lane, title="Two", status="todo")
+        self.action("block", OBSERVER, id=second["id"], version=second["version"])
+        self.assertIsNone(reminders.next_wake(self.path))
+        self.action("remind", project=self.project, delay=1, description="Explicit")
+        self.assertIsNone(self.tick(1))
+        self.assertTrue(self.calls)
+        self.assertTrue(all("Explicit" in text for _, text in self.calls))
+        self.calls.clear()
+        held = self.action("get", id=second["id"])
+        self.action("decide", OBSERVER, id=held["id"], version=held["version"], description="Proceed",
+                    recipient_version=held["recipient_version"])
+        self.assertIsNone(self.tick(0), "The lead queue is reserved until the lead is free")
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("User decision", self.calls[0][1])
+        self.action("cancel", id=first)
+        self.assertEqual(self.tick(reminders.LEAD_INTERVAL - 1), 1)
+        self.tick(1)
+        self.assertIn("Lead check-in", self.calls[1][1])
+
+    def test_ready_work_respects_wip_dependencies_and_other_projects_scopes(self):
+        self.action("team", project=self.project, wip=1)
+        first = self.action("create", kind="task", parent=self.lane, title="Slot", status="todo")["id"]
+        self.action("claim", project=self.project)
+        self.action("update", id=first, status="blocked")
+        task = self.action("create", kind="task", parent=self.lane, title="Build", status="todo")["id"]
+        self.assertIsNone(reminders.next_wake(self.path), "A held slot counts against WIP")
+        self.action("team", project=self.project, wip=2)
+        self.assertIsNotNone(reminders.next_wake(self.path))
+        self.action("depend", id=task, requires=first)
+        self.assertIsNone(reminders.next_wake(self.path))
+        other = self.action("create", kind="project", title="Other")["id"]
+        lane = self.action("create", kind="lane", parent=other, title="Other")["id"]
+        holder = self.action("create", PEER, kind="task", parent=lane, title="Writer", status="in progress")["id"]
+        self.action("scope", id=holder, repo="repo", path="src")
+        self.action("scope", id=task, repo="repo", path="src/lib")
+        self.action("undepend", id=task, requires=first)
+        self.assertIsNone(self.tick(), "A writer in another project still owns the file")
+        self.action("unscope", id=holder, repo="repo", path="src")
+        self.tick()
+        self.assertEqual(len(self.calls), 1)
+        self.action("depend", id=self.project, requires=other)
+        self.assertIsNone(reminders.next_wake(self.path), "Inherited prerequisites apply too")
+        self.action("update", id=holder, status="done")
+        self.assertIsNotNone(reminders.next_wake(self.path))
+
+    def test_ordinary_coordinator_quiets_and_rearms_after_handoff(self):
+        self.action("coordinate", id=self.project)
+        task = self.action("create", kind="task", parent=self.lane, title="Solo", status="in progress")["id"]
+        self.assertIsNone(reminders.next_wake(self.path))
+        self.action("update", id=task, status="in review")
+        self.assertIsNone(self.tick(), "An ordinary project has no formal review requirement")
+        self.action("coordinate", self.replacement, id=self.project,
+                    version=self.action("get", id=self.project)["version"])
+        self.tick()
+        self.assertEqual([block for block, _ in self.calls], [self.replacement])
+        for state in ("blocked", "backlog", "done"):
+            self.action("update", id=task, status=state)
+            self.assertIsNone(self.tick())
+        self.action("update", id=task, status="todo")
+        self.assertIsNotNone(reminders.next_wake(self.path))
+        self.action("uncoordinate", self.replacement, id=self.project)
+        self.assertIsNone(self.tick())
+        self.assertEqual(len(self.calls), 1)
+
+    def test_roster_changes_wake_and_retire_the_clock(self):
+        self.action("team", project=self.project, wip=1)
+        signal = Path(self.path, ".clock")
+        with patch("rexbackend.tasks.repository.board", return_value=self.path), patch.object(system, "detach") as start:
+            member = local_request(PEER, "Peer", {"op": "join", "project": self.project}, "Peer")
+            start.assert_called_once()
+            self.assertIsNotNone(reminders.next_wake(self.path))
+            signal.write_text("sleeping")
+            local_request(self.lead, "Lead", {"op": "assign", "project": self.project,
+                                             "member": member["member"], "role": "reviewer"}, "Lead")
+            self.assertIsNone(reminders.next_wake(self.path))
+            self.assertNotEqual(signal.read_text(), "sleeping")
+            start.assert_called_once()
+
+    def test_resume_prepares_the_clock_lock_before_launching_the_supervisor(self):
+        self.action("coordinate", id=self.project)
+        self.action("create", kind="task", parent=self.lane, title="Build", status="todo")
+        with patch.object(system, "detach") as start:
+            reminders.ensure_clock(self.path, False)
+            start.assert_called_once()
+            self.assertTrue(Path(self.path, ".clock").is_file())
+
+    def test_file_edits_reconciled_by_a_poll_can_restart_a_quiet_clock(self):
+        self.action("coordinate", id=self.project)
+        task = self.action("create", kind="task", parent=self.lane, title="Build", status="blocked")["id"]
+        record = Path(self.path, str(self.project), str(self.lane), str(task), "task.json")
+        values = json.loads(record.read_text())
+        values["status"] = "todo"
+        record.write_text(json.dumps(values))
+        with patch("rexbackend.tasks.repository.board", return_value=self.path), patch.object(system, "detach") as start:
+            local_request(self.lead, "Lead", {"op": "screen", "tab": "tree"}, "Lead")
+            self.assertIsNotNone(reminders.next_wake(self.path))
+            start.assert_called_once()
+
+    def test_lead_waiting_on_a_reviewed_submission_stays_quiet(self):
+        self.action("team", project=self.project, wip=1)
+        reviewer = self.enroll("block:review", "reviewer")
+        ux = self.enroll("block:ux", "ux", lane=self.lane)
+        task = self.action("create", kind="task", parent=self.lane, title="Build", status="todo")["id"]
+        self.action("claim", project=self.project)
+        version = self.submit(task)
+        self.action("review", "block:review", id=task, version=version, description="Checked")
+        self.tick()
+        self.assertEqual(len(self.calls), 1, "The UX review is still missing")
+        review = self.action("review", "block:ux", id=task, version=version, description="Checked")
+        self.action("ack", project=self.project, cursor=review["version"])
+        for member in (reviewer, ux):
+            self.action("assign", project=self.project, member=member, role="remove")
+        self.assertIsNone(reminders.next_wake(self.path))
+        # A previous clock left an overdue check behind. Revalidate it before delivery.
+        state_file = Path(self.path, ".board.json")
+        state = json.loads(state_file.read_text())
+        state["coordinators"][0]["check_at"] = self.now.return_value
+        state_file.write_text(json.dumps(state))
+        self.assertIsNone(self.tick(reminders.LEAD_INTERVAL * 3))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_review_scope_and_handoff_follow_the_current_lead(self):
+        self.action("team", project=self.project, wip=1)
+        other = self.action("create", kind="lane", parent=self.project, title="Other")["id"]
+        self.enroll("block:review", "reviewer")
+        ux = self.enroll("block:ux", "ux", lane=other)
+        task = self.action("create", kind="task", parent=self.lane, title="Build", status="todo")["id"]
+        self.action("claim", project=self.project)
+        version = self.submit(task)
+        review = self.action("review", "block:review", id=task, version=version, description="Checked")
+        self.action("ack", cursor=review["version"])
+        self.assertIsNone(reminders.next_wake(self.path), "No UX review in this lane")
+        self.action("assign", project=self.project, member=ux, role="ux", lane=self.lane)
+        self.assertIsNotNone(reminders.next_wake(self.path))
+        review = self.action("review", "block:ux", id=task, version=version, description="Checked")
+        self.action("ack", cursor=review["version"])
+        self.assertIsNone(reminders.next_wake(self.path))
+        self.action("recover", self.replacement, project=self.project,
+                    version=self.action("get", id=self.project)["version"], description="New lead")
+        self.assertIsNone(self.tick())
+        self.assertIsNone(self.tick())
+        self.assertEqual([block for block, _ in self.calls], [self.replacement])
+
+    def test_unseen_final_review_gets_one_handoff_per_submission(self):
+        self.action("team", project=self.project, wip=1)
+        self.enroll(PEER, "reviewer")
+        task = self.action("create", kind="task", parent=self.lane, title="Build", status="todo")["id"]
+        self.action("claim", project=self.project)
+        for attempt in (1, 2):
+            version = self.submit(task, attempt)
+            self.assertIsNotNone(reminders.next_wake(self.path))
+            review = self.action("review", PEER, id=task, version=version, description="Checked")
+            self.assertIsNone(self.tick())
+            self.assertEqual(len(self.calls), attempt)
+            inbox = self.action("inbox", project=self.project, limit=100)
+            self.assertIn(review["version"], [event["id"] for event in inbox["items"]])
+            self.action("create", kind="comment", parent=task, description="Still waiting")
+            self.assertIsNone(self.tick())
+            self.assertEqual(len(self.calls), attempt)
+            if attempt == 1:
+                self.action("update", id=task, status="in progress")
 
 
 class CoordinationTests(unittest.TestCase):
