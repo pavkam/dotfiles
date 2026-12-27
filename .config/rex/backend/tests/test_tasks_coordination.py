@@ -18,8 +18,8 @@ from rexbackend.tasks.values import Failure  # noqa: E402
 LEAD, PEER, OBSERVER = "block:lead", "block:peer@test", "block:reader"
 
 
-def tracker(db, block):
-    return engine.new(db, block, "Lead" if block == LEAD else "Peer", "Pane")
+def tracker(db, block, pane="Pane"):
+    return engine.new(db, block, "Lead" if block == LEAD else "Peer", pane)
 
 
 def actors(db):
@@ -41,9 +41,9 @@ class LeadClockTests(unittest.TestCase):
         self.project = self.action("create", kind="project", title="Delivery")["id"]
         self.lane = self.action("create", kind="lane", title="Main", parent=self.project)["id"]
 
-    def action(self, op, who=None, **args):
+    def action(self, op, who=None, pane="Pane", **args):
         def execute(db):
-            t = tracker(db, who or self.lead)
+            t = tracker(db, who or self.lead, pane)
             t.viewer = who == OBSERVER
             return t.run(dict(op=op, **args))
         return files.transaction(self.path, engine.is_write(op), execute)
@@ -57,9 +57,118 @@ class LeadClockTests(unittest.TestCase):
         self.action("attach", id=task, location="commit:%d" % attempt)
         return self.action("update", id=task, status="in review")["version"]
 
-    def tick(self, seconds=reminders.LEAD_INTERVAL):
+    def tick(self, seconds=reminders.LEAD_INTERVAL, send=None):
+        def deliver(block, message):
+            self.calls.append((block, message))
+            return send() if send else True
         self.now.return_value += seconds
-        return reminders.tick(self.path, lambda block, message: self.calls.append((block, message)))
+        return reminders.tick(self.path, deliver)
+
+    def reviewed_task(self):
+        self.action("team", project=self.project, wip=1)
+        task = self.action("create", kind="task", parent=self.lane, title="Build", status="todo")["id"]
+        self.action("claim", project=self.project)
+        version = self.submit(task)
+        for role in ("reviewer", "ux"):
+            member = self.enroll("block:" + role, role)
+            review = self.action("review", "block:" + role, id=task, version=version, description="Checked")
+            self.action("assign", project=self.project, member=member, role="remove")
+        return task, review["version"]
+
+    def test_recheck_each_project_before_claiming_the_next_notice(self):
+        self.action("coordinate", id=self.project)
+        self.action("create", kind="task", parent=self.lane, title="First", status="todo")
+        project = self.action("create", kind="project", title="Other")["id"]
+        self.action("coordinate", self.replacement, id=project)
+        lane = self.action("create", kind="lane", parent=project, title="Main")["id"]
+        task = self.action("create", kind="task", parent=lane, title="Second", status="todo")["id"]
+        record = Path(self.path, str(project), str(lane), str(task), "task.json")
+
+        def block_second():
+            record.write_text(json.dumps(dict(json.loads(record.read_text()), status="blocked")))
+            return True
+
+        self.tick(send=block_second)
+        self.assertEqual(self.action("get", id=task)["effective_status"], "blocked")
+        self.assertEqual([block for block, _ in self.calls], [self.lead])
+
+    def test_renaming_the_lead_preserves_the_deadline_and_completed_handoff(self):
+        self.reviewed_task()
+        self.assertIsNone(self.tick())
+        self.action("team", project=self.project, wip=1, pane="Renamed")
+        self.assertIsNone(self.tick())
+        self.assertEqual(len(self.calls), 1)
+        self.action("join", PEER, project=self.project)
+        self.now.return_value += reminders.LEAD_INTERVAL - 1
+        self.action("team", project=self.project, wip=1, pane="Renamed again")
+        self.assertEqual(reminders.next_wake(self.path), 1)
+
+    def test_a_held_review_check_retries_once_the_draft_clears(self):
+        self.reviewed_task()
+        self.assertEqual(self.tick(send=lambda: "held"), 30)
+        self.action("team", project=self.project, wip=1, pane="Renamed")
+        self.assertEqual(self.tick(29), 1)
+        self.assertIsNone(self.tick(1))
+        self.assertIsNone(self.tick())
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[0], self.calls[1])
+
+    def test_ack_cancels_the_held_review_without_accelerating_other_work(self):
+        _, cursor = self.reviewed_task()
+        self.action("join", PEER, project=self.project)
+        self.assertEqual(self.tick(send=lambda: "held"), 30)
+        self.action("ack", project=self.project, cursor=cursor)
+        self.assertEqual(self.tick(reminders.LEAD_INTERVAL - 1), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.tick(1, send=lambda: "held")
+        self.assertEqual(self.tick(reminders.LEAD_INTERVAL - 1), 1)
+        self.assertEqual(len(self.calls), 2, "A pending member alone keeps the ordinary cadence")
+
+    def test_rework_cancels_a_held_review_before_the_next_submission(self):
+        task, _ = self.reviewed_task()
+        self.assertEqual(self.tick(send=lambda: "held"), 30)
+        self.action("update", id=task, status="in progress")
+        self.assertIsNone(reminders.next_wake(self.path))
+        version = self.submit(task, 2)
+        self.enroll(PEER, "reviewer")
+        self.action("review", PEER, id=task, version=version, description="Rechecked")
+        self.assertEqual(self.tick(reminders.LEAD_INTERVAL - 1), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIsNone(self.tick(1))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_held_receipt_after_takeover_cannot_change_the_new_leads_deadline(self):
+        self.reviewed_task()
+
+        def takeover():
+            self.action("recover", self.replacement, project=self.project,
+                        version=self.action("get", id=self.project)["version"], description="New lead")
+            return "held"
+
+        self.tick(send=takeover)
+        self.assertEqual(self.tick(reminders.LEAD_INTERVAL - 1), 1)
+        self.assertIsNone(self.tick(1))
+        self.assertEqual([block for block, _ in self.calls], [self.lead, self.replacement])
+
+    def test_a_lost_receipt_never_retries_the_review(self):
+        self.reviewed_task()
+
+        def lost_receipt():
+            raise RuntimeError("Unknown delivery outcome")
+
+        self.assertEqual(self.tick(send=lambda: "held"), 30)
+        self.assertIsNone(self.tick(30, send=lost_receipt))
+        self.assertIsNone(self.tick())
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_persistent_draft_stops_retrying_the_review_after_ten_minutes(self):
+        self.reviewed_task()
+        self.assertEqual(self.tick(send=lambda: "held"), 30)
+        for _ in range(19):
+            self.assertEqual(self.tick(30, send=lambda: "held"), 30)
+        self.assertIsNone(self.tick(30, send=lambda: "held"))
+        self.assertIsNone(self.tick())
+        self.assertEqual(len(self.calls), 21)
 
     def test_quiet_until_a_member_or_question_needs_the_lead(self):
         self.action("team", project=self.project, wip=1)

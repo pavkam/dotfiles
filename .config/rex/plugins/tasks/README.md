@@ -321,7 +321,9 @@ handoff, the new lead gets checks for claims left by the previous lead. On ordin
 projects, a coordinator’s own work, including a task in review, stays quiet.
 
 In team mode, once the current submission has all required reviews, an
-unacknowledged review can prompt one final check. Waiting after review,
+unacknowledged review can prompt one final check. If a draft prevents
+delivery, the clock retries every 30 seconds up to 20 times while the
+same lead still has that review to read. Waiting after review,
 working alone, blocked tasks, requests for a user decision and backlog
 don’t trigger recurring checks by themselves. Checks resume when work
 becomes available, even with no viewer open. A missed interval never

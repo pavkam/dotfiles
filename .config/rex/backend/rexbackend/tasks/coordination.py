@@ -187,11 +187,14 @@ def assign_coordinator(t, args, enabled):
             changes["coordinator_" + key] = pair(before, after)
     if changed:
         items = rows(t.db, "coordinators")
-        _, index = find(items, "project", project["id"])
+        previous, index = find(items, "project", project["id"])
         if index is not None:
             del items[index]
         if enabled:
             record = copy(new)
+            if previous and previous["block_id"] == t.block:
+                # Refresh display details without resetting this block's clock.
+                record.update({k: v for k, v in previous.items() if k not in IDENTITY})
             record["project"] = project["id"]
             items.append(record)
         t.log(project, "coordinator", changes)
