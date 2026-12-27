@@ -1242,8 +1242,8 @@ function configure_mesh() {
 }
 
 function configure_memory() {
-  # mem makes a local bank and, when MEM_ORIGIN is set, fetches the shared one. That address and MEM_PRIVATE
-  # stay in ~/.zshenv.local.
+  # mem makes a local bank and, when MEM_ORIGIN is set, fetches the shared one. That address stays in
+  # ~/.zshenv.local.
   if ! command -v python3 &>/dev/null; then
     warn "Skipping agent memory: python3 is missing."
     return 0

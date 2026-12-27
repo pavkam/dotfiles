@@ -93,10 +93,10 @@ class Mem(unittest.TestCase):
                 return
             time.sleep(0.1)
 
-    def computer(self, name="one", shared=True, private=None):
+    def computer(self, name="one", shared=True):
         computer = Computer(self, name)
         lines = [f"export MEM_ORIGIN={self.server}  # home"] if shared else []
-        (computer.home / ".zshenv.local").write_text("\n".join(lines + ([f"export MEM_PRIVATE='{private}'"] if private else [])) + "\n")
+        (computer.home / ".zshenv.local").write_text("\n".join(lines) + "\n")
         computer.mem("setup")
         return computer
 
@@ -357,15 +357,15 @@ class Mem(unittest.TestCase):
         self.assertEqual((run.returncode, "Memory" in run.stdout, run.stderr), (0, False, ""))
 
     def test_every_change_names_its_author(self):
-        c = self.computer(private="company")
+        c = self.computer()
         fields = [x for k, v in KILN.items() if k != "author" for x in ("--" + k, v)]
         self.assertIn("--author", c.mem("save", *fields, stdin=BODY, code=2))
         for author in ("", "x", "Claude", "agent", "a <b>", "two\nlines", "a" * 61):
             c.mem("save", "--author", author, *fields, stdin=BODY, code=2)
         self.assertIn("--author", c.mem("retire", "--name", "kiln-lamp", "--reason", "x", code=2))
         self.assertIn("--author", c.mem("resolve", "--name", "kiln-lamp", code=2))
-        c.save(BODY, "--bank", "shared", author="Kiln care 2")
-        c.save("Glaze.", name="glaze-orders", project="pottery", description="Glaze orders close every Friday", author="glaze-shop")
+        c.save(BODY, author="Kiln care 2")
+        c.save("Glaze.", "--bank", "local", name="glaze-orders", project="pottery", description="Glaze orders close every Friday", author="glaze-shop")
         self.assertIn("Kiln care 2 <kiln-care-2@", git(self.server, "log", "-1", "--format=%an <%ae>", "main"))
         rows = json.loads(c.mem("log", "--json"))
         self.assertEqual({(r["author"], r["bank"], r["change"]) for r in rows if r["change"] != "start"},
@@ -590,46 +590,26 @@ class Mem(unittest.TestCase):
         self.assertIn("small", c.mem("search", "--query", "disk size"))
         c.mem("check")
 
-    def test_private_work_never_leaves(self):
-        c = self.computer(private=r"company\.test")
-        self.assertIn("default here", c.mem("setup"))
-        work, home = c.checkout("secret-app", "git@company.test:x/secret-app.git"), c.checkout("garden", "git@home.test:me/garden.git")
-        fork = c.checkout("fork", "git@home.test:me/fork.git")
-        git(fork, "remote", "add", "upstream", "git@company.test:x/fork.git")
-        c.save("Beans.", "--bank", "shared", name="bean-rows", project="garden", description="Beans grow along the wall", cwd=home)
-        self.assertIn("stays on this computer", c.save(cwd=work))
-        c.save("Plan.", name="secret-plan", project="secret-app", description="The secret plan of the app", cwd=work)
-        c.save("Peas.", name="secret-peas", project="garden", description="Peas grow near the gate", cwd=c.home)
-        c.save("Rows.", name="bean-rows", project="garden", description="Secret rows of the company", cwd=work)
-        short = c.checkout("short", "corp:x/short.git")
-        (c.home / ".gitconfig").write_text('[url "git@company.test:"]\n\tinsteadOf = corp:\n')
-        for cwd in (work, fork, short):
-            c.save("Leak.", "--bank", "shared", name="secret-leak", project="garden", description="Something to leak", cwd=cwd, code=2)
-        self.assertEqual(self.published(), ["garden/bean-rows.md"])
+    def test_local_facts_never_leave(self):
+        c = self.computer()
+        self.assertIn("an employer's work", c.mem("context"))
+        c.save("Beans.", name="bean-rows", project="garden", description="Beans grow along the wall")
+        self.assertIn("stays on this computer", c.save("Rows.", "--bank", "local", name="bean-rows", project="garden", description="Secret rows of the company"))
         rev = c.rev("shared/garden/bean-rows")
-        out = c.save("Edit.", "--replaces", "shared/garden/bean-rows", "--rev", rev, name="bean-rows", project="garden", cwd=home, code=2)
-        self.assertIn("--bank shared", out)
-        c.save("Edit.", "--bank", "shared", "--replaces", "bean-rows", "--rev", rev, name="bean-rows", project="garden", cwd=work, code=2)
-        c.mem("retire", "--author", "kiln-care", "--bank", "shared", "--name", "bean-rows", "--rev", rev, "--reason", "x", cwd=work, code=2)
-        slow = c.home / "bin"
-        slow.mkdir()
-        (slow / "git").write_text('#!/bin/sh\ncase "$*" in *get-regexp*) echo broken >&2; exit 128;; esac\nexec ' + shutil.which("git") + ' "$@"\n')
-        (slow / "git").chmod(0o755)
-        fields = [x for k, v in {**KILN, "bank": "shared"}.items() for x in ("--" + k, v)]
-        self.assertIn("can't tell", c.mem("save", *fields, stdin="Leak.", cwd=work, code=2, PATH=f"{slow}:{os.environ['PATH']}"))
-        text = c.mem("context", cwd=work)
-        self.assertIn("belongs to an employer", text)
-        self.assertIn("- secret-plan:", text)
-        self.assertNotIn("secret", git(self.server, "log", "-p", "main"))
-        self.assertIn("bean", c.mem("search", "--query", "beans wall"))
+        fields = dict(name="bean-rows", project="garden", description="Beans grow along the fence")
+        self.assertIn("--bank shared", c.save("Edit.", "--bank", "local", "--replaces", "shared/garden/bean-rows", "--rev", rev, code=2, **fields))
+        c.save("Edit.", "--replaces", "shared/garden/bean-rows", "--rev", rev, **fields)
+        self.assertEqual(self.published(), ["garden/bean-rows.md"])
+        self.assertIn("Secret rows", c.read("garden/bean-rows", "local"))
+        self.assertNotIn("Secret", git(self.server, "log", "-p", "main"))
 
-    def test_a_broken_pattern_is_refused(self):
+    def test_the_address_is_only_needed_once(self):
         c = Computer(self, "new")
-        (c.home / ".zshenv.local").write_text(f"export MEM_ORIGIN='{self.server}'\nexport MEM_PRIVATE='corp('\n")
-        self.assertIn("MEM_PRIVATE is not a valid pattern", c.mem("setup", code=2))
-        self.assertIn("mem setup", c.mem("context"))
-        c.save(code=2)
-        self.assertEqual(self.published(), [])
+        self.assertIn("shared through", c.mem("setup", "--from", str(self.server)))
+        self.assertIn("in shared", c.save())
+        self.assertNotIn("WARNING", c.mem("context"))
+        self.assertEqual(self.published(), ["main/kiln-lamp.md"])
+        c.mem("check")
 
     def test_the_local_bank_ignores_an_origin(self):
         c = self.computer(shared=False)

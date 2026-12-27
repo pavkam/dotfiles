@@ -15,7 +15,7 @@ allowed-tools: Bash(mem:*)
 | shared | The user's memory on all their computers. The default. |
 | local | What is only true on this computer, such as its disks and tools, or must not leave it. Pass `--bank local`. |
 
-On an employer's computer the local bank is the default, and the start of the session says so. Everything about that work stays there, however harmless it looks: what is pushed once can't be taken back. Pass `--bank shared` only for the user's own preferences and own projects.
+Everything about an employer's work goes to the local bank, however harmless it looks: what is pushed once can't be taken back. `mem` doesn't check this, so name the bank yourself. The user's own preferences and projects go to the shared one.
 
 Within a bank, `--project` is the name of the repository, or `main` for what applies everywhere. A project also reads the facts of the shorter name it extends, as `shop-api` reads `shop`.
 

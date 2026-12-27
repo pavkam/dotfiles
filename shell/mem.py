@@ -18,16 +18,15 @@ files, one fact each, with main/ for what applies everywhere:
   mem resolve --author A --name NAME     settle one by keeping the version in the bank
   mem sync                               pull and push now
   mem check [--expiring DAYS]            exit 1 when something is wrong
-  mem setup [--from URL] [--private PATTERN]
+  mem setup [--from URL]                 make the missing banks; URL is the shared repository, by default MEM_ORIGIN
   mem backup [--dir DIR] [--keep N]      Git bundles, verified
   mem model                              optional: also search by meaning (needs uv, about 220 MB)
   mem reindex                            rebuild the search cache
   mem --skill                            the guide for agents
 
-Settings, from the environment or ~/.zshenv.local:
-  MEM_ORIGIN    address of the shared repository, reached over SSH. Without it there is only a local bank.
-  MEM_PRIVATE   for an employer's computer: a pattern for the remotes of its checkouts. Facts then go to the local bank
-                unless the shared one is named, and those checkouts can never write to the shared one.
+Setting, from the environment or ~/.zshenv.local:
+  MEM_ORIGIN    address of the shared repository, reached over SSH. Only read to fetch that bank when it is missing.
+                Without it or setup --from, there is only a local bank.
 
 Every command takes --json. It then prints one JSON value, and {"error", "code"} when it fails.
 --author names who makes the change and for what work, such as checkout-release. Git keeps it with the change.
@@ -39,7 +38,6 @@ import argparse
 import contextlib
 import datetime as dt
 import fcntl
-import functools
 import hashlib
 import json
 import os
@@ -267,24 +265,9 @@ def banks():
     return [Bank(ROOT / name) for name in ("shared", "local") if (ROOT / name / ".git").is_dir()]
 
 
-@functools.lru_cache(None)
-def private():
-    """The pattern for checkouts whose work stays on this computer. The bank remembers it for when the setting can't be read."""
-    path = ROOT / "local"
-    return valid(setting("MEM_PRIVATE") or (Bank(path).config("mem.private") if (path / ".git").is_dir() else ""))
-
-
-def valid(pattern):
-    try:
-        re.compile(pattern)
-    except re.error as error:
-        raise Refused(f"MEM_PRIVATE is not a valid pattern: {error}") from None
-    return pattern
-
-
-def setup(origin=None, pattern=None):
-    """Make the banks that are missing. The local one comes first, so that private work is protected from the start."""
-    origin, pattern = origin or setting("MEM_ORIGIN"), valid(pattern or setting("MEM_PRIVATE"))
+def setup(origin=None):
+    """Make the banks that are missing."""
+    origin = origin or setting("MEM_ORIGIN")
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(ROOT / ".setup.lock", "w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -298,9 +281,6 @@ def setup(origin=None, pattern=None):
                     run_git(ROOT, "init", "-q", "-b", "main", part.name)
                     Bank(part).git("commit", "-q", "--allow-empty", "-m", "start")
                 part.rename(path)
-            if name == "local" and pattern:
-                Bank(path).git("config", "mem.private", pattern)
-    private.cache_clear()
 
 
 def missing():
@@ -539,35 +519,15 @@ def commit(bank, author, message, writes, deletes=()):
         bank.recover()
 
 
-def guard(bank, cwd):
-    """Work from a private checkout never goes to the shared bank. When Git can't tell, the answer is no."""
-    pattern = private()
-    if not bank.shared or not pattern:
-        return
-    try:
-        run_git(cwd, "rev-parse", "--git-dir", timeout=10)
-        # As written and as Git expands them: insteadOf can shorten an address until the pattern misses it.
-        remotes = run_git(cwd, "remote", "-v", timeout=10) + run_git(cwd, "config", "--get-regexp", r"^remote\..*url$", timeout=10)
-    except subprocess.CalledProcessError as error:
-        if "not a git repository" in (error.stderr or "") or (error.returncode == 1 and not error.stderr):
-            return
-        raise Refused(f"can't tell whether this checkout is private: {(error.stderr or '').strip()[:200]}") from None
-    except subprocess.TimeoutExpired:
-        raise Refused("can't tell whether this checkout is private: Git did not answer. Try again") from None
-    if re.search(pattern, remotes, re.I):
-        raise Refused("this checkout is private to this computer: its facts go to --bank local")
-
-
-def choose(wanted, cwd):
-    """The bank to change: shared, or local on a computer with private work, unless one is named."""
+def choose(wanted):
+    """The bank to change: the shared one unless another is named, or the local one on a computer that shares nothing."""
     have = {b.name: b for b in banks()}
     if not have:
         raise Refused("memory is not set up on this computer: run mem setup")
-    name = wanted or ("local" if private() or not setting("MEM_ORIGIN") and "shared" not in have else "shared")
+    name = wanted or ("local" if not setting("MEM_ORIGIN") and "shared" not in have else "shared")
     if name not in have:
         raise Refused("the shared bank is not here yet: run mem setup, or use --bank local for what only concerns this computer" if name == "shared"
                       else f"no bank named {name}: use shared or local")
-    guard(have[name], cwd)
     return have[name]
 
 
@@ -607,7 +567,7 @@ def validate(type, project, name, description, body, expires):
             raise Refused("expires must be a date such as 2026-12-31") from None
 
 
-def save(author, type, project, name, description, body, expires=None, replaces=None, rev=None, distinct=False, bank=None, cwd=None):
+def save(author, type, project, name, description, body, expires=None, replaces=None, rev=None, distinct=False, bank=None):
     """Commit a fact and return its bank and reference."""
     refuse_readonly()
     signed(author)
@@ -615,7 +575,7 @@ def save(author, type, project, name, description, body, expires=None, replaces=
     validate(type, project, name, description, body, expires)
     if not expires and type in DEFAULT_DAYS:
         expires = (today() + dt.timedelta(DEFAULT_DAYS[type])).isoformat()
-    bank, ref = choose(bank, cwd or os.getcwd()), f"{project}/{name}"
+    bank, ref = choose(bank), f"{project}/{name}"
     with bank.locked("files"):
         facts = load()[0]
         old = pick(bank, replaces, rev, facts) if replaces else None
@@ -642,13 +602,13 @@ def save(author, type, project, name, description, body, expires=None, replaces=
     return bank, ref
 
 
-def retire(author, name, rev, reason, bank=None, cwd=None):
+def retire(author, name, rev, reason, bank=None):
     refuse_readonly()
     signed(author)
     reason = " ".join(reason.split())
     if not reason or SECRET.search(reason):
         raise Refused("give a reason, without secrets")
-    bank = choose(bank, cwd or os.getcwd())
+    bank = choose(bank)
     with bank.locked("files"):
         fact = pick(bank, name, rev, load()[0])
         commit(bank, author, f"retire {fact['ref']}: {reason}", {}, [fact["path"]])
@@ -851,11 +811,9 @@ def context(cwd):
                   "their reason (decision), dated constraints (project), pointers (reference) and longer notes for other agents (doc). Say why, and how to apply it. Use absolute dates:",
                   "  `mem save --author your-work --type feedback --project <repository|main> --name short-slug --description \"The fact in one line\" <<'EOF'`",
                   "- Do not save product facts (specs), coding rules (AGENTS.md), task status, logs or secrets."]
-        if private():
-            lines.append("- This computer belongs to an employer. Everything about that work goes to the local bank, which never leaves this computer and is the default here. "
-                         "Pass `--bank shared` only for the user's own preferences and own projects.")
-        elif len(have) > 1:
-            lines.append("- Facts go to the shared bank, which all the user's computers read. Pass `--bank local` for what is only true on this computer, such as its disks or tools.")
+        if len(have) > 1:
+            lines.append("- Facts go to the shared bank, which all the user's computers read. Pass `--bank local` for what is only true on this computer, such as its disks or tools, "
+                         "and for everything about an employer's work: what is pushed once can't be taken back.")
         waiting = [ref for b in have for ref in b.parked()]
         if waiting:
             lines.append(f"- WARNING: two computers changed the same fact ({', '.join(waiting)}). Run `mem conflicts` and settle it now.")
@@ -966,7 +924,7 @@ def options():
     command("resolve", ["author", "name"])
     command("sync")
     command("check").add_argument("--expiring", type=int, default=14)
-    command("setup", optional=["from", "private"])
+    command("setup", optional=["from"])
     a = command("backup")
     a.add_argument("--dir", default="~/.agents/memory-backups")
     a.add_argument("--keep", type=int, default=14)
@@ -1012,7 +970,6 @@ def act(o):
         if len(hits) != 1:
             raise Refused(f"{len(hits)} conflicts are named {o.name}: see mem conflicts")
         bank, ref = hits[0]
-        guard(bank, os.getcwd())
         with bank.locked("files"):
             bank.git("commit", "-q", "--allow-empty", *signed(o.author), "--only", "-m", f"resolve {ref}: keep the bank's version")
             bank.settle(ref)
@@ -1025,10 +982,10 @@ def act(o):
         return r, "\n".join([f"{r['facts']} facts, {len(r['problems'])} problems, {len(r['expiring'])} expiring",
                              *(f"PROBLEM {x}" for x in r["problems"]), *(f"EXPIRING {x}" for x in r["expiring"])]), int(bool(r["problems"]))
     if o.cmd == "setup":
-        setup(getattr(o, "from"), o.private)
+        setup(getattr(o, "from"))
         rows = [{"name": b.name, "origin": b.config("remote.origin.url") if b.shared else None} for b in banks()]
-        text = [f"{r['name']}: " + (f"shared through {r['origin']}" if r["origin"] else "stays on this computer" + (", and is the default here" if private() else "")) for r in rows]
-        return {"banks": rows, "private": private() or None}, "\n".join(text), 0
+        text = [f"{r['name']}: " + (f"shared through {r['origin']}" if r["origin"] else "stays on this computer") for r in rows]
+        return {"banks": rows}, "\n".join(text), 0
     if o.cmd == "backup":
         made = backup(o.dir, o.keep)
         return {"files": made}, "\n".join(made), 0

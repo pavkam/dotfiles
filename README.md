@@ -538,11 +538,12 @@ Without a connection `mem` works from its copy and sends changes later. When two
 To share, make an empty repository on a server you reach over SSH and push a first commit to its `main` branch. Then put its address in `~/.zshenv.local` on each computer and run the installer:
 
 ```sh
-export MEM_PRIVATE='git\.company\.example'   # only on a computer with private work, and before MEM_ORIGIN
 export MEM_ORIGIN=ssh://me@server.example/home/me/memory.git
 ```
 
-`MEM_PRIVATE` is a pattern for the remotes of private checkouts. With it, facts go to the local bank unless an agent names the shared one, and those checkouts can't write to the shared bank at all. This protects against mistakes. It is no lock, since agents can use Git themselves.
+`mem` reads the address only to fetch the shared bank when it is missing. `mem setup --from ADDRESS` does the same without the setting.
+
+Agents choose the bank. They are told to keep an employer's work in the local one, but `mem` doesn't check it.
 
 Agents learn the command from the hook that also loads the other shared instructions, and from the [shared-memory skill](.agents/skills/shared-memory/SKILL.md), which `mem --skill` prints. An optional `aliases` file in a bank gives a project other names, such as `Work = shop` on a line. `mem model` adds search by meaning, which finds facts that use other words than the question. Commands take `--json`, and `mem --help` lists them all.
 
