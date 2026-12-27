@@ -203,6 +203,8 @@ end
 -- is scrolled, the part of it that is not dim, the number of rows shown and
 -- whether the pane cuts the box off.
 local function composer(screen, app)
+  local height = 0
+  if type(screen) == "table" then screen, height = screen.text, screen.height end
   local rows, bright = read_rows(screen, app)
   local prompt = app == "codex" and "›" or "❯"
   local bottom, top
@@ -219,9 +221,10 @@ local function composer(screen, app)
     local _, prompted = unprompted(rows[top + 1], prompt)
     if scrolled or prompted then first, last = top + 1, bottom - 1 end
   end
-  if not first and app == "claude-code" and bottom and rows[bottom + 1] then
-    -- In a pane of about 11 rows or fewer, Claude Code cuts the box off at the
-    -- bottom, lower rule first. A numbered choice is a dialog, not the input.
+  if not first and app == "claude-code" and height >= 10 and bottom and #rows >= bottom + 3 then
+    -- At 10 or 11 rows Claude Code cuts the lower rule off an input that fills
+    -- its three rows. With less height or fewer rows in view, the pane may hide
+    -- something typed below. A numbered choice is a dialog, not the input.
     scrolled = rows[bottom]:find("↑ %d+ more") ~= nil
     local text, prompted = unprompted(rows[bottom + 1], prompt)
     if scrolled or prompted and not trim(text):find("^%d+%. ") then
@@ -434,7 +437,9 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
   local pane = { same_agent = same_agent, size = size }
   function pane.screen()
     local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "vt" })
-    return view and view.content
+    -- The pane can shrink during a delivery and hide part of the input.
+    local now = rex.block.call(terminal, "size", { block_id = block_id, session_id = block.session_id })
+    return { text = view and view.content, height = now and now.rows or 0 }
   end
   function pane.write(data)
     return rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = data })
@@ -448,8 +453,11 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
   if delivering[block_id] then
     return { status = "held", block = block_id, reason = "Another message is being delivered" }
   end
-  if M.has_draft(pane.screen(), app) then
-    return { status = "held", block = block_id, reason = "A draft is in progress" }
+  local shown = pane.screen()
+  if M.has_draft(shown, app) then
+    local hidden = app == "claude-code" and size.rows < 10 and not composer(shown, app)
+    return { status = "held", block = block_id,
+      reason = hidden and "The pane is too short to check the message" or "A draft is in progress" }
   end
   -- Below 10 rows Claude Code hides the end of all but a one-row message.
   if app == "claude-code" and size.rows < 10 and #text > size.columns - 6 then

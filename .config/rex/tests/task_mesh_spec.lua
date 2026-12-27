@@ -145,14 +145,18 @@ local function send(app, opts)
   function host.block.call(_, method, args)
     if method == "program_status" then return { records = { { app = app, state = "idle", owner = owner } } } end
     if method == "process" then return { foreground = owner } end
-    if method == "size" then return opts.size or { rows = 60, columns = 48 } end
+    if method == "size" then
+      if opts.shrunk and input ~= "" then return opts.shrunk.size end
+      return opts.size or { rows = 60, columns = 48 }
+    end
     if method == "format" then
       assert(args.format == "vt", "dim text is only visible with styles")
       local shown = input
       if opts.screen then return { content = opts.screen(shown) } end
       if shown ~= "" and opts.shown then shown = opts.shown(shown) end
       local content = draw(app, shown, opts.visible, opts.history, opts.ghost)
-      if opts.cut then content = opts.cut(content) end
+      local pane = opts.shrunk and input ~= "" and opts.shrunk or opts
+      if pane.cut then content = pane.cut(content) end
       if opts.seen then opts.seen(content) end
       return { content = content }
     end
@@ -289,7 +293,7 @@ describe("Mesh submission in a narrow pane", function()
       cut = function(content)
         local lines, kept = {}, {}
         for line in (content .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
-        for i = 1, math.min(#lines, rows < 10 and rows - 4 or 6) do kept[i] = lines[i] end
+        for i = 1, math.min(#lines, rows < 10 and math.max(4, rows - 4) or 6) do kept[i] = lines[i] end
         return table.concat(kept, "\n")
       end }
   end
@@ -306,6 +310,29 @@ describe("Mesh submission in a narrow pane", function()
     assert.are.same({ "held", {} }, send("claude-code", opts))
     opts.message = "Ready"
     assert.are.same({ "delivered", { "paste", 0.5, "\r" } }, send("claude-code", opts))
+  end)
+
+  it("never submits what someone typed below the visible rows of a short pane", function()
+    for _, rows in ipairs({ 7, 9 }) do
+      -- The visible rows show the message and nothing else.
+      local result, after = send("claude-code", { message = "Ready", size = { rows = rows, columns = 48 },
+        fold = function(_, text) return text .. "\n\nwords someone typed" end,
+        screen = function(input)
+          local lines = { "⏺ Done.", "", rule, "❯" .. nbsp .. (input:match("^[^\n]*")) }
+          if rows == 9 then lines[5] = input == "" and rule or "" end
+          return table.concat(lines, "\n")
+        end })
+      assert.are_not.equal("delivered", result[1], "rows " .. rows)
+      assert.is_nil(after.submitted)
+    end
+  end)
+
+  it("uses the height a pane has when it is read, not the one it had before", function()
+    local opts = cut(11)
+    opts.message, opts.shrunk = body:sub(1, 120), cut(8)
+    local result, after = send("claude-code", opts)
+    assert.are.equal("failed", result[1])
+    assert.is_nil(after.submitted)
   end)
 
   it("holds for a draft or a dialog in a cut off pane", function()
