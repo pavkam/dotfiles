@@ -10,6 +10,8 @@ from .network import Network
 from .store import Store
 
 ROUTE_GRACE = 5
+# Longer than one bounded Rex call, so a slow paste still gets its Enter.
+DRAIN = 12
 # Claude Code folds a paste over 800 UTF-16 units into a placeholder, which
 # cannot be checked before Enter. Codex does the same over 1000.
 NOTICE = 600
@@ -33,6 +35,7 @@ class Directory:
         self.departures = {}
         self.busy = set()
         self.wake = asyncio.Event()
+        self.stopping = False
         self.arrival = asyncio.Event()
         self.network = Network(host, self)
 
@@ -349,7 +352,7 @@ class Directory:
     async def deliver(self):
         """At most one submission to each pane at a time. Retry guarded draft holds only."""
         held = {}
-        while True:
+        while not self.stopping:
             self.wake.clear()
             first = {}
             for row in self.store.notices():
@@ -366,6 +369,12 @@ class Directory:
                     await asyncio.wait_for(self.wake.wait(), 10)
                 except asyncio.TimeoutError:
                     pass
+
+    async def drain(self, worker):
+        """Let a submission in progress finish. Stopping between the paste and Enter would strand it."""
+        self.stopping = True
+        self.wake.set()
+        await asyncio.wait([worker], timeout=DRAIN)
 
     async def probe(self, member):
         registration = self.store.registration(member["id"])

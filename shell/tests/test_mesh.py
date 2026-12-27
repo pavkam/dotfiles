@@ -586,6 +586,32 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await worker
 
+    async def test_stopping_finishes_the_notice_being_submitted(self):
+        directory = self.directory
+        store = directory.store
+        pane = dict(self.target, **{"from": "rex:" + BLOCK})
+        store.accept(pane, self.source, "first notice")
+        store.accept(pane, self.source, "second notice")
+        started, release, sent = asyncio.Event(), asyncio.Event(), []
+
+        async def notify(owner, text):
+            started.set()
+            await release.wait()
+            sent.append(text)
+            return "delivered"
+
+        with mock.patch("meshlib.backends.Inbox.notify", side_effect=notify):
+            worker = asyncio.create_task(directory.deliver())
+            await asyncio.wait_for(started.wait(), 2)
+            stopping = asyncio.create_task(directory.drain(worker))
+            await asyncio.sleep(0.05)
+            self.assertFalse(worker.done())
+            release.set()
+            await asyncio.wait_for(stopping, 2)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(worker.done())
+        self.assertEqual([r["delivery"] for r in store.inbox(pane["id"], 10)], ["delivered", "pending"])
+
     async def test_only_real_participation_restarts_ttl(self):
         directory = self.directory
         receiver = self.target["id"]
