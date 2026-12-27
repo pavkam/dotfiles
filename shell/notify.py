@@ -557,10 +557,10 @@ def describe(agent, data):
     given = given if isinstance(given, dict) else {}
     questions = given.get("questions") if tool == "AskUserQuestion" else None
     # Rows and the lock screen show only this, so it says what it is for and leaves the rest to the details.
-    name = Path(str(given.get("file_path") or "")).name
-    runs = "a script" if tool == "REPL" else "a command" if tool.lower() in SHELLS else None
-    if runs:
-        what = f"wants to run {runs}" + (f": {given['description']}" if given.get("description") else "")
+    name = Path(str(given.get("file_path") or given.get("notebook_path") or "")).name
+    started = "a script" if tool == "REPL" else "a command" if tool.lower() in SHELLS else None
+    if started:
+        what = f"wants to run {started}" + (f": {given['description']}" if given.get("description") else "")
     elif name and tool in ("Edit", "MultiEdit", "NotebookEdit", "Write"):
         what = f"wants to {'write' if tool == 'Write' else 'change'} {name}"
     elif tool == "apply_patch":
@@ -579,10 +579,25 @@ def describe(agent, data):
     return {"host": host, "project": project}, fields
 
 
-def settle(pattern):
-    """The prompts that these markers stand for are over."""
+def runs(process):
+    try:
+        os.kill(process, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def settle(pattern, *, newer=False):
+    """The prompts that these markers stand for are over.
+
+    With newer, another prompt suggests it. A question whose hook still waits may only have gone behind that one.
+    """
     for path in WAITING.glob(pattern):
         waiting = load(path)
+        if newer and waiting and "process" in waiting and runs(waiting["process"]):
+            continue
         path.unlink(missing_ok=True)
         if not waiting or "ask" in waiting:
             continue
@@ -596,7 +611,9 @@ def marks(agent, data):
     """The session, the helper in it, and the prompt, as the names of markers show them."""
     session = digest(agent, str(data.get("session_id")))
     member = digest(str(data.get("agent_id") or ""))
-    return session, member, f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}"
+    # Questions can wait behind each other, so the tool alone doesn't tell which one was answered.
+    texts = [question["question"] for question in own_questions(agent, data)]
+    return session, member, f"{session}-{member}-{digest(str(data.get('tool_name') or ''), *texts)}"
 
 
 def prompt_sender(client, project, prompt):
@@ -636,22 +653,40 @@ def unread():
     return any(state & (select.POLLHUP | select.POLLERR) for _, state in line.poll(0))
 
 
-def decision(ident):
+def on_stop(action):
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(name, action)
+
+
+def carry_on(*_):
+    """Unlike an ignored signal, this doesn't pass on to the programs this one starts."""
+
+
+def leave(*_):
+    on_stop(carry_on)
+    sys.exit()
+
+
+def decision(ident, marker):
     """The answered question, or None when it ended without an answer or nobody waits for one any more."""
-    while not unread():
-        if refusal(ident):
-            return None
-        if any(item["id"] == ident for _, item in pending()):
-            time.sleep(1)
-            continue
-        code, item, _ = read_notice(ident, ASK_ROUND)
-        if code == REFUSED:
-            return None
-        if code == 0 and item["state"] != "open":
-            return item if outcome(item) == 0 else None
-        if code:
-            time.sleep(5)
-    return None
+    # Only here may a signal end the hook. It holds no lock now, and what follows is quick.
+    on_stop(leave)
+    try:
+        while marker.exists() and not unread():
+            if refusal(ident):
+                return None
+            if any(item["id"] == ident for _, item in pending()):
+                time.sleep(1)
+                continue
+            code, item, _ = read_notice(ident, ASK_ROUND)
+            if code == REFUSED:
+                return None
+            if code == 0 and item["state"] != "open":
+                return item if outcome(item) == 0 else None
+            time.sleep(5 if code else 1)
+        return None
+    finally:
+        on_stop(carry_on)
 
 
 def ask(agent, data):
@@ -671,23 +706,26 @@ def ask(agent, data):
             text, choices = short(question["question"]), offered(question)
             fields = {"body": text, "choices": choices,
                       **show_all("AskUserQuestion", {"questions": [question]}, text),
-                      "facts": key_facts(Question=f"{number} of {len(questions)}" if len(questions) > 1 else None,
-                                         Folder=data.get("cwd"))}
+                      "facts": key_facts(**{
+                          "Question": f"{number} of {len(questions)}" if len(questions) > 1 else None,
+                          "Several answers": question.get("multiSelect") and "Write them, separated by commas",
+                          "Folder": data.get("cwd")})}
             ident = str(uuid.uuid4())
             body = pack(ident, dict(source), fields)
             with take("hooks", wait=True):
-                if marker is None:
-                    settle(f"{session}-{member}-*.json")
-                elif not marker.exists():
+                last = marker
+                if last is None:
+                    settle(f"{session}-{member}-*.json", newer=True)
+                elif not last.exists():
                     return
-                else:
-                    marker.unlink()
                 marker = WAITING / f"{prompt}-{ident}.json"
-                save(marker, {"id": ident, "since": time.time() + delay - HOOK_DELAY})
+                save(marker, {"id": ident, "since": time.time() + delay - HOOK_DELAY, "process": os.getpid()})
+                if last is not None:
+                    last.unlink()
                 post(body, delay=delay)
             # Whoever answered the first question is there for the next.
             delay = 0
-            item = decision(ident)
+            item = decision(ident, marker)
             if item is None:
                 return
             choice = item["answer"].get("choice")
@@ -729,8 +767,7 @@ def hook(event, agent):
         start_delivery()
     data = json.load(sys.stdin)
     if event == "ask":
-        for name in (signal.SIGTERM, signal.SIGHUP):
-            signal.signal(name, lambda *_: sys.exit())
+        on_stop(carry_on)
         return ask(agent, data)
     # Agents run their hooks side by side. One at a time, none can settle an alert that is half made.
     with take("hooks", wait=True):
@@ -765,7 +802,7 @@ def handle_hook(event, agent, data):
         if not confirmed:
             waiting["ask"] = [source, fields]
         # An agent shows one prompt at a time, so a new one means that the last is over.
-        settle(f"{session}-{member}-*.json")
+        settle(f"{session}-{member}-*.json", newer=True)
         # The ID in the name keeps two hooks that run at once from overwriting each other's.
         save(WAITING / f"{prompt}-{ident}.json", waiting)
         if confirmed:
@@ -786,8 +823,10 @@ def handle_hook(event, agent, data):
         waiting = load(path)
         if waiting and "ask" in waiting and waiting["since"] < time.time() - DAY:
             path.unlink(missing_ok=True)
-    forget_old(WAITING, LIFE)
-    forget_old(REFUSALS, LIFE)
+        elif waiting and "process" in waiting and not runs(waiting["process"]):
+            settle(path.name)  # Nobody is left to pass an answer on.
+    for folder in (WAITING, REFUSALS, WITHDRAWN):
+        forget_old(folder, LIFE)
 
 
 # --- command line ------------------------------------------------------------

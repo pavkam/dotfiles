@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -272,8 +273,6 @@ class Notify(unittest.TestCase):
 
         def read(ident, chunk=0, deadline=None):
             during(len(self.sent))
-            if (self.cli.WITHDRAWN / f"{ident}.json").exists() or not list(self.cli.WAITING.glob(f"*{ident}.json")):
-                return 0, dict(id=ident, state="cleared", answer=None), ""
             answer, choices = next(answers), self.sent[-1]["body"].get("choices", [])
             if answer is None:
                 return 0, dict(id=ident, state="cleared", answer=None), ""
@@ -307,18 +306,73 @@ class Notify(unittest.TestCase):
         self.assertIn("A" * 101, second["body"]["details"])
         self.assertGreater(first["after"], second["after"] + self.cli.HOOK_DELAY / 2)
 
-    def test_an_answer_at_the_prompt_ends_the_question(self):
-        ends = dict(session_id="s", tool_name="AskUserQuestion", hook_event_name="PostToolUse")
+    def test_an_answer_at_the_prompt_wins_over_a_later_one(self):
+        questions = [dict(question=text) for text in ("One?", "Two?")]
+        ends = dict(session_id="s", tool_name="AskUserQuestion", hook_event_name="PostToolUse",
+                    tool_input=dict(questions=questions, answers={}))
+        for last in (1, 2):
+            def at_the_prompt(number, last=last):
+                if number == last:
+                    self.cli.handle_hook("resumed", "claude", ends)
+            with self.subTest(last=last):
+                # The other answer arrives all the same, and must not reach Claude.
+                self.assertIsNone(self.ask(questions, "Yes", "Yes", during=at_the_prompt))
+                self.assertEqual(len(self.sent), last)
+                for path, _ in self.cli.pending():
+                    path.unlink()
 
-        def at_the_prompt(number):
-            if number == 2:
-                self.cli.handle_hook("resumed", "claude", ends)
-        questions = [dict(question=text) for text in ("One?", "Two?", "Three?")]
-        self.assertIsNone(self.ask(questions, "Yes", during=at_the_prompt))
-        self.assertEqual([item["body"]["body"] for item in self.sent], ["One?", "Two?"])
-        # The second one was on its way at once, so the server is told as well.
-        self.assertEqual([(item["method"], item["path"]) for _, item in self.cli.pending()],
-                         [("PUT", f"/{self.sent[1]['id']}")])
+    def test_an_answer_at_the_prompt_ends_the_question(self):
+        event = dict(session_id="s", tool_name="AskUserQuestion", tool_input=dict(questions=[dict(question="One?")]))
+        marker = self.cli.WAITING / f"{self.cli.marks('claude', event)[2]}-{self.id}.json"
+        self.cli.save(marker, dict(id=self.id, since=0, process=os.getpid()))
+        other = dict(event, tool_input=dict(questions=[dict(question="Another?")]), hook_event_name="PostToolUse")
+        self.cli.handle_hook("resumed", "claude", other)
+        # A prompt that opens now may stand in front of the question instead of replacing it.
+        self.cli.handle_hook("blocked", "claude", dict(session_id="s", tool_name="Bash", tool_input={}))
+        self.assertTrue(marker.exists())
+        self.cli.handle_hook("resumed", "claude", dict(event, hook_event_name="PostToolUse"))
+        self.assertFalse(marker.exists())
+        with patch.object(self.cli, "read_notice") as read, patch.object(self.cli, "unread", return_value=False):
+            self.assertIsNone(self.cli.decision(self.id, marker))
+        read.assert_not_called()  # Without a connection it ends all the same.
+        self.assertEqual([(item["method"], item["path"]) for _, item in self.cli.pending()], [("PUT", f"/{self.id}")])
+
+    def test_a_question_whose_hook_was_killed_is_cleared(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        marker = self.cli.WAITING / "x-y-z.json"
+        self.cli.save(marker, dict(id=self.id, since=0, process=gone.pid))
+        self.cli.handle_hook("resumed", "claude", dict(session_id="other", hook_event_name="Stop"))
+        self.assertFalse(marker.exists())
+        self.assertEqual([item["path"] for _, item in self.cli.pending()], [f"/{self.id}"])
+
+    def test_a_stopped_hook_takes_its_question_back(self):
+        script, waiting = Path(__file__).parents[1] / "notify.py", self.cli.WAITING
+        event = dict(session_id="s", tool_name="AskUserQuestion", tool_input=dict(questions=[dict(question="One?")]))
+        # An address that never answers. The question is still in the outbox when the signal comes.
+        zsh = Path(os.environ["ZDOTDIR"]) / ".zshenv"
+        zsh.write_text("export NOTIFY_SERVER=127.0.0.1:9\n")
+        with subprocess.Popen([sys.executable, str(script), "--hook", "ask", "claude"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, env=dict(os.environ, NOTIFY_SERVER="127.0.0.1:9")) as hook:
+            hook.stdin.write(json.dumps(event).encode())
+            hook.stdin.close()
+            for _ in range(200):
+                if self.cli.pending():
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(list(waiting.glob("*.json"))), 1)
+            time.sleep(0.5)
+            hook.send_signal(signal.SIGHUP)
+            hook.send_signal(signal.SIGTERM)
+            self.assertEqual(hook.wait(timeout=20), 0)
+            self.assertEqual(hook.stdout.read(), b"")
+        self.assertEqual((list(waiting.glob("*.json")), self.cli.pending()), ([], []))
+
+    def test_several_answers_are_written(self):
+        question = dict(question="Which?", multiSelect=True, options=[dict(label="A"), dict(label="B")])
+        self.assertEqual(self.ask([question], "A, B")["decision"]["updatedInput"]["answers"], {"Which?": "A, B"})
+        self.assertIn(dict(label="Several answers", value="Write them, separated by commas"),
+                      self.sent[0]["body"]["facts"])
 
     def test_a_cleared_question_gives_no_answer(self):
         self.assertIsNone(self.ask([dict(question="One?"), dict(question="Two?")], None))
