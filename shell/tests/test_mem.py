@@ -626,8 +626,8 @@ class Mem(unittest.TestCase):
     def test_a_broken_pattern_is_refused(self):
         c = Computer(self, "new")
         (c.home / ".zshenv.local").write_text(f"export MEM_ORIGIN='{self.server}'\nexport MEM_PRIVATE='corp('\n")
-        for args in (("setup",), ("context",)):
-            self.assertIn("MEM_PRIVATE is not a valid pattern", c.mem(*args, code=2))
+        self.assertIn("MEM_PRIVATE is not a valid pattern", c.mem("setup", code=2))
+        self.assertIn("mem setup", c.mem("context"))
         c.save(code=2)
         self.assertEqual(self.published(), [])
 

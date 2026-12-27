@@ -835,8 +835,8 @@ def context(cwd):
     """What an agent reads at the start of a session: (project, text). No text on a computer without a bank."""
     have = banks()
     project = repository(cwd)
-    if not have:
-        return project, ""
+    if not have:                                      # setting up in the background went wrong, and nobody saw why
+        return project, "" if readonly() else "# Memory\n\nMemory is not set up on this computer yet. Run `mem setup`, and tell the user if that fails.\n"
     good, broken = load()
     within = scope(project, good)
     facts = [f for f in good if not expired(f) and f["project"] in within]
