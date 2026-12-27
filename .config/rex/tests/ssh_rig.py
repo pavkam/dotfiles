@@ -258,6 +258,16 @@ def rex_env(name="rigrex"):
     }
 
 
+def server_env(name="rigrex"):
+    """The environment that starts or stops a sandboxed server from here.
+
+    A Rex pane sets REX_SERVER to the user's own server, and it would win over
+    the sandbox's folders: "rex server stop" must never reach that one.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+    return dict(env, **rex_env(name))
+
+
 def write_rex_files(name="rigrex"):
     box = sandbox(name)
     # Sandbox sshds share the host key; older rigs lack their known_hosts lines.
@@ -306,6 +316,10 @@ def write_rex_files(name="rigrex"):
     with open(wrapper, "w") as f:
         f.write(f"#!/bin/sh\n# The rig's private ssh_config for rex -S ssh://rigrex.\nexec {real} -F {CONFIG} \"$@\"\n")
     os.chmod(wrapper, 0o755)
+    # The sandbox PATH has no per-user folder, where install.sh puts rex.
+    program, link = shutil.which("rex"), os.path.join(REX_BIN, "rex")
+    if program and not os.path.lexists(link):
+        os.symlink(os.path.realpath(program), link)
     env = " ".join(f"{k}={v}" for k, v in rex_env(name).items())
     with open(box["config"], "w") as f:
         f.write(read_text(path("sshd_config"))
@@ -335,6 +349,23 @@ def rex(*args, timeout=60, name="rigrex"):
     return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
 
 
+def run_server(name):
+    """Runs the sandboxed server itself: launchd, which rex would ask on a
+    Mac, cannot load a job from an external disk."""
+    env = server_env(name)
+    def answers():
+        return subprocess.run(["rex", "--autostart=false", "ls"], env=env, capture_output=True, timeout=20).returncode == 0
+    if answers():
+        return
+    with open(path(f"server-{name}.log"), "a") as log:
+        subprocess.Popen(["rex", "server", "run"], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         start_new_session=True)
+    for _ in range(50):
+        if answers():
+            return
+        time.sleep(0.1)
+
+
 def rex_start(name="rigrex"):
     start()
     box = sandbox(name)
@@ -347,6 +378,8 @@ def rex_start(name="rigrex"):
         time.sleep(0.1)
     os.makedirs(users_dir(), exist_ok=True)
     open(os.path.join(users_dir(), "rex-" + name), "w").close()
+    if sys.platform == "darwin":
+        run_server(name)
     result = rex("ls", "--json", name=name)
     if result.returncode:
         raise SystemExit(f"{name} did not answer: {result.stderr.strip() or result.stdout.strip()}")
@@ -357,7 +390,7 @@ def rex_stop(quiet=False, name=None):
     for each in ([name] if name else list(SANDBOXES)):
         box = sandbox(each)
         if rex_pid(each) or os.path.isdir(box["run"]):
-            subprocess.run(["rex", "server", "stop"], env=dict(os.environ, **rex_env(each)),
+            subprocess.run(["rex", "server", "stop"], env=server_env(each),
                            capture_output=True, timeout=20)
         value = rex_pid(each)
         if value:
