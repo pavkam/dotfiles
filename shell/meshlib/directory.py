@@ -10,8 +10,8 @@ from .network import Network
 from .store import Store
 
 ROUTE_GRACE = 5
-# Longer than one bounded Rex call, so a slow paste still gets its Enter.
-DRAIN = 12
+# A submission is up to three Rex calls of ten seconds each.
+DRAIN = 32
 # Claude Code folds a paste over 800 UTF-16 units into a placeholder, which
 # cannot be checked before Enter. Codex does the same over 1000.
 NOTICE = 600

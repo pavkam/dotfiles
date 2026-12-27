@@ -121,7 +121,7 @@ def request(args):
             # Newer asyncio unlinks the socket before clients have disconnected.
             # Wait for the process lock so a restart cannot race its predecessor.
             with (home / "daemon.lock").open("a") as lock:
-                for _ in range(750):
+                for _ in range(1750):
                     try:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
@@ -189,11 +189,12 @@ async def serve(home, path):
             for task in finished:
                 task.result()
         finally:
+            # Keep answering while it drains, so no command starts a second daemon.
+            await directory.drain(tasks[workers.index(directory.deliver)])
             server.close()
             # wait_closed also waits for *inbound* SSH bridges on recent Python.
             for writer in clients:
                 writer.close()
-            await directory.drain(tasks[workers.index(directory.deliver)])
             for task in tasks:
                 task.cancel()
             await directory.network.stop()
