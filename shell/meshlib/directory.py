@@ -307,8 +307,11 @@ class Directory:
             return await self.inbox(sender, args)
         if op == "ack":
             if args.get("id") is None:
-                return await asyncio.gather(*(self.acknowledge(sender, row)
-                                              for row in self.store.unread(sender["id"])))
+                # Some may never have been typed into a pane, so hand back what each said.
+                rows = self.store.unread(sender["id"])
+                results = await asyncio.gather(*(self.acknowledge(sender, row) for row in rows))
+                return [{**result, "from": row["sender"], "message": row["message"]}
+                        for row, result in zip(rows, results)]
             return await self.acknowledge(sender, self.store.incoming(sender["id"], token(args["id"])))
         if op == "receipt":
             return await self.receipt(sender, token(args["id"]))

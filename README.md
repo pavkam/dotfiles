@@ -481,7 +481,7 @@ Run `mesh start` on the hub from a shell with the new settings. A join or incomi
 
 `mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing peers or upgrading, coordinate with other agents and run `mesh stop && mesh start`.
 
-**Delivery and privacy.** `received` means the destination saved the message. Only `acknowledged` confirms the agent ran `mesh ack`. Without an ID, `mesh ack` acknowledges all of the agent's unread messages. Check a pending receipt with the same ID while Mesh retries for up to ten minutes. Leaving deletes the local mailbox. Otherwise, mail expires after a day in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`.
+**Delivery and privacy.** `received` means the destination saved the message. Only `acknowledged` confirms the agent ran `mesh ack`. Without an ID, `mesh ack` acknowledges all of the agent's unread messages and prints each with its sender and text. Check a pending receipt with the same ID while Mesh retries for up to ten minutes. Leaving deletes the local mailbox. Otherwise, mail expires after a day in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`.
 
 Mesh removes exited Rex agents. The first unanswered message starts a 30-minute inactivity timer. Sending or acknowledging clears it. When it expires, Mesh removes the agent and deletes its mailbox, unread messages included, so acknowledge or reply on receipt. Set `--ttl` in seconds at join to adjust it.
 

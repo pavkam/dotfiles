@@ -367,7 +367,11 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         self.assertEqual(result.stdout.splitlines(), ["worker@a  acknowledged", row["id"]])
         self.assertEqual(self.run_mesh("a", "inbox", "--unread", "--agent", "worker"), [])
         self.run_mesh("a", "send", "worker", "again", "--agent", "lead")
-        self.assertEqual([r["status"] for r in self.run_mesh("a", "ack", "--agent", "worker")], ["acknowledged"])
+        result = subprocess.run([sys.executable, MESH, "ack", "--agent", "worker"],
+                                env=dict(self.env("a"), COLUMNS="38"), capture_output=True, text=True, timeout=10)
+        first, status, ident = result.stdout.splitlines()
+        self.assertEqual((result.returncode, first, status), (0, "lead@a  again", "acknowledged"))
+        self.assertRegex(ident, "^[0-9a-f]{32}$")
         result = subprocess.run([sys.executable, MESH, "ack", "--agent", "worker"],
                                 env=self.env("a"), capture_output=True, text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout), (0, "No unread messages.\n"))
@@ -644,9 +648,12 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         directory = self.directory
         for body in ("one", "two"):
             await directory.send(self.source, self.target, body)
+        row = directory.store.unread(self.target["id"])[0]
+        directory.store.set_delivery(row, "held")  # Never typed into a pane.
         ask = {"op": "ack", "agent": "worker", "id": None}
         results = await directory.command(ask)
-        self.assertEqual([r["status"] for r in results], ["acknowledged", "acknowledged"])
+        self.assertEqual([(r["from"], r["message"], r["status"]) for r in results],
+                         [("lead@here", "one", "acknowledged"), ("lead@here", "two", "acknowledged")])
         self.assertFalse(directory.store.unread(self.target["id"]))
         self.assertIsNone(directory.store.registration(self.target["id"])["waiting"])
         self.assertEqual(await directory.command(ask), [])

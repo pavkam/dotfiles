@@ -148,7 +148,8 @@ def display(op, data):
     if op == "broadcast":
         return "\n".join(display("send", item) for item in data) or "No other matching agents."
     if op == "ack" and isinstance(data, list):
-        return "\n".join(display("ack", item) for item in data) or "No unread messages."
+        return "\n".join(f"{item['from']}  {item['message']}\n" + display("ack", item)
+                         for item in data) or "No unread messages."
     if op in ("send", "receipt", "ack"):
         label = "  ".join(data[k] for k in ("to", "status", "delivery") if k in data)
         return with_id(label, data["id"]) + ("\n" + data["error"] if data.get("error") else "")
