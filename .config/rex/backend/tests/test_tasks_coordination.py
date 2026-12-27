@@ -170,6 +170,41 @@ class LeadClockTests(unittest.TestCase):
         self.assertIsNone(self.tick())
         self.assertEqual(len(self.calls), 21)
 
+    def test_a_held_reminder_retries_until_the_draft_clears(self):
+        for text in ("First", "Second"):
+            self.action("remind", project=self.project, delay=0, description=text)
+        self.assertEqual(self.tick(0, send=lambda: "held"), 30)
+        self.assertEqual(len(self.calls), 2, "One attempt each, however many sends a tick allows")
+        self.assertEqual(self.tick(29), 1)
+        self.assertEqual(len(self.calls), 2)
+        self.assertIsNone(self.tick(1))
+        self.assertIsNone(self.tick())
+        self.assertEqual(self.calls[2:], self.calls[:2])
+        rows = self.action("reminders", project=self.project)["items"]
+        self.assertEqual([(r["recipients"], r["queued"]) for r in rows], [(1, 1), (1, 1)])
+
+    def test_a_held_reminder_stops_after_ten_minutes_a_lost_receipt_or_a_read_inbox(self):
+        def remind():
+            self.calls.clear()
+            self.action("remind", project=self.project, delay=0, description="Ping")
+            self.assertEqual(self.tick(0, send=lambda: "held"), 30)
+
+        def lost_receipt():
+            raise RuntimeError("Unknown delivery outcome")
+
+        remind()
+        for _ in range(19):
+            self.assertEqual(self.tick(30, send=lambda: "held"), 30)
+        self.assertIsNone(self.tick(30, send=lambda: "held"))
+        self.assertEqual(len(self.calls), 21)
+        remind()
+        self.assertIsNone(self.tick(30, send=lost_receipt))
+        self.assertEqual(len(self.calls), 2)
+        remind()
+        self.action("ack", cursor=self.action("inbox")["items"][-1]["id"])
+        self.assertIsNone(self.tick(30))
+        self.assertEqual(len(self.calls), 1)
+
     def test_quiet_until_a_member_or_question_needs_the_lead(self):
         self.action("team", project=self.project, wip=1)
         builder = self.action("join", PEER, project=self.project)

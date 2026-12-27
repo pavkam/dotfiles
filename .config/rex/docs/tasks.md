@@ -85,7 +85,7 @@ sequenceDiagram
 
 ## Reminder clock
 
-A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock` (rewritten in place, since it is also the lock inode), publishes due reminders to the inbox, then delivers them to recipient panes with `rex do -b <block> task_message`, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never sends twice.
+A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock` (rewritten in place, since it is also the lock inode), publishes due reminders to the inbox, then delivers them to recipient panes with `rex do -b <block> task_message`, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never sends twice. Only a confirmed draft hold puts a delivery back, due 30 seconds later, up to 20 times.
 
 ## Tests
 

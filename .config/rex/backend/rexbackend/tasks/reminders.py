@@ -314,6 +314,17 @@ def publish(db, now):
             coordination.ensure_watcher(db, block)
 
 
+def retry_time(delivery):
+    """When a pending delivery may go out: at once, unless a draft held it."""
+    return first(delivery.get("due"), 0)
+
+
+def read_in_inbox(db, event, project, block):
+    watcher = lookup(db.state.get("watchers") or [], "block_id", block)
+    position, _ = coordination.find(db.state.get("project_read_positions") or [], "project", project, "block_id", block)
+    return event <= max((row or {}).get("acknowledged") or 0 for row in (watcher, position))
+
+
 def claim(db):
     # File edits can change the next recipient's work while the previous send runs.
     schedule_leads(db)
@@ -321,9 +332,13 @@ def claim(db):
     if notice:
         return notice
     rows, deliveries = records(db)
-    found = None
+    found, now = None, int(time.time())
     for d in deliveries:
-        if first(d.get("status"), "pending") == "pending" and (
+        if d.get("attempts") and d["status"] == "pending":
+            row = lookup(rows, "event", d["event"])
+            if not row or read_in_inbox(db, d["event"], row["project"], d["block_id"]):
+                d["status"] = "inbox"
+        if first(d.get("status"), "pending") == "pending" and retry_time(d) <= now and (
                 found is None or d["event"] < found["event"]
                 or (d["event"] == found["event"] and d["block_id"] < found["block_id"])):
             found = d
@@ -361,10 +376,11 @@ def next_wake(path):
         fail("Expected a Tasks state file")
     raw = system.read(state_path) if found else b"{}"
     state = jsonx.decode(raw if raw is not None else b"{}")
-    for d in state.get("reminder_deliveries") or []:
-        if first(d.get("status"), "pending") == "pending":
-            return 0
-    due = min(lead_deadlines(state), default=None)
+    retries = [retry_time(d) for d in state.get("reminder_deliveries") or []
+               if first(d.get("status"), "pending") == "pending"]
+    if 0 in retries:
+        return 0
+    due = min(lead_deadlines(state) + retries, default=None)
     for row in state.get("reminders") or []:
         if first(row.get("status"), "scheduled") == "scheduled" and (due is None or row["due"] < due):
             due = row["due"]
@@ -410,10 +426,14 @@ def tick(boardpath, send=None):
                     if (lead and lead["block_id"] == delivery["block_id"]
                             and lead.get("checked_through") == delivery["checked_through"]):
                         lead["review_retry"] = note
-            if ok and queued is True and "event" in delivery:
+            if ok and queued in (True, "held") and "event" in delivery:
                 for d in db.state["reminder_deliveries"]:
                     if d.get("event") == delivery["event"] and d.get("block_id") == delivery["block_id"]:
-                        d["status"] = "queued"
+                        if queued is True:
+                            d["status"] = "queued"
+                        elif d.get("attempts", 0) < HOLD_RETRIES:
+                            d.update(status="pending", due=int(time.time()) + HOLD_INTERVAL,
+                                     attempts=d.get("attempts", 0) + 1)
                         break
             if attempt < 4:
                 return claim(db)
