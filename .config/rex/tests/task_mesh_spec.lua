@@ -145,7 +145,7 @@ local function send(app, opts)
     return true
   end
   function host.block.call(_, method, args)
-    if method == "program_status" then return { records = { { app = app, state = "idle", owner = owner } } } end
+    if method == "program_status" then return { records = { { app = app, state = opts.state or "idle", owner = owner } } } end
     if method == "process" then return { foreground = owner } end
     if method == "size" then
       if opts.shrunk and input ~= "" then return opts.shrunk.size end
@@ -162,8 +162,9 @@ local function send(app, opts)
         content = pane.cut(content)
         -- The screen fills the pane, with the cursor at the end of the input.
         local _, breaks = content:gsub("\n", "")
+        local rows = wrap(shown, 44)
         content = string.rep("\n", math.max(0, pane.size.rows - breaks - 1)) .. content
-          .. "\27[" .. (opts.cursor or pane.size.rows) .. ";3H"
+          .. "\27[" .. (opts.cursor or pane.size.rows) .. ";" .. 3 + #rows[#rows] + (shown:find(" $") and 1 or 0) .. "H"
       end
       if opts.seen then opts.seen(content) end
       return { content = content }
@@ -298,8 +299,9 @@ describe("Mesh submission in a narrow pane", function()
   local dim, inverse, off, grey = sgr(2), sgr(7), sgr(0), sgr("38;2;168;168;168")
 
   -- Claude Code 2.1 in a pane this short: three rows of input at most, and the
-  -- bottom of the screen cut off, below 10 rows with the end of the input. More
-  -- than rows - 10 line breaks fold.
+  -- bottom of the screen cut off. Below 10 rows that hides the end of the input,
+  -- at 4 and 5 all of it and below 4 its upper rule too. More than rows - 10
+  -- line breaks fold.
   local function cut(rows)
     return { visible = 3, size = { rows = rows, columns = 48 },
       fold = function(app, text)
@@ -309,7 +311,8 @@ describe("Mesh submission in a narrow pane", function()
       cut = function(content)
         local lines, kept = {}, {}
         for line in (content .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
-        for i = 1, math.min(#lines, rows < 10 and math.max(4, rows - 4) or 6) do kept[i] = lines[i] end
+        local most = rows >= 10 and 6 or rows >= 8 and 5 or rows >= 6 and 4 or rows >= 4 and 3 or 2
+        for i = 1, math.min(#lines, most) do kept[i] = lines[i] end
         return table.concat(kept, "\n")
       end }
   end
@@ -322,13 +325,59 @@ describe("Mesh submission in a narrow pane", function()
       assert.are.equal("delivered", result[1], after.reason)
       assert.are.equal((opts.message:gsub("\n", " "):gsub("%s*$", "")), (after.submitted:gsub("%s*$", "")))
     end
-    local opts = cut(9)
-    assert.are.same({ "held", {} }, send("claude-code", opts))
-    opts.message = "Ready"
-    assert.are.same({ "delivered", { "paste", 0.5, "\r" } }, send("claude-code", opts))
   end)
 
-  it("never submits what someone typed below the visible rows of a short pane", function()
+  it("submits to Claude Code in a pane too short to show the end of the input", function()
+    for rows = 3, 9 do
+      for _, message in ipairs({ notice, "Ready", string.rep("a", 43), string.rep("evidence ", 300) }) do
+        local opts = cut(rows)
+        opts.message = message
+        local result, after = send("claude-code", opts)
+        assert.are.equal("delivered", result[1], rows .. " rows: " .. tostring(after.reason))
+        assert.are.equal((message:gsub("%s*$", "")), (after.submitted:gsub("%s*$", "")))
+        opts = cut(rows)
+        opts.message, opts.swallowed = message, 1
+        result, after = send("claude-code", opts)
+        assert.are.equal("delivered", result[1], rows .. " rows, Enter ignored: " .. tostring(after.reason))
+        assert.truthy(after.submitted)
+      end
+    end
+  end)
+
+  it("submits a draft that a short pane hides along with the message", function()
+    for _, case in ipairs({ { 5, "unfinished " }, { 4, "unfinished " }, { 3, "unfinished " }, { 3, body } }) do
+      local opts = cut(case[1])
+      opts.message, opts.before = "Ready", case[2]
+      local result, after = send("claude-code", opts)
+      assert.are.equal("delivered", result[1], after.reason)
+      assert.are.equal(case[2] .. "Ready ", after.submitted)
+    end
+  end)
+
+  it("holds for a draft that shows in a short pane", function()
+    for _, case in ipairs({ { 6, "unfinished " }, { 9, "unfinished " }, { 4, body }, { 6, body } }) do
+      local opts = cut(case[1])
+      opts.message, opts.before = "Ready", case[2]
+      assert.are.same({ "held", {} }, send("claude-code", opts))
+    end
+  end)
+
+  it("types nothing while a dialog may have the keys of a short pane", function()
+    for _, rows in ipairs({ 5, 3 }) do
+      local opts = cut(rows)
+      opts.message, opts.state = "Ready", "blocked"
+      assert.are.same({ "held", {} }, send("claude-code", opts))
+    end
+    for _, shown in ipairs({ "▔▔▔▔▔▔\n  Select model\n  models, use --model.\n  ↑ 4 more",
+        "▔▔▔▔▔▔\n  Select model", "  You prefer tea.\n  enter to select · esc to cancel" }) do
+      local _, breaks = shown:gsub("\n", "")
+      assert.are.same({ "held", {} }, send("claude-code", { message = "Ready", size = { rows = breaks + 1, columns = 48 },
+        screen = function() return shown end }))
+    end
+  end)
+
+  -- On purpose: a message left unsent is worse than words sent along with it.
+  it("submits what someone typed below the visible rows of a short pane", function()
     for _, rows in ipairs({ 7, 9 }) do
       -- The visible rows show the message and nothing else.
       local result, after = send("claude-code", { message = "Ready", size = { rows = rows, columns = 48 },
@@ -338,8 +387,8 @@ describe("Mesh submission in a narrow pane", function()
           if rows == 9 then lines[5] = input == "" and rule or "" end
           return table.concat(lines, "\n")
         end })
-      assert.are_not.equal("delivered", result[1], "rows " .. rows)
-      assert.is_nil(after.submitted)
+      assert.are.equal("delivered", result[1], "rows " .. rows)
+      assert.are.equal("Ready \n\nwords someone typed", after.submitted)
     end
   end)
 
@@ -394,16 +443,18 @@ describe("Mesh submission in a narrow pane", function()
     local opts = cut(11)
     opts.message, opts.shrunk = body:sub(1, 120), cut(8)
     local result, after = send("claude-code", opts)
-    assert.are.equal("failed", result[1])
-    assert.is_nil(after.submitted)
+    assert.are.equal("delivered", result[1], after.reason)
+    assert.are.equal(opts.message .. " ", after.submitted)
   end)
 
-  it("clears its own partial message once the pane that hid it has grown again", function()
+  it("clears its own unsent message once the pane that hid it has grown again", function()
     local function regrow(change)
-      return send("claude-code", { visible = 7, size = { rows = 24, columns = 48 }, shrunk = cut(8), regrown = change })
+      -- The agent ignores Enter three times, then takes the next message.
+      return send("claude-code", { visible = 7, size = { rows = 24, columns = 48 }, shrunk = cut(8), swallowed = 3,
+        regrown = change })
     end
     local result, after = regrow(function(input)
-      assert.truthy(#input > 200 and notice:find(input, 1, true))
+      assert.truthy(#input > 200 and (notice .. " "):find(input, 1, true))
       return input
     end)
     assert.are.equal("delivered", result[1], after.reason)

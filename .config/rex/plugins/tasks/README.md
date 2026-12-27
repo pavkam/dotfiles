@@ -655,13 +655,13 @@ check the inbox and receipt.
 The board retains its own notification actions for system notices and older clients.
 `agent_message` finds the pane by label on this host, or through the board's
 contacts on another host, and returns a receipt: `delivered`, `queued`, `held`
-or `failed`. It never types over a draft or into a pane without an agent. A held
+or `failed`. It never types over a draft it can see, or into a pane without an agent. A held
 message is retried for 24 h, and `rex do agent_message flush=true` retries now.
 A message for a host this one can't reach goes to the master (`held_on` in the
 receipt). The master keeps it until that host's agents next use the tracker.
 A registered Codex thread receives messages through its native queue. When
 there is no registration, the extension can paste into an empty Codex prompt.
-Terminal delivery never types over a draft. A dim suggestion is not a draft. It
+Terminal delivery never types over a draft it can see. A dim suggestion is not a draft. It
 pastes a long message in pieces, because both agents fold a long paste into a
 placeholder, and reads the input box after each one. A long input scrolls and
 shows only its end, so the pieces are small enough for the box to show each one
@@ -674,11 +674,17 @@ delivery after it has grown removes the message first, provided the input shows
 nothing else. Text that someone else changed is left alone. Line
 breaks become spaces in a message with too many lines, and one over about
 10,000 characters fails before anything is typed. Claude Code cuts its input box
-off in a short pane. With 11 rows or fewer, line breaks become spaces. With
-fewer than 10, a message longer than one row is held until the pane is taller,
-and nothing is submitted unless the whole box is in view. Input with rows hidden
-below the visible ones, or with the cursor moved off the last row of a cut off
-box, counts as a draft. A lost remote receipt can still cause a retry. For board notifications
+off in a short pane. With 11 rows or fewer, line breaks become spaces. With 10
+or 11, input with the cursor moved off the last row counts as a draft. From 10
+rows up, so does input with rows hidden below the visible ones.
+
+With fewer than 10 rows the end of the input is out of view, and the message is
+typed and submitted anyway. **Words you typed that the pane hides are sent with
+it.** A draft you can see still holds the message: its first row shows from 6
+rows up, and the `↑ N more` of a draft over three rows from 4 rows up. An open
+dialog also holds it, because Enter would answer it.
+
+A lost remote receipt can still cause a retry. For board notifications
 Codex registers the verified block at startup and after switching threads.
 
 ```sh

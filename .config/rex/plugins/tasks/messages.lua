@@ -206,6 +206,7 @@ end
 --   scrolled whether rows are hidden above, and below, whether any may be below
 --   rows     the number of rows shown
 --   clipped  whether the pane cuts the box off
+--   short    whether it cuts off so much that the end of the input is hidden
 local function composer(screen, app)
   local height, cursor = 0, nil
   if type(screen) == "table" then screen, height, cursor = screen.text, screen.height, screen.cursor end
@@ -218,7 +219,7 @@ local function composer(screen, app)
       bottom = i
     end
   end
-  local first, last, scrolled, clipped, below
+  local first, last, scrolled, clipped, below, short
   if top and bottom > top + 1 then
     -- Claude Code counts the hidden rows on the upper rule and drops the ❯.
     scrolled = app ~= "codex" and rows[top]:find("↑ %d+ more") ~= nil
@@ -240,6 +241,15 @@ local function composer(screen, app)
       -- The rule that would count the rows below is out of view. A paste leaves
       -- the cursor on the last row, so anywhere else means someone moved it.
       below = not cursor or total - height + cursor ~= last
+    end
+  end
+  if not first and app == "claude-code" and height > 0 and height < 10 and bottom then
+    -- Below 10 rows Claude Code shows the upper rule and at most the first two
+    -- of the last three input rows. At 4 and 5 rows it shows the rule alone.
+    scrolled = rows[bottom]:find("↑ %d+ more") ~= nil
+    local text, prompted = unprompted(rows[bottom + 1] or "", prompt)
+    if scrolled or bottom == total or prompted and not trim(text):find("^%d+%. ") then
+      first, last, clipped, short = bottom + 1, total, true, true
     end
   end
   if not first and app == "codex" then
@@ -274,7 +284,25 @@ local function composer(screen, app)
     text[#text + 1], typed[#typed + 1] = row, mine
   end
   return { text = trim(table.concat(text, " ")), typed = trim(table.concat(typed, " ")), rows = #text,
-    scrolled = scrolled, below = below, clipped = clipped }
+    scrolled = scrolled, below = below, clipped = clipped, short = short }
+end
+
+-- Whether a Claude Code pane is too short to show the end of the input. What
+-- cannot be seen there never stops a message, even if it is someone's draft.
+local function hides_input(screen, app)
+  if app ~= "claude-code" or screen.height < 1 or screen.height >= 10 then return false end
+  local box = composer(screen, app)
+  return not box or box.short == true
+end
+
+-- Whether a dialog may have the keys in such a pane, where Enter would answer
+-- it. The input's upper rule is in view from 4 rows up unless a dialog hides it.
+local function may_ask(screen, app, pane)
+  local box = composer(screen, app)
+  if box and box.rows > 0 then return false end
+  if pane.blocked() then return true end
+  if box then return false end
+  return screen.height >= 4 or screen.text:find("▔▔▔", 1, true) ~= nil or screen.text:find("esc to ", 1, true) ~= nil
 end
 
 -- Text in the input that is neither dim nor a placeholder is a draft.
@@ -338,7 +366,7 @@ end
 -- count, and a scrolled one shows only the end.
 local function holds(screen, app, text)
   local box = composer(screen, app) or { text = "" }
-  if box.below then return false end
+  if box.below or box.short then return false end
   local shown, wanted = squeeze(box.text, app), squeeze(text, app)
   if shown == "" then return wanted == "" end
   return shown == (box.scrolled and wanted:sub(-#shown) or wanted)
@@ -349,7 +377,7 @@ end
 -- that is cut off may hide more text below.
 local function own_rows(screen, app, text, started)
   local box = composer(screen, app)
-  if not box or box.below or box.clipped and not started and not holds(screen, app, text) then return end
+  if not box or box.below or box.short or box.clipped and not started and not holds(screen, app, text) then return end
   local shown, wanted = squeeze(box.text, app), squeeze(text, app)
   if shown == "" then return end
   if box.scrolled and wanted:find(shown, 1, true) or wanted:sub(1, #shown) == shown then return box.rows end
@@ -402,9 +430,33 @@ end
 -- Pastes text into the empty box of a verified agent and submits it. Returns
 -- true, or nil and why not. A message that cannot be submitted is taken out
 -- again: left behind, it would hold every later message as a draft. Input that
--- someone else added to is neither submitted nor deleted.
-local function submit(app, text, pane)
-  local typed = ""
+-- someone else added to is neither submitted nor deleted, except in a pane too
+-- short to show it: there the message goes out with whatever is in the input.
+local function submit(app, text, pane, before)
+  local typed, unseen, last = "", false, before
+  -- Whether the input of a short pane has something in it. Without a row in
+  -- view only the cursor tells, which keeps its column.
+  local function filled(screen)
+    local box = composer(screen, app)
+    if box and (box.scrolled or box.rows > 0) then return box.scrolled or box.typed ~= "" end
+    return screen.column ~= before.column
+  end
+  local function arrived(final)
+    last = pane.screen()
+    unseen = unseen or hides_input(last, app)
+    if unseen then return not final or filled(last) end
+    return holds(last, app, typed)
+  end
+  local function remains(screen)
+    if not unseen then return unsent(screen, app, typed) end
+    local box = composer(screen, app)
+    if not box or box.rows == 0 and not box.scrolled then
+      return screen.column ~= before.column and screen.column == last.column
+    end
+    if box.scrolled then return true end
+    local shown = squeeze(box.typed, app)
+    return shown ~= "" and squeeze(typed, app):find(shown, 1, true) ~= nil or unsent(screen, app, typed)
+  end
   local function give_up(reason)
     if not pane.same_agent() then return nil, "The registered agent changed" end
     local removed, problem = remove_own(app, typed, pane)
@@ -424,21 +476,27 @@ local function submit(app, text, pane)
     -- Keep Enter out of Codex's paste burst.
     pause(i < #parts and 0.05 or app == "codex" and 1 or 0.5)
     local tries = 0
-    while not holds(pane.screen(), app, typed) do
+    while not arrived(i == #parts) do
       tries = tries + 1
+      -- Text that fills its last row leaves the cursor where it began.
+      if unseen and tries == 10 then
+        typed = typed .. " "
+        pane.paste(" ")
+      end
       if tries > 15 then return give_up("Input changed or paste not visible") end
       pause(0.1)
     end
   end
   for _ = 1, 3 do
     if not pane.same_agent() then return nil, "The registered agent changed" end
+    if unseen and hides_input(last, app) and may_ask(last, app, pane) then return give_up("The agent opened a dialog") end
     local ok, problem = pane.write("\r")
     if not ok and problem then return give_up(tostring(problem)) end
     for _ = 1, 10 do
-      if not unsent(pane.screen(), app, typed) then return true end
+      if not remains(pane.screen()) then return true end
       pause(0.1)
     end
-    if not holds(pane.screen(), app, typed) then return give_up("Input changed after Enter") end
+    if not unseen and not holds(pane.screen(), app, typed) then return give_up("Input changed after Enter") end
   end
   return give_up("The agent did not accept Enter")
 end
@@ -487,10 +545,17 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
     local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "vt",
       extra_cursor = true })
     local content = view and view.content or ""
-    local cursor = content:match("\27%[(%d+);%d+H$")
+    local cursor, column = content:match("\27%[(%d+);(%d+)H$")
     -- The pane can shrink during a delivery and hide part of the input.
     local now = rex.block.call(terminal, "size", { block_id = block_id, session_id = block.session_id })
-    return { text = content, height = now and now.rows or 0, cursor = tonumber(cursor) }
+    return { text = content, height = now and now.rows or 0, cursor = tonumber(cursor), column = tonumber(column) }
+  end
+  function pane.blocked()
+    local status = rex.block.call(terminal, "program_status", { block_id = block_id, session_id = block.session_id })
+    for _, record in ipairs(status and status.records or {}) do
+      if record.state == "blocked" then return true end
+    end
+    return false
   end
   function pane.write(data)
     return rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = data })
@@ -512,18 +577,16 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
     delivering[block_id] = nil
   end
   local shown = pane.screen()
-  if M.has_draft(shown, app) then
-    local hidden = app == "claude-code" and size.rows < 10 and not composer(shown, app)
-    return { status = "held", block = block_id,
-      reason = hidden and "The pane is too short to check the message" or "A draft is in progress" }
+  local hidden = hides_input(shown, app)
+  if hidden and may_ask(shown, app, pane) then
+    return { status = "held", block = block_id, reason = "A dialog may be open" }
   end
-  -- Below 10 rows Claude Code hides the end of all but a one-row message.
-  if app == "claude-code" and size.rows < 10 and #text > size.columns - 6 then
-    return { status = "held", block = block_id, reason = "The pane is too short to check the message" }
+  if not (hidden and not composer(shown, app)) and M.has_draft(shown, app) then
+    return { status = "held", block = block_id, reason = "A draft is in progress" }
   end
   if expected and not same_agent() then return changed end
   delivering[block_id] = true
-  local ok, sent, problem = pcall(submit, app, text, pane)
+  local ok, sent, problem = pcall(submit, app, text, pane, shown)
   delivering[block_id] = nil
   if not ok then problem = tostring(sent) end
   if not ok or not sent then return { status = "failed", block = block_id, reason = problem } end
