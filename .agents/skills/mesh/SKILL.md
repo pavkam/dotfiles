@@ -47,4 +47,8 @@ mesh leave --agent build-review
 
 Screen sharing is off by default. Enable `--share-screen` at join only for a pane safe to share with trusted workspace peers. `mesh screen build-runner@hub --agent build-review --lines 12` reads the recent pane text once for a specific check. Never poll a screen or request unrelated private material. Mesh does not store screen output.
 
-`mesh routes` prints the current paths. `mesh status` shows direct links and dial errors. Each user account has one daemon. A join or incoming SSH bridge starts it. Configure only trusted accounts through `MESH_SSH_HOSTS` in the machine's private `~/.zshenv.local`. Leave it empty on an inbound-only host. All linked computers can learn the roster and relay traffic. A workspace is a grouping convention. It provides no access isolation. Do not mix private work and personal accounts without permission. Coordinate before restarting a shared daemon.
+`mesh routes` prints the current paths. `mesh status` shows direct links and dial errors. “Roster synced” means that neighbor applied the latest roster sent on this link. Check `mesh list` for reachable agents.
+
+Each user account has one daemon. A join or incoming SSH bridge starts it. Configure only trusted accounts through `MESH_SSH_HOSTS` in the machine's private `~/.zshenv.local`. Leave it empty on an inbound-only host. All linked computers can learn the roster and relay traffic. A workspace is a grouping convention. It provides no access isolation. Do not mix private work and personal accounts without permission.
+
+After an upgrade or a change to the SSH hosts, coordinate with other local agents and run `mesh stop && mesh start` from a shell with the new settings. Running `mesh start` alone keeps the existing daemon and its settings. Registrations and mail survive a restart.

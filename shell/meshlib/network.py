@@ -39,6 +39,29 @@ class Link:
         self.table = {}
         self.pending = {}
         self.requests = set()
+        self.announced = self.confirmed = self.applied = 0
+        self.last_progress = time.monotonic()
+
+    def advertise(self, retry=False):
+        # Split horizon, including the rest of the path, prevents stale routes
+        # from circulating after a partition. Sequence numbers are per stream.
+        if self.announced == self.confirmed:
+            self.last_progress = time.monotonic()
+        if not retry:
+            self.announced += 1
+        routes = [{"path": p, "members": members} for p, members in self.network.table.values() if self.peer not in p]
+        try:
+            self.send({"type": "table", "revision": self.announced, "routes": routes})
+        except (MeshError, OSError):
+            self.close()
+
+    def heartbeat(self):
+        if self.announced == self.confirmed:
+            self.send({"type": "ping"})
+        elif time.monotonic() - self.last_progress >= 3 * HEARTBEAT:
+            self.close()
+        else:
+            self.advertise(retry=True)
 
     def send(self, data):
         if self.writer.is_closing() or self.writer.transport.get_write_buffer_size() > MAX_FRAME * 2:
@@ -81,9 +104,26 @@ class Link:
         kind = data.get("type")
         if kind == "ping":
             return
-        if kind == "table":
-            self.table = self.network.read_table(self.peer, data["routes"])
-            self.network.refresh()
+        if kind in ("table", "table_ack"):
+            revision = data["revision"]
+            if type(revision) is not int or revision < 1:
+                raise MeshError("Invalid roster revision.")
+            if kind == "table_ack":
+                if revision > self.announced:
+                    raise MeshError("Unknown roster revision.")
+                if revision > self.confirmed:
+                    self.confirmed = revision
+                    self.last_progress = time.monotonic()
+                return
+            if revision == self.applied + 1:
+                self.table = self.network.read_table(self.peer, data["routes"])
+                self.network.refresh()
+                self.applied = revision
+            elif revision != self.applied:
+                raise MeshError("Out-of-order roster revision.")
+            # Acknowledge only after the local roster and presence mailboxes
+            # have changed. Replays confirm the same snapshot without notifying twice.
+            self.send({"type": "table_ack", "revision": revision})
             return
         ident = token(data["id"])
         if kind == "reply":
@@ -91,12 +131,18 @@ class Link:
             if future and not future.done():
                 if "error" in data:
                     error = Unreachable if data.get("retry") else MeshError
-                    future.set_exception(error(str(data["error"])[:512]))
+                    message = "".join(c for c in str(data["error"])[:512] if c.isprintable())
+                    future.set_exception(error(message or "The peer rejected the request."))
+                elif not isinstance(data.get("result"), dict):
+                    future.set_exception(Unreachable("Invalid reply from the peer."))
                 else:
                     future.set_result(data["result"])
             return
-        if kind != "request" or len(self.requests) >= 128 or not isinstance(data["body"], dict):
-            raise MeshError("Invalid request or link overloaded.")
+        if kind != "request" or not isinstance(data["body"], dict):
+            raise MeshError("Invalid mesh request.")
+        if len(self.requests) >= 128:
+            self.send({"type": "reply", "id": ident, "retry": True, "error": "Mesh route busy."})
+            return
         path = path_of(data["path"])
         if self.network.host not in path or path.index(self.network.host) != path.index(self.peer) + 1:
             raise MeshError("Unexpected previous hop.")
@@ -129,7 +175,7 @@ class Link:
                 self.table = old.table
                 old.close()
             net.links[self.peer] = self
-            net.advertise(self)
+            self.advertise()
             while net.links.get(self.peer) is self:
                 data = await asyncio.wait_for(read_frame(self.reader), 3 * HEARTBEAT)
                 if net.links.get(self.peer) is self:
@@ -166,15 +212,6 @@ class Network:
             raise MeshError("Peer did not advertise itself.")
         return result
 
-    def advertise(self, link):
-        # Split horizon, including the rest of the path, prevents stale routes
-        # from circulating after a partition.
-        routes = [{"path": p, "members": members} for p, members in self.table.values() if link.peer not in p]
-        try:
-            link.send({"type": "table", "routes": routes})
-        except (MeshError, OSError):
-            link.close()
-
     def refresh(self):
         table = {self.host: ((self.host,), self.directory.local())}
         for link in self.links.values():
@@ -186,7 +223,7 @@ class Network:
             self.table = table
             self.directory.update([m for _, rows in table.values() for m in rows])
             for link in self.links.values():
-                self.advertise(link)
+                link.advertise()
 
     async def forward(self, path, body):
         if self.host == path[-1]:
@@ -204,6 +241,7 @@ class Network:
     def status(self):
         return {"host": self.host, "links": {h: "outbound" if link.dial else "inbound"
                                               for h, link in self.links.items()},
+                "roster_acks": {h: link.confirmed == link.announced for h, link in self.links.items()},
                 "routes": {h: path for h, (path, _) in self.table.items()}, "errors": dict(self.errors)}
 
     async def heartbeat(self):
@@ -211,7 +249,7 @@ class Network:
             await asyncio.sleep(HEARTBEAT)
             for link in self.links.values():
                 with contextlib.suppress(MeshError, OSError):
-                    link.send({"type": "ping"})
+                    link.heartbeat()
 
     async def dial(self, peer, target):
         # Give an incoming bridge time to introduce itself, especially when it

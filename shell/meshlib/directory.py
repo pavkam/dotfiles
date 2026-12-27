@@ -85,7 +85,9 @@ class Directory:
         if not 1 <= ttl <= 604800:
             raise MeshError("Use a TTL from 1 to 604800 seconds.")
         owner, workspace = await adapter.bind(args.get("thread"))
-        member = self.validate({**args, "id": new_id(), "workspace": args.get("workspace") or workspace}, self.host)
+        if args.get("workspace") is not None:
+            workspace = text(args["workspace"], "workspace", 128)
+        member = self.validate({**args, "id": new_id(), "workspace": workspace}, self.host)
         if member["share_screen"] and not member["workspace"]:
             raise MeshError("Choose --workspace before sharing a screen.")
         for other in self.local():
@@ -109,8 +111,10 @@ class Directory:
         return {"left": member["address"]}
 
     def listed(self, args):
+        filters = {k: text(args[k], k, limit) for k, limit in (("workspace", 128), ("role", 64))
+                   if args.get(k) is not None}
         return sorted((m for m in self.members.values()
-                       if all(not args.get(k) or args[k] == m[k] for k in ("workspace", "role"))),
+                       if all(m[k] == value for k, value in filters.items())),
                       key=lambda m: m["address"])
 
     def pair(self, source, target, op, **args):
@@ -186,6 +190,8 @@ class Directory:
 
     async def acknowledge(self, member, row):
         self.store.acknowledge(row)
+        if not row["ack"]:
+            self.wake.set()
         if row["ack"] == 3:
             return {"id": row["id"], "status": "sender left"}
         confirmed = row["ack"] == 2
@@ -248,7 +254,7 @@ class Directory:
             return self.network.status()["routes"]
         if op == "status":
             return {**self.network.status(), "agents": len(self.members), "local": len(self.local()),
-                    "pending": len(self.store.pending())}
+                    "pending": self.store.pending_count()}
         sender = self.agent(args.get("agent"))
         if op == "leave":
             return self.leave(sender)
@@ -282,7 +288,8 @@ class Directory:
         if len(notice) > 600 or "\n" in row["message"]:
             suffix = "…" if len(notice) > 500 else ""
             notice = notice[:500] + suffix + f" Read the full message with mesh inbox --agent {member['agent']}."
-        self.store.set_delivery(row, "submitting")
+        if not self.store.begin_delivery(row):
+            return
         try:
             outcome = await backend(member["from"]).notify(registration["owner"], notice)
         except Gone:
@@ -292,6 +299,7 @@ class Directory:
             # Unknown outcome after a paste must never trigger another paste.
             outcome = "unconfirmed"
         self.store.set_delivery(row, outcome)
+        return outcome
 
     async def deliver(self):
         """At most one submission to each pane at a time. Retry guarded draft holds only."""
@@ -301,14 +309,13 @@ class Directory:
             first = {}
             for row in self.store.notices():
                 first.setdefault(row["agent"], row)
-            ready = [row for row in first.values() if held.get(row["agent"], 0) <= time.monotonic()]
+            held = {row["id"]: held[row["id"]] for row in first.values() if row["id"] in held}
+            ready = [row for row in first.values() if held.get(row["id"], 0) <= time.monotonic()]
             if ready:
-                await asyncio.gather(*(self.push(row) for row in ready))
-                for row in ready:
-                    aid = row["agent"]
-                    held.pop(aid, None)
-                    if self.store.registration(aid) and self.store.incoming(aid, row["id"])["delivery"] == "held":
-                        held[aid] = time.monotonic() + 10
+                outcomes = await asyncio.gather(*(self.push(row) for row in ready))
+                for row, outcome in zip(ready, outcomes):
+                    if outcome == "held":
+                        held[row["id"]] = time.monotonic() + 10
             else:
                 try:
                     await asyncio.wait_for(self.wake.wait(), 10)
@@ -327,8 +334,25 @@ class Directory:
             # A temporary Rex outage says nothing about a particular pane.
             logging.warning("Could not check a Rex pane")
 
+    async def check_panes(self):
+        while True:
+            await asyncio.gather(*(self.probe(m) for m in self.local()))
+            await asyncio.sleep(15)
+
+    async def retry_batch(self):
+        pending = self.store.pending()
+        await asyncio.gather(*(self.transmit(json.loads(row["document"])) for row in pending))
+        acks = self.store.acknowledgements()
+        by_id = {m["id"]: m for m in self.local()}
+        await asyncio.gather(*(self.acknowledge(by_id[row["agent"]], row) for row in acks))
+
+    async def retry(self):
+        while True:
+            await self.retry_batch()
+            await asyncio.sleep(3)
+
     async def maintain(self):
-        next_probe = next_retry = next_prune = 0
+        next_prune = 0
         while True:
             now = time.monotonic()
             if self.store.expire():
@@ -336,14 +360,4 @@ class Directory:
             if now >= next_prune:
                 self.store.prune()
                 next_prune = now + 60
-            if now >= next_probe:
-                await asyncio.gather(*(self.probe(m) for m in self.local()))
-                next_probe = now + 15
-            if now >= next_retry:
-                pending = self.store.pending()
-                acks = self.store.acknowledgements()
-                by_id = {m["id"]: m for m in self.local()}
-                await asyncio.gather(*(self.transmit(json.loads(row["document"])) for row in pending),
-                                     *(self.acknowledge(by_id[row["agent"]], row) for row in acks))
-                next_retry = now + 3
             await asyncio.sleep(0.5)

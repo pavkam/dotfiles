@@ -1,4 +1,5 @@
 """Exercise the CLI, including full duplex SSH pipes and independent daemon state."""
+import asyncio
 import concurrent.futures
 import json
 import os
@@ -17,7 +18,7 @@ sys.path.insert(0, str(SHELL))
 
 from meshlib import MeshError, Unreachable, destinations, new_id
 from meshlib.directory import Directory
-from meshlib.network import path_of
+from meshlib.network import HEARTBEAT, Link, path_of
 
 BLOCK = "block:11111111-2222-4333-8444-555555555555"
 THREAD = "11111111-2222-4333-8444-666666666666"
@@ -112,6 +113,7 @@ os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
         self.wait_for(lambda: self.roster("a"), lambda rows: "reader@c" in rows)
         self.wait_for(lambda: self.roster("c"), lambda rows: "writer@a" in rows)
         self.assertEqual(self.run_mesh("a", "routes")["c"], ["a", "b", "c"])
+        self.wait_for(lambda: self.run_mesh("b", "status")["roster_acks"], lambda a: a == {"a": True, "c": True})
         self.assertEqual(self.inbox("a", "writer")[0]["kind"], "join")
         receipt = self.run_mesh("a", "send", "reader", "ready", "--agent", "writer")
         self.assertEqual(receipt["status"], "received")
@@ -121,6 +123,8 @@ os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
         self.assertEqual(self.run_mesh("a", "receipt", mail["id"], "--agent", "writer")["status"], "acknowledged")
         self.run_mesh("c", "send", "--agent", "reader", "--to", "writer@a", "--message", "done")
         self.assertEqual(self.inbox("a", "writer")[-1]["message"], "done")
+        self.run_mesh("c", "send", "--agent", "reader", "--to", "writer", "positional body")
+        self.assertEqual(self.inbox("a", "writer")[-1]["message"], "positional body")
         dials = [row.split()[:2] for row in (self.root / "dials").read_text().splitlines()]
         self.assertCountEqual(dials, [["b", "a"], ["b", "c"]])
         self.run_mesh("a", "leave", "--agent", "writer")
@@ -226,15 +230,20 @@ if "program_status" in args:
 elif "process" in args:
     value = {"foreground":{"pid":43,"name":"zsh"} if (root/"closed").exists() else owner}
 elif "size" in args:
-    value = {"rows":2}
+    value = {"rows":4, "columns":81 if (root/"changed").exists() else 80}
 elif "capture" in args:
-    print("old scrollback\nfirst\nsecond")
+    assert "--format=vt" in args and "--trim" not in args
+    sys.stdout.buffer.write(b"old hidden scrollback\r\n\x1b[34mfirst\x1b[0m\r\nsecond\r\n\r\n")
     if (root/"race").exists():
         (root/"closed").touch()
+    if (root/"resize").exists():
+        (root/"changed").touch()
     sys.exit(0)
-elif "task_message" in args:
+elif "mesh_message" in args:
     assert "--args" in args and "-" in args
-    body = json.load(sys.stdin)["message"]
+    data = json.load(sys.stdin)
+    assert data["expected_app"] == "codex" and data["expected_pid"] == 42 and data["expected_block"] == block
+    body = data["message"]
     with (root/"notifications").open("a") as out:
         print(body, file=out)
     value = {"status":"held" if (root/"draft").exists() else "delivered","block":block}
@@ -267,7 +276,12 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         self.join("c", "alice", "--share-screen", "--workspace", "other", endpoint="rex:" + BLOCK)
         self.assertIn("workspace", read(True)["error"])
         self.join("c", "alice", "--share-screen", endpoint="rex:" + BLOCK)
+        roster = subprocess.run([sys.executable, MESH, "list"], env=self.env("c"),
+                                capture_output=True, text=True, timeout=10)
+        self.assertIn("screen shared", roster.stdout)
         self.assertEqual(read()["screen"], "first\nsecond")
+        (self.root / "resize").touch()
+        self.assertIn("resized", read(True)["error"])
         (self.root / "race").touch()
         self.assertIn("changed", read(True)["error"])
         self.wait_for(lambda: self.roster("a"), lambda rows: rows == {"bob@a"})
@@ -318,6 +332,12 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         self.join("a", "writer")
         self.join("a", "reader")
         self.join("a", "other", "--workspace", "unrelated")
+        for flag, value in (("--workspace", ""), ("--role", ""), ("--workspace", " ")):
+            failure = self.run_mesh("a", "broadcast", "private", "--agent", "writer", flag, value, error=True)
+            self.assertIn(flag[2:], failure["error"])
+            self.run_mesh("a", "list", flag, value, error=True)
+        for agent in ("reader", "other"):
+            self.assertFalse([row for row in self.inbox("a", agent) if row["kind"] == "message"])
         result = self.run_mesh("a", "broadcast", "hello", "--agent", "writer", "--workspace", "feature")
         self.assertEqual([r["to"] for r in result], ["reader@a"])
         self.assertEqual(self.inbox("a", "other"), [])
@@ -340,6 +360,9 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         receipt = self.run_mesh("a", "receipt", row["id"], "--agent", "lead")
         self.assertEqual(receipt["delivery"], "inbox")
         self.run_mesh("a", "ack", row["id"], "--agent", "worker")
+        result = subprocess.run([sys.executable, MESH, "receipt", row["id"], "--agent", "lead"],
+                                env=dict(self.env("a"), COLUMNS="38"), capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.stdout.splitlines(), ["worker@a  acknowledged", row["id"]])
         self.assertEqual(self.run_mesh("a", "inbox", "--unread", "--agent", "worker"), [])
         for path in (self.root / "a").iterdir():
             if path.name != "peers":
@@ -379,6 +402,35 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                                                                "description": ""}) for agent in ("lead", "worker")]
         self.doc = self.directory.pair(self.source, self.target, "message", message="original", id=new_id())
 
+    async def test_roster_ack_after_apply_and_replay_without_duplicate_notices(self):
+        network = self.directory.network
+        writer = mock.Mock()
+        writer.is_closing.return_value = False
+        writer.transport.get_write_buffer_size.return_value = 0
+        link = Link(network, None, writer)
+        link.peer = "peer"
+        network.links["peer"] = link
+        link.advertise()
+        self.assertEqual(network.status()["roster_acks"], {"peer": False})
+        link.heartbeat()
+        self.assertEqual(writer.write.call_args_list[0], writer.write.call_args_list[1])
+        link.receive({"type": "table_ack", "revision": 1})
+        self.assertEqual(network.status()["roster_acks"], {"peer": True})
+        member = dict(self.source, agent="remote", id=new_id())
+        frame = {"type": "table", "revision": 1, "routes": [{"path": ["peer"], "members": [member]}]}
+        link.receive(frame)
+        link.receive(frame)
+        self.assertIn("remote@peer", self.directory.members)
+        sent = [json.loads(c.args[0]) for c in writer.write.call_args_list]
+        self.assertEqual([m["revision"] for m in sent if m["type"] == "table_ack"], [1, 1])
+        row, = self.directory.store.inbox(self.target["id"], 10)
+        self.assertEqual((row["kind"], row["from"]), ("join", "remote@peer"))
+        with self.assertRaises(MeshError):
+            link.receive(dict(frame, revision=3))
+        link.last_progress -= 3 * HEARTBEAT
+        link.heartbeat()
+        writer.close.assert_called_once()
+
     async def test_lost_reply_is_retried_with_one_delivery(self):
         directory = self.directory
         async def lost(host, doc):
@@ -400,11 +452,75 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
     async def test_stale_retries_do_not_reach_a_replacement(self):
         directory = self.directory
         directory.leave(self.target)
-        replacement = await directory.join(dict(self.target, description="replacement"))
+        replacement = await directory.join(dict(self.target, description="replacement", workspace=None))
         self.assertNotEqual(replacement["id"], self.target["id"])
         with self.assertRaises(MeshError):
             await directory.receive("here", self.doc)
         self.assertFalse(directory.store.inbox(replacement["id"], 10))
+
+    async def test_offline_route_cannot_starve_other_sends_or_acknowledgements(self):
+        directory = self.directory
+        store = directory.store
+        for host in ["offline"] * 100 + ["back"]:
+            remote = dict(self.target, address="worker@" + host, host=host)
+            doc = directory.pair(self.source, remote, "message", message="retry", id=new_id())
+            store.queue(doc)
+            incoming = new_id()
+            store.accept(self.source, remote, "ack this", ident=incoming)
+            store.acknowledge(store.incoming(self.source["id"], incoming))
+
+        async def route(host, request):
+            if host == "offline":
+                raise Unreachable("offline")
+            return {"status": "received" if request["op"] == "message" else "acknowledged"}
+
+        with mock.patch.object(directory.network, "call", route):
+            await directory.retry_batch()
+            self.assertEqual((await directory.command({"op": "status"}))["pending"], 101)
+            await directory.retry_batch()
+        self.assertEqual(store.pending_count(), 100)
+        self.assertEqual(store.receipt(self.source["id"], doc["id"])["status"], "received")
+        self.assertEqual(store.incoming(self.source["id"], incoming)["ack"], 2)
+        self.assertEqual(len(store.acknowledgements()), 100)
+
+    async def test_reading_a_held_notice_cancels_the_paste(self):
+        directory = self.directory
+        store = directory.store
+        pane = dict(self.target, **{"from": "rex:" + BLOCK})
+        store.accept(pane, self.source, "already seen")
+        row, = store.notices()
+        store.set_delivery(row, "held")
+        store.acknowledge(row)
+        self.assertEqual(store.notices(), [])
+        self.assertFalse(store.begin_delivery(row))
+        self.assertEqual(store.incoming(pane["id"], row["id"])["delivery"], "inbox")
+
+    async def test_pruning_during_push_does_not_stop_delivery(self):
+        directory = self.directory
+        store = directory.store
+        pane = dict(self.target, **{"from": "rex:" + BLOCK})
+        store.accept(pane, self.source, "old notice", kind="join")
+        store.accept(pane, self.source, "new notice", kind="join")
+        old, next_row = store.notices()
+        store.db.execute("UPDATE inbox SET created=0 WHERE id=?", (old["id"],))
+        submitted = asyncio.Event()
+
+        async def notify(owner, text):
+            if "old notice" in text:
+                store.prune()
+                return "held"
+            submitted.set()
+            return "delivered"
+
+        with mock.patch("meshlib.backends.Inbox.notify", side_effect=notify):
+            worker = asyncio.create_task(directory.deliver())
+            try:
+                await asyncio.wait_for(submitted.wait(), 2)
+                self.assertEqual(store.incoming(pane["id"], next_row["id"])["delivery"], "delivered")
+            finally:
+                worker.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
 
     async def test_only_real_participation_restarts_ttl(self):
         directory = self.directory

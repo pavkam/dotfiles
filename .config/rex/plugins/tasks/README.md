@@ -625,15 +625,30 @@ An artifact path still refers to the host or worktree where its author put it.
 
 ### Message an agent
 
-For a direct terminal handoff to Codex, check for a draft, send the text,
-wait one second and issue a separate Enter key event. Confirm the pane
-accepted the message. An API queue receipt already covers delivery to the
-queue. Sending Enter into an unrelated draft can submit the wrong message.
+Use `mesh` for direct messages and handoffs. Each agent joins from a verified
+pane with its own role. Use the same workspace across hosts. Keep assignments,
+reviews, decisions and evidence on the board. See `mesh --skill` for setup,
+receipts, screen sharing and the polling inbox.
 
 ```sh
-rex do -b "$REX_BLOCK" agent_message to="<label|block:ID[@host]>" "message=[$label $REX_BLOCK] Ready for review" --json
+mesh join --agent reviewer --from "rex:$block" --role reviewer --workspace search
+mesh list --workspace search --json
+mesh send --agent reviewer lead@hub "Review posted"
+mesh receipt --agent reviewer MESSAGE_ID
+mesh inbox --agent reviewer --unread
+mesh ack --agent reviewer INCOMING_MESSAGE_ID
+mesh leave --agent reviewer
 ```
 
+For Codex, add `--thread "$CODEX_THREAD_ID"` when joining. Mesh can queue to that
+thread directly. The local `mesh_message` action checks the registered block,
+app and foreground PID before submitting through Tasks. Terminal delivery
+checks for a draft, waits one second after pasting and verifies the input again
+before Enter. If a submission is uncertain, check the inbox and receipt.
+
+### Rex delivery actions
+
+The board retains its own notification actions for system notices and older clients.
 `agent_message` finds the pane by label on this host, or through the board's
 contacts on another host, and returns a receipt: `delivered`, `queued`, `held`
 or `failed`. It never types over a draft or into a pane without an agent. A held
@@ -644,11 +659,11 @@ A registered Codex thread receives messages through its native queue. When
 there is no registration, the extension can paste into an empty Codex prompt.
 For terminal delivery it waits **500 ms** before sending Enter separately,
 checking the agent and pasted text again. If the local check fails, it skips
-Enter. A lost remote receipt can still cause a retry. Check the board before
-repeating a handoff. Register at startup and after switching threads.
+Enter. A lost remote receipt can still cause a retry. For board notifications
+Codex registers the verified block at startup and after switching threads.
 
 ```sh
-rex do -b "$REX_BLOCK" task_contact thread="$CODEX_THREAD_ID"
+rex do -s "$session" -b "$block" task_contact thread="$CODEX_THREAD_ID"
 ```
 
 ## Status and completion

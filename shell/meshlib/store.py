@@ -13,6 +13,7 @@ class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
+        self.cursors = {"outbox": 0, "inbox": 0}
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS agents(
@@ -84,9 +85,16 @@ class Store:
                                   ORDER BY rowid DESC LIMIT ?""", (aid, unread, limit)).fetchall()
         return [dict(row, ack=bool(row["ack"])) for row in reversed(rows)]
 
+    def begin_delivery(self, row):
+        with self.db:
+            return self.db.execute("""UPDATE inbox SET delivery='submitting'
+                                      WHERE agent=? AND id=? AND ack=0 AND delivery IN ('pending','held')""",
+                                   (row["agent"], row["id"])).rowcount
+
     def set_delivery(self, row, state):
         with self.db:
-            self.db.execute("UPDATE inbox SET delivery=? WHERE agent=? AND id=?", (state, row["agent"], row["id"]))
+            self.db.execute("""UPDATE inbox SET delivery=CASE WHEN ack!=0 AND ?='held' THEN 'inbox' ELSE ? END
+                               WHERE agent=? AND id=?""", (state, state, row["agent"], row["id"]))
 
     def queue(self, document):
         with self.db:
@@ -118,8 +126,10 @@ class Store:
             raise MeshError("Presence notices need no acknowledgement.")
         with self.db:
             if not row["ack"]:
-                self.db.execute("UPDATE inbox SET ack=1 WHERE agent=? AND id=?", (row["agent"], row["id"]))
-                self.participate(row["agent"])
+                self.db.execute("""UPDATE inbox SET ack=1,
+                                   delivery=CASE WHEN delivery IN ('pending','held') THEN 'inbox' ELSE delivery END
+                                   WHERE agent=? AND id=? AND ack=0""", (row["agent"], row["id"]))
+                self.db.execute("UPDATE agents SET waiting=NULL WHERE id=?", (row["agent"],))
 
     def confirmed(self, row, state=2):
         with self.db:
@@ -132,11 +142,26 @@ class Store:
         with self.db:
             self.db.execute("UPDATE outbox SET status='acknowledged',error='' WHERE id=?", (ident,))
 
+    def pending_count(self):
+        return self.db.execute("SELECT count(*) FROM outbox WHERE status='pending'").fetchone()[0]
+
+    def retry_batch(self, box, query):
+        # A prolonged outage on one route must not starve other routes.
+        cursor = self.cursors[box]
+        rows = self.db.execute(query, (cursor,)).fetchall()
+        if not rows and cursor:
+            rows = self.db.execute(query, (0,)).fetchall()
+        self.cursors[box] = rows[-1]["seq"] if len(rows) == 100 else 0
+        return rows
+
     def pending(self):
-        return self.db.execute("SELECT * FROM outbox WHERE status='pending' ORDER BY rowid LIMIT 100").fetchall()
+        return self.retry_batch("outbox", """SELECT rowid AS seq,* FROM outbox
+                                             WHERE status='pending' AND rowid>? ORDER BY rowid LIMIT 100""")
 
     def acknowledgements(self):
-        return self.db.execute("SELECT * FROM inbox WHERE ack=1 ORDER BY rowid LIMIT 100").fetchall()
+        return self.retry_batch("inbox", """SELECT rowid AS seq,* FROM inbox
+                                            WHERE ack=1 AND rowid>? ORDER BY rowid LIMIT 100""")
 
     def notices(self):
-        return self.db.execute("SELECT * FROM inbox WHERE delivery IN ('pending','held') ORDER BY rowid").fetchall()
+        return self.db.execute("""SELECT * FROM inbox WHERE ack=0 AND delivery IN ('pending','held')
+                                  ORDER BY rowid""").fetchall()

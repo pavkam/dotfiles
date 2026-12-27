@@ -233,6 +233,17 @@ function tasks.setup(opts)
       end
     end
   end
+  -- A separate action ensures older configs cannot silently ignore the binding.
+  -- Mesh queues registered threads directly. A pane-only registration must
+  -- never inherit a different thread from the Tasks contact directory.
+  rex.action{ name = "mesh_message", title = "Deliver a Mesh notice to a registered agent",
+    args = { message = "string", expected_block = "string", expected_app = "string", expected_pid = "integer" },
+    run = function(ctx, args)
+      local source = sidebar.source(ctx, "Target the receiving agent's Rex block")
+      if source.block_id ~= args.expected_block then error("Mesh target changed", 0) end
+      return messages().deliver_local(source.block_id, args.message, nil, nil, nil,
+        { app = args.expected_app, pid = args.expected_pid })
+    end }
   rex.action{ name = "task_message", title = "Deliver a Tasks notice to an agent",
     args = { message = "string" },
     run = function(ctx, args)

@@ -52,7 +52,10 @@ class Rex:
                     chunk = await proc.stdout.read(65536)
                     if not chunk:
                         break
-                    tail = (tail + chunk)[-65536:]
+                    tail += chunk
+                    if len(tail) > 65536:
+                        # Do not keep a partial control sequence or row.
+                        tail = tail[-65536:].partition(b"\r\n")[2]
                 return tail, await proc.stderr.read()
             return await proc.communicate(None if data is None else json.dumps(data).encode())
 
@@ -80,9 +83,12 @@ class Rex:
         if capture:
             return out.decode(errors="replace")
         try:
-            return json.loads(out)
+            result = json.loads(out)
         except ValueError:
             raise MeshError("Rex returned an invalid response.") from None
+        if not isinstance(result, dict):
+            raise MeshError("Rex did not return a block response.")
+        return result
 
     async def identity(self):
         report = await self.run("block", "call", *self.target, "program_status")
@@ -90,6 +96,8 @@ class Rex:
         # Do not let a stale record authorize input or a screen capture.
         process = await self.run("block", "call", *self.target, "process")
         foreground = process.get("foreground") or {}
+        if not foreground.get("pid") or not foreground.get("name"):
+            raise MeshError("Could not verify the foreground program in this pane.")
         for record in report.get("records") or []:
             app = record.get("effective_app") or record.get("app")
             pid = (record.get("owner") or {}).get("pid")
@@ -120,9 +128,11 @@ class Rex:
         thread = owner.partition(":")[2]
         if thread:
             return await queue_codex(thread, message)
-        # task_message is local only. It guards drafts and never falls back
-        # to typing in an arbitrary shell.
-        receipt = await self.run("do", *self.target, "task_message", "--json", "--args", "-", data={"message": message})
+        # The local action checks the same registration immediately before
+        # queueing, pasting and pressing Enter. Never type into a bare shell.
+        app, pid = owner.split("/")
+        data = {"message": message, "expected_block": self.block, "expected_pid": int(pid), "expected_app": app}
+        receipt = await self.run("do", *self.target, "mesh_message", "--json", "--args", "-", data=data)
         status = receipt.get("status")
         if receipt.get("block") != self.block or status not in ("queued", "delivered", "held"):
             raise MeshError("Rex could not confirm submission. Check mesh inbox.")
@@ -131,13 +141,32 @@ class Rex:
     async def screen(self, owner, lines):
         await self.check(owner)
         size = await self.run("block", "call", *self.target, "size")
-        rows = min(lines, max(1, int(size["rows"])))
-        output = await self.run("capture", *self.target, "--trim", capture=True)
+        height = size.get("rows")
+        if not isinstance(height, int) or height < 1:
+            raise MeshError("Could not verify the visible rows. Screen discarded.")
+        # Plain capture elides empty rows, even without --trim. VT preserves
+        # physical rows, including blanks at the bottom of a cleared pane.
+        output = await self.run("capture", *self.target, "--format=vt", capture=True)
+        after = await self.run("block", "call", *self.target, "size")
+        if any(size.get(k) != after.get(k) for k in ("rows", "columns")):
+            raise MeshError("The pane resized during capture. Screen discarded.")
         try:
             await self.check(owner)
         except Gone:
             raise Gone("Rex agent changed during capture. Screen discarded.") from None
-        return "\n".join("".join(c for c in line if c.isprintable()) for line in output.splitlines()[-rows:])
+        rows = output.split("\r\n")
+        if height > len(rows):
+            raise MeshError("Could not verify the visible rows. Screen discarded.")
+        visible = []
+        for row in rows[-height:]:
+            # Strip terminal styling and hidden hyperlink destinations.
+            row = re.sub(r"\x1b\][^\x1b\x07]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]", "", row)
+            if "\x1b" in row:
+                raise MeshError("Unknown terminal sequence. Screen discarded.")
+            visible.append("".join(c for c in row if c.isprintable()).rstrip())
+        while visible and not visible[-1]:
+            visible.pop()
+        return "\n".join(visible[-lines:])
 
 
 async def queue_codex(thread, message):

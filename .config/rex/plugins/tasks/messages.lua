@@ -73,7 +73,10 @@ local function agent_of(block)
   local status = rex.block.call(terminal, "program_status", { block_id = block.block_id, session_id = block.session_id }) or {}
   for _, record in ipairs(status.records or {}) do
     local name = record.effective_app or record.app
-    if name == "claude-code" or name == "codex" then return name, record.state, record.owner and record.owner.pid end
+    if name == "claude-code" or name == "codex" then
+      local owner = record.owner or {}
+      return name, record.state, owner.pid, owner.name
+    end
   end
 end
 
@@ -147,10 +150,23 @@ local function format_message(message, from, from_block)
 end
 
 -- Delivery to a pane on this server.
-function M.deliver_local(block_id, message, from, from_block, codex)
+function M.deliver_local(block_id, message, from, from_block, codex, expected)
   local block = find_block(block_id)
   if not block then return { status = "failed", reason = "No such pane on this host", block = block_id } end
   local app, state, pid = agent_of(block)
+  -- An OSC status can outlive the agent. Verify the registration against
+  -- the foreground process immediately before every input operation.
+  local function same_agent()
+    local current, _, owner, name = agent_of(block)
+    if app ~= current or pid ~= owner then return false end
+    if not expected then return true end
+    if app ~= expected.app or pid ~= expected.pid or not name then return false end
+    local process = rex.block.call(terminal, "process", { block_id = block_id, session_id = block.session_id })
+    local foreground = process and process.foreground
+    return foreground and foreground.pid == pid and foreground.name == name
+  end
+  local changed = { status = "failed", block = block_id, reason = "The registered agent changed" }
+  if expected and not same_agent() then return changed end
   local text = from and format_message(message, from, from_block) or message
   if app == "codex" and codex then
     local ok, result = pcall(codex, block_id, text)
@@ -169,20 +185,19 @@ function M.deliver_local(block_id, message, from, from_block, codex)
   if M.has_draft(screen(), app) then
     return { status = "held", block = block_id, reason = "A draft is in progress" }
   end
+  if expected and not same_agent() then return changed end
   local ok, result, err = pcall(rex.call, "block.event", { session_id = block.session_id, block_id = block_id,
     event = { type = "paste", payload = { text = text } } })
   if not ok or err then return { status = "failed", block = block_id, reason = tostring(err or result) } end
   -- Keep Enter out of Codex's paste burst. Do not retry an uncertain submission.
-  if rex.sleep then rex.sleep(0.5) else rex.exec({ "sleep", "0.5" }) end
-  local current, _, owner = agent_of(block)
-  if app ~= current or pid ~= owner then
-    return { status = "failed", block = block_id, reason = "Agent changed before Enter" }
-  end
+  local delay = expected and 1 or 0.5
+  if rex.sleep then rex.sleep(delay) else rex.exec({ "sleep", tostring(delay) }) end
   -- The terminal wraps long messages. Check every non-whitespace character.
   local input = composer(screen(), app)
   if not input or input:gsub("%s", "") ~= text:gsub("%s", "") then
     return { status = "failed", block = block_id, reason = "Input changed or paste not visible. Check the draft" }
   end
+  if not same_agent() then return changed end
   local sent, problem = rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = "\r" })
   if not sent and problem then return { status = "failed", block = block_id, reason = tostring(problem) } end
   return { status = state == "working" and "queued" or "delivered", block = block_id, app = app }

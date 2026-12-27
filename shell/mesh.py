@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 import sys
 
@@ -90,13 +91,17 @@ Set MESH_SSH_HOSTS to your trusted SSH aliases on the dialling hosts.""")
     if "wait" in args and not 0 <= args["wait"] <= 30:
         raise MeshError("Choose --wait from 0 to 30 seconds.")
     if args["op"] in ("send", "broadcast"):
-        if args.get("target") and args["to"]:
-            raise MeshError("Specify the recipient once, positionally or with --to.")
         if args["op"] == "send":
-            args["to"] = args.pop("target") or args["to"]
+            target = args.pop("target")
+            if args["to"] is None:
+                args["to"] = target
+            elif target is not None:
+                if args["body"] is not None or args["message"] is not None:
+                    raise MeshError("Specify one recipient and one message. See mesh send --help.")
+                args["body"] = target
             if not args["to"]:
                 raise MeshError("Choose a recipient from mesh list.")
-        if args["body"] and args["message"]:
+        if args["body"] is not None and args["message"] is not None:
             raise MeshError("Specify the message once, positionally or with --message.")
         args["message"] = args.pop("body") or args["message"]
         if args["message"] == "-":
@@ -109,7 +114,13 @@ Set MESH_SSH_HOSTS to your trusted SSH aliases on the dialling hosts.""")
 def member(row):
     place = " · " + row["workspace"] if row["workspace"] else ""
     what = " · " + row["description"] if row["description"] else ""
-    return f"{row['address']}  {row['role']}{place}{what}"
+    screen = " · screen shared" if row["share_screen"] else ""
+    return f"{row['address']}  {row['role']}{place}{screen}{what}"
+
+
+def with_id(label, ident):
+    separator = "  " if len(label) + 2 + len(ident) <= shutil.get_terminal_size().columns else "\n"
+    return label + separator + ident
 
 
 def display(op, data):
@@ -126,7 +137,7 @@ def display(op, data):
         for row in data:
             if row["kind"] == "message":
                 status = "acknowledged" if row["ack"] else row["delivery"]
-                lines.append(f"{row['from']}  {row['message']}\n  {status}  {row['id']}")
+                lines.append(f"{row['from']}  {row['message']}\n" + with_id("  " + status, row["id"]))
             else:
                 lines.append(f"{row['kind']}  {row['from']}  {row['message']}")
         return "\n".join(lines) or "No messages yet."
@@ -135,11 +146,14 @@ def display(op, data):
     if op == "broadcast":
         return "\n".join(display("send", item) for item in data) or "No other matching agents."
     if op in ("send", "receipt", "ack"):
-        return "  ".join(str(data[k]) for k in ("to", "status", "delivery", "id", "error") if k in data)
+        label = "  ".join(data[k] for k in ("to", "status", "delivery") if k in data)
+        return with_id(label, data["id"]) + ("\n" + data["error"] if data.get("error") else "")
     if not data["running"]:
         return "Mesh stopped."
     lines = [f"{data['host']}  {data['local']} local · {data['agents']} total · {data['pending']} pending"]
-    lines.extend(f"{host}  {direction}" for host, direction in sorted(data["links"].items()))
+    for host, direction in sorted(data["links"].items()):
+        state = "roster synced" if data.get("roster_acks", {}).get(host) else "syncing roster"
+        lines.append(f"{host}  {direction}  {state}")
     lines.extend(f"{host}  {error}" for host, error in sorted(data["errors"].items()))
     if not data["links"] and not data["errors"]:
         lines.append("No direct links. Waiting for peers.")

@@ -182,7 +182,8 @@ async def serve(home, path):
         directory.network.start()
         server = await asyncio.start_unix_server(handle, path, limit=MAX_FRAME)
         (home / "stopped").unlink(missing_ok=True)
-        tasks = [asyncio.create_task(f()) for f in (directory.maintain, directory.deliver, stopped.wait)]
+        workers = (directory.maintain, directory.check_panes, directory.retry, directory.deliver, stopped.wait)
+        tasks = [asyncio.create_task(f()) for f in workers]
         try:
             finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in finished:
