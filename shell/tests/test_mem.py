@@ -349,6 +349,9 @@ class Mem(unittest.TestCase):
         run = subprocess.run(["/bin/sh", str(LOAD)], capture_output=True, text=True, cwd=str(c.home), env=env)
         self.assertIn("- kiln-lamp: The blue lamp", run.stdout)
         self.assertIn("# Reaching the user", run.stdout)
+        env["MEM_ROOT"] = str(c.home / "nothing")
+        run = subprocess.run(["/bin/sh", str(LOAD)], capture_output=True, text=True, cwd=str(c.home), env=env)
+        self.assertIn("mem setup --shared ADDRESS", run.stdout)
         (c.home / ".local/bin/mem").unlink()
         run = subprocess.run(["/bin/sh", str(LOAD)], capture_output=True, text=True, cwd=str(c.home), env=env)
         self.assertEqual((run.returncode, "Memory" in run.stdout, run.stderr), (0, False, ""))
@@ -602,15 +605,44 @@ class Mem(unittest.TestCase):
 
     def test_a_lost_bank_comes_back(self):
         c = self.computer()
+        git(c.root / "local", "config", "--unset", "mem.shared")          # as on a computer set up before mem kept it
         c.save()
-        for bank in ("shared", "local"):
-            shutil.rmtree(c.root / bank)
-            self.assertIn(f"The {bank} bank is missing", c.save("Red.", name="red-lamp", description="A red lamp means stop", code=5))
-            self.assertIn("mem setup", c.mem("context"))
-            self.assertIn(f"shared through {self.server}", c.mem("setup"))
-            self.assertIn("goes out", c.mem("get", "--name", "kiln-lamp"))
+        red = dict(name="red-lamp", description="A red lamp means stop")
+        c.save("Small disk.", "--bank", "local", name="small-disk", description="The disk of this computer is small")
+        shutil.rmtree(c.root / "shared")
+        self.assertIn("The shared bank is missing", c.save("Red.", code=5, **red))
+        self.assertIn("WARNING: The shared bank is missing", c.mem("context"))
+        self.assertIn("The shared bank is missing", c.mem("check", code=1))
+        self.assertIn("Small disk", c.mem("get", "--name", "small-disk"))
+        self.assertIn("read-only", c.mem("setup", MEM_READONLY="1", code=2))
+        self.assertIn(f"shared through {self.server}", c.mem("setup"))
+        shutil.rmtree(c.root / "local")
+        self.assertIn("The local bank is missing", c.save("Red.", "--bank", "local", code=5, **red))
+        self.assertIn("goes out", c.mem("search", "--query", "kiln", MEM_READONLY="1"))
+        self.assertIn("- kiln-lamp:", c.mem("context", MEM_READONLY="1"))
+        c.mem("setup")
+        self.assertIn(f"shared through {self.server}", c.mem("setup", MEM_READONLY="1"))
         for args in (["--shared", str(self.top / "other.git")], ["--local-only"]):
             self.assertIn("already shares", c.mem("setup", *args, code=2))
+        c.mem("check")
+
+    def test_a_server_can_move_or_go(self):
+        c = self.computer()
+        c.save()
+        moved = self.top / "moved.git"
+        self.server.rename(moved)
+        shutil.rmtree(c.root / "shared")
+        c.mem("setup", code=3)
+        self.assertIn(f"shared through {moved}", c.mem("setup", "--shared", str(moved)))
+        self.assertIn("goes out", c.mem("get", "--name", "kiln-lamp"))
+        moved.rename(self.server)
+        git(c.root / "shared", "remote", "set-url", "origin", str(self.server))
+        c.mem("sync")
+        shutil.rmtree(c.root / "shared")
+        self.assertIn(f"shared through {self.server}", c.mem("setup"))
+        shutil.rmtree(c.root / "shared")
+        self.assertNotIn("shared", c.mem("setup", "--local-only"))
+        self.assertIn("in local", c.save())
         c.mem("check")
 
     def test_local_facts_never_leave(self):
