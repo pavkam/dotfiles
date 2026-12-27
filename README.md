@@ -443,7 +443,7 @@ When Rex is available, the installer adds `require("dotfiles")` to your local `i
 
 Everything in [.agents/skills](.agents/skills) is linked into `~/.agents/skills` and `~/.claude/skills`. If you have those tools installed, it's also linked into `~/.cursor/skills`, `~/.codex/skills`, `~/.gemini/skills` and `~/.config/opencode/skills`. OpenCode gets the bundled Terminal Browser skill too, if it's missing.
 
-Shared agent instructions live in [.agents/instructions](.agents/instructions), linked to `~/.agents/instructions`. The installer adds a session-start hook to Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) that loads them, so your own `CLAUDE.md` and `AGENTS.md` stay local and untouched. Top-level `*.md` files load in every session. Files in [rex/](.agents/instructions/rex) load only inside a Rex pane and teach agents how to name sessions and tabs, run tasks and subagents in panes, and show files in Leaf. Codex may ask you to trust the new hook the first time it runs.
+Shared agent instructions live in [.agents/instructions](.agents/instructions), linked to `~/.agents/instructions`. The installer adds a session-start hook to Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) that loads them, and a plugin that does the same for OpenCode, so your own `CLAUDE.md` and `AGENTS.md` stay local and untouched. Top-level `*.md` files load in every session. Files in [rex/](.agents/instructions/rex) load only inside a Rex pane and teach agents how to name sessions and tabs, run tasks and subagents in panes, and show files in Leaf. Codex may ask you to trust the new hook the first time it runs.
 
 ### Agent notifications
 
@@ -468,6 +468,34 @@ export NOTIFY_HOST="Work Mac"       # optional, when the computer's own name say
 Cockpit listens on a private port of that server, and Tailscale publishes it to your own devices as port 8790: `tailscale serve --bg --http=8790 18791`. There is no password, so keep the port off any other network. For a different port, add it, as in `server.example:9000`. The name must be the one that Cockpit is set up to answer to.
 
 The installer links the command and the [notify skill](.agents/skills/notify/SKILL.md), and adds hooks to the agents you have. Claude Code, Codex and OpenCode signal when they have waited 30 seconds for your permission, and stop when they go on. Cursor has no hook for that, so it only learns about the command. Codex asks you to review new hooks: run `/hooks` in it once.
+
+### Agent memory
+
+`mem` gives your coding agents one memory on every computer. Each fact is a small Markdown file in a Git repository, in a folder for its project or in `main` for what applies everywhere. Agents get the rules and the standing facts when a session starts, search for the rest and save what they learn.
+
+```sh
+mem search --query "release approvals"
+mem save --author checkout-release --type decision --project shop --name release-day \
+  --description "Releases go out on Tuesday" <<<"Support is fully staffed then. Decided on 2026-12-27."
+mem log --project shop            # who changed what, and on which computer
+```
+
+A **bank** is one repository. A shared bank has an origin, which `mem` pulls from and pushes to by itself. Without a connection it works from the local copy and sends changes later. When two computers change the same fact, the agent gets both versions and is asked for one text. A local bank stays on its computer, for work that must not leave it:
+
+```sh
+mem bank --add shared --from "$MEM_ORIGIN"
+mem bank --add work --private 'git\.company\.example'   # a pattern for the origins of private checkouts
+```
+
+On a computer with both, new projects go to the local bank unless an agent names the shared one, and a private checkout can't write to the shared bank at all. This protects against mistakes. It is no lock, since agents can use Git themselves.
+
+To set up the shared repository, make an empty one on a server you reach over SSH and push a first commit to its `main` branch. Put its address in `~/.zshenv.local` on each computer and run the installer:
+
+```sh
+export MEM_ORIGIN=ssh://me@server.example/home/me/memory.git
+```
+
+An optional `aliases` file in a bank gives a project other names, such as `Work = shop` on a line. `mem model` adds search by meaning, which finds facts that use other words than the question. Commands take `--json`, and `mem --help` lists them all.
 
 ### Python, Node.js, Rust and the keypad
 

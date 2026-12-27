@@ -1190,6 +1190,9 @@ function configure_agent_instructions() {
     add_agent_session_hook "$HOME/.codex/hooks.json" "Loading shared agent instructions" ||
       warn "Could not add the instructions hook to Codex. See '$LOG_FILE'."
   fi
+  if [ -d "$HOME/.config/opencode" ]; then
+    link .config/opencode/plugins/instructions.ts
+  fi
 }
 
 function add_notify_hooks() {
@@ -1224,10 +1227,25 @@ function configure_notify() {
   fi
 }
 
+function configure_memory() {
+  # The shared repository's address stays local: MEM_ORIGIN in ~/.zshenv.local.
+  if ! command -v python3 &>/dev/null; then
+    warn "Skipping agent memory: python3 is missing."
+    return 0
+  fi
+  link shell/mem.py .local/bin/mem
+  if [ -n "$MEM_ORIGIN" ] && [ ! -e "$HOME/.agents/memory/shared" ]; then
+    roll "Fetching the shared agent memory..." "Fetching agent memory"
+    run python3 "$DOTFILES_DIR/shell/mem.py" bank --add shared --from "$MEM_ORIGIN" ||
+      warn "Could not fetch the shared agent memory. See '$LOG_FILE'."
+  fi
+}
+
 function install_skills_section() {
   configure_agent_skills || err "Failed to link agent skills."
   configure_agent_instructions || err "Failed to set up shared agent instructions."
   configure_notify || err "Failed to set up notify."
+  configure_memory || err "Failed to set up agent memory."
 }
 
 function update_checkout() {
