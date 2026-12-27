@@ -19,6 +19,7 @@ class Notify(unittest.TestCase):
                          XDG_STATE_HOME=scratch.name, NOTIFY_SERVER="private.test")
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop("NOTIFY_HOST", None)
         spec = importlib.util.spec_from_file_location("notify", Path(__file__).parents[1] / "notify.py")
         self.cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.cli)
