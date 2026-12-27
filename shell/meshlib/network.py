@@ -221,7 +221,7 @@ class Network:
                     table[dest] = (path, members)
         if table != self.table:
             self.table = table
-            self.directory.update([m for _, rows in table.values() for m in rows])
+            self.directory.update([m for _, rows in table.values() for m in rows], table)
             for link in self.links.values():
                 link.advertise()
 

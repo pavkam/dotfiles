@@ -431,6 +431,34 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         link.heartbeat()
         writer.close.assert_called_once()
 
+    async def test_routing_gap_does_not_invent_departures_or_hide_new_peers(self):
+        directory = self.directory
+        remote = dict(self.source, address="remote@peer", agent="remote", host="peer", id=new_id())
+
+        def reconnect():
+            directory.update(directory.local() + [remote], {"here", "peer"})
+
+        def notices(member):
+            return [r["kind"] for r in directory.store.inbox(member["id"], 20) if r["from"] == "remote@peer"]
+
+        reconnect()
+        directory.update(directory.local(), {"here"})
+        with self.assertRaises(MeshError):
+            directory.resolve("remote")  # The route goes away immediately.
+        newcomer = await directory.join({"agent": "new", "role": "dev", "from": "inbox", "description": ""})
+        reconnect()
+        self.assertEqual(notices(self.target), ["join"])
+        self.assertEqual(notices(newcomer), ["join"])
+        directory.update(directory.local(), {"here", "peer"})
+        self.assertEqual(notices(self.target), ["join", "leave"])  # Explicit leave.
+        reconnect()
+        directory.update(directory.local(), {"here"})
+        with mock.patch("meshlib.directory.time") as clock:
+            clock.monotonic.return_value = time.monotonic() + 10
+            directory.flush_departures({"here"})
+            directory.flush_departures({"here"})
+        self.assertEqual(notices(self.target), ["join", "leave", "join", "leave"])
+
     async def test_lost_reply_is_retried_with_one_delivery(self):
         directory = self.directory
         async def lost(host, doc):

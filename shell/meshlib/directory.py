@@ -9,6 +9,8 @@ from .backends import Gone, backend
 from .network import Network
 from .store import Store
 
+ROUTE_GRACE = 5
+
 
 class Directory:
     def __init__(self, host, path):
@@ -17,6 +19,7 @@ class Directory:
         self.store.expire()
         self.store.prune()
         self.members = {}
+        self.departures = {}
         self.busy = set()
         self.wake = asyncio.Event()
         self.arrival = asyncio.Event()
@@ -37,24 +40,46 @@ class Directory:
                 "workspace": text(row["workspace"], "workspace", 128, empty=True),
                 "from": endpoint, "share_screen": row.get("share_screen") is True}
 
-    def update(self, roster):
+    def announce(self, kind, member, listeners):
+        context = member["role"]
+        if member["workspace"]:
+            context += " in " + member["workspace"]
+        if kind == "join" and member["description"]:
+            context += ". " + member["description"]
+        for listener in listeners:
+            self.store.accept(listener, member, context, kind)
+        self.wake.set()
+
+    def flush_departures(self, reachable):
+        """A missing route is not proof of departure. Distinguish it from a
+        reachable host announcing that an agent left or expired."""
+        returning = {}
+        for ident, (member, audience, deadline) in list(self.departures.items()):
+            if member["host"] not in reachable and time.monotonic() < deadline:
+                continue
+            del self.departures[ident]
+            if self.members.get(member["address"], {}).get("id") == ident:
+                returning[ident] = audience
+            else:
+                self.announce("leave", member, (m for m in self.members.values() if m["host"] == self.host
+                                                and m["id"] in audience))
+        return returning
+
+    def update(self, roster, reachable):
         old = self.members
         self.members = {m["address"]: m for m in roster}
         current = {m["id"] for m in roster}
         previous = {m["id"] for m in old.values()}
         listeners = [m for m in roster if m["host"] == self.host and m["id"] in previous]
-        for kind, members, exclude in (("leave", old.values(), current), ("join", roster, previous)):
-            for change in members:
-                if change["id"] in exclude:
-                    continue
-                context = change["role"]
-                if change["workspace"]:
-                    context += " in " + change["workspace"]
-                if kind == "join" and change["description"]:
-                    context += ". " + change["description"]
-                for listener in listeners:
-                    self.store.accept(listener, change, context, kind)
-        self.wake.set()
+        audience = {m["id"] for m in listeners}
+        for member in old.values():
+            if member["id"] not in current:
+                self.departures[member["id"]] = (member, audience, time.monotonic() + ROUTE_GRACE)
+        returning = self.flush_departures(reachable)
+        for member in roster:
+            if member["id"] not in previous:
+                known = returning.get(member["id"], ())
+                self.announce("join", member, (m for m in listeners if m["id"] not in known))
 
     def agent(self, key):
         address = f"{name(key)}@{self.host}"
@@ -357,6 +382,8 @@ class Directory:
             now = time.monotonic()
             if self.store.expire():
                 self.network.refresh()
+            if self.departures:
+                self.flush_departures(self.network.table)
             if now >= next_prune:
                 self.store.prune()
                 next_prune = now + 60
