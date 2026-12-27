@@ -314,11 +314,21 @@ change the limit before exhaustion without erasing returns already used.
 
 ### Keep the team moving
 
-Every ten minutes the board clock asks the current coordinator to check
-agents and redistribute work as needed. This runs while a project has
-unfinished work beyond backlog, even with no viewer open. Release, deletion
-or closing the last active task stops it. A missed interval never creates
-a backlog of pings. A check-in never changes claims.
+Every ten minutes the board clock prompts the current coordinator when
+someone needs an assignment or an answer, another agent is working, a
+required review is missing, or work is available in **Ready**. After a
+handoff, the new lead gets checks for claims left by the previous lead. On ordinary
+projects, a coordinator’s own work, including a task in review, stays quiet.
+
+In team mode, once the current submission has all required reviews, an
+unacknowledged review can prompt one final check. If a draft prevents
+delivery, the clock retries every 30 seconds up to 20 times while the
+same lead still has that review to read. Waiting after review,
+working alone, blocked tasks, requests for a user decision and backlog
+don’t trigger recurring checks by themselves. Checks resume when work
+becomes available, even with no viewer open. A missed interval never
+creates a backlog of pings. Check-ins leave claims and inboxes unchanged.
+Explicit reminders and user decisions are delivered separately.
 
 On a user decision, read the comment and check the new assignment. The team
 brief lists pending `decisions` and the `lead_queue`. Verify the previous

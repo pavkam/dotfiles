@@ -11,30 +11,80 @@ import re
 import sys
 import time
 
-from . import coordination, jsonx, system
+from . import coordination, jsonx, scheduling, system, team
 from .values import fail, first, is_int, number, trim
 
 LEAD_INTERVAL = 600
+HOLD_INTERVAL = 30
+HOLD_RETRIES = 20
+
+
+def review_needs_handoff(t, group, task, after, through):
+    """Only unacknowledged reviews in this check's event range can prompt a handoff."""
+    position, _ = coordination.find(t.db.state.get("project_read_positions") or [], "project", group["project"],
+                                    "block_id", t.block)
+    seen = max(coordination.watch_state(t)[0], (position or {}).get("acknowledged", 0), after)
+    return any(seen < t.db.items.get(r["comment"], {}).get("version", 0) <= through for r in team.reviews(group, task))
+
+
+def needs_lead_check(db, lead, tasks, retry=None):
+    from . import engine
+    project = lead["project"]
+    if project not in db.items or db.items[project].get("deleted"):
+        return False
+    t = engine.actor(db, lead["block_id"], "", "")
+    group = team.policy(t, project)
+    checked = lead.get("checked_through", 0)
+    if retry:
+        # A draft can delay a handoff, but must never accelerate an unrelated check.
+        return group and any(task["effective_status"] == "in review" and not team.missing_reviews(group, task)
+                             and review_needs_handoff(t, group, task, retry["after"], checked)
+                             for task in tasks.values())
+    if group:
+        if any(m["role"] == "pending" for m in group["members"]):
+            return True
+        for question in group["questions"]:
+            task = tasks.get(question["task"])
+            if task and task.get("decision_question") != question["id"]:
+                return True
+    todo = False
+    for task in tasks.values():
+        state = task["effective_status"]
+        if state == "todo":
+            todo = True
+        elif state == "in review" and group:
+            if team.missing_reviews(group, task) or review_needs_handoff(t, group, task, checked, db.revision):
+                return True
+        elif state in scheduling.ACTIVE and task["owner_block"] != t.block:
+            return True
+    # The lead can dispatch work even when personally holding a claim.
+    return todo and bool(scheduling.ready_rows(t, {"project": project}, 1, public=True))
 
 
 def schedule_leads(db):
-    """Keep one deadline per active coordinator, independent of board viewers."""
+    """Keep one deadline per coordinator with work to coordinate."""
     leads = db.state.get("coordinators") or []
     if not leads and not db.state.get("lead_notices"):
         return
-    tasks = {r["id"]: r["project"] for r in db.items.values() if r.get("kind") == "task" and not r.get("deleted")
-             and r.get("status") in ("todo", "in progress", "in review", "integrating", "blocked", "needs decision")}
-    active = set(tasks.values())
+    tasks = {row["project"]: {} for row in leads}
+    for item in db.items.values():
+        if item.get("kind") == "task" and not item.get("deleted") and item["project"] in tasks:
+            tasks[item["project"]][item["id"]] = item
     for row in leads:
-        if row["project"] in active and system.block(row["block_id"].split("@")[0]):
+        valid = system.block(row["block_id"].split("@")[0])
+        work = tasks[row["project"]]
+        if valid and needs_lead_check(db, row, work):
             row.setdefault("check_at", int(time.time()) + LEAD_INTERVAL)
         else:
             row.pop("check_at", None)
+        retry = row.get("review_retry")
+        if retry and not (valid and needs_lead_check(db, row, work, retry)):
+            row.pop("review_retry")
     if db.state.get("lead_notices"):
-        projects = {row["project"] for row in leads}
+        # A user answer still needs delivery when the lead is busy or is working alone.
         db.state["lead_notices"] = [
-            n for n in db.state["lead_notices"] if n["project"] in projects and n["task"] in tasks
-            and db.items[n["task"]]["status"] in ("todo", "in progress")]
+            n for n in db.state["lead_notices"] if n["project"] in tasks
+            and tasks[n["project"]].get(n["task"], {}).get("status") in ("todo", "in progress")]
 
 
 def lead_notice(db):
@@ -53,12 +103,21 @@ def lead_notice(db):
                                "check the handoff and resume when ready." % (
                                    note["project"], note["task"], note["comment"])}
     for row in leads:
-        if row.get("check_at") is not None and row["check_at"] <= now:
+        due = row.get("check_at") is not None and row["check_at"] <= now
+        retry = row.get("review_retry")
+        if not due and not (retry and retry["due"] <= now):
+            continue
+        handoff = row.pop("review_retry", None)
+        if due:
+            # A new interval has its own reviews, even if the last retry is due too.
+            handoff = {"after": row.get("checked_through", 0)}
             row["check_at"] = now + LEAD_INTERVAL
-            return {"block_id": row["block_id"],
-                    "message": "[Tasks · project #%d] Lead check-in. Check the other agents, open questions, "
-                               "reviews and ready work. Redistribute tasks if needed. Respect user holds, "
-                               "WIP and file ownership." % row["project"]}
+            row["checked_through"] = db.revision
+        return {"block_id": row["block_id"], "project": row["project"], "handoff": handoff,
+                "checked_through": row["checked_through"],
+                "message": "[Tasks · project #%d] Lead check-in. Check the other agents, open questions, "
+                           "reviews and ready work. Redistribute tasks if needed. Respect user holds, "
+                           "WIP and file ownership." % row["project"]}
 
 
 def civil_days(y, m, d):
@@ -256,6 +315,8 @@ def publish(db, now):
 
 
 def claim(db):
+    # File edits can change the next recipient's work while the previous send runs.
+    schedule_leads(db)
     notice = lead_notice(db)
     if notice:
         return notice
@@ -281,6 +342,14 @@ def claim(db):
     return {"event": found["event"], "block_id": found["block_id"], "message": message}
 
 
+def lead_deadlines(state):
+    leads = state.get("coordinators") or []
+    deadlines = [lead["check_at"] for lead in leads if "check_at" in lead]
+    deadlines.extend(lead["review_retry"]["due"] for lead in leads if "review_retry" in lead)
+    deadlines.extend(n.get("due", 0) for n in state.get("lead_notices") or [])
+    return deadlines
+
+
 def next_wake(path):
     """Seconds until the board's next reminder work (0: deliveries pending),
     or None. Reads only the atomically replaced state file."""
@@ -295,9 +364,7 @@ def next_wake(path):
     for d in state.get("reminder_deliveries") or []:
         if first(d.get("status"), "pending") == "pending":
             return 0
-    deadlines = [lead["check_at"] for lead in state.get("coordinators") or [] if "check_at" in lead]
-    deadlines.extend(n.get("due", 0) for n in state.get("lead_notices") or [])
-    due = min(deadlines, default=None)
+    due = min(lead_deadlines(state), default=None)
     for row in state.get("reminders") or []:
         if first(row.get("status"), "scheduled") == "scheduled" and (due is None or row["due"] < due):
             due = row["due"]
@@ -317,7 +384,6 @@ def tick(boardpath, send=None):
     path = board_path(boardpath)
 
     def first_pass(db):
-        schedule_leads(db)
         publish(db, int(time.time()))
         return claim(db)
     delivery = transaction(path, True, first_pass)
@@ -334,11 +400,16 @@ def tick(boardpath, send=None):
 
         def settle(db, delivery=delivery, ok=ok, queued=queued, attempt=attempt):
             # Only a confirmed draft hold guarantees that no paste was attempted.
-            if queued == "held" and "note" in delivery:
-                note = delivery["note"]
-                if note.get("attempts", 0) < 20:
-                    note.update(due=int(time.time()) + 30, attempts=note.get("attempts", 0) + 1)
+            note = delivery.get("note") or delivery.get("handoff")
+            if queued == "held" and note and note.get("attempts", 0) < HOLD_RETRIES:
+                note.update(due=int(time.time()) + HOLD_INTERVAL, attempts=note.get("attempts", 0) + 1)
+                if "note" in delivery:
                     db.state.setdefault("lead_notices", []).append(note)
+                else:
+                    lead = lookup(db.state["coordinators"], "project", delivery["project"])
+                    if (lead and lead["block_id"] == delivery["block_id"]
+                            and lead.get("checked_through") == delivery["checked_through"]):
+                        lead["review_retry"] = note
             if ok and queued is True and "event" in delivery:
                 for d in db.state["reminder_deliveries"]:
                     if d.get("event") == delivery["event"] and d.get("block_id") == delivery["block_id"]:
@@ -372,8 +443,9 @@ def ensure_clock(boardpath, schedule_changed):
         fail("Expected a Tasks clock file")
     if not pending and not found:
         return
-    if schedule_changed:
-        # Rewritten in place: .clock is also the lock inode, which must stay.
+    if schedule_changed or not found:
+        # Prepare the lock inode before detaching, even on resume. A wake must
+        # rewrite it in place so the supervisor keeps the same lock.
         previous = os.umask(0o077)
         try:
             with open(signal, "w") as handle:

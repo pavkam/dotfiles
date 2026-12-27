@@ -48,10 +48,17 @@ def local_request(block, agent, request, pane):
     def run(db):
         tracker = engine.new(db, block, agent, pane, program)
         tracker.viewer = viewer
-        return tracker.run(request)
+        before = reminders.lead_deadlines(db.state)
+        return tracker.run(request), before, db.state
 
     def read():
-        return files.transaction(path, engine.is_write(request["op"]), run)
+        # The transaction recomputes lead deadlines after the operation, including
+        # when a read discovers a file edit. Wake the clock only for schedule changes.
+        result, before, state = files.transaction(path, engine.is_write(op), run)
+        changed = op in ("remind", "cancel_reminder", "delete") or before != reminders.lead_deadlines(state)
+        if changed or not (waiting or polling):
+            reminders.ensure_clock(path, changed)
+        return result
 
     if waiting or polling:
         reminders.ensure_clock(path, False)
@@ -95,9 +102,6 @@ def local_request(block, agent, request, pane):
         result["timed_out"] = result.get("count") == 0
     if polling and seconds > 0:
         result["stamp"] = system.file_digest(path + "/.board.json")
-    if not (waiting or polling):
-        reminders.ensure_clock(path, op in ("remind", "cancel_reminder", "delete", "decide", "uncoordinate",
-                                            "coordinate", "recover", "cancel", "update"))
     return result
 
 
