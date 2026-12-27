@@ -182,11 +182,13 @@ function picker.new(host, adapter, recent, note, desktop)
   local recovery = ui.text_view{
     focusable = false, style = "warning", height = 1, hidden = function() return not note or pending end,
   }
+  local compact_notice
 
   app = ui.app{
     host = host, body = ui.column{
       field,
       ui.status{
+        hidden = function() return compact_notice end,
         left = function()
           if pending then return { { "  " .. pending, "accent" } } end
           if state and not state.screen then return { { "  Allow recording, then refresh", "warning" } } end
@@ -201,11 +203,16 @@ function picker.new(host, adapter, recent, note, desktop)
     },
     focus = field, bracketed_paste = true, palette_title = "Mac Apps", transitions = false,
     keys = { F5 = "remote" },
+    before_frame = function(self, _, h)
+      compact_notice = note and not pending and h < 13
+      self.footer_lines = compact_notice and 1 or nil
+      self.footer_divider = not compact_notice
+    end,
     on_layout = function(_, w, h)
       if note then
         local lines = ui.wrap_words(note, math.max(1, w - 2))
         recovery.text = " " .. table.concat(lines, "\n ")
-        recovery.height = math.min(#lines, 4, math.max(1, h - 5))
+        recovery.height = math.min(#lines, 4, math.max(1, h - (compact_notice and 3 or 4)))
       end
     end,
     counter = function() return #list.rows > 0 and list:counter() or nil end,

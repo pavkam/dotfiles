@@ -417,7 +417,7 @@ describe("Mac Apps remote desktop", function()
     end
   end)
 
-  local function interact(bytes, width, height)
+  local function interact(bytes, width, height, resize_at)
     local read, render, full_screen = io.read, ui.render, ui.full_screen
     local output, writes, calls = {}, {}, {}
     local host = { json = json, block = { call = function(_, op)
@@ -435,6 +435,7 @@ describe("Mac Apps remote desktop", function()
       if bytes == "" then return end
       local byte = bytes:sub(1, 1)
       bytes = bytes:sub(2)
+      if resize_at == byte then width, resize_at = (width or 36) + 1, nil end
       return byte
     end
     local ok, err = pcall(live.run, host, "desktop", {}, desktop, nil, login)
@@ -475,6 +476,18 @@ describe("Mac Apps remote desktop", function()
     end
   end)
 
+  it("keeps Enter moving from Account to Password during resize, but never submits stale input", function()
+    local _, writes = interact("\tguest\13sample-private\13", 36, 15, "\13")
+    assert.same({ account = "guest", password = "sample-private" }, writes[1])
+    local calls = interact("sample-private\13\3", 36, 15, "\13")
+    assert.same({}, calls)
+  end)
+
+  it("does not print a password after a field tap races with a resize", function()
+    local _, writes = interact("\tguest\27[<0;100;90Msample-private\13", 36, 15, "M")
+    assert.same({ account = "guest", password = "sample-private" }, writes[1])
+  end)
+
   it("requires the Mac name and both fields on screen before sign-in", function()
     local calls, _, text = interact("sample-private\13\3", 20, 5)
     assert.same({}, calls)
@@ -493,10 +506,14 @@ describe("Mac Apps remote desktop", function()
     end }
     local app = picker.new(host, "adapter", {}, "Use a different Mac user for a private desktop.", "desktop")
     app:refresh("initial")
-    local _, refusal = draw(app, 20, 14)
-    assert.is_truthy(refusal:gsub("%s+", " "):find("Use a different Mac user for a private desktop.", 1, true), refusal)
+    for _, height in ipairs({ 14, 8, 9, 10, 11, 12 }) do
+      local _, refusal = draw(app, 20, height)
+      assert.is_truthy(refusal:gsub("%s+", " "):find("Use a different Mac user for a private desktop.", 1, true), refusal)
+    end
     app:handle("remote")
-    local _, disabled = draw(app, 20, 14)
-    assert.is_truthy(disabled:gsub("%s+", " "):find("Check Screen Sharing on this Mac.", 1, true), disabled)
+    for _, height in ipairs({ 14, 8, 9, 10, 11, 12 }) do
+      local _, disabled = draw(app, 20, height)
+      assert.is_truthy(disabled:gsub("%s+", " "):find("Check Screen Sharing on this Mac.", 1, true), disabled)
+    end
   end)
 end)

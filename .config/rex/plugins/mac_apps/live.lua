@@ -212,7 +212,8 @@ function live.run(host, adapter, status, target, previous, login)
     end)
     -- Join the only graphics writer before leaving the alternate screen.
     job:close_stdin()
-    local result = job:wait(target.desktop and 2 or 0.75)
+    -- Apple may need four seconds to acknowledge virtual display release.
+    local result = job:wait(target.desktop and 6 or 0.75)
     if not result then
       job:kill()
       result = job:wait(0.5)

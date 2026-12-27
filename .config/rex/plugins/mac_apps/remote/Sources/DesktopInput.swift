@@ -24,7 +24,8 @@ struct DesktopInput {
     private static func modifiers(_ value: Int) -> [UInt32] {
         var result = [UInt32]()
         if value & 4 != 0 { result.append(0xffe1) }  // Shift
-        if value & 8 != 0 { result.append(0xffe9) }  // Option
+        // Apple Screen Sharing maps Meta_L to Option and Alt_L to Command.
+        if value & 8 != 0 { result.append(0xffe7) }
         if value & 16 != 0 { result.append(0xffe3) } // Control
         return result
     }

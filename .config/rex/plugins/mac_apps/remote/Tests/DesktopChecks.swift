@@ -154,7 +154,7 @@ final class DesktopChecks: XCTestCase {
         }
         let press = ClientInputEvent.pointer(buttonMask: 1, x: 576, y: 432)
         let lift = ClientInputEvent.pointer(buttonMask: 0, x: 576, y: 432)
-        for (flag, code): (Int, UInt32) in [(4, 0xffe1), (8, 0xffe9), (16, 0xffe3)] {
+        for (flag, code): (Int, UInt32) in [(4, 0xffe1), (8, 0xffe7), (16, 0xffe3)] {
             XCTAssertEqual(events("down", flag), [.key(downFlag: true, key: code), press])
             XCTAssertEqual(events("down", 32 + flag), [press])
             XCTAssertEqual(events("up", 0), [lift, .key(downFlag: false, key: code)])

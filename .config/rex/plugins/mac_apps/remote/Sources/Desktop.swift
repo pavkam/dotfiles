@@ -70,6 +70,7 @@ private final class DesktopClient {
     private var placement: Placement?
     private var generation = 0
     private var finished = false
+    private var closing: Task<Void, Never>?
     private var encoding = false
     private var dirty = false
     private var deferred: Command?
@@ -152,8 +153,9 @@ private final class DesktopClient {
         } catch VNCProtocolError.authenticationFailed {
             finish(.denied)
         } catch { finish(error as? DesktopError ?? .unavailable) }
-        // Keep the process alive for the asynchronous disconnect below.
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        // A server-side disconnect can end the event stream before the
+        // transport has released its virtual display.
+        await closing?.value
     }
 
     private func write(_ text: String) {
@@ -251,12 +253,14 @@ private final class DesktopClient {
         finished = true
         deferred = nil
         invalidate()
-        Task {
+        closing = Task {
             await transport.disconnect()
             if let error { stop(error) }
             exit(0)
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
+        // Allow the transport's four-second display-release wait to finish,
+        // while bounding shutdown if a connection hangs.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
             if let error { stop(error) }
             exit(0)
         }

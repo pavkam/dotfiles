@@ -100,6 +100,9 @@ function login.read(host, opts, machine)
       if not now then break end
       if now.columns ~= box.columns or now.rows ~= box.rows or now.cell_width_px ~= box.cell_width_px
         or now.cell_height_px ~= box.cell_height_px then
+        -- Never submit stale coordinates or leave subsequent secret input
+        -- visible in Account when Enter or a field tap races a resize.
+        if key == "open" or (not value.up and value.button == 0) then form.focus = "password" end
         key = nil
       elseif key == "pointer" then
         key = hit(value, now, opts.pixel_mouse)
