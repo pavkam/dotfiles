@@ -200,7 +200,7 @@ end
 -- The input box of Claude Code or Codex: the rows between the two lowest
 -- rules, so a prompt glyph in the transcript never counts. A long input
 -- scrolls and then shows only its end. Returns the visible text, whether it
--- is scrolled, and the part of it that is not dim.
+-- is scrolled, the part of it that is not dim, and the number of rows shown.
 local function composer(screen, app)
   local rows, bright = read_rows(screen, app)
   local prompt = app == "codex" and "›" or "❯"
@@ -244,7 +244,7 @@ local function composer(screen, app)
     end
     text[#text + 1], typed[#typed + 1] = row, mine
   end
-  return trim(table.concat(text, " ")), scrolled, trim(table.concat(typed, " "))
+  return trim(table.concat(text, " ")), scrolled, trim(table.concat(typed, " ")), #text
 end
 
 -- Text in the input that is neither dim nor a placeholder is a draft.
@@ -301,22 +301,16 @@ local function holds(screen, app, text)
   return shown == (scrolled and wanted:sub(-#shown) or wanted)
 end
 
--- Whether everything in the box came from pasting text: a part of it, or the
--- placeholders it folded into with the parts around them.
-local function only_ours(screen, app, text)
-  local input, scrolled = composer(screen, app)
+-- How many rows of the box can be deleted because they show nothing but pasted
+-- text, or nil. A placeholder may stand for someone else's paste.
+local function own_rows(screen, app, text)
+  local input, scrolled, _, rows = composer(screen, app)
   local shown, wanted = squeeze(input or "", app), squeeze(text, app)
-  if shown == "" then return false end
-  local folded = shown:gsub("%[Pastedtext#%d+%+?%d*l?i?n?e?s?%]", "\0"):gsub("%[PastedContent%d+chars%]", "\0")
-  if folded == shown then
-    return (scrolled and wanted:find(shown, 1, true) or wanted:sub(1, #shown) == shown) and true or false
-  end
-  local first, last = folded:match("^(%Z*)"), folded:match("(%Z*)$")
-  return (scrolled or wanted:sub(1, #first) == first) and (last == "" or wanted:sub(-#last) == last)
+  if shown == "" then return end
+  if scrolled and wanted:find(shown, 1, true) or wanted:sub(1, #shown) == shown then return rows end
 end
 
--- Whether Enter left the message in the box. A completion list can take Enter
--- and change the end of the text, so its beginning decides.
+-- Whether Enter left the message in the box, possibly with more typed after it.
 local function unsent(screen, app, text)
   local input, scrolled, typed = composer(screen, app)
   if not input or typed == "" then return false end
@@ -328,17 +322,19 @@ local delivering = {}
 
 -- Pastes text into the empty box of a verified agent and submits it. Returns
 -- true, or nil and why not. A message that cannot be submitted is taken out
--- again: left behind, it would hold every later message as a draft.
+-- again: left behind, it would hold every later message as a draft. Input that
+-- someone else added to is neither submitted nor deleted.
 local function submit(app, text, pane)
   local typed = ""
   local function give_up(reason)
     if not pane.same_agent() then return nil, "The registered agent changed" end
-    -- Ctrl+U deletes to the start of a row, then the break before it. Claude
-    -- Code ignores a long burst of them.
-    for _ = 1, 20 do
-      if not only_ours(pane.screen(), app, typed) then break end
+    -- Ctrl+U deletes at most one row. Never delete more rows than were just
+    -- read, and few at once: Claude Code ignores a long burst.
+    for _ = 1, 40 do
+      local rows = own_rows(pane.screen(), app, typed)
+      if not rows then break end
       if not pane.same_agent() then return nil, "The registered agent changed" end
-      pane.write(string.rep("\21", 20))
+      pane.write(string.rep("\21", math.min(rows, 20)))
       pause(0.2)
       if not M.has_draft(pane.screen(), app) then return nil, reason .. ". The message was removed from the input" end
     end
@@ -368,6 +364,7 @@ local function submit(app, text, pane)
       if not unsent(pane.screen(), app, typed) then return true end
       pause(0.1)
     end
+    if not holds(pane.screen(), app, typed) then return give_up("Input changed after Enter") end
   end
   return give_up("The agent did not accept Enter")
 end

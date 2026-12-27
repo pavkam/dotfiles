@@ -155,11 +155,15 @@ local function send(app, opts)
     if args.data == "\r" then
       steps[#steps + 1] = "\r"
       enters = enters + 1
-      if enters > (opts.swallowed or 0) then submitted, input = input, "" end
+      if enters > (opts.swallowed or 0) then submitted, input = input, ""
+      elseif opts.typed_after then input = input .. opts.typed_after end
     else
       assert(args.data:match("^\21+$") and #args.data <= 40, "a long burst of Ctrl+U is ignored")
       if steps[#steps] ~= "clear" then steps[#steps + 1] = "clear" end
-      input = input:sub(1, math.max(0, #input - 10 * 44))
+      -- One Ctrl+U deletes a row, the next one the break before it.
+      local rows = input == "" and {} or wrap(input, 44)
+      local keep = math.max(0, #rows - math.ceil(#args.data / 2))
+      input = table.concat(rows, " ", 1, keep)
     end
     return true
   end
@@ -212,12 +216,31 @@ describe("Mesh submission in a narrow pane", function()
       end
     end)
 
-    it("takes a message " .. app .. " folded out of the input again", function()
+    it("never deletes a paste placeholder from " .. app .. ", which may be someone else's", function()
       local placeholder = app == "codex" and "[Pasted Content 1500 chars]" or "[Pasted text #3 +5 lines]"
-      local result, after = send(app, { fold = function() return placeholder end })
-      assert.are.same({ "failed", { "paste", "clear" } }, result)
-      assert.are.equal("", after.input)
-      assert.truthy(after.reason:find("removed from the input", 1, true))
+      for _, fold_to in ipairs({ function() return placeholder end, function(_, text) return text .. placeholder end,
+          function(_, text) return placeholder .. text end }) do
+        local result, after = send(app, { fold = fold_to, message = "Ready" })
+        assert.are.same({ "failed", { "paste", delay } }, result)
+        assert.truthy(after.input:find(placeholder, 1, true))
+        assert.truthy(after.reason:find("Check the draft", 1, true))
+      end
+    end)
+
+    it("never submits or deletes what someone typed after " .. app .. " swallowed Enter", function()
+      for _, visible in ipairs({ 40, 3 }) do
+        local result, after = send(app, { swallowed = 1, typed_after = "wait, not yet", visible = visible })
+        assert.are.same({ "failed", { "paste", "paste", delay, "\r" } }, result)
+        assert.are.equal(notice .. " wait, not yet", after.input)
+      end
+    end)
+
+    it("stops deleting from " .. app .. " at text above that someone else typed", function()
+      local mine = string.rep("my own words ", 12)
+      local result, after = send(app, { swallowed = 9, visible = 3, message = string.rep("evidence ", 60),
+        shown = function(text) return mine .. text end })
+      assert.are.equal("failed", result[1])
+      assert.truthy(after.reason:find("Check the draft", 1, true))
     end)
 
     it("presses Enter again when " .. app .. " kept the message", function()
