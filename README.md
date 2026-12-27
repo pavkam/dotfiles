@@ -9,7 +9,7 @@ Hi! This is my terminal setup for macOS and Linux: the shell, the editor setting
 ## What's inside
 
 - **Shell:** Zsh with Oh My Zsh, Powerlevel10k and `fzf`, plus an optional [start menu](#start-menu) that gets you into a repository quickly.
-- **Rex:** [shared keybindings](.config/rex/dotfiles.lua), sidebars for [files and Git, Activity and notes](#rex-sidebars), a [task board for agents](#agent-tasks), an [agent usage dashboard](#agent-usage), a [browser](#browser) and [Mac Apps](#mac-apps).
+- **Rex:** [shared keybindings](.config/rex/dotfiles.lua), sidebars for [files and Git, Activity and notes](#rex-sidebars), a [task board for agents](#agent-tasks), an [agent usage dashboard](#agent-usage) and a [browser](#browser).
 - **Editors:** a small, plugin-free [Neovim](#neovim) setup, stock Vim, and VS Code settings.
 - **Tools:** Rust, Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf and [terminal-browser](https://terminal-browser.sh/).
 - **Everyday settings:** Git, Docker, `bat`, `htop` and Midnight Commander. Standalone tmux sessions keep their own settings.
@@ -86,7 +86,6 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 | **N** | Notes |
 | **T** | [Agent Tasks](#agent-tasks) |
 | **B** | [Browser](#browser) |
-| **M** | [Mac Apps](#mac-apps) |
 | **U** | Another URL in a new browser tab |
 
 Files, Activity, Notes and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
@@ -102,7 +101,7 @@ The sidebars share the same habits:
 - **Type** to filter, including on Tasks pages and in **Actions**. Your query appears at the top right. **↑/↓** move through matches, **←/→** edit the query and **Enter** opens the selection.
 - **Alt + an underlined letter** activates the marked tab or control. Use the displayed key or click a footer action. In Activity, **Alt+P** opens Ports and **Alt+R** opens Processes. On macOS, the installer sets **Left Option** to send Alt if you haven't chosen an Option Key behavior in Rex. **Right Option** still types symbols in that configuration.
 - **/** searches the source behind the list. It starts with your current filter and updates a quarter of a second after you pause typing. Use **↑/↓** and **Enter** to open a result, **Load more** for the next page, and **Esc** to restore your filter and selection. Tasks searches the board behind the current tab. Ports, Processes, Notes and the browser picker search listeners and mappings, processes, saved notes and address history.
-- Click a row to select it or **double-click** to open it. Drag to move through rows or mark a range in Files. Second lines and previews count too. Actions, Mac Apps and the browser picker open items on a single click.
+- Click a row to select it or **double-click** to open it. Drag to move through rows or mark a range in Files. Second lines and previews count too. Actions and the browser picker open items on a single click.
 - **Esc** clears the filter. Press it again to close the help or the pane and go back to where you were. New panes take focus when they open. **Ctrl+U** also clears the filter.
 - **Ctrl+C** copies the highlighted text or the selected item.
 - **Ctrl+V** copies it and pastes it into a work pane in the same tab. If several panes qualify, choose one from the picker. You still press **Enter** yourself to submit.
@@ -332,18 +331,6 @@ Use **Ctrl+B Block** on a task in Progress or Details. On a paused task the same
 Agents on different machines share boards through one master host. Run `rex do task_master` on it once and other hosts find it through their Rex host list ([details](.config/rex/plugins/tasks/README.md#work-across-rex-servers)). Use [Mesh](#agent-messaging) for messages and handoffs between agents.
 
 Read more in the [projects skill](.agents/skills/projects/SKILL.md) and the [board's guide and API](.config/rex/plugins/tasks/README.md).
-
-## Mac Apps
-
-Press **Ctrl+Space** then **M** in a Rex pane on a Mac. Click a window, or type part of an app or window title and press **Enter**. Open windows come first. The **Launch** section opens an installed app. When an app has several windows, choose the one you want.
-
-- Click, drag or scroll in the image. Click a text field to type. Some apps need focus on the Mac before they accept input.
-- **Esc** or the clickable **Apps** label returns to the switcher. **F3** swaps the last two windows. **Ctrl+R** refreshes the picture. **Ctrl+P** or **F1** opens Actions, including sending Escape to the app.
-- In the switcher, **Esc** clears a search, then closes the pane. **Ctrl+R** refreshes the list. Closing the pane leaves the Mac app running.
-
-The [native adapter](.config/rex/docs/mac-apps.md) builds on first use with the Xcode Command Line Tools on macOS 14 or newer. Choose **Allow Screen Recording** to see windows and **Enable clicks** for Accessibility. Follow the prompts on the Mac, then refresh. You can watch in **View only** without granting control.
-
-Keep the Mac unlocked and the window open on the current desktop. The pane shares one window and its contents with whoever can see that Rex pane. Protected content, separate menus and system prompts may be unavailable.
 
 ## Browser
 

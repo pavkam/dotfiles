@@ -52,14 +52,6 @@ dofile(browser .. "/init.lua").setup{
   url_key = "ctrl+space>u",
 }
 
-local mac_apps = root .. "/plugins/mac_apps"
-dofile(mac_apps .. "/init.lua").setup{
-  ui = ui,
-  sidebar = sidebar,
-  viewer = mac_apps .. "/viewer.lua",
-  key = "ctrl+space>m",
-}
-
 local tasks = root .. "/plugins/tasks"
 dofile(tasks .. "/init.lua").setup{
   ui = ui,

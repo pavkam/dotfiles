@@ -1,18 +1,18 @@
 # Rex plugins: architecture
 
-These plugins add **Files**, **Notes**, **Activity**, **Browser**, **Mac Apps** and **Agent Tasks** to [Rex](https://www.superlogical.com/rex/docs). This folder explains where each part runs and how code travels to other hosts.
+These plugins add sidebars and viewers to [Rex](https://www.superlogical.com/rex/docs): **Files**, **Notes**, **Activity**, **Browser** and **Agent Tasks**. This folder explains how they are built: which code runs where, how it reaches the machine a pane is on, and how code travels to other hosts.
 
 Start here, then read the page for the part you are changing.
 
 | Page | What it covers |
 |---|---|
-| [Runtimes](runtimes.md) | Where plugin code runs and what each runtime can do |
+| [Runtimes](runtimes.md) | The two places plugin code runs and what each can do |
 | [Placement](placement.md) | Local panes, panes on another Rex host, and plain SSH panes |
 | [Bundling](bundling.md) | How a viewer and its helpers travel to another Rex host |
 | [Backend](backend.md) | The Python backend, deployed by SHA and called per request |
 | [dot.sys](dot-sys.md) | The Lua library for processes, files and external tools |
 | [Testing](testing.md) | The test suites and how to run them |
-| Plugins | [Files](files.md) · [Notes](notes.md) · [Activity](activity.md) · [Browser](browser.md) · [Mac Apps](mac-apps.md) · [Agent Tasks](tasks.md) |
+| Plugins | [Files](files.md) · [Notes](notes.md) · [Activity](activity.md) · [Browser](browser.md) · [Agent Tasks](tasks.md) |
 
 The toolkit that draws every viewer has its own guide: [lib/ui/README.md](../lib/ui/README.md).
 
@@ -54,8 +54,6 @@ flowchart LR
 
 ## Direction
 
-The shared [Python backend](backend.md) handles requests for data on the pane's machine. Each plugin has a package with a request on stdin and a reply on stdout. It runs from disk or the Rex bundle and travels over SSH as one zipapp named by its SHA-256. It needs only `python3` on the far side.
-
-[Mac Apps](mac-apps.md) runs a Swift adapter on the Mac hosting the pane. It needs an ongoing connection to ScreenCaptureKit and direct access to the pane's terminal for Kitty images.
+All work on the pane's machine runs in one **Python backend**, for every plugin. It is one Python package per plugin, run per request with the request on stdin and the reply on stdout. It runs from its folder wherever the code already is (this machine, or another Rex host through the bundle) and travels over SSH as one zipapp named by its SHA-256, shipped once per version. It needs only `python3` on the far side and works the same in all three placements. See [Backend](backend.md).
 
 Lua stays the language of everything inside Rex: glue, viewers, the toolkit and `lib/dot`.

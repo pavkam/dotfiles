@@ -2,7 +2,7 @@
 
 > **Status:** done. Notes, Files, Browser, Activity, Agent Tasks and the toolkit's host probes run on it.
 
-Plugins share a **Python backend** for data requests on the pane's machine. The zipapp has one package per plugin, carries its SHA-256 in its name and runs once per request. The [Mac Apps](mac-apps.md) video stream uses a native Swift adapter. The viewers and shared UI stay in Rex's Lua runtime.
+Every plugin's work on the pane's machine moves into **one Python backend**: a zipapp with one package per plugin, named by its SHA-256, deployed to each host once and run per request. Lua stays inside Rex: glue, viewers, the toolkit and `lib/dot`.
 
 ```mermaid
 flowchart LR
