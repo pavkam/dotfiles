@@ -144,6 +144,8 @@ def request(args):
 
 
 async def serve(home, path):
+    if setting("MESH_SSH_HOSTS", None) is not None:
+        destinations()
     with (home / "daemon.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

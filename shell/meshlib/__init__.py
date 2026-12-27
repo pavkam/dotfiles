@@ -30,7 +30,8 @@ def setting(key, default=""):
         private = Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshenv.local"
         matches = re.findall(rf"^\s*(?:export\s+)?{key}=(.*)$", private.read_text(), re.M)
         if matches:
-            return shlex.split(matches[-1], comments=True)[0]
+            words = shlex.split(matches[-1], comments=True)
+            return words[0] if words else ""
     except (OSError, ValueError, IndexError):
         pass
     return default
@@ -92,7 +93,10 @@ def rex_hosts():
             if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,62}", key):
                 key = match[1].split("@")[-1].split(".")[0].lower()
             if key != here and target not in result.values():
-                result.setdefault(key, target)
+                spare, number = key, 2
+                while spare in result:
+                    spare, number = f"{key}-{number}", number + 1
+                result[spare] = target
             break
     return result
 

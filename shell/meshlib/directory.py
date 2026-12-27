@@ -118,7 +118,7 @@ class Directory:
         if args.get("share_screen") and endpoint == "inbox":
             raise MeshError("Only a Rex pane can share its screen.")
         try:
-            ttl = int(args["ttl"] if args.get("ttl") is not None else setting("MESH_TTL", "1800"))
+            ttl = int(args["ttl"] if args.get("ttl") is not None else setting("MESH_TTL") or "1800")
         except ValueError:
             raise MeshError("Set MESH_TTL to a whole number of seconds.") from None
         if not 1 <= ttl <= 604800:

@@ -720,16 +720,21 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             return {"host": {"label": label, "endpoints": list(endpoints)}}
         listed = {"hosts": [host("Aelita", "ssh://alex@aelita.example.net"), host("Lab box", "ssh://lab.example.net"),
                             host("Ported", "ssh://me@ported.example.net:2222"), host("Local", "unix:///tmp/rex.sock"),
-                            host("Bad", "ssh://-oProxyCommand=x"), host("Here", "ssh://here.example.net")]}
+                            host("Bad", "ssh://-oProxyCommand=x"), host("Here", "ssh://here.example.net"),
+                            host("Mac mini", "ssh://100.64.1.2"), host("Mac studio", "ssh://100.64.1.3")]}
         done = subprocess.CompletedProcess([], 0, json.dumps(listed))
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home, MESH_HOST="here"):
             os.environ.pop("MESH_SSH_HOSTS", None)
             os.environ.pop("ZDOTDIR", None)
             with mock.patch("meshlib.subprocess.run", return_value=done):
                 self.assertEqual(destinations(), {"aelita": "alex@aelita.example.net", "lab": "lab.example.net",
-                                                  "ported": "ssh://me@ported.example.net:2222"})
+                                                  "ported": "ssh://me@ported.example.net:2222",
+                                                  "100": "100.64.1.2", "100-2": "100.64.1.3"})
             with mock.patch("meshlib.subprocess.run", side_effect=OSError):
                 self.assertIsNone(destinations())
+            Path(home, ".zshenv.local").write_text("export MESH_SSH_HOSTS=\n")
+            with mock.patch("meshlib.subprocess.run", side_effect=AssertionError("Rex must not be asked")):
+                self.assertEqual(destinations(), {})
             os.environ["MESH_SSH_HOSTS"] = ""
             with mock.patch("meshlib.subprocess.run", side_effect=AssertionError("Rex must not be asked")):
                 self.assertEqual(destinations(), {})

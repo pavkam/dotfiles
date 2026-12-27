@@ -303,9 +303,14 @@ class Network:
     async def discover(self):
         # The Rex host list changes while the daemon runs, and may not answer yet.
         while True:
-            wanted = await asyncio.get_running_loop().run_in_executor(None, destinations)
-            if wanted is not None:
-                self.connect(wanted)
+            try:
+                wanted = await asyncio.get_running_loop().run_in_executor(None, destinations)
+                self.errors.pop("MESH_SSH_HOSTS", None)
+                if wanted is not None:
+                    self.connect(wanted)
+            except MeshError as error:
+                # Keep the current links. A corrected file is read on the next pass.
+                self.errors["MESH_SSH_HOSTS"] = str(error)
             await asyncio.sleep(DISCOVER)
 
     def start(self):
