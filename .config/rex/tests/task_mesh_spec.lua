@@ -145,12 +145,15 @@ local function send(app, opts)
   function host.block.call(_, method, args)
     if method == "program_status" then return { records = { { app = app, state = "idle", owner = owner } } } end
     if method == "process" then return { foreground = owner } end
+    if method == "size" then return opts.size or { rows = 60, columns = 48 } end
     if method == "format" then
       assert(args.format == "vt", "dim text is only visible with styles")
       local shown = input
       if opts.screen then return { content = opts.screen(shown) } end
       if shown ~= "" and opts.shown then shown = opts.shown(shown) end
-      return { content = draw(app, shown, opts.visible, opts.history, opts.ghost) }
+      local content = draw(app, shown, opts.visible, opts.history, opts.ghost)
+      if opts.seen then opts.seen(content) end
+      return { content = content }
     end
     if args.data == "\r" then
       steps[#steps + 1] = "\r"
@@ -214,6 +217,20 @@ describe("Mesh submission in a narrow pane", function()
           assert.are.equal(message .. " ", after.submitted)
         end
       end
+    end)
+
+    it("shows every character of a message to " .. app .. " in a check, however little it shows", function()
+      local message, unread = {}, {}
+      for i = 1, 90 do message[i] = "item" .. i end
+      for i = 1, 90 do unread["item" .. i .. " "] = true end
+      message = table.concat(message, " ")
+      local result = send(app, { message = message, visible = 3, size = { rows = 13, columns = 48 },
+        seen = function(screen)
+          local text = screen:gsub("[^%w]+", " ") .. " "
+          for word in pairs(unread) do if text:find(" " .. word, 1, true) then unread[word] = nil end end
+        end })
+      assert.are.equal("delivered", result[1])
+      assert.is_nil(next(unread))
     end)
 
     it("never deletes a paste placeholder from " .. app .. ", which may be someone else's", function()

@@ -272,14 +272,25 @@ end
 -- A long paste, or one of several lines, folds into a placeholder that cannot
 -- be checked: over 800 characters or two line breaks in Claude Code, over 1000
 -- characters in Codex. Pieces below both limits stay readable in the box.
-local piece_chars, piece_breaks, most_pieces = 350, 2, 30
-local function pieces(text)
+local piece_chars, piece_breaks, most_pieces, most_chars = 350, 2, 60, 10000
+
+-- The most characters one piece may have, so that the box still shows all of
+-- it when it scrolls and every character is read once. Claude Code shows half
+-- the pane less five rows, at least three, and Codex shows more. Wrapping
+-- wastes part of a row. Only a message too long for that gets larger pieces.
+local function piece_size(text, size)
+  local rows = math.max(3, math.floor(size.rows / 2) - 5)
+  local fits = math.floor((rows - 1.5) * math.max(10, size.columns - 4))
+  return math.min(piece_chars, math.max(fits, math.ceil(#text / (most_pieces / 2))))
+end
+
+local function pieces(text, most)
   local found, from, chars, breaks, i = {}, 1, 0, 0, 1
   while i <= #text do
     local after = i + #(text:match("^[^\128-\191][\128-\191]*", i) or text:sub(i, i))
     chars = chars + 1
     if text:sub(i, i) == "\n" then breaks = breaks + 1 end
-    if chars == piece_chars or breaks == piece_breaks or after > #text then
+    if chars == most or breaks == piece_breaks or after > #text then
       found[#found + 1] = text:sub(from, after - 1)
       from, chars, breaks = after, 0, 0
     end
@@ -341,7 +352,7 @@ local function submit(app, text, pane)
     return nil, reason .. ". Check the draft"
   end
   -- The space closes a completion list that a last word such as @name opens.
-  local parts = pieces(text .. " ")
+  local parts = pieces(text .. " ", piece_size(text, pane.size))
   for i, part in ipairs(parts) do
     if i > 1 and not pane.same_agent() then return nil, "The registered agent changed" end
     typed = typed .. part
@@ -400,11 +411,13 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
   end
   -- Keep the line breaks while they fit in the time an action has.
   text = text:gsub("\r\n?", "\n")
-  if #pieces(text) > most_pieces then text = text:gsub("%s*\n%s*", " ") end
-  if #pieces(text) > most_pieces then
+  local size = rex.block.call(terminal, "size", { block_id = block_id, session_id = block.session_id })
+  size = size and size.rows and size.columns and size or { rows = 24, columns = 80 }
+  if #pieces(text, piece_size(text, size)) > most_pieces then text = text:gsub("%s*\n%s*", " ") end
+  if #text > most_chars then
     return { status = "failed", block = block_id, reason = "The message is too long to type. Put it on the task board" }
   end
-  local pane = { same_agent = same_agent }
+  local pane = { same_agent = same_agent, size = size }
   function pane.screen()
     local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "vt" })
     return view and view.content

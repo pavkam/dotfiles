@@ -661,8 +661,9 @@ A registered Codex thread receives messages through its native queue. When
 there is no registration, the extension can paste into an empty Codex prompt.
 Terminal delivery never types over a draft. A dim suggestion is not a draft. It
 pastes a long message in pieces, because both agents fold a long paste into a
-placeholder, and reads the input box after each one. A long input scrolls, so
-the check then covers the end of the message, which is all the box shows. It
+placeholder, and reads the input box after each one. A long input scrolls and
+shows only its end, so the pieces are small enough for the box to show each one
+whole. Only a message near the length limit in a small pane gets larger ones. It
 waits **500 ms** (one second for Codex), checks the agent and sends Enter
 separately, then confirms that the input was submitted and presses Enter again
 if it was not. A message that cannot be submitted is removed from the input, so
