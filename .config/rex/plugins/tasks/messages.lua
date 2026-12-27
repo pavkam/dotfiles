@@ -200,7 +200,8 @@ end
 -- The input box of Claude Code or Codex: the rows between the two lowest
 -- rules, so a prompt glyph in the transcript never counts. A long input
 -- scrolls and then shows only its end. Returns the visible text, whether it
--- is scrolled, the part of it that is not dim, and the number of rows shown.
+-- is scrolled, the part of it that is not dim, the number of rows shown and
+-- whether the pane cuts the box off.
 local function composer(screen, app)
   local rows, bright = read_rows(screen, app)
   local prompt = app == "codex" and "›" or "❯"
@@ -211,12 +212,21 @@ local function composer(screen, app)
       bottom = i
     end
   end
-  local first, last, scrolled
+  local first, last, scrolled, clipped
   if top and bottom > top + 1 then
     -- Claude Code counts the hidden rows on the upper rule and drops the ❯.
     scrolled = app ~= "codex" and rows[top]:find("↑ %d+ more") ~= nil
     local _, prompted = unprompted(rows[top + 1], prompt)
     if scrolled or prompted then first, last = top + 1, bottom - 1 end
+  end
+  if not first and app == "claude-code" and bottom and rows[bottom + 1] then
+    -- In a pane of about 11 rows or fewer, Claude Code cuts the box off at the
+    -- bottom, lower rule first. A numbered choice is a dialog, not the input.
+    scrolled = rows[bottom]:find("↑ %d+ more") ~= nil
+    local text, prompted = unprompted(rows[bottom + 1], prompt)
+    if scrolled or prompted and not trim(text):find("^%d+%. ") then
+      first, last, clipped = bottom + 1, #rows, true
+    end
   end
   if not first and app == "codex" then
     -- A Codex composer without rules starts at the lowest prompt, however
@@ -244,7 +254,7 @@ local function composer(screen, app)
     end
     text[#text + 1], typed[#typed + 1] = row, mine
   end
-  return trim(table.concat(text, " ")), scrolled, trim(table.concat(typed, " ")), #text
+  return trim(table.concat(text, " ")), scrolled, trim(table.concat(typed, " ")), #text, clipped
 end
 
 -- Text in the input that is neither dim nor a placeholder is a draft.
@@ -313,9 +323,11 @@ local function holds(screen, app, text)
 end
 
 -- How many rows of the box can be deleted because they show nothing but pasted
--- text, or nil. A placeholder may stand for someone else's paste.
-local function own_rows(screen, app, text)
-  local input, scrolled, _, rows = composer(screen, app)
+-- text, or nil. A placeholder may stand for someone else's paste, and a box
+-- that is cut off may hide more text below.
+local function own_rows(screen, app, text, started)
+  local input, scrolled, _, rows, clipped = composer(screen, app)
+  if clipped and not started and not holds(screen, app, text) then return end
   local shown, wanted = squeeze(input or "", app), squeeze(text, app)
   if shown == "" then return end
   if scrolled and wanted:find(shown, 1, true) or wanted:sub(1, #shown) == shown then return rows end
@@ -341,8 +353,8 @@ local function submit(app, text, pane)
     if not pane.same_agent() then return nil, "The registered agent changed" end
     -- Ctrl+U deletes at most one row. Never delete more rows than were just
     -- read, and few at once: Claude Code ignores a long burst.
-    for _ = 1, 40 do
-      local rows = own_rows(pane.screen(), app, typed)
+    for i = 1, 40 do
+      local rows = own_rows(pane.screen(), app, typed, i > 1)
       if not rows then break end
       if not pane.same_agent() then return nil, "The registered agent changed" end
       pane.write(string.rep("\21", math.min(rows, 20)))
@@ -413,7 +425,9 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
   text = text:gsub("\r\n?", "\n")
   local size = rex.block.call(terminal, "size", { block_id = block_id, session_id = block.session_id })
   size = size and size.rows and size.columns and size or { rows = 24, columns = 80 }
-  if #pieces(text, piece_size(text, size)) > most_pieces then text = text:gsub("%s*\n%s*", " ") end
+  -- Claude Code folds a paste with more breaks than the pane has rows over 10.
+  local short = app == "claude-code" and size.rows < 12
+  if short or #pieces(text, piece_size(text, size)) > most_pieces then text = text:gsub("%s*\n%s*", " ") end
   if #text > most_chars then
     return { status = "failed", block = block_id, reason = "The message is too long to type. Put it on the task board" }
   end
@@ -436,6 +450,10 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
   end
   if M.has_draft(pane.screen(), app) then
     return { status = "held", block = block_id, reason = "A draft is in progress" }
+  end
+  -- Below 10 rows Claude Code hides the end of all but a one-row message.
+  if app == "claude-code" and size.rows < 10 and #text > size.columns - 6 then
+    return { status = "held", block = block_id, reason = "The pane is too short to check the message" }
   end
   if expected and not same_agent() then return changed end
   delivering[block_id] = true

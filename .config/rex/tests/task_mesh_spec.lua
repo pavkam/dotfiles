@@ -152,6 +152,7 @@ local function send(app, opts)
       if opts.screen then return { content = opts.screen(shown) } end
       if shown ~= "" and opts.shown then shown = opts.shown(shown) end
       local content = draw(app, shown, opts.visible, opts.history, opts.ghost)
+      if opts.cut then content = opts.cut(content) end
       if opts.seen then opts.seen(content) end
       return { content = content }
     end
@@ -275,6 +276,45 @@ describe("Mesh submission in a narrow pane", function()
 
   local function sgr(codes) return "\27[" .. codes .. "m" end
   local dim, inverse, off, grey = sgr(2), sgr(7), sgr(0), sgr("38;2;168;168;168")
+
+  -- Claude Code 2.1 in a pane this short: three rows of input at most, and the
+  -- bottom of the screen cut off, below 10 rows with the end of the input. More
+  -- than rows - 10 line breaks fold.
+  local function cut(rows)
+    return { visible = 3, size = { rows = rows, columns = 48 },
+      fold = function(app, text)
+        local _, breaks = text:gsub("\n", "")
+        return breaks > math.max(0, math.min(2, rows - 10)) and "[Pasted text #1 +1 lines]" or fold(app, text)
+      end,
+      cut = function(content)
+        local lines, kept = {}, {}
+        for line in (content .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
+        for i = 1, math.min(#lines, rows < 10 and rows - 4 or 6) do kept[i] = lines[i] end
+        return table.concat(kept, "\n")
+      end }
+  end
+
+  it("submits to Claude Code in a pane that cuts off the lower rule", function()
+    for _, rows in ipairs({ 11, 10 }) do
+      local opts = cut(rows)
+      opts.message = "one\ntwo\nthree\n" .. body
+      local result, after = send("claude-code", opts)
+      assert.are.equal("delivered", result[1], after.reason)
+      assert.are.equal((opts.message:gsub("\n", " "):gsub("%s*$", "")), (after.submitted:gsub("%s*$", "")))
+    end
+    local opts = cut(9)
+    assert.are.same({ "held", {} }, send("claude-code", opts))
+    opts.message = "Ready"
+    assert.are.same({ "delivered", { "paste", 0.5, "\r" } }, send("claude-code", opts))
+  end)
+
+  it("holds for a draft or a dialog in a cut off pane", function()
+    for _, before in ipairs({ "unfinished", body, "1. Yes" }) do
+      local opts = cut(9)
+      opts.message, opts.before = "Ready", before
+      assert.are.same({ "held", {} }, send("claude-code", opts))
+    end
+  end)
 
   it("types over a dim suggestion in an empty composer", function()
     -- As Claude Code draws them, also with the cursor over the first letter.
