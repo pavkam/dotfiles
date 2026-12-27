@@ -15,7 +15,7 @@ local function client(app, change)
     if method == "session.list_blocks" then return { blocks = { block } } end
     if method == "block.event" then
       steps[#steps + 1] = args.event.type
-      input = args.event.payload.text
+      input = input .. args.event.payload.text
       return true
     end
   end
@@ -34,11 +34,12 @@ local function client(app, change)
       return { content = "────────\n" .. prompt .. input .. "\n────────\n" }
     elseif method == "write" then
       steps[#steps + 1] = args.data
+      input = ""
       return true
     end
   end
   function host.sleep(seconds)
-    steps[#steps + 1] = seconds
+    if seconds >= 0.5 then steps[#steps + 1] = seconds end
   end
   if change == "shell" then foreground = { pid = 1, name = "sh" } end
   _G.rex = host
@@ -102,7 +103,7 @@ local function draw(app, input, visible, history, ghost)
     if app == "claude-code" then
       lines[#lines + 1] = (i == 1 and "❯" .. nbsp or "  ") .. rows[i]
     elseif i == hidden + 1 then
-      lines[#lines + 1] = "› " .. rows[i] .. (hidden > 0 and "    ↑" or "")
+      lines[#lines + 1] = "› " .. rows[i] .. (hidden > 0 and string.rep(" ", 44 - #rows[i]) .. "↑" or "")
     else
       lines[#lines + 1] = "  " .. rows[i]
     end
@@ -118,8 +119,18 @@ local pointer = " Read the full message with mesh inbox --agent agent-mesh-dev."
 local body = string.rep("evidence ", 80)
 local notice = header .. body:sub(1, 600 - #header - #pointer - 1) .. "…" .. pointer
 
+-- What each agent does with one paste: a long one, or one of several lines,
+-- becomes a placeholder.
+local function fold(app, text)
+  local _, breaks = text:gsub("\n", "")
+  if app == "codex" then return #text > 1000 and "[Pasted Content " .. #text .. " chars]" or text end
+  if breaks > 2 then return "[Pasted text #1 +" .. breaks .. " lines]" end
+  return #text > 800 and "[Pasted text #1]" or text
+end
+
 local function send(app, opts)
   local steps, actions, input = {}, {}, opts.before or ""
+  local enters, submitted = 0, nil
   local block = { block_id = "block:t", session_id = "s" }
   local owner = { pid = 42, name = "agent" }
   local host = { block = {}, json = json, bind = function() end }
@@ -128,7 +139,7 @@ local function send(app, opts)
     if method == "session.list" then return { sessions = { { session_id = "s" } } } end
     if method == "session.list_blocks" then return { blocks = { block } } end
     steps[#steps + 1] = args.event.type
-    input = args.event.payload.text
+    input = input .. (opts.fold or fold)(app, args.event.payload.text)
     return true
   end
   function host.block.call(_, method, args)
@@ -141,16 +152,26 @@ local function send(app, opts)
       if shown ~= "" and opts.shown then shown = opts.shown(shown) end
       return { content = draw(app, shown, opts.visible, opts.history, opts.ghost) }
     end
-    steps[#steps + 1] = args.data
+    if args.data == "\r" then
+      steps[#steps + 1] = "\r"
+      enters = enters + 1
+      if enters > (opts.swallowed or 0) then submitted, input = input, "" end
+    else
+      assert(args.data:match("^\21+$") and #args.data <= 40, "a long burst of Ctrl+U is ignored")
+      if steps[#steps] ~= "clear" then steps[#steps + 1] = "clear" end
+      input = input:sub(1, math.max(0, #input - 10 * 44))
+    end
     return true
   end
-  function host.sleep(seconds) steps[#steps + 1] = seconds end
+  function host.sleep(seconds)
+    if seconds >= 0.5 then steps[#steps + 1] = seconds end
+  end
   _G.rex = host
   local sidebar = { terminal = "terminal", source = function() return block end }
   dofile(tasks.plugin .. "/init.lua").setup({ root = tasks.plugin, ui = {}, sidebar = sidebar, key = "ctrl+t" })
   local result = actions.mesh_message.run(block, { message = opts.message or notice, expected_block = "block:t",
     expected_app = app, expected_pid = 42 })
-  return { result.status, steps }
+  return { result.status, steps }, { submitted = submitted, input = input, reason = result.reason }
 end
 
 describe("Mesh submission in a narrow pane", function()
@@ -159,8 +180,7 @@ describe("Mesh submission in a narrow pane", function()
   after_each(function() _G.rex = saved end)
 
   for app, delay in pairs({ ["claude-code"] = 0.5, codex = 1 }) do
-    local entered = { "delivered", { "paste", delay, "\r" } }
-    local refused = { "failed", { "paste", delay } }
+    local entered = { "delivered", { "paste", "paste", delay, "\r" } }
 
     it("submits the longest notice to " .. app .. ", wrapped or scrolled", function()
       for _, visible in ipairs({ 40, 14, 7, 3 }) do
@@ -173,11 +193,43 @@ describe("Mesh submission in a narrow pane", function()
       assert.are.same({ "held", {} }, send(app, { before = body, visible = 3 }))
     end)
 
-    it("never submits changed or collapsed input to " .. app, function()
+    it("leaves input to " .. app .. " alone once someone types into it", function()
       for _, visible in ipairs({ 40, 3 }) do
-        assert.are.same(refused, send(app, { visible = visible, shown = function(text) return text .. " and more" end }))
-        assert.are.same(refused, send(app, { visible = visible, shown = function() return "[Pasted text #1]" end }))
+        assert.are.same({ "failed", { "paste" } },
+          send(app, { visible = visible, shown = function(text) return text .. " and more" end }))
       end
+    end)
+
+    it("submits long and many-lined messages to " .. app .. " whole", function()
+      local lines = {}
+      for i = 1, 20 do lines[i] = "line " .. i end
+      for _, message in ipairs({ string.rep("evidence ", 300), string.rep("é", 1200), table.concat(lines, "\n") }) do
+        for _, visible in ipairs({ 200, 9 }) do
+          local result, after = send(app, { message = message, visible = visible })
+          assert.are.equal("delivered", result[1], after.reason)
+          assert.are.equal(message .. " ", after.submitted)
+        end
+      end
+    end)
+
+    it("takes a message " .. app .. " folded out of the input again", function()
+      local placeholder = app == "codex" and "[Pasted Content 1500 chars]" or "[Pasted text #3 +5 lines]"
+      local result, after = send(app, { fold = function() return placeholder end })
+      assert.are.same({ "failed", { "paste", "clear" } }, result)
+      assert.are.equal("", after.input)
+      assert.truthy(after.reason:find("removed from the input", 1, true))
+    end)
+
+    it("presses Enter again when " .. app .. " kept the message", function()
+      assert.are.same({ "delivered", { "paste", delay, "\r", "\r" } }, send(app, { message = "See @name", swallowed = 1 }))
+      local result, after = send(app, { visible = 9, message = string.rep("evidence ", 200), swallowed = 9 })
+      assert.are.equal("failed", result[1])
+      assert.are.equal("clear", result[2][#result[2]])
+      assert.are.equal("", after.input)
+    end)
+
+    it("types nothing into " .. app .. " when the message is too long", function()
+      assert.are.same({ "failed", {} }, send(app, { message = string.rep("evidence ", 1500) }))
     end)
   end
 
@@ -188,9 +240,9 @@ describe("Mesh submission in a narrow pane", function()
     -- As Claude Code draws them, also with the cursor over the first letter.
     for _, ghost in ipairs({ dim .. "Task 32 is in review, check it" .. off,
         inverse .. "T" .. off .. dim .. "ask 32 is in review" .. off }) do
-      assert.are.same({ "delivered", { "paste", 0.5, "\r" } }, send("claude-code", { ghost = ghost }))
+      assert.are.same({ "delivered", { "paste", "paste", 0.5, "\r" } }, send("claude-code", { ghost = ghost }))
     end
-    assert.are.same({ "delivered", { "paste", 1, "\r" } },
+    assert.are.same({ "delivered", { "paste", "paste", 1, "\r" } },
       send("codex", { ghost = dim .. "Summarize recent commits" .. off }))
   end)
 
@@ -222,15 +274,16 @@ describe("Mesh submission in a narrow pane", function()
         return table.concat(lines, "\r\n")
       end
     end
-    assert.are.same({ "delivered", { "paste", 1, "\r" } }, send("codex", { screen = screen("") }))
+    assert.are.same({ "delivered", { "paste", "paste", 1, "\r" } }, send("codex", { screen = screen("") }))
     assert.are.same({ "held", {} }, send("codex", { screen = screen("half typed") }))
   end)
 
   it("ignores a prompt glyph in the transcript", function()
     local history = "❯" .. nbsp .. "earlier request\n\n⏺ Done."
-    assert.are.same({ "delivered", { "paste", 0.5, "\r" } }, send("claude-code", { history = history, visible = 3 }))
+    assert.are.same({ "delivered", { "paste", "paste", 0.5, "\r" } },
+      send("claude-code", { history = history, visible = 3 }))
     -- The transcript shows the whole notice, the composer something else.
-    assert.are.same({ "failed", { "paste", 0.5 } }, send("claude-code", {
+    assert.are.same({ "failed", { "paste" } }, send("claude-code", {
       history = "❯ " .. notice, shown = function() return "something else" end }))
   end)
 end)

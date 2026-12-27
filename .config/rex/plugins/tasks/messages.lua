@@ -236,9 +236,9 @@ local function composer(screen, app)
     local row, mine = rows[i]:gsub("│%s*$", ""), bright[i]:gsub("│%s*$", "")
     if i == first then
       -- Codex marks a scrolled input with an arrow at the end of its first row.
-      if app == "codex" and row:find("%s%s+↑%s*$") then
+      if app == "codex" and row:find("↑%s*$") then
         scrolled = true
-        row, mine = row:gsub("%s+↑%s*$", ""), mine:gsub("%s+↑%s*$", "")
+        row, mine = row:gsub("%s*↑%s*$", ""), mine:gsub("%s*↑%s*$", "")
       end
       row, mine = unprompted(row, prompt), unprompted(mine, prompt)
     end
@@ -263,6 +263,113 @@ end
 
 local function format_message(message, from, from_block)
   return ("[%s%s] %s"):format(from or "agent", from_block and " " .. from_block or "", message)
+end
+
+local function pause(seconds)
+  if rex.sleep then rex.sleep(seconds) else rex.exec({ "sleep", tostring(seconds) }) end
+end
+
+-- A long paste, or one of several lines, folds into a placeholder that cannot
+-- be checked: over 800 characters or two line breaks in Claude Code, over 1000
+-- characters in Codex. Pieces below both limits stay readable in the box.
+local piece_chars, piece_breaks, most_pieces = 350, 2, 30
+local function pieces(text)
+  local found, from, chars, breaks, i = {}, 1, 0, 0, 1
+  while i <= #text do
+    local after = i + #(text:match("^[^\128-\191][\128-\191]*", i) or text:sub(i, i))
+    chars = chars + 1
+    if text:sub(i, i) == "\n" then breaks = breaks + 1 end
+    if chars == piece_chars or breaks == piece_breaks or after > #text then
+      found[#found + 1] = text:sub(from, after - 1)
+      from, chars, breaks = after, 0, 0
+    end
+    i = after
+  end
+  return found
+end
+
+local function squeeze(text, app)
+  return ((app == "codex" and without_dots(text) or text):gsub("%s", ""))
+end
+
+-- Whether the box holds exactly text. The composer wraps, so spaces do not
+-- count, and a scrolled one shows only the end.
+local function holds(screen, app, text)
+  local input, scrolled = composer(screen, app)
+  local shown, wanted = squeeze(input or "", app), squeeze(text, app)
+  if shown == "" then return wanted == "" end
+  return shown == (scrolled and wanted:sub(-#shown) or wanted)
+end
+
+-- Whether everything in the box came from pasting text: a part of it, or the
+-- placeholders it folded into with the parts around them.
+local function only_ours(screen, app, text)
+  local input, scrolled = composer(screen, app)
+  local shown, wanted = squeeze(input or "", app), squeeze(text, app)
+  if shown == "" then return false end
+  local folded = shown:gsub("%[Pastedtext#%d+%+?%d*l?i?n?e?s?%]", "\0"):gsub("%[PastedContent%d+chars%]", "\0")
+  if folded == shown then
+    return (scrolled and wanted:find(shown, 1, true) or wanted:sub(1, #shown) == shown) and true or false
+  end
+  local first, last = folded:match("^(%Z*)"), folded:match("(%Z*)$")
+  return (scrolled or wanted:sub(1, #first) == first) and (last == "" or wanted:sub(-#last) == last)
+end
+
+-- Whether Enter left the message in the box. A completion list can take Enter
+-- and change the end of the text, so its beginning decides.
+local function unsent(screen, app, text)
+  local input, scrolled, typed = composer(screen, app)
+  if not input or typed == "" then return false end
+  local start = squeeze(text, app):sub(1, 40)
+  return scrolled or squeeze(input, app):sub(1, #start) == start
+end
+
+local delivering = {}
+
+-- Pastes text into the empty box of a verified agent and submits it. Returns
+-- true, or nil and why not. A message that cannot be submitted is taken out
+-- again: left behind, it would hold every later message as a draft.
+local function submit(app, text, pane)
+  local typed = ""
+  local function give_up(reason)
+    if not pane.same_agent() then return nil, "The registered agent changed" end
+    -- Ctrl+U deletes to the start of a row, then the break before it. Claude
+    -- Code ignores a long burst of them.
+    for _ = 1, 20 do
+      if not only_ours(pane.screen(), app, typed) then break end
+      if not pane.same_agent() then return nil, "The registered agent changed" end
+      pane.write(string.rep("\21", 20))
+      pause(0.2)
+      if not M.has_draft(pane.screen(), app) then return nil, reason .. ". The message was removed from the input" end
+    end
+    return nil, reason .. ". Check the draft"
+  end
+  -- The space closes a completion list that a last word such as @name opens.
+  local parts = pieces(text .. " ")
+  for i, part in ipairs(parts) do
+    if i > 1 and not pane.same_agent() then return nil, "The registered agent changed" end
+    typed = typed .. part
+    local ok, problem = pane.paste(part)
+    if not ok then return give_up(problem) end
+    -- Keep Enter out of Codex's paste burst.
+    pause(i < #parts and 0.05 or app == "codex" and 1 or 0.5)
+    local tries = 0
+    while not holds(pane.screen(), app, typed) do
+      tries = tries + 1
+      if tries > 15 then return give_up("Input changed or paste not visible") end
+      pause(0.1)
+    end
+  end
+  for _ = 1, 3 do
+    if not pane.same_agent() then return nil, "The registered agent changed" end
+    local ok, problem = pane.write("\r")
+    if not ok and problem then return give_up(tostring(problem)) end
+    for _ = 1, 10 do
+      if not unsent(pane.screen(), app, typed) then return true end
+      pause(0.1)
+    end
+  end
+  return give_up("The agent did not accept Enter")
 end
 
 -- Delivery to a pane on this server.
@@ -294,32 +401,38 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
   if app ~= "claude-code" and app ~= "codex" then
     return { status = "failed", block = block_id, reason = "The pane is not running an agent" }
   end
-  local function screen()
+  -- Keep the line breaks while they fit in the time an action has.
+  text = text:gsub("\r\n?", "\n")
+  if #pieces(text) > most_pieces then text = text:gsub("%s*\n%s*", " ") end
+  if #pieces(text) > most_pieces then
+    return { status = "failed", block = block_id, reason = "The message is too long to type. Put it on the task board" }
+  end
+  local pane = { same_agent = same_agent }
+  function pane.screen()
     local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "vt" })
     return view and view.content
   end
-  if M.has_draft(screen(), app) then
+  function pane.write(data)
+    return rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = data })
+  end
+  function pane.paste(part)
+    local ok, result, err = pcall(rex.call, "block.event", { session_id = block.session_id, block_id = block_id,
+      event = { type = "paste", payload = { text = part } } })
+    if not ok or err then return false, tostring(err or result) end
+    return true
+  end
+  if delivering[block_id] then
+    return { status = "held", block = block_id, reason = "Another message is being delivered" }
+  end
+  if M.has_draft(pane.screen(), app) then
     return { status = "held", block = block_id, reason = "A draft is in progress" }
   end
   if expected and not same_agent() then return changed end
-  local ok, result, err = pcall(rex.call, "block.event", { session_id = block.session_id, block_id = block_id,
-    event = { type = "paste", payload = { text = text } } })
-  if not ok or err then return { status = "failed", block = block_id, reason = tostring(err or result) } end
-  -- Keep Enter out of Codex's paste burst. Do not retry an uncertain submission.
-  local delay = app == "codex" and 1 or 0.5
-  if rex.sleep then rex.sleep(delay) else rex.exec({ "sleep", tostring(delay) }) end
-  -- The composer wraps long messages. Check every non-whitespace character it
-  -- shows: all of them, or the end of the message when it has scrolled.
-  local input, scrolled = composer(screen(), app)
-  local shown = (input or ""):gsub("%s", "")
-  local sentence = (app == "codex" and without_dots(text) or text):gsub("%s", "")
-  if scrolled and shown ~= "" then sentence = sentence:sub(-#shown) end
-  if shown ~= sentence then
-    return { status = "failed", block = block_id, reason = "Input changed or paste not visible. Check the draft" }
-  end
-  if not same_agent() then return changed end
-  local sent, problem = rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = "\r" })
-  if not sent and problem then return { status = "failed", block = block_id, reason = tostring(problem) } end
+  delivering[block_id] = true
+  local ok, sent, problem = pcall(submit, app, text, pane)
+  delivering[block_id] = nil
+  if not ok then problem = tostring(sent) end
+  if not ok or not sent then return { status = "failed", block = block_id, reason = problem } end
   return { status = state == "working" and "queued" or "delivered", block = block_id, app = app }
 end
 

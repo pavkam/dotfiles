@@ -644,10 +644,8 @@ mesh leave --agent reviewer
 For Codex, add `--thread "$CODEX_THREAD_ID"` when joining. Mesh can queue to that
 thread directly. The local `mesh_message` action checks the registered block,
 app and foreground PID before submitting through Tasks. Terminal delivery
-checks for a draft, waits 500 ms after pasting (one second for Codex) and reads
-the input box again before Enter. A dim suggestion is not a draft. A long input
-scrolls, so the check then covers the end of the message, which is all the box
-shows. If a submission is uncertain, check the inbox and receipt.
+works as described under Rex delivery actions. If a submission is uncertain,
+check the inbox and receipt.
 
 ### Rex delivery actions
 
@@ -660,9 +658,16 @@ A message for a host this one can't reach goes to the master (`held_on` in the
 receipt). The master keeps it until that host's agents next use the tracker.
 A registered Codex thread receives messages through its native queue. When
 there is no registration, the extension can paste into an empty Codex prompt.
-For terminal delivery it waits **500 ms** (one second for Codex) before sending Enter separately,
-checking the agent and pasted text again. If the local check fails, it skips
-Enter. A lost remote receipt can still cause a retry. For board notifications
+Terminal delivery never types over a draft. A dim suggestion is not a draft. It
+pastes a long message in pieces, because both agents fold a long paste into a
+placeholder, and reads the input box after each one. A long input scrolls, so
+the check then covers the end of the message, which is all the box shows. It
+waits **500 ms** (one second for Codex), checks the agent and sends Enter
+separately, then confirms that the input was submitted and presses Enter again
+if it was not. A message that cannot be submitted is removed from the input, so
+it does not hold later ones. Text that someone else changed is left alone. Line
+breaks become spaces in a message with too many lines, and one over about
+10,000 characters fails before anything is typed. A lost remote receipt can still cause a retry. For board notifications
 Codex registers the verified block at startup and after switching threads.
 
 ```sh

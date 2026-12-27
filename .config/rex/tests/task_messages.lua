@@ -62,7 +62,7 @@ local function trial(app, change, receipt)
       eq(args.event.type, "paste")
       steps[#steps + 1] = "paste"
       input = args.event.payload.text
-      eq(input, "[lead] Ready for review")
+      eq(input, "[lead] Ready for review ")
       return true
     end
   end
@@ -74,10 +74,12 @@ local function trial(app, change, receipt)
     elseif method == "write" then
       eq(args.data, "\r")
       steps[#steps + 1] = "enter"
+      input = ""
       return true
     end
   end
   function host.sleep(seconds)
+    if seconds < 0.5 then return end
     eq(seconds, app == "codex" and 1 or 0.5)
     steps[#steps + 1] = "wait"
     if change == "edit" then input = input .. " new text"
