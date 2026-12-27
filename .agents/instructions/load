@@ -18,7 +18,7 @@ if [ "$1" != memory ] && [ -n "$REX_BLOCK" ]; then
 '
   done
 fi
-# Memory prints its own rules, and nothing on a computer that has none.
+# Memory prints its own rules, or what to ask the user on a computer where it is not set up.
 mem=$(command -v mem || echo "$HOME/.local/bin/mem")
 if [ "$1" != rules ] && [ -x "$mem" ]; then
   printf '%s' "$sep"; "$mem" context --within 2 2>&1

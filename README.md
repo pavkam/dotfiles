@@ -526,7 +526,7 @@ mem save --author checkout-release --type decision --project shop --name release
 mem log --project shop            # who changed what, and on which computer
 ```
 
-There are two **banks**, and `mem` sets them up by itself:
+There are two **banks**:
 
 | Bank | Holds |
 | --- | --- |
@@ -535,13 +535,15 @@ There are two **banks**, and `mem` sets them up by itself:
 
 Without a connection `mem` works from its copy and sends changes later. When two computers change the same fact, the agent gets both versions and is asked for one text. A change also names the version it was based on, so that no agent overwrites something it hasn't read.
 
-To share, make an empty repository on a server you reach over SSH and push a first commit to its `main` branch. Then put its address in `~/.zshenv.local` on each computer and run the installer:
+On a new computer, `mem` tells the first agent that uses it to ask you for the address of your shared memory. You can also set it up yourself:
 
 ```sh
-export MEM_ORIGIN=ssh://me@server.example/home/me/memory.git
+mem setup --shared ssh://me@server.example/home/me/memory.git   # both banks
+mem setup --local-only                                          # only the local bank
+mem setup                                                       # show the banks and the address
 ```
 
-`mem` reads the address only to fetch the shared bank when it is missing. `mem setup --from ADDRESS` does the same without the setting.
+For the first computer, make an empty repository on a server you reach over SSH and push a first commit to its `main` branch.
 
 Agents choose the bank. They are told to keep an employer's work in the local one, but `mem` doesn't check it.
 

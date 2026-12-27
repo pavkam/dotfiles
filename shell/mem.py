@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mem: agent memory as Markdown files in Git, shared between computers.
 
-Facts live in ~/.agents/memory, in two banks that mem sets up by itself. Each is a Git repository of PROJECT/NAME.md
+Facts live in ~/.agents/memory, in two banks that mem setup makes. Each is a Git repository of PROJECT/NAME.md
 files, one fact each, with main/ for what applies everywhere:
 
   shared   the user's memory on every computer. mem pulls and pushes it.
@@ -18,20 +18,21 @@ files, one fact each, with main/ for what applies everywhere:
   mem resolve --author A --name NAME     settle one by keeping the version in the bank
   mem sync                               pull and push now
   mem check [--expiring DAYS]            exit 1 when something is wrong
-  mem setup [--from URL]                 make the missing banks; URL is the shared repository, by default MEM_ORIGIN
+  mem setup --shared ADDRESS             make both banks; ADDRESS is the shared repository, reached over SSH
+  mem setup --local-only                 make only the local bank, on a computer that shares nothing
+  mem setup                              show the banks and the address, and fetch a bank that went missing
   mem backup [--dir DIR] [--keep N]      Git bundles, verified
   mem model                              optional: also search by meaning (needs uv, about 220 MB)
   mem reindex                            rebuild the search cache
   mem --skill                            the guide for agents
 
-Setting, from the environment or ~/.zshenv.local:
-  MEM_ORIGIN    address of the shared repository, reached over SSH. Only read to fetch that bank when it is missing.
-                Without it or setup --from, there is only a local bank.
+Until mem is set up, every command says what to ask the user, and exits with 5.
 
 Every command takes --json. It then prints one JSON value, and {"error", "code"} when it fails.
 --author names who makes the change and for what work, such as checkout-release. Git keeps it with the change.
 Types: user, feedback, project, reference and decision hold up to 1500 characters, doc up to 50000.
-Exit codes: 1 check found problems, 2 refused, 3 Git failed, 4 someone else changed the same fact.
+Exit codes: 1 check found problems, 2 refused, 3 Git failed, 4 someone else changed the same fact,
+5 not set up on this computer.
 MEM_READONLY=1 refuses every change. MEM_ROOT, MEM_DATA and MEM_TODAY exist for tests.
 """
 import argparse
@@ -42,7 +43,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import signal
 import socket
@@ -74,7 +74,11 @@ STOP = set("a an and any are as at be but by can could did do does each else for
 
 
 class Refused(ValueError):
-    pass
+    code = 2
+
+
+class NotSetUp(Refused):
+    code = 5
 
 
 class Parser(argparse.ArgumentParser):
@@ -84,18 +88,6 @@ class Parser(argparse.ArgumentParser):
 
 def warn(text):
     print(f"mem: {text}", file=sys.stderr)
-
-
-def setting(name):
-    """From the environment, or from the private file that only zsh reads."""
-    if os.environ.get(name):
-        return os.environ[name]
-    try:
-        text = (Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshenv.local").read_text(encoding="utf-8")
-        found = re.findall(rf"^\s*(?:export\s+)?{name}=(.*)$", text, re.M)
-        return shlex.split(found[-1], comments=True)[0] if found else ""
-    except (OSError, ValueError, IndexError):
-        return ""
 
 
 def refuse_readonly():
@@ -265,27 +257,49 @@ def banks():
     return [Bank(ROOT / name) for name in ("shared", "local") if (ROOT / name / ".git").is_dir()]
 
 
-def setup(origin=None):
-    """Make the banks that are missing."""
-    origin = origin or setting("MEM_ORIGIN")
+ASK = """Memory is not set up on this computer. Ask the user for the address of their shared memory repository, then run:
+  mem setup --shared ADDRESS
+On a computer that already has it, `mem setup` shows the address. If the user wants to share nothing here, run:
+  mem setup --local-only
+Never guess the address or choose for the user. After that, repeat what you wanted to do."""
+
+
+def needs():
+    """What has to happen before memory works here, or nothing. A local bank alone is fine when the user chose that."""
+    have = [b.name for b in banks()]
+    if not have:
+        return ASK
+    lost = "local" if "local" not in have else "shared" if "shared" not in have and Bank(ROOT / "local").config("mem.shared") else ""
+    return lost and f"The {lost} bank is missing on this computer. Run `mem setup` to make it again, and tell the user if that fails."
+
+
+def setup(address=None, local_only=False):
+    """Make the banks that are missing. The local one comes last and remembers the address, so a failed clone leaves nothing half done."""
+    refuse_readonly()
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    shared, local = Bank(ROOT / "shared"), Bank(ROOT / "local")
     with open(ROOT / ".setup.lock", "w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        for name in ("local", "shared"):
-            path, part = ROOT / name, ROOT / f".{name}.part"
-            if not path.exists() and (name == "local" or origin):
-                shutil.rmtree(part, ignore_errors=True)
-                if name == "shared":
-                    run_git(ROOT, "-c", f"core.sshCommand={SSH}", "clone", "-q", "-b", "main", origin, part.name, timeout=300)
-                else:
-                    run_git(ROOT, "init", "-q", "-b", "main", part.name)
-                    Bank(part).git("commit", "-q", "--allow-empty", "-m", "start")
-                part.rename(path)
-
-
-def missing():
-    """The standard banks that are not here yet."""
-    return [name for name in ("local", "shared") if not (ROOT / name).exists() and (name == "local" or setting("MEM_ORIGIN"))]
+        have = [b.name for b in banks()]
+        known = shared.config("remote.origin.url") if "shared" in have else local.config("mem.shared") if "local" in have else ""
+        if known and (local_only or address not in (None, known)):
+            raise Refused(f"this computer already shares its memory through {known}")
+        address = address or known
+        if not address and not local_only and not have:
+            raise NotSetUp(ASK)
+        for bank in (shared, local):
+            if bank.name in have or (bank is shared and not address):
+                continue
+            part = ROOT / f".{bank.name}.part"
+            shutil.rmtree(part, ignore_errors=True)
+            if bank is shared:
+                run_git(ROOT, "-c", f"core.sshCommand={SSH}", "clone", "-q", "-b", "main", "--", address, part.name, timeout=300)
+            else:
+                run_git(ROOT, "init", "-q", "-b", "main", part.name)
+                Bank(part).git("commit", "-q", "--allow-empty", "-m", "start")
+            part.rename(bank.path)
+        if address:
+            local.git("config", "mem.shared", shared.config("remote.origin.url"))
 
 
 # --- Facts -------------------------------------------------------------------------------------------------------------
@@ -468,12 +482,9 @@ def age(path):
 
 
 def refresh(patience):
-    """Make missing banks and pull, in the background. Wait a moment so that a quick answer is used, and never longer."""
+    """Pull in the background. Wait a moment so that a quick answer is used, and never longer."""
     child, bank = None, Bank(ROOT / "shared")
-    if missing():
-        if not readonly() and age(ROOT / ".setup.lock") > FRESH:
-            child = background("setup")
-    elif bank.path.exists() and not 0 <= age(bank.state / "tried") < FRESH:
+    if bank.path.exists() and not 0 <= age(bank.state / "tried") < FRESH:
         failed = bank.note("error") and age(bank.state / "tried") < AGAIN
         bank.note("tried", "")
         child = background("sync")
@@ -522,11 +533,9 @@ def commit(bank, author, message, writes, deletes=()):
 def choose(wanted):
     """The bank to change: the shared one unless another is named, or the local one on a computer that shares nothing."""
     have = {b.name: b for b in banks()}
-    if not have:
-        raise Refused("memory is not set up on this computer: run mem setup")
-    name = wanted or ("local" if not setting("MEM_ORIGIN") and "shared" not in have else "shared")
+    name = wanted or ("shared" if "shared" in have else "local")
     if name not in have:
-        raise Refused("the shared bank is not here yet: run mem setup, or use --bank local for what only concerns this computer" if name == "shared"
+        raise Refused("this computer keeps its memory to itself. To share, ask the user for the address and run mem setup --shared ADDRESS" if name == "shared"
                       else f"no bank named {name}: use shared or local")
     return have[name]
 
@@ -792,11 +801,11 @@ def build_model():
 
 
 def context(cwd):
-    """What an agent reads at the start of a session: (project, text). No text on a computer without a bank."""
+    """What an agent reads at the start of a session: (project, text). On a computer without memory, what to do about it."""
     have = banks()
     project = repository(cwd)
-    if not have:                                      # setting up in the background went wrong, and nobody saw why
-        return project, "" if readonly() else "# Memory\n\nMemory is not set up on this computer yet. Run `mem setup`, and tell the user if that fails.\n"
+    if needs():
+        return project, "" if readonly() else f"# Memory\n\n{needs()}\n"
     good, broken = load()
     within = scope(project, good)
     facts = [f for f in good if not expired(f) and f["project"] in within]
@@ -817,7 +826,6 @@ def context(cwd):
         waiting = [ref for b in have for ref in b.parked()]
         if waiting:
             lines.append(f"- WARNING: two computers changed the same fact ({', '.join(waiting)}). Run `mem conflicts` and settle it now.")
-        lines += [f"- WARNING: the {name} bank is not here yet. Run `mem setup`, and tell the user if that fails." for name in missing()]
         lines += [f"- WARNING: {text}." for text in map(trouble, have) if text]
     if broken:
         lines.append(f"- WARNING: {len(broken)} memory files cannot be read. Run `mem check`.")
@@ -870,7 +878,6 @@ def check(expiring=14):
             soon.append(f"{ref}: {'expired' if expired(f) else 'expires'} {f['expires']}")
     if ROOT.exists() and ROOT.stat().st_mode & 0o077:
         bad.append(f"{ROOT}: other users can open it")
-    bad += [f"the {name} bank is missing: run mem setup" for name in missing()]
     for bank in banks():
         with bank.locked("files"):
             pass                                      # finishes what was left behind
@@ -924,7 +931,9 @@ def options():
     command("resolve", ["author", "name"])
     command("sync")
     command("check").add_argument("--expiring", type=int, default=14)
-    command("setup", optional=["from"])
+    how = command("setup").add_mutually_exclusive_group()
+    how.add_argument("--shared", metavar="ADDRESS")
+    how.add_argument("--local-only", action="store_true")
     a = command("backup")
     a.add_argument("--dir", default="~/.agents/memory-backups")
     a.add_argument("--keep", type=int, default=14)
@@ -982,7 +991,7 @@ def act(o):
         return r, "\n".join([f"{r['facts']} facts, {len(r['problems'])} problems, {len(r['expiring'])} expiring",
                              *(f"PROBLEM {x}" for x in r["problems"]), *(f"EXPIRING {x}" for x in r["expiring"])]), int(bool(r["problems"]))
     if o.cmd == "setup":
-        setup(getattr(o, "from"))
+        setup(o.shared, o.local_only)
         rows = [{"name": b.name, "origin": b.config("remote.origin.url") if b.shared else None} for b in banks()]
         text = [f"{r['name']}: " + (f"shared through {r['origin']}" if r["origin"] else "stays on this computer") for r in rows]
         return {"banks": rows}, "\n".join(text), 0
@@ -1015,6 +1024,8 @@ def main():
     as_json = "--json" in sys.argv[1:]
     try:
         o = options().parse_args()
+        if o.cmd not in ("setup", "context") and needs():
+            raise NotSetUp(needs())
         if o.cmd == "model":
             build_model()
         if o.cmd in ("search", "save", "reindex", "model") and model_python().exists() and not with_model():
@@ -1025,7 +1036,7 @@ def main():
             print(json.dumps(data, indent=1, ensure_ascii=False) if as_json else text.rstrip("\n"))
         return code
     except (Refused, OSError, ValueError) as error:
-        text, code = str(error), 2
+        text, code = str(error), getattr(error, "code", 2)
     except subprocess.SubprocessError as error:
         text = f"{Path(str(error.cmd[0])).name} failed: {(getattr(error, 'stderr', None) or str(error)).strip()[:300]}"
         code = 3

@@ -17,6 +17,8 @@ allowed-tools: Bash(mem:*)
 
 Everything about an employer's work goes to the local bank, however harmless it looks: what is pushed once can't be taken back. `mem` doesn't check this, so name the bank yourself. The user's own preferences and projects go to the shared one.
 
+If `mem` says it is not set up here, with exit code 5, ask the user for the address of their shared repository and run `mem setup --shared ADDRESS`. It makes both banks. `mem setup --local-only` is for a computer that shares nothing. The user decides which, and you never guess the address. `mem setup` alone shows it on a computer that has it.
+
 Within a bank, `--project` is the name of the repository, or `main` for what applies everywhere. A project also reads the facts of the shorter name it extends, as `shop-api` reads `shop`.
 
 ## Recall

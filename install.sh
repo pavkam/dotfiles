@@ -1242,16 +1242,12 @@ function configure_mesh() {
 }
 
 function configure_memory() {
-  # mem makes a local bank and, when MEM_ORIGIN is set, fetches the shared one. That address stays in
-  # ~/.zshenv.local.
+  # On a new computer mem tells the first agent to ask for the address of the shared memory.
   if ! command -v python3 &>/dev/null; then
     warn "Skipping agent memory: python3 is missing."
     return 0
   fi
   link shell/mem.py .local/bin/mem
-  roll "Setting up the agent memory..." "Setting up agent memory"
-  run python3 "$DOTFILES_DIR/shell/mem.py" setup ||
-    warn "Could not set up the agent memory. See '$LOG_FILE'."
 }
 
 function install_skills_section() {

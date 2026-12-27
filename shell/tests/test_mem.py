@@ -95,9 +95,7 @@ class Mem(unittest.TestCase):
 
     def computer(self, name="one", shared=True):
         computer = Computer(self, name)
-        lines = [f"export MEM_ORIGIN={self.server}  # home"] if shared else []
-        (computer.home / ".zshenv.local").write_text("\n".join(lines) + "\n")
-        computer.mem("setup")
+        computer.mem("setup", *(["--shared", str(self.server)] if shared else ["--local-only"]))
         return computer
 
     def published(self):
@@ -282,7 +280,6 @@ class Mem(unittest.TestCase):
     def test_context_is_capped_and_quiet_without_a_bank(self):
         c = Computer(self, "none")
         self.assertEqual(c.mem("context", MEM_READONLY="1"), "")
-        self.assertFalse(c.root.exists())
         c = self.computer()
         folder = c.root / "shared/main"
         folder.mkdir()
@@ -580,14 +577,40 @@ class Mem(unittest.TestCase):
 
     # --- The bank that stays here ---
 
-    def test_both_banks_appear_by_themselves(self):
+    def test_agents_are_told_to_ask_for_the_address(self):
         c = Computer(self, "new")
-        (c.home / ".zshenv.local").write_text(f"export MEM_ORIGIN='{self.server}'\n")
+        for args in (["search", "--query", "kiln"], ["get", "--name", "kiln-lamp"], ["check"], ["sync"], ["setup"]):
+            with self.subTest(args):
+                out = c.mem(*args, code=5)
+                self.assertIn("Ask the user for the address", out)
+                self.assertIn("mem setup --shared ADDRESS", out)
+        self.assertIn("Ask the user", c.save(code=5))
+        self.assertIn("Ask the user", c.mem("context"))
+        self.assertEqual(json.loads(c.mem("log", "--json", code=5))["code"], 5)
+        self.assertEqual(c.mem("context", MEM_READONLY="1"), "")
+        c.mem("setup", "--shared", str(self.top / "nowhere.git"), code=3)
+        self.assertIn("Ask the user", c.save(code=5))
+        c.mem("setup", "--shared", str(self.server), MEM_READONLY="1", code=2)
+        c.mem("setup", "--shared", str(self.server), "--local-only", code=2)
+        self.assertIn(f"shared through {self.server}", c.mem("setup", "--shared", str(self.server)))
         self.assertIn("in shared", c.save())
         c.save("Small disk.", "--bank", "local", name="small-disk", type="reference", description="The disk of this computer is small")
         self.assertEqual(sorted(p.name for p in c.root.iterdir() if p.is_dir()), ["local", "shared"])
         self.assertEqual(self.published(), ["main/kiln-lamp.md"])
         self.assertIn("small", c.mem("search", "--query", "disk size"))
+        c.mem("check")
+
+    def test_a_lost_bank_comes_back(self):
+        c = self.computer()
+        c.save()
+        for bank in ("shared", "local"):
+            shutil.rmtree(c.root / bank)
+            self.assertIn(f"The {bank} bank is missing", c.save("Red.", name="red-lamp", description="A red lamp means stop", code=5))
+            self.assertIn("mem setup", c.mem("context"))
+            self.assertIn(f"shared through {self.server}", c.mem("setup"))
+            self.assertIn("goes out", c.mem("get", "--name", "kiln-lamp"))
+        for args in (["--shared", str(self.top / "other.git")], ["--local-only"]):
+            self.assertIn("already shares", c.mem("setup", *args, code=2))
         c.mem("check")
 
     def test_local_facts_never_leave(self):
@@ -602,14 +625,6 @@ class Mem(unittest.TestCase):
         self.assertEqual(self.published(), ["garden/bean-rows.md"])
         self.assertIn("Secret rows", c.read("garden/bean-rows", "local"))
         self.assertNotIn("Secret", git(self.server, "log", "-p", "main"))
-
-    def test_the_address_is_only_needed_once(self):
-        c = Computer(self, "new")
-        self.assertIn("shared through", c.mem("setup", "--from", str(self.server)))
-        self.assertIn("in shared", c.save())
-        self.assertNotIn("WARNING", c.mem("context"))
-        self.assertEqual(self.published(), ["main/kiln-lamp.md"])
-        c.mem("check")
 
     def test_the_local_bank_ignores_an_origin(self):
         c = self.computer(shared=False)
@@ -626,6 +641,12 @@ class Mem(unittest.TestCase):
         c.retire("kiln-lamp")
         self.assertFalse((c.root / "local/pottery").exists())
         c.mem("check")
+        self.assertIn("ask the user", c.save("Kiln.", "--bank", "shared", code=2))
+        c.save("Small disk.", name="small-disk", description="The disk of this computer is small")
+        self.assertIn("shared through", c.mem("setup", "--shared", str(self.server)))
+        self.assertIn("in shared", c.save())
+        self.assertEqual(self.published(), ["main/kiln-lamp.md"])
+        self.assertIn("Small disk", c.read("main/small-disk", "local"))
 
 
 if __name__ == "__main__":
