@@ -139,7 +139,9 @@ def flags(case, texts):
     if remote and not any(n in joined for n in ("rigbox", "rigjump", "rigplain", "rigauthbox")):
         found.append("no rig badge or label")
     header = "\n".join("\n".join(t.split("\n")[:4]) for t in texts.values())
-    if case in ("ssh", "repo", "jump", "follow") and "Local" in header:
+    # Tasks names both ends, "Local > SSH → rigbox". Only a Local that leads nowhere is wrong.
+    if case in ("ssh", "repo", "jump", "follow") and any(
+            "Local" in line and "SSH → " not in line.split("Local", 1)[1] for line in header.split("\n")):
         found.append("header says Local while the pane is remote")
     if case in ("local", "back") and "rigbox" in header:
         found.append("header still names rigbox")
