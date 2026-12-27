@@ -417,11 +417,11 @@ describe("Mac Apps remote desktop", function()
     end
   end)
 
-  local function interact(bytes)
+  local function interact(bytes, width, height)
     local read, render, full_screen = io.read, ui.render, ui.full_screen
     local output, writes, calls = {}, {}, {}
     local host = { json = json, block = { call = function(_, op)
-      if op == "size" then return { columns = 36, rows = 15, cell_width_px = 10, cell_height_px = 20 } end
+      if op == "size" then return { columns = width or 36, rows = height or 15, cell_width_px = 10, cell_height_px = 20 } end
       return { modes = { { number = 1016 } } }
     end }, exec = { start = function(argv, opts)
       calls[#calls + 1] = { argv, opts }
@@ -466,5 +466,37 @@ describe("Mac Apps remote desktop", function()
     local calls, writes = interact("sample-private\27[27uleftover\27[200~tail\27[201~")
     assert.same({}, calls)
     assert.same({}, writes)
+  end)
+
+  it("recognizes plain and modified CSI-u Tab before any password text", function()
+    for _, tab in ipairs({ "\27[9u", "\27[9;2u", "\27[9;1u", "\27[Z" }) do
+      local _, writes = interact("\tguest" .. tab .. "sample-private\13")
+      assert.same({ account = "guest", password = "sample-private" }, writes[1])
+    end
+  end)
+
+  it("requires the Mac name and both fields on screen before sign-in", function()
+    local calls, _, text = interact("sample-private\13\3", 20, 5)
+    assert.same({}, calls)
+    assert.is_truthy(text:find("Enlarge", 1, true))
+    local _, writes, visible = interact("sample-private\13", 20, 7)
+    assert.same({ account = "", password = "sample-private" }, writes[1])
+    for _, label in ipairs({ "Studio Mac", "User", "Password", "Sign in", "Cancel" }) do
+      assert.is_truthy(visible:find(label, 1, true), label)
+    end
+  end)
+
+  it("wraps recovery steps next to the Remote button", function()
+    local host = { json = json, exec = function(argv)
+      if argv[2] == "prepare" then return { ok = false, stderr = "Check Screen Sharing on this Mac." } end
+      return { ok = true, stdout = json.encode({ screen = false, control = false }) }
+    end }
+    local app = picker.new(host, "adapter", {}, "Use a different Mac user for a private desktop.", "desktop")
+    app:refresh("initial")
+    local _, refusal = draw(app, 20, 14)
+    assert.is_truthy(refusal:gsub("%s+", " "):find("Use a different Mac user for a private desktop.", 1, true), refusal)
+    app:handle("remote")
+    local _, disabled = draw(app, 20, 14)
+    assert.is_truthy(disabled:gsub("%s+", " "):find("Check Screen Sharing on this Mac.", 1, true), disabled)
   end)
 end)

@@ -146,6 +146,26 @@ final class DesktopChecks: XCTestCase {
         XCTAssertEqual(input.release(), [])
     }
 
+    func testPointerModifiersStayDownThroughDragAndAlwaysRelease() {
+        var input = DesktopInput()
+        func events(_ op: String, _ button: Int) -> [ClientInputEvent] {
+            input.events(Command(op: op, x: 64, y: 54, button: button), placement: placement,
+                         size: CGSize(width: 1152, height: 864))
+        }
+        let press = ClientInputEvent.pointer(buttonMask: 1, x: 576, y: 432)
+        let lift = ClientInputEvent.pointer(buttonMask: 0, x: 576, y: 432)
+        for (flag, code): (Int, UInt32) in [(4, 0xffe1), (8, 0xffe9), (16, 0xffe3)] {
+            XCTAssertEqual(events("down", flag), [.key(downFlag: true, key: code), press])
+            XCTAssertEqual(events("down", 32 + flag), [press])
+            XCTAssertEqual(events("up", 0), [lift, .key(downFlag: false, key: code)])
+            XCTAssertEqual(events("down", 64 + flag), [.key(downFlag: true, key: code),
+                .pointer(buttonMask: 8, x: 576, y: 432), lift, .key(downFlag: false, key: code)])
+        }
+        XCTAssertEqual(events("down", 20), [.key(downFlag: true, key: 0xffe1), .key(downFlag: true, key: 0xffe3), press])
+        XCTAssertEqual(input.release(), [lift, .key(downFlag: false, key: 0xffe3), .key(downFlag: false, key: 0xffe1)])
+        XCTAssertEqual(input.release(), [])
+    }
+
     func testRemoteShortcutsAreCompletePairs() {
         for (command, key): (String, UInt32) in [("spotlight", 32), ("previous", 0xff09), ("window", 96)] {
             XCTAssertEqual(DesktopInput.keys(Command(op: "key", key: command)), [

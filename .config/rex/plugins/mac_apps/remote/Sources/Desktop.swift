@@ -132,12 +132,13 @@ private final class DesktopClient {
                     // This batch may already have been in flight during the handoff.
                     // Invalidate it before yielding control to any input or drawing.
                     if refreshAfterConfirmation { surface.requireFreshFrame() }
-                    if surface.revision != revision {
+                    let resized = surface.revision != revision
+                    if resized {
                         deferred = nil
                         invalidate()
                         await send(input.release())
                     }
-                    if refreshAfterConfirmation {
+                    if refreshAfterConfirmation || (resized && surface.confirmed && !surface.complete) {
                         refreshAfterConfirmation = false
                         try await transport.requestFramebufferUpdate(incremental: false)
                     } else if changed { draw() }
@@ -193,7 +194,11 @@ private final class DesktopClient {
                 if viewport != nil { draw() }
             }
         case "release": await send(input.release())
-        case "refresh": draw()
+        case "refresh":
+            guard surface.confirmed else { return }
+            do { try await transport.requestFramebufferUpdate(incremental: false) }
+            catch { finish(.closed) }
+            draw()
         case "key" where viewport == nil:
             if let key = command.key, ["escape", "previous", "window", "spotlight"].contains(key), firstFrame {
                 deferred = command

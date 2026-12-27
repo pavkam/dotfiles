@@ -208,6 +208,7 @@ function live.run(host, adapter, status, target, previous, login)
         credentials = nil
       end
       loop(host, job, page, send, size, opts)
+      if target.desktop and job:running() then send{ op = "release" } end
     end)
     -- Join the only graphics writer before leaving the alternate screen.
     job:close_stdin()
