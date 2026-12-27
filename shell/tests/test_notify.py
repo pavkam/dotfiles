@@ -5,6 +5,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -104,17 +105,17 @@ class Notify(unittest.TestCase):
         def described(tool, given):
             return self.cli.describe("Claude", dict(tool_name=tool, tool_input=given, cwd="/work/app"))[1]
         for tool, given, body, details in [
-            ("Bash", dict(command="ls -l", description="List it"), "Claude wants to use Bash: List it",
+            ("Bash", dict(command="ls -l", description="List it"), "Claude wants to run a command: List it",
              "```bash\nls -l\n```"),
-            ("Bash", dict(command="cat <<'E'\n````\nE"), "Claude wants to use Bash",
+            ("Bash", dict(command="cat <<'E'\n````\nE"), "Claude wants to run a command",
              "`````bash\ncat <<'E'\n````\nE\n`````"),
-            ("shell", dict(command=["echo", "a b"]), "Claude wants to use shell", "```bash\necho 'a b'\n```"),
-            ("REPL", dict(code="1 + 1"), "Claude wants to use REPL", "```javascript\n1 + 1\n```"),
+            ("shell", dict(command=["echo", "a b"]), "Claude wants to run a command", "```bash\necho 'a b'\n```"),
+            ("REPL", dict(code="1 + 1"), "Claude wants to run a script", "```javascript\n1 + 1\n```"),
             ("Edit", dict(file_path="/work/app/a.py", old_string="x = 1", new_string="x = 2"),
-             "Claude wants to use Edit: a.py", "```diff\n@@ -1 +1 @@\n-x = 1\n+x = 2\n```"),
-            ("Write", dict(file_path="/work/app/b.rs", content="fn main() {}"), "Claude wants to use Write: b.rs",
+             "Claude wants to change a.py", "```diff\n@@ -1 +1 @@\n-x = 1\n+x = 2\n```"),
+            ("Write", dict(file_path="/work/app/b.rs", content="fn main() {}"), "Claude wants to write b.rs",
              "```rust\nfn main() {}\n```"),
-            ("Write", dict(file_path="/work/app/LICENSE", content="Free"), "Claude wants to use Write: LICENSE",
+            ("Write", dict(file_path="/work/app/LICENSE", content="Free"), "Claude wants to write LICENSE",
              "```\nFree\n```"),
             ("mcp__x__add", dict(title="Hi"), "Claude wants to use mcp__x__add", '```json\n{\n  "title": "Hi"\n}\n```'),
             ("ExitPlanMode", dict(plan="# Plan"), "Claude has a plan for you to approve", "# Plan"),
@@ -123,20 +124,20 @@ class Notify(unittest.TestCase):
              "Claude asks: Which?", "**Which?**\n\n- **A**: first\n\n- **B**"),
             ("AskUserQuestion", dict(questions=["odd"]), "Claude asks: odd",
              '```json\n{\n  "questions": [\n    "odd"\n  ]\n}\n```'),
-            ("Bash", "odd", "Claude wants to use Bash", None),
+            ("Bash", "odd", "Claude wants to run a command", None),
             ("mcp__f__edit", dict(command="create", path="/etc/x", file_text="all of it"),
              "Claude wants to use mcp__f__edit",
              '```json\n{\n  "command": "create",\n  "path": "/etc/x",\n  "file_text": "all of it"\n}\n```'),
             ("Bash", dict(command="x", description="Try", dangerouslyDisableSandbox=True),
-             "Claude wants to use Bash: Try",
+             "Claude wants to run a command: Try",
              '```bash\nx\n```\n\n```json\n{\n  "dangerouslyDisableSandbox": true\n}\n```'),
             ("mcp__db__purge", dict(dry_run=False, keep=0, only="", tags=[], by=None),
              "Claude wants to use mcp__db__purge",
              '```json\n{\n  "dry_run": false,\n  "keep": 0,\n  "only": "",\n  "tags": [],\n  "by": null\n}\n```'),
             ("Edit", dict(file_path="/a.py", old_string="a", new_string="b", replace_all=True),
-             "Claude wants to use Edit: a.py",
+             "Claude wants to change a.py",
              '```diff\n@@ -1 +1 @@\n-a\n+b\n```\n\n```json\n{\n  "replace_all": true\n}\n```'),
-            ("Edit", dict(file_path="/a.py", old_string="a\r\n", new_string="a\n"), "Claude wants to use Edit: a.py",
+            ("Edit", dict(file_path="/a.py", old_string="a\r\n", new_string="a\n"), "Claude wants to change a.py",
              "```diff\n@@ -1,2 +1,2 @@\n-a␍\n+a\n \n```"),
             ("ExitPlanMode", dict(plan="See ![d](file:arch) and `![x](file:y)`"),
              "Claude has a plan for you to approve", "See [d](file:arch) and `![x](file:y)`"),
@@ -144,7 +145,9 @@ class Notify(unittest.TestCase):
                                                      options=[dict(label="A", preview="p")])]),
              "Claude asks: Which? ``` a ```",
              "Which?\n```\na\n```\n\nSeveral answers are possible.\n\n- **A**\n\n```\np\n```"),
-            ("REPL", dict(code="1", description="Count"), "Claude wants to use REPL: Count", "```javascript\n1\n```"),
+            ("AskUserQuestion", dict(questions=[dict(question="Which?"), dict(question="When?")]),
+             "Claude asks: Which? (and 1 more)", "**Which?**\n\n**When?**"),
+            ("REPL", dict(code="1", description="Count"), "Claude wants to run a script: Count", "```javascript\n1\n```"),
         ]:
             with self.subTest(tool=tool, details=details):
                 fields = described(tool, given)
@@ -254,6 +257,105 @@ class Notify(unittest.TestCase):
         self.assertEqual([item["type"] for _, item in self.cli.pending()], ["attention"])
         self.cli.handle_hook("resumed", "claude", ends)
         self.assertEqual(self.cli.pending(), [])
+
+    def ask(self, questions, *answers, during=lambda number: None):
+        """Run the ask hook. Each answer settles one question, and None clears it."""
+        event = dict(session_id="s", tool_name="AskUserQuestion", cwd="/work/app", hook_event_name="PermissionRequest",
+                     tool_input=dict(questions=questions, metadata=dict(source="x")))
+        self.sent, answers = [], iter(answers)
+
+        def deliver(_):
+            for path, item in self.cli.pending():
+                path.unlink()
+                if item["method"] == "POST":
+                    self.sent.append(item)
+
+        def read(ident, chunk=0, deadline=None):
+            during(len(self.sent))
+            if (self.cli.WITHDRAWN / f"{ident}.json").exists() or not list(self.cli.WAITING.glob(f"*{ident}.json")):
+                return 0, dict(id=ident, state="cleared", answer=None), ""
+            answer, choices = next(answers), self.sent[-1]["body"].get("choices", [])
+            if answer is None:
+                return 0, dict(id=ident, state="cleared", answer=None), ""
+            choice = choices.index(answer) + 1 if answer in choices else None
+            return 0, dict(id=ident, state="answered", choices=choices, answer=dict(choice=choice, text=answer)), ""
+
+        with patch.object(self.cli.time, "sleep", deliver), patch.object(self.cli, "read_notice", read), \
+                patch.object(self.cli, "unread", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.cli.handle_hook("blocked", "claude", event)
+            self.assertEqual(self.cli.pending(), [])
+            self.cli.ask("claude", event)
+        self.assertEqual(list(self.cli.WAITING.glob("*.json")), [])
+        self.event = event
+        return json.loads(out.getvalue())["hookSpecificOutput"] if out.getvalue() else None
+
+    def test_answers_from_elsewhere_go_back_to_claude(self):
+        colour = dict(question="Which colour?", header="Colour", multiSelect=False,
+                      options=[dict(label="Red", description="warm"), dict(label="Blue", description="cool")])
+        name = dict(question="Which name?", options=[dict(label="A" * 101), dict(label="B")])
+        given = self.ask([colour, name], "Blue", "Something else")
+        self.assertEqual(given, dict(hookEventName="PermissionRequest", decision=dict(
+            behavior="allow", updatedInput=dict(self.event["tool_input"],
+                                                answers={"Which colour?": "Blue", "Which name?": "Something else"}))))
+        first, second = self.sent
+        self.assertEqual((first["type"], first["body"]["body"], first["body"]["choices"]),
+                         ("question", "Which colour?", ["Red", "Blue"]))
+        self.assertIn("**Blue**: cool", first["body"]["details"])
+        self.assertIn(dict(label="Question", value="1 of 2"), first["body"]["facts"])
+        self.assertNotIn("choices", second["body"])  # One label is too long to offer, so the details list them.
+        self.assertIn("A" * 101, second["body"]["details"])
+        self.assertGreater(first["after"], second["after"] + self.cli.HOOK_DELAY / 2)
+
+    def test_an_answer_at_the_prompt_ends_the_question(self):
+        ends = dict(session_id="s", tool_name="AskUserQuestion", hook_event_name="PostToolUse")
+
+        def at_the_prompt(number):
+            if number == 2:
+                self.cli.handle_hook("resumed", "claude", ends)
+        questions = [dict(question=text) for text in ("One?", "Two?", "Three?")]
+        self.assertIsNone(self.ask(questions, "Yes", during=at_the_prompt))
+        self.assertEqual([item["body"]["body"] for item in self.sent], ["One?", "Two?"])
+        # The second one was on its way at once, so the server is told as well.
+        self.assertEqual([(item["method"], item["path"]) for _, item in self.cli.pending()],
+                         [("PUT", f"/{self.sent[1]['id']}")])
+
+    def test_a_cleared_question_gives_no_answer(self):
+        self.assertIsNone(self.ask([dict(question="One?"), dict(question="Two?")], None))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_an_agent_that_is_gone_leaves_no_question(self):
+        event = dict(session_id="s", tool_name="AskUserQuestion", tool_input=dict(questions=[dict(question="One?")]))
+        with patch.object(self.cli, "unread", return_value=True):
+            self.cli.ask("claude", event)
+        self.assertEqual(self.cli.pending(), [])
+        reader, writer = os.pipe()
+        with open(writer, "w") as line, patch("sys.stdout", line):
+            self.assertFalse(self.cli.unread())
+            os.close(reader)
+            self.assertTrue(self.cli.unread())
+
+    def test_only_questions_that_can_be_answered_are_asked(self):
+        def own(agent="claude", **given):
+            return self.cli.own_questions(agent, dict(tool_name="AskUserQuestion", tool_input=given))
+        fine = [dict(question="One?")]
+        self.assertEqual(own(questions=fine), fine)
+        for wrong in ([], "odd", ["odd"], [dict(question=" ")], fine * 2):
+            self.assertEqual(own(questions=wrong), [])
+        self.assertEqual(own("opencode", questions=fine), [])
+        # Then it stays a prompt that only the terminal can answer.
+        self.cli.handle_hook("blocked", "claude", dict(session_id="s", tool_name="AskUserQuestion",
+                                                       tool_input=dict(questions=["odd"])))
+        self.assertEqual([item["type"] for _, item in self.cli.pending()], ["attention"])
+
+    def test_the_installer_adds_each_hook_once(self):
+        settings = Path(os.environ["HOME"]) / "settings.json"
+        for _ in range(2):
+            subprocess.run([sys.executable, str(Path(__file__).parents[1] / "add-agent-hooks.py"), "claude",
+                            str(settings), f"{settings}.old"], check=True, capture_output=True)
+        entries = json.loads(settings.read_text())["hooks"]["PermissionRequest"]
+        self.assertEqual([(entry.get("matcher"), entry["hooks"][0].get("async")) for entry in entries],
+                         [(None, True), ("AskUserQuestion", None)])
 
     def test_a_chosen_computer_name_is_shown(self):
         with patch("socket.gethostname", return_value="D12345.local"):

@@ -32,14 +32,20 @@ def wanted(agent):
     if agent == "claude":
         # Claude says so when a prompt has been open for some seconds.
         events.append(("Notification", "blocked"))
+        # Its own questions can be answered elsewhere. That hook waits as long as the prompt may stay open.
+        events.append(("PermissionRequest", "ask"))
     found = []
     for event, what in events:
         call = f"{SCRIPT}\" {what} {agent}"
         hook = {"type": "command", "command": f"/bin/sh -c '\"$HOME/{call} || true'", "timeout": 15}
         # Nothing outlives the session's end, so that one is waited for.
-        if event != "SessionEnd":
+        if what == "ask":
+            hook["timeout"] = 7 * 24 * 3600
+        elif event != "SessionEnd":
             hook["async"] = True
         entry = {"hooks": [hook]}
+        if what == "ask":
+            entry["matcher"] = "AskUserQuestion"
         if event == "Notification":
             entry["matcher"] = "permission_prompt"
         found.append((event, call, entry))

@@ -28,6 +28,7 @@ import json
 import math
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -57,6 +58,7 @@ MOMENTARY_LIFE = 60
 LIFE = 30 * 24 * 3600
 
 HOOK_DELAY = 30             # an agent that waits for less than this needs no signal
+ASK_ROUND = 30              # how often a question from an agent's prompt looks whether the agent is still there
 
 CONNECT_TIMEOUT = 5
 ANSWER_TIMEOUT = 10
@@ -543,28 +545,37 @@ def short(text, most=MESSAGE):
     return text if len(text) <= most else text[:most - 1].rstrip() + "…"
 
 
+def key_facts(**facts):
+    home = f"^{re.escape(str(Path.home()))}(?=/|$)"
+    return [{"label": label, "value": short(re.sub(home, "~", str(value)), 500)}
+            for label, value in facts.items() if value]
+
+
 def describe(agent, data):
     tool = str(data.get("tool_name") or "")
     given = data.get("tool_input")
     given = given if isinstance(given, dict) else {}
     questions = given.get("questions") if tool == "AskUserQuestion" else None
-    what = f"wants to use {tool}" if tool else "is waiting for you"
     # Rows and the lock screen show only this, so it says what it is for and leaves the rest to the details.
-    purpose = given.get("description") if tool == "REPL" or tool.lower() in SHELLS else None
-    detail = purpose or Path(str(given.get("file_path") or "")).name
-    if tool and detail:
-        what += f": {detail}"
-    if isinstance(questions, list):
-        what = "asks: " + " / ".join(str(q.get("question") if isinstance(q, dict) else q) for q in questions)
+    name = Path(str(given.get("file_path") or "")).name
+    runs = "a script" if tool == "REPL" else "a command" if tool.lower() in SHELLS else None
+    if runs:
+        what = f"wants to run {runs}" + (f": {given['description']}" if given.get("description") else "")
+    elif name and tool in ("Edit", "MultiEdit", "NotebookEdit", "Write"):
+        what = f"wants to {'write' if tool == 'Write' else 'change'} {name}"
+    elif tool == "apply_patch":
+        what = "wants to change files"
+    else:
+        what = f"wants to use {tool}" + (f": {name}" if name else "") if tool else "is waiting for you"
+    if isinstance(questions, list) and questions:
+        first = questions[0].get("question") if isinstance(questions[0], dict) else questions[0]
+        what = f"asks: {first}" + (f" (and {len(questions) - 1} more)" if len(questions) > 1 else "")
     elif tool == "ExitPlanMode":
         what = "has a plan for you to approve"
     host, project = place(data.get("cwd"))
     body = short(f"{agent} {what}")
     fields = {"body": body, **show_all(tool, given, body)}
-    home = f"^{re.escape(str(Path.home()))}(?=/|$)"
-    facts = {"File": given.get("file_path"), "Folder": data.get("cwd")}
-    fields["facts"] = [{"label": label, "value": short(re.sub(home, "~", str(value)), 500)}
-                       for label, value in facts.items() if value]
+    fields["facts"] = key_facts(File=given.get("file_path"), Folder=data.get("cwd"))
     return {"host": host, "project": project}, fields
 
 
@@ -579,6 +590,118 @@ def settle(pattern):
         # Close to the end of the delay it may be on its way already.
         if waiting["since"] + HOOK_DELAY < time.time() + 5:
             clear(waiting["id"], withdrawn=waiting["id"] in removed)
+
+
+def marks(agent, data):
+    """The session, the helper in it, and the prompt, as the names of markers show them."""
+    session = digest(agent, str(data.get("session_id")))
+    member = digest(str(data.get("agent_id") or ""))
+    return session, member, f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}"
+
+
+def prompt_sender(client, project, prompt):
+    """Cockpit replaces earlier signals from a sender. Prompts can overlap within a session, so each has a mark."""
+    name = f"{client} in {project}" if project else client
+    return " ".join(plain(name).split())[:55].strip() + f" #{digest(prompt)[:4]}"
+
+
+def own_questions(agent, data):
+    """What Claude asks its user, when the answers can go back through its hook."""
+    given = data.get("tool_input")
+    if agent != "claude" or data.get("tool_name") != "AskUserQuestion" or not isinstance(given, dict):
+        return []
+    questions = given.get("questions")
+    if not isinstance(questions, list):
+        return []
+    # Claude finds an answer by the text of its question.
+    texts = [question.get("question") if isinstance(question, dict) else None for question in questions]
+    usable = all(isinstance(text, str) and text.strip() for text in texts) and len(set(texts)) == len(texts)
+    return questions if usable else []
+
+
+def offered(question):
+    """The labels to choose from. Without any, the user answers in words and the details list the options."""
+    options = question.get("options")
+    labels = [option.get("label") if isinstance(option, dict) else None
+              for option in (options if isinstance(options, list) else ())]
+    fit = 2 <= len(labels) <= 6 and all(isinstance(label, str) and label.strip() and label.isprintable()
+                                        and len(label) <= 100 for label in labels)
+    return labels if fit and len({label.strip() for label in labels}) == len(labels) else []
+
+
+def unread():
+    """Whether the agent that would read the answer has gone."""
+    line = select.poll()
+    line.register(sys.stdout.fileno(), select.POLLHUP)  # macOS reports it only when asked.
+    return any(state & (select.POLLHUP | select.POLLERR) for _, state in line.poll(0))
+
+
+def decision(ident):
+    """The answered question, or None when it ended without an answer or nobody waits for one any more."""
+    while not unread():
+        if refusal(ident):
+            return None
+        if any(item["id"] == ident for _, item in pending()):
+            time.sleep(1)
+            continue
+        code, item, _ = read_notice(ident, ASK_ROUND)
+        if code == REFUSED:
+            return None
+        if code == 0 and item["state"] != "open":
+            return item if outcome(item) == 0 else None
+        if code:
+            time.sleep(5)
+    return None
+
+
+def ask(agent, data):
+    """Send what the agent asks at its prompt to the user's devices too, one question after the other.
+
+    The prompt stays open meanwhile, and the first answer wins. Answers from elsewhere are printed for the
+    agent. An answer at the prompt settles the marker, which ends the question and with it this hook.
+    """
+    questions = own_questions(agent, data)
+    session, member, prompt = marks(agent, data)
+    host, project = place(data.get("cwd"))
+    source = {"type": "question", "name": prompt_sender("Claude", project, prompt), "emoji": "❓",
+              "host": host, "project": project}
+    answers, marker, delay = {}, None, HOOK_DELAY
+    try:
+        for number, question in enumerate(questions, 1):
+            text, choices = short(question["question"]), offered(question)
+            fields = {"body": text, "choices": choices,
+                      **show_all("AskUserQuestion", {"questions": [question]}, text),
+                      "facts": key_facts(Question=f"{number} of {len(questions)}" if len(questions) > 1 else None,
+                                         Folder=data.get("cwd"))}
+            ident = str(uuid.uuid4())
+            body = pack(ident, dict(source), fields)
+            with take("hooks", wait=True):
+                if marker is None:
+                    settle(f"{session}-{member}-*.json")
+                elif not marker.exists():
+                    return
+                else:
+                    marker.unlink()
+                marker = WAITING / f"{prompt}-{ident}.json"
+                save(marker, {"id": ident, "since": time.time() + delay - HOOK_DELAY})
+                post(body, delay=delay)
+            # Whoever answered the first question is there for the next.
+            delay = 0
+            item = decision(ident)
+            if item is None:
+                return
+            choice = item["answer"].get("choice")
+            answers[question["question"]] = choices[choice - 1] if choice else item["answer"]["text"]
+        with take("hooks", wait=True):
+            if marker is None or not marker.exists():
+                return
+            marker.unlink()
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
+            "behavior": "allow", "updatedInput": {**data["tool_input"], "answers": answers}}}}))
+    finally:
+        if marker is not None:
+            with take("hooks", wait=True):
+                settle(marker.name)
 
 
 def forget_copies():
@@ -598,19 +721,26 @@ def forget_old(folder, life):
 
 
 def hook(event, agent):
-    """An agent's own hook says that it waits for the user (blocked) or goes on (resumed)."""
+    """An agent's own hook says that it waits for the user (blocked) or goes on (resumed).
+
+    With ask, the hook waits itself and gives the agent the user's answers from elsewhere.
+    """
     if pending():
         start_delivery()
     data = json.load(sys.stdin)
+    if event == "ask":
+        for name in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(name, lambda *_: sys.exit())
+        return ask(agent, data)
     # Agents run their hooks side by side. One at a time, none can settle an alert that is half made.
     with take("hooks", wait=True):
         handle_hook(event, agent, data)
 
 
 def handle_hook(event, agent, data):
-    session = digest(agent, str(data.get("session_id")))
-    member = digest(str(data.get("agent_id") or ""))
-    prompt = f"{session}-{member}-{digest(str(data.get('tool_name') or ''))}"
+    session, member, prompt = marks(agent, data)
+    if event == "blocked" and own_questions(agent, data):
+        return  # Its ask hook sends them.
 
     if event == "blocked" and data.get("hook_event_name") == "Notification":
         # Claude's prompt is still open and nobody has typed for some seconds.
@@ -626,11 +756,7 @@ def handle_hook(event, agent, data):
     if event == "blocked":
         client = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode"}.get(agent, "Session")
         where, fields = describe(client, data)
-        name = f"{client} in {where['project']}" if where["project"] else client
-        # Cockpit replaces earlier signals from a sender. Prompts can overlap within a session, so each
-        # has a mark of its own.
-        name = " ".join(plain(name).split())[:55].strip() + f" #{digest(prompt)[:4]}"
-        source = {"type": "attention", "name": name, "emoji": "✋", **where}
+        source = {"type": "attention", "name": prompt_sender(client, where["project"], prompt), "emoji": "✋", **where}
         ident = str(uuid.uuid4())
         waiting = {"id": ident, "since": time.time()}
         # Claude asks here too when the prompt is settled at once, and says nothing more until the tool
@@ -783,7 +909,7 @@ def build_parser():
     action.add_argument("--list", action="store_true", help="print what is still open")
     action.add_argument("--status", action="store_true", help="say whether everything works")
     action.add_argument("--skill", action="store_true", help="print the guide for agents")
-    action.add_argument("--hook", nargs=2, metavar=("blocked|resumed", "AGENT"), help=argparse.SUPPRESS)
+    action.add_argument("--hook", nargs=2, metavar=("blocked|resumed|ask", "AGENT"), help=argparse.SUPPRESS)
     action.add_argument("--deliver", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--sender", type=sender, help="a stable name for this piece of work, used in the title")
     parser.add_argument("--emoji", type=emoji, help="one emoji that says what it is about; always needed")

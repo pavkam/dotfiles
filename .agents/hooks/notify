@@ -1,6 +1,8 @@
 #!/bin/sh
-# Called by coding agents' hooks: notify blocked|resumed AGENT, with the hook's JSON on stdin.
-# Says when an agent waits at a prompt, and that it goes on. Never fails and never prints.
+# Called by coding agents' hooks: notify blocked|resumed|ask AGENT, with the hook's JSON on stdin.
+# Says when an agent waits at a prompt, and that it goes on. Never fails. Only ask prints: it waits
+# for the user's answers from the phone or another computer and gives them to the agent.
+[ "$1" != ask ] || exec "$HOME/.local/bin/notify" --hook ask "$2" 2>/dev/null
 state=${XDG_STATE_HOME:-$HOME/.local/state}/notify
 # This runs after every tool call, so stop early when nothing waits. What a restart left
 # undelivered counts too: any agent that works gets it going again.

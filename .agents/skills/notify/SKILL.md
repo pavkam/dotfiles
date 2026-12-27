@@ -25,7 +25,7 @@ The first four rows can carry the content below. They require a message and crea
 
 ## Give the user what they need to decide
 
-`--message` is all that a list or the lock screen shows, up to 300 characters. It must make sense alone: what happened, and what you need. Leave out private data. Put everything else on the notice's page, so the user can judge it on the phone without opening the session:
+`--message` is all that a list or the lock screen shows, up to 300 characters. It must make sense alone: what happened, and what you need. Its first sentence is the title in the apps, so start a question with the question itself. Leave out private data. Put everything else on the notice's page, so the user can judge it on the phone without opening the session:
 
 - `--details FILE` (or `-` for standard input) takes Markdown: headings, lists, tables and code. Put code and commands in fenced blocks that name their language, and changes in a `diff` block. Show the lines that matter, such as the failing test and its error, instead of a whole log.
 - `--fact "Commit=1a2b3c4"` adds a key fact, such as a commit, an exit code or a cost. Say what the message doesn't: repeat nothing from it, nor the project and computer, which the page always shows.
@@ -42,6 +42,8 @@ Cockpit masks credentials in text and text files. It can't look into pictures, P
 The printed ID identifies the queued request. Let the command retry automatically with that ID. A new send creates a new request and can ring twice. Check an ID with `--get`. A phone result of `accepted` means Apple accepted delivery. It does not show whether the user read it. Use `--status` for queue and delivery problems. Report unresolved delivery in the session.
 
 ## Wait for a decision
+
+In Claude Code, a question asked with the AskUserQuestion tool reaches the user's devices by itself after 30 seconds, and the answer comes back as usual. Don't send it again with `notify`. Elsewhere, use the command.
 
 Ask once. The user can answer on the question's page in a paired app or in the session. For an older app, point them to the session. Use `--block` when the work needs an answer before it can continue.
 
