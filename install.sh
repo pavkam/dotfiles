@@ -1163,9 +1163,12 @@ function install_rex_section() {
 }
 
 function add_agent_session_hook() {
-  # Appends the shared-instructions hook to an agent's JSON hooks, keeping its other settings.
-  local settings=$1 status=$2 backup suffix=0
-  local command="/bin/sh -c '\"\$HOME/.agents/instructions/load\" 2>/dev/null || true'"
+  # Adds the shared-instructions hook to an agent's JSON hooks, keeping its other settings.
+  # PART is rules or memory for an agent that needs a hook for each.
+  local settings=$1 status=$2 part=$3 backup suffix=0
+  local command="/bin/sh -c '\"\$HOME/.agents/instructions/load\"${part:+ $part} 2>/dev/null || true'"
+  local marker=".agents/instructions/load"
+  [ "$part" != memory ] || marker=".agents/instructions/load\" memory"
   backup="$BACKUP_DIR/${settings#"$HOME"/}"
   while [ -e "$backup" ]; do
     suffix=$((suffix + 1))
@@ -1173,7 +1176,7 @@ function add_agent_session_hook() {
   done
   roll "Adding the shared agent instructions hook to '$settings'..." "Hooking ${settings##*/}"
   run python3 "$DOTFILES_DIR/shell/add-session-hook.py" "$settings" "$command" \
-    ".agents/instructions/load" "$backup" ${status:+"$status"}
+    "$marker" "$backup" ${status:+"$status"}
 }
 
 function configure_agent_instructions() {
@@ -1184,8 +1187,10 @@ function configure_agent_instructions() {
     warn "Skipping agent instruction hooks: python3 is missing."
     return 0
   fi
-  add_agent_session_hook "$HOME/.claude/settings.json" ||
-    warn "Could not add the instructions hook to Claude Code. See '$LOG_FILE'."
+  # Claude Code cuts off long hooks, so the rules and the memory each have their own.
+  { add_agent_session_hook "$HOME/.claude/settings.json" "" rules &&
+    add_agent_session_hook "$HOME/.claude/settings.json" "" memory; } ||
+    warn "Could not add the instructions hooks to Claude Code. See '$LOG_FILE'."
   if [ -d "$HOME/.codex" ]; then
     add_agent_session_hook "$HOME/.codex/hooks.json" "Loading shared agent instructions" ||
       warn "Could not add the instructions hook to Codex. See '$LOG_FILE'."

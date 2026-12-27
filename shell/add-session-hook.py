@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Add a SessionStart command hook to an agent's JSON hook settings, once.
+"""Add a SessionStart command hook to an agent's JSON hook settings, once, or bring it up to date.
 
 Usage: add-session-hook.py SETTINGS COMMAND MARKER BACKUP [STATUS]
 
-Leaves the file alone when a hook command already contains MARKER. Otherwise
-copies the original to BACKUP and appends the hook after the existing ones,
-keeping every other setting.
+Leaves the file alone when it has this very command. A hook whose command
+contains MARKER gets the new command and keeps its place. Otherwise the hook is
+appended after the existing ones. Copies the original to BACKUP before a change
+and keeps every other setting.
 """
 import json
 import os
@@ -30,14 +31,17 @@ def main():
     groups = hooks.setdefault("SessionStart", [])
     if not isinstance(hooks, dict) or not isinstance(groups, list):
         sys.exit(f"{path}: unexpected hooks layout")
-    for group in groups:
-        for hook in (group or {}).get("hooks", []):
-            if marker in str((hook or {}).get("command", "")):
-                return
-    entry = {"type": "command", "command": command, "timeout": 5}
-    if status:
-        entry["statusMessage"] = status
-    groups.append({"hooks": [entry]})
+    present = [hook for group in groups for hook in (group or {}).get("hooks", []) if hook]
+    if any(hook.get("command") == command for hook in present):
+        return
+    old = next((hook for hook in present if marker in str(hook.get("command", ""))), None)
+    if old:
+        old["command"] = command
+    else:
+        entry = {"type": "command", "command": command, "timeout": 5}
+        if status:
+            entry["statusMessage"] = status
+        groups.append({"hooks": [entry]})
     if os.path.exists(path):
         os.makedirs(os.path.dirname(backup), exist_ok=True)
         shutil.copy2(path, backup)
@@ -50,7 +54,7 @@ def main():
     if os.path.exists(path):
         shutil.copymode(path, temp)
     os.replace(temp, path)
-    print("added")
+    print("updated" if old else "added")
 
 
 if __name__ == "__main__":

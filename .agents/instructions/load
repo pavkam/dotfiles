@@ -1,14 +1,17 @@
 #!/bin/sh
-# Prints the shared agent instructions for a SessionStart hook.
+# Prints the shared agent instructions for a SessionStart hook: all of them, or only "rules" or "memory".
+# Claude Code cuts off a hook after 10,000 characters, so there each part has a hook of its own.
 # Top-level *.md files always load; rex/*.md load only inside a Rex pane.
 dir=$(cd -- "$(dirname -- "$0")" && pwd) || exit 0
 sep=
-for file in "$dir"/*.md; do
-  [ -f "$file" ] || continue
-  printf '%s' "$sep"; cat -- "$file"; sep='
+if [ "$1" != memory ]; then
+  for file in "$dir"/*.md; do
+    [ -f "$file" ] || continue
+    printf '%s' "$sep"; cat -- "$file"; sep='
 '
-done
-if [ -n "$REX_BLOCK" ]; then
+  done
+fi
+if [ "$1" != memory ] && [ -n "$REX_BLOCK" ]; then
   for file in "$dir"/rex/*.md; do
     [ -f "$file" ] || continue
     printf '%s' "$sep"; cat -- "$file"; sep='
@@ -17,7 +20,7 @@ if [ -n "$REX_BLOCK" ]; then
 fi
 # Memory prints its own rules, and nothing on a computer that has none.
 mem=$(command -v mem || echo "$HOME/.local/bin/mem")
-if [ -x "$mem" ]; then
+if [ "$1" != rules ] && [ -x "$mem" ]; then
   printf '%s' "$sep"; "$mem" context --within 2 2>&1
 fi
 exit 0
