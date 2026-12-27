@@ -476,18 +476,20 @@ mesh leave --agent editor
 
 A `rex:` endpoint accepts only Claude Code and Codex. In Codex, add `--thread "$CODEX_THREAD_ID"` to queue directly to that thread. With only a Rex block, Mesh checks the running agent, protects drafts, types the notice and presses Enter. A notice starts with the sender's ID, role, machine and, for a Rex sender, block: `[build-lead lead hub block:…] Review complete`. Join and departure notices read `joined` and `left`. A long message is shortened and points to `mesh inbox`. Any other harness, or one without a pane, can join with `--from inbox` and use `mesh inbox --agent editor --wait 30`. Existing agents get join and departure notices. A broadcast without filters goes to all other reachable agents.
 
-**Connect computers.** Put private settings in `~/.zshenv.local`. For example, if only the hub can open SSH connections to the other two computers, give it these settings.
+**Connect computers.** Nothing to configure when your computers are in Rex's host list (`rex hosts`). Each daemon dials the SSH hosts listed there and reads the list again every minute. A computer that cannot open a connection to another is reached through the links the others open. SSH needs a known host key and a noninteractive login. Every host in that list sees the roster and can relay messages, so list only accounts you trust.
+
+To override the list, set `MESH_SSH_HOSTS` in `~/.zshenv.local`. Set it to nothing to dial no one. For example, if only the hub can open SSH connections to the other two computers, without Rex it needs these settings.
 
 ```sh
 export MESH_HOST=hub
 export MESH_SSH_HOSTS="left=left-ssh right=right-ssh"
 ```
 
-Set `MESH_HOST` to `left` and `right` on the respective computers and leave their `MESH_SSH_HOSTS` empty. The defaults are the short hostname and no outgoing links. Separate peers with spaces or commas. A plain SSH alias works when the names match. SSH needs a known host key and a noninteractive login. Keep credentials and aliases in your own SSH config.
+The computer name in addresses is the short hostname unless `MESH_HOST` sets it. Separate peers with spaces or commas. A plain SSH alias works when the names match. Keep credentials and aliases in your own SSH config.
 
 Run `mesh start` on the hub from a shell with the new settings. A join or incoming SSH bridge also starts the per-user daemon. It listens on a private Unix socket. Each pair keeps one two-way SSH connection. If both ends dial at once, they agree which connection to keep and close the duplicate. Agents registered offline appear on connection. The left computer can now send through the hub to the right, and replies travel back over the same links.
 
-`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing peers or upgrading, coordinate with other agents and run `mesh stop && mesh start`.
+`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing `MESH_SSH_HOSTS` or upgrading, coordinate with other agents and run `mesh stop && mesh start`.
 
 **Delivery and privacy.** `received` means the destination saved the message. Only `acknowledged` confirms the agent ran `mesh ack`. Without an ID, `mesh ack` acknowledges all of the agent's unread messages and prints each with its sender and text. Check a pending receipt with the same ID while Mesh retries for up to ten minutes. Leaving deletes the local mailbox. Otherwise, mail expires after a day in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`.
 

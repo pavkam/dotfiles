@@ -13,6 +13,7 @@ from . import MAX_FRAME, MAX_HOPS, MeshError, Unreachable, destinations, encode,
 
 HEARTBEAT = 15
 RPC_TIMEOUT = 12
+DISCOVER = 60
 SSH = ("ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
        "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
        "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
@@ -288,16 +289,33 @@ class Network:
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
 
+    def connect(self, wanted):
+        """One dialler for each wanted host. A removed or changed host loses its link."""
+        for peer, (target, task) in list(self.diallers.items()):
+            if wanted.get(peer) != target:
+                task.cancel()
+                del self.diallers[peer]
+                self.errors.pop(peer, None)
+        for peer, target in wanted.items():
+            if peer != self.host and peer not in self.diallers:
+                self.diallers[peer] = (target, asyncio.create_task(self.dial(peer, target)))
+
+    async def discover(self):
+        # The Rex host list changes while the daemon runs, and may not answer yet.
+        while True:
+            wanted = await asyncio.get_running_loop().run_in_executor(None, destinations)
+            if wanted is not None:
+                self.connect(wanted)
+            await asyncio.sleep(DISCOVER)
+
     def start(self):
-        for peer, target in destinations().items():
-            if peer != self.host:
-                self.diallers[peer] = asyncio.create_task(self.dial(peer, target))
         self.timer = asyncio.create_task(self.heartbeat())
+        self.discovery = asyncio.create_task(self.discover())
 
     async def stop(self):
         for link in self.links.values():
             link.close()
-        tasks = [self.timer, *self.diallers.values()]
+        tasks = [self.timer, self.discovery, *(task for _, task in self.diallers.values())]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

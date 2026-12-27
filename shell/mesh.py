@@ -28,7 +28,7 @@ def parse(argv):
   mesh leave --agent editor
 
 Use --json with any command. MESH_AGENT supplies --agent.
-Set MESH_SSH_HOSTS to your trusted SSH aliases on the dialling hosts.""")
+Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
     parser.add_argument("--json", action="store_true", help="print a single JSON value")
     parser.add_argument("--skill", action="store_true", help="print the guide for agents")
     commands = parser.add_subparsers(dest="op", metavar="command")

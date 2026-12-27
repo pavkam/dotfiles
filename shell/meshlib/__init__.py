@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import socket
+import subprocess
 import uuid
 from pathlib import Path
 
@@ -69,17 +70,49 @@ def hostname():
     return name(setting("MESH_HOST") or socket.gethostname().split(".")[0].lower(), "host (MESH_HOST)")
 
 
+TARGET = r"(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*"
+
+
+def rex_hosts():
+    """The SSH hosts Rex knows, by label. None when Rex cannot be asked."""
+    try:
+        run = subprocess.run(["rex", "--autostart=false", "--timeout", "5s", "hosts", "list", "--json"],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8, check=True)
+        hosts = [(str(e["host"]["label"]), e["host"]["endpoints"]) for e in json.loads(run.stdout)["hosts"]]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    result, here = {}, hostname()
+    for label, endpoints in hosts:
+        for endpoint in endpoints:
+            match = re.fullmatch(rf"ssh://({TARGET})(:\d+)?/?", str(endpoint))
+            if not match:
+                continue
+            target = f"ssh://{match[1]}{match[2]}" if match[2] else match[1]
+            key = label.lower()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,62}", key):
+                key = match[1].split("@")[-1].split(".")[0].lower()
+            if key != here and target not in result.values():
+                result.setdefault(key, target)
+            break
+    return result
+
+
 def destinations():
-    """An explicit logical-name=ssh-alias also suppresses a reverse dial before discovery."""
+    """MESH_SSH_HOSTS when set, even to nothing. Otherwise the hosts Rex knows.
+
+    An explicit logical-name=ssh-alias also suppresses a reverse dial before discovery."""
+    configured = setting("MESH_SSH_HOSTS", None)
+    if configured is None:
+        return rex_hosts()
     result = {}
-    for entry in re.split(r"[\s,]+", setting("MESH_SSH_HOSTS").strip()):
+    for entry in re.split(r"[\s,]+", configured.strip()):
         if not entry:
             continue
         key, equals, target = entry.partition("=")
         if not equals:
             target = key
             key = target.split("@")[-1].split(".")[0].lower()
-        if not re.fullmatch(r"(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*", target):
+        if not re.fullmatch(TARGET, target):
             raise MeshError("Use SSH host aliases separated by spaces or commas in MESH_SSH_HOSTS.")
         if target in result.values():
             continue

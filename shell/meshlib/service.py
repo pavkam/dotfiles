@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import select
 import signal
 import socket
@@ -15,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import MAX_FRAME, SCRIPT, MeshError, destinations, encode, hostname, read_frame
+from . import MAX_FRAME, SCRIPT, MeshError, destinations, encode, hostname, read_frame, setting
 from .directory import Directory
 from .network import Link
 
@@ -49,6 +50,15 @@ def connect(path):
         return None
 
 
+def search_path():
+    """An SSH bridge starts the daemon with a bare PATH, without rex or codex."""
+    user = Path.home()
+    node = sorted(user.glob(".nvm/versions/node/v*/bin"),
+                  key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)])
+    extra = [user / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), *node[-1:]]
+    return os.pathsep.join([os.environ.get("PATH", os.defpath), *map(str, extra)])
+
+
 def open_service(home, path, op):
     with (home / "startup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -60,8 +70,9 @@ def open_service(home, path, op):
         if op == "bridge" and (home / "stopped").exists():
             raise MeshError("This host has stopped mesh. Run mesh start locally.")
         hostname()
-        destinations()
-        env = dict(os.environ, MESH_HOME=str(home))
+        if setting("MESH_SSH_HOSTS", None) is not None:
+            destinations()
+        env = dict(os.environ, MESH_HOME=str(home), PATH=search_path())
         for key in ("REX_BLOCK", "REX_SESSION", "CODEX_THREAD_ID", "MESH_AGENT"):
             env.pop(key, None)
         proc = subprocess.Popen([sys.executable, str(SCRIPT), "daemon"], cwd=home, env=env,

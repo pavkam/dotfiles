@@ -715,6 +715,42 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.directory.local()), 2)
         self.assertFalse(self.directory.store.inbox(self.target["id"], 10))
 
+    async def test_destinations_default_to_the_rex_hosts(self):
+        def host(label, *endpoints):
+            return {"host": {"label": label, "endpoints": list(endpoints)}}
+        listed = {"hosts": [host("Aelita", "ssh://alex@aelita.example.net"), host("Lab box", "ssh://lab.example.net"),
+                            host("Ported", "ssh://me@ported.example.net:2222"), host("Local", "unix:///tmp/rex.sock"),
+                            host("Bad", "ssh://-oProxyCommand=x"), host("Here", "ssh://here.example.net")]}
+        done = subprocess.CompletedProcess([], 0, json.dumps(listed))
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home, MESH_HOST="here"):
+            os.environ.pop("MESH_SSH_HOSTS", None)
+            os.environ.pop("ZDOTDIR", None)
+            with mock.patch("meshlib.subprocess.run", return_value=done):
+                self.assertEqual(destinations(), {"aelita": "alex@aelita.example.net", "lab": "lab.example.net",
+                                                  "ported": "ssh://me@ported.example.net:2222"})
+            with mock.patch("meshlib.subprocess.run", side_effect=OSError):
+                self.assertIsNone(destinations())
+            os.environ["MESH_SSH_HOSTS"] = ""
+            with mock.patch("meshlib.subprocess.run", side_effect=AssertionError("Rex must not be asked")):
+                self.assertEqual(destinations(), {})
+
+    async def test_changed_hosts_replace_their_diallers(self):
+        network = self.directory.network
+
+        async def dial(peer, target):
+            await asyncio.Event().wait()
+
+        with mock.patch.object(network, "dial", side_effect=dial):
+            network.connect({"a": "a", "b": "b", "here": "here"})
+            first = dict(network.diallers)
+            self.assertEqual(sorted(first), ["a", "b"])
+            network.connect({"a": "a", "c": "c"})
+            self.assertEqual(sorted(network.diallers), ["a", "c"])
+            self.assertIs(network.diallers["a"], first["a"])
+            await asyncio.sleep(0)
+            self.assertTrue(first["b"][1].cancelled())
+            network.connect({})
+
     async def test_destinations_are_aliases_and_explicit_names(self):
         with mock.patch.dict(os.environ, MESH_SSH_HOSTS="worker, worker hub=user@jump"):
             self.assertEqual(destinations(), {"worker": "worker", "hub": "user@jump"})
