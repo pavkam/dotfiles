@@ -22,7 +22,7 @@ sys.path.insert(0, str(SHELL))
 from meshlib import MAX_CHANNELS, MeshError, Unreachable, destinations, new_id
 from meshlib.directory import Directory, ROUTE_GRACE
 from meshlib.network import HEARTBEAT, Link, path_of
-from meshlib.store import Store
+from meshlib.store import RETRY_FOR, Store
 
 BLOCK = "block:11111111-2222-4333-8444-555555555555"
 THREAD = "11111111-2222-4333-8444-666666666666"
@@ -204,6 +204,27 @@ class Commands(Cluster):
         for host in "abc":
             self.in_channel(host, "release")
             self.in_channel(host, "general", *everyone)
+
+    def test_channel_posts_reach_a_member_after_its_host_returns_in_order(self):
+        self.node("a", "b")
+        self.node("b")
+        self.join("b", "writer")
+        self.join("a", "lead")
+        self.channel("a", "lead", "create", "release", PLAN)
+        self.in_channel("b", "release", "lead@a")
+        self.channel("b", "writer", "join", "release")
+        self.in_channel("a", "release", "lead@a", "writer@b")
+        self.run_mesh("b", "stop")
+        self.in_channel("a", "release", "lead@a")
+        posts = ["one", "two", "three"]
+        for post in posts:
+            sent, = self.run_mesh("a", "broadcast", post, "--channel", "release", "--agent", "lead", error=True)
+            self.assertEqual((sent["to"], sent["status"]), ("writer@b", "pending"))
+            self.assertIn("No route", sent["error"])
+        self.run_mesh("b", "start")
+        rows = self.wait_for(lambda: [r for r in self.inbox("b", "writer") if r["kind"] == "message"],
+                             lambda rows: len(rows) == 3, 20)
+        self.assertEqual([r["message"] for r in rows], posts)
 
     def test_single_daemon_and_persistent_local_roster(self):
         self.node("a")
@@ -761,15 +782,15 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(directory.network, "call", lost):
             result = await directory.send(self.source, self.target, "once")
         self.assertEqual(result["status"], "pending")
-        row, = directory.store.pending()
-        self.assertEqual(row["id"], result["id"])
         target = self.target["id"]
+        row = directory.store.next_pending(target)
+        self.assertEqual(row["id"], result["id"])
         waiting = directory.store.registration(target)["waiting"]
         await directory.transmit(json.loads(row["document"]))
         self.assertEqual(directory.store.receipt(self.source["id"], row["id"])["status"], "received")
         self.assertEqual(directory.store.registration(target)["waiting"], waiting)
         self.assertEqual(len(directory.store.inbox(target, 10)), 1)
-        self.assertFalse(directory.store.pending())
+        self.assertFalse(directory.store.pending_targets())
 
     async def test_stale_retries_do_not_reach_a_replacement(self):
         directory = self.directory
@@ -784,7 +805,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         directory = self.directory
         store = directory.store
         for host in ["offline"] * 100 + ["back"]:
-            remote = dict(self.target, address="worker@" + host, host=host)
+            remote = dict(self.target, address="worker@" + host, host=host, id=new_id())
             doc = directory.pair(self.source, remote, "message", message="retry", id=new_id())
             store.queue(doc)
             incoming = new_id()
@@ -797,13 +818,84 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             return {"status": "received" if request["op"] == "message" else "acknowledged"}
 
         with mock.patch.object(directory.network, "call", route):
-            await directory.retry_batch()
             self.assertEqual((await directory.command({"op": "status"}))["pending"], 101)
+            await directory.retry_batch()
             await directory.retry_batch()
         self.assertEqual(store.pending_count(), 100)
         self.assertEqual(store.receipt(self.source["id"], doc["id"])["status"], "received")
         self.assertEqual(store.incoming(self.source["id"], incoming)["ack"], 2)
         self.assertEqual(len(store.acknowledgements()), 100)
+
+    async def test_messages_to_one_agent_stay_in_order_across_an_outage(self):
+        directory = self.directory
+        down, up = [dict(self.target, address="worker@" + host, host=host, id=new_id()) for host in ("down", "up")]
+        directory.update(directory.local() + [down, up], {"here", "down", "up"})
+        offline, tried = {"down"}, []
+
+        async def route(host, doc):
+            tried.append(doc["message"])
+            await asyncio.sleep(0)
+            if host in offline:
+                raise Unreachable("offline")
+            return {"status": "received"}
+
+        with mock.patch.object(directory.network, "call", route):
+            sent = await asyncio.gather(*(directory.send(self.source, down, body) for body in ("one", "two")))
+            self.assertEqual([(r["status"], r["error"]) for r in sent], [("pending", "offline")] * 2)
+            self.assertEqual(tried, ["one"])
+            self.assertEqual((await directory.send(self.source, up, "other host"))["status"], "received")
+            await directory.retry_batch()
+            self.assertNotIn("two", tried)
+            offline.clear()
+            tried.clear()
+            # A new message waits its turn behind the queued ones, also while a retry is running.
+            _, last = await asyncio.gather(directory.retry_batch(), directory.send(self.source, down, "three"))
+        self.assertEqual(tried, ["one", "two", "three"])
+        self.assertEqual(last["status"], "received")
+        self.assertNotIn("error", last)
+        self.assertEqual((directory.store.pending_count(), directory.flushing), (0, {}))
+
+    async def test_a_slow_recipient_does_not_hold_the_command(self):
+        directory = self.directory
+        release = asyncio.Event()
+
+        async def slow(host, doc):
+            await release.wait()
+            return {"status": "received"}
+
+        with mock.patch.object(directory.network, "call", slow), mock.patch("meshlib.directory.SEND_WAIT", 0.05):
+            sent = await directory.send(self.source, self.target, "slow")
+            self.assertEqual(sent["status"], "pending")
+            task = directory.flushing[self.target["id"]]
+            release.set()
+            await task
+        self.assertEqual(directory.store.receipt(self.source["id"], sent["id"])["status"], "received")
+
+    async def test_broadcast_queues_for_members_behind_a_lost_route(self):
+        directory = self.directory
+        def remote(agent, *channels):
+            return dict(self.source, address=agent + "@peer", agent=agent, host="peer", id=new_id(),
+                        channels={c: "x" for c in ("general", *channels)})
+        member, outsider = remote("member", "work"), remote("outsider")
+
+        async def post(**filters):
+            rows = await directory.command({"op": "broadcast", "agent": "lead", "message": "hi",
+                                            "channel": "work", **filters})
+            return [(r["to"], r["status"]) for r in rows]
+
+        directory.update(directory.local() + [member, outsider], {"here", "peer"})
+        directory.update(directory.local(), {"here"})
+        local = ("worker@here", "received")
+        self.assertEqual(await post(), [("member@peer", "pending"), local])
+        self.assertEqual(await post(role="none"), [])
+        self.assertNotIn("member@peer", [m["address"] for m in await directory.command({"op": "list"})])
+        with mock.patch("meshlib.directory.time") as clock:
+            clock.monotonic.return_value = time.monotonic() + RETRY_FOR + 1
+            self.assertEqual(await post(), [local])
+        # Its host is back without it, so it left.
+        directory.update(directory.local(), {"here", "peer"})
+        directory.update(directory.local(), {"here"})
+        self.assertEqual(await post(), [local])
 
     async def test_reading_a_held_notice_cancels_the_paste(self):
         directory = self.directory

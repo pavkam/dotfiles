@@ -1,5 +1,6 @@
 """Membership, acknowledged mail and local delivery. Only neighbours talk to Network."""
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -8,12 +9,14 @@ import time
 from . import GENERAL, MAX_CHANNELS, MeshError, Unreachable, message_text, name, new_id, setting, text, token
 from .backends import Gone, backend
 from .network import Network
-from .store import Store
+from .store import RETRY_FOR, Store
 
 # Long enough for a hub to restart and its neighbours to dial again.
 ROUTE_GRACE = 30
 # A submission is up to three Rex calls of ten seconds each.
 DRAIN = 32
+# A command gives up after 35 seconds. The message stays queued.
+SEND_WAIT = 25
 # Claude Code folds a paste over 800 UTF-16 units into a placeholder, which
 # cannot be checked before Enter. Codex does the same over 1000.
 NOTICE = 600
@@ -68,7 +71,8 @@ class Directory:
         self.store.prune()
         self.members = {}
         self.departures = {}
-        self.busy = set()
+        self.missed = {}
+        self.flushing = {}
         self.wake = asyncio.Event()
         self.stopping = False
         self.arrival = asyncio.Event()
@@ -118,7 +122,16 @@ class Directory:
                               (current[ident, channel] for ident in audience if (ident, channel) in current))
         return returning
 
+    def remember_missed(self, roster, reachable):
+        """Agents behind a lost route. A broadcast still queues for them while Mesh would retry."""
+        now = time.monotonic()
+        present = {m["id"] for m in roster}
+        self.missed.update((m["id"], (m, now + RETRY_FOR)) for m in self.members.values())
+        self.missed = {ident: (m, deadline) for ident, (m, deadline) in self.missed.items()
+                       if ident not in present and m["host"] not in reachable and now < deadline}
+
     def update(self, roster, reachable):
+        self.remember_missed(roster, reachable)
         previous = seats(self.members.values())
         self.members = {m["address"]: m for m in roster}
         current = seats(roster)
@@ -236,11 +249,14 @@ class Directory:
             return {"left": key}
         return next(row for row in self.channels() if row["id"] == key)
 
-    def listed(self, args):
+    def listed(self, args, missed=False):
         filters = {k: text(args[k], k, limit) for k, limit in (("workspace", 128), ("role", 64))
                    if args.get(k) is not None}
         channel = GENERAL if args.get("channel") is None else name(args["channel"], "channel")
-        return sorted((m for m in self.members.values()
+        members = list(self.members.values())
+        if missed:
+            members += [m for m, deadline in self.missed.values() if time.monotonic() < deadline]
+        return sorted((m for m in members
                        if channel in m["channels"] and all(m[k] == value for k, value in filters.items())),
                       key=lambda m: m["address"])
 
@@ -295,27 +311,41 @@ class Directory:
         return {"status": "received"}
 
     async def transmit(self, doc):
+        """Whether the message left the queue, delivered or refused."""
         ident = doc["id"]
-        if ident in self.busy:
-            return
-        self.busy.add(ident)
         try:
             result = await self.network.call(doc["to"].split("@")[1], doc)
             if result.get("status") != "received":
                 raise Unreachable("Destination did not confirm receipt.")
             self.store.result(ident, "received")
         except Unreachable as error:
-            self.store.result(ident, "pending", str(error))
+            self.store.postpone(doc["target"], str(error))
+            return False
         except MeshError as error:
             self.store.result(ident, "failed", str(error))
+        return True
+
+    async def flush(self, target):
+        """Oldest first, stopping at the first without a receipt, so no message overtakes another."""
+        try:
+            while row := self.store.next_pending(target):
+                if not await self.transmit(json.loads(row["document"])):
+                    return
         finally:
-            self.busy.remove(ident)
+            del self.flushing[target]
+
+    def flushed(self, target):
+        """One flush for each recipient at a time. It also sends what is queued while it runs."""
+        if target not in self.flushing:
+            self.flushing[target] = asyncio.create_task(self.flush(target))
+        return self.flushing[target]
 
     async def send(self, sender, target, message, **extra):
         doc = self.pair(sender, target, "message", id=new_id(), message=message_text(message), **extra)
         self.store.queue(doc)
         self.store.participate(sender["id"])
-        await self.transmit(doc)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(self.flushed(target["id"])), SEND_WAIT)
         return self.store.receipt(sender["id"], doc["id"])
 
     async def acknowledge(self, member, row):
@@ -399,7 +429,7 @@ class Directory:
             return await self.send(sender, self.resolve(args["to"]), args["message"])
         if op == "broadcast":
             message_text(args["message"])
-            targets = [m for m in self.listed(args) if m["id"] != sender["id"]]
+            targets = [m for m in self.listed(args, missed=True) if m["id"] != sender["id"]]
             channel = GENERAL if args.get("channel") is None else args["channel"]
             if channel not in sender["channels"]:
                 raise MeshError(f"Join {channel} before you post there. Use mesh channel join {channel}.")
@@ -495,8 +525,7 @@ class Directory:
             await asyncio.sleep(15)
 
     async def retry_batch(self):
-        pending = self.store.pending()
-        await asyncio.gather(*(self.transmit(json.loads(row["document"])) for row in pending))
+        await asyncio.gather(*(self.flushed(target) for target in self.store.pending_targets()))
         acks = self.store.acknowledgements()
         by_id = {m["id"]: m for m in self.local()}
         await asyncio.gather(*(self.acknowledge(by_id[row["agent"]], row) for row in acks))

@@ -18,7 +18,7 @@ class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
-        self.cursors = {"outbox": 0, "inbox": 0}
+        self.cursor = 0
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS agents(
@@ -133,6 +133,12 @@ class Store:
             self.db.execute("UPDATE outbox SET status=?,error=? WHERE id=? AND status='pending'",
                             (status, error, ident))
 
+    def postpone(self, target, error):
+        """Every message waiting for this agent has the same reason to wait."""
+        with self.db:
+            self.db.execute("""UPDATE outbox SET error=?
+                               WHERE status='pending' AND json_extract(document,'$.target')=?""", (error, target))
+
     def participate(self, aid):
         with self.db:
             self.db.execute("UPDATE agents SET waiting=NULL WHERE id=?", (aid,))
@@ -161,22 +167,22 @@ class Store:
     def pending_count(self):
         return self.db.execute("SELECT count(*) FROM outbox WHERE status='pending'").fetchone()[0]
 
-    def retry_batch(self, box, query):
-        # A prolonged outage on one route must not starve other routes.
-        cursor = self.cursors[box]
-        rows = self.db.execute(query, (cursor,)).fetchall()
-        if not rows and cursor:
-            rows = self.db.execute(query, (0,)).fetchall()
-        self.cursors[box] = rows[-1]["seq"] if len(rows) == 100 else 0
-        return rows
+    def pending_targets(self):
+        return [row[0] for row in self.db.execute("""SELECT DISTINCT json_extract(document,'$.target') FROM outbox
+                                                     WHERE status='pending'""")]
 
-    def pending(self):
-        return self.retry_batch("outbox", """SELECT rowid AS seq,* FROM outbox
-                                             WHERE status='pending' AND rowid>? ORDER BY rowid LIMIT 100""")
+    def next_pending(self, target):
+        return self.db.execute("""SELECT * FROM outbox WHERE status='pending' AND json_extract(document,'$.target')=?
+                                  ORDER BY rowid LIMIT 1""", (target,)).fetchone()
 
     def acknowledgements(self):
-        return self.retry_batch("inbox", """SELECT rowid AS seq,* FROM inbox
-                                            WHERE ack=1 AND rowid>? ORDER BY rowid LIMIT 100""")
+        # A prolonged outage on one route must not starve other routes.
+        query = "SELECT rowid AS seq,* FROM inbox WHERE ack=1 AND rowid>? ORDER BY rowid LIMIT 100"
+        rows = self.db.execute(query, (self.cursor,)).fetchall()
+        if not rows and self.cursor:
+            rows = self.db.execute(query, (0,)).fetchall()
+        self.cursor = rows[-1]["seq"] if len(rows) == 100 else 0
+        return rows
 
     def notices(self):
         return self.db.execute("""SELECT * FROM inbox WHERE ack=0 AND delivery IN ('pending','held')
