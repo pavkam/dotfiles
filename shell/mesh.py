@@ -8,7 +8,7 @@ import sqlite3
 import sys
 
 from meshlib import BUILD, GENERAL, MAX_TEXT, MeshError, SCRIPT
-from meshlib.service import request
+from meshlib.service import RESTART, request
 
 
 class Parser(argparse.ArgumentParser):
@@ -179,7 +179,7 @@ def display(op, data):
         return "Mesh stopped."
     lines = [f"{data['host']}  {data['local']} local · {data['agents']} total · {data['pending']} pending"]
     if data.get("build") != BUILD:
-        lines.append("The daemon runs other code than this command. Run mesh stop && mesh start after an upgrade.")
+        lines.append(RESTART)
     for host, direction in sorted(data["links"].items()):
         state = "roster synced" if data.get("roster_acks", {}).get(host) else "syncing roster"
         lines.append(f"{host}  {direction}  {state}")

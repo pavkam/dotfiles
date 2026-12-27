@@ -570,6 +570,24 @@ class MixedVersions(Cluster):
         self.assertIn("alice@a  hi", plain("inbox", "--agent", "bob"))
         self.assertIn("mesh stop && mesh start", plain("status"))
 
+    def test_channel_commands_refuse_an_older_daemon(self):
+        self.node("a", script=self.old)
+        self.join("a", "bob")
+        self.join("a", "alice")
+        self.node("a")
+        for command in (("broadcast", "scoped", "--channel", "release"), ("broadcast", "all", "--channel", "general"),
+                        ("channel", "create", "release", PLAN), ("channel", "join", "release"),
+                        ("channel", "leave", "release")):
+            failure = self.run_mesh("a", *command, "--agent", "alice", error=True)
+            self.assertIn("mesh stop && mesh start", failure["error"])
+        for command in (("list", "--channel", "release"), ("channels",), ("inbox", "--agent", BLOCK)):
+            self.assertIn("mesh stop && mesh start", self.run_mesh("a", *command, error=True)["error"])
+        self.assertFalse([r for r in self.inbox("a", "bob") if r["kind"] == "message"])
+        self.run_mesh("a", "stop")
+        self.channel("a", "alice", "create", "release", PLAN)
+        self.assertEqual(self.run_mesh("a", "broadcast", "scoped", "--channel", "release", "--agent", "alice"), [])
+        self.assertNotIn("mesh start", self.channel("a", "bob", "join", "missing", error=True)["error"])
+
     def test_rollback_reads_a_mailbox_with_channel_rows(self):
         self.fake_rex()
         self.node("a")

@@ -21,6 +21,9 @@ from .directory import Directory
 from .network import Link
 
 
+RESTART = "The daemon runs other code than this command. Run mesh stop && mesh start after an upgrade."
+
+
 def private(path):
     path.mkdir(parents=True, mode=0o700, exist_ok=True)
     metadata = path.lstat()
@@ -106,6 +109,25 @@ def bridge(client):
             client.sendall(chunk)
 
 
+def ask(client, args):
+    client.settimeout(35)
+    client.sendall(encode(args))
+    with client.makefile("rb") as stream:
+        raw = stream.readline(MAX_FRAME + 1)
+    if not raw or len(raw) > MAX_FRAME:
+        raise MeshError("Lost connection to mesh. Check mesh status.")
+    return json.loads(raw)
+
+
+def outdated(path):
+    """The daemon keeps running the code it started with after an upgrade."""
+    client = connect(path)
+    if not client:
+        return False
+    with client:
+        return ask(client, {"op": "status"})["result"].get("build") != BUILD
+
+
 def request(args):
     op = args["op"]
     if op == "bridge" and sys.stdin.isatty():
@@ -119,15 +141,12 @@ def request(args):
     with client:
         if op == "bridge":
             return bridge(client)
-        client.settimeout(35)
-        client.sendall(encode(args))
-        with client.makefile("rb") as stream:
-            raw = stream.readline(MAX_FRAME + 1)
-        if not raw or len(raw) > MAX_FRAME:
-            raise MeshError("Lost connection to mesh. Check mesh status.")
-        response = json.loads(raw)
+        # A daemon from before channels ignores --channel and would post to every agent.
+        if (op in ("channel", "channels") or args.get("channel") is not None) and outdated(path):
+            raise MeshError("Channels need the current daemon. " + RESTART)
+        response = ask(client, args)
         if "error" in response:
-            raise MeshError(response["error"])
+            raise MeshError(response["error"] + (" " + RESTART if outdated(path) else ""))
         if op == "stop":
             # Newer asyncio unlinks the socket before clients have disconnected.
             # Wait for the process lock so a restart cannot race its predecessor.
