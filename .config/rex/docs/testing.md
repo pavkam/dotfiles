@@ -15,6 +15,7 @@ Tests live in [../tests](../tests). Each one runs in a specific runtime, and its
 Run everything with `tests/run-all.sh [lua|py|all]`, which prints one PASS/FAIL line per suite.
 
 Notes:
+- A rig folder too deep for macOS socket paths, as in a worktree on an external disk, moves to `/tmp/rexrig-<uid>-<id>` and is deleted when the rig stops.
 - Run from `.config/rex` and pass **absolute** paths to `rex do` and `lua`, because tests locate the checkout from their own path.
 - Tests that load plugin files without the toolkit add `lib/` to `package.path` themselves, as a Rex session would.
 - Fakes inject behaviour through the seams plugins expose: a fake `rex` table (`sys.bind`), `ui.clipboard_writer`, and `watch.new(…, { has_inotify = … })`. Prefer a seam over faking a shell command.

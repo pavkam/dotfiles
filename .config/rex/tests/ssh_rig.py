@@ -29,19 +29,27 @@ Host aliases in the ssh_config:
   rigauthbox  its own sshd and key file (port + 3); auth_start() returns the key
             file that auth-failure tests may rename without affecting others
 
-The rig lives in <repo>/.tmp/sshrig, or $REX_SSH_RIG. $REX_SSH_RIG_PORT picks
-the port (default 2299). Sessions on the rig get REX_RIG=1 and
+The rig lives in <repo>/.tmp/sshrig, or $REX_SSH_RIG. A path too long for its
+sockets moves it to /tmp/rexrig-<uid>-<id> until it stops. $REX_SSH_RIG_PORT
+picks the port (default 2299). Sessions on the rig get REX_RIG=1 and
 START_MENU_DONE=1 in their environment, so tests can prove that a command
 really ran over SSH and the remote shell skips the start menu.
 
 Library use (screens.py): acquire() starts the rig and registers the calling
 process; release() stops it once no registered process remains alive.
 """
-import json, os, shutil, signal, socket, subprocess, sys, time
+import hashlib, json, os, shutil, signal, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(os.path.join(HERE, "..", "..", ".."))
-DIR = os.path.abspath(os.environ.get("REX_SSH_RIG") or os.path.join(REPO, ".tmp", "sshrig"))
+DIR = CHOSEN_DIR = os.path.abspath(os.environ.get("REX_SSH_RIG") or os.path.join(REPO, ".tmp", "sshrig"))
+FOLDER_ID = hashlib.sha256(os.path.realpath(DIR).encode()).hexdigest()[:8]
+# macOS allows 103 bytes for a socket path, and ssh's cm-%C with its temporary
+# suffix takes 61 of them. A rig in a deeper folder lives in /tmp until it stops.
+RELOCATED = len(DIR) > 42
+if RELOCATED:
+    # The real path: a board's path is home-relative only when $HOME has no link.
+    DIR = os.path.realpath(f"/tmp/rexrig-{os.getuid()}-{FOLDER_ID}")
 PORT = int(os.environ.get("REX_SSH_RIG_PORT") or 2299)
 SSHD = shutil.which("sshd") or "/usr/sbin/sshd"
 CONFIG = os.path.join(DIR, "ssh_config")
@@ -188,6 +196,8 @@ def stop(quiet=False):
                 os.unlink(path(name))
             except OSError:
                 pass
+    if RELOCATED:
+        shutil.rmtree(DIR, ignore_errors=True)
     if not quiet:
         print("stopped")
 
@@ -233,9 +243,10 @@ def sandbox(name="rigrex"):
     if name not in SANDBOXES:
         raise SystemExit(f"Unknown rig Rex server {name}; choose {', '.join(SANDBOXES)}")
     base = REX_DIR if name == "rigrex" else os.path.join(DIR, name)
-    # Rex caches client ssh connections by destination, so a second rig
-    # instance (REX_SSH_RIG_PORT) names its sandboxes apart: rigrex-2400.
-    alias = name if PORT == 2299 else f"{name}-{PORT}"
+    # Rex caches client ssh connections by destination, with the socket path it
+    # found there, so another rig instance (REX_SSH_RIG_PORT) names its
+    # sandboxes apart by port and folder: rigrex-2400-1a2b3c4d.
+    alias = name if PORT == 2299 else f"{name}-{PORT}-{FOLDER_ID}"
     # Tests that assert on host names can keep the Tasks origin plain while
     # the ssh alias stays unique (REX_SSH_RIG_ORIGIN=plain).
     origin = name if os.environ.get("REX_SSH_RIG_ORIGIN") == "plain" else alias
@@ -292,7 +303,11 @@ def write_rex_files(name="rigrex"):
         os.makedirs(folder, mode=0o700, exist_ok=True)
     # An empty home makes zsh start its first-run wizard, which swallows the
     # first typed keys (tests then type "sh -F …" instead of "ssh -F …").
-    for rc, text in ((".zshrc", "# Rig sandbox shell\nPROMPT='%n@" + name + ":%~ %# '\n"),
+    # A login shell on a Mac puts the system folders first, and with them an ssh
+    # that does not know the rig's hosts.
+    login = f'# Rig sandbox shell\nexport PATH="{REX_BIN}:$PATH"\n'
+    for rc, text in ((".zprofile", login), (".bash_profile", login),
+                     (".zshrc", "# Rig sandbox shell\nPROMPT='%n@" + name + ":%~ %# '\n"),
                      (".bashrc", "# Rig sandbox shell\n")):
         rc_path = os.path.join(box["home"], rc)
         if not os.path.exists(rc_path):
@@ -448,7 +463,7 @@ def main():
         stop()
     elif command == "env":
         config = start()
-        print(f"export REX_SSH_RIG={DIR}\nexport REX_SSH_RIG_CONFIG={config}\nexport REX_SSH_RIG_PORT={PORT}")
+        print(f"export REX_SSH_RIG={CHOSEN_DIR}\nexport REX_SSH_RIG_CONFIG={config}\nexport REX_SSH_RIG_PORT={PORT}")
         if os.path.exists(os.path.join(REX_BIN, "ssh")):
             print(f"export PATH={REX_BIN}:$PATH\nexport REX_RIG_SERVER={REX_ADDRESS}")
     elif command == "rex-start":
