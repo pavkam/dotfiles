@@ -136,7 +136,7 @@ final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
         case .suspended, .blank:
             // A locked display can continue producing valid samples without
             // pixels. Never accept clicks against a stale image.
-            return finish("Window unavailable. Try F5 Remote.")
+            return finish("Unlock the Mac or restore the window.")
         case .stopped: return finish("Capture stopped. Reopen the window.")
         case .idle: return
         @unknown default: return

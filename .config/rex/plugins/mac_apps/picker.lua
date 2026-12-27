@@ -55,7 +55,7 @@ function picker.items(state, recent)
   return rows
 end
 
-function picker.new(host, adapter, recent, note, desktop)
+function picker.new(host, adapter, recent, note)
   local app, field
   local state, problem, pending
   local list = ui.grouped_list{
@@ -152,43 +152,10 @@ function picker.new(host, adapter, recent, note, desktop)
     return "Open"
   end
 
-  -- Keep Screen Sharing reachable before the first window list arrives,
-  -- including on hosts with no Screen Recording grant.
-  local function connect()
-    if pending then return end
-    app:cancel_named("refresh")
-    pending, note = "Preparing desktop…", nil
-    app:effect("desktop", function(exec)
-      local result = exec({ desktop, "prepare" }, { timeout = 900 })
-      pending = nil
-      if result and result.ok then
-        local machine = ui.display((result.stdout or ""):match("[^\r\n]+") or "This Mac")
-        app.chosen = { name = "Remote desktop", desktop = true, machine = machine, control = true }
-        app.closed = true
-      else
-        local reason = result and result.stderr or ""
-        note = ui.display(reason:match("[^\r\n]+") or "Check Mac Apps on this Mac")
-        if not state then app:refresh() end
-      end
-      return true
-    end)
-  end
-  local remote = ui.button{
-    label = function() return (app.width or 40) < 21 and "F5 Remote" or "F5 Remote desktop" end,
-    on_press = connect,
-  }
-  -- Keep recovery instructions readable until the next attempt. A single
-  -- footer row would clip the action to take on a phone.
-  local recovery = ui.text_view{
-    focusable = false, style = "warning", height = 1, hidden = function() return not note or pending end,
-  }
-  local compact_notice
-
   app = ui.app{
     host = host, body = ui.column{
       field,
       ui.status{
-        hidden = function() return compact_notice end,
         left = function()
           if pending then return { { "  " .. pending, "accent" } } end
           if state and not state.screen then return { { "  Allow recording, then refresh", "warning" } } end
@@ -199,22 +166,9 @@ function picker.new(host, adapter, recent, note, desktop)
           return ui.host.badge(ui.host.here(host), math.max(0, (app.width or 40) - 16), false)
         end,
       },
-      remote, recovery, list,
+      list,
     },
     focus = field, bracketed_paste = true, palette_title = "Mac Apps", transitions = false,
-    keys = { F5 = "remote" },
-    before_frame = function(self, _, h)
-      compact_notice = note and not pending and h < 13
-      self.footer_lines = compact_notice and 1 or nil
-      self.footer_divider = not compact_notice
-    end,
-    on_layout = function(_, w, h)
-      if note then
-        local lines = ui.wrap_words(note, math.max(1, w - 2))
-        recovery.text = " " .. table.concat(lines, "\n ")
-        recovery.height = math.min(#lines, 4, math.max(1, h - (compact_notice and 3 or 4)))
-      end
-    end,
     counter = function() return #list.rows > 0 and list:counter() or nil end,
     hints = function()
       local hints = { ui.move_hint }
@@ -228,7 +182,6 @@ function picker.new(host, adapter, recent, note, desktop)
       local item = list:current()
       local actions = {
         { label = verb(item), key = "Enter", action = "open", section = "Apps", enabled = item ~= nil },
-        { label = "Sign in to remote desktop", key = "F5", action = "remote", section = "Apps" },
         { label = "Refresh windows", key = "Ctrl+R", action = "refresh", section = "Apps" },
         ui.zoom_action(host),
       }
@@ -249,10 +202,7 @@ function picker.new(host, adapter, recent, note, desktop)
       return false
     end },
     on_key = function(self, action, value)
-      if action == "remote" or (action == "open" and self.focus == remote) then connect()
-      elseif action == "down" and self.focus == remote then self.focus = list
-      elseif action == "up" and self.focus == remote then self.focus = field
-      elseif action == "open" then choose(list:current())
+      if action == "open" then choose(list:current())
       elseif action == "copy_name" and list:current() then self:copy_value(list:current().label)
       elseif action == "down" and self.focus == field then
         self.focus = list
@@ -264,6 +214,7 @@ function picker.new(host, adapter, recent, note, desktop)
       return true
     end,
   }
+  if note then app:notify(note, "warning") end
   return app
 end
 

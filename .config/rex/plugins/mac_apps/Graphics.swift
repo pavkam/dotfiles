@@ -3,17 +3,6 @@ import CoreVideo
 import Foundation
 import zlib
 
-// One JSON command per line from the owning Rex viewer. The adapter is the
-// sole writer to the pane while live, so text cannot split a Kitty transfer.
-struct Command: Decodable {
-    let op: String
-    var viewport: Viewport?
-    var chrome: String?
-    var x, y: Double?
-    var button: Int?
-    var key, text: String?
-}
-
 // Rows and columns are 1-based in Rex and Kitty. Use the same cell rectangle for
 // placement and hit testing, including any rounding to whole terminal cells.
 struct Viewport: Equatable, Decodable {

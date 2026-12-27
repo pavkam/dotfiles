@@ -1,6 +1,17 @@
 import AppKit
 import ApplicationServices
 
+// One JSON command per line from the owning Rex viewer. The adapter is the
+// sole writer to the pane while live, so text cannot split a Kitty transfer.
+struct Command: Decodable {
+    let op: String
+    var viewport: Viewport?
+    var chrome: String?
+    var x, y: Double?
+    var button: Int?
+    var key, text: String?
+}
+
 // The adapter never posts to a global event tap, moves the Mac pointer or
 // synthesizes input for whatever application happens to be frontmost.
 final class WindowInput {

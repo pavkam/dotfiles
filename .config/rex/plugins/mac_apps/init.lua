@@ -9,8 +9,8 @@ function mac_apps.setup(opts)
   }
   rex.action{
     name = "open_mac_apps", title = "Mac Apps",
-    description = "Control a Mac window or sign in to a remote desktop",
-    keywords = "macos screen sharing remote desktop stream window app switcher kitty",
+    description = "Choose a Mac window to view and control in this tab",
+    keywords = "macos screen stream share window app switcher kitty",
     run = function(ctx)
       local source, blocks = sidebar.source(ctx, "Focus a terminal to open Mac Apps")
       local existing = pane.find(source, blocks)
