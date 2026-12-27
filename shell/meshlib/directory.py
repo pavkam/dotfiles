@@ -2,19 +2,22 @@
 import asyncio
 import json
 import logging
+import re
 import time
 
-from . import MeshError, Unreachable, message_text, name, new_id, setting, text, token
+from . import GENERAL, MAX_CHANNELS, MeshError, Unreachable, message_text, name, new_id, setting, text, token
 from .backends import Gone, backend
 from .network import Network
 from .store import Store
 
-ROUTE_GRACE = 5
+# Long enough for a hub to restart and its neighbours to dial again.
+ROUTE_GRACE = 30
 # A submission is up to three Rex calls of ten seconds each.
 DRAIN = 32
 # Claude Code folds a paste over 800 UTF-16 units into a placeholder, which
 # cannot be checked before Enter. Codex does the same over 1000.
 NOTICE = 600
+ABOUT_GENERAL = "Use this channel to reach every agent on the mesh"
 
 
 def units(value):
@@ -23,6 +26,38 @@ def units(value):
 
 def clip(value, limit):
     return value.encode("utf-16-le")[:2 * limit].decode("utf-16-le", "ignore")
+
+
+def pane_agent(pane, endpoint):
+    """A Rex agent's ID, without the machine. A block UUID leaves 26 of the 63 characters for the pane name."""
+    pane = re.sub(r"[^a-zA-Z0-9_.-]+", "-", pane).strip("-_.")[:26] or "pane"
+    return f"{pane}-{endpoint[-36:].lower()}"
+
+
+def answers_to(member, key):
+    """The pane name is a shorthand. The block still finds an agent whose pane was renamed."""
+    if member["agent"] == key:
+        return True
+    block = member["from"][-36:].lower()
+    return member["from"].startswith("rex:") and (key[-36:].lower() == block or member["agent"] == f"{key}-{block}")
+
+
+def known_channels(value):
+    """Drop a bad entry from a peer. Raising would close the link and hide every agent behind it."""
+    channels = {}
+    for channel, description in value.items() if isinstance(value, dict) else ():
+        try:
+            channels[name(channel, "channel")] = text(description, "the channel description", 256)
+        except MeshError:
+            continue
+        if len(channels) == MAX_CHANNELS:
+            break
+    return {**channels, GENERAL: ABOUT_GENERAL}
+
+
+def seats(members):
+    """Every agent in every channel. General has no presence notices."""
+    return {(m["id"], channel): m for m in members for channel in m["channels"] if channel != GENERAL}
 
 
 class Directory:
@@ -52,67 +87,80 @@ class Directory:
                 "role": text(row["role"], "role", 64),
                 "description": text(row["description"], "description", 256, empty=True),
                 "workspace": text(row["workspace"], "workspace", 128, empty=True),
-                "from": endpoint, "share_screen": row.get("share_screen") is True}
+                "from": endpoint, "share_screen": row.get("share_screen") is True,
+                # Agents and hosts from before channels are only in general.
+                "channels": known_channels(row.get("channels"))}
 
-    def announce(self, kind, member, listeners):
+    def announce(self, kind, member, channel, listeners):
         context = member["role"]
         if member["workspace"]:
             context += " in " + member["workspace"]
         if kind == "join" and member["description"]:
             context += ". " + member["description"]
         for listener in listeners:
-            self.store.accept(listener, member, context, kind)
+            self.store.accept(listener, member, context, kind, channel=channel)
         self.wake.set()
 
     def flush_departures(self, reachable):
         """A missing route is not proof of departure. Distinguish it from a
-        reachable host announcing that an agent left or expired."""
+        reachable host announcing that an agent left a channel, left the mesh or expired."""
         returning = {}
-        for ident, (member, audience, deadline) in list(self.departures.items()):
+        current = seats(self.members.values())
+        for seat, (member, audience, deadline) in list(self.departures.items()):
             if member["host"] not in reachable and time.monotonic() < deadline:
                 continue
-            del self.departures[ident]
-            if self.members.get(member["address"], {}).get("id") == ident:
-                returning[ident] = audience
+            del self.departures[seat]
+            if seat in current:
+                returning[seat] = audience
             else:
-                self.announce("leave", member, (m for m in self.members.values() if m["host"] == self.host
-                                                and m["id"] in audience))
+                channel = seat[1]
+                self.announce("leave", member, channel,
+                              (current[ident, channel] for ident in audience if (ident, channel) in current))
         return returning
 
     def update(self, roster, reachable):
-        old = self.members
+        previous = seats(self.members.values())
         self.members = {m["address"]: m for m in roster}
-        current = {m["id"] for m in roster}
-        previous = {m["id"] for m in old.values()}
-        listeners = [m for m in roster if m["host"] == self.host and m["id"] in previous]
-        audience = {m["id"] for m in listeners}
-        for member in old.values():
-            if member["id"] not in current:
-                self.departures[member["id"]] = (member, audience, time.monotonic() + ROUTE_GRACE)
+        current = seats(roster)
+        listeners = {}
+        for (ident, channel), member in current.items():
+            if member["host"] == self.host and (ident, channel) in previous:
+                listeners.setdefault(channel, {})[ident] = member
+        for seat, member in previous.items():
+            if seat not in current:
+                self.departures[seat] = (member, set(listeners.get(seat[1], ())), time.monotonic() + ROUTE_GRACE)
         returning = self.flush_departures(reachable)
-        for member in roster:
-            if member["id"] not in previous:
-                known = returning.get(member["id"], ())
-                self.announce("join", member, (m for m in listeners if m["id"] not in known))
+        for seat, member in current.items():
+            if seat not in previous:
+                known = returning.get(seat, ())
+                self.announce("join", member, seat[1],
+                              (m for ident, m in listeners.get(seat[1], {}).items() if ident not in known))
 
-    def agent(self, key):
-        address = f"{name(key)}@{self.host}"
-        if address not in self.members:
-            raise MeshError(f"{address} is not registered. Run mesh join first.")
-        return self.members[address]
-
-    def resolve(self, target):
-        if target in self.members:
+    def find(self, target, members, missing):
+        if target in self.members and self.members[target] in members:
             return self.members[target]
-        matches = [m for m in self.members.values() if m["agent"] == target]
+        key, _, host = target.partition("@")
+        matches = [m for m in members if host in ("", m["host"]) and answers_to(m, key)]
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
             raise MeshError("Use a full address. Matches include " + ", ".join(sorted(m["address"] for m in matches)))
-        raise MeshError(f"No route to agent {target}. Check mesh list and mesh routes.")
+        raise MeshError(missing)
+
+    def agent(self, key):
+        """A local agent, which is the only kind a command may act as."""
+        return self.find(key, [m for m in self.members.values() if m["host"] == self.host],
+                         f"{key} is not registered on {self.host}. Run mesh join first.")
+
+    def resolve(self, target):
+        return self.find(target, list(self.members.values()),
+                         f"No route to agent {target}. Check mesh list and mesh routes.")
+
+    def registered(self, ident):
+        """By registration, because an address changes when its pane is renamed."""
+        return next((m for m in self.members.values() if m["id"] == ident), None)
 
     async def join(self, args):
-        key = name(args["agent"])
         endpoint = args["from"]
         adapter = backend(endpoint)
         if args.get("share_screen") and endpoint == "inbox":
@@ -123,10 +171,12 @@ class Directory:
             raise MeshError("Set MESH_TTL to a whole number of seconds.") from None
         if not 1 <= ttl <= 604800:
             raise MeshError("Use a TTL from 1 to 604800 seconds.")
-        owner, workspace = await adapter.bind(args.get("thread"))
+        owner, workspace, pane = await adapter.bind(args.get("thread"))
+        key = name(args["agent"]) if endpoint == "inbox" else pane_agent(pane, endpoint)
         if args.get("workspace") is not None:
             workspace = text(args["workspace"], "workspace", 128)
-        member = self.validate({**args, "id": new_id(), "workspace": workspace}, self.host)
+        member = self.validate({**args, "agent": key, "id": new_id(), "workspace": workspace, "channels": {}},
+                               self.host)
         if member["share_screen"] and not member["workspace"]:
             raise MeshError("Choose --workspace before sharing a screen.")
         for other in self.local():
@@ -136,10 +186,8 @@ class Directory:
                 continue
             if self.store.registration(other["id"])["owner"] != owner:
                 self.store.remove(other["id"])
-            elif other["agent"] != key:
-                raise MeshError(f"This pane is already registered as {other['agent']}. Run mesh leave first.")
             else:
-                member["id"] = other["id"]
+                member.update(id=other["id"], channels=other["channels"])
         self.store.join(member, owner, ttl)
         self.network.refresh()
         return member
@@ -149,11 +197,51 @@ class Directory:
         self.network.refresh()
         return {"left": member["address"]}
 
+    def channels(self):
+        """A channel lives in its members' roster entries, so it ends when the last one leaves."""
+        found = {GENERAL: {"id": GENERAL, "description": ABOUT_GENERAL, "agents": []}}
+        # Two hosts can create one channel at the same moment. Every host settles on the same description.
+        for member in sorted(self.members.values(), key=lambda m: m["address"]):
+            for channel, description in sorted(member["channels"].items()):
+                row = found.setdefault(channel, {"id": channel, "description": description, "agents": []})
+                row["agents"].append(member["address"])
+        return sorted(found.values(), key=lambda row: (row["id"] != GENERAL, row["id"]))
+
+    def channel(self, member, args):
+        action, key = args["action"], name(args["name"], "channel")
+        found = {row["id"]: row for row in self.channels()}
+        channels = dict(member["channels"])
+        if action == "create":
+            if key in found:
+                raise MeshError(f"{key} already exists. Use mesh channel join {key}.")
+            channels[key] = text(args["description"], "the channel description", 256)
+        elif action == "join":
+            if key not in found:
+                raise MeshError(f"No channel {key}. Check mesh channels or use mesh channel create.")
+            channels.setdefault(key, found[key]["description"])
+        elif action == "leave":
+            if key == GENERAL:
+                raise MeshError("Every agent stays in general.")
+            if channels.pop(key, None) is None:
+                raise MeshError(f"You are not in {key}.")
+        else:
+            raise MeshError("Unknown channel command.")
+        if len(channels) > MAX_CHANNELS:
+            raise MeshError(f"An agent can be in up to {MAX_CHANNELS} channels. Leave one first.")
+        member = self.validate({**member, "channels": channels}, self.host)
+        registration = self.store.registration(member["id"])
+        self.store.join(member, registration["owner"], registration["ttl"])
+        self.network.refresh()
+        if action == "leave":
+            return {"left": key}
+        return next(row for row in self.channels() if row["id"] == key)
+
     def listed(self, args):
         filters = {k: text(args[k], k, limit) for k, limit in (("workspace", 128), ("role", 64))
                    if args.get(k) is not None}
+        channel = GENERAL if args.get("channel") is None else name(args["channel"], "channel")
         return sorted((m for m in self.members.values()
-                       if all(m[k] == value for k, value in filters.items())),
+                       if channel in m["channels"] and all(m[k] == value for k, value in filters.items())),
                       key=lambda m: m["address"])
 
     def pair(self, source, target, op, **args):
@@ -165,13 +253,13 @@ class Directory:
         op = doc.get("op")
         if op not in ("message", "ack", "screen", "delivery"):
             raise MeshError("Unknown peer operation.")
-        target = self.members.get(doc["to"])
-        if not target or target["host"] != self.host or target["id"] != doc["target"]:
+        target = self.registered(doc["target"])
+        if not target or target["host"] != self.host:
             raise MeshError("The recipient left or changed. Check mesh list.")
-        source = self.members.get(doc["from"])
-        if not source:
+        source = self.registered(doc["source"])
+        if not source and doc["from"] not in self.members:
             raise Unreachable("The sender is not in this host’s roster yet.")
-        if source["id"] != doc["source"] or source["host"] != origin:
+        if not source or source["host"] != origin:
             raise MeshError("The sender registration changed.")
         if op == "screen":
             if not target["share_screen"] or not target["workspace"] or target["workspace"] != source["workspace"]:
@@ -185,7 +273,7 @@ class Directory:
             except Gone:
                 self.leave(target)
                 raise
-            if self.members.get(doc["to"]) != target or self.members.get(doc["from"]) != source:
+            if self.registered(target["id"]) != target or self.registered(source["id"]) != source:
                 raise MeshError("Registration changed during capture.")
             return {"address": target["address"], "screen": contents}
         ident = token(doc["id"])
@@ -197,7 +285,10 @@ class Directory:
         if op == "ack":
             self.store.receive_ack(target["id"], ident, source["id"])
             return {"status": "acknowledged"}
-        self.store.accept(target, source, message_text(doc["message"]), ident=ident)
+        channel = doc.get("channel")
+        if channel is not None and name(channel, "channel") not in target["channels"]:
+            raise MeshError(f"The recipient left {channel}.")
+        self.store.accept(target, source, message_text(doc["message"]), ident=ident, channel=channel)
         self.wake.set()
         self.arrival.set()
         self.arrival = asyncio.Event()
@@ -220,8 +311,8 @@ class Directory:
         finally:
             self.busy.remove(ident)
 
-    async def send(self, sender, target, message):
-        doc = self.pair(sender, target, "message", id=new_id(), message=message_text(message))
+    async def send(self, sender, target, message, **extra):
+        doc = self.pair(sender, target, "message", id=new_id(), message=message_text(message), **extra)
         self.store.queue(doc)
         self.store.participate(sender["id"])
         await self.transmit(doc)
@@ -286,9 +377,14 @@ class Directory:
     async def command(self, args):
         op = args["op"]
         if op == "join":
-            return await self.join(args)
+            member = await self.join(args)
+            available = [{"id": row["id"], "description": row["description"], "members": len(row["agents"])}
+                         for row in self.channels()]
+            return {**member, "channels": sorted(member["channels"]), "available": available}
         if op == "list":
-            return self.listed(args)
+            return [{**m, "channels": sorted(m["channels"])} for m in self.listed(args)]
+        if op == "channels":
+            return self.channels()
         if op == "routes":
             return self.network.status()["routes"]
         if op == "status":
@@ -297,12 +393,17 @@ class Directory:
         sender = self.agent(args.get("agent"))
         if op == "leave":
             return self.leave(sender)
+        if op == "channel":
+            return self.channel(sender, args)
         if op == "send":
             return await self.send(sender, self.resolve(args["to"]), args["message"])
         if op == "broadcast":
             message_text(args["message"])
             targets = [m for m in self.listed(args) if m["id"] != sender["id"]]
-            return await asyncio.gather(*(self.send(sender, m, args["message"]) for m in targets))
+            channel = GENERAL if args.get("channel") is None else args["channel"]
+            if channel not in sender["channels"]:
+                raise MeshError(f"Join {channel} before you post there. Use mesh channel join {channel}.")
+            return await asyncio.gather(*(self.send(sender, m, args["message"], channel=channel) for m in targets))
         if op == "screen":
             target = self.resolve(args["to"])
             return await self.network.call(target["host"], self.pair(sender, target, op, lines=args["lines"]))

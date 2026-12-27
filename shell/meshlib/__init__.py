@@ -1,4 +1,5 @@
 """Shared validation and configuration for the mesh command."""
+import hashlib
 import json
 import os
 import re
@@ -11,7 +12,12 @@ from pathlib import Path
 MAX_FRAME = 1024 * 1024
 MAX_TEXT = 4096
 MAX_HOPS = 16
+MAX_CHANNELS = 16
+GENERAL = "general"
 SCRIPT = Path(__file__).resolve().parents[1] / "mesh.py"
+# What this process runs. A daemon keeps its old code after an upgrade until it restarts.
+BUILD = hashlib.sha256(b"".join(p.read_bytes() for p in [SCRIPT, *sorted(Path(__file__).parent.glob("*.py"))])
+                       ).hexdigest()[:12]
 
 
 class MeshError(Exception):

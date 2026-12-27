@@ -23,7 +23,7 @@ class Inbox:
     async def bind(self, thread):
         if thread:
             raise MeshError("--thread needs a Codex agent in Rex.")
-        return "", ""
+        return "", "", ""
 
     async def check(self, owner):
         pass
@@ -119,7 +119,9 @@ class Rex:
             # is a new registration even if the TUI process did not change.
             owner += ":" + thread.lower()
         session = await self.run("session", "inspect", self.block, "--json")
-        return owner, text(session.get("label") or session["session_id"], "workspace", 128)
+        pane = await self.run("block", "inspect", self.block, "-s", self.block, "--json")
+        workspace = text(session.get("label") or session["session_id"], "workspace", 128)
+        return owner, workspace, str((pane.get("block") or {}).get("label") or "")
 
     async def check(self, owner):
         if await self.identity() != owner.partition(":")[0]:

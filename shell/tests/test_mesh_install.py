@@ -51,6 +51,7 @@ class MeshInstall(unittest.TestCase):
         member = json.loads(self.command(self.binary, "join", "--agent", "lead", "--role", "lead",
                                          "--from", "inbox", "--json"))
         self.assertEqual(member["address"], "lead@station")
+        self.assertEqual([row["id"] for row in member.pop("available")], ["general"])
         self.install()
         self.assertEqual(self.binary.lstat().st_ino, original)
         self.assertFalse((self.home / ".dotfiles.backup/.local/bin/mesh").exists())

@@ -1,12 +1,14 @@
 """Exercise the CLI, including full duplex SSH pipes and independent daemon state."""
 import asyncio
 import concurrent.futures
+import io
 import json
 import os
 import signal
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -17,13 +19,15 @@ SHELL = Path(__file__).resolve().parents[1]
 MESH = SHELL / "mesh.py"
 sys.path.insert(0, str(SHELL))
 
-from meshlib import MeshError, Unreachable, destinations, new_id
-from meshlib.directory import Directory
+from meshlib import MAX_CHANNELS, MeshError, Unreachable, destinations, new_id
+from meshlib.directory import Directory, ROUTE_GRACE
 from meshlib.network import HEARTBEAT, Link, path_of
 from meshlib.store import Store
 
 BLOCK = "block:11111111-2222-4333-8444-555555555555"
 THREAD = "11111111-2222-4333-8444-666666666666"
+ALICE = "alice-" + BLOCK[6:]
+PLAN = "Use this channel to plan the release"
 
 
 class Cluster(unittest.TestCase):
@@ -54,7 +58,7 @@ if (not (root / node).is_dir() or (root / (node + ".down")).exists()
     sys.exit(255)
 os.environ.update(MESH_HOST=node, MESH_HOME=str(root / node),
                   MESH_SSH_HOSTS=(root / node / "peers").read_text())
-os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
+os.execl(sys.executable, sys.executable, (root / node / "script").read_text(), "bridge")
 """)
 
     def executable(self, name, contents):
@@ -62,18 +66,22 @@ os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
         path.write_text("#!" + sys.executable + "\n" + contents)
         path.chmod(0o700)
 
-    def node(self, name, peers=""):
+    def node(self, name, peers="", script=MESH):
         self.nodes.add(name)
         (self.root / name).mkdir(mode=0o700, exist_ok=True)
         (self.root / name / "peers").write_text(peers)
+        (self.root / name / "script").write_text(str(script))
+
+    def script(self, name):
+        return (self.root / name / "script").read_text()
 
     def env(self, name):
         return dict(HOME=str(self.root), MESH_HOST=name, MESH_HOME=str(self.root / name),
-                    MESH_SCRIPT=str(MESH), MESH_SSH_HOSTS=(self.root / name / "peers").read_text(),
+                    MESH_SSH_HOSTS=(self.root / name / "peers").read_text(),
                     PATH=str(self.root) + os.pathsep + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1")
 
     def run_mesh(self, host, *args, error=False):
-        result = subprocess.run([sys.executable, str(MESH), *args, "--json"], env=self.env(host),
+        result = subprocess.run([sys.executable, self.script(host), *args, "--json"], env=self.env(host),
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode != 0, error, (host, args, result.stdout, result.stderr))
         try:
@@ -83,7 +91,7 @@ os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
 
     def shutdown(self):
         for name in sorted(self.nodes, reverse=True):
-            subprocess.run([sys.executable, str(MESH), "stop"], env=self.env(name),
+            subprocess.run([sys.executable, self.script(name), "stop"], env=self.env(name),
                            capture_output=True, timeout=8)
 
     def join(self, host, agent, *args, endpoint="inbox"):
@@ -105,6 +113,17 @@ os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
     def inbox(self, host, agent):
         return self.run_mesh(host, "inbox", "--agent", agent)
 
+    def channel(self, host, agent, action, *args, error=False):
+        return self.run_mesh(host, "channel", action, *args, "--agent", agent, error=error)
+
+    def in_channel(self, host, channel, *agents):
+        """Wait until a host sees exactly these agents in a channel. Without any, the channel is gone."""
+        def read():
+            return [r["agents"] for r in self.run_mesh(host, "channels") if r["id"] == channel]
+        self.wait_for(read, lambda rows: rows == ([sorted(agents)] if agents else []))
+
+
+class Commands(Cluster):
     def test_isolated_join_relay_reply_and_ack(self):
         for host, peers in (("a", ""), ("c", ""), ("b", "a, c")):
             self.node(host, peers)
@@ -116,7 +135,7 @@ os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
         self.wait_for(lambda: self.roster("c"), lambda rows: "writer@a" in rows)
         self.assertEqual(self.run_mesh("a", "routes")["c"], ["a", "b", "c"])
         self.wait_for(lambda: self.run_mesh("b", "status")["roster_acks"], lambda a: a == {"a": True, "c": True})
-        self.assertEqual(self.inbox("a", "writer")[0]["kind"], "join")
+        self.assertEqual(self.inbox("a", "writer"), [])  # General has no presence notices.
         receipt = self.run_mesh("a", "send", "reader", "ready", "--agent", "writer")
         self.assertEqual(receipt["status"], "received")
         mail = self.inbox("c", "reader")[-1]
@@ -131,7 +150,60 @@ os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
         self.assertCountEqual(dials, [["b", "a"], ["b", "c"]])
         self.run_mesh("a", "leave", "--agent", "writer")
         self.wait_for(lambda: self.roster("c"), lambda rows: "writer@a" not in rows)
-        self.assertEqual(self.inbox("c", "reader")[-1]["kind"], "leave")
+        self.assertEqual({row["kind"] for row in self.inbox("c", "reader")}, {"message"})
+
+    def test_channels_across_three_linked_hosts(self):
+        for host, peers in (("a", ""), ("c", ""), ("b", "a c")):
+            self.node(host, peers)
+        joined = self.join("a", "lead")
+        self.assertEqual(joined["channels"], ["general"])
+        self.assertEqual([(r["id"], r["members"]) for r in joined["available"]], [("general", 1)])
+        self.join("b", "relay")
+        self.join("c", "writer")
+        self.join("c", "bystander")
+        everyone = ("lead@a", "relay@b", "writer@c", "bystander@c")
+        for host in "abc":
+            self.in_channel(host, "general", *everyone)
+        self.assertIn("description", self.channel("a", "lead", "create", "release", error=True)["error"])
+        for blank in ("", "  "):
+            self.channel("a", "lead", "create", "release", blank, error=True)
+        self.assertEqual(self.channel("a", "lead", "create", "release", PLAN),
+                         {"id": "release", "description": PLAN, "agents": ["lead@a"]})
+        self.in_channel("c", "release", "lead@a")
+        self.assertIn("already exists", self.channel("c", "writer", "create", "release", "Other", error=True)["error"])
+        self.assertIn("No channel", self.channel("c", "writer", "join", "missing", error=True)["error"])
+        self.assertIn("Join release", self.run_mesh("c", "broadcast", "hi", "--channel", "release",
+                                                    "--agent", "writer", error=True)["error"])
+        self.assertEqual(self.channel("c", "writer", "join", "release")["description"], PLAN)
+        self.channel("c", "writer", "join", "release")  # Joining again changes nothing.
+        self.in_channel("a", "release", "lead@a", "writer@c")
+        self.assertEqual([r["address"] for r in self.run_mesh("a", "list", "--channel", "release")],
+                         ["lead@a", "writer@c"])
+
+        sent = self.run_mesh("a", "broadcast", "Freeze", "--channel", "release", "--agent", "lead")
+        self.assertEqual([(r["to"], r["status"]) for r in sent], [("writer@c", "received")])
+        sent = self.run_mesh("a", "broadcast", "Hello all", "--agent", "lead")
+        self.assertCountEqual([r["to"] for r in sent], [a for a in everyone if a != "lead@a"])
+        def seen(host, agent):
+            return [(r["kind"], r["channel"], r["message"]) for r in self.inbox(host, agent)]
+        self.assertEqual(seen("c", "writer"), [("message", "release", "Freeze"), ("message", "general", "Hello all")])
+        self.assertEqual(seen("c", "bystander"), [("message", "general", "Hello all")])
+        self.assertEqual([(r["kind"], r["channel"], r["from"]) for r in self.inbox("a", "lead")],
+                         [("join", "release", "writer@c")])
+
+        # Channels survive a rejoin and a restart.
+        self.join("a", "lead", "--workspace", "other")
+        self.run_mesh("c", "stop")
+        self.run_mesh("c", "start")
+        self.in_channel("a", "release", "lead@a", "writer@c")
+        self.assertIn("general", self.channel("a", "lead", "leave", "general", error=True)["error"])
+        self.channel("c", "writer", "leave", "release")
+        self.in_channel("a", "release", "lead@a")
+        self.assertEqual([r["kind"] for r in self.inbox("a", "lead")], ["join", "leave"])
+        self.channel("a", "lead", "leave", "release")
+        for host in "abc":
+            self.in_channel(host, "release")
+            self.in_channel(host, "general", *everyone)
 
     def test_single_daemon_and_persistent_local_roster(self):
         self.node("a")
@@ -204,6 +276,8 @@ os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
         self.node("a")
         for agent in ("lead", "idle", "active", "stale"):
             self.join("a", agent, "--ttl", "3")
+        self.channel("a", "lead", "create", "work", "Use this channel to test")
+        self.channel("a", "stale", "join", "work")
         def send(agent):
             return self.run_mesh("a", "send", agent, "hello", "--agent", "lead")["id"]
         send("stale")
@@ -223,7 +297,8 @@ args = sys.argv[1:]
 block = "block:11111111-2222-4333-8444-555555555555"
 assert block in args
 if "inspect" in args:
-    print('{"label":"feature"}')
+    pane = (root/"label").read_text() if (root/"label").exists() else "alice"
+    print(json.dumps({"label":"feature"} if "session" in args else {"block":{"label":pane}}))
     sys.exit(0)
 assert args[args.index("-s")+1] == block == args[args.index("-b")+1]
 owner = {"pid": 42, "name":"codex"}
@@ -270,7 +345,7 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         self.join("c", "alice", endpoint="rex:" + BLOCK)
         self.join("a", "bob")
         self.run_mesh("b", "start")
-        self.wait_for(lambda: self.roster("a"), lambda rows: "alice@c" in rows)
+        self.wait_for(lambda: self.roster("a"), lambda rows: ALICE + "@c" in rows)
         self.wait_for(lambda: self.roster("c"), lambda rows: "bob@a" in rows)
         def read(error=False):
             return self.run_mesh("a", "screen", "alice", "--agent", "bob", error=error)
@@ -308,12 +383,37 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         self.assertEqual((self.root / "native").read_text().count("second"), 1)
         self.assertEqual((self.root / "notifications").read_text().count("second"), 0)
 
+    def test_rex_agent_id_is_the_machine_pane_and_block(self):
+        self.fake_rex()
+        self.node("a")
+        self.join("a", "bob")
+        endpoint = "rex:" + BLOCK
+        first = self.run_mesh("a", "join", "--role", "dev", "--from", endpoint)
+        self.assertEqual(first["address"], ALICE + "@a")
+        self.channel("a", "alice", "create", "release", PLAN)
+        # A chosen name is ignored, and a renamed pane keeps its registration, channels and mail.
+        (self.root / "label").write_text("📋 Release lead · a very long pane name")
+        renamed = self.run_mesh("a", "join", "--agent", "chosen", "--role", "dev", "--from", endpoint)
+        self.assertEqual(renamed["agent"], "Release-lead-a-very-long-p-" + BLOCK[6:])
+        self.assertEqual((renamed["id"], renamed["channels"]), (first["id"], ["general", "release"]))
+        self.assertEqual(self.roster("a"), {"bob@a", renamed["address"]})
+        for target in (renamed["address"], renamed["agent"], BLOCK, first["address"], "Release-lead-a-very-long-p"):
+            self.assertEqual(self.run_mesh("a", "send", target, "hi", "--agent", "bob")["to"], renamed["address"])
+        for target in ("alice", "chosen", BLOCK + "@b"):
+            self.run_mesh("a", "send", target, "hi", "--agent", "bob", error=True)
+        self.assertEqual(len(self.inbox("a", BLOCK)), 5)
+        self.assertIn("--agent", self.run_mesh("a", "join", "--role", "dev", "--from", "inbox", error=True)["error"])
+
     def test_shortest_route_falls_back_and_recovers(self):
         for host, peers in (("a", "c"), ("b", "a c"), ("c", "")):
             self.node(host, peers)
         self.join("a", "agent-a")
         self.join("c", "agent-c")
+        self.channel("a", "agent-a", "create", "release", PLAN)
         self.run_mesh("b", "start")
+        self.in_channel("c", "release", "agent-a@a")
+        self.channel("c", "agent-c", "join", "release")
+        self.in_channel("a", "release", "agent-a@a", "agent-c@c")
         routes = lambda: self.run_mesh("a", "routes")
         self.wait_for(routes, lambda d: d.get("c") == ["a", "c"] and "b" in d)
         self.wait_for(lambda: self.run_mesh("b", "routes"), lambda d: len(d) == 3)
@@ -334,7 +434,7 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         self.join("a", "writer")
         self.join("a", "reader")
         self.join("a", "other", "--workspace", "unrelated")
-        for flag, value in (("--workspace", ""), ("--role", ""), ("--workspace", " ")):
+        for flag, value in (("--workspace", ""), ("--role", ""), ("--workspace", " "), ("--channel", "")):
             failure = self.run_mesh("a", "broadcast", "private", "--agent", "writer", flag, value, error=True)
             self.assertIn(flag[2:], failure["error"])
             self.run_mesh("a", "list", flag, value, error=True)
@@ -376,7 +476,7 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
                                 env=self.env("a"), capture_output=True, text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout), (0, "No unread messages.\n"))
         for path in (self.root / "a").iterdir():
-            if path.name != "peers":
+            if path.name not in ("peers", "script"):
                 self.assertEqual(path.stat().st_mode & 0o077, 0, path)
 
     def test_multiline_stdin_preserved_in_mailbox(self):
@@ -394,9 +494,14 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         self.node("a")
         self.node("b", "a")
         self.join("a", "one")
-        self.join("a", "two")
-        self.join("a", "two")
+        self.channel("a", "one", "create", "release", PLAN)
+        for _ in range(2):
+            self.join("a", "two")
+            self.channel("a", "two", "join", "release")
         self.assertEqual(len(self.inbox("a", "one")), 1)
+        shown = subprocess.run([sys.executable, MESH, "channels"], env=self.env("a"),
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(shown.stdout.splitlines()[2:], ["  two@a", "release  " + PLAN, "  one@a", "  two@a"])
         self.run_mesh("a", "stop")
         self.run_mesh("b", "start")
         self.wait_for(lambda: self.run_mesh("b", "status"), lambda s: "a" in s["errors"])
@@ -405,13 +510,173 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
         self.wait_for(lambda: self.roster("b"), lambda rows: rows == {"one@a", "two@a"})
 
 
+class MixedVersions(Cluster):
+    """Hosts upgrade one at a time and may roll back. Run the last release without channels beside this one."""
+    BEFORE = "eda651d"
+    fake_rex = Commands.fake_rex
+
+    def setUp(self):
+        super().setUp()
+        archive = subprocess.run(["git", "-C", str(SHELL), "archive", self.BEFORE, "."], capture_output=True)
+        if archive.returncode:
+            self.skipTest("needs the repository history")
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as files:
+            files.extractall(self.root / "before", filter="data")
+        self.old = self.root / "before/mesh.py"
+
+    def test_old_relay_keeps_its_links_and_loses_only_channels(self):
+        for host, peers, script in (("a", "", MESH), ("c", "", MESH), ("b", "a c", self.old)):
+            self.node(host, peers, script)
+        longest = "x" * 63
+        self.join("a", longest)
+        self.channel("a", longest, "create", "release", PLAN)
+        self.join("c", "writer")
+        self.join("b", "relay")
+        everyone = {longest + "@a", "relay@b", "writer@c"}
+        for host in "abc":
+            self.wait_for(lambda: self.roster(host), lambda rows: rows == everyone)
+        self.in_channel("c", "release")
+        self.in_channel("c", "general", *everyone)
+        for host in ("b", "c"):
+            self.run_mesh(host, "send", longest, "hi", "--agent", "relay" if host == "b" else "writer")
+        sent = self.run_mesh("a", "broadcast", "all", "--agent", longest)
+        self.assertEqual({r["status"] for r in sent}, {"received"})
+        self.assertEqual(self.inbox("c", "writer")[-1]["channel"], "general")
+        self.assertEqual(self.inbox("b", "relay")[-1]["message"], "all")
+        self.assertEqual(self.run_mesh("b", "status")["roster_acks"], {"a": True, "c": True})
+        self.assertEqual(len((self.root / "dials").read_text().splitlines()), 2)
+
+        self.run_mesh("b", "stop")
+        self.node("b", "a c")
+        self.run_mesh("b", "start")
+        self.in_channel("c", "release", longest + "@a")
+        self.channel("c", "writer", "join", "release")
+        self.in_channel("a", "release", longest + "@a", "writer@c")
+        sent, = self.run_mesh("a", "broadcast", "plan", "--channel", "release", "--agent", longest)
+        self.assertEqual((sent["to"], sent["status"]), ("writer@c", "received"))
+
+    def test_new_command_reads_from_an_older_daemon(self):
+        self.node("a", script=self.old)
+        self.join("a", "bob")
+        self.join("a", "alice")
+        self.run_mesh("a", "send", "bob", "hi", "--agent", "alice")
+        def plain(*args):
+            result = subprocess.run([sys.executable, MESH, *args], env=self.env("a"),
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), args)
+            return result.stdout
+        self.assertEqual(plain("join", "--agent", "bob", "--role", "dev", "--from", "inbox"), "Joined as bob@a  dev\n")
+        self.assertIn("alice@a", plain("list"))
+        self.assertIn("alice@a  hi", plain("inbox", "--agent", "bob"))
+        self.assertIn("mesh stop && mesh start", plain("status"))
+
+    def test_rollback_reads_a_mailbox_with_channel_rows(self):
+        self.fake_rex()
+        self.node("a")
+        (self.root / "draft").touch()
+        self.join("a", "bob")
+        self.join("a", "alice", endpoint="rex:" + BLOCK)
+        self.channel("a", "alice", "create", "release", PLAN)
+        self.channel("a", "bob", "join", "release")
+        self.run_mesh("a", "broadcast", "Freeze", "--channel", "release", "--agent", "bob")
+        self.wait_for(lambda: self.inbox("a", "alice"), lambda rows: rows[0]["delivery"] == "held")
+        self.run_mesh("a", "stop")
+        (self.root / "draft").unlink()
+        (self.root / "notifications").unlink()
+        self.node("a", script=self.old)
+        self.assertEqual(self.roster("a"), {"bob@a", ALICE + "@a"})
+        self.wait_for(lambda: self.inbox("a", ALICE), lambda rows: {r["delivery"] for r in rows} == {"delivered"})
+        self.assertEqual((self.root / "notifications").read_text().splitlines(),
+                         ["[bob@a specialist] #release joined", "[bob@a specialist] #release Freeze"])
+        self.run_mesh("a", "send", ALICE, "still here", "--agent", "bob")
+        self.assertEqual(self.inbox("a", ALICE)[-1]["message"], "still here")
+        self.run_mesh("a", "stop")
+        self.node("a")
+        self.in_channel("a", "release", ALICE + "@a", "bob@a")
+        old = subprocess.run([sys.executable, str(self.old), "start", "--json"], env=self.env("a"),
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(old.returncode, 0, old.stderr)
+        self.assertIn("build", self.run_mesh("a", "status"))
+
+
 class Protocol(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = Directory("here", ":memory:")
         self.addCleanup(self.directory.store.db.close)
-        self.source, self.target = [await self.directory.join({"agent": agent, "role": "dev", "from": "inbox",
-                                                               "description": ""}) for agent in ("lead", "worker")]
+        self.source, self.target = [await self.member(agent) for agent in ("lead", "worker")]
         self.doc = self.directory.pair(self.source, self.target, "message", message="original", id=new_id())
+
+    async def member(self, agent, endpoint="inbox"):
+        """Join the mesh and a channel, because only channels have presence notices."""
+        directory = self.directory
+        joined = await directory.join({"agent": agent, "role": "dev", "from": endpoint, "description": ""})
+        action = "join" if any(row["id"] == "work" for row in directory.channels()) else "create"
+        directory.channel(joined, {"action": action, "name": "work", "description": "Use this channel to test"})
+        return directory.registered(joined["id"])
+
+    async def test_agents_from_before_channels_are_only_in_general(self):
+        directory = self.directory
+        old = dict(self.source, agent="old", id=new_id())
+        del old["channels"]
+        directory.update(directory.local() + [directory.validate(old, "peer")], {"here", "peer"})
+        general, work = directory.channels()
+        self.assertIn("old@peer", general["agents"])
+        self.assertEqual(work["agents"], ["lead@here", "worker@here"])
+
+    async def test_bad_channel_data_is_dropped_and_keeps_the_link(self):
+        directory = self.directory
+        network = directory.network
+        writer = mock.Mock()
+        writer.is_closing.return_value = False
+        writer.transport.get_write_buffer_size.return_value = 0
+        link = network.links["peer"] = Link(network, None, writer)
+        link.peer = "peer"
+        bad = ([], "x", None, {"": "no name"}, {"empty": ""}, {"number": 1}, {"block:x": "colon"})
+        members = [dict(self.source, agent=f"bad-{i}", id=new_id(), channels=c) for i, c in enumerate(bad)]
+        members.append(dict(self.source, agent="busy", id=new_id(), channels={str(i): "many" for i in range(40)}))
+        link.receive({"type": "table", "revision": 1, "routes": [{"path": ["peer"], "members": members}]})
+        for i in range(len(bad)):
+            self.assertEqual(list(directory.members[f"bad-{i}@peer"]["channels"]), ["general"])
+        self.assertEqual(len(directory.members["busy@peer"]["channels"]), MAX_CHANNELS + 1)
+        writer.close.assert_not_called()
+
+    async def test_an_agent_joins_a_limited_number_of_channels(self):
+        directory = self.directory
+        def create(i):
+            directory.channel(directory.registered(self.source["id"]),
+                              {"action": "create", "name": f"c{i}", "description": "Use this channel to test"})
+        for i in range(MAX_CHANNELS - len(directory.registered(self.source["id"])["channels"])):
+            create(i)
+        with self.assertRaisesRegex(MeshError, "up to"):
+            create("-extra")
+
+    async def test_only_direct_messages_start_the_expiry_timer(self):
+        directory = self.directory
+        def waiting():
+            return directory.store.registration(self.target["id"])["waiting"]
+        for channel in (None, "work"):
+            await directory.command({"op": "broadcast", "agent": "lead", "message": "news", "channel": channel})
+        self.assertEqual([r["channel"] for r in directory.store.unread(self.target["id"])], ["general", "work"])
+        self.assertIsNone(waiting())
+        await directory.send(self.source, self.target, "direct")
+        self.assertTrue(waiting())
+
+    async def test_channels_created_at_once_on_two_hosts_agree(self):
+        directory = self.directory
+        remote = dict(self.source, address="alpha@peer", agent="alpha", host="peer", id=new_id(),
+                      channels={"general": "x", "work": "Use this channel to do something else"})
+        directory.update(directory.local() + [remote], {"here", "peer"})
+        work = directory.channels()[1]
+        self.assertEqual(work["description"], "Use this channel to do something else")
+        self.assertEqual(work["agents"], ["alpha@peer", "lead@here", "worker@here"])
+
+    async def test_channel_messages_do_not_reach_an_agent_that_left(self):
+        directory = self.directory
+        directory.channel(self.target, {"action": "leave", "name": "work"})
+        with self.assertRaisesRegex(MeshError, "left work"):
+            await directory.receive("here", dict(self.doc, channel="work"))
+        await directory.receive("here", dict(self.doc, channel="general"))
+        self.assertEqual(directory.store.inbox(self.target["id"], 10)[-1]["channel"], "general")
 
     async def test_roster_ack_after_apply_and_replay_without_duplicate_notices(self):
         network = self.directory.network
@@ -456,7 +721,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         directory.update(directory.local(), {"here"})
         with self.assertRaises(MeshError):
             directory.resolve("remote")  # The route goes away immediately.
-        newcomer = await directory.join({"agent": "new", "role": "dev", "from": "inbox", "description": ""})
+        newcomer = await self.member("new")
         reconnect()
         self.assertEqual(notices(self.target), ["join"])
         self.assertEqual(notices(newcomer), ["join"])
@@ -465,7 +730,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         reconnect()
         directory.update(directory.local(), {"here"})
         with mock.patch("meshlib.directory.time") as clock:
-            clock.monotonic.return_value = time.monotonic() + 10
+            clock.monotonic.return_value = time.monotonic() + ROUTE_GRACE + 1
             directory.flush_departures({"here"})
             directory.flush_departures({"here"})
         self.assertEqual(notices(self.target), ["join", "leave", "join", "leave"])
@@ -541,21 +806,21 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
 
         async def report(*args):
             if "inspect" in args:
-                return {"label": "work"}
+                return {"label": "work"} if "session" in args else {"block": {"label": "builder"}}
             if "program_status" in args:
                 return {"records": [{"app": "codex", "owner": owner}]}
             return process
 
         with mock.patch("meshlib.backends.Rex.run", side_effect=report):
-            member = await directory.join({"agent": "pane", "role": "dev", "from": "rex:" + BLOCK, "description": ""})
+            member = await self.member(None, "rex:" + BLOCK)
             del process["foreground"]
             with self.assertLogs(level="WARNING"):
                 await directory.probe(member)
-            self.assertEqual(directory.resolve("pane"), member)
+            self.assertEqual(directory.resolve("builder"), member)
             process["last_exit"] = {"exit_code": 0}
             await directory.probe(member)
             with self.assertRaises(MeshError):
-                directory.resolve("pane")
+                directory.resolve("builder")
         notices = directory.store.inbox(self.target["id"], 10)
         self.assertEqual([r["kind"] for r in notices], ["join", "leave"])
 
@@ -640,26 +905,27 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 await directory.push(row)
         return sent
 
-    async def test_notice_header_is_agent_role_machine_and_block(self):
+    async def test_notice_header_is_agent_id_role_and_channel(self):
         directory = self.directory
-        sender = dict(self.source, **{"address": "build-lead@hub", "agent": "build-lead", "host": "hub",
+        agent = "build-lead-" + BLOCK[6:]
+        sender = dict(self.source, **{"address": agent + "@hub", "agent": agent, "host": "hub",
                                       "role": "lead", "from": "rex:" + BLOCK, "id": new_id()})
         store = directory.store
         for listener, message, kind in ((self.target, "Ready", "message"), (self.target, "lead in work", "join"),
                                         (self.target, "lead in work", "leave")):
-            store.accept(listener, sender, message, kind)
-        store.accept(self.target, self.source, "from an inbox")
+            store.accept(listener, sender, message, kind, channel=None if kind == "message" else "release")
+        store.accept(self.target, self.source, "from an inbox", channel="general")
         # The sender has left: nothing is looked up in the roster any more.
-        head = f"[build-lead lead hub {BLOCK}]"
+        head = f"[{agent}@hub lead]"
         self.assertEqual(await self.notices(directory, self.target),
-                         [head + " Ready", head + " joined", head + " left", "[lead dev here] from an inbox"])
+                         [head + " Ready", head + " #release joined", head + " #release left",
+                          "[lead@here dev] #general from an inbox"])
 
     async def test_longest_notice_stays_below_the_paste_placeholder(self):
         directory = self.directory
-        sender = dict(self.source, **{"agent": "a" * 63, "role": "r" * 64, "host": "h" * 63,
-                                      "from": "rex:" + BLOCK})
+        sender = dict(self.source, address="a" * 63 + "@" + "h" * 63, role="r" * 64)
         for message in ("word " * 800, "🎉" * 4000, "short\nbut on two lines"):
-            directory.store.accept(self.target, sender, message)
+            directory.store.accept(self.target, sender, message, channel="c" * 63)
         pointer = " Read the full message with mesh inbox --agent worker."
         long, emoji, lines = await self.notices(directory, self.target)
         for notice in (long, emoji, lines):
@@ -697,11 +963,13 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             path = Path(scratch) / "mail.sqlite3"
             Store(path).db.close()
             old = sqlite3.connect(path)
-            old.execute("ALTER TABLE inbox DROP COLUMN header")
+            for column in ("header", "channel"):
+                old.execute(f"ALTER TABLE inbox DROP COLUMN {column}")
             old.close()
             for _ in range(2):
                 store = Store(path)
-                self.assertIn("header", [r["name"] for r in store.db.execute("PRAGMA table_info(inbox)")])
+                self.assertLessEqual({"header", "channel"},
+                                     {r["name"] for r in store.db.execute("PRAGMA table_info(inbox)")})
                 store.db.close()
 
     async def test_peer_frames_cannot_issue_local_commands(self):

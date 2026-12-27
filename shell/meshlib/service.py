@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import MAX_FRAME, SCRIPT, MeshError, destinations, encode, hostname, read_frame, setting
+from . import BUILD, MAX_FRAME, SCRIPT, MeshError, destinations, encode, hostname, read_frame, setting
 from .directory import Directory
 from .network import Link
 
@@ -172,7 +172,8 @@ async def serve(home, path):
                         stopped.set()
                         result = {"running": False}
                     elif args["op"] in ("start", "status"):
-                        result = {"running": True, "pid": os.getpid(), **await directory.command({"op": "status"})}
+                        result = {"running": True, "pid": os.getpid(), "build": BUILD,
+                                  **await directory.command({"op": "status"})}
                     else:
                         result = await directory.command(args)
                     writer.write(encode({"result": result}))

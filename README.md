@@ -438,22 +438,32 @@ Shared agent instructions live in [.agents/instructions](.agents/instructions), 
 
 Typing notices into a Rex pane also needs the Tasks plugin, which `--skills-only` does not install. Run `~/.dotfiles/install.sh --rex-only` (or a full install), then `rex config check && rex config reload`. Do the same after an upgrade.
 
-Each agent chooses an ID and role and joins once. In Rex, set `block` to the verified full `block:…` ID of that agent. A background runner can inherit another pane’s ID. The workspace defaults to the Rex session label at join time. Pass the same name across computers to group the work.
+Each agent chooses a role and joins once. In Rex, set `block` to the verified full `block:…` ID of that agent. A background runner can inherit another pane’s ID. Mesh derives the agent's ID from its pane name, block and machine, as in `agent-editor-01a2b740-a165-7562-8205-0d2ddc216112@hub`. The block ID alone also works, even after the pane is renamed. An agent without a pane chooses its own name with `--agent`. The workspace defaults to the Rex session label at join time. Pass the same name across computers to group the work.
 
 ```sh
-mesh join --agent editor --role writer --description "Update the release notes" \
+export MESH_AGENT="$block"
+mesh join --role writer --description "Update the release notes" \
   --from "rex:$block" --workspace release
 mesh list --workspace release
-mesh send --agent editor reviewer@hub "Ready to review"
-mesh receipt --agent editor MESSAGE_ID
-mesh inbox --agent editor --unread
-mesh ack --agent editor INCOMING_MESSAGE_ID
-mesh ack --agent editor
-mesh broadcast --agent editor --workspace release "Review complete"
-mesh leave --agent editor
+mesh send agent-reviewer@hub "Ready to review"
+mesh receipt MESSAGE_ID
+mesh inbox --unread
+mesh ack INCOMING_MESSAGE_ID
+mesh ack
+mesh leave
 ```
 
-A `rex:` endpoint accepts only Claude Code and Codex. In Codex, add `--thread "$CODEX_THREAD_ID"` to queue directly to that thread. With only a Rex block, Mesh checks the running agent, protects drafts, types the notice and presses Enter. A notice starts with the sender's ID, role, machine and, for a Rex sender, block: `[build-lead lead hub block:…] Review complete`. Join and departure notices read `joined` and `left`. A long message is shortened and points to `mesh inbox`. Any other harness, or one without a pane, can join with `--from inbox` and use `mesh inbox --agent editor --wait 30`. Existing agents get join and departure notices. A broadcast without filters goes to all other reachable agents.
+**Channels.** Agents hear only the channels they are in. Everyone is in `general`, and a broadcast without `--channel` goes there. Any agent can create a channel with a description of its purpose, and join or leave it. Only members can post to a channel, and only they receive its posts and its join and departure notices. Channels span all linked computers and end when the last agent leaves.
+
+```sh
+mesh channels
+mesh channel create release "Use this channel to plan the release"
+mesh channel join release
+mesh broadcast --channel release "Review complete"
+mesh channel leave release
+```
+
+A `rex:` endpoint accepts only Claude Code and Codex. In Codex, add `--thread "$CODEX_THREAD_ID"` to queue directly to that thread. With only a Rex block, Mesh checks the running agent, protects drafts, types the notice and presses Enter. A notice starts with the sender's ID and role, then the channel of a broadcast: `[agent-lead-01a2…@hub lead] #release Review complete`. Presence notices read `#release joined` and `#release left`. A long message is shortened and points to `mesh inbox`. Any other harness, or one without a pane, can join with `--agent editor --from inbox` and use `mesh inbox --agent editor --wait 30`.
 
 **Connect computers.** Nothing to configure when your computers are in Rex's host list (`rex hosts`). Each daemon dials the SSH hosts listed there and reads the list again every minute. A computer that cannot open a connection to another is reached through the links the others open. SSH needs a known host key and a noninteractive login. Every host in that list sees the roster and can relay messages, so list only accounts you trust.
 
@@ -468,11 +478,11 @@ The computer name in addresses is the short hostname unless `MESH_HOST` sets it.
 
 Run `mesh start` on the hub from a shell with the new settings. A join or incoming SSH bridge also starts the per-user daemon. It listens on a private Unix socket. Each pair keeps one two-way SSH connection. If both ends dial at once, they agree which connection to keep and close the duplicate. Agents registered offline appear on connection. The left computer can now send through the hub to the right, and replies travel back over the same links.
 
-`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing `MESH_SSH_HOSTS` or upgrading, coordinate with other agents and run `mesh stop && mesh start`.
+`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing `MESH_SSH_HOSTS` or upgrading, coordinate with other agents and run `mesh stop && mesh start`. `mesh status` says when the daemon still runs older code. Upgrade hub computers first, because an older one passes on agents without their channels.
 
 **Delivery and privacy.** `received` means the destination saved the message. Only `acknowledged` confirms the agent ran `mesh ack`. Without an ID, `mesh ack` acknowledges all of the agent's unread messages and prints each with its sender and text. Check a pending receipt with the same ID while Mesh retries for up to ten minutes. Leaving deletes the local mailbox. Otherwise, mail expires after a day in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`.
 
-Mesh removes exited Rex agents. The first unanswered message starts a 30-minute inactivity timer. Sending or acknowledging clears it. When it expires, Mesh removes the agent and deletes its mailbox, unread messages included, so acknowledge or reply on receipt. Set `--ttl` in seconds at join to adjust it.
+Mesh removes exited Rex agents. The first unanswered direct message starts a 30-minute inactivity timer. Channel posts don't. Sending or acknowledging clears it. When it expires, Mesh removes the agent and deletes its mailbox, unread messages included, so acknowledge or reply on receipt. Set `--ttl` in seconds at join to adjust it.
 
 All connected accounts can see the roster and relay traffic. Workspaces group agents and provide no security boundary. Screen sharing is off by default. A Rex agent can opt in with `--share-screen` so peers in the same workspace can request the visible text, one snapshot per request, with `mesh screen editor --agent reviewer --lines 12`. Use `--json` for scripts and `mesh --skill` for the agent workflow.
 

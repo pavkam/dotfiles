@@ -9,12 +9,9 @@ RETRY_FOR = 600
 KEEP_FOR = 86400
 
 
-def header(sender):
-    """Who a pane notice is from. Saved with the message, so it outlives the sender."""
-    words = [sender["agent"], sender["role"], sender["host"]]
-    if sender["from"].startswith("rex:"):
-        words.append(sender["from"][4:])
-    return "[" + " ".join(words) + "]"
+def header(sender, channel=None):
+    """Who a pane notice is from, and its channel. Saved with the message, so it outlives the sender."""
+    return f"[{sender['address']} {sender['role']}]" + (f" #{channel}" if channel else "")
 
 
 class Store:
@@ -29,14 +26,16 @@ class Store:
             CREATE TABLE IF NOT EXISTS inbox(
                 agent TEXT REFERENCES agents(id) ON DELETE CASCADE,
                 id TEXT, kind TEXT, sender TEXT, source TEXT, message TEXT, created REAL,
-                delivery TEXT, ack INTEGER DEFAULT 0, header TEXT, PRIMARY KEY(agent,id));
+                delivery TEXT, ack INTEGER DEFAULT 0, header TEXT, channel TEXT, PRIMARY KEY(agent,id));
             CREATE TABLE IF NOT EXISTS outbox(
                 id TEXT PRIMARY KEY, agent TEXT REFERENCES agents(id) ON DELETE CASCADE,
                 document TEXT, created REAL, status TEXT, error TEXT DEFAULT '');
             UPDATE inbox SET delivery='unconfirmed' WHERE delivery='submitting';
         """)
-        if "header" not in [row["name"] for row in self.db.execute("PRAGMA table_info(inbox)")]:
-            self.db.execute("ALTER TABLE inbox ADD COLUMN header TEXT")
+        columns = [row["name"] for row in self.db.execute("PRAGMA table_info(inbox)")]
+        for column in ("header", "channel"):
+            if column not in columns:
+                self.db.execute(f"ALTER TABLE inbox ADD COLUMN {column} TEXT")
 
     def roster(self):
         return [json.loads(row[0]) for row in self.db.execute("SELECT public FROM agents ORDER BY agent")]
@@ -47,7 +46,8 @@ class Store:
     def join(self, member, owner, ttl):
         with self.db:
             self.db.execute("""INSERT INTO agents(id,agent,public,owner,ttl) VALUES(?,?,?,?,?)
-                               ON CONFLICT(id) DO UPDATE SET public=excluded.public,ttl=excluded.ttl""",
+                               ON CONFLICT(id) DO UPDATE SET
+                                   agent=excluded.agent,public=excluded.public,ttl=excluded.ttl""",
                             (member["id"], member["agent"], json.dumps(member), owner, ttl))
 
     def remove(self, ident):
@@ -66,18 +66,19 @@ class Store:
             self.db.execute("""UPDATE outbox SET status='failed',error='No receipt before retry deadline'
                                WHERE status='pending' AND created<?""", (now - RETRY_FOR,))
 
-    def accept(self, member, sender, message, kind="message", ident=None):
+    def accept(self, member, sender, message, kind="message", ident=None, channel=None):
         """Commit before replying. Replays neither notify twice nor reset the TTL."""
         aid = member["id"]
         delivery = "inbox" if member["from"] == "inbox" else "pending"
         now = time.time()
         with self.db:
             inserted = self.db.execute("""
-                INSERT OR IGNORE INTO inbox(agent,id,kind,sender,source,message,created,delivery,header)
-                VALUES(?,?,?,?,?,?,?,?,?)""",
+                INSERT OR IGNORE INTO inbox(agent,id,kind,sender,source,message,created,delivery,header,channel)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (aid, ident or new_id(), kind, sender["address"], sender["id"], message, now, delivery,
-                 header(sender))).rowcount
-            if inserted and kind == "message":
+                 header(sender, channel), channel)).rowcount
+            # Only a direct message expects an answer. A quiet agent keeps its channels.
+            if inserted and kind == "message" and channel is None:
                 self.db.execute("UPDATE agents SET waiting=coalesce(waiting,?) WHERE id=?", (now, aid))
             if not inserted:
                 old = self.incoming(aid, ident)
@@ -91,7 +92,7 @@ class Store:
         return row
 
     def inbox(self, aid, limit, unread=False):
-        rows = self.db.execute("""SELECT id,kind,sender AS 'from',message,created,delivery,ack FROM inbox
+        rows = self.db.execute("""SELECT id,kind,sender AS 'from',channel,message,created,delivery,ack FROM inbox
                                   WHERE agent=? AND (?=0 OR (kind='message' AND ack=0))
                                   ORDER BY rowid DESC LIMIT ?""", (aid, unread, limit)).fetchall()
         return [dict(row, ack=bool(row["ack"])) for row in reversed(rows)]

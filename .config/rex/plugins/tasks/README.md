@@ -631,14 +631,15 @@ reviews, decisions and evidence on the board. See `mesh --skill` for setup,
 receipts, screen sharing and the polling inbox.
 
 ```sh
-mesh join --agent reviewer --from "rex:$block" --role reviewer --workspace search
+export MESH_AGENT="$block"
+mesh join --from "rex:$block" --role reviewer --workspace search
 mesh list --workspace search --json
-mesh send --agent reviewer lead@hub "Review posted"
-mesh receipt --agent reviewer MESSAGE_ID
-mesh inbox --agent reviewer --unread
-mesh ack --agent reviewer INCOMING_MESSAGE_ID
-mesh ack --agent reviewer
-mesh leave --agent reviewer
+mesh send agent-lead@hub "Review posted"
+mesh receipt MESSAGE_ID
+mesh inbox --unread
+mesh ack INCOMING_MESSAGE_ID
+mesh ack
+mesh leave
 ```
 
 For Codex, add `--thread "$CODEX_THREAD_ID"` when joining. Mesh can queue to that
