@@ -17,7 +17,8 @@ import time
 import unittest
 from pathlib import Path
 
-MESH = Path(__file__).resolve().parents[1] / "mesh.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mesh_rig import MESH, REX, Pane  # noqa: E402
 
 
 @unittest.skipUnless(os.environ.get("MESH_TEST_SSH") == "1", "set MESH_TEST_SSH=1 to run loopback sshd")
@@ -35,6 +36,8 @@ class OpenSSH(unittest.TestCase):
             binary = self.root / node / ".local/bin"
             binary.mkdir(parents=True)
             (binary / "mesh").symlink_to(MESH)
+            (binary / "rex").write_text("#!" + sys.executable + "\n" + REX)
+            (binary / "rex").chmod(0o700)
         wrapper = self.root / "ssh"
         wrapper.write_text(f"""#!/bin/sh
 echo "$$" >> {shlex.quote(str(self.root / 'dials'))}
@@ -43,6 +46,9 @@ exec {shlex.quote(shutil.which('ssh'))} -F {shlex.quote(str(self.config))} "$@"
         wrapper.chmod(0o700)
         for node in "ac":
             self.listen(node)
+        self.panes = {node: Pane(self.root / node, label) for node, label in (("a", "lead"), ("c", "writer"))}
+        for pane in self.panes.values():
+            self.addCleanup(pane.exit)
         for node in "acb":
             self.addCleanup(self.mesh, node, "stop")
 
@@ -67,7 +73,7 @@ exec {shlex.quote(shutil.which('ssh'))} -F {shlex.quote(str(self.config))} "$@"
         script.write_text(f"""#!/bin/sh
 [ "$SSH_ORIGINAL_COMMAND" = 'exec "$HOME/.local/bin/mesh" bridge' ] || exit 1
 export HOME={shlex.quote(str(self.root / node))} MESH_HOST={node} MESH_SSH_HOSTS=''
-export PATH={shlex.quote(str(Path(sys.executable).parent))}:/usr/bin:/bin
+export PATH={shlex.quote(str(self.root / node / '.local/bin'))}:{shlex.quote(str(Path(sys.executable).parent))}:/usr/bin:/bin
 unset XDG_STATE_HOME MESH_HOME ZDOTDIR
 exec "$HOME/.local/bin/mesh" bridge
 """)
@@ -82,6 +88,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 AuthenticationMethods publickey
 UsePAM no
+StrictModes no
 DisableForwarding yes
 PermitTTY no
 PermitUserRC no
@@ -104,16 +111,20 @@ ForceCommand {shlex.quote(str(script))}
         daemon.stderr.close()
 
     def mesh(self, node, *args):
-        env = dict(PATH=f"{self.root}:{Path(sys.executable).parent}:/usr/bin:/bin", HOME=str(self.root / node),
+        env = dict(PATH=f"{self.root / node}/.local/bin:{self.root}:{Path(sys.executable).parent}:/usr/bin:/bin",
+                   HOME=str(self.root / node),
                    MESH_HOST=node, MESH_SSH_HOSTS="a c" if node == "b" else "")
-        result = subprocess.run([self.root / node / ".local/bin/mesh", *args, "--json"],
-                                capture_output=True, text=True, env=env, timeout=20)
+        line = [self.root / node / ".local/bin/mesh", *args, "--json"]
+        if node in self.panes:
+            result = self.panes[node].run(line, dict(env, REX_BLOCK=self.panes[node].block))
+        else:
+            result = subprocess.run(line, capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(result.returncode, 0, (args, result.stderr, result.stdout))
         return json.loads(result.stdout)
 
     def test_only_middle_host_can_dial(self):
-        self.mesh("a", "join", "--agent", "lead", "--role", "lead", "--from", "inbox")
-        self.mesh("c", "join", "--agent", "writer", "--role", "writer", "--from", "inbox")
+        self.mesh("a", "join", "--role", "lead")
+        self.mesh("c", "join", "--role", "writer")
         self.mesh("b", "start")
         for _ in range(70):
             if self.mesh("a", "routes").get("c") == ["a", "b", "c"] and "a" in self.mesh("c", "routes"):
@@ -124,9 +135,9 @@ ForceCommand {shlex.quote(str(script))}
         self.assertEqual(self.mesh("b", "status")["links"], {"a": "outbound", "c": "outbound"})
         for node in "ac":
             self.assertEqual(self.mesh(node, "status")["links"], {"b": "inbound"})
-        sent = self.mesh("a", "send", "writer", "ping", "--agent", "lead")
-        self.mesh("c", "ack", sent["id"], "--agent", "writer")
-        self.assertEqual(self.mesh("a", "receipt", sent["id"], "--agent", "lead")["status"], "acknowledged")
-        self.mesh("c", "send", "lead", "pong", "--agent", "writer")
-        self.assertEqual(self.mesh("a", "inbox", "--agent", "lead")[-1]["message"], "pong")
+        sent = self.mesh("a", "send", "writer", "ping")
+        self.mesh("c", "ack", sent["id"])
+        self.assertEqual(self.mesh("a", "receipt", sent["id"])["status"], "acknowledged")
+        self.mesh("c", "send", "lead", "pong")
+        self.assertEqual(self.mesh("a", "inbox")[-1]["message"], "pong")
         self.assertEqual(len((self.root / "dials").read_text().splitlines()), 2)

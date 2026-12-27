@@ -9,15 +9,15 @@ You are the lead. You run the whole job: plan the work, keep the board true, get
 
 **If another agent gave you this work, you are a member, not the lead.** A brief that names a role, a lead or a parent agent means that, even when it arrives as an ordinary prompt. Do your role, use the board you were given, and don't form a team of your own.
 
-## In Rex
+## Talk in a team
 
-Use `mesh` for agent communication. Pass the lead's mesh address, a common workspace and the team's mesh channel in every brief. Each member joins from its verified pane, chooses a descriptive role and keeps the address registered through review. Acknowledge messages and check the inbox before handoffs. Leave mesh when finished. See `mesh --skill`.
+Use the projects skill for the board, unless the user or project names another tracker, and the mesh skill for messages and etiquette. Every agent, lead included, joins mesh once from its own pane and stays joined until released. The board holds tasks, claims, questions, decisions and evidence. Mesh only tells someone to look or act.
 
-Use the projects skill for a shared development board unless the user or project specifies a different tracker. Follow the [team workflow](~/.config/rex/plugins/tasks/README.md#development-teams). Start or resume one project, name the lead and launch named members. Register each verified block and assign its function before work. The lead is the only user contact. Members send decisions, blockers and findings to the lead and propose extra work there. The lead adds tasks, resolves questions, keeps the pipeline moving and checks the merged result.
-
-Start with one slot for serial work. Increase the project limit for independent builders with disjoint paths. Inspect the roster and pending actions after handoffs and bounded waits. Reassign abandoned claims only after preserving changes and verifying the old writer has stopped. Use the same task for independent reviews. Register reviewers without taking build slots.
-
-Members ask the lead. For a decision only the user can make, the lead puts the question on a **Needs decision** task and continues independent work. Respect user blocks and return limits. On a check-in or decision, verify live agents and claims, pick up work reserved for the lead and redistribute as needed.
+- **Channel.** With two or more members the lead creates one channel for the team, such as `search-team`, before the first brief. Anyone posts there only news every member needs, such as a changed plan, shared file or rule. The channel ends when the last agent leaves, or after 24 hours without a post or a join. Members join it from the brief and leave when their work ends.
+- **Who starts.** The lead assigns and briefs. A member messages the lead directly when it finishes, is blocked or needs a decision, once, with the task ID. It talks directly to another member for a question between the two of them and records any resulting decision on the task.
+- **Who answers.** The addressee answers its own direct messages, through mesh, never in its own pane. The lead answers member questions on the board and points the asker there. Nobody answers channel news unless it asks something.
+- **Who escalates.** Only the lead talks to the user. Members ask the lead. For a choice only the user can make, the lead puts it on a **Needs decision** task and continues independent work.
+- **Leaving.** The lead releases a member by a direct message or by closing its task. The member then leaves the channel and mesh. When all work is done the lead posts a closing line in the channel, stops the agents it started and leaves last.
 
 ## The team
 
@@ -87,7 +87,7 @@ A member knows only what you tell it. Put this in every brief:
 - where the change is: the diff, branch or files, and how to run it
 - the project's rules and design documents to read
 - the board, how to claim or review, update and propose tasks, and where to log its work
-- how to report back, when it is finished, and for a reviewer, which of the two rounds this is
+- how to reach the lead (mesh address, workspace, team channel), when it is finished, and for a reviewer, which of the two rounds this is
 
 Give the reviewers the request and the change, not your opinion of it. Reviewers don't edit the work. They may run tests and the app.
 

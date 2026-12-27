@@ -17,7 +17,9 @@ import time
 from pathlib import Path
 
 from . import BUILD, MAX_FRAME, SCRIPT, MeshError, destinations, encode, hostname, read_frame, setting
+from .backend import load
 from .directory import Directory
+from .identity import identify
 from .network import Link
 
 
@@ -54,7 +56,7 @@ def connect(path):
 
 
 def search_path():
-    """An SSH bridge starts the daemon with a bare PATH, without rex or codex."""
+    """Where rex and codex may be installed, after the PATH this command has."""
     user = Path.home()
     node = sorted(user.glob(".nvm/versions/node/v*/bin"),
                   key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)])
@@ -62,7 +64,7 @@ def search_path():
     return os.pathsep.join([os.environ.get("PATH", os.defpath), *map(str, extra)])
 
 
-def open_service(home, path, op):
+def open_service(home, path, op, backend):
     with (home / "startup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         client = connect(path)
@@ -73,10 +75,12 @@ def open_service(home, path, op):
         if op == "bridge" and (home / "stopped").exists():
             raise MeshError("This host has stopped mesh. Run mesh start locally.")
         hostname()
+        backend.require()
         if setting("MESH_SSH_HOSTS", None) is not None:
-            destinations()
-        env = dict(os.environ, MESH_HOME=str(home), PATH=search_path())
-        for key in ("REX_BLOCK", "REX_SESSION", "CODEX_THREAD_ID", "MESH_AGENT"):
+            destinations(backend)
+        env = dict(os.environ, MESH_HOME=str(home))
+        # The daemon serves every agent, so it belongs to none.
+        for key in (*backend.claims(), "REX_SESSION", "MESH_AGENT"):
             env.pop(key, None)
         proc = subprocess.Popen([sys.executable, str(SCRIPT), "daemon"], cwd=home, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -133,9 +137,12 @@ def request(args):
     if op == "bridge" and sys.stdin.isatty():
         raise MeshError("The bridge expects an SSH stream. Use mesh start to run the daemon.")
     home, path = location()
+    # An SSH bridge arrives with a bare PATH, without rex or codex.
+    os.environ["PATH"] = search_path()
+    backend = load()
     if op == "daemon":
-        return asyncio.run(serve(home, path))
-    client = open_service(home, path, op)
+        return asyncio.run(serve(home, path, backend))
+    client = open_service(home, path, op, backend)
     if not client:
         return {"running": False}
     with client:
@@ -144,6 +151,12 @@ def request(args):
         # A daemon from before channels ignores --channel and would post to every agent.
         if (op in ("channel", "channels") or args.get("channel") is not None) and outdated(path):
             raise MeshError("Channels need the current daemon. " + RESTART)
+        # One from before verified callers cannot tell who runs this command.
+        if (op == "whoami" or op == "join" and not args.get("from") or "agent" in args and not args["agent"]
+                and op != "join") and outdated(path):
+            raise MeshError(RESTART)
+        # What this shell says about itself. The daemon checks it against the calling process.
+        args = {**args, "claims": backend.claims()}
         response = ask(client, args)
         if "error" in response:
             raise MeshError(response["error"] + (" " + RESTART if outdated(path) else ""))
@@ -162,15 +175,16 @@ def request(args):
         return response["result"]
 
 
-async def serve(home, path):
+async def serve(home, path, backend):
+    backend.require()
     if setting("MESH_SSH_HOSTS", None) is not None:
-        destinations()
+        destinations(backend)
     with (home / "daemon.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise MeshError("Mesh is already running. Check mesh status.") from None
-        directory = Directory(hostname(), home / "mail.sqlite3")
+        directory = Directory(hostname(), home / "mail.sqlite3", home / "mail", backend)
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -194,7 +208,8 @@ async def serve(home, path):
                         result = {"running": True, "pid": os.getpid(), "build": BUILD,
                                   **await directory.command({"op": "status"})}
                     else:
-                        result = await directory.command(args)
+                        caller = await identify(writer.get_extra_info("socket"), args.pop("claims", None))
+                        result = await directory.command(args, caller)
                     writer.write(encode({"result": result}))
                 except (MeshError, ValueError, KeyError, TypeError) as error:
                     writer.write(encode({"error": str(error)}))

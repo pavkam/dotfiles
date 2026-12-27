@@ -249,6 +249,9 @@ function tasks.setup(opts)
     run = function(ctx, args)
       local source = sidebar.source(ctx, "Target the receiving agent's Rex block")
       local receipt = messages().deliver_local(source.block_id, args.message, nil, nil, codex_queue)
+      -- The Tasks queue retries held notices at its own pace. A notice typed and
+      -- taken back again left nothing behind, so it waits there the same way.
+      if receipt.status == "retry" then receipt.status, receipt.retry = "held", true end
       receipt.queued = receipt.status == "queued" or receipt.status == "delivered"
       return receipt
     end }

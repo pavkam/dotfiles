@@ -7,6 +7,13 @@ from . import MeshError, new_id
 
 RETRY_FOR = 600
 KEEP_FOR = 86400
+# One message every 30 seconds from one agent to another, with room for a short burst.
+PACE = 30
+BURST = 5
+# A notice whose outcome is unknown is typed again this often at most. It names the same file.
+ATTEMPTS = 3
+# An unacknowledged direct message is announced once more after this long.
+REMIND_AFTER = 600
 
 
 def header(sender, channel=None):
@@ -21,6 +28,7 @@ class Store:
         self.cursor = 0
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
+            -- An earlier version reads ttl and waiting after a rollback.
             CREATE TABLE IF NOT EXISTS agents(
                 id TEXT PRIMARY KEY, agent TEXT UNIQUE, public TEXT, owner TEXT, ttl INTEGER, waiting REAL);
             CREATE TABLE IF NOT EXISTS inbox(
@@ -30,12 +38,21 @@ class Store:
             CREATE TABLE IF NOT EXISTS outbox(
                 id TEXT PRIMARY KEY, agent TEXT REFERENCES agents(id) ON DELETE CASCADE,
                 document TEXT, created REAL, status TEXT, error TEXT DEFAULT '');
-            UPDATE inbox SET delivery='unconfirmed' WHERE delivery='submitting';
+            CREATE TABLE IF NOT EXISTS channels(id TEXT PRIMARY KEY, idle REAL);
+            CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+            UPDATE inbox SET delivery='pending' WHERE delivery='submitting';
         """)
         columns = [row["name"] for row in self.db.execute("PRAGMA table_info(inbox)")]
-        for column in ("header", "channel"):
-            if column not in columns:
-                self.db.execute(f"ALTER TABLE inbox ADD COLUMN {column} TEXT")
+        for column in ("header TEXT", "channel TEXT", "attempts INTEGER DEFAULT 0", "noticed REAL",
+                       "reminded INTEGER DEFAULT 0"):
+            if column.split()[0] not in columns:
+                self.db.execute(f"ALTER TABLE inbox ADD COLUMN {column}")
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO meta VALUES('node',?)", (new_id(),))
+
+    def node(self):
+        """Tells two computers with the same name apart."""
+        return self.db.execute("SELECT value FROM meta WHERE key='node'").fetchone()[0]
 
     def roster(self):
         return [json.loads(row[0]) for row in self.db.execute("SELECT public FROM agents ORDER BY agent")]
@@ -43,43 +60,36 @@ class Store:
     def registration(self, ident):
         return self.db.execute("SELECT * FROM agents WHERE id=?", (ident,)).fetchone()
 
-    def join(self, member, owner, ttl):
+    def join(self, member, owner):
         with self.db:
-            self.db.execute("""INSERT INTO agents(id,agent,public,owner,ttl) VALUES(?,?,?,?,?)
-                               ON CONFLICT(id) DO UPDATE SET
-                                   agent=excluded.agent,public=excluded.public,ttl=excluded.ttl""",
-                            (member["id"], member["agent"], json.dumps(member), owner, ttl))
+            self.db.execute("""INSERT INTO agents(id,agent,public,owner,ttl) VALUES(?,?,?,?,1800)
+                               ON CONFLICT(id) DO UPDATE SET agent=excluded.agent,public=excluded.public""",
+                            (member["id"], member["agent"], json.dumps(member), owner))
 
     def remove(self, ident):
         with self.db:
             self.db.execute("DELETE FROM agents WHERE id=?", (ident,))
 
-    def expire(self):
-        with self.db:
-            return self.db.execute("DELETE FROM agents WHERE waiting + ttl <= ?", (time.time(),)).rowcount
-
     def prune(self):
         now = time.time()
         with self.db:
-            self.db.execute("DELETE FROM inbox WHERE created<?", (now - KEEP_FOR,))
-            self.db.execute("DELETE FROM outbox WHERE created<?", (now - KEEP_FOR,))
+            # What an agent has not read yet stays for as long as it runs, and so does the receipt.
+            self.db.execute("DELETE FROM inbox WHERE created<? AND (kind!='message' OR ack!=0)", (now - KEEP_FOR,))
+            self.db.execute("DELETE FROM outbox WHERE created<? AND status!='received'", (now - KEEP_FOR,))
             self.db.execute("""UPDATE outbox SET status='failed',error='No receipt before retry deadline'
                                WHERE status='pending' AND created<?""", (now - RETRY_FOR,))
 
     def accept(self, member, sender, message, kind="message", ident=None, channel=None):
-        """Commit before replying. Replays neither notify twice nor reset the TTL."""
+        """Commit before replying. Replays never notify twice."""
         aid = member["id"]
-        delivery = "inbox" if member["from"] == "inbox" else "pending"
-        now = time.time()
+        # Who comes and goes is worth no interruption. It waits in the mailbox.
+        delivery = "pending" if kind == "message" else "inbox"
         with self.db:
             inserted = self.db.execute("""
                 INSERT OR IGNORE INTO inbox(agent,id,kind,sender,source,message,created,delivery,header,channel)
                 VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                (aid, ident or new_id(), kind, sender["address"], sender["id"], message, now, delivery,
+                (aid, ident or new_id(), kind, sender["address"], sender["id"], message, time.time(), delivery,
                  header(sender, channel), channel)).rowcount
-            # Only a direct message expects an answer. A quiet agent keeps its channels.
-            if inserted and kind == "message" and channel is None:
-                self.db.execute("UPDATE agents SET waiting=coalesce(waiting,?) WHERE id=?", (now, aid))
             if not inserted:
                 old = self.incoming(aid, ident)
                 if old["source"] != sender["id"] or old["message"] != message or old["kind"] != kind:
@@ -103,14 +113,57 @@ class Store:
 
     def begin_delivery(self, row):
         with self.db:
-            return self.db.execute("""UPDATE inbox SET delivery='submitting'
-                                      WHERE agent=? AND id=? AND ack=0 AND delivery IN ('pending','held')""",
-                                   (row["agent"], row["id"])).rowcount
+            return self.db.execute(f"""UPDATE inbox SET delivery='submitting',noticed=?
+                                       WHERE agent=? AND id=? AND {self.WAITING}""",
+                                   (time.time(), row["agent"], row["id"])).rowcount
+
+    def noticed(self):
+        """When each agent was last interrupted."""
+        return self.db.execute("SELECT agent,max(noticed) FROM inbox WHERE noticed IS NOT NULL GROUP BY agent").fetchall()
 
     def set_delivery(self, row, state):
         with self.db:
-            self.db.execute("""UPDATE inbox SET delivery=CASE WHEN ack!=0 AND ?='held' THEN 'inbox' ELSE ? END
-                               WHERE agent=? AND id=?""", (state, state, row["agent"], row["id"]))
+            self.db.execute("""UPDATE inbox SET delivery=CASE WHEN ack!=0 AND ?='held' THEN 'inbox' ELSE ? END,
+                                   attempts=attempts+(?='unconfirmed'),noticed=? WHERE agent=? AND id=?""",
+                            (state, state, state, time.time(), row["agent"], row["id"]))
+
+    def remind(self):
+        """Announce a direct message once more when nobody acknowledged it."""
+        with self.db:
+            return self.db.execute("""UPDATE inbox SET delivery='pending',reminded=1
+                                      WHERE kind='message' AND channel IS NULL AND ack=0 AND reminded=0 AND noticed<=?
+                                          AND delivery IN ('delivered','queued','unconfirmed')""",
+                                   (time.time() - REMIND_AFTER,)).rowcount
+
+    def answered(self, aid, source):
+        """A reply shows that its sender read what it was told so far."""
+        with self.db:
+            self.db.execute("""UPDATE inbox SET reminded=1 WHERE agent=? AND source=? AND delivery IN
+                                   ('delivered','queued')""", (aid, source))
+
+    def pace(self, aid, target):
+        """Seconds until this agent may send to that one again."""
+        now = time.time()
+        rows = self.db.execute("""SELECT created FROM outbox WHERE agent=? AND status!='failed' AND created>?
+                                  AND json_extract(document,'$.target')=? ORDER BY created DESC LIMIT ?""",
+                               (aid, now - PACE * BURST, target, BURST)).fetchall()
+        return max(1, round(rows[-1][0] + PACE * BURST - now)) if len(rows) == BURST else 0
+
+    def used(self, channel):
+        with self.db:
+            self.db.execute("""INSERT INTO channels VALUES(?,0) ON CONFLICT(id) DO UPDATE SET idle=0""", (channel,))
+
+    def idle(self, channels, elapsed, limit):
+        """Age the channels in use here, and return those that nobody used for too long."""
+        with self.db:
+            for channel in channels:
+                self.db.execute("INSERT OR IGNORE INTO channels VALUES(?,0)", (channel,))
+            self.db.execute("UPDATE channels SET idle=idle+?", (elapsed,))
+            ended = {row[0] for row in self.db.execute("SELECT id FROM channels WHERE idle>=?", (limit,))}
+            for (channel,) in self.db.execute("SELECT id FROM channels").fetchall():
+                if channel in ended or channel not in channels:
+                    self.db.execute("DELETE FROM channels WHERE id=?", (channel,))
+        return ended & set(channels)
 
     def queue(self, document):
         with self.db:
@@ -139,19 +192,15 @@ class Store:
             self.db.execute("""UPDATE outbox SET error=?
                                WHERE status='pending' AND json_extract(document,'$.target')=?""", (error, target))
 
-    def participate(self, aid):
-        with self.db:
-            self.db.execute("UPDATE agents SET waiting=NULL WHERE id=?", (aid,))
-
     def acknowledge(self, row):
         if row["kind"] != "message":
             raise MeshError("Presence notices need no acknowledgement.")
         with self.db:
             if not row["ack"]:
                 self.db.execute("""UPDATE inbox SET ack=1,
-                                   delivery=CASE WHEN delivery IN ('pending','held') THEN 'inbox' ELSE delivery END
+                                   delivery=CASE WHEN delivery IN ('pending','held','unconfirmed') THEN 'inbox'
+                                       ELSE delivery END
                                    WHERE agent=? AND id=? AND ack=0""", (row["agent"], row["id"]))
-                self.db.execute("UPDATE agents SET waiting=NULL WHERE id=?", (row["agent"],))
 
     def confirmed(self, row, state=2):
         with self.db:
@@ -184,6 +233,7 @@ class Store:
         self.cursor = rows[-1]["seq"] if len(rows) == 100 else 0
         return rows
 
+    WAITING = f"ack=0 AND (delivery IN ('pending','held') OR delivery='unconfirmed' AND attempts<{ATTEMPTS})"
+
     def notices(self):
-        return self.db.execute("""SELECT * FROM inbox WHERE ack=0 AND delivery IN ('pending','held')
-                                  ORDER BY rowid""").fetchall()
+        return self.db.execute(f"SELECT * FROM inbox WHERE {self.WAITING} ORDER BY rowid").fetchall()

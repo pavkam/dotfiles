@@ -132,7 +132,8 @@ end
 
 local function send(app, opts)
   local steps, actions, input = {}, {}, opts.before or ""
-  local enters, submitted = 0, nil
+  local enters, submitted, sent, state = 0, nil, {}, opts.state or "idle"
+  local gone = false
   local block = { block_id = "block:t", session_id = "s" }
   local owner = { pid = 42, name = "agent" }
   local host = { block = {}, json = json, bind = function() end }
@@ -145,7 +146,7 @@ local function send(app, opts)
     return true
   end
   function host.block.call(_, method, args)
-    if method == "program_status" then return { records = { { app = app, state = opts.state or "idle", owner = owner } } } end
+    if method == "program_status" then return { records = { { app = app, state = state, owner = owner } } } end
     if method == "process" then return { foreground = owner } end
     if method == "size" then
       if opts.shrunk and input ~= "" then return opts.shrunk.size end
@@ -154,6 +155,14 @@ local function send(app, opts)
     if method == "format" then
       assert(args.format == "vt", "dim text is only visible with styles")
       local shown = input
+      -- After an Enter: the box gone, or a dialog in its place.
+      if gone == "short" then
+        -- A dialog over a short pane: the cursor stays where the input left it.
+        local rows = wrap(input, 44)
+        local column = 3 + #rows[#rows] + (input:find(" $") and 1 or 0) + (opts.cursor_moves or 0)
+        return { content = "▔▔▔▔▔▔\n  Select model\27[" .. opts.size.rows .. ";" .. column .. "H" }
+      end
+      if gone then return { content = "⏺ Working…\n\n" .. (gone == "dialog" and "  Do you want to proceed?\n❯ 1. Yes\n  2. No" or "") } end
       if opts.screen then return { content = opts.screen(shown) } end
       if shown ~= "" and opts.shown then shown = opts.shown(shown) end
       local content = draw(app, shown, opts.visible, opts.history, opts.ghost)
@@ -172,7 +181,13 @@ local function send(app, opts)
     if args.data == "\r" then
       steps[#steps + 1] = "\r"
       enters = enters + 1
-      if enters > (opts.swallowed or 0) then submitted, input = input, ""
+      if opts.lost and enters == opts.lost then gone = "lost"
+      elseif opts.dialog and enters == opts.dialog then gone, state = "dialog", "blocked"
+      elseif opts.short_dialog and enters == opts.short_dialog then gone = "short"
+      elseif opts.blocked and enters == opts.blocked then state = "blocked"
+      elseif enters > (opts.swallowed or 0) then
+        submitted, input = input, ""
+        sent[#sent + 1] = submitted
       elseif opts.typed_after then input = input .. opts.typed_after end
     else
       assert(args.data:match("^\21+$") and #args.data <= 40, "a long burst of Ctrl+U is ignored")
@@ -192,16 +207,29 @@ local function send(app, opts)
   dofile(tasks.plugin .. "/init.lua").setup({ root = tasks.plugin, ui = {}, sidebar = sidebar, key = "ctrl+t" })
   local function run(message)
     return actions.mesh_message.run(block, { message = message, expected_block = "block:t",
-      expected_app = app, expected_pid = 42 })
+      expected_app = app, expected_pid = owner.pid })
   end
   local result = run(opts.message or notice)
+  if opts.again then
+    -- The dialog closes and the next notice follows to the same instance.
+    local first = result
+    gone, state, enters, input = false, opts.state or "idle", 0, opts.again(input)
+    -- The agent may have restarted in the meantime.
+    if opts.restarted then owner = { pid = 43, name = "agent" } end
+    opts.swallowed, opts.lost, opts.dialog, opts.blocked = opts.swallowed_again or 0, nil, nil, nil
+    result = run(opts.next or "Later")
+    result.first = first.status
+  end
   if opts.regrown then
     -- The pane gets its height back, and another message follows.
     opts.shrunk, input = nil, opts.regrown(input)
     result = run("Later")
   end
-  return { result.status, steps }, { submitted = submitted, input = input, reason = result.reason }
+  return { result.status, steps }, { submitted = submitted, input = input, reason = result.reason, sent = sent,
+    first = result.first }
 end
+
+local cut
 
 describe("Mesh submission in a narrow pane", function()
   local saved
@@ -285,7 +313,8 @@ describe("Mesh submission in a narrow pane", function()
     it("presses Enter again when " .. app .. " kept the message", function()
       assert.are.same({ "delivered", { "paste", delay, "\r", "\r" } }, send(app, { message = "See @name", swallowed = 1 }))
       local result, after = send(app, { visible = 9, message = string.rep("evidence ", 200), swallowed = 9 })
-      assert.are.equal("failed", result[1])
+      -- Taken out of the input again, nothing was sent: Mesh may retry at its pace.
+      assert.are.equal("retry", result[1], after.reason)
       assert.are.equal("clear", result[2][#result[2]])
       assert.are.equal("", after.input)
     end)
@@ -302,7 +331,7 @@ describe("Mesh submission in a narrow pane", function()
   -- bottom of the screen cut off. Below 10 rows that hides the end of the input,
   -- at 4 and 5 all of it and below 4 its upper rule too. More than rows - 10
   -- line breaks fold.
-  local function cut(rows)
+  function cut(rows)
     return { visible = 3, size = { rows = rows, columns = 48 },
       fold = function(app, text)
         local _, breaks = text:gsub("\n", "")
@@ -449,8 +478,8 @@ describe("Mesh submission in a narrow pane", function()
 
   it("clears its own unsent message once the pane that hid it has grown again", function()
     local function regrow(change)
-      -- The agent ignores Enter three times, then takes the next message.
-      return send("claude-code", { visible = 7, size = { rows = 24, columns = 48 }, shrunk = cut(8), swallowed = 3,
+      -- The agent ignores every Enter (up to five), then takes the next message.
+      return send("claude-code", { visible = 7, size = { rows = 24, columns = 48 }, shrunk = cut(8), swallowed = 5,
         regrown = change })
     end
     local result, after = regrow(function(input)
@@ -531,5 +560,259 @@ describe("Mesh submission in a narrow pane", function()
     -- The transcript shows the whole notice, the composer something else.
     assert.are.same({ "failed", { "paste" } }, send("claude-code", {
       history = "❯ " .. notice, shown = function() return "something else" end }))
+  end)
+end)
+
+-- Mesh notices as the Mesh service types them: a pointer to a file.
+local function mesh_notice(n, long, from)
+  from = from or long and "agent-lead-11111111-2222-4333-8444-555555555555@laptop in #release1" or "agent-x@hub"
+  return "[mesh] " .. n .. " direct message from " .. from .. ". Read this file and answer through mesh: "
+    .. "/home/me/.local/state/mesh/mail/1a2b3c4d-5e6f7a8" .. n .. ".md"
+end
+
+describe("Mesh submission evidence", function()
+  local saved
+  before_each(function() saved = _G.rex end)
+  after_each(function() _G.rex = saved end)
+
+  for app, delay in pairs({ ["claude-code"] = 0.5, codex = 1 }) do
+    it("presses Enter until " .. app .. " takes the message, up to five times", function()
+      for swallowed = 1, 4 do
+        for _, visible in ipairs({ 40, 3 }) do
+          local result, after = send(app, { message = mesh_notice(1), swallowed = swallowed, visible = visible })
+          local steps = { "paste", delay }
+          for _ = 0, swallowed do steps[#steps + 1] = "\r" end
+          assert.are.same({ "delivered", steps }, result, swallowed .. " swallowed, " .. visible .. " rows")
+          assert.are.same({ mesh_notice(1) .. " " }, after.sent)
+        end
+      end
+    end)
+
+    it("takes a message out that " .. app .. " never accepts, and asks for a retry", function()
+      local result, after = send(app, { message = mesh_notice(1), swallowed = 9 })
+      -- Not held: held promises that no key reached the pane.
+      assert.are.equal("retry", result[1], after.reason)
+      assert.are.equal(5, #(table.concat(result[2], ""):gsub("[^\r]", "")))
+      assert.are.equal("", after.input)
+      assert.are.same({}, after.sent)
+    end)
+
+    it("never claims a message to " .. app .. " was sent when the box is gone after Enter", function()
+      for _, lost in ipairs({ 1, 2 }) do
+        local result, after = send(app, { message = mesh_notice(1), swallowed = 1, lost = lost })
+        assert.are.equal("failed", result[1])
+        assert.truthy(after.reason:find("unknown", 1, true), after.reason)
+        -- Nothing is pressed into a screen that cannot be read.
+        assert.are.equal(lost, #(table.concat(result[2], ""):gsub("[^\r]", "")))
+      end
+    end)
+
+    it("never presses Enter again once a dialog may have the keys of " .. app, function()
+      for _, case in ipairs({ { dialog = 1 }, { swallowed = 1, dialog = 2 }, { blocked = 1 } }) do
+        case.message = mesh_notice(1)
+        local result, after = send(app, case)
+        assert.are.equal("failed", result[1])
+        local enters = #(table.concat(result[2], ""):gsub("[^\r]", ""))
+        assert.are.equal(case.dialog or case.blocked, enters)
+        assert.is_falsy(table.concat(result[2], ","):find("clear", 1, true))
+        assert.are.same({}, after.sent)
+      end
+    end)
+
+    it("submits a notice stuck in " .. app .. "'s input first, then the new one", function()
+      for _, n in ipairs({ 40, 6 }) do
+        local stuck = mesh_notice(1, true)
+        local result, after = send(app, { before = stuck, message = mesh_notice(2), visible = n })
+        assert.are.equal("delivered", result[1], after.reason)
+        assert.are.same({ stuck, mesh_notice(2) .. " " }, after.sent)
+      end
+      -- From a pane whose label has .md in it.
+      local readme = mesh_notice(1, false, "README.md-01a2b8e4@hub")
+      local result, after = send(app, { before = readme, message = mesh_notice(2) })
+      assert.are.equal("delivered", result[1], after.reason)
+      assert.are.same({ readme, mesh_notice(2) .. " " }, after.sent)
+      -- And with the space our own paste leaves after it.
+      result, after = send(app, { before = mesh_notice(1) .. " ", message = mesh_notice(2) })
+      assert.are.equal("delivered", result[1], after.reason)
+      assert.are.equal(2, #after.sent)
+    end)
+
+    it("holds for a stuck notice in " .. app .. " that someone typed around", function()
+      for _, before in ipairs({ mesh_notice(1) .. " wait", "hold on " .. mesh_notice(1),
+          mesh_notice(1, false, "README.md-01a2b8e4@hub") .. " notes.md", "[mesh] 1 message. Read /a/b.md",
+          mesh_notice(1) .. " " .. mesh_notice(3), "[mesh] 1 direct message from agent-x@hub. Read" }) do
+        for _, visible in ipairs({ 40, 3 }) do
+          local result, after = send(app, { before = before, message = mesh_notice(2), visible = visible })
+          assert.are.same({ "held", {} }, result, before)
+          assert.are.same({}, after.sent)
+          assert.are.equal(before, after.input)
+        end
+      end
+    end)
+
+    it("holds for a notice stuck in " .. app .. " that Enter does not submit", function()
+      local result, after = send(app, { before = mesh_notice(1), message = mesh_notice(2), swallowed = 9 })
+      assert.are.equal("retry", result[1])
+      assert.are.equal(5, #(table.concat(result[2], ""):gsub("[^\r]", "")))
+      assert.are.equal(mesh_notice(1), after.input)
+      -- A dialog before the first press: no key went in, so it is held.
+      result, after = send(app, { before = mesh_notice(1), message = mesh_notice(2), state = "blocked" })
+      assert.are.same({ "held", {} }, result)
+    end)
+  end
+
+  it("submits its own notice left in a scrolled Claude Code input", function()
+    -- A dialog took the keys after the first Enter; it closes before the next notice.
+    local result, after = send("claude-code", { message = mesh_notice(1, true), visible = 3, dialog = 1,
+      again = function(input) return input end, next = mesh_notice(2) })
+    assert.are.equal("failed", after.first)
+    assert.are.equal("delivered", result[1], after.reason)
+    assert.are.same({ mesh_notice(1, true) .. " ", mesh_notice(2) .. " " }, after.sent)
+    -- Words above or after it are someone's draft. Above, they show only by the
+    -- rows they add: a word or two that fit the first row cannot be told apart,
+    -- but typing there means moving the cursor out of view and back.
+    for _, change in ipairs({ function(input) return "my own words and more of them " .. input end,
+        function(input) return input .. "wait" end }) do
+      local input
+      result, after = send("claude-code", { message = mesh_notice(1, true), visible = 3, dialog = 1,
+        again = function(left) input = change(left) return input end, next = mesh_notice(2) })
+      -- Steps carry the first delivery's paste and Enter.
+      assert.are.equal("held", result[1])
+      assert.are.same({}, after.sent)
+      assert.are.equal(input, after.input)
+    end
+  end)
+
+  it("presses nothing more once a dialog covers a short pane between two Enters", function()
+    -- The cursor still sits after the message, so only the dialog guard stops a press.
+    for _, rows in ipairs({ 5, 4 }) do
+      local opts = cut(rows)
+      opts.message, opts.short_dialog = "Ready", 1
+      local result, after = send("claude-code", opts)
+      assert.are.equal("failed", result[1], rows .. " rows")
+      assert.are.equal(1, #(table.concat(result[2], ""):gsub("[^\r]", "")), rows .. " rows")
+      assert.are.same({}, after.sent)
+      -- Nor does a cursor that the dialog moved count as the message sent.
+      opts = cut(rows)
+      opts.message, opts.short_dialog, opts.cursor_moves = "Ready", 1, -4
+      result, after = send("claude-code", opts)
+      assert.are.equal("failed", result[1], rows .. " rows")
+      assert.truthy(after.reason:find("unknown", 1, true), after.reason)
+    end
+  end)
+
+  it("holds for two notices run together, however complete the last one is", function()
+    for _, app in ipairs({ "claude-code", "codex" }) do
+      local before = "[mesh] 1 direct message from agent-x@hub. Read " .. mesh_notice(2)
+      local result, after = send(app, { before = before, message = mesh_notice(3) })
+      assert.are.same({ "held", {} }, result, app)
+      assert.are.equal(before, after.input)
+    end
+    local opts = cut(8)
+    opts.before, opts.message = "[mesh] 1 message. [mesh] 2 messages from x@h. Read /m/1a2b", "Ready"
+    assert.are.same({ "held", {} }, send("claude-code", opts))
+  end)
+
+  it("leaves a scrolled notice alone once another agent runs in the pane", function()
+    local result, after = send("claude-code", { message = mesh_notice(1, true), visible = 3, dialog = 1,
+      again = function(input) return input end, next = mesh_notice(2), restarted = true })
+    assert.are.equal("held", result[1], after.reason)
+    assert.are.same({}, after.sent)
+    assert.are.equal(mesh_notice(1, true) .. " ", after.input)
+  end)
+
+  it("holds for a scrolled Codex input it cannot see the start of", function()
+    local result, after = send("codex", { before = mesh_notice(1, true), visible = 2, message = mesh_notice(2) })
+    assert.are.same({ "held", {} }, result)
+    assert.are.same({}, after.sent)
+  end)
+
+  it("submits a notice stuck in a short Claude Code pane, then the new one", function()
+    -- Short enough for the three rows of input this pane has, so it starts in view.
+    local stuck = "[mesh] 1 direct message from x@hub. Read this file and answer through mesh: /m/1a2b3c4d-5e6f7a8b.md"
+    for rows = 6, 9 do
+      local opts = cut(rows)
+      opts.before, opts.message = stuck, mesh_notice(2)
+      local result, after = send("claude-code", opts)
+      assert.are.equal("delivered", result[1], rows .. " rows: " .. tostring(after.reason))
+      assert.are.same({ stuck, mesh_notice(2) .. " " }, after.sent, rows .. " rows")
+    end
+    -- One that starts above the rows in view may be anyone's: it holds.
+    local opts = cut(8)
+    opts.before, opts.message = mesh_notice(1, true), "Ready"
+    assert.are.same({ "held", {} }, send("claude-code", opts))
+    -- Words after the notice in view make it a draft.
+    for rows = 8, 9 do
+      local opts = cut(rows)
+      opts.before, opts.message = "[mesh] 1 message. Read: /1a2b3c4d-5e6f7a8b.md and then", "Ready"
+      assert.are.same({ "held", {} }, send("claude-code", opts), rows .. " rows")
+    end
+  end)
+end)
+
+-- The line Mesh types to a Codex pane that runs mesh join.
+local function join_line(code)
+  return "[mesh] Run mesh join --code " .. (code or "79d81aff")
+    .. " to confirm that this is your pane. Ignore this line if you did not just run mesh join."
+end
+
+describe("Mesh join line stuck in the input", function()
+  local saved
+  before_each(function() saved = _G.rex end)
+  after_each(function() _G.rex = saved end)
+
+  for _, app in ipairs({ "claude-code", "codex" }) do
+    it("submits a join line stuck in " .. app .. "'s input first, then the new notice", function()
+      for _, visible in ipairs({ 40, 6 }) do
+        local result, after = send(app, { before = join_line(), message = mesh_notice(2), visible = visible })
+        assert.are.equal("delivered", result[1], after.reason)
+        assert.are.same({ join_line(), mesh_notice(2) .. " " }, after.sent)
+      end
+      local result, after = send(app, { before = join_line() .. " ", message = join_line("0a1b2c3d") })
+      assert.are.equal("delivered", result[1], after.reason)
+      assert.are.same({ join_line() .. " ", join_line("0a1b2c3d") .. " " }, after.sent)
+    end)
+
+    it("holds for a join line in " .. app .. " that someone typed around or that is not one", function()
+      for _, before in ipairs({ join_line() .. " wait", "ok " .. join_line(), join_line() .. " " .. mesh_notice(1),
+          join_line("79d81af"), join_line("79d81affe"), join_line("79D81AFG"),
+          "[mesh] Run mesh join --code 79d81aff to confirm that this is your pane.",
+          (join_line():gsub("your pane", "my pane"))  }) do
+        local result, after = send(app, { before = before, message = mesh_notice(2) })
+        assert.are.same({ "held", {} }, result, before)
+        assert.are.equal(before, after.input)
+      end
+    end)
+  end
+
+  it("submits its own join line left in a scrolled Claude Code input", function()
+    local result, after = send("claude-code", { message = join_line(), visible = 2, dialog = 1,
+      again = function(input) return input end, next = mesh_notice(2) })
+    assert.are.equal("failed", after.first)
+    assert.are.equal("delivered", result[1], after.reason)
+    assert.are.same({ join_line() .. " ", mesh_notice(2) .. " " }, after.sent)
+    result, after = send("claude-code", { message = join_line(), visible = 2, dialog = 1,
+      again = function(input) return input .. "wait" end, next = mesh_notice(2) })
+    assert.are.equal("held", result[1])
+    assert.are.same({}, after.sent)
+  end)
+
+  it("submits a join line stuck in a short Claude Code pane, then the new notice", function()
+    for rows = 6, 9 do
+      local opts = cut(rows)
+      opts.before, opts.message = join_line(), mesh_notice(2)
+      local result, after = send("claude-code", opts)
+      assert.are.equal("delivered", result[1], rows .. " rows: " .. tostring(after.reason))
+      assert.are.same({ join_line(), mesh_notice(2) .. " " }, after.sent, rows .. " rows")
+    end
+    -- What the rows in view show must be the start of a join line.
+    for rows = 8, 9 do
+      local opts = cut(rows)
+      opts.before, opts.message = "[mesh] Run mesh join --code 79d81aff now please", "Ready"
+      assert.are.same({ "held", {} }, send("claude-code", opts), rows .. " rows")
+      opts = cut(rows)
+      opts.before, opts.message = "[mesh] Run mesh join --code 79d8zzzz to confirm", "Ready"
+      assert.are.same({ "held", {} }, send("claude-code", opts), rows .. " rows")
+    end
   end)
 end)

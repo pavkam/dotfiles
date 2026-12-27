@@ -18,19 +18,19 @@ class Parser(argparse.ArgumentParser):
 
 def parse(argv):
     parser = Parser(prog="mesh", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-                    epilog="""Join from a verified Rex pane or use a polling inbox.
+                    epilog="""Join from your own Rex pane. Mesh knows who runs each later command.
 
-  mesh join --agent editor --role writer --from inbox
+  mesh join --role writer --description "Update the release notes"
   mesh list
-  mesh send reviewer "Ready" --agent editor
+  mesh send agent-reviewer "Please check the notes"
   mesh channels
-  mesh channel create release "Use this channel to plan the release" --agent editor
-  mesh broadcast "Ready" --channel release --agent editor
-  mesh inbox --agent editor
-  mesh ack --agent editor
-  mesh leave --agent editor
+  mesh channel create release "Use this channel to plan the release"
+  mesh broadcast --channel release "The build is frozen"
+  mesh inbox
+  mesh ack
+  mesh leave
 
-Use --json with any command. MESH_AGENT supplies --agent.
+Use --json with any command.
 Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
     parser.add_argument("--json", action="store_true", help="print a single JSON value")
     parser.add_argument("--skill", action="store_true", help="print the guide for agents")
@@ -40,29 +40,32 @@ Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
         command = parent.add_parser(op, help=help_text, description=help_text)
         if agent:
             command.add_argument("--agent", default=os.environ.get("MESH_AGENT"),
-                                 help="your agent ID, pane name or block ID (a chosen name outside Rex)")
+                                 help="your own ID. Mesh already knows it and refuses any other")
         return command
 
-    join = sub("join", "Register or update a local agent.", True)
-    join.add_argument("--role", required=True, help="your role, in your own words")
+    join = sub("join", "Register or update your agent.")
+    join.add_argument("--role", help="your role, in your own words (required)")
     join.add_argument("--description", default="", help="what you are working on")
-    join.add_argument("--from", required=True, metavar="ENDPOINT", help="rex:block:<full UUID> or inbox")
+    join.add_argument("--from", metavar="ENDPOINT",
+                      help="rex:block:<full UUID>, defaults to $REX_BLOCK. Codex has to verify and pass it")
+    join.add_argument("--code", help="finish a join from Codex with the code that Mesh typed into your pane")
     join.add_argument("--workspace", help="shared work name, defaults to the Rex session label")
     join.add_argument("--share-screen", action="store_true", help="let workspace members read your current Rex screen")
-    join.add_argument("--thread", help="register this pane’s Codex thread UUID for native queue delivery")
-    join.add_argument("--ttl", type=int, help="seconds after the first unanswered direct message (default 1800)")
-    sub("leave", "Withdraw a local agent and remove its mailbox.", True)
+    # Mesh takes the ID from the pane. Older guides pass it here as well.
+    join.add_argument("--agent", help=argparse.SUPPRESS)
+    sub("whoami", "Show the agent you are on the mesh.", True)
+    sub("leave", "Withdraw your agent and remove its mailbox.", True)
     roster = sub("list", "Show reachable agents and their full addresses.")
     send = sub("send", "Send one message to a name or agent@host.", True)
     send.add_argument("target", nargs="?", help="agent or agent@host")
     send.add_argument("body", nargs="?", help="message text")
     send.add_argument("--to", help="alternative to the target argument")
     send.add_argument("--message", "-m", help="message text or - to read standard input")
-    broadcast = sub("broadcast", "Message every other agent matching the filters.", True)
+    broadcast = sub("broadcast", "Post to every other agent in a channel.", True)
     broadcast.add_argument("body", nargs="?")
     broadcast.add_argument("--message", "-m", help="message text or - to read standard input")
     roster.add_argument("--channel", help="only agents in this channel")
-    broadcast.add_argument("--channel", help="post to this channel, defaults to general")
+    broadcast.add_argument("--channel", help="the channel to post to (required)")
     for command in (roster, broadcast):
         command.add_argument("--workspace", help="match this workspace")
         command.add_argument("--role", help="match this role")
@@ -100,8 +103,13 @@ Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
     args.pop("json")
     if not args["op"]:
         raise MeshError("Choose a command. See mesh --help.")
-    if "agent" in args and not args["agent"] and not (args["op"] == "join" and args["from"].startswith("rex:")):
-        raise MeshError("Use --agent ID or set MESH_AGENT to your local agent ID.")
+    if args["op"] == "join":
+        if args["code"] is not None:
+            args = {"op": "join", "code": args["code"]}
+        elif args["role"] is None:
+            raise MeshError("Choose --role. See mesh join --help.")
+        else:
+            del args["code"]
     if "limit" in args and not 1 <= args["limit"] <= 50:
         raise MeshError("Choose --limit from 1 to 50.")
     if "wait" in args and not 0 <= args["wait"] <= 30:
@@ -142,9 +150,15 @@ def with_id(label, ident):
 
 def display(op, data):
     # After an upgrade the daemon may still be older than this command, and send no channels.
+    if op == "join" and "confirm" in data:
+        return ("Not joined yet. Mesh typed a line with a code into your pane. Run the command in it to finish.\n"
+                "If no line arrives, check that " + data["confirm"] + " is your pane.")
     if op == "join":
-        lines = [f"{row['id']}  {row['description']} · {row['members']} in channel" for row in data.get("available", ())]
+        lines = [f"{row['id']}  {row['description']} · {row['members']} in channel"
+                 + (" · used by your workspace" if row.get("team") else "") for row in data.get("available", ())]
         return "\n".join(["Joined as " + member(data), *(["Channels:"] if lines else []), *lines])
+    if op == "whoami":
+        return member(data)
     if op == "leave":
         return "Left as " + data["left"]
     if op == "list":
@@ -170,11 +184,13 @@ def display(op, data):
     if op == "broadcast":
         return "\n".join(display("send", item) for item in data) or "No other matching agents."
     if op == "ack" and isinstance(data, list):
-        return "\n".join(f"{item['from']}  {item['message']}\n" + display("ack", item)
+        # The agent has read what a notice announced. Print the rest in full.
+        return "\n".join((item["from"] if item.get("delivery") in ("queued", "delivered") else
+                          f"{item['from']}  {item['message']}") + "\n" + with_id("  " + item["status"], item["id"])
                          for item in data) or "No unread messages."
     if op in ("send", "receipt", "ack"):
         label = "  ".join(data[k] for k in ("to", "status", "delivery") if k in data)
-        return with_id(label, data["id"]) + ("\n" + data["error"] if data.get("error") else "")
+        return (with_id(label, data["id"]) if data["id"] else label) + ("\n" + data["error"] if data.get("error") else "")
     if not data["running"]:
         return "Mesh stopped."
     lines = [f"{data['host']}  {data['local']} local · {data['agents']} total · {data['pending']} pending"]

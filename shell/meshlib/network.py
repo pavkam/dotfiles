@@ -37,6 +37,7 @@ class Link:
         self.writer = writer
         self.dial = dial
         self.peer = ""
+        self.node = ""
         self.table = {}
         self.pending = {}
         self.requests = set()
@@ -156,7 +157,7 @@ class Link:
         net = self.network
         nonce = new_id() if self.dial else ""
         try:
-            self.send({"mesh": 1, "host": net.host, "nonce": nonce})
+            self.send({"mesh": 1, "host": net.host, "nonce": nonce, "node": net.directory.store.node()})
             hello = await asyncio.wait_for(read_frame(self.reader), 10)
             if hello.get("mesh") != 1 or bool(hello["nonce"]) == bool(nonce):
                 raise MeshError("Incompatible mesh handshake.")
@@ -169,7 +170,11 @@ class Link:
             # Both hosts rank the *same* initiator and nonce. A losing reader
             # must never remove the winner in its finally block.
             self.rank = (net.host, nonce) if nonce else (self.peer, token(hello["nonce"]))
+            self.node = str(hello.get("node", ""))
             old = net.links.get(self.peer)
+            if old and old.node and self.node and old.node != self.node:
+                net.errors[self.peer] = f"Another computer is also called {self.peer}. Set MESH_HOST on one of them."
+                raise MeshError(net.errors[self.peer])
             if old:
                 if old.rank <= self.rank:
                     return
@@ -304,7 +309,7 @@ class Network:
         # The Rex host list changes while the daemon runs, and may not answer yet.
         while True:
             try:
-                wanted = await asyncio.get_running_loop().run_in_executor(None, destinations)
+                wanted = await asyncio.get_running_loop().run_in_executor(None, destinations, self.directory.backend)
                 self.errors.pop("MESH_SSH_HOSTS", None)
                 if wanted is not None:
                     self.connect(wanted)

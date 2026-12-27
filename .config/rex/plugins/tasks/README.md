@@ -627,28 +627,16 @@ An artifact path still refers to the host or worktree where its author put it.
 
 ### Message an agent
 
-Use `mesh` for direct messages and handoffs. Each agent joins from a verified
-pane with its own role. Use the same workspace across hosts. Keep assignments,
-reviews, decisions and evidence on the board. See `mesh --skill` for setup,
-receipts, screen sharing and the polling inbox.
+Use `mesh` for messages between agents. Each agent joins once from its own
+pane, and a team shares one workspace and one channel. The board keeps
+assignments, questions, reviews, decisions and evidence. A message only tells
+someone to look or act. See `mesh --skill` for commands and etiquette, and the
+development-team skill for which way each kind of team message goes.
 
-```sh
-export MESH_AGENT="$block"
-mesh join --from "rex:$block" --role reviewer --workspace search
-mesh list --workspace search --json
-mesh send agent-lead@hub "Review posted"
-mesh receipt MESSAGE_ID
-mesh inbox --unread
-mesh ack INCOMING_MESSAGE_ID
-mesh ack
-mesh leave
-```
-
-For Codex, add `--thread "$CODEX_THREAD_ID"` when joining. Mesh can queue to that
-thread directly. The local `mesh_message` action checks the registered block,
-app and foreground PID before submitting through Tasks. Terminal delivery
-works as described under Rex delivery actions. If a submission is uncertain,
-check the inbox and receipt.
+Mesh types its notices through the local `mesh_message` action, which checks
+the registered block, app and foreground PID before submitting through Tasks,
+as described under Rex delivery actions. A registered Codex thread receives
+them through its native queue.
 
 ### Rex delivery actions
 

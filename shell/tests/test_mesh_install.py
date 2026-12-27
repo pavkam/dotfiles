@@ -7,6 +7,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mesh_rig import REX, Pane  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -18,7 +21,7 @@ class MeshInstall(unittest.TestCase):
         self.binary = self.home / ".local/bin/mesh"
         self.env = {
             "HOME": str(self.home), "SHELL": "/bin/zsh", "TERM": "dumb",
-            "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.environ["PATH"])),
+            "PATH": os.pathsep.join((str(self.home / ".local/bin"), str(Path(sys.executable).parent), os.environ["PATH"])),
             "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
             "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
@@ -48,15 +51,23 @@ class MeshInstall(unittest.TestCase):
         self.assertIn("mesh join", self.command(self.home / ".agents/instructions/load", "rules"))
         self.assertFalse(json.loads(self.command(self.binary, "status", "--json"))["running"])
         self.addCleanup(self.command, self.binary, "stop")
-        member = json.loads(self.command(self.binary, "join", "--agent", "lead", "--role", "lead",
-                                         "--from", "inbox", "--json"))
-        self.assertEqual(member["address"], "lead@station")
+        (self.binary.parent / "rex").write_text("#!" + sys.executable + "\n" + REX)
+        (self.binary.parent / "rex").chmod(0o700)
+        pane = Pane(self.home, "lead")
+        self.addCleanup(pane.exit)
+
+        def lead(*args):
+            result = pane.run([self.binary, *args, "--json"], dict(self.env, REX_BLOCK=pane.block))
+            self.assertEqual(result.returncode, 0, (args, result.stderr, result.stdout))
+            return json.loads(result.stdout)
+        member = lead("join", "--role", "lead")
+        self.assertEqual(member["address"], f"lead-{pane.block[6:]}@station")
         self.assertEqual([row["id"] for row in member.pop("available")], ["general"])
         self.install()
         self.assertEqual(self.binary.lstat().st_ino, original)
         self.assertFalse((self.home / ".dotfiles.backup/.local/bin/mesh").exists())
         self.assertEqual(json.loads(self.command(self.binary, "list", "--json")), [member])
-        self.command(self.binary, "leave", "--agent", "lead")
+        lead("leave")
 
     def test_preserves_an_existing_command(self):
         self.binary.parent.mkdir(parents=True)
