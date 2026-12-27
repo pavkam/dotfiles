@@ -1,0 +1,202 @@
+"""Per-user Unix socket, daemon lifecycle and SSH stdio bridge."""
+import asyncio
+import contextlib
+import fcntl
+import hashlib
+import json
+import logging
+import os
+import select
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import MAX_FRAME, SCRIPT, MeshError, destinations, encode, hostname, read_frame
+from .directory import Directory
+from .network import Link
+
+
+def private(path):
+    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    metadata = path.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise MeshError(f"Mesh needs a private directory owned by you with mode 700 at {path}.")
+    return path
+
+
+def location():
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    home = private(Path(os.environ.get("MESH_HOME") or state / "mesh").expanduser().absolute())
+    run = home
+    if len(os.fsencode(home / "mesh.sock")) >= 100:
+        # macOS has a 104-byte sockaddr_un. SSH and login shells can disagree on TMPDIR.
+        digest = hashlib.sha256(os.fsencode(home.resolve())).hexdigest()[:20]
+        run = private(Path("/tmp") / f"mesh-{os.getuid()}-{digest}")
+    return home, str(run / "mesh.sock")
+
+
+def connect(path):
+    client = socket.socket(socket.AF_UNIX)
+    try:
+        client.connect(path)
+        return client
+    except (FileNotFoundError, ConnectionRefusedError):
+        client.close()
+        return None
+
+
+def open_service(home, path, op):
+    with (home / "startup.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        client = connect(path)
+        if op == "stop" and not client:
+            (home / "stopped").touch()
+        if client or op in ("stop", "status"):
+            return client
+        if op == "bridge" and (home / "stopped").exists():
+            raise MeshError("This host has stopped mesh. Run mesh start locally.")
+        hostname()
+        destinations()
+        env = dict(os.environ, MESH_HOME=str(home))
+        for key in ("REX_BLOCK", "REX_SESSION", "CODEX_THREAD_ID", "MESH_AGENT"):
+            env.pop(key, None)
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), "daemon"], cwd=home, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        for _ in range(150):
+            client = connect(path)
+            if client:
+                return client
+            if proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        raise MeshError("Could not start mesh. Run mesh daemon in the foreground for details.")
+
+
+def bridge(client):
+    """Select the restricted peer protocol locally, *before* copying any SSH input."""
+    client.sendall(encode({"peer": 1}))
+    while True:
+        readable, _, _ = select.select([client, sys.stdin.buffer], [], [])
+        if client in readable:
+            chunk = client.recv(65536)
+            if not chunk:
+                return
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+        if sys.stdin.buffer in readable:
+            chunk = os.read(0, 65536)
+            if not chunk:
+                return
+            client.sendall(chunk)
+
+
+def request(args):
+    op = args["op"]
+    if op == "bridge" and sys.stdin.isatty():
+        raise MeshError("The bridge expects an SSH stream. Use mesh start to run the daemon.")
+    home, path = location()
+    if op == "daemon":
+        return asyncio.run(serve(home, path))
+    client = open_service(home, path, op)
+    if not client:
+        return {"running": False}
+    with client:
+        if op == "bridge":
+            return bridge(client)
+        client.settimeout(35)
+        client.sendall(encode(args))
+        with client.makefile("rb") as stream:
+            raw = stream.readline(MAX_FRAME + 1)
+        if not raw or len(raw) > MAX_FRAME:
+            raise MeshError("Lost connection to mesh. Check mesh status.")
+        response = json.loads(raw)
+        if "error" in response:
+            raise MeshError(response["error"])
+        if op == "stop":
+            # Newer asyncio unlinks the socket before clients have disconnected.
+            # Wait for the process lock so a restart cannot race its predecessor.
+            with (home / "daemon.lock").open("a") as lock:
+                for _ in range(250):
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.02)
+                else:
+                    raise MeshError("Mesh is still shutting down. Check mesh status.")
+        return response["result"]
+
+
+async def serve(home, path):
+    with (home / "daemon.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise MeshError("Mesh is already running. Check mesh status.") from None
+        directory = Directory(hostname(), home / "mail.sqlite3")
+        stopped = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, stopped.set)
+
+        clients = set()
+
+        async def handle(reader, writer):
+            clients.add(writer)
+            try:
+                args = await asyncio.wait_for(read_frame(reader), 10)
+                if args.get("peer") == 1:
+                    await Link(directory.network, reader, writer).run()
+                    return
+                try:
+                    if args["op"] == "stop":
+                        (home / "stopped").touch()
+                        stopped.set()
+                        result = {"running": False}
+                    elif args["op"] in ("start", "status"):
+                        result = {"running": True, "pid": os.getpid(), **await directory.command({"op": "status"})}
+                    else:
+                        result = await directory.command(args)
+                    writer.write(encode({"result": result}))
+                except (MeshError, ValueError, KeyError, TypeError) as error:
+                    writer.write(encode({"error": str(error)}))
+                await writer.drain()
+            except (OSError, EOFError, MeshError, ValueError, KeyError, TypeError, asyncio.TimeoutError):
+                # A disconnected client or malformed peer affects only its stream.
+                pass
+            finally:
+                clients.discard(writer)
+                writer.close()
+                with contextlib.suppress(OSError):
+                    await writer.wait_closed()
+
+        if os.path.lexists(path):
+            if not stat.S_ISSOCK(os.lstat(path).st_mode):
+                raise MeshError("A file already occupies the mesh socket path.")
+            os.unlink(path)
+        directory.network.start()
+        server = await asyncio.start_unix_server(handle, path, limit=MAX_FRAME)
+        (home / "stopped").unlink(missing_ok=True)
+        tasks = [asyncio.create_task(f()) for f in (directory.maintain, directory.deliver, stopped.wait)]
+        try:
+            finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                task.result()
+        finally:
+            server.close()
+            # wait_closed also waits for *inbound* SSH bridges on recent Python.
+            for writer in clients:
+                writer.close()
+            for task in tasks:
+                task.cancel()
+            await directory.network.stop()
+            await server.wait_closed()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            directory.store.db.close()
+            Path(path).unlink(missing_ok=True)
+            logging.info("Mesh stopped")

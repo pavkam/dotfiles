@@ -9,6 +9,8 @@ Use the installed [board guide](~/.config/rex/plugins/tasks/README.md) for actio
 
 ## Find the work
 
+Join `mesh` from your verified endpoint. Use it for direct handoffs, questions and coordination across hosts. Check the full block and workspace in `mesh list --json` before sending. Use the board for claims, decisions and evidence. A mesh role is self-described and grants no board permissions.
+
 - Resolve the repository from the working pane. Linked worktrees normally share the main checkout’s board. Elsewhere use the nearest board. IDs belong to one board.
 - **Given a handoff** — keep its host, board, repository, project and lane. Read the brief and relevant history. On a managed team, join from your own pane and wait for the lead's assignment. On an ordinary board, watch the supplied project and follow the existing handoff. Never bootstrap another project or assume a role from a label.
 - **Leading** — reuse the matching project. Check its brief, owners, pending questions and worktrees before changing anything. Contact any existing lead. For a new development team, start team mode before claims. Preserve open projects and solo boards unless intentionally adopting team rules. A project with live claims needs a coordinated handoff first.

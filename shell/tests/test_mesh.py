@@ -1,0 +1,437 @@
+"""Exercise the CLI, including full duplex SSH pipes and independent daemon state."""
+import concurrent.futures
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SHELL = Path(__file__).resolve().parents[1]
+MESH = SHELL / "mesh.py"
+sys.path.insert(0, str(SHELL))
+
+from meshlib import MeshError, Unreachable, destinations, new_id
+from meshlib.directory import Directory
+from meshlib.network import path_of
+
+BLOCK = "block:11111111-2222-4333-8444-555555555555"
+THREAD = "11111111-2222-4333-8444-666666666666"
+
+
+class Cluster(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.nodes = set()
+        self.addCleanup(self.shutdown)
+        # Replace just the SSH executable. The client, remote bridge, daemons,
+        # socket locks, framing and all routing run in separate real processes.
+        self.executable("ssh", """
+import os, sys, time
+from pathlib import Path
+assert '-T' in sys.argv and 'BatchMode=yes' in sys.argv
+assert 'StrictHostKeyChecking=yes' in sys.argv
+assert sys.argv[-1] == 'exec "$HOME/.local/bin/mesh" bridge', sys.argv
+node = sys.argv[-2]
+root = Path(os.environ["HOME"])
+with (root / "dials").open("a") as out:
+    print(os.environ["MESH_HOST"], node, os.getpid(), file=out)
+if (root / "race").exists():
+    deadline = time.monotonic() + 5
+    while len((root / "dials").read_text().splitlines()) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+if (not (root / node).is_dir() or (root / (node + ".down")).exists()
+        or (root / (os.environ["MESH_HOST"] + "-" + node + ".down")).exists()):
+    sys.exit(255)
+os.environ.update(MESH_HOST=node, MESH_HOME=str(root / node),
+                  MESH_SSH_HOSTS=(root / node / "peers").read_text())
+os.execl(sys.executable, sys.executable, os.environ["MESH_SCRIPT"], "bridge")
+""")
+
+    def executable(self, name, contents):
+        path = self.root / name
+        path.write_text("#!" + sys.executable + "\n" + contents)
+        path.chmod(0o700)
+
+    def node(self, name, peers=""):
+        self.nodes.add(name)
+        (self.root / name).mkdir(mode=0o700, exist_ok=True)
+        (self.root / name / "peers").write_text(peers)
+
+    def env(self, name):
+        return dict(HOME=str(self.root), MESH_HOST=name, MESH_HOME=str(self.root / name),
+                    MESH_SCRIPT=str(MESH), MESH_SSH_HOSTS=(self.root / name / "peers").read_text(),
+                    PATH=str(self.root) + os.pathsep + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1")
+
+    def run_mesh(self, host, *args, error=False):
+        result = subprocess.run([sys.executable, str(MESH), *args, "--json"], env=self.env(host),
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode != 0, error, (host, args, result.stdout, result.stderr))
+        try:
+            return json.loads(result.stdout)
+        except ValueError:
+            self.fail((args, result.stdout, result.stderr))
+
+    def shutdown(self):
+        for name in sorted(self.nodes, reverse=True):
+            subprocess.run([sys.executable, str(MESH), "stop"], env=self.env(name),
+                           capture_output=True, timeout=8)
+
+    def join(self, host, agent, *args, endpoint="inbox"):
+        return self.run_mesh(host, "join", "--agent", agent, "--role", "specialist",
+                             "--from", endpoint, "--description", "tests", "--workspace", "feature", *args)
+
+    def wait_for(self, read, condition, seconds=10):
+        deadline = time.monotonic() + seconds
+        last = read()
+        while not condition(last) and time.monotonic() < deadline:
+            time.sleep(0.1)
+            last = read()
+        self.assertTrue(condition(last), last)
+        return last
+
+    def roster(self, host):
+        return {r["address"] for r in self.run_mesh(host, "list")}
+
+    def inbox(self, host, agent):
+        return self.run_mesh(host, "inbox", "--agent", agent)
+
+    def test_isolated_join_relay_reply_and_ack(self):
+        for host, peers in (("a", ""), ("c", ""), ("b", "a, c")):
+            self.node(host, peers)
+        self.join("a", "writer")
+        self.join("c", "reader")
+        self.assertEqual(self.roster("a"), {"writer@a"})
+        self.run_mesh("b", "start")
+        self.wait_for(lambda: self.roster("a"), lambda rows: "reader@c" in rows)
+        self.wait_for(lambda: self.roster("c"), lambda rows: "writer@a" in rows)
+        self.assertEqual(self.run_mesh("a", "routes")["c"], ["a", "b", "c"])
+        self.assertEqual(self.inbox("a", "writer")[0]["kind"], "join")
+        receipt = self.run_mesh("a", "send", "reader", "ready", "--agent", "writer")
+        self.assertEqual(receipt["status"], "received")
+        mail = self.inbox("c", "reader")[-1]
+        self.assertEqual((mail["from"], mail["message"], mail["id"]), ("writer@a", "ready", receipt["id"]))
+        self.run_mesh("c", "ack", mail["id"], "--agent", "reader")
+        self.assertEqual(self.run_mesh("a", "receipt", mail["id"], "--agent", "writer")["status"], "acknowledged")
+        self.run_mesh("c", "send", "--agent", "reader", "--to", "writer@a", "--message", "done")
+        self.assertEqual(self.inbox("a", "writer")[-1]["message"], "done")
+        dials = [row.split()[:2] for row in (self.root / "dials").read_text().splitlines()]
+        self.assertCountEqual(dials, [["b", "a"], ["b", "c"]])
+        self.run_mesh("a", "leave", "--agent", "writer")
+        self.wait_for(lambda: self.roster("c"), lambda rows: "writer@a" not in rows)
+        self.assertEqual(self.inbox("c", "reader")[-1]["kind"], "leave")
+
+    def test_single_daemon_and_persistent_local_roster(self):
+        self.node("a")
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            list(pool.map(lambda i: self.join("a", "test-" + str(i)), range(4)))
+        agents = {"test-" + str(i) + "@a" for i in range(4)}
+        self.assertEqual(self.roster("a"), agents)
+        self.run_mesh("a", "stop")
+        self.assertEqual(self.roster("a"), agents)
+        self.assertEqual(len(self.run_mesh("a", "list", "--workspace", "other")), 0)
+
+    def test_mutual_dials_converge_and_routes_withdraw(self):
+        for host, peers in (("a", "b b,c"), ("b", "a c"), ("c", "a,b")):
+            self.node(host, peers)
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            list(pool.map(lambda h: self.join(h, "dev"), "abc"))
+        for host in "abc":
+            self.wait_for(lambda: self.run_mesh(host, "routes"),
+                          lambda rows: len(rows) == 3 and all(len(path) <= 2 for path in rows.values()))
+        error = self.run_mesh("a", "send", "dev", "hi", "--agent", "dev", error=True)
+        self.assertIn("dev@b", error["error"])
+        self.run_mesh("a", "send", "dev@b", "hi", "--agent", "dev")
+        self.assertEqual(self.inbox("b", "dev")[-1]["message"], "hi")
+        time.sleep(1.2)
+        before = (self.root / "dials").read_text()
+        time.sleep(1.2)
+        self.assertEqual((self.root / "dials").read_text(), before)
+        for host in "abc":
+            self.assertEqual(len(self.run_mesh(host, "status")["links"]), 2)
+        (self.root / "c.down").touch()
+        self.run_mesh("c", "stop")
+        self.wait_for(lambda: self.roster("a"), lambda rows: rows == {"dev@a", "dev@b"})
+        self.wait_for(lambda: self.roster("b"), lambda rows: rows == {"dev@a", "dev@b"})
+
+    def test_incoming_bridge_starts_its_peer_without_a_reverse_dial(self):
+        self.node("a", "b")
+        self.node("b", "a")
+        self.run_mesh("b", "start")
+        self.wait_for(lambda: self.run_mesh("b", "routes"), lambda r: "a" in r)
+        time.sleep(1.2)
+        self.assertEqual(self.run_mesh("a", "status")["links"], {"b": "inbound"})
+        self.assertEqual(self.run_mesh("b", "status")["links"], {"a": "outbound"})
+        self.assertEqual([s.split()[:2] for s in (self.root / "dials").read_text().splitlines()], [["b", "a"]])
+
+    def test_colliding_handshakes_keep_exactly_one_process(self):
+        self.node("a", "b")
+        self.node("b", "a")
+        (self.root / "race").touch()
+        self.join("a", "one")
+        self.join("b", "two")
+        self.wait_for(lambda: self.run_mesh("a", "status"), lambda s: s["links"] == {"b": "outbound"})
+        self.wait_for(lambda: self.run_mesh("b", "status"), lambda s: s["links"] == {"a": "inbound"})
+        self.wait_for(lambda: self.roster("b"), lambda rows: "one@a" in rows)
+        def active():
+            live = []
+            for entry in (self.root / "dials").read_text().splitlines():
+                origin, _, pid = entry.split()
+                try:
+                    os.kill(int(pid), 0)
+                    live.append(origin)
+                except ProcessLookupError:
+                    pass
+            return live
+        self.wait_for(active, lambda rows: rows == ["a"])
+        self.assertEqual(len((self.root / "dials").read_text().splitlines()), 2)
+        self.run_mesh("b", "send", "one", "reverse", "--agent", "two")
+        self.assertEqual(self.inbox("a", "one")[-1]["message"], "reverse")
+
+    def test_idle_agents_survive_and_new_messages_do_not_extend_the_timer(self):
+        self.node("a")
+        for agent in ("lead", "idle", "active", "stale"):
+            self.join("a", agent, "--ttl", "3")
+        def send(agent):
+            return self.run_mesh("a", "send", agent, "hello", "--agent", "lead")["id"]
+        send("stale")
+        first = send("active")
+        self.run_mesh("a", "ack", first, "--agent", "active")
+        time.sleep(2)
+        send("stale")
+        self.wait_for(lambda: self.roster("a"), lambda rows: rows == {"lead@a", "active@a", "idle@a"}, 2.5)
+        self.assertEqual(self.inbox("a", "lead")[-1]["kind"], "leave")
+
+    def fake_rex(self):
+        self.executable("rex", r"""
+import json, os, sys
+from pathlib import Path
+root = Path(os.environ["HOME"])
+args = sys.argv[1:]
+block = "block:11111111-2222-4333-8444-555555555555"
+assert block in args
+if "inspect" in args:
+    print('{"label":"feature"}')
+    sys.exit(0)
+assert args[args.index("-s")+1] == block == args[args.index("-b")+1]
+owner = {"pid": 42, "name":"codex"}
+if "program_status" in args:
+    value = {"records":[{"app":"codex","owner":owner}]}
+elif "process" in args:
+    value = {"foreground":{"pid":43,"name":"zsh"} if (root/"closed").exists() else owner}
+elif "size" in args:
+    value = {"rows":2}
+elif "capture" in args:
+    print("old scrollback\nfirst\nsecond")
+    if (root/"race").exists():
+        (root/"closed").touch()
+    sys.exit(0)
+elif "task_message" in args:
+    assert "--args" in args and "-" in args
+    body = json.load(sys.stdin)["message"]
+    with (root/"notifications").open("a") as out:
+        print(body, file=out)
+    value = {"status":"held" if (root/"draft").exists() else "delivered","block":block}
+else:
+    raise Exception(args)
+print(json.dumps(value))
+""")
+        self.executable("codex", r"""
+import os, sys
+from pathlib import Path
+assert sys.argv[1:4] == ["queue", "--thread", "11111111-2222-4333-8444-666666666666"]
+assert sys.argv[4].startswith("--message=")
+with (Path(os.environ["HOME"])/"native").open("a") as out:
+    print(sys.argv[4], file=out)
+""")
+
+    def test_guard_rex_screen_and_recheck_after_capture(self):
+        self.fake_rex()
+        self.node("a")
+        self.node("b", "a c")
+        self.node("c")
+        self.join("c", "alice", endpoint="rex:" + BLOCK)
+        self.join("a", "bob")
+        self.run_mesh("b", "start")
+        self.wait_for(lambda: self.roster("a"), lambda rows: "alice@c" in rows)
+        self.wait_for(lambda: self.roster("c"), lambda rows: "bob@a" in rows)
+        def read(error=False):
+            return self.run_mesh("a", "screen", "alice", "--agent", "bob", error=error)
+        self.assertIn("share-screen", read(True)["error"])
+        self.join("c", "alice", "--share-screen", "--workspace", "other", endpoint="rex:" + BLOCK)
+        self.assertIn("workspace", read(True)["error"])
+        self.join("c", "alice", "--share-screen", endpoint="rex:" + BLOCK)
+        self.assertEqual(read()["screen"], "first\nsecond")
+        (self.root / "race").touch()
+        self.assertIn("changed", read(True)["error"])
+        self.wait_for(lambda: self.roster("a"), lambda rows: rows == {"bob@a"})
+        result = self.run_mesh("c", "join", "--agent", "shell", "--role", "worker",
+                               "--from", "rex:" + BLOCK, error=True)
+        self.assertIn("No active", result["error"])
+
+    def test_rex_draft_and_private_codex_queue(self):
+        self.fake_rex()
+        self.node("a")
+        self.join("a", "bob")
+        self.join("a", "alice", endpoint="rex:" + BLOCK)
+        (self.root / "draft").touch()
+        self.run_mesh("a", "send", "alice", "hello", "--agent", "bob")
+        self.wait_for(lambda: self.inbox("a", "alice"), lambda rows: rows[-1]["delivery"] == "held")
+        self.assertEqual((self.root / "notifications").read_text().count("hello"), 1)
+        self.join("a", "alice", "--thread", THREAD, endpoint="rex:" + BLOCK)
+        self.assertNotIn(THREAD, json.dumps(self.run_mesh("a", "list")))
+        self.assertEqual(self.inbox("a", "alice"), [])
+        self.run_mesh("a", "send", "alice", "second", "--agent", "bob")
+        self.wait_for(lambda: self.inbox("a", "alice"), lambda rows: rows[-1]["delivery"] == "queued")
+        self.assertEqual((self.root / "native").read_text().count("second"), 1)
+        self.assertEqual((self.root / "notifications").read_text().count("second"), 0)
+
+    def test_shortest_route_falls_back_and_recovers(self):
+        for host, peers in (("a", "c"), ("b", "a c"), ("c", "")):
+            self.node(host, peers)
+        self.join("a", "agent-a")
+        self.join("c", "agent-c")
+        self.run_mesh("b", "start")
+        routes = lambda: self.run_mesh("a", "routes")
+        self.wait_for(routes, lambda d: d.get("c") == ["a", "c"] and "b" in d)
+        self.wait_for(lambda: self.run_mesh("b", "routes"), lambda d: len(d) == 3)
+        (self.root / "a-c.down").touch()
+        # The sole a -> c simulator is our own subprocess. Drop only that pipe.
+        pid, = [int(p) for x, y, p in (line.split() for line in (self.root / "dials").read_text().splitlines())
+                if (x, y) == ("a", "c")]
+        os.kill(pid, signal.SIGTERM)
+        self.wait_for(routes, lambda d: d.get("c") == ["a", "b", "c"])
+        self.run_mesh("a", "send", "agent-c", "detour", "--agent", "agent-a")
+        self.assertEqual(self.inbox("c", "agent-c")[-1]["message"], "detour")
+        (self.root / "a-c.down").unlink()
+        self.wait_for(routes, lambda d: d.get("c") == ["a", "c"])
+        self.assertEqual([m["kind"] for m in self.inbox("a", "agent-a")], ["join"])
+
+    def test_filtered_broadcast_and_invalid_input(self):
+        self.node("a")
+        self.join("a", "writer")
+        self.join("a", "reader")
+        self.join("a", "other", "--workspace", "unrelated")
+        result = self.run_mesh("a", "broadcast", "hello", "--agent", "writer", "--workspace", "feature")
+        self.assertEqual([r["to"] for r in result], ["reader@a"])
+        self.assertEqual(self.inbox("a", "other"), [])
+        for extra in (("--from", "rex:current"), ("--from", "inbox", "--ttl", "0"),
+                      ("--from", "inbox", "--share-screen")):
+            self.run_mesh("a", "join", "--agent", "invalid", "--role", "dev", *extra, error=True)
+        self.run_mesh("a", "send", "reader", "hi\x1b", "--agent", "writer", error=True)
+        self.run_mesh("a", "send", "reader", "hi", "--agent", "unknown", error=True)
+        self.assertEqual(len([m for m in self.inbox("a", "reader") if m["kind"] == "message"]), 1)
+
+    def test_wait_receipt_and_private_state(self):
+        self.node("a")
+        self.join("a", "worker")
+        self.join("a", "lead")
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            wait = pool.submit(self.run_mesh, "a", "inbox", "--wait", "5", "--agent", "worker")
+            sent = self.run_mesh("a", "send", "worker", "ping", "--agent", "lead")
+            row, = wait.result()
+        self.assertEqual(row["id"], sent["id"])
+        receipt = self.run_mesh("a", "receipt", row["id"], "--agent", "lead")
+        self.assertEqual(receipt["delivery"], "inbox")
+        self.run_mesh("a", "ack", row["id"], "--agent", "worker")
+        self.assertEqual(self.run_mesh("a", "inbox", "--unread", "--agent", "worker"), [])
+        for path in (self.root / "a").iterdir():
+            if path.name != "peers":
+                self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+
+    def test_multiline_stdin_preserved_in_mailbox(self):
+        self.node("a")
+        self.join("a", "writer")
+        self.join("a", "reviewer")
+        body = "Here is the result.\n\t3 checks passed.\n"
+        result = subprocess.run([sys.executable, MESH, "send", "reviewer", "--message", "-", "--json"],
+                                env=dict(self.env("a"), MESH_AGENT="writer"), input=body,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.inbox("a", "reviewer")[-1]["message"], body)
+
+    def test_same_id_is_idempotent_and_stop_pauses_inbound_startup(self):
+        self.node("a")
+        self.node("b", "a")
+        self.join("a", "one")
+        self.join("a", "two")
+        self.join("a", "two")
+        self.assertEqual(len(self.inbox("a", "one")), 1)
+        self.run_mesh("a", "stop")
+        self.run_mesh("b", "start")
+        self.wait_for(lambda: self.run_mesh("b", "status"), lambda s: "a" in s["errors"])
+        self.assertFalse(self.run_mesh("a", "status")["running"])
+        self.run_mesh("a", "start")
+        self.wait_for(lambda: self.roster("b"), lambda rows: rows == {"one@a", "two@a"})
+
+
+class Protocol(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.directory = Directory("here", ":memory:")
+        self.addCleanup(self.directory.store.db.close)
+        self.source, self.target = [await self.directory.join({"agent": agent, "role": "dev", "from": "inbox",
+                                                               "description": ""}) for agent in ("lead", "worker")]
+        self.doc = self.directory.pair(self.source, self.target, "message", message="original", id=new_id())
+
+    async def test_lost_reply_is_retried_with_one_delivery(self):
+        directory = self.directory
+        async def lost(host, doc):
+            await directory.receive(host, doc)
+            raise Unreachable("lost reply")
+        with mock.patch.object(directory.network, "call", lost):
+            result = await directory.send(self.source, self.target, "once")
+        self.assertEqual(result["status"], "pending")
+        row, = directory.store.pending()
+        self.assertEqual(row["id"], result["id"])
+        target = self.target["id"]
+        waiting = directory.store.registration(target)["waiting"]
+        await directory.transmit(json.loads(row["document"]))
+        self.assertEqual(directory.store.receipt(self.source["id"], row["id"])["status"], "received")
+        self.assertEqual(directory.store.registration(target)["waiting"], waiting)
+        self.assertEqual(len(directory.store.inbox(target, 10)), 1)
+        self.assertFalse(directory.store.pending())
+
+    async def test_stale_retries_do_not_reach_a_replacement(self):
+        directory = self.directory
+        directory.leave(self.target)
+        replacement = await directory.join(dict(self.target, description="replacement"))
+        self.assertNotEqual(replacement["id"], self.target["id"])
+        with self.assertRaises(MeshError):
+            await directory.receive("here", self.doc)
+        self.assertFalse(directory.store.inbox(replacement["id"], 10))
+
+    async def test_only_real_participation_restarts_ttl(self):
+        directory = self.directory
+        receiver = self.target["id"]
+        await directory.receive("here", self.doc)
+        self.assertTrue(directory.store.registration(receiver)["waiting"])
+        await directory.send(self.target, self.source, "ack by reply")
+        self.assertIsNone(directory.store.registration(receiver)["waiting"])
+        await directory.receive("here", self.doc)
+        self.assertIsNone(directory.store.registration(receiver)["waiting"])
+        await directory.receive("here", dict(self.doc, id=new_id()))
+        self.assertTrue(directory.store.registration(receiver)["waiting"])
+
+    async def test_peer_frames_cannot_issue_local_commands(self):
+        for op in ("join", "leave", "stop", "inbox", "start"):
+            with self.assertRaises(MeshError):
+                await self.directory.receive("here", dict(self.doc, op=op))
+        with self.assertRaises(MeshError):
+            await self.directory.receive("wrong", self.doc)
+        with self.assertRaises(MeshError):
+            path_of(["a", "b", "a"])
+        self.assertEqual(len(self.directory.local()), 2)
+        self.assertFalse(self.directory.store.inbox(self.target["id"], 10))
+
+    async def test_destinations_are_aliases_and_explicit_names(self):
+        with mock.patch.dict(os.environ, MESH_SSH_HOSTS="worker, worker hub=user@jump"):
+            self.assertEqual(destinations(), {"worker": "worker", "hub": "user@jump"})
+        with mock.patch.dict(os.environ, MESH_SSH_HOSTS="-oBadOption"):
+            with self.assertRaises(MeshError):
+                destinations()

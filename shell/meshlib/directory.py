@@ -1,0 +1,349 @@
+"""Membership, acknowledged mail and local delivery. Only neighbours talk to Network."""
+import asyncio
+import json
+import logging
+import time
+
+from . import MeshError, Unreachable, message_text, name, new_id, setting, text, token
+from .backends import Gone, backend
+from .network import Network
+from .store import Store
+
+
+class Directory:
+    def __init__(self, host, path):
+        self.host = host
+        self.store = Store(path)
+        self.store.expire()
+        self.store.prune()
+        self.members = {}
+        self.busy = set()
+        self.wake = asyncio.Event()
+        self.arrival = asyncio.Event()
+        self.network = Network(host, self)
+
+    def local(self):
+        # A machine's short hostname can change between daemon starts.
+        return [self.validate(m, self.host) for m in self.store.roster()]
+
+    @staticmethod
+    def validate(row, host):
+        """Whitelist what may cross a link. No process or harness credentials."""
+        agent = name(row["agent"])
+        endpoint = text(row["from"], "endpoint", 128)
+        return {"address": f"{agent}@{host}", "host": host, "agent": agent, "id": token(row["id"]),
+                "role": text(row["role"], "role", 64),
+                "description": text(row["description"], "description", 256, empty=True),
+                "workspace": text(row["workspace"], "workspace", 128, empty=True),
+                "from": endpoint, "share_screen": row.get("share_screen") is True}
+
+    def update(self, roster):
+        old = self.members
+        self.members = {m["address"]: m for m in roster}
+        current = {m["id"] for m in roster}
+        previous = {m["id"] for m in old.values()}
+        listeners = [m for m in roster if m["host"] == self.host and m["id"] in previous]
+        for kind, members, exclude in (("leave", old.values(), current), ("join", roster, previous)):
+            for change in members:
+                if change["id"] in exclude:
+                    continue
+                context = change["role"]
+                if change["workspace"]:
+                    context += " in " + change["workspace"]
+                if kind == "join" and change["description"]:
+                    context += ". " + change["description"]
+                for listener in listeners:
+                    self.store.accept(listener, change, context, kind)
+        self.wake.set()
+
+    def agent(self, key):
+        address = f"{name(key)}@{self.host}"
+        if address not in self.members:
+            raise MeshError(f"{address} is not registered. Run mesh join first.")
+        return self.members[address]
+
+    def resolve(self, target):
+        if target in self.members:
+            return self.members[target]
+        matches = [m for m in self.members.values() if m["agent"] == target]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise MeshError("Use a full address. Matches include " + ", ".join(sorted(m["address"] for m in matches)))
+        raise MeshError(f"No route to agent {target}. Check mesh list and mesh routes.")
+
+    async def join(self, args):
+        key = name(args["agent"])
+        endpoint = args["from"]
+        adapter = backend(endpoint)
+        if args.get("share_screen") and endpoint == "inbox":
+            raise MeshError("Only a Rex pane can share its screen.")
+        try:
+            ttl = int(args["ttl"] if args.get("ttl") is not None else setting("MESH_TTL", "1800"))
+        except ValueError:
+            raise MeshError("Set MESH_TTL to a whole number of seconds.") from None
+        if not 1 <= ttl <= 604800:
+            raise MeshError("Use a TTL from 1 to 604800 seconds.")
+        owner, workspace = await adapter.bind(args.get("thread"))
+        member = self.validate({**args, "id": new_id(), "workspace": args.get("workspace") or workspace}, self.host)
+        if member["share_screen"] and not member["workspace"]:
+            raise MeshError("Choose --workspace before sharing a screen.")
+        for other in self.local():
+            if other["agent"] == key and other["from"] != endpoint:
+                raise MeshError(f"{key} is already registered here. Choose another --agent or leave the old registration.")
+            if other["from"] != endpoint or (endpoint == "inbox" and other["agent"] != key):
+                continue
+            if self.store.registration(other["id"])["owner"] != owner:
+                self.store.remove(other["id"])
+            elif other["agent"] != key:
+                raise MeshError(f"This pane is already registered as {other['agent']}. Run mesh leave first.")
+            else:
+                member["id"] = other["id"]
+        self.store.join(member, owner, ttl)
+        self.network.refresh()
+        return member
+
+    def leave(self, member):
+        self.store.remove(member["id"])
+        self.network.refresh()
+        return {"left": member["address"]}
+
+    def listed(self, args):
+        return sorted((m for m in self.members.values()
+                       if all(not args.get(k) or args[k] == m[k] for k in ("workspace", "role"))),
+                      key=lambda m: m["address"])
+
+    def pair(self, source, target, op, **args):
+        return {"op": op, "from": source["address"], "source": source["id"],
+                "to": target["address"], "target": target["id"], **args}
+
+    async def receive(self, origin, doc):
+        """The peer protocol deliberately cannot join, leave, run commands or read inboxes."""
+        op = doc.get("op")
+        if op not in ("message", "ack", "screen", "delivery"):
+            raise MeshError("Unknown peer operation.")
+        target = self.members.get(doc["to"])
+        if not target or target["host"] != self.host or target["id"] != doc["target"]:
+            raise MeshError("The recipient left or changed. Check mesh list.")
+        source = self.members.get(doc["from"])
+        if not source:
+            raise Unreachable("The sender is not in this host’s roster yet.")
+        if source["id"] != doc["source"] or source["host"] != origin:
+            raise MeshError("The sender registration changed.")
+        if op == "screen":
+            if not target["share_screen"] or not target["workspace"] or target["workspace"] != source["workspace"]:
+                raise MeshError("Screen access requires --share-screen and the same workspace.")
+            lines = int(doc["lines"])
+            if not 1 <= lines <= 200:
+                raise MeshError("Choose 1 to 200 lines.")
+            owner = self.store.registration(target["id"])["owner"]
+            try:
+                contents = await backend(target["from"]).screen(owner, lines)
+            except Gone:
+                self.leave(target)
+                raise
+            if self.members.get(doc["to"]) != target or self.members.get(doc["from"]) != source:
+                raise MeshError("Registration changed during capture.")
+            return {"address": target["address"], "screen": contents}
+        ident = token(doc["id"])
+        if op == "delivery":
+            row = self.store.incoming(target["id"], ident)
+            if row["source"] != source["id"]:
+                raise MeshError("This agent did not send the message.")
+            return {"delivery": row["delivery"], "ack": bool(row["ack"])}
+        if op == "ack":
+            self.store.receive_ack(target["id"], ident, source["id"])
+            return {"status": "acknowledged"}
+        self.store.accept(target, source, message_text(doc["message"]), ident=ident)
+        self.wake.set()
+        self.arrival.set()
+        self.arrival = asyncio.Event()
+        return {"status": "received"}
+
+    async def transmit(self, doc):
+        ident = doc["id"]
+        if ident in self.busy:
+            return
+        self.busy.add(ident)
+        try:
+            result = await self.network.call(doc["to"].split("@")[1], doc)
+            if result.get("status") != "received":
+                raise Unreachable("Destination did not confirm receipt.")
+            self.store.result(ident, "received")
+        except Unreachable as error:
+            self.store.result(ident, "pending", str(error))
+        except MeshError as error:
+            self.store.result(ident, "failed", str(error))
+        finally:
+            self.busy.remove(ident)
+
+    async def send(self, sender, target, message):
+        doc = self.pair(sender, target, "message", id=new_id(), message=message_text(message))
+        self.store.queue(doc)
+        self.store.participate(sender["id"])
+        await self.transmit(doc)
+        return self.store.receipt(sender["id"], doc["id"])
+
+    async def acknowledge(self, member, row):
+        self.store.acknowledge(row)
+        if row["ack"] == 3:
+            return {"id": row["id"], "status": "sender left"}
+        confirmed = row["ack"] == 2
+        if not confirmed:
+            doc = {"op": "ack", "from": member["address"], "source": member["id"], "id": row["id"],
+                   "to": row["sender"], "target": row["source"]}
+            try:
+                result = await self.network.call(row["sender"].split("@")[1], doc)
+                confirmed = result.get("status") == "acknowledged"
+                if confirmed:
+                    self.store.confirmed(row)
+            except Unreachable:
+                pass
+            except MeshError:
+                # The sender or its old mailbox no longer exists.
+                self.store.confirmed(row, state=3)
+                return {"id": row["id"], "status": "sender left"}
+        return {"id": row["id"], "status": "acknowledged" if confirmed else "pending"}
+
+    async def receipt(self, sender, ident):
+        result = self.store.receipt(sender["id"], ident)
+        doc = json.loads(self.store.sent(sender["id"], ident)["document"])
+        if result["status"] in ("received", "pending"):
+            # Ask only for metadata, never retransmit the body to check a receipt.
+            del doc["message"]
+            doc["op"] = "delivery"
+            try:
+                details = await self.network.call(doc["to"].split("@")[1], doc)
+                if details["ack"]:
+                    self.store.receive_ack(sender["id"], ident, doc["target"])
+                else:
+                    self.store.result(ident, "received")
+                result = self.store.receipt(sender["id"], ident)
+                result["delivery"] = details["delivery"]
+            except MeshError:
+                pass  # The last confirmed state is still useful offline.
+        return result
+
+    async def inbox(self, sender, args):
+        wait = args.get("wait", 0)
+        deadline = time.monotonic() + wait
+        while True:
+            if not self.store.registration(sender["id"]):
+                raise MeshError("This registration ended. Run mesh join again.")
+            rows = self.store.inbox(sender["id"], args["limit"], bool(wait or args.get("unread")))
+            if rows or time.monotonic() >= deadline:
+                return rows
+            try:
+                await asyncio.wait_for(self.arrival.wait(), deadline - time.monotonic())
+            except asyncio.TimeoutError:
+                return []
+
+    async def command(self, args):
+        op = args["op"]
+        if op == "join":
+            return await self.join(args)
+        if op == "list":
+            return self.listed(args)
+        if op == "routes":
+            return self.network.status()["routes"]
+        if op == "status":
+            return {**self.network.status(), "agents": len(self.members), "local": len(self.local()),
+                    "pending": len(self.store.pending())}
+        sender = self.agent(args.get("agent"))
+        if op == "leave":
+            return self.leave(sender)
+        if op == "send":
+            return await self.send(sender, self.resolve(args["to"]), args["message"])
+        if op == "broadcast":
+            message_text(args["message"])
+            targets = [m for m in self.listed(args) if m["id"] != sender["id"]]
+            return await asyncio.gather(*(self.send(sender, m, args["message"]) for m in targets))
+        if op == "screen":
+            target = self.resolve(args["to"])
+            return await self.network.call(target["host"], self.pair(sender, target, op, lines=args["lines"]))
+        if op == "inbox":
+            return await self.inbox(sender, args)
+        if op == "ack":
+            return await self.acknowledge(sender, self.store.incoming(sender["id"], token(args["id"])))
+        if op == "receipt":
+            return await self.receipt(sender, token(args["id"]))
+        raise MeshError("Unknown command.")
+
+    async def push(self, row):
+        registration = self.store.registration(row["agent"])
+        if not registration:
+            return
+        member = json.loads(registration["public"])
+        label = f"mesh {row['kind']} {row['sender']}"
+        if row["kind"] == "message":
+            label = f"mesh {row['sender']} {row['id']}"
+        # Always submit a single line to a composer. Keep the original in the inbox.
+        notice = f"[{label}] {row['message']}".replace("\n", " ").replace("\t", " ")
+        if len(notice) > 600 or "\n" in row["message"]:
+            suffix = "…" if len(notice) > 500 else ""
+            notice = notice[:500] + suffix + f" Read the full message with mesh inbox --agent {member['agent']}."
+        self.store.set_delivery(row, "submitting")
+        try:
+            outcome = await backend(member["from"]).notify(registration["owner"], notice)
+        except Gone:
+            self.leave(member)
+            return
+        except MeshError:
+            # Unknown outcome after a paste must never trigger another paste.
+            outcome = "unconfirmed"
+        self.store.set_delivery(row, outcome)
+
+    async def deliver(self):
+        """At most one submission to each pane at a time. Retry guarded draft holds only."""
+        held = {}
+        while True:
+            self.wake.clear()
+            first = {}
+            for row in self.store.notices():
+                first.setdefault(row["agent"], row)
+            ready = [row for row in first.values() if held.get(row["agent"], 0) <= time.monotonic()]
+            if ready:
+                await asyncio.gather(*(self.push(row) for row in ready))
+                for row in ready:
+                    aid = row["agent"]
+                    held.pop(aid, None)
+                    if self.store.registration(aid) and self.store.incoming(aid, row["id"])["delivery"] == "held":
+                        held[aid] = time.monotonic() + 10
+            else:
+                try:
+                    await asyncio.wait_for(self.wake.wait(), 10)
+                except asyncio.TimeoutError:
+                    pass
+
+    async def probe(self, member):
+        registration = self.store.registration(member["id"])
+        if not registration:
+            return
+        try:
+            await backend(member["from"]).check(registration["owner"])
+        except Gone:
+            self.leave(member)
+        except MeshError:
+            # A temporary Rex outage says nothing about a particular pane.
+            logging.warning("Could not check a Rex pane")
+
+    async def maintain(self):
+        next_probe = next_retry = next_prune = 0
+        while True:
+            now = time.monotonic()
+            if self.store.expire():
+                self.network.refresh()
+            if now >= next_prune:
+                self.store.prune()
+                next_prune = now + 60
+            if now >= next_probe:
+                await asyncio.gather(*(self.probe(m) for m in self.local()))
+                next_probe = now + 15
+            if now >= next_retry:
+                pending = self.store.pending()
+                acks = self.store.acknowledgements()
+                by_id = {m["id"]: m for m in self.local()}
+                await asyncio.gather(*(self.transmit(json.loads(row["document"])) for row in pending),
+                                     *(self.acknowledge(by_id[row["agent"]], row) for row in acks))
+                next_retry = now + 3
+            await asyncio.sleep(0.5)

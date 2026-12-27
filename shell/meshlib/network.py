@@ -1,0 +1,265 @@
+"""One duplex stream per neighbour, with path-vector advertisements and routed RPCs.
+
+Only the dialler opens SSH. Both ends can originate requests. Replies travel
+back on the request's streams, even during a route change. A neighbour sends
+its *whole* current table when it changes, so omission withdraws a route.
+"""
+import asyncio
+import contextlib
+import logging
+import time
+
+from . import MAX_FRAME, MAX_HOPS, MeshError, Unreachable, destinations, encode, name, new_id, read_frame, token
+
+HEARTBEAT = 15
+RPC_TIMEOUT = 12
+SSH = ("ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+       "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+       "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+       "-o", "ForwardX11=no", "--")
+REMOTE = 'exec "$HOME/.local/bin/mesh" bridge'
+
+
+def path_of(value):
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_HOPS + 1:
+        raise MeshError("Invalid route length.")
+    path = tuple(name(h, "host") for h in value)
+    if len(set(path)) != len(path):
+        raise MeshError("Route contains a loop.")
+    return path
+
+
+class Link:
+    def __init__(self, network, reader, writer, dial=""):
+        self.network = network
+        self.reader = reader
+        self.writer = writer
+        self.dial = dial
+        self.peer = ""
+        self.table = {}
+        self.pending = {}
+        self.requests = set()
+
+    def send(self, data):
+        if self.writer.is_closing() or self.writer.transport.get_write_buffer_size() > MAX_FRAME * 2:
+            self.close()
+            raise Unreachable(f"Lost connection to {self.peer}.")
+        self.writer.write(encode(data))
+
+    def close(self):
+        self.writer.close()
+        for future in self.pending.values():
+            if not future.done():
+                future.set_exception(Unreachable(f"Connection to {self.peer} closed."))
+
+    async def request(self, path, body):
+        ident = new_id()
+        future = self.pending[ident] = asyncio.get_running_loop().create_future()
+        try:
+            self.send({"type": "request", "id": ident, "path": path, "body": body})
+            return await asyncio.wait_for(future, RPC_TIMEOUT)
+        except (OSError, asyncio.TimeoutError):
+            raise Unreachable(f"No receipt from {path[-1]}.") from None
+        finally:
+            del self.pending[ident]
+
+    async def answer(self, ident, path, body):
+        reply = {"type": "reply", "id": ident}
+        try:
+            reply["result"] = await self.network.forward(path, body)
+        except Unreachable as error:
+            reply.update(error=str(error), retry=True)
+        except MeshError as error:
+            reply["error"] = str(error)
+        except Exception:
+            logging.exception("Request failed")
+            reply["error"] = "Could not handle this mesh request."
+        with contextlib.suppress(MeshError, OSError):
+            self.send(reply)
+
+    def receive(self, data):
+        kind = data.get("type")
+        if kind == "ping":
+            return
+        if kind == "table":
+            self.table = self.network.read_table(self.peer, data["routes"])
+            self.network.refresh()
+            return
+        ident = token(data["id"])
+        if kind == "reply":
+            future = self.pending.get(ident)
+            if future and not future.done():
+                if "error" in data:
+                    error = Unreachable if data.get("retry") else MeshError
+                    future.set_exception(error(str(data["error"])[:512]))
+                else:
+                    future.set_result(data["result"])
+            return
+        if kind != "request" or len(self.requests) >= 128 or not isinstance(data["body"], dict):
+            raise MeshError("Invalid request or link overloaded.")
+        path = path_of(data["path"])
+        if self.network.host not in path or path.index(self.network.host) != path.index(self.peer) + 1:
+            raise MeshError("Unexpected previous hop.")
+        # Keep reading both directions while a downstream host or Rex is busy.
+        task = asyncio.create_task(self.answer(ident, path, data["body"]))
+        self.requests.add(task)
+        task.add_done_callback(self.requests.discard)
+
+    async def run(self):
+        net = self.network
+        nonce = new_id() if self.dial else ""
+        try:
+            self.send({"mesh": 1, "host": net.host, "nonce": nonce})
+            hello = await asyncio.wait_for(read_frame(self.reader), 10)
+            if hello.get("mesh") != 1 or bool(hello["nonce"]) == bool(nonce):
+                raise MeshError("Incompatible mesh handshake.")
+            self.peer = name(hello["host"], "peer")
+            if self.peer == net.host:
+                raise MeshError("Both endpoints have the same MESH_HOST.")
+            if self.dial:
+                net.learned[self.dial] = self.peer
+                net.errors.pop(self.dial, None)
+            # Both hosts rank the *same* initiator and nonce. A losing reader
+            # must never remove the winner in its finally block.
+            self.rank = (net.host, nonce) if nonce else (self.peer, token(hello["nonce"]))
+            old = net.links.get(self.peer)
+            if old:
+                if old.rank <= self.rank:
+                    return
+                self.table = old.table
+                old.close()
+            net.links[self.peer] = self
+            net.advertise(self)
+            while net.links.get(self.peer) is self:
+                data = await asyncio.wait_for(read_frame(self.reader), 3 * HEARTBEAT)
+                if net.links.get(self.peer) is self:
+                    self.receive(data)
+        finally:
+            self.close()
+            if net.links.get(self.peer) is self:
+                del net.links[self.peer]
+                net.refresh()
+
+
+class Network:
+    def __init__(self, host, directory):
+        self.host = host
+        self.directory = directory
+        self.links = {}
+        self.table = {}
+        self.learned = {}
+        self.errors = {}
+        self.diallers = {}
+        self.refresh()
+
+    def read_table(self, peer, entries):
+        result = {}
+        for entry in entries:
+            path = path_of(entry["path"])
+            if path[0] != peer or path[-1] in result:
+                raise MeshError("Inconsistent route advertisement.")
+            if self.host in path or len(path) > MAX_HOPS:
+                continue
+            members = [self.directory.validate(member, path[-1]) for member in entry["members"]]
+            result[path[-1]] = ((self.host,) + path, members)
+        if peer not in result:
+            raise MeshError("Peer did not advertise itself.")
+        return result
+
+    def advertise(self, link):
+        # Split horizon, including the rest of the path, prevents stale routes
+        # from circulating after a partition.
+        routes = [{"path": p, "members": members} for p, members in self.table.values() if link.peer not in p]
+        try:
+            link.send({"type": "table", "routes": routes})
+        except (MeshError, OSError):
+            link.close()
+
+    def refresh(self):
+        table = {self.host: ((self.host,), self.directory.local())}
+        for link in self.links.values():
+            for dest, (path, members) in link.table.items():
+                current = table.get(dest)
+                if not current or (len(path), path) < (len(current[0]), current[0]):
+                    table[dest] = (path, members)
+        if table != self.table:
+            self.table = table
+            self.directory.update([m for _, rows in table.values() for m in rows])
+            for link in self.links.values():
+                self.advertise(link)
+
+    async def forward(self, path, body):
+        if self.host == path[-1]:
+            return await self.directory.receive(path[0], body)
+        link = self.links.get(path[path.index(self.host) + 1])
+        if not link:
+            raise Unreachable(f"Route to {path[-1]} changed.")
+        return await link.request(path, body)
+
+    async def call(self, host, body):
+        if host not in self.table:
+            raise Unreachable(f"No route to {host}.")
+        return await self.forward(self.table[host][0], body)
+
+    def status(self):
+        return {"host": self.host, "links": {h: "outbound" if link.dial else "inbound"
+                                              for h, link in self.links.items()},
+                "routes": {h: path for h, (path, _) in self.table.items()}, "errors": dict(self.errors)}
+
+    async def heartbeat(self):
+        while True:
+            await asyncio.sleep(HEARTBEAT)
+            for link in self.links.values():
+                with contextlib.suppress(MeshError, OSError):
+                    link.send({"type": "ping"})
+
+    async def dial(self, peer, target):
+        # Give an incoming bridge time to introduce itself, especially when it
+        # just started this daemon. Stagger reciprocal starts by host order.
+        # The handshake still arbitrates races on slow or asymmetric networks.
+        await asyncio.sleep(0.25 if self.host < peer else 1)
+        delay = 0.5
+        while True:
+            if self.learned.get(peer, peer) in self.links:
+                self.errors.pop(peer, None)
+                await asyncio.sleep(1)
+                delay = 0.5
+                continue
+            proc = None
+            started = time.monotonic()
+            try:
+                proc = await asyncio.create_subprocess_exec(*SSH, target, REMOTE, stdin=asyncio.subprocess.PIPE,
+                                                           stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                                                           limit=MAX_FRAME)
+                await Link(self, proc.stdout, proc.stdin, peer).run()
+            except (EOFError, OSError, asyncio.TimeoutError, MeshError, KeyError, TypeError, ValueError) as error:
+                if self.learned.get(peer, peer) not in self.links:
+                    self.errors[peer] = str(error) if isinstance(error, MeshError) else "SSH link unavailable. Check access and mesh on the peer."
+            finally:
+                if proc is not None and proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.terminate()
+                    try:
+                        await asyncio.wait_for(proc.wait(), 2)
+                    except asyncio.TimeoutError:
+                        with contextlib.suppress(ProcessLookupError):
+                            proc.kill()
+                        await proc.wait()
+            if time.monotonic() - started > HEARTBEAT:
+                delay = 0.5
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
+
+    def start(self):
+        for peer, target in destinations().items():
+            if peer != self.host:
+                self.diallers[peer] = asyncio.create_task(self.dial(peer, target))
+        self.timer = asyncio.create_task(self.heartbeat())
+
+    async def stop(self):
+        for link in self.links.values():
+            link.close()
+        tasks = [self.timer, *self.diallers.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

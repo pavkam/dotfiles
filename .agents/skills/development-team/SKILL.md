@@ -11,6 +11,8 @@ You are the lead. You run the whole job: plan the work, keep the board true, get
 
 ## In Rex
 
+Use `mesh` for agent communication. Pass the lead's mesh address and a common workspace in every brief. Each member joins from its verified pane, chooses a descriptive role and keeps the address registered through review. Acknowledge messages and check the inbox before handoffs. Leave mesh when finished. See `mesh --skill`.
+
 Use the projects skill for a shared development board unless the user or project specifies a different tracker. Follow the [team workflow](~/.config/rex/plugins/tasks/README.md#development-teams). Start or resume one project, name the lead and launch named members. Register each verified block and assign its function before work. The lead is the only user contact. Members send decisions, blockers and findings to the lead and propose extra work there. The lead adds tasks, resolves questions, keeps the pipeline moving and checks the merged result.
 
 Start with one slot for serial work. Increase the project limit for independent builders with disjoint paths. Inspect the roster and pending actions after handoffs and bounded waits. Reassign abandoned claims only after preserving changes and verifying the old writer has stopped. Use the same task for independent reviews. Register reviewers without taking build slots.
