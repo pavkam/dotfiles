@@ -94,6 +94,8 @@ end
 
 local function draw(app, input, visible, history, ghost)
   local rows = input == "" and { ghost or "" } or wrap(input, 44)
+  -- The space after a full last row wraps the cursor to an empty one.
+  if app == "claude-code" and input:find(" $") and #rows[#rows] >= 43 then rows[#rows + 1] = "" end
   local hidden = math.max(0, #rows - (visible or #rows))
   local lines = { history or "⏺ Done.", "" }
   local top = rule
@@ -156,7 +158,13 @@ local function send(app, opts)
       if shown ~= "" and opts.shown then shown = opts.shown(shown) end
       local content = draw(app, shown, opts.visible, opts.history, opts.ghost)
       local pane = opts.shrunk and input ~= "" and opts.shrunk or opts
-      if pane.cut then content = pane.cut(content) end
+      if pane.cut then
+        content = pane.cut(content)
+        -- The screen fills the pane, with the cursor at the end of the input.
+        local _, breaks = content:gsub("\n", "")
+        content = string.rep("\n", math.max(0, pane.size.rows - breaks - 1)) .. content
+          .. "\27[" .. (opts.cursor or pane.size.rows) .. ";3H"
+      end
       if opts.seen then opts.seen(content) end
       return { content = content }
     end
@@ -325,6 +333,53 @@ describe("Mesh submission in a narrow pane", function()
       assert.are_not.equal("delivered", result[1], "rows " .. rows)
       assert.is_nil(after.submitted)
     end
+  end)
+
+  it("holds for words below the rows in view, with the cursor above them", function()
+    local down = "─── ↓ 8 more " .. string.rep("─", 34)
+    local function below(app, first)
+      local lines = { "⏺ Done.", "", rule, (app == "codex" and "› " or "❯" .. nbsp) .. first, "", "" }
+      if app == "codex" then lines[6] = string.rep(" ", 46) .. dim .. "↓" .. off end
+      lines[7] = app == "codex" and rule or down
+      return table.concat(lines, "\n")
+    end
+    for _, app in ipairs({ "claude-code", "codex" }) do
+      assert.are.same({ "held", {} }, send(app, { message = "Ready", screen = function() return below(app, "") end }))
+      -- And not submitted when they come during the delivery.
+      local result, after = send(app, { message = "Ready", screen = function(input)
+        if input == "" then return draw(app, "") end
+        return below(app, "Ready")
+      end })
+      assert.are.same({ "failed", { "paste", app == "codex" and 1 or 0.5 } }, result)
+      assert.are.equal("Ready ", after.input)
+    end
+  end)
+
+  it("submits a message whose last row is full in a pane that cuts off the lower rule", function()
+    for _, rows in ipairs({ 10, 11 }) do
+      for _, count in ipairs({ 3, 5 }) do
+        for _, last in ipairs({ 44, 43 }) do
+          local opts = cut(rows)
+          opts.message = string.rep(string.rep("a", 44) .. " ", count - 1) .. string.rep("b", last)
+          local result, after = send("claude-code", opts)
+          assert.are.equal("delivered", result[1], after.reason)
+          assert.are.equal(opts.message .. " ", after.submitted)
+        end
+      end
+    end
+  end)
+
+  it("submits an input whose lower rule is cut off only with the cursor on its last row", function()
+    -- Three rows of input: nothing tells whether more follow.
+    local message = body:sub(1, 9 * 13)
+    local opts = cut(10)
+    opts.message = message
+    assert.are.equal("delivered", send("claude-code", opts)[1])
+    opts = cut(10)
+    opts.message, opts.cursor = message, 8
+    local result, after = send("claude-code", opts)
+    assert.are.equal("failed", result[1])
+    assert.is_nil(after.submitted)
   end)
 
   it("uses the height a pane has when it is read, not the one it had before", function()

@@ -672,7 +672,9 @@ breaks become spaces in a message with too many lines, and one over about
 10,000 characters fails before anything is typed. Claude Code cuts its input box
 off in a short pane. With 11 rows or fewer, line breaks become spaces. With
 fewer than 10, a message longer than one row is held until the pane is taller,
-and nothing is submitted unless the whole box is in view. A lost remote receipt can still cause a retry. For board notifications
+and nothing is submitted unless the whole box is in view. Input with rows hidden
+below the visible ones, or with the cursor moved off the last row of a cut off
+box, counts as a draft. A lost remote receipt can still cause a retry. For board notifications
 Codex registers the verified block at startup and after switching threads.
 
 ```sh

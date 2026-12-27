@@ -170,6 +170,7 @@ local function without_dots(text)
 end
 
 -- The bottom rows of a styled screen: the composer is never far from the end.
+-- Blank rows at the end are left out, but count in the total returned last.
 local function read_rows(screen, app)
   local lines = {}
   for line in ((screen or "") .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
@@ -179,8 +180,9 @@ local function read_rows(screen, app)
     if app == "codex" then row, mine = without_dots(row), without_dots(mine) end
     rows[#rows + 1], typed[#typed + 1] = row, mine
   end
+  local total = #rows
   while rows[#rows] and rows[#rows]:match("^%s*$") do rows[#rows], typed[#typed] = nil, nil end
-  return rows, typed
+  return rows, typed, total
 end
 
 local function is_rule(row)
@@ -199,13 +201,15 @@ end
 
 -- The input box of Claude Code or Codex: the rows between the two lowest
 -- rules, so a prompt glyph in the transcript never counts. A long input
--- scrolls and then shows only its end. Returns the visible text, whether it
--- is scrolled, the part of it that is not dim, the number of rows shown and
--- whether the pane cuts the box off.
+-- scrolls and then shows only its end. Returns nil without a box, else
+--   text     the visible text, and typed, the part of it that is not dim
+--   scrolled whether rows are hidden above, and below, whether any may be below
+--   rows     the number of rows shown
+--   clipped  whether the pane cuts the box off
 local function composer(screen, app)
-  local height = 0
-  if type(screen) == "table" then screen, height = screen.text, screen.height end
-  local rows, bright = read_rows(screen, app)
+  local height, cursor = 0, nil
+  if type(screen) == "table" then screen, height, cursor = screen.text, screen.height, screen.cursor end
+  local rows, bright, total = read_rows(screen, app)
   local prompt = app == "codex" and "›" or "❯"
   local bottom, top
   for i = #rows, 1, -1 do
@@ -214,21 +218,28 @@ local function composer(screen, app)
       bottom = i
     end
   end
-  local first, last, scrolled, clipped
+  local first, last, scrolled, clipped, below
   if top and bottom > top + 1 then
     -- Claude Code counts the hidden rows on the upper rule and drops the ❯.
     scrolled = app ~= "codex" and rows[top]:find("↑ %d+ more") ~= nil
     local _, prompted = unprompted(rows[top + 1], prompt)
-    if scrolled or prompted then first, last = top + 1, bottom - 1 end
+    if scrolled or prompted then
+      first, last = top + 1, bottom - 1
+      below = app ~= "codex" and rows[bottom]:find("↓ %d+ more") ~= nil
+    end
   end
-  if not first and app == "claude-code" and height >= 10 and bottom and #rows >= bottom + 3 then
+  if not first and app == "claude-code" and height >= 10 and bottom and total >= bottom + 3 then
     -- At 10 or 11 rows Claude Code cuts the lower rule off an input that fills
     -- its three rows. With less height or fewer rows in view, the pane may hide
-    -- something typed below. A numbered choice is a dialog, not the input.
+    -- something typed below. A full last row leaves an empty one after it. A
+    -- numbered choice is a dialog, not the input.
     scrolled = rows[bottom]:find("↑ %d+ more") ~= nil
-    local text, prompted = unprompted(rows[bottom + 1], prompt)
+    local text, prompted = unprompted(rows[bottom + 1] or "", prompt)
     if scrolled or prompted and not trim(text):find("^%d+%. ") then
-      first, last, clipped = bottom + 1, #rows, true
+      first, last, clipped = bottom + 1, total, true
+      -- The rule that would count the rows below is out of view. A paste leaves
+      -- the cursor on the last row, so anywhere else means someone moved it.
+      below = not cursor or total - height + cursor ~= last
     end
   end
   if not first and app == "codex" then
@@ -246,7 +257,7 @@ local function composer(screen, app)
   if not first then return end
   local text, typed = {}, {}
   for i = first, last do
-    local row, mine = rows[i]:gsub("│%s*$", ""), bright[i]:gsub("│%s*$", "")
+    local row, mine = (rows[i] or ""):gsub("│%s*$", ""), (bright[i] or ""):gsub("│%s*$", "")
     if i == first then
       -- Codex marks a scrolled input with an arrow at the end of its first row.
       if app == "codex" and row:find("↑%s*$") then
@@ -255,18 +266,25 @@ local function composer(screen, app)
       end
       row, mine = unprompted(row, prompt), unprompted(mine, prompt)
     end
+    -- And one at the end of its last row, dim, when more rows follow.
+    if i == last and app == "codex" and row:find("↓%s*$") and not mine:find("↓%s*$") then
+      below = true
+      row = row:gsub("%s*↓%s*$", "")
+    end
     text[#text + 1], typed[#typed + 1] = row, mine
   end
-  return trim(table.concat(text, " ")), scrolled, trim(table.concat(typed, " ")), #text, clipped
+  return { text = trim(table.concat(text, " ")), typed = trim(table.concat(typed, " ")), rows = #text,
+    scrolled = scrolled, below = below, clipped = clipped }
 end
 
 -- Text in the input that is neither dim nor a placeholder is a draft.
 local placeholders = { "^Press up to edit queued messages", '^Try "', "^Type a message" }
 function M.has_draft(screen, app)
-  local text, scrolled, typed = composer(screen, app)
-  if not text then return app ~= nil end -- Unknown prompt or modal.
-  if scrolled then return true end
-  if typed == "" then return false end
+  local box = composer(screen, app)
+  if not box then return app ~= nil end -- Unknown prompt or modal.
+  if box.scrolled or box.below then return true end
+  if box.typed == "" then return false end
+  local text = box.text
   if app == "codex" then return text ~= "Ask Codex to do anything" end
   for _, pattern in ipairs(placeholders) do
     if text:find(pattern) then return false end
@@ -319,29 +337,32 @@ end
 -- Whether the box holds exactly text. The composer wraps, so spaces do not
 -- count, and a scrolled one shows only the end.
 local function holds(screen, app, text)
-  local input, scrolled = composer(screen, app)
-  local shown, wanted = squeeze(input or "", app), squeeze(text, app)
+  local box = composer(screen, app) or { text = "" }
+  if box.below then return false end
+  local shown, wanted = squeeze(box.text, app), squeeze(text, app)
   if shown == "" then return wanted == "" end
-  return shown == (scrolled and wanted:sub(-#shown) or wanted)
+  return shown == (box.scrolled and wanted:sub(-#shown) or wanted)
 end
 
 -- How many rows of the box can be deleted because they show nothing but pasted
 -- text, or nil. A placeholder may stand for someone else's paste, and a box
 -- that is cut off may hide more text below.
 local function own_rows(screen, app, text, started)
-  local input, scrolled, _, rows, clipped = composer(screen, app)
-  if clipped and not started and not holds(screen, app, text) then return end
-  local shown, wanted = squeeze(input or "", app), squeeze(text, app)
+  local box = composer(screen, app)
+  if not box or box.below or box.clipped and not started and not holds(screen, app, text) then return end
+  local shown, wanted = squeeze(box.text, app), squeeze(text, app)
   if shown == "" then return end
-  if scrolled and wanted:find(shown, 1, true) or wanted:sub(1, #shown) == shown then return rows end
+  if box.scrolled and wanted:find(shown, 1, true) or wanted:sub(1, #shown) == shown then return box.rows end
 end
 
 -- Whether Enter left the message in the box, possibly with more typed after it.
 local function unsent(screen, app, text)
-  local input, scrolled, typed = composer(screen, app)
-  if not input or typed == "" then return false end
+  local box = composer(screen, app)
+  if not box then return false end
+  if box.scrolled or box.below then return true end
+  if box.typed == "" then return false end
   local start = squeeze(text, app):sub(1, 40)
-  return scrolled or squeeze(input, app):sub(1, #start) == start
+  return squeeze(box.text, app):sub(1, #start) == start
 end
 
 local delivering = {}
@@ -436,10 +457,13 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
   end
   local pane = { same_agent = same_agent, size = size }
   function pane.screen()
-    local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "vt" })
+    local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "vt",
+      extra_cursor = true })
+    local content = view and view.content or ""
+    local cursor = content:match("\27%[(%d+);%d+H$")
     -- The pane can shrink during a delivery and hide part of the input.
     local now = rex.block.call(terminal, "size", { block_id = block_id, session_id = block.session_id })
-    return { text = view and view.content, height = now and now.rows or 0 }
+    return { text = content, height = now and now.rows or 0, cursor = tonumber(cursor) }
   end
   function pane.write(data)
     return rex.block.call(terminal, "write", { block_id = block_id, session_id = block.session_id, data = data })
