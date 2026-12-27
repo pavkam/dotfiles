@@ -95,6 +95,8 @@ class Rex:
         # A pane can keep an OSC agent record after it returns to a shell.
         # Do not let a stale record authorize input or a screen capture.
         process = await self.run("block", "call", *self.target, "process")
+        if process.get("last_exit") is not None:
+            raise Gone("The program in this Rex pane exited.")
         foreground = process.get("foreground") or {}
         if not foreground.get("pid") or not foreground.get("name"):
             raise MeshError("Could not verify the foreground program in this pane.")

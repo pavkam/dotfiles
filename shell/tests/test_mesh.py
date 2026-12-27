@@ -523,6 +523,31 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(store.begin_delivery(row))
         self.assertEqual(store.incoming(pane["id"], row["id"])["delivery"], "inbox")
 
+    async def test_probe_distinguishes_kept_open_exit_from_missing_foreground(self):
+        directory = self.directory
+        owner = {"pid": 42, "name": "codex"}
+        process = {"foreground": owner, "last_exit": None}
+
+        async def report(*args):
+            if "inspect" in args:
+                return {"label": "work"}
+            if "program_status" in args:
+                return {"records": [{"app": "codex", "owner": owner}]}
+            return process
+
+        with mock.patch("meshlib.backends.Rex.run", side_effect=report):
+            member = await directory.join({"agent": "pane", "role": "dev", "from": "rex:" + BLOCK, "description": ""})
+            del process["foreground"]
+            with self.assertLogs(level="WARNING"):
+                await directory.probe(member)
+            self.assertEqual(directory.resolve("pane"), member)
+            process["last_exit"] = {"exit_code": 0}
+            await directory.probe(member)
+            with self.assertRaises(MeshError):
+                directory.resolve("pane")
+        notices = directory.store.inbox(self.target["id"], 10)
+        self.assertEqual([r["kind"] for r in notices], ["join", "leave"])
+
     async def test_pruning_during_push_does_not_stop_delivery(self):
         directory = self.directory
         store = directory.store
