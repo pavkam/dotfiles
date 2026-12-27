@@ -110,35 +110,151 @@ function M.board_label(rows, label)
   return best
 end
 
--- Claude Code shows the input on the row that starts with ❯. Text there that
--- is not a placeholder is the user's draft.
-local placeholders = { "^Press up to edit queued messages", '^Try "', "^Type a message", "^$" }
-local function composer(screen, app)
-  local rows = {}
-  for line in (screen or ""):gmatch("[^\n]+") do rows[#rows + 1] = line end
-  for i = #rows, math.max(1, #rows - 12), -1 do
-    local text
-    if app == "codex" then
-      text = rows[i]:match("^%s*›%s*(.-)%s*$")
-    else
-      text = rows[i]:gsub("│", ""):match("^%s*|?%s*❯[%s\194\160]*(.-)%s*|?%s*$")
+local function set_style(style, params)
+  local codes = {}
+  for code in (params .. ";"):gmatch("([^;]*);") do codes[#codes + 1] = code end
+  local i = 1
+  while i <= #codes do
+    local code = codes[i]:find(":") and -1 or tonumber(codes[i]) or 0
+    if code == 38 or code == 48 or code == 58 then
+      -- Skip the colour's own numbers, so that 38;2;r;g;b is not read as dim.
+      i = i + (codes[i + 1] == "2" and 4 or codes[i + 1] == "5" and 2 or 0)
+    elseif code == 0 then style.dim, style.inverse = false, false
+    elseif code == 2 then style.dim = true
+    elseif code == 22 then style.dim = false
+    elseif code == 7 then style.inverse = true
+    elseif code == 27 then style.inverse = false
     end
-    if text then
-      if app then
-        for j = i + 1, #rows do
-          if rows[j]:match("^%s*──") or rows[j]:match("^%s*╰") or rows[j]:match("^%s*$") then break end
-          text = text .. " " .. rows[j]
-        end
-      end
-      return text:gsub("\194\160", " "):match("^%s*(.-)%s*$")
-    end
+    i = i + 1
   end
 end
 
+-- One styled row as its text, and as its text without the dim parts. The
+-- cursor (inverse) over the first letter of a dim suggestion goes with it.
+local function plain_row(line, style)
+  local text, typed, cursor = {}, {}, nil
+  local i = 1
+  while i <= #line do
+    local params, final, after = line:match("^\27%[([0-?]*)[ -/]*([@-~])()", i)
+    after = after or line:match("^\27%][^\7\27]*\7()", i) or line:match("^\27%][^\7\27]*\27\\()", i)
+      or line:match("^\27.()", i)
+    if after then
+      if final == "m" then set_style(style, params)
+      elseif final == "C" then
+        local gap = string.rep(" ", tonumber(params) or 1)
+        text[#text + 1], typed[#typed + 1] = gap, gap
+      end
+    else
+      local char = line:match("^[^\128-\191][\128-\191]*", i) or line:sub(i, i)
+      after = i + #char
+      if char ~= "\r" then
+        text[#text + 1] = char
+        if not style.dim then
+          typed[#typed + 1] = cursor
+          cursor = nil
+          if style.inverse then cursor = char else typed[#typed + 1] = char end
+        else
+          cursor = nil
+        end
+      end
+    end
+    i = after
+  end
+  typed[#typed + 1] = cursor
+  return table.concat(text), table.concat(typed)
+end
+
+-- Codex animates braille dots over the blank cells in and around its input.
+local function without_dots(text)
+  return (text:gsub("\226[\160-\163][\128-\191]", " "))
+end
+
+-- The bottom rows of a styled screen: the composer is never far from the end.
+local function read_rows(screen, app)
+  local lines = {}
+  for line in ((screen or "") .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
+  local rows, typed, style = {}, {}, {}
+  for i = math.max(1, #lines - 200), #lines do
+    local row, mine = plain_row(lines[i], style)
+    if app == "codex" then row, mine = without_dots(row), without_dots(mine) end
+    rows[#rows + 1], typed[#typed + 1] = row, mine
+  end
+  while rows[#rows] and rows[#rows]:match("^%s*$") do rows[#rows], typed[#typed] = nil, nil end
+  return rows, typed
+end
+
+local function is_rule(row)
+  return row:find("───", 1, true) == 1 or row:match("^%s*╭─") ~= nil or row:match("^%s*╰─") ~= nil
+end
+
+local function trim(text)
+  return (text:gsub("\194\160", " "):match("^%s*(.-)%s*$"))
+end
+
+local function unprompted(row, prompt)
+  local bare = row:gsub("^%s*", ""):gsub("^│", ""):gsub("^%s*|?%s*", "")
+  if bare:find(prompt, 1, true) == 1 then return bare:sub(#prompt + 1), true end
+  return bare, false
+end
+
+-- The input box of Claude Code or Codex: the rows between the two lowest
+-- rules, so a prompt glyph in the transcript never counts. A long input
+-- scrolls and then shows only its end. Returns the visible text, whether it
+-- is scrolled, and the part of it that is not dim.
+local function composer(screen, app)
+  local rows, bright = read_rows(screen, app)
+  local prompt = app == "codex" and "›" or "❯"
+  local bottom, top
+  for i = #rows, 1, -1 do
+    if is_rule(rows[i]) then
+      if bottom then top = i break end
+      bottom = i
+    end
+  end
+  local first, last, scrolled
+  if top and bottom > top + 1 then
+    -- Claude Code counts the hidden rows on the upper rule and drops the ❯.
+    scrolled = app ~= "codex" and rows[top]:find("↑ %d+ more") ~= nil
+    local _, prompted = unprompted(rows[top + 1], prompt)
+    if scrolled or prompted then first, last = top + 1, bottom - 1 end
+  end
+  if not first and app == "codex" then
+    -- A Codex composer without rules starts at the lowest prompt, however
+    -- far up a long input pushes it, and ends at a blank row.
+    for i = #rows, 1, -1 do
+      local _, prompted = unprompted(rows[i], prompt)
+      if prompted then
+        first, last = i, i
+        while rows[last + 1] and not (is_rule(rows[last + 1]) or rows[last + 1]:match("^%s*$")) do last = last + 1 end
+        break
+      end
+    end
+  end
+  if not first then return end
+  local text, typed = {}, {}
+  for i = first, last do
+    local row, mine = rows[i]:gsub("│%s*$", ""), bright[i]:gsub("│%s*$", "")
+    if i == first then
+      -- Codex marks a scrolled input with an arrow at the end of its first row.
+      if app == "codex" and row:find("%s%s+↑%s*$") then
+        scrolled = true
+        row, mine = row:gsub("%s+↑%s*$", ""), mine:gsub("%s+↑%s*$", "")
+      end
+      row, mine = unprompted(row, prompt), unprompted(mine, prompt)
+    end
+    text[#text + 1], typed[#typed + 1] = row, mine
+  end
+  return trim(table.concat(text, " ")), scrolled, trim(table.concat(typed, " "))
+end
+
+-- Text in the input that is neither dim nor a placeholder is a draft.
+local placeholders = { "^Press up to edit queued messages", '^Try "', "^Type a message" }
 function M.has_draft(screen, app)
-  local text = composer(screen, app)
+  local text, scrolled, typed = composer(screen, app)
   if not text then return app ~= nil end -- Unknown prompt or modal.
-  if app == "codex" then return text ~= "" and text ~= "Ask Codex to do anything" end
+  if scrolled then return true end
+  if typed == "" then return false end
+  if app == "codex" then return text ~= "Ask Codex to do anything" end
   for _, pattern in ipairs(placeholders) do
     if text:find(pattern) then return false end
   end
@@ -179,7 +295,7 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
     return { status = "failed", block = block_id, reason = "The pane is not running an agent" }
   end
   local function screen()
-    local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "text" })
+    local view = rex.block.call(terminal, "format", { block_id = block_id, session_id = block.session_id, format = "vt" })
     return view and view.content
   end
   if M.has_draft(screen(), app) then
@@ -190,11 +306,15 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
     event = { type = "paste", payload = { text = text } } })
   if not ok or err then return { status = "failed", block = block_id, reason = tostring(err or result) } end
   -- Keep Enter out of Codex's paste burst. Do not retry an uncertain submission.
-  local delay = expected and 1 or 0.5
+  local delay = app == "codex" and 1 or 0.5
   if rex.sleep then rex.sleep(delay) else rex.exec({ "sleep", tostring(delay) }) end
-  -- The terminal wraps long messages. Check every non-whitespace character.
-  local input = composer(screen(), app)
-  if not input or input:gsub("%s", "") ~= text:gsub("%s", "") then
+  -- The composer wraps long messages. Check every non-whitespace character it
+  -- shows: all of them, or the end of the message when it has scrolled.
+  local input, scrolled = composer(screen(), app)
+  local shown = (input or ""):gsub("%s", "")
+  local sentence = (app == "codex" and without_dots(text) or text):gsub("%s", "")
+  if scrolled and shown ~= "" then sentence = sentence:sub(-#shown) end
+  if shown ~= sentence then
     return { status = "failed", block = block_id, reason = "Input changed or paste not visible. Check the draft" }
   end
   if not same_agent() then return changed end

@@ -4,6 +4,7 @@ import concurrent.futures
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ sys.path.insert(0, str(SHELL))
 from meshlib import MeshError, Unreachable, destinations, new_id
 from meshlib.directory import Directory
 from meshlib.network import HEARTBEAT, Link, path_of
+from meshlib.store import Store
 
 BLOCK = "block:11111111-2222-4333-8444-555555555555"
 THREAD = "11111111-2222-4333-8444-666666666666"
@@ -364,6 +366,11 @@ with (Path(os.environ["HOME"])/"native").open("a") as out:
                                 env=dict(self.env("a"), COLUMNS="38"), capture_output=True, text=True, timeout=10)
         self.assertEqual(result.stdout.splitlines(), ["worker@a  acknowledged", row["id"]])
         self.assertEqual(self.run_mesh("a", "inbox", "--unread", "--agent", "worker"), [])
+        self.run_mesh("a", "send", "worker", "again", "--agent", "lead")
+        self.assertEqual([r["status"] for r in self.run_mesh("a", "ack", "--agent", "worker")], ["acknowledged"])
+        result = subprocess.run([sys.executable, MESH, "ack", "--agent", "worker"],
+                                env=self.env("a"), capture_output=True, text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (0, "No unread messages.\n"))
         for path in (self.root / "a").iterdir():
             if path.name != "peers":
                 self.assertEqual(path.stat().st_mode & 0o077, 0, path)
@@ -552,8 +559,8 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         directory = self.directory
         store = directory.store
         pane = dict(self.target, **{"from": "rex:" + BLOCK})
-        store.accept(pane, self.source, "old notice", kind="join")
-        store.accept(pane, self.source, "new notice", kind="join")
+        store.accept(pane, self.source, "old notice")
+        store.accept(pane, self.source, "new notice")
         old, next_row = store.notices()
         store.db.execute("UPDATE inbox SET created=0 WHERE id=?", (old["id"],))
         submitted = asyncio.Event()
@@ -586,6 +593,83 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(directory.store.registration(receiver)["waiting"])
         await directory.receive("here", dict(self.doc, id=new_id()))
         self.assertTrue(directory.store.registration(receiver)["waiting"])
+
+    async def notices(self, directory, member):
+        """What Mesh types into a pane for each waiting row."""
+        sent = []
+        pane = dict(member, **{"from": "rex:" + BLOCK})
+        directory.store.db.execute("UPDATE agents SET public=? WHERE id=?", (json.dumps(pane), member["id"]))
+        directory.store.db.execute("UPDATE inbox SET delivery='pending' WHERE agent=?", (member["id"],))
+
+        async def notify(owner, text):
+            sent.append(text)
+            return "delivered"
+
+        with mock.patch("meshlib.backends.Rex.notify", side_effect=notify):
+            for row in directory.store.notices():
+                await directory.push(row)
+        return sent
+
+    async def test_notice_header_is_agent_role_machine_and_block(self):
+        directory = self.directory
+        sender = dict(self.source, **{"address": "build-lead@hub", "agent": "build-lead", "host": "hub",
+                                      "role": "lead", "from": "rex:" + BLOCK, "id": new_id()})
+        store = directory.store
+        for listener, message, kind in ((self.target, "Ready", "message"), (self.target, "lead in work", "join"),
+                                        (self.target, "lead in work", "leave")):
+            store.accept(listener, sender, message, kind)
+        store.accept(self.target, self.source, "from an inbox")
+        # The sender has left: nothing is looked up in the roster any more.
+        head = f"[build-lead lead hub {BLOCK}]"
+        self.assertEqual(await self.notices(directory, self.target),
+                         [head + " Ready", head + " joined", head + " left", "[lead dev here] from an inbox"])
+
+    async def test_longest_notice_stays_below_the_paste_placeholder(self):
+        directory = self.directory
+        sender = dict(self.source, **{"agent": "a" * 63, "role": "r" * 64, "host": "h" * 63,
+                                      "from": "rex:" + BLOCK})
+        for message in ("word " * 800, "🎉" * 4000, "short\nbut on two lines"):
+            directory.store.accept(self.target, sender, message)
+        pointer = " Read the full message with mesh inbox --agent worker."
+        long, emoji, lines = await self.notices(directory, self.target)
+        for notice in (long, emoji, lines):
+            self.assertLessEqual(len(notice.encode("utf-16-le")) // 2, 600)
+            self.assertTrue(notice.startswith("[" + "a" * 63))
+            self.assertTrue(notice.endswith(pointer))
+            self.assertNotIn("\n", notice)
+        self.assertIn("…", long)
+        self.assertIn("short but on two lines", lines)
+
+    async def test_ack_without_an_id_acknowledges_all_unread_messages(self):
+        directory = self.directory
+        for body in ("one", "two"):
+            await directory.send(self.source, self.target, body)
+        ask = {"op": "ack", "agent": "worker", "id": None}
+        results = await directory.command(ask)
+        self.assertEqual([r["status"] for r in results], ["acknowledged", "acknowledged"])
+        self.assertFalse(directory.store.unread(self.target["id"]))
+        self.assertIsNone(directory.store.registration(self.target["id"])["waiting"])
+        self.assertEqual(await directory.command(ask), [])
+
+    async def test_expiry_removes_the_agent_with_its_unread_mail(self):
+        directory = self.directory
+        await directory.send(self.source, self.target, "never read")
+        directory.store.db.execute("UPDATE agents SET waiting=0 WHERE id=?", (self.target["id"],))
+        self.assertEqual(directory.store.expire(), 1)
+        self.assertIsNone(directory.store.registration(self.target["id"]))
+        self.assertFalse(directory.store.unread(self.target["id"]))
+
+    async def test_mailbox_from_before_headers_is_upgraded_in_place(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "mail.sqlite3"
+            Store(path).db.close()
+            old = sqlite3.connect(path)
+            old.execute("ALTER TABLE inbox DROP COLUMN header")
+            old.close()
+            for _ in range(2):
+                store = Store(path)
+                self.assertIn("header", [r["name"] for r in store.db.execute("PRAGMA table_info(inbox)")])
+                store.db.close()
 
     async def test_peer_frames_cannot_issue_local_commands(self):
         for op in ("join", "leave", "stop", "inbox", "start"):

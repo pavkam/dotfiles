@@ -9,6 +9,14 @@ RETRY_FOR = 600
 KEEP_FOR = 86400
 
 
+def header(sender):
+    """Who a pane notice is from. Saved with the message, so it outlives the sender."""
+    words = [sender["agent"], sender["role"], sender["host"]]
+    if sender["from"].startswith("rex:"):
+        words.append(sender["from"][4:])
+    return "[" + " ".join(words) + "]"
+
+
 class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
@@ -21,12 +29,14 @@ class Store:
             CREATE TABLE IF NOT EXISTS inbox(
                 agent TEXT REFERENCES agents(id) ON DELETE CASCADE,
                 id TEXT, kind TEXT, sender TEXT, source TEXT, message TEXT, created REAL,
-                delivery TEXT, ack INTEGER DEFAULT 0, PRIMARY KEY(agent,id));
+                delivery TEXT, ack INTEGER DEFAULT 0, header TEXT, PRIMARY KEY(agent,id));
             CREATE TABLE IF NOT EXISTS outbox(
                 id TEXT PRIMARY KEY, agent TEXT REFERENCES agents(id) ON DELETE CASCADE,
                 document TEXT, created REAL, status TEXT, error TEXT DEFAULT '');
             UPDATE inbox SET delivery='unconfirmed' WHERE delivery='submitting';
         """)
+        if "header" not in [row["name"] for row in self.db.execute("PRAGMA table_info(inbox)")]:
+            self.db.execute("ALTER TABLE inbox ADD COLUMN header TEXT")
 
     def roster(self):
         return [json.loads(row[0]) for row in self.db.execute("SELECT public FROM agents ORDER BY agent")]
@@ -63,9 +73,10 @@ class Store:
         now = time.time()
         with self.db:
             inserted = self.db.execute("""
-                INSERT OR IGNORE INTO inbox(agent,id,kind,sender,source,message,created,delivery)
-                VALUES(?,?,?,?,?,?,?,?)""",
-                (aid, ident or new_id(), kind, sender["address"], sender["id"], message, now, delivery)).rowcount
+                INSERT OR IGNORE INTO inbox(agent,id,kind,sender,source,message,created,delivery,header)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
+                (aid, ident or new_id(), kind, sender["address"], sender["id"], message, now, delivery,
+                 header(sender))).rowcount
             if inserted and kind == "message":
                 self.db.execute("UPDATE agents SET waiting=coalesce(waiting,?) WHERE id=?", (now, aid))
             if not inserted:
@@ -84,6 +95,10 @@ class Store:
                                   WHERE agent=? AND (?=0 OR (kind='message' AND ack=0))
                                   ORDER BY rowid DESC LIMIT ?""", (aid, unread, limit)).fetchall()
         return [dict(row, ack=bool(row["ack"])) for row in reversed(rows)]
+
+    def unread(self, aid):
+        return self.db.execute("""SELECT * FROM inbox WHERE agent=? AND kind='message' AND ack=0
+                                  ORDER BY rowid""", (aid,)).fetchall()
 
     def begin_delivery(self, row):
         with self.db:

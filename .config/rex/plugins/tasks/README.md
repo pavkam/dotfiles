@@ -637,14 +637,17 @@ mesh send --agent reviewer lead@hub "Review posted"
 mesh receipt --agent reviewer MESSAGE_ID
 mesh inbox --agent reviewer --unread
 mesh ack --agent reviewer INCOMING_MESSAGE_ID
+mesh ack --agent reviewer
 mesh leave --agent reviewer
 ```
 
 For Codex, add `--thread "$CODEX_THREAD_ID"` when joining. Mesh can queue to that
 thread directly. The local `mesh_message` action checks the registered block,
 app and foreground PID before submitting through Tasks. Terminal delivery
-checks for a draft, waits one second after pasting and verifies the input again
-before Enter. If a submission is uncertain, check the inbox and receipt.
+checks for a draft, waits 500 ms after pasting (one second for Codex) and reads
+the input box again before Enter. A dim suggestion is not a draft. A long input
+scrolls, so the check then covers the end of the message, which is all the box
+shows. If a submission is uncertain, check the inbox and receipt.
 
 ### Rex delivery actions
 
@@ -657,7 +660,7 @@ A message for a host this one can't reach goes to the master (`held_on` in the
 receipt). The master keeps it until that host's agents next use the tracker.
 A registered Codex thread receives messages through its native queue. When
 there is no registration, the extension can paste into an empty Codex prompt.
-For terminal delivery it waits **500 ms** before sending Enter separately,
+For terminal delivery it waits **500 ms** (one second for Codex) before sending Enter separately,
 checking the agent and pasted text again. If the local check fails, it skips
 Enter. A lost remote receipt can still cause a retry. For board notifications
 Codex registers the verified block at startup and after switching threads.

@@ -10,6 +10,17 @@ from .network import Network
 from .store import Store
 
 ROUTE_GRACE = 5
+# Claude Code folds a paste over 800 UTF-16 units into a placeholder, which
+# cannot be checked before Enter. Codex does the same over 1000.
+NOTICE = 600
+
+
+def units(value):
+    return len(value.encode("utf-16-le")) // 2
+
+
+def clip(value, limit):
+    return value.encode("utf-16-le")[:2 * limit].decode("utf-16-le", "ignore")
 
 
 class Directory:
@@ -295,6 +306,9 @@ class Directory:
         if op == "inbox":
             return await self.inbox(sender, args)
         if op == "ack":
+            if args.get("id") is None:
+                return await asyncio.gather(*(self.acknowledge(sender, row)
+                                              for row in self.store.unread(sender["id"])))
             return await self.acknowledge(sender, self.store.incoming(sender["id"], token(args["id"])))
         if op == "receipt":
             return await self.receipt(sender, token(args["id"]))
@@ -305,14 +319,17 @@ class Directory:
         if not registration:
             return
         member = json.loads(registration["public"])
-        label = f"mesh {row['kind']} {row['sender']}"
-        if row["kind"] == "message":
-            label = f"mesh {row['sender']} {row['id']}"
+        body = row["message"] if row["kind"] == "message" else {"join": "joined", "leave": "left"}[row["kind"]]
+        # A row saved by an earlier version has only the sender's address.
+        header = row["header"] or "[" + " ".join(row["sender"].split("@")) + "]"
         # Always submit a single line to a composer. Keep the original in the inbox.
-        notice = f"[{label}] {row['message']}".replace("\n", " ").replace("\t", " ")
-        if len(notice) > 600 or "\n" in row["message"]:
-            suffix = "…" if len(notice) > 500 else ""
-            notice = notice[:500] + suffix + f" Read the full message with mesh inbox --agent {member['agent']}."
+        notice = f"{header} {body}".replace("\n", " ").replace("\t", " ")
+        if units(notice) > NOTICE or "\n" in body:
+            pointer = f" Read the full message with mesh inbox --agent {member['agent']}."
+            room = NOTICE - units(pointer)
+            if units(notice) > room:
+                notice = clip(notice, room - 1) + "…"
+            notice += pointer
         if not self.store.begin_delivery(row):
             return
         try:

@@ -16,11 +16,13 @@ eq(M.split("agent-x"), nil, "a label is not a block")
 eq(M.split("block:01a2@-oProxyCommand"), nil, "a host must not look like an option")
 
 local nb = "\194\160"
-eq(M.has_draft("output\n❯" .. nb .. "\n  status line"), false, "empty prompt")
-eq(M.has_draft("❯" .. nb .. "Press up to edit queued messages\n"), false, "placeholder")
-eq(M.has_draft('│ ❯ Try "fix the tests" │'), false, "suggestion placeholder")
-eq(M.has_draft("❯" .. nb .. "half-typed thought\n"), true, "a draft")
-eq(M.has_draft("│ ❯ refactor the parser │\n"), true, "a boxed draft")
+local line = "────────"
+local function boxed(prompt) return line .. "\n" .. prompt .. "\n" .. line end
+eq(M.has_draft("output\n" .. boxed("❯" .. nb) .. "\n  status line"), false, "empty prompt")
+eq(M.has_draft(boxed("❯" .. nb .. "Press up to edit queued messages")), false, "placeholder")
+eq(M.has_draft('╭──────╮\n│ ❯ Try "fix the tests" │\n╰──────╯'), false, "suggestion placeholder")
+eq(M.has_draft(boxed("❯" .. nb .. "half-typed thought")), true, "a draft")
+eq(M.has_draft("╭──────╮\n│ ❯ refactor the parser │\n╰──────╯"), true, "a boxed draft")
 eq(M.has_draft("no prompt here"), false, "no prompt row")
 
 local rows = {
@@ -68,7 +70,7 @@ local function trial(app, change, receipt)
     if method == "program_status" then
       return { records = { { app = app, state = "working", owner = { pid = pid } } } }
     elseif method == "format" then
-      return { content = prompt .. input .. "\n────────\nstatus" }
+      return { content = "────────\n" .. prompt .. input .. "\n────────\nstatus" }
     elseif method == "write" then
       eq(args.data, "\r")
       steps[#steps + 1] = "enter"
@@ -76,7 +78,7 @@ local function trial(app, change, receipt)
     end
   end
   function host.sleep(seconds)
-    eq(seconds, 0.5)
+    eq(seconds, app == "codex" and 1 or 0.5)
     steps[#steps + 1] = "wait"
     if change == "edit" then input = input .. " new text"
     elseif change == "wrapped" then input = "[lead] Ready\n  for review"

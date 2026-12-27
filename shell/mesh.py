@@ -24,6 +24,7 @@ def parse(argv):
   mesh list
   mesh send reviewer "Ready" --agent editor
   mesh inbox --agent editor
+  mesh ack --agent editor
   mesh leave --agent editor
 
 Use --json with any command. MESH_AGENT supplies --agent.
@@ -63,7 +64,8 @@ Set MESH_SSH_HOSTS to your trusted SSH aliases on the dialling hosts.""")
     inbox.add_argument("--limit", type=int, default=30, help="show the last 1 to 50 entries")
     inbox.add_argument("--unread", action="store_true", help="only messages that need your acknowledgement")
     inbox.add_argument("--wait", type=int, default=0, metavar="SECONDS", help="wait up to 30 seconds for unacknowledged mail")
-    sub("ack", "Acknowledge an incoming message by ID.", True).add_argument("id")
+    ack = sub("ack", "Acknowledge one incoming message by ID, or all unread messages.", True)
+    ack.add_argument("id", nargs="?", help="message ID from mesh inbox; omit to acknowledge all unread")
     sub("receipt", "Check whether a message you sent was acknowledged.", True).add_argument("id")
     screen = sub("screen", "Read a shared Rex screen in your workspace.", True)
     screen.add_argument("to", help="agent or agent@host")
@@ -145,6 +147,8 @@ def display(op, data):
         return data["screen"]
     if op == "broadcast":
         return "\n".join(display("send", item) for item in data) or "No other matching agents."
+    if op == "ack" and isinstance(data, list):
+        return "\n".join(display("ack", item) for item in data) or "No unread messages."
     if op in ("send", "receipt", "ack"):
         label = "  ".join(data[k] for k in ("to", "status", "delivery") if k in data)
         return with_id(label, data["id"]) + ("\n" + data["error"] if data.get("error") else "")
