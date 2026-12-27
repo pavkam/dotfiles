@@ -367,6 +367,38 @@ end
 
 local delivering = {}
 
+-- Ctrl+U deletes at most one row. Never delete more rows than were just read,
+-- and few at once: Claude Code ignores a long burst. Returns true once the
+-- input is empty, or nil and why not.
+local function remove_own(app, text, pane)
+  for i = 1, 40 do
+    local rows = own_rows(pane.screen(), app, text, i > 1)
+    if not rows then break end
+    if not pane.same_agent() then return nil, "The registered agent changed" end
+    pane.write(string.rep("\21", math.min(rows, 20)))
+    pause(0.2)
+    if not M.has_draft(pane.screen(), app) then return true end
+  end
+end
+
+-- Messages left in an input that a pane had become too short to show, by block.
+local leftovers = {}
+
+-- Takes such a message out once the whole box is in view again. The first look
+-- decides: anything but our own text there belongs to someone else from then on.
+local function clear_leftover(block_id, app, pid, pane)
+  local left = leftovers[block_id]
+  if not left then return end
+  if left.app ~= app or left.pid ~= pid then leftovers[block_id] = nil return end
+  local screen = pane.screen()
+  local box = composer(screen, app)
+  if not box or box.clipped or box.below then return end
+  leftovers[block_id] = nil
+  -- A few words could be someone's own, so ask for more than that, or for all.
+  local enough = #squeeze(box.text, app) >= 40 or holds(screen, app, left.text)
+  if enough and own_rows(screen, app, left.text) then remove_own(app, left.text, pane) end
+end
+
 -- Pastes text into the empty box of a verified agent and submits it. Returns
 -- true, or nil and why not. A message that cannot be submitted is taken out
 -- again: left behind, it would hold every later message as a draft. Input that
@@ -375,16 +407,11 @@ local function submit(app, text, pane)
   local typed = ""
   local function give_up(reason)
     if not pane.same_agent() then return nil, "The registered agent changed" end
-    -- Ctrl+U deletes at most one row. Never delete more rows than were just
-    -- read, and few at once: Claude Code ignores a long burst.
-    for i = 1, 40 do
-      local rows = own_rows(pane.screen(), app, typed, i > 1)
-      if not rows then break end
-      if not pane.same_agent() then return nil, "The registered agent changed" end
-      pane.write(string.rep("\21", math.min(rows, 20)))
-      pause(0.2)
-      if not M.has_draft(pane.screen(), app) then return nil, reason .. ". The message was removed from the input" end
-    end
+    local removed, problem = remove_own(app, typed, pane)
+    if removed then return nil, reason .. ". The message was removed from the input" end
+    if problem then return nil, problem end
+    local box = composer(pane.screen(), app)
+    if not box or box.clipped or box.below then pane.leave(typed) end
     return nil, reason .. ". Check the draft"
   end
   -- The space closes a completion list that a last word such as @name opens.
@@ -474,8 +501,15 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
     if not ok or err then return false, tostring(err or result) end
     return true
   end
+  function pane.leave(typed) leftovers[block_id] = { text = typed, app = app, pid = pid } end
   if delivering[block_id] then
     return { status = "held", block = block_id, reason = "Another message is being delivered" }
+  end
+  if leftovers[block_id] then
+    if expected and not same_agent() then return changed end
+    delivering[block_id] = true
+    pcall(clear_leftover, block_id, app, pid, pane)
+    delivering[block_id] = nil
   end
   local shown = pane.screen()
   if M.has_draft(shown, app) then

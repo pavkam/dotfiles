@@ -189,8 +189,16 @@ local function send(app, opts)
   _G.rex = host
   local sidebar = { terminal = "terminal", source = function() return block end }
   dofile(tasks.plugin .. "/init.lua").setup({ root = tasks.plugin, ui = {}, sidebar = sidebar, key = "ctrl+t" })
-  local result = actions.mesh_message.run(block, { message = opts.message or notice, expected_block = "block:t",
-    expected_app = app, expected_pid = 42 })
+  local function run(message)
+    return actions.mesh_message.run(block, { message = message, expected_block = "block:t",
+      expected_app = app, expected_pid = 42 })
+  end
+  local result = run(opts.message or notice)
+  if opts.regrown then
+    -- The pane gets its height back, and another message follows.
+    opts.shrunk, input = nil, opts.regrown(input)
+    result = run("Later")
+  end
   return { result.status, steps }, { submitted = submitted, input = input, reason = result.reason }
 end
 
@@ -388,6 +396,31 @@ describe("Mesh submission in a narrow pane", function()
     local result, after = send("claude-code", opts)
     assert.are.equal("failed", result[1])
     assert.is_nil(after.submitted)
+  end)
+
+  it("clears its own partial message once the pane that hid it has grown again", function()
+    local function regrow(change)
+      return send("claude-code", { visible = 7, size = { rows = 24, columns = 48 }, shrunk = cut(8), regrown = change })
+    end
+    local result, after = regrow(function(input)
+      assert.truthy(#input > 200 and notice:find(input, 1, true))
+      return input
+    end)
+    assert.are.equal("delivered", result[1], after.reason)
+    assert.are.equal("Later ", after.submitted)
+    -- Anything else in the input is someone's draft, even words the message has.
+    for _, change in ipairs({ function(input) return input .. "wait" end, function() return "evidence" end,
+        function() return "[" end, function() return "my own words" end }) do
+      local input
+      result, after = regrow(function(left) input = change(left) return input end)
+      assert.are.equal("held", result[1])
+      assert.is_nil(after.submitted)
+      assert.are.equal(input, after.input)
+    end
+    -- Words above the visible rows stay too.
+    result, after = regrow(function(left) return "my own words " .. left end)
+    assert.are.equal("held", result[1])
+    assert.truthy(after.input:find("^my own words"))
   end)
 
   it("holds for a draft or a dialog in a cut off pane", function()

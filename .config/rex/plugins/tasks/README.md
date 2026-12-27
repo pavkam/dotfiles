@@ -328,7 +328,9 @@ working alone, blocked tasks, requests for a user decision and backlog
 don’t trigger recurring checks by themselves. Checks resume when work
 becomes available, even with no viewer open. A missed interval never
 creates a backlog of pings. Check-ins leave claims and inboxes unchanged.
-Explicit reminders and user decisions are delivered separately.
+Explicit reminders and user decisions are delivered separately. A reminder held
+by a draft is retried every 30 seconds up to 20 times, until it is delivered or
+read in the inbox.
 
 On a user decision, read the comment and check the new assignment. The team
 brief lists pending `decisions` and the `lead_queue`. Verify the previous
@@ -667,7 +669,9 @@ whole. Only a message near the length limit in a small pane gets larger ones. It
 waits **500 ms** (one second for Codex), checks the agent and sends Enter
 separately, then confirms that the input was submitted and presses Enter again
 if it was not. A message that cannot be submitted is removed from the input, so
-it does not hold later ones. Text that someone else changed is left alone. Line
+it does not hold later ones. If the pane shrank too far to do that, the next
+delivery after it has grown removes the message first, provided the input shows
+nothing else. Text that someone else changed is left alone. Line
 breaks become spaces in a message with too many lines, and one over about
 10,000 characters fails before anything is typed. Claude Code cuts its input box
 off in a short pane. With 11 rows or fewer, line breaks become spaces. With
