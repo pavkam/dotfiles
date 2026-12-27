@@ -738,6 +738,7 @@ def build_parser():
     action.add_argument("--clear", action="store_true", help="end what --id, --sender or --all names")
     action.add_argument("--list", action="store_true", help="print what is still open")
     action.add_argument("--status", action="store_true", help="say whether everything works")
+    action.add_argument("--skill", action="store_true", help="print the guide for agents")
     action.add_argument("--hook", nargs=2, metavar=("blocked|resumed", "AGENT"), help=argparse.SUPPRESS)
     action.add_argument("--deliver", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--sender", type=sender, help="a stable name for this piece of work, used in the title")
@@ -1007,6 +1008,9 @@ def status():
 
 
 def main():
+    if sys.argv[1:] == ["--skill"]:
+        print((Path(__file__).resolve().parents[1] / ".agents/skills/notify/SKILL.md").read_text(encoding="utf-8"), end="")
+        return 0
     parser = build_parser()
     args = parser.parse_args()
     try:

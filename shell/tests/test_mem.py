@@ -1,11 +1,14 @@
 """mem from the outside: temporary computers that share a bare repository, no network."""
+import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 MEM = Path(__file__).parents[1] / "mem.py"
@@ -25,6 +28,7 @@ class Computer:
         self.home.mkdir()
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("MEM_", "GIT_"))}, "HOME": str(self.home), "MEM_ROOT": str(self.root),
                     "MEM_DATA": str(self.home / "data"), "MEM_TODAY": "2026-12-27"}
+        self.env.pop("ZDOTDIR", None)
 
     def start(self, *args, cwd=None, **env):
         return subprocess.Popen([sys.executable, str(MEM), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -35,6 +39,26 @@ class Computer:
         out = "".join(run.communicate(stdin))
         self.test.assertEqual(run.returncode, code, out)
         return out
+
+    def rev(self, name):
+        return json.loads(self.mem("get", "--name", name, "--json"))["rev"]
+
+    def change(self, body, old, *extra, code=0, cwd=None, **fields):
+        return self.save(body, "--replaces", old, "--rev", self.rev(old), *extra, code=code, cwd=cwd, **{"name": old.split("/")[-1], **fields})
+
+    def retire(self, name, *extra, code=0, cwd=None):
+        return self.mem("retire", "--author", "kiln-care", "--name", name, "--rev", self.rev(name), "--reason", "gone", *extra, code=code, cwd=cwd)
+
+    def settled(self):
+        """Wait for a pull that an earlier command left running."""
+        self.mem("sync")
+        os.utime(self.root / "shared/.git/mem/tried", (0, 0))
+
+    def just_pulled(self):
+        """No pull before the next change, as when two agents save within the same minute."""
+        note = self.root / "shared/.git/mem/tried"
+        note.parent.mkdir(exist_ok=True)
+        note.write_text("")
 
     def save(self, body=BODY, *extra, code=0, cwd=None, **fields):
         return self.mem("save", *[x for k, v in {**KILN, **fields}.items() for x in ("--" + k, v)], *extra, stdin=body, code=code, cwd=cwd)
@@ -53,9 +77,8 @@ class Computer:
 
 class Mem(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.top = Path(scratch.name).resolve()
+        self.top = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(self.clean)
         self.server = self.top / "server.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.server)], check=True)
         seed = self.top / "seed"
@@ -63,12 +86,18 @@ class Mem(unittest.TestCase):
         git(seed, "commit", "-q", "--allow-empty", "-m", "start")
         git(seed, "push", "-q", str(self.server), "main")
 
-    def computer(self, name="one", shared=True, local=None):
+    def clean(self):
+        for _ in range(50):                           # a pull in the background may still be writing
+            shutil.rmtree(self.top, ignore_errors=True)
+            if not self.top.exists():
+                return
+            time.sleep(0.1)
+
+    def computer(self, name="one", shared=True, private=None):
         computer = Computer(self, name)
-        if shared:
-            computer.mem("bank", "--add", "shared", "--from", str(self.server))
-        if local:
-            computer.mem("bank", "--add", "work", "--private", local)
+        lines = [f"export MEM_ORIGIN={self.server}  # home"] if shared else []
+        (computer.home / ".zshenv.local").write_text("\n".join(lines + ([f"export MEM_PRIVATE='{private}'"] if private else [])) + "\n")
+        computer.mem("setup")
         return computer
 
     def published(self):
@@ -91,7 +120,7 @@ class Mem(unittest.TestCase):
         self.assertEqual(hits[0]["ref"], "main/kiln-lamp")
         self.assertIn("goes out", c.mem("get", "--name", "kiln-lamp"))
         self.assertIn("goes out", c.mem("get", "--name", "main/kiln-lamp"))
-        c.mem("retire", "--author", "kiln-care", "--name", "kiln-lamp", "--reason", "lamp removed")
+        c.retire("kiln-lamp")
         self.assertEqual(self.published(), ["pottery/glaze-orders.md"])
         self.assertIn("No memory matches", c.mem("search", "--query", "kiln"))
         c.mem("get", "--name", "kiln-lamp", code=2)
@@ -124,7 +153,7 @@ class Mem(unittest.TestCase):
     def test_replace_renames_and_moves(self):
         c = self.computer()
         c.save()
-        c.save("The lamp is red now.", "--replaces", "kiln-lamp", name="kiln-red-lamp", project="pottery")
+        c.change("The lamp is red now.", "kiln-lamp", name="kiln-red-lamp", project="pottery")
         self.assertEqual(self.published(), ["pottery/kiln-red-lamp.md"])
 
     def test_expiry(self):
@@ -140,27 +169,89 @@ class Mem(unittest.TestCase):
     def test_read_only(self):
         c = self.computer()
         c.save()
-        for args in (("retire", "--author", "kiln-care", "--name", "kiln-lamp", "--reason", "x"), ("backup", "--dir", str(self.top / "b")), ("bank", "--add", "more"), ("resolve", "--author", "kiln-care", "--name", "x"),
+        for args in (("retire", "--author", "kiln-care", "--name", "kiln-lamp", "--reason", "x"), ("backup", "--dir", str(self.top / "b")), ("resolve", "--author", "kiln-care", "--name", "x"),
                      ("save", "--author", "kiln-care", "--type", "user", "--project", "main", "--name", "new-one", "--description", "d")):
             self.assertIn("read-only", c.mem(*args, stdin="x", code=2, MEM_READONLY="1"))
         self.assertIn("kiln-lamp", c.mem("search", "--query", "kiln", MEM_READONLY="1"))
         self.assertNotIn("mem save", c.mem("context", MEM_READONLY="1"))
 
-    def test_failed_commit_puts_files_back(self):
+    def test_a_failed_commit_is_undone(self):
         c = self.computer()
         c.save()
-        (c.root / "shared/.git/index.lock").write_text("")
-        c.save("Changed.", "--replaces", "kiln-lamp", code=3)
+        lock = c.root / "shared/.git/index.lock"
+        lock.write_text("")
+        c.change("Changed.", "kiln-lamp", code=3)
         c.save("Glaze.", name="glaze-orders", description="Glaze orders close every Friday", code=3)
+        os.utime(lock, (0, 0))                        # nobody holds a lock this long
+        c.mem("check")
         self.assertIn("goes out", c.read("main/kiln-lamp"))
         self.assertFalse((c.root / "shared/main/glaze-orders.md").exists())
+        self.assertIn("saved", c.save("Glaze.", name="glaze-orders", description="Glaze orders close every Friday"))
+        self.assertEqual(len(self.published()), 2)
+
+    def test_a_killed_save_leaves_nothing_behind(self):
+        c = self.computer()
+        c.save()
+        bank = c.root / "shared"
+        head = git(bank, "rev-parse", "HEAD")
+        (bank / ".git/mem/pending").write_text(json.dumps([head, "main/kiln-lamp.md", "main/half.md"]))
+        (bank / "main/half.md").write_text((bank / "main/kiln-lamp.md").read_text().replace("kiln-lamp", "half"))
+        (bank / "main/kiln-lamp.md").unlink()
+        self.assertIn("saved main/half", c.save("The other half.", name="half", description="Half of the kiln is out of use"))
+        self.assertIn("goes out", c.read("main/kiln-lamp"))
+        self.assertIn("The other half", git(self.server, "show", "main:main/half.md"))
+
+    def test_killed_at_any_moment(self):
+        c = self.computer()
+        for i in range(12):
+            run = c.start("save", *[x for k, v in {**KILN, "name": f"fact-{i}", "description": f"About subject{i} number{i}"}.items() for x in ("--" + k, v)])
+            run.stdin.write(f"text{i} body{i}")
+            run.stdin.close()
+            time.sleep(0.08 * i)
+            run.kill()
+            run.wait()
+            run.stdout.close()
+            run.stderr.close()
+            run.stdin = run.stdout = run.stderr = None
+            with contextlib.suppress(FileNotFoundError):
+                os.utime(c.root / "shared/.git/index.lock", (0, 0))
+        c.save()
+        c.mem("check")
+        self.assert_level(c)
 
     def test_commits_only_its_own_file(self):
         c = self.computer()
         (c.root / "shared/notes.txt").write_text("mine")
+        (c.root / "shared/.DS_Store").write_text("Finder")
         git(c.root / "shared", "add", "notes.txt")
         c.save()
         self.assertEqual(self.published(), ["main/kiln-lamp.md"])
+        self.assertIn("notes.txt", c.mem("context"))
+        self.assertNotIn("DS_Store", c.mem("check", code=1))
+
+    def test_every_project_name_can_be_saved(self):
+        c = self.computer()
+        (c.home / ".config/git").mkdir(parents=True)
+        (c.home / ".config/git/ignore").write_text("build/\n")
+        c.save(project="build")
+        c.save("Dots.", name="dot-files", project=".dotfiles", description="Dotted names lose their dot")
+        self.assertEqual(self.published(), ["build/kiln-lamp.md", "dotfiles/dot-files.md"])
+
+    def test_a_change_names_the_version_it_is_based_on(self):
+        one, two = self.computer("one"), self.computer("two")
+        one.save("First.")
+        two.settled()
+        seen = two.rev("kiln-lamp")
+        one.change("Second.", "kiln-lamp")
+        two.settled()
+        args = ("--replaces", "kiln-lamp", "--rev", seen)
+        self.assertIn("Second.", two.save("Third.", *args, code=2))
+        self.assertIn("--rev", two.save("Third.", "--replaces", "kiln-lamp", code=2))
+        self.assertIn("Second.", two.mem("retire", "--author", "kiln-care", "--name", "kiln-lamp", "--rev", seen, "--reason", "x", code=2))
+        self.assertIn("Second.", two.read("main/kiln-lamp"))
+        two.change("Third.", "kiln-lamp")
+        two.save("Fourth.", *args, code=2)
+        self.assertIn("Third.", git(self.server, "show", "main:main/kiln-lamp.md"))
 
     def test_projects_have_the_name_of_their_repository(self):
         c = self.computer()
@@ -183,9 +274,9 @@ class Mem(unittest.TestCase):
         self.assertIn("project: local-only", c.mem("context", cwd=c.checkout("local-only", None)))
 
     def test_context_is_capped_and_quiet_without_a_bank(self):
-        c = self.computer("none", shared=False)
-        self.assertEqual(c.mem("context"), "")
-        c.save(code=2)
+        c = Computer(self, "none")
+        self.assertEqual(c.mem("context", MEM_READONLY="1"), "")
+        self.assertFalse(c.root.exists())
         c = self.computer()
         folder = c.root / "shared/main"
         folder.mkdir()
@@ -197,6 +288,25 @@ class Mem(unittest.TestCase):
         self.assertRegex(text, r"\d+ more facts apply")
         self.assertIn("1 memory files cannot be read", text)
         self.assertIn("PROBLEM shared/main/bad.md", c.mem("check", code=1))
+
+    def test_a_slow_start_says_so_in_time(self):
+        c = self.computer()
+        c.save()
+        c.settled()
+        slow = c.home / "bin"
+        slow.mkdir()
+        (slow / "git").write_text("#!/bin/sh\nsleep 20\n")
+        (slow / "git").chmod(0o755)
+        start = time.monotonic()
+        text = c.mem("context", "--within", "1", PATH=f"{slow}:{os.environ['PATH']}")
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIn("did not load in time", text)
+
+    def test_the_guide_for_agents(self):
+        for command, skill in ((MEM, "shared-memory"), (MEM.with_name("notify.py"), "notify")):
+            out = subprocess.run([sys.executable, str(command), "--skill"], capture_output=True, text=True, check=True).stdout
+            self.assertIn(f"name: {skill}", out)
+            self.assertLessEqual(len(out.splitlines()), 100)
 
     def test_git_variables_of_a_hook_are_ignored(self):
         c = self.computer()
@@ -222,7 +332,7 @@ class Mem(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(c.root.stat().st_mode), 0o700)
         for _ in range(2):
             c.mem("backup", "--dir", str(self.top / "backups"), "--keep", "1")
-        bundle, = (self.top / "backups").glob("*.bundle")
+        bundle, = (self.top / "backups").glob("shared-*.bundle")
         self.assertEqual(stat.S_IMODE(bundle.stat().st_mode), 0o600)
         subprocess.run(["git", "clone", "-q", "-b", "main", str(bundle), str(self.top / "restored")], check=True)
         self.assertTrue((self.top / "restored/main/kiln-lamp.md").exists())
@@ -241,7 +351,7 @@ class Mem(unittest.TestCase):
         self.assertEqual((run.returncode, "Memory" in run.stdout, run.stderr), (0, False, ""))
 
     def test_every_change_names_its_author(self):
-        c = self.computer(local="company")
+        c = self.computer(private="company")
         fields = [x for k, v in KILN.items() if k != "author" for x in ("--" + k, v)]
         self.assertIn("--author", c.mem("save", *fields, stdin=BODY, code=2))
         for author in ("", "x", "Claude", "agent", "a <b>", "two\nlines", "a" * 61):
@@ -253,7 +363,7 @@ class Mem(unittest.TestCase):
         self.assertIn("Kiln care 2 <kiln-care-2@", git(self.server, "log", "-1", "--format=%an <%ae>", "main"))
         rows = json.loads(c.mem("log", "--json"))
         self.assertEqual({(r["author"], r["bank"], r["change"]) for r in rows if r["change"] != "start"},
-                         {("Kiln care 2", "shared", "save main/kiln-lamp"), ("glaze-shop", "work", "save pottery/glaze-orders")})
+                         {("Kiln care 2", "shared", "save main/kiln-lamp"), ("glaze-shop", "local", "save pottery/glaze-orders")})
         self.assertIn("glaze-shop on", c.mem("log", "--author", "glaze", "--limit", "5"))
         self.assertNotIn("Kiln", c.mem("log", "--project", "pottery"))
 
@@ -263,6 +373,7 @@ class Mem(unittest.TestCase):
         fields = [x for k, v in KILN.items() for x in ("--" + k, v)]
         saved = ask(one, "save", *fields, stdin=BODY)
         self.assertEqual((saved["status"], saved["ref"], saved["bank"], saved["sent"]), ("saved", "main/kiln-lamp", "shared", True))
+        two.just_pulled()
         clash = ask(two, "save", *fields, stdin="Two says red.", code=4)
         self.assertEqual(clash["status"], "conflict")
         self.assertIn("goes out", clash["conflict"]["current"])
@@ -274,13 +385,13 @@ class Mem(unittest.TestCase):
         self.assertIn("kiln-lamp", ask(one, "context")["text"])
         self.assertEqual(ask(one, "sync"), {"shared": ""})
         self.assertEqual(ask(one, "check"), {"facts": 1, "problems": [], "expiring": []})
-        self.assertEqual([b["name"] for b in ask(one, "bank")], ["shared"])
+        self.assertEqual([b["name"] for b in ask(one, "setup")["banks"]], ["shared", "local"])
         self.assertEqual(ask(one, "reindex"), {"facts": 1, "meaning": False})
-        self.assertEqual(len(ask(one, "backup", "--dir", str(self.top / "b"))["files"]), 1)
+        self.assertEqual(len(ask(one, "backup", "--dir", str(self.top / "b"))["files"]), 2)
         self.assertEqual(ask(one, "get", "--name", "nothing", code=2), {"error": "no memory named nothing", "code": 2})
         self.assertEqual(ask(one, "search", code=2)["code"], 2)
         self.assertEqual(ask(one, "search", "kiln", code=2)["code"], 2)
-        self.assertEqual(ask(one, "retire", "--author", "kiln-care", "--name", "kiln-lamp", "--reason", "x")["status"], "retired")
+        self.assertEqual(ask(one, "retire", "--author", "kiln-care", "--name", "kiln-lamp", "--rev", one.rev("kiln-lamp"), "--reason", "x")["status"], "retired")
 
     # --- Several computers ---
 
@@ -290,7 +401,12 @@ class Mem(unittest.TestCase):
         self.assertIn("goes out", two.mem("get", "--name", "kiln-lamp"))
         two.save("Glaze.", name="glaze-orders", description="Glaze orders close every Friday")
         os.utime(one.root / "shared/.git/mem/tried", (0, 0))
-        self.assertIn("glaze-orders", one.mem("context"))
+        for _ in range(100):                          # a session start doesn't wait long for the pull
+            if "glaze-orders" in one.mem("context"):
+                break
+            time.sleep(0.2)
+        else:
+            self.fail("the pull never arrived")
         self.assert_level(one, two)
 
     def test_different_facts_merge_by_themselves(self):
@@ -318,6 +434,8 @@ class Mem(unittest.TestCase):
         c.mem("sync", code=3)
         self.assertIn("has not reached its server", c.mem("context"))
         c.mem("check", code=1)
+        os.utime(c.root / "shared/.git/mem/tried", (time.time() - 90, time.time() - 90))
+        self.assertIn("goes out", c.mem("get", "--name", "kiln-lamp"))
         self.mend(c)
         c.mem("sync")
         self.assertEqual(self.published(), ["main/kiln-lamp.md"])
@@ -328,8 +446,8 @@ class Mem(unittest.TestCase):
         one.save()
         two.mem("sync")
         self.cut(two)
-        two.save("Two says red.", "--replaces", "kiln-lamp")
-        one.save("One says green.", "--replaces", "kiln-lamp")
+        two.change("Two says red.", "kiln-lamp")
+        one.change("One says green.", "kiln-lamp")
         self.mend(two)
         two.mem("sync")
         self.assertIn("One says green", two.read("main/kiln-lamp"))
@@ -340,7 +458,10 @@ class Mem(unittest.TestCase):
         two.mem("check", code=1)
         two.mem("sync")
         self.assertEqual(two.mem("conflicts"), both)
-        two.save("Green on one, red on two.", "--replaces", "kiln-lamp")
+        self.assertIn("Two says red", two.mem("get", "--name", "kiln-lamp"))
+        self.assertIn("Two says red", two.save("Only mine.", "--replaces", "kiln-lamp", "--rev", one.rev("kiln-lamp"), code=2))
+        rev = json.loads(two.mem("conflicts", "--json"))[0]["rev"]
+        two.save("Green on one, red on two.", "--replaces", "kiln-lamp", "--rev", rev)
         self.assertIn("No conflicts", two.mem("conflicts"))
         self.assert_level(one, two)
         self.assertIn("Green on one, red on two", one.read("main/kiln-lamp"))
@@ -349,6 +470,7 @@ class Mem(unittest.TestCase):
     def test_the_agent_that_saves_second_is_told_at_once(self):
         one, two = self.computer("one"), self.computer("two")
         one.save("One says green.")
+        two.just_pulled()
         out = two.save("Two says red.", code=4)
         self.assertIn("NOT SAVED YET", out)
         self.assertIn("One says green", out)
@@ -361,6 +483,7 @@ class Mem(unittest.TestCase):
     def test_the_same_text_twice_is_no_conflict(self):
         one, two = self.computer("one"), self.computer("two")
         one.save()
+        two.just_pulled()
         self.assertIn("saved", two.save())
         self.assert_level(one, two)
 
@@ -370,10 +493,10 @@ class Mem(unittest.TestCase):
         one.save("Glaze.", name="glaze-orders", description="Glaze orders close every Friday")
         two.mem("sync")
         self.cut(two)
-        two.save("Edited.", "--replaces", "kiln-lamp")
-        two.mem("retire", "--author", "kiln-care", "--name", "glaze-orders", "--reason", "closed")
-        one.mem("retire", "--author", "kiln-care", "--name", "kiln-lamp", "--reason", "gone")
-        one.save("Edited too.", "--replaces", "glaze-orders", name="glaze-orders", description="Glaze orders close every Friday")
+        two.change("Edited.", "kiln-lamp")
+        two.retire("glaze-orders")
+        one.retire("kiln-lamp")
+        one.change("Edited too.", "glaze-orders", description="Glaze orders close every Friday")
         self.mend(two)
         self.assert_level(two, one)
         self.assertIn("Edited.", one.read("main/kiln-lamp"))
@@ -409,60 +532,101 @@ class Mem(unittest.TestCase):
         two.mem("sync")
         self.assertIn("main/kiln-lamp", two.mem("get", "--name", "kiln-lamp", code=2))
         self.assertIn("Pottery lamp", two.mem("get", "--name", "pottery/kiln-lamp"))
-        self.assertIn("same name", two.mem("check", code=1))
-        two.mem("retire", "--author", "kiln-care", "--name", "pottery/kiln-lamp", "--reason", "twice")
+        self.assertIn("have this name", two.mem("check", code=1))
+        two.retire("pottery/kiln-lamp")
         two.mem("check")
 
-    def test_edits_by_hand_are_never_lost(self):
+    def test_edits_by_hand_are_shared_too(self):
         one, two = self.computer("one"), self.computer("two")
         one.save()
         two.mem("sync")
         path = two.root / "shared/main/kiln-lamp.md"
+        (two.root / "shared/aliases").write_text("Work = shop\n")
         path.write_text(path.read_text() + "by hand\n")
-        one.save("Changed.", "--replaces", "kiln-lamp")
-        two.mem("sync", code=3)
-        self.assertIn("by hand", path.read_text())
-        self.assertIn("uncommitted", two.mem("check", code=1))
+        one.change("Changed.", "kiln-lamp")
+        two.mem("sync")
+        self.assertIn("by hand", two.mem("conflicts"))
+        self.assertIn("aliases", self.published())
+        self.assertIn("by hand on", two.mem("log"))
+        two.mem("resolve", "--author", "kiln-care", "--name", "kiln-lamp")
+        self.assertIn("resolve main/kiln-lamp", two.mem("log", "--project", "main"))
+        (two.root / "shared/main/loose.md").write_text("no frontmatter")
+        two.mem("sync")
+        self.assertIn("main/loose.md", two.mem("context"))
+        self.assertIn("main/loose.md", two.mem("check", code=1))
 
-    # --- A bank that stays here ---
+    def test_other_files_can_conflict_too(self):
+        one, two = self.computer("one"), self.computer("two")
+        (one.root / "shared/aliases").write_text("Work = shop\n")
+        (two.root / "shared/aliases").write_text("Work = garden\n")
+        one.mem("sync")
+        two.mem("sync")
+        both = two.mem("conflicts")
+        self.assertIn("Work = garden", both)
+        self.assertIn("mem resolve --name aliases", both)
+        (two.root / "shared/aliases").write_text("Work = shop\nPlot = garden\n")
+        two.mem("resolve", "--author", "kiln-care", "--name", "aliases")
+        self.assert_level(two, one)
+        self.assertIn("Plot", one.read("aliases") if (one.root / "shared/aliases.md").exists() else (one.root / "shared/aliases").read_text())
+        two.mem("check")
+
+    # --- The bank that stays here ---
+
+    def test_both_banks_appear_by_themselves(self):
+        c = Computer(self, "new")
+        (c.home / ".zshenv.local").write_text(f"export MEM_ORIGIN='{self.server}'\n")
+        self.assertIn("in shared", c.save())
+        c.save("Small disk.", "--bank", "local", name="small-disk", type="reference", description="The disk of this computer is small")
+        self.assertEqual(sorted(p.name for p in c.root.iterdir() if p.is_dir()), ["local", "shared"])
+        self.assertEqual(self.published(), ["main/kiln-lamp.md"])
+        self.assertIn("small", c.mem("search", "--query", "disk size"))
+        c.mem("check")
 
     def test_private_work_never_leaves(self):
-        c = self.computer(local=r"company\.test")
-        self.assertIn("stays on this computer", c.mem("bank"))
+        c = self.computer(private=r"company\.test")
+        self.assertIn("default here", c.mem("setup"))
         work, home = c.checkout("secret-app", "git@company.test:x/secret-app.git"), c.checkout("garden", "git@home.test:me/garden.git")
-        before = git(self.server, "rev-parse", "main")
+        fork = c.checkout("fork", "git@home.test:me/fork.git")
+        git(fork, "remote", "add", "upstream", "git@company.test:x/fork.git")
+        c.save("Beans.", "--bank", "shared", name="bean-rows", project="garden", description="Beans grow along the wall", cwd=home)
         self.assertIn("stays on this computer", c.save(cwd=work))
         c.save("Plan.", name="secret-plan", project="secret-app", description="The secret plan of the app", cwd=work)
-        c.save("Guess.", name="new-thing", project="unheard-of", description="A project nobody knows", cwd=home)
-        c.save("Leak.", "--bank", "shared", name="secret-leak", project="garden", description="Something to leak", cwd=work, code=2)
-        self.assertEqual(git(self.server, "rev-parse", "main"), before)
-        c.save("Beans.", "--bank", "shared", name="bean-rows", project="garden", description="Beans grow along the wall", cwd=home)
+        c.save("Peas.", name="secret-peas", project="garden", description="Peas grow near the gate", cwd=c.home)
+        c.save("Rows.", name="bean-rows", project="garden", description="Secret rows of the company", cwd=work)
+        for cwd in (work, fork):
+            c.save("Leak.", "--bank", "shared", name="secret-leak", project="garden", description="Something to leak", cwd=cwd, code=2)
         self.assertEqual(self.published(), ["garden/bean-rows.md"])
-        c.save("Peas.", name="pea-rows", project="garden", description="Peas grow near the gate", cwd=home)
-        self.assertEqual(len(self.published()), 2)
-        c.save("Edit.", "--replaces", "bean-rows", name="bean-rows", project="garden", cwd=work, code=2)
-        c.mem("retire", "--author", "kiln-care", "--name", "bean-rows", "--reason", "secret", cwd=work, code=2)
-        c.save("Move.", "--replaces", "secret-plan", "--bank", "shared", name="secret-plan", project="garden", cwd=home, code=2)
+        rev = c.rev("shared/garden/bean-rows")
+        out = c.save("Edit.", "--replaces", "shared/garden/bean-rows", "--rev", rev, name="bean-rows", project="garden", cwd=home, code=2)
+        self.assertIn("--bank shared", out)
+        c.save("Edit.", "--bank", "shared", "--replaces", "bean-rows", "--rev", rev, name="bean-rows", project="garden", cwd=work, code=2)
+        c.mem("retire", "--author", "kiln-care", "--bank", "shared", "--name", "bean-rows", "--rev", rev, "--reason", "x", cwd=work, code=2)
+        slow = c.home / "bin"
+        slow.mkdir()
+        (slow / "git").write_text('#!/bin/sh\ncase "$*" in *get-regexp*) echo broken >&2; exit 128;; esac\nexec ' + shutil.which("git") + ' "$@"\n')
+        (slow / "git").chmod(0o755)
+        fields = [x for k, v in {**KILN, "bank": "shared"}.items() for x in ("--" + k, v)]
+        self.assertIn("can't tell", c.mem("save", *fields, stdin="Leak.", cwd=work, code=2, PATH=f"{slow}:{os.environ['PATH']}"))
         text = c.mem("context", cwd=work)
-        self.assertIn("never leaves it", text)
+        self.assertIn("belongs to an employer", text)
         self.assertIn("- secret-plan:", text)
         self.assertNotIn("secret", git(self.server, "log", "-p", "main"))
         self.assertIn("bean", c.mem("search", "--query", "beans wall"))
 
-    def test_a_local_bank_ignores_an_origin(self):
-        c = self.computer(shared=False, local="company")
-        git(c.root / "work", "remote", "add", "origin", str(self.server))
+    def test_the_local_bank_ignores_an_origin(self):
+        c = self.computer(shared=False)
+        git(c.root / "local", "remote", "add", "origin", str(self.server))
         c.save()
         c.mem("sync")
         self.assertEqual(self.published(), [])
-        self.assertIn("marked as local", c.mem("check", code=1))
+        self.assertIn("has an origin", c.mem("check", code=1))
 
-    def test_a_computer_with_only_a_local_bank(self):
+    def test_a_computer_without_a_server(self):
         c = self.computer(shared=False)
-        c.mem("bank", "--add", "mine")
-        self.assertIn("in mine, which stays", c.save(project="pottery"))
+        self.assertIn("in local, which stays", c.save(project="pottery"))
         self.assertIn("goes out", c.mem("search", "--query", "kiln"))
-        c.mem("retire", "--author", "kiln-care", "--name", "kiln-lamp", "--reason", "x")
+        c.retire("kiln-lamp")
+        self.assertFalse((c.root / "local/pottery").exists())
         c.mem("check")
 
 

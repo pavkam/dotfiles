@@ -1228,17 +1228,16 @@ function configure_notify() {
 }
 
 function configure_memory() {
-  # The shared repository's address stays local: MEM_ORIGIN in ~/.zshenv.local.
+  # mem makes a local bank and, when MEM_ORIGIN is set, fetches the shared one. That address and MEM_PRIVATE
+  # stay in ~/.zshenv.local.
   if ! command -v python3 &>/dev/null; then
     warn "Skipping agent memory: python3 is missing."
     return 0
   fi
   link shell/mem.py .local/bin/mem
-  if [ -n "$MEM_ORIGIN" ] && [ ! -e "$HOME/.agents/memory/shared" ]; then
-    roll "Fetching the shared agent memory..." "Fetching agent memory"
-    run python3 "$DOTFILES_DIR/shell/mem.py" bank --add shared --from "$MEM_ORIGIN" ||
-      warn "Could not fetch the shared agent memory. See '$LOG_FILE'."
-  fi
+  roll "Setting up the agent memory..." "Setting up agent memory"
+  run python3 "$DOTFILES_DIR/shell/mem.py" setup ||
+    warn "Could not set up the agent memory. See '$LOG_FILE'."
 }
 
 function install_skills_section() {

@@ -480,22 +480,25 @@ mem save --author checkout-release --type decision --project shop --name release
 mem log --project shop            # who changed what, and on which computer
 ```
 
-A **bank** is one repository. A shared bank has an origin, which `mem` pulls from and pushes to by itself. Without a connection it works from the local copy and sends changes later. When two computers change the same fact, the agent gets both versions and is asked for one text. A local bank stays on its computer, for work that must not leave it:
+There are two **banks**, and `mem` sets them up by itself:
+
+| Bank | Holds |
+| --- | --- |
+| shared | What every computer should know. `mem` pulls from and pushes to its repository on your server. |
+| local | What is only true on this computer, or must not leave it. It is never sent anywhere. |
+
+Without a connection `mem` works from its copy and sends changes later. When two computers change the same fact, the agent gets both versions and is asked for one text. A change also names the version it was based on, so that no agent overwrites something it hasn't read.
+
+To share, make an empty repository on a server you reach over SSH and push a first commit to its `main` branch. Then put its address in `~/.zshenv.local` on each computer and run the installer:
 
 ```sh
-mem bank --add shared --from "$MEM_ORIGIN"
-mem bank --add work --private 'git\.company\.example'   # a pattern for the origins of private checkouts
-```
-
-On a computer with both, new projects go to the local bank unless an agent names the shared one, and a private checkout can't write to the shared bank at all. This protects against mistakes. It is no lock, since agents can use Git themselves.
-
-To set up the shared repository, make an empty one on a server you reach over SSH and push a first commit to its `main` branch. Put its address in `~/.zshenv.local` on each computer and run the installer:
-
-```sh
+export MEM_PRIVATE='git\.company\.example'   # only on a computer with private work, and before MEM_ORIGIN
 export MEM_ORIGIN=ssh://me@server.example/home/me/memory.git
 ```
 
-An optional `aliases` file in a bank gives a project other names, such as `Work = shop` on a line. `mem model` adds search by meaning, which finds facts that use other words than the question. Commands take `--json`, and `mem --help` lists them all.
+`MEM_PRIVATE` is a pattern for the remotes of private checkouts. With it, facts go to the local bank unless an agent names the shared one, and those checkouts can't write to the shared bank at all. This protects against mistakes. It is no lock, since agents can use Git themselves.
+
+Agents learn the command from the hook that also loads the other shared instructions, and from the [shared-memory skill](.agents/skills/shared-memory/SKILL.md), which `mem --skill` prints. An optional `aliases` file in a bank gives a project other names, such as `Work = shop` on a line. `mem model` adds search by meaning, which finds facts that use other words than the question. Commands take `--json`, and `mem --help` lists them all.
 
 ### Python, Node.js, Rust and the keypad
 
