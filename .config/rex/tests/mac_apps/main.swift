@@ -128,11 +128,31 @@ func testWindowInput() throws {
     NSApp.run()
 }
 
+func testKeyboardTarget() {
+    let base: [String: Any] = [
+        kCGWindowNumber as String: CGWindowID(15), kCGWindowOwnerPID as String: pid_t(88),
+        kCGWindowIsOnscreen as String: true, kCGWindowLayer as String: 0,
+        kCGWindowBounds as String: ["X": 50, "Y": 80, "Width": 300, "Height": 200] as [String: NSNumber],
+    ]
+    let window = AppWindow(base)!
+    var panel = base
+    panel[kCGWindowNumber as String] = CGWindowID(16)
+    panel[kCGWindowLayer as String] = NSWindow.Level.modalPanel.rawValue
+    check(window.uniqueFrame(in: [base]))
+    check(!window.uniqueFrame(in: [panel]))
+    check(!window.uniqueFrame(in: [base, panel]))
+    panel[kCGWindowIsOnscreen as String] = false
+    check(!window.uniqueFrame(in: [panel, base]))
+    panel[kCGWindowOwnerPID as String] = pid_t(89)
+    check(window.uniqueFrame(in: [panel, base]))
+}
+
 _ = NSApplication.shared.setActivationPolicy(.accessory)
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--events" {
     emitEvents(id: CGWindowID(CommandLine.arguments[2])!, pid: pid_t(CommandLine.arguments[3])!)
 }
 
+testKeyboardTarget()
 let window = CGRect(x: -940, y: 210, width: 800, height: 600)
 for columns in [1, 23, 46, 80, 148, 256] {
     for rows in [1, 10, 25, 45, 80] {

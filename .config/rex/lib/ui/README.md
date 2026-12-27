@@ -741,6 +741,8 @@ names in the data, sort, search and clipboard callbacks. Wrap a rendered
 byline in `ui.identity_span` when adding it to a rich text reader. Its
 `plain_text()` and selected text omit the display prefix.
 
+Use `ui.fit_middle(text, columns)` when both ends of a label matter, such as a document name and its extension.
+
 ### Pixel input
 
 For an image surface, pass `pixel_mouse = true` to `ui.full_screen` after checking mode 1016 and the pane's cell dimensions. Pass `mouse = function(button, row, column, up) ... end` to `ui.input` to receive SGR reports with their modifier bits and releases. Positions start at one. Use the same cell dimensions to place the image, map the pointer and hit-test the footer. [Mac Apps](../../plugins/mac_apps/live.lua) falls back to cell centres when pixels are unavailable.

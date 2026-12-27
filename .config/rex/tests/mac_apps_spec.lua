@@ -17,7 +17,7 @@ local catalog = {
 
 local function make(state, recent)
   local calls = {}
-  state.apps = catalog
+  state.apps = state.apps or catalog
   local host = { json = json, exec = function(argv, opts)
     calls[#calls + 1] = argv
     if argv[1] == "test-clipboard" then calls.copied = opts.stdin return { ok = true } end
@@ -25,10 +25,11 @@ local function make(state, recent)
     if op == "list" and state.error then return { ok = false, stderr = state.error } end
     if op == "launch" and state.opened then
       state.windows = state.opened
-      return { ok = true, stdout = json.encode({ windows = state.opened }) }
+      return { ok = true, stdout = json.encode({ windows = state.opened, screen = true, control = state.control }) }
     end
     local data = op == "list" and state
-      or op == "launch" and { windows = { { id = 12, pid = 76, name = "Calculator" } } } or {}
+      or op == "launch" and { windows = { { id = 12, pid = 76, name = "Calculator" } },
+        screen = true, control = state.control } or {}
     return { ok = true, stdout = json.encode(data) }
   end }
   local app = picker.new(host, "adapter", recent or {})
@@ -90,6 +91,75 @@ describe("Mac Apps picker", function()
     app:handle("open")
     assert.same({ "adapter", "launch", catalog[1].path }, calls[2])
     assert.same(12, app.chosen.id)
+    assert.is_true(app.chosen.control)
+  end)
+  it("cancels a refresh that could overwrite a pending launch", function()
+    local app = make({ screen = true, control = true, windows = {} })
+    local jobs = {}
+    app.host.exec = { start = function(argv)
+      local job = { op = argv[2] }
+      function job:running() return not self.done end
+      function job:kill() self.killed, self.done = true, true end
+      function job:wait()
+        if self.op == "list" then return { ok = false, stderr = "Unavailable" } end
+        return { ok = true, stdout = json.encode({ windows = { windows[1] }, screen = true, control = false }) }
+      end
+      jobs[#jobs + 1] = job
+      return job
+    end }
+    draw(app)
+    app:refresh()
+    app:handle("open")
+    assert.is_true(jobs[1].killed)
+    assert.same("launch", jobs[2].op)
+    jobs[2].done = true
+    app:poll_named()
+    assert.same(42, app.chosen.id)
+    assert.is_false(app.chosen.control)
+  end)
+  it("distinguishes installed copies and only hides the open bundle", function()
+    local home = { name = "Twin", path = "home/Twin.app", location = "Home" }
+    local system = { name = "Twin", path = "/Applications/Twin.app", location = "Mac" }
+    local state = { windows = {}, apps = { home, system }, screen = true, control = true }
+    local app = make(state)
+    local lines = draw(app, 24)
+    find(lines, "Twin")
+    find(lines, "Home")
+    assert.is_truthy(table.concat(lines, "\n"):match("Twin +Mac"))
+    state.windows = { { name = "Twin", title = "Open", pid = 123, id = 2, bundle = system.path } }
+    local rows = picker.items(state, {})
+    assert.same(2, #rows)
+    assert.same(home.path, rows[2].path)
+  end)
+  it("resolves F3 using the current permission and title after a grant", function()
+    local state = { screen = true, control = false, windows = windows }
+    local app = make(state, { "123:42" })
+    draw(app)
+    state.control = true
+    state.windows = { { id = 42, pid = 123, name = "TextEdit", title = "Saved" }, windows[2] }
+    app:refresh()
+    app:handle("insert", "Report")
+    draw(app)
+    app:handle("open")
+    assert.same(48, app.chosen.id)
+    assert.same(42, app.previous.id)
+    assert.same("Saved", app.previous.title)
+    assert.is_true(app.previous.control)
+  end)
+  it("keeps the identifying title prefix and extension in narrow panes", function()
+    local title = " - 2026 quarterly planning document.pdf"
+    local items = { { name = "Preview", title = "Alpha" .. title, pid = 10, id = 1 },
+                    { name = "Preview", title = "Bravo" .. title, pid = 10, id = 2 } }
+    local app = make({ windows = items, screen = true, control = true })
+    local lines = draw(app, 36)
+    for i, prefix in ipairs({ "Alpha", "Bravo" }) do
+      local row = find(lines, prefix)
+      assert.is_truthy(lines[row]:find(".pdf", 1, true))
+      local page = live.page({}, items[i], nil, function() end)
+      local frame = draw(page, 36)
+      find(frame, prefix)
+      find(frame, ".pdf")
+    end
   end)
   it("offers a choice when a newly launched app opens several windows", function()
     local app = make({ screen = true, control = true, windows = {}, opened = { windows[1], windows[2] } })
@@ -218,6 +288,34 @@ describe("Mac Apps live controls", function()
     page:handle("text", "z")
     live.pointer(page, send, { button = 0, col = 4, row = 2 }, 8, 16, false)
     assert.same(0, #events)
+  end)
+  it("drops a stale wheel report if the pane resizes during input", function()
+    local old_full_screen, old_render, old_input = ui.full_screen, ui.render, ui.input
+    local calls = {}
+    local size = { columns = 46, rows = 20, cell_width_px = 10, cell_height_px = 20 }
+    local host = { json = json, block = { call = function(_, op)
+      if op == "size" then return size end
+      return { modes = { { number = 1016 } } }
+    end }, exec = { start = function()
+      return { running = function() return true end, close_stdin = function() end,
+        write = function(_, text) calls[#calls + 1] = json.decode(text) return true end,
+        wait = function() return { ok = true } end }
+    end } }
+    ui.full_screen = function(_, _, run) run() end
+    ui.render = function() end
+    ui.input = function(_, opts)
+      return function()
+        if size.columns == 24 then return "quit" end
+        size = { columns = 24, rows = 20, cell_width_px = 9, cell_height_px = 18 }
+        return opts.mouse(65, 95, 155, false)
+      end
+    end
+    local ok, err = pcall(live.run, host, "adapter", {}, { name = "Test", id = 1, pid = 2, control = true })
+    ui.full_screen, ui.render, ui.input = old_full_screen, old_render, old_input
+    assert.is_true(ok, tostring(err))
+    assert.same(2, #calls)
+    assert.same(46, calls[1].viewport.columns)
+    assert.same(24, calls[2].viewport.columns)
   end)
   it("sends text and navigation only in control mode", function()
     for _, enabled in ipairs({ true, false }) do

@@ -20,12 +20,12 @@ function live.page(host, target, previous, send)
     if title == name then title = "" end
     if target.number then title = title .. (title ~= "" and " " or "") .. "#" .. target.id end
     if title == "" then return { { " " .. name, "title" } } end
-    -- On a phone the end of the document name often distinguishes two
-    -- windows of the same app. Keep it even when the app name won't fit.
+    -- On a phone the document title often distinguishes two windows of
+    -- the same app. Keep both ends even when the app name won't fit.
     if ui.width(name .. title) + 3 > room then
-      return { { " " .. ui.fit_tail(title, room), "title" } }
+      return { { " " .. ui.fit_middle(title, room), "title" } }
     end
-    return { { " " .. name, "title" }, { " · " .. title, "muted" } }
+    return { { " " .. name, "title" }, { " · " .. title, "text" } }
   end
   page = ui.app{
     host = host, transitions = false, footer_lines = 2, footer_divider = false, control = target.control,
@@ -143,9 +143,9 @@ local function loop(host, job, page, send, size, opts)
     hangups = key == "idle" and os.clock() - started < 0.005 and hangups + 1 or 0
     if hangups > 20 then break end
     if key == "pointer" then
-      -- A press can arrive while a different client takes over sizing.
-      -- Redraw before accepting a new gesture against changed coordinates.
-      if value.up or value.button >= 32 or not resize() then
+      -- A different client can take over sizing while a report is in
+      -- flight. Discard stale wheel, press, drag and release coordinates.
+      if not resize() then
         dirty = live.pointer(page, send, value, cw, ch, opts.pixel_mouse)
       end
     elseif key and key ~= "idle" then

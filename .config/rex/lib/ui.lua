@@ -118,6 +118,13 @@ function ui.fit_head(text, columns, pad)
   return table.concat(parts) .. (pad and string.rep(" ", math.max(0, columns - cells)) or "")
 end
 
+-- Keep both the identifying prefix and the suffix of a clipped window or file.
+function ui.fit_middle(text, columns)
+  if columns < 3 or width(text) <= columns then return fit_tail(text, columns) end
+  local head = ui.fit_head(text, math.floor(columns / 2) + 1):gsub("…$", "")
+  return head .. fit_tail(text, columns - width(head))
+end
+
 local hint_separator = " • "
 local roomy_separator = "  •  "
 local hint_separator_width = width(hint_separator)

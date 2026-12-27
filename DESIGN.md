@@ -39,4 +39,6 @@ Give the main task the full width. Below 60 columns keep one line per entry, ret
 
 Use the shared search field and list for pickers. A click or Enter opens the selected item. Preserve selection by identity across refreshes. Escape clears a search before closing the pane. In a live view Escape returns to the picker.
 
+Keep both ends of long window titles visible. Use the normal text color for identifiers and titles that distinguish otherwise identical windows. When installed apps have the same name, show their locations in the detail column.
+
 Use the shared Actions menu for secondary commands. F1 and Ctrl+P open the same searchable list, at most half the pane height. Keep captions compact in the footer and give each command a full name in Actions. Respect reduced motion and keep pointer targets aligned with the visible state.

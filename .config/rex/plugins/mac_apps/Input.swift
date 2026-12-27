@@ -135,11 +135,12 @@ final class WindowInput {
     // and reject ambiguous matches rather than typing into a different document.
     private func focused(_ window: AppWindow) -> Bool {
         let target = AXUIElementCreateApplication(window.pid)
-        AXUIElementSetMessagingTimeout(target, 0.15)
+        guard AXUIElementSetMessagingTimeout(target, 0.15) == .success else { return false }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(target, kAXFocusedWindowAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
         let focused = value as! AXUIElement
+        guard AXUIElementSetMessagingTimeout(focused, 0.15) == .success else { return false }
         func attribute(_ key: String) -> AXValue? {
             var object: CFTypeRef?
             guard AXUIElementCopyAttributeValue(focused, key as CFString, &object) == .success,
@@ -151,8 +152,10 @@ final class WindowInput {
               AXValueGetValue(position, .cgPoint, &origin), AXValueGetValue(dimensions, .cgSize, &size)
         else { return false }
         let bounds = CGRect(origin: origin, size: size)
-        let matches = AppWindow.visible().filter { $0.pid == window.pid && $0.bounds == bounds }
-        return matches.count == 1 && matches[0].id == window.id
+        guard bounds == window.bounds,
+              let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        return window.uniqueFrame(in: all)
     }
 
     func keyboard(_ command: Command, window: AppWindow) {

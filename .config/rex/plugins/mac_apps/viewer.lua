@@ -10,20 +10,16 @@ if ui.remote then
     or (os.getenv("XDG_CONFIG_HOME") or os.getenv("HOME") .. "/.config") .. "/rex"
   adapter = config .. "/plugins/mac_apps/adapter"
 end
-local recent, target, current, previous, note = {}
+local recent, target, previous, note = {}
 while true do
   if not target then
     local app = picker.new(rex, adapter, recent, note)
     app:refresh("initial")
     app:run(status)
-    target = app.chosen
+    target, previous = app.chosen, app.previous
     if not target then break end
   end
-  if target.uid ~= recent[1] then
-    recent[2], recent[1] = recent[1], target.uid
-    previous = current
-  end
-  current = target
+  recent = { target.uid, previous and previous.uid }
   local page
   page, note = live.run(rex, adapter, status, target, previous)
   if page and page.dismiss then break end
@@ -31,5 +27,5 @@ while true do
     rex.exec({ adapter, "control" }, { timeout = 15 })
     note = "Allow Accessibility, then refresh"
   end
-  target = page and page.next
+  previous, target = target, page and page.next
 end

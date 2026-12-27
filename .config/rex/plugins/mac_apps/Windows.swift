@@ -8,19 +8,36 @@ struct AppWindow {
     let name: String
     let title: String
 
+    private static func frame(_ info: [String: Any]) -> CGRect? {
+        guard let box = info[kCGWindowBounds as String] as? [String: NSNumber],
+              let x = box["X"], let y = box["Y"], let w = box["Width"], let h = box["Height"],
+              w.doubleValue > 1, h.doubleValue > 1 else { return nil }
+        return CGRect(x: x.doubleValue, y: y.doubleValue, width: w.doubleValue, height: h.doubleValue)
+    }
+
     init?(_ info: [String: Any]) {
         guard let id = info[kCGWindowNumber as String] as? CGWindowID,
               let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid > 0,
               info[kCGWindowIsOnscreen as String] as? Bool == true,
-              let box = info[kCGWindowBounds as String] as? [String: NSNumber],
-              let x = box["X"], let y = box["Y"], let w = box["Width"], let h = box["Height"],
-              w.doubleValue > 1, h.doubleValue > 1,
+              let bounds = Self.frame(info),
               (info[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
         self.id = id
         self.pid = pid
-        bounds = CGRect(x: x.doubleValue, y: y.doubleValue, width: w.doubleValue, height: h.doubleValue)
+        self.bounds = bounds
         name = info[kCGWindowOwnerName as String] as? String ?? "App"
         title = info[kCGWindowName as String] as? String ?? ""
+    }
+
+    // Include panels, sheets and windows omitted by the picker. A matching
+    // focused AX frame can't distinguish same-size windows at the same origin.
+    func uniqueFrame(in windows: [[String: Any]]) -> Bool {
+        var found = false
+        for info in windows where (info[kCGWindowOwnerPID as String] as? pid_t) == pid {
+            guard Self.frame(info) == bounds else { continue }
+            guard !found, (info[kCGWindowNumber as String] as? CGWindowID) == id else { return false }
+            found = true
+        }
+        return found
     }
 
     // Window numbers and PIDs can both be recycled. Never follow a replacement owner.
@@ -48,7 +65,9 @@ struct AppWindow {
     }
 
     var description: [String: Any] {
-        ["id": id, "pid": pid, "name": name, "title": title]
+        var result: [String: Any] = ["id": id, "pid": pid, "name": name, "title": title]
+        result["bundle"] = NSRunningApplication(processIdentifier: pid)?.bundleURL?.path
+        return result
     }
 }
 
@@ -85,17 +104,18 @@ enum Catalog {
     // Limit discovery to the user's Applications folder and the standard Mac locations.
     static func installed() -> [[String: String]] {
         let manager = FileManager.default
-        let roots = ["/Applications", "/System/Applications",
-                     manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
+        let roots = [("/Applications", "Mac"), ("/System/Applications", "System"),
+                     (manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path, "Home")]
         var apps = [[String: String]]()
-        for root in roots {
+        for (root, source) in roots {
             for directory in [root, root + "/Utilities"] {
                 let folder = URL(fileURLWithPath: directory, isDirectory: true)
                 let items = try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
                                                              options: [.skipsHiddenFiles])
                 for item in items ?? [] where item.pathExtension.lowercased() == "app" {
                     let name = item.deletingPathExtension().lastPathComponent
-                    if name != "Rex" { apps.append(["name": name, "path": item.path]) }
+                    let location = directory == root ? source : source + "/Utilities"
+                    if name != "Rex" { apps.append(["name": name, "path": item.path, "location": location]) }
                 }
             }
         }
@@ -118,9 +138,10 @@ enum Catalog {
     }
 
     private static func waitForWindow(_ app: NSRunningApplication, attempts: Int) {
+        guard Access.screen else { fail("Allow Screen Recording and refresh.") }
         let windows = AppWindow.visible().filter { $0.pid == app.processIdentifier }
         if !windows.isEmpty {
-            reply(["windows": windows.map(\.description)])
+            reply(["windows": windows.map(\.description), "screen": true, "control": Access.input])
         }
         guard !app.isTerminated && attempts > 0 else {
             fail("No window appeared. Open a window on the Mac and refresh.")

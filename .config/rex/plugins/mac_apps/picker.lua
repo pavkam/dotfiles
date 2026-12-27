@@ -6,12 +6,13 @@ local function key(item) return item.pid .. ":" .. item.id end
 -- Only this viewer remembers its two most recent targets. Titles and paths
 -- stay in memory, and a new process with a familiar name is a different target.
 function picker.items(state, recent)
-  local rows, by_id, names, duplicates = {}, {}, {}, {}
+  local rows, by_id, duplicates = {}, {}, {}
+  local bundles, unknown, installed = {}, {}, {}
   for _, window in ipairs(state.windows or {}) do
     local name, title = ui.display(window.name), ui.display(window.title or "")
     local item = { kind = "window", uid = key(window), name = name, title = title,
       id = window.id, pid = window.pid, control = state.control }
-    names[name:lower()] = true
+    if window.bundle then bundles[window.bundle] = true else unknown[name:lower()] = true end
     local label = title ~= "" and title ~= name and (name .. " · " .. title) or name
     item.label = label
     if duplicates[label] then
@@ -38,9 +39,16 @@ function picker.items(state, recent)
   if not state.control then setup("control", "Enable clicks in Accessibility") end
   if state.screen then
     for _, app in ipairs(state.apps or {}) do
-      if not names[app.name:lower()] then
+      local name = app.name:lower()
+      installed[name] = (installed[name] or 0) + 1
+    end
+    for _, app in ipairs(state.apps or {}) do
+      local name = app.name:lower()
+      local multiple = installed[name] > 1
+      if not bundles[app.path] and (multiple or not unknown[name]) then
         rows[#rows + 1] = { kind = "launch", uid = "launch:" .. app.path,
-          label = ui.display(app.name), path = app.path }
+          label = ui.display(app.name), path = app.path,
+          location = multiple and app.location and ui.display(app.location) or nil }
       end
     end
   end
@@ -62,13 +70,15 @@ function picker.new(host, adapter, recent, note)
     draw_item = function(item, width, selected, focused)
       local row = { label = item.label }
       if item.kind == "access" then row.style = "warning"
-      elseif item.kind == "launch" then row.detail, row.detail_style = "Launch", "accent"
+      elseif item.kind == "launch" then
+        row.detail = item.location and ui.fit_middle(item.location, width - 7) or "Launch"
+        row.detail_style = "accent"
       else
-        if item.number then row.detail = "#" .. item.id end
+        if item.number then row.detail, row.detail_style = "#" .. item.id, "text" end
         local room = width - 2 - (row.detail and #row.detail + 1 or 0)
         if ui.width(row.label) > room and item.title ~= "" and item.title ~= item.name then
           local name = ui.fit_head(item.name, math.max(3, math.floor(room / 3)))
-          row.label = name .. " · " .. ui.fit_tail(item.title, room - ui.width(name) - 3)
+          row.label = name .. " · " .. ui.fit_middle(item.title, room - ui.width(name) - 3)
         end
       end
       return ui.list_row(width, row, selected, focused)
@@ -98,9 +108,19 @@ function picker.new(host, adapter, recent, note)
   local function choose(item)
     if pending or not item then return end
     if item.kind == "window" then
+      -- Resolve history from this picker snapshot. A window may have closed,
+      -- changed its title or gained input access since the last visit.
+      for _, other in ipairs(list.items) do
+        if other.recent and other.uid ~= item.uid then
+          other.control = item.control
+          app.previous = other
+          break
+        end
+      end
       app.chosen, app.closed = item, true
       return
     end
+    app:cancel_named("refresh")
     pending = item.kind == "launch" and "Opening " .. item.label .. "…" or "Check System Settings…"
     app:effect("open", function(exec)
       local data, err = request(exec, item.path and "launch" or item.uid, item.path)
@@ -113,8 +133,8 @@ function picker.new(host, adapter, recent, note)
       elseif not data.windows or #data.windows == 0 then
         app:notify("Open a window on the Mac and refresh", "warning")
       else
-        local opened = picker.items({ windows = data.windows, screen = true, control = state.control }, {})
-        if #opened == 1 then choose(opened[1]) return true end
+        local opened = picker.items(data, {})
+        if #data.windows == 1 then choose(opened[1]) return true end
         -- The installed name and the running process name can differ.
         list:set_items(opened)
         field:set(opened[1].name)
