@@ -546,7 +546,8 @@ def guard(bank, cwd):
         return
     try:
         run_git(cwd, "rev-parse", "--git-dir", timeout=10)
-        remotes = run_git(cwd, "config", "--get-regexp", r"^remote\..*\.url$", timeout=10)
+        # As written and as Git expands them: insteadOf can shorten an address until the pattern misses it.
+        remotes = run_git(cwd, "remote", "-v", timeout=10) + run_git(cwd, "config", "--get-regexp", r"^remote\..*url$", timeout=10)
     except subprocess.CalledProcessError as error:
         if "not a git repository" in (error.stderr or "") or (error.returncode == 1 and not error.stderr):
             return

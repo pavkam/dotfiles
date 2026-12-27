@@ -601,7 +601,9 @@ class Mem(unittest.TestCase):
         c.save("Plan.", name="secret-plan", project="secret-app", description="The secret plan of the app", cwd=work)
         c.save("Peas.", name="secret-peas", project="garden", description="Peas grow near the gate", cwd=c.home)
         c.save("Rows.", name="bean-rows", project="garden", description="Secret rows of the company", cwd=work)
-        for cwd in (work, fork):
+        short = c.checkout("short", "corp:x/short.git")
+        (c.home / ".gitconfig").write_text('[url "git@company.test:"]\n\tinsteadOf = corp:\n')
+        for cwd in (work, fork, short):
             c.save("Leak.", "--bank", "shared", name="secret-leak", project="garden", description="Something to leak", cwd=cwd, code=2)
         self.assertEqual(self.published(), ["garden/bean-rows.md"])
         rev = c.rev("shared/garden/bean-rows")

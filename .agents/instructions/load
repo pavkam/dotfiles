@@ -18,6 +18,6 @@ fi
 # Memory prints its own rules, and nothing on a computer that has none.
 mem=$(command -v mem || echo "$HOME/.local/bin/mem")
 if [ -x "$mem" ]; then
-  printf '%s' "$sep"; "$mem" context --within 3 2>&1
+  printf '%s' "$sep"; "$mem" context --within 2 2>&1
 fi
 exit 0
