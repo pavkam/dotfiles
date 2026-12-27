@@ -741,6 +741,10 @@ names in the data, sort, search and clipboard callbacks. Wrap a rendered
 byline in `ui.identity_span` when adding it to a rich text reader. Its
 `plain_text()` and selected text omit the display prefix.
 
+### Pixel input
+
+For an image surface, pass `pixel_mouse = true` to `ui.full_screen` after checking mode 1016 and the pane's cell dimensions. Pass `mouse = function(button, row, column, up) ... end` to `ui.input` to receive SGR reports with their modifier bits and releases. Positions start at one. Use the same cell dimensions to place the image, map the pointer and hit-test the footer. [Mac Apps](../../plugins/mac_apps/live.lua) falls back to cell centres when pixels are unavailable.
+
 ### Lists and tables
 
 Press to select a row immediately. Drag to move the cursor or extend a range from the pressed row on lists with `range_select = true`. Only a stationary release activates a row. **Double-click** runs the same action as **Enter**, including the app’s key handler. This applies to lists, tables, multiline records, trees and the file browser. Both clicks must hit the same item in the same widget within 400 ms. A redraw can replace the underlying object between clicks if its ID stays the same. Typing, dragging, scrolling or clicking elsewhere cancels the pair.

@@ -1,6 +1,6 @@
 # Runtimes
 
-Plugin code runs in two places. Knowing which one a file runs in tells you what it can use.
+Plugin code runs inside Rex and on the machine that owns the pane.
 
 ```mermaid
 flowchart TB
@@ -33,6 +33,10 @@ Code that runs wherever the data is, often a machine that has only standard tool
 - **Pane commands**, not data work: the editor, Leaf and directory-pane launchers start an interactive program in a pane.
 - **Requirement on the far side:** `python3`. Nothing is installed by hand.
 
+## 3. Native Mac window capture
+
+[Mac Apps](mac-apps.md) uses Swift for ScreenCaptureKit and AppKit. The Lua viewer sends commands to the adapter's stdin while the adapter writes to the pane's terminal. The Mac that runs the viewer needs the adapter sources and the Xcode Command Line Tools.
+
 ## Which runtime does a file use?
 
 | File | Runtime |
@@ -40,4 +44,5 @@ Code that runs wherever the data is, often a machine that has only standard tool
 | `plugins/*/init.lua`, `sidebars.lua`, `lib/sidebar.lua` | Rex |
 | `plugins/*/viewer.lua`, `files/browser.lua` and the modules they load, `lib/ui*` | Rex |
 | `backend/**/*.py` | Python on the pane's machine |
+| `plugins/mac_apps/*.swift` | Native executable built by `plugins/mac_apps/adapter` on the Mac |
 | `lib/dot/*` | Rex |

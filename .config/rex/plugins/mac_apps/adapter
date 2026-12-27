@@ -1,0 +1,32 @@
+#!/bin/bash
+# Keep the signed executable in a stable location. Never rebuild a running copy in place.
+set -eu -o pipefail
+umask 077
+if [[ $(uname -s) != Darwin ]] || (( $(/usr/bin/sw_vers -productVersion | cut -d. -f1) < 14 )); then
+  echo "Mac Apps needs macOS 14 or newer on the Rex host." >&2
+  exit 1
+fi
+cd "$(dirname "$0")"
+dir="${XDG_DATA_HOME:-$HOME/.local/share}/rex/mac-apps"
+binary="$dir/rex-mac-apps"
+sources=( *.swift )
+arch=$(uname -m)
+version=$(cat adapter "${sources[@]}" | /usr/bin/shasum -a 256 | cut -d' ' -f1)-"$arch"
+if [[ ! -x "$binary" || ! -f "$dir/version" || $(<"$dir/version") != "$version" ]]; then
+  if ! /usr/bin/xcrun --find swiftc >/dev/null 2>&1; then
+    echo "Install the Xcode Command Line Tools on this Mac, then refresh." >&2
+    exit 1
+  fi
+  mkdir -p "$dir"
+  build=$(mktemp -d "$dir/.build.XXXXXX")
+  trap 'rm -rf -- "$build"' EXIT
+  /usr/bin/xcrun swiftc -swift-version 5 -target "$arch-apple-macosx14.0" -O -whole-module-optimization \
+    "${sources[@]}" -o "$build/rex-mac-apps"
+  /usr/bin/codesign --force --sign - --identifier local.rex.mac-apps "$build/rex-mac-apps"
+  printf '%s\n' "$version" > "$build/version"
+  mv -f "$build/rex-mac-apps" "$binary"
+  mv -f "$build/version" "$dir/version"
+  rmdir "$build"
+  trap - EXIT
+fi
+exec "$binary" "$@"

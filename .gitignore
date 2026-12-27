@@ -61,6 +61,11 @@
 !/.config/rex/plugins/tmux/
 !/.config/rex/plugins/tmux/*.lua
 !/.config/rex/tests/tmux.lua
+!/.config/rex/plugins/mac_apps/
+!/.config/rex/plugins/mac_apps/adapter
+!/.config/rex/plugins/mac_apps/*.swift
+!/.config/rex/plugins/mac_apps/*.lua
+!/.config/rex/tests/mac_apps/
 !/.config/rex/plugins/browser/
 !/.config/rex/plugins/browser/init.lua
 !/.config/rex/plugins/browser/viewer.lua

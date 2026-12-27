@@ -640,10 +640,12 @@ function ui.full_screen(status, options, run)
   if options.bracketed_paste then io.write(esc .. "[?2004h") end
   -- Request motion only while a mouse button is down, for drag selection.
   io.write(esc .. "[?25l" .. esc .. "[?7l" .. esc .. "[?1002h" .. esc .. "[?1006h")
+  if options.pixel_mouse then io.write(esc .. "[?1016h") end
   io.write(esc .. "]7501;id=" .. status.id .. ":state=idle:app=" .. status.app .. "\7")
   io.flush()
   local ok, err = pcall(run)
   io.write(esc .. "]7501;state=clear:id=" .. status.id .. "\7")
+  if options.pixel_mouse then io.write(esc .. "[?1016l") end
   if options.bracketed_paste then io.write(esc .. "[?2004l") end
   io.write(esc .. "[0m" .. esc .. "[?1006l" .. esc .. "[?1002l" .. esc .. "[?7h" .. esc .. "[?25h")
   if options.kitty_keys then io.write(esc .. "[<u") end
@@ -691,6 +693,10 @@ function ui.input(keys, options)
           if char:match("[A-Za-z0-9]") then return "accelerator", char:lower() end
         end
         local button, column, row, event = sequence:match("^%[<(%d+);(%d+);(%d+)([Mm])$")
+        -- An image surface needs sub-cell positions, modifiers and releases for every button.
+        if button and options.mouse then
+          return options.mouse(tonumber(button), tonumber(row), tonumber(column), event == "m")
+        end
         if event == "m" then
           if button == "0" or button == "4" then return "release", tonumber(row), tonumber(column) end
           return
