@@ -146,6 +146,7 @@ class Mem(unittest.TestCase):
         c.save(text, type="doc", name="firing-guide", description="How to fire the kiln")
         found = c.mem("search", "--query", "fire kiln")
         self.assertIn("mem get --name main/firing-guide", found)
+        self.assertNotIn("rev ", found)
         self.assertNotIn("End of the firing", found)
         self.assertIn("End of the firing", c.mem("get", "--name", "firing-guide"))
         c.save("a" * 50001, type="doc", name="too-long", code=2)
@@ -180,9 +181,14 @@ class Mem(unittest.TestCase):
         c.save()
         lock = c.root / "shared/.git/index.lock"
         lock.write_text("")
-        c.change("Changed.", "kiln-lamp", code=3)
+        c.change("Changed.", "kiln-lamp", code=3)     # may be slow, so the next one gets a new lock
+        lock.write_text("")
         c.save("Glaze.", name="glaze-orders", description="Glaze orders close every Friday", code=3)
-        os.utime(lock, (0, 0))                        # nobody holds a lock this long
+        for name in ("index", "HEAD", "refs/heads/main", "refs/remotes/origin/main"):
+            lock = c.root / f"shared/.git/{name}.lock"
+            lock.write_text("")
+            os.utime(lock, (0, 0))                    # nobody holds a lock this long
+        c.mem("sync")
         c.mem("check")
         self.assertIn("goes out", c.read("main/kiln-lamp"))
         self.assertFalse((c.root / "shared/main/glaze-orders.md").exists())
@@ -459,6 +465,8 @@ class Mem(unittest.TestCase):
         two.mem("sync")
         self.assertEqual(two.mem("conflicts"), both)
         self.assertIn("Two says red", two.mem("get", "--name", "kiln-lamp"))
+        self.assertNotIn("rev ", two.mem("search", "--query", "kiln lamp"))
+        self.assertNotIn("rev", json.loads(two.mem("search", "--query", "kiln lamp", "--json"))[0])
         self.assertIn("Two says red", two.save("Only mine.", "--replaces", "kiln-lamp", "--rev", one.rev("kiln-lamp"), code=2))
         rev = json.loads(two.mem("conflicts", "--json"))[0]["rev"]
         two.save("Green on one, red on two.", "--replaces", "kiln-lamp", "--rev", rev)
@@ -612,6 +620,14 @@ class Mem(unittest.TestCase):
         self.assertIn("- secret-plan:", text)
         self.assertNotIn("secret", git(self.server, "log", "-p", "main"))
         self.assertIn("bean", c.mem("search", "--query", "beans wall"))
+
+    def test_a_broken_pattern_is_refused(self):
+        c = Computer(self, "new")
+        (c.home / ".zshenv.local").write_text(f"export MEM_ORIGIN='{self.server}'\nexport MEM_PRIVATE='corp('\n")
+        for args in (("setup",), ("context",)):
+            self.assertIn("MEM_PRIVATE is not a valid pattern", c.mem(*args, code=2))
+        c.save(code=2)
+        self.assertEqual(self.published(), [])
 
     def test_the_local_bank_ignores_an_origin(self):
         c = self.computer(shared=False)

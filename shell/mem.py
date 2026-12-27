@@ -190,16 +190,18 @@ class Bank:
         part.replace(path)                            # another mem never reads half a file
         return text
 
+    def unlock(self, *names):
+        """Remove the locks that a killed git left behind. A fresh one may belong to a person's own git, so wait for that."""
+        for lock in (self.path / ".git" / f"{name}.lock" for name in names):
+            with contextlib.suppress(FileNotFoundError):
+                for _ in range(20):
+                    if time.time() - lock.stat().st_mtime > 10:
+                        lock.unlink()
+                    time.sleep(0.1)
+
     def recover(self):
         """Undo a change that a killed mem left half done, then commit what someone edited by hand."""
-        lock = self.path / ".git" / "index.lock"
-        for _ in range(20):
-            if not lock.exists():
-                break
-            time.sleep(0.1)                           # a person's own git may be at work
-        else:
-            if time.time() - lock.stat().st_mtime > 10:
-                lock.unlink()
+        self.unlock("index", "HEAD", "refs/heads/main", "packed-refs")
         pending = self.state / "pending"
         if pending.exists():
             start, *names = json.loads(pending.read_text(encoding="utf-8"))
@@ -249,10 +251,15 @@ class Bank:
         path = self.path / f"{ref}.md"
         return path if path.exists() or not (self.path / ref).is_file() else self.path / ref
 
-    def rev(self, ref):
-        """A short mark of what is known about a fact now, parked versions included. It changes when any of them does."""
+    def rev(self, ref, text=None):
+        """A short mark of what is known about a fact now, parked versions included. It changes when any of them does.
+
+        It proves that its reader saw all of that, so print it only beside the whole text.
+        """
         path = self.file(ref)
-        parts = [path.read_bytes() if path.exists() else b"", *(p.name.encode() for p in self.parked().get(ref, []))]
+        if text is None:
+            text = path.read_bytes() if path.exists() else b""
+        parts = [text, *(p.name.encode() for p in self.parked().get(ref, []))]
         return hashlib.sha256(b"\0".join(parts)).hexdigest()[:8]
 
 
@@ -264,14 +271,20 @@ def banks():
 def private():
     """The pattern for checkouts whose work stays on this computer. The bank remembers it for when the setting can't be read."""
     path = ROOT / "local"
-    return setting("MEM_PRIVATE") or (Bank(path).config("mem.private") if (path / ".git").is_dir() else "")
+    return valid(setting("MEM_PRIVATE") or (Bank(path).config("mem.private") if (path / ".git").is_dir() else ""))
+
+
+def valid(pattern):
+    try:
+        re.compile(pattern)
+    except re.error as error:
+        raise Refused(f"MEM_PRIVATE is not a valid pattern: {error}") from None
+    return pattern
 
 
 def setup(origin=None, pattern=None):
     """Make the banks that are missing. The local one comes first, so that private work is protected from the start."""
-    origin, pattern = origin or setting("MEM_ORIGIN"), pattern or setting("MEM_PRIVATE")
-    if pattern:
-        re.compile(pattern)
+    origin, pattern = origin or setting("MEM_ORIGIN"), valid(pattern or setting("MEM_PRIVATE"))
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(ROOT / ".setup.lock", "w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -320,12 +333,14 @@ def load():
     """Every readable fact, and one line for each file that cannot be read."""
     good, broken = [], []
     for bank in banks():
+        parked = bank.parked()
         for path in sorted(bank.path.glob("*/*.md")):
             if path.parent.name.startswith("."):
                 continue
             ref = f"{path.parent.name}/{path.stem}"
             try:
-                good.append({**parse(path.read_text(encoding="utf-8")), "path": path, "bank": bank.name, "ref": ref, "rev": bank.rev(ref)})
+                text = path.read_bytes()
+                good.append({**parse(text.decode("utf-8")), "path": path, "bank": bank.name, "ref": ref, "rev": bank.rev(ref, text), "conflict": ref in parked})
             except (OSError, ValueError) as error:
                 broken.append(f"{bank.name}/{ref}.md: {error}")
     return good, broken
@@ -438,6 +453,7 @@ def sync(bank, patience=NETWORK):
             except TimeoutError:                      # that one says itself how it went
                 return False
             bank.note("tried", "")
+            bank.unlock("refs/remotes/origin/main", "FETCH_HEAD", "shallow")
             for _ in range(8):
                 bank.git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=NETWORK)
                 with bank.locked("files"):
@@ -605,7 +621,7 @@ def save(author, type, project, name, description, body, expires=None, replaces=
         path = bank.path / f"{ref}.md"
         for f in facts:
             if f["bank"] == bank.name and f["name"] == name and f is not old:
-                raise Refused(f"{f['ref']} exists. To change it, read it with mem get --name {f['ref']} and pass --replaces {f['ref']} --rev {f['rev']}. Otherwise choose another name")
+                raise Refused(f"{f['ref']} exists. To change it, read it with mem get --name {f['ref']} and pass --replaces {f['ref']} with the --rev shown there. Otherwise choose another name")
         if path.exists() and not (old and old["path"] == path):
             raise Refused(f"{path} exists but cannot be read; fix or delete it first")
         if not old and ref in bank.parked() and rev != bank.rev(ref):
@@ -613,7 +629,7 @@ def save(author, type, project, name, description, body, expires=None, replaces=
         if not distinct:
             twin = duplicate({k: f for k, f in live().items() if f["bank"] == bank.name and not (old and f["path"] == old["path"])}, name, description, body)
             if twin:
-                raise Refused(f"nearly the same as {twin['ref']}: {twin['description']}. Change that one with --replaces {twin['ref']} --rev {twin['rev']}, or pass --distinct if both are needed")
+                raise Refused(f"nearly the same as {twin['ref']}: {twin['description']}. Read it with mem get --name {twin['ref']} and change that one with --replaces and the --rev shown there, or pass --distinct if both are needed")
         meta = {"name": name, "description": description, "type": type, "project": project, "updated": today().isoformat(), "expires": expires}
         text = "---\n" + "\n".join(f"{k}: {v}" for k, v in meta.items() if v) + f"\n---\n{body}\n"
         gone = [old["path"]] if old and old["path"] != path else []
@@ -869,10 +885,12 @@ def context(cwd):
 def show(f, whole=False):
     dates = f"updated {f['updated']}" + (f", {'EXPIRED' if expired(f) else 'expires'} {f['expires']}" if f.get("expires") else "")
     match = f", match {f['similarity']:.2f}" if f.get("similarity") else ""
-    body = f["body"]
+    body, rev = f["body"], f"rev {f['rev']}, "
     if not whole and len(body) > MAX_BODY:
-        body = f"{body[:EXCERPT].rstrip()}...\n(the whole document: mem get --name {f['ref']})"
-    return f"## {f['ref']} ({f['type']}, {f['bank']}, rev {f['rev']}, {dates}{match})\n{f['description']}\n\n{body}\n"
+        body, rev = f"{body[:EXCERPT].rstrip()}...\n(the whole document: mem get --name {f['ref']})", ""
+    if f["conflict"]:
+        body, rev = f"{body}\n(another version waits, changed at the same time: mem get --name {f['ref']})", ""
+    return f"## {f['ref']} ({f['type']}, {f['bank']}, {rev}{dates}{match})\n{f['description']}\n\n{body}\n"
 
 
 def check(expiring=14):
@@ -1029,7 +1047,7 @@ def too_slow(*_):
 
 
 def public(fact):
-    return {k: str(v) if k == "path" else v for k, v in fact.items()}
+    return {k: str(v) if k == "path" else v for k, v in fact.items() if not (k == "rev" and fact["conflict"])}
 
 
 def main():
