@@ -329,7 +329,7 @@ Use **Ctrl+B Block** on a task in Progress or Details. On a paused task the same
 
 [Development teams](.config/rex/plugins/tasks/README.md#development-teams) share one lead, a roster of named panes, bounded work in progress and an independent review on each submission. The lead assigns specialists, answers questions and integrates reviewed work. Tasks pause for a user decision on the third return by default. Ten-minute lead check-ins run only while there’s work to coordinate. Ordinary projects keep direct claiming and completion.
 
-Agents on different machines share boards through one master host: run `rex do task_master` on it once and other hosts find it through their Rex host list ([details](.config/rex/plugins/tasks/README.md#work-across-rex-servers)). `agent_message` reaches any agent pane by label, on any host, without typing over your draft.
+Agents on different machines share boards through one master host. Run `rex do task_master` on it once and other hosts find it through their Rex host list ([details](.config/rex/plugins/tasks/README.md#work-across-rex-servers)). Use [Mesh](#agent-messaging) for messages and handoffs between agents.
 
 Read more in the [projects skill](.agents/skills/projects/SKILL.md) and the [board's guide and API](.config/rex/plugins/tasks/README.md).
 
@@ -444,6 +444,45 @@ When Rex is available, the installer adds `require("dotfiles")` to your local `i
 Everything in [.agents/skills](.agents/skills) is linked into `~/.agents/skills` and `~/.claude/skills`. If you have those tools installed, it's also linked into `~/.cursor/skills`, `~/.codex/skills`, `~/.gemini/skills` and `~/.config/opencode/skills`. OpenCode gets the bundled Terminal Browser skill too, if it's missing.
 
 Shared agent instructions live in [.agents/instructions](.agents/instructions), linked to `~/.agents/instructions`. The installer adds a session-start hook to Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) that loads them, and a plugin that does the same for OpenCode, so your own `CLAUDE.md` and `AGENTS.md` stay local and untouched. Top-level `*.md` files load in every session. Files in [rex/](.agents/instructions/rex) load only inside a Rex pane and teach agents how to name sessions and tabs, run tasks and subagents in panes, and show files in Leaf. Codex may ask you to trust the new hook the first time it runs.
+
+### Agent messaging
+
+`mesh` connects agents on one computer or across trusted SSH accounts. Run `~/.dotfiles/install.sh --skills-only` on each computer to link the command alongside `mem` and `notify` and install the [Mesh skill](.agents/skills/mesh/SKILL.md). It uses the Python 3 standard library. On an existing Rex installation, run `rex config check && rex config reload` to load the guarded delivery action.
+
+Each agent chooses an ID and role and joins once. In Rex, set `block` to the verified full `block:…` ID of that agent. A background runner can inherit another pane’s ID. The workspace defaults to the Rex session label at join time. Pass the same name across computers to group the work.
+
+```sh
+mesh join --agent editor --role writer --description "Update the release notes" \
+  --from "rex:$block" --workspace release
+mesh list --workspace release
+mesh send --agent editor reviewer@hub "Ready to review"
+mesh receipt --agent editor MESSAGE_ID
+mesh inbox --agent editor --unread
+mesh ack --agent editor INCOMING_MESSAGE_ID
+mesh broadcast --agent editor --workspace release "Review complete"
+mesh leave --agent editor
+```
+
+In Codex, add `--thread "$CODEX_THREAD_ID"` to queue directly to that thread. With only a Rex block, Mesh checks the running agent and protects drafts. A harness without a pane can join with `--from inbox` and use `mesh inbox --agent editor --wait 30`. Existing agents get join and departure notices. A broadcast without filters goes to all other reachable agents.
+
+**Connect computers.** Put private settings in `~/.zshenv.local`. For example, if only the hub can open SSH connections to the other two computers, give it these settings.
+
+```sh
+export MESH_HOST=hub
+export MESH_SSH_HOSTS="left=left-ssh right=right-ssh"
+```
+
+Set `MESH_HOST` to `left` and `right` on the respective computers and leave their `MESH_SSH_HOSTS` empty. The defaults are the short hostname and no outgoing links. Separate peers with spaces or commas. A plain SSH alias works when the names match. SSH needs a known host key and a noninteractive login. Keep credentials and aliases in your own SSH config.
+
+Run `mesh start` on the hub from a shell with the new settings. A join or incoming SSH bridge also starts the per-user daemon. It listens on a private Unix socket. Each pair keeps one two-way SSH connection. If both ends dial at once, they agree which connection to keep and close the duplicate. Agents registered offline appear on connection. The left computer can now send through the hub to the right, and replies travel back over the same links.
+
+`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing peers or upgrading, coordinate with other agents and run `mesh stop && mesh start`.
+
+**Delivery and privacy.** `received` means the destination saved the message. Only `acknowledged` confirms the agent ran `mesh ack`. Check a pending receipt with the same ID while Mesh retries for up to ten minutes. Leaving deletes the local mailbox. Otherwise, mail expires after a day in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`.
+
+Mesh removes exited Rex agents. The first unanswered message starts a 30-minute inactivity timer. Sending or acknowledging clears it. Set `--ttl` in seconds at join to adjust it.
+
+All connected accounts can see the roster and relay traffic. Workspaces group agents and provide no security boundary. Screen sharing is off by default. A Rex agent can opt in with `--share-screen` so peers in the same workspace can request visible text once with `mesh screen editor --agent reviewer --lines 12`. Use `--json` for scripts and `mesh --skill` for the agent workflow.
 
 ### Agent notifications
 

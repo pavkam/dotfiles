@@ -1232,6 +1232,15 @@ function configure_notify() {
   fi
 }
 
+function configure_mesh() {
+  # Peer names stay private. Joining an agent or accepting an SSH bridge starts the daemon.
+  if ! command -v python3 &>/dev/null; then
+    warn "Skipping mesh: python3 is missing."
+    return 0
+  fi
+  link shell/mesh.py .local/bin/mesh
+}
+
 function configure_memory() {
   # mem makes a local bank and, when MEM_ORIGIN is set, fetches the shared one. That address and MEM_PRIVATE
   # stay in ~/.zshenv.local.
@@ -1249,6 +1258,7 @@ function install_skills_section() {
   configure_agent_skills || err "Failed to link agent skills."
   configure_agent_instructions || err "Failed to set up shared agent instructions."
   configure_notify || err "Failed to set up notify."
+  configure_mesh || err "Failed to set up mesh."
   configure_memory || err "Failed to set up agent memory."
 }
 
