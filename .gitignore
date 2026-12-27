@@ -63,6 +63,14 @@
 !/.config/rex/tests/tmux.lua
 !/.config/rex/plugins/mac_apps/
 !/.config/rex/plugins/mac_apps/adapter
+!/.config/rex/plugins/mac_apps/desktop
+!/.config/rex/plugins/mac_apps/remote/
+!/.config/rex/plugins/mac_apps/remote/Package.swift
+!/.config/rex/plugins/mac_apps/remote/Package.resolved
+!/.config/rex/plugins/mac_apps/remote/Sources/
+!/.config/rex/plugins/mac_apps/remote/Sources/*.swift
+!/.config/rex/plugins/mac_apps/remote/Tests/
+!/.config/rex/plugins/mac_apps/remote/Tests/*.swift
 !/.config/rex/plugins/mac_apps/*.swift
 !/.config/rex/plugins/mac_apps/*.lua
 !/.config/rex/tests/mac_apps/

@@ -335,7 +335,15 @@ Read more in the [projects skill](.agents/skills/projects/SKILL.md) and the [boa
 
 ## Mac Apps
 
-Press **Ctrl+Space** then **M** in a Rex pane on a Mac. Click a window, or type part of an app or window title and press **Enter**. Open windows come first. The **Launch** section opens an installed app. When an app has several windows, choose the one you want.
+Press **Ctrl+Space** then **M** in a Rex pane on the Mac you want to use. Anyone with access to the pane can see its contents and use its controls.
+
+**Remote desktop** works through Apple Screen Sharing. Choose **F5 Remote desktop** and sign in inside the pane. For a Mac with a locked physical screen, use a different Mac account with Screen Sharing access. macOS must provide a private desktop for that account. The viewer refuses the physical console and login screen.
+
+- Click **Spotlight** or press **F5**, type an app name such as `Calculator` and press **Enter**. You see the entire remote desktop, including menus and dialogs. Click, drag, scroll or type to interact.
+- **F3** switches to the previous app. **Ctrl+P → Next window in app** cycles its windows. **Esc** or **Disconnect** returns to the picker.
+- The [remote client](.config/rex/docs/mac-apps.md#remote-desktop) needs macOS 15 or later, Swift 6.2+ and Screen Sharing enabled on that Mac. The first use downloads pinned Swift packages and builds locally.
+
+**Single window** works on an unlocked desktop. Click a window, or type part of an app or window title and press **Enter**. Open windows come first. The **Launch** section opens an installed app. When an app has several windows, choose the one you want.
 
 - Click, drag or scroll in the image. Click a text field to type. Some apps need focus on the Mac before they accept input.
 - **Esc** or the clickable **Apps** label returns to the switcher. **F3** swaps the last two windows. **Ctrl+R** refreshes the picture. **Ctrl+P** or **F1** opens Actions, including sending Escape to the app.
@@ -343,7 +351,7 @@ Press **Ctrl+Space** then **M** in a Rex pane on a Mac. Click a window, or type 
 
 The [native adapter](.config/rex/docs/mac-apps.md) builds on first use with the Xcode Command Line Tools on macOS 14 or newer. Choose **Allow Screen Recording** to see windows and **Enable clicks** for Accessibility. Follow the prompts on the Mac, then refresh. You can watch in **View only** without granting control.
 
-Keep the Mac unlocked and the window open on the current desktop. The pane shares one window and its contents with whoever can see that Rex pane. Protected content, separate menus and system prompts may be unavailable.
+Keep the window open on the current desktop. Protected content, separate menus and system prompts may be unavailable.
 
 ## Browser
 

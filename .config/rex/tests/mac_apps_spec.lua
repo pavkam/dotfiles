@@ -5,6 +5,7 @@ ui.set_motion(false)
 ui.mac = true
 local picker = assert(loadfile("plugins/mac_apps/picker.lua"))(ui)
 local live = assert(loadfile("plugins/mac_apps/live.lua"))(ui)
+local login = assert(loadfile("plugins/mac_apps/login.lua"))(ui)
 local windows = {
   { id = 42, pid = 123, name = "TextEdit", title = "Draft" },
   { id = 48, pid = 123, name = "TextEdit", title = "Report" },
@@ -22,6 +23,7 @@ local function make(state, recent)
     calls[#calls + 1] = argv
     if argv[1] == "test-clipboard" then calls.copied = opts.stdin return { ok = true } end
     local op = argv[2]
+    if op == "prepare" then return { ok = true, stdout = "Studio Mac\n" } end
     if op == "list" and state.error then return { ok = false, stderr = state.error } end
     if op == "launch" and state.opened then
       state.windows = state.opened
@@ -32,7 +34,7 @@ local function make(state, recent)
         screen = true, control = state.control } or {}
     return { ok = true, stdout = json.encode(data) }
   end }
-  local app = picker.new(host, "adapter", recent or {})
+  local app = picker.new(host, "adapter", recent or {}, nil, "desktop")
   app:refresh("initial")
   return app, calls
 end
@@ -353,5 +355,116 @@ describe("Mac Apps live controls", function()
     end)
     io.read = original
     assert.is_true(ok, err)
+  end)
+end)
+
+describe("Mac Apps remote desktop", function()
+  local desktop = { name = "Remote desktop", desktop = true, machine = "Studio Mac", control = true }
+  it("can open Screen Sharing before or without any visible window", function()
+    for _, state in ipairs({ { error = "Cannot list windows" }, { screen = false }, { screen = true } }) do
+      for _, width in ipairs({ 20, 32, 90 }) do
+        local app, calls = make(state)
+        local lines = draw(app, width, 14)
+        local row = find(lines, "F5 Remote")
+        if width == 32 then app:handle(app:binding("[15~")) else app:handle("click", row, 8) end
+        assert.same({ "desktop", "prepare" }, calls[2])
+        assert.same(desktop, app.chosen)
+        assert.is_true(app.closed)
+      end
+    end
+  end)
+  it("cancels a stalled list before starting remote sign-in", function()
+    local jobs = {}
+    local app = picker.new({ json = json, exec = { start = function(argv)
+      local job = { op = argv[2] }
+      function job:running() return not self.done end
+      function job:kill() self.killed, self.done = true, true end
+      function job:wait() return { ok = true, stdout = "Studio\27]52;title\7\n" } end
+      jobs[#jobs + 1] = job
+      return job
+    end } }, "adapter", {}, nil, "desktop")
+    app:refresh("initial")
+    draw(app)
+    app:handle("remote")
+    app:handle("remote")
+    assert.is_true(jobs[1].killed)
+    assert.same("prepare", jobs[2].op)
+    assert.same(2, #jobs)
+    jobs[2].done = true
+    app:poll_named()
+    assert.same("Studio?]52;title?", app.chosen.machine)
+  end)
+  it("keeps Disconnect and Spotlight clickable at phone widths", function()
+    for _, width in ipairs({ 20, 22, 24, 28, 32, 36, 90 }) do
+      local events = {}
+      local function send(command) events[#events + 1] = command end
+      local page = live.page({}, desktop, nil, send)
+      local lines = draw(page, width, 12)
+      find(lines, "Remote desktop")
+      page.viewport = { top = 2, rows = page.footer_offset - 1 }
+      local function tap(label)
+        local row = find(lines, label)
+        local col = ui.width(assert(lines[row]:match("^(.-)" .. label))) + 1
+        live.pointer(page, send, { col = col, row = row, button = 0 }, 8, 16, false)
+      end
+      tap("Spotlight")
+      page:handle(page:binding("OR"))
+      page:handle("window")
+      tap("Disconnect")
+      assert.same({ { op = "key", key = "spotlight" }, { op = "key", key = "previous" },
+        { op = "key", key = "window" } }, events)
+      assert.is_true(page.closed)
+    end
+  end)
+
+  local function interact(bytes)
+    local read, render, full_screen = io.read, ui.render, ui.full_screen
+    local output, writes, calls = {}, {}, {}
+    local host = { json = json, block = { call = function(_, op)
+      if op == "size" then return { columns = 36, rows = 15, cell_width_px = 10, cell_height_px = 20 } end
+      return { modes = { { number = 1016 } } }
+    end }, exec = { start = function(argv, opts)
+      calls[#calls + 1] = { argv, opts }
+      return { running = function() return #writes < 2 end,
+        write = function(_, data) writes[#writes + 1] = json.decode(data) return true end,
+        close_stdin = function() end, wait = function() return { ok = true } end }
+    end } }
+    ui.full_screen = function(_, _, run) run() end
+    ui.render = function(frame) for _, row in pairs(frame) do output[#output + 1] = row end end
+    io.read = function()
+      if bytes == "" then return end
+      local byte = bytes:sub(1, 1)
+      bytes = bytes:sub(2)
+      return byte
+    end
+    local ok, err = pcall(live.run, host, "desktop", {}, desktop, nil, login)
+    io.read, ui.render, ui.full_screen = read, render, full_screen
+    assert.is_true(ok, tostring(err))
+    assert.same("", bytes)
+    local rendered = table.concat(output, "\n")
+    assert.is_nil(rendered:find("sample-private", 1, true))
+    assert.is_nil(rendered:find("leftover", 1, true))
+    return calls, writes, rendered
+  end
+
+  it("submits once through stdin, clears pending text and never renders the secret", function()
+    local calls, writes, text = interact("\tguest\13sample-privateà\127\13leftover\27[200~tail\27[201~")
+    assert.same({ { { "desktop", "stream" }, { stdin = true } } }, calls)
+    assert.same({ account = "guest", password = "sample-private" }, writes[1])
+    assert.same(2, #writes)
+    assert.same("layout", writes[2].op)
+    assert.is_nil(writes[2].chrome:find("sample-private", 1, true))
+    assert.is_truthy(text:find("••••••", 1, true))
+  end)
+  it("accepts a single-line paste and erases rejected paste in full", function()
+    local _, writes, text = interact("\27[200~sample-private\nbad\27[201~\13\27[200~test-value\27[201~\13")
+    assert.same({ account = "", password = "test-value" }, writes[1])
+    assert.is_truthy(text:find("Check the input", 1, true))
+    assert.is_truthy(text:find("Enter a password", 1, true))
+  end)
+  it("discards queued input on cancel without starting the native client", function()
+    local calls, writes = interact("sample-private\27[27uleftover\27[200~tail\27[201~")
+    assert.same({}, calls)
+    assert.same({}, writes)
   end)
 end)

@@ -55,7 +55,7 @@ function picker.items(state, recent)
   return rows
 end
 
-function picker.new(host, adapter, recent, note)
+function picker.new(host, adapter, recent, note, desktop)
   local app, field
   local state, problem, pending
   local list = ui.grouped_list{
@@ -152,6 +152,32 @@ function picker.new(host, adapter, recent, note)
     return "Open"
   end
 
+  -- Keep Screen Sharing reachable before the first window list arrives,
+  -- including on hosts with no Screen Recording grant.
+  local function connect()
+    if pending then return end
+    app:cancel_named("refresh")
+    pending = "Preparing desktop…"
+    app:effect("desktop", function(exec)
+      local result = exec({ desktop, "prepare" }, { timeout = 900 })
+      pending = nil
+      if result and result.ok then
+        local machine = ui.display((result.stdout or ""):match("[^\r\n]+") or "This Mac")
+        app.chosen = { name = "Remote desktop", desktop = true, machine = machine, control = true }
+        app.closed = true
+      else
+        local reason = result and result.stderr or ""
+        app:notify(ui.display(reason:match("[^\r\n]+") or "Check Mac Apps on this Mac"), "warning")
+        if not state then app:refresh() end
+      end
+      return true
+    end)
+  end
+  local remote = ui.button{
+    label = function() return (app.width or 40) < 21 and "F5 Remote" or "F5 Remote desktop" end,
+    on_press = connect,
+  }
+
   app = ui.app{
     host = host, body = ui.column{
       field,
@@ -166,9 +192,10 @@ function picker.new(host, adapter, recent, note)
           return ui.host.badge(ui.host.here(host), math.max(0, (app.width or 40) - 16), false)
         end,
       },
-      list,
+      remote, list,
     },
     focus = field, bracketed_paste = true, palette_title = "Mac Apps", transitions = false,
+    keys = { F5 = "remote" },
     counter = function() return #list.rows > 0 and list:counter() or nil end,
     hints = function()
       local hints = { ui.move_hint }
@@ -182,6 +209,7 @@ function picker.new(host, adapter, recent, note)
       local item = list:current()
       local actions = {
         { label = verb(item), key = "Enter", action = "open", section = "Apps", enabled = item ~= nil },
+        { label = "Sign in to remote desktop", key = "F5", action = "remote", section = "Apps" },
         { label = "Refresh windows", key = "Ctrl+R", action = "refresh", section = "Apps" },
         ui.zoom_action(host),
       }
@@ -202,7 +230,8 @@ function picker.new(host, adapter, recent, note)
       return false
     end },
     on_key = function(self, action, value)
-      if action == "open" then choose(list:current())
+      if action == "remote" or (action == "open" and self.focus == remote) then connect()
+      elseif action == "open" then choose(list:current())
       elseif action == "copy_name" and list:current() then self:copy_value(list:current().label)
       elseif action == "down" and self.focus == field then
         self.focus = list

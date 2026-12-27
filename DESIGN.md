@@ -41,4 +41,6 @@ Use the shared search field and list for pickers. A click or Enter opens the sel
 
 Keep both ends of long window titles visible. Use the normal text color for identifiers and titles that distinguish otherwise identical windows. When installed apps have the same name, show their locations in the detail column.
 
+Keep the Remote desktop button above the window list while that list loads or fails. Name the Mac on the sign-in form. Mark the active field with a chevron and use a fixed mask for a filled password. The live heading distinguishes a whole remote desktop from a single window. Keep Spotlight and Disconnect tappable at phone width.
+
 Use the shared Actions menu for secondary commands. F1 and Ctrl+P open the same searchable list, at most half the pane height. Keep captions compact in the footer and give each command a full name in Actions. Respect reduced motion and keep pointer targets aligned with the visible state.

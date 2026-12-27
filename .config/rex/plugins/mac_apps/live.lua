@@ -11,6 +11,10 @@ function live.page(host, target, previous, send)
   local canvas = ui.loader{ label = "" }
   local page
   local function mode()
+    if target.desktop then
+      local space = (page.width or 40) - 19
+      return space > 5 and ui.fit_middle(target.machine, space) .. " " or ""
+    end
     if not target.control then return "View only " end
     return (page.width or 40) < 32 and "Live " or "Interactive "
   end
@@ -28,18 +32,28 @@ function live.page(host, target, previous, send)
     return { { " " .. name, "title" }, { " · " .. title, "text" } }
   end
   page = ui.app{
-    host = host, transitions = false, footer_lines = 2, footer_divider = false, control = target.control,
+    host = host, transitions = false, footer_lines = target.desktop and 3 or 2,
+    footer_divider = false, control = target.control,
     palette_title = "Mac Apps", canvas = canvas,
     body = ui.column{
       ui.status{
         left = heading,
-        right = function() return { { mode(), target.control and "success" or "warning" } } end,
+        right = function()
+          return { { mode(), target.desktop and "accent" or (target.control and "success" or "warning") } }
+        end,
       },
       canvas,
     },
-    keys = { F3 = "previous", F5 = "access" },
+    keys = { F3 = "previous", F5 = target.desktop and "spotlight" or "access" },
     footer_order = { "Ctrl+P", "Esc", "F3", "F5" },
     hints = function()
+      if target.desktop then
+        return {
+          { "Esc", "Disconnect", short = "Disconnect", action = "switch", priority = 0 },
+          { "F3", "Previous app", short = "Previous", action = "previous" },
+          { "F5", "Open Spotlight", short = "Spotlight", action = "spotlight", priority = 0 },
+        }
+      end
       local hints = { { "Esc", "Switch apps", short = "Apps", action = "switch", priority = 0 } }
       if previous then hints[#hints + 1] = { "F3", "Previous window", short = "Previous", action = "previous" } end
       if not target.control then hints[#hints + 1] = { "F5", "Enable clicks", short = "Clicks", action = "access" } end
@@ -47,11 +61,14 @@ function live.page(host, target, previous, send)
     end,
     actions = function()
       local items = {
-        { label = "Switch apps", key = "Esc", section = "Apps", action = "switch" },
+        { label = target.desktop and "Disconnect" or "Switch apps", key = "Esc", section = "Apps", action = "switch" },
         { label = "Refresh image", key = "Ctrl+R", section = "View", action = "refresh" },
         { label = "Close Mac Apps", section = "Pane", action = "dismiss" },
         ui.zoom_action(host),
       }
+      if target.desktop then
+        items[#items + 1] = { label = "Next window in app", section = "Apps", action = "window" }
+      end
       if target.control then
         items[#items + 1] = { label = "Send Escape to app", section = "Input", action = "send_escape" }
       end
@@ -61,6 +78,8 @@ function live.page(host, target, previous, send)
       if action == "quit" or action == "switch" then self.closed = true
       elseif action == "dismiss" then self.closed, self.dismiss = true, true
       elseif action == "refresh" then send{ op = "refresh" }
+      elseif target.desktop and (action == "spotlight" or action == "previous" or action == "window") then
+        send{ op = "key", key = action }
       elseif action == "previous" and previous then self.closed, self.next = true, previous
       elseif action == "access" and not target.control then self.closed, self.access = true, true
       elseif target.control and keys[action] then send{ op = "key", key = keys[action] }
@@ -154,7 +173,7 @@ local function loop(host, job, page, send, size, opts)
   end
 end
 
-function live.run(host, adapter, status, target, previous)
+function live.run(host, adapter, status, target, previous, login)
   local size = host.block.call(terminal, "size")
   if not size then return nil, "Cannot read the pane size" end
   local opts = {
@@ -166,28 +185,44 @@ function live.run(host, adapter, status, target, previous)
   }
   local page, problem
   ui.full_screen(status, opts, function()
-    ui.render({ ui.line(size.columns, { { " Connecting…", "muted" } }) }, {}, 1, nil, nil, size.columns)
-    local job, err = host.exec.start({ adapter, "stream", tostring(target.id), tostring(target.pid),
-      target.control and "control" or "view" }, { stdin = true })
+    local argv, credentials = { adapter, "stream" }
+    if target.desktop then
+      credentials = login.read(host, opts, target.machine)
+      if not credentials then return end
+      size = host.block.call(terminal, "size")
+      if not size then return end
+    else
+      argv[3], argv[4], argv[5] = tostring(target.id), tostring(target.pid), target.control and "control" or "view"
+    end
+    ui.render({ ui.line(size.columns, { { " Connecting…", "text" } }) }, {}, size.rows, nil, nil, size.columns)
+    local job, err = host.exec.start(argv, { stdin = true })
     if not job then problem = err or "Could not start Mac Apps" return end
     local function send(command)
       local ok = job:write(host.json.encode(command) .. "\n")
-      if not ok then page.closed = true end
+      if not ok then page.closed, problem = true, "Connection closed" end
     end
     page = live.page(host, target, previous, send)
-    local ok, failure = pcall(loop, host, job, page, send, size, opts)
+    local ok, failure = pcall(function()
+      if credentials then
+        send(credentials)
+        credentials = nil
+      end
+      loop(host, job, page, send, size, opts)
+    end)
     -- Join the only graphics writer before leaving the alternate screen.
     job:close_stdin()
-    local result = job:wait(0.75)
+    local result = job:wait(target.desktop and 2 or 0.75)
     if not result then
       job:kill()
       result = job:wait(0.5)
       if not result then job:kill("SIGKILL") job:wait() end
     end
     page:shutdown()
+    if target.desktop then login.drain() end
     if not ok then error(failure, 0) end
     if result and not result.ok and not page.closed then
-      problem = ui.display((result.stderr or ""):match("[^\r\n]+") or "Capture stopped")
+      local line = (result.stderr or ""):match("[^\r\n]+")
+      problem = ui.display(line or (target.desktop and "Remote desktop disconnected" or "Capture stopped"))
     end
   end)
   return page, problem
