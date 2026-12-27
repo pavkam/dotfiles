@@ -458,7 +458,20 @@ notify --list
 
 The message is what a list or the lock screen shows. Details in Markdown, key facts, pictures and other files, charts and links go on the notice's own page. When Claude Code or Codex waits for your permission, that page has the whole command, question, plan or change. Cockpit masks credentials in text, but can't look into pictures or PDFs.
 
-The printed ID confirms queuing. Use `notify --get ID` to check the phone result and `notify --status` for delivery problems and rejected clears. The command retries unconfirmed deliveries in the background with the same request ID for up to 30 days, or one minute for lamp signals. After a restart, the next `notify` call or agent hook resumes delivery. Set the server in `~/.zshenv.local` to enable delivery.
+The printed ID confirms queuing. Use `notify --get ID` to check the phone result and `notify --status` for delivery problems and rejected clears. The command retries unconfirmed deliveries in the background with the same request ID for up to 30 days, or one minute for lamp signals. After a restart, the next `notify` call or agent hook resumes delivery.
+
+Answer a question in the paired app, or record the user's reply in the session with `notify --answer ID --choice 2` or `notify --answer ID --text "Wait until Friday"`. The first answer wins. To send and wait in one call, add `--block` to a question.
+
+```sh
+notify --type question --sender build --emoji 🔨 --message "Run the full suite?" \
+  --choice "Run it" --choice "Skip it" --block --timeout 600
+```
+
+`--block` prints the queued ID to stderr and waits indefinitely by default. Resume an interrupted or timed-out wait with `notify --wait ID` (default 300 seconds). Either wait takes `--timeout` in seconds and prints one JSON result on stdout. Exit 0 means an answer was recorded. Check `answer.choice` (numbered from one) or `answer.text` before acting. In this example, only the first choice requests a run.
+
+A timeout (exit 3) leaves the question in place, even if delivery is still queued. Use `notify --clear --id ID` to withdraw it. A clear (4), expiry (5), replacement (6), missing answer (7) or error (1 or 2) gives no approval.
+
+Set the server in `~/.zshenv.local` to enable delivery.
 
 ```sh
 export NOTIFY_SERVER=server.example # or "local" on the server itself

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tell the user something, or ask them, through Cockpit.
 
-  notify --type question --sender checkout-release --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
+  notify --type question --sender checkout-release --emoji 🚀 --message "Deploy now?" --choice Yes --choice No --block
   notify --type progress --sender build --emoji 🔨 --value 60
   notify --type failed --sender build --emoji 🔨 --message "3 tests fail on main" --details report.md \\
       --fact "Branch=main" --file screen.png "What the page shows" --link https://ci.example/1 "The run"
@@ -9,9 +9,13 @@
   notify --get ID
   notify --clear --id ID
 
-Sending prints the request ID and returns at once. Delivery goes on in the
-background and tries again while the server can't be reached. Credentials in text
-are masked, but pictures, PDFs and other files can't be checked: do that yourself.
+Sending prints the request ID and returns at once unless you use --block.
+With --block the ID goes to stderr before the wait. Both --block and --wait
+print one JSON result on stdout. Inspect the answer before acting. A recorded
+answer can be "No". A timeout leaves the question alone. Resume with --wait ID.
+
+Delivery retries in the background. Credentials in text are masked, but
+pictures, PDFs and other files can't be checked. Check them yourself.
 """
 import argparse
 import contextlib
@@ -21,10 +25,12 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -59,6 +65,8 @@ FIRST_RETRY, LAST_RETRY = 2, 60
 WAIT_CHUNK = 240
 STILL_WAITING = 3
 REFUSED = 2
+SETTLED = {"cleared": 4, "expired": 5, "replaced": 6}
+NO_ANSWER = 7
 
 # What Cockpit takes. Characters are Unicode code points, sizes are bytes.
 MESSAGE, DETAILS = 300, 50_000
@@ -77,6 +85,7 @@ STATE = Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() 
 OUTBOX, WAITING, REFUSALS = STATE / "outbox", STATE / "waiting", STATE / "refused"
 PROBLEM = STATE / "problem"
 CLEAR_FAILURES = STATE / "clear-failures"
+WITHDRAWN = STATE / "withdrawn"
 ATTACHED = STATE / "files"
 
 
@@ -159,22 +168,31 @@ def deliver_item(path, item):
     if not path.exists():
         # It was taken back while its files were on their way.
         return 0, None, ""
-    return ask_server(item["method"], item["path"], item["body"])
+    question = path if item["type"] == "question" else None
+    return ask_server(item["method"], item["path"], item["body"], question=question)
 
 
-def ask_server(method, path="", body=None, wait=0):
+def ask_server(method, path="", body=None, wait=0, deadline=None, question=None):
     """Make one request: how it went (0, 1 = try again, or REFUSED), what it says, and what is wrong.
 
     The body is JSON, or the path of a file to send as it is.
     """
+    def within(seconds):
+        if deadline is None:
+            return seconds
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        return min(seconds, left)
+
     address = server()
     if address is None:
         return 1, None, "NOTIFY_SERVER is not set. Add it to ~/.zshenv.local."
     status = code = None
     try:
-        with contextlib.closing(http.client.HTTPConnection(address, timeout=CONNECT_TIMEOUT)) as connection:
+        with contextlib.closing(http.client.HTTPConnection(address, timeout=within(CONNECT_TIMEOUT))) as connection:
             connection.connect()
-            connection.sock.settimeout(ALERT_TIMEOUT if method == "POST" else ANSWER_TIMEOUT + wait)
+            connection.sock.settimeout(within(ALERT_TIMEOUT if method == "POST" else ANSWER_TIMEOUT + wait))
             if isinstance(body, Path):
                 connection.sock.settimeout(ALERT_TIMEOUT)
                 # A server that refuses early closes the line, and its answer says why.
@@ -184,6 +202,8 @@ def ask_server(method, path="", body=None, wait=0):
                                         "Content-Length": str(body.stat().st_size)})
             else:
                 payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+                if question and not begin_question(question):
+                    return 0, None, ""  # Withdrawn while connecting.
                 connection.request(method, f"/internal/notifications{path}", payload,
                                    {"Content-Type": "application/json"})
             reply = connection.getresponse()
@@ -236,6 +256,7 @@ def queue(method, path, body, *, kind=None, ident=None, sender=None, delay=0, wi
     now = time.time()
     save(OUTBOX / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json",
          {"method": method, "path": path, "body": body, "type": kind, "id": ident, "sender": sender,
+          "attempted": False,
           "after": now + delay, "withdrawn": withdrawn, "until": now + (MOMENTARY_LIFE if kind in MOMENTARY else LIFE)})
     start_delivery()
 
@@ -251,12 +272,33 @@ def drop(path, item):
         shutil.rmtree(ATTACHED / item["id"], ignore_errors=True)
 
 
+def begin_question(path):
+    """Race a withdrawal only at the point where a POST could reach the server."""
+    with take("dispatch", wait=True):
+        item = load(path)
+        if not item:
+            return False
+        if not item.get("attempted"):
+            save(path, dict(item, attempted=True))
+        return True
+
+
 def withdraw(matches, *, replacing=False):
     """Take back what is over before it was delivered, so it can't ring the phone late."""
     removed = set()
     for path, item in pending():
         if item["type"] and matches(item):
-            drop(path, item)
+            if item["type"] == "question":
+                with take("dispatch", wait=True):
+                    current = load(path)
+                    if not current:
+                        continue
+                    # Older entries may have reached the server even without a receipt.
+                    state = "uncertain" if current.get("attempted", True) else "unsent"
+                    save(WITHDRAWN / f"{item['id']}.json", state)
+                    drop(path, item)
+            else:
+                drop(path, item)
             removed.add(item["id"])
             # A timed-out attention may have arrived even if the replacement never does.
             if replacing and item["type"] == "attention" and item["after"] < time.time() + 5:
@@ -729,7 +771,9 @@ def build_parser():
     parser = argparse.ArgumentParser(
         prog="notify", description=__doc__, allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="types:\n" + "\n".join(f"  {name:<{width}}  {use}" for name, use in TYPES.items())
-        + "\n\nexit status: 0 done, 1 try again later, 2 the call is wrong, 3 still waiting")
+        + "\n\nexit status: 0 done (when waiting, an answer was recorded), 1 try again later,"
+        + "\n2 invalid or refused, 3 timed out, 4 cleared, 5 expired, 6 replaced,"
+        + "\n7 settled without a usable answer")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--type", choices=TYPES, metavar="TYPE", help="send a notification of this type (see below)")
     action.add_argument("--get", type=identifier, metavar="ID", help="check the state and phone result of a notice")
@@ -755,7 +799,9 @@ def build_parser():
     parser.add_argument("--link", action="append", nargs="+", metavar=("URL", "TITLE"),
                         help=f"a page it is about, such as a pull request, up to {LINKS} times")
     parser.add_argument("--project", help="what it is about, when that isn't the current folder's project")
-    parser.add_argument("--timeout", type=number(1, 86400), help="seconds to wait (300)")
+    parser.add_argument("--block", action="store_true", help="send a question and wait for its answer")
+    parser.add_argument("--timeout", type=number(1, 86400),
+                        help="seconds to wait (1 to 86400, default 300 for --wait, unlimited for --block)")
     parser.add_argument("--text", help="an answer in words")
     parser.add_argument("--id", type=identifier)
     parser.add_argument("--all", action="store_true", help="clear open requests from every sender")
@@ -763,7 +809,8 @@ def build_parser():
 
 
 ALLOWED = {
-    "type": {"sender", "emoji", "message", "details", "fact", "attach", "choice", "value", "link", "project"},
+    "type": {"sender", "emoji", "message", "details", "fact", "attach", "choice", "value", "link", "project",
+             "block", "timeout"},
     "wait": {"timeout"},
     "answer": {"choice", "text"},
     "clear": {"id", "sender", "all"},
@@ -774,10 +821,14 @@ def check(parser, args):
     action = next(name for name in ("type", "get", "wait", "answer", "clear", "list", "status", "hook", "deliver")
                   if getattr(args, name))
     for option in ("sender", "emoji", "message", "details", "fact", "attach", "choice", "value", "link", "project",
-                   "timeout", "text", "id", "all"):
+                   "block", "timeout", "text", "id", "all"):
         if getattr(args, option) not in (None, False) and option not in ALLOWED.get(action, ()):
             parser.error(f"--{'file or --chart' if option == 'attach' else option} does not go with --{action}")
     if action == "type":
+        if args.block and args.type != "question":
+            parser.error("--block only goes with --type question")
+        if args.timeout and not args.block:
+            parser.error("--timeout needs --block or --wait")
         for option in ("sender", "emoji"):
             if not getattr(args, option):
                 parser.error(f"--{option} is always needed" + (", such as --emoji 🚀" if option == "emoji" else ""))
@@ -799,7 +850,7 @@ def check(parser, args):
         parser.error("--text must have 1 to 1000 characters")
     if action == "answer" and (args.choice is None) == (args.text is None):
         parser.error("answer with either --choice NUMBER or --text WORDS")
-    if action == "answer" and args.choice and not re.fullmatch("[1-6]", "".join(args.choice)):
+    if action == "answer" and args.choice and (len(args.choice) != 1 or not re.fullmatch("[1-6]", args.choice[0])):
         parser.error("--choice is the number of the answer, from 1 to 6")
     if action == "clear" and sum(map(bool, (args.id, args.sender, args.all))) != 1:
         parser.error("clear with one of --id, --sender or --all")
@@ -936,6 +987,9 @@ def send(parser, args):
         over = MOMENTARY | {"attention"}
         withdraw(lambda item: item["sender"] == args.sender and item["type"] in over, replacing=True)
     post(body)
+    if args.block:
+        print(ident, file=sys.stderr, flush=True)
+        return wait(ident, args.timeout)
     print(ident)
 
 
@@ -955,31 +1009,88 @@ def tell_refusals(name):
             print(f"notify: {path.stem} was not delivered: {found['reason']}", file=sys.stderr)
 
 
+def outcome(item):
+    """Success means an answer the caller can inspect, never permission to act."""
+    if item["state"] != "answered":
+        return SETTLED.get(item["state"], NO_ANSWER)
+    answer = item.get("answer")
+    if not isinstance(answer, dict) or not isinstance(answer.get("text"), str) or not answer["text"].strip():
+        return NO_ANSWER
+    choice = answer.get("choice")
+    if choice is not None:
+        choices = item.get("choices")
+        if (type(choice) is not int or not isinstance(choices, list) or not 1 <= choice <= len(choices) <= 6
+                or choices[choice - 1] != answer["text"]):
+            return NO_ANSWER
+    return 0
+
+
+def read_notice(ident, chunk=0, deadline=None):
+    withdrawn = load(WITHDRAWN / f"{ident}.json")
+    cleared = {"id": ident, "state": "cleared", "answer": None}
+    if withdrawn == "unsent":
+        return 0, cleared, ""
+    path = f"/{ident}" + (f"?wait={chunk}" if chunk else "")
+    code, item, error = ask_server("GET", path, wait=chunk, deadline=deadline)
+    if withdrawn and code == REFUSED and item == "notification_not_found":
+        return 0, cleared, ""
+    return code, item, error
+
+
+@contextlib.contextmanager
+def limit_read(seconds):
+    """A socket timeout resets on every read. Bound the whole request, including lookup."""
+    if math.isinf(seconds):
+        yield
+        return
+
+    def interrupt(*_):
+        raise TimeoutError
+
+    previous = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def wait(ident, seconds):
-    end = time.monotonic() + seconds
+    end = time.monotonic() + seconds if seconds is not None else float("inf")
+    retry = 1
     while True:
-        left = end - time.monotonic()
+        queued = any(item["id"] == ident for _, item in pending())
         if reason := refusal(ident):
             print(f"notify: not delivered: {reason}", file=sys.stderr)
             return REFUSED
+        left = end - time.monotonic()
         if left <= 0:
-            print("notify: still waiting", file=sys.stderr)
+            show({"id": ident, "state": "queued" if queued else "timed_out", "timedOut": True, "answer": None})
+            print(f"notify: wait timed out. Resume with notify --wait {ident}", file=sys.stderr)
             return STILL_WAITING
-        if any(item["id"] == ident for _, item in pending()):
-            time.sleep(min(1, left))
+        if queued:
+            time.sleep(min(0.25, left))
             continue
-        chunk = max(1, min(WAIT_CHUNK, round(left)))
-        code, item, error = ask_server("GET", f"/{ident}?wait={chunk}", wait=chunk)
-        if code == 0 and item["state"] == "open":
-            time.sleep(1)
+        # The server takes whole seconds. Include the last fraction in the poll.
+        chunk = math.ceil(min(WAIT_CHUNK, left))
+        try:
+            with limit_read(left):
+                code, item, error = read_notice(ident, chunk, end)
+        except TimeoutError:
             continue
-        if code == 0:
+        if time.monotonic() >= end:
+            continue
+        if code == 0 and item["state"] != "open":
             show(item)
-            return 0
+            return outcome(item)
         if code == REFUSED:
             print(f"notify: {error}", file=sys.stderr)
             return REFUSED
-        time.sleep(max(0, min(5, end - time.monotonic())))
+        if code == 0:
+            retry = 1
+        time.sleep(max(0, min(retry, end - time.monotonic())))
+        retry = min(5, retry * 2)
 
 
 def show(value):
@@ -988,7 +1099,10 @@ def show(value):
 
 def relay(method, path="", body=None):
     """Make a request and show what it says."""
-    code, value, error = ask_server(method, path, body)
+    return report(*ask_server(method, path, body))
+
+
+def report(code, value, error):
     if code == 0:
         show(value)
     else:
@@ -1013,6 +1127,8 @@ def main():
         return 0
     parser = build_parser()
     args = parser.parse_args()
+    if args.skill:
+        parser.error("use --skill on its own")
     try:
         for word in sys.argv[1:]:
             word.encode("utf-8")
@@ -1045,13 +1161,14 @@ def main():
             return REFUSED
         if any(item["id"] == args.get for _, item in pending()):
             return show({"id": args.get, "state": "queued"})
-        return relay("GET", f"/{args.get}")
+        return report(*read_notice(args.get))
     if action == "wait":
         return wait(args.wait, args.timeout or 300)
     if action == "answer":
         given = {"choice": int(args.choice[0])} if args.choice else {"answer": args.text.strip()}
         return relay("PUT", f"/{args.answer}", {"state": "answered", **given})
     if action == "clear":
+        forget_old(WITHDRAWN, LIFE)
         # What failed or succeeded is still news, so it goes out all the same.
         removed = withdraw(lambda item: item["type"] in MOMENTARY | {"question", "attention"} and
                            (args.all or item["id"] == args.id or item["sender"] == args.sender))

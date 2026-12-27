@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import signal
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -34,8 +36,9 @@ class Notify(unittest.TestCase):
 
     def call(self, *args):
         with patch("sys.argv", ["notify", *args]), contextlib.redirect_stdout(io.StringIO()) as out, \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(io.StringIO()) as err:
             code = self.cli.main() or 0
+            self.stderr = err.getvalue().strip()
             return code, out.getvalue().strip()
 
     def reply(self, status, value):
@@ -282,6 +285,125 @@ class Notify(unittest.TestCase):
         self.assertEqual(json.loads(self.call("--wait", self.id)[1])["state"], "answered")
         self.assertTrue(self.conn.request.call_args.args[1].endswith(self.id + "?wait=240"))
 
+    def test_block_sends_once_and_waits_through_a_restart(self):
+        requests = []
+
+        def server(method, path, body=None, **options):
+            requests.append((method, path))
+            if method == "POST":
+                self.id = body["requestId"]
+                self.assertEqual(body["choices"], ["Go", "Stop"])
+                self.assertNotIn("block", body)
+                return 0, dict(self.receipt, requestId=self.id), ""
+            self.assertEqual(sys.stderr.getvalue().strip(), self.id)
+            self.assertEqual(options["wait"], 240)
+            if len(requests) == 2:
+                return 1, None, "restarting"
+            if len(requests) == 3:
+                return 0, dict(id=self.id, state="open"), ""
+            return 0, dict(id=self.id, state="answered", choices=["Go", "Stop"],
+                           answer=dict(choice=2, text="Stop"), answeredBy=dict(kind="device")), ""
+
+        with patch.object(self.cli, "start_delivery", self.cli.deliver_all), \
+                patch.object(self.cli, "ask_server", side_effect=server), \
+                patch.object(self.cli, "time", wraps=self.cli.time) as clock:
+            clock.sleep.side_effect = lambda _: None
+            clock.monotonic.side_effect = [0, 0, 0, 600, 600, 600, 1200, 1200]
+            code, out = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--block",
+                                  "--message", "Proceed?", "--choice", "Go", "--choice", "Stop")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.stderr, self.id)
+        result = json.loads(out)
+        self.assertEqual(result["id"], self.id)
+        self.assertEqual(result["answer"], {"choice": 2, "text": "Stop"})
+        self.assertEqual(result["answeredBy"], {"kind": "device"})
+        self.assertEqual(requests, [("POST", "")] + [("GET", f"/{self.id}?wait=240")] * 3)
+        self.assertEqual(self.cli.pending(), [])
+
+    def test_wait_distinguishes_an_answer_from_every_other_outcome(self):
+        for state, answer, expected in [
+            ("answered", {"text": "Wait until Friday", "choice": None}, 0),
+            ("answered", {"text": "No", "choice": 2}, 0),
+            ("cleared", None, 4), ("expired", None, 5), ("replaced", None, 6),
+            ("answered", None, 7), ("answered", {}, 7), ("answered", {"text": " "}, 7),
+            ("answered", {"text": "Yes", "choice": True}, 7), ("answered", {"text": "Yes", "choice": 3}, 7),
+            ("answered", {"text": "Yes", "choice": 2}, 7), ("sent", None, 7),
+        ]:
+            with self.subTest(state=state, answer=answer):
+                item = dict(id=self.id, state=state, choices=["Yes", "No"], answer=answer)
+                self.reply(200, {"data": item})
+                code, out = self.call("--wait", self.id)
+                self.assertEqual(code, expected)
+                self.assertEqual(json.loads(out), item)
+
+    def test_block_timeout_leaves_the_same_question_for_wait(self):
+        with patch.object(self.cli, "time", wraps=self.cli.time) as clock:
+            clock.monotonic.side_effect = [10, 11]
+            code, out = self.call("--type", "question", "--sender", "test", "--emoji", "🚀",
+                                  "--message", "When?", "--block", "--timeout", "1")
+        self.assertEqual(code, 3)
+        [(path, queued)] = self.cli.pending()
+        ident = queued["id"]
+        self.assertEqual(json.loads(out), dict(id=ident, state="queued", timedOut=True, answer=None))
+        self.assertEqual(self.stderr.splitlines()[0], ident)
+        self.assertIn("--wait " + ident, self.stderr)
+        self.http.assert_not_called()
+        self.reply(201, {"data": dict(self.receipt, requestId=ident)})
+        self.assertTrue(self.cli.deliver_all())
+        self.assertFalse(path.exists())
+        self.reply(200, {"data": dict(id=ident, state="answered", answer=dict(choice=None, text="Tomorrow"))})
+        code, out = self.call("--wait", ident)
+        self.assertEqual((code, json.loads(out)["answer"]["text"]), (0, "Tomorrow"))
+        self.assertEqual([call.args[0] for call in self.conn.request.call_args_list], ["POST", "GET"])
+
+    def test_timeout_bounds_connection_and_reply_and_ignores_late_answers(self):
+        self.reply(200, {"data": dict(id=self.id, state="answered", answer=dict(choice=None, text="Go"))})
+        with patch.object(self.cli, "time", wraps=self.cli.time) as clock:
+            clock.monotonic.side_effect = [0, 0, 0.25, 0.5, 1.1, 1.1]
+            code, out = self.call("--wait", self.id, "--timeout", "1")
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out), dict(id=self.id, state="timed_out", timedOut=True, answer=None))
+        self.http.assert_called_with("private.test:8790", timeout=0.75)
+        self.conn.sock.settimeout.assert_called_with(0.5)
+
+    def test_wait_deadline_covers_all_the_reads_of_one_reply(self):
+        response = self.conn.getresponse.return_value
+        response.status = 200
+        previous = signal.getsignal(signal.SIGALRM)
+
+        def unfinished():
+            self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+            signal.raise_signal(signal.SIGALRM)
+            self.fail("the read did not stop")
+
+        with patch.object(response, "read", side_effect=unfinished), \
+                patch.object(self.cli, "time", wraps=self.cli.time) as clock:
+            clock.monotonic.side_effect = [0, 0, 0, 0, 1, 1]
+            code, out = self.call("--wait", self.id, "--timeout", "1")
+        self.assertEqual((code, json.loads(out)["state"]), (3, "timed_out"))
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+
+    def test_refusal_is_not_a_decision(self):
+        self.reply(404, {"error": {"code": "notification_not_found"}})
+        self.assertEqual(self.call("--wait", self.id), (2, ""))
+        self.reply(400, {"error": {"code": "invalid_body"}})
+        with patch.object(self.cli, "start_delivery", self.cli.deliver_all):
+            self.assertEqual(self.call("--type", "question", "--sender", "test", "--emoji", "🚀",
+                                       "--message", "When?", "--block"), (2, ""))
+        self.assertIn("not delivered", self.stderr)
+
+    def test_block_only_with_a_question(self):
+        args = ["--sender", "test", "--emoji", "🚀", "--message", "Proceed?"]
+        for wrong in (["--type", "info", *args, "--block"], ["--type", "question", *args, "--timeout", "1"],
+                      ["--wait", self.id, "--block"], ["--get", self.id, "--block"], ["--skill", "--block"],
+                      ["--answer", self.id, "--choice", "", "--choice", "1"]):
+            with self.subTest(wrong=wrong), self.assertRaises(SystemExit) as caught:
+                self.call(*wrong)
+            self.assertEqual(caught.exception.code, 2)
+        self.assertFalse(self.cli.pending())
+        self.http.assert_not_called()
+
     def test_lamp_receipt_has_no_feed_id(self):
         payload = dict(self.post, source=dict(self.post["source"], type="working"))
         self.reply(201, {"data": self.receipt})
@@ -333,6 +455,40 @@ class Notify(unittest.TestCase):
         self.reply(404, {"error": {"code": "notification_not_found", "message": "not found"}})
         self.assertTrue(self.cli.deliver_all())
         self.assertEqual(list(self.cli.CLEAR_FAILURES.glob("*.json")), [])
+        self.assertEqual(json.loads(self.call("--get", ident)[1])["state"], "cleared")
+        code, out = self.call("--wait", ident)
+        self.assertEqual((code, json.loads(out)), (4, dict(id=ident, state="cleared", answer=None)))
+
+    def test_withdrawal_does_not_hide_an_answer_to_an_in_flight_post(self):
+        _, ident = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
+        with patch.object(self.conn, "getresponse", side_effect=TimeoutError), \
+                patch.object(self.cli, "successor_waits", return_value=True):
+            self.assertFalse(self.cli.deliver_all())
+        self.conn.request.assert_called_once()
+        self.call("--clear", "--sender", "test")
+        item = dict(id=ident, state="answered", answer=dict(choice=None, text="Later"))
+        self.reply(200, {"data": item})
+        code, out = self.call("--wait", ident)
+        self.assertEqual((code, json.loads(out)), (0, item))
+
+    def test_clear_before_connect_ends_wait_even_while_offline(self):
+        _, ident = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
+        with patch.object(self.conn, "connect", side_effect=ConnectionRefusedError), \
+                patch.object(self.cli, "successor_waits", return_value=True):
+            self.assertFalse(self.cli.deliver_all())
+            self.call("--clear", "--all")
+            code, out = self.call("--wait", ident, "--timeout", "1")
+            self.assertEqual((code, json.loads(out)), (4, dict(id=ident, state="cleared", answer=None)))
+            self.assertEqual(json.loads(self.call("--get", ident)[1])["state"], "cleared")
+        self.conn.request.assert_not_called()
+
+    def test_clear_during_connect_prevents_the_post(self):
+        _, ident = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
+        path, item = self.cli.pending()[0]
+        with patch.object(self.conn, "connect", side_effect=lambda: self.call("--clear", "--id", ident)):
+            self.cli.deliver_item(path, item)
+        self.conn.request.assert_not_called()
+        self.assertEqual(self.call("--wait", ident, "--timeout", "1")[0], 4)
 
     def test_invalid_stdin_explains_the_error(self):
         bad = io.TextIOWrapper(io.BytesIO(b"\xff"))

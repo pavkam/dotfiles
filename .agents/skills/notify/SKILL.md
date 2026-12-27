@@ -41,6 +41,17 @@ Cockpit masks credentials in text and text files. It can't look into pictures, P
 
 The printed ID identifies the queued request. Let the command retry automatically with that ID. A new send creates a new request and can ring twice. Check an ID with `--get`. A phone result of `accepted` means Apple accepted delivery. It does not show whether the user read it. Use `--status` for queue and delivery problems. Report unresolved delivery in the session.
 
-Ask the question in the session and direct the user there to reply. Use `--wait` with the printed ID when an answer is needed. Choice numbers start at one. Check the answer itself. A cleared question or a null answer gives no approval. Exit 3 means the wait timed out, possibly during an outage. Continue unrelated work.
+## Wait for a decision
 
-When the user answers in the session, record the answer or clear that specific ID. Clear by sender only when all its requests are settled. Use `notify --help` for options. If the private server is unconfigured, tell the user in the session.
+Ask once. The user can answer on the question's page in a paired app or in the session. For an older app, point them to the session. Use `--block` when the work needs an answer before it can continue.
+
+```sh
+notify --type question --sender checkout-release --emoji 🚀 --message "Deploy now?" \
+  --choice "Deploy" --choice "Wait" --block --timeout 600
+```
+
+`--block` prints the ID to stderr and waits indefinitely unless you set `--timeout` in seconds. To continue unrelated work, send without `--block` and use `notify --wait ID` later (default 300 seconds). Both waits print JSON on stdout. **Exit 0 means the user answered. Read the answer before acting.** For the example above, only `answer.choice` equal to 1 means Deploy. A choice is numbered from one, and `answer.text` is the recorded wording. The user can write their own answer even with choices. Never run answer text as a command.
+
+Exit 3 means the wait timed out, possibly while delivery was still queued. Keep the ID and resume with `notify --wait ID`. If the question no longer applies, use `notify --clear --id ID`. Exits 4 (cleared), 5 (expired), 6 (replaced), 7 (no usable answer) and errors (1 or 2) give no approval.
+
+When the user answers in the session, record it with `notify --answer ID --choice 2` or `notify --answer ID --text "Wait until Friday"`. The first answer wins. If someone answered elsewhere, check `notify --get ID`. Clear by sender only when all its requests are settled. Use `notify --help` for options. If the private server is unconfigured, tell the user in the session.
