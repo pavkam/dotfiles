@@ -1,0 +1,86 @@
+-- The boards this machine knows, in a card over the open one. Rows come from
+-- the store ("tasks --boards"): boards with projects first, then the start
+-- menu's repositories.
+--   opts: command (argv, options of the read), current() -> the open board's
+--   root, choose(root), folder() to pick another folder, icons.
+return function(ui, owner, opts)
+  local dialog
+  local function count(board)
+    if board.projects == 0 then return "None" end
+    return board.projects .. (board.projects == 1 and " project" or " projects")
+  end
+  local list = ui.table{
+    wheel_select = true, center_empty = true, loading = true, empty = { title = "No boards found",
+      actions = { { "⌃O", "Choose a folder" } } },
+    id_of = function(board) return board.repository end,
+    search_text = function(board) return board.name .. " " .. board.path end,
+    columns = {
+      { title = "Board", value = function(board) return board.name end, min = 10, weight = 2,
+        format = function(name, board)
+          local open = board.repository == opts.current()
+          return { { open and "● " or "  ", "success" }, { name, board.projects == 0 and "muted" or "text" } }
+        end },
+      { title = "Projects", value = count, min = 9, fit = 12,
+        style = function(board) return board.projects == 0 and "faint" or "accent" end },
+      { title = "Changed", value = function(board) return board.changed or 0 end, min = 8, fit = 12, min_columns = 52,
+        format = function(at, _, width)
+          return at > 0 and ui.timestamp(os.date("!%Y-%m-%dT%H:%M:%SZ", at), { width = width }) or ""
+        end, style = "muted" },
+      { title = "Folder", key = "path", min = 16, weight = 3, tail = true, min_columns = 64, style = "muted" },
+    },
+    on_open = function(_, board)
+      owner:pop()
+      if board.repository ~= opts.current() then opts.choose(board.repository) end
+    end,
+  }
+  local about = ui.rows(function(w)
+    local board = list:current()
+    if not board then return { "" } end
+    local notes = { board.path }
+    if board.repository == opts.current() then notes[#notes + 1] = "open now" end
+    if board.agent then notes[#notes + 1] = "this pane's agent works here"
+    elseif board.here then notes[#notes + 1] = "this pane's folder" end
+    return { { { ui.fit_tail(table.concat(notes, " · "), w), "muted" } } }
+  end, { height = 1 })
+  local rows = 6
+  dialog = ui.app{
+    host = owner.host, card_title = "Open a board", close_hint = false, footer_divider = false, footer_lines = 2,
+    body = ui.column{ list, about }, focus = list, search = list,
+    keys = { ["\15"] = "folder", ["[111;5u"] = "folder" },
+    hints = function()
+      local hints = {}
+      if list:current() then hints[1] = { "↵", "Open", "success", action = "open", priority = 0 } end
+      hints[#hints + 1] = { "Ctrl+O", "Choose folder", short = "Folder", action = "folder", priority = 1 }
+      hints[#hints + 1] = list.query ~= "" and ui.clear_filter_hint or { "Esc", "Close", "key", action = "quit", priority = 0 }
+      return hints
+    end,
+    on_layout = function(_, _, h) about.hidden = h < 6 end,
+    on_key = function(_, key)
+      if key ~= "folder" then return false end
+      owner:pop()
+      opts.folder()
+      return true
+    end,
+  }
+  owner:card(dialog, function(_, cw, h)
+    cw = math.min(cw, 92)
+    local border = h >= 7 and cw >= 24
+    return cw, math.min(h - (border and 2 or 0), math.max(rows, 6) + 5), border
+  end)
+  local argv, options = opts.command()
+  ui.read_search_json(dialog, argv, options, function(items, err)
+    list.loading = false
+    if not items then
+      list.empty = { title = err or "Cannot list the boards", actions = { { "⌃O", "Choose a folder" } } }
+      return true
+    end
+    rows = #items
+    list:set_items(items)
+    -- Start on the first other board, which is what the card was opened for.
+    for i, board in ipairs(items) do
+      if board.projects > 0 and board.repository ~= opts.current() then list:select(i) break end
+    end
+    return true
+  end)
+  return dialog
+end

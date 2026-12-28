@@ -189,11 +189,11 @@ function ui.file_row(columns, row, opts)
   return ui.line(columns, parts, style)
 end
 
-local function read_dir(path, block)
+local function read_dir(path, block, folders)
   return rex.block.call("com.superlogical.terminal", "list_dir", {
     block_id = block or rex.block_id,
     path = path,
-    files = true,
+    files = not folders,
   })
 end
 
@@ -214,12 +214,19 @@ function ui.file_view(opts)
   end
 
   local function listing(path_request, block)
-    local result, err = list(path_request, block)
+    local result, err = list(path_request, block, opts.folders)
     if not result or result.status ~= "ok" then
       view.message = "Cannot read directory: " .. (err or (result and result.status) or path_request)
       return nil
     end
     result.entries = result.entries or {}
+    if opts.folders then
+      local folders = {}
+      for _, entry in ipairs(result.entries) do
+        if not entry.file then folders[#folders + 1] = entry end
+      end
+      result.entries = folders
+    end
     local base = result.path
     for _, entry in ipairs(result.entries) do
       entry.label = display(entry.name)
@@ -363,7 +370,7 @@ function ui.file_view(opts)
     top = ui.viewport(top, selected, #shown, available, follow_selection)
     local frame = { self:draw_header(header_width or columns) }
     if #shown == 0 and available > 0 then
-      frame[2] = ui.line(columns, { { query and "No matches" or "(empty directory)", "muted" } })
+      frame[2] = ui.line(columns, { { query and "No matches" or opts.folders and "(no folders here)" or "(empty directory)", "muted" } })
     end
     for i = top, math.min(#shown, top + available - 1) do
       frame[i - top + 2] = draw_row(shown[i], columns, i == selected, focus)

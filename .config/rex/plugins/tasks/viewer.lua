@@ -12,6 +12,10 @@ local pane_remote = type(rex.args.repository) == "table"
 local remote = (board and board ~= "local") or pane_remote
 -- Set when the opener pane moved to another machine after this board opened.
 local moved, handoff
+-- Until the first reply, reads ask the store which board this pane's agent
+-- works on. A board picked here is noted for the pane with its next read.
+local locating, picked = rex.args.locate == true, nil
+local board_folder = type(rex.args.repository) == "string" and rex.args.repository or rex.args.directory
 local function child_status(name)
   return rex.args.board_root and name .. "/" .. rex.args.board_root or name
 end
@@ -791,6 +795,23 @@ local function command(request, viewer, source_label)
   return backend.command({ exec = rex.exec }, "tasks", args), { stdin = assert(rex.json.encode(request)), timeout = (remote and 16 or 8) + (request.timeout or 0) }
 end
 
+local function home_path(path)
+  local home = os.getenv("HOME") or ""
+  if home ~= "" and (path == home or path:sub(1, #home + 1) == home .. "/") then return "~" .. path:sub(#home + 1) end
+  return path
+end
+
+-- Point this pane, and every pane it opens, at another board.
+local function set_board(repository, alias)
+  board = alias or "local"
+  rex.args.board, rex.args.repository, board_folder = board, repository, repository
+  remote, pane_remote = board ~= "local", false
+  local name = alias or repository:match("([^/]+)/*$") or repository
+  if rex.session and rex.session.set_block_label then
+    viewer_panes.rename(ui.pane_title(rex.args.collection == "decisions" and "Decisions" or "📋 Tasks", name))
+  end
+end
+
 local decode
 -- Lane totals are independent of the screen and its long poll.
 local function poll_lane_totals()
@@ -1474,6 +1495,7 @@ local function waiting_for_page()
 end
 
 local batch_size = 25
+local choose_board
 
 -- Refresh the loaded prefix as one snapshot. A continuation normally reads only
 -- the next batch. If the board changed between reads, rebuild from the start.
@@ -1526,7 +1548,7 @@ local function load_page(options)
     if not extend then state.advance = nil end
   end
   local function read(cursor, probe)
-    local request = { op = "screen", id = scope_id(), tab = state.tab,
+    local request = { op = "screen", id = scope_id(), tab = state.tab, locate = locating or nil, remember = picked,
       hide_finished = lists_work() and not finished.checked or nil,
       limit = math.min(100, target - #items), cursor = cursor,
       since = probe and state.revision or nil, since_watch = probe and state.watch_revision or nil,
@@ -1540,6 +1562,13 @@ local function load_page(options)
     return fetch(app, request, not quiet, function(data, err)
       if not data then return failed(err) end
       if data.stamp then state.stamp = data.stamp end
+      local found = locating and data.located
+      locating, picked = false, nil
+      if found then board_folder = found.repository end
+      if found and found.reason == "agent" then
+        set_board(found.repository, found.board)
+        app:notify("Board of " .. (found.board or home_path(found.repository)) .. ", where this pane's agent works", "info")
+      end
       if probe and data.revision == state.revision and data.watch_revision == state.watch_revision then
         local recovered = failure ~= nil
         failure, state.more_error = nil, nil
@@ -1599,6 +1628,8 @@ local function load_page(options)
       if latest and list.index > 1 then list:select(1) end
       if state.tab == "details" and data.item then describe(data.item, options.keep_content or quiet) end
       if options.after then options.after() end
+      -- An empty board is rarely what the pane was opened for.
+      if found and (found.others or 0) > 0 and #items == 0 and tree_active() and not rex.args.pick and #app.pages == 0 then choose_board() end
       local advance = state.advance
       state.advance = nil
       if advance and list:current() and list:current().id == advance.id
@@ -1635,6 +1666,49 @@ local function load_more()
   end
 end
 
+local function open_board(repository)
+  for _, pane in ipairs({ activity_pane, decision_pane }) do
+    pane:check()
+    if pane.id then pane:toggle() end
+  end
+  set_board(repository)
+  route, notice, notice_until, moved = {}, nil, nil, nil
+  lane_totals, lane_totals_revision, lane_titles = {}, nil, {}
+  locating, picked = false, true
+  app:end_source()
+  if not rex.args.ssh then app:cancel_read() end
+  records:filter("")
+  for _, view in pairs(collections) do view:set_items({}) view.received = nil end
+  records:set_items({})
+  records.received = nil
+  state = { tab = "tree", folded = {} }
+  configure_tabs()
+  load_page()
+end
+
+local function choose_folder()
+  local _, err = ui.pick_folder(app, { title = "Open a folder's board", verb = "Open", path = board_folder,
+    source_block = rex.block_id, icons = rex.args.icons, accepted = open_board,
+    list_dir = function(path, block, folders)
+      return rex.block.call("com.superlogical.terminal", "list_dir",
+        { block_id = block or rex.block_id, path = path, files = not folders })
+    end })
+  if err then app:notify(err, "warning") end
+end
+
+function choose_board()
+  dofile(ui.plugin_dir() .. "boards.lua")(ui, app, {
+    current = function() return board == "local" and board_folder or nil end,
+    command = function()
+      return backend.command({ exec = rex.exec }, "tasks", { "--boards", rex.args.directory or "",
+        rex.args.source_block or rex.block_id }), { timeout = 15 }
+    end,
+    choose = open_board, folder = choose_folder,
+  })
+end
+-- Boards are picked on this machine. A pane inside ssh shows one there.
+local function can_choose() return not state.id and not collection_title and not pane_remote and not rex.args.ssh end
+
 local function first_row() list:select(1) end
 local function tab_options()
   if not tree_active() then return { after = first_row } end
@@ -1666,7 +1740,7 @@ local function comment(target)
 end
 
 local keys = {
-  F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F8 = "activity", F9 = "decisions",
+  F3 = "boards", F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F8 = "activity", F9 = "decisions",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
   ["\15"] = "comment", ["[111;5u"] = "comment",
   ["[57349u"] = "delete",
@@ -1680,6 +1754,7 @@ local shortcuts = {
   { "Double-click", "Open a lane or task" },
   { "Ctrl+R", "Refresh" },
   { "F5", "Open the local board or follow the work pane to its new host.", short = "Switch board" },
+  { "F3", "Open another board from the ones this machine knows, or from any folder.", short = "Open a board" },
   { "Esc", "Close pane" },
   { section = "Progress" },
   { "← →", "Fold or expand a branch, or move to its parent or first child.", short = "Fold / expand" },
@@ -1729,9 +1804,13 @@ end
 app = ui.app{
   body = board_body,
   footer_order = ui.action_order{ "Ctrl+Enter", "Ctrl+B", "Ctrl+X",
-    "F4", "F5", "F7", "F8", "F9" },
+    "F3", "F4", "F5", "F7", "F8", "F9" },
   actions = function()
     local actions = {}
+    if can_choose() then
+      actions[#actions + 1] = { label = "Open a board", short = "Boards", key = "F3", action = "boards", section = "Board" }
+      actions[#actions + 1] = { label = "Open a folder's board", section = "Board", run = choose_folder }
+    end
     if state.id then
       actions[#actions + 1] = ui.zoom_action(rex)
     end
@@ -1859,16 +1938,17 @@ function app:before_frame()
   elseif item and item.kind == "comment" then
     heading.left, heading.right = { { (parent_label(item) or "") .. " › ", "info" }, { "Comment #" .. item.id, "title" } }, nil
   end
-  local switch
+  local switches = {}
   if not state.id and not collection_title and (pane_remote or moved) then
     local label = moved and moved.kind == "ssh" and (ui.host.label(moved) or "remote") or "local board"
-    switch = { "F5", "Open " .. label, action = "local_board" }
+    switches[1] = { "F5", "Open " .. label, action = "local_board" }
   end
   if project_tab() and not scope_id() and not waiting_for_page() then
     self.body, self.focus, self.counter, self.message = no_project, tabs, nil, nil
     self.hints = { ui.views_hint, ui.close_hint }
     return
   end
+  if can_choose() then switches[#switches + 1] = { "F3", "Boards", action = "boards" } end
   if waiting_for_page() or state.unavailable then
     local content = unavailable
     if self.loading then
@@ -1880,7 +1960,7 @@ function app:before_frame()
     self.body = (state.id or collection_title) and record_loading or board_loading
     self.focus, self.counter, self.message = tabs, nil, failure
     self.hints = collection_title and { ui.refresh_hint, ui.close_hint } or { ui.views_hint, ui.refresh_hint, ui.close_hint }
-    if switch then self.hints[#self.hints + 1] = switch end
+    for _, hint in ipairs(switches) do self.hints[#self.hints + 1] = hint end
     return
   end
   local reading = state.tab == "details"
@@ -1899,7 +1979,7 @@ function app:before_frame()
       self.hints[#self.hints + 1] = { "Ctrl+Enter", "Open record", action = "root", priority = 3 }
     end
   end
-  if switch then self.hints[#self.hints + 1] = switch end
+  for _, hint in ipairs(switches) do self.hints[#self.hints + 1] = hint end
   local target = tree_active() and list:current() or ((state.id or project_tab()) and item)
   local status_item = status_target()
   local verb = status_action(status_item)
@@ -1942,7 +2022,7 @@ function app:before_frame()
       title = where and "No Rex Tasks board in " .. where or "No projects on this board yet",
       short = where and "No board on " .. place.host or "No projects yet",
       actions = place and { { "⌃R", "Refresh" }, { "F5", "Open local board" }, { nil, "Agents start one with op=create kind=project" } }
-        or { { "⌃R", "Refresh" }, { nil, "Agents start one with op=create kind=project" } },
+        or { { "F3", "Other boards" }, { "⌃R", "Refresh" }, { nil, "Agents start one with op=create kind=project" } },
     }
   else
     if list == project_rows then project_rows.empty = "No " .. empty else records.empty = "No " .. empty end
@@ -2048,6 +2128,10 @@ function app:on_key(key)
     end
     return true
   end
+  if key == "boards" then
+    if can_choose() then choose_board() end
+    return true
+  end
   if key ~= "local_board" and (waiting_for_page() or state.unavailable) then
     if key == "tab" or key == "backtab" then return tabs:handle(key) end
     return key ~= "accelerator" and key ~= "click" and key ~= "refresh" and key ~= "quit" and key ~= "close" and key ~= "idle"
@@ -2125,6 +2209,9 @@ state = { id = rex.args.record_id, kind = rex.args.record_kind, project = rex.ar
   tab = rex.args.collection or (rex.args.record_id and "details" or "tree"), folded = {} }
 configure_tabs()
 load_page()
+if rex.args.pick and can_choose() then
+  if rex.args.pick == "folder" then choose_folder() else choose_board() end
+end
 local root_status = rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"
 -- Follow the opener pane: when it enters or leaves ssh, say so and offer its
 -- board on F5. The open board stays until the user switches.

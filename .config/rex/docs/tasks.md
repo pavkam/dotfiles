@@ -20,6 +20,7 @@ The store package, one module per concern:
 | `engine`, `scheduling`, `coordination`, `timeline`, `values` | Board logic, one locked snapshot per request |
 | `files`, `jsonx` | The board on disk: `.tasks/` JSON documents in the exact bytes the earlier Lua store wrote, a redo journal, symlink-safe paths |
 | `repository` | Which board a directory uses, and the repository identity cross-host boards share |
+| `boards` | Which board a pane opens, and the boards offered to choose from (`--boards`) |
 | `transport`, `discovery`, `peer`, `project` | Cross-host boards, master discovery, Codex peers, shared projects |
 | `reminders` | Deadline clock, one per board, under a `flock` on `.clock` |
 | `system` | Processes from argument lists, atomic writes, `flock(2)` locks |
@@ -27,7 +28,7 @@ The store package, one module per concern:
 ## Data
 
 - **Board:** `.tasks/` at the root of the repository's main worktree (shared by every worktree), or the nearest `.tasks` above the directory outside Git.
-- **Registry and state:** `$XDG_STATE_HOME/rex/tasks`. Master boards live in `$XDG_DATA_HOME/rex/tasks/boards`. `~/.config/rex/task-boards.json` holds the host identity and board aliases.
+- **Registry and state:** `$XDG_STATE_HOME/rex/tasks`. `known.json` there notes the board each agent block last wrote to or a person picked for it, with the pane's directory at that time, and the boards used on this machine. The viewer sends `locate` with its first read and gets the chosen board back as `located`, so finding it costs no extra process. Master boards live in `$XDG_DATA_HOME/rex/tasks/boards`. `~/.config/rex/task-boards.json` holds the host identity and board aliases.
 - **Locks:** `flock(2)` on `.tasks/.lock`, the same lock `flock(1)` and `lockf(1)` take, so older clients can share a board.
 
 ## Placement
@@ -89,6 +90,7 @@ A request that changes reminders, and any wait or poll, makes sure the board's c
 
 ## Tests
 
+- `backend/tests/test_tasks_boards.py`: which board a pane opens and the list of boards.
 - `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.
 - `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport, projects and masters.
 - `tests/task_*_e2e.py` on the [SSH rig](testing.md): the master and messages over a real sshd, shipping the backend into each sandbox.

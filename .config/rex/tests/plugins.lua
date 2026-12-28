@@ -2726,6 +2726,101 @@ do
     check(remote_board.closed and focused == "other", "Focus the ready board before closing the old one")
   end
   do
+    -- A pane opens the board its agent works on, offers the others when its own
+    -- folder is empty, and opens any folder's board in place.
+    local requests, renamed, listed, located = {}, nil, nil, nil
+    local rows = { { id = 5, kind = "project", title = "Search", total = 0, completed = 0, effective_status = "open",
+      agent = "a", block_id = "block:a", description = "" } }
+    local known = { { repository = "/src/tools", path = "~/tools", name = "tools", projects = 2, changed = os.time() - 120 },
+      { repository = "/work", path = "~/work", name = "work", projects = 0, here = true } }
+    local folders = { ["/"] = { "src", "work" }, ["/src"] = { "tools", ".hidden" }, ["/src/tools"] = {}, ["/work"] = {} }
+    local boards_host = { block_id = "viewer",
+      json = { encode = function(args) return args end, decode = function(value) return value end },
+      session = { set_block_label = function(spec) renamed = spec.label return {} end, list_blocks = function() return { blocks = {} } end },
+      block = { call = function(_, method, spec)
+        if method ~= "list_dir" then return end
+        local path = spec.path ~= "" and spec.path or "/work"
+        if not folders[path] then return { status = "missing" } end
+        check(not spec.files, "The folder dialog never asks for files")
+        local entries = {}
+        for i, name in ipairs(folders[path]) do entries[i] = { name = name } end
+        return { status = "ok", path = path, entries = entries }
+      end },
+      exec = function(argv, options)
+        if argv[4] == "--boards" then
+          listed = argv
+          return { ok = true, stdout = { items = known } }
+        end
+        local sent = {}
+        for name, value in pairs(options.stdin) do sent[name] = value end
+        requests[#requests + 1] = sent
+        local empty = sent.repository == nil and not (located and located.reason == "agent")
+        return { ok = true, stdout = { revision = 1, items = empty and {} or rows, located = sent.locate and located or nil } }
+      end }
+    local function open_board(answer, extra)
+      requests, renamed, listed, located = {}, nil, nil, answer
+      local args = { board = "local", source_block = "fixture", directory = "/work", locate = true }
+      for name, value in pairs(extra or {}) do args[name] = value end
+      return launch("tasks", boards_host, nil, args)
+    end
+    local agent = open_board({ repository = "/src/tools", reason = "agent" })
+    check(requests[1].locate and requests[1].directory == "/work" and not requests[1].remember)
+    has(screen(agent, 90, 20), "Search")
+    has(screen(agent, 90, 20), "Board of /src/tools, where this pane's agent works")
+    check(#agent.pages == 0 and renamed:find("tools", 1, true))
+    key(agent, "refresh")
+    check(requests[#requests].repository == "/src/tools" and not requests[#requests].locate, "Later reads stay on that board")
+
+    local mine = open_board({ repository = "/work", reason = "folder" })
+    check(#mine.pages == 0 and not renamed)
+    has(footer(mine, 90, 20), "F3 Boards")
+
+    local empty = open_board({ repository = "/work", reason = "folder", empty = true, others = 1 })
+    check(#empty.pages == 1 and listed[5] == "/work" and listed[6] == "fixture")
+    local card = screen(empty, 90, 24)
+    for _, text in ipairs({ "Open a board", "● work", "2 projects", "2m ago", "~/tools", "None" }) do has(card, text) end
+    has(screen(empty, 46, 20), "2 projects")
+    check(empty.pages[1].focus:current().name == "tools", "Start on a board that has projects")
+    key(empty, "text", "wor")
+    check(empty.pages[1].focus:current().name == "work", "Typing filters the boards")
+    key(empty, "quit") key(empty, "quit")
+    check(#empty.pages == 0 and not empty.closed, "Esc clears the filter, then keeps the empty board")
+    has(screen(empty, 90, 20), "No projects on this board yet")
+    has(screen(empty, 90, 20), "F3 Other boards")
+    key(empty, empty:binding("OR"))
+    key(empty, "open")
+    check(#empty.pages == 0 and requests[#requests].repository == "/src/tools" and requests[#requests].remember)
+    has(screen(empty, 90, 20), "Search")
+    check(renamed:find("tools", 1, true))
+    key(empty, "refresh")
+    check(not requests[#requests].remember, "A choice is noted once")
+
+    -- The folder dialog starts on the board's folder in its parent.
+    key(empty, "boards") key(empty, empty:binding("\15"))
+    local page = empty.pages[1]
+    check(#empty.pages == 1 and page.focus:current().path == "/src/tools")
+    check(not screen(empty, 90, 24):find("hidden", 1, true))
+    key(empty, empty:binding("[104;5u"))
+    has(screen(empty, 90, 24), ".hidden")
+    key(empty, "backspace")
+    check(page.focus:current().path == "/src")
+    key(empty, "right")
+    has(screen(empty, 90, 24), "tools")
+    key(empty, "down") key(empty, "down")
+    check(page.focus:current().path == "/src/tools")
+    key(empty, "last")
+    check(page.focus:current().path == "/work")
+    for _, size in ipairs({ { 46, 40 }, { 30, 10 }, { 20, 6 } }) do screen(empty, size[1], size[2]) end
+    key(empty, "open")
+    check(#empty.pages == 0 and requests[#requests].repository == "/work" and requests[#requests].remember)
+
+    local direct = open_board({ repository = "/work", reason = "folder", empty = true, others = 1 }, { pick = "folder" })
+    check(#direct.pages == 1 and direct.pages[1].card_title == "Open a folder's board", "The palette opens the dialog at once")
+    local record = launch("tasks", boards_host, nil, { board = "local", source_block = "fixture", record_id = 5, record_kind = "project" })
+    key(record, "boards")
+    check(#record.pages == 0 and not footer(record, 90, 20):find("Boards", 1, true), "Record panes keep their board")
+  end
+  do
     -- A board routed to the master host names it; an unreachable master reads as read-only.
     local master_host = { exec = function() return { ok = true, stdout = "board" } end,
       json = { encode = function(args) return args.op end, decode = function()

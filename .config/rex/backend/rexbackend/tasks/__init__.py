@@ -2,6 +2,7 @@
 
     tasks <block> <agent> [--viewer]      request on stdin → reply (see engine)
     tasks --resolve <board> <cwd> <repo>  → {repository, key}
+    tasks --boards <cwd> [block]           → {items}, the boards this machine knows
     tasks --digest <text>                 → {digest}
     tasks --stdio                         envelope from another host → {protocol, result|error}
     tasks --peer <block> <pid> [program]  Codex contact / message (JSON on stdin)
@@ -131,7 +132,7 @@ def stdio():
 
 
 def request(args):
-    from . import engine, repository, transport
+    from . import boards, engine, repository
     req = read_object()
     # A JSON null board is not the local board: it fails as an invalid alias.
     board, pane = req.pop("board", "local"), req.pop("pane_name", None) or ""
@@ -141,6 +142,37 @@ def request(args):
     req.pop("_viewer_action", None)
     if viewer and req.get("op") in ("block", "decide"):
         req["_viewer_action"] = True
+    # A viewer opened from a pane asks for the board its agent works on, and
+    # notes the board a person picked instead.
+    find = viewer and req.pop("locate", None) is True
+    picked = viewer and req.pop("remember", None) is True
+    directory, found = req.get("directory"), None
+    if find and board == "local" and not req.get("repository") and directory:
+        found = boards.locate(block, directory)
+        board, req["repository"] = found.get("board", "local"), found.get("repository")
+        if not req["repository"]:
+            del req["repository"]
+    explicit = req.get("repository")
+    worked = engine.is_write(req.get("op")) and not viewer and not agent.endswith(" (board)")
+    result = answer(board, block, agent, req, viewer, pane)
+    if (picked or worked) and system.block(block) and not isinstance(explicit, dict):
+        try:
+            if board == "local":
+                boards.remember(block, directory, repository.root(explicit or directory))
+            else:
+                # The authority resolves the folder, so note the one this request meant.
+                from . import transport
+                boards.remember(block, directory, explicit or transport.route(board)[3] or repository.portable(directory),
+                                board)
+        except (OSError, RuntimeError, Failure):
+            pass  # The note is a convenience. The request itself succeeded.
+    if found:
+        result["located"] = found
+    return result
+
+
+def answer(board, block, agent, req, viewer, pane):
+    from . import engine, repository, transport
     if board != "local":
         return transport.forward(board, block, agent, req, viewer, pane)
     if isinstance(req.get("repository"), dict):
@@ -205,6 +237,9 @@ def dispatch(args):
         return {"digest": system.sha256(args[1])}
     if mode == "--resolve":
         return resolve(args[1], args[2], args[3] if len(args) > 3 else "")
+    if mode == "--boards":
+        from . import boards
+        return boards.listing(args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else None)
     if mode == "--stdio":
         return stdio()
     if mode == "--peer":

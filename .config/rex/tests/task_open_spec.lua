@@ -40,6 +40,7 @@ local function client(layout)
       if method == "process" then return { foreground = fake.foreground or { pid = 11, name = "zsh", cwd = "/work/repo/src" } } end
       if method == "title" then return { owner = fake.foreground, title = "agent@box:/srv/project" } end
       if method == "list_dir" then fake.listed = true return { status = "ok", path = "/work/repo/src" } end
+      if method == "write" then fake.typed = args return {} end
       if method == "program_status" then return { records = fake.reports and fake.reports[args.block_id] or {} } end
     end },
     call = function(method, args)
@@ -146,6 +147,36 @@ describe("Tasks palette actions", function()
     assert.are.equal("block:child", fake.focus)
     table.remove(fake.blocks, 2)
     assert.has_error(function() toggle("block:child") end, "The parent board closed. Open Tasks from the work pane.")
+    assert.are.equal(1, #fake.splits)
+  end)
+
+  it("asks for the agent's board unless the caller names a board, repository or project", function()
+    local fake = client({ block_id = "block:pane" })
+    local ctx = { session_id = "session:1", block_id = "block:pane" }
+    for _, args in ipairs({ {}, { repository = "/work/other" }, { project = 4 }, { board = "team" } }) do fake.toggle(ctx, args) end
+    local function options(i) return fake.splits[i].layout.block.options.command.args end
+    assert.is_true(options(1).locate)
+    for i = 2, 4 do assert.is_nil(options(i).locate) end
+    fake.actions.open_decisions.run(ctx, {})
+    assert.is_true(options(5).locate)
+  end)
+
+  it("opens the pickers in a new board or in the one already there", function()
+    local fake = client({ block_id = "block:pane" })
+    local ctx = { session_id = "session:1", block_id = "block:pane" }
+    fake.actions.open_task_folder.run(ctx)
+    local args = fake.splits[1].layout.block.options.command.args
+    assert.are.equal("folder", args.pick)
+    fake.blocks = { fake.pane, { block_id = "block:fa-ce", placement = "placed", window_id = "window:1",
+      creator_name = "com.superlogical.terminal" } }
+    fake.reports = { ["block:fa-ce"] = { { app = "rex-tasks", id = args.status_id, owner = { pid = 19 } } } }
+    fake.actions.open_task_board.run(ctx)
+    assert.are.same({ block_id = "block:fa-ce", session_id = "session:1", data = "\27OR" }, fake.typed)
+    fake.foreground = { name = "rex", pid = 19 }
+    fake.actions.open_task_folder.run({ session_id = "session:1", block_id = "block:fa-ce" })
+    assert.are.equal("\27OR\15", fake.typed.data)
+    assert.are.equal("block:fa-ce", fake.focus)
+    assert.is_nil(fake.closed)
     assert.are.equal(1, #fake.splits)
   end)
 

@@ -2,7 +2,7 @@
 
 Press **Ctrl+Space**, then **T**, or choose **Tasks: Toggle** from the Rex
 palette. All seven tabs share one screen. **Progress**, **History** and **Ready**
-cover the current directory’s board. Select a project, lane or task in **Progress**
+cover one board, normally the current directory’s. Select a project, lane or task in **Progress**
 to choose the project for **Details**, **Comments**, **Prerequisites** and **Artifacts**.
 Click a tab or use **Tab** and **Shift+Tab** to switch views. **Esc** closes the board.
 The viewer follows changes automatically. Pass `project=<id>` to limit the board to one project.
@@ -50,6 +50,35 @@ This keeps the claim and prevents agents from resuming the task. The button
 changes to **Decide**. In sortable tables **Ctrl+B** still reverses the order.
 **Ctrl+X** asks for confirmation before cancelling a task or every unfinished
 task in a lane.
+
+### Find the board
+
+An agent can work in another folder than the one its pane was opened in. Tasks
+opens the first of these that applies:
+
+1. The board the pane’s agent last changed, or the one you picked for the pane.
+   The pane has to be in the same directory as then.
+2. The directory’s own board, when it has projects.
+3. The board noted for the pane while it was in another directory.
+4. A known board whose history names the pane.
+5. The directory’s own board. When it is empty and other boards have projects,
+   the list of boards opens over it.
+
+A short notice names the board when it comes from the agent. Reading a board
+never moves a pane to it.
+
+Press **F3** or choose **Tasks: Open Board…** in the Rex palette to switch
+boards in place. The list holds boards used on this machine, the repositories
+the [start menu](../../../../shell/start-menu.example.yaml) scans, and the home and
+current folders. Boards with projects come first. Type to filter. **Ctrl+O** in the list,
+**Tasks: Open Folder…** in the palette or **Open a folder’s board** in Actions
+opens a folder dialog. Use **→** to expand a folder, **Backspace** to go up,
+**Ctrl+H** for hidden folders and **Enter** to open the selected one. The pane
+keeps your choice until its agent changes another board.
+
+The list belongs to the machine the pane runs on. It is not offered for a board
+read through plain SSH. Pass `repository=` to `open_tasks` to open a folder’s
+board from a script.
 
 ### Questions for you
 

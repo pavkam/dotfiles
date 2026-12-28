@@ -40,6 +40,15 @@ function tasks.setup(opts)
     if project and project < 1 then error("Choose a positive project ID", 0) end
     local decisions = args and args.decisions
     local base = (decisions and "decisions-" or "") .. board_status(board)
+    local pick = args and args.pick
+    -- F3 and Ctrl+O are the board's own keys for the two pickers.
+    local function pick_in(block_id)
+      assert(opts.ui.focus_pane(rex, block_id))
+      local sent, problem = rex.block.call(sidebar.terminal, "write", { block_id = block_id, session_id = ctx.session_id,
+        data = "\27OR" .. (pick == "folder" and "\15" or "") })
+      if not sent then error(problem or "Cannot reach the open board. Press F3 there.", 0) end
+      return { block_id = block_id }
+    end
     if not decisions and not project and not keep_open and not (args and args.repository) then
       local reports = rex.block.call(sidebar.terminal, "program_status", { block_id = source.block_id })
       for _, record in ipairs(reports and reports.records or {}) do
@@ -53,6 +62,7 @@ function tasks.setup(opts)
               local root = rex.block.call(sidebar.terminal, "program_status", { block_id = block.block_id })
               for _, status in ipairs(root and root.records or {}) do
                 if status.app == "rex-tasks" and (status.id or ""):match("^tasks%-view") then
+                  if pick then return pick_in(block.block_id) end
                   if panes[status.id] then return panes[status.id].toggle(ctx, source, block.block_id) end
                   assert(opts.ui.focus_pane(rex, block.block_id))
                   return { block_id = block.block_id }
@@ -64,6 +74,7 @@ function tasks.setup(opts)
         end
         if record.app == "rex-tasks" and (id:sub(1, #base) == base or
           (not (args and args.board) and id:match("^tasks%-view"))) then
+          if pick then return pick_in(source.block_id) end
           local process = rex.block.call(sidebar.terminal, "process", { block_id = source.block_id })
           local foreground = process and process.foreground
           if foreground and record.owner and foreground.name == "rex" and foreground.pid == record.owner.pid then
@@ -100,6 +111,7 @@ function tasks.setup(opts)
     end
     local existing = pane.find(source, blocks)
     if existing then
+      if pick then return pick_in(existing) end
       if keep_open or (args and args.handoff) then return { block_id = existing } end
       return pane.toggle(ctx, source, existing)
     end
@@ -110,7 +122,10 @@ function tasks.setup(opts)
     return pane.open(ctx, source, { board = board,
       collection = decisions and "decisions" or nil,
       project = project, project_title = args and args.title, status_id = status_id, source_block = source.block_id,
-      repository = repository, directory = cwd, ssh = ssh,
+      repository = repository, directory = cwd, ssh = ssh, pick = pick,
+      -- The agent in the pane can work on another folder's board. The viewer
+      -- asks the store unless the caller named a board or a project.
+      locate = board == "local" and not repository and not project and not ssh or nil,
       source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source),
       source_program = opts.ui.pane_program(rex, source) },
       { focus = not keep_open and not (args and args.handoff), cwd = cwd,
@@ -128,6 +143,15 @@ function tasks.setup(opts)
     end,
   }
   rex.bind(opts.key, "open_tasks")
+
+  for name, action in pairs({
+    open_task_board = { "Tasks: Open Board…", "Choose from the boards this machine knows", "boards" },
+    open_task_folder = { "Tasks: Open Folder…", "Choose a folder and open its projects", "folder" },
+  }) do
+    rex.action{ name = name, title = action[1], description = action[2],
+      keywords = "tasks project board folder repository open find",
+      run = function(ctx) return show_board(ctx, { pick = action[3] }) end }
+  end
 
   rex.action{
     name = "open_decisions", title = "Tasks: Decisions",

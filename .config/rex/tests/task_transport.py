@@ -76,7 +76,12 @@ class TransportTests(unittest.TestCase):
         worker("ack", cursor=events[-1]["id"])
         self.assertEqual(worker("inbox")["count"], 0)
         self.assertGreater(self.cli({"op": "inbox"}, False)["count"], 0)
-        self.assertFalse((self.root / "worker").exists())
+        # The worker keeps no board state, only the note of which board its pane uses.
+        kept = sorted(p.name for p in (self.root / "worker").rglob("*") if p.is_file())
+        self.assertEqual(kept, ["known.json", "known.json.lock"])
+        located = self.cli({"op": "screen", "tab": "tree", "locate": True, "directory": str(self.root)}, viewer=True)
+        self.assertEqual(located["located"], {"board": "team", "reason": "agent", "repository": str(self.root / "checkout")})
+        self.assertEqual(located["items"][0]["title"], "Hub")
 
     def test_route_and_protocol_fail_closed(self):
         for board in ["missing", "-bad", "hub;echo", None]:

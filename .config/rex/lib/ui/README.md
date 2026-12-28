@@ -330,6 +330,25 @@ for counts, `work:log` for each outcome and `work.cancelled` at safe boundaries.
 The plugin owns validation, transfer, cleanup and recovery. Return a summary
 and optional list of errors, or `nil, message` to correct an invalid path.
 
+#### Choosing a folder
+
+`ui.pick_folder(owner, opts)` opens a card with the folders around `path`, which
+starts selected in its parent. **→** and **←** expand and collapse, **Backspace**
+goes up, typing filters, **Ctrl+H** shows hidden folders and **Enter** takes the
+selected one. It reads the machine the viewer runs on.
+
+```lua
+ui.pick_folder(app, {
+  title = "Open a folder's board", verb = "Open", path = current,
+  source_block = rex.block_id, accepted = open_board,
+})
+```
+
+`validate(path)` can return another path, or `nil, message` to keep the dialog
+open. Supply `list_dir(path, block, folders)` for another provider. The call
+returns `nil, message` when `path` cannot be read. `ui.file_view{ folders = true }`
+is the same folders-only tree for a custom layout.
+
 #### Dialog sizes
 
 `app:prompt`, `app:confirm`, `app:palette` and `ui.item_prompt` accept the same
