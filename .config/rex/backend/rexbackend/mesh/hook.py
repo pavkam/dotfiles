@@ -24,6 +24,13 @@ def start(source):
     return request({"op": "arrive"})
 
 
+def say(agent, text):
+    """Codex reads output that starts with "[" as JSON, so it gets the notice in its SessionStart envelope."""
+    if agent == "codex":
+        text = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
+    print(text)
+
+
 def run(when, agent):
     try:
         data = json.loads(sys.stdin.read() or "{}") if not sys.stdin.isatty() else {}
@@ -34,9 +41,9 @@ def run(when, agent):
             os.environ["CODEX_THREAD_ID"] = data["session_id"]
         if when == "start":
             member = start(data.get("source"))
-            print(f"[mesh] You are on mesh as {member['address']}." if "address" in member else
-                  "[mesh] The session hook adds you to mesh. If mesh whoami says that you have not joined, "
-                  "run mesh join yourself.")
+            say(agent, f"[mesh] You are on mesh as {member['address']}." if "address" in member else
+                "[mesh] The session hook adds you to mesh. If mesh whoami says that you have not joined, "
+                "run mesh join yourself.")
         elif not (agent == "claude" and data.get("reason") in GOES_ON) and request({"op": "status"})["running"]:
             request({"op": "leave", "agent": None})
     except (MeshError, OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
