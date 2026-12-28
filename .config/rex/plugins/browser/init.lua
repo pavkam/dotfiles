@@ -53,7 +53,7 @@ function browser.setup(opts)
     run = function(ctx) return run(ctx, true) end,
   }
   rex.action{
-    name = "browser_url", title = "Terminal Browser · Open URL",
+    name = "browser_url", title = "Open URL",
     description = "Enter a web address or choose a pinned or recent URL",
     keywords = "browser web localhost history bookmarks favorites",
     args = { url = "string?" },

@@ -107,7 +107,7 @@ describe("Tasks palette actions", function()
 
   it("groups the board and master commands under Tasks", function()
     local actions = client({ block_id = "block:pane" }).actions
-    assert.are.equal("Tasks: Toggle", actions.open_tasks.title)
+    assert.are.equal("Toggle Tasks", actions.open_tasks.title)
     assert.are.equal("Tasks: Make Master", actions.task_master.title)
   end)
 

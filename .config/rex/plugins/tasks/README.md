@@ -1,6 +1,6 @@
 # Agent Tasks
 
-Press **Ctrl+Space**, then **T**, or choose **Tasks: Toggle** from the Rex
+Press **Ctrl+Space**, then **T**, or choose **Toggle Tasks** from the Rex
 palette. All seven tabs share one screen. **Progress**, **History** and **Ready**
 cover one board, normally the current directory’s. Select a project, lane or task in **Progress**
 to choose the project for **Details**, **Comments**, **Prerequisites** and **Artifacts**.

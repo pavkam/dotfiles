@@ -194,7 +194,7 @@ function notes.setup(opts)
 
   rex.action{
     name = "save_note",
-    title = "Add Note from Selection",
+    title = "Open New Note from Selection",
     description = "Save selected terminal text to Notes",
     keywords = "note capture copy selection save to notes",
     run = function(ctx)

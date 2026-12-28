@@ -108,7 +108,7 @@ function M.setup(opts)
     }))
   end
   rex.action{
-    name = "open_files", title = "Open Files pane",
+    name = "open_files", title = "Open Files",
     description = "Open a native file pane for a local or SSH directory",
     keywords = "commander browse directory explorer local ssh remote copy move rename delete mkdir",
     run = function(ctx) return open(ctx) end,

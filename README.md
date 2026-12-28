@@ -81,13 +81,15 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 
 | Key | Opens |
 | --- | --- |
-| **F** | Open a Files pane for local or SSH directories |
+| **F** | Open Files: local or SSH directories |
+| **G** | Open Git Log |
 | **A** | Toggle Activity |
-| **N** | Notes |
-| **M** | [Mesh](#agent-messaging): linked computers, channels and messages of the agents |
-| **T** | [Agent Tasks](#agent-tasks) |
-| **B** | [Browser](#browser) |
-| **U** | Another URL in a new browser tab |
+| **N** | Toggle Notes |
+| **M** | Toggle Mesh: [linked computers, channels and messages](#agent-messaging) of the agents |
+| **T** | Toggle Tasks: [Agent Tasks](#agent-tasks) |
+| **B** | Toggle Terminal Browser: [Browser](#browser) |
+| **U** | Open URL: another URL in a new browser tab |
+| **Enter** | Open New Note from Selection |
 
 Files, Activity, Notes, Mesh and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes, Mesh and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
 
@@ -251,7 +253,7 @@ For quick capture to **Home**, press **Alt+Space** and search for **Add Note**.
 
 - **Add Note…** lets you type the body.
 - **Add Note from Clipboard** reads the system clipboard on the Rex server. If it has no text, Notes asks the pane for the most recent text a program copied there (OSC 52). Rex keeps that copy for about a minute.
-- **Add Note from Selection** copies the current terminal selection when the Rex app and server share the same Mac clipboard. **Ctrl+Space** then **Enter** does the same. On other hosts, copy the text and paste it into **Add Note…**.
+- **Open New Note from Selection** copies the current terminal selection when the Rex app and server share the same Mac clipboard. **Ctrl+Space** then **Enter** does the same. On other hosts, copy the text and paste it into **Add Note…**.
 
 Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel. Saving keeps focus in the terminal. At 50 columns or fewer, open the list yourself with **Ctrl+Space → N**.
 

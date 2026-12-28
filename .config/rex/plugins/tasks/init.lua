@@ -133,7 +133,7 @@ function tasks.setup(opts)
   end
 
   rex.action{
-    name = "open_tasks", title = "Tasks: Toggle",
+    name = "open_tasks", title = "Toggle Tasks",
     description = "Browse agent projects, lanes and tasks",
     keywords = "work tasks agents tracker project board",
     -- local_board = true opens this machine's board even from a pane in ssh.
