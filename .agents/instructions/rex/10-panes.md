@@ -36,6 +36,6 @@ These rules apply because this agent runs in a Rex pane. Use the rex skill for c
   rex cp inbox-app.bundle HOST:/tmp/                 # commits, when pushing is not allowed
   ```
 
-  Every later command for that agent needs `-S HOST -s inbox-app` too, also capture and close.
+  Every later command for that agent needs `-S HOST -s inbox-app` too, also capture and close. A session stays when its last pane closes, so end yours with `rex -S HOST kill inbox-app` when the work is done.
 - **Agent start.** Launch children in the parent's working directory, or another already-trusted one, so no trust prompt appears. Pass the task in the launch command, then capture the pane to confirm the child is working. A trust prompt can still appear, for example in a home folder. Clear it only when the user's task covers that directory, and note that it defaults to "No, exit", so select the trust option before confirming; otherwise ask the user.
 - **Agent handoff.** Include the parent's block ID, label, mesh address, workspace and team channel in each brief. Have each child join mesh from its own pane, watch its mail in the background, post the result on its assigned task and send the parent one direct message. The parent reviews the result, then closes the child with `rex block close <block-id>` if satisfactory or sends a follow-up through mesh. Close every child before reporting.
