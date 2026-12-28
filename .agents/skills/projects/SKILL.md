@@ -1,27 +1,68 @@
 ---
 name: projects
-description: Start or resume a Rex project, organize lanes, coordinate a development team, register a member, review work and recover stalled handoffs on one shared task board.
+description: Start or resume a Rex project, organize lanes, coordinate a development team, register a member, review work and recover stalled handoffs on one shared task board, with the project command.
+allowed-tools: Bash(project:*)
 ---
 
 # Agent Tasks in Rex
 
-Use the installed [board guide](~/.config/rex/plugins/tasks/README.md) for action names, fields, status rules and examples. Verify your live session and full block ID against the conversation and process. Target them explicitly. A detached runner can inherit someone else's block.
+Use `project` for the board and `mesh` for messages. Every command prints one line of JSON without empty fields, and `project COMMAND --help` lists the options. An error is `{"error": "…"}` with exit code 2.
+
+- **Join mesh first.** Mesh then proves which pane is yours, also in Codex, which can inherit another pane's block. Without mesh the board trusts `REX_BLOCK` and nobody hears about your handoffs.
+- **The board** is the one of the folder you run the command in. Use `--repository DIR` for another and `--board NAME` for a named one on another host.
+- **Handoffs tell people.** `join`, `assign`, `ask`, `answer`, `submit`, `review`, `move` and `finish` send one mesh message to whoever has to know. `told` in the reply lists them. Don't send the same news again. Tell anyone listed as `not sent` yourself, or your lead when they left.
+
+## Commands
+
+```sh
+# Everyone
+project list                                   # open projects, --all for finished ones
+project show ID                                # a project with lanes, team and mesh addresses, or a task with comments and evidence
+project tasks PROJECT --lane LANE              # unfinished tasks
+project comment ID "Approach: rebuild in place"
+
+# Lead
+project create "Search indexing" --description "Why and what" --wip 1    # starts a team that you lead
+project lane PROJECT "Index"
+project task LANE "Build index" --description - --path search:src/index --needs ID --ready
+project assign PROJECT MEMBER reviewer         # builder, reviewer, ux or remove, --lane to restrict
+project answer QUESTION "Keep it. Resume."
+project escalate TASK "Choice, recommendation and impact"                # the user decides
+project move TASK integrating                  # after the review, then merge and test, then done
+project finish PROJECT                         # releases the team
+
+# Builder, or the lead when building
+project join PROJECT                           # members only
+project claim PROJECT                          # the next task you can work on
+project ask TASK "Keep the old index? I recommend yes."
+project submit TASK COMMIT --evidence "Index tests passed"
+
+# Reviewer
+project review TASK VERSION -                  # findings from standard input, for exactly that version
+
+# Follow a project
+project wait PROJECT                           # in the background, ends with the next unread changes
+project ack PROJECT EVENT                      # the last one you handled
+project api OPERATION key=value …              # recover, remind, history, search, ttl and the rest
+```
+
+The [board guide](~/.config/rex/plugins/tasks/README.md) has every operation, field and status rule.
 
 ## Find the work
 
 The board holds claims, questions, decisions and evidence. Messages follow the mesh skill. A mesh role is self-described and grants no board permissions.
 
-- Resolve the repository from the working pane. Linked worktrees normally share the main checkout’s board. Elsewhere use the nearest board. IDs belong to one board.
+- Linked worktrees normally share the main checkout’s board. Elsewhere the nearest board counts. IDs belong to one board.
 - **Given a handoff** — keep its host, board, repository, project and lane. Read the brief and relevant history. On a managed team, join from your own pane and wait for the lead's assignment. On an ordinary board, watch the supplied project and follow the existing handoff. Never bootstrap another project or assume a role from a label.
 - **Leading** — reuse the matching project. Check its brief, owners, pending questions and worktrees before changing anything. Contact any existing lead. For a new development team, start team mode before claims. Preserve open projects and solo boards unless intentionally adopting team rules. A project with live claims needs a coordinated handoff first.
 - **Across hosts** — use the existing master or named route. For named hosts without a master, use shared project setup once from the coordinator, reuse the same title and participants on retry and pass each participant its own route and lane. Launch agents separately. A read-only replica cannot accept writes. Recheck uncertain writes on the authority before retrying. Never fork a local board to bypass an outage.
 
 ## Run a team
 
-The development-team skill sets roles, review and who talks to whom. The lead owns scope and priorities, decides and integrates. Keep one roster of names, full block IDs including hosts, roles, lanes and current tasks. Verify live programs before messaging. Refresh registration after a rename. Remove departed members after resolving claims.
+The development-team skill sets roles, review and who talks to whom. The lead owns scope and priorities, decides and integrates. The project shows the roster with roles, lanes, current tasks and the mesh address of everyone who runs. Join again after a rename. Remove departed members after resolving claims.
 
 - Start with one work slot for serial work or a lead building with reviewers. Add a slot per independent builder only when scopes, review capacity and integration order allow it. Keep one active claim per builder. Review, integration and owned blocks retain slots and paths.
-- Plan in backlog. Use lanes for deliverables or specializations, prerequisites for ordering, shared repository labels and relative paths for edit boundaries. Publish ready tasks only after these are set. Assign members by their registration number after verifying their block. Restrict specialists to their lane. Reviewers work on submissions without claiming them.
+- Plan in backlog. Use lanes for deliverables or specializations, prerequisites for ordering, shared repository labels and relative paths for edit boundaries. Publish ready tasks only after these are set. Assign members by the number in their join message, after checking that you started them. Restrict specialists to their lane. Reviewers work on submissions without claiming them.
 - Claim atomically and check the returned task before editing. A ready list is a snapshot. On an empty queue, check the reason, dependencies, conflicting owners and the brief. Report new work to the lead for triage. Log decisions and evidence as task comments.
 - Ask the lead on the active task. Include a recommendation and impact. Pause with **Blocked** only when needed. The lead answers routine questions on the board and names who resumes. Keep moving on independent work.
 - To escalate to the user, the lead marks the affected task **Needs decision** and link the member question if applicable. Create a separate decision task for a standalone question. Put the choice, recommendation and impact in the question. Respect user holds and exhausted return limits. Never bypass them by requeueing or replacing the task.
@@ -30,7 +71,7 @@ The development-team skill sets roles, review and who talks to whom. The lead ow
 
 ## Keep moving
 
-After a check-in, handoff or bounded wait, inspect the roster, decisions, lead queue, reviews, capacity and ready work. Process pages in order and acknowledge only processed events in this project. Acknowledging a notice leaves decisions outstanding. Look at history on resume. A pane notice can be delayed or lost.
+Handoffs reach you through mesh. Wait on the project in the background for the rest. After a message, check-in or wait, inspect the roster, decisions, lead queue, reviews, capacity and ready work. Process pages in order and acknowledge only processed events in this project. Acknowledging a notice leaves decisions outstanding. Look at history on resume. A pane notice can be delayed or lost.
 
 Dispatch eligible work, answer questions, unblock prerequisites or integrate a submission before waiting again. If a slot is held without progress, check the pane, last contribution and working tree. Contact the owner. A timeout alone never releases work. Preserve partial changes and confirm the old writer has stopped before returning a claim and reassigning it. Recheck cross-project file holders even without a new local event.
 

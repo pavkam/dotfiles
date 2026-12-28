@@ -10,6 +10,7 @@ The originating pane supplies an optional `pane_program` alongside its agent and
 |---|---|---|
 | `plugins/tasks/init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `task_project`, `agent_message`, `task_master`…), board resolution, opening panes |
 | `plugins/tasks/viewer.lua`, `messages.lua` | Rex | The live board viewer (Progress, History and Ready), record details and agent messages |
+| `plugins/tasks/project` | Python | The command that agents run, linked to `~/.local/bin/project` |
 | `backend/rexbackend/tasks/` | [Python backend](backend.md) | The store, run as `python3 <backend> tasks …` where the board lives |
 
 The store package, one module per concern:
@@ -24,6 +25,16 @@ The store package, one module per concern:
 | `transport`, `discovery`, `peer`, `project` | Cross-host boards, master discovery, Codex peers, shared projects |
 | `reminders` | Deadline clock, one per board, under a `flock` on `.clock` |
 | `system` | Processes from argument lists, atomic writes, `flock(2)` locks |
+| `cli` | The `project` command. Finds the caller's pane, calls the `task_tracker` action and tells people through [Mesh](mesh.md) |
+
+## The project command
+
+`project` calls the `task_tracker` action rather than the store, so names, labels, held messages and shared boards work the same for every client. The command adds what an action can't do:
+
+- It proves the caller. It asks the running mesh who runs it, and Mesh asks the kernel. Without a registration it takes `REX_BLOCK`, except in Codex. It never starts Mesh.
+- It names the board of its own working folder. The action only knows the folder of the pane.
+- It waits longer than the 30 seconds of an action, by asking again.
+- It sends the handoff messages after the board has saved the change. A message that fails is reported in `told` and never undoes or repeats the change.
 
 ## Data
 
@@ -91,6 +102,7 @@ A request that changes reminders, and any wait or poll, makes sure the board's c
 ## Tests
 
 - `backend/tests/test_tasks_boards.py`: which board a pane opens and the list of boards.
+- `backend/tests/test_tasks_cli.py`: the `project` command with the real store and a real mesh daemon, behind a fake `rex`.
 - `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.
 - `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport, projects and masters.
 - `tests/task_*_e2e.py` on the [SSH rig](testing.md): the master and messages over a real sshd, shipping the backend into each sandbox.

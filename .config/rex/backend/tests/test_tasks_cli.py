@@ -1,0 +1,211 @@
+"""The project command as agents run it: real panes, the real board store and a real mesh daemon. Only rex is fake."""
+import json
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mesh_rig import BACKEND, REPO, REX, Cluster  # noqa: E402
+
+PROJECT = REPO / ".config/rex/plugins/tasks/project"
+# The Tasks action, as init.lua runs it: the store with the label of the target pane. The rest is the Rex of the mesh tests.
+ACTION = r"""
+import json, os, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+if "do" not in args:
+    os.execv(sys.executable, [sys.executable, os.environ["HOME"] + "/mesh-rex", *args])
+block, action = args[args.index("-b") + 1], args[args.index("-b") + 2]
+assert args[args.index("-s") + 1] == block and action == "task_tracker", args
+if "--args" in args:
+    assert args[-1] == "-"
+    request = json.load(sys.stdin)
+else:
+    pairs = [a.split("=", 1) for a in args[args.index("--json") + 1:]]
+    request = {k: int(v) if v.isdigit() else v for k, v in pairs}
+root = Path(os.environ["HOME"])
+if (root / "refuse").exists() and request["op"] in (root / "refuse").read_text().split():
+    sys.exit("Error: refused " + request["op"])
+label = json.loads((root / "panes" / block[6:]).read_text())["label"]
+request.update(pane_name=label, pane_program="claude", directory=str(root / "elsewhere"))
+run = subprocess.run([sys.executable, "-B", os.environ["STORE"], "tasks", block, label],
+                     input=json.dumps(request), capture_output=True, text=True)
+if run.returncode:
+    sys.exit("Error: " + run.stderr.strip())
+reply = json.loads(run.stdout)
+def lua(value):
+    # Lua cannot tell an empty list from an empty object.
+    if isinstance(value, dict):
+        return {k: lua(v) for k, v in value.items()}
+    return [lua(v) for v in value] or {} if isinstance(value, list) else value
+if reply.get("count") == 0:
+    reply.pop("items", None)
+print(json.dumps(lua(reply)))
+"""
+
+
+class ProjectCommand(Cluster):
+    def setUp(self):
+        super().setUp()
+        self.executable("mesh-rex", REX)
+        self.executable("rex", ACTION)
+        self.node("a")
+        self.repo = self.root / "repo"
+        (self.repo / ".git").mkdir(parents=True)
+
+    def project(self, agent, *args, error=False, text=None, folder=True, **env):
+        where = ("--repository", self.repo) if folder else ()
+        pane = self.pane("a", agent)
+        result = pane.run([sys.executable, PROJECT, *where, *args],
+                          {**self.env("a", REX_BLOCK=pane.block, STORE=str(BACKEND)), **env}, text)
+        self.assertEqual(result.returncode, 2 if error else 0, (agent, args, result.stdout, result.stderr))
+        reply = json.loads(self.short(result.stdout))
+        return reply["error"] if error else reply
+
+    def mail(self, agent):
+        """New messages, by sender."""
+        rows = [(r["from"], r["message"]) for r in self.run_mesh("a", "inbox", agent=agent)]
+        self.run_mesh("a", "ack", agent=agent)
+        return rows
+
+    def staffed(self, *agents):
+        for agent in ("agent-lead", *agents):
+            self.join("a", agent)
+        project = self.project("agent-lead", "create", "Search", "--wip", "1")["id"]
+        lane = self.project("agent-lead", "lane", project, "Index")["id"]
+        for agent in agents:
+            role = agent.partition("-")[2]
+            member = self.project(agent, "join", project)["member"]
+            self.project("agent-lead", "assign", project, member, role)
+            self.mail(agent)
+        self.mail("agent-lead")
+        return project, lane
+
+    def test_a_team_hands_work_over_with_one_message_each(self):
+        for agent in ("agent-lead", "agent-builder", "agent-reviewer"):
+            self.join("a", agent)
+        project = self.project("agent-lead", "create", "Search", "--wip", "1")["id"]
+        lane = self.project("agent-lead", "lane", project, "Index")["id"]
+        first = self.project("agent-lead", "task", lane, "Build index", "--path", "search:src/index", "--ready")
+        second = self.project("agent-lead", "task", lane, "Check index", "--needs", first["id"], "--priority", "5", "--ready")
+        self.assertEqual((first["status"], second["effective_status"]), ("todo", "unmet prerequisites"))
+
+        joined = self.project("agent-builder", "join", project)
+        self.assertEqual(joined["lead"]["address"], "agent-lead@a")
+        self.assertEqual(joined["told"], [{"to": "agent-lead@a", "status": "received"}])
+        [(sender, text)] = self.mail("agent-lead")
+        self.assertEqual(sender, "agent-builder@a")
+        self.assertIn(f"project assign {project} {joined['member']} ROLE", text)
+        self.assertNotIn("told", self.project("agent-reader", "comment", project, "Hello"))
+        told = self.project("agent-lead", "assign", project, joined["member"], "builder", "--lane", lane)["told"]
+        self.assertEqual(told[0]["to"], "agent-builder@a")
+        self.assertIn(f"You are builder on project #{project}", self.mail("agent-builder")[0][1])
+        reviewer = self.project("agent-reviewer", "join", project)["member"]
+        self.project("agent-lead", "assign", project, reviewer, "reviewer")
+        self.mail("agent-lead"), self.mail("agent-reviewer")
+
+        self.assertEqual(self.project("agent-builder", "claim", project)["task"]["id"], first["id"])
+        question = self.project("agent-builder", "ask", first["id"], "Keep the old index?\nI recommend yes.")
+        self.assertIn(f"Keep the old index? I recommend yes. Answer with project answer {question['id']} TEXT.",
+                      self.mail("agent-lead")[0][1])
+        members = self.project("agent-lead", "show", project)["team"]
+        self.assertEqual(members["questions"][0]["address"], "agent-builder@a")
+        self.assertEqual({m["address"] for m in members["members"]}, {"agent-builder@a", "agent-reviewer@a"})
+        self.project("agent-lead", "answer", question["id"], "Keep it")
+        self.assertIn(f"Answer to your question #{question['id']} on task #{first['id']}: Keep it",
+                      self.mail("agent-builder")[0][1])
+
+        submitted = self.project("agent-builder", "submit", first["id"], "1a2b3c4", "--evidence", "Tests passed")
+        self.assertEqual([t["to"] for t in submitted["told"]], ["agent-reviewer@a", "agent-lead@a"])
+        self.assertIn(f"project review {first['id']} {submitted['version']} TEXT", self.mail("agent-reviewer")[0][1])
+        self.assertIn("No reply needed.", self.mail("agent-lead")[0][1])
+        self.project("agent-reviewer", "review", first["id"], submitted["version"], "-", text="No findings\n")
+        self.assertIn(f"Review of task #{first['id']}", self.mail("agent-lead")[0][1])
+        item = self.project("agent-lead", "show", first["id"])
+        self.assertEqual(item["artifacts"][0]["location"], "1a2b3c4")
+        self.assertEqual(item["paths"][0]["path"], "src/index")
+        self.assertTrue(item["comments"][-1]["description"].endswith(": No findings"))
+        self.project("agent-lead", "move", first["id"], "integrating")
+        self.project("agent-lead", "move", first["id"], "done")
+        self.assertIn("is now done", self.mail("agent-builder")[-1][1])
+        self.assertEqual([t["id"] for t in self.project("agent-lead", "tasks", project)], [second["id"]])
+        self.project("agent-lead", "move", second["id"], "cancelled")
+        released = self.project("agent-lead", "finish", project)["told"]
+        self.assertEqual({t["to"] for t in released}, {"agent-builder@a", "agent-reviewer@a"})
+        self.assertEqual(self.project("agent-lead", "list"), [])
+        self.assertEqual(self.project("agent-lead", "list", "--all")[0]["id"], project)
+
+    def test_the_board_works_without_the_mesh_and_says_who_was_not_told(self):
+        project = self.project("agent-lead", "create", "Search", "--wip", "1")["id"]
+        self.assertFalse((self.root / "a/mesh.sock").exists())
+        [told] = self.project("agent-builder", "join", project)["told"]
+        self.assertEqual((told["to"], told["status"]), ("agent-lead", "not sent"))
+        self.assertIn("Run mesh join", told["reason"])
+        self.join("a", "agent-reviewer")
+        [told] = self.project("agent-reviewer", "join", project)["told"]
+        self.assertEqual(told["reason"], "Not on the mesh.")
+
+    def test_the_mesh_proves_the_pane_over_an_inherited_block(self):
+        self.join("a", "agent-lead")
+        other = self.pane("a", "agent-other")
+        row = self.project("agent-lead", "create", "Mine", REX_BLOCK=other.block)
+        self.assertEqual((row["pane_name"], row["block_id"]), ("agent-lead", self.pane("a", "agent-lead").block))
+        self.pane("a", "agent-codex", app="codex")
+        self.assertIn("Run mesh join first", self.project("agent-codex", "create", "Whose", error=True))
+        self.assertIn("REX_BLOCK", self.project("agent-other", "list", REX_BLOCK="", error=True))
+
+    def test_a_failure_after_creating_names_the_new_item(self):
+        project, lane = self.staffed()
+        (self.root / "refuse").write_text("scope")
+        message = self.project("agent-lead", "task", lane, "Build", "--path", "search:src", "--ready", error=True)
+        (self.root / "refuse").unlink()
+        [task] = self.project("agent-lead", "tasks", project)
+        self.assertEqual(message, f"Created task #{task['id']}, but then: refused scope")
+        self.assertEqual(task["status"], "backlog")
+        self.project("agent-lead", "edit", task["id"], "--path", "search:src")
+        self.project("agent-lead", "move", task["id"], "todo")
+        self.project("agent-lead", "claim", project)
+        (self.root / "refuse").write_text("update")
+        message = self.project("agent-lead", "submit", task["id"], "abc", "--evidence", "ok", error=True)
+        self.assertTrue(message.startswith("Attached abc, but could not submit the task"), message)
+        (self.root / "refuse").unlink()
+        self.assertEqual(self.project("agent-lead", "submit", task["id"], "abc", "--evidence", "ok")["status"], "in review")
+
+    def test_wait_returns_what_others_changed_and_ack_clears_it(self):
+        project, lane = self.staffed()
+        self.project("agent-lead", "ack", project, self.project("agent-lead", "wait", project)["items"][-1]["id"])
+        quiet = self.project("agent-lead", "wait", project, "--timeout", "0")
+        self.assertEqual((quiet["count"], quiet["timed_out"]), (0, True))
+        with ThreadPoolExecutor(1) as pool:
+            waiting = pool.submit(self.project, "agent-lead", "wait", project)
+            time.sleep(1)
+            self.assertFalse(waiting.done())
+            note = self.project("agent-writer", "comment", project, "News")
+            event = waiting.result(timeout=30)["items"][0]
+        self.assertEqual((event["item"], event["kind"]), (note["id"], "comment"))
+        self.project("agent-lead", "ack", project, event["id"])
+        self.assertEqual(self.project("agent-lead", "wait", project, "--timeout", "0")["count"], 0)
+
+    def test_the_board_is_the_one_of_the_working_folder(self):
+        self.project("agent-lead", "create", "Search")
+        (self.repo / "src").mkdir()
+        pane = self.pane("a", "agent-lead")
+        listed = pane.run(["sh", "-c", f'cd "{self.repo}/src" && "{sys.executable}" "{PROJECT}" list'],
+                          self.env("a", REX_BLOCK=pane.block, STORE=str(BACKEND)))
+        self.assertEqual([p["title"] for p in json.loads(listed.stdout)], ["Search"])
+
+    def test_other_operations_and_errors(self):
+        project, lane = self.staffed()
+        found = self.project("agent-lead", "api", "search", "query=Index", "tab=tree")
+        self.assertEqual(found["items"][0]["id"], lane)
+        for args, problem in ((("show", "999"), "No matching item #999"), (("claim",), "See project claim --help."),
+                              (("move", lane, "reviewed"), "Choose a status"),
+                              (("task", lane, "X", "--path", "src"), "use REPO:PATH"),
+                              (("edit", lane), "Name something to change")):
+            self.assertIn(problem, self.project("agent-lead", *args, error=True))
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

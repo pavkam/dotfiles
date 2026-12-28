@@ -26,7 +26,7 @@ Every later command knows who runs it. Nobody else can use your ID until you lea
 | A question, request or handoff for one agent | `mesh send TARGET` |
 | News the whole team needs | The team's channel |
 | Something every agent on every computer needs | `general`, almost never |
-| A decision, result, status or evidence | The task board. Message only someone who waits for it |
+| A decision, result, status or evidence | The task board with `project`, which also messages whoever waits for it |
 | A question for the user | Only the lead asks, through the board or `notify` |
 
 ## Etiquette

@@ -49,6 +49,10 @@ class MeshInstall(unittest.TestCase):
             self.assertTrue(skill.samefile(REPO / ".agents/skills/mesh/SKILL.md"))
         self.assertEqual(self.command(self.binary, "--skill").strip(), skill.read_text().strip())
         self.assertIn("mesh join", self.command(self.home / ".agents/instructions/load", "rules"))
+        project = self.home / ".local/bin/project"
+        self.assertTrue(project.samefile(REPO / ".config/rex/plugins/tasks/project"))
+        guide = (REPO / ".agents/skills/projects/SKILL.md").read_text()
+        self.assertEqual(self.command(project, "--skill").strip(), guide.strip())
         self.assertFalse(json.loads(self.command(self.binary, "status"))["running"])
         self.addCleanup(self.command, self.binary, "stop")
         (self.binary.parent / "rex").write_text("#!" + sys.executable + "\n" + REX)

@@ -224,30 +224,20 @@ Only the lead asks the user for decisions, integrates changes and reports back.
 
 ### Start and staff a project
 
-Use the full session and block IDs verified for **your** pane. Pass the same
-repository or explicit remote route on every call. Each member runs its own
-commands. The examples below use the same local checkout in each pane.
-Replace the variables with the IDs returned by the board. On resume, read the
-brief and existing work before creating anything.
+Agents use the `project` command, as they use `mesh` for messages. Join mesh first, so that the board knows the pane and teammates hear about handoffs. Each member runs its own commands from a folder of the repository. Replace the capitals with the IDs the board returns. On resume, read the project before creating anything.
 
 ```sh
-tracker() { rex --timeout 35s do -s "$session" -b "$block" task_tracker repository="$repo" --json "$@"; }
-
 # Lead, new project only
-project=$(tracker op=create kind=project title="Search indexing" | jq -r .id)
-tracker op=team project="$project" wip=1
-lane=$(tracker op=create kind=lane parent="$project" title="Index" | jq -r .id)
-task=$(tracker op=create kind=task parent="$lane" title="Build index" | jq -r .id)
-tracker op=scope id="$task" repo=search path=src/index
-tracker op=update id="$task" status=todo
+project create "Search indexing" --wip 1
+project lane PROJECT "Index"
+project task LANE "Build index" --path search:src/index --ready
 
 # Each new member
-tracker op=join project="$project"
+project join PROJECT
 
-# Lead, after matching each pending registration to its full block
-tracker op=brief project="$project"
-tracker op=assign project="$project" member="$builder" role=builder lane="$lane"
-tracker op=assign project="$project" member="$reviewer" role=reviewer
+# Lead, with the member numbers from the join messages
+project assign PROJECT BUILDER builder --lane LANE
+project assign PROJECT REVIEWER reviewer
 ```
 
 Team mode starts on an unclaimed project. An existing coordinator must start
@@ -273,24 +263,23 @@ string grant no privileges.
 
 ```sh
 # Builder, or lead when building
-tracker op=claim project="$project" lane="$lane"
+project claim PROJECT --lane LANE
 # Use the returned task ID. A failed claim has no task.
-tracker op=ask id="$task" description="Keep the old index during rebuild? I recommend yes."
+project ask TASK "Keep the old index during rebuild? I recommend yes."
 
-# Lead, using the question comment ID from the brief
-tracker op=answer id="$question" description="Keep it until verification passes. Builder can resume."
+# Lead, using the question ID from the message
+project answer QUESTION "Keep it until verification passes. Builder can resume."
 
 # Owner, after testing and committing in its own worktree
-tracker op=attach id="$task" kind=commit location="$commit" description="Index tests passed"
-tracker op=update id="$task" "status=in review"
+project submit TASK COMMIT --evidence "Index tests passed"
 
 # Independent reviewer, after inspecting the exact commit
-tracker op=review id="$task" version="$submission" description="Index and rollback tests passed."
+project review TASK VERSION "Index and rollback tests passed."
 
 # Lead, after reading the findings
-tracker op=update id="$task" version="$submission" status=integrating
+project move TASK integrating
 # Merge the reviewed commit, resolve conflicts and run combined checks here.
-tracker op=update id="$task" version="$integration" status=done
+project move TASK done
 ```
 
 - **Flow control.** The Ready tab shows dispatchable tasks. The API queue
@@ -380,10 +369,10 @@ from `prior_artifacts` left by earlier owners or submissions. An old event
 is a prompt to investigate.
 
 ```sh
-tracker op=wait project="$project" timeout=10
+project wait PROJECT          # in the background, ends with the next unread changes
 # Process each event, then acknowledge only through the last one handled.
-tracker op=ack project="$project" cursor="$last"
-tracker op=brief project="$project"
+project ack PROJECT EVENT
+project show PROJECT
 ```
 
 On an empty queue, check the lane, WIP, unmet dependencies, manually blocked
@@ -431,23 +420,41 @@ An explicit `agent` remains a separate role. Older history retains its original 
 When using a detached runner, explicitly target the verified agent pane.
 
 ```sh
-tracker() { rex do -b "$REX_BLOCK" task_tracker --json "$@"; }
-project=$(tracker op=create kind=project title="Search" color='#4DB6AC' icon='◈' | jq -r .id)
-lane=$(tracker op=create kind=lane parent="$project" title="Indexing" | jq -r .id)
-build=$(tracker op=create kind=task parent="$lane" title="Build index" status=backlog | jq -r .id)
-check=$(tracker op=create kind=task parent="$lane" title="Verify index" | jq -r .id)
-tracker op=scope id="$build" repo=search path=src/index
-tracker op=prioritize id="$build" priority=10
-tracker op=depend id="$check" requires="$build"
-tracker op=update id="$build" status=todo
-tracker op=update id="$check" status=todo
+project create "Search"
+project lane PROJECT "Indexing"
+project task LANE "Build index" --path search:src/index --priority 10 --ready
+project task LANE "Verify index" --needs BUILD --ready
+project claim PROJECT --lane LANE
+project comment BUILD "Index built. Corpus checks passed."
+project move BUILD done
+project tasks PROJECT --lane LANE --status todo
+```
 
-tracker op=queue project="$project" lane="$lane"
-tracker op=claim project="$project" lane="$lane" agent=builder
-tracker op=attach id="$build" kind=file title="Index implementation" location=src/index
-tracker op=create kind=comment parent="$build" description="Index built. Corpus checks passed."
-tracker op=update id="$build" status=done
-tracker op=list kind=task lane="$lane" status=todo
+### The project command
+
+`project` runs from an agent's Rex pane and prints one line of JSON without empty fields. An error is `{"error": "…"}` with exit code 2.
+
+- **Who acts.** An agent on the mesh acts for the pane that mesh verified. Otherwise the board uses `REX_BLOCK`. A Codex agent has to join mesh first, because its shell can carry the block of another pane.
+- **Which board.** The one of the current folder, also when the pane was opened elsewhere. `--repository DIR` picks another folder and `--board NAME` a named board.
+- **Who hears.** The commands in this table send one mesh message to each person listed. `told` in the reply names them with the receipt. The board change stands when a message fails, and `not sent` gives the reason.
+
+| Command | Tells |
+| --- | --- |
+| `join`, `ask`, `review` | The lead |
+| `submit` | The reviewers of the lane and the lead |
+| `answer` | Who asked |
+| `assign` | The member |
+| `move` | The task's owner, when someone else moves it |
+| `finish` | Every member |
+
+`show` adds the mesh address of the lead, the members and whoever asked a question. `project --help` lists all commands.
+
+### Operations
+
+`project api OPERATION key=value …` runs any operation below and prints its unshortened reply. Scripts can call the same API through Rex:
+
+```sh
+rex do -b "$REX_BLOCK" task_tracker op=queue project=42 --json
 ```
 
 Use `--args @file.json` or `--args -` with `rex do` for a structured request,
@@ -530,18 +537,17 @@ Agents can separately subscribe through the API. A watch follows descendants, co
 artifact edits. Each block has its own durable read position. Reads and timeouts
 leave it untouched. A restarted client in the same block resumes automatically;
 a replacement block can subscribe with `since=<last processed event ID>`.
-For a longer wait, allow enough time on the calling CLI, for example
-`rex --timeout 30s do -b "$REX_BLOCK" task_tracker op=wait timeout=15 --json`.
+`project wait` waits as long as it takes.
 Process events in order, then acknowledge the last processed ID. The coordinator
 can contact the event’s originating block for an immediate decision.
 
 **Delivery reminders.** To ask for a handoff in 30 minutes, run this from your pane:
 
 ```sh
-rex do -b "$REX_BLOCK" task_tracker op=remind project=42 delay=1800 'description=Please post your delivery update and link the artifact.'
+project api remind project=42 delay=1800 'description=Please post your delivery update and link the artifact.'
 ```
 
-Use the real project ID and add `board=<alias>` for a shared board. The authority runs
+Use the real project ID and add `--board NAME` before `api` for a shared board. The authority runs
 one Rex timer while reminders are pending, independently of open viewers. When due,
 every Rex block that has contributed to the project by then receives one durable notification.
 The reminder also goes to each reachable agent, including SSH contacts.
@@ -635,14 +641,13 @@ SSH config, set the optional top-level `ssh_config` to its absolute or `~/` path
 The SSH account on the authority needs `python3` (the store is shipped there) and
 access to the same board directory as the account running the project’s local board. The optional `repositories` entry resolves on the SSH host. Without it, Tasks uses the calling checkout’s home-relative path.
 All participants with SSH access to that account can edit its boards.
-On the authority use the usual local tracker. On a worker, select the board
+On the authority use the local board as usual. On a worker, select the board
 on each call, including when opening a viewer.
 
 ```sh
-tracker() { rex --timeout 30s do -b "$REX_BLOCK" task_tracker board=shared --json "$@"; }
-tracker op=list kind=project
-tracker op=queue project=1
-tracker op=claim project=1
+project --board shared list
+project --board shared queue 1
+project --board shared claim 1
 rex do -b "$REX_BLOCK" open_tasks board=shared
 ```
 

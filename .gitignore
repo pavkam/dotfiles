@@ -104,6 +104,7 @@
 !/.config/rex/tests/task_master_e2e.py
 !/.config/rex/tests/crosshost_qa.py
 !/.config/rex/plugins/tasks/README.md
+!/.config/rex/plugins/tasks/project
 !/.config/rex/plugins/mesh/
 !/.config/rex/plugins/mesh/*
 /.terminfo/

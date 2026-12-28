@@ -1160,8 +1160,9 @@ function install_ssh_section() {
 
 function install_rex_section() {
   configure_rex || err "Failed to configure Rex."
-  # The command is part of the plugin, and agents need it right after an update.
+  # The commands are part of the plugins, and agents need them right after an update.
   configure_mesh || err "Failed to set up mesh."
+  configure_project || err "Failed to set up the project command."
 }
 
 function add_agent_session_hook() {
@@ -1243,6 +1244,15 @@ function configure_mesh() {
   link .config/rex/plugins/mesh/mesh .local/bin/mesh
 }
 
+function configure_project() {
+  # The task board for agents. It uses the Tasks plugin and the running mesh.
+  if ! command -v python3 &>/dev/null; then
+    warn "Skipping the project command: python3 is missing."
+    return 0
+  fi
+  link .config/rex/plugins/tasks/project .local/bin/project
+}
+
 function configure_memory() {
   # On a new computer mem tells the first agent to ask for the address of the shared memory.
   if ! command -v python3 &>/dev/null; then
@@ -1257,6 +1267,7 @@ function install_skills_section() {
   configure_agent_instructions || err "Failed to set up shared agent instructions."
   configure_notify || err "Failed to set up notify."
   configure_mesh || err "Failed to set up mesh."
+  configure_project || err "Failed to set up the project command."
   configure_memory || err "Failed to set up agent memory."
 }
 
