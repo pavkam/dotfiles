@@ -1,16 +1,17 @@
 # macOS inventory and leftover apps
 
-Use [storage_review.py](../../scripts/macos/storage_review.py) from the skill folder. It needs Python 3.9+ and uses only the standard library. The default prints a summary without writing a report. Use an existing local directory for optional output. Each run creates a fresh private subdirectory.
+Use [storage_review.py](../../scripts/macos/storage_review.py) from the skill folder. It needs Python 3.9+ and uses only the standard library. The default prints one JSON document without writing a report: `date`, `warnings`, and `sections` of `entries` with `path`, `status`, `size_bytes`, `newest_write`, `latest_change`, `files`, `links`, `errors` and `evidence`, plus `report_directory` with `--report`. Add `--human` for the readable summary, colored on a terminal; `--json` is accepted and ignored. It runs from the dotfiles checkout, which holds the shared output module. Use an existing local directory for optional output. Each run creates a fresh private subdirectory.
 
 ```sh
 python3 -B scripts/macos/storage_review.py
+python3 -B scripts/macos/storage_review.py --human
 python3 -B scripts/macos/storage_review.py --days 90 --limit 20 --report "$HOME/Downloads"
 python3 -B scripts/macos/storage_review.py --check "$HOME/.local/share" "$HOME/.cache"
 ```
 
 - **Default scope.** Hidden home entries, selected Library storage, per-app caches, command links, selected runtime versions and editor extensions. The scan uses filesystem metadata and an open-file snapshot. It skips nested symlinks and other filesystems. It does not scan every project, system folder or external disk.
 - **Focused checks.** Pass separate exact paths. Use physical parent paths, especially for `/private/tmp`. A final symlink is inspected as a link. Use this mode to drill into specific components or recheck candidates before acting. Avoid printing private paths unnecessarily.
-- **Report.** `Review.md` lists the largest items by section. `Inventory.csv` includes the paths, bytes, newest file write, latest change including metadata, open-file status or other classification, scan errors and installation hints. Keep both local. Allocated bytes are estimates. Hard links count once per scan. Do not combine separate runs as totals.
+- **Report.** `Review.md` (always plain Markdown) lists the largest items by section. `Inventory.csv` includes the paths, bytes, newest file write, latest change including metadata, open-file status or other classification, scan errors and installation hints. Keep both local. Allocated bytes are estimates. Hard links count once per scan. Do not combine separate runs as totals.
 - **Signals.** The default age threshold is 90 days. Recent changes within two hours and open paths take priority. Missing `lsof`, permission errors or partial results require manual checks. A quiet folder can still be required. Confirm the top findings before estimating savings.
 
 ## Establish ownership

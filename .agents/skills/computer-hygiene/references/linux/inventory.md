@@ -1,9 +1,10 @@
 # Linux inventory and leftovers
 
-Use [leftover_scan.py](../../scripts/linux/leftover_scan.py) from the skill folder. It needs Python 3.8+, uses only the standard library, needs no root and only prints. Use `--only` to rerun one section and `--days` to set the temp age threshold.
+Use [leftover_scan.py](../../scripts/linux/leftover_scan.py) from the skill folder. It needs Python 3.8+, uses only the standard library, needs no root and only prints. It prints one JSON document (`host`, `generated`, `warnings` and `sections` with `id`, `title`, `count` and `rows`); add `--human` for readable text, colored on a terminal. `--json` is accepted and ignored. It runs from the dotfiles checkout, which holds the shared output module. Use `--only` to rerun one section and `--days` to set the temp age threshold.
 
 ```sh
 python3 -B scripts/linux/leftover_scan.py
+python3 -B scripts/linux/leftover_scan.py --human
 python3 -B scripts/linux/leftover_scan.py --only systemd links packages
 python3 -B scripts/linux/leftover_scan.py --only temp --days 3 --limit 40
 ```

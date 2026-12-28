@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -42,6 +43,18 @@ class Notify(unittest.TestCase):
             code = self.cli.main() or 0
             self.stderr = err.getvalue().strip()
             return code, out.getvalue().strip()
+
+    def refused(self, *args, code=2):
+        """A command that fails prints {"error": ...} on stdout, and leaves stderr alone."""
+        status, out = self.call(*args)
+        self.assertEqual((status, self.stderr), (code, ""))
+        return json.loads(out)["error"]
+
+    def sent(self, *args):
+        """The code and the request ID of a send, which prints {"id": ...}."""
+        code, out = self.call(*args)
+        data = json.loads(out)
+        return code, data.get("id", data)
 
     def reply(self, status, value):
         response = self.conn.getresponse.return_value
@@ -188,7 +201,7 @@ class Notify(unittest.TestCase):
         good = [*send, "--details", str(folder / "d.md"), "--fact", "Tests=3 = bad", "--link", "https://a.test/1",
                 "--link", "https://a.test/2", "The run", "--file", str(folder / "Shot 1.png"), "The page",
                 "--chart", f"speed={folder / 'c.json'}", "--file", str(folder / "run.log")]
-        code, ident = self.call(*good)
+        code, ident = self.sent(*good)
         self.assertEqual(code, 0)
         body = self.cli.pending()[0][1]["body"]
         self.assertEqual(body["facts"], [{"label": "Tests", "value": "3 = bad"}])
@@ -201,11 +214,9 @@ class Notify(unittest.TestCase):
         for wrong in (["--details", str(folder / "bad.md")], ["--file", str(folder / "gone")], ["--fact", "x"],
                       ["--chart", str(folder / "d.md")], ["--link", "http://a.test"], ["--details", str(folder)],
                       ["--file", str(folder / "d.md"), "one", "two"], ["--fact", "a=b"] * 13):
-            with self.subTest(wrong=wrong), self.assertRaises(SystemExit) as caught:
-                self.call(*send, *wrong)
-            self.assertEqual(caught.exception.code, 2)
-        with self.assertRaises(SystemExit):
-            self.call("--type", "working", "--sender", "a", "--emoji", "🔨", "--fact", "a=b")
+            with self.subTest(wrong=wrong):
+                self.refused(*send, *wrong)
+        self.refused("--type", "working", "--sender", "a", "--emoji", "🔨", "--fact", "a=b")
         self.assertEqual(len(self.cli.pending()), 1)
 
     def test_a_send_that_fails_changes_nothing(self):
@@ -224,8 +235,7 @@ class Notify(unittest.TestCase):
         self.assertEqual(list(self.cli.ATTACHED.glob("*")), [])
         chart = Path(os.environ["HOME"], "c.json")
         chart.write_text('{"type": "Gauge", "props": {"value": NaN}}')
-        with self.assertRaises(SystemExit):
-            self.call("--type", "info", *door, "--chart", str(chart))
+        self.refused("--type", "info", *door, "--chart", str(chart))
 
     def test_private_text_does_not_stay(self):
         asks = dict(session_id="gone", tool_name="Write", cwd="/work", hook_event_name="PermissionRequest",
@@ -409,7 +419,7 @@ class Notify(unittest.TestCase):
                 self.assertEqual(self.cli.place("/work/app"), ("Work Mac", "app"))
 
     def test_question_and_unicode(self):
-        code, ident = self.call("--type", "question", "--sender", "build", "--emoji", "🚀",
+        code, ident = self.sent("--type", "question", "--sender", "build", "--emoji", "🚀",
                                 "--message", "🚀" * 300, "--choice", "Go", "--choice", "Wait",
                                 "--link", "https://example.test/1", "--project", "Example")
         self.assertEqual(code, 0)
@@ -420,8 +430,7 @@ class Notify(unittest.TestCase):
         self.assertEqual(body["choices"], ["Go", "Wait"])
         self.assertNotIn("agentId", body)
         self.assertEqual(json.loads(self.call("--get", ident)[1])["state"], "queued")
-        with self.assertRaises(SystemExit):
-            self.call("--answer", ident, "--text", "🌒" * 1001)
+        self.refused("--answer", ident, "--text", "🌒" * 1001)
         self.http.assert_not_called()
 
     def test_answer_choice_and_wait(self):
@@ -533,21 +542,21 @@ class Notify(unittest.TestCase):
 
     def test_refusal_is_not_a_decision(self):
         self.reply(404, {"error": {"code": "notification_not_found"}})
-        self.assertEqual(self.call("--wait", self.id), (2, ""))
+        self.assertEqual(self.refused("--wait", self.id), "notification_not_found")
         self.reply(400, {"error": {"code": "invalid_body"}})
         with patch.object(self.cli, "start_delivery", self.cli.deliver_all):
-            self.assertEqual(self.call("--type", "question", "--sender", "test", "--emoji", "🚀",
-                                       "--message", "When?", "--block"), (2, ""))
-        self.assertIn("not delivered", self.stderr)
+            code, out = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?", "--block")
+        self.assertEqual((code, self.stderr), (2, self.stderr.splitlines()[0]))
+        self.assertEqual(len(self.stderr.splitlines()), 1)
+        self.assertIn("not delivered", json.loads(out)["error"])
 
     def test_block_only_with_a_question(self):
         args = ["--sender", "test", "--emoji", "🚀", "--message", "Proceed?"]
         for wrong in (["--type", "info", *args, "--block"], ["--type", "question", *args, "--timeout", "1"],
                       ["--wait", self.id, "--block"], ["--get", self.id, "--block"], ["--skill", "--block"],
                       ["--answer", self.id, "--choice", "", "--choice", "1"]):
-            with self.subTest(wrong=wrong), self.assertRaises(SystemExit) as caught:
-                self.call(*wrong)
-            self.assertEqual(caught.exception.code, 2)
+            with self.subTest(wrong=wrong):
+                self.refused(*wrong)
         self.assertFalse(self.cli.pending())
         self.http.assert_not_called()
 
@@ -590,14 +599,29 @@ class Notify(unittest.TestCase):
         self.cli.save(self.cli.PROBLEM, "check the connection")
         with patch.object(self.conn, "getresponse", side_effect=TimeoutError):
             code, out = self.call("--status")
-        self.assertEqual(code, 1)
-        for text in ("build", self.id, "already answered", "to deliver: 1", "check the connection"):
+        self.assertEqual((code, self.stderr), (1, ""))
+        data = json.loads(out)
+        self.assertEqual((data["to_deliver"], data["problem"]), (1, "check the connection"))
+        self.assertEqual([failure["reason"] for failure in data["clear_failed"]], ["already answered"] * 2)
+        self.assertIn("no answer from the server", data["error"])
+        self.assertNotIn("server", data)
+        for text in ("build", self.id):
             self.assertIn(text, out)
+        with patch.object(self.conn, "getresponse", side_effect=TimeoutError):
+            code, shown = self.call("--status", "--human")
+        self.assertEqual((code, self.stderr), (1, "notify: no answer from the server (TimeoutError)"))
+        for text in ("To deliver: 1", "Last problem: check the connection", "Clear failed: already answered"):
+            self.assertIn(text, shown)
+        self.assertNotIn("\x1b", shown)
+        self.assertIn("NOT REACHED", shown)
         with patch.object(self.cli, "server", return_value=None):
-            self.assertEqual(self.call("--status"), (1, out))
+            code, out = self.call("--status")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["to_deliver"], 1)
+        self.assertIn("NOTIFY_SERVER is not set", json.loads(out)["error"])
 
     def test_clearing_an_unsent_request_does_not_report_a_missing_target(self):
-        _, ident = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "Hi")
+        _, ident = self.sent("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "Hi")
         self.call("--clear", "--id", ident)
         self.reply(404, {"error": {"code": "notification_not_found", "message": "not found"}})
         self.assertTrue(self.cli.deliver_all())
@@ -607,7 +631,7 @@ class Notify(unittest.TestCase):
         self.assertEqual((code, json.loads(out)), (4, dict(id=ident, state="cleared", answer=None)))
 
     def test_withdrawal_does_not_hide_an_answer_to_an_in_flight_post(self):
-        _, ident = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
+        _, ident = self.sent("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
         with patch.object(self.conn, "getresponse", side_effect=TimeoutError), \
                 patch.object(self.cli, "successor_waits", return_value=True):
             self.assertFalse(self.cli.deliver_all())
@@ -619,7 +643,7 @@ class Notify(unittest.TestCase):
         self.assertEqual((code, json.loads(out)), (0, item))
 
     def test_clear_before_connect_ends_wait_even_while_offline(self):
-        _, ident = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
+        _, ident = self.sent("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
         with patch.object(self.conn, "connect", side_effect=ConnectionRefusedError), \
                 patch.object(self.cli, "successor_waits", return_value=True):
             self.assertFalse(self.cli.deliver_all())
@@ -630,7 +654,7 @@ class Notify(unittest.TestCase):
         self.conn.request.assert_not_called()
 
     def test_clear_during_connect_prevents_the_post(self):
-        _, ident = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
+        _, ident = self.sent("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
         path, item = self.cli.pending()[0]
         with patch.object(self.conn, "connect", side_effect=lambda: self.call("--clear", "--id", ident)):
             self.cli.deliver_item(path, item)
@@ -639,13 +663,8 @@ class Notify(unittest.TestCase):
 
     def test_invalid_stdin_explains_the_error(self):
         bad = io.TextIOWrapper(io.BytesIO(b"\xff"))
-        error = io.StringIO()
-        with patch("sys.stdin", bad), patch("sys.argv", ["notify", "--type", "info", "--emoji", "🚀",
-                "--sender", "work", "--message", "-"]), contextlib.redirect_stderr(error):
-            with self.assertRaises(SystemExit) as caught:
-                self.cli.main()
-        self.assertEqual(caught.exception.code, 2)
-        self.assertIn("UTF-8", error.getvalue())
+        with patch("sys.stdin", bad):
+            self.assertIn("UTF-8", self.refused("--type", "info", "--emoji", "🚀", "--sender", "work", "--message", "-"))
         self.http.assert_not_called()
 
     def test_valid_unicode_fits_the_wire_limit(self):
@@ -656,6 +675,78 @@ class Notify(unittest.TestCase):
         data = self.conn.request.call_args.args[2]
         self.assertLessEqual(len(data), 512 * 1024)
         self.assertEqual(json.loads(data), question)
+
+    def terminal(self, *args, **env):
+        """The output on a real terminal: stdout and stderr both claim to be one."""
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+        with patch("sys.argv", ["notify", *args]), patch.dict(os.environ, {"TERM": "xterm", **env}), \
+                contextlib.redirect_stdout(Terminal()) as out, contextlib.redirect_stderr(Terminal()) as err:
+            if "NO_COLOR" not in env:
+                os.environ.pop("NO_COLOR", None)
+            code = self.cli.main() or 0
+            return code, out.getvalue(), err.getvalue()
+
+    def test_sending_and_clearing_print_the_id(self):
+        code, out = self.call("--type", "info", "--sender", "a", "--emoji", "🔨", "--message", "Done")
+        self.assertEqual(code, 0)
+        ident = json.loads(out)["id"]
+        self.assertEqual(json.loads(out), {"id": ident})
+        self.assertEqual(self.stderr, "")
+        code, out = self.call("--clear", "--id", ident, "--json")
+        self.assertEqual((code, json.loads(out)), (0, {"id": ident}))
+        self.assertEqual(json.loads(self.call("--clear", "--sender", "a")[1]), {"sender": "a"})
+        self.assertEqual(json.loads(self.call("--clear", "--all")[1]), {"all": True})
+        code, shown = self.call("--human", "--type", "info", "--sender", "a", "--emoji", "🔨", "--message", "Again")
+        self.assertRegex(shown, "^Queued [0-9a-f-]{36}$")
+        self.assertEqual(self.call("--clear", "--id", ident, "--json", "--human")[1], f"Clearing {ident}")
+
+    def test_json_flag_changes_nothing_and_human_wins(self):
+        for args in (["--json"], ["--human", "--json"], ["--json", "--human"]):
+            code, out = self.call("--status", *args)
+            self.assertEqual(code, 1)
+            self.assertEqual(out.startswith("{"), "--human" not in args)
+        skill = self.call("--skill")[1]
+        for args in (["--json", "--skill"], ["--skill", "--json"], ["--human", "--skill"], ["--skill", "--human", "--json"]):
+            self.assertEqual(self.call(*args), (0, skill))
+        self.assertIn("name: notify", skill)
+        self.assertIn("use --skill on its own", self.refused("--skill", "--block"))
+        error = self.refused("--type", "bogus")
+        self.assertIn("invalid choice", error)
+        code, out = self.call("--human", "--type", "bogus")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(self.stderr.startswith("notify: error: argument --type: invalid choice") or self.stderr.startswith("notify: "), self.stderr)
+
+    def test_a_person_reads_the_answer_in_colour_on_a_terminal(self):
+        item = dict(id=self.id, state="answered", choices=["Go", "Wait"], answer=dict(choice=1, text="Go"), push="accepted",
+                    body="Deploy \x1b[31mnow\x1b[0m?\x1b]0;title\x07", facts=[dict(label="Branch", value="main")],
+                    links=[dict(url="https://example.test/1", title="Run")])
+        self.reply(200, {"data": item})
+        code, out, err = self.terminal("--get", self.id, "--human")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("\x1b[32mAnswered\x1b[0m", out)
+        plain = re.sub("\x1b\\[[0-9;]*m", "", out)
+        for text in ("Deploy now?", "1. Go", "2. Wait", "Answer: 1. Go", "Phone: accepted by Apple", "Facts", "  Branch: main", "https://example.test/1 Run"):
+            self.assertIn(text, plain)
+        self.assertNotIn("\x1b", plain)
+        self.assertNotIn("title", plain)
+        for env in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
+            self.assertNotIn("\x1b", self.terminal("--get", self.id, "--human", **env)[1])
+        code, out, err = self.terminal("--get", self.id)
+        self.assertEqual(json.loads(out)["answer"]["text"], "Go")
+        self.assertNotIn("\x1b[", out)
+        self.assertEqual(json.loads(out)["body"], "Deploy \x1b[31mnow\x1b[0m?\x1b]0;title\x07")
+
+    def test_a_person_reads_waits_and_lists(self):
+        self.reply(200, {"data": dict(id=self.id, state="open")})
+        for state, word in (("cleared", "Cleared"), ("expired", "Expired"), ("replaced", "Replaced")):
+            self.reply(200, {"data": dict(id=self.id, state=state, answer=None)})
+            code, out = self.call("--wait", self.id, "--human")
+            self.assertEqual((code, out.splitlines()[0]), ({"cleared": 4, "expired": 5, "replaced": 6}[state], f"{word}  {self.id}"))
+        self.reply(200, {"data": []})
+        self.assertEqual(self.call("--list", "--human"), (0, "Nothing is open."))
+        self.assertEqual(self.call("--list"), (0, "[]"))
 
 
 if __name__ == "__main__":

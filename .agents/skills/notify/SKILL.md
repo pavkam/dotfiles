@@ -39,7 +39,7 @@ Cockpit masks credentials in text and text files. It can't look into pictures, P
 
 ## Follow through
 
-The printed ID identifies the queued request. Let the command retry automatically with that ID. A new send creates a new request and can ring twice. Check an ID with `--get`. A phone result of `accepted` means Apple accepted delivery. It does not show whether the user read it. Use `--status` for queue and delivery problems. Report unresolved delivery in the session.
+A send or clear prints `{"id": ...}`; the ID identifies the queued request. Let the command retry automatically with that ID. A new send creates a new request and can ring twice. Check an ID with `--get`. A phone result of `accepted` means Apple accepted delivery. It does not show whether the user read it. Use `--status` for queue and delivery problems. Report unresolved delivery in the session.
 
 ## Wait for a decision
 
@@ -56,4 +56,4 @@ notify --type question --sender checkout-release --emoji 🚀 --message "Deploy 
 
 Exit 3 means the wait timed out, possibly while delivery was still queued. Keep the ID and resume with `notify --wait ID`. If the question no longer applies, use `notify --clear --id ID`. Exits 4 (cleared), 5 (expired), 6 (replaced), 7 (no usable answer) and errors (1 or 2) give no approval.
 
-When the user answers in the session, record it with `notify --answer ID --choice 2` or `notify --answer ID --text "Wait until Friday"`. The first answer wins. If someone answered elsewhere, check `notify --get ID`. Clear by sender only when all its requests are settled. Use `notify --help` for options. If the private server is unconfigured, tell the user in the session.
+When the user answers in the session, record it with `notify --answer ID --choice 2` or `notify --answer ID --text "Wait until Friday"`. The first answer wins. If someone answered elsewhere, check `notify --get ID`. Clear by sender only when all its requests are settled. Every command prints JSON; add `--human` for readable text. `--json` is accepted and changes nothing. Errors are `{"error": ...}` with a nonzero exit. `--status` is one object: the queue, problems and the server. Use `notify --help` for options. If the private server is unconfigured, tell the user in the session.

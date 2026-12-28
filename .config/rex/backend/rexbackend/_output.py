@@ -122,6 +122,14 @@ class Parser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
+def fail(parser, message, human=False, status=2):
+    """Report a usage error found after parsing, in the format asked for, and exit with the status."""
+    message = clean(message)
+    emit({"error": message}, human=human, error=True,
+         text=paint("%s: error: %s" % (parser.prog, message), "error", stream=sys.stderr))
+    raise SystemExit(status)
+
+
 def parse(parser, argv=None, *, status=2):
     """(namespace, human). A usage error prints {"error": ...} on
     stdout, or a line on stderr with --human, and exits with the status. --help still prints text."""
@@ -130,8 +138,4 @@ def parse(parser, argv=None, *, status=2):
         namespace = parser.parse_args(arguments)
         return namespace, human(namespace)
     except UsageError as failure:
-        wanted = requested(arguments)
-        message = clean(failure)
-        emit({"error": message}, human=wanted, error=True,
-             text=paint("%s: error: %s" % (parser.prog, message), "error", stream=sys.stderr))
-        raise SystemExit(status) from None
+        fail(parser, failure, requested(arguments), status)
