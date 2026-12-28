@@ -6,9 +6,9 @@
 |---|---|
 | Nodes | Every computer, how it is reached, and its agents with their role and unread mail |
 | Channels | Every channel with its agents, its messages of the last day and what it is for. `general` holds everyone and comes last |
-| Traffic | The messages of the last 24 hours between all agents of the mesh, with how far each got, and the start of the selected one below. It lists the latest 200 |
+| Traffic | The messages of the last 24 hours between all agents of the mesh, with how far each got. It lists the latest 200 |
 
-Below Nodes and Channels, the latest messages take what space the tree leaves, or a third of a taller pane. Click them to open Traffic.
+Below every tab, two fifths of the pane, or what a short tree leaves free, show the latest messages of all computers, with up to three lines of text each, or one in a narrow pane. Click them to open Traffic.
 
 **Enter** opens an item in its own pane, or folds a computer or channel. **Ctrl+D** opens a computer, with its route and any problem in full, or a channel. **Ctrl+C** copies the whole message. **F5** starts a stopped mesh, or restarts one that still runs older code. The pane reads every two seconds, and less often when nobody uses it or sees it.
 
@@ -37,6 +37,8 @@ One daemon dials the others through `rex forward`, one forward for each host in 
 ## What the pane can see
 
 Every daemon keeps the messages of its own agents for a day, with their text, also after those agents left. While the pane is open, the daemon asks the linked computers for what changed since the last time, with the first 300 characters of each message. It holds the answers in memory and stores nothing of another computer. **Enter** and **Ctrl+C** fetch the whole text.
+
+Each end also keeps when a message was acknowledged. Details shows the earlier of the two times, and the latency since the message was sent. The clocks of two computers can differ, so a latency of a few seconds between them is only roughly right.
 
 So every linked computer can read the messages of the agents on all the others, also when another one relays between them.
 

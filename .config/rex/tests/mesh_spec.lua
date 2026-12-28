@@ -147,6 +147,26 @@ describe("Mesh model", function()
     for _, words in ipairs({ "\ntwo", "\nthree", "Recipients", "1 of 2 acknowledged", "agent-builder@laptop" }) do
       assert.truthy(text:find(words, 1, true), words)
     end
+    text = document(data, "post", "p1")
+    for _, words in ipairs({ "Sender", "Recipient ", "agent-builder@laptop", "State", "Acknowledged" }) do
+      assert.truthy(text:find(words, 1, true), words)
+    end
+    -- One recipient needs no list, and shows when it acknowledged once that is known.
+    assert.is_nil(text:find("Recipient ─", 1, true) or text:find("Latency", 1, true))
+    data.posts[1].to[1].acked = now + 72.4
+    text = document(data, "post", "p1")
+    assert.truthy(text:find("Latency%s+1 min 12 s"))
+    assert.truthy(text:find("Acknowledged%s+%d%d%d%d%-"))
+    assert.is_nil(text:find("State", 1, true))
+    data.posts[1].channel = "search"
+    assert.truthy(document(data, "post", "p1"):find("#search · agent-builder@laptop", 1, true))
+    data.posts[1].channel = nil
+    data.posts[1].to = { { address = builder, status = "failed", error = "Agent left." } }
+    assert.truthy(document(data, "post", "p1"):find("Failed · Agent left.", 1, true))
+    for _, to in ipairs(data.posts[2].to) do if to.status == "acknowledged" then to.acked = now + 6 end end
+    text = document(data, "post", "p2")
+    assert.truthy(text:find("#search · 2 agents", 1, true) and text:find("Acknowledged after 6 s", 1, true))
+    assert.same({ "under 1 s", "under 1 s", "59 s", "1 h 1 min" }, { model.span(-3), model.span(0.2), model.span(59), model.span(3661) })
     data.posts[1].to = { { address = ("agent-with-quite-a-long-name"):rep(2) .. "@laptop", status = "acknowledged" },
       { address = lead, status = "failed", error = "Agent left before it arrived." } }
     text = document(data, "post", "p1", nil, 60)
@@ -288,26 +308,35 @@ describe("Mesh pane", function()
     assert.same({ nil, "No route to laptop." }, { app:selection_value() })
   end)
 
-  it("shows the latest messages below the computers and channels, and the selected one below the traffic", function()
+  it("shows the latest messages of all computers on two fifths of every tab, or more below a short tree", function()
     local data = fixture()
-    data.posts[1].message = ("word "):rep(40) .. "end"
+    data.posts[1].message = ("word "):rep(60)
+    data.posts[1].cut = true
     data.nodes[2].earlier = true
     local app, screen = launch({ reply = json.encode(data) })
-    for _ = 1, 2 do
-      local text = screen()
-      assert.truthy(text:find("Latest messages", 1, true) and text:find("agent-lead → #search", 1, true))
-      assert.is_nil(text:find("word end", 1, true))
-      assert.is_nil(screen(90, 14):find("Latest messages", 1, true))
+    for tab = 1, 3 do
+      local text = screen(90, 50)
+      local box = text:match("╭─ Latest messages.*╯")
+      assert.truthy(box:find("1 computer missing", 1, true))
+      assert.truthy(box:find("agent-lead → #search", 1, true))
+      local said = 0
+      for line in box:gmatch("[^\n]+") do if line:find("word word", 1, true) then said = said + 1 end end
+      assert.equal(3, said)
+      assert.truthy(box:find("…", 1, true))
+      assert.is_true(select(2, box:gsub("\n", "")) >= 17)
+      assert.is_nil(screen(90, 12):find("Latest messages", 1, true))
+      box = screen(90, 30):match("╭─ Latest messages.*╯")
+      assert.is_true(select(2, box:gsub("\n", "")) >= (tab < 3 and 15 or 10))
+      -- A narrow pane has one line for each text.
+      said = 0
+      for line in screen(46, 40):gmatch("[^\n]+") do if line:find("│.*word word") then said = said + 1 end end
+      assert.equal(1, said)
       assert.truthy(screen(46, 26):find("Latest messages", 1, true))
       app:handle("tab")
     end
-    app:handle("backtab")
     screen()
     app:handle("click", 24, 10)
-    local text = screen()
-    assert.is_nil(text:find("Latest messages", 1, true))
-    assert.truthy(text:find("word end", 1, true))
-    assert.truthy(text:find("Update mesh to see the messages of laptop", 1, true))
+    assert.truthy(screen():find("Last 24 hours", 1, true))
   end)
 
   it("says that it lists only the latest messages", function()

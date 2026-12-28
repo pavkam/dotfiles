@@ -5103,6 +5103,8 @@ do
     "mesh/viewer.lua", "mesh/model.lua", "files/browser.lua", "files/commander.lua", "files/hosted.lua", "files/transfer_ui.lua", "tasks/viewer.lua" }) do
     local file = io.open(root .. "/plugins/" .. name)
     if file then
+      -- busted runs a newer Lua than Rex, which has no // operator for example.
+      check(loadfile(root .. "/plugins/" .. name))
       local n = 0
       for line in file:lines() do
         n = n + 1

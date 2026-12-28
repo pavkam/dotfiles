@@ -40,14 +40,13 @@ class Store:
             -- The last day of messages, for the Mesh pane. It outlives the mailboxes. changed counts up over all rows.
             CREATE TABLE IF NOT EXISTS messages(
                 id TEXT PRIMARY KEY, sender TEXT, recipient TEXT, channel TEXT, message TEXT, created REAL, status TEXT,
-                error TEXT DEFAULT '', changed INTEGER);
+                error TEXT DEFAULT '', changed INTEGER, acked REAL);
             CREATE INDEX IF NOT EXISTS messages_changed ON messages(changed);
             DROP TABLE IF EXISTS traffic;
         """)
-        columns = [row["name"] for row in self.db.execute("PRAGMA table_info(inbox)")]
-        for column in ("channel TEXT", "noticed REAL"):
-            if column.split()[0] not in columns:
-                self.db.execute(f"ALTER TABLE inbox ADD COLUMN {column}")
+        for table, column in (("inbox", "channel TEXT"), ("inbox", "noticed REAL"), ("messages", "acked REAL")):
+            if column.split()[0] not in [row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")]:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         with self.db:
             for key, value in (("node", new_id()), ("changes", "0")):
                 self.db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)", (key, value))
@@ -64,9 +63,12 @@ class Store:
                    CASE WHEN i.ack!=0 THEN 'acknowledged' WHEN i.delivery='read' THEN 'read' ELSE 'received' END,''
             FROM inbox i JOIN agents a ON a.id=i.agent WHERE i.kind='message' ORDER BY 6""").fetchall()
         for row in rows:
-            self.db.execute("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?,?,?,?)", (*row, self.change()))
+            self.db.execute("""INSERT OR IGNORE INTO messages(id,sender,recipient,channel,message,created,status,error,changed)
+                               VALUES(?,?,?,?,?,?,?,?,?)""", (*row, self.change()))
             # The two mailboxes of a local message can differ. The one that knows more is right.
             self.tracked(row[0], row[6], row[7])
+        # Nobody knows when these were acknowledged.
+        self.db.execute("UPDATE messages SET acked=NULL")
 
     def node(self):
         """Tells two computers with the same name apart."""
@@ -113,13 +115,15 @@ class Store:
                         (ident, sender, recipient, channel, message, time.time(), status, self.change()))
 
     def tracked(self, ident, status, error=""):
-        self.db.execute("UPDATE messages SET status=?,error=?,changed=? WHERE id=? AND instr(?,status)<instr(?,?)",
-                        (status, error, self.change(), ident, STEPS, STEPS, status))
+        self.db.execute("UPDATE messages SET status=?,error=?,changed=?,acked=? WHERE id=? AND instr(?,status)<instr(?,?)",
+                        (status, error, self.change(), time.time() if status == "acknowledged" else None, ident,
+                         STEPS, STEPS, status))
 
     def traffic(self, after=0, limit=-1):
         """The messages of the last day here that changed after this number, with the start of their text."""
         return [dict(row) for row in self.db.execute("""
-            SELECT id,sender,recipient,channel,substr(message,1,?) AS message,length(message) AS size,created,status,error,changed
+            SELECT id,sender,recipient,channel,substr(message,1,?) AS message,length(message) AS size,created,status,error,changed,
+                   acked
             FROM messages WHERE changed>? ORDER BY changed LIMIT ?""", (EXCERPT, after, limit))]
 
     def body(self, ident):

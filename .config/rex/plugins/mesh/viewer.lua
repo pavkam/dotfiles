@@ -149,34 +149,25 @@ local chart = ui.card{
     end,
   },
 }
--- The whole start of the selected message, below the list.
-local reader = ui.rich_text{ word_wrap = true }
-local preview = ui.card{
-  height = 8, body = reader,
-  title = function()
-    local post = posts:current()
-    return post and model.short(post.from, data.host) .. " → " .. model.recipient(post, data.host) or ""
-  end,
-  right = function()
-    local post = posts:current()
-    if not post then return end
-    local _, style, label = model.state(post)
-    return { { label, style } }
-  end,
-}
-local traffic = ui.column{ hidden = true, chart, posts, preview }
--- The latest messages, below the computers and the channels.
+local traffic = ui.column{ hidden = true, chart, posts }
+-- The latest messages of all computers, below every tab.
 local tabs
 local latest = ui.card{
-  title = "Latest messages", height = 8,
+  title = "Latest messages",
+  right = function()
+    local _, missing = model.earlier(data)
+    if missing then return { { count(missing, "computer") .. " missing", "warning" } } end
+  end,
   on_press = function() tabs:select(3) end,
   body = ui.widget({}, { draw = function(_, w, h)
     local lines = {}
-    for _, post in ipairs(data and data.posts or {}) do
-      if #lines + 2 > h then break end
-      for _, row in ipairs(model.post_rows(post, data.host, w)) do lines[#lines + 1] = ui.line(w, row) end
+    for _, post in ipairs(data.posts) do
+      if h - #lines < 2 then break end
+      -- The last one gets the rows that are left.
+      local rows = model.post_rows(post, data.host, w, ui.compact() and 1 or math.min(3, h - #lines - 1))
+      for _, row in ipairs(rows) do lines[#lines + 1] = ui.line(w, row) end
     end
-    while #lines < h do lines[#lines + 1] = ui.line(w, {}) end
+    for i = #lines + 1, h do lines[i] = ui.line(w, {}) end
     return lines
   end }),
 }
@@ -269,13 +260,10 @@ app = ui.app{
   on_layout = function(_, w, h)
     width = w
     chart.hidden = h < 20 or w < 60 or not data or data.messages == 0 or posts.query ~= ""
-    -- Two rows for each message within the borders. They get a third of the pane, or what the tree leaves free.
-    local free = math.max(h / 3, h - tabs.height - #view().items)
-    local shown = math.min(8, math.floor((free - 2) / 2))
-    latest.height, latest.hidden = 2 + 2 * shown, shown < 2 or tabs.index == 3 or not data or #data.posts == 0
-    local post = posts:current()
-    preview.hidden, preview.height = h < 24 or not post, w < 60 and 10 or 8
-    if post then reader:set_content(model.paragraphs(post.message .. (post.cut and "…" or ""))) end
+    -- Two fifths of the pane, or what a shorter tree leaves free.
+    local free = tabs.index < 3 and h - tabs.height - #view().items or 0
+    latest.height = math.max(math.floor(h * 0.4), free)
+    latest.hidden = latest.height < 6 or not data or #data.posts == 0
   end,
 }
 

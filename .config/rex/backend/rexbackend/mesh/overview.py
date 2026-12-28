@@ -28,13 +28,24 @@ def printable(text, limit):
     return "".join(c for c in str(text)[:limit] if c.isprintable() or c in "\n\t")
 
 
+def moment(value):
+    """A time from another computer, whose clock can be ahead of this one."""
+    if not math.isfinite(float(value)):
+        raise MeshError("Invalid time in a reply.")
+    return min(float(value), time.time())
+
+
 def checked(row, host):
     """A message as another computer tells it. It speaks only for its own agents."""
     clean = {"id": token(row["id"]), "sender": printable(row["sender"], 200), "recipient": printable(row["recipient"], 200),
              "channel": None if row["channel"] is None else name(row["channel"], "channel"),
              "message": printable(row["message"], EXCERPT), "size": int(row["size"]),
-             "created": min(float(row["created"]), time.time()), "status": row["status"], "error": printable(row["error"], 512)}
-    if not math.isfinite(float(row["created"])) or clean["status"] not in STATES or host not in (host_of(clean["sender"]), host_of(clean["recipient"])):
+             "created": moment(row["created"]), "status": row["status"], "error": printable(row["error"], 512),
+             # An earlier release does not send it.
+             "acked": None if row.get("acked") is None else moment(row["acked"])}
+    if clean["status"] != "acknowledged" or (clean["acked"] or 0) < clean["created"]:
+        clean["acked"] = None
+    if clean["status"] not in STATES or host not in (host_of(clean["sender"]), host_of(clean["recipient"])):
         raise MeshError("Invalid message in a reply.")
     return clean
 
@@ -92,15 +103,25 @@ class Traffic:
             del self.tasks[host]
 
     def messages(self):
-        """Newest first. Both ends of a message know it, and the one that knows more is right."""
+        """Newest first. Both ends of a message know it, and the one that knows more is right. When it was sent, only
+        the sender's end knows. The recipient's end knows first when it was acknowledged."""
         found = {}
-        for rows in ({row["id"]: row for row in self.directory.store.traffic()}, *self.rows.values()):
+        here = {row["id"]: row for row in self.directory.store.traffic()}
+        for host, rows in ((None, here), *self.rows.items()):
             for ident, row in rows.items():
                 known = found.get(ident)
                 if not known:
                     found[ident] = row
-                elif STATES.index(row["status"]) > STATES.index(known["status"]):
-                    found[ident] = {**known, "status": row["status"], "error": row["error"]}
+                    continue
+                further = max(known, row, key=lambda end: STATES.index(end["status"]))
+                sent, came = (row, known) if host == host_of(row["sender"]) else (known, row)
+                # A message cannot arrive before it was sent, so then the other clock is behind.
+                behind = max(0, sent["created"] - came["created"])
+                acked = [sent["acked"]] if sent["acked"] else []
+                if came["acked"]:
+                    acked.append(came["acked"] + behind)
+                found[ident] = {**sent, "status": further["status"], "error": further["error"],
+                                "acked": min(acked, default=None)}
         return sorted(found.values(), key=lambda row: row["created"], reverse=True)
 
     async def text(self, ident):
@@ -132,7 +153,8 @@ def posts(rows):
         # The first message names the post, because later ones can still come.
         post.update(id=row["id"], sent=row["created"])
         post["to"].append({"address": row["recipient"], "status": row["status"],
-                           **({"error": row["error"]} if row["error"] else {})})
+                           **({"error": row["error"]} if row["error"] else {}),
+                           **({"acked": round(row["acked"], 1)} if row["acked"] else {})})
     return found
 
 

@@ -31,6 +31,15 @@ function M.time(at)
   return label
 end
 
+-- How long something took. Two computers can disagree on the time by a little.
+function M.span(seconds)
+  seconds = math.max(0, math.floor(seconds + 0.5))
+  if seconds < 1 then return "under 1 s" end
+  if seconds < 60 then return ("%d s"):format(seconds) end
+  if seconds < 3600 then return ("%d min %d s"):format(math.floor(seconds / 60), seconds % 60) end
+  return ("%d h %d min"):format(math.floor(seconds / 3600), math.floor(seconds % 3600 / 60))
+end
+
 -- What is wrong with a computer. What is wrong with mesh in general belongs to this one.
 function M.problem(node, data)
   if node.error ~= "" then return node.error end
@@ -89,7 +98,7 @@ end
 function M.earlier(data)
   local hosts = {}
   for _, node in ipairs(data.nodes) do if node.earlier then hosts[#hosts + 1] = node.host end end
-  if #hosts > 0 then return "Update mesh to see the messages of " .. table.concat(hosts, ", ") end
+  if #hosts > 0 then return "Update mesh to see the messages of " .. table.concat(hosts, ", "), #hosts end
 end
 
 -- The tree of the Nodes tab.
@@ -172,7 +181,8 @@ function M.row(item, data, width)
 end
 
 -- Two rows for one post: who wrote to whom and when, then how it begins.
-function M.post_rows(post, here, width)
+-- With `lines` its text wraps over up to that many.
+function M.post_rows(post, here, width, lines)
   local icon, style = M.state(post)
   icon = ui.padded_icon(icon)
   local time = M.time(post.sent)
@@ -185,11 +195,18 @@ function M.post_rows(post, here, width)
   end
   local gap = math.max(1, room + 1 - ui.width(from) - ui.width(to))
   local indent = (" "):rep(ui.width(icon))
-  return {
-    { { icon, style }, { from, "title" }, { " → ", "muted" }, { to, post.channel and "accent" or "title" },
-      (" "):rep(gap), { time, "muted" } },
-    { indent, { ui.fit_head(ui.display(M.excerpt(post)), math.max(1, width - ui.width(indent))), "text" } },
-  }
+  local rows = { { { icon, style }, { from, "title" }, { " → ", "muted" }, { to, post.channel and "accent" or "title" },
+    (" "):rep(gap), { time, "muted" } } }
+  width = math.max(1, width - ui.width(indent))
+  local text = ui.display(M.excerpt(post))
+  local wrapped = lines and ui.wrap_words(text, width) or { text }
+  for i = 1, math.min(#wrapped, lines or 1) do
+    -- The last row takes the rest, so that it shows where the text is cut.
+    local rest = i == lines and table.concat(wrapped, " ", i) or wrapped[i]
+    if i == #wrapped and post.cut then rest = rest .. "…" end
+    rows[#rows + 1] = { indent, { ui.fit_head(rest, width), "text" } }
+  end
+  return rows
 end
 
 local function agents_section(agents, here)
@@ -290,21 +307,34 @@ function builders.post(data, id, text)
   local post = find(data.posts, "id", id)
   if not post then return end
   local _, style, label = M.state(post)
-  local sections = {}
-  text = text or post.message
-  sections[1] = { title = "Message", paragraphs = M.paragraphs(text) }
-  local fields = {}
-  for i, to in ipairs(post.to) do
-    local step = M.step(to.status)
-    local value = { { step[3], step[2] } }
-    if to.error then value[2] = { to.error, "muted" } end
-    fields[i] = { icon = ui.glyph(step[1]), icon_style = step[2], label = M.short(to.address, data.host), label_style = "text",
-      cells = value }
+  local only = #post.to == 1 and post.to[1]
+  local fields = {
+    { label = "Sender", value = M.short(post.from, data.host) },
+    { label = "Recipient", value = post.channel and ("#%s · %s"):format(post.channel, only and M.short(only.address, data.host) or count(#post.to, "agent"))
+      or M.recipient(post, data.host) },
+    { label = "Sent", value = ui.local_time(post.sent) },
+  }
+  if only and only.acked then
+    fields[#fields + 1] = { label = "Acknowledged", value = ui.local_time(math.floor(only.acked)) }
+    fields[#fields + 1] = { label = "Latency", value = { { M.span(only.acked - post.sent), "success" } } }
+  else
+    local state = { { label, style } }
+    if only and only.error then state[2] = { " · " .. only.error, "muted" } end
+    fields[#fields + 1] = { label = "State", value = state }
   end
-  sections[2] = { title = #fields == 1 and "Recipient" or "Recipients", fields = fields }
-  return { title = M.short(post.from, data.host) .. " → " .. M.recipient(post, data.host),
-    fields = { { label = "Sent", value = ui.local_time(post.sent) }, { label = "State", value = { { label, style } } } },
-    sections = sections }
+  local sections = { { title = "Message", paragraphs = M.paragraphs(text or post.message) } }
+  if not only then
+    local rows = {}
+    for i, to in ipairs(post.to) do
+      local step = M.step(to.status)
+      local value = { { step[3] .. (to.acked and " after " .. M.span(to.acked - post.sent) or ""), step[2] } }
+      if to.error then value[2] = { to.error, "muted" } end
+      rows[i] = { icon = ui.glyph(step[1]), icon_style = step[2], label = M.short(to.address, data.host), label_style = "text",
+        cells = value }
+    end
+    sections[2] = { title = "Recipients", fields = rows }
+  end
+  return { title = M.short(post.from, data.host) .. " → " .. M.recipient(post, data.host), fields = fields, sections = sections }
 end
 
 -- What Details shows about one item, or nil when it is gone.

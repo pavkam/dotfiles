@@ -822,7 +822,8 @@ class Overview(Case):
     def test_a_reply_stays_within_its_frame(self):
         def row(number, recipient, channel):
             return {"id": f"{number}-{recipient}", "sender": "lead-1@here", "recipient": f"agent-{recipient}@here",
-                    "channel": channel, "message": str(number), "size": 1, "created": 1000.0 - number, "status": "received", "error": ""}
+                    "channel": channel, "message": str(number), "size": 1, "created": 1000.0 - number, "status": "acknowledged",
+                    "error": "", "acked": 1000.5}
         self.assertEqual(len(shown_posts(posts([row(n, 0, None) for n in range(POSTS + 5)]))), POSTS)
         busy = shown_posts(posts([row(n, to, "work") for n in range(50) for to in range(100)]))
         self.assertEqual(sum(len(post["to"]) for post in busy), RECIPIENTS)
@@ -925,6 +926,51 @@ class Overview(Case):
         shown = await self.both()
         self.assertEqual([(p["id"], [to["status"] for to in p["to"]]) for p in shown["posts"]], [(sent["id"], ["acknowledged"])])
 
+    async def test_the_clock_of_another_computer_changes_neither_the_time_nor_the_latency(self):
+        with self.store.db:
+            for ident, to in (("1" * 32, "near@here"), ("2" * 32, "far@peer")):
+                self.store.track(ident, "lead@here", to, "work", "news", "received")
+        self.store.db.execute("UPDATE messages SET created=created-60")
+        self.store.db.execute("UPDATE messages SET status='acknowledged',acked=created+6 WHERE recipient='near@here'")
+        far = self.store.traffic()[1]
+        sent = far["created"]
+        for wrong in (0, -20, -RETRY_FOR - 60, -3600):
+            came = dict(far, status="acknowledged", created=sent + wrong, acked=sent + wrong + 5)
+            self.directory.traffic.pause.clear()
+            self.directory.traffic.seen.clear()
+            await self.other(lambda host, doc, came=came: {"node": new_id(), "more": False, "rows": [came]})
+            post, = (await self.both())["posts"]
+            self.assertAlmostEqual(post["sent"], sent, delta=0.1)
+            self.assertEqual({to["address"]: round(to["acked"] - sent) for to in post["to"]}, {"near@here": 6, "far@peer": 5})
+        # A message from there has its time from there.
+        self.store.db.execute("DELETE FROM messages")
+        with self.store.db:
+            self.store.track("3" * 32, "far@peer", "near@here", None, "hi", "received")
+        theirs = dict(self.store.traffic()[0], created=sent, acked=sent + 40, status="acknowledged")
+        self.directory.traffic.pause.clear()
+        self.directory.traffic.seen.clear()
+        await self.other(lambda host, doc: {"node": new_id(), "more": False, "rows": [theirs]})
+        post, = (await self.both())["posts"]
+        self.assertEqual((post["sent"], post["to"][0]["acked"]), (sent, round(sent + 40, 1)))
+
+    async def test_a_time_that_makes_no_sense_is_left_out(self):
+        row = {"id": new_id(), "sender": "one@peer", "recipient": "two@peer", "channel": None, "message": "x", "size": 1,
+               "created": time.time() - 9, "status": "acknowledged", "error": "", "changed": 1}
+        rows = [dict(row, id=new_id(), acked=1), dict(row, id=new_id(), status="received", acked=time.time())]
+        await self.other(lambda host, doc: {"node": "a", "more": False, "rows": rows})
+        self.assertEqual([to.get("acked") for post in (await self.both())["posts"] for to in post["to"]], [None, None])
+
+    async def test_the_time_of_an_acknowledgement_stays_as_it_was_first(self):
+        sent = await self.run_as("lead", "send", to="worker", message="hi")
+        await self.run_as("worker", "inbox", limit=5)
+        self.assertIsNone(self.store.traffic()[0]["acked"])
+        await self.run_as("worker", "ack", ids=[sent["id"]])
+        first = self.store.traffic()[0]["acked"]
+        self.assertGreaterEqual(first, self.store.traffic()[0]["created"])
+        self.clock.ahead += 60
+        await self.run_as("worker", "ack", ids=[sent["id"]])
+        self.assertEqual(self.store.traffic()[0]["acked"], first)
+
     async def test_a_computer_with_an_earlier_release_is_named_and_left_alone(self):
         calls = []
 
@@ -945,13 +991,13 @@ class Overview(Case):
                 "created": time.time() + 9999, "status": "read", "error": "", "changed": 1}
         bad = [dict(good, id=new_id(), changed=n + 2, **change) for n, change in enumerate((
             {"sender": "one@else", "recipient": "two@else"}, {"status": "odd"}, {"created": float("nan")},
-            {"created": float("inf")}, {"size": float("inf")}, {"channel": 7}))] + [dict(good, id="no", changed=9)]
+            {"created": float("inf")}, {"size": float("inf")}, {"channel": 7}, {"acked": float("nan")}))] + [dict(good, id="no", changed=10)]
         await self.other(lambda host, doc: {"node": "a", "rows": [good, *bad], "more": False})
         shown = await self.both()
         self.assertEqual([p["id"] for p in shown["posts"]], [good["id"]])
         self.assertLessEqual(shown["posts"][0]["sent"], shown["now"])
         self.assertEqual(({n["host"]: n["earlier"] for n in shown["nodes"]}["peer"], self.directory.traffic.seen["peer"]),
-                         (False, ("a", 9)))
+                         (False, ("a", 10)))
 
     async def test_a_reply_without_sense_neither_breaks_the_pane_nor_blames_the_release(self):
         for reply in ({}, {"node": "a", "rows": [{}], "more": False}, {"node": "a", "rows": 7, "more": False}):
@@ -1033,6 +1079,8 @@ class Overview(Case):
             copy = sqlite3.connect(path)
             self.store.db.backup(copy)
             copy.execute("DROP TABLE messages")
+            # The sender's end does not know of the acknowledgement yet.
+            copy.execute("UPDATE outbox SET status='received'")
             copy.execute("CREATE TABLE traffic(id TEXT)")
             copy.commit()
             copy.close()
@@ -1042,6 +1090,9 @@ class Overview(Case):
                                  [(read["id"], self.target["address"], "read", "acknowledged"),
                                   (new["id"], self.target["address"], "new", "received")])
                 self.assertFalse(upgraded.db.execute("SELECT 1 FROM sqlite_master WHERE name='traffic'").fetchall())
+                self.assertEqual([r["acked"] for r in upgraded.traffic()], [None, None])
+                # The release before this one had the table without the time.
+                upgraded.db.execute("ALTER TABLE messages DROP COLUMN acked")
                 upgraded.db.close()
 
     async def test_a_linked_computer_gets_the_messages_and_their_text(self):
