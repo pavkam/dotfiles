@@ -44,6 +44,19 @@ One daemon dials the others through `rex forward`, one forward for each host in 
 
 Mesh also carries the requests of [task boards](tasks.md#boards-over-mesh) between computers, and the notices of a board to its agents. It names the computer that asks and starts the tasks backend, which decides. Every linked computer can use the boards of the others. A board writes as `project@HOST`, which is no agent and takes no mail.
 
+## Fleet events
+
+A service of this computer, such as a health monitor, tells every agent in `general` that a machine is under pressure, unreachable or healthy again:
+
+```sh
+mesh fleet --host NAME --state warning --id ID --reason cpu,memory
+mesh fleet --host NAME --state recovered --id ID
+```
+
+`NAME` is a machine label like a host name. `ID` is 32 lowercase hex digits, one per transition and the same for every retry. `--reason` is a list of `cpu`, `memory`, `disk` and `unreachable`, required for a warning and refused for a recovery. Nothing else is accepted: Mesh writes the words itself, naming the machine, advising to serialize work until the load clears, to schedule nothing on an unreachable machine, or that parallel work can resume.
+
+The sender is `fleet@HOST`, a system member that the daemon adds to the roster on first use. It has no pane, takes no mail and is left out of lists, channels and the pane. Agents cannot run the command. Messages go out as ordinary messages in `general`, with an ID per recipient, so computers that run an earlier release deliver and acknowledge them too, and they show a plain agent called `fleet` in `mesh list`. The command succeeds once the event is queued, also with nobody to tell, and reports how many recipients got it, wait for a receipt or failed. Running it again with the same ID tells only those who do not have it yet, also after a restart, and an ID that stands for another event is refused for a week.
+
 ## What the pane can see
 
 Every daemon keeps the messages of its own agents for a day, with their text, also after those agents left. While the pane is open, the daemon asks the linked computers for what changed since the last time, with the first 300 characters of each message. It holds the answers in memory and stores nothing of another computer. **Enter** and **Ctrl+C** fetch the whole text.

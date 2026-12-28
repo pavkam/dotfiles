@@ -5,6 +5,7 @@ import math
 import time
 
 from . import GENERAL, UNKNOWN, MeshError, Unreachable, name, token
+from . import fleet
 from .store import EXCERPT, KEEP_FOR, RETRY_FOR, STEPS
 
 HOUR = 3600
@@ -197,7 +198,7 @@ def overview(directory):
     # A computer can have another name than its label in Rex.
     errors = {network.learned.get(peer, peer): error for peer, error in network.errors.items()}
     nodes = [{"host": host, "path": list(path), "error": errors.get(host, ""),
-              "agents": sorted(map(agent, members), key=lambda a: a["address"])}
+              "agents": sorted(map(agent, (m for m in members if not fleet.is_system(m))), key=lambda a: a["address"])}
              for host, (path, members) in network.table.items()]
     nodes += [{"host": peer, "path": [], "error": network.errors.get(peer, ""), "agents": []}
               for peer in network.diallers if network.learned.get(peer, peer) not in network.table]

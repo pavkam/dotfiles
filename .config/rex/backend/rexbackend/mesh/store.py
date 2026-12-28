@@ -15,6 +15,8 @@ STEPS = "pending received read failed acknowledged"
 # The start of a message that a list shows.
 EXCERPT = 300
 LATE = "No receipt before retry deadline"
+# How long a fleet event ID is remembered, also when nobody was there to get the event.
+FLEET_FOR = 7 * 86400
 
 
 class Store:
@@ -95,7 +97,12 @@ class Store:
         with self.db:
             # What an agent has not read yet stays for as long as it runs, and so does the receipt.
             self.db.execute("DELETE FROM inbox WHERE created<? AND (kind!='message' OR ack!=0)", (now - KEEP_FOR,))
-            self.db.execute("DELETE FROM outbox WHERE created<? AND status!='received'", (now - KEEP_FOR,))
+            # A fleet event stays longer, so that a late retry does not tell anyone twice.
+            self.db.execute("""DELETE FROM outbox WHERE created<? AND status!='received'
+                               AND json_extract(document,'$.event') IS NULL""", (now - KEEP_FOR,))
+            self.db.execute("DELETE FROM meta WHERE key LIKE 'fleet:%' AND json_extract(value,'$.at')<?", (now - FLEET_FOR,))
+            self.db.execute("""DELETE FROM outbox WHERE created<? AND json_extract(document,'$.event') IS NOT NULL""",
+                            (now - FLEET_FOR,))
             self.db.execute("UPDATE outbox SET status='failed',error=? WHERE status='pending' AND created<?",
                             (LATE, now - RETRY_FOR))
             for (ident,) in self.db.execute("SELECT id FROM messages WHERE status='pending' AND created<?",
@@ -215,6 +222,33 @@ class Store:
                             (document["id"], document["source"], json.dumps(document), time.time()))
             self.track(document["id"], document["from"], document["to"], document.get("channel"),
                        document["message"], "pending")
+
+    def queue_once(self, document):
+        """Queue a message for a recipient, unless an event with this ID is queued for it already. Returns whether
+        it queued."""
+        with self.db:
+            inserted = self.db.execute("INSERT OR IGNORE INTO outbox(id,agent,document,created,status) VALUES(?,?,?,?,'pending')",
+                                       (document["id"], document["source"], json.dumps(document), time.time())).rowcount
+            if inserted:
+                self.track(document["id"], document["from"], document["to"], document.get("channel"),
+                           document["message"], "pending")
+        return bool(inserted)
+
+    def fleet_known(self, event, digest):
+        """Remember what a fleet event ID stands for. False when it stood for something else. This does not depend
+        on anybody having received the event, so a retry later, or with nobody to tell, is checked as well."""
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)",
+                            ("fleet:" + event, json.dumps({"digest": digest, "at": time.time()})))
+            row = self.db.execute("SELECT value FROM meta WHERE key=?", ("fleet:" + event,)).fetchone()
+        return json.loads(row[0])["digest"] == digest
+
+    def fleet(self, event):
+        """How many recipients an event has in each state."""
+        counts = {}
+        for row in self.db.execute("SELECT status FROM outbox WHERE json_extract(document,'$.event')=?", (event,)):
+            counts[row[0]] = counts.get(row[0], 0) + 1
+        return counts
 
     def sent(self, aid, ident):
         row = self.db.execute("SELECT * FROM outbox WHERE agent=? AND id=?", (aid, ident)).fetchone()

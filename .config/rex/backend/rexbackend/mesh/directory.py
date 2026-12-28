@@ -8,6 +8,7 @@ import secrets
 import time
 
 from . import GENERAL, MAX_CHANNELS, UNKNOWN, MeshError, Unreachable, encode, message_text, name, new_id, text, token
+from . import fleet
 from .backend import Gone
 from .boards import PATIENCE, Boards
 from .identity import Caller
@@ -39,6 +40,8 @@ SETTLE = (0.5,) * 10 + (2,) * 10
 # What Mesh says about an agent until it tells its role.
 NEWCOMER = {"role": "agent", "description": ""}
 ABOUT_GENERAL = "Use this channel to reach every agent on the mesh"
+# How long a fleet command waits to report what was delivered. The rest stays queued.
+FLEET_WAIT = 3
 
 
 def unique(endpoint):
@@ -329,7 +332,7 @@ class Directory:
         """A channel lives in its members' roster entries, so it ends when the last one leaves."""
         found = {GENERAL: {"id": GENERAL, "description": ABOUT_GENERAL, "agents": []}}
         # Two hosts can create one channel at the same moment. Every host settles on the same description.
-        for member in sorted(self.members.values(), key=lambda m: m["address"]):
+        for member in sorted((m for m in self.members.values() if not fleet.is_system(m)), key=lambda m: m["address"]):
             for channel, description in sorted(member["channels"].items()):
                 row = found.setdefault(channel, {"id": channel, "description": description, "agents": []})
                 row["agents"].append(member["address"])
@@ -388,7 +391,7 @@ class Directory:
         if missed:
             members += [m for m, deadline in self.missed.values() if time.monotonic() < deadline]
         return sorted((m for m in members
-                       if channel in m["channels"] and all(m[k] == value for k, value in filters.items())),
+                       if channel in m["channels"] and not fleet.is_system(m) and all(m[k] == value for k, value in filters.items())),
                       key=lambda m: m["address"])
 
     def pair(self, source, target, op, **args):
@@ -427,12 +430,50 @@ class Directory:
             self.store.receive_ack(target["id"], ident, source["id"])
             return {"status": "acknowledged"}
         channel = doc.get("channel")
+        if fleet.is_system(target):
+            # An older release lists it in general and broadcasts to it. Nothing is kept, so nothing rings.
+            if channel == GENERAL:
+                message_text(doc["message"])
+                return {"status": "received"}
+            raise MeshError("This sender takes no mail.")
         if channel is not None and name(channel, "channel") not in target["channels"]:
             raise MeshError(f"The recipient left {channel}.")
         self.put(target, source, message_text(doc["message"]), ident, channel)
         if channel not in (None, GENERAL):
             self.store.used(channel)
         return {"status": "received"}
+
+    def register_fleet(self):
+        """The system sender of this computer, on demand. It is a member of the roster, so other computers accept its
+        messages and acknowledgements as those of any agent, and it has no pane, no mailbox and no channel."""
+        member = fleet.member(self.host)
+        if not self.store.registration(member["id"]):
+            self.store.join(self.validate(member, self.host), fleet.OWNER)
+            self.network.refresh()
+        return member
+
+    async def fleet(self, args, caller):
+        """Queue one fleet event for everyone in general, from a service of this computer. The same event ID again
+        queues it only for those who do not have it yet, so a retry, a restart or a newcomer never doubles it."""
+        if caller.program:
+            raise MeshError("Fleet events come from a service, never from an agent.")
+        event = fleet.parse(args)
+        if not self.store.fleet_known(event["id"], fleet.digest(event)):
+            raise MeshError("This fleet event ID is already in use for another event.")
+        source, message = self.register_fleet(), fleet.text(event)
+        queued = []
+        for target in self.listed({}, missed=True):
+            doc = self.pair(source, target, "message", id=fleet.delivery(event["id"], target["id"]), message=message,
+                            channel=GENERAL, event=event["id"])
+            if self.store.queue_once(doc):
+                queued.append(target["id"])
+        if queued:
+            await asyncio.wait([asyncio.shield(self.flushed(ident)) for ident in queued], timeout=FLEET_WAIT)
+        counts = self.store.fleet(event["id"])
+        return {"event": event["id"], "host": event["machine"], "state": event["state"], "reasons": event["reasons"],
+                "message": message, "recipients": sum(counts.values()), "queued": len(queued),
+                "delivered": counts.get("received", 0) + counts.get("acknowledged", 0),
+                "pending": counts.get("pending", 0), "failed": counts.get("failed", 0)}
 
     def put(self, target, source, message, ident, channel=None):
         """Into the mailbox, and out to whoever watches it. Returns whether it is new."""
@@ -594,6 +635,8 @@ class Directory:
                                          min(PATIENCE, float(args.get("patience", PATIENCE))))
         if op == "notice":
             return await self.boards.tell(name(args["host"], "host"), args["block"], args["message"], args["id"])
+        if op == "fleet":
+            return await self.fleet(args, caller)
         if op == "arrive":
             return self.arrive(caller)
         if op == "leave":
@@ -606,7 +649,10 @@ class Directory:
         if op == "channel":
             return self.channel(sender, args)
         if op == "send":
-            return await self.send(sender, self.resolve(args["to"]), args["message"])
+            target = self.resolve(args["to"])
+            if fleet.is_system(target):
+                raise MeshError("This sender takes no mail.")
+            return await self.send(sender, target, args["message"])
         if op == "broadcast":
             return await self.post(sender, args)
         if op == "inbox":
@@ -671,7 +717,7 @@ class Directory:
 
     async def check_panes(self):
         while True:
-            await asyncio.gather(*(self.probe(m) for m in self.local()))
+            await asyncio.gather(*(self.probe(m) for m in self.local() if not fleet.is_system(m)))
             await asyncio.sleep(15)
 
     async def retry_batch(self):
