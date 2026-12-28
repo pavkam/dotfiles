@@ -86,9 +86,9 @@ sequenceDiagram
   B-->>P: the same, back along the links
 ```
 
-- Mesh supplies the origin and passes the rest on unread. The store on the hub compares the repository identity in the request with the boards that computer has. Folders in a request are dropped, so a request reaches only existing boards. Every linked computer has access, without a list.
+- Mesh supplies the origin and passes the rest on unread. The store on the hub compares the repository identity in the request with the boards that computer has. Folders in a request are dropped, so a request reaches only existing boards. Every linked computer has access, without a list. With projects in two clones it refuses, because an ID could mean either.
 - Board events carry the agent's block as `block:…@origin`. The computer is certain. The block is what the store there says, as on a local board.
-- A request has an ID. When a reply is lost, the daemon asks again with the same ID and the hub returns the first result, so nothing is changed twice. It gives up after 14 seconds.
+- A request has an ID. When a reply is lost, the daemon asks again with the same ID and the hub returns the first result. A daemon that stops first finishes the requests it has. Only one that is killed can forget a request, and then a change can happen twice. The caller gives up after 14 seconds.
 - A long poll becomes several of 6 seconds, because one reply over mesh has 12.
 - The daemon replies `away` when nothing was sent and `lost` when a change may have happened.
 - A reply has to fit one mesh frame of 1 MiB.
@@ -122,7 +122,7 @@ sequenceDiagram
 
 ## Reminder clock
 
-A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock` (rewritten in place, since it is also the lock inode), publishes due reminders to the inbox, then delivers them over mesh, or into the pane of an agent without it, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never sends twice. Only a confirmed draft hold or an unreachable computer puts a delivery back, due 30 seconds later, up to 20 times.
+A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock` (rewritten in place, since it is also the lock inode), publishes due reminders to the inbox, then delivers them over mesh, or into the pane of an agent without it, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never types twice. Only a confirmed draft hold, an unreachable computer or a missing receipt puts a delivery back, due 30 seconds later, up to 20 times. A notice keeps its ID, so a mailbox takes it only once.
 
 ## Tests
 

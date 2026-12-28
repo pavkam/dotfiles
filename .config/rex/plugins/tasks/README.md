@@ -578,6 +578,8 @@ project claim 12@hub
   in messages, and works as it is from anywhere. On hub itself `12` is enough.
 - **The same repository** means the same origin and root commit. A folder without Git
   matches the same folder below home. Requests never open another folder.
+- **One board** for each repository on a computer. Worktrees share it. When two separate clones there have
+  projects, others get an error that names both, because an ID could mean either.
 - **Access** covers every computer in your mesh. Each can read and change every board
   that it can name by a repository.
 - **Handoffs and notices** arrive as mesh messages on whichever computer the agent runs.

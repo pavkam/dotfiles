@@ -98,7 +98,7 @@ def lead_notice(db):
         lead = lookup(leads, "project", note["project"])
         if lead:
             pending.remove(note)
-            return {"block_id": lead["block_id"], "note": note,
+            return {"block_id": lead["block_id"], "note": note, "key": ["decision", note["comment"]],
                     "message": "[Tasks · project #%d] User decision on task #%d. Read comment #%d, "
                                "check the handoff and resume when ready." % (
                                    note["project"], note["task"], note["comment"])}
@@ -113,7 +113,9 @@ def lead_notice(db):
             handoff = {"after": row.get("checked_through", 0)}
             row["check_at"] = now + LEAD_INTERVAL
             row["checked_through"] = db.revision
+        # A retry keeps its key, and the next interval has another.
         return {"block_id": row["block_id"], "project": row["project"], "handoff": handoff,
+                "key": ["check", row["project"], row["checked_through"], row.get("check_at")],
                 "checked_through": row["checked_through"],
                 "message": "[Tasks · project #%d] Lead check-in. Check the other agents, open questions, "
                            "reviews and ready work. Redistribute tasks if needed. Respect user holds, "
@@ -354,7 +356,7 @@ def claim(db):
     # Commit the inbox receipt before contacting the pane. A lost queue response
     # cannot distinguish a closed connection from an already accepted message.
     found["status"] = "inbox"
-    return {"event": found["event"], "block_id": found["block_id"], "message": message}
+    return {"event": found["event"], "block_id": found["block_id"], "message": message, "key": ["reminder", found["event"]]}
 
 
 def lead_deadlines(state):
@@ -406,10 +408,12 @@ def tick(boardpath, send=None):
     for attempt in range(1, 5):
         if not delivery:
             break
-        if send is None:
-            from .remote import notify as send
         try:
-            queued = send(delivery["block_id"], delivery["message"])
+            if send is None:
+                from .remote import notify
+                queued = notify(delivery["block_id"], delivery["message"], [path, delivery["block_id"], delivery["key"]])
+            else:
+                queued = send(delivery["block_id"], delivery["message"])
             ok = True
         except Exception:
             ok, queued = False, None

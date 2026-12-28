@@ -13,7 +13,11 @@ PATIENCE = 14
 # A change that takes longer than one reply may still finish. Asking again with the same ID gets its result.
 RUN = 60
 KEEP = 30
-MOST = 32
+# A command waits 35 seconds for a daemon to stop.
+DRAIN = 20
+MOST = 64
+BUSY = "Too many board requests on this computer."
+LIMIT = "Too many notices for this agent. They stay on the board."
 # The most notices for one agent in this many seconds.
 NOTICES, PER = 10, 300
 
@@ -23,6 +27,7 @@ class Boards:
         self.directory = directory
         self.asked = {}
         self.running = 0
+        self.closing = False
         self.told = {}
 
     async def ask(self, host, request, patience=PATIENCE):
@@ -31,18 +36,25 @@ class Boards:
         if host not in network.table:
             return {"away": f"No route to {host}. Check mesh routes."}
         doc, deadline = {"op": "board", "id": new_id(), "request": request}, time.monotonic() + patience
+        busy = False
         while (left := deadline - time.monotonic()) > 0:
             try:
                 return await asyncio.wait_for(network.call(host, doc), left)
             except asyncio.TimeoutError:
+                busy = False
                 break
             except Unreachable:
+                busy = False
                 await asyncio.sleep(0.5)
             except MeshError as error:
+                if str(error) == BUSY:
+                    busy = True
+                    await asyncio.sleep(0.5)
+                    continue
                 if str(error) != UNKNOWN:
                     raise
                 return {"away": f"{host} runs an earlier release of Mesh. Update it there and restart its mesh."}
-        return {"lost": f"{host} did not answer in time."}
+        return {"away": f"{host} has too many board requests now."} if busy else {"lost": f"{host} did not answer in time."}
 
     async def answer(self, origin, doc):
         """What another computer gets. A repeated request joins the first, so a lost reply never changes a board twice."""
@@ -51,14 +63,21 @@ class Boards:
             raise MeshError("Invalid board request.")
         task = self.asked.get(key)
         if not task:
-            if self.running >= MOST:
-                raise Unreachable("Too many board requests at once.")
+            if self.closing or self.running >= MOST:
+                raise MeshError(BUSY)
             task = self.asked[key] = asyncio.create_task(self.run(origin, request))
             task.add_done_callback(lambda _: asyncio.get_running_loop().call_later(KEEP, self.asked.pop, key, None))
         await asyncio.wait([task], timeout=ANSWER)
         if not task.done():
             raise Unreachable("The board is still busy with this request.")
         return {"reply": task.result()}
+
+    async def drain(self):
+        """Finish what runs, so that a restart neither loses an answer nor leaves a change that is then sent again."""
+        self.closing = True
+        if tasks := [task for task in self.asked.values() if not task.done()]:
+            await asyncio.wait(tasks, timeout=DRAIN)
+        await asyncio.sleep(0.1)
 
     async def run(self, origin, request):
         self.running += 1
@@ -82,9 +101,10 @@ class Boards:
         finally:
             self.running -= 1
 
-    async def tell(self, host, block, message):
-        """Put a notice of a board on this computer into an agent's mailbox, on whichever computer it runs."""
-        doc = {"op": "notice", "id": new_id(), "block": block, "message": message_text(message)}
+    async def tell(self, host, block, message, ident):
+        """Put a notice of a board on this computer into an agent's mailbox, on whichever computer it runs. The board
+        keeps the ID when it tries again, so the mailbox drops what it already has."""
+        doc = {"op": "notice", "id": token(ident), "block": block, "message": message_text(message)}
         try:
             return await self.directory.network.call(host, doc)
         except Unreachable as error:
@@ -100,9 +120,9 @@ class Boards:
         self.told = {ident: recent for ident, times in self.told.items() if (recent := [t for t in times if t > now - PER])}
         times = self.told.setdefault(member["id"], [])
         if len(times) >= NOTICES:
-            raise MeshError("Too many notices for this agent. They stay on the board.")
-        times.append(now)
+            raise MeshError(LIMIT)
         address = f"project@{name(origin, 'host')}"
         source = {"address": address, "id": hashlib.sha256(address.encode()).hexdigest()[:32]}
-        self.directory.put(member, source, message_text(doc["message"]), token(doc["id"]))
+        if self.directory.put(member, source, message_text(doc["message"]), token(doc["id"])):
+            times.append(now)
         return {"status": "received"}

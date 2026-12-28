@@ -3989,7 +3989,7 @@ do
   local event = { id = 4, item = 1, kind = "task", agent = "Worker", block_id = "block:w@worker-2",
     action = "claimed", at = "2026-01-01T12:00:00Z", changes = {} }
   local log = reply(board, { revision = 3, items = { event } })
-  for _, label in ipairs({ "mac", "SSH → hub.cloud", "(team)", "Host", "Worker", "worker-2" }) do
+  for _, label in ipairs({ "mac", "Mesh → hub.cloud", "(team)", "Host", "Worker", "worker-2" }) do
     has(log, label)
   end
   check(not board.loading and not board.pending_read)
@@ -4192,8 +4192,8 @@ do
     has(reply(tree, open), "Publish a revision")
     local remote_badge = tree:frame(104, 23)[2]:gsub("\27%[[%d;]*m", "")
     has(remote_badge, "mac")
-    check(remote_badge:match("mac .*SSH → hub%.cloud.*%(team%).*Cross%-host"),
-      "The tab divider identifies the project and its SSH route: " .. remote_badge)
+    check(remote_badge:match("mac .*Mesh → hub%.cloud.*%(team%).*Cross%-host"),
+      "The tab divider identifies the project and its route: " .. remote_badge)
     local narrow_badge = tree:frame(13, 23)[2]:gsub("\27%[[%d;]*m", "")
     has(narrow_badge, "hub")
     tree:on_tick(os.time() + 2)

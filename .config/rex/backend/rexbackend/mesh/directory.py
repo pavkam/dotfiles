@@ -390,11 +390,12 @@ class Directory:
         return {"status": "received"}
 
     def put(self, target, source, message, ident, channel=None):
-        """Into the mailbox, and out to whoever watches it."""
+        """Into the mailbox, and out to whoever watches it. Returns whether it is new."""
         new = self.store.accept(target, source, message, ident=ident, channel=channel)
         writers = self.watchers.get(target["id"])
         if new and writers:
             self.print([self.store.incoming(target["id"], ident)], writers)
+        return new
 
     async def transmit(self, doc):
         """Whether the message left the queue, delivered or refused."""
@@ -547,7 +548,7 @@ class Directory:
             return await self.boards.ask(name(args["host"], "host"), args["request"],
                                          min(PATIENCE, float(args.get("patience", PATIENCE))))
         if op == "notice":
-            return await self.boards.tell(name(args["host"], "host"), args["block"], args["message"])
+            return await self.boards.tell(name(args["host"], "host"), args["block"], args["message"], args["id"])
         sender = self.acting(args, caller)
         if op == "whoami":
             return {**sender, "channels": sorted(sender["channels"])}

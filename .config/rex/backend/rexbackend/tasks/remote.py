@@ -1,11 +1,13 @@
 """Boards on other computers, over mesh. A board stays on the computer where its project started. Agents elsewhere work
 on it from their own clone. Nobody sets anything up: a request names the repository, and the computer that holds a board
 for it answers (docs/tasks.md)."""
+import hashlib
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from ..mesh import MAX_TEXT, hostname, service
+from ..mesh import MAX_TEXT, MeshError, hostname, service
+from ..mesh.boards import LIMIT
 from . import repository, system, transport
 from .values import Failure
 
@@ -17,8 +19,16 @@ NOBODY = "block:00000000-0000-0000-0000-000000000000"
 FINISHED = ("done", "cancelled", "superseded")
 
 
+UNSENT = " Nothing was changed."
+UNSURE = " Check the board before you repeat a change."
+
+
 class Away(Failure):
     """The other computer cannot be reached now, and got nothing."""
+
+
+class Lost(Failure):
+    """No answer came. The other computer may have done it."""
 
 
 class Missing(Failure):
@@ -30,12 +40,20 @@ def ask(op, **args):
     path = service.location()[1]
     client = service.connect(path)
     if client is None:
-        raise Away("Mesh is not running on this computer. Run mesh start.")
-    with client:
-        reply = service.ask(client, {"op": op, **args})
+        raise Away("Mesh is not running on this computer. Run mesh start." + UNSENT)
+    try:
+        with client:
+            reply = service.ask(client, {"op": op, **args})
+    except (MeshError, OSError, ValueError):
+        raise Lost("Mesh on this computer stopped before the answer came." + UNSURE) from None
     if "error" in reply:
         raise Failure(reply["error"] + (" " + service.RESTART if service.outdated(path) else ""))
     return reply["result"]
+
+
+def passes(error):
+    """Whether asking again later can help."""
+    return str(error).endswith((UNSENT, UNSURE))
 
 
 def place(board):
@@ -52,18 +70,22 @@ def missing(host):
 
 
 def holder(key):
-    """The folder with the board of a repository, among the boards this computer has."""
+    """The folder with the board of a repository, among the boards this computer has. Every board has its own IDs, so
+    with projects in two clones an ID would not say which one it means."""
     from . import boards
-    return next((root for root in boards.roots() if os.path.isdir(root + "/.tasks")
-                 and repository.identity(root)["key"] == key), None)
+    found = [root for root in boards.roots() if os.path.isdir(root + "/.tasks") and repository.identity(root)["key"] == key]
+    used = [root for root in found if boards.projects(root)]
+    transport.check(len(used) < 2, hostname() + " has several boards for this repository, in "
+                    + " and ".join(map(repository.portable, used)) + ". An agent there has to finish with one of them.")
+    return next(iter(used or found), None)
 
 
 def exchange(host, envelope, **options):
     answer = ask("board", host=host, request=envelope, **options)
     if "away" in answer:
-        raise Away(answer["away"] + " Nothing was changed.")
+        raise Away(answer["away"] + UNSENT)
     if "lost" in answer:
-        raise Failure(answer["lost"] + " Check the board before you repeat a change.")
+        raise Lost(answer["lost"] + UNSURE)
     reply = answer.get("reply")
     transport.check(isinstance(reply, dict), "Invalid reply from the board on " + host)
     if reply.get("error") == missing(host):
@@ -132,11 +154,13 @@ def receive(origin, envelope, run):
     key = envelope.get("repository")
     root = holder(key) if isinstance(key, str) else None
     transport.check(root, missing(hostname()))
+    master = None if key.startswith("path:") else transport.master()
+    transport.check(transport.is_master(master), "The boards of " + hostname() + " are on its Tasks master." + UNSENT)
     request = {k: v for k, v in request.items() if k not in ("board", "directory")}
     return run(block + "@" + transport.alias(origin), agent, {**request, "repository": root}, pane)
 
 
-def notify(address, message):
+def notify(address, message, key=None):
     """Tell an agent about its board: in its mailbox, or in its pane when it runs here without mesh."""
     block, _, host = address.partition("@")
     if not system.block(block):
@@ -144,15 +168,24 @@ def notify(address, message):
     home = hostname()
     away = host not in ("", home)
     hint = "\n" + (f"The board is on {home}. Add @{home} to its IDs, as in project show 12@{home}. " if away else "") + "Do not reply here."
+    ident = hashlib.sha256(repr(key or (address, message, time.time())).encode()).hexdigest()[:32]
     text = "".join(c for c in message if c.isprintable() or c in "\n\t")
+    held = False
     try:
-        reply = ask("notice", host=host or home, block=block, message=text[:MAX_TEXT - len(hint)] + hint)
+        reply = ask("notice", host=host or home, block=block, id=ident,
+                    message=text[:MAX_TEXT - len(hint)] + hint)
         if reply.get("status") == "received":
             return True
+        held = away
+    except Lost:
+        # It may have arrived. The mailbox drops a repeat, a pane does not.
         held = True
     except Away:
-        held = True
-    except Exception:
-        held = False
+        held = away
+    except Exception as error:
+        if LIMIT in str(error):
+            return False
     # The board tries again for a while, and keeps the notice in the agent's inbox there either way.
-    return ("held" if held else False) if away else transport.notify(block, message)
+    if held:
+        return "held"
+    return False if away else transport.notify(block, message)

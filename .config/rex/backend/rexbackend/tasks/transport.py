@@ -50,7 +50,6 @@ def settings(origin=None):
     if config.get("ssh_config"):
         check(isinstance(config["ssh_config"], str) and system.expand(config["ssh_config"]).startswith("/"),
               "ssh_config must be an absolute path or start with ~/")
-    check(not config.get("repositories") or isinstance(config["repositories"], dict), "Invalid repository map")
     return config
 
 

@@ -250,7 +250,7 @@ async def serve(home, path, backend):
                 task.result()
         finally:
             # Keep answering while it drains, so no command starts a second daemon.
-            await directory.drain(tasks[workers.index(directory.deliver)])
+            await asyncio.gather(directory.drain(tasks[workers.index(directory.deliver)]), directory.boards.drain())
             server.close()
             # wait_closed also waits for *inbound* links on recent Python.
             for writer in clients:

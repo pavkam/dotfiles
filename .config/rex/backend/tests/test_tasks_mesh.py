@@ -16,7 +16,7 @@ from test_tasks_cli import ACTION, PROJECT  # noqa: E402
 
 from rexbackend.mesh import UNKNOWN, MeshError, Unreachable, boards, new_id  # noqa: E402
 from rexbackend.tasks import boards as tasks_boards  # noqa: E402
-from rexbackend.tasks import remote, repository  # noqa: E402
+from rexbackend.tasks import cli, remote, repository  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
 
 GIT = ["git", "-c", "user.name=Test", "-c", "user.email=user@example.invalid", "-c", "commit.gpgsign=false"]
@@ -189,9 +189,38 @@ class Requests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("earlier release", (await self.boards(earlier).ask("b", {}))["away"])
         self.assertIn("away", await self.boards().ask("elsewhere", {}))
 
+    async def test_a_restart_finishes_what_runs_and_takes_nothing_new(self):
+        subject, ident = self.boards(), new_id()
+
+        async def run(origin, request):
+            await asyncio.sleep(0.2)
+            return {"result": {}}
+        subject.run = run
+        first = asyncio.create_task(subject.answer("b", {"id": ident, "request": {}}))
+        await asyncio.sleep(0)
+        stopping = asyncio.create_task(subject.drain())
+        await asyncio.sleep(0)
+        with self.assertRaisesRegex(MeshError, "Too many"):
+            await subject.answer("b", {"id": new_id(), "request": {}})
+        again = asyncio.create_task(subject.answer("b", {"id": ident, "request": {}}))
+        await stopping
+        self.assertEqual((first.done(), await again), (True, {"reply": {"result": {}}}))
+
+    async def test_a_full_computer_got_nothing(self):
+        async def full(host, doc):
+            raise MeshError(boards.BUSY)
+        with mock.patch.object(boards, "PATIENCE", 0.6):
+            self.assertIn("away", await self.boards(full).ask("b", {}, 0.6))
+
     async def test_notices_are_limited(self):
         subject = self.boards()
         subject.directory.local = lambda: [{"id": "1", "from": "rex:" + BLOCK}]
+        # One that is sent again does not count.
+        subject.directory.put.side_effect = [True, *[False] * 20]
+        for _ in range(20):
+            subject.notice("b", {"id": new_id(), "block": BLOCK, "message": "Look"})
+        subject.directory.put.side_effect = None
+        subject.told.clear()
         for _ in range(boards.NOTICES):
             subject.notice("b", {"id": new_id(), "block": BLOCK, "message": "Look"})
         with self.assertRaisesRegex(MeshError, "Too many"):
@@ -234,6 +263,71 @@ class Holder(unittest.TestCase):
         for wrong in ({"block": BLOCK + "@c"}, {"request": []}, {"agent": None}):
             with self.assertRaises(Failure):
                 self.receive(**wrong)
+
+    def test_two_clones_with_projects_are_refused(self):
+        """Each board counts its own IDs, so 1@a could mean either."""
+        second = clone(self.root, "early")
+        with mock.patch.object(tasks_boards, "roots", lambda: [str(second), str(self.repo)]):
+            for path in (second, self.repo):
+                (path / ".tasks").mkdir()
+            (self.repo / ".tasks/1").mkdir()
+            (self.repo / ".tasks/1/project.json").touch()
+            self.assertEqual(self.receive()[2]["repository"], str(self.repo), "an empty board is in nobody's way")
+            (second / ".tasks/1").mkdir()
+            (second / ".tasks/1/project.json").touch()
+            with self.assertRaisesRegex(Failure, "a has several boards for this repository, in ~/early and ~/game"):
+                self.receive()
+
+    def test_a_computer_with_a_master_takes_no_changes(self):
+        (self.repo / ".tasks").mkdir()
+        with mock.patch.dict(os.environ, REX_TASKS_MASTER="hub"), self.assertRaisesRegex(Failure, "Nothing was changed"):
+            self.receive()
+
+    def test_a_lost_answer_says_to_check_the_board(self):
+        with mock.patch.object(remote.service, "connect"), \
+                mock.patch.object(remote.service, "ask", side_effect=MeshError("Lost connection to mesh.")), \
+                self.assertRaisesRegex(remote.Lost, "Check the board before you repeat"):
+            remote.exchange("b", {})
+
+    def test_a_notice_keeps_its_id_when_it_is_sent_again(self):
+        sent = []
+
+        def lost(op, **args):
+            sent.append(args["id"])
+            raise remote.Lost("gone")
+        with mock.patch.object(remote, "ask", lost), mock.patch.object(remote.transport, "notify") as pane:
+            for key in (["board", 1], ["board", 1], ["board", 2]):
+                self.assertEqual(remote.notify(BLOCK, "Look", key), "held")
+            pane.assert_not_called()
+        self.assertEqual((sent[0] == sent[1], sent[1] == sent[2]), (True, False))
+        with mock.patch.object(remote, "ask", side_effect=Failure(boards.LIMIT)), \
+                mock.patch.object(remote.transport, "notify") as pane:
+            self.assertFalse(remote.notify(BLOCK, "Look"))
+            pane.assert_not_called()
+
+    def test_a_wait_goes_on_while_the_board_is_away(self):
+        board = mock.Mock(scope={"board": "b"}, reachable=lambda reply: reply)
+        board.call.side_effect = [{}, Failure("No route to b." + remote.UNSENT), {"count": 1, "items": [1]}]
+        with mock.patch.object(cli, "AGAIN", 0):
+            self.assertEqual(cli.wait(board, SimpleNamespace(project=1, timeout=None))["items"], [1])
+        board.call.side_effect = [{}, Failure("Unknown item")]
+        with self.assertRaisesRegex(Failure, "Unknown item"):
+            cli.wait(board, SimpleNamespace(project=1, timeout=None))
+
+    def test_every_item_id_names_its_computer(self):
+        event = {"id": 9, "version": 4, "subject_id": 3, "task": {"id": 3, "version": 7},
+                 "changes": {"requires": {"after": 8}, "lane": [2, 5], "status": ["todo", "done"], "priority": [0, 1]}}
+        self.assertEqual(cli.elsewhere(event, "a"), {
+            "id": "9@a", "version": 4, "subject_id": "3@a", "task": {"id": "3@a", "version": 7},
+            "changes": {"requires": {"after": "8@a"}, "lane": ["2@a", "5@a"], "status": ["todo", "done"], "priority": [0, 1]}})
+
+    def test_a_second_name_is_the_same_computer(self):
+        config = self.root / "config/rex"
+        config.mkdir(parents=True)
+        (config / "task-boards.json").write_text(json.dumps({"origin": "a", "boards": {"plans": "b"}}))
+        args = cli.parser().parse_args(["--board", "plans", "api", "ack", "project=1@b", "cursor=34@b", "description=5@c"])
+        self.assertEqual(cli.holders(args), {"b"})
+        self.assertEqual(args.fields, ["project=1", "cursor=34", "description=5@c"])
 
     def test_a_long_wait_asks_again_until_something_changes(self):
         replies = iter([{"count": 0}, {"count": 0}, {"count": 1, "items": [{"block_id": BLOCK}]}])

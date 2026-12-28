@@ -22,11 +22,15 @@ FINISHED = ("done", "cancelled", "superseded")
 ROLES = ("builder", "reviewer", "ux", "remove")
 # A Rex action has 30 seconds, so a longer wait asks again.
 WAIT = 20
+# Seconds until a wait asks an unreachable board again.
+AGAIN = 5
 # Display details that say nothing to an agent.
 NOISE = {"deleted", "satisfied", "color", "icon", "pane_program", "owner_program"}
 
 # The fields of a reply that hold the ID of an item.
-ITEMS = {"id", "item", "project", "lane", "parent", "task", "question", "requires", "superseded_by", "decision_question"}
+ITEMS = {"id", "item", "subject_id", "project", "lane", "parent", "task", "question", "requires", "superseded_by", "decision_question"}
+# The fields of an API call that take a number from a reply.
+NUMBERS = ITEMS | {"cursor", "artifact", "actor_event"}
 # Stands for the computer in a message until its reader is known. No text of an agent can contain it.
 HERE = "\0"
 
@@ -62,9 +66,10 @@ def item_id(value):
 def elsewhere(value, host, key=None):
     """A reply whose item IDs work as they are, from any computer."""
     if isinstance(value, dict):
-        return {k: elsewhere(v, host, k) for k, v in value.items()}
+        # A change holds the item before and after.
+        return {k: elsewhere(v, host, key if k in ("before", "after") else k) for k, v in value.items()}
     if isinstance(value, list):
-        return [elsewhere(v, host) for v in value]
+        return [elsewhere(v, host, key) for v in value]
     return f"{value}@{host}" if key in ITEMS and type(value) is int else value
 
 
@@ -445,7 +450,14 @@ def wait(board, args):
     board.call("watch", id=args.project)
     while True:
         left = WAIT if deadline is None else max(0, min(WAIT, math.ceil(deadline - time.monotonic())))
-        reply = board.call("wait", project=args.project, timeout=left)
+        try:
+            reply = board.call("wait", project=args.project, timeout=left)
+        except Failure as error:
+            # The other computer may sleep, or its mesh restart. A wait changes nothing, so it can go on.
+            if "board" not in board.scope or not remote.passes(error) or deadline is not None and time.monotonic() >= deadline:
+                raise
+            time.sleep(AGAIN)
+            continue
         if reply.get("count") or deadline is not None and time.monotonic() >= deadline:
             return board.reachable({**reply, "items": rows(reply.get("items"))})
 
@@ -459,16 +471,17 @@ def api(board, args):
 
 
 def holders(args):
-    """The computers that a command names in its IDs. It takes them out of the fields of an API call."""
+    """The computers that a command names, with --board or in its IDs. It takes them out of the fields of an API call."""
     found = {value.host for given in vars(args).values() for value in (given if isinstance(given, list) else [given])
-             if isinstance(value, Ref)}
+             if isinstance(value, Ref)} | {args.board}
     for i, field in enumerate(getattr(args, "fields", ())):
         key, _, value = field.partition("=")
-        if key in ITEMS and re.fullmatch(r"[1-9]\d*@.+", value):
-            ref = item_id(value)
-            args.fields[i] = f"{key}={ref}"
-            found.add(ref.host)
-    return found - {None}
+        if key in NUMBERS and re.fullmatch(r"[0-9]\d*@.+", value):
+            number, _, host = value.partition("@")
+            args.fields[i] = f"{key}={number}"
+            found.add(host)
+    # A computer can have a second name.
+    return {hostname() if remote.here(host) else remote.place(host) for host in found - {None}}
 
 
 def positive(value):
@@ -601,7 +614,7 @@ def main(argv):
                 setattr(args, field, sys.stdin.read())
         if args.op == "move" and args.status.replace("-", " ") not in STATUSES:
             raise Failure(f"Choose a status: {', '.join(STATUSES)}. Use project api update for superseded.")
-        hosts = holders(args) | ({args.board} if args.board else set())
+        hosts = holders(args)
         if len(hosts) > 1:
             raise Failure(f"One command works on one board, and these are on {' and '.join(sorted(hosts))}.")
         args.board = next(iter(hosts), None)
