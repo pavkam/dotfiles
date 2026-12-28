@@ -639,6 +639,7 @@ class MixedVersions(Cluster):
         self.assertFalse((self.root / "a/mail").exists())
         self.assertEqual([r["message"] for r in self.run_mesh("a", "inbox", agent="alice")], ["Freeze"])
         self.run_mesh("a", "ack", agent="alice")
+        self.run_mesh("a", "channel", "leave", "release", agent="alice")
         self.run_mesh("a", "stop")
         self.nodes["a"] = old
         self.assertEqual(self.roster("a"), {"alice@a", "bob@a"})
