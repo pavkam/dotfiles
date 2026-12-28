@@ -11,14 +11,15 @@ import unittest
 import uuid
 from pathlib import Path
 
-SHELL = Path(__file__).resolve().parents[1]
+BACKEND = Path(__file__).resolve().parents[1]
+REPO = BACKEND.parents[2]
 # The bell rings after one second here.
-MESH = SHELL / "tests/mesh_quick.py"
-sys.path.insert(0, str(SHELL))
+MESH = BACKEND / "tests/mesh_quick.py"
+sys.path.insert(0, str(BACKEND))
 
-from meshlib import MeshError  # noqa: E402
-from meshlib.backend import Backend, Found, Gone  # noqa: E402
-from meshlib.identity import Caller, Process  # noqa: E402
+from rexbackend.mesh import MeshError  # noqa: E402
+from rexbackend.mesh.backend import Backend, Found, Gone  # noqa: E402
+from rexbackend.mesh.identity import Caller, Process  # noqa: E402
 
 UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
@@ -58,7 +59,7 @@ if "-S" in args:
     assert args[args.index("-s") + 1] == "session:1"
     if "session.new_block" in args:
         options = json.loads(args[-1])["options"]
-        assert options == {"shell": "none", "command": ["sh", "-c", 'exec "$HOME/.local/bin/mesh" wake']}
+        assert options == {"shell": "none", "command": ["sh", "-c", '"$HOME/.local/bin/mesh" wake; exit 0']}
         env = dict(os.environ, MESH_HOST=(node / "called").read_text(), MESH_HOME=str(node))
         subprocess.Popen([sys.executable, (node / "script").read_text(), "wake"], env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

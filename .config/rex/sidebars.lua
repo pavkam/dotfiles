@@ -37,6 +37,14 @@ dofile(agent_usage .. "/init.lua").setup{
   viewer = agent_usage .. "/viewer.lua",
 }
 
+local mesh = root .. "/plugins/mesh"
+dofile(mesh .. "/init.lua").setup{
+  ui = ui,
+  sidebar = sidebar,
+  viewer = mesh .. "/viewer.lua",
+  key = "ctrl+space>m",
+}
+
 local tmux = root .. "/plugins/tmux"
 dofile(tmux .. "/init.lua").setup{
   ui = ui,

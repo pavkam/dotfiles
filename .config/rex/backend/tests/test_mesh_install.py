@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mesh_rig import REX, Pane  # noqa: E402
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[4]
 
 
 class MeshInstall(unittest.TestCase):
@@ -39,7 +39,7 @@ class MeshInstall(unittest.TestCase):
     def install(self):
         self.command("bash", REPO / "install.sh", "--skills-only")
         self.assertTrue(self.binary.is_symlink())
-        self.assertTrue(self.binary.samefile(REPO / "shell/mesh.py"))
+        self.assertTrue(self.binary.samefile(REPO / ".config/rex/plugins/mesh/mesh"))
 
     def test_fresh_install_and_rerun(self):
         self.install()

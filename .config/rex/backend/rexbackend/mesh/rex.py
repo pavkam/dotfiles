@@ -1,14 +1,16 @@
 """Rex as the backend: who runs in its panes, typing into them, and the way to other computers."""
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
-import tempfile
+from pathlib import Path
 
-from . import MAX_FRAME, MeshError, hostname, text
+from . import MAX_FRAME, MeshError, hostname, slug, text
 from .backend import Backend, Found, Gone
 
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -17,7 +19,15 @@ MISSING = "Mesh needs Rex. Install it and check that rex is on PATH."
 ENTER_AFTER = 1
 # On another computer, where only the Rex server knows the home directory.
 SOCKET = "~/.local/state/mesh/mesh.sock"
-WAKE = 'exec "$HOME/.local/bin/mesh" wake'
+# Rex keeps the block of a command that it could not find.
+WAKE = '"$HOME/.local/bin/mesh" wake; exit 0'
+# Runs a command until its input closes, which also happens when the daemon is killed. One that hangs gets two seconds.
+TIED = """exec 3<&0
+"$@" 3<&- &
+run=$!
+{ cat <&3 >/dev/null; kill $run; sleep 2; kill -9 $run; } 2>/dev/null &
+wait $run
+kill $! 2>/dev/null"""
 
 
 def matching(pattern, value):
@@ -31,6 +41,8 @@ def at(block):
 
 class Rex(Backend):
     name = "rex"
+    # The daemon's private folder.
+    folder = Path()
 
     def require(self):
         if not shutil.which("rex"):
@@ -49,7 +61,7 @@ class Rex(Backend):
             return None
         result, here = {}, hostname()
         for label in labels:
-            key = re.sub(r"[^a-z0-9_.-]+", "-", label.lower()).strip("_.-")[:60]
+            key = slug(label)
             if not key or key == here:
                 continue
             spare, number = key, 2
@@ -67,12 +79,15 @@ class Rex(Backend):
 
     @contextlib.asynccontextmanager
     async def reach(self, host):
-        session, folder, proc = await self.session(host), tempfile.mkdtemp(prefix="mesh-"), None
+        session, proc = await self.session(host), None
+        # Always the same path for a host. When it slept and could not end a forward, the next one takes that over.
+        local = self.folder / hashlib.sha256(host.encode()).hexdigest()[:8]
         try:
-            local = os.path.join(folder, "sock")
             proc = await asyncio.create_subprocess_exec(
+                "sh", "-c", TIED, "sh",
                 "rex", "--autostart=false", "-S", host, "forward", "new", "-s", session, "-L", f"{local}:{SOCKET}",
-                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True)
             for _ in range(200):
                 with contextlib.suppress(FileNotFoundError, ConnectionRefusedError):
                     reader, writer = await asyncio.open_unix_connection(local, limit=MAX_FRAME)
@@ -87,16 +102,15 @@ class Rex(Backend):
             finally:
                 writer.close()
         finally:
-            if proc is not None and proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.terminate()
+            if proc is not None:
+                proc.stdin.close()
                 try:
-                    await asyncio.wait_for(proc.wait(), 2)
-                except asyncio.TimeoutError:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(proc.wait(), 4)
+                finally:
                     with contextlib.suppress(ProcessLookupError):
-                        proc.kill()
-                    await proc.wait()
-            shutil.rmtree(folder, ignore_errors=True)
+                        os.killpg(proc.pid, signal.SIGKILL)
+            local.unlink(missing_ok=True)
 
     async def wake(self, host):
         # A block outside every window. It closes when the command ends, and the daemon stays.

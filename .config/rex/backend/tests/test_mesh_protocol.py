@@ -1,5 +1,6 @@
 """Check the directory, the network and the mailbox in one process, on a backend without panes."""
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -15,15 +16,16 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mesh_rig import Fake, caller  # noqa: E402
-from meshlib import MAX_CHANNELS, MeshError, Unreachable, destinations, new_id  # noqa: E402
-from meshlib import identity  # noqa: E402
-from meshlib.backend import Gone  # noqa: E402
-from meshlib.directory import (BATCH, BELL, BELL_AFTER, BELL_AGAIN, CHANNEL_IDLE, CODE_FOR, ROUTE_GRACE,  # noqa: E402
+from rexbackend.mesh import MAX_CHANNELS, MeshError, Unreachable, destinations, new_id  # noqa: E402
+from rexbackend.mesh import identity  # noqa: E402
+from rexbackend.mesh.backend import Gone  # noqa: E402
+from rexbackend.mesh.directory import (BATCH, BELL, BELL_AFTER, BELL_AGAIN, CHANNEL_IDLE, CODE_FOR, ROUTE_GRACE,  # noqa: E402
                                TYPE_EVERY, Directory)
-from meshlib.identity import Caller, Process  # noqa: E402
-from meshlib.network import HEARTBEAT, Link, path_of  # noqa: E402
-from meshlib.rex import Rex, queue_codex  # noqa: E402
-from meshlib.store import BURST, KEEP_FOR, PACE, RETRY_FOR, Store  # noqa: E402
+from rexbackend.mesh.identity import Caller, Process  # noqa: E402
+from rexbackend.mesh.network import HEARTBEAT, Link, path_of  # noqa: E402
+from rexbackend.mesh.overview import EXCERPT, POSTS, RECIPIENTS, posts, shown as shown_posts  # noqa: E402
+from rexbackend.mesh.rex import Rex, queue_codex  # noqa: E402
+from rexbackend.mesh.store import BURST, KEEP_FOR, PACE, RETRY_FOR, Store  # noqa: E402
 
 WORK = "Use this channel to test"
 THREAD = "11111111-2222-4333-8444-666666666666"
@@ -35,11 +37,11 @@ class Clock:
     def __init__(self, test):
         self.ahead = 0
         real, wall = time.monotonic, time.time
-        for module in ("directory", "store"):
+        for module in ("directory", "store", "overview"):
             clock = mock.Mock(wraps=time)
             clock.monotonic = lambda: real() + self.ahead
             clock.time = lambda: wall() + self.ahead
-            patch = mock.patch(f"meshlib.{module}.time", clock)
+            patch = mock.patch(f"rexbackend.mesh.{module}.time", clock)
             patch.start()
             test.addCleanup(patch.stop)
 
@@ -287,7 +289,7 @@ class Protocol(Case):
             await release.wait()
             return {"status": "received"}
 
-        with mock.patch.object(directory.network, "call", slow), mock.patch("meshlib.directory.SEND_WAIT", 0.05):
+        with mock.patch.object(directory.network, "call", slow), mock.patch("rexbackend.mesh.directory.SEND_WAIT", 0.05):
             sent = await directory.send(self.source, self.target, "slow")
             self.assertEqual(sent["status"], "pending")
             task = directory.flushing[self.target["id"]]
@@ -776,6 +778,128 @@ class Channels(Case):
         self.assertEqual(aged, [120])
 
 
+class Overview(Case):
+    """What the Mesh pane shows."""
+
+    def overview(self):
+        return self.directory.command({"op": "overview"})
+
+    async def steps(self):
+        return [[to["status"] for to in post["to"]] for post in (await self.overview())["posts"]]
+
+    async def test_a_message_moves_from_sent_to_acknowledged_and_never_back(self):
+        sent = await self.run_as("lead", "send", to="worker", message="ready")
+        self.assertEqual(await self.steps(), [["received"]])
+        await self.run_as("worker", "inbox")
+        self.assertEqual(await self.steps(), [["read"]])
+        self.store.result(sent["id"], "received")
+        self.assertEqual(await self.steps(), [["read"]])
+        await self.run_as("worker", "ack")
+        await self.run_as("worker", "inbox", all=True)
+        self.assertEqual(await self.steps(), [["acknowledged"]])
+
+    async def test_a_post_to_a_channel_is_one_entry_with_every_recipient(self):
+        third = await self.join("third")
+        await self.run_as("lead", "broadcast", channel="general", message="news")
+        await self.run_as("lead", "broadcast", channel="work", message="news")
+        await self.run_as("lead", "send", to="worker", message="news")
+        shown = await self.overview()
+        self.assertEqual([(p["from"], p["channel"], p["message"], sorted(to["address"] for to in p["to"]))
+                          for p in shown["posts"]],
+                         [(self.source["address"], None, "news", [self.target["address"]]),
+                          (self.source["address"], "work", "news", [self.target["address"]]),
+                          (self.source["address"], "general", "news",
+                           sorted([third["address"], self.target["address"]]))])
+        self.assertEqual([(c["id"], c["posts"]) for c in shown["channels"]], [("general", 1), ("work", 1)])
+        self.clock.ahead += RETRY_FOR + 1
+        await self.run_as("lead", "broadcast", channel="work", message="news")
+        self.assertEqual((await self.overview())["messages"], 4)
+        self.clock.ahead += 60
+        await self.run_as("lead", "broadcast", channel="work", message="news")
+        shown = await self.overview()
+        self.assertEqual((shown["messages"], [len(p["to"]) for p in shown["posts"][:2]]), (5, [1, 1]))
+
+    def test_a_reply_stays_within_its_frame(self):
+        def row(number, recipient, channel):
+            return {"id": f"{number}-{recipient}", "sender": "lead-1@here", "recipient": f"agent-{recipient}@here",
+                    "channel": channel, "digest": str(number), "created": 1000.0 - number, "status": "received"}
+        self.assertEqual(len(shown_posts(self.store, posts([row(n, 0, None) for n in range(POSTS + 5)]))), POSTS)
+        busy = shown_posts(self.store, posts([row(n, to, "work") for n in range(50) for to in range(100)]))
+        self.assertEqual(sum(len(post["to"]) for post in busy), RECIPIENTS)
+
+    async def test_the_text_goes_with_the_mailbox_and_the_entry_after_a_day(self):
+        long = "x" * (EXCERPT + 5)
+        sent = await self.run_as("lead", "send", to="worker", message=long)
+        post = (await self.overview())["posts"][0]
+        self.assertEqual((post["message"], post["cut"]), (long[:EXCERPT], True))
+        self.assertEqual(await self.directory.command({"op": "text", "id": sent["id"]}), {"message": long})
+        await self.run_as("worker", "leave")
+        await self.run_as("lead", "leave")
+        shown = await self.overview()
+        self.assertEqual([(p["from"], p["message"]) for p in shown["posts"]], [(self.source["address"], None)])
+        self.assertEqual(await self.directory.command({"op": "text", "id": sent["id"]}), {"message": None})
+        self.assertNotIn(long[:20], "\n".join(self.store.db.iterdump()))
+        self.clock.ahead += KEEP_FOR + 1
+        self.store.prune()
+        self.assertEqual((await self.overview())["posts"], [])
+
+    async def test_a_message_nobody_could_deliver_says_why(self):
+        gone = self.remote("gone")
+        self.directory.update(self.directory.local() + [self.directory.validate(gone, "peer")], {"here", "peer"})
+        with mock.patch.object(self.directory.network, "call", side_effect=Unreachable("No route to peer.")):
+            await self.run_as("lead", "send", to="gone-1@peer", message="hello")
+        to = {"address": "gone-1@peer", "status": "pending", "error": "No route to peer."}
+        self.assertEqual((await self.overview())["posts"][0]["to"], [to])
+        self.clock.ahead += RETRY_FOR + 1
+        self.store.prune()
+        self.assertEqual((await self.overview())["posts"][0]["to"][0]["status"], "failed")
+
+    async def test_a_relay_shows_what_passes_without_its_text(self):
+        left, right = [self.directory.validate(self.remote(host), host) for host in ("left", "right")]
+        self.directory.update([*self.directory.local(), left, right], {"here", "left", "right"})
+        network, ident = self.directory.network, new_id()
+        doc = self.directory.pair(left, right, "message", id=ident, message="between us")
+        ack = self.directory.pair(right, left, "ack", id=ident)
+        link = mock.Mock(request=mock.AsyncMock(side_effect=[{"status": "received"}, {"status": "acknowledged"},
+                                                             MeshError("refused")]))
+        network.links.update(left=link, right=link)
+        self.assertEqual(await network.forward(("left", "here", "right"), doc), {"status": "received"})
+        self.assertEqual((await self.overview())["posts"][0], {
+            "id": ident, "from": left["address"], "channel": None, "message": None,
+            "to": [{"address": right["address"], "status": "received"}], "sent": mock.ANY})
+        await network.forward(("right", "here", "left"), ack)
+        self.assertEqual(await self.steps(), [["acknowledged"]])
+        with self.assertRaises(MeshError):
+            await network.forward(("left", "here", "right"), dict(doc, id=new_id()))
+        self.assertEqual((await self.overview())["messages"], 1)
+        self.assertNotIn("between us", "\n".join(self.store.db.iterdump()))
+        # A full disk here is no reason to tell the sender that its message failed.
+        link.request = mock.AsyncMock(return_value={"status": "received"})
+        with mock.patch.object(self.store, "relayed", side_effect=sqlite3.OperationalError("disk is full")), \
+                self.assertLogs(level="ERROR"):
+            self.assertEqual(await network.forward(("left", "here", "right"), dict(doc, id=new_id())), {"status": "received"})
+        network.links.clear()
+
+    async def test_the_computers_with_their_agents_and_what_is_wrong(self):
+        network = self.directory.network
+        far = self.directory.validate(self.remote("far"), "far")
+        network.table = {**network.table, "far": (("here", "near", "far"), [far])}
+        network.diallers = {"lost": None, "far": None, "nick": None}
+        network.learned = {"nick": "far"}
+        network.errors = {"lost": "Mesh does not answer on lost. Run mesh start there.", "MESH_HOSTS": "Rex has no host x.",
+                          "nick": "Lost the link to nick."}
+        await self.run_as("lead", "send", to="worker", message="hi")
+        shown = await self.overview()
+        self.assertEqual([(n["host"], n["path"], len(n["agents"]), n["error"], n["messages"]) for n in shown["nodes"]],
+                         [("here", ["here"], 2, "", 1), ("far", ["here", "near", "far"], 1, "Lost the link to nick.", 0),
+                          ("lost", [], 0, "Mesh does not answer on lost. Run mesh start there.", 0)])
+        lead, worker = shown["nodes"][0]["agents"]
+        self.assertEqual((lead["channels"], lead["unread"], lead["watching"]), (["work"], 0, False))
+        self.assertEqual(worker["unread"], 1)
+        self.assertNotIn("unread", shown["nodes"][1]["agents"][0])
+        self.assertEqual((shown["error"], shown["hourly"][-1], sum(shown["hourly"])), ("Rex has no host x.", 1, 1))
+
+
 class Panes(unittest.IsolatedAsyncioTestCase):
     """What the Rex backend makes of what Rex and the kernel say."""
     BLOCK = "block:11111111-2222-4333-8444-555555555555"
@@ -878,7 +1002,7 @@ class Typing(unittest.IsolatedAsyncioTestCase):
             patch = mock.patch.object(self.rex, name, stand_in)
             patch.start()
             self.addCleanup(patch.stop)
-        patch = mock.patch("meshlib.rex.ENTER_AFTER", 0)
+        patch = mock.patch("rexbackend.mesh.rex.ENTER_AFTER", 0)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -900,7 +1024,7 @@ class Typing(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([args[0] for args in self.ran], ["send"] * len(before))
 
     async def test_a_code_is_typed_even_when_codex_has_a_queue(self):
-        with mock.patch("meshlib.rex.queue_codex") as queue:
+        with mock.patch("rexbackend.mesh.rex.queue_codex") as queue:
             await self.rex.type("rex:" + self.PANE, "codex/42:" + THREAD, "code")
             self.assertEqual(len(self.ran), 2)
             self.states = [False]
@@ -931,26 +1055,57 @@ class Hosts(Case):
     async def test_destinations_are_the_rex_hosts(self):
         def host(label):
             return {"host": {"label": label, "endpoints": ["https://rex.example.net", "ssh://me@example.net"]}}
-        listed = {"hosts": [host(s) for s in ("Aelita", "Lab box", "lab-box", "Here", "?")]}
+        listed = {"hosts": [host(s) for s in ("Hub", "Lab box", "lab-box", "Here", "?")]}
         done = subprocess.CompletedProcess([], 0, json.dumps(listed))
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home, MESH_HOST="here"):
             for key in ("MESH_HOSTS", "ZDOTDIR"):
                 os.environ.pop(key, None)
-            with mock.patch("meshlib.rex.subprocess.run", return_value=done):
-                self.assertEqual(destinations(self.backend), {"aelita": "Aelita", "lab-box": "Lab box", "lab-box-2": "lab-box"})
-                os.environ["MESH_HOSTS"] = "lab-box, aelita"
-                self.assertEqual(destinations(self.backend), {"lab-box": "Lab box", "aelita": "Aelita"})
-                os.environ["MESH_HOSTS"] = "aelita gone"
-                with self.assertRaisesRegex(MeshError, "no host gone"):
-                    destinations(self.backend)
-            with mock.patch("meshlib.rex.subprocess.run", side_effect=OSError):
-                self.assertIsNone(destinations(self.backend))
-            with mock.patch("meshlib.rex.subprocess.run", side_effect=AssertionError("Rex must not be asked")):
+            with mock.patch("rexbackend.mesh.rex.subprocess.run", return_value=done):
+                self.assertEqual(destinations(self.backend),
+                                 ({"hub": "Hub", "lab-box": "Lab box", "lab-box-2": "lab-box"}, ""))
+                os.environ["MESH_HOSTS"] = "lab-box, Hub"
+                self.assertEqual(destinations(self.backend), ({"lab-box": "Lab box", "hub": "Hub"}, ""))
+                # One name that Rex lost does not cut the other links.
+                os.environ["MESH_HOSTS"] = "hub gone"
+                self.assertEqual(destinations(self.backend), (
+                    {"hub": "Hub"}, "Rex has no host gone. Compare MESH_HOSTS with rex hosts."))
+            with mock.patch("rexbackend.mesh.rex.subprocess.run", side_effect=OSError):
+                self.assertEqual(destinations(self.backend), (None, ""))
+            with mock.patch("rexbackend.mesh.rex.subprocess.run", side_effect=AssertionError("Rex must not be asked")):
                 os.environ["MESH_HOSTS"] = ""
-                self.assertEqual(destinations(self.backend), {})
+                self.assertEqual(destinations(self.backend), ({}, ""))
                 del os.environ["MESH_HOSTS"]
                 Path(home, ".zshenv.local").write_text("export MESH_HOSTS=\n")
-                self.assertEqual(destinations(self.backend), {})
+                self.assertEqual(destinations(self.backend), ({}, ""))
+
+    async def test_a_wake_that_fails_is_tried_again_and_one_that_works_is_not(self):
+        network, wakes = self.directory.network, []
+
+        @contextlib.asynccontextmanager
+        async def reach(host):
+            reader = asyncio.StreamReader()
+            reader.feed_eof()
+            yield reader, mock.Mock(**{"is_closing.return_value": False,
+                                       "transport.get_write_buffer_size.return_value": 0})
+
+        async def wake(host):
+            wakes.append(host)
+            if len(wakes) == 1:
+                raise MeshError("Rex timed out.")
+
+        real, rounds = asyncio.sleep, []
+
+        async def sleep(seconds):
+            rounds.append(seconds)
+            if len(rounds) > 6:
+                raise asyncio.CancelledError
+            await real(0)
+        with mock.patch.object(self.backend, "reach", reach), mock.patch.object(self.backend, "wake", wake), \
+                mock.patch("rexbackend.mesh.network.asyncio.sleep", sleep):
+            with self.assertRaises(asyncio.CancelledError):
+                await network.dial("lab", "Lab")
+        self.assertEqual(wakes, ["Lab", "Lab"])
+        self.assertEqual(network.errors["lab"], "Mesh does not answer on Lab. Run mesh start there.")
 
     async def test_changed_hosts_replace_their_diallers(self):
         network = self.directory.network

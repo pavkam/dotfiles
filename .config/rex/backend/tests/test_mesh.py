@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_rig import MESH, SHELL, Cluster  # noqa: E402
-from meshlib.directory import BELL  # noqa: E402
+from mesh_rig import MESH, REPO, Cluster  # noqa: E402
+from rexbackend.mesh.directory import BELL  # noqa: E402
 
 THREAD = "11111111-2222-4333-8444-666666666666"
 OTHER_THREAD = "11111111-2222-4333-8444-777777777777"
@@ -552,7 +552,7 @@ class MixedVersions(Cluster):
     BEFORE_CHANNELS, LAST = "eda651d", "f1c9725"
 
     def old(self, revision):
-        archive = subprocess.run(["git", "-C", str(SHELL), "archive", revision, "."], capture_output=True)
+        archive = subprocess.run(["git", "-C", str(REPO), "archive", revision + ":shell"], capture_output=True)
         if archive.returncode:
             self.skipTest("needs the repository history")
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as files:

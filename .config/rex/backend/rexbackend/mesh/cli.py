@@ -1,13 +1,15 @@
-#!/usr/bin/env python3
 """mesh: find and message agents across the computers that Rex connects."""
 import argparse
 import json
 import os
 import sqlite3
 import sys
+from pathlib import Path
 
-from meshlib import BUILD, MAX_TEXT, MeshError, SCRIPT
-from meshlib.service import RESTART, request
+from . import BUILD, MAX_TEXT, MeshError
+from .service import RESTART, request
+
+SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/mesh/SKILL.md"
 
 
 class Parser(argparse.ArgumentParser):
@@ -89,12 +91,15 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     sub("stop", "Stop the daemon and pause incoming links until local startup.")
     sub("daemon", "Run the daemon in the foreground.")
     sub("wake", "Start the daemon for another computer, unless it was stopped here.")
+    # What the Mesh pane reads. Agents have no use for these, so the help leaves them out.
+    commands.add_parser("overview")
+    commands.add_parser("text").add_argument("id")
     if not argv:
         parser.print_help()
         return None
     args = vars(parser.parse_args(argv))
     if args.pop("skill"):
-        print((SCRIPT.parents[1] / ".agents/skills/mesh/SKILL.md").read_text().rstrip())
+        print(SKILL.read_text().rstrip())
         return None
     if not args["op"]:
         raise MeshError("Choose a command. See mesh --help.")
@@ -140,7 +145,7 @@ def main(argv):
         data = request(args, show)
         if data is None:
             return 0
-        if args["op"] == "status" and data["running"] and data.get("build") != BUILD:
+        if args["op"] in ("status", "overview") and data["running"] and data.get("build") != BUILD:
             data["warning"] = RESTART
         show(data)
         if args["op"] in ("send", "broadcast"):
@@ -154,6 +159,3 @@ def main(argv):
     except KeyboardInterrupt:
         return 130
 
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

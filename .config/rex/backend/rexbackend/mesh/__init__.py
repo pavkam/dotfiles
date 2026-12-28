@@ -1,4 +1,7 @@
-"""Shared validation and configuration for the mesh command."""
+"""Mesh: agents find and message each other across the computers that Rex connects. See docs/mesh.md.
+
+This file holds the validation and configuration that the modules share.
+"""
 import hashlib
 import json
 import os
@@ -13,10 +16,10 @@ MAX_TEXT = 4096
 MAX_HOPS = 16
 MAX_CHANNELS = 16
 GENERAL = "general"
-SCRIPT = Path(__file__).resolve().parents[1] / "mesh.py"
+# What to hand to Python to run this package.
+COMMAND = (str(Path(__file__).resolve().parents[2]), "mesh")
 # What this process runs. A daemon keeps its old code after an upgrade until it restarts.
-BUILD = hashlib.sha256(b"".join(p.read_bytes() for p in [SCRIPT, *sorted(Path(__file__).parent.glob("*.py"))])
-                       ).hexdigest()[:12]
+BUILD = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py")))).hexdigest()[:12]
 
 
 class MeshError(Exception):
@@ -76,19 +79,24 @@ def hostname():
     return name(setting("MESH_HOST") or socket.gethostname().split(".")[0].lower(), "host (MESH_HOST)")
 
 
+def slug(label):
+    """A host name for a label."""
+    return re.sub(r"[^a-z0-9_.-]+", "-", label.lower()).strip("_.-")[:60]
+
+
 def destinations(backend):
-    """The computers to dial, by host name. MESH_HOSTS picks some of those the backend knows, or none when empty."""
+    """The computers to dial, by host name, and what is wrong. MESH_HOSTS picks some of those the backend knows,
+    or none when empty."""
     chosen = setting("MESH_HOSTS", None)
-    names = re.findall(r"[^\s,]+", chosen or "")
+    names = dict.fromkeys(re.findall(r"[^\s,]+", chosen or ""))
     if chosen is not None and not names:
-        return {}
+        return {}, ""
     known = backend.hosts()
     if chosen is None or known is None:
-        return known
-    missing = [n for n in names if n not in known]
-    if missing:
-        raise MeshError(f"Rex has no host {', '.join(missing)}. Compare MESH_HOSTS with rex hosts.")
-    return {n: known[n] for n in names}
+        return known, ""
+    missing = [n for n in names if slug(n) not in known]
+    return ({slug(n): known[slug(n)] for n in names if n not in missing},
+            f"Rex has no host {', '.join(missing)}. Compare MESH_HOSTS with rex hosts." if missing else "")
 
 
 def encode(data):
@@ -108,3 +116,8 @@ async def read_frame(reader):
     if not isinstance(value, dict):
         raise MeshError("Expected a mesh object.")
     return value
+
+
+def main(argv):
+    from .cli import main as run
+    return run(argv)

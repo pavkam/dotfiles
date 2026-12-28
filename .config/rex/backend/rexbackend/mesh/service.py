@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import BUILD, MAX_FRAME, SCRIPT, MeshError, encode, hostname, read_frame
+from . import BUILD, COMMAND, MAX_FRAME, MeshError, encode, hostname, read_frame
 from .backend import load
 from .directory import Directory
 from .identity import identify
@@ -70,7 +70,7 @@ def open_service(home, path, op, backend):
         client = connect(path)
         if op == "stop" and not client:
             (home / "stopped").touch()
-        if client or op in ("stop", "status"):
+        if client or op in ("stop", "status", "overview", "text"):
             return client
         if op == "wake" and (home / "stopped").exists():
             raise MeshError("This host has stopped mesh. Run mesh start locally.")
@@ -80,7 +80,7 @@ def open_service(home, path, op, backend):
         # The daemon serves every agent, so it belongs to none.
         for key in (*backend.claims(), "REX_SESSION", "MESH_AGENT"):
             env.pop(key, None)
-        proc = subprocess.Popen([sys.executable, str(SCRIPT), "daemon"], cwd=home, env=env,
+        proc = subprocess.Popen([sys.executable, *COMMAND, "daemon"], cwd=home, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         for _ in range(150):
@@ -191,6 +191,7 @@ async def serve(home, path, backend):
             raise MeshError("Mesh is already running. Check mesh status.") from None
         # Earlier versions wrote mail to files here.
         shutil.rmtree(home / "mail", ignore_errors=True)
+        backend.folder = Path(path).parent
         directory = Directory(hostname(), home / "mail.sqlite3", backend)
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -211,9 +212,10 @@ async def serve(home, path, backend):
                         (home / "stopped").touch()
                         stopped.set()
                         result = {"running": False}
-                    elif args["op"] in ("start", "status"):
+                    elif args["op"] in ("start", "status", "overview"):
+                        op = "status" if args["op"] == "start" else args["op"]
                         result = {"running": True, "pid": os.getpid(), "build": BUILD,
-                                  **await directory.command({"op": "status"})}
+                                  **await directory.command({"op": op})}
                     else:
                         caller = await identify(writer.get_extra_info("socket"), args.pop("claims", None))
                         if args["op"] == "watch":

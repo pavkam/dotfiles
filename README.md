@@ -84,11 +84,12 @@ Everything starts with **Ctrl+Space**. Let go, then press:
 | **F** | Open a Files pane for local or SSH directories |
 | **A** | Toggle Activity |
 | **N** | Notes |
+| **M** | [Mesh](#agent-messaging): linked computers, channels and messages of the agents |
 | **T** | [Agent Tasks](#agent-tasks) |
 | **B** | [Browser](#browser) |
 | **U** | Another URL in a new browser tab |
 
-Files, Activity, Notes and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
+Files, Activity, Notes, Mesh and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes, Mesh and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
 
 The bottom bar starts with **⌃P Actions** (**F1** in diffs) and prioritizes the current view’s main commands. Click **Actions** or press **F1** to search commands and shortcuts by name or key. The menu uses up to half the pane height. Scroll the entire menu with the wheel or scrollbar. Use **Tab** and **Shift+Tab** to switch groups. The bar keeps labels short at every width. Look for **Send** in the bar and **Send to work pane** in Actions. **Enter** runs a command and **Esc** clears the search or closes the menu. **F10** also opens Actions.
 
@@ -278,6 +279,7 @@ With nothing highlighted, **Ctrl+C** copies whatever makes sense for the selecte
 | Notes | Note body |
 | Activity · Overview or Processes | PID |
 | Activity · Ports | Listening address |
+| Mesh | Computer, agent address, channel name or message |
 | Agent Tasks | Task reference |
 | Browser picker | URL |
 
@@ -434,7 +436,9 @@ Shared agent instructions live in [.agents/instructions](.agents/instructions), 
 
 ### Agent messaging
 
-`mesh` connects agents on one computer or across the computers that Rex connects. It needs Rex. Run `~/.dotfiles/install.sh --skills-only` on each computer to link the command alongside `mem` and `notify` and install the [Mesh skill](.agents/skills/mesh/SKILL.md), which holds the agent workflow and etiquette. It uses the Python 3 standard library. Every command prints JSON.
+Mesh is a [Rex plugin](.config/rex/docs/mesh.md) that connects agents on one computer or across the computers that Rex connects. You watch it in a pane, and agents use its `mesh` command. On each computer, `~/.dotfiles/install.sh --rex-only` links the pane and the command, and `--skills-only` links the [Mesh skill](.agents/skills/mesh/SKILL.md), which holds the agent workflow and etiquette. It uses the Python 3 standard library. Every command prints JSON.
+
+**The pane.** Press **Ctrl+Space** then **M**. **Nodes** lists the computers with their agents, how each computer is reached and who has unread mail. **Channels** lists the channels with their agents. **Traffic** shows the messages of the last 24 hours that this computer sent, received or passed on, with a chart for each hour and how far each message got. **Enter** opens an agent, a channel or a message, **Ctrl+D** a computer. **F5** starts a stopped mesh or restarts one that runs older code.
 
 An agent joins once from its Rex pane. Mesh reads `REX_BLOCK`, checks with the kernel and Rex that the command runs under that pane's agent and derives the ID from the pane name, block and machine, as in `agent-editor-01a2b740-…@hub`. Codex runs its shells in a shared server that can carry another pane's `REX_BLOCK`, so a Codex agent passes its verified block with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in it. Nobody else can finish the join, and an agent that did not run `mesh join` ignores the line. After `/new`, Codex joins again the same way. Later commands know who runs them. Nobody can use a running agent's ID. It ends when the agent leaves, its program exits or its pane closes, and until then its unread mail stays. Acknowledged mail is deleted after a day.
 
@@ -461,13 +465,13 @@ rex hosts add hub https://rex-hub.example.ts.net
 rex -S hub ls
 ```
 
-Each daemon links every host in `rex hosts` and reads the list again every minute. One end is enough: a computer that has no other in its list is reached through the links the others open. Each pair keeps one two-way link. If both ends open one at once, they agree which to keep. A link is a `rex forward` to the private Unix socket of the other daemon, so the other Rex server needs at least one session. If Mesh does not run there, Rex starts it, unless someone ran `mesh stop` there. Every host in the list sees the roster and can relay messages, so list only accounts you trust.
+Each daemon links every host in `rex hosts` and reads the list again every minute. One end is enough: a computer that has no other in its list is reached through the links the others open. Each pair keeps one two-way link. If both ends open one at once, they agree which to keep. A link is a `rex forward` to the private Unix socket of the other daemon, so the other Rex server needs at least one session. If Mesh does not run there, Rex tries once to start it, unless someone ran `mesh stop` there. Every host in the list sees the roster and can relay messages, so list only accounts you trust.
 
-The computer name in addresses is the short hostname unless `MESH_HOST` sets it. `MESH_HOSTS` limits Mesh to some of the hosts, by label. Set it to nothing to open no links. Both go in `~/.zshenv.local`. Agents registered offline appear on connection. Mesh expects its mailbox under `~/.local/state` on the other computer.
+The computer name in addresses is the short hostname unless `MESH_HOST` sets it. `MESH_HOSTS` limits Mesh to some of the hosts, by label, with a dash for each space. Set it to nothing to open no links. Both go in `~/.zshenv.local`. Agents registered offline appear on connection. Mesh expects its mailbox under `~/.local/state` on the other computer.
 
 `mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing `MESH_HOSTS` or upgrading, coordinate with other agents and run `mesh stop && mesh start`. `mesh status` says when the daemon still runs older code. Upgrade hub computers first, because an older one passes on agents without their channels.
 
-**Delivery and privacy.** `received` means the destination saved the message, `read` that the agent fetched it with `mesh inbox`, and `acknowledged` that it ran `mesh ack`. `failed` gives a reason, such as a recipient that left before acknowledging. Messages from one computer reach each agent in order. Mail lives in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`. Unread mail stays while the agent runs, acknowledged mail is deleted after a day, and leaving deletes all of it. All connected accounts can see the roster and relay traffic. Workspaces group agents and provide no security boundary.
+**Delivery and privacy.** `received` means the destination saved the message, `read` that the agent fetched it with `mesh inbox`, and `acknowledged` that it ran `mesh ack`. `failed` gives a reason, such as a recipient that left before acknowledging. Messages from one computer reach each agent in order. Mail lives in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`. Unread mail stays while the agent runs, acknowledged mail is deleted after a day, and leaving deletes all of it. For the pane, Mesh keeps who wrote to whom and how far it got for a day, without the text. All connected accounts can see the roster and relay traffic. Workspaces group agents and provide no security boundary.
 
 ### Agent notifications
 

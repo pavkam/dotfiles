@@ -6,6 +6,7 @@ temporary folder and save nothing outside it. Only the panes with agents are fak
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_rig import REX, SHELL, Pane  # noqa: E402
+from mesh_rig import REPO, REX, Pane  # noqa: E402
 
 # A server expands ~ to the home directory of the account, where the real mailbox is. Point it to the test.
 WRAPPER = """#!{python}
@@ -40,7 +41,7 @@ class RealRex(unittest.TestCase):
             binary = self.root / node / ".local/bin"
             binary.mkdir(parents=True)
             (self.root / node / "run").mkdir(mode=0o700)
-            (binary / "mesh").symlink_to(SHELL / "mesh.py")
+            (binary / "mesh").symlink_to(REPO / ".config/rex/plugins/mesh/mesh")
             fake = binary / "fake-rex"
             fake.write_text("#!" + sys.executable + "\n" + REX)
             (binary / "rex").write_text(WRAPPER.format(python=sys.executable, fake=str(fake), root=self.root, rex=self.rex))
@@ -124,6 +125,50 @@ class RealRex(unittest.TestCase):
         self.linked()
         self.mesh("b", "stop")
         self.assertEqual([self.forwards(node) for node in "ac"], [[], []])
+
+    def ours(self, node):
+        """The forwards that this node's daemon runs."""
+        found = subprocess.run(["ps", "-A", "-ww", "-o", "args="], capture_output=True, text=True).stdout.splitlines()
+        return [line for line in found if f"{self.root}/{node}/" in line and " forward new " in line and "sh -c" not in line]
+
+    def test_a_killed_daemon_leaves_no_forwards(self):
+        self.mesh("a", "join", "--role", "lead")
+        self.mesh("c", "join", "--role", "writer")
+        for _ in range(3):
+            pid = self.mesh("b", "start")["pid"]
+            self.linked()
+            os.kill(pid, signal.SIGKILL)
+            for _ in range(50):
+                if not self.ours("b"):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(self.ours("b"), [])
+        self.mesh("b", "start")
+        self.linked()
+        self.assertEqual([len(self.forwards(node)) for node in "ac"], [1, 1])
+
+    def test_a_computer_that_sleeps_keeps_one_forward(self):
+        self.mesh("a", "join", "--role", "lead")
+        self.mesh("c", "join", "--role", "writer")
+        self.mesh("b", "start")
+        self.linked()
+        for _ in range(2):
+            os.kill(self.servers["a"].pid, signal.SIGSTOP)
+            try:
+                for _ in range(700):
+                    if "a" not in self.mesh("b", "status")["links"]:
+                        break
+                    time.sleep(0.1)
+                # Long enough for the forward to be killed and a dial to fail.
+                time.sleep(6)
+            finally:
+                os.kill(self.servers["a"].pid, signal.SIGCONT)
+            for _ in range(600):
+                if "a" in self.mesh("b", "status")["links"]:
+                    break
+                time.sleep(0.1)
+            self.linked()
+            self.assertEqual([f.get("state", f.get("status")) for f in self.forwards("a")], ["active"], self.forwards("a"))
 
     def test_a_dial_wakes_the_other_computer_unless_mesh_was_stopped_there(self):
         self.mesh("c", "start")

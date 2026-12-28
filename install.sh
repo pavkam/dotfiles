@@ -593,7 +593,7 @@ function configure_rex() (
   link .config/rex/lib/ui.lua "$config_dir/lib/ui.lua"
   link .config/rex/lib/sidebar.lua "$config_dir/lib/sidebar.lua"
   local plugin
-  for plugin in files notes browser tasks activity tmux agent_usage; do
+  for plugin in files notes browser tasks activity tmux agent_usage mesh; do
     link ".config/rex/plugins/$plugin" "$config_dir/plugins/$plugin"
   done
   for plugin in processes ports; do
@@ -1160,6 +1160,8 @@ function install_ssh_section() {
 
 function install_rex_section() {
   configure_rex || err "Failed to configure Rex."
+  # The command is part of the plugin, and agents need it right after an update.
+  configure_mesh || err "Failed to set up mesh."
 }
 
 function add_agent_session_hook() {
@@ -1238,7 +1240,7 @@ function configure_mesh() {
     warn "Skipping mesh: python3 is missing."
     return 0
   fi
-  link shell/mesh.py .local/bin/mesh
+  link .config/rex/plugins/mesh/mesh .local/bin/mesh
 }
 
 function configure_memory() {

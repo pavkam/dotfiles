@@ -43,7 +43,7 @@ flowchart LR
 | Path | Role |
 |---|---|
 | `backend/__main__.py` | Entry point: `python3 <backend> <plugin> <args…>` |
-| `backend/rexbackend/` | One module or subpackage per plugin, each with `main(args)`: `notes`, `files/`, `browser`, `activity`, `tasks/`, `host` (toolkit probes). Any public module is a plugin; there is no registry |
+| `backend/rexbackend/` | One module or subpackage per plugin, each with `main(args)`: `notes`, `files/`, `browser`, `activity`, `tasks/`, `mesh/` (also a daemon, see [Mesh](mesh.md)), `host` (toolkit probes). Any public module is a plugin; there is no registry |
 | `backend/boot.py` | The small bootstrap sent with every SSH request |
 | `backend/build.py` | Builds the shippable zipapp |
 | `backend/tests/` | Python tests: each plugin module, the boot protocol, a reproducible build |

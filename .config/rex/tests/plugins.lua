@@ -4981,7 +4981,7 @@ do
   }
   local found = {}
   for _, name in ipairs({ "agent_usage/viewer.lua", "agent_usage/details.lua", "activity/viewer.lua", "activity/processes.lua", "activity/ports.lua", "browser/viewer.lua",
-    "files/browser.lua", "files/commander.lua", "files/hosted.lua", "files/transfer_ui.lua", "tasks/viewer.lua" }) do
+    "mesh/viewer.lua", "mesh/model.lua", "files/browser.lua", "files/commander.lua", "files/hosted.lua", "files/transfer_ui.lua", "tasks/viewer.lua" }) do
     local file = io.open(root .. "/plugins/" .. name)
     if file then
       local n = 0

@@ -11,6 +11,7 @@ from . import GENERAL, MAX_CHANNELS, MeshError, Unreachable, encode, message_tex
 from .backend import Gone
 from .identity import Caller
 from .network import Network
+from .overview import overview
 from .store import BURST, RETRY_FOR, Store
 
 # Long enough for a hub to restart and its neighbours to dial again.
@@ -377,6 +378,20 @@ class Directory:
             self.print([self.store.incoming(target["id"], ident)], writers)
         return {"status": "received"}
 
+    def relayed(self, doc):
+        """Two other computers reached each other through this one. The text stays between them."""
+        source, target = self.registered(doc.get("source")), self.registered(doc.get("target"))
+        with contextlib.suppress(MeshError, KeyError):
+            ident = token(doc["id"])
+            if not source or not target:
+                return
+            if doc["op"] == "message":
+                channel = doc.get("channel")
+                self.store.relayed(ident, source["address"], target["address"],
+                                   None if channel is None else name(channel, "channel"), message_text(doc["message"]))
+            elif doc["op"] == "ack":
+                self.store.relayed_ack(ident, target["address"], source["address"])
+
     async def transmit(self, doc):
         """Whether the message left the queue, delivered or refused."""
         ident = doc["id"]
@@ -518,6 +533,11 @@ class Directory:
         if op == "status":
             return {**self.network.status(), "agents": len(self.members), "local": len(self.local()),
                     "pending": self.store.pending_count()}
+        # The user looks at their own mesh here. Only agents need to prove who they are.
+        if op == "overview":
+            return overview(self)
+        if op == "text":
+            return {"message": self.store.body(token(args["id"]))}
         sender = self.acting(args, caller)
         if op == "whoami":
             return {**sender, "channels": sorted(sender["channels"])}

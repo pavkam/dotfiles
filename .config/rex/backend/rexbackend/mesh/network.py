@@ -63,7 +63,7 @@ class Link:
     def send(self, data):
         if self.writer.is_closing() or self.writer.transport.get_write_buffer_size() > MAX_FRAME * 2:
             self.close()
-            raise Unreachable(f"Lost connection to {self.peer}.")
+            raise Unreachable(f"Lost connection to {self.peer or self.dial}.")
         self.writer.write(encode(data))
 
     def close(self):
@@ -232,7 +232,14 @@ class Network:
         link = self.links.get(path[path.index(self.host) + 1])
         if not link:
             raise Unreachable(f"Route to {path[-1]} changed.")
-        return await link.request(path, body)
+        result = await link.request(path, body)
+        if self.host != path[0]:
+            try:
+                self.directory.relayed(body)
+            except Exception:
+                # The message arrived. What the pane shows must not turn that into a failure.
+                logging.exception("Could not record a relayed message")
+        return result
 
     async def call(self, host, body):
         if host not in self.table:
@@ -272,16 +279,16 @@ class Network:
                     link = Link(self, reader, writer, peer)
                     await link.run()
             except (EOFError, OSError, asyncio.TimeoutError, MeshError, KeyError, TypeError, ValueError) as error:
-                silent = link and not link.peer and not isinstance(error, MeshError)
+                silent = link and not link.peer and (isinstance(error, Unreachable) or not isinstance(error, MeshError))
                 if self.learned.get(peer, peer) not in self.links:
-                    self.errors[peer] = (str(error) if isinstance(error, MeshError) else
-                                         f"Mesh does not answer on {target}. Run mesh start there." if silent else
+                    self.errors[peer] = (f"Mesh does not answer on {target}. Run mesh start there." if silent else
+                                         str(error) if isinstance(error, MeshError) else
                                          f"Lost the link to {target}.")
                 if silent and not woken:
-                    # Once is enough. Someone may have stopped it on purpose.
-                    woken = True
                     with contextlib.suppress(MeshError):
                         await backend.wake(target)
+                        # Once is enough. Someone may have stopped it on purpose.
+                        woken = True
             if time.monotonic() - started > HEARTBEAT:
                 delay = 0.5
             await asyncio.sleep(delay)
@@ -302,13 +309,16 @@ class Network:
         # The Rex host list changes while the daemon runs, and may not answer yet.
         while True:
             try:
-                wanted = await asyncio.get_running_loop().run_in_executor(None, destinations, self.directory.backend)
-                self.errors.pop("MESH_HOSTS", None)
-                if wanted is not None:
-                    self.connect(wanted)
+                wanted, problem = await asyncio.get_running_loop().run_in_executor(
+                    None, destinations, self.directory.backend)
             except MeshError as error:
-                # Keep the current links. A corrected file is read on the next pass.
-                self.errors["MESH_HOSTS"] = str(error)
+                # Keep the current links. A corrected setting is read on the next pass.
+                wanted, problem = None, str(error)
+            self.errors.pop("MESH_HOSTS", None)
+            if problem:
+                self.errors["MESH_HOSTS"] = problem
+            if wanted is not None:
+                self.connect(wanted)
             await asyncio.sleep(DISCOVER)
 
     def start(self):

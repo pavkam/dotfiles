@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 ACTIONS = {
     "activity": "open_activity", "agent_usage": "open_agent_usage", "files": "open_files", "tree": "open_files_tree",
-    "tasks": "open_tasks", "browser": "toggle_browser", "notes": "open_notes",
+    "tasks": "open_tasks", "browser": "toggle_browser", "notes": "open_notes", "mesh": "open_mesh",
 }
 FONT_PX, CHAR_W, LINE_H, PAD = 14, 0.6021, 1.2, 10
 HERE = os.path.dirname(os.path.realpath(__file__))

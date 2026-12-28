@@ -1,6 +1,6 @@
 # Rex plugins: architecture
 
-These plugins add sidebars and viewers to [Rex](https://www.superlogical.com/rex/docs): **Files**, **Notes**, **Activity**, **Browser** and **Agent Tasks**. This folder explains how they are built: which code runs where, how it reaches the machine a pane is on, and how code travels to other hosts.
+These plugins add sidebars and viewers to [Rex](https://www.superlogical.com/rex/docs): **Files**, **Notes**, **Activity**, **Browser**, **Mesh** and **Agent Tasks**. This folder explains how they are built: which code runs where, how it reaches the machine a pane is on, and how code travels to other hosts.
 
 Start here, then read the page for the part you are changing.
 
@@ -12,7 +12,7 @@ Start here, then read the page for the part you are changing.
 | [Backend](backend.md) | The Python backend, deployed by SHA and called per request |
 | [dot.sys](dot-sys.md) | The Lua library for processes, files and external tools |
 | [Testing](testing.md) | The test suites and how to run them |
-| Plugins | [Files](files.md) · [Notes](notes.md) · [Activity](activity.md) · [Browser](browser.md) · [Agent Tasks](tasks.md) |
+| Plugins | [Files](files.md) · [Notes](notes.md) · [Activity](activity.md) · [Browser](browser.md) · [Mesh](mesh.md) · [Agent Tasks](tasks.md) |
 
 The toolkit that draws every viewer has its own guide: [lib/ui/README.md](../lib/ui/README.md).
 
