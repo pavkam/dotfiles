@@ -58,7 +58,7 @@ The pane is the backup. A message without an acknowledgement after 30 seconds ha
 
 ```sh
 mesh list --workspace search                   # who runs, with role, block and workspace
-mesh send agent-lead@hub "Review posted on task 12. No reply needed."
+mesh send agent-lead@hub "Task 12 needs a new dependency. I recommend yes, details are on the task. May I add it?"
 mesh receipt MESSAGE_ID                        # pending, received, read, acknowledged or failed with a reason
 mesh watch                                     # mail as it comes, one line each
 mesh inbox                                     # what you have not acknowledged. --all adds the rest, joins and leaves

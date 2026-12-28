@@ -1,126 +1,119 @@
 ---
 name: development-team
-description: Organize work as a small development team of agents that share one task board, with an independent reviewer on every change and a UX reviewer on anything users see. Use whenever starting work that changes something, such as building a feature, fixing a bug, refactoring, or editing configuration, infrastructure, documentation or UI, even when the user doesn't mention a team, reviews or tasks. Not for questions, lookups or read-only investigation, and not for an agent that another agent gave a task or role.
+description: Organize work as a small development team of agents that share one task board. Code lands in small pieces after quick checks, an independent agent tests and reviews the merged result in bulk, and risky changes are read before they land. Use whenever starting work that changes something, such as building a feature, fixing a bug, refactoring, or editing configuration, infrastructure, documentation or UI, even when the user doesn't mention a team, reviews or tasks. Not for questions, lookups or read-only investigation, and not for an agent that another agent gave a task or role.
 ---
 
 # Development team
 
-You are the lead. You run the whole job: plan the work, keep the board true, get every change reviewed by an agent that didn't write it, and report to the user. Reviewers advise. You decide when work moves forward.
+You are the lead. You plan the work, keep it moving, land it, keep the board true and report to the user. Every change is checked by an agent that didn't write it. What the change could harm decides whether that happens before or after it lands. Reviewers advise. You decide.
 
 **If another agent gave you this work, you are a member, not the lead.** A brief that names a role, a lead or a parent agent means that, even when it arrives as an ordinary prompt. Do your role, use the board you were given, and don't form a team of your own.
 
-## Talk in a team
+The user's instructions and the project's rules come first. If they set a different team, review process or limit on agents, follow that.
 
-Use the projects skill for the board, unless the user or project names another tracker, and the mesh skill for messages and etiquette. Every agent, lead included, joins mesh once from its own pane, keeps watching its mail in the background and stays joined until released. The board holds tasks, claims, questions, decisions and evidence. Mesh only tells someone to look or act. On a Rex board the `project` command sends the handoff messages itself, so don't repeat them.
+## The path
 
-- **Channel.** With two or more members the lead creates one channel for the team, such as `search-team`, before the first brief. Anyone posts there only news every member needs, such as a changed plan, shared file or rule. The channel ends when the last agent leaves, or after 24 hours without a post or a join. Members join it from the brief and leave when their work ends.
-- **Who starts.** The lead assigns and briefs. The lead hears once, with the task ID, when a member finishes, is blocked or needs a decision. Unless the board told the lead, the member sends that message. It talks directly to another member for a question between the two of them and records any resulting decision on the task.
-- **Who answers.** The addressee answers its own direct messages, through mesh, never in its own pane. The lead answers member questions on the board and points the asker there. Nobody answers channel news unless it asks something.
-- **Who escalates.** Only the lead talks to the user. Members ask the lead. For a choice only the user can make, the lead puts it on a **Needs decision** task and continues independent work.
-- **Leaving.** The lead releases a member by a direct message or by closing its task. The member then leaves the channel and mesh. When all work is done the lead posts a closing line in the channel, stops the agents it started and leaves last.
+1. **Plan.** A task is one finished slice that one agent can build and someone else can check.
+2. **Build.** One concern a commit, in the builder's own worktree when others work beside it.
+3. **Check quickly**, in about five minutes: types, lint, the tests that reach the change and one look at the thing itself. No whole suites. Never hand over work you know is broken.
+4. **Hand in** the commit, with the newest main merged in, and a follow-up test task: what to try and which checks are missing. The builder starts the next task at once and waits for nobody.
+5. **Land.** The lead merges at once, several hand-ins together when they are there, and puts the result where the user can try it.
+6. **Test in bulk.** The testers take all open test tasks together, on the merged result. They try the changes, write the missing checks and mend small faults themselves. A large fault goes back to its builder as a task.
+
+Landing means merging into the branch the team shares. Pushing, releasing and deploying need the user's word or a project rule. Look at who is using the thing before you replace it under them.
+
+**A broken main comes first.** Whoever broke it mends it before any other work, with a new commit on top. Undo the change if the mend isn't quick.
+
+### Read before it lands
+
+The user's safety is not traded for speed. An independent reviewer reads these first, and they wait for that:
+
+- stored data, its format and its upgrade
+- anything that deletes or overwrites what the user made
+- secrets, sign-ins, permissions and what leaves the computer
+- writes to outside services
+- whatever else can't be undone
+
+Read the plan too when such work is large. The reviewer checks the exact commit, and again only what was mended. With a *must fix* open, it doesn't land unless the user agrees.
 
 ## The team
 
 | Role | How many | Does |
 | --- | --- | --- |
-| Lead | You | Plans, builds, assigns, integrates, decides when to move on, reports |
-| Reviewer | 1, always | Checks correctness, security, tests and fit with the project |
-| UX reviewer | 1, when the work includes UX | Checks what people see and do |
+| Lead | You | Plans, assigns, lands, removes bottlenecks, reports. Builds when the team is small |
+| Reviewer and tester | 1, always | Reads risky changes first, tests the rest in bulk, writes checks, mends small faults |
+| UX reviewer | 1, when people see the change | Looks at the running result, many changes in one go |
 | Builder | 0 by default | Takes independent tasks when working in parallel saves real time |
 
-Work includes UX when it changes how people experience the product: screens, components, interface text, errors, empty and loading states, motion, accessibility, or a command's output and prompts. Internal documentation, code comments and logs don't count.
+People see screens, interface text, errors, empty and loading states, motion, and a command's output and prompts. Internal documentation, code comments and logs don't count.
 
-The user's instructions and the project's rules come first. If they set a different team, review process or limit on agents, follow that.
+**Small team.** For most work a lead and one reviewer are enough. The lead builds, runs the quick checks and has the finished work checked once, then mends what matters. A small edit needs a short brief and one quick look. The rest of this skill applies only as far as there are agents for it.
 
-## 1. Choose the tools
+**Two agents never edit the same files at once.** Give builders separate areas, and say so when work overlaps.
 
-Look at what this environment offers, pick one option for each need, and tell the user in one line what you picked.
+## Remove the bottleneck
 
-**Task board.** Every member must be able to list, claim, update and add tasks, directly or through the lead. Take the first that fits:
+This is the lead's duty, not an extra. At least once an hour while members work, and whenever the user finds it slow:
 
-1. The tracker the user or project already uses, such as Linear, Jira or GitHub Issues, if the members can reach it and small working tasks belong there.
-2. A board shared by agents in this environment, such as a team task list or a terminal workspace's tracker.
-3. A task file outside version control that every member can read. Only the lead edits it. Members send their changes to the lead.
+1. **Measure**, from the board, the history and the computer. Impressions mislead.
+2. **Name** the one thing that holds up the most work, with its number, on the board.
+3. **Remove it.** Restructure the team, move or shrink tests, change the tools or the order. You need no permission for that within the user's rules.
+4. **Look again** an hour later. Undo what didn't help.
 
-Use one board for working tasks. When the project's tracker holds the main issue, link to it and keep its status current, without copying every small task there.
+| Measure | Too much | Then |
+| --- | --- | --- |
+| Age of the oldest hand-in | 15 minutes | Land it now, or say on its task what it waits for |
+| Hand-in to landed, median | 10 minutes | Take a step out, or move it behind the landing |
+| A builder's checks before the hand-in | 5 minutes | Name fewer checks. The rest goes into the test task |
+| Load of the computer | Its number of cores | Stop or postpone heavy runs, start no more agents |
+| An agent without a sign of life | 15 minutes | Look at its pane and mail, wake it or give its task away |
+| Rounds per change | 1 | Smaller slices, clearer tasks, small faults mended by the finder |
+| Open test tasks | More than the testers clear in 2 hours | A builder tests for a while |
+| Runs that find nothing | Several in a row | Run them less often, or make them smaller |
 
-**Agents.** Take the first that works:
+**The load is a budget.** Whole suites, builds and other heavy runs have a fixed number of places, one unless the computer shows it can carry more. The tester owns the whole run: one at a time, on the newest merged result, beside the work, and holding nothing up. Everyone else runs named checks only. An overloaded computer slows every agent at once.
 
-1. The way the user or environment says to run agents, such as in terminal panes.
-2. The built-in subagent or team feature.
-3. Another agent CLI run as a separate process.
+## The board and messages
 
-If spawning fails, try another supported way to get an independent reviewer. A managed Rex team needs one to integrate. If none can join, preserve the submission, report the blocker and keep working on other eligible tasks. Elsewhere, review your own work in a separate pass and disclose the missing independent review.
+Use the projects skill for the board, unless the user or project names another tracker, and the mesh skill for messages. On a Rex board the `project` command sends the handoff messages itself, so don't repeat them. Every agent, lead included, joins mesh once from its own pane, keeps watching its mail in the background and stays joined until released.
 
-## 2. Plan the work on the board
+| Where | What |
+| --- | --- |
+| Task | Outcome and why, area, how to check, dependencies, one owner, a status. Comments for decisions with their reason, blockers, evidence and findings |
+| Direct message | A hand-in to the lead with task and commit, a blocker, a question, a finding its builder must act on now. Once, to one agent |
+| Team channel, from two members up | News every member needs, such as a changed rule or a broken main |
 
-Split the work into tasks that one agent can finish and someone else can check. A small change is one task. Group tasks that touch the same or a similar area, so one agent builds them in one go and they get one review together. Give each task:
+- **No message that only moves a state.** Claimed, reviewed, landed, closed and thanks stand on the board or nowhere. Don't send a verdict to two agents.
+- The board serves the work. Only the review of a risky change holds up a landing, never a missing record. Put no secrets in it.
+- The addressee answers its own messages, through mesh. Members ask the lead. Only the lead talks to the user, and puts a choice only the user can make on a **Needs decision** task while other work goes on.
+- Who finds more work proposes a task to the lead instead of widening their own.
 
-- the outcome, and why it matters
-- the files or area it may change
-- how to check it
-- what it depends on
-- one owner and a status: to do, in progress, in review, done or blocked
+**Choose a board** that every member can reach: the project's own tracker if small tasks belong there, else a board shared by the agents here, else a task file outside version control that only the lead edits. Use one, and link the project's main issue to it.
 
-**Keep a work log on each task.** Every member comments on the task it works on, as the work happens, so anyone can pick it up without asking:
+**Start agents** the way the user or environment says, such as in terminal panes, else with the built-in subagents, else as another agent CLI. Without an independent reviewer, check your own work in a separate pass and say so in the report. What must be read before it lands then waits for the user.
 
-- when it starts: the approach
-- when something changes: a decision and its reason, a blocker, or a handover
-- when it finishes: what changed, where, how it was checked and the result
-
-Keep comments short and factual, with links to commits, test results or screenshots. Never put secrets in them. Add new comments rather than rewriting old ones. If the board has no comments, keep a dated log under the task.
-
-Builders claim before starting. Team reviewers record their checks on the existing submission. Anyone who finds more work proposes a task to the lead instead of widening their own. The lead decides whether it belongs to this work or is a follow-up.
-
-Two agents must never edit the same files at once. Give builders separate areas, or separate worktrees.
-
-## 3. Bring in the reviewers
-
-Spawn each reviewer when there is something to review. For work that is large or hard to undo, that is the plan, before you build. Otherwise it is the first finished change.
-
-Keep the same reviewers for the whole job if the environment allows it. Otherwise start a new one for each review and give it the earlier findings.
+## Briefs
 
 A member knows only what you tell it. Put this in every brief:
 
 - its role, and that it is a member of a team, not a lead
 - the user's request, in the user's words
-- where the change is: the diff, branch or files, and how to run it
+- the area or the change, and how to run it
 - the project's rules and design documents to read
-- the board, how to claim or review, update and propose tasks, and where to log its work
-- how to reach the lead (mesh address, workspace, team channel), when it is finished, and for a reviewer, which of the two rounds this is
+- the board, the lead's mesh address, the workspace and the team channel
+- which checks to run, which not, and when it is finished
 
-Give the reviewers the request and the change, not your opinion of it. Reviewers don't edit the work. They may run tests and the app.
+Give reviewers the request and the change, not your opinion of it. Keep the same ones for the whole job.
 
-**The reviewer checks:** does it do what was asked, and only that? What input or state breaks it? Is it safe with data, secrets and permissions? Do the tests prove the behavior? Is it as simple as it could be, and does it match the code around it?
+**The reviewer asks:** does it do what was asked, and only that? What input or state breaks it? Is it safe with data, secrets and permissions? Is it as simple as it could be, and like the code around it? Would a check fail if it broke?
 
-**The UX reviewer checks:** the running result, not only the code, at the sizes and themes it ships in. Can someone new finish the task? Are the words clear? What do empty, loading, error, long and slow cases look like? Does it work by keyboard and screen reader, with enough contrast? Does it match the design system? Use the project's design skill or tools when there are any.
+**The UX reviewer asks**, of the running result at the sizes and themes it ships in: can someone new finish the task? Are the words clear? What do empty, loading, error, long and slow cases look like? Does it work by keyboard and screen reader, with enough contrast? Does it match the design system?
 
-## 4. Work in a loop
+**Findings** name the place, the failing case, the evidence and the weight: **must fix** is wrong, unsafe or not what was asked, **should fix** can wait, **optional** is taste. Check a finding against the code before acting, and answer it on the task. "No findings" is a good result, so never ask a reviewer to find something.
 
-1. Build one task, or one group of related tasks, and run its checks yourself. Never hand over work you know is broken.
-2. Move it to *in review* and point the reviewers at a version that won't move: a commit, or a separate worktree. If there is neither, leave those files alone until the review ends.
-3. Each reviewer records findings or a clean review on the submitted version. Include the location, failure case, evidence and severity.
-   - **Must fix:** wrong, unsafe, or not what was asked.
-   - **Should fix:** a real problem that could wait.
-   - **Optional:** a matter of taste.
-4. Check each finding against the code before acting. Fix it, or decline it, and reply on the task with what you did and why. Add a new task only for work you put off.
-5. Ask the reviewer to check the fixes and any *must fix* you declined, and nothing else. New findings outside those count only if they are *must fix*.
+## Finish
 
-While one task is in review, another free builder can take independent work when capacity allows.
-
-**Two review rounds.** Start with a full review. Recheck only fixes and disputed findings in round two. Skip it for an unchanged submission with nothing to recheck. For a final correction in team mode, have the independent reviewer verify the exact corrected submission before integration. Keep that check limited to the correction.
-
-**The lead decides when to move on.** A reviewer's approval isn't needed. Move on when the checks pass and you judge the result good enough for what the user asked. After the second round, fix what still matters, record what is worth doing later, and drop the rest. If you move on with a *must fix* open or disputed, tell the user. Ask them first if it risks data, security or something that can't be undone.
-
-"No findings" is a good result, so never ask a reviewer to find something.
-
-## 5. Finish
-
-- Every task is done, or recorded as a follow-up where the project keeps them. Its comments tell the whole story, including the lead's reason for moving on with anything open.
-- Check the whole result once more after the last fix.
-- Stop every agent you started, and remove temporary worktrees. If the board was a temporary task file, put its log where the project keeps such records, or in your report, before you delete it.
-- Tell the user what changed, how it was checked, what the reviewers found, and what is still open. Say so if any review was skipped.
-
-## Keep it cheap
-
-Match the effort to the risk. A small edit needs a short brief and one quick review. Add builders only for tasks that are truly independent. Don't redo work you handed to someone else, and don't check on agents more often than you need to.
+- Every task is done, or recorded as a follow-up where the project keeps them. No test task is left open without a word about it.
+- The whole result is checked once more after the last mend.
+- Release the members, stop every agent you started, and remove temporary worktrees and branches. A temporary task file's log goes where the project keeps such records, or into your report.
+- Tell the user what changed, how it was checked, what the reviewers found, and what is still open or untested.
