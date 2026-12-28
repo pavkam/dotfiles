@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -218,29 +219,74 @@ class Fleet(unittest.TestCase):
             status = fleet.main(["status"] + list(args))
         return status, out.getvalue(), err.getvalue()
 
-    def test_table_and_json(self):
+    def test_table_is_for_people_and_json_the_default(self):
         self.world(Up="ok", Gone="offline")
-        status, out, _ = self.main("--cpu")
+        status, out, _ = self.main("--human", "--cpu")
         self.assertEqual(status, 0)
         self.assertIn("LOAD 1m/5m", out)
         self.assertNotIn("DISK", out)
         self.assertRegex(out, r"Gone +unreachable +-")
-        status, out, _ = self.main("--json", "--disk", "--mem")
-        up = json.loads(out)["hosts"][1]
-        self.assertEqual(status, 0)
-        self.assertNotIn("cpu_pct", up)
-        self.assertEqual((up["name"], up["mem_pressure"], up["disk_used_pct"]), ("Up", None, 75.0))
+        self.assertNotIn("\x1b", out)
+        for args in (("--json", "--disk", "--mem"), ("--disk", "--mem")):
+            status, out, err = self.main(*args)
+            up = json.loads(out)["hosts"][1]
+            self.assertEqual((status, err), (0, ""))
+            self.assertNotIn("cpu_pct", up)
+            self.assertEqual((up["name"], up["mem_pressure"], up["disk_used_pct"]), ("Up", None, 75.0))
+
+    def test_human_goes_before_or_after_the_subcommand_and_beats_json(self):
+        self.world(Up="ok")
+        for argv in (["--human", "status", "--disk"], ["status", "--disk", "--human"], ["--json", "status", "--human", "--disk"],
+                     ["--human", "status", "--json", "--disk"]):
+            with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(signal, "signal"):
+                self.assertEqual(fleet.main(argv), 0)
+            self.assertTrue(out.getvalue().startswith("HOST"), argv)
+
+    def test_a_usage_error_is_json_unless_human(self):
+        for argv, stream in ((["status", "--nope"], "out"), (["--human", "status", "--nope"], "err")):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                fleet.main(argv)
+            self.assertEqual(stop.exception.code, 2)
+            if stream == "out":
+                self.assertEqual((list(json.loads(out.getvalue())), err.getvalue()), (["error"], ""))
+            else:
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("unrecognized arguments", err.getvalue())
+
+    def test_the_table_is_colored_on_a_terminal_only(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        host = dict(fleet.parse(MAC, "M", fleet.METRICS), local=False, online=True, name="Up\x1b[31m\x07")
+        report = {"hosts": [host, {"name": "Gone", "local": False, "online": False, "error": "unreachable"}]}
+        with mock.patch.dict(os.environ, {"TERM": "xterm"}, clear=False):
+            os.environ.pop("NO_COLOR", None)
+            colored = fleet.table(report, fleet.METRICS, Terminal())
+            plain = fleet.table(report, fleet.METRICS, io.StringIO())
+            os.environ["NO_COLOR"] = "1"
+            self.assertEqual(fleet.table(report, fleet.METRICS, Terminal()), plain)
+        self.assertIn("\x1b[", colored)
+        for text in (colored, plain):
+            self.assertNotIn("\x07", text)
+        self.assertIn("Up\x1b[0m", colored)
+        self.assertNotIn("\x1b", plain)
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", colored), plain)
 
     def test_hosts_that_cannot_be_listed_are_an_error(self):
         self.world(discovery="fails", Up="ok")
         status, out, err = self.main("--json")
         report = json.loads(out)
         self.assertEqual((status, report["error"], len(report["hosts"])), (0, "discovery", 1))
+        self.assertEqual(err, "")
+        status, out, err = self.main("--human")
+        self.assertEqual(status, 1)
         self.assertIn("could not be listed", err)
         self.assertNotIn("secret", out + err)
         with mock.patch.object(fleet, "find_rex", lambda: None):
-            status, out, _ = self.main("--json")
-            self.assertEqual(self.main()[0], 1)
+            status, out, _ = self.main()
+            self.assertEqual(self.main("--human")[0], 1)
         self.assertEqual((status, json.loads(out)["error"], len(json.loads(out)["hosts"])), (0, "discovery", 1))
 
     def test_this_computer_failing_is_still_a_row(self):

@@ -556,16 +556,16 @@ For the first computer, make an empty repository on a server you reach over SSH 
 
 Agents choose the bank. They are told to keep an employer's work in the local one, but `mem` doesn't check it.
 
-Agents learn the command from the hook that also loads the other shared instructions, and from the [shared-memory skill](.agents/skills/shared-memory/SKILL.md), which `mem --skill` prints. An optional `aliases` file in a bank gives a project other names, such as `Work = shop` on a line. `mem model` adds search by meaning, which finds facts that use other words than the question. Commands take `--json`, and `mem --help` lists them all.
+Agents learn the command from the hook that also loads the other shared instructions, and from the [shared-memory skill](.agents/skills/shared-memory/SKILL.md), which `mem --skill` prints. An optional `aliases` file in a bank gives a project other names, such as `Work = shop` on a line. `mem model` adds search by meaning, which finds facts that use other words than the question. `mem --help` lists the commands.
 
 ### Fleet status
 
 `fleet status` shows CPU, memory, disk and availability for this computer and every host in `rex hosts`, offline ones included.
 
 ```sh
-fleet status                    # everything, as a table
+fleet status                    # everything, as JSON
+fleet status --human            # a table, colored on a terminal
 fleet status --cpu --mem        # only these, also --disk
-fleet status --json             # for scripts
 ```
 
 This computer is read directly. Each other host, macOS or Linux, runs a small shell script in a Rex block that no window shows. The block is closed once read, and closes by itself after 15 seconds if `fleet` is killed. Nothing is installed or changed on the hosts, and no process names are collected. Each host needs a running Rex server with at least one session, because `fleet` never creates one.
@@ -589,7 +589,20 @@ The JSON is `{"hosts": [...]}`. Every host has `name`, `local` and `online`, and
 | `deadline` | Time ran out before the host could be asked. |
 | `rex_error`, `internal` | Anything else. |
 
-The command exits with 0 when hosts are offline or failed. If the hosts can't be listed, or Rex isn't installed, the report has this computer and a top-level `error` of `discovery`. Beyond 32 hosts the `error` is `too_many_hosts`. With either one, the exit status is 0 with `--json` and 1 without. A top-level `warning` of `home_unreachable` means the host list may be old. Python code can import [shell/fleet.py](shell/fleet.py) and call `collect()`.
+The command exits with 0 when hosts are offline or failed. If the hosts can't be listed, or Rex isn't installed, the report has this computer and a top-level `error` of `discovery`. Beyond 32 hosts the `error` is `too_many_hosts`. With either one, the exit status is 0 for JSON and 1 with `--human`. A top-level `warning` of `home_unreachable` means the host list may be old. Python code can import [shell/fleet.py](shell/fleet.py) and call `collect()`.
+
+### Command output
+
+`notify`, `mesh`, `project`, `fleet` and `mem` print JSON by default, one document without colors, also on a terminal, so that scripts and agents can parse it. Add `--human` for readable text. It is colored on a real terminal, plain when redirected, with `NO_COLOR` set or with `TERM=dumb`, and it strips terminal control characters from names and messages that come from elsewhere. `--human` works before or after a subcommand, also a nested one. `--json` is still accepted and changes nothing, and `--human` wins when both are given. After `--`, arguments are data.
+
+```sh
+notify --type done --sender build --emoji 🔨 --message "Built"   # {"id": "..."}
+notify --list --human                                          # for reading
+project list --human
+mesh list --workspace release --human
+```
+
+Errors in JSON are `{"error": "..."}` on stdout, with a non-zero status that each command documents. With `--human` they are text on stderr with the same status. `--help` and `--skill` print text as before, and so do the commands that hooks and other programs read in a fixed format. The two [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) report scripts, `macos/storage_review` and `linux/leftover_scan`, follow the same rule.
 
 ### Python, Node.js, Rust and the keypad
 
