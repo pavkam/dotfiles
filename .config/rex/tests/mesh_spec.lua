@@ -130,11 +130,18 @@ describe("Mesh model", function()
     assert.truthy(text:find("No agents", 1, true))
     assert.truthy(document(data, "node", "mini"):find("studio → laptop → mini", 1, true))
     text = document(data, "agent", reviewer)
-    for _, words in ipairs({ "2 unread", "When Mesh types a line", "general, search", "agent-lead → #search" }) do
+    for _, words in ipairs({ "2 unread", "block:1", "When Mesh types a line", "general, search", "agent-lead → #search" }) do
       assert.truthy(text:find(words, 1, true), words)
     end
     assert.is_nil(document(data, "agent", builder):find("unread", 1, true))
     assert.truthy(document(data, "agent", builder):find("Known only on laptop", 1, true))
+    data.posts = {}
+    assert.truthy(document(data, "agent", builder):find("None in the last day", 1, true))
+    data.nodes[2].earlier = true
+    text = document(data, "agent", builder)
+    assert.truthy(text:find("Update mesh on laptop to see them", 1, true))
+    assert.is_nil(text:find("None in the last day", 1, true))
+    data = fixture()
     assert.truthy(document(data, "channel", "search"):find("Use this channel to plan the search", 1, true))
     text = document(data, "post", "p2", "one\ntwo\nthree")
     for _, words in ipairs({ "\ntwo", "\nthree", "Recipients", "1 of 2 acknowledged", "agent-builder@laptop" }) do

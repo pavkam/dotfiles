@@ -201,7 +201,8 @@ local function agents_section(agents, here)
   return { title = "Agents", fields = fields, paragraphs = #fields == 0 and { { { "No agents", "muted" } } } or nil }
 end
 
-local function posts_section(data, wanted)
+-- Without a match, a computer that keeps its messages to itself is the likely reason.
+local function posts_section(data, wanted, node)
   local rows = {}
   for _, post in ipairs(data.posts) do
     if #rows < 60 and wanted(post) then
@@ -212,7 +213,8 @@ local function posts_section(data, wanted)
       rows[#rows + 1] = M.excerpt(post)
     end
   end
-  return { title = "Latest messages", paragraphs = #rows == 0 and { { { "None in the last day", "muted" } } } or rows }
+  local none = node and node.earlier and "Update mesh on " .. node.host .. " to see them" or "None in the last day"
+  return { title = "Latest messages", paragraphs = #rows == 0 and { { { none, "muted" } } } or rows }
 end
 
 local function involves(address)
@@ -239,7 +241,7 @@ function builders.node(data, id)
       if post.from:match("@([^@]*)$") == id then return true end
       for _, to in ipairs(post.to) do if to.address:match("@([^@]*)$") == id then return true end end
       return false
-    end) } }
+    end, node) } }
 end
 
 function builders.agent(data, id)
@@ -262,9 +264,10 @@ function builders.agent(data, id)
       else
         fields[#fields + 1] = { label = "Mail", value = { { "Known only on " .. node.host, "muted" } } }
       end
+      fields[#fields + 1] = { label = "Block", value = (agent.from:gsub("^rex:", "")) }
       fields[#fields + 1] = { label = "Address", value = agent.address }
       return { title = M.short(id, node.host), byline = agent.description, fields = fields,
-        sections = { posts_section(data, involves(id)) } }
+        sections = { posts_section(data, involves(id), node) } }
     end
   end
 end
