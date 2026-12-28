@@ -24,13 +24,45 @@ local function number(rows)
   return rows
 end
 
--- Recent repositories with up to trees worktrees each, then commands, then sessions.
-function M.recent(data, trees)
+-- What to list before a search: the fewest rows the settings ask for, or as many as height rows
+-- hold with every command in view. More repositories and sessions come before worktrees, up to
+-- 3 per repository.
+function M.plan(data, height, side_by_side)
+  local plan = { repos = data.limits.repos[1], sessions = data.limits.sessions[1], trees = 0 }
+  local most = { repos = math.min(#data.repos, data.limits.repos[2]),
+    sessions = math.min(#data.sessions, data.limits.sessions[2]), trees = 3 }
+  local function fits()
+    local folders, sessions = #data.commands, math.min(#data.sessions, plan.sessions)
+    for i = 1, math.min(#data.repos, plan.repos) do
+      folders = folders + 1 + math.min(#data.repos[i].worktrees, plan.trees)
+    end
+    folders, sessions = folders + 2, sessions > 0 and sessions + 2 or 0 -- headings
+    if side_by_side then return math.max(folders, sessions) <= height end
+    return folders + (sessions > 0 and sessions + 1 or 0) <= height
+  end
+  local function grow(part)
+    if plan[part] >= most[part] then return false end
+    plan[part] = plan[part] + 1
+    if fits() then return true end
+    plan[part] = plan[part] - 1
+    return false
+  end
+  local more
+  repeat
+    more = grow("repos")
+    more = grow("sessions") or more
+  until not more
+  repeat until not grow("trees")
+  return plan
+end
+
+-- The planned repositories with their worktrees, then commands, then sessions.
+function M.recent(data, plan)
   local rows = {}
-  for i = 1, math.min(#data.repos, data.limits.repos) do
+  for i = 1, math.min(#data.repos, plan.repos) do
     local repo = data.repos[i]
     rows[#rows + 1] = repo_row(repo)
-    local shown = math.min(#repo.worktrees, trees)
+    local shown = math.min(#repo.worktrees, plan.trees)
     for j = 1, shown do
       local row = worktree_row(repo.worktrees[j], repo, j == shown and "└ " or "├ ")
       if j == shown and #repo.worktrees > shown then row.more = #repo.worktrees - shown end
@@ -38,21 +70,9 @@ function M.recent(data, trees)
     end
   end
   for i, command in ipairs(data.commands) do rows[#rows + 1] = command_row(command, i) end
-  for i = 1, math.min(#data.sessions, data.limits.sessions) do rows[#rows + 1] = session_row(data.sessions[i]) end
-  return number(rows)
-end
-
--- The most worktrees per repository (3 at most) that fit in height rows with the headings.
-function M.worktrees_that_fit(data, height, side_by_side)
-  for trees = 3, 1, -1 do
-    local folders, sessions = 0, 0
-    for _, row in ipairs(M.recent(data, trees)) do
-      if row.group == "folders" then folders = folders + 1 else sessions = sessions + 1 end
-    end
-    local below = not side_by_side and sessions > 0 and sessions + 3 or 0
-    if folders + 2 + below <= height then return trees end
-  end
-  return 0
+  for i = 1, math.min(#data.sessions, plan.sessions) do rows[#rows + 1] = session_row(data.sessions[i]) end
+  -- Before the first scan the numbers would move under the user's finger.
+  return data.scanned and number(rows) or rows
 end
 
 -- fzf-style subsequence score, or nil. Rewards runs and word starts.
@@ -93,7 +113,6 @@ end
 -- Every repository, worktree, command and session that matches, best first in each group.
 function M.search(data, text)
   local query = text:gsub("%s", "")
-  if query == "" then return M.recent(data, 0) end
   local folders, sessions = {}, {}
   local function add(rows, row, points)
     if points then rows[#rows + 1] = { row = row, points = points, order = #rows } end
@@ -110,7 +129,7 @@ function M.search(data, text)
     local exact = command.run == "" and command.cwd == path
     add(folders, command_row(command, i), exact and math.huge or M.fuzzy(query, command.name))
   end
-  if data.limits.sessions > 0 then
+  if data.limits.sessions[2] > 0 then
     for _, session in ipairs(data.sessions) do
       add(sessions, session_row(session), score(query, session.title,
         table.concat({ session.cwd:match("([^/]*)$"), session.branch, session.agent }, " ")))

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -97,6 +98,20 @@ commands:
         self.assertEqual(self.ask("pick", request={"agent": "shell", "choice": None}).stdout, "")
         self.assertEqual(self.state()["agent"], "shell")
 
+    def test_a_folder_that_would_split_the_answer_is_refused(self):
+        for choice in ({"kind": "repo", "path": "/tmp\ntouch x"},
+                       {"kind": "session", "agent": "claude", "id": "1", "cwd": "/tmp\ntouch x"}):
+            result = self.ask("pick", request={"agent": "claude", "choice": choice})
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("line break", result.stderr)
+
+    def test_row_limits_grow_only_on_auto(self):
+        self.assertEqual(self.view("list")["limits"], {"repos": [5, 12], "sessions": [3, 6]})
+        self.config.write_text("repositories:\n  paths: [~/nowhere]\n  count: 7\nsessions: false\n")
+        data = self.view("list")
+        self.assertEqual(data["limits"], {"repos": [7, 7], "sessions": [0, 0]})
+        self.assertEqual((data["missing"], data["config"]), (["~/nowhere"], "~/menu.yaml"))
+
     def test_settings_problems_are_named(self):
         self.config.write_text("title: x\n   oops\n")
         broken = self.ask("list")
@@ -105,6 +120,64 @@ commands:
         self.config.unlink()
         self.assertIn("No start menu settings", self.ask("list").stderr)
         self.assertEqual(self.ask("nonsense").returncode, 2)
+
+
+@unittest.skipUnless(shutil.which("zsh"), "needs zsh")
+class ShellTests(unittest.TestCase):
+    """shell/start-menu.zsh with a stand-in for rex and for the terminal menu."""
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(os.path.realpath(directory.name))
+        (self.home / "bin").mkdir()
+        (self.home / "picked").mkdir()
+
+    def run_menu(self, rex, env=None, args=""):
+        self.program("rex", 'print -rl -- "$@" > $HOME/rex.args\nfor a; do [[ $a == result=* ]] && result=${a#result=}; done\n' + rex)
+        self.program("python3", 'print -r -- "$HOME"; print -r -- "print from-terminal"')
+        return subprocess.run(
+            ["zsh", "-f", "-c", f'source "$1"; start-menu {args}; print -r -- "rc=$? in $PWD"', "zsh",
+             str(BACKEND.parents[2] / "shell/start-menu.zsh")],
+            env={"HOME": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}", "REX_BLOCK": "block:1", **(env or {})},
+            cwd="/", capture_output=True, text=True)
+
+    def program(self, name, body):
+        path = self.home / "bin" / name
+        path.write_text(f"#!{shutil.which('zsh')} -f\n{body}\n")
+        path.chmod(0o755)
+
+    def leftovers(self):
+        return [p.name for p in (self.home / ".local/state/start-menu").iterdir()]
+
+    def test_the_viewer_runs_in_this_pane_and_its_choice_runs_here(self):
+        result = self.run_menu('print -rl -- "$HOME/picked" "print chosen" > $result')
+        self.assertEqual(result.stdout, f"chosen\nrc=0 in {self.home}/picked\n")
+        words = (self.home / "rex.args").read_text().split("\n")
+        self.assertEqual(words[:3], ["do", "-b", "block:1"])
+        self.assertNotIn("auto=true", words)
+        self.assertEqual(self.leftovers(), ["rex.log"])
+
+    def test_leaving_the_viewer_keeps_the_shell_where_it_is(self):
+        self.assertEqual(self.run_menu("exit 0").stdout, "rc=0 in /\n")
+
+    def test_an_automatic_menu_closes_the_shell_unless_the_command_is_missing(self):
+        pick = 'print -rl -- "$HOME/picked" "{}" close > $result'
+        done = self.run_menu(pick.format("(exit 3)"), args="--auto")
+        self.assertEqual((done.returncode, done.stdout), (3, ""))
+        self.assertIn("auto=true", (self.home / "rex.args").read_text())
+        self.assertIn("rc=127", self.run_menu(pick.format("no-such-command"), args="--auto").stdout)
+
+    def test_a_viewer_that_fails_gives_way_to_the_terminal_menu(self):
+        result = self.run_menu("print -u2 broken; exit 1")
+        self.assertIn("from-terminal", result.stdout)
+        self.assertEqual((self.home / ".local/state/start-menu/rex.log").read_text(), "broken\n")
+
+    def test_the_terminal_menu_runs_in_tmux_and_outside_rex(self):
+        for env in ({"TMUX": "x"}, {"REX_BLOCK": ""}):
+            with self.subTest(env=env):
+                self.assertIn("from-terminal", self.run_menu("exit 0", env).stdout)
+                self.assertFalse((self.home / "rex.args").exists())
 
 
 if __name__ == "__main__":

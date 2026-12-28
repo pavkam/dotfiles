@@ -126,14 +126,16 @@ local function format(row)
   return line
 end
 
-local trees = 0 -- worktrees listed per repository, as the pane has room
+local plan = items.plan(data, 0) -- how many rows to list, set to the pane's room in on_layout
+local why_empty = data.missing[1] and "No folder at " .. data.missing[1]
+  or data.searches_repos and "No git repositories found" or "No folders yet"
+local no_folders = { title = why_empty .. ". Set repositories.paths in " .. data.config, short = why_empty }
 list = ui.grouped_list{
   icons = icons, open_on_click = true, loading = not data.scanned,
   group_columns = side_by_side,
   groups = {
     { id = "folders", title = "Open", icon = ui.glyph("folder"),
-      empty = { title = data.searches_repos and "No git repositories found" or "No folders yet",
-        hint = "Set repositories.paths in menu.yaml" } },
+      empty = no_folders },
     { id = "sessions", title = "Pick up where you left off", icon = ui.glyph("history"), optional = true },
   },
   group_of = function(row) return row.group end,
@@ -141,7 +143,7 @@ list = ui.grouped_list{
   -- items.search has matched and ranked the rows already.
   search_text = function() return list.query end,
   empty = function(_, query)
-    if query == "" then return { title = "Nothing to open yet", hint = "Set repositories.paths in menu.yaml" } end
+    if query == "" then return no_folders end
     return { title = "Nothing matches “" .. ui.fit_head(query, 24) .. "”", short = "No matches" }
   end,
   highlight_changes = function(row)
@@ -153,7 +155,7 @@ list = ui.grouped_list{
 }
 local function rows(query)
   if query:find("%S") then return items.search(data, query) end
-  return items.recent(data, trees)
+  return items.recent(data, plan)
 end
 function list:filter(query)
   self.query, self.follow = ui.text(query), true
@@ -251,7 +253,7 @@ function banner:draw(width, _, _, header_width)
   local art = cat.lines((cat.step(os.clock())))
   local function count(n, one, many) return n .. " " .. (n == 1 and one or many) end
   local found = count(#data.repos, "repository", "repositories")
-  if data.limits.sessions > 0 then found = found .. " and " .. count(#data.sessions, "recent session", "recent sessions") end
+  if data.limits.sessions[2] > 0 then found = found .. " and " .. count(#data.sessions, "recent session", "recent sessions") end
   local beside = {
     {}, { { data.title, "title" }, { "  " .. (ui.here():hostname() or ""), "muted" } },
     { { "Type to search " .. found, "muted" } },
@@ -272,20 +274,21 @@ end
 
 local body, roomy_body = ui.column{ tabs, list, card }, ui.column{ banner, tabs, list, card }
 
-local function scan()
+local function scan(reason)
   app:read_async(backend.command({}, "start_menu", { "scan" }), { timeout = 60 }, function(result, err)
-    local untouched = list.loading and list.index <= 1
+    -- Until the user moves, the first row stays the selected one as the first scan reorders.
+    local untouched = reason == "initial" and list.index <= 1
     list.loading = false
-    local fresh, reason = read(result, err)
+    local fresh, why = read(result, err)
     if not fresh then
-      app:notify("Can't scan repositories: " .. reason .. " · ⌃R to retry", "error")
+      app:notify("Can't scan repositories: " .. why .. " · ⌃R to retry", "error")
       return true
     end
     -- The agents and the choice among them stay as they are on screen.
     fresh.agents, fresh.agent = data.agents, data.agent
     data = fresh
     list:set_items(rows(list.query))
-    if untouched then list:select(1) end -- repositories arrive above the commands
+    if untouched then list:select(1) end
     return true
   end, true)
 end
@@ -322,7 +325,7 @@ app = ui.app{
     local hints = { { "Tab", "Choose agent", short = "Agent", action = "tab", priority = 1 }, ui.move_hint }
     if row then
       hints[#hints + 1] = { "↵", row.session and "Resume session" or "Open", "success",
-        short = row.session and "Resume" or "Open", action = "open" }
+        short = row.session and "Resume" or "Open", action = "open", priority = 0 }
     end
     hints[#hints + 1] = { "Esc", "Stay in the shell", "key", short = "Shell", action = "quit" }
     return hints
@@ -340,20 +343,20 @@ app = ui.app{
     { "Ctrl+D", "Show or hide the selected row's details in panes with room", short = "Show details" },
     { "Ctrl+R", "Scan repositories and sessions again", short = "Refresh" },
   },
-  on_refresh = scan,
+  on_refresh = function(_, reason) scan(reason) end,
   on_tick = function(_, now) return now % 60 == 0 end, -- ages
   before_frame = function(self, width, height)
     self.focus = list -- a click on an agent keeps the arrow keys on the list
     self.body = cat.enabled() and width >= 60 and height >= 30 and roomy_body or body
-    details.hidden = width < 60 or height < 26
+    details.hidden = width < 40 or height < (width < 60 and 34 or 26)
     card.hidden = details.hidden or not details.checked or not list:current()
   end,
   on_layout = function(self, width, height)
     if list.query ~= "" then return end
     local room = height - tabs.height - (card.hidden and 0 or card.height) - (self.body == roomy_body and banner.height or 0)
-    local fit = width >= 60 and items.worktrees_that_fit(data, room, width >= side_by_side) or 0
-    if fit ~= trees then
-      trees = fit
+    local fit = items.plan(data, room, width >= side_by_side)
+    if fit.repos ~= plan.repos or fit.sessions ~= plan.sessions or fit.trees ~= plan.trees then
+      plan = fit
       list:quietly(list.set_items, rows(""))
       self.needs_frame = true -- the counter was drawn from the old rows
     end

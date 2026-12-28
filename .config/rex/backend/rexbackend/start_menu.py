@@ -676,6 +676,8 @@ def short(cfg, p):
 def pick(cfg, state, agent, choice):
     """Remember the agent and an opened repository. choice is None (just leave) or has a kind:
     repo (path), session (agent, id, cwd) or cmd (cwd, run). Returns (folder, command) or None."""
+    if choice and "\n" in choice.get("path", choice.get("cwd", "")):
+        raise ConfigError("The folder's name has a line break, so the shell can't open it")
     changed = state.get("agent") != agent
     state["agent"] = agent
     run = next((a["run"] for a in cfg["agents"] if a["name"] == agent), "")
@@ -701,6 +703,9 @@ def default_agent(cfg, state):
     saved = {"none": "shell"}.get(state.get("agent"), state.get("agent"))   # "none" was the old name
     return saved if saved in names else names[1 if len(names) > 1 else 0]
 
+def tilde(path):
+    return "~" + path[len(HOME):] if path == HOME or path.startswith(HOME + os.sep) else path
+
 # ── requests from the Rex viewer ─────────────────────────────────────────────
 def view(cfg, repos, sessions, state, scanned):
     """What the viewer draws. scanned is False before the first scan of these settings."""
@@ -713,9 +718,11 @@ def view(cfg, repos, sessions, state, scanned):
         "title": cfg["title"], "icons": cfg["icons"], "home": HOME, "scanned": scanned,
         "agent": default_agent(cfg, state),
         "agents": [{"name": a["name"], "icon": a.get("icon", "")} for a in cfg["agents"]],
-        "limits": {"repos": AUTO_MAX if cfg["count"] == "auto" else cfg["count"],
-                   "sessions": SESS_MAX if cfg["sessions"] == "auto" else cfg["sessions"]},
+        # Fewest and most rows before a search: auto grows with the pane, a number stays as it is.
+        "limits": {"repos": [AUTO_BASE, AUTO_MAX] if cfg["count"] == "auto" else [cfg["count"]] * 2,
+                   "sessions": [SESS_BASE, SESS_MAX] if cfg["sessions"] == "auto" else [cfg["sessions"]] * 2},
         "searches_repos": bool(cfg["paths"] and cfg["count"]),
+        "config": tilde(CONFIG), "missing": [tilde(p) for p in cfg["paths"] if not os.path.isdir(p)],
         "repos": [dict(repo(r), session=r["session"], worktrees=[repo(w) for w in r["worktrees"]]) for r in repos],
         "commands": [dict(c, info=folder_info(c["cwd"]) if c["cwd"] else None) for c in cfg["commands"]],
         "sessions": sessions,
@@ -737,7 +744,11 @@ def main(args):
     state = load_state()
     if op == "pick":
         request = json.load(sys.stdin)
-        picked = pick(cfg, state, request["agent"], request.get("choice"))
+        try:
+            picked = pick(cfg, state, request["agent"], request.get("choice"))
+        except ConfigError as e:
+            sys.stderr.write(f"{e}\n")
+            return 1
         if picked:
             close = "--auto" in args and picked[1] and cfg["close"]
             print(*picked, *(["close"] if close else []), sep="\n")

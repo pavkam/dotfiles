@@ -999,10 +999,10 @@ def main(argv):
         return 0 if should_open() else 1
     try:
         cfg = load_config()
+        picked = run_menu(cfg)
     except ConfigError as e:
         print(f"start-menu: {e}", file=sys.stderr)
         return 2
-    picked = run_menu(cfg)
     if not picked:
         return 1
     print(picked[0])

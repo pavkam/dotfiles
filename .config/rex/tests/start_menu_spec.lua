@@ -8,7 +8,7 @@ end
 
 local function data()
   return {
-    home = "/home/me", limits = { repos = 12, sessions = 6 },
+    home = "/home/me", scanned = true, limits = { repos = { 5, 12 }, sessions = { 3, 6 } },
     repos = { repo("api", { repo("api-fix"), repo("api-next") }), repo("website"), repo("rapid") },
     commands = { { name = "Home (~)", run = "", cwd = "/home/me" }, { name = "htop", run = "htop", cwd = "/home/me" } },
     sessions = {
@@ -17,6 +17,8 @@ local function data()
     },
   }
 end
+
+local function all(trees) return { repos = 12, sessions = 6, trees = trees or 0 } end
 
 local function list(rows, field)
   local result = {}
@@ -27,11 +29,11 @@ end
 describe("start menu rows", function()
   it("lists repositories, commands, then sessions", function()
     assert.same({ "api", "website", "rapid", "Home (~)", "htop", "Fix the login page", "Tidy up" },
-      list(items.recent(data(), 0)))
+      list(items.recent(data(), all())))
   end)
 
   it("numbers what a digit opens and skips worktrees", function()
-    local rows = items.recent(data(), 1)
+    local rows = items.recent(data(), all(1))
     assert.same({ "api", "api-fix", "website" }, { rows[1].name, rows[2].name, rows[3].name })
     assert.same({ "1", nil, "2" }, { rows[1].key, rows[2].key, rows[3].key })
     assert.equal(1, rows[2].more)
@@ -40,23 +42,50 @@ describe("start menu rows", function()
   it("stops numbering at 9", function()
     local many = data()
     for i = 1, 9 do many.repos[#many.repos + 1] = repo("extra" .. i) end
-    local rows = items.recent(many, 0)
+    local rows = items.recent(many, all())
     assert.equal("9", rows[9].key)
     assert.is_nil(rows[10].key)
   end)
 
-  it("keeps to the configured limits", function()
-    local few = data()
-    few.limits = { repos = 1, sessions = 0 }
-    assert.same({ "api", "Home (~)", "htop" }, list(items.recent(few, 0)))
+  it("numbers nothing before the first scan, when rows still move", function()
+    local early = data()
+    early.scanned = false
+    assert.is_nil(items.recent(early, all())[1].key)
+  end)
+end)
+
+describe("start menu plan", function()
+  local function busy()
+    local many = data()
+    many.repos = {}
+    for i = 1, 14 do many.repos[i] = repo("r" .. i, { repo("w" .. i) }) end
+    for i = 3, 8 do many.sessions[i] = { agent = "claude", id = tostring(i), title = "s" .. i, cwd = "/", branch = "" } end
+    return many
+  end
+
+  it("starts at 5 repositories and 3 sessions in a short pane", function()
+    assert.same({ repos = 5, sessions = 3, trees = 0 }, items.plan(busy(), 10))
   end)
 
-  it("lists worktrees only where they fit", function()
-    -- 3 repositories, 2 commands and 2 sessions with their headings take 12 rows.
-    assert.equal(0, items.worktrees_that_fit(data(), 12, false))
-    assert.equal(1, items.worktrees_that_fit(data(), 13, false))
-    assert.equal(3, items.worktrees_that_fit(data(), 14, false))
-    assert.equal(3, items.worktrees_that_fit(data(), 9, true))
+  it("adds rows only while every command and session still fits", function()
+    -- 5 repositories, 2 commands, 3 sessions, two headings and the gap between them take 15 rows.
+    assert.same({ repos = 5, sessions = 3, trees = 0 }, items.plan(busy(), 15))
+    assert.same({ repos = 6, sessions = 4, trees = 0 }, items.plan(busy(), 17))
+    assert.same({ repos = 12, sessions = 6, trees = 0 }, items.plan(busy(), 30))
+    assert.same({ repos = 12, sessions = 6, trees = 3 }, items.plan(busy(), 37))
+  end)
+
+  it("gives columns side by side the full height each", function()
+    assert.same({ repos = 8, sessions = 6, trees = 0 }, items.plan(busy(), 12, true))
+  end)
+
+  it("keeps a number set in the config", function()
+    local few = busy()
+    few.limits = { repos = { 1, 1 }, sessions = { 0, 0 } }
+    local plan = items.plan(few, 50)
+    assert.same({ 1, 0 }, { plan.repos, plan.sessions })
+    plan.trees = 0
+    assert.same({ "r1", "Home (~)", "htop" }, list(items.recent(few, plan)))
   end)
 end)
 
@@ -67,7 +96,7 @@ describe("start menu search", function()
 
   it("finds worktrees and sessions beyond the limits", function()
     local few = data()
-    few.limits = { repos = 1, sessions = 1 }
+    few.limits = { repos = { 1, 1 }, sessions = { 1, 1 } }
     assert.same({ "repo:/home/me/dev/api-next", "session:codex:2" }, list(items.search(few, "apinext"), "id"))
   end)
 
@@ -93,7 +122,7 @@ end)
 
 describe("start menu choice", function()
   it("names what the backend opens", function()
-    local rows = items.recent(data(), 1)
+    local rows = items.recent(data(), all(1))
     assert.same({ kind = "repo", path = "/home/me/dev/api-fix" }, items.choice(rows[2]))
     assert.same({ kind = "cmd", cwd = "/home/me", run = "htop" }, items.choice(rows[6]))
     assert.same({ kind = "session", agent = "claude", id = "1", cwd = "/home/me/dev/website" }, items.choice(rows[7]))
