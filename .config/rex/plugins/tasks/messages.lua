@@ -400,7 +400,13 @@ local function unsent(screen, app, text)
   return squeeze(box.text, app):sub(1, #start) == start
 end
 
-local delivering = {}
+-- When a delivery to a block started. Rex drops an action whose caller gave up,
+-- without running what follows, so an old entry says nothing.
+local delivering, deliver_for = {}, 60
+local function busy(block_id)
+  local since = delivering[block_id]
+  return since ~= nil and os.time() - since < deliver_for
+end
 
 -- Ctrl+U deletes at most one row. Never delete more rows than were just read,
 -- and few at once: Claude Code ignores a long burst. Returns true once the
@@ -439,89 +445,6 @@ local function press_enter(pane, check, guard)
     if seen ~= "kept" then return seen, nil, presses + 1 end
   end
   return seen, nil, 5
-end
-
--- Notices this plugin typed and may have left in an input, by block.
-local notices_left = {}
-
--- The file a Mesh notice names. A pane label in the notice may hold ".md" too.
-local notice_file = "/%x%x%x%x%x%x%x%x%-%x%x%x%x%x%x%x%x%.md"
-
--- The line Mesh types to a Codex pane that runs mesh join, squeezed, with x
--- for each hex digit of the code.
-local join_line = "[mesh]Runmeshjoin--codexxxxxxxxtoconfirmthatthisisyourpane.Ignorethislineifyoudidnotjustrunmeshjoin."
-
--- How much of squeezed text matches the start of the join line: its length
--- when all of it does, else nil.
-local function join_start(text)
-  if #text > #join_line then return end
-  for i = 1, #text do
-    local want, got = join_line:sub(i, i), text:sub(i, i)
-    if want == "x" and i > 23 and i <= 31 then
-      if not got:find("^%x$") then return end
-    elseif got ~= want then return end
-  end
-  return #text
-end
-
--- Whether squeezed text is exactly one complete Mesh line: a notice that ends
--- with its file, or the join line.
-local function one_notice(text)
-  if text:sub(1, 6) ~= "[mesh]" or text:find("[mesh]", 2, true) then return false end
-  if join_start(text) == #join_line then return true end
-  local _, stop = text:find(notice_file)
-  return stop == #text
-end
-
--- Whether squeezed text may be the start of one complete Mesh line, whose end
--- a short pane hides.
-local function notice_start(text)
-  if text:sub(1, 6) ~= "[mesh]" or text:find("[mesh]", 2, true) then return false end
-  if text:find("^%[mesh%]Run") then return join_start(text) ~= nil end
-  local _, stop = text:find(notice_file)
-  return not stop or stop == #text
-end
-
--- The rows text takes when wrapped at width, never more than it really takes.
-local function wrapped_rows(text, width)
-  local rows, row = 1, 0
-  for word in text:gmatch("%S+") do
-    local length = chars(word)
-    if row > 0 and row + 1 + length > width then rows, row = rows + 1, 0 end
-    row = row == 0 and length or row + 1 + length
-    while row > width do rows, row = rows + 1, row - width end
-  end
-  -- A space after a full last row moves the cursor to an empty one.
-  if text:find(" $") and row >= width - 1 then rows = rows + 1 end
-  return rows
-end
-
--- An earlier Mesh notice left alone in the input, which would otherwise hold
--- every later one as a draft. Returns its text and, for a short pane, the part
--- in view. Text before or after it makes it a draft. A short pane may hide the
--- end, as it may hide any draft. A scrolled input hides the start, so it must be
--- a notice this plugin left there, and text above would add hidden rows.
-local function stuck_notice(screen, app, block_id, pid)
-  local box = composer(screen, app)
-  if not box or box.below or box.rows == 0 then return end
-  local shown = squeeze(box.text, app)
-  if squeeze(box.typed, app) ~= shown or shown == "" then return end
-  if not box.scrolled then
-    if not box.text:find("^%[mesh%] ") then return end
-    if box.short then
-      if notice_start(shown) then return box.text, shown end
-      return
-    end
-    if one_notice(shown) then return box.text end
-    return
-  end
-  local left = notices_left[block_id]
-  if box.short or not box.hidden or not left or left.app ~= app or left.pid ~= pid then return end
-  local whole = squeeze(left.text, app)
-  if not one_notice(whole) or whole:sub(-#shown) ~= shown then return end
-  -- The widest row in view is no wider than the input, so this is no fewer rows.
-  if box.hidden + box.rows > wrapped_rows(left.text, box.width) then return end
-  return left.text
 end
 
 -- Messages left in an input that a pane had become too short to show, by block.
@@ -635,23 +558,14 @@ local function submit(app, text, pane, before)
 end
 
 -- Delivery to a pane on this server.
-function M.deliver_local(block_id, message, from, from_block, codex, expected)
+function M.deliver_local(block_id, message, from, from_block, codex)
   local block = find_block(block_id)
   if not block then return { status = "failed", reason = "No such pane on this host", block = block_id } end
   local app, state, pid = agent_of(block)
-  -- An OSC status can outlive the agent. Verify the registration against
-  -- the foreground process immediately before every input operation.
   local function same_agent()
-    local current, _, owner, name = agent_of(block)
-    if app ~= current or pid ~= owner then return false end
-    if not expected then return true end
-    if app ~= expected.app or pid ~= expected.pid or not name then return false end
-    local process = rex.block.call(terminal, "process", { block_id = block_id, session_id = block.session_id })
-    local foreground = process and process.foreground
-    return foreground and foreground.pid == pid and foreground.name == name
+    local current, _, owner = agent_of(block)
+    return app == current and pid == owner
   end
-  local changed = { status = "failed", block = block_id, reason = "The registered agent changed" }
-  if expected and not same_agent() then return changed end
   local text = from and format_message(message, from, from_block) or message
   if app == "codex" and codex then
     local ok, result = pcall(codex, block_id, text)
@@ -700,12 +614,11 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
     return true
   end
   function pane.leave(typed) leftovers[block_id] = { text = typed, app = app, pid = pid } end
-  if delivering[block_id] then
+  if busy(block_id) then
     return { status = "held", block = block_id, reason = "Another message is being delivered" }
   end
   if leftovers[block_id] then
-    if expected and not same_agent() then return changed end
-    delivering[block_id] = true
+    delivering[block_id] = os.time()
     pcall(clear_leftover, block_id, app, pid, pane)
     delivering[block_id] = nil
   end
@@ -714,47 +627,16 @@ function M.deliver_local(block_id, message, from, from_block, codex, expected)
   if hidden and may_ask(shown, app, pane) then
     return { status = "held", block = block_id, reason = "A dialog may be open" }
   end
-  local stuck, part = stuck_notice(shown, app, block_id, pid)
-  if stuck then
-    if expected and not same_agent() then return changed end
-    local function check(screen)
-      local box = composer(screen, app)
-      if not box or part and box.rows == 0 then return "unknown" end
-      if not M.has_draft(screen, app) or part and squeeze(box.typed, app) == "" then return "sent" end
-      if part then return squeeze(box.text, app) == part and "kept" or "changed" end
-      return holds(screen, app, stuck) and "kept" or "changed"
-    end
-    delivering[block_id] = true
-    local ok, result, _, presses = pcall(press_enter, pane, check, function(screen)
-      return hides_input(screen, app) and may_ask(screen, app, pane)
-    end)
-    delivering[block_id] = nil
-    -- Nothing of this message was typed, so it can always be tried again, but
-    -- as soon as Enter has been pressed only at the pace of a typed one.
-    if not ok or result ~= "sent" then
-      return { status = ok and presses == 0 and "held" or "retry", block = block_id,
-        reason = "An earlier notice is stuck in the input (" .. (ok and result or tostring(result)) .. ")" }
-    end
-    notices_left[block_id] = nil
-    shown = pane.screen()
-    hidden = hides_input(shown, app)
-  end
   if not (hidden and not composer(shown, app)) and M.has_draft(shown, app) then
     return { status = "held", block = block_id, reason = "A draft is in progress" }
   end
-  if expected and not same_agent() then return changed end
-  delivering[block_id] = true
+  delivering[block_id] = os.time()
   local ok, sent, problem, status = pcall(submit, app, text, pane, shown)
   delivering[block_id] = nil
   if not ok then problem, status = tostring(sent), nil end
   if not ok or not sent then
-    status = status or "failed"
-    if status == "failed" and text:find("^%[mesh%] ") then
-      notices_left[block_id] = { text = text .. " ", app = app, pid = pid }
-    end
-    return { status = status, block = block_id, reason = problem }
+    return { status = status or "failed", block = block_id, reason = problem }
   end
-  notices_left[block_id] = nil
   return { status = state == "working" and "queued" or "delivered", block = block_id, app = app }
 end
 

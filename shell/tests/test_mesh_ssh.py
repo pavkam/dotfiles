@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_rig import MESH, REX, Pane  # noqa: E402
+from mesh_rig import REX, SHELL, Pane  # noqa: E402
 
 
 @unittest.skipUnless(os.environ.get("MESH_TEST_SSH") == "1", "set MESH_TEST_SSH=1 to run loopback sshd")
@@ -35,7 +35,7 @@ class OpenSSH(unittest.TestCase):
         for node in "abc":
             binary = self.root / node / ".local/bin"
             binary.mkdir(parents=True)
-            (binary / "mesh").symlink_to(MESH)
+            (binary / "mesh").symlink_to(SHELL / "mesh.py")
             (binary / "rex").write_text("#!" + sys.executable + "\n" + REX)
             (binary / "rex").chmod(0o700)
         wrapper = self.root / "ssh"
@@ -114,7 +114,7 @@ ForceCommand {shlex.quote(str(script))}
         env = dict(PATH=f"{self.root / node}/.local/bin:{self.root}:{Path(sys.executable).parent}:/usr/bin:/bin",
                    HOME=str(self.root / node),
                    MESH_HOST=node, MESH_SSH_HOSTS="a c" if node == "b" else "")
-        line = [self.root / node / ".local/bin/mesh", *args, "--json"]
+        line = [self.root / node / ".local/bin/mesh", *args]
         if node in self.panes:
             result = self.panes[node].run(line, dict(env, REX_BLOCK=self.panes[node].block))
         else:

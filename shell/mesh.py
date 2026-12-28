@@ -3,11 +3,10 @@
 import argparse
 import json
 import os
-import shutil
 import sqlite3
 import sys
 
-from meshlib import BUILD, GENERAL, MAX_TEXT, MeshError, SCRIPT
+from meshlib import BUILD, MAX_TEXT, MeshError, SCRIPT
 from meshlib.service import RESTART, request
 
 
@@ -26,13 +25,15 @@ def parse(argv):
   mesh channels
   mesh channel create release "Use this channel to plan the release"
   mesh broadcast --channel release "The build is frozen"
+  mesh watch
   mesh inbox
   mesh ack
   mesh leave
 
-Use --json with any command.
+Every command prints one line of JSON, and mesh watch one line for each message.
+An error is {"error": "..."} with exit code 2. Exit code 3 means that a message
+was not received yet or failed.
 Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
-    parser.add_argument("--json", action="store_true", help="print a single JSON value")
     parser.add_argument("--skill", action="store_true", help="print the guide for agents")
     commands = parser.add_subparsers(dest="op", metavar="command")
 
@@ -50,7 +51,6 @@ Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
                       help="rex:block:<full UUID>, defaults to $REX_BLOCK. Codex has to verify and pass it")
     join.add_argument("--code", help="finish a join from Codex with the code that Mesh typed into your pane")
     join.add_argument("--workspace", help="shared work name, defaults to the Rex session label")
-    join.add_argument("--share-screen", action="store_true", help="let workspace members read your current Rex screen")
     # Mesh takes the ID from the pane. Older guides pass it here as well.
     join.add_argument("--agent", help=argparse.SUPPRESS)
     sub("whoami", "Show the agent you are on the mesh.", True)
@@ -77,16 +77,12 @@ Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
                     sub("leave", "Leave a channel. It ends with its last agent.", True, actions)):
         command.add_argument("name", help="channel ID")
     create.add_argument("description", help='what it is for, as in "Use this channel to plan the release"')
-    inbox = sub("inbox", "Read recent messages and presence notices.", True)
-    inbox.add_argument("--limit", type=int, default=30, help="show the last 1 to 50 entries")
-    inbox.add_argument("--unread", action="store_true", help="only messages that need your acknowledgement")
-    inbox.add_argument("--wait", type=int, default=0, metavar="SECONDS", help="wait up to 30 seconds for unacknowledged mail")
-    ack = sub("ack", "Acknowledge one incoming message by ID, or all unread messages.", True)
-    ack.add_argument("id", nargs="?", help="message ID from mesh inbox; omit to acknowledge all unread")
-    sub("receipt", "Check whether a message you sent was acknowledged.", True).add_argument("id")
-    screen = sub("screen", "Read a shared Rex screen in your workspace.", True)
-    screen.add_argument("to", help="agent or agent@host")
-    screen.add_argument("--lines", type=int, default=40, help="maximum rows, capped at the visible pane")
+    inbox = sub("inbox", "Print the messages you have not acknowledged, oldest first, at most 50.", True)
+    inbox.add_argument("--all", action="store_true", help="the last 50 entries, also acknowledged ones, joins and leaves")
+    sub("watch", "Print unacknowledged messages, then each new one as it comes, until stopped.", True)
+    ack = sub("ack", "Acknowledge messages by ID, or all that mesh inbox or mesh watch showed you.", True)
+    ack.add_argument("ids", nargs="*", metavar="id", help="message ID")
+    sub("receipt", "Check a message you sent: pending, received, read, acknowledged or failed.", True).add_argument("id")
     sub("routes", "Show the path to each host.")
     sub("status", "Check the daemon, direct links and SSH failures.")
     sub("start", "Start the per-user daemon. Joining also starts it.")
@@ -100,7 +96,6 @@ Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
     if args.pop("skill"):
         print((SCRIPT.parents[1] / ".agents/skills/mesh/SKILL.md").read_text().rstrip())
         return None
-    args.pop("json")
     if not args["op"]:
         raise MeshError("Choose a command. See mesh --help.")
     if args["op"] == "join":
@@ -110,10 +105,6 @@ Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
             raise MeshError("Choose --role. See mesh join --help.")
         else:
             del args["code"]
-    if "limit" in args and not 1 <= args["limit"] <= 50:
-        raise MeshError("Choose --limit from 1 to 50.")
-    if "wait" in args and not 0 <= args["wait"] <= 30:
-        raise MeshError("Choose --wait from 0 to 30 seconds.")
     if args["op"] in ("send", "broadcast"):
         if args["op"] == "send":
             target = args.pop("target")
@@ -135,96 +126,34 @@ Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
     return args
 
 
-def member(row):
-    place = " · " + row["workspace"] if row["workspace"] else ""
-    what = " · " + row["description"] if row["description"] else ""
-    screen = " · screen shared" if row["share_screen"] else ""
-    channels = "".join(" · #" + c for c in row.get("channels", ()) if c != GENERAL)
-    return f"{row['address']}  {row['role']}{place}{channels}{screen}{what}"
-
-
-def with_id(label, ident):
-    separator = "  " if len(label) + 2 + len(ident) <= shutil.get_terminal_size().columns else "\n"
-    return label + separator + ident
-
-
-def display(op, data):
-    # After an upgrade the daemon may still be older than this command, and send no channels.
-    if op == "join" and "confirm" in data:
-        return ("Not joined yet. Mesh typed a line with a code into your pane. Run the command in it to finish.\n"
-                "If no line arrives, check that " + data["confirm"] + " is your pane.")
-    if op == "join":
-        lines = [f"{row['id']}  {row['description']} · {row['members']} in channel"
-                 + (" · used by your workspace" if row.get("team") else "") for row in data.get("available", ())]
-        return "\n".join(["Joined as " + member(data), *(["Channels:"] if lines else []), *lines])
-    if op == "whoami":
-        return member(data)
-    if op == "leave":
-        return "Left as " + data["left"]
-    if op == "list":
-        return "\n".join(map(member, data)) or "No matching agents. Use mesh join to register or mesh status to check links."
-    if op == "channels":
-        return "\n".join("\n  ".join([f"{row['id']}  {row['description']}", *row["agents"]]) for row in data)
-    if op == "channel":
-        return "Left " + data["left"] if "left" in data else f"Joined {data['id']}  {data['description']}"
-    if op == "routes":
-        return "\n".join(" → ".join(data[host]) for host in sorted(data))
-    if op == "inbox":
-        lines = []
-        for row in data:
-            sender = row["from"] + (f" #{row['channel']}" if row.get("channel") else "")
-            if row["kind"] == "message":
-                status = "acknowledged" if row["ack"] else row["delivery"]
-                lines.append(f"{sender}  {row['message']}\n" + with_id("  " + status, row["id"]))
-            else:
-                lines.append(f"{row['kind']}  {sender}  {row['message']}")
-        return "\n".join(lines) or "No messages yet."
-    if op == "screen":
-        return data["screen"]
-    if op == "broadcast":
-        return "\n".join(display("send", item) for item in data) or "No other matching agents."
-    if op == "ack" and isinstance(data, list):
-        # The agent has read what a notice announced. Print the rest in full.
-        return "\n".join((item["from"] if item.get("delivery") in ("queued", "delivered") else
-                          f"{item['from']}  {item['message']}") + "\n" + with_id("  " + item["status"], item["id"])
-                         for item in data) or "No unread messages."
-    if op in ("send", "receipt", "ack"):
-        label = "  ".join(data[k] for k in ("to", "status", "delivery") if k in data)
-        return (with_id(label, data["id"]) if data["id"] else label) + ("\n" + data["error"] if data.get("error") else "")
-    if not data["running"]:
-        return "Mesh stopped."
-    lines = [f"{data['host']}  {data['local']} local · {data['agents']} total · {data['pending']} pending"]
-    if data.get("build") != BUILD:
-        lines.append(RESTART)
-    for host, direction in sorted(data["links"].items()):
-        state = "roster synced" if data.get("roster_acks", {}).get(host) else "syncing roster"
-        lines.append(f"{host}  {direction}  {state}")
-    lines.extend(f"{host}  {error}" for host, error in sorted(data["errors"].items()))
-    if not data["links"] and not data["errors"]:
-        lines.append("No direct links. Waiting for peers.")
-    return "\n".join(lines)
+def show(data):
+    print(json.dumps(data, ensure_ascii=False), flush=True)
 
 
 def main(argv):
     os.umask(0o077)
-    as_json = "--json" in argv
+    args = None
     try:
-        args = parse([arg for arg in argv if arg != "--json"])
+        args = parse(argv)
         if args is None:
             return 0
-        data = request(args)
-        if data is not None:
-            print(json.dumps(data, ensure_ascii=False) if as_json else display(args["op"], data))
-            if args["op"] in ("send", "broadcast", "ack"):
-                results = data if isinstance(data, list) else [data]
-                if any(r["status"] in ("failed", "pending") for r in results):
-                    return 3
+        data = request(args, show)
+        if data is None:
+            return 0
+        if args["op"] == "status" and data["running"] and data.get("build") != BUILD:
+            data["warning"] = RESTART
+        show(data)
+        if args["op"] in ("send", "broadcast"):
+            results = data if isinstance(data, list) else [data]
+            if any(r["status"] in ("failed", "pending") for r in results):
+                return 3
         return 0
     except (MeshError, OSError, ValueError, sqlite3.Error) as error:
-        if as_json:
-            print(json.dumps({"error": str(error), "code": 2}))
+        if args and args["op"] == "bridge":
+            # Its output is the SSH stream.
+            print(error, file=sys.stderr)
         else:
-            print(f"mesh: {error}", file=sys.stderr)
+            show({"error": str(error)})
         return 2
     except KeyboardInterrupt:
         return 130

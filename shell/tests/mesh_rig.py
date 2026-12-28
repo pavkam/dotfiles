@@ -1,4 +1,5 @@
 """Agents in panes for the Mesh tests: real processes around a fake rex, and a backend without any."""
+import contextlib
 import json
 import os
 import subprocess
@@ -11,11 +12,12 @@ import uuid
 from pathlib import Path
 
 SHELL = Path(__file__).resolve().parents[1]
-MESH = SHELL / "mesh.py"
+# The bell rings after one second here.
+MESH = SHELL / "tests/mesh_quick.py"
 sys.path.insert(0, str(SHELL))
 
 from meshlib import MeshError  # noqa: E402
-from meshlib.backend import Backend, Found, Gone, Unconfirmed  # noqa: E402
+from meshlib.backend import Backend, Found, Gone  # noqa: E402
 from meshlib.identity import Caller, Process  # noqa: E402
 
 UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -57,16 +59,19 @@ owner = {"pid": pane["pid"], "name": pane["app"]}
 if "inspect" in args:
     value = {"label": pane["session"]} if "session" in args else {"block": {"label": pane["label"]}}
 elif "program_status" in args:
-    value = {"records": [{"app": pane["app"], "owner": owner}]}
+    value = {"records": [{"app": pane["app"], "owner": owner, "state": pane.get("state", "idle")}]}
 elif "process" in args:
     value = {"foreground": pane.get("foreground", owner), "last_exit": pane.get("last_exit")}
-elif "size" in args:
-    value = {"rows": 4, "columns": pane.get("columns", 80)}
-elif "capture" in args:
-    assert "--format=vt" in args and "--trim" not in args
-    sys.stdout.buffer.write(b"old hidden scrollback\r\n\x1b[34mfirst\x1b[0m\r\nsecond\r\n\r\n")
-    path.write_text(json.dumps({**pane, **pane.get("after_capture", {})}))
+elif "send" in args:
+    path.write_text(json.dumps({**pane, "input": pane.get("input", "") + args[-1]}))
     sys.exit(0)
+elif "send-key" in args:
+    assert args[-1] == "enter"
+    with (root / "typed").open("a") as out:
+        print(json.dumps([block, time.time(), pane["input"]]), file=out)
+    path.write_text(json.dumps({**pane, "input": ""}))
+    sys.exit(0)
+# Only earlier releases use this one.
 elif "mesh_message" in args:
     assert "--args" in args and "-" in args
     data = json.load(sys.stdin)
@@ -114,7 +119,7 @@ class Pane:
     def start(self, app="claude-code"):
         binary = self.root / "agents" / {"claude-code": "claude"}.get(app, app)
         binary.parent.mkdir(exist_ok=True)
-        if not binary.exists():
+        with contextlib.suppress(FileExistsError):
             binary.symlink_to(sys.executable)
         self.process = subprocess.Popen([binary, "-c", AGENT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
@@ -204,7 +209,9 @@ with (Path(os.environ["HOME"]) / "native").open("a") as out:
         return output
 
     def run_mesh(self, host, *args, agent=None, error=False, raw=False, **options):
-        result = self.command(host, *args, "--json", agent=agent, **options)
+        # Earlier releases print JSON on request only.
+        old = () if self.nodes[host] == MESH else ("--json",)
+        result = self.command(host, *args, *old, agent=agent, **options)
         self.assertEqual(result.returncode != 0, error, (host, agent, args, result.stdout, result.stderr))
         try:
             return json.loads(result.stdout if raw else self.short(result.stdout))
@@ -233,10 +240,11 @@ with (Path(os.environ["HOME"]) / "native").open("a") as out:
         return {r["address"] for r in self.run_mesh(host, "list")}
 
     def inbox(self, host, agent):
-        return self.run_mesh(host, "inbox", agent=agent)
+        """The whole mailbox, also what was acknowledged and who came and went."""
+        return self.run_mesh(host, "inbox", "--all", agent=agent)
 
     def typed(self, host, agent):
-        """The notices typed into a pane."""
+        """The lines submitted in a pane."""
         path, block = self.root / "typed", self.pane(host, agent).block
         rows = map(json.loads, path.read_text().splitlines()) if path.exists() else ()
         return [text for where, _, text in rows if where == block]
@@ -256,9 +264,11 @@ class Fake(Backend):
     name = "fake"
 
     def __init__(self):
-        self.gone, self.typed, self.outcomes = set(), [], []
+        self.gone, self.typed = set(), []
         # Panes that got a code, and the processes the kernel cannot place in a pane.
         self.asked, self.unplaced = [], set()
+        # How many of the next lines get lost.
+        self.down = 0
 
     def require(self):
         pass
@@ -281,23 +291,17 @@ class Fake(Backend):
             raise Gone("gone")
 
     async def notify(self, endpoint, owner, line):
-        return await self.type(endpoint, owner, line, self.typed)
+        await self.put(endpoint, owner, line, self.typed)
 
-    async def ask(self, endpoint, owner, line):
-        return await self.type(endpoint, owner, line, self.asked)
+    async def type(self, endpoint, owner, line):
+        await self.put(endpoint, owner, line, self.asked)
 
-    async def type(self, endpoint, owner, line, typed):
+    async def put(self, endpoint, owner, line, lines):
         await self.check(endpoint, owner)
-        outcome = self.outcomes.pop(0) if self.outcomes else "delivered"
-        if outcome == "down":
+        if self.down:
+            self.down -= 1
             raise MeshError("Rex is down")
-        typed.append((endpoint, line))
-        if outcome == "unconfirmed":
-            raise Unconfirmed("unknown")
-        return outcome
-
-    async def screen(self, endpoint, owner, lines):
-        return "screen"
+        lines.append((endpoint, line))
 
 
 def caller(label, pid):

@@ -17,13 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mesh_rig import Fake, caller  # noqa: E402
 from meshlib import MAX_CHANNELS, MeshError, Unreachable, destinations, new_id  # noqa: E402
 from meshlib import identity  # noqa: E402
-from meshlib.backend import Gone, Unconfirmed  # noqa: E402
-from meshlib.directory import (CHANNEL_IDLE, HELD_MOST, NOTICE_EVERY, ROUTE_GRACE, BATCH, CODE_FOR,  # noqa: E402
-                               Directory)
+from meshlib.backend import Gone  # noqa: E402
+from meshlib.directory import (BATCH, BELL, BELL_AFTER, BELL_AGAIN, CHANNEL_IDLE, CODE_FOR, ROUTE_GRACE,  # noqa: E402
+                               TYPE_EVERY, Directory)
 from meshlib.identity import Caller, Process  # noqa: E402
 from meshlib.network import HEARTBEAT, Link, path_of  # noqa: E402
-from meshlib.rex import NoAction, Rex, queue_codex  # noqa: E402
-from meshlib.store import ATTEMPTS, BURST, KEEP_FOR, PACE, REMIND_AFTER, RETRY_FOR, Store  # noqa: E402
+from meshlib.rex import Rex, queue_codex  # noqa: E402
+from meshlib.store import BURST, KEEP_FOR, PACE, RETRY_FOR, Store  # noqa: E402
 
 WORK = "Use this channel to test"
 THREAD = "11111111-2222-4333-8444-666666666666"
@@ -51,9 +51,9 @@ class Case(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name) / "mail"
+        self.path = Path(folder.name) / "mail.sqlite3"
         self.backend = Fake()
-        self.directory = Directory("here", ":memory:", self.folder, self.backend)
+        self.directory = Directory("here", ":memory:", self.backend)
         self.store = self.directory.store
         self.addCleanup(self.store.db.close)
         self.callers = {}
@@ -84,17 +84,19 @@ class Case(unittest.IsolatedAsyncioTestCase):
         """What the network reports about other computers."""
         self.directory.update([*self.directory.local(), *members], {"here", *hosts})
 
-    def delivery(self, member):
-        return [r["delivery"] for r in self.store.inbox(member["id"], 50) if r["kind"] == "message"]
+    async def tick(self, seconds=0):
+        """One round of the bell, after this much time."""
+        self.clock.move(seconds)
+        await asyncio.gather(*map(self.directory.ring, self.directory.due()))
 
-    async def tick(self):
-        """One round of the delivery worker."""
-        ready, _ = self.directory.due()
-        await asyncio.gather(*(self.directory.push(ident, rows) for ident, rows in ready.items()))
+    def rings(self, member=None):
+        """How often the bell rang in a pane."""
+        where = (member or self.target)["from"]
+        self.assertEqual({line for _, line in self.backend.typed} - {BELL}, set())
+        return sum(at == where for at, _ in self.backend.typed)
 
-    def mail(self, index=-1):
-        """The file named by a notice."""
-        return Path(self.backend.typed[index][1].rpartition(": ")[2]).read_text()
+    def bodies(self, rows):
+        return [row["message"] for row in rows]
 
 
 class Protocol(Case):
@@ -168,7 +170,7 @@ class Protocol(Case):
         sent = [json.loads(c.args[0]) for c in writer.write.call_args_list]
         self.assertEqual([m["revision"] for m in sent if m["type"] == "table_ack"], [1, 1])
         row, = self.store.inbox(self.target["id"], 10)
-        self.assertEqual((row["kind"], row["from"]), ("join", "remote@peer"))
+        self.assertEqual((row["kind"], row["sender"]), ("join", "remote@peer"))
         with self.assertRaises(MeshError):
             link.receive(dict(frame, revision=3))
         link.last_progress -= 3 * HEARTBEAT
@@ -180,7 +182,7 @@ class Protocol(Case):
         remote = self.remote("remote", channels=("general", "work"))
 
         def notices(member):
-            return [r["kind"] for r in self.store.inbox(member["id"], 20) if r["from"] == remote["address"]]
+            return [r["kind"] for r in self.store.inbox(member["id"], 20) if r["sender"] == remote["address"]]
 
         self.see(remote)
         self.see(hosts=())
@@ -314,7 +316,7 @@ class Protocol(Case):
         self.assertEqual(await post(), local)
 
     async def test_peer_frames_cannot_issue_local_commands(self):
-        for op in ("join", "leave", "stop", "inbox", "start", "whoami", "channel"):
+        for op in ("join", "leave", "stop", "inbox", "watch", "start", "whoami", "channel", "screen"):
             with self.assertRaises(MeshError):
                 await self.directory.receive("here", dict(self.doc, op=op))
         with self.assertRaises(MeshError):
@@ -350,7 +352,7 @@ class Claims(Case):
 
     async def test_only_the_agent_that_reads_a_pane_can_take_its_id(self):
         for days in range(3):
-            self.assertEqual(await self.rival(), {"confirm": self.target["from"]})
+            self.assertEqual((await self.rival())["confirm"], self.target["from"])
             self.assertEqual(self.backend.asked[-1][0], self.target["from"])
             with self.assertRaisesRegex(MeshError, "not joined"):
                 await self.run_as("rival", "whoami")
@@ -369,7 +371,7 @@ class Claims(Case):
         self.assertEqual((joined["from"], joined["role"]), (self.target["from"], "dev"))
         self.assertNotEqual(joined["id"], self.target["id"])
         self.assertIsNone(self.store.registration(self.target["id"]))
-        self.assertEqual(await self.run_as("rival", "inbox", limit=10), [])
+        self.assertEqual(await self.run_as("rival", "inbox"), [])
         with self.assertRaisesRegex(MeshError, "not valid"):
             await self.run_as("rival", "join", code=code)
         # It is known now, so an update needs no other code.
@@ -380,30 +382,29 @@ class Claims(Case):
         await self.rival()
         with self.assertRaisesRegex(MeshError, "join again in 3[01] seconds"):
             await self.rival()
-        self.clock.move(NOTICE_EVERY)
+        self.clock.move(TYPE_EVERY)
         await self.rival()
         self.clock.move(CODE_FOR)
         for code in (self.code(), "made-up"):
             with self.assertRaisesRegex(MeshError, "not valid"):
                 await self.run_as("rival", "join", code=code)
-        # A notice and a code share one pace.
+        # The bell and a code share one pace.
         await self.run_as("lead", "send", to="worker", message="hi")
-        await self.tick()
+        await self.tick(BELL_AFTER)
         with self.assertRaisesRegex(MeshError, "just typed a line"):
             await self.rival()
-        self.clock.move(NOTICE_EVERY)
-        await self.rival()
-        self.assertNotIn(self.target["id"], self.directory.due()[0])
+        self.clock.move(TYPE_EVERY)
         await self.run_as("lead", "send", to="worker", message="hi again")
-        self.assertNotIn(self.target["id"], self.directory.due()[0])
+        self.clock.move(BELL_AFTER)
+        self.assertEqual(self.directory.due(), [self.target["id"]])
+        await self.rival()
+        self.assertEqual(self.directory.due(), [])
 
     async def test_a_code_that_was_not_typed_leaves_nothing_behind(self):
-        for outcome, error in (("held", "could not type"), ("retry", "could not type"), ("down", "Rex is down")):
-            self.backend.outcomes = [outcome]
-            with self.assertRaisesRegex(MeshError, error):
-                await self.rival()
-            self.assertEqual(self.directory.asked, {})
-        self.backend.outcomes = ["unconfirmed"]
+        self.backend.down = 1
+        with self.assertRaisesRegex(MeshError, "Rex is down"):
+            await self.rival()
+        self.assertEqual(self.directory.asked, {})
         await self.rival()
         self.assertEqual((await self.run_as("rival", "join", code=self.code()))["from"], self.target["from"])
 
@@ -420,16 +421,13 @@ class Claims(Case):
         for _ in range(3):
             self.clock.move(KEEP_FOR)
             self.store.prune()
-            self.directory.sweep_mail()
         await self.directory.probe(self.target)
-        self.assertEqual(len(self.store.unread(self.target["id"])), 1)
-        self.assertIn("hello", self.mail())
-        self.assertEqual((await self.run_as("worker", "ack"))[0]["status"], "acknowledged")
+        row, = await self.run_as("worker", "inbox")
+        self.assertEqual(row["message"], "hello")
+        self.assertEqual(await self.run_as("worker", "ack"), {"acknowledged": [row["id"]], "unread": 0})
         self.clock.move(KEEP_FOR)
         self.store.prune()
-        os.utime(Path(self.backend.typed[0][1].rpartition(": ")[2]), (0, 0))
-        self.directory.sweep_mail()
-        self.assertEqual((self.store.inbox(self.target["id"], 10), list(self.folder.iterdir())), ([], []))
+        self.assertEqual(self.store.inbox(self.target["id"], 10), [])
         with mock.patch.object(self.backend, "check", side_effect=MeshError("Rex timed out")):
             with self.assertLogs(level="WARNING"):
                 await self.directory.probe(self.target)
@@ -440,28 +438,53 @@ class Claims(Case):
         self.assertEqual([r["kind"] for r in self.store.inbox(self.source["id"], 10)], ["leave"])  # The join was days ago.
 
 
-class Traffic(Case):
-    async def test_one_notice_covers_everything_that_waits(self):
-        other = await self.join("other")
+class Bell(Case):
+    """The line in the pane, for mail that nobody acknowledged."""
+
+    async def test_it_rings_for_mail_without_an_acknowledgement_after_half_a_minute(self):
+        await self.run_as("lead", "send", to="worker", message="please answer")
+        await self.run_as("lead", "broadcast", channel="work", message="news")
+        await self.tick()
+        await self.tick(BELL_AFTER - 1)
+        self.assertEqual(self.backend.typed, [])
+        await self.tick(1)
+        self.assertEqual(self.backend.typed, [(self.target["from"], BELL)])
+        for number in range(2, 5):
+            await self.tick(BELL_AGAIN - 1)
+            self.assertEqual(self.rings(), number - 1)
+            await self.tick(1)
+            await self.tick()
+            self.assertEqual(self.rings(), number)
+        # Reading is no acknowledgement, and neither is an answer.
+        await self.run_as("worker", "inbox")
+        await self.run_as("worker", "send", to="lead", message="answer")
+        await self.tick(BELL_AGAIN)
+        self.assertEqual(self.rings(), 5)
+        await self.run_as("worker", "ack")
+        await self.tick(BELL_AGAIN)
+        self.assertEqual(self.rings(), 5)
+
+    async def test_it_stays_silent_for_an_agent_that_acknowledges(self):
+        for _ in range(20):
+            await self.run_as("lead", "send", to="worker", message="hi")
+            await self.tick(BELL_AFTER - 1)
+            await self.run_as("worker", "inbox")
+            await self.run_as("worker", "ack")
+            await self.tick(1)
+        self.assertEqual(self.backend.typed, [])
+
+    async def test_one_ring_covers_everything_that_waits(self):
         await self.run_as("lead", "send", to="worker", message="first")
-        await self.tick()
-        self.assertEqual([where for where, _ in self.backend.typed], [self.target["from"]])
-        for label, body in (("lead", "second"), ("lead", "third"), ("other", "fourth")):
-            await self.run_as(label, "send", to="worker", message=body)
-        await self.tick()
-        self.clock.move(NOTICE_EVERY - 1)
-        await self.tick()
-        self.assertEqual(len(self.backend.typed), 1)
-        self.assertEqual(self.delivery(self.target), ["delivered", "pending", "pending", "pending"])
-        self.clock.move(1)
-        await self.tick()
-        self.assertEqual(len(self.backend.typed), 2)
-        self.assertRegex(self.backend.typed[-1][1], r"^\[mesh\] 3 direct messages from lead-101@here and 1 more\. Read")
-        text = self.mail()
-        for body in ("second", "third", "fourth", other["address"], self.source["address"]):
-            self.assertIn(body, text)
-        self.assertNotIn("first", text)
-        self.assertEqual(self.delivery(self.target), ["delivered"] * 4)
+        self.clock.move(BELL_AFTER - 1)
+        await self.run_as("lead", "send", to="worker", message="second")
+        await self.tick(1)
+        await self.tick(BELL_AFTER)
+        self.assertEqual(self.rings(), 1)
+        # What comes after the ring has half a minute of its own.
+        await self.run_as("lead", "send", to="worker", message="third")
+        await self.tick(BELL_AFTER)
+        self.assertEqual(self.rings(), 2)
+        self.assertEqual(self.bodies(await self.run_as("worker", "inbox")), ["first", "second", "third"])
 
     async def test_an_hour_of_chatter_stays_within_the_limits(self):
         """Ten agents that never stop talking to one another, the worst flood there is."""
@@ -469,15 +492,13 @@ class Traffic(Case):
         for label in labels[2:]:
             await self.member(label)
         accepted = {label: 0 for label in labels}
-        with mock.patch.object(self.directory, "write_mail", return_value="/mail.md"):
-            for _ in range(0, 600, 10):
-                for label in labels:
-                    for row in await self.run_as(label, "broadcast", message="chatter", channel="work"):
-                        accepted[label] += row["status"] == "received"
-                await self.tick()
-                self.clock.move(10)
-        by_pane = [sum(where == m["from"] for where, _ in self.backend.typed) for m in self.directory.local()]
-        self.assertLessEqual(max(by_pane), 600 // NOTICE_EVERY)
+        for _ in range(0, 600, 10):
+            for label in labels:
+                for row in await self.run_as(label, "broadcast", message="chatter", channel="work"):
+                    accepted[label] += row["status"] == "received"
+            await self.tick()
+            self.clock.move(10)
+        self.assertLessEqual(max(map(self.rings, self.directory.local())), 600 // BELL_AFTER)
         # Nine recipients, and a burst on top of one message in 30 seconds to each.
         self.assertLessEqual(max(accepted.values()), 9 * (600 // PACE + BURST))
         self.assertGreater(min(accepted.values()), 0)
@@ -500,223 +521,60 @@ class Traffic(Case):
     async def test_presence_is_in_the_mailbox_and_interrupts_nobody(self):
         self.see(self.remote("remote", channels=("general", "work")))
         self.see()
-        await self.tick()
+        await self.tick(BELL_AGAIN)
         self.assertEqual(self.backend.typed, [])
-        self.assertEqual([r["kind"] for r in await self.run_as("worker", "inbox", limit=10)], ["join", "leave"])
+        self.assertEqual(await self.run_as("worker", "inbox"), [])
+        rows = await self.run_as("worker", "inbox", all=True)
+        self.assertEqual([r["kind"] for r in rows], ["join", "leave"])
+        self.assertNotIn("acknowledged", rows[0])
 
-    async def test_a_held_pane_is_asked_less_and_less_often(self):
-        self.backend.outcomes = ["held"] * 30
+    async def test_a_ring_that_failed_is_tried_again(self):
+        self.backend.down = 3
         await self.run_as("lead", "send", to="worker", message="hi")
-        tries, now = [], 0
-        while now < 300:
-            before = len(self.backend.typed)
-            await self.tick()
-            if len(self.backend.typed) > before:
-                tries.append(now)
-            now += 5
-            self.clock.move(5)
-        self.assertEqual(tries[:4], [0, 10, 30, 70])
-        self.assertTrue(all(b - a == HELD_MOST for a, b in zip(tries[3:], tries[4:])), tries)
-        self.backend.outcomes = []
-        self.clock.move(HELD_MOST)
-        await self.tick()
-        self.assertEqual(self.delivery(self.target), ["delivered"])
-        self.assertEqual(self.directory.holding, {})
+        with self.assertLogs(level="WARNING") as logs:
+            for _ in range(0, BELL_AFTER + 3 * TYPE_EVERY, 10):
+                self.assertEqual(self.rings(), 0)
+                await self.tick(10)
+        self.assertEqual((self.rings(), len(logs.records)), (1, 3))
 
-    async def test_a_notice_that_was_typed_and_taken_back_keeps_the_pace(self):
-        self.backend.outcomes = ["retry"] * 5
-        await self.run_as("lead", "send", to="worker", message="hi")
-        tries = []
-        for now in range(0, 300, 5):
-            before = len(self.backend.typed)
-            await self.tick()
-            if len(self.backend.typed) > before:
-                tries.append(now)
-            self.clock.move(5)
-        self.assertEqual(tries, [0, 30, 60, 100, 160, 220])
-        self.assertEqual(self.delivery(self.target), ["delivered"])
-
-    async def test_a_restart_keeps_the_pace(self):
-        path = self.folder.parent / "mail.sqlite3"
-        first = Directory("here", path, self.folder, self.backend)
+    async def test_a_restart_rings_no_sooner(self):
+        first = Directory("here", self.path, self.backend)
         first.store.join(self.target, "fake/102")
-        for number in range(2):
-            directory = first if number == 0 else Directory("here", path, self.folder, self.backend)
-            directory.store.accept(self.target, self.source, f"message {number}")
-            ready, pause = directory.due()
-            if number == 0:
-                await directory.push(self.target["id"], ready[self.target["id"]])
-                first.store.db.close()
-        self.assertEqual(ready, {})
-        self.assertAlmostEqual(pause, NOTICE_EVERY, delta=2)
-        self.clock.move(NOTICE_EVERY)
-        self.assertEqual(list(directory.due()[0]), [self.target["id"]])
-        directory.store.db.close()
-
-    async def test_a_flood_from_many_agents_is_one_notice_for_each_fifty(self):
-        for number in range(BATCH + 5):
-            self.store.accept(self.target, self.source, f"message {number}.")
-        await self.tick()
-        self.assertIn(f"[mesh] {BATCH} direct messages", self.backend.typed[-1][1])
-        self.assertIn(f"message {BATCH - 1}.", self.mail())
-        self.assertNotIn(f"message {BATCH}.", self.mail())
-        self.clock.move(NOTICE_EVERY)
-        await self.tick()
-        self.assertIn("[mesh] 5 direct messages", self.backend.typed[-1][1])
-        self.assertEqual(len(self.backend.typed), 2)
-
-
-class Delivered(Case):
-    async def test_an_outage_never_uses_up_the_attempts(self):
-        self.backend.outcomes = ["down"] * 20
-        await self.run_as("lead", "broadcast", channel="work", message="news")
-        with self.assertLogs(level="WARNING"):
-            while self.backend.outcomes:
-                await self.tick()
-                self.clock.move(HELD_MOST)
-        self.assertEqual((self.backend.typed, self.delivery(self.target)), ([], ["held"]))
-        await self.tick()
-        self.assertIn("[mesh] 1 message from lead-101@here in #work", self.backend.typed[-1][1])
-        self.assertEqual(self.delivery(self.target), ["delivered"])
-
-    async def test_an_unknown_outcome_is_tried_again_with_the_same_file(self):
-        self.backend.outcomes = ["unconfirmed"] * 2
-        await self.run_as("lead", "send", to="worker", message="important")
-        for _ in range(3):
-            with self.assertLogs(level="WARNING") if self.backend.outcomes else mock.MagicMock():
-                await self.tick()
-            self.clock.move(NOTICE_EVERY)
-        self.assertEqual(len(self.backend.typed), 3)
-        self.assertEqual(len({line for _, line in self.backend.typed}), 1)
-        self.assertEqual(self.delivery(self.target), ["delivered"])
-
-    async def test_attempts_end_and_reading_stops_them(self):
-        self.backend.outcomes = ["unconfirmed"] * 20
-        await self.run_as("lead", "send", to="worker", message="important")
-        with self.assertLogs(level="WARNING"):
-            for _ in range(6):
-                await self.tick()
-                self.clock.move(NOTICE_EVERY)
-        self.assertEqual(len(self.backend.typed), ATTEMPTS)
-        self.assertEqual(self.delivery(self.target), ["unconfirmed"])
-        await self.run_as("lead", "send", to="worker", message="another")
-        with self.assertLogs(level="WARNING"):
-            await self.tick()
-        await self.run_as("worker", "ack")
-        self.clock.move(NOTICE_EVERY)
-        await self.tick()
-        self.assertEqual(len(self.backend.typed), ATTEMPTS + 1)
-
-    async def test_an_unanswered_direct_message_is_announced_once_more(self):
-        await self.run_as("lead", "send", to="worker", message="please answer")
-        await self.run_as("lead", "broadcast", channel="work", message="news")
-        await self.tick()
-        self.clock.move(REMIND_AFTER - 1)
-        self.assertEqual(self.store.remind(), 0)
+        first.store.accept(self.target, self.source, "one")
+        self.clock.move(BELL_AFTER)
+        await first.ring(*first.due())
+        first.store.db.close()
+        second = Directory("here", self.path, self.backend)
+        self.addCleanup(second.store.db.close)
+        self.clock.move(BELL_AGAIN - 1)
+        self.assertEqual(second.due(), [])
         self.clock.move(1)
-        self.assertEqual(self.store.remind(), 1)
-        await self.tick()
-        self.assertIn("[mesh] Reminder: 1 direct message from lead-101@here", self.backend.typed[-1][1])
-        self.assertIn("please answer", self.mail())
-        self.assertNotIn("news", self.mail())
-        self.clock.move(REMIND_AFTER * 5)
-        self.assertEqual(self.store.remind(), 0)
+        self.assertEqual(second.due(), [self.target["id"]])
 
-    async def test_an_answer_or_an_acknowledgement_needs_no_reminder(self):
-        for label in ("lead", "third"):
-            if label not in self.callers:
-                await self.join(label)
-            await self.run_as(label, "send", to="worker", message="question")
-        await self.tick()
-        await self.run_as("worker", "send", to="lead", message="answer")
-        ident = next(r["id"] for r in self.store.unread(self.target["id"]) if r["sender"].startswith("third"))
-        await self.run_as("worker", "ack", id=ident)
-        self.clock.move(REMIND_AFTER)
-        await self.tick()
-        self.store.remind()
-        self.assertEqual({r["delivery"] for r in self.store.inbox(self.target["id"], 10)}, {"delivered"})
-
-    async def test_reading_a_held_notice_cancels_the_paste(self):
-        self.backend.outcomes = ["held"]
-        await self.run_as("lead", "send", to="worker", message="already seen")
-        await self.tick()
-        row, = self.store.notices()
-        await self.run_as("worker", "ack")
-        self.assertEqual(self.store.notices(), [])
-        self.assertFalse(self.store.begin_delivery(row))
-        self.assertEqual(self.delivery(self.target), ["inbox"])
-
-    async def test_a_crash_while_typing_types_again(self):
-        path = self.folder.parent / "mail.sqlite3"
-        store = Store(path)
-        store.join(self.target, "fake/102")
-        store.accept(self.target, self.source, "do not lose me", ident=new_id())
-        self.assertTrue(store.begin_delivery(store.notices()[0]))
-        self.assertEqual(store.notices(), [])
-        store.db.close()
-        store = Store(path)
-        self.assertEqual([r["message"] for r in store.notices()], ["do not lose me"])
-        store.db.close()
-
-    async def test_pruning_during_a_push_does_not_stop_delivery(self):
-        await self.run_as("lead", "send", to="worker", message="old")
-        notify = self.backend.notify
-
-        async def slow(*args):
-            self.store.db.execute("UPDATE inbox SET created=0,ack=2")
-            self.store.prune()
-            return await notify(*args)
-
-        with mock.patch.object(self.backend, "notify", slow):
-            await self.tick()
-        self.clock.move(NOTICE_EVERY)
-        await self.run_as("lead", "send", to="worker", message="new")
-        await self.tick()
-        self.assertEqual(self.delivery(self.target), ["delivered"])
-
-    async def test_stopping_finishes_the_notice_being_submitted(self):
+    async def test_stopping_finishes_the_line_being_typed(self):
         started, release = asyncio.Event(), asyncio.Event()
         await self.run_as("lead", "send", to="worker", message="first")
+        self.clock.move(BELL_AFTER)
 
         async def slow(*args):
             started.set()
             await release.wait()
-            return "delivered"
 
         with mock.patch.object(self.backend, "notify", slow):
             worker = asyncio.create_task(self.directory.deliver())
             await asyncio.wait_for(started.wait(), 2)
-            await self.run_as("lead", "send", to="worker", message="second")
             stopping = asyncio.create_task(self.directory.drain(worker))
             await asyncio.sleep(0.05)
             self.assertFalse(worker.done())
             release.set()
             await asyncio.wait_for(stopping, 2)
         self.assertTrue(worker.done())
-        self.assertEqual(self.delivery(self.target), ["delivered", "pending"])
-
-    async def test_a_message_wakes_the_worker_and_the_next_one_waits(self):
-        worker = asyncio.create_task(self.directory.deliver())
-        try:
-            with mock.patch("meshlib.directory.NOTICE_EVERY", 0.3):
-                started = time.monotonic()
-                for body in ("one", "two"):
-                    await self.run_as("lead", "send", to="worker", message=body)
-                    await asyncio.sleep(0.05)
-                self.assertEqual(len(self.backend.typed), 1)
-                while len(self.backend.typed) < 2 and time.monotonic() - started < 3:
-                    await asyncio.sleep(0.02)
-                self.assertEqual(len(self.backend.typed), 2)
-                self.assertGreaterEqual(time.monotonic() - started, 0.3)
-        finally:
-            worker.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await worker
+        self.assertIsNotNone(self.store.unread(self.target["id"])[0]["noticed"])
 
     async def test_an_agent_that_stopped_is_removed_instead(self):
         await self.run_as("lead", "send", to="worker", message="hi")
         self.backend.gone.add(self.target["from"])
-        await self.tick()
+        await self.tick(BELL_AFTER)
         self.assertEqual(self.backend.typed, [])
         self.assertIsNone(self.directory.registered(self.target["id"]))
         ident = self.store.db.execute("SELECT id FROM outbox").fetchone()[0]
@@ -724,41 +582,104 @@ class Delivered(Case):
         self.assertEqual(receipt["status"], "failed")
         self.assertIn("left before it acknowledged", receipt["error"])
 
-    async def test_mail_files_go_with_their_agent_and_their_age(self):
-        await self.run_as("lead", "send", to="worker", message="one")
-        await self.run_as("worker", "send", to="lead", message="two")
-        await self.tick()
-        self.assertEqual(len(list(self.folder.iterdir())), 2)
-        self.directory.sweep_mail()
-        self.assertEqual(len(list(self.folder.iterdir())), 2)
-        await self.run_as("worker", "leave")
-        self.directory.sweep_mail()
-        left, = self.folder.iterdir()
-        self.assertTrue(left.name.startswith(self.source["id"][:8]))
-        os.utime(left, (0, 0))
-        self.directory.sweep_mail()
-        self.assertTrue(left.exists())  # Nobody has read it yet.
-        await self.run_as("lead", "ack")
-        self.directory.sweep_mail()
-        self.assertEqual(list(self.folder.iterdir()), [])
 
-    async def test_the_longest_names_still_make_one_short_line(self):
-        sender = dict(self.source, address="a" * 63 + "@" + "h" * 63, role="r" * 64)
-        self.store.accept(self.target, sender, "🎉" * 4000 + "\nsecond line", channel="c" * 63, ident=new_id())
-        await self.tick()
-        line = self.backend.typed[-1][1]
-        self.assertLess(len(line) - len(str(self.folder)), 400)
-        self.assertNotIn("\n", line)
-        self.assertTrue(line.endswith(".md"))
+class Reading(Case):
+    async def test_an_acknowledgement_covers_what_was_shown(self):
+        sent = [await self.run_as("lead", "send", to="worker", message=body) for body in ("one", "two")]
+        self.assertEqual(await self.run_as("worker", "ack"), {"acknowledged": [], "unread": 2})
+        rows = await self.run_as("worker", "inbox")
+        self.assertEqual([(r["id"], r["from"], r["message"], r["acknowledged"]) for r in rows],
+                         [(sent[0]["id"], self.source["address"], "one", False),
+                          (sent[1]["id"], self.source["address"], "two", False)])
+        self.assertRegex(rows[0]["sent"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        # One more arrives between reading and acknowledging.
+        late = await self.run_as("lead", "send", to="worker", message="late")
+        done = await self.run_as("worker", "ack")
+        self.assertEqual(done, {"acknowledged": [r["id"] for r in sent], "unread": 1})
+        self.assertEqual(self.bodies(await self.run_as("worker", "inbox")), ["late"])
+        done = await self.run_as("worker", "ack", ids=[late["id"], late["id"]])
+        self.assertEqual(done, {"acknowledged": [late["id"]], "unread": 0})
+        with self.assertRaisesRegex(MeshError, "No such message"):
+            await self.run_as("worker", "ack", ids=[new_id()])
 
-    async def test_ack_without_an_id_acknowledges_all_unread_messages(self):
+    async def test_the_sender_sees_what_became_of_a_message(self):
+        ident = (await self.run_as("lead", "send", to="worker", message="hi"))["id"]
+
+        async def status():
+            return (await self.run_as("lead", "receipt", id=ident))["status"]
+        self.assertEqual(await status(), "received")
+        await self.run_as("worker", "inbox")
+        self.assertEqual(await status(), "read")
+        await self.run_as("worker", "ack")
+        self.assertEqual(await status(), "acknowledged")
+
+    async def test_a_long_backlog_is_read_in_parts_without_a_gap(self):
+        for number in range(BATCH + 5):
+            self.store.accept(self.target, self.source, str(number), ident=new_id())
+        seen = []
+        for _ in range(2):
+            seen += self.bodies(await self.run_as("worker", "inbox"))
+            await self.run_as("worker", "ack")
+        self.assertEqual(seen, [str(number) for number in range(BATCH + 5)])
+
+
+class Watching(Case):
+    async def watch(self, label="worker"):
+        """A mesh watch command: what it printed, and how to end it."""
+        reader, writer, rows = asyncio.StreamReader(), mock.Mock(), []
+        writer.write = lambda raw: rows.append(json.loads(raw))
+        writer.close = reader.feed_eof
+        task = asyncio.create_task(self.directory.watch({}, self.callers[label], reader, writer))
+        await asyncio.sleep(0)
+
+        async def stop():
+            reader.feed_eof()
+            await asyncio.wait_for(task, 2)
+        self.addAsyncCleanup(stop)
+        return rows, stop, task
+
+    async def test_mail_is_printed_as_it_comes(self):
+        await self.run_as("lead", "send", to="worker", message="before")
+        rows, stop, _ = await self.watch()
+        self.assertEqual(self.bodies(rows), ["before"])
         for body in ("one", "two"):
             await self.run_as("lead", "send", to="worker", message=body)
-        results = await self.run_as("worker", "ack")
-        self.assertEqual([(r["from"], r["message"], r["status"]) for r in results],
-                         [(self.source["address"], "one", "acknowledged"), (self.source["address"], "two", "acknowledged")])
-        self.assertFalse(self.store.unread(self.target["id"]))
-        self.assertEqual(await self.run_as("worker", "ack"), [])
+        self.assertEqual(self.bodies(rows), ["before", "one", "two"])
+        self.see(self.remote("remote", channels=("general", "work")))  # Who comes and goes is not mail.
+        self.assertEqual(rows, await self.run_as("worker", "inbox"))
+        done = await self.run_as("worker", "ack")
+        self.assertEqual(done, {"acknowledged": [r["id"] for r in rows], "unread": 0})
+        await stop()
+        await self.run_as("lead", "send", to="worker", message="after")
+        self.assertEqual(len(rows), 3)
+
+    async def test_a_replayed_message_is_printed_once(self):
+        rows, _, _ = await self.watch()
+        for _ in range(2):
+            await self.directory.receive("here", self.doc)
+        self.assertEqual(self.bodies(rows), ["original"])
+
+    async def test_the_bell_rings_when_nobody_reads_the_output(self):
+        rows, _, _ = await self.watch()
+        await self.run_as("lead", "send", to="worker", message="unseen")
+        await self.tick(BELL_AFTER)
+        self.assertEqual((self.bodies(rows), self.rings()), (["unseen"], 1))
+
+    async def test_a_watch_ends_with_its_registration(self):
+        for end in (lambda: self.run_as("worker", "leave"), lambda: self.directory.probe(self.target)):
+            _, _, task = await self.watch()
+            self.backend.gone.add(self.target["from"])
+            await end()
+            await asyncio.wait_for(task, 2)
+            self.backend.gone.clear()
+            self.target = await self.join("worker")
+
+    async def test_only_the_agent_itself_can_watch(self):
+        self.callers["stranger"] = caller("stranger", 999)
+        with self.assertRaisesRegex(MeshError, "not joined"):
+            await self.directory.watch({}, self.callers["stranger"], None, None)
+        with self.assertRaisesRegex(MeshError, "another agent"):
+            await self.directory.watch({"agent": "worker"}, self.callers["lead"], None, None)
 
 
 class Channels(Case):
@@ -821,7 +742,7 @@ class Channels(Case):
         self.assertEqual((await self.run_as("lead", "broadcast", channel="general", message="hi"))[0]["status"], "received")
 
     async def test_the_age_survives_a_restart_and_sleep_does_not_count(self):
-        path = self.folder.parent / "mail.sqlite3"
+        path = self.path
         store = Store(path)
         self.assertEqual(store.idle({"work"}, 100, 150), set())
         store.db.close()
@@ -911,73 +832,65 @@ class Panes(unittest.IsolatedAsyncioTestCase):
 
 
 class Typing(unittest.IsolatedAsyncioTestCase):
-    """What the Rex backend says about a line it was to type."""
+    """How the Rex backend gives an agent a line."""
     PANE = "block:11111111-2222-4333-8444-555555555555"
 
     def setUp(self):
         self.rex = Rex()
-        self.result, self.data = {"block": self.PANE, "status": "delivered"}, None
-        self.known = True
+        self.ran, self.states = [], ["idle", "working"]
 
-        async def run(*args, data=None, **options):
-            self.data = data
-            if isinstance(self.result, Exception):
-                raise self.result
-            return self.result
+        async def run(*args, **options):
+            self.ran.append(args)
 
         async def identity(block):
-            if not self.known:
-                raise MeshError("The agent is running another program in this pane.")
-            return "codex/42"
+            state = self.states.pop(0)
+            if isinstance(state, Exception):
+                raise state
+            return "codex/42", state
         for name, stand_in in (("run", run), ("identity", identity)):
             patch = mock.patch.object(self.rex, name, stand_in)
             patch.start()
             self.addCleanup(patch.stop)
+        patch = mock.patch("meshlib.rex.ENTER_AFTER", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
 
-    async def error(self, **result):
-        if result:
-            self.result = {"block": self.PANE, **result}
-        with self.assertRaises(MeshError) as caught:
-            await self.rex.notify("rex:" + self.PANE, "codex/42", "line")
-        return type(caught.exception)
+    async def notify(self, thread=""):
+        await self.rex.notify("rex:" + self.PANE, "codex/42" + thread, "line")
 
-    async def test_what_may_have_arrived_is_told_from_what_was_not_typed(self):
-        for status in ("delivered", "queued", "held", "retry"):
-            self.result = {"block": self.PANE, "status": status}
-            self.assertEqual(await self.rex.notify("rex:" + self.PANE, "codex/42", "line"), status)
-        self.assertIs(await self.error(status="failed", reason="unknown"), Unconfirmed)
-        self.assertIs(await self.error(status="delivered", block="block:other"), Unconfirmed)
-        self.result = MeshError("Rex timed out.")
-        self.assertIs(await self.error(), Unconfirmed)
-        for never in (Gone("Rex pane closed."), NoAction("no plugin")):
-            self.result = never
-            self.assertIs(await self.error(), type(never))
-        self.known, self.data = False, None
-        self.assertIs(await self.error(), MeshError)
-        self.assertIsNone(self.data)
+    async def test_the_text_and_then_enter(self):
+        await self.notify()
+        target = ("-s", self.PANE, "-b", self.PANE)
+        self.assertEqual(self.ran, [("send", *target, "line"), ("send-key", *target, "enter")])
+
+    async def test_no_keys_go_to_a_shell_or_to_a_question_for_the_user(self):
+        for problem in ("blocked", Gone("exited"), MeshError("another program")):
+            for before in ([], ["idle"]):
+                self.states, self.ran = [*before, problem], []
+                with self.assertRaises(MeshError) as caught:
+                    await self.notify()
+                self.assertEqual(type(caught.exception), MeshError if problem == "blocked" else type(problem))
+                self.assertEqual([args[0] for args in self.ran], ["send"] * len(before))
 
     async def test_a_code_is_typed_even_when_codex_has_a_queue(self):
         with mock.patch("meshlib.rex.queue_codex") as queue:
-            await self.rex.ask("rex:" + self.PANE, "codex/42:" + THREAD, "code")
-            self.assertEqual((self.data["message"], self.data["expected_pid"]), ("code", 42))
-            self.data = None
-            await self.rex.notify("rex:" + self.PANE, "codex/42:" + THREAD, "line")
+            await self.rex.type("rex:" + self.PANE, "codex/42:" + THREAD, "code")
+            self.assertEqual(len(self.ran), 2)
+            self.states = ["idle"]
+            await self.notify(":" + THREAD)
         queue.assert_awaited_once_with(THREAD, "line")
-        self.assertIsNone(self.data)
+        self.assertEqual(len(self.ran), 2)
 
     async def test_what_codex_says_about_its_queue(self):
         with tempfile.TemporaryDirectory() as folder:
             command = Path(folder, "codex")
             with mock.patch.dict(os.environ, PATH=folder):
-                for code, error in ((0, None), (1, MeshError)):
-                    command.write_text(f"#!/bin/sh\nexit {code}\n")
-                    command.chmod(0o700)
-                    if error:
-                        with self.assertRaises(error) as caught:
-                            await queue_codex(THREAD, "line")
-                        self.assertNotIsInstance(caught.exception, Unconfirmed)
-                    else:
-                        self.assertEqual(await queue_codex(THREAD, "line"), "queued")
+                command.write_text("#!/bin/sh\nexit 0\n")
+                command.chmod(0o700)
+                await queue_codex(THREAD, "line")
+                command.write_text("#!/bin/sh\nexit 1\n")
+                with self.assertRaisesRegex(MeshError, "did not queue"):
+                    await queue_codex(THREAD, "line")
                 command.unlink()
                 with self.assertRaisesRegex(MeshError, "did not queue"):
                     await queue_codex(THREAD, "line")
@@ -1088,7 +1001,7 @@ class Mailbox(unittest.TestCase):
             path = Path(scratch) / "mail.sqlite3"
             Store(path).db.close()
             old = sqlite3.connect(path)
-            for column in ("header", "channel", "attempts", "noticed", "reminded"):
+            for column in ("channel", "noticed"):
                 old.execute(f"ALTER TABLE inbox DROP COLUMN {column}")
             old.execute("DROP TABLE channels")
             old.execute("DROP TABLE meta")
@@ -1097,7 +1010,7 @@ class Mailbox(unittest.TestCase):
             for _ in range(2):
                 store = Store(path)
                 columns = {r["name"] for r in store.db.execute("PRAGMA table_info(inbox)")}
-                self.assertLessEqual({"header", "channel", "attempts", "noticed", "reminded"}, columns)
+                self.assertLessEqual({"channel", "noticed"}, columns)
                 nodes.add(store.node())
                 store.db.close()
             self.assertEqual(len(nodes), 1)

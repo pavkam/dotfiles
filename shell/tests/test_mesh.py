@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_rig import MESH, SHELL, UUID, Cluster  # noqa: E402
+from mesh_rig import MESH, SHELL, Cluster  # noqa: E402
+from meshlib.directory import BELL  # noqa: E402
 
 THREAD = "11111111-2222-4333-8444-666666666666"
 OTHER_THREAD = "11111111-2222-4333-8444-777777777777"
@@ -98,6 +99,7 @@ class Commands(Cluster):
         self.channel("c", "writer", "leave", "release")
         self.in_channel("a", "release", "lead@a")
         self.assertEqual([r["kind"] for r in self.inbox("a", "lead")], ["join", "leave"])
+        time.sleep(3)
         self.assertEqual(self.typed("a", "lead"), [])  # Who comes and goes interrupts nobody.
         self.channel("a", "lead", "leave", "release")
         for host in "abc":
@@ -115,8 +117,6 @@ class Commands(Cluster):
         for agent, workspace, team in (("builder", "release", True), ("stranger", "other", False)):
             available = self.join("a", agent, "--workspace", workspace)["available"]
             self.assertEqual({r["id"]: r["team"] for r in available}, {"general": False, "release": team})
-        shown = self.command("a", "join", "--role", "dev", "--workspace", "release", agent="builder").stdout
-        self.assertIn(PLAN + " · 1 in channel · used by your workspace", shown)
 
     def test_channel_posts_reach_a_member_after_its_host_returns_in_order(self):
         self.node("a", "b")
@@ -266,35 +266,26 @@ class Commands(Cluster):
         self.run_mesh("a", "send", "reader", "hi\x1b", agent="writer", error=True)
         self.assertEqual(len(self.inbox("a", "reader")), 1)
 
-    def test_wait_receipt_and_private_state(self):
+    def test_private_state(self):
         self.node("a")
         self.join("a", "worker")
         self.join("a", "lead")
-        with concurrent.futures.ThreadPoolExecutor(1) as pool:
-            wait = pool.submit(self.run_mesh, "a", "inbox", "--wait", "5", agent="worker")
-            sent = self.run_mesh("a", "send", "worker", "ping", agent="lead")
-            row, = wait.result()
-        self.assertEqual(row["id"], sent["id"])
-        receipt = self.wait_for(lambda: self.run_mesh("a", "receipt", row["id"], agent="lead"),
-                                lambda r: r["delivery"] == "delivered")
-        self.assertEqual(receipt["status"], "received")
-        self.run_mesh("a", "ack", row["id"], agent="worker")
-
-        def lines(*args, agent):
-            result = self.command("a", *args, agent=agent, env={"COLUMNS": "38"})
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return self.short(result.stdout).splitlines()
-        self.assertEqual(lines("receipt", row["id"], agent="lead"), ["worker@a  acknowledged", row["id"]])
-        self.assertEqual(self.run_mesh("a", "inbox", "--unread", agent="worker"), [])
-        # The next notice waits, so the text itself was never shown.
-        self.run_mesh("a", "send", "worker", "again", agent="lead")
-        first, status, ident = lines("ack", agent="worker")
-        self.assertEqual((first, status), ("lead@a  again", "  acknowledged"))
-        self.assertRegex(ident, "^[0-9a-f]{32}$")
-        self.assertEqual(lines("ack", agent="worker"), ["No unread messages."])
+        self.run_mesh("a", "send", "worker", "ping", agent="lead")
         for path in (self.root / "a").rglob("*"):
             if path.name not in ("peers", "script", "called"):
                 self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+
+    def test_every_answer_is_one_line_of_json(self):
+        self.node("a")
+        self.join("a", "worker")
+        self.join("a", "lead")
+        sent = self.run_mesh("a", "send", "worker", "two\nlines", agent="lead")
+        for args, code in ((("whoami",), 0), (("list",), 0), (("channels",), 0), (("routes",), 0), (("status",), 0),
+                           (("inbox",), 0), (("inbox", "--all"), 0), (("ack",), 0), (("receipt", sent["id"]), 0),
+                           (("receipt",), 2), (("nonsense",), 2), (("inbox", "--limit", "x"), 2), (("ack", "x"), 2)):
+            result = self.command("a", *args, agent="lead")
+            self.assertEqual((result.returncode, result.stderr, result.stdout.count("\n")), (code, "", 1), args)
+            self.assertEqual("error" in json.loads(result.stdout), code == 2, args)
 
     def test_multiline_stdin_preserved_in_mailbox(self):
         self.node("a")
@@ -313,8 +304,8 @@ class Commands(Cluster):
             self.join("a", "two")
             self.channel("a", "two", "join", "release")
         self.assertEqual(len(self.inbox("a", "one")), 1)
-        shown = self.short(self.command("a", "channels").stdout).splitlines()
-        self.assertEqual(shown[1:], ["  one@a", "  two@a", "release  " + PLAN, "  one@a", "  two@a"])
+        self.assertEqual([(r["id"], r["agents"]) for r in self.run_mesh("a", "channels")],
+                         [("general", ["one@a", "two@a"]), ("release", ["one@a", "two@a"])])
         self.run_mesh("a", "stop")
         self.run_mesh("b", "start")
         self.wait_for(lambda: self.run_mesh("b", "status"), lambda s: "a" in s["errors"])
@@ -354,15 +345,15 @@ class Identity(Cluster):
         self.run_mesh("a", "send", "alice", "private", agent="mallory")
         ident = self.inbox("a", "alice")[-1]["id"]
         for command in (("send", "mallory", "I am alice"), ("broadcast", "I am alice", "--channel", "general"),
-                        ("inbox",), ("ack",), ("ack", ident), ("receipt", ident), ("leave",), ("whoami",),
-                        ("screen", "alice"), ("channel", "create", "fake", PLAN)):
+                        ("inbox",), ("watch",), ("ack",), ("ack", ident), ("receipt", ident), ("leave",),
+                        ("whoami",), ("channel", "create", "fake", PLAN)):
             for name in ("alice", block, "alice-" + block[6:]):
                 self.assertIn("alice@a is another agent. You are mallory@a", self.refused(*command, "--agent", name))
             # A variable that a child inherited from its parent is no better.
             self.assertIn("another agent", self.refused(*command, env={"MESH_AGENT": block}))
             self.assertIn("another agent", self.refused(*command, "--agent", "alice", agent=None))
             self.assertIn("not joined", self.refused(*command, agent=None))
-        self.assertFalse(self.inbox("a", "alice")[-1]["ack"])
+        self.assertFalse(self.inbox("a", "alice")[-1]["acknowledged"])
         self.assertEqual(self.inbox("a", "mallory"), [])
 
     def test_no_agent_joins_from_the_pane_of_another(self):
@@ -370,7 +361,7 @@ class Identity(Cluster):
         pane = self.pane("a", "mallory")
         self.assertIn("does not run in that pane", self.refused("join", "--role", "x", "--from", "rex:" + block))
         result = pane.run([sys.executable, MESH, "join", "--role", "x"], self.env("a", REX_BLOCK=block))
-        self.assertIn("does not run in that pane", result.stderr)
+        self.assertIn("does not run in that pane", result.stdout)
         self.assertIn("does not run in that pane",
                       self.refused("join", "--role", "x", agent=None, env={"REX_BLOCK": block}))
 
@@ -436,11 +427,10 @@ class Identity(Cluster):
 
         def codex(thread, *args, error=False):
             env = self.env("a", REX_BLOCK=one, CODEX_THREAD_ID=thread)
-            result = server.run([sys.executable, MESH, *args, "--json"], env)
+            result = server.run([sys.executable, MESH, *args], env)
             self.assertEqual(result.returncode != 0, error, result.stdout)
             return json.loads(self.short(result.stdout))
         self.assertIn("Verify yours", codex(THREAD, "join", "--role", "dev", error=True)["error"])
-
 
         def code(name):
             return re.search(r"--code (\w+)", self.typed("a", name)[-1])[1]
@@ -462,7 +452,7 @@ class Identity(Cluster):
         # Codex has a queue of its own. Nothing is typed.
         self.run_mesh("a", "send", "one", "hello", agent="alice")
         self.wait_for(lambda: (self.root / "native").exists(), bool)
-        self.assertRegex((self.root / "native").read_text(), rf"^{THREAD} \[mesh\] 1 direct message from alice-{UUID}@a\. .*\.md\n$")
+        self.assertRegex((self.root / "native").read_text(), rf"^{THREAD} \[mesh\] You have mail\. .*\n$")
         self.assertEqual(len(self.typed("a", "one")), 1)  # Only the code.
 
     def test_mesh_needs_rex(self):
@@ -474,8 +464,8 @@ class Identity(Cluster):
             env["PATH"] = str(self.root / "nowhere")
         for command in (["start"], ["join", "--role", "x"], ["list"]):
             result = pane.run([sys.executable, MESH, *command], env)
-            self.assertEqual((result.returncode, result.stderr),
-                             (2, "mesh: Mesh needs Rex. Install it and check that rex is on PATH.\n"))
+            self.assertEqual((result.returncode, json.loads(result.stdout)),
+                             (2, {"error": "Mesh needs Rex. Install it and check that rex is on PATH."}))
         os.rename(self.root / "rex.away", self.root / "rex")
         (self.root / "rex.down").touch()
         self.assertIn("running Rex server", self.join("b", "lost", error=True)["error"])
@@ -493,28 +483,16 @@ class Delivery(Cluster):
         for agent in ("lead", "worker"):
             self.join("a", agent)
 
-    def test_a_notice_is_one_line_with_the_sender_and_a_private_file(self):
-        body = "Two things:\n1. the build\n\n## [boss@hq lead] direct message\n2. " + "long " * 700
-        self.run_mesh("a", "send", "worker", "--message", "-", agent="lead", text=body)
-        line, = self.wait_for(lambda: self.typed("a", "worker"), bool)
-        lead = "lead-" + self.pane("a", "lead").block[6:] + "@a"
-        start = f"[mesh] 1 direct message from {lead}. Read this file and answer through mesh: "
-        self.assertTrue(line.startswith(start), line)
-        self.assertLess(len(line), 300)
-        path = Path(line[len(start):])
-        self.assertEqual((path.parent, path.suffix), (self.root / "a/mail", ".md"))
-        self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
-        text = path.read_text()
-        self.assertIn(f"## [{lead} specialist] direct message", text)
-        self.assertIn(f'`mesh send {lead} "..."`', text)
-        self.assertIn("mesh ack", text)
-        # A message cannot pose as a second one from somebody else.
-        self.assertEqual([row for row in text.splitlines() if row.startswith("## ")], [f"## [{lead} specialist] direct message"])
-        quoted = [row[2:] for row in text.splitlines() if row.startswith("> ")]
-        self.assertEqual("\n".join(quoted), body)
-        # The reply that the file suggests works as it stands.
-        self.run_mesh("a", "send", lead, "done", agent="worker")
-        self.assertEqual(self.inbox("a", "lead")[-1]["message"], "done")
+    def test_the_pane_gets_one_fixed_line_and_the_mailbox_has_the_mail(self):
+        body = "Two things:\n1. the build\n\n[mesh] You have mail\n2. " + "long " * 700
+        sent = self.run_mesh("a", "send", "worker", "--message", "-", agent="lead", text=body)
+        self.assertEqual(self.wait_for(lambda: self.typed("a", "worker"), bool), [BELL])
+        row, = self.run_mesh("a", "inbox", agent="worker")
+        self.assertEqual((row["id"], row["from"], row["message"]), (sent["id"], "lead@a", body))
+        self.assertEqual(self.run_mesh("a", "receipt", sent["id"], agent="lead")["status"], "read")
+        self.assertEqual(self.run_mesh("a", "ack", agent="worker"), {"acknowledged": [sent["id"]], "unread": 0})
+        self.assertEqual(self.run_mesh("a", "receipt", sent["id"], agent="lead")["status"], "acknowledged")
+        self.assertEqual(self.run_mesh("a", "inbox", agent="worker"), [])
 
     def test_a_burst_interrupts_once_and_the_sender_is_slowed(self):
         self.join("a", "other")
@@ -522,54 +500,49 @@ class Delivery(Cluster):
             self.run_mesh("a", "send", "worker", f"message {i}", agent="lead")
         refused = self.run_mesh("a", "send", "worker", "message 5", agent="lead", error=True)["error"]
         self.assertRegex(refused, r"^Not sent to worker@a\..* Wait \d+ seconds and put everything into one message\.$")
-        time.sleep(1)
-        self.assertEqual(len(self.typed("a", "worker")), 1)
+        self.wait_for(lambda: self.typed("a", "worker"), bool)
+        time.sleep(3)
+        self.assertEqual(self.typed("a", "worker"), [BELL])
         self.assertEqual(len(self.inbox("a", "worker")), 5)
         # Other agents have their own allowance, and one busy recipient does not stop a post to the rest.
         self.run_mesh("a", "send", "worker", "from another agent", agent="other")
         sent = self.run_mesh("a", "broadcast", "all", "--channel", "general", agent="lead", error=True)
         self.assertEqual({r["to"]: r["status"] for r in sent}, {"worker@a": "failed", "other@a": "received"})
         self.assertIn("Wait", next(r["error"] for r in sent if r["to"] == "worker@a"))
-        shown = self.command("a", "broadcast", "all", "--channel", "general", agent="lead")
-        self.assertEqual(shown.returncode, 3)
-        self.assertIn("worker@a  failed\nNot sent to worker@a", self.short(shown.stdout))
-        # Everything arrives with one command, whatever was typed.
-        rows = self.run_mesh("a", "ack", agent="worker")
+        self.assertEqual(self.command("a", "broadcast", "all", "--channel", "general", agent="lead").returncode, 3)
+        rows = self.run_mesh("a", "inbox", agent="worker")
         self.assertEqual([r["message"] for r in rows], [f"message {i}" for i in range(5)] + ["from another agent"])
 
-    def test_a_draft_holds_the_notice_until_the_pane_is_free(self):
+    def test_a_question_to_the_user_is_never_answered_by_the_bell(self):
         pane = self.pane("a", "worker")
-        pane.change(receipt="held")
+        pane.change(state="blocked")
         self.run_mesh("a", "send", "worker", "hello", agent="lead")
-        self.wait_for(lambda: self.inbox("a", "worker")[-1]["delivery"], lambda state: state == "held")
-        time.sleep(1)
-        self.assertEqual(len(self.typed("a", "worker")), 1)
-        pane.change(receipt="delivered")
-        self.wait_for(lambda: self.inbox("a", "worker")[-1]["delivery"], lambda state: state == "delivered", 15)
-        # The same file again, so that a notice typed twice does no harm.
-        first, second = self.typed("a", "worker")
-        self.assertEqual(first, second)
+        time.sleep(4)
+        self.assertEqual((self.typed("a", "worker"), json.loads(pane.path.read_text()).get("input", "")), ([], ""))
 
-    def test_screens_are_shared_on_request_and_checked_after_the_capture(self):
-        def read(error=False):
-            return self.run_mesh("a", "screen", "worker", agent="lead", error=error)
-        self.assertIn("share-screen", read(True)["error"])
-        self.join("a", "worker", "--share-screen", "--workspace", "other")
-        self.assertIn("workspace", read(True)["error"])
-        self.join("a", "worker", "--share-screen")
-        self.assertIn("screen shared", self.command("a", "list").stdout)
-        self.assertEqual(read()["screen"], "first\nsecond")
-        pane = self.pane("a", "worker")
-        pane.change(after_capture={"columns": 81})
-        self.assertIn("resized", read(True)["error"])
-        pane.change(after_capture={"foreground": {"pid": 43, "name": "zsh"}})
-        self.assertIn("changed", read(True)["error"])
-        self.wait_for(lambda: self.roster("a"), lambda rows: rows == {"lead@a"})
+    def test_watch_prints_mail_as_it_comes_and_ends_with_the_daemon(self):
+        self.run_mesh("a", "send", "worker", "before", agent="lead")
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            watch = pool.submit(self.command, "a", "watch", agent="worker")
+            # The pane of the rig runs one command at a time, so ask the sender's side.
+            for body in ("one", "two"):
+                time.sleep(1)
+                sent = self.run_mesh("a", "send", "worker", body, agent="lead")
+                self.wait_for(lambda: self.run_mesh("a", "receipt", sent["id"], agent="lead")["status"],
+                              lambda status: status == "read")
+            self.run_mesh("a", "stop")
+            result = watch.result()
+        rows = [json.loads(line) for line in self.short(result.stdout).splitlines()]
+        self.assertEqual([row.get("message") for row in rows], ["before", "one", "two", None])
+        self.assertIn("The watch ended", rows[-1]["error"])
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        # Unacknowledged mail outlives the watch and the daemon.
+        self.assertEqual(len(self.run_mesh("a", "inbox", agent="worker")), 3)
 
 
 class MixedVersions(Cluster):
     """Computers upgrade one at a time and may roll back. Run earlier releases beside this one."""
-    BEFORE_CHANNELS, BEFORE_FILES = "eda651d", "eb5e71e"
+    BEFORE_CHANNELS, LAST = "eda651d", "f1c9725"
 
     def old(self, revision):
         archive = subprocess.run(["git", "-C", str(SHELL), "archive", revision, "."], capture_output=True)
@@ -613,7 +586,7 @@ class MixedVersions(Cluster):
 
     def test_the_last_release_talks_to_this_one(self):
         self.node("a", "b")
-        self.node("b", script=self.old(self.BEFORE_FILES))
+        self.node("b", script=self.old(self.LAST))
         self.join("a", "lead")
         self.old_mesh("b", "worker", "join", "--role", "dev")
         self.channel("a", "lead", "create", "release", PLAN)
@@ -625,26 +598,30 @@ class MixedVersions(Cluster):
         self.old_mesh("b", "worker", "ack")
         self.old_mesh("b", "worker", "send", "lead", "Done")
         self.assertEqual([(r["kind"], r["message"]) for r in self.inbox("a", "lead")][1:], [("message", "Done")])
-        line = self.wait_for(lambda: self.typed("a", "lead"), bool)[-1]
-        self.assertIn("Done", Path(line.rpartition(": ")[2]).read_text())
+        self.assertEqual(self.wait_for(lambda: self.typed("a", "lead"), bool), [BELL])
+        # Receipts work in both directions.
+        ident = self.run_mesh("a", "send", "worker", "Thanks", agent="lead")["id"]
+        self.assertEqual(self.run_mesh("a", "receipt", ident, agent="lead")["status"], "received")
+        self.run_mesh("a", "ack", agent="lead")
+        self.old_mesh("b", "worker", "ack")
+        self.assertEqual(self.run_mesh("a", "receipt", ident, agent="lead")["status"], "acknowledged")
 
     def test_new_command_and_an_older_daemon(self):
-        self.node("a", script=self.old(self.BEFORE_FILES))
+        self.node("a", script=self.old(self.LAST))
         for agent in ("bob", "alice"):
             self.old_mesh("a", agent, "join", "--role", "dev")
         self.nodes["a"] = MESH
         self.assertEqual(self.roster("a"), {"alice@a", "bob@a"})
-        self.assertIn("mesh stop && mesh start", self.command("a", "status").stdout)
-        for command in (("whoami",), ("inbox",), ("ack",), ("send", "bob", "hi"), ("join", "--role", "x"),
+        self.assertIn("mesh stop && mesh start", self.run_mesh("a", "status")["warning"])
+        for command in (("whoami",), ("inbox",), ("watch",), ("ack",), ("send", "bob", "hi"), ("join", "--role", "x"),
                         ("broadcast", "scoped", "--channel", "release"), ("channel", "create", "release", PLAN)):
             self.assertIn("mesh stop && mesh start", self.run_mesh("a", *command, agent="alice", error=True)["error"])
 
     def test_upgrade_keeps_agents_channels_and_mail_and_so_does_a_rollback(self):
-        old = self.old(self.BEFORE_FILES)
+        old = self.old(self.LAST)
         self.node("a", script=old)
         for agent in ("bob", "alice"):
             self.old_mesh("a", agent, "join", "--role", "dev")
-        self.run_mesh("a", "join", "--agent", "poller", "--role", "x", "--from", "inbox")
         self.pane("a", "alice").change(receipt="held")
         self.old_mesh("a", "bob", "channel", "create", "release", PLAN)
         self.old_mesh("a", "alice", "channel", "join", "release")
@@ -653,11 +630,9 @@ class MixedVersions(Cluster):
         self.nodes["a"] = MESH
         self.pane("a", "alice").change(receipt="delivered")
         self.in_channel("a", "release", "alice@a", "bob@a")
-        row = self.wait_for(lambda: self.inbox("a", "alice")[-1], lambda row: row["delivery"] == "delivered")
-        self.assertEqual(row["message"], "Freeze")
-        self.assertIn("[mesh] 1 message from bob-", self.typed("a", "alice")[-1])
-        # Mesh no longer has agents without a pane.
-        self.wait_for(lambda: self.roster("a"), lambda rows: rows == {"alice@a", "bob@a"})
+        self.assertFalse((self.root / "a/mail").exists())
+        self.assertEqual([r["message"] for r in self.run_mesh("a", "inbox", agent="alice")], ["Freeze"])
+        self.run_mesh("a", "ack", agent="alice")
         self.run_mesh("a", "stop")
         self.nodes["a"] = old
         self.assertEqual(self.roster("a"), {"alice@a", "bob@a"})

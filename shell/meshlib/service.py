@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import select
+import shutil
 import signal
 import socket
 import stat
@@ -123,6 +124,18 @@ def ask(client, args):
     return json.loads(raw)
 
 
+def follow(client, args, each):
+    """Hand over every row until the daemon ends the stream."""
+    client.sendall(encode(args))
+    with client.makefile("rb") as stream:
+        for raw in stream:
+            row = json.loads(raw)
+            if "error" in row:
+                raise MeshError(row["error"])
+            each(row)
+    raise MeshError("The watch ended, because Mesh stopped or you left. Run mesh watch again once you are joined.")
+
+
 def outdated(path):
     """The daemon keeps running the code it started with after an upgrade."""
     client = connect(path)
@@ -132,7 +145,8 @@ def outdated(path):
         return ask(client, {"op": "status"})["result"].get("build") != BUILD
 
 
-def request(args):
+def request(args, each=None):
+    """Run one command. A watch hands each message to each and never returns."""
     op = args["op"]
     if op == "bridge" and sys.stdin.isatty():
         raise MeshError("The bridge expects an SSH stream. Use mesh start to run the daemon.")
@@ -152,11 +166,13 @@ def request(args):
         if (op in ("channel", "channels") or args.get("channel") is not None) and outdated(path):
             raise MeshError("Channels need the current daemon. " + RESTART)
         # One from before verified callers cannot tell who runs this command.
-        if (op == "whoami" or op == "join" and not args.get("from") or "agent" in args and not args["agent"]
+        if (op in ("whoami", "watch") or op == "join" and not args.get("from") or "agent" in args and not args["agent"]
                 and op != "join") and outdated(path):
             raise MeshError(RESTART)
         # What this shell says about itself. The daemon checks it against the calling process.
         args = {**args, "claims": backend.claims()}
+        if op == "watch":
+            return follow(client, args, each)
         response = ask(client, args)
         if "error" in response:
             raise MeshError(response["error"] + (" " + RESTART if outdated(path) else ""))
@@ -184,7 +200,9 @@ async def serve(home, path, backend):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise MeshError("Mesh is already running. Check mesh status.") from None
-        directory = Directory(hostname(), home / "mail.sqlite3", home / "mail", backend)
+        # Earlier versions wrote mail to files here.
+        shutil.rmtree(home / "mail", ignore_errors=True)
+        directory = Directory(hostname(), home / "mail.sqlite3", backend)
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -209,6 +227,9 @@ async def serve(home, path, backend):
                                   **await directory.command({"op": "status"})}
                     else:
                         caller = await identify(writer.get_extra_info("socket"), args.pop("claims", None))
+                        if args["op"] == "watch":
+                            await directory.watch(args, caller, reader, writer)
+                            return
                         result = await directory.command(args, caller)
                     writer.write(encode({"result": result}))
                 except (MeshError, ValueError, KeyError, TypeError) as error:

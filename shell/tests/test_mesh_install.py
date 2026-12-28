@@ -49,7 +49,7 @@ class MeshInstall(unittest.TestCase):
             self.assertTrue(skill.samefile(REPO / ".agents/skills/mesh/SKILL.md"))
         self.assertEqual(self.command(self.binary, "--skill").strip(), skill.read_text().strip())
         self.assertIn("mesh join", self.command(self.home / ".agents/instructions/load", "rules"))
-        self.assertFalse(json.loads(self.command(self.binary, "status", "--json"))["running"])
+        self.assertFalse(json.loads(self.command(self.binary, "status"))["running"])
         self.addCleanup(self.command, self.binary, "stop")
         (self.binary.parent / "rex").write_text("#!" + sys.executable + "\n" + REX)
         (self.binary.parent / "rex").chmod(0o700)
@@ -57,7 +57,7 @@ class MeshInstall(unittest.TestCase):
         self.addCleanup(pane.exit)
 
         def lead(*args):
-            result = pane.run([self.binary, *args, "--json"], dict(self.env, REX_BLOCK=pane.block))
+            result = pane.run([self.binary, *args], dict(self.env, REX_BLOCK=pane.block))
             self.assertEqual(result.returncode, 0, (args, result.stderr, result.stdout))
             return json.loads(result.stdout)
         member = lead("join", "--role", "lead")
@@ -66,7 +66,7 @@ class MeshInstall(unittest.TestCase):
         self.install()
         self.assertEqual(self.binary.lstat().st_ino, original)
         self.assertFalse((self.home / ".dotfiles.backup/.local/bin/mesh").exists())
-        self.assertEqual(json.loads(self.command(self.binary, "list", "--json")), [member])
+        self.assertEqual(json.loads(self.command(self.binary, "list")), [member])
         lead("leave")
 
     def test_preserves_an_existing_command(self):

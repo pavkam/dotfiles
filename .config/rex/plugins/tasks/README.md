@@ -633,11 +633,6 @@ assignments, questions, reviews, decisions and evidence. A message only tells
 someone to look or act. See `mesh --skill` for commands and etiquette, and the
 development-team skill for which way each kind of team message goes.
 
-Mesh types its notices through the local `mesh_message` action, which checks
-the registered block, app and foreground PID before submitting through Tasks,
-as described under Rex delivery actions. A registered Codex thread receives
-them through its native queue.
-
 ### Rex delivery actions
 
 The board retains its own notification actions for system notices and older clients.

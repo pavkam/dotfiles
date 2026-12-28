@@ -1,6 +1,7 @@
 """What Mesh needs from the program that runs the agents.
 
-Only an implementation of Backend knows panes, processes and how to type.
+Only an implementation of Backend knows panes, processes and how to type. None
+looks at what a pane shows.
 Mesh itself keeps two opaque strings for each agent:
 
 - the endpoint, NAME:ID, where the ID tells the agents of one computer apart
@@ -16,10 +17,6 @@ from . import MeshError
 
 class Gone(MeshError):
     """The registered agent has definitely stopped."""
-
-
-class Unconfirmed(MeshError):
-    """The line may have reached the agent."""
 
 
 class Found(NamedTuple):
@@ -60,19 +57,11 @@ class Backend:
         raise NotImplementedError
 
     async def notify(self, endpoint, owner, line):
-        """Submit one line to the agent, by the way that suits it best.
-
-        Returns delivered or queued, held when the agent's pane was left alone, or retry when it was not but
-        the line is not there any more. Raises Unconfirmed when the line may have arrived, and any other
-        MeshError when it was not even tried."""
+        """Give the agent one line, by the way that suits it best. Raises MeshError when that failed."""
         raise NotImplementedError
 
-    async def ask(self, endpoint, owner, line):
+    async def type(self, endpoint, owner, line):
         """Like notify, but always in the pane itself, so that only the agent in it reads the line."""
-        raise NotImplementedError
-
-    async def screen(self, endpoint, owner, lines):
-        """The last visible lines of the agent's screen."""
         raise NotImplementedError
 
 
