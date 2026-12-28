@@ -47,6 +47,12 @@ local function plain(lines)
   return table.concat(lines, "\n")
 end
 
+local function icon_kind(icon)
+  for _, kind in ipairs({ "role_lead", "role_review", "role_test", "role_design", "role_build", "agent" }) do
+    if icon:sub(1, #ui.glyph(kind)) == ui.glyph(kind) then return kind end
+  end
+end
+
 local function document(data, kind, id, text, width)
   local reader = ui.rich_text{ word_wrap = true }
   reader:set_content(ui.detail_document(assert(model.document(data, kind, id, text))))
@@ -119,7 +125,16 @@ describe("Mesh model", function()
     assert.same({ "search", "general" }, { roots[1].id, roots[2].id })
     assert.equal(3, #roots[1].children)
     assert.equal(builder, roots[1].children[3].target)
-    assert.equal("agent-builder@laptop", roots[1].children[3].label)
+    local builds = roots[1].children[3]
+    assert.same({ "agent-builder", "laptop" }, { builds.label, builds.host })
+    local icons = {}
+    for i, role in ipairs({ "lead", "Test lead", "UX reviewer", "QA", "ux", "developer", "linux admin", "" }) do
+      builds.agent.role = role
+      local row = model.row(builds, fixture(), 90)
+      assert.equal("laptop", row.after[2][1])
+      icons[i] = icon_kind(row.icon)
+    end
+    assert.same({ "role_lead", "role_lead", "role_review", "role_test", "role_design", "role_build", "agent", "agent" }, icons)
     assert.are_not.equal(roots[1].children[1].id, roots[2].children[1].id)
   end)
 
@@ -335,15 +350,45 @@ describe("Mesh pane", function()
       assert.is_true(fits ~= nil and fits > 16)
       app:handle("tab")
     end
-    screen(90, 40)
-    app:handle("click", 32, 10)
-    assert.truthy(screen(90, 40):find("Last 24 hours", 1, true))
     data.posts = { data.posts[1] }
     app, screen = launch({ reply = json.encode(data) })
     assert.equal(3, select(2, screen(90, 40):match("╭─ Latest messages.*╯"):gsub("\n", "")))
     data.posts = {}
     app, screen = launch({ reply = json.encode(data) })
     assert.is_nil(screen(90, 40):find("Latest messages", 1, true))
+  end)
+
+  it("opens the latest messages with the mouse and the keyboard", function()
+    local data = fixture()
+    for _, sent in ipairs(data.posts) do sent.cut = true end
+    local state = { reply = json.encode(data), text = json.encode({ message = "all of it" }) }
+    local app, screen = launch(state)
+    local function opened()
+      local said = state.split and json.encode(state.split) or ""
+      state.split = nil
+      return said:match("detail_id[^%w]*(p%d)")
+    end
+    local row, n = nil, 0
+    for line in (screen(90, 40) .. "\n"):gmatch("(.-)\n") do
+      n = n + 1
+      if line:find("agent-lead → #search", 1, true) then row = n end
+    end
+    for _ = 1, 2 do app:handle("click", row, 10) app:handle("release", row, 10) end
+    assert.equal("p2", opened())
+    assert.equal("all of it", app:selection_value())
+    app:handle("up") app:handle("up")
+    assert.not_equal("all of it", app:selection_value())
+    for _ = 1, 12 do app:handle("down") end
+    app:handle("up") app:handle("open")
+    assert.equal("p1", opened())
+    -- A pane that gets too short gives the keyboard back to the tab.
+    screen(90, 12)
+    app:handle("open")
+    assert.is_nil(opened())
+    -- In Traffic the list above opens as before.
+    app:handle("tab") app:handle("tab") screen(90, 40)
+    app:handle("open")
+    assert.equal("p1", opened())
   end)
 
   it("says that it lists only the latest messages", function()

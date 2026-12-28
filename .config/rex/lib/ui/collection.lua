@@ -33,6 +33,7 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks, guid
   if guide then parts[#parts + 1] = { guide, "muted" } end
   if meta.icon then parts[#parts + 1] = { meta.icon .. " ", meta.icon_style or "accent" } end
   parts[#parts + 1] = { label, compact_marks and marked and "warning" or meta.style or (selected and "selected" or "text") }
+  for _, span in ipairs(meta.after or {}) do parts[#parts + 1] = span end
   local right = meta.detail
   if right and type(right) ~= "table" then
     right = { { ui.text(right), meta.detail_style or (selected and "selected" or "muted") } }

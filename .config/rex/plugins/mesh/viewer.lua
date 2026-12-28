@@ -104,6 +104,10 @@ local function open(kind, id, label)
   if not result then app:notify(err or "Cannot open the details", "error") end
 end
 
+local function open_item(item)
+  open(item.kind, item.target or item.id, item.host and model.short(item.target, data.host) or item.label)
+end
+
 local function tree()
   return ui.tree{
     roots = {}, empty = "Loading…", wheel_select = true, search_branches = true,
@@ -113,23 +117,27 @@ local function tree()
       if item.kind == "channel" then return item.label .. " " .. item.channel.description end
       return table.concat({ item.agent.address, item.agent.role, item.agent.description, item.agent.workspace }, " ")
     end,
-    on_open = function(_, item) open(item.kind, item.target or item.id, item.label) end,
+    on_open = function(_, item) open_item(item) end,
   }
 end
 local nodes, channels = tree(), tree()
 
-local posts = ui.records{
-  items = {}, empty = "Loading…", wheel_select = true, whole_records = true,
-  render = function(post, w) return model.post_rows(post, data.host, w) end,
-  search_text = function(post)
-    local words = { post.from, post.channel or "", post.message }
-    for _, to in ipairs(post.to) do words[#words + 1] = to.address end
-    return table.concat(words, " ")
-  end,
-  on_open = function(_, post)
-    open("post", post.id, model.short(post.from, data.host) .. " → " .. model.recipient(post, data.host))
-  end,
-}
+local function messages()
+  return ui.records{
+    items = {}, empty = "Loading…", wheel_select = true, whole_records = true,
+    render = function(post, w) return model.post_rows(post, data.host, w) end,
+    search_text = function(post)
+      local words = { post.from, post.channel or "", post.message }
+      for _, to in ipairs(post.to) do words[#words + 1] = to.address end
+      return table.concat(words, " ")
+    end,
+    on_open = function(_, post)
+      open("post", post.id, model.short(post.from, data.host) .. " → " .. model.recipient(post, data.host))
+    end,
+  }
+end
+-- The last four messages of all computers show below the tabs, where they leave room for them.
+local posts, recent = messages(), messages()
 
 -- A reply holds the latest posts only.
 local function partial() return data and data.messages > #data.posts end
@@ -150,23 +158,29 @@ local chart = ui.card{
   },
 }
 local traffic = ui.column{ hidden = true, chart, posts }
--- The last four messages of all computers, where the tab above leaves room for them.
 local tabs
-local latest = ui.card{
+local latest, lit
+local box = ui.card{
   title = "Latest messages",
   right = function()
     local _, missing = model.earlier(data)
     if missing then return { { count(missing, "computer") .. " missing", "warning" } } end
   end,
-  on_press = function() tabs:select(3) end,
-  body = ui.widget({}, { draw = function(_, w, h)
-    local lines = {}
-    for i = 1, h / 2 do
-      for _, row in ipairs(model.post_rows(data.posts[i], data.host, w)) do lines[#lines + 1] = ui.line(w, row) end
-    end
-    return lines
-  end }),
+  body = ui.widget({}, { draw = function(_, w, h) return recent:draw(w, h, lit) end }),
 }
+-- A card only draws what is in it, so this passes the keyboard and the mouse on.
+latest = ui.widget({}, {
+  focusable = true,
+  draw = function(_, w, h, focus)
+    lit = focus
+    return box:draw(w, h, focus)
+  end,
+  handle = function(_, key, y, x, click)
+    -- A border row and two cells at the left.
+    if x then y, x = y - 1, x - 2 end
+    return recent:handle(key, y, x, click)
+  end,
+})
 -- A long problem wraps here when there is nothing else to show.
 local fault = ui.rich_text{ word_wrap = true, hidden = true }
 channels.hidden = true
@@ -184,6 +198,8 @@ tabs = ui.tabs{
   end,
 }
 local function view() return views[tabs.index] end
+-- The list that has the keyboard: the one of the tab, or the latest messages below it.
+local function active() return app.focus == latest and recent or view() end
 
 -- What is wrong with mesh itself, and the key that helps.
 local function trouble()
@@ -210,6 +226,7 @@ local function show()
   nodes:set_roots(model.nodes(data))
   channels:set_roots(model.channels(data))
   posts:set_items(data.posts)
+  recent:set_items({ unpack(data.posts, 1, 4) })
 end
 
 app = ui.app{
@@ -218,7 +235,7 @@ app = ui.app{
   search = view,
   footer_order = footers[1],
   hints = function()
-    local item = tabs.index < 3 and view():current()
+    local item = active() ~= recent and tabs.index < 3 and view():current()
     local enter = item and item.children and (view():is_expanded(item) and "Fold" or "Unfold") or "Open"
     local hints = { ui.views_hint, { "↵", enter, action = "open" }, ui.move_hint, ui.refresh_hint, ui.close_hint }
     if item and item.kind ~= "agent" then hints[#hints + 1] = ui.details_hint end
@@ -233,7 +250,7 @@ app = ui.app{
   actions = {
     { label = "Start or restart mesh", key = "F5", section = "Mesh", action = "restart_mesh" },
   },
-  counter = function() return view():counter() end,
+  counter = function() return active():counter() end,
   message = function()
     -- An empty view says it in its middle.
     local wrong = trouble()
@@ -247,27 +264,27 @@ app = ui.app{
   end,
   fit_message = ui.fit_head,
   selection_value = function()
-    local item = view():current()
+    local item = active():current()
     if not item then return end
-    if tabs.index == 3 then return full_text(rex.exec, item) end
+    if item.to then return full_text(rex.exec, item) end
     return item.target or item.id
   end,
   copy_label = "Copy name or message",
-  on_layout = function(_, w, h)
+  on_layout = function(self, w, h)
     width = w
     chart.hidden = h < 20 or w < 60 or not data or data.messages == 0 or posts.query ~= ""
     -- A tree keeps all its rows. The list of messages can be endless, so it keeps ten.
     local used = #view().items
     if tabs.index == 3 then used = math.min(10, used) * 2 + (chart.hidden and 0 or chart.height) end
-    local shown = math.min(4, #(data and data.posts or {}))
-    latest.height = 2 + 2 * shown
-    latest.hidden = shown == 0 or h - tabs.height - used < latest.height
+    latest.height = 2 + 2 * #recent.items
+    latest.hidden = #recent.items == 0 or h - tabs.height - used < latest.height
+    if latest.hidden and self.focus == latest then self.focus = view() end
   end,
 }
 
 -- Enter folds a branch in a tree, so Details is the way into it.
 function app:on_details(item)
-  if tabs.index < 3 then open(item.kind, item.target or item.id, item.label) else view():on_open(item) end
+  if item.to then active():on_open(item) else open_item(item) end
 end
 
 local function restart()
@@ -279,6 +296,14 @@ end
 function app:on_key(key, y, x)
   if key == "tab" or key == "backtab" or key == "click" and y <= tabs.height then
     return tabs:handle(key, y, x)
+  end
+  -- The arrows go on from the last row of the tab into the latest messages, and back.
+  if key == "down" and self.focus == view() and not latest.hidden and view().index >= #view().rows then
+    self.focus, recent.index = latest, 1
+    return true
+  elseif key == "up" and self.focus == latest and recent.index == 1 then
+    self.focus = view()
+    return true
   end
   if key == "restart_mesh" then
     if old or not data or data.stopped then restart()

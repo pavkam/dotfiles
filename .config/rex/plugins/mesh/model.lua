@@ -8,6 +8,33 @@ local uuid = "%-" .. hex .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. 
 M.outdated = "Mesh still runs older code"
 M.stopped = "Mesh is not running"
 
+ui.register_icon("role_lead", 0xF005, "★", "*")
+ui.register_icon("role_review", 0xF002, "⌕", "?")
+ui.register_icon("role_test", 0xF0C3, "✓", "+")
+ui.register_icon("role_design", 0xF1FC, "✎", "~")
+ui.register_icon("role_build", 0xF0AD, "⚒", "T")
+
+-- Every place draws one space after an icon. Nerd Font icons are wider than their cell and need two.
+local function icon(kind) return (ui.padded_icon(kind):gsub(" $", "")) end
+
+-- An agent words its role freely, so go by how the words begin. The first kind that fits wins.
+local kinds = { { "lead" }, { "review", "critic" }, { "test", "qa" }, { "design", "ux" }, { "build", "dev", "engineer" } }
+local function role_icon(role)
+  for _, kind in ipairs(kinds) do
+    for word in role:lower():gmatch("%a+") do
+      for _, start in ipairs(kind) do
+        if word:sub(1, #start) == start then return icon("role_" .. kind[1]) end
+      end
+    end
+  end
+  return icon("agent")
+end
+
+local function split(address)
+  local agent, host = address:match("^(.*)@([^@]*)$")
+  return (agent or address):gsub(uuid, ""), host or ""
+end
+
 local function count(n, one, many)
   return ("%d %s"):format(n, n == 1 and one or many or one .. "s")
 end
@@ -131,7 +158,7 @@ function M.channels(data)
     for _, address in ipairs(channel.agents) do
       if agents[address] then
         children[#children + 1] = { id = channel.id .. "/" .. address, target = address, kind = "agent",
-          agent = agents[address], label = M.short(address, data.host) }
+          agent = agents[address], label = (split(address)), host = select(2, split(address)) }
       end
     end
     local root = { id = channel.id, kind = "channel", channel = channel, label = "#" .. channel.id,
@@ -152,7 +179,7 @@ local function channel_row(item, width)
   if room >= 20 and channel.description ~= "" then
     table.insert(detail, 1, { ui.fit_head(ui.display(channel.description), room) .. " · ", "muted" })
   end
-  return { label = item.label, icon = ui.glyph("comment"), icon_style = "accent", detail = detail }
+  return { label = item.label, icon = icon("comment"), icon_style = "accent", detail = detail }
 end
 
 -- One row of either tree.
@@ -170,14 +197,15 @@ function M.row(item, data, width)
         detail[#detail + 1] = { " · " .. count(#item.node.agents, "agent"), "muted" }
       end
     end
-    return { label = item.label, icon = ui.glyph(style == "warning" and "warning" or "host"), icon_style = style, detail = detail }
+    return { label = item.label, icon = icon(style == "warning" and "warning" or "host"), icon_style = style, detail = detail }
   end
   local agent = item.agent
   local about = agent.role
   if width >= 72 and agent.description ~= "" then about = about .. " · " .. agent.description end
   local detail = { { ui.fit_head(ui.display(about), math.max(8, math.floor(width * 0.5))), "muted" } }
   if (agent.unread or 0) > 0 then table.insert(detail, 1, { agent.unread .. " unread  ", "warning" }) end
-  return { label = item.label, icon = ui.glyph("agent"), icon_style = "accent", detail = detail }
+  local host = item.host and { { "  " .. icon("host") .. " ", "accent" }, { item.host, "muted" } }
+  return { label = item.label, after = host, icon = role_icon(agent.role), icon_style = "accent", detail = detail }
 end
 
 -- Two rows for one post: who wrote to whom and when, then how it begins.
@@ -201,11 +229,25 @@ function M.post_rows(post, here, width)
   }
 end
 
+-- The title of the pane names the item, so a document starts with its fields.
+local icons = { Link = "link", Problem = "warning", Route = "branch", ["Last day"] = "history", Role = "author", Workspace = "project",
+  Computer = "host", Channels = "comment", Purpose = "info", Mail = "notification", ["Reads mail"] = "visible", Block = "shell",
+  Address = "link", Sender = "agent", Recipient = "author", Sent = "time", Acknowledged = "success", Latency = "history", State = "info" }
+
+local function with_icons(fields)
+  for _, field in ipairs(fields) do field.icon = icon(icons[field.label]) end
+  return fields
+end
+
 local function agents_section(agents, here)
-  local fields = {}
+  local fields, widest = {}, 0
+  for _, agent in ipairs(agents) do widest = math.max(widest, ui.width((select(2, split(agent.address))))) end
   for i, agent in ipairs(agents) do
-    fields[i] = { icon = ui.glyph("agent"), label = M.short(agent.address, here), label_style = "text",
-      value = agent.role .. (agent.description ~= "" and " · " .. agent.description or "") }
+    local name, host = split(agent.address)
+    local about = agent.role .. (agent.description ~= "" and " · " .. agent.description or "")
+    fields[i] = { icon = role_icon(agent.role), label = name, label_style = "text",
+      -- The details of a computer say its name once, above the list.
+      value = here and about or { { icon("host") .. " ", "accent" }, { host .. (" "):rep(widest - ui.width(host) + 2), "muted" }, about } }
   end
   return { title = "Agents", fields = fields, paragraphs = #fields == 0 and { { { "No agents", "muted" } } } or nil }
 end
@@ -245,7 +287,7 @@ function builders.node(data, id)
   if #node.path > 2 then fields[#fields + 1] = { label = "Route", value = table.concat(node.path, " → ") } end
   fields[#fields + 1] = { label = "Last day", value = node.earlier and "Update mesh there to see its messages"
     or count(node.messages, "message") }
-  return { title = node.host, fields = fields, sections = { agents_section(node.agents, node.host),
+  return { fields = with_icons(fields), sections = { agents_section(node.agents, node.host),
     posts_section(data, function(post)
       if post.from:match("@([^@]*)$") == id then return true end
       for _, to in ipairs(post.to) do if to.address:match("@([^@]*)$") == id then return true end end
@@ -275,7 +317,8 @@ function builders.agent(data, id)
       end
       fields[#fields + 1] = { label = "Block", value = (agent.from:gsub("^rex:", "")) }
       fields[#fields + 1] = { label = "Address", value = agent.address }
-      return { title = M.short(id, node.host), byline = agent.description, fields = fields,
+      with_icons(fields)[1].icon = role_icon(agent.role)
+      return { fields = fields,
         sections = { posts_section(data, involves(id), node) } }
     end
   end
@@ -290,9 +333,9 @@ function builders.channel(data, id)
       for _, address in ipairs(channel.agents) do if address == agent.address then members[#members + 1] = agent end end
     end
   end
-  return { title = "#" .. id, byline = channel.description,
-    fields = { { label = "Last day", value = count(channel.posts, "message") } },
-    sections = { agents_section(members, data.host), posts_section(data, function(post) return post.channel == id end) } }
+  return { fields = with_icons{ { label = "Purpose", value = channel.description },
+      { label = "Last day", value = count(channel.posts, "message") } },
+    sections = { agents_section(members), posts_section(data, function(post) return post.channel == id end) } }
 end
 
 function builders.post(data, id, text)
@@ -321,12 +364,12 @@ function builders.post(data, id, text)
       local step = M.step(to.status)
       local value = { { step[3] .. (to.acked and " after " .. M.span(to.acked - post.sent) or ""), step[2] } }
       if to.error then value[2] = { to.error, "muted" } end
-      rows[i] = { icon = ui.glyph(step[1]), icon_style = step[2], label = M.short(to.address, data.host), label_style = "text",
+      rows[i] = { icon = icon(step[1]), icon_style = step[2], label = M.short(to.address, data.host), label_style = "text",
         cells = value }
     end
     sections[2] = { title = "Recipients", fields = rows }
   end
-  return { title = M.short(post.from, data.host) .. " → " .. M.recipient(post, data.host), fields = fields, sections = sections }
+  return { fields = with_icons(fields), sections = sections }
 end
 
 -- What Details shows about one item, or nil when it is gone.
