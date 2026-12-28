@@ -188,12 +188,24 @@ class Fleet(unittest.TestCase):
         self.world(discovery="fails", Up="ok")
         status, out, err = self.main("--json")
         report = json.loads(out)
-        self.assertEqual((status, report["error"], len(report["hosts"])), (1, "discovery_failed", 1))
-        self.assertIn("discovery_failed", err)
+        self.assertEqual((status, report["error"], len(report["hosts"])), (0, "discovery", 1))
+        self.assertIn("could not be listed", err)
         self.assertNotIn("secret", out + err)
         with mock.patch.object(fleet, "find_rex", lambda: None):
             status, out, _ = self.main("--json")
-        self.assertEqual((status, json.loads(out)["error"], len(json.loads(out)["hosts"])), (1, "rex_missing", 1))
+            self.assertEqual(self.main()[0], 1)
+        self.assertEqual((status, json.loads(out)["error"], len(json.loads(out)["hosts"])), (0, "discovery", 1))
+
+    def test_this_computer_failing_is_still_a_row(self):
+        self.world()
+
+        def fails(metrics, deadline):
+            raise fleet.Failed("probe_failed")
+
+        with mock.patch.object(fleet, "probe_local", fails):
+            host = fleet.collect()["hosts"][0]
+        del host["name"]
+        self.assertEqual(host, {"local": True, "online": True, "error": "probe_failed"})
 
     def test_an_interrupt_closes_the_block(self):
         self.world(Slow="hangs")

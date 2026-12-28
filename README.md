@@ -589,7 +589,7 @@ The JSON is `{"hosts": [...]}`. Every host has `name`, `local` and `online`, and
 | `deadline` | Time ran out before the host could be asked. |
 | `rex_error`, `internal` | Anything else. |
 
-The command exits with 0 when hosts are offline or failed. If the hosts can't be listed, it exits with 1 and adds a top-level `error` (`discovery_failed`, `rex_missing` or `too_many_hosts` beyond 32), still reporting what it could. A top-level `warning` of `home_unreachable` means the host list may be old. Python code can import [shell/fleet.py](shell/fleet.py) and call `collect()`.
+The command exits with 0 when hosts are offline or failed. If the hosts can't be listed, or Rex isn't installed, the report has this computer and a top-level `error` of `discovery`. Beyond 32 hosts the `error` is `too_many_hosts`. With either one, the exit status is 0 with `--json` and 1 without. A top-level `warning` of `home_unreachable` means the host list may be old. Python code can import [shell/fleet.py](shell/fleet.py) and call `collect()`.
 
 ### Python, Node.js, Rust and the keypad
 

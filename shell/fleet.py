@@ -11,8 +11,9 @@ a Rex block that no window shows, and the block is closed as soon as it is read.
 If this program is killed first, the block closes by itself after LINGER seconds.
 Nothing is installed or changed on the hosts.
 
-The exit status is 0 even when hosts are offline or failed, 1 when the hosts could
-not be listed (the report then has a top-level "error"), and 130 when interrupted.
+The exit status is 0 even when hosts are offline or failed. When the hosts cannot be
+listed, the report has this computer and a top-level "error": "discovery", and the status
+is 0 with --json and 1 without. It is 130 when interrupted.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -39,6 +40,8 @@ MAX_HOSTS = 32
 MAX_OUTPUT = 1 << 18
 PRESSURE = {1: "normal", 2: "warning", 4: "critical"}
 STOP = threading.Event()
+PROBLEMS = {"discovery": "the Rex hosts could not be listed",
+            "too_many_hosts": "only the first %d hosts in Rex were asked" % MAX_HOSTS}
 
 # Prints "MARK key number..." lines only, so nothing else from a host gets into a report.
 # It takes no process names and writes nothing.
@@ -290,13 +293,13 @@ def discover(rex):
     """The labels in rex hosts, and a warning when the list may be old."""
     status, out, _ = rex.call("hosts", "list", "--json")
     if status != 0:
-        raise Failed("discovery_failed")
+        raise Failed("discovery")
     try:
         listing = json.loads(out)
         labels = [entry["host"]["label"] for entry in listing["hosts"] or []]
         stale = listing.get("home", {}).get("reached") is False
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise Failed("discovery_failed") from None
+        raise Failed("discovery") from None
     labels = list(dict.fromkeys(label for label in labels if isinstance(label, str) and 0 < len(label) <= 128))
     return labels, "home_unreachable" if stale else None
 
@@ -314,16 +317,19 @@ def collect(metrics=METRICS):
     here = None
     try:
         if not program:
-            raise Failed("rex_missing")
-        rex = Rex(program, deadline)
-        labels, warning = discover(rex)
+            raise Failed("discovery")
+        labels, warning = discover(Rex(program, deadline))
         if warning:
             report["warning"] = warning
         if len(labels) > MAX_HOSTS:
             labels, report["error"] = labels[:MAX_HOSTS], "too_many_hosts"
-        here = rex.api("server.status").get("host_id")
-    except Failed as failed:
-        report["error"] = "rex_missing" if failed.code == "rex_missing" else "discovery_failed"
+    except Failed:
+        report["error"] = "discovery"
+    if labels:
+        try:
+            here = Rex(program, deadline).api("server.status").get("host_id")
+        except Failed:
+            pass  # Without a server here, no label can lead back to it.
 
     def remote(label):
         rex = Rex(program, deadline, label)
@@ -400,8 +406,9 @@ def main(argv=None):
     if report.get("warning"):
         print("fleet: warning: " + report["warning"], file=sys.stderr)
     if report.get("error"):
-        print("fleet: error: " + report["error"], file=sys.stderr)
-        return 1
+        print("fleet: error: %s: %s" % (report["error"], PROBLEMS[report["error"]]), file=sys.stderr)
+        # Whoever reads the JSON finds the error in it, and still gets this computer.
+        return 0 if args.json else 1
     return 0
 
 
