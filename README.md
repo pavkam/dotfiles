@@ -79,17 +79,17 @@ If an agent can't see the shared skills after an update, run `~/.dotfiles/instal
 
 Everything starts with **Ctrl+Space**. Let go, then press:
 
-| Key | Opens |
+| Key | Action |
 | --- | --- |
-| **F** | Open Files: local or SSH directories |
-| **G** | Open Git Log |
 | **A** | Toggle Activity |
-| **N** | Toggle Notes |
-| **M** | Toggle Mesh: [linked computers, channels and messages](#agent-messaging) of the agents |
-| **T** | Toggle Tasks: [Agent Tasks](#agent-tasks) |
-| **B** | Toggle Terminal Browser: [Browser](#browser) |
-| **U** | Open URL: another URL in a new browser tab |
+| **B** | [Toggle Terminal Browser](#browser) |
+| **U** | [Open URL](#browser) |
+| **F** | Open Files |
+| **G** | Open Git Log |
+| **M** | [Toggle Mesh](#agent-messaging) |
 | **Enter** | Open New Note from Selection |
+| **N** | Toggle Notes |
+| **T** | [Toggle Tasks](#agent-tasks) |
 
 Files, Activity, Notes, Mesh and Agent Tasks open as full-height columns on the right of the current tab. Files opens a new column each time. For Activity, Notes, Mesh and Tasks, the shortcut focuses a matching open sidebar. Use it again from the sidebar to close it and return to the previous pane. Use **Alt+Space** and choose [**Tmux Session…**](#tmux-over-ssh) for remote sessions.
 
