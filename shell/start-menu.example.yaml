@@ -1,7 +1,7 @@
 # Start menu configuration (copy to ~/.config/start-menu/menu.yaml).
 # The menu opens in new interactive shells only while this file exists.
 # In Rex it opens in new tabs and sessions, not in split panes.
-# Home and the dotfiles are always listed first. They need no entry here.
+# Home and the dotfiles are always listed first, also without an entry here.
 
 title: start
 icons: true           # Nerd Font icons; set to false for plain text markers

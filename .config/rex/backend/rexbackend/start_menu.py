@@ -185,7 +185,7 @@ def load_config():
         if not isinstance(c, dict) or not (c.get("run") or c.get("cwd")):
             raise ConfigError(f"{CONFIG}: commands[{i}] needs a 'run' or 'cwd' value")
         cwd = expand(c["cwd"]) if c.get("cwd") else ""
-        if not c.get("run") and cwd in (HOME, DOTFILES):
+        if not c.get("run") and os.path.realpath(cwd) in (os.path.realpath(HOME), DOTFILES):
             continue                      # always listed
         cmds.append({"name": str(c.get("name") or c.get("run") or c["cwd"]), "run": str(c.get("run") or ""),
                      "cwd": cwd, "key": str(c.get("key") or "")[:1]})

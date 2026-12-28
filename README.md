@@ -416,7 +416,7 @@ The [shared SSH defaults](.ssh/config.d/90-dotfiles.conf) keep one connection pe
 
 ### Start menu
 
-The start menu is a launcher for new shells. Home and these dotfiles are always at the top, without any settings. Your most recently used repositories follow. **Tab** picks the coding agent that opens the selected one. The menu remembers the agent for each repository when you open it, and a repository you haven't opened yet starts with the agent you used last. A repository counts as used when its files or Git history change, when an agent session runs in it, or when you open it from the menu. Type to fuzzy-search every repository it found. You can add your own commands too.
+The start menu is a launcher for new shells. Home and these dotfiles are always at the top, without any settings. Your most recently used repositories follow. **Tab** picks the coding agent for the one you open next, and the menu remembers it for that repository. A repository you haven't opened yet starts with the agent you used last. A repository counts as used when its files or Git history change, when an agent session runs in it, or when you open it from the menu. Type to fuzzy-search every repository it found. You can add your own commands too.
 
 Below the repositories it lists your recent Claude Code and Codex sessions, with their titles and folders, and marks the ones still running. Pick one to resume it in its folder with the agent that started it. Search covers sessions too. Under `sessions` in the config you can change how many it shows, turn the list off, or hide sessions by their first prompt, for example agents that another agent started.
 

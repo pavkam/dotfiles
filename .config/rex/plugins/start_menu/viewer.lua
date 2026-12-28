@@ -25,7 +25,8 @@ local app, list, tabs
 local side_by_side, card_height = 120, 7
 
 -- Agents: the tabs above the list choose what opens the selected folder. Each repository keeps its
--- own. A folder that was never opened starts with the agent used last.
+-- own. A folder that was never opened starts with the agent used last. An agent picked here counts
+-- for whichever row opens next.
 local last_agent, folder_agents, agent_chosen = data.agent, data.folder_agents, false
 local function agent_for(row)
   local folder = row and items.folder(row)
@@ -253,10 +254,7 @@ ui.preferences("start_menu"):bind(details)
 
 tabs = ui.tabs{ items = agent_tabs(), index = agent_index(last_agent), icons = icons, options = { details },
   on_change = function(_, _, index)
-    local row = list:current()
-    local folder = row and items.folder(row)
-    last_agent, agent_chosen = data.agents[index].name, true
-    if folder then folder_agents[folder] = last_agent end
+    last_agent, folder_agents, agent_chosen = data.agents[index].name, {}, true
   end }
 
 -- The header: the cat, and which machine this is.
@@ -347,7 +345,7 @@ app = ui.app{
     { section = "Open" },
     { "Enter", "Open the folder with the chosen agent, run the command or resume the session", short = "Open" },
     { "1-9", "Open a numbered row, until you type a filter", short = "Open by number" },
-    { "Tab", "Choose the agent for the selected repository, which keeps it. Shift+Tab goes back. Sessions resume with their own agent",
+    { "Tab", "Choose the agent for what you open next. The repository keeps it. Shift+Tab goes back. Sessions resume with their own agent",
       short = "Choose agent" },
     { "← →", "Move between folders and sessions when they sit side by side", short = "Switch column" },
     { "Esc", "Clear the filter, then stay in the shell", short = "Stay in the shell", alias = "Ctrl+C" },

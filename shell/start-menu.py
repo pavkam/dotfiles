@@ -309,7 +309,7 @@ class UI:
         self.version = 0                    # bumped when the listed entries change
         self.drawn_key = self.drawn_geo = self.frame_shape = None
         self.frame = {}
-        self.agents = {"agent": agent_for(cfg, state), "agents": dict(folder_agents(state))}
+        self.agents = {"agent": agent_for(cfg, state), "agents": folder_agents(state)}
 
     def search(self, query):
         """Filter every found repository (not just the recent ones) and the commands, best match first."""
@@ -385,9 +385,8 @@ class UI:
 
     @agent.setter
     def agent(self, index):
-        self.agents["agent"] = self.cfg["agents"][index]["name"]
-        if self.folder():
-            self.agents["agents"][self.folder()] = self.agents["agent"]
+        # Picked by hand: counts for whichever entry opens next.
+        self.agents = {"agent": self.cfg["agents"][index]["name"], "agents": {}}
 
     def ic(self, name):
         return ICON[name][0 if self.cfg["icons"] else 1]

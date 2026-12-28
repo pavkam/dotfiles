@@ -29,7 +29,9 @@ agents:
     icon: X
 commands:
   - name: home
-    cwd: {self.home}
+    cwd: {self.home}/
+  - name: dots
+    cwd: {BACKEND.parents[2]}/
   - name: list
     run: ls
     cwd: /
@@ -165,11 +167,10 @@ commands:
         ui.items = menu.build_items(cfg, ui.repos, 9)
         ui.move(1)
         self.assertEqual((ui.current()["kind"], ui.agent), ("wt", 2))
+        ui.move(-3)
         ui.agent = 0
-        ui.move(-1)
-        self.assertEqual(ui.agent, 0)
-        ui.move(-1)
-        self.assertEqual(ui.agent, 0)     # never opened: follows the last choice
+        ui.move(2)
+        self.assertEqual((ui.current()["id"][1], ui.agent), ("/a", 0))    # picked by hand: wins over the remembered one
 
     def test_settings_problems_are_named(self):
         self.config.write_text("title: x\n   oops\n")
