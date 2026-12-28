@@ -89,6 +89,39 @@ describe("start menu plan", function()
   end)
 end)
 
+describe("start menu pins", function()
+  local function pinned()
+    local menu = data()
+    menu.commands = { { name = "Home", run = "", cwd = "/home/me", pinned = true }, { name = "htop", run = "htop", cwd = "/home/me" } }
+    table.insert(menu.repos, 1, repo(".dotfiles", { repo("fix") }))
+    menu.repos[1].pinned = true
+    return menu
+  end
+
+  it("lists Home and the dotfiles first", function()
+    local rows = items.recent(pinned(), all())
+    assert.same({ "Home", ".dotfiles", "api", "website", "rapid", "htop" }, { (table.unpack or unpack)(list(rows), 1, 6) })
+    assert.same({ "1", "2", "3" }, { rows[1].key, rows[2].key, rows[3].key })
+  end)
+
+  it("lists the dotfiles on top of the configured number", function()
+    local few = pinned()
+    few.limits = { repos = { 1, 1 }, sessions = { 0, 0 } }
+    assert.same({ "Home", ".dotfiles", "api", "htop" }, list(items.recent(few, { repos = items.plan(few, 50).repos, sessions = 0, trees = 0 })))
+    few.limits.repos = { 0, 0 }
+    assert.same({ "Home", ".dotfiles", "htop" }, list(items.recent(few, { repos = items.plan(few, 50).repos, sessions = 0, trees = 0 })))
+  end)
+
+  it("keeps one agent for a repository and its worktrees", function()
+    local rows = items.recent(pinned(), all(1))
+    assert.same({ "/home/me", "/home/me/dev/.dotfiles", "/home/me/dev/.dotfiles" },
+      { items.folder(rows[1]), items.folder(rows[2]), items.folder(rows[3]) })
+    assert.same({ kind = "repo", path = "/home/me/dev/fix", repo = "/home/me/dev/.dotfiles" }, items.choice(rows[3]))
+    assert.is_nil(items.folder(items.search(pinned(), "htop")[1]))
+    assert.is_nil(items.folder(items.search(pinned(), "login")[1]))
+  end)
+end)
+
 describe("start menu search", function()
   it("ranks a name's start above a match inside it", function()
     assert.same({ "api", "rapid" }, { list(items.search(data(), "api"))[1], list(items.search(data(), "api"))[4] })
@@ -123,7 +156,7 @@ end)
 describe("start menu choice", function()
   it("names what the backend opens", function()
     local rows = items.recent(data(), all(1))
-    assert.same({ kind = "repo", path = "/home/me/dev/api-fix" }, items.choice(rows[2]))
+    assert.same({ kind = "repo", path = "/home/me/dev/api-fix", repo = "/home/me/dev/api" }, items.choice(rows[2]))
     assert.same({ kind = "cmd", cwd = "/home/me", run = "htop" }, items.choice(rows[6]))
     assert.same({ kind = "session", agent = "claude", id = "1", cwd = "/home/me/dev/website" }, items.choice(rows[7]))
   end)

@@ -1,5 +1,6 @@
 """The Start menu backend: the requests the viewer sends and what a choice remembers."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -62,14 +63,17 @@ commands:
     def test_list_answers_before_and_after_a_scan(self):
         before = self.view("list")
         self.assertFalse(before["scanned"])
-        self.assertEqual(before["repos"], [])
-        self.assertEqual([c["name"] for c in before["commands"]], ["home", "list"])
+        self.assertEqual([r["pinned"] for r in before["repos"]], [True])
+        self.assertEqual([c["name"] for c in before["commands"]], ["Home", "list"])    # the config's own home is a repeat
         self.assertEqual(before["agents"], [{"name": "shell", "icon": ""}, {"name": "claude", "icon": "X"}])
         self.assertEqual(before["agent"], "claude")
 
         for data in (self.view("scan"), self.view("list")):
             self.assertTrue(data["scanned"])
-            repo, = data["repos"]
+            dotfiles, repo = data["repos"]
+            self.assertEqual((dotfiles["pinned"], repo["pinned"]), (True, False))
+            checkouts = [dotfiles["path"]] + [w["path"] for w in dotfiles["worktrees"]]
+            self.assertIn(str(BACKEND.parents[2]), checkouts)
             self.assertEqual((repo["name"], repo["path"], repo["branch"], repo["dirty"]),
                              ("with space", str(self.repo), "main", 1))
             self.assertEqual(repo["commits"][0][1], "first commit")
@@ -110,7 +114,62 @@ commands:
         self.config.write_text("repositories:\n  paths: [~/nowhere]\n  count: 7\nsessions: false\n")
         data = self.view("list")
         self.assertEqual(data["limits"], {"repos": [7, 7], "sessions": [0, 0]})
-        self.assertEqual((data["missing"], data["config"]), (["~/nowhere"], "~/menu.yaml"))
+        self.assertEqual(data["problem"], "")
+        self.assertEqual(self.view("scan")["problem"], "No folder at ~/nowhere. Check repositories.paths in ~/menu.yaml")
+        self.config.write_text("title: x\n")
+        self.assertEqual(self.view("scan")["problem"], "No other repositories found. Set repositories.paths in ~/menu.yaml")
+
+    def test_home_and_the_dotfiles_need_no_settings(self):
+        self.config.write_text("repositories:\n  count: 0\n")
+        for data in (self.view("list"), self.view("scan")):
+            self.assertEqual([(c["name"], c["cwd"]) for c in data["commands"]], [("Home", str(self.home))])
+            self.assertEqual([r["pinned"] for r in data["repos"]], [True])
+            self.assertEqual(data["problem"], "")
+
+    def test_each_repository_keeps_its_agent(self):
+        def opens(choice, agent):
+            self.assertEqual(self.ask("pick", request={"agent": agent, "choice": choice}).returncode, 0)
+        opens({"kind": "repo", "path": "/a"}, "claude")
+        opens({"kind": "repo", "path": "/b/tree", "repo": "/b"}, "shell")
+        opens({"kind": "cmd", "cwd": "/c", "run": ""}, "claude")
+        opens({"kind": "cmd", "cwd": "/d", "run": "ls"}, "shell")
+        data = self.view("list")
+        self.assertEqual(data["folder_agents"], {"/a": "claude", "/b": "shell", "/c": "claude"})
+        self.assertEqual(data["agent"], "shell")
+        self.ask("pick", request={"agent": "claude", "choice": None})
+        self.assertEqual(self.view("list")["folder_agents"]["/b"], "shell")
+
+    def test_an_agent_that_is_gone_gives_way_to_the_last_one(self):
+        self.ask("pick", request={"agent": "shell", "choice": {"kind": "repo", "path": "/a"}})
+        state = self.state()
+        state["agents"]["/a"] = "removed"
+        (self.home / ".local/state/start-menu/state.json").write_text(json.dumps(state))
+        self.assertEqual(self.view("list")["folder_agents"]["/a"], "shell")
+
+    def test_the_terminal_menu_follows_the_repository_too(self):
+        spec = importlib.util.spec_from_file_location("terminal_menu", BACKEND.parents[2] / "shell/start-menu.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        def repo(path, pinned=False, trees=()):
+            return {"path": path, "pinned": pinned, "worktrees": [{"path": p} for p in trees]}
+        cfg = {"count": 1, "sessions": 0, "paths": [], "icons": False,
+               "agents": [{"name": "shell"}, {"name": "claude"}, {"name": "codex"}],
+               "commands": [{"name": "Home", "run": "", "cwd": "/h", "pinned": True}, {"name": "top", "run": "top", "cwd": "/h"}]}
+        ui = menu.UI(None, cfg, [repo("/dot", True), repo("/a", trees=["/a/tree"]), repo("/b")], [],
+                     {"agent": "claude", "agents": {"/a": "codex"}})
+        self.assertEqual([i["id"][1] for i in ui.items], ["Home", "/dot", "/a", "top"])
+        self.assertEqual([i["key"] for i in ui.items], ["1", "2", "3", "4"])
+        self.assertEqual(ui.agent, 1)
+        ui.move(2)
+        self.assertEqual(ui.agent, 2)
+        ui.items = menu.build_items(cfg, ui.repos, 9)
+        ui.move(1)
+        self.assertEqual((ui.current()["kind"], ui.agent), ("wt", 2))
+        ui.agent = 0
+        ui.move(-1)
+        self.assertEqual(ui.agent, 0)
+        ui.move(-1)
+        self.assertEqual(ui.agent, 0)     # never opened: follows the last choice
 
     def test_settings_problems_are_named(self):
         self.config.write_text("title: x\n   oops\n")

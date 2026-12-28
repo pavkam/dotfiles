@@ -1,6 +1,7 @@
 # Start menu configuration (copy to ~/.config/start-menu/menu.yaml).
 # The menu opens in new interactive shells only while this file exists.
 # In Rex it opens in new tabs and sessions, not in split panes.
+# Home and the dotfiles are always listed first. They need no entry here.
 
 title: start
 icons: true           # Nerd Font icons; set to false for plain text markers
@@ -16,7 +17,7 @@ repositories:
     - node_modules
 
 # Coding agents offered in the toggle above the list (Tab/Shift-Tab or tap to switch). The last
-# choice is remembered. Only installed ones are shown, after "shell" (just cd).
+# choice is remembered for each repository. Only installed ones are shown, after "shell" (just cd).
 # Leave this out to detect claude, codex, opencode, cursor-agent and pi.
 # agents:
 #   - name: claude
@@ -37,8 +38,8 @@ sessions:
 # Extra entries shown under the repositories.
 # Omit run to open cwd with the selected agent, or just cd in shell mode.
 commands:
-  # - name: Home (~)
-  #   cwd: ~
+  # - name: Downloads
+  #   cwd: ~/Downloads
   - name: htop
     run: htop
     cwd: ~

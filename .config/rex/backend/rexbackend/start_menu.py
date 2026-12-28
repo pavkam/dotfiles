@@ -21,6 +21,7 @@ import sys
 import time
 
 HOME = os.path.expanduser("~")
+DOTFILES = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), *[os.pardir] * 4))
 CONFIG = os.environ.get("START_MENU_CONFIG") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "start-menu", "menu.yaml")
 
@@ -183,8 +184,11 @@ def load_config():
             c = {"name": c, "run": c}
         if not isinstance(c, dict) or not (c.get("run") or c.get("cwd")):
             raise ConfigError(f"{CONFIG}: commands[{i}] needs a 'run' or 'cwd' value")
+        cwd = expand(c["cwd"]) if c.get("cwd") else ""
+        if not c.get("run") and cwd in (HOME, DOTFILES):
+            continue                      # always listed
         cmds.append({"name": str(c.get("name") or c.get("run") or c["cwd"]), "run": str(c.get("run") or ""),
-                     "cwd": expand(c["cwd"]) if c.get("cwd") else "", "key": str(c.get("key") or "")[:1]})
+                     "cwd": cwd, "key": str(c.get("key") or "")[:1]})
     # Agents: "shell" (just cd) first, then the configured list (or the defaults), keeping installed ones.
     agents = []
     for i, a in enumerate(as_list(cfg.get("agents")) or [{"name": n, "run": r} for n, r in DEFAULT_AGENTS]):
@@ -224,7 +228,7 @@ def load_config():
         "depth": depth,
         "exclude": set(str(x) for x in as_list(repos.get("exclude", ["node_modules"]))),
         "agents": agents,
-        "commands": cmds,
+        "commands": [{"name": "Home", "run": "", "cwd": HOME, "key": "", "pinned": True}] + cmds,
         "sessions": sessions if sessions == "auto" else min(9, sessions),
         "session_agents": session_agents,
         "hide": hide,
@@ -407,11 +411,11 @@ def worktree_paths(repo):
 AUTO_BASE, AUTO_MAX = 5, 12     # count: auto shows 5, more when the screen has room
 
 def load_repos(cfg):
-    """Recent repositories, each with its other worktrees (newest first) under 'worktrees'.
-    Checkouts that share a git directory are grouped under the main one."""
-    if not cfg["count"] or not cfg["paths"]:
-        return []
-    found = find_repos(cfg)
+    """The dotfiles and the configured repositories, each with its other worktrees (newest first)
+    under 'worktrees'. Checkouts that share a git directory are grouped under the main one."""
+    found = find_repos(cfg) if cfg["count"] else []
+    if os.path.exists(os.path.join(DOTFILES, ".git")):
+        found.append(DOTFILES)
     with ThreadPoolExecutor(max_workers=16) as ex:
         commons = list(ex.map(lambda p: git(p, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), found))
         groups = {}
@@ -596,22 +600,24 @@ def resume_cmd(cfg, s):
                                                           id=shlex.quote(s["id"]))
 
 def blend(repos, sessions, state):
-    """Order repositories by the newest of: a change in git, an agent session there, or opening it here."""
+    """Put the dotfiles first and order the rest by the newest of: a change in git, an agent
+    session there, or opening it here."""
     opened = state.get("opened") or {}
     for r in repos:
         paths = [r["path"]] + [w["path"] for w in r["worktrees"]]
+        r["pinned"] = DOTFILES in paths
         s = next((s for s in sessions if any(s["cwd"] == p or s["cwd"].startswith(p + os.sep) for p in paths)), None)
         r["session"] = {"agent": s["agent"], "time": s["time"]} if s else None
         r["rank"] = max([r["latest"], s["time"] if s else 0] + [int(opened.get(p, 0)) for p in paths])
-    repos.sort(key=lambda r: r["rank"], reverse=True)
+    repos.sort(key=lambda r: (r["pinned"], r["rank"]), reverse=True)
 
 # ── cache ────────────────────────────────────────────────────────────────────
 # The last scan is drawn at once and refreshed in the background, so big trees open instantly.
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), "start-menu", "cache.json")
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 
 def cache_key(cfg):
-    return [CACHE_VERSION, cfg["paths"], cfg["depth"], sorted(cfg["exclude"]), bool(cfg["count"]),
+    return [CACHE_VERSION, DOTFILES, cfg["paths"], cfg["depth"], sorted(cfg["exclude"]), bool(cfg["count"]),
             bool(cfg["sessions"]), sorted(cfg["session_agents"]), [h.pattern for h in cfg["hide"]]]
 
 def load_cache(cfg):
@@ -674,8 +680,9 @@ def short(cfg, p):
 
 # ── choosing ─────────────────────────────────────────────────────────────────
 def pick(cfg, state, agent, choice):
-    """Remember the agent and an opened repository. choice is None (just leave) or has a kind:
-    repo (path), session (agent, id, cwd) or cmd (cwd, run). Returns (folder, command) or None."""
+    """Remember the agent, also for the opened repository or folder. choice is None (just leave) or
+    has a kind: repo (path, and repo: the main checkout of a worktree), session (agent, id, cwd)
+    or cmd (cwd, run). Returns (folder, command) or None."""
     if choice and "\n" in choice.get("path", choice.get("cwd", "")):
         raise ConfigError("The folder's name has a line break, so the shell can't open it")
     changed = state.get("agent") != agent
@@ -688,20 +695,44 @@ def pick(cfg, state, agent, choice):
         opened = state.get("opened") if isinstance(state.get("opened"), dict) else {}
         opened[choice["path"]] = int(time.time())    # opening a repository here counts as using it
         state["opened"] = dict(sorted(opened.items(), key=lambda kv: kv[1], reverse=True)[:100])
+        remember_agent(state, choice.get("repo") or choice["path"], agent)
         changed = True
     elif choice["kind"] == "session":
         picked = choice["cwd"], resume_cmd(cfg, choice)
     else:
         picked = choice["cwd"], choice["run"] or run
+        if not choice["run"]:
+            remember_agent(state, choice["cwd"], agent)
+            changed = True
     if changed:
         save_state(state)
     return picked
 
-def default_agent(cfg, state):
-    """The agent used last, or the first real one."""
+def folder_agents(state):
+    """The agent each repository or folder was last opened with, oldest first."""
+    return state["agents"] if isinstance(state.get("agents"), dict) else {}
+
+def remember_agent(state, folder, agent):
+    agents = {f: a for f, a in folder_agents(state).items() if f != folder}
+    state["agents"] = dict([*agents.items(), (folder, agent)][-500:])
+
+def agent_for(cfg, state, folder=None):
+    """The agent that opens folder: its own, else the one used last, else the first real one."""
     names = [a["name"] for a in cfg["agents"]]
-    saved = {"none": "shell"}.get(state.get("agent"), state.get("agent"))   # "none" was the old name
-    return saved if saved in names else names[1 if len(names) > 1 else 0]
+    last = {"none": "shell"}.get(state.get("agent"), state.get("agent"))   # "none" was the old name
+    return next((a for a in (folder_agents(state).get(folder), last) if a in names), names[1 if len(names) > 1 else 0])
+
+def folders_problem(cfg, repos):
+    """Why only the dotfiles are listed, or ''."""
+    if not cfg["count"] or any(not r["pinned"] for r in repos):
+        return ""
+    where = "repositories.paths in " + tilde(CONFIG)
+    missing = next((p for p in cfg["paths"] if not os.path.isdir(p)), None)
+    if missing:
+        return f"No folder at {tilde(missing)}. Check {where}"
+    if any(DOTFILES == p or DOTFILES.startswith(p + os.sep) for p in map(os.path.realpath, cfg["paths"])):
+        return ""
+    return f"No other repositories found. Set {where}"
 
 def tilde(path):
     return "~" + path[len(HOME):] if path == HOME or path.startswith(HOME + os.sep) else path
@@ -716,14 +747,14 @@ def view(cfg, repos, sessions, state, scanned):
                     icon=icon if cfg["icons"] else plain, color=color)
     return {
         "title": cfg["title"], "icons": cfg["icons"], "home": HOME, "scanned": scanned,
-        "agent": default_agent(cfg, state),
+        # Used last, and per repository or folder.
+        "agent": agent_for(cfg, state), "folder_agents": {f: agent_for(cfg, state, f) for f in folder_agents(state)},
         "agents": [{"name": a["name"], "icon": a.get("icon", "")} for a in cfg["agents"]],
         # Fewest and most rows before a search: auto grows with the pane, a number stays as it is.
         "limits": {"repos": [AUTO_BASE, AUTO_MAX] if cfg["count"] == "auto" else [cfg["count"]] * 2,
                    "sessions": [SESS_BASE, SESS_MAX] if cfg["sessions"] == "auto" else [cfg["sessions"]] * 2},
-        "searches_repos": bool(cfg["paths"] and cfg["count"]),
-        "config": tilde(CONFIG), "missing": [tilde(p) for p in cfg["paths"] if not os.path.isdir(p)],
-        "repos": [dict(repo(r), session=r["session"], worktrees=[repo(w) for w in r["worktrees"]]) for r in repos],
+        "problem": folders_problem(cfg, repos) if scanned else "",
+        "repos": [dict(repo(r), pinned=r["pinned"], session=r["session"], worktrees=[repo(w) for w in r["worktrees"]]) for r in repos],
         "commands": [dict(c, info=folder_info(c["cwd"]) if c["cwd"] else None) for c in cfg["commands"]],
         "sessions": sessions,
     }
@@ -754,10 +785,13 @@ def main(args):
             print(*picked, *(["close"] if close else []), sep="\n")
         return 0
     cache = load_cache(cfg)
-    repos, sessions = (cache["repos"], cache["sessions"]) if cache else ([], [])
     if op == "scan":
         repos, sessions, files = gather(cfg, cache)
         save_cache(cfg, repos, sessions, files)
+    elif cache:
+        repos, sessions = cache["repos"], cache["sessions"]
+    else:
+        repos, sessions = load_repos(dict(cfg, count=0)), []    # just the dotfiles, which is quick
     mark_live(sessions)
     blend(repos, sessions, state)
     json.dump(view(cfg, repos, sessions, state, bool(cache) or op == "scan"), sys.stdout)

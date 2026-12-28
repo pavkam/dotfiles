@@ -25,9 +25,9 @@ from contextlib import contextmanager
 
 # Settings, scanning and remembering choices are shared with the Rex viewer.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, ".config", "rex", "backend"))
-from rexbackend.start_menu import (AUTO_BASE, AUTO_MAX, CONFIG, ConfigError, HOME, KIND, SESS_BASE, SESS_MAX, blend,
-                                   default_agent, folder_info, gather, load_cache, load_config, load_state, mark_live,
-                                   pick, save_cache, short)
+from rexbackend.start_menu import (AUTO_BASE, AUTO_MAX, CONFIG, ConfigError, HOME, KIND, SESS_BASE, SESS_MAX, agent_for,
+                                   blend, folder_agents, folder_info, folders_problem, gather, load_cache, load_config,
+                                   load_state, mark_live, pick, save_cache, short)
 
 # ── rendering ────────────────────────────────────────────────────────────────
 ESC = "\x1b["
@@ -100,19 +100,26 @@ def marked(text, positions, style):
 
 
 def build_items(cfg, repos, max_wt=0, cmds=None, sessions=()):
-    """Repos, then commands, then sessions get 1-9; letters are for typing a search. Esc (not an
-    entry) leaves a plain shell. Up to max_wt worktrees per repository follow it as key-less items."""
-    items = []
-    for i, r in enumerate(repos):
-        items.append(dict(kind="repo", key=str(i + 1) if i < 9 else "", repo=r, id=("path", r["path"]), hl=r.get("hl", ())))
+    """Home, repos (the dotfiles first), commands, then sessions get 1-9; letters are for typing a
+    search. Esc (not an entry) leaves a plain shell. Up to max_wt worktrees per repository follow
+    it as key-less items."""
+    items, n = [], 0
+    def commands(pinned):
+        nonlocal n
+        for c in cfg["commands"] if cmds is None else cmds:
+            if bool(c.get("pinned")) == pinned:
+                n += 1
+                items.append(dict(kind="cmd", key=str(n) if n <= 9 else "", cmd=c, id=("cmd", c["name"], c["run"], c["cwd"]),
+                                  hl=c.get("hl", ())))
+    commands(True)
+    for r in repos:
+        n += 1
+        items.append(dict(kind="repo", key=str(n) if n <= 9 else "", repo=r, id=("path", r["path"]), hl=r.get("hl", ())))
         shown = r.get("worktrees", [])[:max_wt]
         for j, w in enumerate(shown):
             items.append(dict(kind="wt", key="", repo=w, id=("path", w["path"]), parent=("path", r["path"]),
                               last=j == len(shown) - 1, more=len(r["worktrees"]) - len(shown) if j == len(shown) - 1 else 0))
-    n = min(len(repos), 9)
-    for c in cfg["commands"] if cmds is None else cmds:
-        n += 1
-        items.append(dict(kind="cmd", key=str(n) if n <= 9 else "", cmd=c, id=("cmd", c["name"], c["run"], c["cwd"]), hl=c.get("hl", ())))
+    commands(False)
     for s in sessions:
         n += 1
         items.append(dict(kind="session", key=str(n) if n <= 9 else "", session=s, id=("session", s["agent"], s["id"]),
@@ -290,7 +297,8 @@ class UI:
     def __init__(self, tty_f, cfg, repos, sessions, state):
         self.tty, self.cfg, self.all, self.sessions_all = tty_f, cfg, repos, sessions
         self.cat = Cat()
-        self.limit = AUTO_MAX if cfg["count"] == "auto" else cfg["count"]
+        self.pinned = sum(r["pinned"] for r in repos)     # listed on top of the limits
+        self.limit = self.pinned + (AUTO_MAX if cfg["count"] == "auto" else cfg["count"])
         self.slimit = SESS_MAX if cfg["sessions"] == "auto" else cfg["sessions"]
         self.query, self.cmds = "", cfg["commands"]
         self.repos = repos[: self.limit]
@@ -301,7 +309,7 @@ class UI:
         self.version = 0                    # bumped when the listed entries change
         self.drawn_key = self.drawn_geo = self.frame_shape = None
         self.frame = {}
-        self.agent = [a["name"] for a in cfg["agents"]].index(default_agent(cfg, state))
+        self.agents = {"agent": agent_for(cfg, state), "agents": dict(folder_agents(state))}
 
     def search(self, query):
         """Filter every found repository (not just the recent ones) and the commands, best match first."""
@@ -362,6 +370,24 @@ class UI:
 
     def current(self):
         return self.items[self.sel] if self.items else None
+
+    def folder(self):
+        """The folder whose agent the current entry opens with; worktrees share their repository's."""
+        it = self.current()
+        if not it or it["kind"] == "session" or it["kind"] == "cmd" and it["cmd"]["run"]:
+            return None
+        return it["cmd"]["cwd"] if it["kind"] == "cmd" else it.get("parent", it["id"])[1]
+
+    @property
+    def agent(self):
+        """The agent that opens the current entry, as its place in the toggle."""
+        return [a["name"] for a in self.cfg["agents"]].index(agent_for(self.cfg, self.agents, self.folder()))
+
+    @agent.setter
+    def agent(self, index):
+        self.agents["agent"] = self.cfg["agents"][index]["name"]
+        if self.folder():
+            self.agents["agents"][self.folder()] = self.agents["agent"]
 
     def ic(self, name):
         return ICON[name][0 if self.cfg["icons"] else 1]
@@ -533,7 +559,7 @@ class UI:
         only: a plan picked before (self.chosen), reused when just the selection moved."""
         budget = rows - 4                                  # borders + hint line
         total = len(self.repos)
-        base = min(total, AUTO_BASE) if self.cfg["count"] == "auto" else total
+        base = min(total, self.pinned + AUTO_BASE) if self.cfg["count"] == "auto" else total
         more = [n for n in range(total, base, -1) if (n + len(self.cmds)) % ncol == 0 or n == total]
         fewer = list(range(base - 1, 0, -1))               # tiny screens: drop repositories before overflowing
         stotal = len(self.sess)
@@ -602,7 +628,7 @@ class UI:
 
     def draw(self):
         cols, rows = os.get_terminal_size(self.tty.fileno())
-        key = (cols, rows, self.query, self.agent, self.version)
+        key = (cols, rows, self.query, self.version)
         if key == self.drawn_key:          # only the selection moved: keep the plan picked last time
             inner, ncol, card, header, roomy, chosen = self.drawn_geo
             grid = self.layout(rows, inner, ncol, card, header, only=chosen)
@@ -621,8 +647,9 @@ class UI:
                     grid = self.layout(rows, inner, ncol, card)
             self.drawn_key = key
             self.drawn_geo = (inner, ncol, card, Cat.H + 1 if roomy else 0, roomy, self.chosen)
-        if self.cfg["paths"] and self.cfg["count"] and not self.all:
-            grid.insert(self.header_len, [(0, inner, Line([("  no git repositories found", DIM)]))])
+        problem = folders_problem(self.cfg, self.all)
+        if problem and not self.query:
+            grid.insert(self.header_len, [(0, inner, Line([("  " + problem, DIM)]))])
         bar = GREY + "│" + RESET
         title = f" {self.cfg['title']} "
         out_lines = [GREY + "╭─" + RESET + ACCENT + BOLD + title + RESET + GREY + "─" * max(0, inner - 1 - width(title)) + "╮" + RESET]
@@ -873,10 +900,13 @@ def run_menu(cfg):
             elif len(k) == 1 and k.isprintable() and (ui.query or k != " "):
                 ui.search(ui.query + k)
     if choice:
+        ui.sel_id = choice["id"]                        # a digit or a tap opens another entry than the current one
+        agent = agent_for(cfg, ui.agents, ui.folder())
         target = {"repo": "repo", "wt": "repo", "session": "session", "cmd": "cmd"}[choice["kind"]]
         choice = dict(choice["cmd"] if target == "cmd" else choice["session"] if target == "session"
-                      else {"path": choice["repo"]["path"]}, kind=target)
-    return pick(cfg, state, cfg["agents"][ui.agent]["name"], choice)
+                      else {"path": choice["repo"]["path"], "repo": ui.folder()}, kind=target)
+        return pick(cfg, state, agent, choice)
+    return pick(cfg, state, ui.agents["agent"], None)
 
 # ── dotfiles update offer ────────────────────────────────────────────────────
 def duration(seconds):

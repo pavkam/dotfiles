@@ -28,8 +28,10 @@ end
 -- hold with every command in view. More repositories and sessions come before worktrees, up to
 -- 3 per repository.
 function M.plan(data, height, side_by_side)
-  local plan = { repos = data.limits.repos[1], sessions = data.limits.sessions[1], trees = 0 }
-  local most = { repos = math.min(#data.repos, data.limits.repos[2]),
+  -- The dotfiles come on top of the limits.
+  local pinned = data.repos[1] and data.repos[1].pinned and 1 or 0
+  local plan = { repos = data.limits.repos[1] + pinned, sessions = data.limits.sessions[1], trees = 0 }
+  local most = { repos = math.min(#data.repos, data.limits.repos[2] + pinned),
     sessions = math.min(#data.sessions, data.limits.sessions[2]), trees = 3 }
   local function fits()
     local folders, sessions = #data.commands, math.min(#data.sessions, plan.sessions)
@@ -56,9 +58,15 @@ function M.plan(data, height, side_by_side)
   return plan
 end
 
--- The planned repositories with their worktrees, then commands, then sessions.
+-- Home, the planned repositories (the dotfiles first) with their worktrees, commands, then sessions.
 function M.recent(data, plan)
   local rows = {}
+  local function commands(pinned)
+    for i, command in ipairs(data.commands) do
+      if (command.pinned or false) == pinned then rows[#rows + 1] = command_row(command, i) end
+    end
+  end
+  commands(true)
   for i = 1, math.min(#data.repos, plan.repos) do
     local repo = data.repos[i]
     rows[#rows + 1] = repo_row(repo)
@@ -69,7 +77,7 @@ function M.recent(data, plan)
       rows[#rows + 1] = row
     end
   end
-  for i, command in ipairs(data.commands) do rows[#rows + 1] = command_row(command, i) end
+  commands(false)
   for i = 1, math.min(#data.sessions, plan.sessions) do rows[#rows + 1] = session_row(data.sessions[i]) end
   -- Before the first scan the numbers would move under the user's finger.
   return data.scanned and number(rows) or rows
@@ -146,6 +154,13 @@ function M.search(data, text)
   return rows
 end
 
+-- The folder whose agent a row opens with. Worktrees share their repository's. Commands and
+-- sessions bring their own, so they have none.
+function M.folder(row)
+  if row.kind == "session" or row.kind == "cmd" and row.command.run ~= "" then return nil end
+  return row.kind == "cmd" and row.command.cwd or (row.parent or row.repo).path
+end
+
 -- What the backend needs to open a row.
 function M.choice(row)
   if row.kind == "session" then
@@ -153,7 +168,7 @@ function M.choice(row)
   elseif row.kind == "cmd" then
     return { kind = "cmd", cwd = row.command.cwd, run = row.command.run }
   end
-  return { kind = "repo", path = row.repo.path }
+  return { kind = "repo", path = row.repo.path, repo = M.folder(row) }
 end
 
 return M

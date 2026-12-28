@@ -13,13 +13,15 @@ Opens a repository, a command or a recent agent session from a new shell. The RE
 | `backend/rexbackend/start_menu.py` | Python [backend](backend.md) | Config, repository and session scans, the scan cache, remembered choices |
 | `shell/start-menu.py` | Python | The terminal menu for shells outside Rex, on the same backend module |
 
+Home and the dotfiles checkout come from the backend, not from the settings. They stay on top and don't count towards `repositories.count`.
+
 ## From choice to shell
 
 A viewer can't change the shell's folder, so the shell does it:
 
 1. `start-menu` runs `rex do viewer.lua` in its own pane when `REX_BLOCK` is set and tmux isn't in between. It passes the path of a result file.
 2. The viewer shows the last scan at once (`list`) and reads a fresh one in the background (`scan`).
-3. On a choice it sends `{agent, choice}` to `pick`, which saves both and prints the folder, the command and, for menus that opened by themselves, `close`. The viewer writes those lines to the result file and closes.
+3. On a choice it sends `{agent, choice}` to `pick`, which saves the agent for that repository (worktrees share their repository's) and as the last one used, and prints the folder, the command and, for menus that opened by themselves, `close`. The viewer writes those lines to the result file and closes.
 4. The shell changes folder and runs the command. Without a result file it stays at the prompt.
 
 If the viewer can't run, the shell opens the terminal menu instead. The reason is in `${XDG_STATE_HOME:-~/.local/state}/start-menu/rex.log`.
