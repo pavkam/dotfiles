@@ -33,7 +33,7 @@ These rules apply because this agent runs in a Rex pane. Use the rex skill for c
   rex -S HOST run -s inbox-app --json --focus=false --label inbox-app-dev --cwd DIR -- claude "BRIEF"
   rex -S HOST window rename -s inbox-app WINDOW_ID "Inbox App (Dev)"
   rex -S HOST block close -s inbox-app SHELL_BLOCK_ID
-  rex cp work.bundle HOST:/tmp/                      # commits, when pushing is not allowed
+  rex cp inbox-app.bundle HOST:/tmp/                 # commits, when pushing is not allowed
   ```
 
   Every later command for that agent needs `-S HOST -s inbox-app` too, also capture and close.
