@@ -1,4 +1,4 @@
-"""Exercise the CLI, including full duplex SSH pipes and independent daemon state."""
+"""Exercise the CLI, including full duplex links and independent daemon state."""
 import concurrent.futures
 import json
 import os
@@ -23,7 +23,7 @@ PLAN = "Use this channel to plan the release"
 
 class Commands(Cluster):
     def test_isolated_join_relay_reply_and_ack(self):
-        for host, peers in (("a", ""), ("c", ""), ("b", "a, c")):
+        for host, peers in (("a", ""), ("c", ""), ("b", "a c")):
             self.node(host, peers)
         self.join("a", "writer")
         self.join("c", "reader")
@@ -150,7 +150,7 @@ class Commands(Cluster):
         self.assertEqual(len(self.run_mesh("a", "list", "--workspace", "other")), 0)
 
     def test_mutual_dials_converge_and_routes_withdraw(self):
-        for host, peers in (("a", "b b,c"), ("b", "a c"), ("c", "a,b")):
+        for host, peers in (("a", "b c"), ("b", "a c"), ("c", "a b")):
             self.node(host, peers)
         with concurrent.futures.ThreadPoolExecutor(3) as pool:
             list(pool.map(lambda h: self.join(h, "dev"), "abc"))
@@ -172,15 +172,16 @@ class Commands(Cluster):
         self.wait_for(lambda: self.roster("a"), lambda rows: rows == {"dev@a", "dev@b"})
         self.wait_for(lambda: self.roster("b"), lambda rows: rows == {"dev@a", "dev@b"})
 
-    def test_incoming_bridge_starts_its_peer_without_a_reverse_dial(self):
+    def test_a_dial_wakes_its_peer_and_leaves_one_link(self):
         self.node("a", "b")
         self.node("b", "a")
         self.run_mesh("b", "start")
         self.wait_for(lambda: self.run_mesh("b", "routes"), lambda r: "a" in r)
         time.sleep(1.2)
-        self.assertEqual(self.run_mesh("a", "status")["links"], {"b": "inbound"})
-        self.assertEqual(self.run_mesh("b", "status")["links"], {"a": "outbound"})
-        self.assertEqual([s.split()[:2] for s in (self.root / "dials").read_text().splitlines()], [["b", "a"]])
+        # The first dial finds nobody and wakes a, which may then be the one that opens the link.
+        links = [*self.run_mesh("a", "status")["links"].items(), *self.run_mesh("b", "status")["links"].items()]
+        self.assertIn(links, ([("b", "inbound"), ("a", "outbound")], [("b", "outbound"), ("a", "inbound")]))
+        self.assertEqual((self.root / "dials").read_text().split()[:2], ["b", "a"])
 
     def test_colliding_handshakes_keep_exactly_one_process(self):
         self.node("a", "b")
@@ -237,8 +238,8 @@ class Commands(Cluster):
         self.wait_for(routes, lambda d: d.get("c") == ["a", "c"] and "b" in d)
         self.wait_for(lambda: self.run_mesh("b", "routes"), lambda d: len(d) == 3)
         (self.root / "a-c.down").touch()
-        # The sole a -> c simulator is our own subprocess. Drop only that pipe.
-        pid, = [int(p) for x, y, p in (line.split() for line in (self.root / "dials").read_text().splitlines())
+        # The last a -> c simulator is our own subprocess. Drop only that link.
+        *_, pid = [int(p) for x, y, p in (line.split() for line in (self.root / "dials").read_text().splitlines())
                 if (x, y) == ("a", "c")]
         os.kill(pid, signal.SIGTERM)
         self.wait_for(routes, lambda d: d.get("c") == ["a", "b", "c"])
@@ -567,7 +568,7 @@ class MixedVersions(Cluster):
         return self.run_mesh(host, *args, "--agent", name, agent=agent)
 
     def test_old_relay_keeps_its_links_and_loses_only_channels(self):
-        for host, peers, script in (("a", "", MESH), ("c", "", MESH), ("b", "a c", self.old(self.BEFORE_CHANNELS))):
+        for host, peers, script in (("a", "b", MESH), ("c", "b", MESH), ("b", "", self.old(self.BEFORE_CHANNELS))):
             self.node(host, peers, script)
         self.join("a", "lead")
         self.channel("a", "lead", "create", "release", PLAN)
@@ -586,7 +587,7 @@ class MixedVersions(Cluster):
         self.assertEqual(self.old_mesh("b", "relay", "inbox")[-1]["message"], "all")
         self.assertEqual(self.run_mesh("b", "status")["roster_acks"], {"a": True, "c": True})
         self.run_mesh("b", "stop")
-        self.node("b", "a c")
+        self.node("b")
         self.run_mesh("b", "start")
         self.in_channel("c", "release", "lead@a")
 

@@ -928,28 +928,28 @@ class Hosts(Case):
         await super().asyncSetUp()
         self.backend = self.directory.backend = Rex()
 
-    async def test_destinations_default_to_the_rex_hosts(self):
-        def host(label, *endpoints):
-            return {"host": {"label": label, "endpoints": list(endpoints)}}
-        listed = {"hosts": [host("Aelita", "ssh://alex@aelita.example.net"), host("Lab box", "ssh://lab.example.net"),
-                            host("Ported", "ssh://me@ported.example.net:2222"), host("Local", "unix:///tmp/rex.sock"),
-                            host("Bad", "ssh://-oProxyCommand=x"), host("Here", "ssh://here.example.net"),
-                            host("Mac mini", "ssh://100.64.1.2"), host("Mac studio", "ssh://100.64.1.3")]}
+    async def test_destinations_are_the_rex_hosts(self):
+        def host(label):
+            return {"host": {"label": label, "endpoints": ["https://rex.example.net", "ssh://me@example.net"]}}
+        listed = {"hosts": [host(s) for s in ("Aelita", "Lab box", "lab-box", "Here", "?")]}
         done = subprocess.CompletedProcess([], 0, json.dumps(listed))
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home, MESH_HOST="here"):
-            os.environ.pop("MESH_SSH_HOSTS", None)
-            os.environ.pop("ZDOTDIR", None)
+            for key in ("MESH_HOSTS", "ZDOTDIR"):
+                os.environ.pop(key, None)
             with mock.patch("meshlib.rex.subprocess.run", return_value=done):
-                self.assertEqual(destinations(self.backend), {"aelita": "alex@aelita.example.net", "lab": "lab.example.net",
-                                                  "ported": "ssh://me@ported.example.net:2222",
-                                                  "100": "100.64.1.2", "100-2": "100.64.1.3"})
+                self.assertEqual(destinations(self.backend), {"aelita": "Aelita", "lab-box": "Lab box", "lab-box-2": "lab-box"})
+                os.environ["MESH_HOSTS"] = "lab-box, aelita"
+                self.assertEqual(destinations(self.backend), {"lab-box": "Lab box", "aelita": "Aelita"})
+                os.environ["MESH_HOSTS"] = "aelita gone"
+                with self.assertRaisesRegex(MeshError, "no host gone"):
+                    destinations(self.backend)
             with mock.patch("meshlib.rex.subprocess.run", side_effect=OSError):
                 self.assertIsNone(destinations(self.backend))
-            Path(home, ".zshenv.local").write_text("export MESH_SSH_HOSTS=\n")
             with mock.patch("meshlib.rex.subprocess.run", side_effect=AssertionError("Rex must not be asked")):
+                os.environ["MESH_HOSTS"] = ""
                 self.assertEqual(destinations(self.backend), {})
-            os.environ["MESH_SSH_HOSTS"] = ""
-            with mock.patch("meshlib.rex.subprocess.run", side_effect=AssertionError("Rex must not be asked")):
+                del os.environ["MESH_HOSTS"]
+                Path(home, ".zshenv.local").write_text("export MESH_HOSTS=\n")
                 self.assertEqual(destinations(self.backend), {})
 
     async def test_changed_hosts_replace_their_diallers(self):
@@ -969,12 +969,6 @@ class Hosts(Case):
             self.assertTrue(first["b"][1].cancelled())
             network.connect({})
 
-    async def test_destinations_are_aliases_and_explicit_names(self):
-        with mock.patch.dict(os.environ, MESH_SSH_HOSTS="worker, worker hub=user@jump"):
-            self.assertEqual(destinations(self.backend), {"worker": "worker", "hub": "user@jump"})
-        with mock.patch.dict(os.environ, MESH_SSH_HOSTS="-oBadOption"):
-            with self.assertRaises(MeshError):
-                destinations(self.backend)
 
 class Processes(unittest.IsolatedAsyncioTestCase):
     def test_the_kernel_names_the_other_end_of_a_socket(self):

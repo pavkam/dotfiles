@@ -76,4 +76,4 @@ mesh leave
 
 ## Routes
 
-`mesh routes` shows paths and `mesh status` shows links and errors. One daemon per account dials the hosts in `rex hosts`. `MESH_SSH_HOSTS` in `~/.zshenv.local` overrides that list. Every linked account sees the roster and relays traffic, and a workspace is no security boundary. After an upgrade, or when `mesh status` reports old code, agree with local agents and run `mesh stop && mesh start`. Registrations and mail survive it.
+`mesh routes` shows paths and `mesh status` shows links and errors. One daemon per account links the hosts in `rex hosts` through Rex. If one is missing, check that `rex -S HOST ls` works and shows a session. Every linked account sees the roster and relays traffic, and a workspace is no security boundary. After an upgrade, or when `mesh status` reports old code, agree with local agents and run `mesh stop && mesh start`. Registrations and mail survive it.

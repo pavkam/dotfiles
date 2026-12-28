@@ -1,6 +1,6 @@
 """One duplex stream per neighbour, with path-vector advertisements and routed RPCs.
 
-Only the dialler opens SSH. Both ends can originate requests. Replies travel
+Only the dialler asks the backend for a stream. Both ends can originate requests. Replies travel
 back on the request's streams, even during a route change. A neighbour sends
 its *whole* current table when it changes, so omission withdraws a route.
 """
@@ -14,11 +14,6 @@ from . import MAX_FRAME, MAX_HOPS, MeshError, Unreachable, destinations, encode,
 HEARTBEAT = 15
 RPC_TIMEOUT = 12
 DISCOVER = 60
-SSH = ("ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-       "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-       "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
-       "-o", "ForwardX11=no", "--")
-REMOTE = 'exec "$HOME/.local/bin/mesh" bridge'
 
 
 def path_of(value):
@@ -258,37 +253,35 @@ class Network:
                     link.heartbeat()
 
     async def dial(self, peer, target):
-        # Give an incoming bridge time to introduce itself, especially when it
+        # Give an incoming link time to introduce itself, especially when it
         # just started this daemon. Stagger reciprocal starts by host order.
         # The handshake still arbitrates races on slow or asymmetric networks.
         await asyncio.sleep(0.25 if self.host < peer else 1)
-        delay = 0.5
+        delay, woken, backend = 0.5, False, self.directory.backend
         while True:
             if self.learned.get(peer, peer) in self.links:
                 self.errors.pop(peer, None)
                 await asyncio.sleep(1)
-                delay = 0.5
+                delay, woken = 0.5, False
                 continue
-            proc = None
+            link = None
             started = time.monotonic()
             try:
-                proc = await asyncio.create_subprocess_exec(*SSH, target, REMOTE, stdin=asyncio.subprocess.PIPE,
-                                                           stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                                                           limit=MAX_FRAME)
-                await Link(self, proc.stdout, proc.stdin, peer).run()
+                async with backend.reach(target) as (reader, writer):
+                    writer.write(encode({"peer": 1}))
+                    link = Link(self, reader, writer, peer)
+                    await link.run()
             except (EOFError, OSError, asyncio.TimeoutError, MeshError, KeyError, TypeError, ValueError) as error:
+                silent = link and not link.peer and not isinstance(error, MeshError)
                 if self.learned.get(peer, peer) not in self.links:
-                    self.errors[peer] = str(error) if isinstance(error, MeshError) else "SSH link unavailable. Check access and mesh on the peer."
-            finally:
-                if proc is not None and proc.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        proc.terminate()
-                    try:
-                        await asyncio.wait_for(proc.wait(), 2)
-                    except asyncio.TimeoutError:
-                        with contextlib.suppress(ProcessLookupError):
-                            proc.kill()
-                        await proc.wait()
+                    self.errors[peer] = (str(error) if isinstance(error, MeshError) else
+                                         f"Mesh does not answer on {target}. Run mesh start there." if silent else
+                                         f"Lost the link to {target}.")
+                if silent and not woken:
+                    # Once is enough. Someone may have stopped it on purpose.
+                    woken = True
+                    with contextlib.suppress(MeshError):
+                        await backend.wake(target)
             if time.monotonic() - started > HEARTBEAT:
                 delay = 0.5
             await asyncio.sleep(delay)
@@ -310,12 +303,12 @@ class Network:
         while True:
             try:
                 wanted = await asyncio.get_running_loop().run_in_executor(None, destinations, self.directory.backend)
-                self.errors.pop("MESH_SSH_HOSTS", None)
+                self.errors.pop("MESH_HOSTS", None)
                 if wanted is not None:
                     self.connect(wanted)
             except MeshError as error:
                 # Keep the current links. A corrected file is read on the next pass.
-                self.errors["MESH_SSH_HOSTS"] = str(error)
+                self.errors["MESH_HOSTS"] = str(error)
             await asyncio.sleep(DISCOVER)
 
     def start(self):

@@ -434,7 +434,7 @@ Shared agent instructions live in [.agents/instructions](.agents/instructions), 
 
 ### Agent messaging
 
-`mesh` connects agents on one computer or across trusted SSH accounts. It needs Rex. Run `~/.dotfiles/install.sh --skills-only` on each computer to link the command alongside `mem` and `notify` and install the [Mesh skill](.agents/skills/mesh/SKILL.md), which holds the agent workflow and etiquette. It uses the Python 3 standard library. Every command prints JSON.
+`mesh` connects agents on one computer or across the computers that Rex connects. It needs Rex. Run `~/.dotfiles/install.sh --skills-only` on each computer to link the command alongside `mem` and `notify` and install the [Mesh skill](.agents/skills/mesh/SKILL.md), which holds the agent workflow and etiquette. It uses the Python 3 standard library. Every command prints JSON.
 
 An agent joins once from its Rex pane. Mesh reads `REX_BLOCK`, checks with the kernel and Rex that the command runs under that pane's agent and derives the ID from the pane name, block and machine, as in `agent-editor-01a2b740-…@hub`. Codex runs its shells in a shared server that can carry another pane's `REX_BLOCK`, so a Codex agent passes its verified block with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in it. Nobody else can finish the join, and an agent that did not run `mesh join` ignores the line. After `/new`, Codex joins again the same way. Later commands know who runs them. Nobody can use a running agent's ID. It ends when the agent leaves, its program exits or its pane closes, and until then its unread mail stays. Acknowledged mail is deleted after a day.
 
@@ -454,20 +454,18 @@ mesh leave
 
 **Mail.** Each agent keeps `mesh watch` running in the background. It prints every message as one line of JSON the moment it arrives, and the agent confirms it with `mesh ack`. The pane is only the backup: when a message has no acknowledgement after 30 seconds, Mesh types `[mesh] You have mail. Read it with mesh inbox, then run mesh ack.` and presses Enter, and repeats that every 5 minutes until the agent acknowledges. Codex threads get the line through their native queue. Mesh never reads a pane. If you are typing in one at that moment, your words are sent with the line, and an open menu, such as a model picker, gets the line and Enter too. It types nothing while the agent waits for your answer to a question. Agents reply only through mesh, since text in their own pane never reaches the sender. Mesh allows at most 5 messages in 150 seconds from one agent to another.
 
-**Connect computers.** Nothing to configure when your computers are in Rex's host list (`rex hosts`). Each daemon dials the SSH hosts listed there and reads the list again every minute. A computer that cannot open a connection to another is reached through the links the others open. SSH needs a known host key and a noninteractive login. Every host in that list sees the roster and can relay messages, so list only accounts you trust.
-
-To override the list, set `MESH_SSH_HOSTS` in `~/.zshenv.local`. Set it to nothing to dial no one. For example, if only the hub can open SSH connections to the other two computers and they are not in `rex hosts`, the hub needs these settings.
+**Connect computers.** Add them to Rex's host list and Mesh uses them too, whether Rex reaches them over Tailscale, SSH or another way:
 
 ```sh
-export MESH_HOST=hub
-export MESH_SSH_HOSTS="left=left-ssh right=right-ssh"
+rex hosts add hub https://rex-hub.example.ts.net
+rex -S hub ls
 ```
 
-The computer name in addresses is the short hostname unless `MESH_HOST` sets it. Separate peers with spaces or commas. A plain SSH alias works when the names match. Keep credentials and aliases in your own SSH config.
+Each daemon links every host in `rex hosts` and reads the list again every minute. One end is enough: a computer that has no other in its list is reached through the links the others open. Each pair keeps one two-way link. If both ends open one at once, they agree which to keep. A link is a `rex forward` to the private Unix socket of the other daemon, so the other Rex server needs at least one session. If Mesh does not run there, Rex starts it, unless someone ran `mesh stop` there. Every host in the list sees the roster and can relay messages, so list only accounts you trust.
 
-Run `mesh start` on the hub from a shell with the new settings. A join or incoming SSH bridge also starts the per-user daemon. It listens on a private Unix socket. Each pair keeps one two-way SSH connection. If both ends dial at once, they agree which connection to keep and close the duplicate. Agents registered offline appear on connection. The left computer can now send through the hub to the right, and replies travel back over the same links.
+The computer name in addresses is the short hostname unless `MESH_HOST` sets it. `MESH_HOSTS` limits Mesh to some of the hosts, by label. Set it to nothing to open no links. Both go in `~/.zshenv.local`. Agents registered offline appear on connection. Mesh expects its mailbox under `~/.local/state` on the other computer.
 
-`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing `MESH_SSH_HOSTS` or upgrading, coordinate with other agents and run `mesh stop && mesh start`. `mesh status` says when the daemon still runs older code. Upgrade hub computers first, because an older one passes on agents without their channels.
+`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing `MESH_HOSTS` or upgrading, coordinate with other agents and run `mesh stop && mesh start`. `mesh status` says when the daemon still runs older code. Upgrade hub computers first, because an older one passes on agents without their channels.
 
 **Delivery and privacy.** `received` means the destination saved the message, `read` that the agent fetched it with `mesh inbox`, and `acknowledged` that it ran `mesh ack`. `failed` gives a reason, such as a recipient that left before acknowledging. Messages from one computer reach each agent in order. Mail lives in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`. Unread mail stays while the agent runs, acknowledged mail is deleted after a day, and leaving deletes all of it. All connected accounts can see the roster and relay traffic. Workspaces group agents and provide no security boundary.
 

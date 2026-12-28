@@ -1,4 +1,4 @@
-"""Rex panes as the backend: who runs in them and typing into them."""
+"""Rex as the backend: who runs in its panes, typing into them, and the way to other computers."""
 import asyncio
 import contextlib
 import json
@@ -6,14 +6,18 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 
-from . import TARGET, MeshError, hostname, text
+from . import MAX_FRAME, MeshError, hostname, text
 from .backend import Backend, Found, Gone
 
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 MISSING = "Mesh needs Rex. Install it and check that rex is on PATH."
 # An agent takes an Enter that comes with the text for part of a paste.
 ENTER_AFTER = 1
+# On another computer, where only the Rex server knows the home directory.
+SOCKET = "~/.local/state/mesh/mesh.sock"
+WAKE = 'exec "$HOME/.local/bin/mesh" wake'
 
 
 def matching(pattern, value):
@@ -36,32 +40,71 @@ class Rex(Backend):
         return {key: os.environ[key] for key in ("REX_BLOCK", "CODEX_THREAD_ID") if key in os.environ}
 
     def hosts(self):
-        """The SSH hosts Rex knows, by label. None when Rex cannot be asked."""
+        """The labels of the hosts Rex knows, by host name. None when Rex cannot be asked."""
         try:
             run = subprocess.run(["rex", "--autostart=false", "--timeout", "5s", "hosts", "list", "--json"],
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8, check=True)
-            hosts = [(str(e["host"]["label"]), e["host"]["endpoints"]) for e in json.loads(run.stdout)["hosts"]]
+            labels = [str(e["host"]["label"]) for e in json.loads(run.stdout)["hosts"]]
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             return None
         result, here = {}, hostname()
-        for label, endpoints in hosts:
-            for endpoint in endpoints:
-                match = re.fullmatch(rf"ssh://({TARGET})(:\d+)?/?", str(endpoint))
-                if not match:
-                    continue
-                target = f"ssh://{match[1]}{match[2]}" if match[2] else match[1]
-                key = label.lower()
-                if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,62}", key):
-                    key = match[1].split("@")[-1].split(".")[0].lower()
-                if key != here and target not in result.values():
-                    spare, number = key, 2
-                    while spare in result:
-                        spare, number = f"{key}-{number}", number + 1
-                    result[spare] = target
-                break
+        for label in labels:
+            key = re.sub(r"[^a-z0-9_.-]+", "-", label.lower()).strip("_.-")[:60]
+            if not key or key == here:
+                continue
+            spare, number = key, 2
+            while spare in result:
+                spare, number = f"{key}-{number}", number + 1
+            result[spare] = label
         return result
 
-    async def run(self, *args, parse=True):
+    async def session(self, host):
+        """Rex keeps a forward or a program in a session, and asks for one when there are several."""
+        found = await self.run("-S", host, "ls", "--json", problem=f"Rex on {host} does not answer. Check rex -S {host} ls.")
+        if not found.get("sessions"):
+            raise MeshError(f"Rex on {host} has no session to hold the link.")
+        return found["sessions"][0]["session_id"]
+
+    @contextlib.asynccontextmanager
+    async def reach(self, host):
+        session, folder, proc = await self.session(host), tempfile.mkdtemp(prefix="mesh-"), None
+        try:
+            local = os.path.join(folder, "sock")
+            proc = await asyncio.create_subprocess_exec(
+                "rex", "--autostart=false", "-S", host, "forward", "new", "-s", session, "-L", f"{local}:{SOCKET}",
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            for _ in range(200):
+                with contextlib.suppress(FileNotFoundError, ConnectionRefusedError):
+                    reader, writer = await asyncio.open_unix_connection(local, limit=MAX_FRAME)
+                    break
+                if proc.returncode is not None:
+                    raise MeshError(f"Rex could not open a link to {host}. Check rex -S {host} forward ls.")
+                await asyncio.sleep(0.05)
+            else:
+                raise MeshError(f"Rex took too long to open a link to {host}.")
+            try:
+                yield reader, writer
+            finally:
+                writer.close()
+        finally:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), 2)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.wait()
+            shutil.rmtree(folder, ignore_errors=True)
+
+    async def wake(self, host):
+        # A block outside every window. It closes when the command ends, and the daemon stays.
+        await self.run("-S", host, "api", "call", "-s", await self.session(host), "session.new_block", json.dumps({
+            "flavor": "com.superlogical.terminal.shell", "label": "mesh",
+            "options": {"shell": "none", "command": ["sh", "-c", WAKE]}}), problem=f"Could not start mesh on {host}.")
+
+    async def run(self, *args, parse=True, problem="Mesh needs a running Rex server. Check rex whoami."):
         try:
             proc = await asyncio.create_subprocess_exec(
                 "rex", "--autostart=false", "--timeout", "8s", *args, stdin=asyncio.subprocess.DEVNULL,
@@ -80,7 +123,7 @@ class Rex(Backend):
         if proc.returncode:
             if b"no open block has ID" in err or b"no such block" in err.lower():
                 raise Gone("Rex pane closed.")
-            raise MeshError("Mesh needs a running Rex server. Check rex whoami.")
+            raise MeshError(problem)
         if not parse:
             return None
         try:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mesh: find and message agents across a network of trusted SSH accounts."""
+"""mesh: find and message agents across the computers that Rex connects."""
 import argparse
 import json
 import os
@@ -33,7 +33,7 @@ def parse(argv):
 Every command prints one line of JSON, and mesh watch one line for each message.
 An error is {"error": "..."} with exit code 2. Exit code 3 means that a message
 was not received yet or failed.
-Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
+Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     parser.add_argument("--skill", action="store_true", help="print the guide for agents")
     commands = parser.add_subparsers(dest="op", metavar="command")
 
@@ -84,11 +84,11 @@ Mesh dials the SSH hosts in rex hosts. Set MESH_SSH_HOSTS to override them.""")
     ack.add_argument("ids", nargs="*", metavar="id", help="message ID")
     sub("receipt", "Check a message you sent: pending, received, read, acknowledged or failed.", True).add_argument("id")
     sub("routes", "Show the path to each host.")
-    sub("status", "Check the daemon, direct links and SSH failures.")
+    sub("status", "Check the daemon, direct links and connection failures.")
     sub("start", "Start the per-user daemon. Joining also starts it.")
     sub("stop", "Stop the daemon and pause incoming links until local startup.")
     sub("daemon", "Run the daemon in the foreground.")
-    sub("bridge", "Connect an incoming SSH stream to the local daemon.")
+    sub("wake", "Start the daemon for another computer, unless it was stopped here.")
     if not argv:
         parser.print_help()
         return None
@@ -149,11 +149,7 @@ def main(argv):
                 return 3
         return 0
     except (MeshError, OSError, ValueError, sqlite3.Error) as error:
-        if args and args["op"] == "bridge":
-            # Its output is the SSH stream.
-            print(error, file=sys.stderr)
-        else:
-            show({"error": str(error)})
+        show({"error": str(error)})
         return 2
     except KeyboardInterrupt:
         return 130

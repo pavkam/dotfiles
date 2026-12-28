@@ -1233,7 +1233,7 @@ function configure_notify() {
 }
 
 function configure_mesh() {
-  # Peer names stay private. Joining an agent or accepting an SSH bridge starts the daemon.
+  # Peer names stay private. Joining an agent or a link from another computer starts the daemon.
   if ! command -v python3 &>/dev/null; then
     warn "Skipping mesh: python3 is missing."
     return 0

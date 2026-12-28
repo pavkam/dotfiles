@@ -41,7 +41,15 @@ class Backend:
         raise NotImplementedError
 
     def hosts(self):
-        """SSH destinations by host name, or None when they are unknown right now."""
+        """The other computers, each with what reach takes, by host name. None when they are unknown right now."""
+        raise NotImplementedError
+
+    def reach(self, host):
+        """An async context with the streams to the socket of Mesh on another computer."""
+        raise NotImplementedError
+
+    async def wake(self, host):
+        """Start Mesh on another computer, unless someone stopped it there."""
         raise NotImplementedError
 
     def proves(self, owner, caller):

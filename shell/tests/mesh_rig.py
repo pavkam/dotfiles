@@ -37,13 +37,65 @@ for line in sys.stdin:
 
 # Everything Mesh asks of Rex. Each pane is one JSON file that a test can change.
 REX = r"""
-import json, os, sys, time
+import json, os, socket, subprocess, sys, threading, time
 from pathlib import Path
 root = Path(os.environ["HOME"])
 args = sys.argv[1:]
 if "hosts" in args:
-    print(json.dumps({"hosts": []}))
+    peers = Path(os.environ.get("MESH_HOME", root)) / "peers"
+    labels = dict.fromkeys(peers.read_text().split()) if peers.exists() else ()
+    print(json.dumps({"hosts": [{"host": {"label": s, "endpoints": ["https://" + s]}} for s in labels]}))
     sys.exit(0)
+if "-S" in args:
+    # Another computer, with its own daemon in a folder of that name.
+    here, there = os.environ["MESH_HOST"], args[args.index("-S") + 1]
+    node = root / there
+    if not node.is_dir() or (root / (there + ".down")).exists() or (root / f"{here}-{there}.down").exists():
+        sys.exit("cannot connect to the server")
+    if "ls" in args:
+        print(json.dumps({"sessions": [{"session_id": "session:1"}, {"session_id": "session:2"}]}))
+        sys.exit(0)
+    assert args[args.index("-s") + 1] == "session:1"
+    if "session.new_block" in args:
+        options = json.loads(args[-1])["options"]
+        assert options == {"shell": "none", "command": ["sh", "-c", 'exec "$HOME/.local/bin/mesh" wake']}
+        env = dict(os.environ, MESH_HOST=(node / "called").read_text(), MESH_HOME=str(node))
+        subprocess.Popen([sys.executable, (node / "script").read_text(), "wake"], env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(json.dumps({"block_id": "block:1"}))
+        sys.exit(0)
+    local, remote = args[args.index("-L") + 1].split(":")
+    assert remote == "~/.local/state/mesh/mesh.sock"
+    with (root / "dials").open("a") as out:
+        print(here, there, os.getpid(), file=out)
+    deadline = time.monotonic() + 5
+    while (root / "race").exists() and len((root / "dials").read_text().splitlines()) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(local)
+    server.listen()
+
+    def copy(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+        except OSError:
+            pass
+        for end in (source, target):
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+    while True:
+        client, _ = server.accept()
+        peer = socket.socket(socket.AF_UNIX)
+        try:
+            peer.connect(str(node / "mesh.sock"))
+        except OSError:
+            client.close()
+            continue
+        for ends in ((client, peer), (peer, client)):
+            threading.Thread(target=copy, args=ends, daemon=True).start()
 if (root / "rex.down").exists():
     sys.exit("cannot connect to the server")
 if "session" in args:
@@ -82,28 +134,6 @@ elif "mesh_message" in args:
 else:
     raise Exception(args)
 print(json.dumps(value))
-"""
-
-SSH = """
-import os, sys, time
-from pathlib import Path
-assert '-T' in sys.argv and 'BatchMode=yes' in sys.argv
-assert 'StrictHostKeyChecking=yes' in sys.argv
-assert sys.argv[-1] == 'exec "$HOME/.local/bin/mesh" bridge', sys.argv
-node = sys.argv[-2]
-root = Path(os.environ["HOME"])
-with (root / "dials").open("a") as out:
-    print(os.environ["MESH_HOST"], node, os.getpid(), file=out)
-if (root / "race").exists():
-    deadline = time.monotonic() + 5
-    while len((root / "dials").read_text().splitlines()) < 2 and time.monotonic() < deadline:
-        time.sleep(0.02)
-if (not (root / node).is_dir() or (root / (node + ".down")).exists()
-        or (root / (os.environ["MESH_HOST"] + "-" + node + ".down")).exists()):
-    sys.exit(255)
-os.environ.update(MESH_HOST=(root / node / "called").read_text(), MESH_HOME=str(root / node),
-                  MESH_SSH_HOSTS=(root / node / "peers").read_text())
-os.execl(sys.executable, sys.executable, (root / node / "script").read_text(), "bridge")
 """
 
 
@@ -152,8 +182,8 @@ class Pane:
 
 
 class Cluster(unittest.TestCase):
-    """Computers a, b and c with their own daemons. Only ssh, rex and codex are replaced: the client,
-    the remote bridge, the daemons, socket locks, framing and all routing run in separate processes."""
+    """Computers a, b and c with their own daemons. Only rex and codex are replaced: the client,
+    the daemons, socket locks, framing and all routing run in separate processes."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -161,7 +191,6 @@ class Cluster(unittest.TestCase):
         self.root = Path(directory.name)
         self.nodes, self.panes = {}, {}
         self.addCleanup(self.shutdown)
-        self.executable("ssh", SSH)
         self.executable("rex", REX)
         self.executable("codex", r"""
 import os, sys
@@ -184,7 +213,7 @@ with (Path(os.environ["HOME"]) / "native").open("a") as out:
 
     def env(self, host, **extra):
         return dict(HOME=str(self.root), MESH_HOST=(self.root / host / "called").read_text(),
-                    MESH_HOME=str(self.root / host), MESH_SSH_HOSTS=(self.root / host / "peers").read_text(),
+                    MESH_HOME=str(self.root / host), MESH_SSH_HOSTS="",  # For earlier releases.
                     PATH=str(self.root) + os.pathsep + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1", **extra)
 
     def pane(self, host, agent, **options):

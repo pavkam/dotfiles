@@ -28,7 +28,7 @@ class Unreachable(MeshError):
 
 
 def setting(key, default=""):
-    """Read plain exports, including for non-login SSH sessions. Never run shell code."""
+    """Read plain exports, also in a shell that skips them. Never run shell code."""
     if key in os.environ:
         return os.environ[key]
     try:
@@ -76,32 +76,19 @@ def hostname():
     return name(setting("MESH_HOST") or socket.gethostname().split(".")[0].lower(), "host (MESH_HOST)")
 
 
-TARGET = r"(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*"
-
-
 def destinations(backend):
-    """MESH_SSH_HOSTS when set, even to nothing. Otherwise the hosts the backend knows.
-
-    An explicit logical-name=ssh-alias also suppresses a reverse dial before discovery."""
-    configured = setting("MESH_SSH_HOSTS", None)
-    if configured is None:
-        return backend.hosts()
-    result = {}
-    for entry in re.split(r"[\s,]+", configured.strip()):
-        if not entry:
-            continue
-        key, equals, target = entry.partition("=")
-        if not equals:
-            target = key
-            key = target.split("@")[-1].split(".")[0].lower()
-        if not re.fullmatch(TARGET, target):
-            raise MeshError("Use SSH host aliases separated by spaces or commas in MESH_SSH_HOSTS.")
-        if target in result.values():
-            continue
-        if key in result:
-            raise MeshError("Use distinct name=alias entries in MESH_SSH_HOSTS.")
-        result[name(key, "peer")] = target
-    return result
+    """The computers to dial, by host name. MESH_HOSTS picks some of those the backend knows, or none when empty."""
+    chosen = setting("MESH_HOSTS", None)
+    names = re.findall(r"[^\s,]+", chosen or "")
+    if chosen is not None and not names:
+        return {}
+    known = backend.hosts()
+    if chosen is None or known is None:
+        return known
+    missing = [n for n in names if n not in known]
+    if missing:
+        raise MeshError(f"Rex has no host {', '.join(missing)}. Compare MESH_HOSTS with rex hosts.")
+    return {n: known[n] for n in names}
 
 
 def encode(data):

@@ -1,4 +1,4 @@
-"""Per-user Unix socket, daemon lifecycle and SSH stdio bridge."""
+"""Per-user Unix socket, commands and daemon lifecycle."""
 import asyncio
 import contextlib
 import fcntl
@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-import select
 import shutil
 import signal
 import socket
@@ -17,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import BUILD, MAX_FRAME, SCRIPT, MeshError, destinations, encode, hostname, read_frame, setting
+from . import BUILD, MAX_FRAME, SCRIPT, MeshError, encode, hostname, read_frame
 from .backend import load
 from .directory import Directory
 from .identity import identify
@@ -40,7 +39,7 @@ def location():
     home = private(Path(os.environ.get("MESH_HOME") or state / "mesh").expanduser().absolute())
     run = home
     if len(os.fsencode(home / "mesh.sock")) >= 100:
-        # macOS has a 104-byte sockaddr_un. SSH and login shells can disagree on TMPDIR.
+        # macOS has a 104-byte sockaddr_un. Shells can disagree on TMPDIR.
         digest = hashlib.sha256(os.fsencode(home.resolve())).hexdigest()[:20]
         run = private(Path("/tmp") / f"mesh-{os.getuid()}-{digest}")
     return home, str(run / "mesh.sock")
@@ -73,12 +72,10 @@ def open_service(home, path, op, backend):
             (home / "stopped").touch()
         if client or op in ("stop", "status"):
             return client
-        if op == "bridge" and (home / "stopped").exists():
+        if op == "wake" and (home / "stopped").exists():
             raise MeshError("This host has stopped mesh. Run mesh start locally.")
         hostname()
         backend.require()
-        if setting("MESH_SSH_HOSTS", None) is not None:
-            destinations(backend)
         env = dict(os.environ, MESH_HOME=str(home))
         # The daemon serves every agent, so it belongs to none.
         for key in (*backend.claims(), "REX_SESSION", "MESH_AGENT"):
@@ -94,24 +91,6 @@ def open_service(home, path, op, backend):
                 break
             time.sleep(0.02)
         raise MeshError("Could not start mesh. Run mesh daemon in the foreground for details.")
-
-
-def bridge(client):
-    """Select the restricted peer protocol locally, *before* copying any SSH input."""
-    client.sendall(encode({"peer": 1}))
-    while True:
-        readable, _, _ = select.select([client, sys.stdin.buffer], [], [])
-        if client in readable:
-            chunk = client.recv(65536)
-            if not chunk:
-                return
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-        if sys.stdin.buffer in readable:
-            chunk = os.read(0, 65536)
-            if not chunk:
-                return
-            client.sendall(chunk)
 
 
 def ask(client, args):
@@ -162,10 +141,8 @@ def outdated(path):
 def request(args, each=None):
     """Run one command. A watch hands over each message and never returns."""
     op = args["op"]
-    if op == "bridge" and sys.stdin.isatty():
-        raise MeshError("The bridge expects an SSH stream. Use mesh start to run the daemon.")
     home, path = location()
-    # An SSH bridge arrives with a bare PATH, without rex or codex.
+    # Another computer may wake this one with a bare PATH, without rex or codex.
     os.environ["PATH"] = search_path()
     backend = load()
     if op == "daemon":
@@ -176,8 +153,8 @@ def request(args, each=None):
     if not client:
         return {"running": False}
     with client:
-        if op == "bridge":
-            return bridge(client)
+        if op == "wake":
+            return {"running": True}
         # A daemon from before channels ignores --channel and would post to every agent.
         if (op in ("channel", "channels") or args.get("channel") is not None) and outdated(path):
             raise MeshError("Channels need the current daemon. " + RESTART)
@@ -207,8 +184,6 @@ def request(args, each=None):
 
 async def serve(home, path, backend):
     backend.require()
-    if setting("MESH_SSH_HOSTS", None) is not None:
-        destinations(backend)
     with (home / "daemon.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -275,7 +250,7 @@ async def serve(home, path, backend):
             # Keep answering while it drains, so no command starts a second daemon.
             await directory.drain(tasks[workers.index(directory.deliver)])
             server.close()
-            # wait_closed also waits for *inbound* SSH bridges on recent Python.
+            # wait_closed also waits for *inbound* links on recent Python.
             for writer in clients:
                 writer.close()
             for task in tasks:

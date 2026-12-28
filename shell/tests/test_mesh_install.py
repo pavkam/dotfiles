@@ -28,7 +28,7 @@ class MeshInstall(unittest.TestCase):
         }
         for directory in (".codex", ".config/opencode"):
             (self.home / directory).mkdir(parents=True)
-        (self.home / ".zshenv.local").write_text('export MESH_HOST="station"\nexport MESH_SSH_HOSTS=""\n')
+        (self.home / ".zshenv.local").write_text('export MESH_HOST="station"\n')
 
     def command(self, *args):
         result = subprocess.run(args, cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,
