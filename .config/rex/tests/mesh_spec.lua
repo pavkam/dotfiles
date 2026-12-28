@@ -308,35 +308,42 @@ describe("Mesh pane", function()
     assert.same({ nil, "No route to laptop." }, { app:selection_value() })
   end)
 
-  it("shows the latest messages of all computers on two fifths of every tab, or more below a short tree", function()
+  it("shows the last four messages of all computers below a tab that leaves room for them, or none", function()
     local data = fixture()
-    data.posts[1].message = ("word "):rep(60)
-    data.posts[1].cut = true
     data.nodes[2].earlier = true
+    for i = 1, 30 do data.posts[i] = post("p" .. i, nil, { [builder] = "read" }, { message = "text " .. i .. (" word"):rep(60) }) end
     local app, screen = launch({ reply = json.encode(data) })
     for tab = 1, 3 do
-      local text = screen(90, 50)
-      local box = text:match("╭─ Latest messages.*╯")
-      assert.truthy(box:find("1 computer missing", 1, true))
-      assert.truthy(box:find("agent-lead → #search", 1, true))
-      local said = 0
-      for line in box:gmatch("[^\n]+") do if line:find("word word", 1, true) then said = said + 1 end end
-      assert.equal(3, said)
-      assert.truthy(box:find("…", 1, true))
-      assert.is_true(select(2, box:gsub("\n", "")) >= 17)
-      assert.is_nil(screen(90, 12):find("Latest messages", 1, true))
-      box = screen(90, 30):match("╭─ Latest messages.*╯")
-      assert.is_true(select(2, box:gsub("\n", "")) >= (tab < 3 and 15 or 10))
-      -- A narrow pane has one line for each text.
-      said = 0
-      for line in screen(46, 40):gmatch("[^\n]+") do if line:find("│.*word word") then said = said + 1 end end
-      assert.equal(1, said)
-      assert.truthy(screen(46, 26):find("Latest messages", 1, true))
+      local fits
+      for h = 8, 50 do
+        local text = screen(90, h)
+        local box = text:match("╭─ Latest messages.*╯")
+        assert.is_true(not fits or box ~= nil)
+        if box and not fits then
+          fits = h
+          -- Nothing above is cut to make room.
+          if tab == 1 then assert.truthy(text:find("attic", 1, true)) end
+          if tab == 2 then assert.truthy(text:find("#general", 1, true)) end
+          if tab == 3 then assert.truthy(text:find("text 10 ", 1, true)) end
+        end
+        if box then
+          assert.truthy(box:find("1 computer missing", 1, true))
+          assert.equal(9, select(2, box:gsub("\n", "")))
+          for i = 1, 5 do assert.equal(i < 5, box:find("text " .. i .. " ", 1, true) ~= nil) end
+        end
+      end
+      assert.is_true(fits ~= nil and fits > 16)
       app:handle("tab")
     end
-    screen()
-    app:handle("click", 24, 10)
-    assert.truthy(screen():find("Last 24 hours", 1, true))
+    screen(90, 40)
+    app:handle("click", 32, 10)
+    assert.truthy(screen(90, 40):find("Last 24 hours", 1, true))
+    data.posts = { data.posts[1] }
+    app, screen = launch({ reply = json.encode(data) })
+    assert.equal(3, select(2, screen(90, 40):match("╭─ Latest messages.*╯"):gsub("\n", "")))
+    data.posts = {}
+    app, screen = launch({ reply = json.encode(data) })
+    assert.is_nil(screen(90, 40):find("Latest messages", 1, true))
   end)
 
   it("says that it lists only the latest messages", function()

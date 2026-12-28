@@ -150,7 +150,7 @@ local chart = ui.card{
   },
 }
 local traffic = ui.column{ hidden = true, chart, posts }
--- The latest messages of all computers, below every tab.
+-- The last four messages of all computers, where the tab above leaves room for them.
 local tabs
 local latest = ui.card{
   title = "Latest messages",
@@ -161,13 +161,9 @@ local latest = ui.card{
   on_press = function() tabs:select(3) end,
   body = ui.widget({}, { draw = function(_, w, h)
     local lines = {}
-    for _, post in ipairs(data.posts) do
-      if h - #lines < 2 then break end
-      -- The last one gets the rows that are left.
-      local rows = model.post_rows(post, data.host, w, ui.compact() and 1 or math.min(3, h - #lines - 1))
-      for _, row in ipairs(rows) do lines[#lines + 1] = ui.line(w, row) end
+    for i = 1, h / 2 do
+      for _, row in ipairs(model.post_rows(data.posts[i], data.host, w)) do lines[#lines + 1] = ui.line(w, row) end
     end
-    for i = #lines + 1, h do lines[i] = ui.line(w, {}) end
     return lines
   end }),
 }
@@ -260,10 +256,12 @@ app = ui.app{
   on_layout = function(_, w, h)
     width = w
     chart.hidden = h < 20 or w < 60 or not data or data.messages == 0 or posts.query ~= ""
-    -- Two fifths of the pane, or what a shorter tree leaves free.
-    local free = tabs.index < 3 and h - tabs.height - #view().items or 0
-    latest.height = math.max(math.floor(h * 0.4), free)
-    latest.hidden = latest.height < 6 or not data or #data.posts == 0
+    -- A tree keeps all its rows. The list of messages can be endless, so it keeps ten.
+    local used = #view().items
+    if tabs.index == 3 then used = math.min(10, used) * 2 + (chart.hidden and 0 or chart.height) end
+    local shown = math.min(4, #(data and data.posts or {}))
+    latest.height = 2 + 2 * shown
+    latest.hidden = shown == 0 or h - tabs.height - used < latest.height
   end,
 }
 

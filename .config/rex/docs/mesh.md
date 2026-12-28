@@ -8,7 +8,7 @@
 | Channels | Every channel with its agents, its messages of the last day and what it is for. `general` holds everyone and comes last |
 | Traffic | The messages of the last 24 hours between all agents of the mesh, with how far each got. It lists the latest 200 |
 
-Below every tab, two fifths of the pane, or what a short tree leaves free, show the latest messages of all computers, with up to three lines of text each, or one in a narrow pane. Click them to open Traffic.
+Below every tab, the last four messages of all computers show when the pane has room for them under the whole tree, or under ten messages in Traffic. Click them to open Traffic.
 
 **Enter** opens an item in its own pane, or folds a computer or channel. **Ctrl+D** opens a computer, with its route and any problem in full, or a channel. **Ctrl+C** copies the whole message. **F5** starts a stopped mesh, or restarts one that still runs older code. The pane reads every two seconds, and less often when nobody uses it or sees it.
 

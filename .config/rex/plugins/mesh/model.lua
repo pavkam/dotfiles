@@ -181,8 +181,7 @@ function M.row(item, data, width)
 end
 
 -- Two rows for one post: who wrote to whom and when, then how it begins.
--- With `lines` its text wraps over up to that many.
-function M.post_rows(post, here, width, lines)
+function M.post_rows(post, here, width)
   local icon, style = M.state(post)
   icon = ui.padded_icon(icon)
   local time = M.time(post.sent)
@@ -195,18 +194,11 @@ function M.post_rows(post, here, width, lines)
   end
   local gap = math.max(1, room + 1 - ui.width(from) - ui.width(to))
   local indent = (" "):rep(ui.width(icon))
-  local rows = { { { icon, style }, { from, "title" }, { " → ", "muted" }, { to, post.channel and "accent" or "title" },
-    (" "):rep(gap), { time, "muted" } } }
-  width = math.max(1, width - ui.width(indent))
-  local text = ui.display(M.excerpt(post))
-  local wrapped = lines and ui.wrap_words(text, width) or { text }
-  for i = 1, math.min(#wrapped, lines or 1) do
-    -- The last row takes the rest, so that it shows where the text is cut.
-    local rest = i == lines and table.concat(wrapped, " ", i) or wrapped[i]
-    if i == #wrapped and post.cut then rest = rest .. "…" end
-    rows[#rows + 1] = { indent, { ui.fit_head(rest, width), "text" } }
-  end
-  return rows
+  return {
+    { { icon, style }, { from, "title" }, { " → ", "muted" }, { to, post.channel and "accent" or "title" },
+      (" "):rep(gap), { time, "muted" } },
+    { indent, { ui.fit_head(ui.display(M.excerpt(post)), math.max(1, width - ui.width(indent))), "text" } },
+  }
 end
 
 local function agents_section(agents, here)
