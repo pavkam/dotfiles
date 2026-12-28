@@ -791,5 +791,27 @@ class Mem(unittest.TestCase):
             self.assertEqual(json.loads(c.mem("context", "--within", within, human=False, MEM_READONLY="1"))["text"], "")
 
 
+class StyledContext(unittest.TestCase):
+    def test_bullets_that_end_in_a_colon_are_not_labels(self):
+        import importlib.util
+        import io
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("mem_under_test", MEM)
+        mem = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mem)
+
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        text = "# Memory\nStanding rules:\n- Save what matters:\n  - nested:\n"
+        with mock.patch.dict(os.environ, {"TERM": "xterm"}), mock.patch("sys.stdout", Terminal()):
+            os.environ.pop("NO_COLOR", None)
+            lines = mem.styled_context(text, True).splitlines()
+        self.assertIn("\x1b[1m", lines[0])
+        self.assertIn("\x1b[36m", lines[1])
+        self.assertEqual(lines[2:], ["- Save what matters:", "  - nested:"])
+
+
 if __name__ == "__main__":
     unittest.main()

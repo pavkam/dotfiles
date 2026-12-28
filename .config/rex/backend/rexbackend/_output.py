@@ -56,9 +56,10 @@ def colored(stream):
 
 def clean(text):
     """Text from outside as one safe line: escape sequences, control and format characters
-    (bidirectional overrides too) are removed, and white space becomes one space."""
+    (bidirectional overrides too, but not the zero width joiner) are removed, and white space becomes one space."""
     text = _BREAKS.sub(" ", _ESCAPES.sub("", str(text)))
-    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp"))
+    # The zero width joiner stays: emoji sequences need it.
+    return "".join(c for c in text if c == "\u200d" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp"))
 
 
 def paint(text, role="label", *, stream=None):
@@ -76,6 +77,10 @@ def render(data, *, stream=None, indent=0):
     pad, lines = "  " * indent, []
 
     def leaf(value):
+        if isinstance(value, str) and ("\n" in value or "\r" in value):
+            # Line breaks stay: each line is cleaned and painted alone, continuations are indented.
+            shown = [paint(line, "value", stream=stream) for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+            return ("\n" + pad + "  ").join(shown)
         if value is None or value in ([], {}, ()):
             return paint("-" if value is None else "none", "muted", stream=stream)
         if isinstance(value, bool):
