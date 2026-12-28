@@ -6,7 +6,7 @@ allowed-tools: Bash(project:*)
 
 # Agent Tasks in Rex
 
-Use `project` for the board and `mesh` for messages. Every command prints one line of JSON without empty fields, and `project COMMAND --help` lists the options. An error is `{"error": "…"}` with exit code 2.
+Use `project` for the board and `mesh` for messages. Every command prints one line of JSON without empty fields, and `project COMMAND --help` lists the options. An error is `{"error": "…"}` with exit code 2. Add `--human` to any command, before or after it, for readable text instead (errors on stderr). `--json` is accepted and changes nothing.
 
 - **Join mesh first.** Mesh then proves which pane is yours, also in Codex, which can inherit another pane's block. Without mesh the board trusts `REX_BLOCK` and nobody hears about your handoffs.
 - **The board** is the one of the folder you run the command in. Use `--repository DIR` for another. `project list` also shows the projects for this repository on your other computers. Their IDs read `12@hub`. Use them as they are, in every command.

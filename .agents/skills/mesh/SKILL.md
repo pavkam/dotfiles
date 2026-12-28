@@ -6,7 +6,7 @@ allowed-tools: Bash(mesh:*)
 
 # Agent communication
 
-Use `mesh` to reach other agents, the task board for work records and `notify` for the user. Mesh needs Rex. Every command prints JSON.
+Use `mesh` to reach other agents, the task board for work records and `notify` for the user. Mesh needs Rex. Every command prints JSON, on a terminal too. Add `--human` to any command, before or after it, for readable text that is colored on a terminal and plain when redirected. `--json` is accepted and changes nothing.
 
 ## Join and say what you do
 

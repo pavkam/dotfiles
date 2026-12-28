@@ -1,0 +1,124 @@
+"""How mesh prints for people. --human shows these views, and every other command or reply the generic rendering."""
+from .. import _output as output
+
+STATES = {"acknowledged": "ok", "read": "ok", "received": "warn", "pending": "warn", "failed": "error"}
+
+
+def tint(value, role="value"):
+    return output.paint(value, role)
+
+
+def tag(key, value, role="value"):
+    return f"{output.paint(key, 'label')} {tint(value, role)}"
+
+
+def indent(text, pad="    "):
+    """A message of several lines, each one cleaned on its own."""
+    lines = [output.clean(line) for line in str(text).splitlines()] or [""]
+    return "\n".join(pad + line for line in lines)
+
+
+def stamp(value):
+    return tint(value, "muted")
+
+
+def message(row):
+    """One message of mail or a watch: when, who, where, ID, then the text."""
+    where = f" in #{output.clean(row['channel'])}" if row.get("channel") else ""
+    if row.get("kind") not in (None, "message"):
+        return f"{stamp(row.get('sent', ''))} {output.paint(row.get('kind', ''), 'muted')} {tint(row.get('from', ''))}{where}"
+    mark = "" if row.get("acknowledged") is None else " " + (
+        output.paint("acknowledged", "ok") if row["acknowledged"] else output.paint("unread", "warn"))
+    head = f"{stamp(row.get('sent', ''))} {output.paint('from', 'label')} {tint(row.get('from', ''))}{where}"
+    return f"{head}{mark}\n{indent(row.get('message', ''))}\n{output.paint('id', 'muted')} {tint(row.get('id', ''), 'muted')}"
+
+
+def receipt(row):
+    role = STATES.get(row.get("status"), "value")
+    line = f"{output.paint('to', 'label')} {tint(row.get('to', ''))}  {output.paint(row.get('status', ''), role)}"
+    if row.get("id"):
+        line += f"  {output.paint('id', 'muted')} {tint(row['id'], 'muted')}"
+    if row.get("error"):
+        line += f"\n{indent(row['error'])}"
+    return line
+
+
+def agent(row):
+    line = f"{output.paint(row.get('address', ''), 'heading')}  {tint(row.get('role', ''))}"
+    if row.get("workspace"):
+        line += f"  {output.paint('workspace', 'label')} {tint(row['workspace'])}"
+    if row.get("description"):
+        line += f"\n{indent(row['description'], '  ')}"
+    channels = row.get("channels")
+    if channels:
+        names = sorted(channels) if isinstance(channels, (list, dict)) else [channels]
+        line += f"\n  {output.paint('channels', 'label')} {tint(', '.join(map(str, names)))}"
+    return line
+
+
+def channel(row):
+    agents = row.get("agents") or []
+    line = f"{output.paint('#' + str(row.get('id', '')), 'heading')}  {output.paint(str(len(agents)) + ' agents', 'muted')}"
+    if row.get("description"):
+        line += f"\n{indent(row['description'], '  ')}"
+    if agents:
+        line += f"\n  {tint(', '.join(map(str, agents)))}"
+    return line
+
+
+def lines(rows, each, empty):
+    return "\n\n".join(each(r) for r in rows) if rows else output.paint(empty, "muted")
+
+
+def status(data):
+    if not data.get("running"):
+        return output.paint("Mesh is not running.", "warn")
+    rows = [tag("host", data.get("host", "")), tag("agents", f"{data.get('agents', 0)} ({data.get('local', 0)} here)"),
+            tag("pending", data.get("pending", 0), "warn" if data.get("pending") else "value")]
+    for name, value in sorted((data.get("links") or {}).items()):
+        rows.append(f"{output.paint('link', 'label')} {tint(name)} {output.paint(value, 'muted')}")
+    for name, path in sorted((data.get("routes") or {}).items()):
+        rows.append(f"{output.paint('route', 'label')} {tint(name)} {output.paint('via ' + ' → '.join(map(str, path)) if isinstance(path, list) else path, 'muted')}")
+    for name, problem in sorted((data.get("errors") or {}).items()):
+        rows.append(f"{output.paint('error', 'error')} {tint(name)} {output.clean(problem)}")
+    if data.get("warning"):
+        rows.append(output.paint(data["warning"], "warn"))
+    return "\n".join(rows)
+
+
+def view(op, data):
+    """Styled text for the commands with a purpose-built view, None for the generic rendering."""
+    if op in ("inbox",) and isinstance(data, list):
+        return lines(data, message, "No unread messages.")
+    if op == "watch" and isinstance(data, dict):
+        return message(data)
+    if op in ("send", "broadcast", "receipt"):
+        rows = data if isinstance(data, list) else [data]
+        if all(isinstance(r, dict) for r in rows):
+            return lines(rows, receipt, "Nobody else is in that channel.")
+    if op == "list" and isinstance(data, list):
+        return lines(data, agent, "Nobody matches.")
+    if op == "channels" and isinstance(data, list):
+        return lines(data, channel, "No channels.")
+    if op == "channel" and isinstance(data, dict) and "agents" in data:
+        return channel(data)
+    if op == "channel" and isinstance(data, dict) and "left" in data:
+        return f"{output.paint('Left', 'ok')} #{output.clean(data['left'])}"
+    if op in ("whoami", "join") and isinstance(data, dict) and "address" in data:
+        return agent(data)
+    if op == "leave" and isinstance(data, dict) and "left" in data:
+        return f"{output.paint('Left', 'ok')} {tint(data['left'])}"
+    if op == "ack" and isinstance(data, dict) and "acknowledged" in data:
+        return f"{output.paint('Acknowledged', 'ok')} {len(data['acknowledged'])}, {data.get('unread', 0)} unread"
+    if op in ("status", "start") and isinstance(data, dict) and "running" in data:
+        return status(data)
+    if op == "routes" and isinstance(data, dict):
+        return "\n".join(f"{tint(h)} {output.paint('via ' + ' → '.join(map(str, p)) if isinstance(p, list) else str(p), 'muted')}"
+                         for h, p in sorted(data.items())) or output.paint("No routes.", "muted")
+    return None
+
+
+def show(op, data, human, error=False):
+    """Print one reply as JSON, or in the view of its command."""
+    text = view(op, data) if human and not error else None
+    output.emit(data, human=human, text=text, error=error)
