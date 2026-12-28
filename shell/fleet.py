@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """CPU, memory, disk and availability of this computer and of every host in Rex.
 
-  fleet status [--cpu] [--mem] [--disk] [--json]
+  fleet status [--cpu] [--mem] [--disk] [--human]
 
-Without --cpu, --mem or --disk it reports all three. Also a module: collect() returns
-what --json prints.
+Without --cpu, --mem or --disk it reports all three. It prints JSON; --human prints a table,
+colored on a terminal. --json is accepted and ignored, and --human wins over it. Also a module:
+collect() returns the report.
 
 This computer is read directly. Each other host runs the same small shell script in
 a Rex block that no window shows, and the block is closed as soon as it is read.
@@ -13,9 +14,8 @@ Nothing is installed or changed on the hosts.
 
 The exit status is 0 even when hosts are offline or failed. When the hosts cannot be
 listed, the report has this computer and a top-level "error": "discovery", and the status
-is 0 with --json and 1 without. It is 130 when interrupted.
+is 0 for JSON and 1 with --human. It is 130 when interrupted.
 """
-import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
@@ -29,6 +29,10 @@ import sys
 import threading
 import time
 import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex/backend"))
+from rexbackend import _output as output
 
 METRICS = ("cpu", "mem", "disk")
 # Seconds. A call under way at BUDGET can overrun it by 1, and closing its block takes up to CALL + 1,
@@ -379,34 +383,53 @@ def load(number):
     return "%.*f" % (2 if number < 10 else 1 if number < 100 else 0, number)
 
 
-def table(report, metrics):
-    columns = [("HOST", lambda h: "".join(c if c.isprintable() else "?" for c in h["name"])),
-               ("STATE", lambda h: h.get("error") or ("online" if h["online"] else "offline"))]
+def percent_role(value):
+    return "error" if value >= 90 else "warn" if value >= 75 else "ok"
+
+
+def table(report, metrics, stream=None):
+    """The hosts as aligned columns, with colors where the stream takes them."""
+    def state(h):
+        return h.get("error") or ("online" if h["online"] else "offline")
+
+    columns = [("HOST", lambda h: output.clean(h["name"]) or "?", lambda h: "value"),
+               ("STATE", state, lambda h: "error" if h.get("error") else "ok" if h["online"] else "warn")]
     if "cpu" in metrics:
-        columns += [("CPU", lambda h: "%.0f%%" % h["cpu_pct"]), ("CORES", lambda h: str(h["cores"])),
-                    ("LOAD 1m/5m", lambda h: "%s/%s" % (load(h["load_1m"]), load(h["load_5m"])))]
+        columns += [("CPU", lambda h: "%.0f%%" % h["cpu_pct"], lambda h: percent_role(h["cpu_pct"])),
+                    ("CORES", lambda h: str(h["cores"]), None),
+                    ("LOAD 1m/5m", lambda h: "%s/%s" % (load(h["load_1m"]), load(h["load_5m"])), None)]
     if "mem" in metrics:
-        columns += [("MEM", lambda h: "%.0f%%/%s" % (h["mem_used_pct"], size(h["mem_total_bytes"]))),
-                    ("PRESSURE", lambda h: h["mem_pressure"] or "-"),
-                    ("SWAP", lambda h: size(h["swap_used_bytes"]))]
+        columns += [("MEM", lambda h: "%.0f%%/%s" % (h["mem_used_pct"], size(h["mem_total_bytes"])),
+                     lambda h: percent_role(h["mem_used_pct"])),
+                    ("PRESSURE", lambda h: h["mem_pressure"] or "-",
+                     lambda h: {"normal": "ok", "warning": "warn", "critical": "error"}.get(h["mem_pressure"], "muted")),
+                    ("SWAP", lambda h: size(h["swap_used_bytes"]), None)]
     if "disk" in metrics:
-        columns += [("DISK", lambda h: "%.0f%%" % h["disk_used_pct"]),
-                    ("FREE", lambda h: size(h["disk_free_bytes"]))]
-    rows = [[title for title, _ in columns]]
+        columns += [("DISK", lambda h: "%.0f%%" % h["disk_used_pct"], lambda h: percent_role(h["disk_used_pct"])),
+                    ("FREE", lambda h: size(h["disk_free_bytes"]), None)]
+    rows = [[(title, "label") for title, _, _ in columns]]
     for host in report["hosts"]:
         row = []
-        for _, show in columns:
+        for _, show, role in columns:
             try:
-                row.append(show(host))
+                text = show(host)
+                row.append((text, "muted" if text == "-" else role(host) if role else "value"))
             except KeyError:
-                row.append("-")
+                row.append(("-", "muted"))
         rows.append(row)
-    widths = [max(len(row[i]) for row in rows) for i in range(len(columns))]
-    return "\n".join(" ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows)
+    widths = [max(len(row[i][0]) for row in rows) for i in range(len(columns))]
+    lines = []
+    for row in rows:
+        cells = [output.paint(text, role, stream=stream) + " " * (width - len(text))
+                 for (text, role), width in zip(row, widths)]
+        lines.append(" ".join(cells).rstrip())
+    return "\n".join(lines)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="fleet", description="The state of this computer and the hosts in Rex.")
+    parser = output.Parser(prog="fleet", description="The state of this computer and the hosts in Rex. "
+                           "Prints JSON; --human prints a table.")
+    output.add_flags(parser)
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.required = True
     status = commands.add_parser("status", help="CPU, memory, disk and availability",
@@ -414,9 +437,9 @@ def main(argv=None):
     status.add_argument("--cpu", action="store_true", help="CPU use, cores and load")
     status.add_argument("--mem", action="store_true", help="memory, memory pressure and swap")
     status.add_argument("--disk", action="store_true", help="disk use and free space")
-    status.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    output.add_flags(status)
     status.epilog = "A snapshot: CPU is sampled for one second. PRESSURE reports macOS memory pressure."
-    args = parser.parse_args(argv)
+    args, human = output.parse(parser, argv)
     metrics = [name for name in METRICS if getattr(args, name)] or list(METRICS)
 
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -424,14 +447,15 @@ def main(argv=None):
     report = collect(metrics)
     if STOP.is_set():
         return 130
-    print(json.dumps(report, allow_nan=False) if args.json else table(report, metrics))
-    if report.get("warning"):
-        print("fleet: warning: " + report["warning"], file=sys.stderr)
-    if report.get("error"):
-        print("fleet: error: %s: %s" % (report["error"], PROBLEMS[report["error"]]), file=sys.stderr)
-        # Whoever reads the JSON finds the error in it, and still gets this computer.
-        return 0 if args.json else 1
-    return 0
+    output.emit(report, human=human, text=table(report, metrics) if human else None)
+    if not human:
+        # Whoever reads the JSON finds the warning and the error in it, and still gets this computer.
+        return 0
+    for key, role in (("warning", "warn"), ("error", "error")):
+        if report.get(key):
+            text = "fleet: %s: %s" % (key, PROBLEMS.get(report[key], report[key]) if key == "error" else report[key])
+            output.emit({key: report[key]}, human=True, error=True, text=output.paint(text, role, stream=sys.stderr))
+    return 1 if report.get("error") else 0
 
 
 if __name__ == "__main__":
