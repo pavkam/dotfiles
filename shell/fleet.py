@@ -128,7 +128,9 @@ def parse(output, mark, metrics):
     if "done" not in values:
         return None
     try:
-        one = lambda key: values[key][0]
+        def one(key):
+            return values[key][0]
+
         result = {}
         darwin = "darwin" in values
         if not darwin and "linux" not in values:

@@ -12,9 +12,10 @@ import time
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import fleet
+
 SHELL = Path(__file__).parents[1]
-sys.path.insert(0, str(SHELL))
-import fleet  # noqa: E402
 
 MAC = """M darwin 1
 M cores 8
