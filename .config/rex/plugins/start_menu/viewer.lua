@@ -248,7 +248,7 @@ local agent_items, agent_index = agent_tabs()
 tabs = ui.tabs{ items = agent_items, index = agent_index, icons = icons, options = { details } }
 
 -- The header: the cat, and which machine this is.
-local banner = ui.widget({ height = cat.height, search_header = true, transitions = false }, {})
+local banner = ui.widget({ height = cat.height + 1, search_header = true, transitions = false }, {})
 function banner:draw(width, _, _, header_width)
   local art = cat.lines((cat.step(os.clock())))
   local function count(n, one, many) return n .. " " .. (n == 1 and one or many) end
@@ -264,6 +264,7 @@ function banner:draw(width, _, _, header_width)
     local room = i == 1 and header_width or width
     lines[i] = " " .. art[i] .. ui.line(room - cat.width - 1, { "  ", unpack(beside[i]) })
   end
+  lines[cat.height + 1] = ui.line(width, {}) -- air above the tabs
   return lines
 end
 function banner:overlay(lines, now)
