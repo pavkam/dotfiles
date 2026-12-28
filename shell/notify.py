@@ -9,7 +9,12 @@
   notify --get ID
   notify --clear --id ID
 
-Sending prints the request ID and returns at once unless you use --block.
+Every command prints one JSON value on stdout, and {"error": ...} with a nonzero
+status when it fails. --human prints readable text instead, in colour on a
+terminal, and errors on stderr. --json is accepted and does nothing; --human
+wins wherever both appear.
+
+Sending prints {"id": ...} and returns at once unless you use --block.
 With --block the ID goes to stderr before the wait. Both --block and --wait
 print one JSON result on stdout. Inspect the answer before acting. A recorded
 answer can be "No". A timeout leaves the question alone. Resume with --wait ID.
@@ -23,6 +28,7 @@ import difflib
 import fcntl
 import hashlib
 import http.client
+import importlib
 import ipaddress
 import json
 import math
@@ -38,6 +44,9 @@ import sys
 import time
 import uuid
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex/backend"))
+output = importlib.import_module("rexbackend._output")
 
 TYPES = {
     "question": "you need an answer; the choices are optional",
@@ -933,7 +942,7 @@ def number(lowest, highest):
 
 def build_parser():
     width = max(map(len, TYPES))
-    parser = argparse.ArgumentParser(
+    parser = output.Parser(
         prog="notify", description=__doc__, allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="types:\n" + "\n".join(f"  {name:<{width}}  {use}" for name, use in TYPES.items())
         + "\n\nexit status: 0 done (when waiting, an answer was recorded), 1 try again later,"
@@ -970,6 +979,7 @@ def build_parser():
     parser.add_argument("--text", help="an answer in words")
     parser.add_argument("--id", type=identifier)
     parser.add_argument("--all", action="store_true", help="clear open requests from every sender")
+    output.add_flags(parser)
     return parser
 
 
@@ -1145,8 +1155,7 @@ def send(parser, args):
     try:
         body = pack(ident, source, fields)
     except (OSError, ValueError) as error:
-        print(f"notify: not sent: {error}", file=sys.stderr)
-        return REFUSED if isinstance(error, ValueError) else 1
+        return fail(f"not sent: {error}", REFUSED if isinstance(error, ValueError) else 1)
     if args.type not in ("question", "info"):
         # The server ends these when something newer arrives, so there is no point in sending them now.
         over = MOMENTARY | {"attention"}
@@ -1155,7 +1164,8 @@ def send(parser, args):
     if args.block:
         print(ident, file=sys.stderr, flush=True)
         return wait(ident, args.timeout)
-    print(ident)
+    emit({"id": ident}, f"{output.paint('Queued', 'ok')} {output.paint(ident, 'value')}")
+    return 0
 
 
 def refusal(ident):
@@ -1227,12 +1237,12 @@ def wait(ident, seconds):
     while True:
         queued = any(item["id"] == ident for _, item in pending())
         if reason := refusal(ident):
-            print(f"notify: not delivered: {reason}", file=sys.stderr)
-            return REFUSED
+            return fail(f"not delivered: {reason}", REFUSED)
         left = end - time.monotonic()
         if left <= 0:
             show({"id": ident, "state": "queued" if queued else "timed_out", "timedOut": True, "answer": None})
-            print(f"notify: wait timed out. Resume with notify --wait {ident}", file=sys.stderr)
+            print("notify: " + (output.paint("wait timed out", "warn", stream=sys.stderr) if MODE["human"] else "wait timed out")
+                  + f". Resume with notify --wait {ident}", file=sys.stderr)
             return STILL_WAITING
         if queued:
             time.sleep(min(0.25, left))
@@ -1250,16 +1260,88 @@ def wait(ident, seconds):
             show(item)
             return outcome(item)
         if code == REFUSED:
-            print(f"notify: {error}", file=sys.stderr)
-            return REFUSED
+            return fail(error, REFUSED)
         if code == 0:
             retry = 1
         time.sleep(max(0, min(retry, end - time.monotonic())))
         retry = min(5, retry * 2)
 
 
+MODE = {"human": False}
+STATES = {"queued": ("Queued", "warn"), "sent": ("Sent", "ok"), "open": ("Waiting for an answer", "warn"),
+          "answered": ("Answered", "ok"), "cleared": ("Cleared", "muted"), "replaced": ("Replaced", "muted"),
+          "expired": ("Expired", "warn"), "timed_out": ("Timed out", "error")}
+PHONES = {"accepted": ("accepted by Apple", "ok"), "muted": ("muted by the user", "muted"), "disabled": ("turned off", "muted"),
+          "no_devices": ("no device is paired", "warn"), "unavailable": ("Apple is unavailable", "warn"),
+          "partial_or_failed": ("partly or not delivered", "error"), "unknown": ("unknown", "muted"), "not_sent": ("not sent", "muted")}
+
+
+def emit(data, text=None):
+    """One JSON value on stdout, or the readable text for a person."""
+    output.emit(data, human=MODE["human"], text=text)
+
+
+def fail(text, code):
+    """An error as {"error": ...} on stdout, or a line on stderr for a person. The caller exits with the code."""
+    text = " ".join(str(text).split())
+    output.emit({"error": text}, human=MODE["human"], error=True, text=output.paint(f"notify: {text}", "error", stream=sys.stderr))
+    return code
+
+
+def lines_of(text, role="value"):
+    return [output.paint(line, role) for line in str(text).split("\n")]
+
+
+def describe_notice(item):
+    """A notice as a person reads it: its state, what it says, the choices and the answer, the facts and the links."""
+    state = str(item.get("state"))
+    word, role = STATES.get(state, (state, "value"))
+    shown = {"id", "state", "answer", "choices", "facts", "links", "body", "message", "push", "timedOut"}
+    out = [f"{output.paint(word, role)}  {output.paint(item.get('id') or '', 'muted')}"]
+    if item.get("body") or item.get("message"):
+        out += lines_of(item.get("body") or item.get("message"))
+    answer = item.get("answer") if isinstance(item.get("answer"), dict) else {}
+    choices = item.get("choices") if isinstance(item.get("choices"), list) else []
+    if choices:
+        out.append(output.paint("Choices", "heading"))
+        out += [f"  {output.paint(str(number) + '.', 'label')} "
+                + output.paint(choice, "ok" if answer.get("choice") == number else "value") for number, choice in enumerate(choices, 1)]
+    if answer:
+        number = f"{answer['choice']}. " if answer.get("choice") else ""
+        out.append(f"{output.paint('Answer', 'label')}: {output.paint(number + str(answer.get('text', '')), 'ok')}")
+    if item.get("push") is not None:
+        words, tone = PHONES.get(item["push"], (str(item["push"]), "value"))
+        out.append(f"{output.paint('Phone', 'label')}: {output.paint(words, tone)}")
+    facts = [fact for fact in item.get("facts") or () if isinstance(fact, dict)]
+    if facts:
+        out.append(output.paint("Facts", "heading"))
+        out += [f"  {output.paint(fact.get('label', ''), 'label')}: {output.paint(fact.get('value', ''), 'value')}" for fact in facts]
+    links = [link_ for link_ in item.get("links") or () if isinstance(link_, dict)]
+    if links:
+        out.append(output.paint("Links", "heading"))
+        out += [f"  {output.paint(link_.get('url', ''), 'value')}" + (f" {output.paint(link_['title'], 'muted')}" if link_.get("title") else "")
+                for link_ in links]
+    rest = {key: value for key, value in item.items() if key not in shown}
+    if item.get("timedOut"):
+        rest["timedOut"] = True
+    if rest:
+        out.append(output.render(rest))
+    return "\n".join(out)
+
+
+def readable(value):
+    """What a person reads of any answer: notices in full, anything else in the generic way."""
+    if isinstance(value, dict) and "state" in value:
+        return describe_notice(value)
+    if isinstance(value, list) and value and all(isinstance(entry, dict) and "state" in entry for entry in value):
+        return "\n\n".join(map(describe_notice, value))
+    if isinstance(value, list) and not value:
+        return output.paint("Nothing is open.", "muted")
+    return output.render(value)
+
+
 def show(value):
-    print(json.dumps(value, indent=2, ensure_ascii=False))
+    emit(value, readable(value) if MODE["human"] else None)
 
 
 def relay(method, path="", body=None):
@@ -1270,28 +1352,58 @@ def relay(method, path="", body=None):
 def report(code, value, error):
     if code == 0:
         show(value)
-    else:
-        print(f"notify: {error}", file=sys.stderr)
-    return code
+        return 0
+    return fail(error, code)
+
+
+def describe_status(data):
+    waiting = data["to_deliver"]
+    out = [f"{output.paint('To deliver', 'label')}: {output.paint(waiting, 'warn' if waiting else 'ok')}"]
+    if data.get("problem"):
+        out.append(f"{output.paint('Last problem', 'label')}: {output.paint(data['problem'], 'error')}")
+    for failure in data.get("clear_failed", ()):
+        out.append(f"{output.paint('Clear failed', 'label')}: {output.paint(failure.get('reason', ''), 'error')} "
+                   + output.paint(json.dumps(failure.get("target"), ensure_ascii=False), "muted"))
+    if "server" in data:
+        out += [output.paint("Server", "heading"), output.render(data["server"], indent=1)]
+    if data.get("error"):
+        out.append(f"{output.paint('Server', 'label')}: {output.paint(data['error'], 'error')}")
+    return "\n".join(out)
 
 
 def status():
-    print(f"to deliver: {len(pending())}")
+    """One object for the queue, its problems and the server, also when the server can't be asked."""
+    data = {"to_deliver": len(pending())}
     if problem := load(PROBLEM):
-        print(f"last problem: {problem}")
+        data["problem"] = str(problem)
     forget_old(CLEAR_FAILURES, LIFE)
-    for path in sorted(CLEAR_FAILURES.glob("*.json")):
-        if failure := load(path):
-            print("clear failed:", json.dumps(failure, ensure_ascii=False))
-    return relay("GET", "/status")
+    failures = [failure for failure in map(load, sorted(CLEAR_FAILURES.glob("*.json"))) if failure]
+    if failures:
+        data["clear_failed"] = failures
+    code, server_data, error = ask_server("GET", "/status")
+    if code == 0:
+        data["server"] = server_data
+    else:
+        data["error"] = " ".join(str(error).split())
+    emit(data, describe_status(data) if MODE["human"] else None)
+    return code
 
 
 def main():
-    if sys.argv[1:] == ["--skill"]:
+    if [word for word in sys.argv[1:] if word not in ("--json", "--human")] == ["--skill"]:
         print((Path(__file__).resolve().parents[1] / ".agents/skills/notify/SKILL.md").read_text(encoding="utf-8"), end="")
         return 0
+    MODE["human"] = output.requested(sys.argv[1:])
     parser = build_parser()
+    try:
+        return run(parser)
+    except output.UsageError as error:
+        return fail(error, 2)
+
+
+def run(parser):
     args = parser.parse_args()
+    MODE["human"] = output.human(args)
     if args.skill:
         parser.error("use --skill on its own")
     try:
@@ -1309,8 +1421,7 @@ def main():
     if server() is None:
         if action == "status":
             return status()
-        print("notify: NOTIFY_SERVER is not set. Add it to ~/.zshenv.local.", file=sys.stderr)
-        return 1
+        return fail("NOTIFY_SERVER is not set. Add it to ~/.zshenv.local.", 1)
     if pending():
         # What a restart left behind goes out with the next call, whatever it is.
         start_delivery()
@@ -1322,8 +1433,7 @@ def main():
             parser.error("use valid UTF-8 for the message")
     if action == "get":
         if reason := refusal(args.get):
-            print(f"notify: not delivered: {reason}", file=sys.stderr)
-            return REFUSED
+            return fail(f"not delivered: {reason}", REFUSED)
         if any(item["id"] == args.get for _, item in pending()):
             return show({"id": args.get, "state": "queued"})
         return report(*read_notice(args.get))
@@ -1338,10 +1448,12 @@ def main():
         removed = withdraw(lambda item: item["type"] in MOMENTARY | {"question", "attention"} and
                            (args.all or item["id"] == args.id or item["sender"] == args.sender))
         if args.id:
-            return clear(args.id, withdrawn=args.id in removed)
+            clear(args.id, withdrawn=args.id in removed)
+            return emit({"id": args.id}, f"{output.paint('Clearing', 'ok')} {output.paint(args.id, 'value')}")
         # With an ID of its own, so that a second try can't end what was asked in the meantime.
         which = {"all": True} if args.all else {"sender": args.sender}
-        return queue("POST", "/clear", {"requestId": str(uuid.uuid4()), **which})
+        queue("POST", "/clear", {"requestId": str(uuid.uuid4()), **which})
+        return emit(which, f"{output.paint('Clearing', 'ok')} " + output.paint("everything" if args.all else args.sender, "value"))
     if action == "list":
         return relay("GET")
     return status()

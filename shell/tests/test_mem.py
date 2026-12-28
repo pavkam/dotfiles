@@ -380,7 +380,9 @@ class Mem(unittest.TestCase):
 
     def test_json_everywhere(self):
         one, two = self.computer("one"), self.computer("two")
-        ask = lambda c, *args, **options: json.loads(c.mem(*args, "--json", **options))
+        def ask(c, *args, **options):
+            return json.loads(c.mem(*args, "--json", **options))
+
         fields = [x for k, v in KILN.items() for x in ("--" + k, v)]
         saved = ask(one, "save", *fields, stdin=BODY)
         self.assertEqual((saved["status"], saved["ref"], saved["bank"], saved["sent"]), ("saved", "main/kiln-lamp", "shared", True))
@@ -772,6 +774,20 @@ class Mem(unittest.TestCase):
                 self.assertNotIn("\x1b", re.sub("\x1b\\[[0-9;]*m", "", self.terminal(c, *args, "--human")[0]))
         self.assertNotIn("\x1b", c.mem("get", "--name", "kiln-lamp"))
         self.assertNotIn("hijack\x07", c.mem("get", "--name", "kiln-lamp", human=False))
+
+    def test_skill_ignores_the_output_flags_and_within_is_checked(self):
+        c = Computer(self, "bare")
+        guide = c.mem("--skill", human=False)
+        self.assertIn("name: shared-memory", guide)
+        for args in (["--json", "--skill"], ["--skill", "--json"], ["--human", "--skill"], ["--skill", "--human", "--json"]):
+            self.assertEqual(c.mem(*args, human=False), guide)
+        c.mem("--skill", "extra", human=False, code=2)
+        for within in ("-1", "inf", "nan", "1e400", "x"):
+            with self.subTest(within=within):
+                out = c.mem("context", "--within", within, human=False, MEM_READONLY="1", code=2)
+                self.assertEqual(json.loads(out)["code"], 2)
+                self.assertNotIn("Traceback", out)
+        self.assertEqual(json.loads(c.mem("context", "--within", "5", human=False, MEM_READONLY="1"))["text"], "")
 
 
 if __name__ == "__main__":

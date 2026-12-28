@@ -996,6 +996,8 @@ def options():
 def act(o, human=False):
     """Do what was asked: (data, text for --human, exit code)."""
     if o.cmd == "context":
+        if o.within is not None and not 0 <= o.within <= 86400:
+            raise Refused("--within must be a number of seconds from 0 to 86400")
         if o.within:
             signal.signal(signal.SIGALRM, too_slow)
             signal.setitimer(signal.ITIMER_REAL, o.within)
@@ -1082,7 +1084,7 @@ def fail(text, code, human):
 
 
 def main():
-    if sys.argv[1:] == ["--skill"]:
+    if [word for word in sys.argv[1:] if word not in ("--json", "--human")] == ["--skill"]:
         print((Path(__file__).resolve().parents[1] / ".agents/skills/shared-memory/SKILL.md").read_text(encoding="utf-8"), end="")
         return 0
     human = MODE["human"] = output.requested(sys.argv[1:])
