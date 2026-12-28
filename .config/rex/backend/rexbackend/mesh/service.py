@@ -156,7 +156,7 @@ def request(args, each=None):
         if op == "wake":
             return {"running": True}
         # A daemon from before channels ignores --channel and would post to every agent.
-        if (op in ("channel", "channels") or args.get("channel") is not None) and outdated(path):
+        if (op in ("channel", "channels", "fleet") or args.get("channel") is not None) and outdated(path):
             raise MeshError("Channels need the current daemon. " + RESTART)
         # One from before verified callers cannot tell who runs this command.
         if (op == "whoami" or op == "join" and not args.get("from") or "agent" in args and not args["agent"]

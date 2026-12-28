@@ -28,6 +28,7 @@ def parse(argv):
   mesh channel create release "Use this channel to plan the release"
   mesh broadcast --channel release "The build is frozen"
   mesh watch
+  mesh fleet --host build-1 --state warning --id 32-HEX-DIGITS --reason cpu,memory
   mesh inbox
   mesh ack
   mesh leave
@@ -71,6 +72,11 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     for command in (roster, broadcast):
         command.add_argument("--workspace", help="match this workspace")
         command.add_argument("--role", help="match this role")
+    system = sub("fleet", "Tell every agent that a machine is under pressure, unreachable or healthy again. For services, not agents.")
+    system.add_argument("--host", required=True, help="the machine this is about")
+    system.add_argument("--state", required=True, help="warning or recovered")
+    system.add_argument("--id", required=True, help="32 hex digits, the same for every retry of this event")
+    system.add_argument("--reason", help="cpu, memory, disk or unreachable, comma separated. Warnings only")
     sub("channels", "List every channel with its description and agents.")
     actions = sub("channel", "Create, join or leave a channel.").add_subparsers(
         dest="action", metavar="action", required=True)
