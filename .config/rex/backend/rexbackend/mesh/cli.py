@@ -23,7 +23,7 @@ def parse(argv):
 
   mesh join --role writer --description "Update the release notes"
   mesh list
-  mesh send agent-reviewer "Please check the notes"
+  mesh send release-review "Please check the notes"
   mesh channels
   mesh channel create release "Use this channel to plan the release"
   mesh broadcast --channel release "The build is frozen"

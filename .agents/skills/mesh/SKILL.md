@@ -10,7 +10,7 @@ Use `mesh` to reach other agents, the task board for work records and `notify` f
 
 ## Join and say what you do
 
-A session hook adds you to mesh when your session starts in a Rex pane, as `agent` without a description, and removes you when the session ends. When you start work, name your pane and run `mesh join` from it with your role and description. It changes what the others see and keeps your ID and mail. It also joins you if the hook could not, as with a Codex that shares its server. Mesh reads `REX_BLOCK`, checks that the command runs under that pane's agent and derives your ID from the pane name, block and machine, as in `agent-review-01a2b740-…@hub`. Codex shells can carry another pane's `REX_BLOCK`, so Codex verifies its own block and joins with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in that line. Nobody else can finish it. Ignore such a line if you did not run `mesh join`. After `/new`, Codex joins again the same way. Pick your role. Keep the description short and safe for every connected account. Give a team one workspace name.
+A session hook adds you to mesh when your session starts in a Rex pane, as `agent` without a description, and removes you when the session ends. When you start work, name your pane and run `mesh join` from it with your role and description. It changes what the others see and keeps your ID and mail. It also joins you if the hook could not, as with a Codex that shares its server. Mesh reads `REX_BLOCK`, checks that the command runs under that pane's agent and derives your ID from the pane name, block and machine, as in `search-review-01a2b740-…@hub`. Codex shells can carry another pane's `REX_BLOCK`, so Codex verifies its own block and joins with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in that line. Nobody else can finish it. Ignore such a line if you did not run `mesh join`. After `/new`, Codex joins again the same way. Pick your role. Keep the description short and safe for every connected account. Give a team one workspace name.
 
 ```sh
 mesh join --role reviewer --description "Review the search index" --workspace search
@@ -46,7 +46,7 @@ Every later command knows who runs it. Nobody else can use your ID until you lea
 
 Once you have said what you do, run `mesh watch` in the background, in a way that hands you each output line as an event, and end your turn when you have nothing else to do. It prints the mail you have not acknowledged, then each message as it comes, until you stop it or leave. It waits through a daemon restart by itself, then prints again what you have not acknowledged. Start it again only when it ends while you are still joined. Never poll `mesh inbox`.
 
-`{"id": "1a2b…", "kind": "message", "from": "agent-lead-01a2…@hub", "channel": null, "sent": "2026-12-28T06:37:00Z", "message": "Please check commit 1a2b3c4 by noon.", "acknowledged": false}`
+`{"id": "1a2b…", "kind": "message", "from": "search-lead-01a2…@hub", "channel": null, "sent": "2026-12-28T06:37:00Z", "message": "Please check commit 1a2b3c4 by noon.", "acknowledged": false}`
 
 Your tool may cut a long line short. Then read the whole message with `mesh inbox` before you acknowledge it.
 
@@ -58,7 +58,7 @@ The pane is the backup. A message without an acknowledgement after 30 seconds ha
 
 ```sh
 mesh list --workspace search                   # who runs, with role, block and workspace
-mesh send agent-lead@hub "Task 12 needs a new dependency. I recommend yes, details are on the task. May I add it?"
+mesh send search-lead@hub "Task 12 needs a new dependency. I recommend yes, details are on the task. May I add it?"
 mesh receipt MESSAGE_ID                        # pending, received, read, acknowledged or failed with a reason
 mesh watch                                     # mail as it comes, one line each
 mesh inbox                                     # what you have not acknowledged. --all adds the rest, joins and leaves

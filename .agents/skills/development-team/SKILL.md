@@ -61,17 +61,17 @@ Everything a team opens carries one work name of two or three words, the same on
 | Tab | Work (Role) | `Inbox App (Dev)` |
 | Pane | the tab's name, hyphenated | `inbox-app-dev` |
 
-- Roles are Lead, Dev, Review and UX. Count from the second: `Inbox App (Dev 2)`, `inbox-app-dev-2`.
-- **Always rename first.** Before it starts anyone, the lead renames its workspace, its tab and its pane. If another team works in the same workspace, leave that name and rename only your tab and pane.
+- Roles are Lead, Dev for a builder, Review for the reviewer and tester, and UX. Count from the second: `Inbox App (Dev 2)`, `inbox-app-dev-2`.
+- **Always rename first.** Before it starts anyone, the lead renames its workspace, its tab and its pane. Members keep the names they were started with. If another team works in the same workspace, leave that name and rename only your tab and pane.
 
 ## Where agents run
 
 - **Each agent gets a tab of its own**, never a split beside the lead or another agent.
-- **Use the other computers.** Before you start an agent, look at the load, cores, free memory and disk of every connected computer. Take the one with the most room, not your own by habit. One whose load has reached its cores is full.
+- **Use the other computers.** Before you start members, look at the load, cores, free memory and disk of every connected computer. Take the one with the most room, not your own by habit. One whose load has reached its cores is full. A short-lived helper can stay with you while there is room.
 - **Mac work needs a Mac**: Apple apps, Xcode, simulators, anything seen or run on macOS. A Linux computer takes only the rest, such as servers, web, scripts, documents and reading code.
 - The computer needs a clone of the repository and a signed-in agent. Members there use a worktree of that clone.
 - Commits travel as a pushed branch where pushing is allowed, else as a `git bundle` that you copy over.
-- Work that belongs to an employer or to one computer stays there.
+- Employer work stays on the employer's computer. Other work goes there only when the project already has a clone there.
 
 ## Remove the bottleneck
 
