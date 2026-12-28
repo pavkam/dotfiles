@@ -80,4 +80,3 @@ def digest(event):
 def delivery(event, target):
     """The ID of one event for one recipient. A retry has the same, so a mailbox never gets it twice."""
     return hashlib.sha256(f"fleet\0{event}\0{target}".encode()).hexdigest()[:32]
-
