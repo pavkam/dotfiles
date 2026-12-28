@@ -137,6 +137,35 @@ class Parsing(unittest.TestCase):
         self.assertGreater(fields["disk_free_bytes"], 0)
 
 
+# What Rex 1.0.1 prints, and the forms a refusal takes.
+DIAL = ('connecting to API control: failed to WebSocket dial: failed to send handshake request: '
+        'Get "https://127.0.0.1:403/api/control": dial tcp 127.0.0.1:403: connect: connection refused')
+FAILURES = (
+    ('Error: host "Forbidden 403" could not be reached:\n  https://127.0.0.1:403: ' + DIAL, "unreachable"),
+    ("Error: connecting to Rex server https://127.0.0.1:403: " + DIAL, "unreachable"),
+    ("Error: no Rex server is running at /tmp/unauthorized/403.sock, and autostart is disabled", "unreachable"),
+    ('Error: host "Lab" could not be reached:\n  https://lab.invalid: connecting to API control: failed to '
+     'WebSocket dial: expected handshake response status code 101 but got 403', "denied"),
+    ("Error: connecting to Rex server: 401 Unauthorized", "denied"),
+    ('Error: host "Lab" could not be reached:\n  http://127.0.0.1:35137: connecting to API control: '
+     'server returned 401 Unauthorized', "denied"),
+    ('Error: host "Lab" could not be reached:\n  http://127.0.0.1:35137: connecting to API control: '
+     'server returned 403 Forbidden', "denied"),
+    ("Error: connecting to Rex server: dial unix /tmp/rex.sock: connect: permission denied", "denied"),
+    ("Error: conflict: too many blocks", "rex_error"),
+)
+
+
+class Failures(unittest.TestCase):
+    def test_what_rex_says_decides_how_a_host_is(self):
+        rex = fleet.Rex("rex", time.monotonic() + 5, "Lab")
+        for message, code in FAILURES:
+            with mock.patch.object(rex, "call", lambda *args: (4, "", message)):
+                with self.assertRaises(fleet.Failed) as raised:
+                    rex.api("server.status")
+            self.assertEqual((raised.exception.code, raised.exception.online), (code, code != "unreachable"), message)
+
+
 class Fleet(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()

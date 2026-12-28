@@ -201,6 +201,15 @@ class Failed(Exception):
         self.code, self.online = code, online
 
 
+# Rex words a failure differently for a host's label, for an address and for a socket.
+UNREACHABLE = re.compile(r'connecting to Rex server|host "[^\n]*" could not be reached|no Rex server is running at ')
+# Taken out before looking for a refusal: a label, an address or a path can read like one.
+ADDRESS = re.compile(r'"[^"\n]*"|\b[a-z]+://\S+|no Rex server is running at [^,\n]*')
+# A status only where it is named as one, since 401 and 403 are also port numbers.
+DENIED = re.compile(r"\b(?:got|status(?: code)?:?) 40[13]\b|\b40[13] (?:forbidden|unauthorized)|"
+                    r"unauthorized|forbidden|permission denied", re.I)
+
+
 class Rex:
     def __init__(self, program, deadline, host=None):
         self.program, self.deadline, self.host = program, deadline, host
@@ -222,9 +231,9 @@ class Rex:
         args = ["api", "call"] + (["-s", session] if session else []) + [method]
         status, out, err = self.call(*(args + ([json.dumps(arguments)] if arguments else [])))
         if status != 0:
-            if re.search(r"\b40[13]\b|unauthorized|forbidden|permission denied", err, re.I):
+            if DENIED.search(ADDRESS.sub(" ", err)):
                 raise Failed("denied")
-            if status is None or "connecting to Rex server" in err:
+            if status is None or UNREACHABLE.search(err):
                 raise Failed("unreachable", online=False)
             raise Failed("rex_error")
         try:
