@@ -4,6 +4,7 @@ import contextlib
 import importlib
 import io
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -26,7 +27,10 @@ class Terminal(io.StringIO):
 class Views(unittest.TestCase):
     def shown(self, op, data, tty=False, **env):
         stream = Terminal() if tty else io.StringIO()
-        with mock.patch.dict("os.environ", env), contextlib.redirect_stdout(stream):
+        # An ordinary terminal, whatever this shell says, unless a test asks for NO_COLOR or TERM=dumb.
+        with mock.patch.dict("os.environ", {"TERM": "xterm", **env}), contextlib.redirect_stdout(stream):
+            if "NO_COLOR" not in env:
+                os.environ.pop("NO_COLOR", None)
             human.show(op, data, True)
         return stream.getvalue()
 
