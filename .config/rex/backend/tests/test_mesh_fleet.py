@@ -9,11 +9,11 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_rig import Cluster, Pane  # noqa: E402
-from test_mesh_protocol import Case  # noqa: E402
-from rexbackend.mesh import MeshError, Unreachable, fleet, new_id  # noqa: E402
-from rexbackend.mesh.identity import Caller  # noqa: E402
-from rexbackend.mesh.store import Store  # noqa: E402
+from mesh_rig import Cluster, Pane
+from test_mesh_protocol import Case
+from rexbackend.mesh import MeshError, Unreachable, fleet, new_id
+from rexbackend.mesh.identity import Caller
+from rexbackend.mesh.store import Store
 
 EVENT = "0123456789abcdef0123456789abcdef"
 LOAD = "Fleet alert: build-1 is under sustained load (CPU, memory). Serialize work until the load clears."
