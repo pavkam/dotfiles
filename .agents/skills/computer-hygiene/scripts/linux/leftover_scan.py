@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Read-only Linux leftover inventory. Prints findings; never changes anything."""
-import argparse
+"""Read-only Linux leftover inventory. Prints findings as JSON; --human prints readable text. Never changes anything."""
 import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[5] / ".config/rex/backend"))
+from rexbackend import _output as output
 
 HOME = Path.home()
 NOW = time.time()
@@ -51,12 +54,14 @@ def age_days(path):
         return -1
 
 
-def section(title, rows):
-    print(f"\n## {title}")
+def section_text(title, rows):
+    """One section as readable text, colored where stdout takes colors."""
+    lines = ["", output.paint("## " + title, "heading")]
     if not rows:
-        print("(none)")
+        lines.append(output.paint("(none)", "muted"))
     for row in rows:
-        print("- " + row)
+        lines.append("- " + output.paint(row, "warn" if "UNREFERENCED" in row or row.startswith(("failed ", "broken ")) else "value"))
+    return "\n".join(lines)
 
 
 def live_refs():
@@ -376,34 +381,50 @@ ALL = "systemd links runtimes packages temp staging backups cache".split()
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = output.Parser(description=__doc__)
     ap.add_argument("--days", type=int, default=7, help="age threshold for temp entries")
     ap.add_argument("--limit", type=int, default=25)
     ap.add_argument("--only", nargs="*", help="sections: " + " ".join(ALL))
-    args = ap.parse_args()
+    output.add_flags(ap)
+    args, human = output.parse(ap)
     want = set(args.only or ALL)
+    warnings = [f"unknown section: {name}" for name in sorted(want - set(ALL))]
     refs = live_refs() if want & {"runtimes", "temp"} else ""
-    print(f"# Linux leftover inventory ({os.uname().nodename}, {time.strftime('%F %T')})")
+    host, stamp = os.uname().nodename, time.strftime("%F %T")
+    sections = []
+    if human:
+        print(output.paint(f"# Linux leftover inventory ({output.clean(host)}, {stamp})", "heading"), flush=True)
+
+    def section(key, title, rows):
+        sections.append({"id": key, "title": title, "count": len(rows), "rows": rows})
+        if human:
+            print(section_text(title, rows), flush=True)
+
     if "systemd" in want:
-        section("systemd units", scan_systemd())
+        section("systemd", "systemd units", scan_systemd())
     if "links" in want:
-        section("Broken symlinks", broken_links(
+        section("broken_links", "Broken symlinks", broken_links(
             ["~", "~/.local", "~/.config", "~/bin", "/usr/local", "/etc"], depth=4)[: args.limit * 2])
-        section("Scripts with a missing interpreter", scan_shebangs())
+        section("shebangs", "Scripts with a missing interpreter", scan_shebangs())
     if "runtimes" in want:
-        section("Runtime and tool versions", scan_runtimes(refs))
-        section("Large pip --user packages", scan_user_python(args.limit))
+        section("runtimes", "Runtime and tool versions", scan_runtimes(refs))
+        section("pip_user", "Large pip --user packages", scan_user_python(args.limit))
     if "packages" in want:
-        section("System packages, crash dumps, journals", scan_packages())
+        section("packages", "System packages, crash dumps, journals", scan_packages())
     if "temp" in want:
-        section(f"Own temp entries older than {args.days}d", scan_old(["/tmp", "/var/tmp"], args.days, args.limit, refs))
-        section("Own temp entries grouped by name", scan_temp_groups(["/tmp", "/var/tmp"], args.days, args.limit))
+        section("temp_old", f"Own temp entries older than {args.days}d", scan_old(["/tmp", "/var/tmp"], args.days, args.limit, refs))
+        section("temp_groups", "Own temp entries grouped by name", scan_temp_groups(["/tmp", "/var/tmp"], args.days, args.limit))
     if "staging" in want:
-        section("Install/update staging leftovers", scan_staging(args.limit))
+        section("staging", "Install/update staging leftovers", scan_staging(args.limit))
     if "backups" in want:
-        section("Backup and merge copies", scan_backups(args.limit * 2))
+        section("backups", "Backup and merge copies", scan_backups(args.limit * 2))
     if "cache" in want:
-        section("XDG cache by size", scan_cache(args.limit))
+        section("cache", "XDG cache by size", scan_cache(args.limit))
+    if human:
+        for warning in warnings:
+            output.emit({"warning": warning}, human=True, error=True, text=output.paint("warning: " + warning, "warn", stream=sys.stderr))
+    else:
+        output.emit({"host": host, "generated": stamp, "warnings": warnings, "sections": sections})
 
 
 if __name__ == "__main__":

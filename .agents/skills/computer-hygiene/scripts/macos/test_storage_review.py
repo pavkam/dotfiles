@@ -1,8 +1,12 @@
 """Run with python3 -B scripts/macos/test_storage_review.py."""
+import contextlib
+import io
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import storage_review as review
 
@@ -77,6 +81,68 @@ class StorageReviewTests(unittest.TestCase):
             self.assertEqual(item.size, data.stat().st_blocks * 512)
             self.assertEqual(item.links, 1)
             self.assertEqual(review.measure(home / ".config", "config", set()).kind, "Link")
+
+
+class OutputTests(unittest.TestCase):
+    def run_main(self, *argv, opened=(), **env):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch("sys.argv", ["storage_review"] + list(argv)), mock.patch.dict(os.environ, env), \
+                mock.patch.object(review, "open_paths", lambda: None if opened is None else set()):
+            try:
+                review.main()
+                status = 0
+            except SystemExit as stop:
+                status = stop.code
+        return status, out.getvalue(), err.getvalue()
+
+    def test_json_by_default_and_the_files_stay_markdown_and_csv(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = Path(d) / "old.txt"
+            old.write_bytes(b"x" * 5000)
+            os.utime(old, (1, 1))
+            folder = Path(d) / "out"
+            folder.mkdir()
+            status, out, err = self.run_main("--check", str(old), "--report", str(folder))
+            report = json.loads(out)
+            self.assertEqual((status, err), (0, ""))
+            entry = report["sections"][0]["entries"][0]
+            self.assertEqual((entry["path"], entry["status"], report["cleanup_performed"]), (str(old), "Recent", False))
+            written = Path(report["report_directory"])
+            self.assertTrue(written.parent == folder and (written / "Inventory.csv").is_file())
+            markdown = (written / "Review.md").read_text()
+            self.assertTrue(markdown.startswith("# Storage review"))
+            self.assertNotIn("\x1b", markdown)
+            status, human, _ = self.run_main("--human", "--json", "--check", str(old))
+            self.assertEqual((status, human.splitlines()[0]), (0, "# Storage review"))
+
+    def test_incomplete_check_keeps_status_one_in_both_formats(self):
+        for flag in ((), ("--human",)):
+            with tempfile.TemporaryDirectory() as d:
+                status, out, _ = self.run_main("--check", d, *flag, opened=None)
+                self.assertEqual(status, 1)
+                self.assertTrue(out)
+
+    def test_usage_errors_are_json_or_text(self):
+        status, out, err = self.run_main("--limit", "0")
+        self.assertEqual((status, err, list(json.loads(out))), (2, "", ["error"]))
+        status, out, err = self.run_main("--human", "--report", "/nonexistent-dir-for-test")
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("existing local directory", err)
+
+    def test_colors_only_on_a_terminal(self):
+        summary = "# Storage review\n- 1.00 MB · 2020-01-01 · Old cache or log · `~/x`\n"
+
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        with contextlib.redirect_stdout(Terminal()) as out, mock.patch.dict(os.environ, {"TERM": "xterm"}):
+            os.environ.pop("NO_COLOR", None)
+            colored = review.styled(summary)
+        self.assertIn("\x1b[", colored)
+        self.assertEqual(review.styled(summary), summary)
+        self.assertEqual(out.getvalue(), "")
 
 
 if __name__ == "__main__":

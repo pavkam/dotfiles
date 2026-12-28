@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Read-only Mac storage inventory. Only --report writes new files."""
-import argparse
+"""Read-only Mac storage inventory. Prints JSON, or readable text with --human. Only --report writes new files."""
 import csv
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[5] / ".config/rex/backend"))
+from rexbackend import _output as output
 
 
 SUPPORT = "Library/Application Support"
@@ -235,24 +238,33 @@ def display(s):
     return re.sub(r"[\x00-\x1f\x7f-\x9f\x60]", "?", s)
 
 
+GROUPS = [
+    ("Old caches and temporary files", {"Old cache or log", "Old zsh dump"}),
+    ("Check tools, extensions and data", {"Check installation", "Older data"}),
+    ("Broken commands and links", {"Broken link"}),
+    ("Other entries, including active and incomplete scans", None),
+]
+
+
+def grouped(rows):
+    """(title, entries) for each group that has any, in report order."""
+    remaining, result = list(rows), []
+    for title, kinds in GROUPS:
+        group = [r for r in remaining if not kinds or r.kind in kinds]
+        if kinds:
+            remaining = [r for r in remaining if r.kind not in kinds]
+        if group:
+            result.append((title, group))
+    return result
+
+
 def summarize(rows, limit, warnings):
     lines = ["# Storage review", "", f"{date.today()} · Decimal MB · No cleanup performed",
              "", "Sizes are allocated blocks. Last write is the newest file modification.",
              "Age and missing app matches are clues. Verify usage and ownership before removal."]
     for w in warnings:
         lines.append(f"- Warning about `{display(w)}`")
-    remaining = list(rows)
-    for title, kinds in [
-        ("Old caches and temporary files", {"Old cache or log", "Old zsh dump"}),
-        ("Check tools, extensions and data", {"Check installation", "Older data"}),
-        ("Broken commands and links", {"Broken link"}),
-        ("Other entries, including active and incomplete scans", None),
-    ]:
-        group = [r for r in remaining if not kinds or r.kind in kinds]
-        if kinds:
-            remaining = [r for r in remaining if r.kind not in kinds]
-        if not group:
-            continue
+    for title, group in grouped(rows):
         mb = sum(r.size for r in group) / 1e6
         lines += ["", f"## {title} ({len(group)} entries, {mb:,.1f} MB)", ""]
         for r in group[:limit]:
@@ -262,6 +274,44 @@ def summarize(rows, limit, warnings):
         if len(group) > limit:
             lines.append(f"- {len(group)-limit} more entries. Use --report for every path.")
     return "\n".join(lines) + "\n"
+
+
+KIND_ROLES = {"Old cache or log": "ok", "Old zsh dump": "ok", "Broken link": "error", "Incomplete": "warn",
+              "Open": "warn", "Open files unknown": "warn", "Recent": "warn"}
+
+
+def styled(summary):
+    """The summary with colors where stdout takes them, line by line."""
+    lines = []
+    for line in summary.splitlines():
+        if line.startswith("#"):
+            lines.append(output.paint(line, "heading"))
+        elif line.startswith("- Warning"):
+            lines.append(output.paint(line, "warn"))
+        elif line.startswith("- ") and " · " in line:
+            size, when, rest = line[2:].split(" · ", 2)
+            kind = rest.split(" · ")[0].split(",")[0]
+            lines.append("- " + " · ".join([output.paint(size, "value"), output.paint(when, "muted"),
+                                            output.paint(rest, KIND_ROLES.get(kind, "label"))]))
+        else:
+            lines.append(output.paint(line, "muted") if line.startswith(("Sizes", "Age")) else output.clean(line))
+    return "\n".join(lines) + "\n"
+
+
+def data(rows, limit, warnings, folder=None):
+    """The report as JSON-ready data: the same groups and limits as the summary, paths as they are."""
+    result = {"date": date.today().isoformat(), "unit": "bytes", "cleanup_performed": False, "warnings": warnings,
+              "sections": [{"title": title, "count": len(group), "size_bytes": sum(r.size for r in group),
+                            "omitted": max(0, len(group) - limit),
+                            "entries": [{"path": r.path, "status": r.kind, "size_bytes": r.size,
+                                         "newest_write": stamp(r.latest) if r.latest else None,
+                                         "latest_change": stamp(r.changed) if r.changed else None,
+                                         "files": r.files, "links": r.links, "errors": r.errors,
+                                         "evidence": r.evidence} for r in group[:limit]]}
+                           for title, group in grouped(rows)]}
+    if folder:
+        result["report_directory"] = str(folder)
+    return result
 
 
 def report(destination, rows, summary):
@@ -275,22 +325,27 @@ def report(destination, rows, summary):
         for r in rows:
             writer.writerow([r.kind, display(r.path), r.size, stamp(r.latest), stamp(r.changed),
                              r.files, r.links, r.errors, r.evidence])
-    print("Private report directory", folder)
+    return folder
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = output.Parser(description=__doc__)
     parser.add_argument("--days", type=int, default=90, help="age threshold in days (default 90)")
     parser.add_argument("--limit", type=int, default=12, help="rows per section (default 12)")
     parser.add_argument("--report", type=Path, metavar="DIR",
                         help="create a private Markdown and CSV report in an existing directory")
     parser.add_argument("--check", type=Path, nargs="+", metavar="PATH",
                         help="inspect only these non-overlapping paths, including their contents")
-    args = parser.parse_args()
+    output.add_flags(parser)
+    args, human = output.parse(parser)
+
+    def fail(message):
+        output.fail(parser, message, human)
+
     if args.days < 0 or args.limit < 1:
-        parser.error("use nonnegative days and a positive limit")
+        fail("use nonnegative days and a positive limit")
     if args.report and not args.report.is_dir():
-        parser.error("choose an existing local directory for --report")
+        fail("choose an existing local directory for --report")
     home = Path.home().resolve()
     warnings, rows, seen = [], [], set()
     if args.check:
@@ -298,9 +353,9 @@ def main():
         for raw in args.check:
             p = raw.expanduser().absolute()
             if ".." in p.parts or p.parent.resolve() != p.parent:
-                parser.error("use the physical parent path without symlinks or '..'")
+                fail("use the physical parent path without symlinks or '..'")
             if any(p == q or q in p.parents or p in q.parents for q in paths):
-                parser.error("provide separate, non-overlapping paths")
+                fail("provide separate, non-overlapping paths")
             paths.append(p)
     else:
         paths = list(inventory(home, warnings))
@@ -328,10 +383,15 @@ def main():
     errors = sum(r.errors for r in rows)
     if errors:
         warnings.append(f"{errors} skipped or unreadable entries. See Incomplete rows in CSV.")
-    summary = summarize(rows, len(rows) if args.check else args.limit, warnings)
-    print(summary, end="")
-    if args.report:
-        report(args.report, rows, summary)
+    limit = len(rows) if args.check else args.limit
+    summary = summarize(rows, limit, warnings)
+    folder = report(args.report, rows, summary) if args.report else None
+    if human:
+        print(styled(summary), end="")
+        if folder:
+            print(output.paint("Private report directory", "label"), output.paint(str(folder), "value"))
+    else:
+        output.emit(data(rows, limit, warnings, folder))
     if args.check and (errors or opened is None):
         raise SystemExit(1)
 

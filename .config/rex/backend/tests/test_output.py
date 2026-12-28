@@ -118,6 +118,15 @@ class OutputTests(unittest.TestCase):
             output.emit({}, human=True, text="\x1b[32mhello\x1b[0m")
         self.assertEqual(plain.getvalue(), "hello\n")
 
+    def test_fail_reports_in_the_format_asked_for(self):
+        for human, stream in ((False, "out"), (True, "err")):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                output.fail(build(), "bad \x1b[31mvalue", human, 3)
+            self.assertEqual(stop.exception.code, 3)
+            self.assertEqual(json.loads(out.getvalue()) if stream == "out" else err.getvalue(),
+                             {"error": "bad value"} if stream == "out" else "tool: error: bad value\n")
+
     def test_empty_values_say_none(self):
         self.assertEqual((output.render({}), output.render([])), ("none", "none"))
 
