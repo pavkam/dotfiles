@@ -51,6 +51,28 @@ People see screens, interface text, errors, empty and loading states, motion, an
 
 **Two agents never edit the same files at once.** Give builders separate areas, and say so when work overlaps.
 
+## Names
+
+Everything a team opens carries one work name of two or three words, the same on every computer:
+
+| What | Form | Example |
+| --- | --- | --- |
+| Workspace, in Rex the session | the work, hyphenated | `inbox-app` |
+| Tab | Work (Role) | `Inbox App (Dev)` |
+| Pane | the tab's name, hyphenated | `inbox-app-dev` |
+
+- Roles are Lead, Dev, Review and UX. Count from the second: `Inbox App (Dev 2)`, `inbox-app-dev-2`.
+- **Always rename first.** Before it starts anyone, the lead renames its workspace, its tab and its pane. If another team works in the same workspace, leave that name and rename only your tab and pane.
+
+## Where agents run
+
+- **Each agent gets a tab of its own**, never a split beside the lead or another agent.
+- **Use the other computers.** Before you start an agent, look at the load, cores, free memory and disk of every connected computer. Take the one with the most room, not your own by habit. One whose load has reached its cores is full.
+- **Mac work needs a Mac**: Apple apps, Xcode, simulators, anything seen or run on macOS. A Linux computer takes only the rest, such as servers, web, scripts, documents and reading code.
+- The computer needs a clone of the repository and a signed-in agent. Members there use a worktree of that clone.
+- Commits travel as a pushed branch where pushing is allowed, else as a `git bundle` that you copy over.
+- Work that belongs to an employer or to one computer stays there.
+
 ## Remove the bottleneck
 
 This is the lead's duty, not an extra. At least once an hour while members work, and whenever the user finds it slow:
@@ -65,7 +87,7 @@ This is the lead's duty, not an extra. At least once an hour while members work,
 | Age of the oldest hand-in | 15 minutes | Land it now, or say on its task what it waits for |
 | Hand-in to landed, median | 10 minutes | Take a step out, or move it behind the landing |
 | A builder's checks before the hand-in | 5 minutes | Name fewer checks. The rest goes into the test task |
-| Load of the computer | Its number of cores | Stop or postpone heavy runs, start no more agents |
+| Load of the computer | Its number of cores | Stop or postpone heavy runs, start new agents on another computer |
 | An agent without a sign of life | 15 minutes | Look at its pane and mail, wake it or give its task away |
 | Rounds per change | 1 | Smaller slices, clearer tasks, small faults mended by the finder |
 | Open test tasks | More than the testers clear in 2 hours | A builder tests for a while |
@@ -90,7 +112,7 @@ Use the projects skill for the board, unless the user or project names another t
 
 **Choose a board** that every member can reach: the project's own tracker if small tasks belong there, else a board shared by the agents here, else a task file outside version control that only the lead edits. Use one, and link the project's main issue to it.
 
-**Start agents** the way the user or environment says, such as in terminal panes, else with the built-in subagents, else as another agent CLI. Without an independent reviewer, check your own work in a separate pass and say so in the report. What must be read before it lands then waits for the user.
+**Start agents** the way the user or environment says, such as in terminal tabs, else with the built-in subagents, else as another agent CLI. Without an independent reviewer, check your own work in a separate pass and say so in the report. What must be read before it lands then waits for the user.
 
 ## Briefs
 
@@ -100,7 +122,7 @@ A member knows only what you tell it. Put this in every brief:
 - the user's request, in the user's words
 - the area or the change, and how to run it
 - the project's rules and design documents to read
-- the board, the lead's mesh address, the workspace and the team channel
+- the board, with the computer in its IDs, as in `12@hub`, the lead's mesh address, the workspace and the team channel
 - which checks to run, which not, and when it is finished
 
 Give reviewers the request and the change, not your opinion of it. Keep the same ones for the whole job.

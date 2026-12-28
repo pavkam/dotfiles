@@ -278,7 +278,8 @@ function tasks.setup(opts)
       if other.block_id ~= source.block_id and other.label then used[other.label] = true end
     end
     local name = source.label or ""
-    if name:match("^agent%-%w[%w_-]*$") and not used[name] then return end
+    -- A name such as inbox-app-dev was given on purpose. A bare shell or program name was not.
+    if name:match("^%w+%-[%w_-]*%w$") and not used[name] then return end
     local base = op == "join" and "agent-member" or "agent-lead"
     if used[base] or op == "join" then base = base .. "-" .. source.block_id:sub(-8) end
     local candidate, i = base, 2

@@ -249,8 +249,8 @@ questions and review. Omit the lane on reassignment to cover the project.
 The lead can claim in any lane. Return or finish a claim before changing its
 owner's role. Use `role=remove` to retire a registration.
 
-Rex preserves distinct `agent-<purpose>` labels on registration and supplies
-one when missing or duplicated in the session. The brief records the lead,
+Rex preserves distinct hyphenated labels such as `inbox-app-dev` on registration
+and supplies one when missing or duplicated in the session. The brief records the lead,
 member numbers, roles, lanes, pane names and full block IDs. Local
 `in_session`, `live_name` and `live_program` are observations at read time.
 An absent pane may have moved. A remote block may have no live fields.

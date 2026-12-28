@@ -90,9 +90,12 @@ describe("Tasks palette actions", function()
     assert.are.equal("agent-lead", reply.members[1].live_name)
     assert.is_false(reply.members[2].in_session)
     assert.is_nil(reply.members[3].in_session)
-    fake.rename, fake.pane.label = nil, "agent-tests"
-    run(ctx, { op = "join", project = 1 })
-    assert.is_nil(fake.rename)
+    for _, label in ipairs({ "agent-tests", "inbox-app-dev", "inbox-app-dev-2" }) do
+      fake.rename, fake.pane.label = nil, label
+      run(ctx, { op = "join", project = 1 })
+      assert.is_nil(fake.rename)
+      assert.are.equal(label, fake.request.pane_name)
+    end
     fake.pane.label = "shell"
     run(ctx, { op = "join", project = 1 })
     assert.are.equal("agent-member-12345678", fake.rename.label)
