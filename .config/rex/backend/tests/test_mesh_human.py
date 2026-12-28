@@ -1,6 +1,7 @@
 """mesh --human: JSON stays the default and the parseable one, --human is readable and safe to print.
 A private mesh with its own daemon and panes. Only rex is fake."""
 import contextlib
+import importlib
 import io
 import json
 import sys
@@ -8,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_rig import Cluster  # noqa: E402
-from rexbackend.mesh import human  # noqa: E402
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+Cluster = importlib.import_module("mesh_rig").Cluster
+human = importlib.import_module("rexbackend.mesh.human")
 
 ESCAPE = "\x1b"
 
@@ -83,7 +84,7 @@ class Flags(Cluster):
         return result
 
     def test_json_is_the_default_and_human_is_plain_text(self):
-        for args in (("list",), ("list", "--json"), ("--json", "list"), ("list", "--json")):
+        for args in (("list",), ("list", "--json"), ("--json", "list")):
             rows = json.loads(self.run_raw(*args).stdout)
             self.assertEqual(sorted(r["agent"].split("-")[0] for r in rows), ["reader", "writer"])
         for args in (("list", "--human"), ("--human", "list"), ("--human", "list", "--json"), ("--json", "list", "--human")):
@@ -120,7 +121,9 @@ class Flags(Cluster):
         for op in ("overview", "text", "hook"):
             failed = self.run_raw("--human", op, "x", "y", code=2) if op != "overview" else self.run_raw("--human", op, code=2)
             self.assertEqual(failed.stdout, "")
-        self.assertIsInstance(json.loads(self.run_raw("overview").stdout), dict)
+        self.assertIsInstance(json.loads(self.run_raw("overview", "--json").stdout), dict)
+        self.assertEqual(self.run_raw("--json").stdout, self.run_raw().stdout)
+        self.assertEqual(self.run_raw("--human").stdout, self.run_raw().stdout)
 
 
 if __name__ == "__main__":

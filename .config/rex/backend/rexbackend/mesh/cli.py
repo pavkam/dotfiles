@@ -101,10 +101,13 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     sub("daemon", "Run the daemon in the foreground.")
     sub("wake", "Start the daemon for another computer, unless it was stopped here.")
     # What the Mesh pane reads. Agents have no use for these, so the help leaves them out.
-    commands.add_parser("overview")
-    commands.add_parser("text").add_argument("id")
+    for hidden in ("overview", "text"):
+        output.add_flags(command := commands.add_parser(hidden))
+        if hidden == "text":
+            command.add_argument("id")
     # What the session hooks run.
     session = commands.add_parser("hook")
+    output.add_flags(session)
     session.add_argument("when", choices=("start", "end"))
     session.add_argument("agent", choices=("claude", "codex"))
     if not argv:
@@ -117,7 +120,8 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
         print(SKILL.read_text().rstrip())
         return None, False
     if not args["op"]:
-        raise MeshError("Choose a command. See mesh --help.")
+        parser.print_help()
+        return None, False
     if wanted and args["op"] in ("overview", "text", "hook"):
         raise MeshError(f"mesh {args['op']} is for Rex and has no human view.")
     if args["op"] == "join":

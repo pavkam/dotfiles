@@ -1,6 +1,7 @@
 """project --human: JSON stays the default and the parseable one, --human is readable and safe to print.
 The command as agents run it, with a private board and mesh. Only rex is fake."""
 import contextlib
+import importlib
 import io
 import json
 import sys
@@ -8,10 +9,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_rig import BACKEND, Cluster  # noqa: E402
-from test_tasks_cli import ACTION, PROJECT  # noqa: E402
-from rexbackend.tasks import human  # noqa: E402
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+rig = importlib.import_module("mesh_rig")
+BACKEND, Cluster = rig.BACKEND, rig.Cluster
+ACTION, PROJECT = (getattr(importlib.import_module("test_tasks_cli"), name) for name in ("ACTION", "PROJECT"))
+human = importlib.import_module("rexbackend.tasks.human")
 
 ESCAPE = "\x1b"
 
@@ -64,7 +66,7 @@ class Views(unittest.TestCase):
 class Flags(Cluster):
     def setUp(self):
         super().setUp()
-        self.executable("mesh-rex", __import__("mesh_rig").REX)
+        self.executable("mesh-rex", rig.REX)
         self.executable("rex", ACTION)
         self.node("a")
         self.repo = self.root / "repo"
