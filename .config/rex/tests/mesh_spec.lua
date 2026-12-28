@@ -87,7 +87,7 @@ describe("Mesh model", function()
     local data = fixture()
     data.error, data.nodes[2].error = "Rex has no host gone.", "Lost the link to laptop."
     local function row(i, width)
-      local line = model.node_row({ kind = "node", node = data.nodes[i], label = "x" }, data, width or 90)
+      local line = model.row({ kind = "node", node = data.nodes[i], label = "x" }, data, width or 90)
       local said = ""
       for _, span in ipairs(line.detail) do said = said .. span[1] end
       return { said, line.icon_style }
@@ -114,6 +114,15 @@ describe("Mesh model", function()
     assert.is_nil(roots[4].children)
   end)
 
+  it("lists the agents of each channel, and the channel of everyone last", function()
+    local roots = model.channels(fixture())
+    assert.same({ "search", "general" }, { roots[1].id, roots[2].id })
+    assert.equal(3, #roots[1].children)
+    assert.equal(builder, roots[1].children[3].target)
+    assert.equal("agent-builder@laptop", roots[1].children[3].label)
+    assert.are_not.equal(roots[1].children[1].id, roots[2].children[1].id)
+  end)
+
   it("describes a computer, an agent, a channel and a message", function()
     local data = fixture()
     local text = document(data, "node", "attic")
@@ -135,8 +144,8 @@ describe("Mesh model", function()
       { address = lead, status = "failed", error = "Agent left before it arrived." } }
     text = document(data, "post", "p1", nil, 60)
     assert.truthy(text:find("Acknowledged", 1, true) and text:find("Agent left before it arrived.", 1, true))
-    data.posts[1].message, data.posts[1].text = nil, nil
-    assert.truthy(document(data, "post", "p1"):find("keeps no text", 1, true))
+    data.nodes[2].earlier = true
+    assert.truthy(document(data, "node", "laptop"):find("Update mesh there", 1, true))
     assert.is_nil(model.document(data, "agent", "gone@studio"))
   end)
 
@@ -197,7 +206,12 @@ describe("Mesh pane", function()
       assert.truthy(text:find(words, 1, true), words)
     end
     app:handle("tab")
-    assert.truthy(screen():find("#search", 1, true))
+    text = screen()
+    assert.truthy(text:find("#search", 1, true) and text:find("agent-builder@laptop", 1, true))
+    app:handle("down")
+    assert.equal(lead, app:selection_value())
+    app:handle("up") app:handle("open")
+    assert.is_nil(screen():match("agent%-lead.*#general"))
     app:handle("tab")
     text = screen()
     assert.truthy(text:find("Last 24 hours", 1, true))
@@ -231,7 +245,9 @@ describe("Mesh pane", function()
     app:notify(nil)
     local data = fixture()
     data.warning = "The daemon runs other code"
+    data.posts[1].message = nil
     state.reply = json.encode(data)
+    screen(90, 34)
     assert.truthy(screen():find("Press F5 to restart it", 1, true))
   end)
 
@@ -253,16 +269,38 @@ describe("Mesh pane", function()
     assert.truthy(screen(46, 24):find("Cannot read the mesh", 1, true))
   end)
 
-  it("copies the whole message, or says that it has none", function()
+  it("copies the whole message, or says why it cannot", function()
     local data = fixture()
     data.posts[1].cut = true
-    data.posts[2].message, data.posts[2].text = nil, nil
-    local app, screen = launch({ reply = json.encode(data), text = json.encode({ message = "one\ntwo\nthree" }) })
+    local state = { reply = json.encode(data), text = json.encode({ message = "one\ntwo\nthree" }) }
+    local app, screen = launch(state)
     screen()
     app:handle("tab") app:handle("tab")
     assert.equal("one\ntwo\nthree", app:selection_value())
-    app:handle("down")
-    assert.same({ nil, model.unkept }, { app:selection_value() })
+    state.text = json.encode({ error = "No route to laptop." })
+    assert.same({ nil, "No route to laptop." }, { app:selection_value() })
+  end)
+
+  it("shows the latest messages below the computers and channels, and the selected one below the traffic", function()
+    local data = fixture()
+    data.posts[1].message = ("word "):rep(40) .. "end"
+    data.nodes[2].earlier = true
+    local app, screen = launch({ reply = json.encode(data) })
+    for _ = 1, 2 do
+      local text = screen()
+      assert.truthy(text:find("Latest messages", 1, true) and text:find("agent-lead → #search", 1, true))
+      assert.is_nil(text:find("word end", 1, true))
+      assert.is_nil(screen(90, 14):find("Latest messages", 1, true))
+      assert.truthy(screen(46, 26):find("Latest messages", 1, true))
+      app:handle("tab")
+    end
+    app:handle("backtab")
+    screen()
+    app:handle("click", 24, 10)
+    local text = screen()
+    assert.is_nil(text:find("Latest messages", 1, true))
+    assert.truthy(text:find("word end", 1, true))
+    assert.truthy(text:find("Update mesh to see the messages of laptop", 1, true))
   end)
 
   it("says that it lists only the latest messages", function()

@@ -15,11 +15,10 @@ local last_reply
 
 -- The whole text of a message. A list has only its start.
 local function full_text(exec, post)
-  if not post.text then return nil, model.unkept end
   if not post.cut then return post.message end
-  local reply, err = model.reply(exec(command("text", post.text), { timeout = 5, stdin = "" }), nil, rex.json.decode)
+  local reply, err = model.reply(exec(command("text", post.id), { timeout = 5, stdin = "" }), nil, rex.json.decode)
   if reply and reply.message then return reply.message end
-  return nil, err or model.unkept
+  return nil, err or "This message is gone"
 end
 
 -- True when there is something new to draw.
@@ -76,7 +75,7 @@ if rex.args.detail_kind then
     shortcuts = ui.reader_shortcuts{ title = "Mesh details" },
     selection_value = function()
       if kind ~= "post" then return id end
-      return text, not text and model.unkept or nil
+      return text, not text and "Still loading" or nil
     end,
     copy_label = kind == "post" and "Copy message" or "Copy name",
   }
@@ -84,10 +83,10 @@ if rex.args.detail_kind then
     show()
     if kind ~= "post" or asked or not data then return end
     for _, post in ipairs(data.posts) do
-      if post.id == id and post.text then
+      if post.id == id then
         asked = true
         page:effect("text", function(exec)
-          text = full_text(exec, post)
+          text = full_text(exec, post) or post.message
           show()
           return true
         end, { delay = 0 })
@@ -105,36 +104,25 @@ local function open(kind, id, label)
   if not result then app:notify(err or "Cannot open the details", "error") end
 end
 
-local nodes
-nodes = ui.tree{
-  roots = {}, empty = "Loading…", wheel_select = true, search_branches = true,
-  format = function(item) return model.node_row(item, data, width) end,
-  search_text = function(item)
-    if item.kind == "node" then return item.label end
-    return table.concat({ item.id, item.agent.role, item.agent.description, item.agent.workspace }, " ")
-  end,
-  on_open = function(_, item) open(item.kind, item.id, item.label) end,
-}
-
-local channels = ui.table{
-  items = {}, empty = "Loading…", wheel_select = true,
-  columns = {
-    { title = "Channel", key = "id", min = 10, fit = 28, format = function(id) return { { "#" .. id, "title" } } end },
-    { title = "Agents", value = function(row) return #row.agents end, width = 6, align = "right" },
-    { title = "Messages", key = "posts", width = 8, align = "right" },
-    { title = "Latest", value = function(row) return row.last or 0 end, width = 12, min_columns = 48, align = "right",
-      format = function(at) return { { model.time(at > 0 and at or nil), "muted" } } end },
-    { title = "What it is for", key = "description", min = 20, weight = 1, min_columns = 72, style = "muted", sortable = false },
-  },
-  search_text = function(row) return row.id .. " " .. row.description end,
-  on_open = function(_, row) open("channel", row.id, "#" .. row.id) end,
-}
+local function tree()
+  return ui.tree{
+    roots = {}, empty = "Loading…", wheel_select = true, search_branches = true,
+    format = function(item) return model.row(item, data, width) end,
+    search_text = function(item)
+      if item.kind == "node" then return item.label end
+      if item.kind == "channel" then return item.label .. " " .. item.channel.description end
+      return table.concat({ item.agent.address, item.agent.role, item.agent.description, item.agent.workspace }, " ")
+    end,
+    on_open = function(_, item) open(item.kind, item.target or item.id, item.label) end,
+  }
+end
+local nodes, channels = tree(), tree()
 
 local posts = ui.records{
   items = {}, empty = "Loading…", wheel_select = true, whole_records = true,
   render = function(post, w) return model.post_rows(post, data.host, w) end,
   search_text = function(post)
-    local words = { post.from, post.channel or "", post.message or "" }
+    local words = { post.from, post.channel or "", post.message }
     for _, to in ipairs(post.to) do words[#words + 1] = to.address end
     return table.concat(words, " ")
   end,
@@ -161,16 +149,46 @@ local chart = ui.card{
     end,
   },
 }
-local traffic = ui.column{ hidden = true, chart, posts }
+-- The whole start of the selected message, below the list.
+local reader = ui.rich_text{ word_wrap = true }
+local preview = ui.card{
+  height = 8, body = reader,
+  title = function()
+    local post = posts:current()
+    return post and model.short(post.from, data.host) .. " → " .. model.recipient(post, data.host) or ""
+  end,
+  right = function()
+    local post = posts:current()
+    if not post then return end
+    local _, style, label = model.state(post)
+    return { { label, style } }
+  end,
+}
+local traffic = ui.column{ hidden = true, chart, posts, preview }
+-- The latest messages, below the computers and the channels.
+local tabs
+local latest = ui.card{
+  title = "Latest messages", height = 8,
+  on_press = function() tabs:select(3) end,
+  body = ui.widget({}, { draw = function(_, w, h)
+    local lines = {}
+    for _, post in ipairs(data and data.posts or {}) do
+      if #lines + 2 > h then break end
+      for _, row in ipairs(model.post_rows(post, data.host, w)) do lines[#lines + 1] = ui.line(w, row) end
+    end
+    while #lines < h do lines[#lines + 1] = ui.line(w, {}) end
+    return lines
+  end }),
+}
 -- A long problem wraps here when there is nothing else to show.
 local fault = ui.rich_text{ word_wrap = true, hidden = true }
 channels.hidden = true
 
 local pages = { nodes, channels, traffic }
 local views = { nodes, channels, posts }
--- Enter folds a computer, so its details need their own key. In the other lists Enter opens them.
-local footers = { ui.action_order{ "Ctrl+D", "F5" }, ui.action_order{ "F5" }, ui.action_order{ "F5" } }
-local tabs = ui.tabs{
+-- Enter folds a computer or a channel, so its details need their own key. In Traffic Enter opens them.
+local footers = { ui.action_order{ "Ctrl+D", "F5" }, ui.action_order{ "Ctrl+D", "F5" }, ui.action_order{ "F5" } }
+tabs = ui.tabs{
   focusable = false, divider_badge = host_badge,
   items = { { label = "&Nodes" }, { label = "&Channels", short = "Chan" }, { label = "&Traffic" } },
   on_change = function(_, _, index)
@@ -203,20 +221,20 @@ local function show()
   for i, page in ipairs(pages) do page.hidden = i ~= tabs.index or not fault.hidden end
   if not data then return end
   nodes:set_roots(model.nodes(data))
-  channels:set_items(data.channels)
+  channels:set_roots(model.channels(data))
   posts:set_items(data.posts)
 end
 
 app = ui.app{
-  body = ui.column{ tabs, nodes, channels, traffic, fault },
+  body = ui.column{ tabs, nodes, channels, traffic, fault, latest },
   focus = nodes,
   search = view,
   footer_order = footers[1],
   hints = function()
-    local item = tabs.index == 1 and nodes:current()
-    local enter = item and item.children and (nodes:is_expanded(item) and "Fold" or "Unfold") or "Open"
+    local item = tabs.index < 3 and view():current()
+    local enter = item and item.children and (view():is_expanded(item) and "Fold" or "Unfold") or "Open"
     local hints = { ui.views_hint, { "↵", enter, action = "open" }, ui.move_hint, ui.refresh_hint, ui.close_hint }
-    if item and item.kind == "node" then hints[#hints + 1] = ui.details_hint end
+    if item and item.kind ~= "agent" then hints[#hints + 1] = ui.details_hint end
     local stopped = data and data.stopped
     if stopped or old then
       hints[#hints + 1] = { "F5", stopped and "Start mesh" or "Restart mesh", short = stopped and "Start" or "Restart",
@@ -238,24 +256,32 @@ app = ui.app{
       local why = model.problem(item.node, data)
       if why ~= "" then return why end
     end
+    return tabs.index == 3 and data and model.earlier(data) or nil
   end,
   fit_message = ui.fit_head,
   selection_value = function()
     local item = view():current()
     if not item then return end
     if tabs.index == 3 then return full_text(rex.exec, item) end
-    return item.id
+    return item.target or item.id
   end,
   copy_label = "Copy name or message",
   on_layout = function(_, w, h)
     width = w
     chart.hidden = h < 20 or w < 60 or not data or data.messages == 0 or posts.query ~= ""
+    -- Two rows for each message within the borders. They get a third of the pane, or what the tree leaves free.
+    local free = math.max(h / 3, h - tabs.height - #view().items)
+    local shown = math.min(8, math.floor((free - 2) / 2))
+    latest.height, latest.hidden = 2 + 2 * shown, shown < 2 or tabs.index == 3 or not data or #data.posts == 0
+    local post = posts:current()
+    preview.hidden, preview.height = h < 24 or not post, w < 60 and 10 or 8
+    if post then reader:set_content(model.paragraphs(post.message .. (post.cut and "…" or ""))) end
   end,
 }
 
--- Enter folds a computer in the tree, so Details is the way into it.
+-- Enter folds a branch in a tree, so Details is the way into it.
 function app:on_details(item)
-  if tabs.index == 1 then open(item.kind, item.id, item.label) else view():on_open(item) end
+  if tabs.index < 3 then open(item.kind, item.target or item.id, item.label) else view():on_open(item) end
 end
 
 local function restart()

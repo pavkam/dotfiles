@@ -7,7 +7,6 @@ local uuid = "%-" .. hex .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. 
 
 M.outdated = "Mesh still runs older code"
 M.stopped = "Mesh is not running"
-M.unkept = "Text not kept on this computer"
 
 local function count(n, one, many)
   return ("%d %s"):format(n, n == 1 and one or many or one .. "s")
@@ -78,9 +77,19 @@ function M.recipient(post, here)
   return M.short(post.to[1].address, here)
 end
 
-function M.excerpt(post)
-  if post.message then return (post.message:gsub("%s+", " ")), "text" end
-  return M.unkept, "muted"
+function M.excerpt(post) return (post.message:gsub("%s+", " ")) end
+
+function M.paragraphs(text)
+  local lines = {}
+  for line in (text .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
+  return lines
+end
+
+-- The computers whose messages are missing, because their mesh keeps them to itself.
+function M.earlier(data)
+  local hosts = {}
+  for _, node in ipairs(data.nodes) do if node.earlier then hosts[#hosts + 1] = node.host end end
+  if #hosts > 0 then return "Update mesh to see the messages of " .. table.concat(hosts, ", ") end
 end
 
 -- The tree of the Nodes tab.
@@ -97,7 +106,49 @@ function M.nodes(data)
   return roots
 end
 
-function M.node_row(item, data, width)
+local function find(list, key, value)
+  for _, item in ipairs(list) do if item[key] == value then return item end end
+end
+
+-- The tree of the Channels tab. An agent is in several channels, so its row needs an ID of its own.
+-- Everyone is in general, so it comes last.
+function M.channels(data)
+  local agents, roots, last = {}, {}, nil
+  for _, node in ipairs(data.nodes) do
+    for _, agent in ipairs(node.agents) do agents[agent.address] = agent end
+  end
+  for _, channel in ipairs(data.channels) do
+    local children = {}
+    for _, address in ipairs(channel.agents) do
+      if agents[address] then
+        children[#children + 1] = { id = channel.id .. "/" .. address, target = address, kind = "agent",
+          agent = agents[address], label = M.short(address, data.host) }
+      end
+    end
+    local root = { id = channel.id, kind = "channel", channel = channel, label = "#" .. channel.id,
+      children = #children > 0 and children or nil }
+    if channel.id == "general" then last = root else roots[#roots + 1] = root end
+  end
+  roots[#roots + 1] = last
+  return roots
+end
+
+local function channel_row(item, width)
+  local channel = item.channel
+  local said = count(#channel.agents, "agent")
+  if channel.posts > 0 and width >= 60 then said = said .. " · " .. count(channel.posts, "message") end
+  if channel.last then said = said .. " · " .. M.time(channel.last) end
+  local detail = { { said, "muted" } }
+  local room = width - ui.width(item.label) - ui.width(said) - 14
+  if room >= 20 and channel.description ~= "" then
+    table.insert(detail, 1, { ui.fit_head(ui.display(channel.description), room) .. " · ", "muted" })
+  end
+  return { label = item.label, icon = ui.glyph("comment"), icon_style = "accent", detail = detail }
+end
+
+-- One row of either tree.
+function M.row(item, data, width)
+  if item.kind == "channel" then return channel_row(item, width) end
   if item.kind == "node" then
     local link, style = M.link(item.node, data.host)
     local detail = { { link, #item.node.path == 0 and "danger" or "muted" } }
@@ -133,17 +184,12 @@ function M.post_rows(post, here, width)
     to = ui.fit_head(to, math.max(1, room - ui.width(from)))
   end
   local gap = math.max(1, room + 1 - ui.width(from) - ui.width(to))
-  local text, text_style = M.excerpt(post)
   local indent = (" "):rep(ui.width(icon))
   return {
     { { icon, style }, { from, "title" }, { " → ", "muted" }, { to, post.channel and "accent" or "title" },
       (" "):rep(gap), { time, "muted" } },
-    { indent, { ui.fit_head(ui.display(text), math.max(1, width - ui.width(indent))), text_style } },
+    { indent, { ui.fit_head(ui.display(M.excerpt(post)), math.max(1, width - ui.width(indent))), "text" } },
   }
-end
-
-local function find(list, key, value)
-  for _, item in ipairs(list) do if item[key] == value then return item end end
 end
 
 local function agents_section(agents, here)
@@ -163,7 +209,7 @@ local function posts_section(data, wanted)
       if #rows > 0 then rows[#rows + 1] = "" end
       rows[#rows + 1] = { { ui.padded_icon(icon), style }, { M.short(post.from, data.host), "title" }, { " → ", "muted" },
         { M.recipient(post, data.host), "title" }, { "  " .. M.time(post.sent), "muted" } }
-      rows[#rows + 1] = { { M.excerpt(post) } }
+      rows[#rows + 1] = M.excerpt(post)
     end
   end
   return { title = "Latest messages", paragraphs = #rows == 0 and { { { "None in the last day", "muted" } } } or rows }
@@ -186,7 +232,8 @@ function builders.node(data, id)
   local problem = M.problem(node, data)
   if problem ~= "" then fields[#fields + 1] = { label = "Problem", value = { { problem, "warning" } } } end
   if #node.path > 2 then fields[#fields + 1] = { label = "Route", value = table.concat(node.path, " → ") } end
-  fields[#fields + 1] = { label = "Last day", value = count(node.messages, "message") }
+  fields[#fields + 1] = { label = "Last day", value = node.earlier and "Update mesh there to see its messages"
+    or count(node.messages, "message") }
   return { title = node.host, fields = fields, sections = { agents_section(node.agents, node.host),
     posts_section(data, function(post)
       if post.from:match("@([^@]*)$") == id then return true end
@@ -242,13 +289,7 @@ function builders.post(data, id, text)
   local _, style, label = M.state(post)
   local sections = {}
   text = text or post.message
-  local paragraphs = {}
-  if text then
-    for line in (text .. "\n"):gmatch("(.-)\n") do paragraphs[#paragraphs + 1] = line end
-  else
-    paragraphs[1] = { { "This computer passed the message on, or its agents have left. It keeps no text then.", "muted" } }
-  end
-  sections[1] = { title = "Message", paragraphs = paragraphs }
+  sections[1] = { title = "Message", paragraphs = M.paragraphs(text) }
   local fields = {}
   for i, to in ipairs(post.to) do
     local step = M.step(to.status)
@@ -281,6 +322,8 @@ function M.reply(result, err, decode)
     end
     return nil, data.error
   end
+  -- The first release with this pane had posts without a text.
+  for _, post in ipairs(data.posts or {}) do post.message = post.message or "" end
   return data
 end
 

@@ -23,9 +23,9 @@ from rexbackend.mesh.directory import (BATCH, BELL, BELL_AFTER, BELL_AGAIN, CHAN
                                TYPE_EVERY, Directory)
 from rexbackend.mesh.identity import Caller, Process  # noqa: E402
 from rexbackend.mesh.network import HEARTBEAT, Link, path_of  # noqa: E402
-from rexbackend.mesh.overview import EXCERPT, POSTS, RECIPIENTS, posts, shown as shown_posts  # noqa: E402
+from rexbackend.mesh.overview import AGAIN, PAGE, PAGES, POSTS, RECIPIENTS, posts, shown as shown_posts  # noqa: E402
 from rexbackend.mesh.rex import Rex, queue_codex  # noqa: E402
-from rexbackend.mesh.store import BURST, KEEP_FOR, PACE, RETRY_FOR, Store  # noqa: E402
+from rexbackend.mesh.store import BURST, EXCERPT, KEEP_FOR, PACE, RETRY_FOR, Store  # noqa: E402
 
 WORK = "Use this channel to test"
 THREAD = "11111111-2222-4333-8444-666666666666"
@@ -822,12 +822,12 @@ class Overview(Case):
     def test_a_reply_stays_within_its_frame(self):
         def row(number, recipient, channel):
             return {"id": f"{number}-{recipient}", "sender": "lead-1@here", "recipient": f"agent-{recipient}@here",
-                    "channel": channel, "digest": str(number), "created": 1000.0 - number, "status": "received"}
-        self.assertEqual(len(shown_posts(self.store, posts([row(n, 0, None) for n in range(POSTS + 5)]))), POSTS)
-        busy = shown_posts(self.store, posts([row(n, to, "work") for n in range(50) for to in range(100)]))
+                    "channel": channel, "message": str(number), "size": 1, "created": 1000.0 - number, "status": "received", "error": ""}
+        self.assertEqual(len(shown_posts(posts([row(n, 0, None) for n in range(POSTS + 5)]))), POSTS)
+        busy = shown_posts(posts([row(n, to, "work") for n in range(50) for to in range(100)]))
         self.assertEqual(sum(len(post["to"]) for post in busy), RECIPIENTS)
 
-    async def test_the_text_goes_with_the_mailbox_and_the_entry_after_a_day(self):
+    async def test_a_message_outlives_its_agents_and_goes_after_a_day(self):
         long = "x" * (EXCERPT + 5)
         sent = await self.run_as("lead", "send", to="worker", message=long)
         post = (await self.overview())["posts"][0]
@@ -836,12 +836,12 @@ class Overview(Case):
         await self.run_as("worker", "leave")
         await self.run_as("lead", "leave")
         shown = await self.overview()
-        self.assertEqual([(p["from"], p["message"]) for p in shown["posts"]], [(self.source["address"], None)])
-        self.assertEqual(await self.directory.command({"op": "text", "id": sent["id"]}), {"message": None})
-        self.assertNotIn(long[:20], "\n".join(self.store.db.iterdump()))
+        self.assertEqual([(p["from"], p["message"]) for p in shown["posts"]], [(self.source["address"], long[:EXCERPT])])
+        self.assertEqual(await self.directory.command({"op": "text", "id": sent["id"]}), {"message": long})
         self.clock.ahead += KEEP_FOR + 1
         self.store.prune()
         self.assertEqual((await self.overview())["posts"], [])
+        self.assertNotIn(long[:20], "\n".join(self.store.db.iterdump()))
 
     async def test_a_message_nobody_could_deliver_says_why(self):
         gone = self.remote("gone")
@@ -854,31 +854,207 @@ class Overview(Case):
         self.store.prune()
         self.assertEqual((await self.overview())["posts"][0]["to"][0]["status"], "failed")
 
-    async def test_a_relay_shows_what_passes_without_its_text(self):
-        left, right = [self.directory.validate(self.remote(host), host) for host in ("left", "right")]
-        self.directory.update([*self.directory.local(), left, right], {"here", "left", "right"})
-        network, ident = self.directory.network, new_id()
-        doc = self.directory.pair(left, right, "message", id=ident, message="between us")
-        ack = self.directory.pair(right, left, "ack", id=ident)
-        link = mock.Mock(request=mock.AsyncMock(side_effect=[{"status": "received"}, {"status": "acknowledged"},
-                                                             MeshError("refused")]))
-        network.links.update(left=link, right=link)
-        self.assertEqual(await network.forward(("left", "here", "right"), doc), {"status": "received"})
-        self.assertEqual((await self.overview())["posts"][0], {
-            "id": ident, "from": left["address"], "channel": None, "message": None,
-            "to": [{"address": right["address"], "status": "received"}], "sent": mock.ANY})
-        await network.forward(("right", "here", "left"), ack)
-        self.assertEqual(await self.steps(), [["acknowledged"]])
-        with self.assertRaises(MeshError):
-            await network.forward(("left", "here", "right"), dict(doc, id=new_id()))
-        self.assertEqual((await self.overview())["messages"], 1)
-        self.assertNotIn("between us", "\n".join(self.store.db.iterdump()))
-        # A full disk here is no reason to tell the sender that its message failed.
-        link.request = mock.AsyncMock(return_value={"status": "received"})
-        with mock.patch.object(self.store, "relayed", side_effect=sqlite3.OperationalError("disk is full")), \
-                self.assertLogs(level="ERROR"):
-            self.assertEqual(await network.forward(("left", "here", "right"), dict(doc, id=new_id())), {"status": "received"})
-        network.links.clear()
+    async def other(self, answer):
+        """A linked computer whose daemon answers with this."""
+        network = self.directory.network
+        network.table = {**network.table, "peer": (("here", "peer"), [])}
+        patch = mock.patch.object(network, "call", side_effect=answer)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    async def both(self):
+        """What the pane shows once the other computers have answered."""
+        await self.overview()
+        await asyncio.gather(*self.directory.traffic.tasks.values())
+        return await self.overview()
+
+    async def test_messages_between_agents_of_another_computer_show_with_their_text(self):
+        await self.run_as("lead", "send", to="worker", message="mine")
+        there = Store(":memory:")
+        self.addCleanup(there.db.close)
+        asked = []
+
+        async def answer(host, doc):
+            asked.append(doc)
+            if doc["op"] == "text":
+                return {"message": there.body(doc["id"])}
+            rows = there.traffic(doc["after"] if doc["node"] == there.node() else 0, PAGE)
+            return json.loads(json.dumps({"node": there.node(), "rows": rows, "more": len(rows) == PAGE}))
+        await self.other(answer)
+        long, ident = "word " * 200, new_id()
+
+        def tell(number, message):
+            with there.db:
+                there.track(number, "one@peer", "two@peer", None, message, "received")
+        tell(ident, long)
+        for _ in range(PAGE):
+            tell(new_id(), "more")
+        shown = await self.both()
+        self.assertEqual(shown["messages"], PAGE + 2)
+        self.assertEqual({n["host"]: n["messages"] for n in shown["nodes"]}, {"here": 1, "peer": PAGE + 1})
+        self.assertEqual(await self.directory.command({"op": "text", "id": ident}), {"message": long})
+        # Later only what changed crosses the link.
+        with there.db:
+            there.tracked(ident, "acknowledged")
+        del asked[:]
+        await self.both()
+        self.assertEqual(self.directory.traffic.rows["peer"][ident]["status"], "acknowledged")
+        self.assertGreater(asked[0]["after"], PAGE)
+        # Nothing of it is stored here, and it goes after a day.
+        self.assertNotIn("word word", "\n".join(self.store.db.iterdump()))
+        self.clock.ahead += KEEP_FOR + 1
+        await self.overview()
+        self.assertEqual(self.directory.traffic.rows["peer"], {})
+
+    async def test_a_new_database_at_the_other_computer_starts_over(self):
+        def row(number, changed):
+            return {"id": number, "sender": "one@peer", "recipient": "two@peer", "channel": None, "message": "x", "size": 1,
+                    "created": time.time(), "status": "read", "error": "", "changed": changed}
+        first, second = new_id(), new_id()
+        replies = [{"node": "a", "rows": [row(first, 9)], "more": False}, {"node": "b", "rows": [row(second, 1)], "more": False}]
+        await self.other(lambda host, doc: replies.pop(0) if replies else {"node": "b", "rows": [], "more": False})
+        await self.both()
+        await self.both()
+        self.assertEqual((list(self.directory.traffic.rows["peer"]), self.directory.traffic.seen["peer"]), ([second], ("b", 1)))
+
+    async def test_both_ends_of_a_message_make_one_entry(self):
+        sent = await self.run_as("lead", "send", to="worker", message="hi")
+        mine = self.store.traffic()[0]
+        reply = {"node": "a", "more": False, "rows": [dict(mine, recipient="two@peer", status="acknowledged")]}
+        await self.other(lambda host, doc: reply)
+        shown = await self.both()
+        self.assertEqual([(p["id"], [to["status"] for to in p["to"]]) for p in shown["posts"]], [(sent["id"], ["acknowledged"])])
+
+    async def test_a_computer_with_an_earlier_release_is_named_and_left_alone(self):
+        calls = []
+
+        def refuse(host, doc):
+            calls.append(host)
+            raise MeshError("Unknown peer operation.")
+        await self.other(refuse)
+        shown = await self.both()
+        self.assertEqual({n["host"]: n["earlier"] for n in shown["nodes"]}, {"here": False, "peer": True})
+        await self.both()
+        self.assertEqual(len(calls), 1)
+        self.clock.ahead += AGAIN + 1
+        await self.both()
+        self.assertEqual(len(calls), 2)
+
+    async def test_a_bad_row_hides_only_itself(self):
+        good = {"id": new_id(), "sender": "one@peer", "recipient": "two@peer", "channel": None, "message": "x", "size": 1,
+                "created": time.time() + 9999, "status": "read", "error": "", "changed": 1}
+        bad = [dict(good, id=new_id(), changed=n + 2, **change) for n, change in enumerate((
+            {"sender": "one@else", "recipient": "two@else"}, {"status": "odd"}, {"created": float("nan")},
+            {"created": float("inf")}, {"size": float("inf")}, {"channel": 7}))] + [dict(good, id="no", changed=9)]
+        await self.other(lambda host, doc: {"node": "a", "rows": [good, *bad], "more": False})
+        shown = await self.both()
+        self.assertEqual([p["id"] for p in shown["posts"]], [good["id"]])
+        self.assertLessEqual(shown["posts"][0]["sent"], shown["now"])
+        self.assertEqual(({n["host"]: n["earlier"] for n in shown["nodes"]}["peer"], self.directory.traffic.seen["peer"]),
+                         (False, ("a", 9)))
+
+    async def test_a_reply_without_sense_neither_breaks_the_pane_nor_blames_the_release(self):
+        for reply in ({}, {"node": "a", "rows": [{}], "more": False}, {"node": "a", "rows": 7, "more": False}):
+            self.directory.traffic.pause.clear()
+            await self.other(lambda host, doc: reply)
+            shown = await self.both()
+            self.assertEqual((shown["messages"], [n["earlier"] for n in shown["nodes"]]), (0, [False, False]))
+        calls = []
+
+        def endless(host, doc):
+            calls.append(doc)
+            return {"node": new_id(), "rows": [], "more": True}
+        self.directory.traffic.pause.clear()
+        await self.other(endless)
+        await self.overview()
+        await asyncio.gather(*self.directory.traffic.tasks.values())
+        self.assertEqual(len(calls), PAGES)
+
+    async def test_a_lost_link_keeps_what_was_known_and_asks_again_at_once(self):
+        there = Store(":memory:")
+        self.addCleanup(there.db.close)
+        with there.db:
+            there.track(new_id(), "one@peer", "two@peer", None, "x", "received")
+        away = []
+
+        def answer(host, doc):
+            if away:
+                raise Unreachable("No route to peer.")
+            return {"node": there.node(), "rows": there.traffic(doc["after"]), "more": False}
+        await self.other(answer)
+        await self.both()
+        away.append(1)
+        shown = await self.both()
+        self.assertEqual((shown["messages"], [n["earlier"] for n in shown["nodes"]]), (1, [False, False]))
+        self.assertEqual(self.directory.traffic.pause, {})
+
+    async def test_many_messages_for_one_agent_cross_a_page_boundary(self):
+        there = Store(":memory:")
+        self.addCleanup(there.db.close)
+        with there.db:
+            for _ in range(PAGE - 2):
+                there.track(new_id(), "one@peer", "two@peer", None, "x", "received")
+        there.join({"id": "a" * 32, "agent": "one"}, "")
+        for _ in range(6):
+            there.queue({"id": new_id(), "source": "a" * 32, "target": "b" * 32, "from": "one@peer", "to": "far@away", "message": "y"})
+        there.postpone("b" * 32, "No route to away.")
+
+        def answer(host, doc):
+            rows = there.traffic(doc["after"], PAGE)
+            return {"node": there.node(), "rows": rows, "more": len(rows) == PAGE}
+        await self.other(answer)
+        await self.both()
+        self.assertEqual(len(self.directory.traffic.rows["peer"]), PAGE + 4)
+        self.clock.ahead += RETRY_FOR + 1
+        there.prune()
+        changed = [row["changed"] for row in there.traffic()]
+        self.assertEqual((len(changed), len(set(changed))), (PAGE + 4, PAGE + 4))
+
+    async def test_the_text_comes_from_whichever_end_answers(self):
+        ident = new_id()
+        self.directory.traffic.rows = {"one": {ident: {}}, "two": {ident: {}}}
+
+        def answer(host, doc):
+            if host == "one":
+                raise Unreachable("No route to one.")
+            return {"message": "whole"}
+        with mock.patch.object(self.directory.network, "call", side_effect=answer):
+            self.assertEqual(await self.directory.traffic.text(ident), "whole")
+        with mock.patch.object(self.directory.network, "call", side_effect=Unreachable("No route to one.")):
+            with self.assertRaises(Unreachable):
+                await self.directory.traffic.text(ident)
+
+    async def test_an_upgrade_fills_the_list_from_the_mailboxes(self):
+        read = await self.run_as("lead", "send", to="worker", message="read")
+        await self.run_as("worker", "ack", ids=[read["id"]])
+        new = await self.run_as("lead", "send", to="worker", message="new")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "mail.sqlite3")
+            copy = sqlite3.connect(path)
+            self.store.db.backup(copy)
+            copy.execute("DROP TABLE messages")
+            copy.execute("CREATE TABLE traffic(id TEXT)")
+            copy.commit()
+            copy.close()
+            for _ in range(2):
+                upgraded = Store(path)
+                self.assertEqual([(r["id"], r["recipient"], r["message"], r["status"]) for r in upgraded.traffic()],
+                                 [(read["id"], self.target["address"], "read", "acknowledged"),
+                                  (new["id"], self.target["address"], "new", "received")])
+                self.assertFalse(upgraded.db.execute("SELECT 1 FROM sqlite_master WHERE name='traffic'").fetchall())
+                upgraded.db.close()
+
+    async def test_a_linked_computer_gets_the_messages_and_their_text(self):
+        sent = await self.run_as("lead", "send", to="worker", message="hello")
+        reply = await self.directory.receive("peer", {"op": "traffic", "node": "", "after": 0})
+        self.assertEqual([row["message"] for row in reply["rows"]], ["hello"])
+        after = reply["rows"][-1]["changed"]
+        again = await self.directory.receive("peer", {"op": "traffic", "node": reply["node"], "after": after})
+        self.assertEqual(again["rows"], [])
+        # The number comes from a database that is gone.
+        fresh = await self.directory.receive("peer", {"op": "traffic", "node": new_id(), "after": after})
+        self.assertEqual(len(fresh["rows"]), 1)
+        self.assertEqual(await self.directory.receive("peer", {"op": "text", "id": sent["id"]}), {"message": "hello"})
 
     async def test_the_computers_with_their_agents_and_what_is_wrong(self):
         network = self.directory.network

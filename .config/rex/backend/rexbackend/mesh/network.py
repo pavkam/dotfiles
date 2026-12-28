@@ -232,14 +232,7 @@ class Network:
         link = self.links.get(path[path.index(self.host) + 1])
         if not link:
             raise Unreachable(f"Route to {path[-1]} changed.")
-        result = await link.request(path, body)
-        if self.host != path[0]:
-            try:
-                self.directory.relayed(body)
-            except Exception:
-                # The message arrived. What the pane shows must not turn that into a failure.
-                logging.exception("Could not record a relayed message")
-        return result
+        return await link.request(path, body)
 
     async def call(self, host, body):
         if host not in self.table:

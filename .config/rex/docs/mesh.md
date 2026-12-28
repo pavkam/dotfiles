@@ -5,10 +5,12 @@
 | Tab | Shows |
 |---|---|
 | Nodes | Every computer, how it is reached, and its agents with their role and unread mail |
-| Channels | Every channel with its agents, its messages of the last day and what it is for |
-| Traffic | The messages of the last 24 hours that this computer sent, received or passed on, with how far each got. It lists the latest 200 |
+| Channels | Every channel with its agents, its messages of the last day and what it is for. `general` holds everyone and comes last |
+| Traffic | The messages of the last 24 hours between all agents of the mesh, with how far each got, and the start of the selected one below. It lists the latest 200 |
 
-**Enter** opens an item in its own pane, or folds a computer. **Ctrl+D** opens a computer, with its route and any problem in full. **Ctrl+C** copies the whole message. **F5** starts a stopped mesh, or restarts one that still runs older code. The pane reads every two seconds, and less often when nobody uses it or sees it.
+Below Nodes and Channels, the latest messages take what space the tree leaves, or a third of a taller pane. Click them to open Traffic.
+
+**Enter** opens an item in its own pane, or folds a computer or channel. **Ctrl+D** opens a computer, with its route and any problem in full, or a channel. **Ctrl+C** copies the whole message. **F5** starts a stopped mesh, or restarts one that still runs older code. The pane reads every two seconds, and less often when nobody uses it or sees it.
 
 ## Parts
 
@@ -34,7 +36,11 @@ One daemon dials the others through `rex forward`, one forward for each host in 
 
 ## What the pane can see
 
-The daemon keeps who wrote to whom, when, and how far it got, for a day. The text stays in the mailboxes. It is gone when the agents at both ends have left, and a computer that only passes a message on never stores it. A message between two other computers with their own link does not show here.
+Every daemon keeps the messages of its own agents for a day, with their text, also after those agents left. While the pane is open, the daemon asks the linked computers for what changed since the last time, with the first 300 characters of each message. It holds the answers in memory and stores nothing of another computer. **Enter** and **Ctrl+C** fetch the whole text.
+
+So every linked computer can read the messages of the agents on all the others, also when another one relays between them.
+
+A computer whose mesh runs an earlier release is named under Traffic. Update it to see its messages.
 
 On a pane of another Rex host, the pane shows the mesh from that computer, which needs the `mesh` command. In a plain SSH pane it shows this computer's.
 

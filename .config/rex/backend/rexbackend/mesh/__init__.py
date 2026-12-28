@@ -16,6 +16,8 @@ MAX_TEXT = 4096
 MAX_HOPS = 16
 MAX_CHANNELS = 16
 GENERAL = "general"
+# Every release says this to a peer that asks for something newer.
+UNKNOWN = "Unknown peer operation."
 # What to hand to Python to run this package.
 COMMAND = (str(Path(__file__).resolve().parents[2]), "mesh")
 # What this process runs. A daemon keeps its old code after an upgrade until it restarts.

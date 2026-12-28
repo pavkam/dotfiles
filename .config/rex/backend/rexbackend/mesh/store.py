@@ -1,5 +1,4 @@
 """The local roster and mailboxes. Only the daemon opens this database."""
-import hashlib
 import json
 import sqlite3
 import time
@@ -13,6 +12,9 @@ PACE = 30
 BURST = 5
 # How far a message got. It never goes back, although reports can arrive out of order.
 STEPS = "pending received read failed acknowledged"
+# The start of a message that a list shows.
+EXCERPT = 300
+LATE = "No receipt before retry deadline"
 
 
 class Store:
@@ -20,6 +22,7 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.cursor = 0
+        filled = self.db.execute("SELECT 1 FROM sqlite_master WHERE name='messages'").fetchone()
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
             -- An earlier version reads ttl and waiting after a rollback.
@@ -34,19 +37,36 @@ class Store:
                 document TEXT, created REAL, status TEXT, error TEXT DEFAULT '');
             CREATE TABLE IF NOT EXISTS channels(id TEXT PRIMARY KEY, idle REAL);
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-            -- Who wrote to whom, for the Mesh pane. It outlives the mailboxes and never holds what was written.
-            CREATE TABLE IF NOT EXISTS traffic(
-                id TEXT PRIMARY KEY, sender TEXT, recipient TEXT, channel TEXT, digest TEXT, created REAL, status TEXT);
-            CREATE INDEX IF NOT EXISTS inbox_id ON inbox(id);
+            -- The last day of messages, for the Mesh pane. It outlives the mailboxes. changed counts up over all rows.
+            CREATE TABLE IF NOT EXISTS messages(
+                id TEXT PRIMARY KEY, sender TEXT, recipient TEXT, channel TEXT, message TEXT, created REAL, status TEXT,
+                error TEXT DEFAULT '', changed INTEGER);
+            CREATE INDEX IF NOT EXISTS messages_changed ON messages(changed);
+            DROP TABLE IF EXISTS traffic;
         """)
         columns = [row["name"] for row in self.db.execute("PRAGMA table_info(inbox)")]
         for column in ("channel TEXT", "noticed REAL"):
             if column.split()[0] not in columns:
                 self.db.execute(f"ALTER TABLE inbox ADD COLUMN {column}")
         with self.db:
-            for key in ("node", "salt"):
-                self.db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)", (key, new_id()))
-        self.salt = self.db.execute("SELECT value FROM meta WHERE key='salt'").fetchone()[0].encode()
+            for key, value in (("node", new_id()), ("changes", "0")):
+                self.db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)", (key, value))
+            if not filled:
+                self.fill()
+
+    def fill(self):
+        """An earlier release kept the messages of the last day only in the mailboxes."""
+        rows = self.db.execute("""
+            SELECT id,json_extract(document,'$.from'),json_extract(document,'$.to'),json_extract(document,'$.channel'),
+                   json_extract(document,'$.message'),created,status,error FROM outbox
+            UNION ALL
+            SELECT i.id,i.sender,json_extract(a.public,'$.address'),i.channel,i.message,i.created,
+                   CASE WHEN i.ack!=0 THEN 'acknowledged' WHEN i.delivery='read' THEN 'read' ELSE 'received' END,''
+            FROM inbox i JOIN agents a ON a.id=i.agent WHERE i.kind='message' ORDER BY 6""").fetchall()
+        for row in rows:
+            self.db.execute("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?,?,?,?)", (*row, self.change()))
+            # The two mailboxes of a local message can differ. The one that knows more is right.
+            self.tracked(row[0], row[6], row[7])
 
     def node(self):
         """Tells two computers with the same name apart."""
@@ -74,46 +94,37 @@ class Store:
             # What an agent has not read yet stays for as long as it runs, and so does the receipt.
             self.db.execute("DELETE FROM inbox WHERE created<? AND (kind!='message' OR ack!=0)", (now - KEEP_FOR,))
             self.db.execute("DELETE FROM outbox WHERE created<? AND status!='received'", (now - KEEP_FOR,))
-            self.db.execute("""UPDATE outbox SET status='failed',error='No receipt before retry deadline'
-                               WHERE status='pending' AND created<?""", (now - RETRY_FOR,))
-            self.db.execute("UPDATE traffic SET status='failed' WHERE status='pending' AND created<?", (now - RETRY_FOR,))
-            self.db.execute("DELETE FROM traffic WHERE created<?", (now - KEEP_FOR,))
+            self.db.execute("UPDATE outbox SET status='failed',error=? WHERE status='pending' AND created<?",
+                            (LATE, now - RETRY_FOR))
+            for (ident,) in self.db.execute("SELECT id FROM messages WHERE status='pending' AND created<?",
+                                            (now - RETRY_FOR,)).fetchall():
+                self.tracked(ident, "failed", LATE)
+            self.db.execute("DELETE FROM messages WHERE created<?", (now - KEEP_FOR,))
+
+    def change(self):
+        """The next number for a changed row, in a transaction. Two rows never share one, so a page can end anywhere."""
+        self.db.execute("UPDATE meta SET value=value+1 WHERE key='changes'")
+        return int(self.db.execute("SELECT value FROM meta WHERE key='changes'").fetchone()[0])
 
     def track(self, ident, sender, recipient, channel, message, status):
         """Call this in a transaction, as with tracked. Both ends of a local message report it."""
-        # Tells the posts of one channel apart. The salt never leaves this computer, so nobody can guess the text from it.
-        digest = hashlib.blake2b(message.encode(), key=self.salt, digest_size=8).hexdigest() if channel else ""
-        self.db.execute("INSERT OR IGNORE INTO traffic VALUES(?,?,?,?,?,?,?)",
-                        (ident, sender, recipient, channel, digest, time.time(), status))
+        self.db.execute("""INSERT OR IGNORE INTO messages(id,sender,recipient,channel,message,created,status,changed)
+                           VALUES(?,?,?,?,?,?,?,?)""",
+                        (ident, sender, recipient, channel, message, time.time(), status, self.change()))
 
-    def tracked(self, ident, status):
-        self.db.execute("UPDATE traffic SET status=? WHERE id=? AND instr(?,status)<instr(?,?)",
-                        (status, ident, STEPS, STEPS, status))
+    def tracked(self, ident, status, error=""):
+        self.db.execute("UPDATE messages SET status=?,error=?,changed=? WHERE id=? AND instr(?,status)<instr(?,?)",
+                        (status, error, self.change(), ident, STEPS, STEPS, status))
 
-    def relayed(self, ident, sender, recipient, channel, message):
-        with self.db:
-            self.track(ident, sender, recipient, channel, message, "received")
-
-    def relayed_ack(self, ident, sender, recipient):
-        with self.db:
-            if self.db.execute("SELECT 1 FROM traffic WHERE id=? AND sender=? AND recipient=?",
-                               (ident, sender, recipient)).fetchone():
-                self.tracked(ident, "acknowledged")
-
-    def traffic(self):
-        """Every message of the last day that passed here, newest first."""
-        return self.db.execute("SELECT * FROM traffic ORDER BY created DESC, rowid DESC").fetchall()
+    def traffic(self, after=0, limit=-1):
+        """The messages of the last day here that changed after this number, with the start of their text."""
+        return [dict(row) for row in self.db.execute("""
+            SELECT id,sender,recipient,channel,substr(message,1,?) AS message,length(message) AS size,created,status,error,changed
+            FROM messages WHERE changed>? ORDER BY changed LIMIT ?""", (EXCERPT, after, limit))]
 
     def body(self, ident):
-        """The text of a message while a mailbox has it."""
-        row = self.db.execute("""SELECT json_extract(document,'$.message') FROM outbox WHERE id=?
-                                 UNION SELECT message FROM inbox WHERE id=?""", (ident, ident)).fetchone()
+        row = self.db.execute("SELECT message FROM messages WHERE id=?", (ident,)).fetchone()
         return row[0] if row else None
-
-    def reason(self, ident):
-        """Why a message waits or failed."""
-        row = self.db.execute("SELECT error FROM outbox WHERE id=?", (ident,)).fetchone()
-        return row[0] if row else ""
 
     def accept(self, member, sender, message, kind="message", ident=None, channel=None):
         """Commit before replying. Returns whether this is new, because a replay is not told twice."""
@@ -216,13 +227,17 @@ class Store:
         with self.db:
             self.db.execute("UPDATE outbox SET status=?,error=? WHERE id=? AND status='pending'",
                             (status, error, ident))
-            self.tracked(ident, status)
+            self.tracked(ident, status, error)
 
     def postpone(self, target, error):
         """Every message waiting for this agent has the same reason to wait."""
         with self.db:
             self.db.execute("""UPDATE outbox SET error=?
                                WHERE status='pending' AND json_extract(document,'$.target')=?""", (error, target))
+            for (ident,) in self.db.execute("""SELECT m.id FROM messages m JOIN outbox o ON o.id=m.id
+                                               WHERE m.status='pending' AND m.error!=?
+                                               AND json_extract(o.document,'$.target')=?""", (error, target)).fetchall():
+                self.db.execute("UPDATE messages SET error=?,changed=? WHERE id=?", (error, self.change(), ident))
 
     def acknowledge(self, row):
         if row["kind"] != "message":

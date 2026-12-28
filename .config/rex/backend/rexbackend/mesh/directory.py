@@ -7,11 +7,11 @@ import re
 import secrets
 import time
 
-from . import GENERAL, MAX_CHANNELS, MeshError, Unreachable, encode, message_text, name, new_id, text, token
+from . import GENERAL, MAX_CHANNELS, UNKNOWN, MeshError, Unreachable, encode, message_text, name, new_id, text, token
 from .backend import Gone
 from .identity import Caller
 from .network import Network
-from .overview import overview
+from .overview import Traffic, overview
 from .store import BURST, RETRY_FOR, Store
 
 # Long enough for a hub to restart and its neighbours to dial again.
@@ -90,6 +90,7 @@ class Directory:
         self.departures = {}
         self.missed = {}
         self.flushing = {}
+        self.traffic = Traffic(self)
         # When Mesh may type into the pane of an agent again.
         self.quiet = {}
         # The commands that print mail as it comes, by agent.
@@ -346,10 +347,15 @@ class Directory:
                 "to": target["address"], "target": target["id"], **args}
 
     async def receive(self, origin, doc):
-        """The peer protocol deliberately cannot join, leave, run commands or read inboxes."""
+        """The peer protocol deliberately cannot join, leave, run commands or change a mailbox."""
         op = doc.get("op")
+        # The Mesh pane shows the user the messages of every computer.
+        if op == "traffic":
+            return self.traffic.answer(doc["node"], doc["after"])
+        if op == "text":
+            return {"message": self.store.body(token(doc["id"]))}
         if op not in ("message", "ack", "delivery"):
-            raise MeshError("Unknown peer operation.")
+            raise MeshError(UNKNOWN)
         target = self.registered(doc["target"])
         if not target or target["host"] != self.host:
             raise MeshError("The recipient left or changed. Check mesh list.")
@@ -377,20 +383,6 @@ class Directory:
         if new and writers:
             self.print([self.store.incoming(target["id"], ident)], writers)
         return {"status": "received"}
-
-    def relayed(self, doc):
-        """Two other computers reached each other through this one. The text stays between them."""
-        source, target = self.registered(doc.get("source")), self.registered(doc.get("target"))
-        with contextlib.suppress(MeshError, KeyError):
-            ident = token(doc["id"])
-            if not source or not target:
-                return
-            if doc["op"] == "message":
-                channel = doc.get("channel")
-                self.store.relayed(ident, source["address"], target["address"],
-                                   None if channel is None else name(channel, "channel"), message_text(doc["message"]))
-            elif doc["op"] == "ack":
-                self.store.relayed_ack(ident, target["address"], source["address"])
 
     async def transmit(self, doc):
         """Whether the message left the queue, delivered or refused."""
@@ -537,7 +529,7 @@ class Directory:
         if op == "overview":
             return overview(self)
         if op == "text":
-            return {"message": self.store.body(token(args["id"]))}
+            return {"message": await self.traffic.text(token(args["id"]))}
         sender = self.acting(args, caller)
         if op == "whoami":
             return {**sender, "channels": sorted(sender["channels"])}

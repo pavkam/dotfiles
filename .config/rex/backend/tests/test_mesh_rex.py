@@ -115,6 +115,15 @@ class RealRex(unittest.TestCase):
         self.assertEqual(self.mesh("a", "receipt", sent["id"])["status"], "acknowledged")
         self.mesh("c", "send", "lead", "x" * 4000)
         self.assertEqual(self.mesh("a", "inbox")[-1]["message"], "x" * 4000)
+        # The computer between them stores neither message, and its pane shows both.
+        for _ in range(50):
+            posts = self.mesh("b", "overview")["posts"]
+            if [p["to"][0]["status"] for p in posts] == ["read", "acknowledged"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual([(p["message"], p["cut"], p["to"][0]["status"]) for p in posts],
+                         [("x" * 300, True, "read"), ("ping", False, "acknowledged")])
+        self.assertEqual(self.mesh("b", "text", posts[0]["id"]), {"message": "x" * 4000})
         # A Rex server that restarts takes its forwards along. The link comes back.
         self.close_server(self.servers["a"])
         self.serve("a")
