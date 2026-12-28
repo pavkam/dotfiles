@@ -390,6 +390,36 @@ class Identity(Cluster):
         self.assertEqual((hook("start", source="startup"), hook("start", source="compact")), ("", ""))
         self.assertFalse(running())
 
+    def test_a_codex_hook_notice_is_a_session_start_envelope_and_claude_stays_plain(self):
+        self.node("n")
+        pane = self.pane("n", "newcomer", app="codex")
+
+        def hook(when, agent, **data):
+            result = pane.run([sys.executable, MESH, "hook", when, agent], self.env("n", REX_BLOCK=pane.block),
+                              json.dumps(data))
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            return self.short(result.stdout)
+
+        def envelope(text):
+            value = json.loads(text)
+            self.assertEqual(list(value), ["hookSpecificOutput"])
+            self.assertEqual(value["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            return value["hookSpecificOutput"]["additionalContext"]
+        # Both arrival states are valid JSON for Codex and never start with a bare "[".
+        pane.change(app="none")
+        self.assertIn("If mesh whoami says", envelope(hook("start", "codex", source="startup")))
+        pane.change(app="codex")
+        self.wait_for(lambda: self.roster("n"), lambda rows: rows == {"newcomer@n"})
+        self.assertEqual(envelope(hook("start", "codex", source="compact")), "[mesh] You are on mesh as newcomer@n.")
+        self.assertEqual(envelope(hook("start", "codex", source="resume")), "[mesh] You are on mesh as newcomer@n.")
+        # Claude keeps the plain notice, and ending a session stays silent for both.
+        self.assertEqual(hook("start", "claude", source="compact"), "[mesh] You are on mesh as newcomer@n.\n")
+        self.assertEqual((hook("end", "codex"), hook("end", "claude", reason="other")), ("", ""))
+        # Without a daemon or after leaving on purpose a compaction prints nothing for Codex.
+        self.assertEqual(hook("start", "codex", source="compact"), "")
+        self.run_mesh("n", "stop")
+        self.assertEqual(hook("start", "codex", source="startup"), "")
+
     def test_the_hooks_of_a_codex_started_by_another_leave_its_parent_alone(self):
         self.node("n")
         threads = [f"{digit * 8}-2222-4333-8444-666666666666" for digit in "12"]
