@@ -1236,7 +1236,7 @@ def wait(ident, seconds):
     try:
         return follow(ident, seconds)
     except KeyboardInterrupt:
-        return fail(f"interrupted. Wait interrupted. To continue, resume with notify --wait {ident}", 130)
+        return fail(f"Wait interrupted. To continue, resume with notify --wait {ident}", 130)
 
 
 def follow(ident, seconds):
