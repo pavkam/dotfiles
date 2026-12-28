@@ -34,6 +34,10 @@ BATCH = 50
 CHANNEL_IDLE = 86400
 # How long an agent may take to answer a line that Mesh typed to see whether it reads that pane.
 CODE_FOR = 600
+# How often to look for the agent of a session that just started, in seconds. Rex usually sees it within one.
+SETTLE = (0.5,) * 10 + (2,) * 10
+# What Mesh says about an agent until it tells its role.
+NEWCOMER = {"role": "agent", "description": ""}
 ABOUT_GENERAL = "Use this channel to reach every agent on the mesh"
 
 
@@ -99,6 +103,8 @@ class Directory:
         self.watchers = {}
         # Joins that wait for the agent in the pane, by code.
         self.asked = {}
+        # Sessions that just started, by process, until Rex sees their agent.
+        self.arriving = {}
         self.stopping = asyncio.Event()
         self.network = Network(host, self)
 
@@ -255,6 +261,13 @@ class Directory:
         if owner not in (None, found.owner):
             raise MeshError("Another agent asked for this code. Ignore that line.")
         holder, own = self.claim(found, caller)
+        if args.get("arriving"):
+            if own:
+                # It joined by itself meanwhile, and what it said stays.
+                return holder
+            if not found.proven:
+                raise MeshError("Only the agent can tell which pane this is.")
+            args = NEWCOMER
         if not (found.proven or own or owner):
             return await self.challenge(found, holder, args)
         workspace = found.workspace if args.get("workspace") is None else text(args["workspace"], "workspace", 128)
@@ -269,6 +282,38 @@ class Directory:
         self.store.join(member, found.owner)
         self.network.refresh()
         return member
+
+    def arrive(self, caller):
+        """A session hook reports a new agent. Rex sees it only after the hook, so it joins in the background."""
+        own = next((m for m in self.local() if self.backend.proves(self.owner(m), caller)), None)
+        if own:
+            return own
+        if not caller.pid:
+            raise MeshError("Only an agent can join.")
+        self.depart(caller)
+        self.arriving[caller.pid] = asyncio.create_task(self.settle(caller))
+        return {"arriving": True}
+
+    async def settle(self, caller):
+        problem = None
+        try:
+            for wait in SETTLE:
+                try:
+                    await self.join({"arriving": True}, caller)
+                    return
+                except (MeshError, OSError) as error:
+                    # Rex does not see it yet or is busy. An agent that another one started never gets further.
+                    problem = error
+                await asyncio.sleep(wait)
+            logging.info("An agent did not join: %s", problem)
+        finally:
+            if self.arriving.get(caller.pid) is asyncio.current_task():
+                del self.arriving[caller.pid]
+
+    def depart(self, caller):
+        task = self.arriving.pop(caller.pid, None)
+        if task:
+            task.cancel()
 
     def forget(self, ident):
         self.store.remove(ident)
@@ -549,6 +594,10 @@ class Directory:
                                          min(PATIENCE, float(args.get("patience", PATIENCE))))
         if op == "notice":
             return await self.boards.tell(name(args["host"], "host"), args["block"], args["message"], args["id"])
+        if op == "arrive":
+            return self.arrive(caller)
+        if op == "leave":
+            self.depart(caller)
         sender = self.acting(args, caller)
         if op == "whoami":
             return {**sender, "channels": sorted(sender["channels"])}
@@ -603,6 +652,8 @@ class Directory:
 
     async def drain(self, worker):
         """Let a line in progress finish. Stopping between the text and Enter would strand it."""
+        for task in self.arriving.values():
+            task.cancel()
         self.stopping.set()
         await asyncio.wait([worker], timeout=DRAIN)
 

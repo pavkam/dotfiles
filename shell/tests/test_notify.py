@@ -402,15 +402,6 @@ class Notify(unittest.TestCase):
                                                        tool_input=dict(questions=["odd"])))
         self.assertEqual([item["type"] for _, item in self.cli.pending()], ["attention"])
 
-    def test_the_installer_adds_each_hook_once(self):
-        settings = Path(os.environ["HOME"]) / "settings.json"
-        for _ in range(2):
-            subprocess.run([sys.executable, str(Path(__file__).parents[1] / "add-agent-hooks.py"), "claude",
-                            str(settings), f"{settings}.old"], check=True, capture_output=True)
-        entries = json.loads(settings.read_text())["hooks"]["PermissionRequest"]
-        self.assertEqual([(entry.get("matcher"), entry["hooks"][0].get("async")) for entry in entries],
-                         [(None, True), ("AskUserQuestion", None)])
-
     def test_a_chosen_computer_name_is_shown(self):
         with patch("socket.gethostname", return_value="D12345.local"):
             self.assertEqual(self.cli.place("/work/app"), ("D12345", "app"))

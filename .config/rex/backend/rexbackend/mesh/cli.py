@@ -6,7 +6,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from . import BUILD, MAX_TEXT, MeshError
+from . import BUILD, MAX_TEXT, MeshError, hook
 from .service import RESTART, request
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/mesh/SKILL.md"
@@ -94,6 +94,10 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     # What the Mesh pane reads. Agents have no use for these, so the help leaves them out.
     commands.add_parser("overview")
     commands.add_parser("text").add_argument("id")
+    # What the session hooks run.
+    session = commands.add_parser("hook")
+    session.add_argument("when", choices=("start", "end"))
+    session.add_argument("agent", choices=("claude", "codex"))
     if not argv:
         parser.print_help()
         return None
@@ -141,6 +145,9 @@ def main(argv):
     try:
         args = parse(argv)
         if args is None:
+            return 0
+        if args["op"] == "hook":
+            hook.run(args["when"], args["agent"])
             return 0
         data = request(args, show)
         if data is None:

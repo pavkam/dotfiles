@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -193,6 +194,9 @@ class Cluster(unittest.TestCase):
         self.nodes, self.panes = {}, {}
         self.addCleanup(self.shutdown)
         self.executable("rex", REX)
+        (self.root / "tools").mkdir()
+        for tool in ("sh", "cat", "sleep", "git"):
+            (self.root / "tools" / tool).symlink_to(shutil.which(tool))
         self.executable("codex", r"""
 import os, sys
 from pathlib import Path
@@ -215,7 +219,8 @@ with (Path(os.environ["HOME"]) / "native").open("a") as out:
     def env(self, host, **extra):
         return dict(HOME=str(self.root), MESH_HOST=(self.root / host / "called").read_text(),
                     MESH_HOME=str(self.root / host), MESH_SSH_HOSTS="",  # For earlier releases.
-                    PATH=str(self.root) + os.pathsep + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1", **extra)
+                    # Without the real rex, so that a daemon that outlives an interrupted test stays alone.
+                    PATH=os.pathsep.join((str(self.root), str(self.root / "tools"))), PYTHONDONTWRITEBYTECODE="1", **extra)
 
     def pane(self, host, agent, **options):
         """The pane of an agent, by its label. A test names agents by label, which is unique on each host."""
@@ -297,6 +302,8 @@ class Fake(Backend):
         self.gone, self.typed = set(), []
         # Panes that got a code, and the processes the kernel cannot place in a pane.
         self.asked, self.unplaced = [], set()
+        # Processes whose agent Rex does not see yet.
+        self.unseen = set()
         # How many of the next lines get lost.
         self.down = 0
 
@@ -313,6 +320,8 @@ class Fake(Backend):
         return owner == f"fake/{caller.pid}"
 
     async def find(self, caller, endpoint=None):
+        if caller.pid in self.unseen:
+            raise Gone("not there yet")
         return Found(endpoint or f"fake:{caller.pid}", f"fake/{caller.pid}", caller.claims["label"], "feature",
                      caller.pid not in self.unplaced)
 

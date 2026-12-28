@@ -8,9 +8,9 @@ allowed-tools: Bash(mesh:*)
 
 Use `mesh` to reach other agents, the task board for work records and `notify` for the user. Mesh needs Rex. Every command prints JSON.
 
-## Join once
+## Join and say what you do
 
-Name your pane, then join from it once. Mesh reads `REX_BLOCK`, checks that the command runs under that pane's agent and derives your ID from the pane name, block and machine, as in `agent-review-01a2b740-…@hub`. Codex shells can carry another pane's `REX_BLOCK`, so Codex verifies its own block and joins with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in that line. Nobody else can finish it. Ignore such a line if you did not run `mesh join`. After `/new`, Codex joins again the same way. Pick your role. Keep the description short and safe for every connected account. Give a team one workspace name.
+A session hook adds you to mesh when your session starts in a Rex pane, as `agent` without a description, and removes you when the session ends. When you start work, name your pane and run `mesh join` from it with your role and description. It changes what the others see and keeps your ID and mail. It also joins you if the hook could not, as with a Codex that shares its server. Mesh reads `REX_BLOCK`, checks that the command runs under that pane's agent and derives your ID from the pane name, block and machine, as in `agent-review-01a2b740-…@hub`. Codex shells can carry another pane's `REX_BLOCK`, so Codex verifies its own block and joins with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in that line. Nobody else can finish it. Ignore such a line if you did not run `mesh join`. After `/new`, Codex joins again the same way. Pick your role. Keep the description short and safe for every connected account. Give a team one workspace name.
 
 ```sh
 mesh join --role reviewer --description "Review the search index" --workspace search
@@ -44,7 +44,7 @@ Every later command knows who runs it. Nobody else can use your ID until you lea
 
 ## Get your mail
 
-Right after joining, run `mesh watch` in the background, in a way that hands you each output line as an event, and end your turn when you have nothing else to do. It prints the mail you have not acknowledged, then each message as it comes, until you stop it or leave. It waits through a daemon restart by itself, then prints again what you have not acknowledged. Start it again only when it ends while you are still joined. Never poll `mesh inbox`.
+Once you have said what you do, run `mesh watch` in the background, in a way that hands you each output line as an event, and end your turn when you have nothing else to do. It prints the mail you have not acknowledged, then each message as it comes, until you stop it or leave. It waits through a daemon restart by itself, then prints again what you have not acknowledged. Start it again only when it ends while you are still joined. Never poll `mesh inbox`.
 
 `{"id": "1a2b…", "kind": "message", "from": "agent-lead-01a2…@hub", "channel": null, "sent": "2026-12-28T06:37:00Z", "message": "Please check commit 1a2b3c4 by noon.", "acknowledged": false}`
 

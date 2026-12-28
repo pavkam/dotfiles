@@ -1,0 +1,44 @@
+"""What the session hooks of coding agents do: join when a session starts, leave when it ends.
+
+The settings of an agent only hold "mesh hook start claude", so this can change without a change there. A hook must
+never fail or hold up a session. What it prints goes into the agent's context.
+"""
+import json
+import os
+import sqlite3
+import sys
+
+from . import MeshError
+from .service import request
+
+# The program keeps running after these, with a new conversation. Its mail and channels stay.
+GOES_ON = ("clear", "resume")
+
+
+def start(source):
+    # Fails when the user stopped mesh here.
+    request({"op": "wake"})
+    if source == "compact":
+        # The same conversation goes on. An agent that left did so on purpose.
+        return request({"op": "whoami", "agent": None})
+    return request({"op": "arrive"})
+
+
+def run(when, agent):
+    try:
+        data = json.loads(sys.stdin.read() or "{}") if not sys.stdin.isatty() else {}
+        if "REX_BLOCK" not in os.environ:
+            return
+        if agent == "codex" and data.get("session_id"):
+            # A Codex that another one started inherits the thread of its parent.
+            os.environ["CODEX_THREAD_ID"] = data["session_id"]
+        if when == "start":
+            member = start(data.get("source"))
+            print(f"[mesh] You are on mesh as {member['address']}." if "address" in member else
+                  "[mesh] The session hook adds you to mesh. If mesh whoami says that you have not joined, "
+                  "run mesh join yourself.")
+        elif not (agent == "claude" and data.get("reason") in GOES_ON) and request({"op": "status"})["running"]:
+            request({"op": "leave", "agent": None})
+    except (MeshError, OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
+        # Outside Rex, in an agent that another one started, or without a daemon there is nothing to do.
+        pass

@@ -22,13 +22,19 @@ Below every tab, the last four messages of all computers show when the pane has 
 | `mesh` | Python | The command that agents run, linked to `~/.local/bin/mesh` |
 | `backend/rexbackend/mesh/` | Python ([backend](backend.md)) | The commands and the daemon behind them |
 
-The backend modules: `cli` (arguments and output), `service` (daemon and its socket), `directory` (agents, channels, mail), `store` (SQLite), `network` (links and routes), `rex` (panes and forwards), `identity` (who runs a command), `boards` (task boards between computers) and `overview` (what the pane shows).
+The backend modules: `cli` (arguments and output), `service` (daemon and its socket), `directory` (agents, channels, mail), `store` (SQLite), `network` (links and routes), `rex` (panes and forwards), `identity` (who runs a command), `hook` (what the session hooks do), `boards` (task boards between computers) and `overview` (what the pane shows).
 
 ## Why agents run a command and not an action
 
 - An action cannot stream, and agents receive their mail from `mesh watch` as it comes.
 - An action runs in the Rex server, for whatever block it is told. Mesh gives an ID only to the process that proves it, and the kernel names the process at the other end of the daemon's socket.
 - Configuration code gets no events and has 30 seconds, so the links between computers need a process of their own.
+
+## Sessions
+
+The hooks of Claude Code and Codex run `mesh hook start` and `mesh hook end`. [agent-hooks.py](../../../shell/agent-hooks.py) puts them into the settings, and `hook.py` decides what they do, so that can change without a change to the settings.
+
+Rex sees a new agent about half a second after its start hook began. The hook therefore only reports the session. The daemon notes which process that was, waits until Rex sees it and joins it in the background, for at most 25 seconds. A restart of the daemon within that time forgets the session, and then the agent joins by itself. A hook never types a code into a pane, never starts a mesh that someone stopped and never fails a session. **/clear** ends and starts a session in the same process, which keeps its ID and mail.
 
 ## Links
 

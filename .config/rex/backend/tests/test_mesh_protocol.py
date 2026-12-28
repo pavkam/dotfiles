@@ -440,6 +440,87 @@ class Claims(Case):
         self.assertEqual([r["kind"] for r in self.store.inbox(self.source["id"], 10)], ["leave"])  # The join was days ago.
 
 
+class Sessions(Case):
+    """What the session hooks do. They run before Rex sees the agent, so it joins in the background."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.callers["new"] = caller("new", 500)
+        patch = mock.patch("rexbackend.mesh.directory.SETTLE", (0.01,) * 30)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    async def settled(self):
+        await asyncio.gather(*self.directory.arriving.values(), return_exceptions=True)
+        self.assertEqual(self.directory.arriving, {})
+
+    async def test_a_new_session_joins_once_rex_sees_it(self):
+        self.backend.unseen.add(500)
+        self.assertEqual(await self.run_as("new", "arrive"), {"arriving": True})
+        await asyncio.sleep(0.05)
+        with self.assertRaisesRegex(MeshError, "not joined"):
+            await self.run_as("new", "whoami")
+        self.backend.unseen.clear()
+        await self.settled()
+        member = await self.run_as("new", "whoami")
+        self.assertEqual((member["role"], member["description"], member["channels"]), ("agent", "", ["general"]))
+        # After /clear the same agent starts again and stays who it is.
+        self.assertEqual((await self.run_as("new", "arrive"))["id"], member["id"])
+        self.assertEqual(self.directory.arriving, {})
+
+    async def test_a_passing_problem_of_rex_does_not_end_it(self):
+        find, busy = self.backend.find, [MeshError("Rex timed out."), OSError("busy")]
+
+        async def flaky(*args):
+            if busy:
+                raise busy.pop()
+            return await find(*args)
+        with mock.patch.object(self.backend, "find", flaky):
+            await self.run_as("new", "arrive")
+            await self.settled()
+        self.assertEqual((await self.run_as("new", "whoami"))["role"], "agent")
+
+    async def test_what_an_agent_said_itself_stays(self):
+        self.backend.unseen.add(500)
+        await self.run_as("new", "arrive")
+        self.backend.unseen.clear()
+        mine = await self.run_as("new", "join", role="lead", description="Search")
+        await self.settled()
+        now = await self.run_as("new", "whoami")
+        self.assertEqual((now["id"], now["role"], now["description"]), (mine["id"], "lead", "Search"))
+        # And an agent that joined through the hook can still say what it does.
+        await self.run_as("new", "leave")
+        await self.run_as("new", "arrive")
+        await self.settled()
+        self.assertEqual((await self.run_as("new", "join", role="lead", description="Search"))["role"], "lead")
+
+    async def test_a_session_that_ends_early_never_joins(self):
+        self.backend.unseen.add(500)
+        await self.run_as("new", "arrive")
+        with self.assertRaisesRegex(MeshError, "not joined"):
+            await self.run_as("new", "leave")
+        self.backend.unseen.clear()
+        await self.settled()
+        self.assertEqual(len(self.directory.local()), 2)
+
+    async def test_an_agent_without_a_pane_of_its_own_gets_neither_an_id_nor_a_code(self):
+        self.backend.unplaced.add(500)
+        await self.run_as("new", "arrive")
+        await self.settled()
+        self.assertEqual((len(self.directory.local()), self.backend.asked), (2, []))
+        with self.assertRaisesRegex(MeshError, "Only an agent"):
+            self.directory.arrive(Caller([], {"label": "shell"}))
+
+    async def test_it_gives_up_and_a_second_start_replaces_the_first(self):
+        self.backend.unseen.add(500)
+        await self.run_as("new", "arrive")
+        first = self.directory.arriving[500]
+        await self.run_as("new", "arrive")
+        await self.settled()
+        self.assertTrue(first.cancelled())
+        self.assertEqual(len(self.directory.local()), 2)
+
+
 class Bell(Case):
     """The line in the pane, for mail that nobody acknowledged."""
 

@@ -1165,54 +1165,13 @@ function install_rex_section() {
   configure_project || err "Failed to set up the project command."
 }
 
-function add_agent_session_hook() {
-  # Adds the shared-instructions hook to an agent's JSON hooks, keeping its other settings.
-  # PART is rules or memory for an agent that needs a hook for each.
-  local settings=$1 status=$2 part=$3 backup suffix=0
-  local command="/bin/sh -c '\"\$HOME/.agents/instructions/load\"${part:+ $part} 2>/dev/null || true'"
-  local marker=".agents/instructions/load"
-  [ "$part" != memory ] || marker=".agents/instructions/load\" memory"
-  backup="$BACKUP_DIR/${settings#"$HOME"/}"
-  while [ -e "$backup" ]; do
-    suffix=$((suffix + 1))
-    backup="$BACKUP_DIR/${settings#"$HOME"/}.$suffix"
-  done
-  roll "Adding the shared agent instructions hook to '$settings'..." "Hooking ${settings##*/}"
-  run python3 "$DOTFILES_DIR/shell/add-session-hook.py" "$settings" "$command" \
-    "$marker" "$backup" ${status:+"$status"}
-}
-
 function configure_agent_instructions() {
   # Agents load the shared instructions through a SessionStart hook, so their own
   # instruction files (CLAUDE.md, AGENTS.md) stay local and untouched.
   link .agents/instructions .agents/instructions
-  if ! command -v python3 &>/dev/null; then
-    warn "Skipping agent instruction hooks: python3 is missing."
-    return 0
-  fi
-  # Claude Code cuts off long hooks, so the rules and the memory each have their own.
-  { add_agent_session_hook "$HOME/.claude/settings.json" "" rules &&
-    add_agent_session_hook "$HOME/.claude/settings.json" "" memory; } ||
-    warn "Could not add the instructions hooks to Claude Code. See '$LOG_FILE'."
-  if [ -d "$HOME/.codex" ]; then
-    add_agent_session_hook "$HOME/.codex/hooks.json" "Loading shared agent instructions" ||
-      warn "Could not add the instructions hook to Codex. See '$LOG_FILE'."
-  fi
   if [ -d "$HOME/.config/opencode" ]; then
     link .config/opencode/plugins/instructions.ts
   fi
-}
-
-function add_notify_hooks() {
-  local agent=$1 settings=$2 backup suffix=0
-  backup="$BACKUP_DIR/${settings#"$HOME"/}"
-  while [ -e "$backup" ]; do
-    suffix=$((suffix + 1))
-    backup="$BACKUP_DIR/${settings#"$HOME"/}.$suffix"
-  done
-  roll "Adding the notify hooks to '$settings'..." "Hooking ${settings##*/}"
-  run python3 "$DOTFILES_DIR/shell/add-agent-hooks.py" "$agent" "$settings" "$backup" ||
-    warn "Could not add the notify hooks to '$settings'. See '$LOG_FILE'."
 }
 
 function configure_notify() {
@@ -1223,13 +1182,6 @@ function configure_notify() {
   fi
   link shell/notify.py .local/bin/notify
   link .agents/hooks/notify
-  add_notify_hooks claude "$HOME/.claude/settings.json"
-  if [ -d "$HOME/.codex" ]; then
-    add_notify_hooks codex "$HOME/.codex/hooks.json"
-  fi
-  if [ -d "$HOME/.cursor" ]; then
-    add_notify_hooks cursor "$HOME/.cursor/hooks.json"
-  fi
   if [ -d "$HOME/.config/opencode" ]; then
     link .config/opencode/plugins/notify.ts
   fi
@@ -1242,6 +1194,13 @@ function configure_mesh() {
     return 0
   fi
   link .config/rex/plugins/mesh/mesh .local/bin/mesh
+  # A running daemon keeps its old code, which may not know what the new commands and hooks ask for.
+  # Agents and their mail stay, and those that watch their mail wait for it.
+  local mesh="$HOME/.local/bin/mesh"
+  if "$mesh" status 2>/dev/null | grep -q '"warning"'; then
+    roll "Restarting mesh with its new code..." "Restarting mesh"
+    { run "$mesh" stop && run "$mesh" start; } || warn "Could not restart mesh. Run 'mesh stop' and 'mesh start'."
+  fi
 }
 
 function configure_project() {
@@ -1262,6 +1221,37 @@ function configure_memory() {
   link shell/mem.py .local/bin/mem
 }
 
+function update_agent_hooks() {
+  local agent=$1 settings=$2 backup suffix=0 done
+  backup="$BACKUP_DIR/${settings#"$HOME"/}"
+  while [ -e "$backup" ]; do
+    suffix=$((suffix + 1))
+    backup="$BACKUP_DIR/${settings#"$HOME"/}.$suffix"
+  done
+  roll "Checking the hooks in '$settings'..." "Hooks of ${settings##*/}"
+  if ! done=$(python3 "$DOTFILES_DIR/shell/agent-hooks.py" "$agent" "$settings" "$backup" 2>>"$LOG_FILE"); then
+    warn "Could not update the hooks in '$settings'. See '$LOG_FILE'."
+    return 0
+  fi
+  [ -n "$done" ] || return 0
+  log "Hooks in '$settings': $done."
+  ui_notice "$ui_blue" '›' "Hooks in ~${settings#"$HOME"}: $done."
+  # Codex runs a new or changed hook only after the user has reviewed it.
+  [ "$agent" != codex ] || warn "Codex asks you to review its hooks the next time it starts. Accept them there."
+}
+
+function configure_agent_hooks() {
+  # What sessions run: the shared instructions, notify and mesh. shell/agent-hooks.py lists the hooks and brings
+  # older ones up to date, so a change there reaches every computer with the next run.
+  if ! command -v python3 &>/dev/null; then
+    warn "Skipping the agent hooks: python3 is missing."
+    return 0
+  fi
+  update_agent_hooks claude "$HOME/.claude/settings.json"
+  [ ! -d "$HOME/.codex" ] || update_agent_hooks codex "$HOME/.codex/hooks.json"
+  [ ! -d "$HOME/.cursor" ] || update_agent_hooks cursor "$HOME/.cursor/hooks.json"
+}
+
 function install_skills_section() {
   configure_agent_skills || err "Failed to link agent skills."
   configure_agent_instructions || err "Failed to set up shared agent instructions."
@@ -1269,6 +1259,8 @@ function install_skills_section() {
   configure_mesh || err "Failed to set up mesh."
   configure_project || err "Failed to set up the project command."
   configure_memory || err "Failed to set up agent memory."
+  # Last, because the hooks run what the steps above link.
+  configure_agent_hooks || err "Failed to set up the agent hooks."
 }
 
 function update_checkout() {

@@ -357,6 +357,59 @@ class Identity(Cluster):
         self.assertFalse(self.inbox("a", "alice")[-1]["acknowledged"])
         self.assertEqual(self.inbox("a", "mallory"), [])
 
+    def test_the_session_hooks_join_and_leave(self):
+        self.node("n")
+        pane = self.pane("n", "newcomer")
+
+        def hook(when, agent="claude", block=pane.block, **data):
+            result = pane.run([sys.executable, MESH, "hook", when, agent],
+                              self.env("n", **({"REX_BLOCK": block} if block else {})), json.dumps(data))
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            return self.short(result.stdout)
+
+        def running():
+            return self.run_mesh("n", "status")["running"]
+        # Outside Rex and at the end of a session a hook never starts a daemon.
+        self.assertEqual((hook("start", block=None, source="startup"), hook("end", reason="other")), ("", ""))
+        self.assertFalse(running())
+        # Rex sees the agent only after its hook.
+        pane.change(app="none")
+        self.assertIn("If mesh whoami says", hook("start", source="startup"))
+        self.assertEqual(self.roster("n"), set())
+        pane.change(app="claude-code")
+        self.wait_for(lambda: self.roster("n"), lambda rows: rows == {"newcomer@n"})
+        # The same session goes on.
+        self.assertEqual((hook("end", reason="clear"), hook("start", source="clear")),
+                         ("", "[mesh] You are on mesh as newcomer@n.\n"))
+        self.assertEqual(hook("start", source="compact"), "[mesh] You are on mesh as newcomer@n.\n")
+        hook("end", reason="prompt_input_exit")
+        self.assertEqual(self.roster("n"), set())
+        # An agent that left on purpose is not brought back in the middle of its conversation.
+        self.assertEqual(hook("start", source="compact"), "")
+        self.run_mesh("n", "stop")
+        self.assertEqual((hook("start", source="startup"), hook("start", source="compact")), ("", ""))
+        self.assertFalse(running())
+
+    def test_the_hooks_of_a_codex_started_by_another_leave_its_parent_alone(self):
+        self.node("n")
+        threads = [f"{digit * 8}-2222-4333-8444-666666666666" for digit in "12"]
+
+        def codex(agent, *args, inherited, text=None):
+            pane = self.pane("n", agent, app="codex")
+            result = pane.run([sys.executable, MESH, *args],
+                              self.env("n", REX_BLOCK=pane.block, CODEX_THREAD_ID=inherited), text)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            return self.short(result.stdout)
+
+        def hook(agent, when, thread, inherited):
+            return codex(agent, "hook", when, "codex", inherited=inherited, text=json.dumps({"session_id": thread}))
+        hook("parent", "start", threads[0], threads[0])
+        self.wait_for(lambda: self.roster("n"), lambda rows: rows == {"parent@n"})
+        self.assertNotIn("parent@n", hook("child", "start", threads[1], threads[0]))
+        self.wait_for(lambda: self.roster("n"), lambda rows: rows == {"parent@n", "child@n"})
+        hook("child", "end", threads[1], threads[0])
+        self.assertEqual(self.roster("n"), {"parent@n"})
+
     def test_no_agent_joins_from_the_pane_of_another(self):
         block = self.pane("a", "alice").block
         pane = self.pane("a", "mallory")
