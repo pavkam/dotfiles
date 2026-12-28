@@ -1296,7 +1296,7 @@ def describe_notice(item):
     """A notice as a person reads it: its state, what it says, the choices and the answer, the facts and the links."""
     state = str(item.get("state"))
     word, role = STATES.get(state, (state, "value"))
-    shown = {"id", "state", "answer", "choices", "facts", "links", "body", "message", "push", "timedOut"}
+    shown = {"id", "state", "answer", "choices", "facts", "links", "body", "message", "phone", "push", "timedOut"}
     out = [f"{output.paint(word, role)}  {output.paint(item.get('id') or '', 'muted')}"]
     if item.get("body") or item.get("message"):
         out += lines_of(item.get("body") or item.get("message"))
@@ -1309,8 +1309,9 @@ def describe_notice(item):
     if answer:
         number = f"{answer['choice']}. " if answer.get("choice") else ""
         out.append(f"{output.paint('Answer', 'label')}: {output.paint(number + str(answer.get('text', '')), 'ok')}")
-    if item.get("push") is not None:
-        words, tone = PHONES.get(item["push"], (str(item["push"]), "value"))
+    phone = item["phone"] if item.get("phone") is not None else item.get("push")
+    if phone is not None:
+        words, tone = PHONES.get(phone, (str(phone), "value")) if isinstance(phone, str) else (str(phone), "value")
         out.append(f"{output.paint('Phone', 'label')}: {output.paint(words, tone)}")
     facts = [fact for fact in item.get("facts") or () if isinstance(fact, dict)]
     if facts:

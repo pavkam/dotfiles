@@ -719,8 +719,8 @@ class Notify(unittest.TestCase):
         self.assertTrue(self.stderr.startswith("notify: error: argument --type: invalid choice") or self.stderr.startswith("notify: "), self.stderr)
 
     def test_a_person_reads_the_answer_in_colour_on_a_terminal(self):
-        item = dict(id=self.id, state="answered", choices=["Go", "Wait"], answer=dict(choice=1, text="Go"), push="accepted",
-                    body="Deploy \x1b[31mnow\x1b[0m?\x1b]0;title\x07", facts=[dict(label="Branch", value="main")],
+        item = dict(id=self.id, state="answered", choices=["Go", "Wait"], answer=dict(choice=1, text="Go"), phone="accepted",
+                    message="Deploy \x1b[31mnow\x1b[0m?\x1b]0;title\x07", facts=[dict(label="Branch", value="main")],
                     links=[dict(url="https://example.test/1", title="Run")])
         self.reply(200, {"data": item})
         code, out, err = self.terminal("--get", self.id, "--human")
@@ -736,7 +736,16 @@ class Notify(unittest.TestCase):
         code, out, err = self.terminal("--get", self.id)
         self.assertEqual(json.loads(out)["answer"]["text"], "Go")
         self.assertNotIn("\x1b[", out)
-        self.assertEqual(json.loads(out)["body"], "Deploy \x1b[31mnow\x1b[0m?\x1b]0;title\x07")
+        self.assertEqual(json.loads(out)["message"], "Deploy \x1b[31mnow\x1b[0m?\x1b]0;title\x07")
+
+    def test_an_unusual_phone_field_is_shown_not_fatal(self):
+        for phone in ({"state": "x"}, ["accepted"], 3):
+            self.reply(200, {"data": dict(id=self.id, state="open", phone=phone)})
+            code, out, err = self.terminal("--get", self.id, "--human")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("Phone: ", re.sub("\x1b\\[[0-9;]*m", "", out))
+        self.reply(200, {"data": dict(id=self.id, state="open", push="muted")})
+        self.assertIn("Phone: muted by the user", re.sub("\x1b\\[[0-9;]*m", "", self.terminal("--get", self.id, "--human")[1]))
 
     def test_a_person_reads_waits_and_lists(self):
         self.reply(200, {"data": dict(id=self.id, state="open")})
