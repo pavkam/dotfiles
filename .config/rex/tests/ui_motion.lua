@@ -535,7 +535,7 @@ do
   local function capture(now, width)
     width = width or 46
     local f = page:frame(width, 10)
-    motion:observe(page, f, width, 10, now)
+    motion:observe(page, width, 10, now)
     local result = motion:paint(f, now)
     for i = 1, 10 do
       eq(plain(result[i] or ""):gsub(" +$", ""), plain(f[i] or ""):gsub(" +$", ""), "Only style changes")
@@ -577,12 +577,53 @@ do
   local left, right = ui.label{ text = "left" }, ui.label{ text = "right" }
   local page = ui.app{ body = ui.row{ left, right } }
   local motion = ui.transitions()
-  motion:observe(page, page:frame(80, 8), 80, 8, 1)
+  page:frame(80, 8)
+  motion:observe(page, 80, 8, 1)
   left.text = "updated"
   local frame = page:frame(80, 8)
-  motion:observe(page, frame, 80, 8, 2)
+  motion:observe(page, 80, 8, 2)
   local other = page.boxes[2].lines[1]
   eq(motion:paint(frame, 2)[1]:sub(-#other), other, "A sibling keeps its own styling")
+end
+
+do
+  -- Only the body flashes on a change. The header, dividers and footer stay steady.
+  local tabs = ui.tabs{ items = { "One", "Two" }, index = 1 }
+  local count, summary, text = 1, ui.status{ left = "1 item" }, "first"
+  local content = ui.rows(function() return { text } end)
+  local board, record = ui.column{ tabs, summary, ui.rule(), content }, ui.column{ ui.status{ left = "Task 7" }, ui.rule(), content }
+  local page = ui.app{ body = board, counter = function() return count .. "/9" end, hints = { { "↵", "Open" } } }
+  local motion, now = ui.transitions(), 0
+  local function flashing(shown)
+    now = now + 1
+    shown = shown or page
+    local frame = shown:frame(60, 12)
+    motion:observe(shown, 60, 12, now)
+    local painted, rows = motion:paint(frame, now), {}
+    for y = 1, 12 do
+      if painted[y] ~= frame[y] then rows[#rows + 1] = y end
+    end
+    return table.concat(rows, " ")
+  end
+  eq(flashing(), "", "First frame is still")
+  tabs.index, text = 2, "second"
+  eq(flashing(), "5", "A tab switch flashes the body only")
+  summary.left, count = "2 items", 2
+  eq(flashing(), "", "Summary and footer counter change quietly")
+  page.hints = { { "↵", "Resume" } }
+  eq(flashing(), "", "A footer action changes quietly")
+  tabs.disabled = true
+  eq(flashing(), "", "Disabling the tabs is quiet")
+  page.body = record
+  eq(flashing(), "", "Another header replaces the tabs quietly")
+  page.body, text = board, "third"
+  eq(flashing(), "5", "And the tabs come back quietly")
+  local opened = ui.app{ body = ui.column{ ui.status{ left = "Details" }, ui.rows(function() return { "body" } end) } }
+  eq(flashing(opened), "2", "Opening a page flashes its body only")
+  page.body = ui.column{ tabs, ui.rows(function() return { "a", "b", "c", "d" } end) }
+  flashing()
+  page.body = ui.column{ tabs, ui.status{ left = "One" }, ui.rule(), content }
+  eq(flashing(), "5 6", "Rows that left the body never tint a header that took their place")
 end
 
 do
@@ -595,7 +636,7 @@ do
   local function render(page, time, width)
     width = width or 96
     local frame = parent:frame(width, 20)
-    motion:observe(page, frame, width, 20, time)
+    motion:observe(page, width, 20, time)
     local painted = motion:paint(frame, time)
     local layer = page.card_layer
     for y, line in ipairs(frame) do

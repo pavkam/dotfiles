@@ -88,7 +88,7 @@ Use a stable value for `effect_key`. Keep intermediate results local until the l
 
 ### Animation
 
-The application animates changes to visibility, availability, checked state, status and rendered rows. The new text and hit targets take effect immediately. The highlight fades over `ui.motion.base`. First layout and resize stay still. Set `transitions = false` on a widget or page that provides its own feedback. Reduced motion disables these transitions.
+The application animates changes to visibility, availability, checked state, status and rendered rows in the body. Tabs, `ui.status`, `ui.rule`, a file view's path and the footer always stay steady. The new text and hit targets take effect immediately. The highlight fades over `ui.motion.base`. First layout and resize stay still. Set `transitions = false` on a custom header and on a widget or page that provides its own feedback. Reduced motion disables these transitions.
 
 Keep custom animation in the toolkit. A widget that moves defines `overlay(lines, now, box)`. After each layout the app hands it a fresh copy of the lines its `draw` returned. The overlay edits them in place for time `now` (`os.clock()` seconds) and returns true while it is still moving. The app rebuilds only the rows that changed, from the cached frame, without calling `draw` or any data callback. Keep an overlay under 2 ms at 180x48.
 

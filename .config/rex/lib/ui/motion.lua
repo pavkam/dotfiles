@@ -281,22 +281,23 @@ local function visible(line)
 end
 
 -- Observe only completed layouts. Cursor/selection moves, scrolling and
--- animation-only repaints do not count as a new data snapshot.
-function transitions:observe(page, frame, w, h, now)
+-- animation-only repaints do not count as a new data snapshot. Widgets with
+-- transitions = false, such as tabs, summaries and dividers, never flash.
+function transitions:observe(page, w, h, now)
   if not enabled or page.transitions == false then
-    self.active, self.nodes, self.lines = nil, nil, nil
+    self.active, self.nodes = nil, nil
     return
   end
   local switched = self.page ~= page
   -- Returning from a dialog reveals an existing page. Never treat its
   -- backdrop as newly inserted content or reuse another page's row fades.
   local baseline = not self.nodes or self.width ~= w or self.height ~= h or (switched and self.page and self.page.is_card)
-  local previous, old = self.nodes or {}, self.lines or {}
-  local active, nodes, lines, covered = not switched and self.active or {}, {}, {}, {}
-  self.active, self.nodes, self.lines = active, nodes, lines
+  local previous = self.nodes or {}
+  local active, nodes, steady = not switched and self.active or {}, {}, {}
+  self.active, self.nodes = active, nodes
   self.page, self.width, self.height = page, w, h
   local layer = page.card_layer
-  if layer then frame, h = layer.content, layer.rows end
+  if layer then w, h = layer.w, layer.rows end
   for _, box in ipairs(page.boxes or {}) do
     local node = box.node
     local prior = previous[node]
@@ -311,7 +312,7 @@ function transitions:observe(page, frame, w, h, now)
     local unchanged = prior and node.rows and prior.rows == state.rows and prior.count == state.count
     for i = 1, box.h do
       local y, line = box.y + i - 1, box.lines[i]
-      covered[y] = true
+      if box.w == w and (node.transitions == false or i == 1 and node.draw_header) then steady[y] = true end
       if not baseline and node.transitions ~= false then
         if kind and visible(line) then
           mark(self, y, kind, now, node)
@@ -329,25 +330,16 @@ function transitions:observe(page, frame, w, h, now)
     if not nodes[node] and node.transitions ~= false and not switched then
       for i = 1, box.h do
         local y = box.y + i - 1
-        covered[y] = true
         if visible(box.lines[i]) then mark(self, y, "disappear", now) end
       end
     end
   end
-  -- Footer controls and notices are composed outside the
-  -- normal layout. Compare their final rows, excluding a running spinner.
-  for y = 1, h do
-    local line = frame[y]
-    lines[y] = line
-    if not covered[y] and (y ~= page.divider_row or page.notice_line or self.notice)
-      and (switched or line ~= old[y]) and not page.notice_moving then
-      if visible(line) or visible(old[y]) then
-        local leaving = self.notice and not page.notice_line and y == page.divider_row
-        mark(self, y, leaving and "disappear" or (switched and "appear" or "change"), now)
-      end
-    end
+  -- Only the body flashes. A row that is a header, divider or footer now stays
+  -- steady, whatever left it.
+  local footer = page.divider_row or page.footer_offset and page.footer_offset + 1 or h + 1
+  for y in pairs(active) do
+    if steady[y] or y >= footer then active[y] = nil end
   end
-  self.notice = page.notice_line
   if baseline or not next(active) then self.active = nil end
 end
 

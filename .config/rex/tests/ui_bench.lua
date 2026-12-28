@@ -109,7 +109,7 @@ for _, make in ipairs({ { "table", table_app }, { "tree", tree_app }, { "records
     local motion, drawn, frame = ui.transitions(), {}
     local function layout()
       frame = app:frame(w, h)
-      motion:observe(app, frame, w, h, clock())
+      motion:observe(app, w, h, clock())
     end
     layout()
     ui.frame_delta(frame, drawn, h, nil, nil, w)

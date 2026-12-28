@@ -26,6 +26,7 @@ end
 
 function ui.status(opts)
   opts.search_header = true
+  if opts.transitions == nil then opts.transitions = false end
   return single(opts, function(self, w)
     local right = spans(self.right, self)
     local n = math.min(w, ui.measure(right))
@@ -115,7 +116,9 @@ function ui.section(opts)
 end
 
 function ui.rule(opts)
-  return single(opts or {}, function(self, w)
+  opts = opts or {}
+  if opts.transitions == nil then opts.transitions = false end
+  return single(opts, function(self, w)
     local style = self.style or "divider"
     if self.segments then
       return ui.statusline(w, ui.resolve(self.segments, w) or {}, self.icons, style)

@@ -948,7 +948,7 @@ function app:run(status, current)
     local function paint()
       frame, row, col = current():frame(w, h)
       local page, clock = visible_page(), os.clock()
-      motion:observe(page, frame, w, h, clock)
+      motion:observe(page, w, h, clock)
       render(clock)
       if page.on_paint then page:on_paint() end
     end

@@ -77,6 +77,7 @@ function ui.tabs(opts)
   local tabs = ui.option_strip(opts.options, ui.selector(opts))
   local divider = ui.rule{ badge = opts.divider_badge, segments = opts.divider_segments, icons = opts.icons }
   tabs.height, tabs.search_header = 2, true
+  if tabs.transitions == nil then tabs.transitions = false end
   local handle, select_accelerator = tabs.handle, tabs.accelerate
   function tabs:accelerate(letter)
     if select_accelerator(self, letter) then return true end
