@@ -947,7 +947,7 @@ def build_parser():
         epilog="types:\n" + "\n".join(f"  {name:<{width}}  {use}" for name, use in TYPES.items())
         + "\n\nexit status: 0 done (when waiting, an answer was recorded), 1 try again later,"
         + "\n2 invalid or refused, 3 timed out, 4 cleared, 5 expired, 6 replaced,"
-        + "\n7 settled without a usable answer")
+        + "\n7 settled without a usable answer, 130 wait interrupted (Ctrl+C)")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--type", choices=TYPES, metavar="TYPE", help="send a notification of this type (see below)")
     action.add_argument("--get", type=identifier, metavar="ID", help="check the state and phone result of a notice")
@@ -1236,7 +1236,7 @@ def wait(ident, seconds):
     try:
         return follow(ident, seconds)
     except KeyboardInterrupt:
-        return fail(f"interrupted. The notice stays queued: resume with notify --wait {ident}", 130)
+        return fail(f"interrupted. Wait interrupted. To continue, resume with notify --wait {ident}", 130)
 
 
 def follow(ident, seconds):
