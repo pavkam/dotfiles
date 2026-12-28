@@ -11,8 +11,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ..mesh import MeshError, identity, service
-from .repository import portable
+from ..mesh import MeshError, hostname, identity, service
+from . import remote
 from .values import Failure
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/projects/SKILL.md"
@@ -24,6 +24,11 @@ ROLES = ("builder", "reviewer", "ux", "remove")
 WAIT = 20
 # Display details that say nothing to an agent.
 NOISE = {"deleted", "satisfied", "color", "icon", "pane_program", "owner_program"}
+
+# The fields of a reply that hold the ID of an item.
+ITEMS = {"id", "item", "project", "lane", "parent", "task", "question", "requires", "superseded_by", "decision_question"}
+# Stands for the computer in a message until its reader is known. No text of an agent can contain it.
+HERE = "\0"
 
 
 def rows(value):
@@ -40,6 +45,32 @@ def compact(value):
     hidden = NOISE | (set() if value.get("total") else {"total", "completed"})
     return {k: compact(v) for k, v in value.items()
             if k not in hidden and v not in ("", None, [], {}) and not (k == "priority" and v == 0)}
+
+
+class Ref(int):
+    """The ID of an item, and the computer that holds its board when the agent named one."""
+    host = None
+
+
+def item_id(value):
+    number, _, host = value.partition("@")
+    ref = Ref(positive(number))
+    ref.host = remote.transport.alias(host) if host else None
+    return ref
+
+
+def elsewhere(value, host, key=None):
+    """A reply whose item IDs work as they are, from any computer."""
+    if isinstance(value, dict):
+        return {k: elsewhere(v, host, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [elsewhere(v, host) for v in value]
+    return f"{value}@{host}" if key in ITEMS and type(value) is int else value
+
+
+def cmd(number):
+    """An ID in a command that a message suggests. Whoever reads it on another computer than the board gets the host too."""
+    return f"{number}{HERE}"
 
 
 def bare(block):
@@ -82,11 +113,11 @@ def caller():
 class Board:
     def __init__(self, repository=None, board=None):
         self.block, self.unknown = caller()
-        # The pane can be in another folder than its agent. A named board has its own folder.
-        if board and board != "local":
-            self.scope = {"board": board, **({"repository": repository} if repository else {})}
-        else:
-            self.scope = {"repository": os.path.abspath(repository or os.getcwd())}
+        # The pane can be in another folder than its agent. A board on another computer is found by this clone.
+        self.scope = {"repository": os.path.abspath(repository or os.getcwd())}
+        self.host = hostname()
+        if board and not remote.here(board):
+            self.scope["board"], self.host = board, remote.place(board)
         self.addresses = None
 
     def rex(self, action, *args, text=None, seconds=35):
@@ -158,7 +189,8 @@ class Board:
                     raise MeshError(self.unknown)
                 if not address:
                     raise MeshError("Not on the mesh.")
-                receipt = service.request({"op": "send", "to": address, "message": text})
+                there = "" if address.rpartition("@")[2] == self.host else "@" + self.host
+                receipt = service.request({"op": "send", "to": address, "message": text.replace(HERE, there)})
                 row["status"] = receipt["status"]
                 if receipt.get("error"):
                     row["reason"] = receipt["error"]
@@ -187,11 +219,27 @@ def saved(row, tell):
 def quoted(text, item):
     """The text in a message, and where to read the rest of a long one."""
     short = line(text, 1500)
-    return short if not short.endswith("…") else f"{short} Read all of it with project show {item}."
+    return short if not short.endswith("…") else f"{short} Read all of it with project show {cmd(item)}."
 
 
 def list_projects(board, args):
-    return [p for p in board.every("list", kind="project") if args.all or p["effective_status"] not in FINISHED]
+    """On every computer, since agents move between them."""
+    here = hostname()
+
+    def look(host):
+        try:
+            found = board.every("list", kind="project", board="local" if host == here else host)
+        except (Failure, ValueError) as error:
+            if host == board.host:
+                raise
+            return [] if str(error) == remote.missing(host) else [{"board": host, "error": str(error)}]
+        found = [p for p in found if args.all or p["effective_status"] not in FINISHED]
+        return found if host == here else elsewhere(found, host)
+    try:
+        hosts = [] if args.board else [host for host in ask_mesh("status")["routes"] if host != board.host]
+    except (MeshError, OSError, ValueError):
+        hosts = []
+    return sum(board.together(*(lambda host=host: look(host) for host in [board.host, *sorted(hosts)])), [])
 
 
 def tasks(board, args):
@@ -222,15 +270,6 @@ def show(board, args):
 
 
 def create(board, args):
-    if args.hosts:
-        if args.wip or args.board:
-            raise Failure("Create the shared project without --wip and --board. "
-                          "Then start its team with project --board NAME team PROJECT --wip N.")
-        # The other hosts look for the same folder below their own home.
-        request = {"repository": args.repository or portable(os.getcwd()), "hosts": args.hosts, "title": args.title,
-                   "description": args.description}
-        return board.rex("task_project", "--args", "-", seconds=120,
-                         text=json.dumps({k: v for k, v in request.items() if v is not None}))
     item = board.call("create", kind="project", title=args.title, description=args.description)
     if not args.wip:
         return item
@@ -284,7 +323,7 @@ def move(board, args):
     status = item["status"]
 
     def tell():
-        news = f"{named(item).capitalize()} is now {status}. See project show {item['id']}."
+        news = f"{named(item).capitalize()} is now {status}. See project show {cmd(item['id'])}."
         # The lead merges between integrating and done, and the owner needs only the second.
         owner = {"block_id": before.get("owner_block"), "pane_name": before.get("owner_pane_name")}
         told = board.tell([owner], news + " No reply needed.") if status != "integrating" else []
@@ -312,7 +351,7 @@ def ask(board, args):
     def tell():
         item, brief = board.together(lambda: board.call("get", id=args.task), lambda: board.brief(note["project"]))
         return board.tell([leader(brief)], f"Question #{note['id']} on {named(item)}: {quoted(args.text, note['id'])} "
-                                           f"Answer with project answer {note['id']} TEXT.")
+                                           f"Answer with project answer {cmd(note['id'])} TEXT.")
     return saved(note, tell)
 
 
@@ -343,8 +382,8 @@ def submit(board, args):
                      if m["role"] in ("reviewer", "ux") and m.get("lane") in (None, item["lane"])]
         what = f"{named(item).capitalize()} is submitted at version {item['version']}: {line(args.location, 300)}."
         return [*board.tell(reviewers, f"{what} Review exactly that, then run "
-                                       f"project review {item['id']} {item['version']} TEXT."),
-                *board.tell([leader(brief)], f"{what} See project show {item['id']}. No reply needed.")]
+                                       f"project review {cmd(item['id'])} {item['version']} TEXT."),
+                *board.tell([leader(brief)], f"{what} See project show {cmd(item['id'])}. No reply needed.")]
     return saved(item, tell)
 
 
@@ -352,7 +391,7 @@ def review(board, args):
     note = board.call("review", id=args.task, version=args.version, description=args.text)
     return saved(note, lambda: board.tell([leader(board.brief(note["project"]))], (
         f"Review of task #{args.task} at version {args.version} is comment #{note['id']}. "
-        f"Read it with project show {args.task}. No reply needed.")))
+        f"Read it with project show {cmd(args.task)}. No reply needed.")))
 
 
 def team(board, args):
@@ -367,7 +406,7 @@ def join(board, args):
         member["lead"] = leader(brief)
         return board.tell([member["lead"]], (
             f"{member['pane_name']} joined {named(item)} as member {member['member']}. "
-            f"Give it a role with project assign {args.project} {member['member']} ROLE.")
+            f"Give it a role with project assign {cmd(args.project)} {member['member']} ROLE.")
         ) if member["role"] == "pending" else []
     told = saved({}, tell)
     return {**member, **told}
@@ -383,7 +422,7 @@ def assign(board, args):
         text = (f"You are released from {named(item)}. Leave its channel and the mesh when nobody waits on you."
                 if args.role == "remove" else
                 f"You are {args.role} on {named(item)}{f', lane #{args.lane}' if args.lane else ''}. "
-                f"Start with project show {args.project}.")
+                f"Start with project show {cmd(args.project)}.")
         return board.tell([member], text + " No reply needed.")
     return saved(row, tell)
 
@@ -417,6 +456,19 @@ def ack(board, args):
 
 def api(board, args):
     return board.rex("task_tracker", f"op={args.operation}", *(f"{k}={v}" for k, v in board.scope.items()), *args.fields)
+
+
+def holders(args):
+    """The computers that a command names in its IDs. It takes them out of the fields of an API call."""
+    found = {value.host for given in vars(args).values() for value in (given if isinstance(given, list) else [given])
+             if isinstance(value, Ref)}
+    for i, field in enumerate(getattr(args, "fields", ())):
+        key, _, value = field.partition("=")
+        if key in ITEMS and re.fullmatch(r"[1-9]\d*@.+", value):
+            ref = item_id(value)
+            args.fields[i] = f"{key}={ref}"
+            found.add(ref.host)
+    return found - {None}
 
 
 def positive(value):
@@ -453,39 +505,40 @@ def parser():
   project move 14 integrating
   project show 14
 
+The list has the projects for this repository on every computer that mesh reaches. An ID such as 12@hub is on another
+one, and works as it is in every command. You need a clone of the repository, and no other setup.
 Every command prints one line of JSON without empty fields. An error is {"error": "..."} with exit code 2.
 A TEXT, --description or --evidence of - is read from standard input.
 "told" lists who got a mesh message about the change. Tell anyone listed as "not sent" yourself.""")
     top.add_argument("--skill", action="store_true", help="print the guide for agents")
     top.add_argument("--repository", metavar="DIR", help="use the board of this folder")
-    top.add_argument("--board", metavar="NAME", help="use a named board on another computer")
+    top.add_argument("--board", metavar="HOST", help="use the board of this repository on another computer. An ID such as 12@hub does so too")
     commands = top.add_subparsers(dest="op", metavar="command")
 
     def sub(run, help_text, *numbers, name=None):
         command = commands.add_parser(name or run.__name__, help=help_text, description=help_text)
         command.set_defaults(run=run)
         for number in numbers:
-            command.add_argument(number, type=positive, metavar=number.upper())
+            command.add_argument(number, type=positive if number in ("version", "member") else item_id, metavar=number.upper())
         return command
 
     def planned(command):
         command.add_argument("--path", type=place, action="append", default=[], metavar="REPO:PATH",
                              help="a path the task may change. Repeat for more")
-        command.add_argument("--needs", type=positive, action="append", default=[], metavar="ID",
+        command.add_argument("--needs", type=item_id, action="append", default=[], metavar="ID",
                              help="an item that has to be done first. Repeat for more")
         command.add_argument("--priority", type=int, help="higher goes first. The default is 0")
 
     sub(list_projects, "Show the open projects.", name="list").add_argument("--all", action="store_true", help="also finished ones")
     sub(show, "Show a project with its lanes and team, or a task with its comments, evidence and prerequisites.", "id")
     command = sub(tasks, "Show the unfinished tasks of a project.", "project")
-    command.add_argument("--lane", type=positive)
+    command.add_argument("--lane", type=item_id)
     command.add_argument("--status")
     command.add_argument("--all", action="store_true", help="also finished ones")
     command = sub(create, "Create a project.")
     command.add_argument("title")
     command.add_argument("--description")
     command.add_argument("--wip", type=positive, help="start a team that you lead, with this many tasks in progress at once")
-    command.add_argument("--hosts", metavar="NAMES", help="share it with these Rex hosts, separated by commas, when they have no master")
     command = sub(lane, "Add a lane to a project.", "project")
     command.add_argument("title")
     command.add_argument("--description")
@@ -503,13 +556,13 @@ A TEXT, --description or --evidence of - is read from standard input.
     command.add_argument("status", help=", ".join(STATUSES))
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
     for run, text in ((queue, "Show what you can claim now, in order."), (claim, "Take the next task you can work on.")):
-        sub(run, text, "project").add_argument("--lane", type=positive)
+        sub(run, text, "project").add_argument("--lane", type=item_id)
     sub(comment, "Add to the work log of a task, lane or project.", "id").add_argument("text")
     sub(ask, "Ask the lead about a task. Tells the lead.", "task").add_argument("text")
     sub(answer, "Answer a question as the lead. Tells who asked.", "question").add_argument("text")
     command = sub(escalate, "Put a choice before the user as the lead. The task waits for the decision.", "task")
     command.add_argument("text", help="the choice, your recommendation and the impact")
-    command.add_argument("--question", type=positive, help="the member's question it answers")
+    command.add_argument("--question", type=item_id, help="the member's question it answers")
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
     command = sub(submit, "Attach your result and submit the task for review. Tells the reviewers and the lead.", "task")
     command.add_argument("location", help="a commit, patch or report that will not change")
@@ -521,7 +574,7 @@ A TEXT, --description or --evidence of - is read from standard input.
     sub(join, "Join the team of a project. Tells the lead.", "project")
     command = sub(assign, "Give a member a role as the lead. Tells the member.", "project", "member")
     command.add_argument("role", choices=ROLES)
-    command.add_argument("--lane", type=positive, help="only for this lane")
+    command.add_argument("--lane", type=item_id, help="only for this lane")
     sub(finish, "Release the lead and the team of a finished project. Tells the members.", "project")
     sub(wait, "Wait for unread changes of a project. Run it in the background.", "project").add_argument(
         "--timeout", type=float, metavar="SECONDS", help="stop waiting after this time. The default is never")
@@ -548,7 +601,13 @@ def main(argv):
                 setattr(args, field, sys.stdin.read())
         if args.op == "move" and args.status.replace("-", " ") not in STATUSES:
             raise Failure(f"Choose a status: {', '.join(STATUSES)}. Use project api update for superseded.")
-        data = args.run(Board(args.repository, args.board), args)
+        hosts = holders(args) | ({args.board} if args.board else set())
+        if len(hosts) > 1:
+            raise Failure(f"One command works on one board, and these are on {' and '.join(sorted(hosts))}.")
+        args.board = next(iter(hosts), None)
+        board = Board(args.repository, args.board)
+        data = args.run(board, args)
+        data = elsewhere(data, board.host) if "board" in board.scope else data
         print(json.dumps(data if args.op == "api" else compact(data), ensure_ascii=False), flush=True)
         return 0
     except (Failure, MeshError, OSError, ValueError) as error:

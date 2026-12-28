@@ -72,7 +72,7 @@ never moves a pane to it.
 Press **F3** or choose **Tasks: Open Board…** in the Rex palette to switch
 boards in place. The list holds boards used on this machine, the repositories
 the [start menu](../../../../shell/start-menu.example.yaml) scans, and the home and
-current folders. Boards with projects come first. With a [master host](#work-across-rex-servers) the list says **On** that host
+current folders. Boards with projects come first. With a [master host](#tasks-master-over-ssh) the list says **On** that host
 instead of a number, and puts the boards used from this machine first. Type to filter. **Ctrl+O** in the list,
 **Tasks: Open Folder…** in the palette or **Open a folder’s board** in Actions
 opens a folder dialog. Use **→** to expand a folder, **Backspace** to go up,
@@ -112,9 +112,9 @@ The badge at the right end of the tab divider is the route badge every Rex
 plugin shares (`ui.host.route`): where the pane runs, how the board is reached
 and the host it lives on. Native event, artifact and file-scope readers show
 the same badge above their text.
-A local board reads **Local** with this machine's name. For a shared board,
-follow the **SSH →** arrow from this machine to the server, for example
-`mac › SSH → hub.cloud (team)`; the board alias appears in parentheses when it
+A local board reads **Local** with this machine's name. For a board on another
+computer, follow the **Mesh →** arrow from this machine, for example
+`mac › Mesh → hub`; another name for it appears in parentheses when it
 differs and space permits. A board routed to the master host reads
 `SSH → master`, with **read-only** while the master is unreachable.
 When the pane that opens the board is running plain `ssh host`, Agent Tasks
@@ -199,7 +199,7 @@ Use the arrows, Page Down, or the mouse wheel to browse. Taller panes load enoug
 rows to fill the view. Moving toward the end brings in the next batch and keeps
 earlier rows available above. A counter such as `18/25+` means more rows are
 available. Type to filter. The view continues looking for matches as you browse.
-**Esc** clears an active filter first. Each open pane listens for board changes independently, including over SSH.
+**Esc** clears an active filter first. Each open pane listens for board changes independently, also on another computer.
 When a worker claims a task, the active tab refreshes. Views without the Activity strip
 briefly show the change in the divider when space permits.
 An open history entry keeps its original text while showing new activity
@@ -436,7 +436,7 @@ project tasks PROJECT --lane LANE --status todo
 `project` runs from an agent's Rex pane and prints one line of JSON without empty fields. An error is `{"error": "…"}` with exit code 2.
 
 - **Who acts.** An agent on the mesh acts for the pane that mesh verified. Otherwise the board uses `REX_BLOCK`. A Codex agent has to join mesh first, because its shell can carry the block of another pane.
-- **Which board.** The one of the current folder, also when the pane was opened elsewhere. `--repository DIR` picks another folder and `--board NAME` a named board.
+- **Which board.** The one of the current folder, also when the pane was opened elsewhere. `--repository DIR` picks another. An ID such as `12@hub` picks the one on that computer.
 - **Who hears.** The commands in this table send one mesh message to each person listed. `told` in the reply names them with the receipt. The board change stands when a message or the lookup before it fails, and `not sent` gives the reason. Don't repeat the command then.
 
 | Command | Tells |
@@ -548,10 +548,10 @@ can contact the event’s originating block for an immediate decision.
 project api remind project=42 delay=1800 'description=Please post your delivery update and link the artifact.'
 ```
 
-Use the real project ID and add `--board NAME` before `api` for a shared board. The authority runs
+Use the real project ID, such as `project=42@hub` for a board on another computer. The authority runs
 one Rex timer while reminders are pending, independently of open viewers. When due,
 every Rex block that has contributed to the project by then receives one durable notification.
-The reminder also goes to each reachable agent, including SSH contacts.
+The reminder also goes to each agent over mesh, on whichever computer it runs.
 A closed pane or unreachable return route leaves the reminder in the agent’s inbox. Project deletion
 removes pending reminders and inbox entries. After an authority restart, the next Tasks request resumes overdue work.
 Deadlines and cancellation appear in project History.
@@ -561,107 +561,54 @@ or URL. Include the repository, host or worktree in the description when needed.
 The tracker stores the reference and authorship. Files stay at their original
 location. Review the actual output before marking the task done.
 
-## Work across Rex servers
+## Work across computers
 
-One Rex host holds every shared board. On that host, choose **Tasks: Make Master**
-once from the Rex palette or run the equivalent command below.
-
-```sh
-rex do task_master
-```
-
-Other hosts find it through their own Rex host list (`rex hosts add LABEL ssh://HOST`,
-which they need anyway to reach it). Tracker calls, viewers and messages then work
-the same on every host, with no `board` argument.
-
-- A board belongs to a repository: clones and worktrees with the same origin and
-  root commit share it on every host. The master also holds boards for
-  repositories it has no checkout of.
-- Claims, file scopes and history use the master's file transaction, so claims
-  from different hosts conflict correctly.
-- The viewer badge reads "Board on <master>". When the master can't be reached,
-  the board shows the checkout's copy read-only with the time of the last sync,
-  writes fail without changing anything, and **Ctrl+R** retries.
-- To override on one machine, set `REX_TASKS_MASTER=<ssh destination>` in
-  `~/.zshenv.local` or `"master"` in the private `~/.config/rex/task-boards.json`.
-  `rex do task_master on=false` removes the mark. Keep host names out of shared files.
-
-### Optional: set up a project on named hosts
-
-Use `task_project` only when hosts have no common master or you want a project
-created on specific hosts. Start in the project checkout on the coordinating machine. Pick the remote labels from `rex hosts list`.
-The calling machine is already included. For example, with two saved SSH hosts
-named Builder and Reviewer, run
+Agents on any of your computers can work on one project. There is nothing to set up
+beyond [Mesh](../../docs/mesh.md) and a clone of the repository. The board stays on the
+computer where the project started, and mesh carries requests and notices.
 
 ```sh
-rex --timeout 120s do -b "$REX_BLOCK" task_project hosts="Builder,Reviewer" \
-  title="Release checks" description="Compare the build with the release checklist" --json
+project list             # the projects for this repository on every computer
+project show 12@hub      # an ID from another computer works in every command
+project join 12@hub
+project claim 12@hub
 ```
 
-The command opens the shared board and returns one project ID, the server
-holding its files, and a `participants` list. Each row gives that host's
-board name, project and lane. Give each remote agent its `handoff` and work brief.
-The action leaves agent startup and messaging to the coordinator.
-Pass `open=false` to skip the viewer. Repeating the same title and hosts
-reuses the project and lanes, preserves an existing coordinator and keeps an
-open board visible. Use a distinct title for a new project.
+- **IDs** belong to one board. An ID from another computer reads `12@hub`, in replies and
+  in messages, and works as it is from anywhere. On hub itself `12` is enough.
+- **The same repository** means the same origin and root commit. A folder without Git
+  matches the same folder below home. Requests never open another folder.
+- **Access** covers every computer in your mesh. Each can read and change every board
+  that it can name by a repository.
+- **Handoffs and notices** arrive as mesh messages on whichever computer the agent runs.
+  The board writes as `project@hub`, which takes no replies. An agent that never
+  joined mesh gets notices only in its pane on hub, or in its board inbox.
+- **An unreachable board** gives an error, and a change that was not sent says so. When
+  the reply was lost, check the board before you repeat a change. A notice is tried again for ten minutes.
+- An earlier release of Mesh on either computer can't carry boards. The error names the computer to update.
+- An artifact path still refers to the computer or worktree where its author put it.
+- `--board hub` picks the computer for a command without an ID, such as `project --board hub create "Search"`.
+  It needs a board for the repository there.
 
-Rex Tasks must be installed on each server. The caller needs noninteractive SSH
-access to the selected hosts, and all participants must be able to reach one
-of those hosts over SSH with verified host keys. The authority needs the project checkout at the same home-relative path, or pass `repository` with the checkout path on the authority. The command checks the Rex
-server identities and tries eligible hosts in alphabetical order. An existing
-project stays on its original host. If no common route works, setup stops
-before creating a project. It never falls back to a private local project.
+The viewer finds the board too. When the repository has no projects here, it opens
+the board of the computer that has some, and **F3** lists them all. Once an agent has written
+to a board, Tasks opens that one from its pane. The badge reads **Mesh →** and the computer.
 
-Setup adds missing board aliases to the participating workers' private
-`${XDG_CONFIG_HOME:-~/.config}/rex/task-boards.json` and preserves existing
-routes. The host that owns the files uses `board=local`. Use the returned
-board on every call from each agent's own Rex pane. Builders claim tasks from
-their assigned lane and post comments, blockers and results on those tasks.
-In team mode all members join before assignment. Reviewers check existing
-submissions without claiming them. Only lanes containing tasks count toward
-team completion, so an unused host lane never needs a placeholder task.
-The coordinator watches the project inbox and uses `op=brief` to follow progress.
+### Another name for a computer
 
-### Optional manual routing
-
-For an existing board you can define aliases yourself. For example,
-a worker reachable as `build-worker` can use the `shared` board on `plan-host`.
+The private `${XDG_CONFIG_HOME:-~/.config}/rex/task-boards.json` can give a computer a second name.
 
 ```json
-{
-  "origin": "build-worker",
-  "boards": { "shared": "plan-host" },
-  "repositories": { "shared": "~/src/game" }
-}
+{ "origin": "laptop", "boards": { "plans": "hub" } }
 ```
 
-Use distinct origin aliases that peers can resolve in their SSH config. Verify
-the authority's host key and set up noninteractive SSH access. To use a dedicated
-SSH config, set the optional top-level `ssh_config` to its absolute or `~/` path.
-The SSH account on the authority needs `python3` (the store is shipped there) and
-access to the same board directory as the account running the project’s local board. The optional `repositories` entry resolves on the SSH host. Without it, Tasks uses the calling checkout’s home-relative path.
-All participants with SSH access to that account can edit its boards.
-On the authority use the local board as usual. On a worker, select the board
-on each call, including when opening a viewer.
+### Tasks master over SSH
 
-```sh
-project --board shared list
-project --board shared queue 1
-project --board shared claim 1
-rex do -b "$REX_BLOCK" open_tasks board=shared
-```
-
-Add `project=1` to open that project directly. **Esc** closes a pane opened
-directly on a project. `task_project` opens the project it created or resumed.
-
-Claims, file reservations, subscriptions, revisions and history all use the
-authority's file transaction. Each board has its own item IDs and cursors.
-The viewer keeps the board when it opens a record, event or artifact.
-Omitting `board` selects the local store. A failed SSH request returns an
-error. If the connection broke during a write, check its outcome before retrying.
-For a long poll, give the Rex CLI more time than the requested wait plus SSH setup.
-An artifact path still refers to the host or worktree where its author put it.
+Where Rex hosts reach each other through `ssh://` addresses, one of them can hold every
+board. Choose **Tasks: Make Master** there, or run `rex do task_master`. Others find it
+through their Rex host list and use it without `--board`. When it can't be reached, the
+board shows the checkout's copy read-only and writes fail. `rex do task_master on=false`
+removes the mark. `REX_TASKS_MASTER` or `"master"` in `task-boards.json` overrides it on one machine.
 
 ### Message an agent
 

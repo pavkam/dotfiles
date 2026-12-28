@@ -1,0 +1,108 @@
+"""Task boards between computers. Mesh checks which computer asks and passes the request on. The tasks backend does the rest."""
+import asyncio
+import hashlib
+import json
+import sys
+import time
+
+from . import COMMAND, MAX_FRAME, UNKNOWN, MeshError, Unreachable, encode, message_text, name, new_id, text, token
+
+# A peer gives up on a reply after 12 seconds, and Rex on the whole action after 16.
+ANSWER = 9
+PATIENCE = 14
+# A change that takes longer than one reply may still finish. Asking again with the same ID gets its result.
+RUN = 60
+KEEP = 30
+MOST = 32
+# The most notices for one agent in this many seconds.
+NOTICES, PER = 10, 300
+
+
+class Boards:
+    def __init__(self, directory):
+        self.directory = directory
+        self.asked = {}
+        self.running = 0
+        self.told = {}
+
+    async def ask(self, host, request, patience=PATIENCE):
+        """Send one request to the computer that holds the board. Says whether it can have changed something."""
+        network = self.directory.network
+        if host not in network.table:
+            return {"away": f"No route to {host}. Check mesh routes."}
+        doc, deadline = {"op": "board", "id": new_id(), "request": request}, time.monotonic() + patience
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                return await asyncio.wait_for(network.call(host, doc), left)
+            except asyncio.TimeoutError:
+                break
+            except Unreachable:
+                await asyncio.sleep(0.5)
+            except MeshError as error:
+                if str(error) != UNKNOWN:
+                    raise
+                return {"away": f"{host} runs an earlier release of Mesh. Update it there and restart its mesh."}
+        return {"lost": f"{host} did not answer in time."}
+
+    async def answer(self, origin, doc):
+        """What another computer gets. A repeated request joins the first, so a lost reply never changes a board twice."""
+        key, request = (origin, token(doc["id"])), doc["request"]
+        if not isinstance(request, dict):
+            raise MeshError("Invalid board request.")
+        task = self.asked.get(key)
+        if not task:
+            if self.running >= MOST:
+                raise Unreachable("Too many board requests at once.")
+            task = self.asked[key] = asyncio.create_task(self.run(origin, request))
+            task.add_done_callback(lambda _: asyncio.get_running_loop().call_later(KEEP, self.asked.pop, key, None))
+        await asyncio.wait([task], timeout=ANSWER)
+        if not task.done():
+            raise Unreachable("The board is still busy with this request.")
+        return {"reply": task.result()}
+
+    async def run(self, origin, request):
+        self.running += 1
+        try:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, COMMAND[0], "tasks", "--mesh", origin, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                raw, _ = await asyncio.wait_for(process.communicate(encode(request)), RUN)
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+                return {"error": "The board took too long. Check it before you repeat a change."}
+            # The reply travels inside the frames of every link on its way.
+            if len(raw) > MAX_FRAME - 4096:
+                return {"error": "The reply is too large for mesh. Ask for less with limit."}
+            reply = json.loads(raw)
+            return reply if isinstance(reply, dict) else {"error": "Invalid reply from the board."}
+        except (MeshError, OSError, ValueError) as error:
+            return {"error": f"Could not run the board request: {error}"}
+        finally:
+            self.running -= 1
+
+    async def tell(self, host, block, message):
+        """Put a notice of a board on this computer into an agent's mailbox, on whichever computer it runs."""
+        doc = {"op": "notice", "id": new_id(), "block": block, "message": message_text(message)}
+        try:
+            return await self.directory.network.call(host, doc)
+        except Unreachable as error:
+            return {"status": "away", "error": str(error)}
+
+    def notice(self, origin, doc):
+        """A computer speaks only for its own board, and never as an agent."""
+        endpoint = "rex:" + text(doc["block"], "block", 128)
+        member = next((m for m in self.directory.local() if m["from"] == endpoint), None)
+        if not member:
+            raise MeshError("No agent in this pane is on the mesh.")
+        now = time.monotonic()
+        self.told = {ident: recent for ident, times in self.told.items() if (recent := [t for t in times if t > now - PER])}
+        times = self.told.setdefault(member["id"], [])
+        if len(times) >= NOTICES:
+            raise MeshError("Too many notices for this agent. They stay on the board.")
+        times.append(now)
+        address = f"project@{name(origin, 'host')}"
+        source = {"address": address, "id": hashlib.sha256(address.encode()).hexdigest()[:32]}
+        self.directory.put(member, source, message_text(doc["message"]), token(doc["id"]))
+        return {"status": "received"}

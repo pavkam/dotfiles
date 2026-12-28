@@ -99,7 +99,6 @@
 !/.config/rex/plugins/tasks/
 !/.config/rex/plugins/tasks/*.lua
 !/.config/rex/tests/task_reminders.py
-!/.config/rex/tests/task_project.py
 !/.config/rex/tests/task_transport.py
 !/.config/rex/tests/task_master_e2e.py
 !/.config/rex/tests/crosshost_qa.py

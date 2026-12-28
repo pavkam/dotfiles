@@ -8,7 +8,7 @@ The originating pane supplies an optional `pane_program` alongside its agent and
 
 | Part | Runtime | Role |
 |---|---|---|
-| `plugins/tasks/init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `task_project`, `agent_message`, `task_master`…), board resolution, opening panes |
+| `plugins/tasks/init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `agent_message`, `task_master`…), board resolution, opening panes |
 | `plugins/tasks/viewer.lua`, `messages.lua` | Rex | The live board viewer (Progress, History and Ready), record details and agent messages |
 | `plugins/tasks/project` | Python | The command that agents run, linked to `~/.local/bin/project` |
 | `backend/rexbackend/tasks/` | [Python backend](backend.md) | The store, run as `python3 <backend> tasks …` where the board lives |
@@ -17,12 +17,13 @@ The store package, one module per concern:
 
 | Module | Role |
 |---|---|
-| `__init__` | Entry point: requests, `--resolve`, `--digest`, `--stdio`, `--peer`, `--project`, `--participant`, `--mark-master`, the reminder clock |
+| `__init__` | Entry point: requests, `--resolve`, `--digest`, `--stdio`, `--peer`, `--mesh`, `--mark-master`, the reminder clock |
 | `engine`, `scheduling`, `coordination`, `timeline`, `values` | Board logic, one locked snapshot per request |
 | `files`, `jsonx` | The board on disk: `.tasks/` JSON documents in the exact bytes the earlier Lua store wrote, a redo journal, symlink-safe paths |
 | `repository` | Which board a directory uses, and the repository identity cross-host boards share |
 | `boards` | Which board a pane opens, and the boards offered to choose from (`--boards`) |
-| `transport`, `discovery`, `peer`, `project` | Cross-host boards, master discovery, Codex peers, shared projects |
+| `remote` | Boards on other computers over mesh |
+| `transport`, `discovery`, `peer` | Boards over SSH, master discovery, Codex peers |
 | `reminders` | Deadline clock, one per board, under a `flock` on `.clock` |
 | `system` | Processes from argument lists, atomic writes, `flock(2)` locks |
 | `cli` | The `project` command. Finds the caller's pane, calls the `task_tracker` action and tells people through [Mesh](mesh.md) |
@@ -65,21 +66,45 @@ flowchart TB
 | Local | here | disk | `python3` |
 | Rex host | there | Rex bundle (cached by hash) | Rex, `python3` |
 | Plain SSH | there (a local store proxies) | zipapp shipped once by SHA (`dot.backend` from Lua, `transport` from the store) | `python3` |
-| Named or shared board | on the authority or Tasks master, over SSH | shipped by the calling store | `python3` |
+| Board on another computer | there, started by its mesh daemon | disk | Mesh |
+| Tasks master | there, over SSH | shipped by the calling store | `python3` |
 
-The local proxy qualifies the far side's block IDs (`block:…@host`) and adds the route the viewer shows. The tab divider shows the route: where the pane runs, an **SSH** arrow, and the board host.
+The local proxy qualifies the far side's block IDs (`block:…@host`) and adds the route the viewer shows. The tab divider shows the route: where the pane runs, a **Mesh** or **SSH** arrow, and the board host.
 
-## Cross-host requests
+## Boards over mesh
+
+```mermaid
+sequenceDiagram
+  participant P as Local store
+  participant A as Mesh daemon here
+  participant B as Mesh daemon on hub
+  participant S as Store on hub
+  P->>A: board {host: hub, request}
+  A->>B: board {id, request}, over the links between them
+  B->>S: tasks --mesh <origin>, request on stdin
+  S-->>B: {result} or {error}
+  B-->>P: the same, back along the links
+```
+
+- Mesh supplies the origin and passes the rest on unread. The store on the hub compares the repository identity in the request with the boards that computer has. Folders in a request are dropped, so a request reaches only existing boards. Every linked computer has access, without a list.
+- Board events carry the agent's block as `block:…@origin`. The computer is certain. The block is what the store there says, as on a local board.
+- A request has an ID. When a reply is lost, the daemon asks again with the same ID and the hub returns the first result, so nothing is changed twice. It gives up after 14 seconds.
+- A long poll becomes several of 6 seconds, because one reply over mesh has 12.
+- The daemon replies `away` when nothing was sent and `lost` when a change may have happened.
+- A reply has to fit one mesh frame of 1 MiB.
+- Notices go the other way: `remote.notify` hands them to the local daemon, which puts them into the agent's mailbox as `project@<hub>`, at most 10 in five minutes for one agent. Without mesh, an agent on the hub gets `rex do task_message`.
+
+## Requests over SSH
 
 ```mermaid
 sequenceDiagram
   participant V as Viewer or action (Lua)
   participant P as Local store (python3)
-  participant M as Master or authority
+  participant M as Master or ssh host
   V->>P: tasks <block> <agent> [--viewer], request on stdin
   alt local board
     P-->>V: reply
-  else board alias, ssh pane or master
+  else ssh pane or master
     P->>M: ssh … python3 -c boot <sha> tasks --stdio (envelope on stdin)
     opt first contact
       M-->>P: exit 75 rex-backend-missing
@@ -91,18 +116,19 @@ sequenceDiagram
   end
 ```
 
-- **Protocols:** 2 for board aliases and ssh panes (the caller names the repository path), 3 for the master (the caller sends its repository identity and the master picks the board). Older peers that speak 1 or 2 are still answered.
+- **Protocols:** 2 for ssh panes (the caller names the repository path), 3 for the master (the caller sends its repository identity and the master picks the board). Older peers that speak 1 or 2 are still answered.
 - **Unreachable master:** reads come from this checkout's copy, marked read-only with the time of the last successful sync; writes fail before anything changes.
 - A shipped store ships itself onward (a request from an SSH host to the master), so the zipapp carries `boot.py`.
 
 ## Reminder clock
 
-A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock` (rewritten in place, since it is also the lock inode), publishes due reminders to the inbox, then delivers them to recipient panes with `rex do -b <block> task_message`, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never sends twice. Only a confirmed draft hold puts a delivery back, due 30 seconds later, up to 20 times.
+A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock` (rewritten in place, since it is also the lock inode), publishes due reminders to the inbox, then delivers them over mesh, or into the pane of an agent without it, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never sends twice. Only a confirmed draft hold or an unreachable computer puts a delivery back, due 30 seconds later, up to 20 times.
 
 ## Tests
 
 - `backend/tests/test_tasks_boards.py`: which board a pane opens and the list of boards.
 - `backend/tests/test_tasks_cli.py`: the `project` command with the real store and a real mesh daemon, behind a fake `rex`.
+- `backend/tests/test_tasks_mesh.py`: one board for agents on two computers, with two real daemons and clones, and what another computer cannot do.
 - `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.
-- `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport, projects and masters.
+- `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport and masters.
 - `tests/task_*_e2e.py` on the [SSH rig](testing.md): the master and messages over a real sshd, shipping the backend into each sandbox.

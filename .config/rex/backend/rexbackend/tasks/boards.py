@@ -130,9 +130,9 @@ def _noted(block):
     alias, path = note.get("board"), note.get("repository")
     target = {}
     if isinstance(alias, str):
-        from . import transport
+        from . import remote
         try:
-            transport.route(alias)
+            remote.place(alias)
         except Failure:
             return None, None, None
         target["board"] = alias
@@ -188,7 +188,7 @@ def _describe(root, master, used):
     return row
 
 
-def locate(block, directory, has_projects):
+def locate(block, directory, has_projects, on_others):
     """The board to open for a pane: {repository, reason[, board, empty, others]}.
 
     1. The board noted for the pane while it was in this directory: the one its
@@ -197,7 +197,9 @@ def locate(block, directory, has_projects):
        the master for a board it holds.
     3. The board noted for the pane in another directory.
     4. A known board whose history names the pane.
-    5. The directory's own, empty board, with the number of others to offer.
+    5. The board for the same repository on another computer, which
+       on_others(root) finds over mesh (reason "mesh").
+    6. The directory's own, empty board, with the number of others to offer.
        The home folder stands in for a directory that is gone (reason "gone").
     """
     directory = _folder(directory)
@@ -217,13 +219,18 @@ def locate(block, directory, has_projects):
     mentions = [(at, root) for at, root in ((_mentioned(root, block), root) for root in others) if at]
     if mentions:
         return {"repository": max(mentions)[1], "reason": "agent"}
+    away = on_others(here) if here else []
+    if away:
+        return {"repository": here, "board": away[0]["board"], "reason": "mesh"}
     return {"repository": here or repository.root("~"), "reason": "folder" if here else "gone",
             "empty": True, "others": len(others)}
 
 
 def listing(directory, block=None):
     """The boards to choose from: active ones first, latest change first, then
-    the other repositories by name."""
+    the other repositories by name. The directory's repository can have boards
+    on other computers too."""
+    from . import remote
     here = _own(_folder(directory))
     target, _, chosen = _noted(block) if block else (None, None, None)
     master, used = _master(), known()["boards"]
@@ -235,5 +242,10 @@ def listing(directory, block=None):
         if target == {"repository": root}:
             row[chosen] = True  # "agent" or "picked"
         rows.append(row)
+    for row in remote.elsewhere(here) if here else ():
+        away = dict(row, repository=here, path=repository.portable(here), name=os.path.basename(here) or here, active=True)
+        if target == {"repository": here, "board": row["board"]}:
+            away[chosen] = True
+        rows.append(away)
     rows.sort(key=lambda row: (not row.get("active"), -(row.get("changed") or 0), row["name"].lower(), row["repository"]))
     return {"items": rows}

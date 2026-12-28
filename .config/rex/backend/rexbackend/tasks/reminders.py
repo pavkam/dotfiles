@@ -407,7 +407,7 @@ def tick(boardpath, send=None):
         if not delivery:
             break
         if send is None:
-            from .transport import notify as send
+            from .remote import notify as send
         try:
             queued = send(delivery["block_id"], delivery["message"])
             ok = True

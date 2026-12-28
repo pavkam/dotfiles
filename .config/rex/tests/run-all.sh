@@ -25,7 +25,7 @@ if [ "$which" != py ]; then
   ~/.luarocks/bin/busted > "$log" 2>&1; report "[busted] specs" $?
 fi
 if [ "$which" != lua ]; then
-  for t in tasks task_cli task_reminders task_project task_transport task_coordination task_scheduling; do
+  for t in tasks task_cli task_reminders task_transport task_coordination task_scheduling; do
     [ -f "tests/$t.py" ] || continue
     timeout 600 python3 -B "tests/$t.py" > "$log" 2>&1; report "[python] $t" $?
   done

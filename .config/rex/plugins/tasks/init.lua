@@ -4,7 +4,7 @@ function tasks.setup(opts)
   local sidebar = opts.sidebar
   local panes = {}
   -- The store is the backend's tasks module (docs/tasks.md): here for local
-  -- boards, and it forwards to board aliases, ssh panes and the master itself.
+  -- boards, and it forwards to boards on other computers, ssh panes and the master.
   local backend = require("dot.backend")
   local function store_run(args, run_opts)
     return backend.run({ exec = rex.exec }, "tasks", args, run_opts)
@@ -162,37 +162,6 @@ function tasks.setup(opts)
       args = args or {}
       args.decisions = true
       return show_board(ctx, args)
-    end,
-  }
-
-  rex.action{
-    name = "task_project", title = "Start a shared Tasks project",
-    description = "Connect Rex hosts, create or resume one project and open the board",
-    args = { repository = "string?", hosts = "string", title = "string", description = "string?", agent = "string?", open = "boolean?" },
-    run = function(ctx, args)
-      local source = sidebar.source(ctx, "Target the coordinating agent's pane")
-      args.directory = directory(source)
-      args.pane_name = opts.ui.pane_name(rex, source)
-      args.pane_program = opts.ui.pane_program(rex, source)
-      -- The GUI server can have a different PATH from a terminal.
-      local inventory, problem = rex.call("hosts.list", {})
-      if not inventory then error(problem, 0) end
-      local server = assert(rex.call("server.status", {}))
-      args.inventory, args.instance = inventory.hosts, server.instance_id
-      local result, err = store_run({ "--project", source.block_id },
-        { stdin = assert(rex.json.encode(args)), timeout = 100 })
-      if not result or not result.ok then error(err or (result and result.stderr) or "Cannot start project", 0) end
-      local project = assert(rex.json.decode(result.stdout))
-      if args.open ~= false then
-        -- An unavailable split must never turn a successful project creation into an ambiguous failure.
-        local ok, pane = pcall(show_board, ctx, { board = project.board, project = project.id, title = project.title }, true)
-        if ok and pane then
-          project.viewer = pane.block_id or (pane.block_ids and pane.block_ids[1])
-        else
-          project.viewer_error = tostring(pane or "Cannot open board")
-        end
-      end
-      return project
     end,
   }
 

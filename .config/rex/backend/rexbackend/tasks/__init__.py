@@ -4,10 +4,9 @@
     tasks --resolve <board> <cwd> <repo>  → {repository, key}
     tasks --boards <cwd> [block]           → {items}, the boards this machine knows
     tasks --digest <text>                 → {digest}
-    tasks --stdio                         envelope from another host → {protocol, result|error}
+    tasks --stdio                         envelope over SSH → {protocol, result|error}
+    tasks --mesh <host>                   request from another computer over mesh → {result|error}
     tasks --peer <block> <pid> [program]  Codex contact / message (JSON on stdin)
-    tasks --project <block>               start a shared project (JSON on stdin)
-    tasks --participant                   one step of a shared project (JSON on stdin)
     tasks --mark-master on|off            mark or clear this host as the Tasks master
     tasks --tick|--supervise|--resume <board>   the board's reminder clock
     tasks --refresh-master                re-probe the Tasks master (detached)
@@ -107,13 +106,11 @@ def local_request(block, agent, request, pane):
 
 
 def resolve(board, cwd, explicit):
-    from . import repository, transport
-    explicit = explicit or None
-    if board == "local":
-        target = repository.root(explicit or cwd)
-    else:
-        binding = transport.route(board)[3]
-        target = explicit or binding or repository.portable(cwd)
+    from . import remote, repository
+    # A board on another computer is found by the same repository here.
+    if board != "local":
+        remote.place(board)
+    target = repository.root(explicit or cwd)
     return {"repository": target, "key": system.sha256(target)[:24]}
 
 
@@ -131,11 +128,21 @@ def stdio():
         return {"protocol": version, "error": str(error)}
 
 
+def mesh(origin):
+    from . import remote
+    try:
+        return {"result": remote.receive(origin, read_object(), local_request)}
+    except Exception as error:
+        return {"error": str(error) or error.__class__.__name__}
+
+
 def request(args):
-    from . import boards, engine, repository
+    from . import boards, engine, remote, repository
     req = read_object()
-    # A JSON null board is not the local board: it fails as an invalid alias.
+    # A JSON null board is not the local board: it fails as an invalid name.
     board, pane = req.pop("board", "local"), req.pop("pane_name", None) or ""
+    if remote.here(board):
+        board = "local"
     block = args[0] if args else ""
     agent = args[1] if len(args) > 1 else ""
     viewer = len(args) > 2 and args[2] == "--viewer"
@@ -151,7 +158,7 @@ def request(args):
         def has_projects(root):
             listed = answer("local", block, agent, {"op": "list", "kind": "project", "limit": 1, "repository": root}, False, pane)
             return listed.get("read_only") or listed.get("count", 0) > 0
-        found = boards.locate(block, directory, has_projects)
+        found = boards.locate(block, directory, has_projects, remote.elsewhere)
         board, req["repository"] = found.get("board", "local"), found.get("repository")
         if not req["repository"]:
             del req["repository"]
@@ -163,10 +170,7 @@ def request(args):
             if board == "local":
                 boards.remember(block, directory, repository.root(explicit or directory), picked=picked)
             else:
-                # The authority resolves the folder, so note the one this request meant.
-                from . import transport
-                boards.remember(block, directory, explicit or transport.route(board)[3] or repository.portable(directory),
-                                board, picked)
+                boards.remember(block, directory, repository.root(explicit or directory), board, picked)
         except Exception:
             pass  # The note is a convenience. The request itself succeeded.
     if found:
@@ -175,9 +179,9 @@ def request(args):
 
 
 def answer(board, block, agent, req, viewer, pane):
-    from . import engine, repository, transport
+    from . import engine, remote, repository, transport
     if board != "local":
-        return transport.forward(board, block, agent, req, viewer, pane)
+        return remote.forward(board, block, agent, req, viewer, pane)
     if isinstance(req.get("repository"), dict):
         return transport.forward_pane(req["repository"], block, agent, req, viewer, pane)
     if (viewer and agent.endswith(" (board)") and not req.get("repository") and not req.get("directory")
@@ -245,15 +249,11 @@ def dispatch(args):
         return boards.listing(args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else None)
     if mode == "--stdio":
         return stdio()
+    if mode == "--mesh":
+        return mesh(args[1])
     if mode == "--peer":
         from . import peer
         return peer.run(args[1], args[2], args[3] if len(args) > 3 else "codex", read_object())
-    if mode == "--project":
-        from . import project
-        return project.setup(args[1], read_object())
-    if mode == "--participant":
-        from . import project
-        return project.participant(read_object())
     if mode == "--mark-master":
         from . import discovery
         return discovery.mark_master(args[1:2] != ["off"])

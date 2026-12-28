@@ -56,8 +56,8 @@ local function color(item)
   return item.color and item.color ~= "" and item.color or "accent"
 end
 local function first_line(text) return (text or ""):match("^[^\r\n]*") end
--- Board aliases are local names. The store resolves the actual SSH route
--- and qualifies bare authority contacts before they reach this viewer.
+-- A board name is the computer that holds it, or a local name for one. The store
+-- finds it over Mesh and qualifies bare authority contacts before they reach this viewer.
 local laptop, server, workstation = "  ", "  ", "  "
 local function machine(block)
   if not block or block == "" then return end
@@ -225,7 +225,7 @@ local function board_route(width)
     place = ui.host.remote_place(folder.host)
     opts.name, extra = nil, folder.path and folder.path ~= "" and { text = folder.path, tail = true } or nil
   elseif remote and host then
-    place, opts.alias = ui.host.remote_place(host), board
+    place, opts.alias = ui.host.remote_place(host, "Mesh → "), board
   elseif host then
     place = ui.host.here(rex)
   else
@@ -1571,6 +1571,7 @@ local function load_page(options)
         local path = home_path(found.repository)
         local place = found.board or path:match("[^/]+$") or path
         if found.reason == "gone" then app:notify("This pane's folder is gone · Showing " .. place, "warning")
+        elseif found.reason == "mesh" then app:notify("The projects of this repository are on " .. place, "info")
         elseif found.reason == "picked" then app:notify("Picked for this pane: " .. place, "info")
         else app:notify("This pane's agent works in " .. place, "info") end
       end
@@ -1675,12 +1676,12 @@ local function load_more()
   end
 end
 
-local function open_board(repository)
+local function open_board(repository, alias)
   for _, pane in ipairs({ activity_pane, decision_pane }) do
     pane:check()
     if pane.id then pane:toggle() end
   end
-  set_board(repository)
+  set_board(repository, alias)
   route, notice, notice_until, moved = {}, nil, nil, nil
   lane_totals, lane_totals_revision, lane_titles = {}, nil, {}
   locating, picked = false, true
@@ -1697,7 +1698,7 @@ end
 
 local function choose_folder()
   local _, err = ui.pick_folder(app, { title = "Open a folder's board", verb = "Open", path = board_folder,
-    source_block = rex.block_id, icons = rex.args.icons, accepted = open_board,
+    source_block = rex.block_id, icons = rex.args.icons, accepted = function(path) open_board(path) end,
     list_dir = function(path, block, folders)
       return rex.block.call("com.superlogical.terminal", "list_dir",
         { block_id = block or rex.block_id, path = path, files = not folders })
@@ -1709,7 +1710,7 @@ end
 function choose_board(title)
   dofile(ui.plugin_dir() .. "boards.lua")(ui, app, {
     title = title,
-    current = function() return board == "local" and board_folder or nil end,
+    current = function() return board_folder, board ~= "local" and board or nil end,
     command = function()
       return backend.command({ exec = rex.exec }, "tasks", { "--boards", rex.args.directory or "",
         rex.args.source_block or rex.block_id }), { timeout = 15 }
@@ -1717,7 +1718,7 @@ function choose_board(title)
     choose = open_board, folder = choose_folder,
   })
 end
--- Boards are picked on this machine. A pane inside ssh shows one there.
+-- Boards are picked here, also those on other computers. A pane inside ssh shows one there.
 local function can_choose() return not state.id and not collection_title and not pane_remote and not rex.args.ssh end
 
 local function first_row() list:select(1) end

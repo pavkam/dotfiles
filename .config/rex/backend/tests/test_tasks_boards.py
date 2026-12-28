@@ -108,11 +108,12 @@ class BoardsTests(Base):
         self.assertEqual(self.open(OTHER, gone)["located"],
                          {"repository": self.home, "reason": "gone", "empty": True, "others": 1})
 
-    def test_a_note_on_a_removed_alias_is_dropped(self):
+    def test_a_noted_board_on_an_unreachable_computer_says_so(self):
         path = Path(self.base + "/state/rex/tasks/known.json")
         os.makedirs(path.parent)
         path.write_text(json.dumps({"blocks": {AGENT: {"at": 1, "board": "team", "directory": self.home}}}))
-        self.assertEqual(self.open()["located"]["repository"], self.home)
+        with self.assertRaisesRegex(Exception, "Mesh is not running"):
+            self.open()
 
     def test_a_damaged_note_never_fails_a_saved_write(self):
         path = Path(self.base + "/state/rex/tasks/known.json")

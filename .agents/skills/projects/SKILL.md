@@ -9,7 +9,7 @@ allowed-tools: Bash(project:*)
 Use `project` for the board and `mesh` for messages. Every command prints one line of JSON without empty fields, and `project COMMAND --help` lists the options. An error is `{"error": "…"}` with exit code 2.
 
 - **Join mesh first.** Mesh then proves which pane is yours, also in Codex, which can inherit another pane's block. Without mesh the board trusts `REX_BLOCK` and nobody hears about your handoffs.
-- **The board** is the one of the folder you run the command in. Use `--repository DIR` for another and `--board NAME` for a named one on another host.
+- **The board** is the one of the folder you run the command in. Use `--repository DIR` for another. `project list` also shows the projects for this repository on your other computers. Their IDs read `12@hub`. Use them as they are, in every command.
 - **Handoffs tell people.** `join`, `assign`, `ask`, `answer`, `submit`, `review`, `move` and `finish` send one mesh message to whoever has to know. `told` in the reply lists them. Don't send the same news again. Tell anyone listed as `not sent` yourself, or your lead when they left.
 
 ## Commands
@@ -58,7 +58,7 @@ The board holds claims, questions, decisions and evidence. Messages follow the m
 - Linked worktrees normally share the main checkout’s board. Elsewhere the nearest board counts. IDs belong to one board.
 - **Given a handoff** — keep its host, board, repository, project and lane. Read the brief and relevant history. On a managed team, join from your own pane and wait for the lead's assignment. On an ordinary board, watch the supplied project and follow the existing handoff. Never bootstrap another project or assume a role from a label.
 - **Leading** — reuse the matching project. Check its brief, owners, pending questions and worktrees before changing anything. Contact any existing lead. For a new development team, choose the mode before claims, as described under **Run a team**. Preserve open projects and solo boards unless intentionally adopting team rules. A project with live claims needs a coordinated handoff first.
-- **Across hosts** — use the existing master or named route. For named hosts without a master, run `project create TITLE --hosts "A,B"` once from the coordinator, reuse the same title and participants on retry and pass each participant its own route and lane. Launch agents separately. A read-only replica cannot accept writes. Recheck uncertain writes on the authority before retrying. Never fork a local board to bypass an outage.
+- **Across computers** — a project stays on the board where it started, and agents anywhere work on it from their own clone. Never start a second one for the same work. Give a new agent the ID with its computer, as in `12@hub`. Messages and notices reach it through mesh. `project@HOST` is the board itself, so answer on the board. When a board is unreachable, wait, and check it before repeating a change. Never fork a local board to bypass an outage.
 
 ## Run a team
 

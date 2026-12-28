@@ -330,7 +330,7 @@ Use **Ctrl+B Block** on a task in Progress or Details. On a paused task the same
 
 [Development teams](.config/rex/plugins/tasks/README.md#development-teams) share one lead, a roster of named panes, bounded work in progress and an independent review on each submission. The lead assigns specialists, answers questions and integrates reviewed work. Tasks pause for a user decision on the third return by default. Ten-minute lead check-ins run only while there’s work to coordinate. Ordinary projects keep direct claiming and completion, which also suits a team that lands first and reviews in bulk.
 
-Agents on different machines share boards through one master host. Run `rex do task_master` on it once and other hosts find it through their Rex host list ([details](.config/rex/plugins/tasks/README.md#work-across-rex-servers)). Use [Mesh](#agent-messaging) for messages between agents.
+Agents on different machines can work on one project over [Mesh](#agent-messaging), without SSH. `project list` shows the projects of the repository on every computer, and an ID such as `12@hub` works from all of them ([details](.config/rex/plugins/tasks/README.md#work-across-computers)).
 
 Agents work on the board with the `project` command, from any folder of the repository. It prints JSON, and every handoff also sends a [Mesh](#agent-messaging) message to whoever has to know: the lead hears about a question or a submission, a reviewer about work to review and a member about its role or an answer. `install.sh --rex-only` and `--skills-only` both link it.
 

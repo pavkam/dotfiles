@@ -2,25 +2,31 @@
 -- the store ("tasks --boards"): active boards first, then the start menu's
 -- other repositories.
 --   opts: command (argv, options of the read), current() -> the open board's
---   root, choose(root), folder() to pick another folder, title.
+--   root and computer, choose(root, computer), folder() to pick another folder, title.
 return function(ui, owner, opts)
   local dialog
+  -- The same repository can have a board on several computers.
+  local function key(board) return (board.board or "") .. ":" .. board.repository end
+  local function open(board)
+    local root, computer = opts.current()
+    return board.repository == root and board.board == computer
+  end
   local function count(board)
     -- A master host holds this board, so only it knows the number.
     if board.host then return "On " .. board.host end
+    if board.board then return board.projects .. " on " .. board.board end
     if board.projects == 0 then return "None" end
     return board.projects .. (board.projects == 1 and " project" or " projects")
   end
   local list = ui.table{
     wheel_select = true, center_empty = true, loading = true, empty = { title = "No boards found",
       actions = { { "⌃O", "Choose a folder" } } },
-    id_of = function(board) return board.repository end,
-    search_text = function(board) return board.name .. " " .. board.path end,
+    id_of = key,
+    search_text = function(board) return board.name .. " " .. board.path .. " " .. (board.board or "") end,
     columns = {
       { title = "Board", value = function(board) return board.name end, min = 10, weight = 2,
         format = function(name, board)
-          local open = board.repository == opts.current()
-          return { { open and "● " or "  ", "success" }, { name, board.active and "text" or "muted" } }
+          return { { open(board) and "● " or "  ", "success" }, { name, board.active and "text" or "muted" } }
         end },
       { title = "Projects", value = count, min = 9, fit = 12,
         style = function(board) return board.active and "accent" or "faint" end },
@@ -32,17 +38,18 @@ return function(ui, owner, opts)
     },
     on_open = function(_, board)
       owner:pop()
-      if board.repository ~= opts.current() then opts.choose(board.repository) end
+      if not open(board) then opts.choose(board.repository, board.board) end
     end,
   }
   local about = ui.rows(function(w)
     local board = list:current()
     if not board then return { "" } end
     local notes = { board.path }
+    if board.board then notes[2] = "on " .. board.board end
     if board.agent then notes[#notes + 1] = "this pane's agent works here"
     elseif board.picked then notes[#notes + 1] = "picked for this pane"
     elseif board.here then notes[#notes + 1] = "this pane's folder" end
-    if board.repository == opts.current() then notes[#notes + 1] = "open now" end
+    if open(board) then notes[#notes + 1] = "open now" end
     -- A narrow card shows the path here only, so the notes give way first.
     while #notes > 1 and ui.width(table.concat(notes, " · ")) > w do table.remove(notes) end
     return { { { ui.fit_tail(table.concat(notes, " · "), w), "muted" } } }
@@ -84,7 +91,7 @@ return function(ui, owner, opts)
     list:set_items(items)
     -- Start on the first other board, which is what the card was opened for.
     for i, board in ipairs(items) do
-      if board.active and board.repository ~= opts.current() then list:select(i) break end
+      if board.active and not open(board) then list:select(i) break end
     end
     return true
   end)

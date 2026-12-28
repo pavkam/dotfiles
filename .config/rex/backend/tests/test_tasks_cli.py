@@ -17,7 +17,7 @@ args = sys.argv[1:]
 if "do" not in args:
     os.execv(sys.executable, [sys.executable, os.environ["HOME"] + "/mesh-rex", *args])
 block, action = args[args.index("-b") + 1], args[args.index("-b") + 2]
-assert args[args.index("-s") + 1] == block and action in ("task_tracker", "task_project"), args
+assert args[args.index("-s") + 1] == block and action == "task_tracker", args
 if "--args" in args:
     assert args[-1] == "-"
     request = json.load(sys.stdin)
@@ -25,9 +25,6 @@ else:
     pairs = [a.split("=", 1) for a in args[args.index("--json") + 1:]]
     request = {k: int(v) if v.isdigit() else v for k, v in pairs}
 root = Path(os.environ["HOME"])
-if action == "task_project":
-    print(json.dumps(request))
-    sys.exit(0)
 if (root / "refuse").exists() and request["op"] in (root / "refuse").read_text().split():
     sys.exit("Error: refused " + request["op"])
 label = json.loads((root / "panes" / block[6:]).read_text())["label"]
@@ -212,15 +209,6 @@ class ProjectCommand(Cluster):
         self.mail("agent-builder")
         self.assertNotIn("told", self.project("agent-lead", "move", task, "integrating"))
         self.assertEqual(self.mail("agent-builder"), [])
-
-    def test_a_shared_project_names_the_working_folder_below_home(self):
-        pane = self.pane("a", "agent-lead")
-        made = pane.run(["sh", "-c", f'cd "{self.repo}" && "{sys.executable}" "{PROJECT}" create Search --hosts b'],
-                        self.env("a", REX_BLOCK=pane.block, STORE=str(BACKEND)))
-        request = json.loads(made.stdout)
-        # macOS has temporary folders behind a link, so there the folder is outside home.
-        self.assertIn(request.pop("repository"), ("~/repo", str(self.repo.resolve())))
-        self.assertEqual(request, {"hosts": "b", "title": "Search"})
 
     def test_wait_returns_what_others_changed_and_ack_clears_it(self):
         project, lane = self.staffed()

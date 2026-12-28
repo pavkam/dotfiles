@@ -9,6 +9,7 @@ import time
 
 from . import GENERAL, MAX_CHANNELS, UNKNOWN, MeshError, Unreachable, encode, message_text, name, new_id, text, token
 from .backend import Gone
+from .boards import PATIENCE, Boards
 from .identity import Caller
 from .network import Network
 from .overview import Traffic, overview
@@ -91,6 +92,7 @@ class Directory:
         self.missed = {}
         self.flushing = {}
         self.traffic = Traffic(self)
+        self.boards = Boards(self)
         # When Mesh may type into the pane of an agent again.
         self.quiet = {}
         # The commands that print mail as it comes, by agent.
@@ -205,6 +207,8 @@ class Directory:
 
     def resolve(self, target):
         return self.find(target, list(self.members.values()),
+                         "This is a task board and not an agent. Answer on the board with the project command."
+                         if target.startswith("project@") else
                          f"No route to agent {target}. Check mesh list and mesh routes.")
 
     def registered(self, ident):
@@ -354,6 +358,10 @@ class Directory:
             return self.traffic.answer(doc["node"], doc["after"])
         if op == "text":
             return {"message": self.store.body(token(doc["id"]))}
+        if op == "board":
+            return await self.boards.answer(origin, doc)
+        if op == "notice":
+            return self.boards.notice(origin, doc)
         if op not in ("message", "ack", "delivery"):
             raise MeshError(UNKNOWN)
         target = self.registered(doc["target"])
@@ -376,13 +384,17 @@ class Directory:
         channel = doc.get("channel")
         if channel is not None and name(channel, "channel") not in target["channels"]:
             raise MeshError(f"The recipient left {channel}.")
-        new = self.store.accept(target, source, message_text(doc["message"]), ident=ident, channel=channel)
+        self.put(target, source, message_text(doc["message"]), ident, channel)
         if channel not in (None, GENERAL):
             self.store.used(channel)
+        return {"status": "received"}
+
+    def put(self, target, source, message, ident, channel=None):
+        """Into the mailbox, and out to whoever watches it."""
+        new = self.store.accept(target, source, message, ident=ident, channel=channel)
         writers = self.watchers.get(target["id"])
         if new and writers:
             self.print([self.store.incoming(target["id"], ident)], writers)
-        return {"status": "received"}
 
     async def transmit(self, doc):
         """Whether the message left the queue, delivered or refused."""
@@ -530,6 +542,12 @@ class Directory:
             return overview(self)
         if op == "text":
             return {"message": await self.traffic.text(token(args["id"]))}
+        # From the tasks backend of this account, for an agent or for the user's own pane.
+        if op == "board":
+            return await self.boards.ask(name(args["host"], "host"), args["request"],
+                                         min(PATIENCE, float(args.get("patience", PATIENCE))))
+        if op == "notice":
+            return await self.boards.tell(name(args["host"], "host"), args["block"], args["message"])
         sender = self.acting(args, caller)
         if op == "whoami":
             return {**sender, "channels": sorted(sender["channels"])}

@@ -22,7 +22,7 @@ Below every tab, the last four messages of all computers show when the pane has 
 | `mesh` | Python | The command that agents run, linked to `~/.local/bin/mesh` |
 | `backend/rexbackend/mesh/` | Python ([backend](backend.md)) | The commands and the daemon behind them |
 
-The backend modules: `cli` (arguments and output), `service` (daemon and its socket), `directory` (agents, channels, mail), `store` (SQLite), `network` (links and routes), `rex` (panes and forwards), `identity` (who runs a command) and `overview` (what the pane shows).
+The backend modules: `cli` (arguments and output), `service` (daemon and its socket), `directory` (agents, channels, mail), `store` (SQLite), `network` (links and routes), `rex` (panes and forwards), `identity` (who runs a command), `boards` (task boards between computers) and `overview` (what the pane shows).
 
 ## Why agents run a command and not an action
 
@@ -33,6 +33,10 @@ The backend modules: `cli` (arguments and output), `service` (daemon and its soc
 ## Links
 
 One daemon dials the others through `rex forward`, one forward for each host in `rex hosts`. The forward uses the same local path every time, so Rex takes over one that a sleeping computer left behind. It ends with the daemon, also when the daemon is killed.
+
+## Task boards
+
+Mesh also carries the requests of [task boards](tasks.md#boards-over-mesh) between computers, and the notices of a board to its agents. It names the computer that asks and starts the tasks backend, which decides. Every linked computer can use the boards of the others. A board writes as `project@HOST`, which is no agent and takes no mail.
 
 ## What the pane can see
 

@@ -384,6 +384,7 @@ do -- badge and follow
   eq(texts(host.route(box, 90, { icons = false })), "Local | SSH → rigbox")
   eq(texts(host.route(box, 90, { icons = false, name = "laptop", alias = "boards" })), "laptop | SSH → rigbox  (boards)")
   eq(texts(host.route(box, 90, { icons = false, origin = false })), "SSH → rigbox")
+  eq(texts(host.route(host.remote_place("hub", "Mesh → "), 90, { icons = false, name = "laptop", alias = "hub" })), "laptop | Mesh → hub")
   eq(texts(host.route(box, 46, { icons = false, budget = 18 })), "SSH → rigbox", "the origin goes first")
   eq(texts(host.route(here, 90, { icons = false, name = "laptop" })), "Local | laptop")
   eq(texts(host.route(devbox, 90, { icons = false })), "Rex → devbox")

@@ -2773,6 +2773,11 @@ do
 
     has(screen(open_board({ repository = "/src/tools", reason = "picked" }), 46, 20), "Picked for this pane: tools")
 
+    local away = open_board({ repository = "/work", board = "hub", reason = "mesh" })
+    has(screen(away, 90, 20), "The projects of this repository are on hub")
+    key(away, "refresh")
+    check(requests[#requests].board == "hub" and requests[#requests].repository == "/work", "Later reads stay on that computer")
+
     local mine = open_board({ repository = "/work", reason = "folder" })
     check(#mine.pages == 0 and not renamed)
     has(footer(mine, 90, 20), "F3 Boards")
@@ -2788,6 +2793,15 @@ do
     key(empty, "quit") key(empty, "quit")
     check(#empty.pages == 0 and not empty.closed, "Esc clears the filter, then keeps the empty board")
     has(screen(empty, 90, 20), "No projects on this board yet")
+
+    local here = known
+    known = { { repository = "/work", path = "~/work", name = "work", projects = 3, active = true, board = "hub" }, here[#here] }
+    local choice = open_board({ repository = "/work", reason = "folder", empty = true, others = 1 })
+    has(screen(choice, 90, 24), "3 on hub")
+    check(choice.pages[1].focus:current().board == "hub", "The same repository on another computer is another board")
+    key(choice, "open")
+    check(requests[#requests].board == "hub" and requests[#requests].remember, "Picking it opens it there")
+    known = here
     has(screen(empty, 90, 20), "F3 Other boards")
     key(empty, empty:binding("OR"))
     has(screen(empty, 90, 24), "Open a board")
@@ -3954,7 +3968,7 @@ do
   end
   local initial = screen(board)
   waiting(board, initial, "tree")
-  has(initial, "SSH")
+  has(initial, "Mesh → team")
   check(#jobs == 1 and not initial:find("No projects", 1, true))
   local tabs = board.body[1]
   local pending = key(board, "click", 1, tabs.hits[2][1])

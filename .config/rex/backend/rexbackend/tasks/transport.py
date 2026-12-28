@@ -1,6 +1,6 @@
-"""Cross-host boards: named boards on an SSH authority (protocol 2), boards in a
-plain ssh pane's repository, and one Tasks master that holds every shared
-board (protocol 3). The far side runs this same backend, shipped by SHA."""
+"""Boards reached over SSH: the repository of a plain ssh pane (protocol 2), and one Tasks master that holds every
+shared board (protocol 3). The far side runs this same backend, shipped by SHA. Boards on other computers of the mesh
+are in remote.py."""
 import base64
 import hashlib
 import os
@@ -52,13 +52,6 @@ def settings(origin=None):
               "ssh_config must be an absolute path or start with ~/")
     check(not config.get("repositories") or isinstance(config["repositories"], dict), "Invalid repository map")
     return config
-
-
-def route(board):
-    alias(board)
-    config = settings()
-    check(config["boards"].get(board), "Unknown task board: " + board)
-    return alias(config["boards"][board]), config["origin"], config, (config.get("repositories") or {}).get(board)
 
 
 # The backend this process runs from, shipped to the far side once by SHA.
@@ -125,45 +118,12 @@ def _text(data):
     return (data or b"").decode("utf-8", "replace").rstrip()
 
 
-def ssh(host, words, data=None, config=None, timeout=25, backend=True):
-    payload = jsonx.encode(data) if data is not None else None
-    if backend:
-        ok, _, out, err = remote_backend(alias(host), words, payload, config, timeout)
-    else:
-        ok, _, out, err = system.run_result(ssh_argv(alias(host), words, config), payload, timeout)
-    check(ok, "SSH to " + host + " failed. Check the board before retrying a write. " + _text(err))
+def notify(block, message):
+    """Type a notice into the pane of an agent on this computer."""
     try:
-        result = jsonx.decode(out)
-    except jsonx.Error:
-        result = None
-    check(isinstance(result, dict), "Invalid Tasks reply from " + host)
-    return result
-
-
-def participant(host, data):
-    return ssh(host, ["tasks", "--participant"], data)
-
-
-def identity(host, config):
-    return ssh(host, REMOTE_ENV + "exec rex whoami --json", None, config, backend=False)
-
-
-def notify(address, message):
-    match = re.match(r"([^@]+)@(.+)$", address)
-    block, dest = (match.group(1), match.group(2)) if match else (address, None)
-    if not system.block(block):
-        return False
-    data = {"message": message}
-    try:
-        if dest:
-            result = ssh(dest, REMOTE_ENV + "exec rex do -b " + block + " task_message --args - --json", data,
-                         settings(), backend=False)
-        else:
-            out, err = system.run(["rex", "do", "-b", block, "task_message", "--args", "-", "--json"],
-                                  jsonx.encode(data))
-            if out is None:
-                return False
-            result = jsonx.decode(out)
+        out, _ = system.run(["rex", "do", "-b", block, "task_message", "--args", "-", "--json"],
+                            jsonx.encode({"message": message}))
+        result = jsonx.decode(out) if out is not None else None
     except Exception:
         return False
     if isinstance(result, dict) and result.get("status") == "held":
@@ -189,29 +149,12 @@ def qualify(row, host):
             qualify(value, host)
 
 
-def _wait(request):
+def wait_time(request):
     wait = request.get("timeout")
     if wait is None:
         wait = 15 if request.get("op") == "wait" else 0
     check(is_int(wait) and 0 <= wait <= 60, "timeout must be 0 through 60 seconds")
     return wait
-
-
-def forward(board, block, agent, request, viewer, pane):
-    host, origin, config, target = route(board)
-    check(system.block(block), "Remote requests need the calling pane's full Rex block ID")
-    request["repository"] = request.get("repository") or target or repository.portable(request.get("directory"))
-    request.pop("directory", None)
-    envelope = {"protocol": PROTOCOL, "origin": origin, "block": block, "agent": agent, "request": request,
-                "pane_name": pane}
-    reply = ssh(host, ["tasks", "--stdio"], envelope, config, _wait(request) + 12)
-    check(reply.get("protocol") == PROTOCOL, "Incompatible Tasks protocol on the SSH authority")
-    check(not reply.get("error"), reply.get("error"))
-    check(isinstance(reply.get("result"), dict), "Incomplete Tasks reply from the authority")
-    qualify(reply["result"], host)
-    if viewer:
-        reply["result"]["route"] = {"origin": origin, "host": host}
-    return reply["result"]
 
 
 def forward_pane(target, block, agent, request, viewer, pane):
@@ -228,7 +171,7 @@ def forward_pane(target, block, agent, request, viewer, pane):
     request.pop("directory", None)
     envelope = {"protocol": PROTOCOL, "origin": settings()["origin"], "block": block, "agent": agent,
                 "request": request, "pane_name": pane}
-    ok, _, out, err = system.run_result(command, jsonx.encode(envelope), _wait(request) + 12)
+    ok, _, out, err = system.run_result(command, jsonx.encode(envelope), wait_time(request) + 12)
     check(ok, "SSH to " + host + " failed. Check the board before retrying a write. " + _text(err))
     try:
         reply = jsonx.decode(out)
@@ -344,7 +287,7 @@ def forward_master(found, ident, block, agent, request, viewer, pane):
     envelope = {"protocol": MASTER_PROTOCOL, "origin": settings()["origin"], "block": block, "agent": agent,
                 "request": request, "pane_name": pane,
                 "identity": {k: v for k, v in ident.items() if v is not None}}
-    wait = _wait(request)
+    wait = wait_time(request)
     config = found.get("config") or settings()
     ok, _, out, err = remote_backend(found["dest"], ["tasks", "--stdio"], jsonx.encode(envelope), config, wait + 12)
     if not ok:

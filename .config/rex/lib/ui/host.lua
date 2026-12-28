@@ -879,9 +879,10 @@ function host.here(rex_host)
 end
 
 -- An SSH place for a destination a plugin reaches itself ("user@host:port"),
--- such as a browsed authority or a store host.
-function host.remote_place(dest)
-  return { kind = "ssh", id = "ssh:" .. tostring(dest), label = tostring(dest) }
+-- such as a browsed authority or a store host. arrow names another way
+-- there ("Mesh → ").
+function host.remote_place(dest, arrow)
+  return { kind = "ssh", id = "ssh:" .. tostring(dest), label = tostring(dest), arrow = arrow }
 end
 
 -- How the viewer works there: "local" (viewer and data on this machine),
@@ -924,7 +925,7 @@ end
 -- The arrow that says how the data is reached: "SSH → rigbox", "Rex → devbox".
 host.arrows = { ssh = "SSH → ", rex = "Rex → " }
 local function arrow_text(where, mode, budget)
-  local arrow = host.arrows[mode]
+  local arrow = where.arrow or host.arrows[mode]
   local is_local = where.kind == "local" and not where.rex and not where.privileged and not where.chain
   if not arrow or is_local then return fit_label(where, budget) end
   -- The arrow stays while the innermost name still fits whole beside it.
