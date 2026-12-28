@@ -200,6 +200,20 @@ class Sending(Case):
         doc = self.directory.pair(self.source, me, "message", message="hi", id=new_id())
         with self.assertRaisesRegex(MeshError, "no mail"):
             await self.directory.receive("here", doc)
+        # An earlier release lists it in general, so its broadcast reaches it. That succeeds and keeps nothing.
+        broadcast = {**doc, "channel": "general"}
+        self.assertEqual((await self.directory.receive("here", broadcast))["status"], "received")
+        self.assertEqual((await self.directory.receive("here", broadcast))["status"], "received")
+        self.assertEqual(self.store.inbox(me["id"], 10), [])
+        self.assertNotIn(me["id"], self.store.overdue(0, 0))
+        for bad in (dict(source=new_id()), dict(channel="work"), dict(message="")):
+            with self.assertRaises(MeshError):
+                await self.directory.receive("here", {**broadcast, **bad})
+        remote = self.remote("far", "peer")
+        self.see(remote, hosts=("peer",))
+        forged = self.directory.pair(remote, me, "message", message="hi", id=new_id(), channel="general")
+        with self.assertRaises(MeshError):
+            await self.directory.receive("evil", forged)
         # An agent cannot join or act as it, and its pane is never probed.
         self.assertFalse(self.backend.proves(self.directory.owner(me), self.callers["lead"]))
         self.assertIn(me["address"], self.directory.members)

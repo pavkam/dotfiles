@@ -415,8 +415,6 @@ class Directory:
         target = self.registered(doc["target"])
         if not target or target["host"] != self.host:
             raise MeshError("The recipient left or changed. Check mesh list.")
-        if op == "message" and fleet.is_system(target):
-            raise MeshError("This sender takes no mail.")
         source = self.registered(doc["source"])
         if not source and doc["from"] not in self.members:
             raise Unreachable("The sender is not in this host’s roster yet.")
@@ -432,6 +430,12 @@ class Directory:
             self.store.receive_ack(target["id"], ident, source["id"])
             return {"status": "acknowledged"}
         channel = doc.get("channel")
+        if fleet.is_system(target):
+            # An older release lists it in general and broadcasts to it. Nothing is kept, so nothing rings.
+            if channel == GENERAL:
+                message_text(doc["message"])
+                return {"status": "received"}
+            raise MeshError("This sender takes no mail.")
         if channel is not None and name(channel, "channel") not in target["channels"]:
             raise MeshError(f"The recipient left {channel}.")
         self.put(target, source, message_text(doc["message"]), ident, channel)
