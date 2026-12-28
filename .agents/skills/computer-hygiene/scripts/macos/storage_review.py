@@ -385,7 +385,12 @@ def main():
         warnings.append(f"{errors} skipped or unreadable entries. See Incomplete rows in CSV.")
     limit = len(rows) if args.check else args.limit
     summary = summarize(rows, limit, warnings)
-    folder = report(args.report, rows, summary) if args.report else None
+    folder = None
+    if args.report:
+        try:
+            folder = report(args.report, rows, summary)
+        except OSError as failure:
+            output.fail(parser, f"could not write the report: {failure.strerror or type(failure).__name__}", human, 1)
     if human:
         print(styled(summary), end="")
         if folder:

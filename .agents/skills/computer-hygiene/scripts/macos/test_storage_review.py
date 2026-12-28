@@ -97,7 +97,8 @@ class OutputTests(unittest.TestCase):
         return status, out.getvalue(), err.getvalue()
 
     def test_json_by_default_and_the_files_stay_markdown_and_csv(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as raw:
+            d = str(Path(raw).resolve())
             old = Path(d) / "old.txt"
             old.write_bytes(b"x" * 5000)
             os.utime(old, (1, 1))
@@ -116,10 +117,20 @@ class OutputTests(unittest.TestCase):
             status, human, _ = self.run_main("--human", "--json", "--check", str(old))
             self.assertEqual((status, human.splitlines()[0]), (0, "# Storage review"))
 
+    def test_a_report_that_cannot_be_written_is_an_error_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = str(Path(d).resolve())
+            denied = PermissionError(13, "Permission denied")
+            with mock.patch.object(review, "report", side_effect=denied):
+                status, out, err = self.run_main("--check", folder, "--report", folder)
+                self.assertEqual((status, err, json.loads(out)), (1, "", {"error": "could not write the report: Permission denied"}))
+                status, out, err = self.run_main("--human", "--check", folder, "--report", folder)
+                self.assertEqual((status, out, err.strip()), (1, "", "storage_review: error: could not write the report: Permission denied"))
+
     def test_incomplete_check_keeps_status_one_in_both_formats(self):
         for flag in ((), ("--human",)):
             with tempfile.TemporaryDirectory() as d:
-                status, out, _ = self.run_main("--check", d, *flag, opened=None)
+                status, out, _ = self.run_main("--check", str(Path(d).resolve()), *flag, opened=None)
                 self.assertEqual(status, 1)
                 self.assertTrue(out)
 
