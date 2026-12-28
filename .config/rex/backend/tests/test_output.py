@@ -127,6 +127,18 @@ class OutputTests(unittest.TestCase):
             self.assertEqual(json.loads(out.getvalue()) if stream == "out" else err.getvalue(),
                              {"error": "bad value"} if stream == "out" else "tool: error: bad value\n")
 
+    def test_multiline_text_keeps_its_lines_indented_and_safe(self):
+        text = output.render({"note": "one\r\ntwo\x1b[31m\n\nthree", "items": ["a\nb"]})
+        self.assertEqual(text, "\n".join(["note: one", "  two", "  ", "  three", "items:", "  - a", "    b"]))
+        self.assertNotIn("\x1b", text)
+        colored = output.render({"note": "a\nb"}, stream=Terminal())
+        self.assertEqual(colored.count("\x1b[94m"), 2)
+
+    def test_the_zero_width_joiner_survives_but_other_format_characters_do_not(self):
+        family = "\U0001F468\u200d\U0001F469\u200d\U0001F467"
+        self.assertEqual(output.clean(family), family)
+        self.assertEqual(output.clean("a\u202eb\u200bc\u2066d"), "abcd")
+
     def test_empty_values_say_none(self):
         self.assertEqual((output.render({}), output.render([])), ("none", "none"))
 

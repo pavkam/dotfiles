@@ -893,7 +893,7 @@ def styled_context(text, human):
         return text
     lines = []
     for line in text.rstrip("\n").split("\n"):
-        role = "heading" if line.startswith("# ") else "warn" if line.startswith("- WARNING") else "label" if line.endswith(":") and not line.startswith(" ") else None
+        role = "heading" if line.startswith("# ") else "warn" if line.startswith("- WARNING") else "label" if line.endswith(":") and not line.startswith((" ", "- ")) else None
         lines.append(output.paint(line, role) if role else safe(line))
     return "\n".join(lines) + "\n"
 
