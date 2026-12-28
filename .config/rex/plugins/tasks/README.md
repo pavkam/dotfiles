@@ -217,7 +217,7 @@ Only the lead asks the user for decisions, integrates changes and reports back.
 | Solo exploration or existing free-form board | Ordinary project | Claim and finish directly. Coordination is optional. |
 | Lead builds, reviewer checks | Team with one slot | The lead claims, an independent reviewer checks the submission in place, the lead integrates. |
 | Parallel delivery | One slot per independent builder | Assign lanes and declare disjoint paths. Integrate reviewed commits one at a time and test the combined tree. |
-| Land first, review in bulk | Ordinary project with a coordinator | Builders claim, hand in and go on. The coordinator closes a task once it has landed, and testing is a task of its own. Team mode would hold the builder until the reviews are recorded. |
+| Land first, review in bulk | Ordinary project with a coordinator | Builders claim, land their own work and go on. The coordinator closes a task once it has landed, and testing is a task of its own. Team mode would hold the builder until the reviews are recorded. |
 | Shared pool | Builders without lane restrictions | Builders pull the highest-priority eligible work. The project limit and one claim per builder still apply. |
 | Specialist pipeline | Restrict a member to a lane | Link downstream tasks to completed upstream tasks. Reviewers can cover a lane or the project without a build slot. |
 | Interrupted or distributed work | Same board and project | Recover ownership using the brief, history, saved artifacts and verified pane identities. Use the same backend version on each host. |

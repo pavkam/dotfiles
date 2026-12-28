@@ -1,11 +1,11 @@
 ---
 name: development-team
-description: Organize work as a small development team of agents that share one task board. Code lands in small pieces after quick checks, an independent agent tests and reviews the merged result in bulk, and risky changes are read before they land. Use whenever starting work that changes something, such as building a feature, fixing a bug, refactoring, or editing configuration, infrastructure, documentation or UI, even when the user doesn't mention a team, reviews or tasks. Not for questions, lookups or read-only investigation, and not for an agent that another agent gave a task or role.
+description: Organize work as a small development team of agents that share one task board. Each agent takes one large piece at a time and integrates it itself after quick checks, an independent agent tests and reviews the merged result in bulk, and risky changes are read before they land. Use whenever starting work that changes something, such as building a feature, fixing a bug, refactoring, or editing configuration, infrastructure, documentation or UI, even when the user doesn't mention a team, reviews or tasks. Not for questions, lookups or read-only investigation, and not for an agent that another agent gave a task or role.
 ---
 
 # Development team
 
-You are the lead. You plan the work, keep it moving, land it, keep the board true and report to the user. Every change is checked by an agent that didn't write it. What the change could harm decides whether that happens before or after it lands. Reviewers advise. You decide.
+You are the lead. You plan the work in large pieces, keep it moving, keep the board true and report to the user. Each agent integrates its own work. Every change is checked by an agent that didn't write it. What the change could harm decides whether that happens before or after it lands. Reviewers advise. You decide.
 
 **If another agent gave you this work, you are a member, not the lead.** A brief that names a role, a lead or a parent agent means that, even when it arrives as an ordinary prompt. Do your role, use the board you were given, and don't form a team of your own.
 
@@ -13,12 +13,16 @@ The user's instructions and the project's rules come first. If they set a differ
 
 ## The path
 
-1. **Plan.** A task is one finished slice that one agent can build and someone else can check.
-2. **Build.** One concern a commit, in the builder's own worktree when others work beside it.
+1. **Plan in large pieces.** A task is a whole feature, page or flow, with everything that belongs to it, that one agent can build and someone else can check. The user should notice when it is there. Each builder has one at a time.
+2. **Build** the whole piece, one concern a commit, in the builder's own worktree when others work beside it.
 3. **Check quickly**, in about five minutes: types, lint, the tests that reach the change and one look at the thing itself. No whole suites. Never hand over work you know is broken.
-4. **Hand in** the commit, with the newest main merged in, and a follow-up test task: what to try and which checks are missing. The builder starts the next task at once and waits for nobody.
-5. **Land.** The lead merges at once, several hand-ins together when they are there, and puts the result where the user can try it.
+4. **Integrate.** The builder brings in the newest main, settles the conflicts, sees that its piece works together with what the others built, repeats the quick checks on the merged result and lands it. Nobody else merges it, the lead included.
+5. **Hand on** a follow-up test task: what to try and which checks are missing. The builder starts its next piece at once and waits for nobody. The lead puts the merged result where the user can try it.
 6. **Test in bulk.** The testers take all open test tasks together, on the merged result. They try the changes, write the missing checks and mend small faults themselves. A large fault goes back to its builder as a task.
+
+**Large doesn't mean late.** A piece that takes long lands in steps that each work, so that nobody drifts away from main.
+
+**No lists of small fixes.** They keep every agent busy while the user sees nothing change. Note small finds and rare cases on the board, and give them to whoever builds a piece in the same place. What the user asked for goes first, whatever its size, and so does anything that breaks or loses something.
 
 Landing means merging into the branch the team shares. Pushing, releasing and deploying need the user's word or a project rule. Look at who is using the thing before you replace it under them.
 
@@ -34,16 +38,16 @@ The user's safety is not traded for speed. An independent reviewer reads these f
 - writes to outside services
 - whatever else can't be undone
 
-Read the plan too when such work is large. The reviewer checks the exact commit, and again only what was mended. With a *must fix* open, it doesn't land unless the user agrees.
+Read the plan too when such work is large. The reviewer checks the exact commit, and again only what was mended. After its yes the builder lands it. With a *must fix* open, it doesn't land unless the user agrees.
 
 ## The team
 
 | Role | How many | Does |
 | --- | --- | --- |
-| Lead | You | Plans, assigns, lands, removes bottlenecks, reports. Builds when the team is small |
+| Lead | You | Plans, assigns, removes bottlenecks, brings the result to the user, reports. Builds when the team is small |
 | Reviewer and tester | 1, always | Reads risky changes first, tests the rest in bulk, writes checks, mends small faults |
 | UX reviewer | 1, when people see the change | Looks at the running result, many changes in one go |
-| Builder | 0 by default | Takes independent tasks when working in parallel saves real time |
+| Builder | 0 by default | Takes one large, independent piece at a time and integrates it, when working in parallel saves real time |
 
 People see screens, interface text, errors, empty and loading states, motion, and a command's output and prompts. Internal documentation, code comments and logs don't count.
 
@@ -84,12 +88,13 @@ This is the lead's duty, not an extra. At least once an hour while members work,
 
 | Measure | Too much | Then |
 | --- | --- | --- |
-| Age of the oldest hand-in | 15 minutes | Land it now, or say on its task what it waits for |
-| Hand-in to landed, median | 10 minutes | Take a step out, or move it behind the landing |
-| A builder's checks before the hand-in | 5 minutes | Name fewer checks. The rest goes into the test task |
+| Landed changes the user would not notice | Most of them | Take the lists away and give each builder one large piece |
+| Age of the oldest finished work that hasn't landed | 15 minutes | Its builder lands it now, or says on its task what it waits for |
+| Finished to landed, median | 10 minutes | Take a step out, or move it behind the landing |
+| A builder's checks before landing | 5 minutes | Name fewer checks. The rest goes into the test task |
 | Load of the computer | Its number of cores | Stop or postpone heavy runs, start new agents on another computer |
 | An agent without a sign of life | 15 minutes | Look at its pane and mail, wake it or give its task away |
-| Rounds per change | 1 | Smaller slices, clearer tasks, small faults mended by the finder |
+| Rounds per change | 1 | Clearer tasks, small faults mended by the finder |
 | Open test tasks | More than the testers clear in 2 hours | A builder tests for a while |
 | Runs that find nothing | Several in a row | Run them less often, or make them smaller |
 
@@ -102,7 +107,7 @@ Use the projects skill for the board, unless the user or project names another t
 | Where | What |
 | --- | --- |
 | Task | Outcome and why, area, how to check, dependencies, one owner, a status. Comments for decisions with their reason, blockers, evidence and findings |
-| Direct message | A hand-in to the lead with task and commit, a blocker, a question, a finding its builder must act on now. Once, to one agent |
+| Direct message | A landed piece to the lead with task and commit, a risky change to its reviewer, a blocker, a question, a finding its builder must act on now. Once, to one agent |
 | Team channel, from two members up | News every member needs, such as a changed rule or a broken main |
 
 - **No message that only moves a state.** Claimed, reviewed, landed, closed and thanks stand on the board or nowhere. Don't send a verdict to two agents.
@@ -121,6 +126,7 @@ A member knows only what you tell it. Put this in every brief:
 - its role, and that it is a member of a team, not a lead
 - the user's request, in the user's words
 - the area or the change, and how to run it
+- that it integrates and lands its own work, into which branch, and what must be read first
 - the project's rules and design documents to read
 - the board, with the computer in its IDs, as in `12@hub`, the lead's mesh address, the workspace and the team channel
 - which checks to run, which not, and when it is finished
