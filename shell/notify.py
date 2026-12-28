@@ -1367,7 +1367,7 @@ def describe_status(data):
     if "server" in data:
         out += [output.paint("Server", "heading"), output.render(data["server"], indent=1)]
     if data.get("error"):
-        out.append(f"{output.paint('Server', 'label')}: {output.paint(data['error'], 'error')}")
+        out.append(f"{output.paint('Server', 'label')}: {output.paint('NOT REACHED - ' + data['error'], 'error')}")
     return "\n".join(out)
 
 
@@ -1386,6 +1386,8 @@ def status():
     else:
         data["error"] = " ".join(str(error).split())
     emit(data, describe_status(data) if MODE["human"] else None)
+    if MODE["human"] and code:
+        print(output.paint(f"notify: {data['error']}", "error", stream=sys.stderr), file=sys.stderr)
     return code
 
 

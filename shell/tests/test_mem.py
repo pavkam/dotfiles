@@ -782,12 +782,13 @@ class Mem(unittest.TestCase):
         for args in (["--json", "--skill"], ["--skill", "--json"], ["--human", "--skill"], ["--skill", "--human", "--json"]):
             self.assertEqual(c.mem(*args, human=False), guide)
         c.mem("--skill", "extra", human=False, code=2)
-        for within in ("-1", "inf", "nan", "1e400", "x"):
+        for within in ("-1", "inf", "nan", "1e400", "x", "1e30"):
             with self.subTest(within=within):
                 out = c.mem("context", "--within", within, human=False, MEM_READONLY="1", code=2)
                 self.assertEqual(json.loads(out)["code"], 2)
                 self.assertNotIn("Traceback", out)
-        self.assertEqual(json.loads(c.mem("context", "--within", "5", human=False, MEM_READONLY="1"))["text"], "")
+        for within in ("0", "5", "100000"):
+            self.assertEqual(json.loads(c.mem("context", "--within", within, human=False, MEM_READONLY="1"))["text"], "")
 
 
 if __name__ == "__main__":

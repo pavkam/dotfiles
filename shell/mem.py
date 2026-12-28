@@ -44,6 +44,7 @@ import fcntl
 import hashlib
 import importlib
 import json
+import math
 import os
 import re
 import shutil
@@ -996,11 +997,14 @@ def options():
 def act(o, human=False):
     """Do what was asked: (data, text for --human, exit code)."""
     if o.cmd == "context":
-        if o.within is not None and not 0 <= o.within <= 86400:
-            raise Refused("--within must be a number of seconds from 0 to 86400")
+        if o.within is not None and not (math.isfinite(o.within) and o.within >= 0):
+            raise Refused("--within must be a number of seconds, 0 or more")
         if o.within:
             signal.signal(signal.SIGALRM, too_slow)
-            signal.setitimer(signal.ITIMER_REAL, o.within)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, o.within)
+            except OverflowError:
+                raise Refused("--within is too large") from None
         refresh(min(START, (o.within or START) / 2))
         project, text = context(o.cwd or os.getcwd())
         return {"project": project, "text": text}, styled_context(text, human), 0

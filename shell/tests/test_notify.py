@@ -609,10 +609,11 @@ class Notify(unittest.TestCase):
             self.assertIn(text, out)
         with patch.object(self.conn, "getresponse", side_effect=TimeoutError):
             code, shown = self.call("--status", "--human")
-        self.assertEqual((code, self.stderr), (1, ""))
+        self.assertEqual((code, self.stderr), (1, "notify: no answer from the server (TimeoutError)"))
         for text in ("To deliver: 1", "Last problem: check the connection", "Clear failed: already answered"):
             self.assertIn(text, shown)
         self.assertNotIn("\x1b", shown)
+        self.assertIn("NOT REACHED", shown)
         with patch.object(self.cli, "server", return_value=None):
             code, out = self.call("--status")
         self.assertEqual(code, 1)
