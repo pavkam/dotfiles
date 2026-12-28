@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..mesh import MeshError, identity, service
+from .repository import portable
 from .values import Failure
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/projects/SKILL.md"
@@ -52,39 +53,40 @@ def line(text, limit):
 
 
 def ask_mesh(op):
-    """What the running mesh says, or nothing. The board works without it and never starts it."""
-    try:
-        client = service.connect(service.location()[1])
-        if client is None:
-            return None
-        client.close()
-        return service.request({"op": op})
-    except (MeshError, OSError, ValueError):
-        return None
+    """What the running mesh says. The board works without it and never starts it."""
+    client = service.connect(service.location()[1])
+    if client is None:
+        raise MeshError("Mesh is not running. Run mesh join first.")
+    client.close()
+    return service.request({"op": op})
 
 
 def caller():
-    """The pane of the agent that runs this command, and who it is on the mesh."""
-    me = ask_mesh("whoami")
-    if me and re.fullmatch("rex:" + BLOCK, me["from"]):
-        return me["from"][4:], me
+    """The pane of the agent that runs this command, and why the mesh does not know it, if so."""
+    try:
+        me = ask_mesh("whoami")
+        if re.fullmatch("rex:" + BLOCK, me["from"]):
+            return me["from"][4:], None
+        problem = "You joined mesh without a Rex pane."
+    except (MeshError, OSError, ValueError) as error:
+        problem = str(error)
     lineage = identity.ancestry(os.getpid(), asyncio.run(identity.processes()))
     if identity.Caller(lineage).program == "codex":
-        raise Failure("Codex can inherit another pane’s REX_BLOCK. Run mesh join first, so that the board knows your pane.")
+        raise Failure(f"Codex can inherit another pane’s REX_BLOCK, so mesh has to prove yours. {problem}")
     block = os.environ.get("REX_BLOCK", "")
     if not re.fullmatch(BLOCK, block):
         raise Failure("Run this from an agent in a Rex pane, where REX_BLOCK is set.")
-    return block, None
+    return block, problem
 
 
 class Board:
     def __init__(self, repository=None, board=None):
-        self.block, self.me = caller()
-        self.named = {"board": board} if board else {}
-        if repository:
-            self.named["repository"] = repository if board else os.path.abspath(repository)
+        self.block, self.unknown = caller()
         # The pane can be in another folder than its agent. A named board has its own folder.
-        self.scope = self.named if self.named else {"repository": os.getcwd()}
+        if board and board != "local":
+            self.scope = {"board": board, **({"repository": repository} if repository else {})}
+        else:
+            self.scope = {"repository": os.path.abspath(repository or os.getcwd())}
         self.addresses = None
 
     def rex(self, action, *args, text=None, seconds=35):
@@ -121,7 +123,10 @@ class Board:
 
     def address(self, block):
         if self.addresses is None:
-            self.addresses = {m["from"][4:]: m["address"] for m in ask_mesh("list") or ()}
+            try:
+                self.addresses = {m["from"][4:]: m["address"] for m in ask_mesh("list")}
+            except (MeshError, OSError, ValueError):
+                self.addresses = {}
         return self.addresses.get(bare(block))
 
     def reachable(self, reply):
@@ -149,8 +154,8 @@ class Board:
             row = {"to": address or person.get("pane_name") or block}
             told.append(row)
             try:
-                if not self.me:
-                    raise MeshError("You are not on the mesh. Run mesh join, then tell them yourself.")
+                if self.unknown:
+                    raise MeshError(self.unknown)
                 if not address:
                     raise MeshError("Not on the mesh.")
                 receipt = service.request({"op": "send", "to": address, "message": text})
@@ -170,8 +175,19 @@ def named(item):
     return f"{item['kind']} #{item['id']} “{line(item['title'], 80)}”"
 
 
-def with_told(row, told):
+def saved(row, tell):
+    """The board has saved the change. A problem from here on is reported, since an error would invite a second try."""
+    try:
+        told = tell()
+    except (Failure, OSError, ValueError) as error:
+        told = [{"status": "not sent", "reason": f"The change is saved, but looking up whom to tell failed: {error}"}]
     return {**row, "told": told} if told else row
+
+
+def quoted(text, item):
+    """The text in a message, and where to read the rest of a long one."""
+    short = line(text, 1500)
+    return short if not short.endswith("…") else f"{short} Read all of it with project show {item}."
 
 
 def list_projects(board, args):
@@ -207,9 +223,12 @@ def show(board, args):
 
 def create(board, args):
     if args.hosts:
-        if args.wip:
-            raise Failure("Create the shared project first. Start its team with project --board NAME team PROJECT --wip N.")
-        request = {**board.named, "hosts": args.hosts, "title": args.title, "description": args.description}
+        if args.wip or args.board:
+            raise Failure("Create the shared project without --wip and --board. "
+                          "Then start its team with project --board NAME team PROJECT --wip N.")
+        # The other hosts look for the same folder below their own home.
+        request = {"repository": args.repository or portable(os.getcwd()), "hosts": args.hosts, "title": args.title,
+                   "description": args.description}
         return board.rex("task_project", "--args", "-", seconds=120,
                          text=json.dumps({k: v for k, v in request.items() if v is not None}))
     item = board.call("create", kind="project", title=args.title, description=args.description)
@@ -262,9 +281,17 @@ def edit(board, args):
 def move(board, args):
     before = board.call("get", id=args.id)
     item = board.call("update", id=args.id, status=args.status.replace("-", " "), version=args.version)
-    owner = {"block_id": before.get("owner_block"), "pane_name": before.get("owner_pane_name")}
-    return with_told(item, board.tell([owner], f"{named(item).capitalize()} is now {item['status']}. "
-                                               f"See project show {item['id']}. No reply needed."))
+    status = item["status"]
+
+    def tell():
+        news = f"{named(item).capitalize()} is now {status}. See project show {item['id']}."
+        # The lead merges between integrating and done, and the owner needs only the second.
+        owner = {"block_id": before.get("owner_block"), "pane_name": before.get("owner_pane_name")}
+        told = board.tell([owner], news + " No reply needed.") if status != "integrating" else []
+        if bare(before.get("owner_block")) == board.block and status in ("blocked", "todo", "backlog"):
+            told += board.tell([leader(board.brief(item["project"]))], news)
+        return told
+    return saved(item, tell)
 
 
 def queue(board, args):
@@ -281,18 +308,21 @@ def comment(board, args):
 
 def ask(board, args):
     note = board.call("ask", id=args.task, description=args.text)
-    item, brief = board.together(lambda: board.call("get", id=args.task), lambda: board.brief(note["project"]))
-    return with_told(note, board.tell([leader(brief)], (
-        f"Question #{note['id']} on {named(item)}: {line(args.text, 1500)} "
-        f"Answer with project answer {note['id']} TEXT.")))
+
+    def tell():
+        item, brief = board.together(lambda: board.call("get", id=args.task), lambda: board.brief(note["project"]))
+        return board.tell([leader(brief)], f"Question #{note['id']} on {named(item)}: {quoted(args.text, note['id'])} "
+                                           f"Answer with project answer {note['id']} TEXT.")
+    return saved(note, tell)
 
 
 def answer(board, args):
     question = board.call("get", id=args.question)
     asked = rows((board.brief(question["project"]).get("team") or {}).get("questions"))
     note = board.call("answer", id=args.question, description=args.text)
-    return with_told(note, board.tell([q for q in asked if q["id"] == args.question], (
-        f"Answer to your question #{args.question} on task #{note['parent']}: {line(args.text, 1500)} No reply needed.")))
+    return saved(note, lambda: board.tell([q for q in asked if q["id"] == args.question], (
+        f"Answer to your question #{args.question} on task #{note['parent']}: {quoted(args.text, note['id'])} "
+        "No reply needed.")))
 
 
 def escalate(board, args):
@@ -306,20 +336,21 @@ def submit(board, args):
         item = board.call("update", id=args.task, status="in review")
     except Failure as error:
         raise Failure(f"Attached {args.location}, but could not submit the task: {error}") from None
-    brief = board.brief(item["project"])
-    reviewers = [m for m in rows((brief.get("team") or {}).get("members"))
-                 if m["role"] in ("reviewer", "ux") and m.get("lane") in (None, item["lane"])]
-    what = f"{named(item).capitalize()} is submitted at version {item['version']}: {line(args.location, 300)}."
-    told = board.tell(reviewers, f"{what} Review exactly that, then run project review {item['id']} {item['version']} TEXT.")
-    lead = leader(brief)
-    if lead and bare(lead["block_id"]) not in {bare(m["block_id"]) for m in reviewers}:
-        told += board.tell([lead], f"{what} See project show {item['id']}. No reply needed.")
-    return with_told(item, told)
+
+    def tell():
+        brief = board.brief(item["project"])
+        reviewers = [m for m in rows((brief.get("team") or {}).get("members"))
+                     if m["role"] in ("reviewer", "ux") and m.get("lane") in (None, item["lane"])]
+        what = f"{named(item).capitalize()} is submitted at version {item['version']}: {line(args.location, 300)}."
+        return [*board.tell(reviewers, f"{what} Review exactly that, then run "
+                                       f"project review {item['id']} {item['version']} TEXT."),
+                *board.tell([leader(brief)], f"{what} See project show {item['id']}. No reply needed.")]
+    return saved(item, tell)
 
 
 def review(board, args):
     note = board.call("review", id=args.task, version=args.version, description=args.text)
-    return with_told(note, board.tell([leader(board.brief(note["project"]))], (
+    return saved(note, lambda: board.tell([leader(board.brief(note["project"]))], (
         f"Review of task #{args.task} at version {args.version} is comment #{note['id']}. "
         f"Read it with project show {args.task}. No reply needed.")))
 
@@ -330,34 +361,44 @@ def team(board, args):
 
 def join(board, args):
     member = board.call("join", project=args.project)
-    item, brief = board.together(lambda: board.call("get", id=args.project), lambda: board.brief(args.project))
-    told = []
-    if member["role"] == "pending":
-        told = board.tell([leader(brief)], (
+
+    def tell():
+        item, brief = board.together(lambda: board.call("get", id=args.project), lambda: board.brief(args.project))
+        member["lead"] = leader(brief)
+        return board.tell([member["lead"]], (
             f"{member['pane_name']} joined {named(item)} as member {member['member']}. "
-            f"Give it a role with project assign {args.project} {member['member']} ROLE."))
-    return with_told({**member, "lead": leader(brief)}, told)
+            f"Give it a role with project assign {args.project} {member['member']} ROLE.")
+        ) if member["role"] == "pending" else []
+    told = saved({}, tell)
+    return {**member, **told}
 
 
 def assign(board, args):
     member = next((m for m in rows((board.brief(args.project).get("team") or {}).get("members"))
                    if m["member"] == args.member), None)
     row = board.call("assign", project=args.project, member=args.member, role=args.role, lane=args.lane)
-    item = board.call("get", id=args.project)
-    text = (f"You are released from {named(item)}. Leave its channel and the mesh when nobody waits on you."
-            if args.role == "remove" else
-            f"You are {args.role} on {named(item)}{f', lane #{args.lane}' if args.lane else ''}. "
-            f"Start with project show {args.project}.")
-    return with_told(row, board.tell([member], text + " No reply needed."))
+
+    def tell():
+        item = board.call("get", id=args.project)
+        text = (f"You are released from {named(item)}. Leave its channel and the mesh when nobody waits on you."
+                if args.role == "remove" else
+                f"You are {args.role} on {named(item)}{f', lane #{args.lane}' if args.lane else ''}. "
+                f"Start with project show {args.project}.")
+        return board.tell([member], text + " No reply needed.")
+    return saved(row, tell)
 
 
 def finish(board, args):
     item, brief = board.together(lambda: board.call("get", id=args.project), lambda: board.brief(args.project))
     row = board.call("uncoordinate", id=args.project)
-    board.call("unwatch", id=args.project)
-    return with_told(row, board.tell(rows((brief.get("team") or {}).get("members")), (
+    reply = saved(row, lambda: board.tell(rows((brief.get("team") or {}).get("members")), (
         f"{named(item).capitalize()} is finished and you are released. "
         "Leave its channel and the mesh when nobody waits on you. No reply needed.")))
+    try:
+        board.call("unwatch", id=args.project)
+    except Failure as error:
+        reply["warning"] = f"The project is finished, but you still watch it: {error}"
+    return reply
 
 
 def wait(board, args):
@@ -458,7 +499,7 @@ A TEXT, --description or --evidence of - is read from standard input.
     command.add_argument("--description")
     planned(command)
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
-    command = sub(move, "Set the status of a task. Tells its owner, if that is not you.", "id")
+    command = sub(move, "Set the status of a task. Tells its owner, or the lead when you block or return your own.", "id")
     command.add_argument("status", help=", ".join(STATUSES))
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
     for run, text in ((queue, "Show what you can claim now, in order."), (claim, "Take the next task you can work on.")):

@@ -26,6 +26,8 @@ project create "Search indexing" --description "Why and what" --wip 1    # start
 project lane PROJECT "Index"
 project task LANE "Build index" --description - --path search:src/index --needs ID --ready
 project assign PROJECT MEMBER reviewer         # builder, reviewer, ux or remove, --lane to restrict
+project edit TASK --needs ID --priority 5      # change a plan
+project team PROJECT --wip 2                   # start team mode on a project, or resize it
 project answer QUESTION "Keep it. Resume."
 project escalate TASK "Choice, recommendation and impact"                # the user decides
 project move TASK integrating                  # after the review, then merge and test, then done
@@ -35,14 +37,15 @@ project finish PROJECT                         # releases the team
 project join PROJECT                           # members only
 project claim PROJECT                          # the next task you can work on
 project ask TASK "Keep the old index? I recommend yes."
+project move TASK blocked                      # tells the lead. "in progress" resumes, todo returns the claim
 project submit TASK COMMIT --evidence "Index tests passed"
 
 # Reviewer
 project review TASK VERSION -                  # findings from standard input, for exactly that version
 
 # Follow a project
-project wait PROJECT                           # in the background, ends with the next unread changes
-project ack PROJECT EVENT                      # the last one you handled
+project wait PROJECT                           # in the background, ends with the next unread changes, also your own
+project ack PROJECT EVENT                      # the last one you handled. Do this before you wait again
 project api OPERATION key=value …              # recover, remind, history, search, ttl and the rest
 ```
 
@@ -55,7 +58,7 @@ The board holds claims, questions, decisions and evidence. Messages follow the m
 - Linked worktrees normally share the main checkout’s board. Elsewhere the nearest board counts. IDs belong to one board.
 - **Given a handoff** — keep its host, board, repository, project and lane. Read the brief and relevant history. On a managed team, join from your own pane and wait for the lead's assignment. On an ordinary board, watch the supplied project and follow the existing handoff. Never bootstrap another project or assume a role from a label.
 - **Leading** — reuse the matching project. Check its brief, owners, pending questions and worktrees before changing anything. Contact any existing lead. For a new development team, start team mode before claims. Preserve open projects and solo boards unless intentionally adopting team rules. A project with live claims needs a coordinated handoff first.
-- **Across hosts** — use the existing master or named route. For named hosts without a master, use shared project setup once from the coordinator, reuse the same title and participants on retry and pass each participant its own route and lane. Launch agents separately. A read-only replica cannot accept writes. Recheck uncertain writes on the authority before retrying. Never fork a local board to bypass an outage.
+- **Across hosts** — use the existing master or named route. For named hosts without a master, run `project create TITLE --hosts "A,B"` once from the coordinator, reuse the same title and participants on retry and pass each participant its own route and lane. Launch agents separately. A read-only replica cannot accept writes. Recheck uncertain writes on the authority before retrying. Never fork a local board to bypass an outage.
 
 ## Run a team
 

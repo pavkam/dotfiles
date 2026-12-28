@@ -183,12 +183,12 @@ def setup(block, a):
                 row["repository"] = target["repository"]
             if name != "Coordinator":
                 row["handoff"] = (
-                    "Use Rex Tasks from your own pane on %s. Include board=%s on every task_tracker call.%s "
-                    "Run op=watch id=%d since=0 and read the brief. In team mode join and wait for the lead's "
-                    "assignment. Only builders claim with op=claim project=%d lane=%d. Post evidence and send "
-                    "questions to the lead. The lead integrates team work.") % (name, row["board"],
+                    "Use the project command from your own pane on %s, always as project --board %s COMMAND.%s "
+                    "Read project --skill and show %d. In team mode join %d and wait for the lead's "
+                    "assignment. Only builders claim, with claim %d --lane %d. Post evidence and ask "
+                    "the lead on the task. The lead integrates team work.") % (name, row["board"],
                                         (" Start in directory " + row["repository"] + ".") if row.get("repository") else "",
-                                        out["id"], out["id"], row["lane"])
+                                        out["id"], out["id"], out["id"], row["lane"])
             out["participants"].append({k: v for k, v in row.items() if v is not None})
         return out
     raise Failure("No shared board reachable by all participants. " + " / ".join(issues))

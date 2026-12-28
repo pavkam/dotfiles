@@ -17,7 +17,7 @@ args = sys.argv[1:]
 if "do" not in args:
     os.execv(sys.executable, [sys.executable, os.environ["HOME"] + "/mesh-rex", *args])
 block, action = args[args.index("-b") + 1], args[args.index("-b") + 2]
-assert args[args.index("-s") + 1] == block and action == "task_tracker", args
+assert args[args.index("-s") + 1] == block and action in ("task_tracker", "task_project"), args
 if "--args" in args:
     assert args[-1] == "-"
     request = json.load(sys.stdin)
@@ -25,6 +25,9 @@ else:
     pairs = [a.split("=", 1) for a in args[args.index("--json") + 1:]]
     request = {k: int(v) if v.isdigit() else v for k, v in pairs}
 root = Path(os.environ["HOME"])
+if action == "task_project":
+    print(json.dumps(request))
+    sys.exit(0)
 if (root / "refuse").exists() and request["op"] in (root / "refuse").read_text().split():
     sys.exit("Error: refused " + request["op"])
 label = json.loads((root / "panes" / block[6:]).read_text())["label"]
@@ -171,6 +174,53 @@ class ProjectCommand(Cluster):
         self.assertTrue(message.startswith("Attached abc, but could not submit the task"), message)
         (self.root / "refuse").unlink()
         self.assertEqual(self.project("agent-lead", "submit", task["id"], "abc", "--evidence", "ok")["status"], "in review")
+
+    def test_a_saved_change_is_no_error_when_nobody_can_be_told(self):
+        project, lane = self.staffed("agent-builder", "agent-reviewer")
+        task = self.project("agent-lead", "task", lane, "Build", "--ready")["id"]
+        self.project("agent-builder", "claim", project)
+        (self.root / "refuse").write_text("brief")
+        self.join("a", "agent-late")
+        for agent, *args in (("agent-late", "join", project), ("agent-builder", "ask", task, "Why?"),
+                             ("agent-builder", "move", task, "blocked"), ("agent-builder", "move", task, "in-progress"),
+                             ("agent-builder", "submit", task, "abc", "--evidence", "ok")):
+            reply = self.project(agent, *args)
+            if args[-1] != "in-progress":
+                self.assertEqual(reply["told"][0]["status"], "not sent")
+                self.assertIn("The change is saved", reply["told"][0]["reason"])
+        version = reply["version"]
+        self.assertIn("refused brief", self.project("agent-reviewer", "review", task, version, "Fine")["told"][0]["reason"])
+        (self.root / "refuse").unlink()
+        self.assertEqual(self.mail("agent-lead"), [])
+        team = self.project("agent-lead", "show", project)["team"]
+        self.assertEqual((len(team["questions"]), len(team["active"][0]["reviews"])), (1, 1))
+
+    def test_the_lead_hears_of_a_block_and_the_owner_not_of_integrating(self):
+        project, lane = self.staffed("agent-builder", "agent-reviewer")
+        task = self.project("agent-lead", "task", lane, "Build", "--ready")["id"]
+        self.project("agent-builder", "claim", project)
+        self.assertEqual(self.project("agent-builder", "move", task, "blocked")["told"][0]["to"], "agent-lead@a")
+        self.assertIn("is now blocked", self.mail("agent-lead")[0][1])
+        self.project("agent-lead", "move", task, "in progress")
+        self.assertIn("is now in progress", self.mail("agent-builder")[0][1])
+        self.project("agent-builder", "ask", task, "Long " * 400)
+        self.assertRegex(self.mail("agent-lead")[0][1], r"… Read all of it with project show \d+\. Answer with")
+        question = self.project("agent-lead", "show", project)["team"]["questions"][0]["id"]
+        self.project("agent-lead", "answer", question, "Yes")
+        version = self.project("agent-builder", "submit", task, "abc", "--evidence", "ok")["version"]
+        self.project("agent-reviewer", "review", task, version, "Fine")
+        self.mail("agent-builder")
+        self.assertNotIn("told", self.project("agent-lead", "move", task, "integrating"))
+        self.assertEqual(self.mail("agent-builder"), [])
+
+    def test_a_shared_project_names_the_working_folder_below_home(self):
+        pane = self.pane("a", "agent-lead")
+        made = pane.run(["sh", "-c", f'cd "{self.repo}" && "{sys.executable}" "{PROJECT}" create Search --hosts b'],
+                        self.env("a", REX_BLOCK=pane.block, STORE=str(BACKEND)))
+        request = json.loads(made.stdout)
+        # macOS has temporary folders behind a link, so there the folder is outside home.
+        self.assertIn(request.pop("repository"), ("~/repo", str(self.repo.resolve())))
+        self.assertEqual(request, {"hosts": "b", "title": "Search"})
 
     def test_wait_returns_what_others_changed_and_ack_clears_it(self):
         project, lane = self.staffed()

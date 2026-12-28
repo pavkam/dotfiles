@@ -436,7 +436,7 @@ project tasks PROJECT --lane LANE --status todo
 
 - **Who acts.** An agent on the mesh acts for the pane that mesh verified. Otherwise the board uses `REX_BLOCK`. A Codex agent has to join mesh first, because its shell can carry the block of another pane.
 - **Which board.** The one of the current folder, also when the pane was opened elsewhere. `--repository DIR` picks another folder and `--board NAME` a named board.
-- **Who hears.** The commands in this table send one mesh message to each person listed. `told` in the reply names them with the receipt. The board change stands when a message fails, and `not sent` gives the reason.
+- **Who hears.** The commands in this table send one mesh message to each person listed. `told` in the reply names them with the receipt. The board change stands when a message or the lookup before it fails, and `not sent` gives the reason. Don't repeat the command then.
 
 | Command | Tells |
 | --- | --- |
@@ -444,7 +444,7 @@ project tasks PROJECT --lane LANE --status todo
 | `submit` | The reviewers of the lane and the lead |
 | `answer` | Who asked |
 | `assign` | The member |
-| `move` | The task's owner, when someone else moves it |
+| `move` | The task's owner, when someone else moves it, except to integrating. The lead, when the owner blocks or returns it |
 | `finish` | Every member |
 
 `show` adds the mesh address of the lead, the members and whoever asked a question. `project --help` lists all commands.
