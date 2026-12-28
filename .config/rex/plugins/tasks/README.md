@@ -432,7 +432,7 @@ project tasks PROJECT --lane LANE --status todo
 
 ### The project command
 
-`project` runs from an agent's Rex pane and prints one line of JSON without empty fields. An error is `{"error": "…"}` with exit code 2.
+`project` runs from an agent's Rex pane and prints one line of JSON without empty fields. An error is `{"error": "…"}` with exit code 2. `--human` prints readable text, colored on a terminal, with errors on stderr.
 
 - **Who acts.** An agent on the mesh acts for the pane that mesh verified. Otherwise the board uses `REX_BLOCK`. A Codex agent has to join mesh first, because its shell can carry the block of another pane.
 - **Which board.** The one of the current folder, also when the pane was opened elsewhere. `--repository DIR` picks another. An ID such as `12@hub` picks the one on that computer.

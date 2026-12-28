@@ -118,6 +118,9 @@ class OutputTests(unittest.TestCase):
             output.emit({}, human=True, text="\x1b[32mhello\x1b[0m")
         self.assertEqual(plain.getvalue(), "hello\n")
 
+    def test_empty_values_say_none(self):
+        self.assertEqual((output.render({}), output.render([])), ("none", "none"))
+
     def test_render_is_readable_and_safe(self):
         text = output.render({"name": "x\x1b[31m", "ok": True, "none": None, "items": [1, {"a": []}], "empty": {}})
         self.assertEqual(text, "\n".join(["name: x", "ok: yes", "none: -", "items:", "  - 1", "  -", "    a: none", "empty: none"]))
