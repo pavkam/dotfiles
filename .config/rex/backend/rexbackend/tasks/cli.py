@@ -483,7 +483,6 @@ def holders(args):
             number, _, host = value.partition("@")
             args.fields[i] = f"{key}={number}"
             found.add(host)
-    # A computer can have a second name.
     return {hostname() if remote.here(host) else remote.place(host) for host in found - {None}}
 
 

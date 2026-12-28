@@ -43,9 +43,9 @@ def config_path():
 def settings(origin=None):
     text = system.read(config_path())
     if text is None:
-        return {"origin": alias(origin or hostname().lower()), "boards": {}}
+        return {"origin": alias(origin or hostname().lower())}
     config = jsonx.decode(text)
-    check(isinstance(config, dict) and isinstance(config.get("boards"), dict), "Invalid rex/task-boards.json")
+    check(isinstance(config, dict), "Invalid rex/task-boards.json")
     alias(config.get("origin"))
     if config.get("ssh_config"):
         check(isinstance(config["ssh_config"], str) and system.expand(config["ssh_config"]).startswith("/"),

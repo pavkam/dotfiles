@@ -59,8 +59,8 @@ def passes(error):
 
 
 def place(board):
-    """The computer that holds a named board. The private task-boards.json can give it another name."""
-    return transport.alias(transport.settings()["boards"].get(transport.alias(board), board))
+    """The computer that a board name means: its name on the mesh, on every computer."""
+    return transport.alias(board)
 
 
 def here(board):

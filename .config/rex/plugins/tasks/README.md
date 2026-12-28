@@ -114,8 +114,7 @@ and the host it lives on. Native event, artifact and file-scope readers show
 the same badge above their text.
 A local board reads **Local** with this machine's name. For a board on another
 computer, follow the **Mesh →** arrow from this machine, for example
-`mac › Mesh → hub`; another name for it appears in parentheses when it
-differs and space permits. A board routed to the master host reads
+`mac › Mesh → hub`. A board routed to the master host reads
 `SSH → master`, with **read-only** while the master is unreachable.
 When the pane that opens the board is running plain `ssh host`, Agent Tasks
 opens the board of the repository the remote shell is in and reads it over the
@@ -595,14 +594,6 @@ project claim 12@hub
 The viewer finds the board too. When the repository has no projects here, it opens
 the board of the computer that has some, and **F3** lists them all. Once an agent has written
 to a board, Tasks opens that one from its pane. The badge reads **Mesh →** and the computer.
-
-### Another name for a computer
-
-The private `${XDG_CONFIG_HOME:-~/.config}/rex/task-boards.json` can give a computer a second name.
-
-```json
-{ "origin": "laptop", "boards": { "plans": "hub" } }
-```
 
 ### Tasks master over SSH
 

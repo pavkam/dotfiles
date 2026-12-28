@@ -324,11 +324,11 @@ class Holder(unittest.TestCase):
             "id": "9@a", "version": 4, "subject_id": "3@a", "task": {"id": "3@a", "version": 7},
             "changes": {"requires": {"after": "8@a"}, "lane": ["2@a", "5@a"], "status": ["todo", "done"], "priority": [0, 1]}})
 
-    def test_a_second_name_is_the_same_computer(self):
+    def test_an_old_ssh_name_does_not_redirect_a_board(self):
         config = self.root / "config/rex"
         config.mkdir(parents=True)
-        (config / "task-boards.json").write_text(json.dumps({"origin": "a", "boards": {"plans": "b"}}))
-        args = cli.parser().parse_args(["--board", "plans", "api", "ack", "project=1@b", "cursor=34@b", "description=5@c"])
+        (config / "task-boards.json").write_text(json.dumps({"origin": "a", "boards": {"b": "b.example"}}))
+        args = cli.parser().parse_args(["--board", "b", "api", "ack", "project=1@b", "cursor=34@b", "description=5@c"])
         self.assertEqual(cli.holders(args), {"b"})
         self.assertEqual(args.fields, ["project=1", "cursor=34", "description=5@c"])
 

@@ -225,7 +225,7 @@ local function board_route(width)
     place = ui.host.remote_place(folder.host)
     opts.name, extra = nil, folder.path and folder.path ~= "" and { text = folder.path, tail = true } or nil
   elseif remote and host then
-    place, opts.alias = ui.host.remote_place(host, "Mesh → "), board
+    place = ui.host.remote_place(host, "Mesh → ")
   elseif host then
     place = ui.host.here(rex)
   else
