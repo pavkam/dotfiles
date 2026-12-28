@@ -420,6 +420,8 @@ The start menu is a launcher for new shells. It lists your most recently used re
 
 Below the repositories it lists your recent Claude Code and Codex sessions, with their titles and folders, and marks the ones still running. Pick one to resume it in its folder with the agent that started it. Search covers sessions too. Under `sessions` in the config you can change how many it shows, turn the list off, or hide sessions by their first prompt, for example agents that another agent started.
 
+In a Rex pane the menu is a [Rex viewer](.config/rex/docs/start_menu.md) with the same controls as the other plugins: type to filter, **Tab** to choose the agent, **1–9** to open a numbered row, **Ctrl+D** for details and **Ctrl+P** for every action. **Esc** leaves you in the plain shell. Other terminals, and tmux inside Rex, get the terminal version.
+
 The menu draws the previous scan from `~/.cache/start-menu` straight away and refreshes it while it's open, so big folder trees don't slow it down.
 
 To turn it on, copy [the example](shell/start-menu.example.yaml) to `~/.config/start-menu/menu.yaml` and point it at your folders. The icons need a Nerd Font. In Rex it appears in new tabs only, and `start-menu` opens it by hand.

@@ -7,11 +7,31 @@
 # See shell/start-menu.example.yaml. Set START_MENU_DONE=1 to skip the auto-open.
 
 typeset -g _start_menu_py="${${(%):-%x}:A:h}/start-menu.py"
+typeset -g _start_menu_rex="${${(%):-%x}:A:h:h}/.config/rex"
+
+# Run the Rex viewer in this pane and leave the choice in $out. Fails when it couldn't run.
+_start_menu_in_rex() {
+  local state="${XDG_STATE_HOME:-$HOME/.local/state}/start-menu" rc
+  local result="$state/choice-$$" log="$state/rex.log"
+  command mkdir -p "$state" && command rm -f "$result" || return 1
+  rex do -b "$REX_BLOCK" "$_start_menu_rex/plugins/start_menu/viewer.lua" \
+    ui_path="$_start_menu_rex/lib/ui.lua" plugin_dir="$_start_menu_rex/plugins/start_menu/" \
+    result="$result" ${1:+auto=true} 2>|"$log"
+  rc=$?
+  # Only a choice writes the file, so closing the pane leaves nothing behind.
+  [[ -f $result ]] && { out="$(<"$result")"; command rm -f "$result"; }
+  return rc
+}
 
 start-menu() {
   (( $+commands[python3] )) || { print -u2 "start-menu: python3 not found"; return 1; }
   local out
-  out="$(python3 "$_start_menu_py" "$@")" || return 0
+  # In a Rex pane the menu is a Rex viewer. Elsewhere, and if that fails, it draws in the terminal.
+  if [[ -n $REX_BLOCK && -z $TMUX ]] && (( $+commands[rex] )) && _start_menu_in_rex "$@"; then
+    [[ -n $out ]] || return 0
+  else
+    out="$(python3 "$_start_menu_py" "$@")" || return 0
+  fi
   local -a lines=("${(@f)out}")
   local dir=$lines[1] cmd=$lines[2] close=$lines[3]
   [[ -n $dir ]] && { cd -- "$dir" || return; }

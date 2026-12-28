@@ -58,6 +58,8 @@
 !/.config/rex/lib/sidebar.lua
 !/.config/rex/plugins/
 /.config/rex/plugins/**
+!/.config/rex/plugins/start_menu/
+!/.config/rex/plugins/start_menu/*.lua
 !/.config/rex/plugins/tmux/
 !/.config/rex/plugins/tmux/*.lua
 !/.config/rex/tests/tmux.lua

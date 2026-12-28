@@ -16,7 +16,7 @@
 
 `install.sh` links the shared files, but some tools need local configuration that only an agent on that machine can fill in. After running the installer:
 
-- Set up the start menu. Find the folders that hold this machine's git repositories (for example `~/Work` or `~/Development`, and checkouts under hidden folders such as `~/.dotfiles`, which the search skips unless listed directly). Write them under `repositories.paths` in `~/.config/start-menu/menu.yaml`, starting from [the example](shell/start-menu.example.yaml), and exclude bulky build folders. Keep this file local: its paths belong to the machine. Check that `load_config()` and `find_repos()` in `shell/start-menu.py` list the expected repositories.
+- Set up the start menu. Find the folders that hold this machine's git repositories (for example `~/Work` or `~/Development`, and checkouts under hidden folders such as `~/.dotfiles`, which the search skips unless listed directly). Write them under `repositories.paths` in `~/.config/start-menu/menu.yaml`, starting from [the example](shell/start-menu.example.yaml), and exclude bulky build folders. Keep this file local: its paths belong to the machine. Check that `python3 .config/rex/backend start_menu scan` lists the expected repositories.
 - Check that every coding agent installed on the machine sees the shared skills. When an installed agent reads skills from a folder that `configure_agent_skills` in `install.sh` does not link, add that folder to the installer and the README rather than linking it by hand.
 - Open a new interactive shell and confirm the start menu appears.
 

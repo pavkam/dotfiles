@@ -1,0 +1,399 @@
+-- The start menu in a Rex pane. shell/start-menu.zsh runs it in new shells:
+--   rex do viewer.lua ui_path=… plugin_dir=… result=FILE [auto=true]
+-- The choice goes to FILE as lines (folder, command, "close"). Leaving for a plain shell
+-- writes no FILE. The rexbackend start_menu module reads and remembers.
+local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
+local args = rex.args
+local result_path = args.result or error("Run start-menu from a shell in a Rex pane", 0)
+local backend = require("dot.backend")
+local here = ui.plugin_dir()
+local items = assert(loadfile(here .. "items.lua"))()
+local cat = assert(loadfile(here .. "cat.lua"))(ui)
+
+local function read(result, err)
+  if result and result.ok then return rex.json.decode(result.stdout) end
+  return nil, ((result and result.stderr ~= "" and result.stderr or err or "The scan gave no answer"):gsub("%s+$", ""))
+end
+
+-- The last scan is ready before the first frame; a fresh one follows in the background.
+local data, problem = read(backend.run({}, "start_menu", { "list" }, { timeout = 10 }))
+if not data then error(problem, 0) end
+local icons = data.icons
+ui.set_icons(icons)
+
+local app, list, tabs
+local side_by_side, card_height = 120, 7
+
+-- Agents: the tabs above the list choose what opens a folder.
+local agent_styles = { shell = "success", claude = "yellow", codex = "accent", opencode = "green", cursor = "magenta" }
+local function agent_icon(name)
+  for _, agent in ipairs(data.agents) do
+    if agent.name == name and agent.icon ~= "" and icons then return agent.icon end
+  end
+  return ui.glyph(ui.icons[name] and name or "agent")
+end
+local function agent_style(name) return agent_styles[name] or "info" end
+
+local function agent_tabs()
+  local result, used, index = {}, {}, 1
+  for i, agent in ipairs(data.agents) do
+    -- Alt plus the first letter no other agent took.
+    local label = agent.name:gsub("&", "&&")
+    for at = 1, #agent.name do
+      local letter = agent.name:sub(at, at)
+      if letter:find("%w") and not used[letter:lower()] and not agent.name:find("&", 1, true) then
+        used[letter:lower()] = true
+        label = agent.name:sub(1, at - 1) .. "&" .. agent.name:sub(at)
+        break
+      end
+    end
+    result[i] = { label = label, icon = agent_icon(agent.name) }
+    if agent.name == data.agent then index = i end
+  end
+  return result, index
+end
+local function current_agent() return data.agents[tabs.index].name end
+
+-- Row details, right aligned: branch, changes and age. Phone panes keep changes and age.
+local function age(time, width)
+  if not time or time == 0 then return { string.rep(" ", width or 0), "muted" } end
+  local text = ui.timestamp(time, { days = true })
+  local old = os.time() - time
+  return { string.rep(" ", (width or 0) - ui.width(text)) .. text,
+    old < 3600 and "success" or old < 86400 and "accent" or "muted" }
+end
+
+local function column_width()
+  local width = app and app.width or 80
+  if width >= side_by_side and #list.sections > 1 then return math.floor((width - 2) / 2) end
+  return width
+end
+
+local function sync(repo)
+  return (repo.ahead > 0 and " ↑" .. repo.ahead or "") .. (repo.behind > 0 and " ↓" .. repo.behind or "")
+end
+
+local function repo_detail(repo, more)
+  local width, spans = column_width(), {}
+  local wide = width >= 60
+  if more and wide then spans[1] = { "+" .. more .. " more  ", "muted" } end
+  if wide and repo.branch ~= "" then
+    spans[#spans + 1] = { ui.fit_head(repo.branch, width >= 84 and 28 or 16), "muted" }
+    spans[#spans + 1] = { sync(repo), "accent" }
+  end
+  if repo.dirty > 0 then spans[#spans + 1] = { "  " .. (icons and "●" or "*") .. repo.dirty, "warning" } end
+  -- An agent session newer than the last change in git shows whose it was.
+  local session = repo.session
+  local by_agent = session and session.time > repo.time
+  spans[#spans + 1] = { "  " .. (by_agent and wide and agent_icon(session.agent) or " ") .. " ",
+    by_agent and agent_style(session.agent) or "muted" }
+  spans[#spans + 1] = age(by_agent and session.time or repo.time, 8)
+  return spans
+end
+
+local function tilde(path)
+  if path == data.home then return "~" end
+  if path:sub(1, #data.home + 1) == data.home .. "/" then return "~" .. path:sub(#data.home + 1) end
+  return path
+end
+
+local function format(row)
+  local line = { label = row.name, badge = { row.key or " ", "key" } }
+  if row.kind == "repo" then
+    line.icon, line.icon_style = row.repo.icon, ui.style{ fg = row.repo.color }
+    line.detail = repo_detail(row.repo)
+  elseif row.kind == "worktree" then
+    line.label = (row.guide or row.parent.name .. " › ") .. row.name
+    line.icon, line.icon_style = ui.glyph("worktree"), "muted"
+    line.detail = repo_detail(row.repo, row.more)
+  elseif row.kind == "session" then
+    local session = row.session
+    line.icon, line.icon_style = agent_icon(session.agent), agent_style(session.agent)
+    line.detail = {}
+    if session.live then line.detail[1] = { column_width() >= 60 and "● running" or "●", "success" } end
+    if column_width() >= 60 then
+      line.detail[#line.detail + 1] = { "  " .. ui.fit_head(session.cwd:match("([^/]*)$"), 20), "muted" }
+    end
+    line.detail[#line.detail + 1] = { "  " }
+    line.detail[#line.detail + 1] = age(session.time, 8)
+  else
+    local command = row.command
+    line.icon = ui.glyph(command.run ~= "" and "run" or command.cwd == data.home and "home" or "folder")
+    if column_width() >= 60 then
+      line.detail = { { command.run ~= "" and command.run ~= command.name and command.run or tilde(command.cwd), "muted" } }
+    end
+  end
+  return line
+end
+
+local trees = 0 -- worktrees listed per repository, as the pane has room
+list = ui.grouped_list{
+  icons = icons, open_on_click = true, loading = not data.scanned,
+  group_columns = side_by_side,
+  groups = {
+    { id = "folders", title = "Open", icon = ui.glyph("folder"),
+      empty = { title = data.searches_repos and "No git repositories found" or "No folders yet",
+        hint = "Set repositories.paths in menu.yaml" } },
+    { id = "sessions", title = "Pick up where you left off", icon = ui.glyph("history"), optional = true },
+  },
+  group_of = function(row) return row.group end,
+  id_of = function(row) return row.id end,
+  -- items.search has matched and ranked the rows already.
+  search_text = function() return list.query end,
+  empty = function(_, query)
+    if query == "" then return { title = "Nothing to open yet", hint = "Set repositories.paths in menu.yaml" } end
+    return { title = "Nothing matches “" .. ui.fit_head(query, 24) .. "”", short = "No matches" }
+  end,
+  highlight_changes = function(row)
+    local repo, session = row.repo, row.session
+    if repo then return table.concat({ repo.branch, repo.dirty, repo.ahead, repo.behind, repo.time }, "\31") end
+    return session and session.title .. "\31" .. tostring(session.live) or row.name
+  end,
+  format = format,
+}
+local function rows(query)
+  if query:find("%S") then return items.search(data, query) end
+  return items.recent(data, trees)
+end
+function list:filter(query)
+  self.query, self.follow = ui.text(query), true
+  self:quietly(self.set_items, rows(self.query))
+  self:select(1)
+end
+list:set_items(rows(""))
+
+-- The selected row in full, below the list when the pane has room.
+local function commits(repo, lines, count)
+  for i = 1, math.min(count, #repo.commits) do
+    local commit = repo.commits[i]
+    lines[#lines + 1] = { left = { { ui.icon("commit"), "muted" }, { commit[2] } }, right = { age(commit[1]) } }
+  end
+end
+
+local function detail_lines(row, width)
+  local lines = {}
+  local function text(value, style, count)
+    for i, line in ipairs(ui.wrap_words(value, width)) do
+      if i > count then break end
+      lines[#lines + 1] = { left = { { line, style } } }
+    end
+  end
+  if row.repo then
+    local repo = row.repo
+    lines[1] = { left = { { ui.icon("branch"), "accent" }, { repo.branch }, { sync(repo) .. "  ", "accent" },
+      repo.dirty > 0 and { repo.dirty .. " changed", "warning" } or { "clean", "success" } } }
+    commits(repo, lines, #repo.files > 0 and 3 or 4)
+    if #repo.files > 0 then
+      local files = {}
+      for i = 1, math.min(3, #repo.files) do
+        files[#files + 1] = { repo.files[i][1] .. " ", repo.files[i][1]:find("D") and "danger" or "warning" }
+        files[#files + 1] = { repo.files[i][2] .. "  ", "muted" }
+      end
+      if repo.dirty > 3 then files[#files + 1] = { "+" .. (repo.dirty - 3) .. " more", "muted" } end
+      lines[#lines + 1] = { left = files }
+    end
+  elseif row.session then
+    local session = row.session
+    lines[1] = { left = { { ui.icon("folder"), "accent" }, { tilde(session.cwd) },
+      { session.branch ~= "" and "  " .. ui.icon("branch") .. session.branch or "", "muted" } },
+      right = { age(session.time) } }
+    if session.prompt ~= "" then text("› " .. session.prompt, "muted", 4) end
+  else
+    local command, info = row.command, row.command.info
+    if command.run ~= "" then lines[1] = { left = { { "$ ", "accent" }, { command.run } } } end
+    if command.cwd ~= "" then
+      lines[#lines + 1] = { left = { { ui.icon("folder"), "accent" }, { tilde(command.cwd) },
+        { info and ("  %d folders · %d files"):format(info.dirs, info.files) or "", "muted" } } }
+    end
+    for _, entry in ipairs(info and info.recent or {}) do
+      lines[#lines + 1] = { left = { { ui.icon(entry[3] and "folder" or "file"), "muted" }, { entry[2], "muted" } },
+        right = { age(entry[1]) } }
+    end
+  end
+  return lines
+end
+
+local card = ui.card{
+  height = card_height,
+  title = function()
+    local row = list:current()
+    return row and { { row.repo and tilde(row.repo.path) or row.name, "title" } } or ""
+  end,
+  right = function()
+    local row = list:current()
+    if not row then return end
+    local agent = row.session and row.session.agent or current_agent()
+    if row.command and row.command.run ~= "" then return end
+    return { { row.session and "Resumes with " or "Opens with ", "muted" }, { agent, agent_style(agent) } }
+  end,
+  body = ui.widget({ draw = function(_, width, height)
+    local row, lines = list:current(), {}
+    for i, line in ipairs(row and detail_lines(row, width) or {}) do
+      if i > height then break end
+      local right = line.right and ui.measure(line.right) + 2 or 0
+      lines[i] = ui.line(width - right, line.left) .. ui.line(right, { "  ", unpack(line.right or {}) })
+    end
+    for i = #lines + 1, height do lines[i] = ui.line(width, {}) end
+    return lines
+  end }),
+}
+
+local details = ui.checkbox{ label = "Show details", footer_short = "Details", shortcut = "Ctrl+D",
+  action = "toggle_details", checked = true }
+ui.preferences("start_menu"):bind(details)
+
+local agent_items, agent_index = agent_tabs()
+tabs = ui.tabs{ items = agent_items, index = agent_index, icons = icons, options = { details } }
+
+-- The header: the cat, and which machine this is.
+local banner = ui.widget({ height = cat.height, search_header = true }, {})
+function banner:draw(width, _, _, header_width)
+  local art = cat.lines((cat.step(os.clock())))
+  local function count(n, one, many) return n .. " " .. (n == 1 and one or many) end
+  local found = count(#data.repos, "repository", "repositories")
+  if data.limits.sessions > 0 then found = found .. " and " .. count(#data.sessions, "recent session", "recent sessions") end
+  local beside = {
+    {}, { { data.title, "title" }, { "  " .. (ui.here():hostname() or ""), "muted" } },
+    { { "Type to search " .. found, "muted" } },
+    {},
+  }
+  local lines = {}
+  for i = 1, cat.height do
+    local room = i == 1 and header_width or width
+    lines[i] = " " .. art[i] .. ui.line(room - cat.width - 1, { "  ", unpack(beside[i]) })
+  end
+  return lines
+end
+function banner:overlay(lines, now)
+  local step, due = cat.step(now)
+  for i, art in ipairs(cat.lines(step)) do lines[i] = ui.splice(lines[i], 2, cat.width + 1, art) end
+  return due or false
+end
+
+local body, roomy_body = ui.column{ tabs, list, card }, ui.column{ banner, tabs, list, card }
+
+local function scan()
+  app:read_async(backend.command({}, "start_menu", { "scan" }), { timeout = 60 }, function(result, err)
+    local untouched = list.loading and list.index <= 1
+    list.loading = false
+    local fresh, reason = read(result, err)
+    if not fresh then
+      app:notify("Can't scan repositories: " .. reason .. " · ⌃R to retry", "error")
+      return true
+    end
+    -- The agents and the choice among them stay as they are on screen.
+    fresh.agents, fresh.agent = data.agents, data.agent
+    data = fresh
+    list:set_items(rows(list.query))
+    if untouched then list:select(1) end -- repositories arrive above the commands
+    return true
+  end, true)
+end
+
+local picked = false
+local function remember(choice)
+  local words = { "pick" }
+  if args.auto then words[2] = "--auto" end
+  local result, err = backend.run({}, "start_menu", words, {
+    stdin = rex.json.encode{ agent = current_agent(), choice = choice }, timeout = 5,
+  })
+  if result and result.ok then return result.stdout end
+  return nil, result and result.stderr or err
+end
+
+function list:on_open(row)
+  local answer, reason = remember(items.choice(row))
+  local file = answer and io.open(result_path, "w")
+  if not file then
+    app:notify("Can't open " .. row.name .. ": " .. (reason or "the result file can't be written"), "error")
+    return
+  end
+  file:write(answer)
+  file:close()
+  picked, app.closed = true, true
+end
+
+app = ui.app{
+  icons = icons, body = body, focus = list, search = list, option_strip = tabs,
+  keys = { ["\3"] = "close", ["[99;5u"] = "close" },
+  counter = function() return list:counter() end,
+  hints = function()
+    local row = list:current()
+    local hints = { { "Tab", "Choose agent", short = "Agent", action = "tab", priority = 1 }, ui.move_hint }
+    if row then
+      hints[#hints + 1] = { "↵", row.session and "Resume session" or "Open", "success",
+        short = row.session and "Resume" or "Open", action = "open" }
+    end
+    hints[#hints + 1] = { "Esc", "Stay in the shell", "key", short = "Shell", action = "quit" }
+    return hints
+  end,
+  shortcuts = {
+    title = "Start menu",
+    { section = "Open" },
+    { "Enter", "Open the folder with the chosen agent, run the command or resume the session", short = "Open" },
+    { "1-9", "Open a numbered row, until you type a filter", short = "Open by number" },
+    { "Tab", "Choose the agent that opens folders. Shift+Tab goes back. Sessions resume with their own agent",
+      short = "Choose agent" },
+    { "← →", "Move between folders and sessions when they sit side by side", short = "Switch column" },
+    { "Esc", "Clear the filter, then stay in the shell", short = "Stay in the shell", alias = "Ctrl+C" },
+    { section = "View" },
+    { "Ctrl+D", "Show or hide the selected row's details in panes with room", short = "Show details" },
+    { "Ctrl+R", "Scan repositories and sessions again", short = "Refresh" },
+  },
+  on_refresh = scan,
+  on_tick = function(_, now) return now % 60 == 0 end, -- ages
+  before_frame = function(self, width, height)
+    self.focus = list -- a click on an agent keeps the arrow keys on the list
+    self.body = cat.enabled() and width >= 60 and height >= 30 and roomy_body or body
+    details.hidden = width < 60 or height < 26
+    card.hidden = details.hidden or not details.checked or not list:current()
+  end,
+  on_layout = function(self, width, height)
+    if list.query ~= "" then return end
+    local room = height - tabs.height - (card.hidden and 0 or card.height) - (self.body == roomy_body and banner.height or 0)
+    local fit = width >= 60 and items.worktrees_that_fit(data, room, width >= side_by_side) or 0
+    if fit ~= trees then
+      trees = fit
+      list:quietly(list.set_items, rows(""))
+      self.needs_frame = true -- the counter was drawn from the old rows
+    end
+  end,
+}
+
+-- With folders and sessions side by side, left and right cross to the same height.
+local function cross()
+  local sections = list.sections
+  if app.width < side_by_side or #sections ~= 2 then return false end
+  local from = list.index > sections[2].start and 2 or 1
+  local to = sections[3 - from]
+  local offset = list.index - sections[from].start - list.group_tops[sections[from].group.id]
+  local target = list.group_tops[to.group.id] + offset
+  list:select(to.start + math.max(1, math.min(to.count, target)))
+  return true
+end
+
+function app:on_key(key)
+  if key == "tab" or key == "backtab" then return tabs:handle(key) end
+  if key == "left" or key == "right" then return cross() end
+  return false
+end
+
+local handle = app.handle
+function app:handle(key, y, x)
+  if key and key ~= "idle" then cat.wake(os.clock()) end
+  if key == "text" and y:find("^[1-9]$") and list.query == "" and not self.filter_prompt and #self.pages == 0 then
+    for index, row in ipairs(list.rows) do
+      if row.item.key == y then
+        list:select(index)
+        list:on_open(row.item)
+        return true
+      end
+    end
+  end
+  return handle(self, key, y, x)
+end
+
+app:refresh("initial")
+app:run{ id = "start-menu", app = "rex-start-menu" }
+-- Leaving for the shell still remembers a newly chosen agent.
+if not picked and current_agent() ~= data.agent then remember() end
