@@ -480,11 +480,6 @@ class Directory:
                     result.update(status="failed", error="The recipient left before it acknowledged this message.")
         return result
 
-    def show(self, rows):
-        """What an agent got to see, it can acknowledge without naming it."""
-        self.store.read(rows)
-        return [entry(row) for row in rows]
-
     async def watch(self, args, caller, reader, writer):
         """Print mail as it comes, until the command or the registration ends."""
         ident = self.acting(args, caller)["id"]
@@ -496,10 +491,11 @@ class Directory:
         finally:
             watching.discard(writer)
 
-    def print(self, rows, writers):
-        for row in self.show(rows):
+    @staticmethod
+    def print(rows, writers):
+        for row in rows:
             for writer in writers:
-                writer.write(encode(row))
+                writer.write(encode(entry(row)))
 
     async def command(self, args, caller=Caller()):
         op = args["op"]
@@ -534,10 +530,11 @@ class Directory:
         if op == "broadcast":
             return await self.post(sender, args)
         if op == "inbox":
-            return self.show(self.store.inbox(sender["id"], BATCH) if args.get("all") else
-                             self.store.unread(sender["id"], BATCH))
+            rows = (self.store.inbox if args.get("all") else self.store.unread)(sender["id"], BATCH)
+            self.store.read(rows)
+            return [entry(row) for row in rows]
         if op == "ack":
-            # Never what came in since the agent last looked.
+            # Without an ID only what mesh inbox returned. Nobody can tell whether the output of a watch was read.
             ids = args.get("ids") or [r["id"] for r in self.store.unread(sender["id"]) if r["delivery"] == "read"]
             rows = [self.store.incoming(sender["id"], token(ident)) for ident in dict.fromkeys(ids)]
             await asyncio.gather(*(self.acknowledge(sender, row) for row in rows))

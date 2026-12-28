@@ -520,24 +520,30 @@ class Delivery(Cluster):
         time.sleep(4)
         self.assertEqual((self.typed("a", "worker"), json.loads(pane.path.read_text()).get("input", "")), ([], ""))
 
-    def test_watch_prints_mail_as_it_comes_and_ends_with_the_daemon(self):
-        self.run_mesh("a", "send", "worker", "before", agent="lead")
+    def test_watch_prints_mail_as_it_comes_and_waits_for_the_daemon(self):
+        def send(body):
+            return self.run_mesh("a", "send", "worker", body, agent="lead")["id"]
+        idents = [send("before")]
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             watch = pool.submit(self.command, "a", "watch", agent="worker")
-            # The pane of the rig runs one command at a time, so ask the sender's side.
-            for body in ("one", "two"):
-                time.sleep(1)
-                sent = self.run_mesh("a", "send", "worker", body, agent="lead")
-                self.wait_for(lambda: self.run_mesh("a", "receipt", sent["id"], agent="lead")["status"],
-                              lambda status: status == "read")
+            time.sleep(1)
+            idents.append(send("live"))
+            time.sleep(1)
             self.run_mesh("a", "stop")
-            result = watch.result()
+            time.sleep(3)
+            self.assertFalse(self.run_mesh("a", "status")["running"])  # A watch never starts it.
+            self.run_mesh("a", "start")
+            time.sleep(3)
+            idents.append(send("after"))
+            # The registration ends with the program in the pane, and the watch with the registration.
+            self.pane("a", "worker").change(foreground={"pid": 1, "name": "zsh"})
+            result = watch.result(30)
         rows = [json.loads(line) for line in self.short(result.stdout).splitlines()]
-        self.assertEqual([row.get("message") for row in rows], ["before", "one", "two", None])
-        self.assertIn("The watch ended", rows[-1]["error"])
+        # What nobody acknowledged is printed again after the break.
+        self.assertEqual([row.get("message") for row in rows], ["before", "live", "before", "live", "after", None])
+        self.assertEqual([row.get("id") for row in rows[2:5]], idents)
+        self.assertIn("not joined", rows[-1]["error"])
         self.assertEqual((result.returncode, result.stderr), (2, ""))
-        # Unacknowledged mail outlives the watch and the daemon.
-        self.assertEqual(len(self.run_mesh("a", "inbox", agent="worker")), 3)
 
 
 class MixedVersions(Cluster):
@@ -636,6 +642,9 @@ class MixedVersions(Cluster):
         self.run_mesh("a", "stop")
         self.nodes["a"] = old
         self.assertEqual(self.roster("a"), {"alice@a", "bob@a"})
+        typed = len(self.typed("a", "bob"))
+        time.sleep(3)
+        self.assertEqual(len(self.typed("a", "bob")), typed)  # Nor does it announce who came and went.
         self.old_mesh("a", "bob", "send", "alice", "still here")
         self.assertEqual(self.old_mesh("a", "alice", "inbox")[-1]["message"], "still here")
 

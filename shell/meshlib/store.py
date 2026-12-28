@@ -71,11 +71,13 @@ class Store:
     def accept(self, member, sender, message, kind="message", ident=None, channel=None):
         """Commit before replying. Returns whether this is new, because a replay is not told twice."""
         aid = member["id"]
+        # An earlier version, after a rollback, types a line for everything that is pending.
+        delivery = "pending" if kind == "message" else "inbox"
         with self.db:
             inserted = self.db.execute("""
                 INSERT OR IGNORE INTO inbox(agent,id,kind,sender,source,message,created,delivery,channel)
-                VALUES(?,?,?,?,?,?,?,'pending',?)""",
-                (aid, ident or new_id(), kind, sender["address"], sender["id"], message, time.time(), channel)).rowcount
+                VALUES(?,?,?,?,?,?,?,?,?)""", (aid, ident or new_id(), kind, sender["address"], sender["id"], message,
+                                               time.time(), delivery, channel)).rowcount
             if not inserted:
                 old = self.incoming(aid, ident)
                 if old["source"] != sender["id"] or old["message"] != message or old["kind"] != kind:
@@ -98,7 +100,7 @@ class Store:
                                   ORDER BY rowid LIMIT ?""", (aid, limit)).fetchall()
 
     def read(self, rows):
-        """The agent got to see these."""
+        """The agent asked for these and got them."""
         with self.db:
             self.db.executemany("UPDATE inbox SET delivery='read' WHERE agent=? AND id=?",
                                 [(row["agent"], row["id"]) for row in rows])

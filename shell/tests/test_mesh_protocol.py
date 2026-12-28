@@ -647,11 +647,27 @@ class Watching(Case):
         self.assertEqual(self.bodies(rows), ["before", "one", "two"])
         self.see(self.remote("remote", channels=("general", "work")))  # Who comes and goes is not mail.
         self.assertEqual(rows, await self.run_as("worker", "inbox"))
-        done = await self.run_as("worker", "ack")
-        self.assertEqual(done, {"acknowledged": [r["id"] for r in rows], "unread": 0})
         await stop()
         await self.run_as("lead", "send", to="worker", message="after")
         self.assertEqual(len(rows), 3)
+
+    async def test_an_acknowledgement_without_an_id_leaves_out_what_only_a_watch_printed(self):
+        rows, _, _ = await self.watch()
+        await self.run_as("lead", "send", to="worker", message="seen")
+        await self.run_as("worker", "inbox")
+        await self.run_as("lead", "send", to="worker", message="perhaps not")
+        self.assertEqual(await self.run_as("worker", "ack"), {"acknowledged": [rows[0]["id"]], "unread": 1})
+        receipt = await self.run_as("lead", "receipt", id=rows[1]["id"])
+        self.assertEqual(receipt["status"], "received")
+        done = await self.run_as("worker", "ack", ids=[rows[1]["id"]])
+        self.assertEqual(done, {"acknowledged": [rows[1]["id"]], "unread": 0})
+
+    async def test_two_watches_get_the_same(self):
+        (one, stop, _), (two, _, _) = await self.watch(), await self.watch()
+        await self.run_as("lead", "send", to="worker", message="both")
+        await stop()
+        await self.run_as("lead", "send", to="worker", message="one left")
+        self.assertEqual((self.bodies(one), self.bodies(two)), (["both"], ["both", "one left"]))
 
     async def test_a_replayed_message_is_printed_once(self):
         rows, _, _ = await self.watch()
@@ -805,6 +821,17 @@ class Panes(unittest.IsolatedAsyncioTestCase):
         found = await self.rex.find(self.caller((42, "codex"), REX_BLOCK=self.BLOCK, CODEX_THREAD_ID=THREAD))
         self.assertEqual((found.owner, found.proven), ("codex/42:" + THREAD, True))
 
+    async def test_any_record_can_say_that_the_agent_waits_for_the_user(self):
+        records = [{"app": "claude-code", "state": "working", "owner": {"pid": 42, "name": "agent"}}]
+        report = self.rex.run
+
+        async def several(*args, **options):
+            return {"records": records} if "program_status" in args else await report(*args, **options)
+        with mock.patch.object(self.rex, "run", several):
+            self.assertFalse(await self.rex.check("rex:" + self.BLOCK, "claude-code/42"))
+            records.append({"app": "tool", "state": "blocked"})
+            self.assertTrue(await self.rex.check("rex:" + self.BLOCK, "claude-code/42"))
+
     async def test_who_proves_an_owner(self):
         proves = self.rex.proves
         self.assertTrue(proves("claude-code/42", self.caller((42, "claude"))))
@@ -837,7 +864,7 @@ class Typing(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self.rex = Rex()
-        self.ran, self.states = [], ["idle", "working"]
+        self.ran, self.states = [], [False, False]
 
         async def run(*args, **options):
             self.ran.append(args)
@@ -864,19 +891,19 @@ class Typing(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.ran, [("send", *target, "line"), ("send-key", *target, "enter")])
 
     async def test_no_keys_go_to_a_shell_or_to_a_question_for_the_user(self):
-        for problem in ("blocked", Gone("exited"), MeshError("another program")):
-            for before in ([], ["idle"]):
+        for problem in (True, Gone("exited"), MeshError("another program")):
+            for before in ([], [False]):
                 self.states, self.ran = [*before, problem], []
                 with self.assertRaises(MeshError) as caught:
                     await self.notify()
-                self.assertEqual(type(caught.exception), MeshError if problem == "blocked" else type(problem))
+                self.assertEqual(type(caught.exception), MeshError if problem is True else type(problem))
                 self.assertEqual([args[0] for args in self.ran], ["send"] * len(before))
 
     async def test_a_code_is_typed_even_when_codex_has_a_queue(self):
         with mock.patch("meshlib.rex.queue_codex") as queue:
             await self.rex.type("rex:" + self.PANE, "codex/42:" + THREAD, "code")
             self.assertEqual(len(self.ran), 2)
-            self.states = ["idle"]
+            self.states = [False]
             await self.notify(":" + THREAD)
         queue.assert_awaited_once_with(THREAD, "line")
         self.assertEqual(len(self.ran), 2)

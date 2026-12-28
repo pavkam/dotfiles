@@ -124,16 +124,30 @@ def ask(client, args):
     return json.loads(raw)
 
 
-def follow(client, args, each):
-    """Hand over every row until the daemon ends the stream."""
-    client.sendall(encode(args))
-    with client.makefile("rb") as stream:
-        for raw in stream:
-            row = json.loads(raw)
+def rows(client, args):
+    """What the daemon prints on one connection."""
+    with client, client.makefile("rb") as stream:
+        with contextlib.suppress(ConnectionError):
+            client.sendall(encode(args))
+        while True:
+            try:
+                raw = stream.readline()
+            except ConnectionError:
+                return
+            if not raw.endswith(b"\n"):
+                return
+            yield json.loads(raw)
+
+
+def follow(path, args, each):
+    """Hand over every row. While the daemon is away, for an upgrade perhaps, wait for it and never start it."""
+    while True:
+        client = connect(path)
+        for row in rows(client, args) if client else ():
             if "error" in row:
-                raise MeshError(row["error"])
+                raise MeshError(row["error"] + (" " + RESTART if outdated(path) else ""))
             each(row)
-    raise MeshError("The watch ended, because Mesh stopped or you left. Run mesh watch again once you are joined.")
+        time.sleep(1)
 
 
 def outdated(path):
@@ -146,7 +160,7 @@ def outdated(path):
 
 
 def request(args, each=None):
-    """Run one command. A watch hands each message to each and never returns."""
+    """Run one command. A watch hands over each message and never returns."""
     op = args["op"]
     if op == "bridge" and sys.stdin.isatty():
         raise MeshError("The bridge expects an SSH stream. Use mesh start to run the daemon.")
@@ -156,6 +170,8 @@ def request(args, each=None):
     backend = load()
     if op == "daemon":
         return asyncio.run(serve(home, path, backend))
+    if op == "watch":
+        return follow(path, {**args, "claims": backend.claims()}, each)
     client = open_service(home, path, op, backend)
     if not client:
         return {"running": False}
@@ -166,13 +182,11 @@ def request(args, each=None):
         if (op in ("channel", "channels") or args.get("channel") is not None) and outdated(path):
             raise MeshError("Channels need the current daemon. " + RESTART)
         # One from before verified callers cannot tell who runs this command.
-        if (op in ("whoami", "watch") or op == "join" and not args.get("from") or "agent" in args and not args["agent"]
+        if (op == "whoami" or op == "join" and not args.get("from") or "agent" in args and not args["agent"]
                 and op != "join") and outdated(path):
             raise MeshError(RESTART)
         # What this shell says about itself. The daemon checks it against the calling process.
         args = {**args, "claims": backend.claims()}
-        if op == "watch":
-            return follow(client, args, each)
         response = ask(client, args)
         if "error" in response:
             raise MeshError(response["error"] + (" " + RESTART if outdated(path) else ""))

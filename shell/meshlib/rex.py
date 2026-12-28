@@ -92,7 +92,7 @@ class Rex(Backend):
         return result
 
     async def identity(self, block):
-        """The agent in a pane and the state it reports."""
+        """The agent in a pane, and whether it waits for an answer from the user."""
         report = await self.run("block", "call", *at(block), "program_status")
         # A pane can keep an OSC agent record after it returns to a shell.
         # Do not let a stale record authorize input.
@@ -107,7 +107,7 @@ class Rex(Backend):
             pid = (record.get("owner") or {}).get("pid")
             if app in ("codex", "claude-code") and pid:
                 if pid == foreground.get("pid") and foreground.get("name") == record["owner"].get("name"):
-                    return f"{app}/{pid}", record.get("state")
+                    return f"{app}/{pid}", any(r.get("state") == "blocked" for r in report["records"])
                 if any(p.get("pid") == pid for p in process.get("ancestors") or []):
                     raise MeshError("The agent is running another program in this pane. Try again when it returns.")
         raise Gone("No active Codex or Claude agent in this pane.")
@@ -149,13 +149,13 @@ class Rex(Backend):
                      text(session.get("label") or session["session_id"], "workspace", 128), proven)
 
     async def check(self, endpoint, owner):
-        """The state of the agent that joined, while it still runs in its pane."""
+        """Raise Gone unless the agent that joined still runs in its pane. Returns whether it waits for the user."""
         if not matching("rex:block:" + UUID, endpoint):
             raise Gone("This agent joined without Rex.")
-        running, state = await self.identity(endpoint[4:])
+        running, asking = await self.identity(endpoint[4:])
         if running != owner.partition(":")[0]:
             raise Gone("The agent in this Rex pane changed.")
-        return state
+        return asking
 
     async def notify(self, endpoint, owner, line):
         thread = owner.partition(":")[2]
@@ -168,7 +168,7 @@ class Rex(Backend):
         block = at(endpoint[4:])
         for keys in (("send", *block, line), ("send-key", *block, "enter")):
             # Never type into the shell an agent left behind. Enter would answer a question it asks the user.
-            if await self.check(endpoint, owner) == "blocked":
+            if await self.check(endpoint, owner):
                 raise MeshError("The agent waits for an answer from the user.")
             await self.run(*keys, parse=False)
             if keys[0] == "send":

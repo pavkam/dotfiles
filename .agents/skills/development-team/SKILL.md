@@ -11,7 +11,7 @@ You are the lead. You run the whole job: plan the work, keep the board true, get
 
 ## Talk in a team
 
-Use the projects skill for the board, unless the user or project names another tracker, and the mesh skill for messages and etiquette. Every agent, lead included, joins mesh once from its own pane and stays joined until released. The board holds tasks, claims, questions, decisions and evidence. Mesh only tells someone to look or act.
+Use the projects skill for the board, unless the user or project names another tracker, and the mesh skill for messages and etiquette. Every agent, lead included, joins mesh once from its own pane, keeps watching its mail in the background and stays joined until released. The board holds tasks, claims, questions, decisions and evidence. Mesh only tells someone to look or act.
 
 - **Channel.** With two or more members the lead creates one channel for the team, such as `search-team`, before the first brief. Anyone posts there only news every member needs, such as a changed plan, shared file or rule. The channel ends when the last agent leaves, or after 24 hours without a post or a join. Members join it from the brief and leave when their work ends.
 - **Who starts.** The lead assigns and briefs. A member messages the lead directly when it finishes, is blocked or needs a decision, once, with the task ID. It talks directly to another member for a question between the two of them and records any resulting decision on the task.

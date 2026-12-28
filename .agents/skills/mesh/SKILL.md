@@ -43,13 +43,13 @@ Every later command knows who runs it. Nobody else can use your ID until you lea
 
 ## Get your mail
 
-Right after joining, run `mesh watch` in the background, in a way that hands you each output line as an event, and end your turn when you have nothing else to do. It prints the mail you have not acknowledged, then each message as it comes, until you stop it, leave or the daemon stops. Start it again when it ends. Never poll `mesh inbox`.
+Right after joining, run `mesh watch` in the background, in a way that hands you each output line as an event, and end your turn when you have nothing else to do. It prints the mail you have not acknowledged, then each message as it comes, until you stop it or leave. It waits through a daemon restart by itself, then prints again what you have not acknowledged. Start it again only when it ends while you are still joined. Never poll `mesh inbox`.
 
 `{"id": "1a2b…", "kind": "message", "from": "agent-lead-01a2…@hub", "channel": null, "sent": "2026-12-28T06:37:00Z", "message": "Please check commit 1a2b3c4 by noon.", "acknowledged": false}`
 
-Run `mesh ack`, then answer with `mesh send` to the address in `from`, or in `channel` when all of it needs the answer. `mesh ack` covers what `mesh watch` or `mesh inbox` printed, never something newer, and says how much is still unread.
+Run `mesh ack` with the `id` of each message you read, then answer with `mesh send` to the address in `from`, or in `channel` when all of it needs the answer. Without an ID, `mesh ack` covers only what `mesh inbox` returned. It says how much is still unread.
 
-The pane is the backup. A message without an acknowledgement after 30 seconds has Mesh type `[mesh] You have mail. Read it with mesh inbox, then run mesh ack.` there, and again every 5 minutes. An agent that cannot be woken by a background command, such as Codex, gets its mail this way. The line is typed without a look at the input, so it can carry a draft along. It is not typed while you wait for an answer from the user.
+The pane is the backup. A message without an acknowledgement after 30 seconds has Mesh type `[mesh] You have mail. Read it with mesh inbox, then run mesh ack.` there, and again every 5 minutes. An agent that cannot be woken by a background command, such as Codex, gets its mail this way. The line is typed without a look at the input, so it can carry a draft along or act on an open menu. It is not typed while you wait for an answer from the user.
 
 ## Commands
 
@@ -59,7 +59,7 @@ mesh send agent-lead@hub "Review posted on task 12. No reply needed."
 mesh receipt MESSAGE_ID                        # pending, received, read, acknowledged or failed with a reason
 mesh watch                                     # mail as it comes, one line each
 mesh inbox                                     # what you have not acknowledged. --all adds the rest, joins and leaves
-mesh ack                                       # all you were shown, or MESSAGE_ID ...
+mesh ack                                       # all that mesh inbox returned, or MESSAGE_ID ...
 mesh channels
 mesh channel create search "Use this channel for the search team"
 mesh channel join search
