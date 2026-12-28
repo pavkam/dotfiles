@@ -29,7 +29,8 @@ files, one fact each, with main/ for what applies everywhere:
 Until mem is set up, every command says what to ask the user and exits with 5. Only context exits with 0, so that the
 start of a session shows it, and prints nothing when MEM_READONLY is set.
 
-Every command takes --json. It then prints one JSON value, and {"error", "code"} when it fails.
+Every command prints one JSON value, and {"error", "code"} when it fails. --human prints readable text instead, in
+colour on a terminal, and errors on stderr. --json is accepted and does nothing; --human wins wherever both appear.
 --author names who makes the change and for what work, such as checkout-release. Git keeps it with the change.
 Types: user, feedback, project, reference and decision hold up to 1500 characters, doc up to 50000.
 Exit codes: 1 check found problems, 2 refused, 3 Git failed, 4 someone else changed the same fact,
@@ -41,6 +42,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -52,6 +54,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex/backend"))
+output = importlib.import_module("rexbackend._output")
 
 ROOT = Path(os.environ.get("MEM_ROOT") or "~/.agents/memory").expanduser()
 DATA = Path(os.environ.get("MEM_DATA") or "~/.local/share/mem").expanduser()
@@ -89,6 +94,16 @@ class Parser(argparse.ArgumentParser):
 
 def warn(text):
     print(f"mem: {text}", file=sys.stderr)
+
+
+def safe(text):
+    """Text from outside for a person, line by line, without control characters."""
+    return "\n".join(output.clean(line) for line in str(text).split("\n"))
+
+
+def tint(text, role, human):
+    """Text for a person: coloured on a terminal, clean of control characters. Machines get it as it is."""
+    return "\n".join(output.paint(line, role) for line in str(text).split("\n")) if human else text
 
 
 def refuse_readonly():
@@ -644,22 +659,23 @@ def retire(author, name, rev, reason, bank=None):
     return bank, fact["ref"]
 
 
-def deliver(done, bank, ref):
-    """Send a change that is already committed here, and say how it went: (data, text, exit code)."""
+def deliver(done, human, bank, ref):
+    """Send a change that is already committed here, and say how it went: (data, text for --human, exit code)."""
     data = {"status": done, "ref": ref, "bank": bank.name, "shared": bank.shared}
+    good = f"{tint(done, 'ok', human)} {tint(ref, 'value', human)} in {tint(bank.name, 'label', human)}"
     if not bank.shared:
-        return data, f"{done} {ref} in {bank.name}, which stays on this computer", 0
+        return data, f"{good}, which stays on this computer", 0
     data["sent"] = sync(bank, ASKED)
     if not data["sent"]:
         data["error"] = trouble(bank) or bank.note("error") or "another mem is talking to the server"
-        return data, f"{done} {ref} in {bank.name} on this computer. It will be sent later: {data['error']}", 0
+        return data, f"{good} on this computer. It will be sent later: {tint(data['error'], 'warn', human)}", 0
     if ref in bank.parked():
         data.update(status="conflict", conflict=conflict(bank, ref))
-        return data, f"NOT SAVED YET: another computer changed {ref} at the same time.\n\n{tell(data['conflict'])}", 4
+        return data, f"{tint('NOT SAVED YET', 'error', human)}: another computer changed {tint(ref, 'value', human)} at the same time.\n\n{tint(tell(data['conflict']), 'value', human)}", 4
     if done == "retired" and (bank.path / f"{ref}.md").exists():
         data["status"] = "conflict"
-        return data, f"NOT RETIRED: another computer changed {ref} at the same time. Read it with: mem get --name {ref}", 4
-    return data, f"{done} {ref} in {bank.name}", 0
+        return data, f"{tint('NOT RETIRED', 'error', human)}: another computer changed {tint(ref, 'value', human)} at the same time. Read it with: mem get --name {tint(ref, 'value', human)}", 4
+    return data, good, 0
 
 
 def conflict(bank, ref):
@@ -856,7 +872,7 @@ def context(cwd):
     size = hidden = 0
     shown = []
     for f in standing:
-        line = f"- {f['name']}: {f['description']}"
+        line = f"- {f['name']}: {output.clean(f['description'])}"
         if size + len(line) + 1 > LIST_CHARS:
             hidden += 1
         else:
@@ -870,7 +886,18 @@ def context(cwd):
     return project, "\n".join(lines) + "\n"
 
 
-def show(f, whole=False):
+def styled_context(text, human):
+    """What a person sees of the start-of-session text. The text itself stays plain for agents."""
+    if not human or not text:
+        return text
+    lines = []
+    for line in text.rstrip("\n").split("\n"):
+        role = "heading" if line.startswith("# ") else "warn" if line.startswith("- WARNING") else "label" if line.endswith(":") and not line.startswith(" ") else None
+        lines.append(output.paint(line, role) if role else safe(line))
+    return "\n".join(lines) + "\n"
+
+
+def show(f, whole=False, human=False):
     dates = f"updated {f['updated']}" + (f", {'EXPIRED' if expired(f) else 'expires'} {f['expires']}" if f.get("expires") else "")
     match = f", match {f['similarity']:.2f}" if f.get("similarity") else ""
     body, rev = f["body"], f"rev {f['rev']}, "
@@ -878,7 +905,8 @@ def show(f, whole=False):
         body, rev = f"{body[:EXCERPT].rstrip()}...\n(the whole document: mem get --name {f['ref']})", ""
     if f["conflict"]:
         body, rev = f"{body}\n(another version waits, changed at the same time: mem get --name {f['ref']})", ""
-    return f"## {f['ref']} ({f['type']}, {f['bank']}, {rev}{dates}{match})\n{f['description']}\n\n{body}\n"
+    meta = f" ({f['type']}, {f['bank']}, {rev}{dates}{match})"
+    return f"{tint('## ' + f['ref'], 'heading', human)}{tint(meta, 'muted', human)}\n{tint(f['description'], 'value', human)}\n\n{safe(body) if human else body}\n"
 
 
 def check(expiring=14):
@@ -932,6 +960,7 @@ def backup(folder, keep):
 
 def options():
     p = Parser(prog="mem", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    output.add_flags(p)
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     def command(name, needed=(), optional=()):
@@ -940,7 +969,7 @@ def options():
             a.add_argument("--" + option, required=True)
         for option in optional:
             a.add_argument("--" + option)
-        a.add_argument("--json", action="store_true")
+        output.add_flags(a)
         return a
 
     command("context", optional=["cwd"]).add_argument("--within", type=float)
@@ -964,37 +993,38 @@ def options():
     return p
 
 
-def act(o):
-    """Do what was asked: (data for --json, text, exit code)."""
+def act(o, human=False):
+    """Do what was asked: (data, text for --human, exit code)."""
     if o.cmd == "context":
         if o.within:
             signal.signal(signal.SIGALRM, too_slow)
             signal.setitimer(signal.ITIMER_REAL, o.within)
         refresh(min(START, (o.within or START) / 2))
         project, text = context(o.cwd or os.getcwd())
-        return {"project": project, "text": text}, text, 0
+        return {"project": project, "text": text}, styled_context(text, human), 0
     if o.cmd in ("search", "get", "save", "log", "conflicts", "retire"):
         refresh(ASKED)
     if o.cmd == "search":
         hits = search(o.query, o.limit, o.project)
-        return [public(f) for f in hits], "\n".join(map(show, hits)) or "No memory matches.", 0
+        return [public(f) for f in hits], "\n".join(show(f, human=human) for f in hits) or tint("No memory matches.", "muted", human), 0
     if o.cmd == "get":
         fact = find(o.name)
         bank = Bank(ROOT / fact["bank"])
         if fact["ref"] in bank.parked():
             both = conflict(bank, fact["ref"])
-            return {**public(fact), "conflict": both}, tell(both), 0
-        return public(fact), show(fact, whole=True), 0
+            return {**public(fact), "conflict": both}, tint(tell(both), "value", human), 0
+        return public(fact), show(fact, whole=True, human=human), 0
     if o.cmd == "save":
-        return deliver("saved", *save(o.author, o.type, o.project, o.name, o.description, sys.stdin.read(), o.expires, o.replaces, o.rev, o.distinct, o.bank))
+        return deliver("saved", human, *save(o.author, o.type, o.project, o.name, o.description, sys.stdin.read(), o.expires, o.replaces, o.rev, o.distinct, o.bank))
     if o.cmd == "retire":
-        return deliver("retired", *retire(o.author, o.name, o.rev, o.reason, o.bank))
+        return deliver("retired", human, *retire(o.author, o.name, o.rev, o.reason, o.bank))
     if o.cmd == "log":
         rows = history(o.author, o.project, o.since, o.limit)
-        return rows, "\n".join(f"{r['time'][:16].replace('T', ' ')}  {r['author']} on {r['computer']}: {r['change']} ({r['bank']})" for r in rows) or "No changes.", 0
+        return rows, "\n".join(f"{tint(r['time'][:16].replace('T', ' '), 'muted', human)}  {tint(r['author'], 'label', human)} on {tint(r['computer'], 'label', human)}: "
+                              f"{tint(r['change'], 'value', human)} {tint('(' + r['bank'] + ')', 'muted', human)}" for r in rows) or tint("No changes.", "muted", human), 0
     if o.cmd == "conflicts":
         found = [conflict(b, ref) for b in banks() for ref in b.parked()]
-        return found, "\n\n".join(map(tell, found)) or "No conflicts.", 0
+        return found, "\n\n".join(tint(tell(c), "value", human) for c in found) or tint("No conflicts.", "ok", human), 0
     if o.cmd == "resolve":
         refuse_readonly()
         hits = [(b, ref) for b in banks() for ref in b.parked() if o.name in (ref, ref.split("/")[-1])]
@@ -1004,34 +1034,38 @@ def act(o):
         with bank.locked("files"):
             bank.git("commit", "-q", "--allow-empty", *signed(o.author), "--only", "-m", f"resolve {ref}: keep the bank's version")
             bank.settle(ref)
-        return deliver("resolved", bank, ref)
+        return deliver("resolved", human, bank, ref)
     if o.cmd == "sync":
         done = {b.name: "" if sync(b) else b.note("error") or "another mem is talking to the server" for b in banks() if b.shared}
-        return done, "\n".join(f"{name}: {error or 'up to date'}" for name, error in done.items()) or "Nothing to sync.", 3 if any(done.values()) else 0
+        return done, "\n".join(f"{tint(name, 'label', human)}: " + (tint(error, "error", human) if error else tint("up to date", "ok", human)) for name, error in done.items()) \
+            or tint("Nothing to sync.", "muted", human), 3 if any(done.values()) else 0
     if o.cmd == "check":
         r = check(o.expiring)
-        return r, "\n".join([f"{r['facts']} facts, {len(r['problems'])} problems, {len(r['expiring'])} expiring",
-                             *(f"PROBLEM {x}" for x in r["problems"]), *(f"EXPIRING {x}" for x in r["expiring"])]), int(bool(r["problems"]))
+        summary = f"{r['facts']} facts, {len(r['problems'])} problems, {len(r['expiring'])} expiring"
+        return r, "\n".join([tint(summary, "error" if r["problems"] else "ok", human),
+                             *(f"{tint('PROBLEM', 'error', human)} {tint(x, 'value', human)}" for x in r["problems"]),
+                             *(f"{tint('EXPIRING', 'warn', human)} {tint(x, 'value', human)}" for x in r["expiring"])]), int(bool(r["problems"]))
     if o.cmd == "setup":
         setup(o.shared, o.local_only)
         rows = [{"name": b.name, "origin": b.config("remote.origin.url") if b.shared else None} for b in banks()]
-        text = [f"{r['name']}: " + (f"shared through {r['origin']}" if r["origin"] else "stays on this computer") for r in rows]
+        text = [f"{tint(r['name'], 'label', human)}: " + (f"shared through {tint(r['origin'], 'value', human)}" if r["origin"] else "stays on this computer") for r in rows]
         return {"banks": rows}, "\n".join(text), 0
     if o.cmd == "backup":
         made = backup(o.dir, o.keep)
-        return {"files": made}, "\n".join(made), 0
+        return {"files": made}, "\n".join(tint(m, "value", human) for m in made), 0
     with contextlib.suppress(FileNotFoundError):       # reindex, also after model
         (ROOT / ".index.sqlite").unlink()
     if with_model():
         embed(["fetch the model"], download=True)
     facts = live()
     index(facts).close()
-    return {"facts": len(facts), "meaning": with_model()}, f"indexed {len(facts)} facts" + (" by words and meaning" if with_model() else " by words"), 0
+    return {"facts": len(facts), "meaning": with_model()}, tint(f"indexed {len(facts)} facts" + (" by words and meaning" if with_model() else " by words"), "ok", human), 0
 
 
 def too_slow(*_):
     """A hook that runs too long is stopped, and the other instructions it prints would be lost with it."""
-    print("# Memory\n\nThe memory did not load in time, because this computer is busy. Run `mem context` now.", flush=True)
+    text = "# Memory\n\nThe memory did not load in time, because this computer is busy. Run `mem context --human` now.\n"
+    output.emit({"project": "", "text": text}, human=MODE["human"], text=text)
     os._exit(0)
 
 
@@ -1039,13 +1073,22 @@ def public(fact):
     return {k: str(v) if k == "path" else v for k, v in fact.items() if not (k == "rev" and fact["conflict"])}
 
 
+MODE = {"human": False}
+
+
+def fail(text, code, human):
+    output.emit({"error": text, "code": code}, human=human, text="\n".join(output.paint(line, "error", stream=sys.stderr) if i == 0 else output.clean(line) for i, line in enumerate(f"mem: {text}".split("\n"))), error=True)
+    return code
+
+
 def main():
     if sys.argv[1:] == ["--skill"]:
         print((Path(__file__).resolve().parents[1] / ".agents/skills/shared-memory/SKILL.md").read_text(encoding="utf-8"), end="")
         return 0
-    as_json = "--json" in sys.argv[1:]
+    human = MODE["human"] = output.requested(sys.argv[1:])
     try:
         o = options().parse_args()
+        human = MODE["human"] = output.human(o)
         if o.cmd not in ("setup", "context") and not banks():
             raise NotSetUp(ASK)
         if o.cmd in ("search", "get") and lost()[0]:
@@ -1053,22 +1096,18 @@ def main():
         if o.cmd == "model":
             build_model()
         if o.cmd in ("search", "save", "reindex", "model") and model_python().exists() and not with_model():
-            args = ["reindex", *(["--json"] if as_json else [])] if o.cmd == "model" else sys.argv[1:]
+            args = ["reindex", *(["--human"] if human else [])] if o.cmd == "model" else sys.argv[1:]
             os.execv(str(model_python()), [str(model_python()), "-I", os.path.abspath(__file__), *args])
-        data, text, code = act(o)
-        if as_json or text:
-            print(json.dumps(data, indent=1, ensure_ascii=False) if as_json else text.rstrip("\n"))
+        data, text, code = act(o, human)
+        if not human or text:
+            output.emit(data, human=human, text=text.rstrip("\n") if human else None)
         return code
     except (Refused, OSError, ValueError) as error:
         text, code = str(error), getattr(error, "code", 2)
     except subprocess.SubprocessError as error:
         text = f"{Path(str(error.cmd[0])).name} failed: {(getattr(error, 'stderr', None) or str(error)).strip()[:300]}"
         code = 3
-    if as_json:
-        print(json.dumps({"error": text, "code": code}, ensure_ascii=False))
-    else:
-        warn(text)
-    return code
+    return fail(text, code, human)
 
 
 if __name__ == "__main__":

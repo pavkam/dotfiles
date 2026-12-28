@@ -21,6 +21,6 @@ fi
 # Memory prints its own rules, or what to ask the user on a computer where it is not set up.
 mem=$(command -v mem || echo "$HOME/.local/bin/mem")
 if [ "$1" != rules ] && [ -x "$mem" ]; then
-  printf '%s' "$sep"; "$mem" context --within 2 2>&1
+  printf '%s' "$sep"; NO_COLOR=1 "$mem" context --human --within 2 2>&1
 fi
 exit 0

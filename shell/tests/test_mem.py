@@ -3,6 +3,8 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import pty
+import re
 import shutil
 import stat
 import subprocess
@@ -34,7 +36,10 @@ class Computer:
         return subprocess.Popen([sys.executable, str(MEM), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 cwd=str(cwd or self.home), env={**self.env, **env})
 
-    def mem(self, *args, stdin="", code=0, **options):
+    def mem(self, *args, stdin="", code=0, human=True, **options):
+        """The output a person reads, unless the test asks for the default JSON or names --json itself."""
+        if human and "--json" not in args:
+            args = (args[0], "--human", *args[1:])
         run = self.start(*args, **options)
         out = "".join(run.communicate(stdin))
         self.test.assertEqual(run.returncode, code, out)
@@ -679,6 +684,94 @@ class Mem(unittest.TestCase):
         self.assertIn("in shared", c.save())
         self.assertEqual(self.published(), ["main/kiln-lamp.md"])
         self.assertIn("Small disk", c.read("main/small-disk", "local"))
+
+
+    def terminal(self, c, *args, stdin_text="", **env):
+        """The output and errors of a command on a real terminal."""
+        leader, follower = pty.openpty()
+        clean = {k: v for k, v in c.env.items() if k not in ("NO_COLOR", "TERM")}
+        run = subprocess.Popen([sys.executable, str(MEM), *args], stdin=subprocess.DEVNULL, stdout=follower, stderr=subprocess.PIPE,
+                               cwd=str(c.home), env={**clean, "TERM": "xterm", **env})
+        os.close(follower)
+        chunks = []
+        with contextlib.suppress(OSError):
+            while chunk := os.read(leader, 4096):
+                chunks.append(chunk)
+        os.close(leader)
+        error = run.stderr.read().decode()
+        run.stderr.close()
+        run.wait()
+        return b"".join(chunks).decode(), error, run.returncode
+
+    def test_json_is_the_default_and_human_wins(self):
+        c = self.computer("one")
+        c.save()
+        found = json.loads(c.mem("get", "--name", "kiln-lamp", human=False))
+        self.assertEqual(found["body"], BODY)
+        self.assertEqual(c.mem("get", "--json", "--name", "kiln-lamp"), c.mem("get", "--name", "kiln-lamp", "--json"))
+        for args in (["--human", "get", "--name", "kiln-lamp", "--json"], ["--json", "get", "--human", "--name", "kiln-lamp"],
+                     ["get", "--json", "--name", "kiln-lamp", "--human"], ["--json", "--human", "get", "--name", "kiln-lamp"]):
+            with self.subTest(args):
+                out = c.mem(*args, human=False)
+                self.assertIn("## main/kiln-lamp", out)
+                self.assertNotIn('"body"', out)
+        for args in (["context", "--cwd", str(c.home)], ["search", "--query", "kiln"], ["log"], ["check"], ["sync"], ["setup"]):
+            with self.subTest(args):
+                json.loads(c.mem(*args, human=False))
+
+    def test_errors_follow_the_mode(self):
+        c = Computer(self, "bare")
+        out = json.loads(c.mem("log", human=False, code=5))
+        self.assertEqual(out["code"], 5)
+        self.assertIn("Ask the user", out["error"])
+        for args in (["nothing"], ["log", "--bogus"]):
+            with self.subTest(args):
+                run = c.start(*args)
+                stdout, stderr = run.communicate()
+                self.assertEqual((run.returncode, json.loads(stdout)["code"], stderr), (2, 2, ""))
+                run = c.start("--human", *args)
+                stdout, stderr = run.communicate()
+                self.assertEqual((run.returncode, stdout), (2, ""))
+                self.assertTrue(stderr.startswith("mem: "), stderr)
+
+    def test_colour_only_for_people_on_a_terminal(self):
+        c = self.computer("one")
+        c.save()
+        shown, error, code = self.terminal(c, "get", "--name", "kiln-lamp", "--human")
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("\x1b[", shown)
+        for args, env in ((["get", "--name", "kiln-lamp"], {}), (["get", "--name", "kiln-lamp", "--json"], {}), (["get", "--name", "kiln-lamp", "--human"], {"NO_COLOR": "1"}),
+                          (["get", "--name", "kiln-lamp", "--human"], {"TERM": "dumb"}), (["context", "--human"], {"NO_COLOR": "1"})):
+            with self.subTest(args=args, env=env):
+                shown, error, code = self.terminal(c, *args, **env)
+                self.assertNotIn("\x1b", shown + error)
+        shown, error, code = self.terminal(c, "log", "--human", "--bogus")
+        self.assertEqual((code, shown), (2, ""))
+        self.assertTrue(error.startswith("mem: "), error)
+        self.assertEqual(json.loads(self.terminal(c, "check")[0])["facts"], 1)
+
+    def test_hooks_get_plain_instructions_even_on_a_terminal(self):
+        c = self.computer("one")
+        c.save()
+        (c.home / ".local/bin").mkdir(parents=True)
+        (c.home / ".local/bin/mem").symlink_to(MEM)
+        env = {k: v for k, v in c.env.items() if k != "NO_COLOR"}
+        run = subprocess.run(["/bin/sh", str(LOAD), "memory"], capture_output=True, text=True, cwd=str(c.home), env={**env, "PATH": "/usr/bin:/bin", "TERM": "xterm"})
+        self.assertIn("kiln-lamp", run.stdout)
+        self.assertNotIn("\x1b", run.stdout)
+        self.assertNotIn('"text"', run.stdout)
+
+    def test_foreign_text_cannot_steer_the_terminal(self):
+        c = self.computer("one")
+        c.save()
+        path = c.root / "shared/main/kiln-lamp.md"
+        path.write_text(path.read_text().replace("Wait until", "\x1b]0;hijack\x07\x1b[31mWait until\x1b[0m"))
+        c.mem("check")
+        for args in (["get", "--name", "kiln-lamp"], ["search", "--query", "kiln"], ["context"], ["log"]):
+            with self.subTest(args):
+                self.assertNotIn("\x1b", re.sub("\x1b\\[[0-9;]*m", "", self.terminal(c, *args, "--human")[0]))
+        self.assertNotIn("\x1b", c.mem("get", "--name", "kiln-lamp"))
+        self.assertNotIn("hijack\x07", c.mem("get", "--name", "kiln-lamp", human=False))
 
 
 if __name__ == "__main__":
