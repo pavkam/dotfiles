@@ -204,10 +204,10 @@ def scan_runtimes(refs):
 def scan_packages():
     rows = []
     if shutil.which("dpkg"):
-        rc = [l.split()[1] for l in run(["dpkg", "-l"]).splitlines() if l.startswith("rc ")]
+        rc = [line.split()[1] for line in run(["dpkg", "-l"]).splitlines() if line.startswith("rc ")]
         if rc:
             rows.append(f"{len(rc)} removed packages with config left (dpkg rc): {' '.join(rc[:12])}{' ...' if len(rc) > 12 else ''}")
-        auto = [l.split()[1] for l in run(["apt-get", "-s", "autoremove"]).splitlines() if l.startswith("Remv ")]
+        auto = [line.split()[1] for line in run(["apt-get", "-s", "autoremove"]).splitlines() if line.startswith("Remv ")]
         if auto:
             rows.append(f"apt autoremove would remove {len(auto)}: {' '.join(auto[:12])}")
         kernels = sorted(p.name[len("vmlinuz-"):] for p in Path("/boot").glob("vmlinuz-*"))
@@ -219,9 +219,9 @@ def scan_packages():
         if stale_mods:
             rows.append(f"/lib/modules dirs without a kernel: {len(stale_mods)}")
     if shutil.which("snap"):
-        for l in run(["snap", "list", "--all"]).splitlines():
-            if "disabled" in l:
-                rows.append(f"disabled snap revision: {' '.join(l.split()[:3])}")
+        for line in run(["snap", "list", "--all"]).splitlines():
+            if "disabled" in line:
+                rows.append(f"disabled snap revision: {' '.join(line.split()[:3])}")
     if shutil.which("flatpak"):
         refs = run(["flatpak", "list", "--runtime", "--columns=application,branch"])
         if refs.strip():
