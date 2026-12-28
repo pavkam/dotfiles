@@ -558,6 +558,38 @@ Agents choose the bank. They are told to keep an employer's work in the local on
 
 Agents learn the command from the hook that also loads the other shared instructions, and from the [shared-memory skill](.agents/skills/shared-memory/SKILL.md), which `mem --skill` prints. An optional `aliases` file in a bank gives a project other names, such as `Work = shop` on a line. `mem model` adds search by meaning, which finds facts that use other words than the question. Commands take `--json`, and `mem --help` lists them all.
 
+### Fleet status
+
+`fleet status` shows CPU, memory, disk and availability for this computer and every host in `rex hosts`, offline ones included.
+
+```sh
+fleet status                    # everything, as a table
+fleet status --cpu --mem        # only these, also --disk
+fleet status --json             # for scripts
+```
+
+This computer is read directly. Each other host, macOS or Linux, runs a small shell script in a Rex block that no window shows. The block is closed once read, and closes by itself after 15 seconds if `fleet` is killed. Nothing is installed or changed on the hosts, and no process names are collected. Each host needs a running Rex server with at least one session, because `fleet` never creates one.
+
+CPU is measured over one second. Memory on macOS is app, wired and compressed memory, as in Rex Activity. Disk on macOS is the data volume, where space taken by other APFS volumes counts as used.
+
+The JSON is `{"hosts": [...]}`. Every host has `name`, `local` and `online`, and either the metrics or an `error`:
+
+| Fields | With |
+| --- | --- |
+| `cores`, `cpu_pct`, `load_1m`, `load_5m` | `--cpu` |
+| `mem_used_pct`, `mem_pressure` (`normal`, `warning`, `critical`, or `null` on Linux), `mem_total_bytes`, `mem_used_bytes`, `swap_total_bytes`, `swap_used_bytes` | `--mem` |
+| `disk_used_pct`, `disk_free_bytes`, `disk_total_bytes` | `--disk` |
+
+| `error` | Meaning |
+| --- | --- |
+| `unreachable` | Rex can't connect. This is the only one with `online: false`. |
+| `denied` | The host refused the connection. |
+| `no_session` | Its Rex server has no session. |
+| `probe_failed`, `probe_timeout` | The script could not run, or did not report in time. |
+| `rex_error`, `internal` | Anything else. |
+
+The command exits with 0 when hosts are offline or failed. If the hosts can't be listed, it exits with 1 and adds a top-level `error` (`discovery_failed`, `rex_missing` or `too_many_hosts` beyond 32), still reporting what it could. A top-level `warning` of `home_unreachable` means the host list may be old. Python code can import [shell/fleet.py](shell/fleet.py) and call `collect()`.
+
 ### Python, Node.js, Rust and the keypad
 
 - **Python:** pyenv shims pick the version. Zsh activates project environments named `.venv`, `venv` or `.virtualenv`.

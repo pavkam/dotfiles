@@ -1163,6 +1163,7 @@ function install_rex_section() {
   # The commands are part of the plugins, and agents need them right after an update.
   configure_mesh || err "Failed to set up mesh."
   configure_project || err "Failed to set up the project command."
+  configure_fleet || err "Failed to set up the fleet command."
 }
 
 function configure_agent_instructions() {
@@ -1212,6 +1213,15 @@ function configure_project() {
   link .config/rex/plugins/tasks/project .local/bin/project
 }
 
+function configure_fleet() {
+  # The state of this computer and every host in Rex. It needs nothing installed on the hosts.
+  if ! command -v python3 &>/dev/null; then
+    warn "Skipping the fleet command: python3 is missing."
+    return 0
+  fi
+  link shell/fleet.py .local/bin/fleet
+}
+
 function configure_memory() {
   # On a new computer mem tells the first agent to ask for the address of the shared memory.
   if ! command -v python3 &>/dev/null; then
@@ -1259,6 +1269,7 @@ function install_skills_section() {
   configure_mesh || err "Failed to set up mesh."
   configure_project || err "Failed to set up the project command."
   configure_memory || err "Failed to set up agent memory."
+  configure_fleet || err "Failed to set up the fleet command."
   # Last, because the hooks run what the steps above link.
   configure_agent_hooks || err "Failed to set up the agent hooks."
 }
