@@ -1,4 +1,6 @@
 """How mesh prints for people. --human shows these views, and every other command or reply the generic rendering."""
+import sys
+
 from .. import _output as output
 
 STATES = {"acknowledged": "ok", "read": "ok", "received": "warn", "pending": "warn", "failed": "error"}
@@ -66,6 +68,15 @@ def channel(row):
     return line
 
 
+def available(rows):
+    """The channels a new agent can join."""
+    if not rows:
+        return ""
+    return "\n" + output.paint("Channels you can join", "heading") + "\n" + "\n".join(
+        f"  {output.paint('#' + str(r.get('id', '')), 'label')}  {output.paint(str(r.get('members', 0)) + ' agents', 'muted')}"
+        + (f"  {output.clean(r['description'])}" if r.get("description") else "") for r in rows if isinstance(r, dict))
+
+
 def lines(rows, each, empty):
     return "\n\n".join(each(r) for r in rows) if rows else output.paint(empty, "muted")
 
@@ -105,7 +116,7 @@ def view(op, data):
     if op == "channel" and isinstance(data, dict) and "left" in data:
         return f"{output.paint('Left', 'ok')} #{output.clean(data['left'])}"
     if op in ("whoami", "join") and isinstance(data, dict) and "address" in data:
-        return agent(data)
+        return agent(data) + available(data.get("available"))
     if op == "leave" and isinstance(data, dict) and "left" in data:
         return f"{output.paint('Left', 'ok')} {tint(data['left'])}"
     if op == "ack" and isinstance(data, dict) and "acknowledged" in data:
@@ -121,4 +132,6 @@ def view(op, data):
 def show(op, data, human, error=False):
     """Print one reply as JSON, or in the view of its command."""
     text = view(op, data) if human and not error else None
+    if human and error:
+        text = output.paint(f"mesh: error: {data['error']}", "error", stream=sys.stderr)
     output.emit(data, human=human, text=text, error=error)

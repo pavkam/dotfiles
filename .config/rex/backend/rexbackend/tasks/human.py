@@ -1,4 +1,6 @@
 """How project prints for people. --human shows these views, and every other reply the generic rendering."""
+import sys
+
 from .. import _output as output
 
 STATUS = {"done": "ok", "in progress": "warn", "in review": "warn", "integrating": "warn", "blocked": "error",
@@ -69,22 +71,55 @@ def told(rows):
     return "\n" + "\n".join(each(r) for r in rows)
 
 
+def question(row):
+    return (f"{output.paint('question #' + str(row.get('id', '')), 'label')} on task #{row.get('task', row.get('parent', ''))} "
+            f"{tint(row.get('pane_name', ''))}\n{paragraph(row.get('description') or row.get('title') or '', '    ')}")
+
+
+def decision(row):
+    return item(row) + ("\n" + paragraph(row["decision_request"], "    ") if row.get("decision_request") else "")
+
+
+def step(row):
+    parts = [row.get("action", "")] + ([f"task #{row['task']}"] if row.get("task") is not None else []) \
+        + ([f"member {row['member']}"] if row.get("member") is not None else []) \
+        + ([f"lane #{row['lane']}"] if row.get("lane") is not None else [])
+    return f"{output.paint('next', 'label')} {output.clean(' '.join(map(str, parts)))}"
+
+
+def work(row):
+    extra = f"  {output.paint('needs review: ' + ', '.join(row['missing_reviews']), 'warn')}" if row.get("missing_reviews") else ""
+    return item({"kind": "task", **row}, extra)
+
+
 def people(reply):
+    """The team of a project: who leads and works, what waits for a decision and what to do next."""
     team = reply.get("team") or {}
-    rows = [f"{output.paint('lead', 'label')} {tint(team['lead'].get('pane_name', ''))} {output.paint(team['lead'].get('address', ''), 'muted')}"] \
-        if team.get("lead") else []
+    rows = []
+    if team.get("wip") is not None:
+        rows.append(f"{output.paint('team', 'label')} {team.get('used', 0)}/{team['wip']} tasks in progress"
+                    + (f", you are {output.clean(team['role'])}" if team.get("role") else ""))
+    if team.get("lead"):
+        rows.append(f"{output.paint('lead', 'label')} {tint(team['lead'].get('pane_name', ''))} "
+                    f"{output.paint(team['lead'].get('address', ''), 'muted')}")
     for member in team.get("members") or []:
         rows.append(f"{output.paint('member ' + str(member.get('member', '')), 'label')} {tint(member.get('pane_name', ''))} "
                     f"{member.get('role', '')} {output.paint(member.get('address', ''), 'muted')}")
     if reply.get("coordinator"):
         rows.append(f"{output.paint('coordinator', 'label')} {tint(reply['coordinator'].get('pane_name', ''))}")
-    return "\n" + "\n".join(rows) if rows else ""
+    text = "\n" + "\n".join(rows) if rows else ""
+    for title, key, each in (("Waiting for the user", "decisions", decision), ("Questions", "questions", question),
+                             ("Active", "active", work), ("Lead queue", "lead_queue", item), ("Next", "next", step)):
+        text += section(title, team.get(key), each)
+    return text
 
 
 def detail(reply):
     head = item(reply["item"])
     body = paragraph(reply["item"]["description"]) if reply["item"].get("description") else ""
     out = [head] + ([body] if body else [])
+    if reply["item"].get("decision_request"):
+        out.append(f"{output.paint('Waiting for the user', 'warn')}\n{paragraph(reply['item']['decision_request'])}")
     lines = ((("lanes", "Lanes"), item), (("tasks", "Tasks"), item), (("needs", "Needs"), item))
     for (key, title), each in lines:
         out.append(section(title, reply.get(key), each))
@@ -114,7 +149,9 @@ def view(op, data):
     if op == "wait" and isinstance(data, dict) and "count" in data:
         rows = data.get("items") or []
         head = output.paint(f"{data['count']} unread", "heading" if data["count"] else "muted")
-        return head + ("\n" + "\n".join(event(r) for r in rows) if rows else "")
+        return head + ("\n" + "\n".join(event(r) for r in rows) if rows else "") + people(data)
+    if op == "team" and isinstance(data, dict) and "team" in data:
+        return people(data).lstrip("\n")
     if op == "claim" and isinstance(data, dict) and isinstance(data.get("task"), dict):
         return output.paint("Claimed", "ok") + " " + item(data["task"])
     if op == "ack" and isinstance(data, dict):
@@ -124,6 +161,8 @@ def view(op, data):
         text = item(data) + ("\n" + paragraph(data["description"]) if data.get("kind") != "comment" and data.get("description") else "")
         if data.get("kind") == "comment":
             text = comment(data)
+        if data.get("decision_request"):
+            text += f"\n{output.paint('Waiting for the user', 'warn')}\n{paragraph(data['decision_request'])}"
         return text + extra
     return None
 
@@ -131,4 +170,6 @@ def view(op, data):
 def show(op, data, human, error=False):
     """Print one reply as JSON, or in the view of its command."""
     text = view(op, data) if human and not error else None
+    if human and error:
+        text = output.paint(f"project: error: {data['error']}", "error", stream=sys.stderr)
     output.emit(data, human=human, text=text, error=error)

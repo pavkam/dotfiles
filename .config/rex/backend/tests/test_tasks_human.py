@@ -67,6 +67,47 @@ class Views(unittest.TestCase):
         self.assertIn("boom", self.shown("show", {"error": "boom"}, ))
 
 
+class Decisions(Views):
+    TEAM = {"wip": 2, "used": 1, "role": "lead", "lead": {"pane_name": "boss", "address": "boss@a"},
+            "members": [{"member": 1, "pane_name": "dev", "role": "builder", "address": "dev@a"}],
+            "decisions": [{"kind": "task", "id": 7, "title": "Drop it", "effective_status": "needs decision",
+                           "decision_request": "Drop the old index?\x1b[31m I recommend yes."}],
+            "questions": [{"id": 9, "task": 7, "pane_name": "dev", "description": "Keep v1?"}],
+            "active": [{"id": 8, "title": "Build", "effective_status": "in review", "owner_pane_name": "dev",
+                        "version": 4, "missing_reviews": ["reviewer"]}],
+            "lead_queue": [{"kind": "task", "id": 10, "title": "Lead only", "effective_status": "todo"}],
+            "next": [{"action": "await user decision", "task": 7}, {"action": "assign", "member": 1}]}
+
+    def test_the_decision_and_the_team_state_are_shown(self):
+        task = {"kind": "task", "id": 7, "title": "Drop it", "effective_status": "needs decision",
+                "decision_request": "Drop the old index? I recommend yes."}
+        for op, data in (("show", {"item": task}), ("escalate", task)):
+            text = self.shown(op, data)
+            self.assertIn("Waiting for the user", text, op)
+            self.assertIn("Drop the old index? I recommend yes.", text, op)
+        project = {"kind": "project", "id": 1, "title": "Search", "effective_status": "open"}
+        for op, data in (("show", {"item": project, "team": self.TEAM}), ("team", {"team": self.TEAM}),
+                         ("wait", {"count": 0, "items": [], "team": self.TEAM})):
+            text = self.shown(op, data)
+            self.assertNotIn(ESCAPE, text)
+            for part in ("1/2 tasks in progress", "you are lead", "boss@a", "dev builder", "Waiting for the user",
+                         "Drop the old index?", "question #9 on task #7", "Keep v1?", "needs review: reviewer",
+                         "Lead queue", "Lead only", "next await user decision task #7", "next assign member 1"):
+                self.assertIn(part, text, (op, part))
+
+    def test_errors_are_red_with_the_command_name_on_stderr(self):
+        for tty, colored in ((True, True), (False, False)):
+            stream = Terminal() if tty else io.StringIO()
+            with mock.patch.dict("os.environ", {"TERM": "xterm"}), contextlib.redirect_stderr(stream), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                os.environ.pop("NO_COLOR", None)
+                human.show("show", {"error": "No matching item #9\x1b[0m"}, True, error=True)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("project: error: No matching item #9", stream.getvalue())
+            self.assertEqual(ESCAPE + "[31m" in stream.getvalue(), colored)
+            self.assertEqual(stream.getvalue().count(ESCAPE), 2 if colored else 0)
+
+
 class Flags(Cluster):
     def setUp(self):
         super().setUp()

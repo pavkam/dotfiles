@@ -75,6 +75,27 @@ class Views(unittest.TestCase):
         self.assertEqual([json.loads(line)["message"] for line in stream.getvalue().splitlines()], ["one", "two"])
 
 
+class Joining(Views):
+    def test_join_lists_the_channels_to_join(self):
+        text = self.shown("join", {"address": "me@a", "role": "writer", "channels": ["general"], "available": [
+            {"id": "general", "description": "Everyone", "members": 21, "team": False},
+            {"id": "docs\x1b[1m", "description": "Docs team", "members": 3, "team": True}]})
+        for part in ("me@a", "Channels you can join", "#general", "21 agents", "#docs", "Docs team"):
+            self.assertIn(part, text)
+        self.assertNotIn(ESCAPE, text)
+
+    def test_errors_are_red_with_the_command_name_on_stderr(self):
+        for tty in (True, False):
+            stream = Terminal() if tty else io.StringIO()
+            with mock.patch.dict("os.environ", {"TERM": "xterm"}), contextlib.redirect_stderr(stream), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                os.environ.pop("NO_COLOR", None)
+                human.show("send", {"error": "Choose a recipient"}, True, error=True)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("mesh: error: Choose a recipient", stream.getvalue())
+            self.assertEqual(ESCAPE + "[31m" in stream.getvalue(), tty)
+
+
 class Flags(Cluster):
     def setUp(self):
         super().setUp()
