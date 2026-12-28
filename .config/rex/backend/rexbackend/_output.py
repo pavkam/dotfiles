@@ -85,6 +85,8 @@ def render(data, *, stream=None, indent=0):
     def nested(value):
         return isinstance(value, (dict, list, tuple)) and len(value) > 0
 
+    if not data and isinstance(data, (dict, list, tuple)):
+        return pad + paint("none", "muted", stream=stream)
     items = data.items() if isinstance(data, dict) else [(None, item) for item in data] \
         if isinstance(data, (list, tuple)) else [(None, data)]
     for key, value in items:

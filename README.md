@@ -596,13 +596,14 @@ The command exits with 0 when hosts are offline or failed. If the hosts can't be
 `notify`, `mesh`, `project`, `fleet` and `mem` print JSON by default, one document without colors, also on a terminal, so that scripts and agents can parse it. Add `--human` for readable text. It is colored on a real terminal, plain when redirected, with `NO_COLOR` set or with `TERM=dumb`, and it strips terminal control characters from names and messages that come from elsewhere. `--human` works before or after a subcommand, also a nested one. `--json` is still accepted and changes nothing, and `--human` wins when both are given. After `--`, arguments are data.
 
 ```sh
-notify --type done --sender build --emoji 🔨 --message "Built"   # {"id": "..."}
+notify --type success --sender build --emoji 🔨 --message "Built"   # {"id": "..."}
 notify --list --human                                          # for reading
 project list --human
 mesh list --workspace release --human
+mesh watch                                                     # one JSON line per message
 ```
 
-Errors in JSON are `{"error": "..."}` on stdout, with a non-zero status that each command documents. With `--human` they are text on stderr with the same status. `--help` and `--skill` print text as before, and so do the commands that hooks and other programs read in a fixed format. The two [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) report scripts, `macos/storage_review` and `linux/leftover_scan`, follow the same rule.
+Errors in JSON are `{"error": "..."}` on stdout, with a non-zero status that each command documents. With `--human` they are text on stderr with the same status. `--help` and `--skill` print text as before, `mesh watch` prints one JSON line per message, and so do the commands that hooks and other programs read in a fixed format. The two [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) report scripts, [storage_review.py](.agents/skills/computer-hygiene/scripts/macos/storage_review.py) and [leftover_scan.py](.agents/skills/computer-hygiene/scripts/linux/leftover_scan.py), follow the same rule.
 
 ### Python, Node.js, Rust and the keypad
 

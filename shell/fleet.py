@@ -33,7 +33,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex/backend"))
-from rexbackend import _output as output  # noqa: E402
+from rexbackend import _output as output
 
 METRICS = ("cpu", "mem", "disk")
 # Seconds. A call under way at BUDGET can overrun it by 1, and closing its block takes up to CALL + 1,
