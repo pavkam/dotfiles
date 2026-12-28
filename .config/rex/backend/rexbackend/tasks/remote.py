@@ -6,7 +6,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from ..mesh import MAX_TEXT, MeshError, hostname, service
+from ..mesh import MAX_TEXT, MeshError, encode, hostname, service
 from ..mesh.boards import LIMIT
 from . import repository, system, transport
 from .values import Failure
@@ -38,6 +38,8 @@ class Missing(Failure):
 def ask(op, **args):
     """One question for the running mesh. The board never starts it."""
     path = service.location()[1]
+    # One that is too large fails here, before anything is sent.
+    encode({"op": op, **args})
     client = service.connect(path)
     if client is None:
         raise Away("Mesh is not running on this computer. Run mesh start." + UNSENT)
@@ -76,7 +78,8 @@ def holder(key):
     found = [root for root in boards.roots() if os.path.isdir(root + "/.tasks") and repository.identity(root)["key"] == key]
     used = [root for root in found if boards.projects(root)]
     transport.check(len(used) < 2, hostname() + " has several boards for this repository, in "
-                    + " and ".join(map(repository.portable, used)) + ". An agent there has to finish with one of them.")
+                    + " and ".join(map(repository.portable, used)) + ". Only one can have projects, also finished ones. "
+                    "Ask the user which clone to clear.")
     return next(iter(used or found), None)
 
 

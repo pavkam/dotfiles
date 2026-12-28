@@ -22,6 +22,8 @@ FINISHED = ("done", "cancelled", "superseded")
 ROLES = ("builder", "reviewer", "ux", "remove")
 # A Rex action has 30 seconds, so a longer wait asks again.
 WAIT = 20
+# One over mesh can take 14 seconds more to find out that nobody answers.
+WAIT_AWAY = 12
 # Seconds until a wait asks an unreachable board again.
 AGAIN = 5
 # Display details that say nothing to an agent.
@@ -449,7 +451,8 @@ def wait(board, args):
     deadline = None if args.timeout is None else time.monotonic() + args.timeout
     board.call("watch", id=args.project)
     while True:
-        left = WAIT if deadline is None else max(0, min(WAIT, math.ceil(deadline - time.monotonic())))
+        most = WAIT_AWAY if "board" in board.scope else WAIT
+        left = most if deadline is None else max(0, min(most, math.ceil(deadline - time.monotonic())))
         try:
             reply = board.call("wait", project=args.project, timeout=left)
         except Failure as error:

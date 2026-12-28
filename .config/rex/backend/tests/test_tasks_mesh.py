@@ -206,11 +206,11 @@ class Requests(unittest.IsolatedAsyncioTestCase):
         await stopping
         self.assertEqual((first.done(), await again), (True, {"reply": {"result": {}}}))
 
-    async def test_a_full_computer_got_nothing(self):
-        async def full(host, doc):
-            raise MeshError(boards.BUSY)
-        with mock.patch.object(boards, "PATIENCE", 0.6):
-            self.assertIn("away", await self.boards(full).ask("b", {}, 0.6))
+    async def test_a_full_computer_got_nothing_unless_a_try_was_lost(self):
+        for errors, answer in (([], "away"), ([Unreachable("gone")], "lost")):
+            async def full(host, doc, errors=errors):
+                raise errors.pop() if errors else MeshError(boards.BUSY)
+            self.assertIn(answer, await self.boards(full).ask("b", {}, 0.8))
 
     async def test_notices_are_limited(self):
         subject = self.boards()
@@ -288,6 +288,9 @@ class Holder(unittest.TestCase):
                 mock.patch.object(remote.service, "ask", side_effect=MeshError("Lost connection to mesh.")), \
                 self.assertRaisesRegex(remote.Lost, "Check the board before you repeat"):
             remote.exchange("b", {})
+        with mock.patch.object(remote.service, "connect") as connect, self.assertRaisesRegex(MeshError, "too large"):
+            remote.exchange("b", {"text": "x" * 1100000})
+        connect.assert_not_called()
 
     def test_a_notice_keeps_its_id_when_it_is_sent_again(self):
         sent = []

@@ -36,15 +36,16 @@ class Boards:
         if host not in network.table:
             return {"away": f"No route to {host}. Check mesh routes."}
         doc, deadline = {"op": "board", "id": new_id(), "request": request}, time.monotonic() + patience
-        busy = False
+        # Once a try got lost, a later one that was refused proves nothing.
+        busy = lost = False
         while (left := deadline - time.monotonic()) > 0:
             try:
                 return await asyncio.wait_for(network.call(host, doc), left)
             except asyncio.TimeoutError:
-                busy = False
+                lost = True
                 break
             except Unreachable:
-                busy = False
+                lost = True
                 await asyncio.sleep(0.5)
             except MeshError as error:
                 if str(error) == BUSY:
@@ -54,7 +55,7 @@ class Boards:
                 if str(error) != UNKNOWN:
                     raise
                 return {"away": f"{host} runs an earlier release of Mesh. Update it there and restart its mesh."}
-        return {"away": f"{host} has too many board requests now."} if busy else {"lost": f"{host} did not answer in time."}
+        return {"away": f"{host} has too many board requests now."} if busy and not lost else {"lost": f"{host} did not answer in time."}
 
     async def answer(self, origin, doc):
         """What another computer gets. A repeated request joins the first, so a lost reply never changes a board twice."""
@@ -77,7 +78,8 @@ class Boards:
         self.closing = True
         if tasks := [task for task in self.asked.values() if not task.done()]:
             await asyncio.wait(tasks, timeout=DRAIN)
-        await asyncio.sleep(0.1)
+            # Whoever was told that it is still busy asks again within a second.
+            await asyncio.sleep(1)
 
     async def run(self, origin, request):
         self.running += 1
