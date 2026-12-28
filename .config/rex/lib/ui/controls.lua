@@ -104,6 +104,7 @@ function ui.section_line(w, title, opts)
 end
 
 function ui.section(opts)
+  if opts.transitions == nil then opts.transitions = false end
   local function draw(self, w, h, _, header_width)
     w, h = header_width or w, h or self.height
     local lines = {}

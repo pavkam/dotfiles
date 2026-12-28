@@ -620,6 +620,9 @@ do
   eq(flashing(), "5", "And the tabs come back quietly")
   local opened = ui.app{ body = ui.column{ ui.status{ left = "Details" }, ui.rows(function() return { "body" } end) } }
   eq(flashing(opened), "2", "Opening a page flashes its body only")
+  opened = ui.app{ body = ui.column{ ui.section{ title = "Delete 1 item" }, ui.rows(function() return { "body" } end) } }
+  flashing()
+  eq(flashing(opened), "2", "A section title stays steady too")
   page.body = ui.column{ tabs, ui.rows(function() return { "a", "b", "c", "d" } end) }
   flashing()
   page.body = ui.column{ tabs, ui.status{ left = "One" }, ui.rule(), content }
