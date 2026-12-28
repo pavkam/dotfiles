@@ -108,6 +108,23 @@ class Parsing(unittest.TestCase):
                        MAC.replace("M cores 8", "M cores eight"), MAC.replace("M darwin 1\n", "")):
             self.assertIsNone(fleet.parse(output, "M", fleet.METRICS), output)
 
+    def test_numbers_too_large_to_be_real(self):
+        for line in MAC.splitlines()[1:-1] + LINUX.splitlines()[1:-1]:
+            sample = MAC if line in MAC.splitlines() else LINUX
+            key = line.split()[1]
+            for token in ("9" * 400, "9" * 30):
+                bad = sample.replace(line, " ".join(["M", key] + [token] * len(line.split()[2:])))
+                self.assertIsNone(fleet.parse(bad, "M", fleet.METRICS), key)
+
+    def test_four_hosts_fit_80_columns(self):
+        host = dict(fleet.parse(MAC, "M", fleet.METRICS), local=False, online=True, cores=128, cpu_pct=100.0,
+                    load_1m=174.84, load_5m=129.88, mem_used_pct=100.0, mem_total_bytes=512 << 30,
+                    swap_used_bytes=999 << 20, disk_used_pct=100.0, disk_free_bytes=999 << 30)
+        hosts = [dict(host, name=name) for name in ("Northwind", "Zephyr", "Harborview")]
+        hosts.append({"name": "Echo", "local": False, "online": True, "error": "probe_timeout"})
+        lines = fleet.table({"hosts": hosts}, fleet.METRICS).splitlines()
+        self.assertLessEqual(max(map(len, lines)), 80, lines)
+
     def test_only_what_was_asked(self):
         self.assertEqual(set(fleet.parse(MAC, "M", ["disk"])), {"disk_used_pct", "disk_free_bytes", "disk_total_bytes"})
         self.assertNotIn("iostat", fleet.script(["mem"], "M"))
@@ -175,7 +192,7 @@ class Fleet(unittest.TestCase):
         self.world(Up="ok", Gone="offline")
         status, out, _ = self.main("--cpu")
         self.assertEqual(status, 0)
-        self.assertIn("LOAD 1m 5m", out)
+        self.assertIn("LOAD 1m/5m", out)
         self.assertNotIn("DISK", out)
         self.assertRegex(out, r"Gone +unreachable +-")
         status, out, _ = self.main("--json", "--disk", "--mem")

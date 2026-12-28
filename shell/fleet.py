@@ -18,6 +18,7 @@ is 0 with --json and 1 without. It is 130 when interrupted.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 import re
 import shutil
@@ -38,6 +39,8 @@ PROBE = 9
 LINGER = 15
 MAX_HOSTS = 32
 MAX_OUTPUT = 1 << 18
+# No real counter or byte count comes near this.
+LARGEST = 1e18
 PRESSURE = {1: "normal", 2: "warning", 4: "critical"}
 STOP = threading.Event()
 PROBLEMS = {"discovery": "the Rex hosts could not be listed",
@@ -119,6 +122,9 @@ def parse(output, mark, metrics):
         found = line_format.match(line)
         if found:
             values[found.group(1)] = [float(number) for number in found.group(2).split()]
+    # A long enough number reads as infinity, and sums of huge ones go wrong.
+    if any(not math.isfinite(number) or number > LARGEST for numbers in values.values() for number in numbers):
+        return None
     if "done" not in values:
         return None
     try:
@@ -358,14 +364,18 @@ def size(number):
     return "%.1fT" % number
 
 
+def load(number):
+    return "%.*f" % (2 if number < 10 else 1 if number < 100 else 0, number)
+
+
 def table(report, metrics):
     columns = [("HOST", lambda h: "".join(c if c.isprintable() else "?" for c in h["name"])),
                ("STATE", lambda h: h.get("error") or ("online" if h["online"] else "offline"))]
     if "cpu" in metrics:
         columns += [("CPU", lambda h: "%.0f%%" % h["cpu_pct"]), ("CORES", lambda h: str(h["cores"])),
-                    ("LOAD 1m 5m", lambda h: "%.2f %.2f" % (h["load_1m"], h["load_5m"]))]
+                    ("LOAD 1m/5m", lambda h: "%s/%s" % (load(h["load_1m"]), load(h["load_5m"])))]
     if "mem" in metrics:
-        columns += [("MEM", lambda h: "%.0f%% of %s" % (h["mem_used_pct"], size(h["mem_total_bytes"]))),
+        columns += [("MEM", lambda h: "%.0f%%/%s" % (h["mem_used_pct"], size(h["mem_total_bytes"]))),
                     ("PRESSURE", lambda h: h["mem_pressure"] or "-"),
                     ("SWAP", lambda h: size(h["swap_used_bytes"]))]
     if "disk" in metrics:
@@ -381,7 +391,7 @@ def table(report, metrics):
                 row.append("-")
         rows.append(row)
     widths = [max(len(row[i]) for row in rows) for i in range(len(columns))]
-    return "\n".join("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows)
+    return "\n".join(" ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows)
 
 
 def main(argv=None):
@@ -394,6 +404,7 @@ def main(argv=None):
     status.add_argument("--mem", action="store_true", help="memory, memory pressure and swap")
     status.add_argument("--disk", action="store_true", help="disk use and free space")
     status.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    status.epilog = "A snapshot: CPU is sampled for one second. PRESSURE reports macOS memory pressure."
     args = parser.parse_args(argv)
     metrics = [name for name in METRICS if getattr(args, name)] or list(METRICS)
 
@@ -402,7 +413,7 @@ def main(argv=None):
     report = collect(metrics)
     if STOP.is_set():
         return 130
-    print(json.dumps(report) if args.json else table(report, metrics))
+    print(json.dumps(report, allow_nan=False) if args.json else table(report, metrics))
     if report.get("warning"):
         print("fleet: warning: " + report["warning"], file=sys.stderr)
     if report.get("error"):
