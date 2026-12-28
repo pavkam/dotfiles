@@ -346,7 +346,8 @@ ui.pick_folder(app, {
 
 `validate(path)` can return another path, or `nil, message` to keep the dialog
 open. Supply `list_dir(path, block, folders)` for another provider. The call
-returns `nil, message` when `path` cannot be read. `ui.file_view{ folders = true }`
+starts at home when `path` cannot be read, and returns `nil, message` when
+neither can. `ui.file_view{ folders = true }`
 is the same folders-only tree for a custom layout.
 
 #### Dialog sizes

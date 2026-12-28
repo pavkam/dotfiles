@@ -1565,9 +1565,14 @@ local function load_page(options)
       local found = locating and data.located
       locating, picked = false, nil
       if found then board_folder = found.repository end
-      if found and found.reason == "agent" then
+      if found and found.reason ~= "folder" then
         set_board(found.repository, found.board)
-        app:notify("Board of " .. (found.board or home_path(found.repository)) .. ", where this pane's agent works", "info")
+        -- The reason comes first: a narrow pane cuts the end of a notice.
+        local path = home_path(found.repository)
+        local place = found.board or path:match("[^/]+$") or path
+        if found.reason == "gone" then app:notify("This pane's folder is gone · Showing " .. place, "warning")
+        elseif found.reason == "picked" then app:notify("Picked for this pane: " .. place, "info")
+        else app:notify("This pane's agent works in " .. place, "info") end
       end
       if probe and data.revision == state.revision and data.watch_revision == state.watch_revision then
         local recovered = failure ~= nil
@@ -1629,7 +1634,11 @@ local function load_page(options)
       if state.tab == "details" and data.item then describe(data.item, options.keep_content or quiet) end
       if options.after then options.after() end
       -- An empty board is rarely what the pane was opened for.
-      if found and (found.others or 0) > 0 and #items == 0 and tree_active() and not rex.args.pick and #app.pages == 0 then choose_board() end
+      if found and (found.others or 0) > 0 and (#items == 0 or found.reason == "gone") and tree_active() and not rex.args.pick and #app.pages == 0 then
+        local folder = home_path(found.repository)
+        choose_board(found.reason == "gone" and "This pane's folder is gone" or
+          "No projects in " .. (folder:match("[^/]+$") or folder))
+      end
       local advance = state.advance
       state.advance = nil
       if advance and list:current() and list:current().id == advance.id
@@ -1696,8 +1705,10 @@ local function choose_folder()
   if err then app:notify(err, "warning") end
 end
 
-function choose_board()
+-- The title says why when the list opens by itself.
+function choose_board(title)
   dofile(ui.plugin_dir() .. "boards.lua")(ui, app, {
+    title = title,
     current = function() return board == "local" and board_folder or nil end,
     command = function()
       return backend.command({ exec = rex.exec }, "tasks", { "--boards", rex.args.directory or "",

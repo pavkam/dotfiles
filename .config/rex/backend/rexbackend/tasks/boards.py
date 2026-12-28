@@ -6,10 +6,7 @@ ${XDG_STATE_HOME:-~/.local/state}/rex/tasks/known.json, and the viewer asks
 here before it settles for the pane's own folder. The list also holds the
 repositories the start menu offers.
 """
-import json
 import os
-from pathlib import Path
-import sys
 import time
 
 from . import jsonx, repository, system
@@ -26,7 +23,7 @@ def known_path():
 def known():
     data = decode(system.read(known_path())) or {}
     return {key: {name: value for name, value in (data.get(key) if isinstance(data.get(key), dict) else {}).items()
-                  if isinstance(value, dict)} for key in ("blocks", "boards")}
+                  if isinstance(value, dict) and isinstance(value.get("at"), int)} for key in ("blocks", "boards")}
 
 
 def _newest(rows, limit):
@@ -34,15 +31,18 @@ def _newest(rows, limit):
     return dict(ordered[:limit])
 
 
-def remember(block, directory, target, alias=None, now=None):
+def remember(block, directory, target, alias=None, picked=False, now=None):
     """Notes that block works on the board of target (or on the named board
-    alias). The unchanged note is rewritten once a day only."""
+    alias), or that a person picked it for the pane. The unchanged note is
+    rewritten once a day only."""
     now = int(time.time()) if now is None else now
     note = {"directory": directory or ""}
     if alias:
         note["board"] = alias
     if target:
         note["repository"] = target
+    if picked:
+        note["picked"] = True
 
     def fresh(row, wanted):
         return (row is not None and {k: v for k, v in row.items() if k != "at"} == wanted
@@ -69,18 +69,11 @@ def remember(block, directory, target, alias=None, now=None):
 
 def start_menu_repositories():
     """The repositories of the start menu on this machine, or none without one."""
-    checkout = Path(__file__).resolve().parents
-    scripts = [str(checkout[5] / "shell/start-menu.py")] if len(checkout) > 5 else []
-    scripts.append(system.expand("~/.dotfiles/shell/start-menu.py"))
-    for script in scripts:
-        if os.path.isfile(script):
-            ok, _, out, _ = system.run_result([sys.executable or "python3", "-B", script, "--repositories"], timeout=5)
-            try:
-                found = json.loads(out) if ok else []
-            except ValueError:
-                found = []
-            return [path for path in found if isinstance(path, str)] if isinstance(found, list) else []
-    return []
+    from .. import start_menu
+    try:
+        return start_menu.find_repos(start_menu.load_config())
+    except (OSError, start_menu.ConfigError):
+        return []
 
 
 def projects(root):
@@ -129,72 +122,118 @@ def _mentioned(root, block):
 
 
 def _noted(block):
-    """The noted board of block as a target, unless its folder is gone."""
+    """The noted board of block as a target, the pane's directory at that time
+    and who chose it ("agent" or "picked"), unless its folder or alias is gone."""
     note = known()["blocks"].get(block)
     if not note:
-        return None, None
+        return None, None, None
     alias, path = note.get("board"), note.get("repository")
     target = {}
     if isinstance(alias, str):
+        from . import transport
+        try:
+            transport.route(alias)
+        except Failure:
+            return None, None, None
         target["board"] = alias
         if isinstance(path, str):
             target["repository"] = path
     elif isinstance(path, str) and os.path.isdir(path):
         target["repository"] = path
     else:
-        return None, None
-    return target, note.get("directory")
+        return None, None, None
+    return target, note.get("directory"), "picked" if note.get("picked") is True else "agent"
 
 
-def _shared_elsewhere(directory):
-    """True when a master host holds the board of directory, so the local copy says nothing."""
+def _folder(directory):
+    """The pane's directory. Linux marks the one of a removed folder."""
+    marker = " (deleted)"
+    if directory and directory.endswith(marker) and not os.path.isdir(directory):
+        return directory[:-len(marker)]
+    return directory or ""
+
+
+def _own(directory):
+    """The board root of directory, or None when the folder is gone."""
+    try:
+        return repository.root(directory) if directory else None
+    except Failure:
+        return None
+
+
+def _master():
+    """The label of the master host that holds this machine's boards, or None."""
     from . import transport
     master = transport.master()
-    return bool(master) and not transport.is_master(master) and not repository.identity(directory)["key"].startswith("path:")
+    return master["label"] if master and not transport.is_master(master) else None
 
 
-def locate(block, directory):
+def _describe(root, master, used):
+    """What the list shows for root. A master holds the boards of Git
+    repositories, so their projects can't be counted here. One used from this
+    machine is taken to have some."""
+    row = {"repository": root}
+    if master and repository.main_worktree(root):
+        row["host"] = master
+        if root in used:
+            row["active"], row["changed"] = True, used[root].get("at")
+        return row
+    row["projects"] = projects(root)
+    if row["projects"]:
+        row["active"] = True
+        try:
+            row["changed"] = int(os.path.getmtime(root + "/.tasks/.board.json"))
+        except OSError:
+            pass
+    return row
+
+
+def locate(block, directory, has_projects):
     """The board to open for a pane: {repository, reason[, board, empty, others]}.
 
-    1. The board noted for its agent while the pane was in this directory.
-    2. The directory's own board, when it has projects.
+    1. The board noted for the pane while it was in this directory: the one its
+       agent wrote to last (reason "agent") or a person picked ("picked").
+    2. The directory's own board, when it has projects. has_projects(root) asks
+       the master for a board it holds.
     3. The board noted for the pane in another directory.
     4. A known board whose history names the pane.
     5. The directory's own, empty board, with the number of others to offer.
+       The home folder stands in for a directory that is gone (reason "gone").
     """
-    here = repository.root(directory)
-    target, noted_in = _noted(block)
-    if target and noted_in == (directory or ""):
-        return dict(target, reason="folder" if target == {"repository": here} else "agent")
-    if projects(here) or _shared_elsewhere(directory):
+    directory = _folder(directory)
+    here = _own(directory)
+    target, noted_in, chosen = _noted(block)
+    if target and noted_in == directory:
+        return dict(target, reason="folder" if target == {"repository": here} else chosen)
+    if here and projects(here):
         return {"repository": here, "reason": "folder"}
-    if target and target != {"repository": here}:
-        return dict(target, reason="agent")
-    others = [root for root in roots() if root != here and projects(root)]
+    master, used = _master(), known()["boards"]
+    others = [root for root in roots() if root != here and _describe(root, master, used).get("active")]
+    elsewhere = target if target != {"repository": here} else None
+    if here and master and repository.main_worktree(here) and (not (elsewhere or others) or has_projects(here)):
+        return {"repository": here, "reason": "folder"}
+    if elsewhere:
+        return dict(elsewhere, reason=chosen)
     mentions = [(at, root) for at, root in ((_mentioned(root, block), root) for root in others) if at]
     if mentions:
         return {"repository": max(mentions)[1], "reason": "agent"}
-    return {"repository": here, "reason": "folder", "empty": True, "others": len(others)}
+    return {"repository": here or repository.root("~"), "reason": "folder" if here else "gone",
+            "empty": True, "others": len(others)}
 
 
 def listing(directory, block=None):
-    """The boards to choose from: those with projects first, latest change first,
-    then the repositories without one by name."""
-    here = repository.root(directory) if directory else None
-    target, _ = _noted(block) if block else (None, None)
+    """The boards to choose from: active ones first, latest change first, then
+    the other repositories by name."""
+    here = _own(_folder(directory))
+    target, _, chosen = _noted(block) if block else (None, None, None)
+    master, used = _master(), known()["boards"]
     rows = []
-    for root in roots(directory):
-        row = {"repository": root, "path": repository.portable(root), "name": os.path.basename(root) or root,
-               "projects": projects(root)}
-        try:
-            if row["projects"]:
-                row["changed"] = int(os.path.getmtime(root + "/.tasks/.board.json"))
-        except OSError:
-            pass
+    for root in roots(here):
+        row = dict(_describe(root, master, used), path=repository.portable(root), name=os.path.basename(root) or root)
         if root == here:
             row["here"] = True
         if target == {"repository": root}:
-            row["agent"] = True
+            row[chosen] = True  # "agent" or "picked"
         rows.append(row)
-    rows.sort(key=lambda row: (not row["projects"], -(row.get("changed") or 0), row["name"].lower(), row["repository"]))
+    rows.sort(key=lambda row: (not row.get("active"), -(row.get("changed") or 0), row["name"].lower(), row["repository"]))
     return {"items": rows}

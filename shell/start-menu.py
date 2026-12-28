@@ -17,8 +17,6 @@ Exit 0 = something chosen, 1 = Esc / quit / nothing to show, 2 = error.
                               $XDG_CACHE_HOME/start-menu/cache.json and refreshed while the menu is up)
   start-menu.py --should-open exit 0 if the menu should auto-open in this shell
                               (in Rex: only in a tab's first pane, not in splits)
-  start-menu.py --repositories print the repositories the menu scans as a JSON list of paths
-                              (Rex Tasks lists their boards)
   start-menu.py --update-offer COUNT SNOOZE [--preview]
                 read short Git log lines from stdin and return y, n or later
 """
@@ -992,13 +990,6 @@ def main(argv):
         if answer is None:
             return 2
         print(answer)
-        return 0
-    if argv[:1] == ["--repositories"]:
-        try:
-            print(json.dumps(find_repos(load_config()) if os.path.isfile(CONFIG) else []))
-        except ConfigError as e:
-            print(f"start-menu: {e}", file=sys.stderr)
-            return 2
         return 0
     if not os.path.isfile(CONFIG):
         if "--should-open" not in argv:

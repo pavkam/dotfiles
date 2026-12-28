@@ -79,7 +79,11 @@ class BoardsTests(Base):
         self.project(self.first)
         self.project(self.second, block=OTHER)
         self.open(locate=False, remember=True, repository=self.second)
-        self.assertEqual(self.open()["located"]["repository"], self.second)
+        self.assertEqual(self.open()["located"], {"repository": self.second, "reason": "picked"})
+        rows = self.cli(["--boards", self.home, AGENT])["items"]
+        self.assertEqual([(row["name"], row.get("agent")) for row in rows if row.get("picked")], [("tools", None)])
+        self.project(self.second)
+        self.assertEqual(self.open()["located"]["reason"], "agent", "its agent has now worked there")
 
     def test_comments_from_the_viewer_do_not_move_the_agent(self):
         self.project(self.first)
@@ -94,6 +98,28 @@ class BoardsTests(Base):
         self.assertEqual(self.open()["located"]["repository"], self.home)
         Path(self.base + "/state/rex/tasks/known.json").write_text('{"blocks": {"%s": 5}, "boards": []}' % AGENT)
         self.assertEqual(self.open()["located"]["repository"], self.home)
+
+    def test_a_pane_whose_folder_was_removed_still_finds_boards(self):
+        gone = self.base + "/worktree"
+        self.project(self.first, directory=gone)
+        for directory in (gone, gone + " (deleted)"):
+            self.assertEqual(self.open(directory=directory)["located"], {"repository": self.first, "reason": "agent"})
+            self.assertEqual([row["name"] for row in self.cli(["--boards", directory, AGENT])["items"]], ["game"])
+        self.assertEqual(self.open(OTHER, gone)["located"],
+                         {"repository": self.home, "reason": "gone", "empty": True, "others": 1})
+
+    def test_a_note_on_a_removed_alias_is_dropped(self):
+        path = Path(self.base + "/state/rex/tasks/known.json")
+        os.makedirs(path.parent)
+        path.write_text(json.dumps({"blocks": {AGENT: {"at": 1, "board": "team", "directory": self.home}}}))
+        self.assertEqual(self.open()["located"]["repository"], self.home)
+
+    def test_a_damaged_note_never_fails_a_saved_write(self):
+        path = Path(self.base + "/state/rex/tasks/known.json")
+        os.makedirs(path.parent)
+        path.write_text(json.dumps({"blocks": {AGENT: {"at": "soon"}}, "boards": {self.first: {"at": []}}}))
+        self.assertEqual(self.project(self.first)["title"], "Game")
+        self.assertEqual(self.open()["located"]["repository"], self.first)
 
     def test_reading_a_folder_never_creates_a_board(self):
         self.open()

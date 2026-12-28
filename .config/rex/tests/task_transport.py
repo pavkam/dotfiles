@@ -223,6 +223,33 @@ class MasterTests(unittest.TestCase):
         self.assertEqual((route["master"], route["host"]), ("hub", "hub"))
         self.assertNotIn("read_only", route)
 
+    def test_a_pane_finds_boards_that_the_master_holds(self):
+        home = self.root / "home"
+        other = home / "src/other"
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        subprocess.run(["git", "-C", str(other), "remote", "add", "origin", "git@github.com:Org/Other.git"], check=True)
+
+        def screen(block, directory):
+            run = subprocess.run([*STORE, block, "Viewer", "--viewer"], capture_output=True, text=True, env=self.env,
+                                 input=json.dumps({"op": "screen", "tab": "tree", "locate": True, "directory": str(directory)}))
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+
+        self.cli({"op": "create", "kind": "project", "title": "Shared", "directory": str(home)})
+        game = str(self.checkout.resolve())
+        moved = screen(BLOCK, other)
+        self.assertEqual(moved["located"], {"repository": game, "reason": "agent"}, "an empty master board yields to the note")
+        self.assertEqual(moved["items"][0]["title"], "Shared")
+        stranger = screen(BLOCK[:-1] + "9", other)["located"]
+        self.assertEqual((stranger["repository"], stranger["empty"], stranger["others"]), (str(other.resolve()), True, 1))
+        run = subprocess.run([*STORE[:-1], "tasks", "--boards", str(other), BLOCK], capture_output=True, text=True, env=self.env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        row = json.loads(run.stdout)["items"][0]
+        self.assertEqual((row["repository"], row["host"], row["active"], row["agent"]), (game, "hub", True, True))
+        self.assertNotIn("projects", row, "the count is unknown here")
+        self.cli({"op": "create", "kind": "project", "title": "Own", "directory": str(other)}, directory=other)
+        self.assertEqual(screen(BLOCK[:-1] + "9", other)["located"]["reason"], "folder")
+
     def test_unreachable_master_is_read_only_and_never_writes_locally(self):
         self.cli({"op": "create", "kind": "project", "title": "Synced"})
         self.ssh.write_text("#!/bin/sh\nexit 255\n")

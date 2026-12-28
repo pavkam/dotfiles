@@ -2731,7 +2731,7 @@ do
     local requests, renamed, listed, located = {}, nil, nil, nil
     local rows = { { id = 5, kind = "project", title = "Search", total = 0, completed = 0, effective_status = "open",
       agent = "a", block_id = "block:a", description = "" } }
-    local known = { { repository = "/src/tools", path = "~/tools", name = "tools", projects = 2, changed = os.time() - 120 },
+    local known = { { repository = "/src/tools", path = "~/tools", name = "tools", projects = 2, active = true, changed = os.time() - 120 },
       { repository = "/work", path = "~/work", name = "work", projects = 0, here = true } }
     local folders = { ["/"] = { "src", "work" }, ["/src"] = { "tools", ".hidden" }, ["/src/tools"] = {}, ["/work"] = {} }
     local boards_host = { block_id = "viewer",
@@ -2766,10 +2766,12 @@ do
     local agent = open_board({ repository = "/src/tools", reason = "agent" })
     check(requests[1].locate and requests[1].directory == "/work" and not requests[1].remember)
     has(screen(agent, 90, 20), "Search")
-    has(screen(agent, 90, 20), "Board of /src/tools, where this pane's agent works")
+    for _, w in ipairs({ 90, 46 }) do has(screen(agent, w, 20), "This pane's agent works in tools") end
     check(#agent.pages == 0 and renamed:find("tools", 1, true))
     key(agent, "refresh")
     check(requests[#requests].repository == "/src/tools" and not requests[#requests].locate, "Later reads stay on that board")
+
+    has(screen(open_board({ repository = "/src/tools", reason = "picked" }), 46, 20), "Picked for this pane: tools")
 
     local mine = open_board({ repository = "/work", reason = "folder" })
     check(#mine.pages == 0 and not renamed)
@@ -2778,7 +2780,7 @@ do
     local empty = open_board({ repository = "/work", reason = "folder", empty = true, others = 1 })
     check(#empty.pages == 1 and listed[5] == "/work" and listed[6] == "fixture")
     local card = screen(empty, 90, 24)
-    for _, text in ipairs({ "Open a board", "● work", "2 projects", "2m ago", "~/tools", "None" }) do has(card, text) end
+    for _, text in ipairs({ "No projects in work", "● work", "1/2", "2 projects", "2m ago", "~/tools", "None" }) do has(card, text) end
     has(screen(empty, 46, 20), "2 projects")
     check(empty.pages[1].focus:current().name == "tools", "Start on a board that has projects")
     key(empty, "text", "wor")
@@ -2788,6 +2790,7 @@ do
     has(screen(empty, 90, 20), "No projects on this board yet")
     has(screen(empty, 90, 20), "F3 Other boards")
     key(empty, empty:binding("OR"))
+    has(screen(empty, 90, 24), "Open a board")
     key(empty, "open")
     check(#empty.pages == 0 and requests[#requests].repository == "/src/tools" and requests[#requests].remember)
     has(screen(empty, 90, 20), "Search")
@@ -2810,12 +2813,33 @@ do
     check(page.focus:current().path == "/src/tools")
     key(empty, "last")
     check(page.focus:current().path == "/work")
+    -- The position and messages show.
+    has(screen(empty, 90, 24), "4/4")
+    folders["/work"] = nil
+    key(empty, "right")
+    has(screen(empty, 90, 24), "Cannot read directory")
+    folders["/work"] = {}
     for _, size in ipairs({ { 46, 40 }, { 30, 10 }, { 20, 6 } }) do screen(empty, size[1], size[2]) end
     key(empty, "open")
     check(#empty.pages == 0 and requests[#requests].repository == "/work" and requests[#requests].remember)
 
+    local gone = open_board({ repository = "/work", reason = "gone", empty = true, others = 1 }, { directory = "/removed" })
+    has(screen(gone, 90, 24), "This pane's folder is gone")
+    check(#gone.pages == 1 and gone.pages[1].card_title == "This pane's folder is gone", "A removed folder offers the boards")
+    known[2].host, known[2].projects = "hub", nil
+    key(gone, "refresh")
+    local held = open_board({ repository = "/work", reason = "folder", empty = true, others = 1 })
+    has(screen(held, 90, 24), "On hub")
+    known[2].host, known[2].projects = nil, 0
+
     local direct = open_board({ repository = "/work", reason = "folder", empty = true, others = 1 }, { pick = "folder" })
     check(#direct.pages == 1 and direct.pages[1].card_title == "Open a folder's board", "The palette opens the dialog at once")
+    screen(direct, 90, 24)
+    local window, before = ui.double_click_seconds, #requests
+    ui.double_click_seconds = 10
+    for _ = 1, 2 do direct:handle("click", 5, 15) direct:handle("release", 5, 15) end
+    ui.double_click_seconds = window
+    check(#direct.pages == 0 and #requests > before and requests[#requests].repository == "/work", "A double-click opens a folder")
     local record = launch("tasks", boards_host, nil, { board = "local", source_block = "fixture", record_id = 5, record_kind = "project" })
     key(record, "boards")
     check(#record.pages == 0 and not footer(record, 90, 20):find("Boards", 1, true), "Record panes keep their board")

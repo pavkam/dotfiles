@@ -62,15 +62,18 @@ opens the first of these that applies:
 3. The board noted for the pane while it was in another directory.
 4. A known board whose history names the pane.
 5. The directory’s own board. When it is empty and other boards have projects,
-   the list of boards opens over it.
+   the list of boards opens over it. The home folder stands in for a directory
+   that no longer exists.
 
-A short notice names the board when it comes from the agent. Reading a board
+A short notice names the board and says whether the agent works there or you
+picked it. Reading a board
 never moves a pane to it.
 
 Press **F3** or choose **Tasks: Open Board…** in the Rex palette to switch
 boards in place. The list holds boards used on this machine, the repositories
 the [start menu](../../../../shell/start-menu.example.yaml) scans, and the home and
-current folders. Boards with projects come first. Type to filter. **Ctrl+O** in the list,
+current folders. Boards with projects come first. With a [master host](#work-across-rex-servers) the list says **On** that host
+instead of a number, and puts the boards used from this machine first. Type to filter. **Ctrl+O** in the list,
 **Tasks: Open Folder…** in the palette or **Open a folder’s board** in Actions
 opens a folder dialog. Use **→** to expand a folder, **Backspace** to go up,
 **Ctrl+H** for hidden folders and **Enter** to open the selected one. The pane

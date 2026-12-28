@@ -148,7 +148,10 @@ def request(args):
     picked = viewer and req.pop("remember", None) is True
     directory, found = req.get("directory"), None
     if find and board == "local" and not req.get("repository") and directory:
-        found = boards.locate(block, directory)
+        def has_projects(root):
+            listed = answer("local", block, agent, {"op": "list", "kind": "project", "limit": 1, "repository": root}, False, pane)
+            return listed.get("read_only") or listed.get("count", 0) > 0
+        found = boards.locate(block, directory, has_projects)
         board, req["repository"] = found.get("board", "local"), found.get("repository")
         if not req["repository"]:
             del req["repository"]
@@ -158,13 +161,13 @@ def request(args):
     if (picked or worked) and system.block(block) and not isinstance(explicit, dict):
         try:
             if board == "local":
-                boards.remember(block, directory, repository.root(explicit or directory))
+                boards.remember(block, directory, repository.root(explicit or directory), picked=picked)
             else:
                 # The authority resolves the folder, so note the one this request meant.
                 from . import transport
                 boards.remember(block, directory, explicit or transport.route(board)[3] or repository.portable(directory),
-                                board)
-        except (OSError, RuntimeError, Failure):
+                                board, picked)
+        except Exception:
             pass  # The note is a convenience. The request itself succeeded.
     if found:
         result["located"] = found

@@ -1,11 +1,13 @@
 -- The boards this machine knows, in a card over the open one. Rows come from
--- the store ("tasks --boards"): boards with projects first, then the start
--- menu's repositories.
+-- the store ("tasks --boards"): active boards first, then the start menu's
+-- other repositories.
 --   opts: command (argv, options of the read), current() -> the open board's
---   root, choose(root), folder() to pick another folder, icons.
+--   root, choose(root), folder() to pick another folder, title.
 return function(ui, owner, opts)
   local dialog
   local function count(board)
+    -- A master host holds this board, so only it knows the number.
+    if board.host then return "On " .. board.host end
     if board.projects == 0 then return "None" end
     return board.projects .. (board.projects == 1 and " project" or " projects")
   end
@@ -18,10 +20,10 @@ return function(ui, owner, opts)
       { title = "Board", value = function(board) return board.name end, min = 10, weight = 2,
         format = function(name, board)
           local open = board.repository == opts.current()
-          return { { open and "● " or "  ", "success" }, { name, board.projects == 0 and "muted" or "text" } }
+          return { { open and "● " or "  ", "success" }, { name, board.active and "text" or "muted" } }
         end },
       { title = "Projects", value = count, min = 9, fit = 12,
-        style = function(board) return board.projects == 0 and "faint" or "accent" end },
+        style = function(board) return board.active and "accent" or "faint" end },
       { title = "Changed", value = function(board) return board.changed or 0 end, min = 8, fit = 12, min_columns = 52,
         format = function(at, _, width)
           return at > 0 and ui.timestamp(os.date("!%Y-%m-%dT%H:%M:%SZ", at), { width = width }) or ""
@@ -37,14 +39,18 @@ return function(ui, owner, opts)
     local board = list:current()
     if not board then return { "" } end
     local notes = { board.path }
-    if board.repository == opts.current() then notes[#notes + 1] = "open now" end
     if board.agent then notes[#notes + 1] = "this pane's agent works here"
+    elseif board.picked then notes[#notes + 1] = "picked for this pane"
     elseif board.here then notes[#notes + 1] = "this pane's folder" end
+    if board.repository == opts.current() then notes[#notes + 1] = "open now" end
+    -- A narrow card shows the path here only, so the notes give way first.
+    while #notes > 1 and ui.width(table.concat(notes, " · ")) > w do table.remove(notes) end
     return { { { ui.fit_tail(table.concat(notes, " · "), w), "muted" } } }
   end, { height = 1 })
   local rows = 6
   dialog = ui.app{
-    host = owner.host, card_title = "Open a board", close_hint = false, footer_divider = false, footer_lines = 2,
+    host = owner.host, card_title = opts.title or "Open a board", close_hint = false, footer_lines = 2,
+    counter = function() return #list.rows > 0 and list:counter() or "" end,
     body = ui.column{ list, about }, focus = list, search = list,
     keys = { ["\15"] = "folder", ["[111;5u"] = "folder" },
     hints = function()
@@ -65,7 +71,7 @@ return function(ui, owner, opts)
   owner:card(dialog, function(_, cw, h)
     cw = math.min(cw, 92)
     local border = h >= 7 and cw >= 24
-    return cw, math.min(h - (border and 2 or 0), math.max(rows, 6) + 5), border
+    return cw, math.min(h - (border and 2 or 0), math.max(rows, 6) + 6), border
   end)
   local argv, options = opts.command()
   ui.read_search_json(dialog, argv, options, function(items, err)
@@ -78,7 +84,7 @@ return function(ui, owner, opts)
     list:set_items(items)
     -- Start on the first other board, which is what the card was opened for.
     for i, board in ipairs(items) do
-      if board.projects > 0 and board.repository ~= opts.current() then list:select(i) break end
+      if board.active and board.repository ~= opts.current() then list:select(i) break end
     end
     return true
   end)

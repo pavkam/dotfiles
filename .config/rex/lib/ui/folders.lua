@@ -2,17 +2,21 @@ local ui = ...
 
 -- Choose one folder on the machine the viewer runs on. The dialog opens on the
 -- parent with opts.path selected, so Enter takes the folder it started from.
+-- A path that can't be read, such as a removed worktree, starts at home.
 --   opts: title, verb, path, source_block, list_dir, icons, show_hidden,
 --   validate(path) -> path | nil, message; accepted(path).
 -- Returns the dialog page, or nil and a message when the folder can't be read.
 function ui.pick_folder(owner, opts)
-  local start = opts.path or ""
   local dialog
-  local files, err = ui.file_view{
-    folders = true, path = opts.path, source_block = opts.source_block, list_dir = opts.list_dir, icons = opts.icons,
-    -- A start inside a dot folder has to stay visible in its parent.
-    show_hidden = opts.show_hidden or start:find("/%.[^/]") ~= nil,
-  }
+  local function view(path)
+    return ui.file_view{
+      folders = true, path = path, source_block = opts.source_block, list_dir = opts.list_dir, icons = opts.icons,
+      -- A start inside a dot folder has to stay visible in its parent.
+      show_hidden = opts.show_hidden or (path or ""):find("/%.[^/]") ~= nil,
+    }
+  end
+  local files, err = view(opts.path)
+  if not files then files = view(os.getenv("HOME")) end
   if not files then return nil, err or "Cannot read this folder" end
   local browse = files.handle
   browse(files, "backspace")
@@ -35,9 +39,10 @@ function ui.pick_folder(owner, opts)
   end
   function files:handle(key, ...)
     if key == "open" then return choose() end
-    local handled = browse(self, key, ...)
+    -- A press also returns its release and drag handlers. Double-click opens.
+    local handled, release, drag = browse(self, key, ...)
     if self.message then dialog:notify(self.message, "warning") end
-    return handled
+    return handled, release, drag
   end
 
   local target = ui.rows(function(w)
@@ -45,7 +50,8 @@ function ui.pick_folder(owner, opts)
     return { { { entry and ui.fit_tail(files:display_path(entry.path), w) or "", "muted" } } }
   end, { height = 1 })
   dialog = ui.app{
-    host = owner.host, card_title = opts.title or "Choose folder", close_hint = false, footer_divider = false, footer_lines = 2,
+    host = owner.host, card_title = opts.title or "Choose folder", close_hint = false, footer_lines = 2,
+    counter = function() return files:counter() end,
     body = ui.column{ files, target }, focus = files, search = files,
     keys = { ["\8"] = "hidden", ["[104;5u"] = "hidden" },
     hints = function()
