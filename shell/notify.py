@@ -1232,6 +1232,14 @@ def limit_read(seconds):
 
 
 def wait(ident, seconds):
+    """Follow a notice. Ctrl+C ends only the wait: nothing is cleared or resent, and the ID resumes it."""
+    try:
+        return follow(ident, seconds)
+    except KeyboardInterrupt:
+        return fail(f"interrupted. The notice stays queued: resume with notify --wait {ident}", 130)
+
+
+def follow(ident, seconds):
     end = time.monotonic() + seconds if seconds is not None else float("inf")
     retry = 1
     while True:

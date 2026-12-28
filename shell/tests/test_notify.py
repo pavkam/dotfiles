@@ -642,6 +642,25 @@ class Notify(unittest.TestCase):
         code, out = self.call("--wait", ident)
         self.assertEqual((code, json.loads(out)), (0, item))
 
+    def test_ctrl_c_during_a_wait_is_an_error_with_the_id_and_changes_nothing(self):
+        _, ident = self.sent("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
+        self.conn.request.reset_mock()
+        with patch.object(self.cli, "pending", return_value=[]), patch.object(self.cli, "read_notice", side_effect=KeyboardInterrupt), \
+                patch.object(self.cli, "clear") as clear, patch.object(self.cli, "withdraw") as withdraw:
+            code, out = self.call("--wait", ident)
+            self.assertEqual((code, self.stderr), (130, ""))
+            self.assertIn("notify --wait " + ident, json.loads(out)["error"])
+            code, out = self.call("--wait", ident, "--human")
+            self.assertEqual((code, out), (130, ""))
+            self.assertIn("notify --wait " + ident, self.stderr)
+            self.assertNotIn("Traceback", self.stderr)
+            code, out = self.call("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "Again?", "--block")
+            self.assertEqual(code, 130)
+            self.assertIn("resume with notify --wait", json.loads(out)["error"])
+        clear.assert_not_called()
+        withdraw.assert_not_called()
+        self.conn.request.assert_not_called()
+
     def test_clear_before_connect_ends_wait_even_while_offline(self):
         _, ident = self.sent("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "When?")
         with patch.object(self.conn, "connect", side_effect=ConnectionRefusedError), \
