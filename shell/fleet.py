@@ -16,7 +16,6 @@ The exit status is 0 even when hosts are offline or failed. When the hosts canno
 listed, the report has this computer and a top-level "error": "discovery", and the status
 is 0 for JSON and 1 with --human. It is 130 when interrupted.
 """
-import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
