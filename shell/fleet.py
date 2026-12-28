@@ -29,8 +29,9 @@ import time
 import uuid
 
 METRICS = ("cpu", "mem", "disk")
-# Seconds. Work stops at BUDGET, which leaves time to close blocks within 35.
-BUDGET = 30
+# Seconds. A call under way at BUDGET can overrun it by 1, and closing its block takes up to CALL + 1,
+# so the whole report stays within 35.
+BUDGET = 26
 CALL = 5
 PROBE = 9
 LINGER = 15

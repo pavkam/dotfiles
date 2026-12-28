@@ -586,6 +586,7 @@ The JSON is `{"hosts": [...]}`. Every host has `name`, `local` and `online`, and
 | `denied` | The host refused the connection. |
 | `no_session` | Its Rex server has no session. |
 | `probe_failed`, `probe_timeout` | The script could not run, or did not report in time. |
+| `deadline` | Time ran out before the host could be asked. |
 | `rex_error`, `internal` | Anything else. |
 
 The command exits with 0 when hosts are offline or failed. If the hosts can't be listed, it exits with 1 and adds a top-level `error` (`discovery_failed`, `rex_missing` or `too_many_hosts` beyond 32), still reporting what it could. A top-level `warning` of `home_unreachable` means the host list may be old. Python code can import [shell/fleet.py](shell/fleet.py) and call `collect()`.
