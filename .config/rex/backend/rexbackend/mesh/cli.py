@@ -1,12 +1,12 @@
 """mesh: find and message agents across the computers that Rex connects."""
 import argparse
-import json
 import os
 import sqlite3
 import sys
 from pathlib import Path
 
-from . import BUILD, MAX_TEXT, MeshError, hook
+from .. import _output as output
+from . import BUILD, MAX_TEXT, MeshError, hook, human
 from .service import RESTART, request
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/mesh/SKILL.md"
@@ -34,14 +34,17 @@ def parse(argv):
   mesh leave
 
 Every command prints one line of JSON, and mesh watch one line for each message.
-An error is {"error": "..."} with exit code 2. Exit code 3 means that a message
+Add --human, before or after any command, for readable text that is colored on a terminal.
+An error is {"error": "..."} with exit code 2, or a line on stderr with --human. Exit code 3 means that a message
 was not received yet or failed.
 Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     parser.add_argument("--skill", action="store_true", help="print the guide for agents")
+    output.add_flags(parser)
     commands = parser.add_subparsers(dest="op", metavar="command")
 
     def sub(op, help_text, agent=False, parent=commands):
         command = parent.add_parser(op, help=help_text, description=help_text)
+        output.add_flags(command)
         if agent:
             command.add_argument("--agent", default=os.environ.get("MESH_AGENT"),
                                  help="your own ID. Mesh already knows it and refuses any other")
@@ -98,21 +101,29 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     sub("daemon", "Run the daemon in the foreground.")
     sub("wake", "Start the daemon for another computer, unless it was stopped here.")
     # What the Mesh pane reads. Agents have no use for these, so the help leaves them out.
-    commands.add_parser("overview")
-    commands.add_parser("text").add_argument("id")
+    for hidden in ("overview", "text"):
+        output.add_flags(command := commands.add_parser(hidden))
+        if hidden == "text":
+            command.add_argument("id")
     # What the session hooks run.
     session = commands.add_parser("hook")
+    output.add_flags(session)
     session.add_argument("when", choices=("start", "end"))
     session.add_argument("agent", choices=("claude", "codex"))
     if not argv:
         parser.print_help()
-        return None
-    args = vars(parser.parse_args(argv))
+        return None, False
+    namespace = parser.parse_args(argv)
+    wanted = output.human(namespace)
+    args = {k: v for k, v in vars(namespace).items() if k not in ("output_human", "output_json")}
     if args.pop("skill"):
         print(SKILL.read_text().rstrip())
-        return None
+        return None, False
     if not args["op"]:
-        raise MeshError("Choose a command. See mesh --help.")
+        parser.print_help()
+        return None, False
+    if wanted and args["op"] in ("overview", "text", "hook"):
+        raise MeshError(f"mesh {args['op']} is for Rex and has no human view.")
     if args["op"] == "join":
         if args["code"] is not None:
             args = {"op": "join", "code": args["code"]}
@@ -138,37 +149,38 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
             args["message"] = sys.stdin.read(MAX_TEXT + 1)
         if not args["message"]:
             raise MeshError("Include a message with --message TEXT.")
-    return args
-
-
-def show(data):
-    print(json.dumps(data, ensure_ascii=False), flush=True)
+    return args, wanted
 
 
 def main(argv):
     os.umask(0o077)
-    args = None
+    wanted = output.requested(argv)
+    op = None
     try:
-        args = parse(argv)
+        args, wanted = parse(argv)
         if args is None:
             return 0
-        if args["op"] == "hook":
+        op = args["op"]
+        if op == "hook":
             hook.run(args["when"], args["agent"])
             return 0
-        data = request(args, show)
+        if op == "watch":
+            # One line for each message, as it comes.
+            data = request(args, lambda row: human.show("watch", row, wanted))
+        else:
+            data = request(args)
         if data is None:
             return 0
-        if args["op"] in ("status", "overview") and data["running"] and data.get("build") != BUILD:
+        if op in ("status", "overview") and data["running"] and data.get("build") != BUILD:
             data["warning"] = RESTART
-        show(data)
-        if args["op"] in ("send", "broadcast"):
+        human.show(op, data, wanted)
+        if op in ("send", "broadcast"):
             results = data if isinstance(data, list) else [data]
             if any(r["status"] in ("failed", "pending") for r in results):
                 return 3
         return 0
     except (MeshError, OSError, ValueError, sqlite3.Error) as error:
-        show({"error": str(error)})
+        human.show(op, {"error": str(error)}, wanted, error=True)
         return 2
     except KeyboardInterrupt:
         return 130
-

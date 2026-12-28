@@ -11,8 +11,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .. import _output as output
 from ..mesh import MeshError, hostname, identity, service
-from . import remote
+from . import human, remote
 from .values import Failure
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/projects/SKILL.md"
@@ -522,16 +523,19 @@ def parser():
 
 The list has the projects for this repository on every computer that mesh reaches. An ID such as 12@hub is on another
 one, and works as it is in every command. You need a clone of the repository, and no other setup.
-Every command prints one line of JSON without empty fields. An error is {"error": "..."} with exit code 2.
+Every command prints one line of JSON without empty fields. Add --human, before or after any command, for readable
+text that is colored on a terminal. An error is {"error": "..."} with exit code 2, or a line on stderr with --human.
 A TEXT, --description or --evidence of - is read from standard input.
 "told" lists who got a mesh message about the change. Tell anyone listed as "not sent" yourself.""")
     top.add_argument("--skill", action="store_true", help="print the guide for agents")
+    output.add_flags(top)
     top.add_argument("--repository", metavar="DIR", help="use the board of this folder")
     top.add_argument("--board", metavar="HOST", help="use the board of this repository on another computer. An ID such as 12@hub does so too")
     commands = top.add_subparsers(dest="op", metavar="command")
 
     def sub(run, help_text, *numbers, name=None):
         command = commands.add_parser(name or run.__name__, help=help_text, description=help_text)
+        output.add_flags(command)
         command.set_defaults(run=run)
         for number in numbers:
             command.add_argument(number, type=positive if number in ("version", "member") else item_id, metavar=number.upper())
@@ -602,15 +606,18 @@ A TEXT, --description or --evidence of - is read from standard input.
 
 def main(argv):
     os.umask(0o077)
+    wanted, op = output.requested(argv), None
     try:
         top = parser()
         args = top.parse_args(argv)
+        wanted = output.human(args)
         if args.skill:
             print(SKILL.read_text().rstrip())
             return 0
         if not args.op:
             top.print_help()
             return 0
+        op = args.op
         for field in ("text", "description", "evidence"):
             if getattr(args, field, None) == "-":
                 setattr(args, field, sys.stdin.read())
@@ -623,10 +630,10 @@ def main(argv):
         board = Board(args.repository, args.board)
         data = args.run(board, args)
         data = elsewhere(data, board.host) if "board" in board.scope else data
-        print(json.dumps(data if args.op == "api" else compact(data), ensure_ascii=False), flush=True)
+        human.show(op, data if args.op == "api" else compact(data), wanted)
         return 0
     except (Failure, MeshError, OSError, ValueError) as error:
-        print(json.dumps({"error": str(error)}, ensure_ascii=False), flush=True)
+        human.show(op, {"error": str(error)}, wanted, error=True)
         return 2
     except KeyboardInterrupt:
         return 130

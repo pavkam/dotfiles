@@ -6,7 +6,7 @@ allowed-tools: Bash(mem:*)
 
 # Shared memory
 
-`mem` keeps short facts as Markdown files in Git. It pulls and pushes by itself, so never run Git in `~/.agents/memory`. Use no other memory: no built-in auto memory and no `MEMORY.md`. Every command takes `--json`, and `mem --help` lists them all.
+`mem` keeps short facts as Markdown files in Git. It pulls and pushes by itself, so never run Git in `~/.agents/memory`. Use no other memory: no built-in auto memory and no `MEMORY.md`. Every command prints JSON; add `--human` for readable text. `--json` is accepted and changes nothing. `mem --help` lists them all.
 
 ## Two banks
 
