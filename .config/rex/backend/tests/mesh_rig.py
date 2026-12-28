@@ -1,5 +1,6 @@
 """Agents in panes for the Mesh tests: real processes around a fake rex, and a backend without any."""
 import contextlib
+import importlib
 import json
 import os
 import shutil
@@ -17,10 +18,9 @@ REPO = BACKEND.parents[2]
 # The bell rings after one second here.
 MESH = BACKEND / "tests/mesh_quick.py"
 sys.path.insert(0, str(BACKEND))
-
-from rexbackend.mesh import MeshError  # noqa: E402
-from rexbackend.mesh.backend import Backend, Found, Gone  # noqa: E402
-from rexbackend.mesh.identity import Caller, Process  # noqa: E402
+MeshError = importlib.import_module("rexbackend.mesh").MeshError
+Backend, Found, Gone = (getattr(importlib.import_module("rexbackend.mesh.backend"), n) for n in ("Backend", "Found", "Gone"))
+Caller, Process = (getattr(importlib.import_module("rexbackend.mesh.identity"), n) for n in ("Caller", "Process"))
 
 UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
@@ -139,6 +139,13 @@ print(json.dumps(value))
 """
 
 
+def interpreter():
+    """What a pane's agent links to. The Python launcher of a Mac framework runs the real program under another
+    name, which would hide the agent, so there the program inside the app is linked."""
+    app = Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python"
+    return app if sys.platform == "darwin" and app.is_file() else Path(sys.executable)
+
+
 class Pane:
     """One agent in one pane. Commands run as its children, as an agent's shell does."""
 
@@ -152,7 +159,7 @@ class Pane:
         binary = self.root / "agents" / {"claude-code": "claude"}.get(app, app)
         binary.parent.mkdir(exist_ok=True)
         with contextlib.suppress(FileExistsError):
-            binary.symlink_to(sys.executable)
+            binary.symlink_to(interpreter())
         self.process = subprocess.Popen([binary, "-c", AGENT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.process.wait()

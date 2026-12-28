@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -73,6 +74,22 @@ class Views(unittest.TestCase):
             human.show("watch", {"id": "d" * 32, "kind": "message", "from": "a@b", "channel": None,
                                  "sent": "2026-12-28T10:00:01Z", "message": "two"}, False)
         self.assertEqual([json.loads(line)["message"] for line in stream.getvalue().splitlines()], ["one", "two"])
+
+
+class Interpreter(unittest.TestCase):
+    def test_a_mac_framework_links_the_program_inside_its_app(self):
+        rig = importlib.import_module("mesh_rig")
+        with tempfile.TemporaryDirectory() as prefix:
+            app = Path(prefix) / "Resources/Python.app/Contents/MacOS/Python"
+            with mock.patch.object(sys, "base_prefix", prefix):
+                for platform, made, expected in (("linux", True, Path(sys.executable)), ("darwin", False, Path(sys.executable)),
+                                                 ("darwin", True, app)):
+                    app.parent.mkdir(parents=True, exist_ok=True)
+                    app.unlink(missing_ok=True)
+                    if made:
+                        app.touch()
+                    with mock.patch.object(sys, "platform", platform):
+                        self.assertEqual(rig.interpreter(), expected, (platform, made))
 
 
 class Joining(Views):
