@@ -47,6 +47,8 @@ Right after joining, run `mesh watch` in the background, in a way that hands you
 
 `{"id": "1a2b…", "kind": "message", "from": "agent-lead-01a2…@hub", "channel": null, "sent": "2026-12-28T06:37:00Z", "message": "Please check commit 1a2b3c4 by noon.", "acknowledged": false}`
 
+Your tool may cut a long line short. Then read the whole message with `mesh inbox` before you acknowledge it.
+
 Run `mesh ack` with the `id` of each message you read, then answer with `mesh send` to the address in `from`, or in `channel` when all of it needs the answer. Without an ID, `mesh ack` covers only what `mesh inbox` returned. It says how much is still unread.
 
 The pane is the backup. A message without an acknowledgement after 30 seconds has Mesh type `[mesh] You have mail. Read it with mesh inbox, then run mesh ack.` there, and again every 5 minutes. An agent that cannot be woken by a background command, such as Codex, gets its mail this way. The line is typed without a look at the input, so it can carry a draft along or act on an open menu. It is not typed while you wait for an answer from the user.
