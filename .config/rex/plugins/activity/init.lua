@@ -2,6 +2,7 @@ local M = {}
 
 function M.setup(opts)
   local sidebar = opts.sidebar
+  local forward = dofile((opts.viewer:gsub("viewer%.lua$", "forward.lua")))
   local pane = sidebar.new{
     ui = opts.ui,
     viewer = assert(opts.viewer, "Pass the absolute path to viewer.lua"),
@@ -14,7 +15,7 @@ function M.setup(opts)
     local source, blocks = sidebar.source(ctx, "Focus a pane to open Activity")
     local existing = pane.find(source, blocks)
     if existing then return pane.toggle(ctx, source, existing) end
-    local args = { source_block = source.block_id, icons = opts.icons ~= false,
+    local args = { source_block = source.block_id, icons = opts.icons ~= false, forward = forward.route(rex, ctx),
       interval = opts.interval, network = opts.network ~= false }
     -- ui.command bundles processes.lua and ports.lua for another Rex host.
     return pane.open(ctx, source, args, { detail = ctx.server or source.label or "Local" })
@@ -28,6 +29,10 @@ function M.setup(opts)
     run = toggle,
   }
   rex.bind(opts.key or "ctrl+space>a", "open_activity")
+
+  rex.action{ name = "activity_forward", title = "Map an Activity port (remote viewer)",
+    args = { client = "string", server = "string", session = "string", port = "integer", target = "string" },
+    run = function(_, args) return forward.listen(rex, args) end }
 
   -- Agent API: plain tables for rex do --json, on the machine the pane is on.
   local agent = assert(loadfile((opts.viewer:gsub("viewer%.lua$", "agent.lua"))))()

@@ -89,6 +89,7 @@
 !/.config/rex/plugins/activity/init.lua
 !/.config/rex/plugins/activity/viewer.lua
 !/.config/rex/plugins/activity/ports.lua
+!/.config/rex/plugins/activity/forward.lua
 !/.config/rex/plugins/activity/processes.lua
 !/.config/rex/plugins/activity/agent.lua
 !/.config/rex/plugins/notes/

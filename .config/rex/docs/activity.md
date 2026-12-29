@@ -9,7 +9,8 @@ A system monitor for the machine a pane is on. **Ctrl+Space A** opens tabs for O
 | `init.lua` | Rex | Actions, choosing the pane's machine (`ui.host.where`), agent calls |
 | `viewer.lua` | Rex | Tabs and charts, parsing one `activity sample` round per interval; `nettop` on this Mac |
 | `processes.lua` | Rex | The pane's process tree or all your processes from one `activity pass` per refresh; signals |
-| `ports.lua` | Rex | Listening ports from `activity ports`, and Rex port forwards (`rex forward new/close`) |
+| `ports.lua` | Rex | Listening ports from `activity ports`, mapping editor, confirmation and removal |
+| `forward.lua` | Rex | Routes a remote sidebar's request to the viewing Mac and starts the native Rex tunnel there |
 | `agent.lua` | Rex | Plain tables for the agent actions, from `activity ps` and `activity listeners` |
 | `backend/rexbackend/activity.py` | pane's machine | Every reading: `/proc` on Linux, stock tools as argument lists on macOS |
 
@@ -46,6 +47,12 @@ flowchart LR
 | Plain SSH | here | the SHA-named zipapp, shipped once per host, one request per interval |
 
 A remote host needs only `python3` and its usual tools (`ps`, `ss` or `lsof`; `/proc` on Linux).
+
+### Port mappings
+
+For a local session, Ports runs `rex forward new -L` directly. For another Rex host, the opening action passes the server name and viewing app's client ID and label to the bundled sidebar. On Save the sidebar calls `activity_forward` on that Mac over Rex. Both computers must list each other as Rex hosts. The action checks the client ID and starts `rex -S HOST forward open --url-only` on loopback in the original remote session.
+
+Rex returns the actual port, including when it chooses one automatically. The sidebar waits for a matching active forward from the right computer before retiring an old one. Closing the sidebar leaves the tunnel running. Unmap closes its block in the remote session.
 
 ## Cadence
 

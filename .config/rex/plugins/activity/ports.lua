@@ -1,5 +1,7 @@
 local ui, rex, tabs, navigate_tabs, options = ...
 local session = assert(rex.session_id, "Open Ports from a Rex tab")
+local forward = dofile(ui.plugin_dir() .. "forward.lua")
+local route = rex.args.forward
 local icons = rex.args.icons ~= false
 local glyph = {
   map = "",
@@ -183,13 +185,20 @@ local function combine(listeners, mappings)
     if mapping then
       row.mapping, row.mapped = mapping, mapping.port
       row.id = "forward:" .. mapping.id
+      local direction = mapping.remote and "Host → client" or "Client → host"
+      local client = route and forward.on_client(route, mapping) and route.client or mapping.client
+      if route and client ~= "" then
+        local server = clean(route.server)
+        client = clean(client)
+        direction = mapping.remote and server .. " → " .. client or client .. " → " .. server
+      end
       row.segments = {
-        { text = mapping.remote and "Host → client" or "Client → host", icon = glyph.map },
+        { text = direction, icon = glyph.map },
         { text = mapping.listen .. " → " .. mapping.connect },
         { text = mapping.state, style = mapping.state == "active" and "success" or "warning" },
         { text = mapping.connections .. (mapping.connections == 1 and " connection" or " connections") },
-        { text = mapping.client },
       }
+      if not route then row.segments[#row.segments + 1] = { text = mapping.client } end
       for _, segment in ipairs(row.segments) do row.search = row.search .. " " .. segment.text end
     end
     row.segments = row.segments or {}
@@ -322,10 +331,32 @@ local function close_mapping(mapping)
   return false, failure(result, err)
 end
 
+local function mapping_failed(reason)
+  if reason:find("address already in use", 1, true) then
+    reason = "Port " .. pending.port .. ": address already in use"
+  end
+  pending = nil
+  notify(reason, "warning")
+end
+
 local function finish_pending()
+  if pending.request then
+    if pending.request:running() then return end
+    local result, err = pending.request:wait()
+    if not result or not result.ok then return mapping_failed(failure(result, err)) end
+    local response = rex.json.decode(result.stdout)
+    local receipt = response and response.result
+    if not receipt or not receipt.port then
+      return mapping_failed(receipt and receipt.error or "No port confirmed by the viewing Mac")
+    end
+    -- The request can complete while this scan is in flight. Wait for
+    -- the actual forward to appear before retiring a previous mapping.
+    pending.request, pending.port, pending.confirmed = nil, receipt.port, os.time()
+  end
   for _, current in ipairs(mappings) do
     if pending.before[current.id] ~= "active" and not current.remote and current.state == "active"
       and current.connect == pending.target and current.listen:match("^127%.0%.0%.1:%d+$")
+      and forward.on_client(route, current)
       and (pending.port == 0 or current.port == pending.port) then
       -- Rex has no in-place port change. Only retire the original after the
       -- replacement is live, and only if the original still has both endpoints.
@@ -345,14 +376,13 @@ local function finish_pending()
       return "forward:" .. current.id
     end
   end
-  if not pending.job:running() then
+  if pending.confirmed then
+    if os.time() - pending.confirmed > 8 then mapping_failed("Forward missing from this session") end
+  elseif not pending.job:running() then
     local result, err = pending.job:wait()
-    local reason = failure(result, err)
-    if reason:find("address already in use", 1, true) then
-      reason = "Port " .. pending.port .. ": address already in use"
-    end
+    if not result or not result.ok then return mapping_failed(failure(result, err)) end
     pending = nil
-    if result and result.ok then notify("Mapping ended", "success") else notify(reason, "warning") end
+    notify("Mapping ended", "success")
   end
 end
 
@@ -465,7 +495,9 @@ local function submit(app)
       form.remove = true
       return
     end
-    if old and port == old.port and old.state == "active" then return finish() end
+    if old and port == old.port and old.state == "active" and forward.on_client(route, old) then
+      return finish()
+    end
   end
   local forwards, err = scan_mappings(app)
   if not forwards then
@@ -498,10 +530,17 @@ local function submit(app)
       notify("That listener closed", "warning")
     else
       local target = old and old.connect or row.target
-      local spec = "127.0.0.1:" .. port .. ":" .. target
-      local job, failure_text = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L", spec }, { detach = true })
-      if not job then form.error = failure(nil, failure_text) return end
-      pending = { job = job, target = target, port = port, before = before, old = old, row = row.id }
+      if route then target = canonical(target) end
+      local mapping = { target = target, port = port, before = before, old = old, row = row.id }
+      local reason
+      if ui.remote or route then
+        mapping.request, reason = forward.request(rex, route, target, port)
+      else
+        local spec = "127.0.0.1:" .. port .. ":" .. target
+        mapping.job, reason = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L", spec }, { detach = true })
+      end
+      if not mapping.request and not mapping.job then form.error = failure(nil, reason) return end
+      pending = mapping
     end
   end
   finish()
@@ -643,7 +682,7 @@ function app:before_frame(w, h)
     self.hints = { form.remove and { "↵", "Unmap", "danger" } or { "F2", "Save", "success" },
       { "Esc", "Cancel", "special" } }
     local text = form.remove and "Close " .. row.mapping.listen .. " → " .. row.mapping.connect .. "?"
-      or "Local port → " .. row.target .. "  ·  0 for automatic"
+      or (clean(route and route.client or "Local") .. " port → " .. row.target .. "  ·  0 for automatic")
     detail.left = { { compact and ui.fit_tail(row.target, w) or text, form.remove and "warning" or "muted" } }
     self.message = form.error or (form.remove and h < 6 and text or nil)
   else

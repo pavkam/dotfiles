@@ -225,6 +225,10 @@ Each refresh is one background pass of `ps` with `/proc` on Linux, or `lsof` els
 
 Select a TCP listener and press **F4** to edit its **Mapped port**. Type a port number, or **0** for an automatic one, then **F2** to save or **Esc** to cancel. In a narrow pane, the port field moves above the target address and keeps what you typed.
 
+On a remote Rex host, the editor names the Mac that will listen. For example, if you map a remote web server on port `5180` to `2222`, open `http://127.0.0.1:2222/` on the Mac where you opened Activity. The tunnel stays up when you close Activity. Saving an existing port again moves a mapping left on the wrong machine to this Mac.
+
+The two machines need to know each other in Rex. The remote host uses the viewing Mac's Rex client label to find it in `rex hosts`. If that route is missing, Activity reports the problem and leaves the current mapping alone.
+
 To remove a mapping:
 
 - **Backspace** removes it immediately when the filter is empty. While you're filtering, it edits the query.

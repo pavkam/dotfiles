@@ -2333,6 +2333,81 @@ do
   has(screen(scoped, 90, 40), "This pane · root · 3 processes")
 end
 
+-- A bundled viewer runs on the service host. It must ask the viewing Mac
+-- to listen, including when both machines can use the same port number.
+do
+  local forward = dofile(root .. "/plugins/activity/forward.lua")
+  local client = { client_id = "client:here", info = { label = "Desk", kind = "app" } }
+  local context = { server = "Studio", client_id = client.client_id }
+  local here = { json = rex.json, exec = setmetatable({}, {
+    __call = function(_, argv)
+      check(argv[1]:match("rex$") and table.concat(argv, " ", 2) == "client ls --json")
+      return { ok = true, stdout = rex.json.encode({ clients = { client } }) }
+    end,
+  }) }
+  local route = forward.route(here, context)
+  check(route.client == "Desk" and route.server == "Studio" and route.id == client.client_id)
+  check(not forward.route(here, {}), "Local panes need no return route")
+  local requested, started
+  local owner = { client_id = "client:viewer", info = { label = "Desk", kind = "app" } }
+  local there = { json = rex.json, session_id = "session:studio", block_id = "panel", exec = {},
+    session = { list_blocks = function() return { blocks = { { block_id = "panel", owner = owner.client_id } } } end } }
+  function there.call(name)
+    if name == "client.list" then return { clients = { owner } } end
+    check(name == "hosts.list")
+    return { hosts = { { label = "Desk" } } }
+  end
+  function there.exec.start(argv, opts)
+    check(argv[1]:match("rex$") and table.concat(argv, " ", 2, 6) == "-S Desk api call client.action")
+    requested = rex.json.decode(argv[7])
+    check(requested.action == "activity_forward" and requested.args.server == "Studio")
+    check(requested.args.session == there.session_id and requested.args.port == 0)
+    check(requested.args.target == "[::1]:5180" and requested.args.client == client.client_id)
+    return { pid = 12 }
+  end
+  check(forward.request(there, route, "[::1]:5180", 0).pid == 12)
+  function here.call(name)
+    if name == "hosts.list" then return { hosts = { { label = "Studio" } } } end
+    check(name == "client.list")
+    return { clients = { client } }
+  end
+  function here.exec.start(argv, opts)
+    started = argv
+    check(opts.detach and argv[1]:match("rex$") and table.concat(argv, " ", 2) ==
+      "-S Studio forward open -s session:studio --url-only --bind 127.0.0.1 --port 0 [::1]:5180")
+    return { wait = function()
+      opts.stdout("http://localhost:51")
+      opts.stdout("234\n")
+      return nil, "timeout"
+    end }
+  end
+  local result = forward.listen(here, requested.args)
+  check(started and result.port == 51234, "Return the port Rex actually bound on the viewing Mac")
+  started = nil
+  for _, invalid in ipairs({ { port = 65536 }, { port = -1 }, { target = "/tmp/socket" },
+      { target = "127.0.0.1:0" }, { target = "host:1234" }, { server = "unknown" }, { client = "client:other" } }) do
+    local args = {}
+    for k, v in pairs(requested.args) do args[k] = v end
+    for k, v in pairs(invalid) do args[k] = v end
+    check(forward.listen(here, args).error and not started, "Reject invalid or misrouted requests")
+  end
+  function here.exec.start()
+    return { wait = function() return { ok = false, stderr = "bind: address already in use\n" } end }
+  end
+  check(forward.listen(here, requested.args).error == "bind: address already in use")
+  local stopped
+  function here.exec.start()
+    return { wait = function() return nil, "timeout" end, kill = function() stopped = true end }
+  end
+  check(forward.listen(here, requested.args).error and stopped, "Stop only the unconfirmed new forward")
+  owner.info.label = "Elsewhere"
+  local job, message = forward.request(there, route, "[::1]:5180", 2222)
+  check(not job and message:find("Elsewhere", 1, true), "A transferred sidebar must not map back to the old Mac")
+  route.client, owner.info.label = "Missing", "Missing"
+  job, message = forward.request(there, route, "[::1]:5180", 2222)
+  check(not job and message:find("Missing", 1, true), "Never bind on the server as a fallback")
+end
+
 -- All forward operations are simulated. No real listeners or tunnels are changed.
 do
   local forwards, closed, started = {}, {}, {}
@@ -2604,6 +2679,66 @@ do
   has(owned, ui.identity("codex (128)", "codex"))
   check(grid:current().name == "bash, codex" and grid:current().search:find("codex (128)", 1, true),
     "Listener search keeps raw process names and IDs")
+
+  -- The old plugin could have bound this very port on the service host.
+  -- Saving the same number must move it here, even with another client
+  -- opening an identical port while the request is in progress.
+  local route = { server = "Studio", client = "Desk", hostname = "laptop", id = "client:here" }
+  local remote = { preferences = prefs, exec = exec, session = { list_blocks = function() return { blocks = {} } end }, json = {
+    encode = rex.json.encode, decode = function(value)
+      if value == "fixture" or value == "fixture\n" then return { forwards = forwards } end
+      return rex.json.decode(value)
+    end,
+  } }
+  function remote.call(name)
+    check(name == "hosts.list")
+    return { hosts = { { label = "Desk" } } }
+  end
+  local background, request, receipt = exec.start
+  function exec.start(argv, opts)
+    if argv[1] == "python3" then return background(argv, opts) end
+    check(argv[2] == "-S" and argv[3] == "Desk", "Never start the listener on Studio")
+    request = rex.json.decode(argv[7]).args
+    return { running = function() return not receipt end, wait = function()
+      return { ok = true, stdout = rex.json.encode({ result = receipt }) }
+    end }
+  end
+  local function on(id, machine)
+    local item = mapping(id, 2222)
+    item.client_label = machine
+    return item
+  end
+  local closed_before = #closed
+  forwards = { on("wrong", "Studio") }
+  local overview, page = launch("activity", remote, nil, { forward = route })
+  screen(overview)
+  overview:handle("accelerator", "p")
+  local pane = page()
+  screen(pane)
+  key(pane, "first")
+  has(screen(pane, 120), "Studio → Studio")
+  has(key(pane, "open"), "Desk port")
+  key(pane, "open")
+  check(request and request.port == 2222 and request.target == "127.0.0.1:8000")
+  forwards[2] = on("unrelated", "Other")
+  receipt = { port = 2222 }
+  key(pane, "refresh")
+  check(#closed == closed_before, "A competing client is not confirmation")
+  forwards[3] = on("correct", "laptop")
+  key(pane, "refresh")
+  check(#closed == closed_before + 1 and closed[#closed] == "wrong" and pane.focus:current().mapping.id == "correct",
+    "Replace only the old tunnel once the viewer has the listener")
+  has(screen(pane, 120), "Desk → Studio")
+  screen(pane, 30, 10)
+  request = nil
+  key(pane, "open")
+  key(pane, "open")
+  check(not request, "Saving the current Mac's port again does nothing")
+  receipt = { error = "bind: address already in use" }
+  key(pane, "open")
+  key(pane, "insert", "9090")
+  has(key(pane, "open"), "address already in use")
+  check(request.port == 9090 and #closed == closed_before + 1, "On failure the user's existing tunnel stays open")
 end
 
 do
