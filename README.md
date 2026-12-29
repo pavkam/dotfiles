@@ -12,7 +12,7 @@ Hi! This is my terminal setup for macOS and Linux: the shell, the editor setting
 - **Rex:** [shared keybindings](.config/rex/dotfiles.lua), sidebars for [files and Git, Activity and notes](#rex-sidebars), a [task board for agents](#agent-tasks), an [agent usage dashboard](#agent-usage) and a [browser](#browser).
 - **Editors:** a small, plugin-free [Neovim](#neovim) setup, stock Vim, and VS Code settings.
 - **Tools:** Rust, Claude Code, GitHub CLI, Helm, kind, Actionlint, Gitleaks, virtualenv, Leaf and [terminal-browser](https://terminal-browser.sh/).
-- **Everyday settings:** Git, Docker, `bat`, `htop` and Midnight Commander. Standalone tmux sessions keep their own settings.
+- **Everyday settings:** Git, `bat`, `htop` and Midnight Commander. Standalone tmux sessions keep their own settings.
 
 There's also a cat. You can [turn it off](#start-menu), but why would you?
 
@@ -416,7 +416,6 @@ This repository holds the parts that work on any machine. Your own paths, hosts 
 | Aliases and shell functions | `~/.zshrc.local` |
 | SSH hosts, identities and credentials | Your own SSH config. The shared defaults are included after it. |
 | Rex hosts and private settings | Rex's `init.lua`, or a `local.lua` loaded with `require("local")` |
-| Docker settings and logins | `~/.docker/config.json`. The installer copies the [shared one](.docker/config.json) if you have none, then leaves yours alone. |
 | Private or project-specific agent skills | Your agent's own skills folder |
 
 ### SSH connection sharing
