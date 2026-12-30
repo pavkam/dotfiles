@@ -29,7 +29,8 @@ project assign PROJECT MEMBER reviewer         # builder, reviewer, ux or remove
 project edit TASK --needs ID --priority 5      # change a plan
 project team PROJECT --wip 2                   # start team mode on a project, or resize it
 project answer QUESTION "Keep it. Resume."
-project escalate TASK "Choice, recommendation and impact"                # the user decides
+project escalate TASK --text "What should the exported file be called?"
+project task LANE "Choose a location" --text "Which folder should hold the exports?"
 project move TASK integrating                  # after the review, then merge and test, then done
 project finish PROJECT                         # releases the team
 
@@ -69,8 +70,20 @@ The development-team skill sets roles, review and who talks to whom. The lead ow
 - Plan in backlog. Use lanes for deliverables or specializations, prerequisites for ordering, shared repository labels and relative paths for edit boundaries. Publish ready tasks only after these are set. Assign members by the number in their join message, after checking that you started them. Restrict specialists to their lane. Reviewers work on submissions without claiming them.
 - Claim atomically and check the returned task before editing. A ready list is a snapshot. On an empty queue, check the reason, dependencies, conflicting owners and the brief. Report new work to the lead for triage. Log decisions and evidence as task comments.
 - Ask the lead on the active task. Include a recommendation and impact. Pause with **Blocked** only when needed. The lead answers routine questions on the board and names who resumes. Keep moving on independent work.
-- To escalate to the user, the lead marks the affected task **Needs decision** and link the member question if applicable. Create a separate decision task for a standalone question. Put the choice, recommendation and impact in the question. Respect user holds and exhausted return limits. Never bypass them by requeueing or replacing the task.
-- A user answer returns work to the lead. Read the decision comment, check whether the task is assigned or queued for the lead, and confirm the previous writer has stopped before editing or redistributing. Treat earlier submissions as historical.
+- When work needs the user, the lead runs `project escalate TASK`. Add `--question ID` to link an open member question. For a standalone decision use `project task LANE TITLE` with the same question flags. Both put the task in **Needs decision**. Respect user holds and exhausted return limits. Never bypass them by requeueing or replacing the task.
+- Group related questions in one `--questions` JSON array. Give each a clear `prompt`, including your recommendation and its impact when helpful. Use `single` for one answer, `multiple` for one or more, and `text` for a written answer. Give choices distinct labels in `options`. Set `allow_other` to true to offer a write-in. Reserve `--text PROMPT` for one genuinely open question. The user must answer every question in the set.
+
+```sh
+project escalate TASK --questions - <<'JSON'
+[
+  {"type":"single","prompt":"Which export format? PNG keeps transparency.","options":["PNG","JPEG","SVG"]},
+  {"type":"multiple","prompt":"Which pages should be included?","options":["Cover","Notes","Index"],"allow_other":true},
+  {"type":"text","prompt":"What should the file be called?"}
+]
+JSON
+```
+
+- A user answer returns work to the lead. Read the decision comment in `project show TASK`. Its `decision_answers` entries pair the prompt with `text`, selected `choices` and any written `other` value. Check whether the task is assigned or queued for the lead, and confirm the previous writer has stopped before editing or redistributing. Treat earlier submissions as historical.
 - Attach an immutable commit, patch or report and test evidence. In team mode submit for review, freeze the output and have an independent reviewer record findings against that exact task version. Assign UX review to the affected lanes, or across the project when every task needs it. For rework return to progress, attach fresh evidence and repeat review on the new version. Only the lead integrates, checks the combined result and closes.
 
 ## Keep moving

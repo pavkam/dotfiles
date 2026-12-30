@@ -130,6 +130,33 @@ class TwoComputers(Cluster):
         rows = store("--boards", clone_b)["items"]
         self.assertEqual([(row.get("board"), row["projects"]) for row in rows], [("a", 1), (None, 0)])
 
+    def test_structured_decision_round_trip_from_another_computer(self):
+        def viewer(op, **fields):
+            request = dict(op=op, repository=str(self.clones["b"]), board="a", **fields)
+            result = subprocess.run([sys.executable, "-B", str(BACKEND), "tasks", BLOCK, "Board", "--viewer"],
+                                    env=self.env("b"), input=json.dumps(request), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        project = self.project("a", "agent-lead", "create", "Studio")["id"]
+        lane = self.project("a", "agent-lead", "lane", project, "Export")["id"]
+        form = [dict(type="single", prompt="Format?", options=["PNG", "PDF", "SVG"]),
+                dict(type="multiple", prompt="Pages?", options=["Cover", "Index"], allow_other=True),
+                dict(type="text", prompt="Where?")]
+        created = self.project("b", "agent-builder", "task", f"{lane}@a", "Print", "--questions", json.dumps(form))
+        row, = viewer("screen", tab="decisions")["items"]
+        self.assertEqual(created["id"], f"{row['id']}@a")
+        detail = viewer("get", id=row["id"])
+        self.assertEqual((detail["project_title"], detail["lane_title"]), ("Studio", "Export"))
+        self.assertEqual(detail["decision_questions"], form)
+        viewer("decide", id=row["id"], version=detail["version"], recipient_version=detail["recipient_version"],
+               answers=[{"choices": ["PDF"]}, {"choices": ["Cover"], "other": "Appendix"}, {"text": "Archive"}])
+        self.assertEqual(viewer("screen", tab="decisions")["decision_count"], 0)
+        note, = self.project("a", "agent-lead", "show", row["id"])["comments"]
+        self.assertEqual(note["decision_answers"][1]["other"], "Appendix")
+        self.assertIn("3. Where?\nArchive", note["description"])
+        self.assertFalse((self.clones["b"] / ".tasks").exists())
+
     def test_the_board_reaches_its_agents_through_mesh(self):
         project = self.project("a", "agent-lead", "create", "Search")["id"]
         self.project("b", "agent-builder", "comment", f"{project}@a", "Hello")

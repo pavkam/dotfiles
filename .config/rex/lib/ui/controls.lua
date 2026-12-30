@@ -363,6 +363,14 @@ end
 function ui.text_view(opts)
   local methods = { focusable = true }
   opts.top = 1
+  local function wrap_lines(text, w)
+    if not opts.word_wrap then return ui.wrap_text(text, w) end
+    local lines = {}
+    for line in (text .. "\n"):gmatch("(.-)\n") do
+      for _, row in ipairs(ui.wrap_words(line, w)) do lines[#lines + 1] = row end
+    end
+    return lines
+  end
   local function wrap(self, text, w, h)
     self.styles, self.on_line_click = nil, nil
     if self.render then
@@ -373,13 +381,13 @@ function ui.text_view(opts)
       for _, paragraph in ipairs(text) do
         local styled = type(paragraph) == "table"
         local value = styled and paragraph[1] or paragraph
-        for _, row in ipairs(ui.wrap_text(value:gsub("\r\n", "\n"), w)) do
+        for _, row in ipairs(wrap_lines(value:gsub("\r\n", "\n"), w)) do
           self.lines[#self.lines + 1] = row
           if styled then self.styles[#self.lines] = paragraph[2] end
         end
       end
     else
-      self.lines = ui.wrap_text(tostring(text):gsub("\r\n", "\n"), w)
+      self.lines = wrap_lines(tostring(text):gsub("\r\n", "\n"), w)
     end
   end
   function methods:prepare(w, h)
@@ -407,6 +415,9 @@ function ui.text_view(opts)
       local row = self.lines[i]
       if not self.render then
         local style = self.styles and self.styles[i] or self.line_style and self.line_style(row, i)
+        if self.word_wrap and self.scrollbar and h == 1 and i < #self.lines then
+          row = ui.fit_head(row .. "…", self.content_width)
+        end
         row = ui.line(self.content_width, { row }, { style = style or focus and self.focus_style or self.style })
       end
       lines[#lines + 1] = row

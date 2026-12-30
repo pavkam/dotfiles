@@ -3462,6 +3462,11 @@ do
   eq(ui.chart_click(boxes, 1, 20), false)
 
   local pos, height
+  local wrapped = ui.text_view{ word_wrap = true, text = { { "one two three\nfour", "accent" }, "", "six" } }
+  fits(wrapped, 9, 6)
+  eq(table.concat(wrapped.lines, "|"), "one two|three|four||six")
+  eq(wrapped.styles[3], "accent")
+  eq(wrapped.styles[4], nil)
   local view = ui.text_view{ text = "report", scrollbar = true, render = function(_, w, h)
     height = h
     local rows = {}

@@ -1,0 +1,306 @@
+-- One task, one versioned save. Each question keeps its own draft, selection
+-- and cursor while the user moves through the form.
+return function(ui, options)
+  local id, task, saving = options.id
+  local header, destination = ui.status{}, ui.status{}
+  local question = ui.text_view{ scrollbar = true, word_wrap = true }
+  local tabs = ui.tabs{ items = {}, height = 1 }
+  local rule, write_in = ui.rule{}, ui.rule{ left = { { "✎ Other", "accent" } } }
+  local pages, current = {}
+  local form = ui.app{
+    body = ui.column{ header, question, destination }, focus = question,
+    keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
+    shortcuts = ui.edit_shortcuts{ title = "Decision",
+      { "Ctrl+S", "Save decision", alias = "F2", short = "Save" },
+      { "PgUp / PgDn", "Scroll question" }, { "Ctrl+R", "Reload questions and keep draft" },
+      { "Esc", "Cancel" } },
+  }
+
+  local function answer(page)
+    if not page.choices then
+      if not page.editor.value:find("%S") then return nil, "Write a decision first", "Write an answer" end
+      return { text = page.editor.value }
+    end
+    local selected, value = {}, {}
+    for i, option in ipairs(page.spec.options) do
+      if page.selected[i] then selected[#selected + 1] = option end
+    end
+    if #selected > 0 then value.choices = selected end
+    if page.selected.other then
+      if not page.editor.value:find("%S") then return nil, "Write an answer for Other", "Fill in Other" end
+      value.other = page.editor.value
+    end
+    if not next(value) then return nil, "Choose an option first", "Pick an option" end
+    return value
+  end
+
+  local function dirty()
+    for _, page in ipairs(pages) do
+      if next(page.selected) or page.editor.value:find("%S") then return true end
+    end
+  end
+
+  local function make_page(spec)
+    local page = { spec = spec, selected = {}, editor = ui.editor{ word_wrap = true } }
+    if spec.type == "text" then return page end
+    local multiple, items = spec.type == "multiple", {}
+    for i, label in ipairs(spec.options) do items[i] = { id = i, label = label } end
+    if spec.allow_other then items[#items + 1] = { id = "other", label = "Other (write in)" } end
+    page.choices = ui.records{
+      items = items, open_on_click = true, wheel_select = true,
+      render = function(option, width)
+        local checked = page.selected[option.id]
+        local mark = multiple and (checked and "[✓] " or "[ ] ") or (checked and "● " or "○ ")
+        local indent, rows = ui.width(mark), {}
+        for i, line in ipairs(ui.wrap_words(option.label, math.max(1, width - indent))) do
+          rows[i] = { { i == 1 and mark or string.rep(" ", indent), checked and "success" or "muted" },
+            { line, checked and "title" or "text" } }
+        end
+        return rows
+      end,
+      on_row_click = function(list, option)
+        -- A click can uncheck Other. Enter on that row resumes the draft.
+        if multiple and option.id == "other" and page.selected.other then
+          list:on_open(option)
+          return true
+        end
+      end,
+      on_open = function(_, option)
+        local key = option.id
+        if multiple then page.selected[key] = not page.selected[key] or nil
+        else page.selected = { [key] = true } end
+        page.writing = key == "other" and page.selected.other
+        form.focus = page.writing and page.editor or page.choices
+      end,
+    }
+    return page
+  end
+
+  local function show(index)
+    tabs.index, current = index, pages[index]
+    local spec = current.spec
+    local body = ui.column{ header }
+    if #pages > 1 then body[#body + 1] = tabs end
+    body[#body + 1] = question
+    body[#body + 1] = destination
+    body[#body + 1] = rule
+    if current.choices then
+      body[#body + 1] = current.choices
+      body[#body + 1] = write_in
+    end
+    body[#body + 1] = current.editor
+    form.body, form.focus = body, current.writing and current.editor or current.choices or current.editor
+    current.prompt = { spec.prompt }
+    current.compact = { spec.prompt, "", { "#" .. id .. "  " .. (task.title or ""), "title" } }
+    if task.description and task.description:find("%S") and task.description ~= spec.prompt then
+      local context = { "Task · " .. task.description, "muted" }
+      current.prompt[2], current.prompt[3], current.compact[4] = "", context, context
+    end
+    question.top, question.text = 1, current.prompt
+    rule.left = function(width)
+      local title = spec.type == "single" and "● Choose one"
+        or spec.type == "multiple" and (width >= 20 and "☑ Choose one or more" or "☑ Pick 1+")
+        or "✎ Your decision"
+      return { { title, "accent" } }
+    end
+    rule.badge = current.choices and function()
+      return { { current.choices.index .. "/" .. #current.choices.items, "info" } }
+    end or nil
+  end
+  function tabs:on_change(_, index) show(index) end
+
+  local function at_write_in(self)
+    return current and self.focus == current.choices and current.selected.other
+      and current.choices:current().id == "other"
+  end
+
+  function form:selection_value()
+    if not current then return end
+    if self.focus == current.choices then return current.choices:current().label end
+    return current.editor.value
+  end
+
+  function form:before_frame(width)
+    local writing = false
+    if current then
+      if self.focus == current.editor then current.writing = true
+      elseif self.focus == current.choices then current.writing = false end
+      writing = current.choices and current.writing and current.selected.other
+      -- Scrolling a long question or clicking a tab never steals typing focus.
+      self.focus = writing and current.editor or current.choices or current.editor
+    end
+    local hints = {}
+    if task and #pages > 1 then
+      hints[#hints + 1] = { "Tab", "Next question", short = "Next", action = "tab", priority = 1 }
+      for i, page in ipairs(pages) do
+        local mark = answer(page) and "✓ " or "  "
+        local label = width < 16 * #pages and "Q" or "Question "
+        tabs.items[i] = { label = mark .. label .. i }
+      end
+    end
+    if current and self.focus == current.choices then
+      if at_write_in(self) then hints[#hints + 1] = { "Enter", "Edit Other", short = "Edit", action = "open", priority = 1 } end
+      hints[#hints + 1] = { "Space", "Select", "accent", action = "select_option", priority = 1 }
+    end
+    hints[#hints + 1] = { "Esc", writing and "Back" or "Cancel", "muted", action = "quit" }
+    if task then hints[#hints + 1] = { "Ctrl+S", "Save", "success", priority = 0 } end
+    hints[#hints + 1] = current and self.focus == current.choices and task
+      and { "Ctrl+R", "Refresh", "key", action = "refresh", priority = 2 } or ui.refresh_hint
+    self.hints = hints
+  end
+
+  function form:on_layout(width, height)
+    local multi = #pages > 1
+    local choices = current and current.choices
+    local other = choices and current.selected.other
+    -- Reserve the prompt and answer before spending rows on labels and gaps.
+    -- An active write-in must always have a visible cursor, even on a phone.
+    tabs.height, tabs.hidden, tabs.disabled = 1, height < 4, not task
+    local fixed = multi and not tabs.hidden and 1 or 0
+    write_in.hidden = not other or height < 7
+    local minimum = other and (write_in.hidden and 2 or 3) or choices and 2 or 1
+    rule.hidden = height < fixed + minimum + 2
+    if current and not rule.hidden then fixed = fixed + 1 end
+    header.hidden = height < fixed + minimum + 2
+    destination.hidden = height < fixed + minimum + 3
+    fixed = fixed + (header.hidden and 0 or 1) + (destination.hidden and 0 or 1)
+    local gaps = fixed + (other and 3 or 1)
+    self.body.gap = height >= fixed + gaps + minimum + 2 and 1 or 0
+    local available = height - fixed - self.body.gap * gaps
+    local limit = math.max(1, math.min(available - minimum, math.floor(available / 2)))
+    if task then question.text = header.hidden and current.compact or current.prompt end
+    question:prepare(width, limit)
+    question.height = math.min(limit, #question.lines)
+    if choices then
+      current.editor.hidden = not other
+      choices.hidden = other and height < 3 and current.writing
+      choices.height = other and math.max(1, math.min(#choices.items, available - question.height - minimum + 1)) or nil
+    end
+    if task then options.summary(task, header, destination, width) end
+  end
+
+  local function same_form(specs)
+    if #pages ~= #specs then return false end
+    for i, page in ipairs(pages) do
+      local a, b = page.spec, specs[i]
+      if a.prompt ~= b.prompt or a.type ~= b.type or a.allow_other ~= b.allow_other
+        or #(a.options or {}) ~= #(b.options or {}) then return false end
+      for j, label in ipairs(a.options or {}) do if label ~= b.options[j] then return false end end
+    end
+    return true
+  end
+
+  local function unavailable(reason)
+    header.left = { { "⚠ Task #" .. id .. " unavailable", "warning" } }
+    question.text = { reason and reason:find("%S") and reason or "Task board unavailable" }
+    destination.left = { { "↻ ⌃R Retry", "info" } }
+  end
+
+  local function questions(item)
+    local specs = item.decision_questions
+    if specs == nil then
+      local prompt = item.decision_request or (item.user_hold and "You blocked this task. How should it resume?"
+        or item.status == "blocked" and "This task is blocked. How should it resume?" or item.description)
+      specs = { { type = "text", prompt = prompt } }
+    end
+    -- A partial or incompatible reply must never be interpreted as a new
+    -- free-text question. Leave the draft available for a retry.
+    if type(specs) ~= "table" or #specs == 0 then return end
+    for _, spec in ipairs(specs) do
+      if type(spec) ~= "table" or type(spec.prompt) ~= "string" or not spec.prompt:find("%S") then return end
+      if spec.type ~= "text" then
+        if spec.type ~= "single" and spec.type ~= "multiple" then return end
+        if type(spec.options) ~= "table" or #spec.options == 0 then return end
+        for _, label in ipairs(spec.options) do if type(label) ~= "string" or not label:find("%S") then return end end
+      end
+    end
+    return specs
+  end
+
+  function form:on_refresh()
+    if saving then return end
+    task, self.edit_notice = nil, nil
+    header.left, header.right = { { "◷ Loading task #" .. id .. "…", "muted" } }, nil
+    question.top, question.text = 1, "Loading question…"
+    destination.left, destination.right = {}, nil
+    return options.request(self, { op = "get", id = id }, function(item, problem)
+      if not item then unavailable(problem)
+      elseif item.read_only then unavailable("This board is read-only")
+      elseif not item.destination then unavailable("This task no longer needs a decision")
+      else
+        local specs = questions(item)
+        if not specs or not item.version or not item.recipient_version then
+          unavailable("Incomplete decision details. Press ⌃R to retry.")
+          return true
+        end
+        local unchanged = same_form(specs)
+        local function load()
+          task = item
+          if not unchanged then
+            pages, tabs.items = {}, {}
+            for i, spec in ipairs(specs) do pages[i] = make_page(spec) end
+          end
+          show(unchanged and tabs.index or 1)
+        end
+        if not unchanged and dirty() then
+          unavailable("The questions changed. Your old draft is still here.")
+          self:confirm("Discard the old answers and load the new questions?", load, { danger = true, verb = "Discard" })
+        else load() end
+      end
+      return true
+    end)
+  end
+
+  function form:on_key(key, data)
+    if saving then return key ~= "idle" end
+    if key == "quit" and current and current.choices and self.focus == current.editor then
+      current.writing, self.focus = false, current.choices
+      return true
+    end
+    if (key == "quit" or key == "close") and dirty() then
+      self:confirm("Discard the decision on task #" .. id .. "?", function() self.closed = true end,
+        { danger = true, verb = "Discard" })
+      return true
+    end
+    if key == "page_up" or key == "page_down" then return question:handle(key) end
+    if key == "tab" or key == "backtab" then
+      if task and #pages > 1 then return tabs:handle(key) end
+      if current and current.selected.other then
+        current.writing = not current.writing
+        self.focus = current.writing and current.editor or current.choices
+      end
+      return true
+    end
+    if (key == "select_option" or key == "text" and data == " ") and current and self.focus == current.choices then
+      return current.choices:handle("open")
+    end
+    if at_write_in(self) and (key == "open" or key == "text" or key == "insert") then
+      current.writing, self.focus = true, current.editor
+      return key == "open" or current.editor:handle(key, data)
+    end
+    if key ~= "save" then return false end
+    if not task then self.edit_notice = self.loading and "Loading question…" or "⌃R Reload the question first" return true end
+    local answers = {}
+    for i, page in ipairs(pages) do
+      local value, problem, short = answer(page)
+      if not value then
+        if page.selected.other then page.writing = true end
+        show(i)
+        local message = (#pages > 1 and "Question " .. i .. " · " or "") .. problem
+        self.edit_notice = ui.width(message) + 5 <= (self.width or 80) and message or short
+        return true
+      end
+      answers[i] = value
+    end
+    local request = { op = "decide", id = id, version = task.version, recipient_version = task.recipient_version }
+    if task.decision_questions then request.answers = answers else request.description = answers[1].text end
+    saving = true
+    return options.request(self, request, function(posted, problem)
+      saving = false
+      if posted then self.closed = true else self.edit_notice = problem end
+      return true
+    end)
+  end
+  form:on_refresh()
+  return form
+end

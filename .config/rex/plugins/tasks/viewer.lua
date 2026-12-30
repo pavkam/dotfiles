@@ -601,6 +601,10 @@ local records = ui.records{
   render = function(item, width, _, _, flat)
     if state.tab == "decisions" then
       local rows = { { { "? #" .. item.id .. "  ", "warning" }, { item.title, "title" } } }
+      local questions = item.decision_questions
+      if questions and #questions > 1 then
+        rows[1][1][1] = "? #" .. item.id .. " · " .. #questions .. " questions  "
+      end
       local lines = ui.wrap_words(item.decision_request or item.description, math.max(1, width - 2))
       for i = 1, math.min(3, #lines) do
         rows[#rows + 1] = { { "  " .. lines[i] .. (i == 3 and #lines > 3 and "…" or ""), "text" } }
@@ -859,6 +863,10 @@ end
 function decode(result, err)
   if not result or not result.ok then
     local message = first_line(err or (result and result.stderr))
+    if not message:find("%S") and result and result.stdout then
+      local ok, reply = pcall(rex.json.decode, result.stdout)
+      if ok and type(reply) == "table" and type(reply.error) == "string" then message = first_line(reply.error) end
+    end
     return nil, message:find("%S") and message or "Task board unavailable"
   end
   return rex.json.decode(result.stdout)
@@ -885,137 +893,37 @@ local function returns(item)
   if item.return_limit then return ("Returns used %d/%d"):format(item.return_limit - item.ttl, item.return_limit) end
 end
 
--- The editor runs in a separate terminal. Wake only its live Tasks viewer
--- after a confirmed save. Ctrl+R replaces a pending long poll with a fresh read.
-local function refresh_opener()
-  local parent = rex.args.decision_parent
-  if not parent then return end
-  local terminal = "com.superlogical.terminal"
-  local target = { session_id = rex.session_id, block_id = parent }
-  local status = rex.block.call(terminal, "program_status", target)
-  for _, record in ipairs(status and status.records or {}) do
-    if record.app == "rex-tasks" and record.id == rex.args.decision_parent_status and record.owner then
-      local process = rex.block.call(terminal, "process", target)
-      local foreground = process and process.foreground
-      if foreground and foreground.name == "rex" and foreground.pid == record.owner.pid then
-        target.data = "\18"
-        rex.block.call(terminal, "write", target)
-        return
-      end
-    end
-  end
-end
-
--- Read the question, task context and destination together. Only the task ID
--- travels in pane arguments, never the question or the answer.
+-- Pass just the task ID to the editor. Fetch fresh questions and handoff
+-- information together, and bind the entire answer to that snapshot.
 if rex.args.decision_id then
-  local id, task, saving = rex.args.decision_id
-  local header = ui.status{}
-  local question = ui.text_view{ scrollbar = true }
-  local destination = ui.status{}
-  local answer = ui.rule{ left = { { "✎ Your decision", "accent" } } }
-  local editor = ui.editor{ value = "", word_wrap = true }
-  local save_hint = { "Ctrl+S", "Save", "success", priority = 0 }
-  local cancel_hint = { "Esc", "Cancel", "muted" }
-  local form = ui.app{
-    body = ui.column{ header, question, destination, answer, editor },
-    focus = editor, bracketed_paste = true,
-    selection_value = function() return editor.value end,
-    keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
-    shortcuts = ui.edit_shortcuts{ title = "Decision", { "Ctrl+S", "Save decision and unblock", alias = "F2" },
-      { "PgUp / PgDn", "Scroll question" }, { "Ctrl+R", "Reload question and keep draft" }, { "Esc", "Cancel" } },
-  }
-  function form:on_layout(width, height)
-    -- Give short questions just their wrapped height. Drop the gaps first
-    -- when space is tight, keeping both the question and the draft visible.
-    self.body.gap = height >= 11 and 1 or 0
-    header.hidden, destination.hidden, answer.hidden = height < 5, height < 4, height < 3
-    local available = height - 3 - self.body.gap * 4
-    local limit = math.max(1, math.floor(available / 2))
-    question:prepare(width, limit)
-    question.height = math.min(limit, #question.lines)
-    if task then
-      local status = { { icon(task) .. " " .. title_case(task.effective_status), tone(task) } }
-      if task.priority and task.priority ~= 0 then status[#status + 1] = { "  ↑ Priority " .. task.priority, "muted" } end
-      header.right = width >= ui.measure(status) + 18 and status or { { icon(task), tone(task) } }
-      local budget = returns(task)
-      if budget and width < ui.measure(destination.left) + #budget + 4 then budget = budget:match("%d+/%d+$") end
-      destination.right = budget and width >= ui.measure(destination.left) + #budget + 3
-        and { { "↻ " .. budget, "muted" } } or nil
-    end
-  end
-  function form:before_frame()
-    -- Scroll the question with the mouse without redirecting the next keystroke.
-    self.focus = editor
-    self.hints = task and { save_hint, cancel_hint, ui.refresh_hint } or { cancel_hint, ui.refresh_hint }
-  end
-  function form:on_refresh()
-    if saving then return end
-    local argv, opts = command({ op = "get", id = id }, true)
-    task, self.edit_notice = nil, nil
-    header.left, header.right = { { "◷ Loading task #" .. id .. "…", "muted" } }, nil
-    question.top, question.text = 1, "Loading question…"
-    destination.left, destination.right = {}, nil
-    self:read_async(argv, opts, function(result, err)
-      local item, problem = decode(result, err)
-      if type(item) ~= "table" or item.id ~= id then
-        problem, item = problem or (type(item) == "table" and item.error) or "Invalid task response", nil
-      end
-      if not item or item.read_only or not item.destination then
-        local reason = not item and ui.readable_error(problem or "Task board unavailable")
-          or item.read_only and "This board is read-only" or "This task no longer needs a decision"
-        header.left = { { "⚠ Task #" .. id .. " unavailable", "warning" } }
-        question.text = { reason }
-        destination.left = { { "↻ ⌃R " .. (not item and "Retry" or "Refresh"), "info" } }
-        return true
-      end
-      task = item
-      local project = item.project_title or ("Project #" .. item.project)
-      local lane = item.lane_title or lane_name(item)
-      header.left = { { "#" .. id .. "  ", tone(item) }, { item.title, "title" },
-        { "  ·  " .. icons.project .. " " .. project, "muted" }, { "  ›  " .. icons.lane .. " " .. lane, "info" } }
-      local text = item.decision_request or (item.user_hold and "You blocked this task. How should it resume?"
-        or "This task is blocked. How should it resume?")
-      question.top, question.text = 1, { text }
-      if item.description and item.description:find("%S") and item.description ~= text then
-        question.text[#question.text + 1] = ""
-        question.text[#question.text + 1] = { "Task · " .. item.description, "muted" }
-      end
-      local lead = item.coordinator and actor(item.coordinator, true)
-      destination.left = not lead and { { glyph("agent") .. " No lead", "muted" }, { "  ↩ Return to queue", "info" } }
-        or { { (item.destination == "lead queue" and "≡ Queue for " or "→ Assign to ") .. lead, "info" } }
-      self.edit_notice = nil
-      return true
+  local function request(view, args, done)
+    local argv, opts
+    if args.op == "get" then argv, opts = command(args, true) else argv, opts = write_command(args) end
+    return view:read_async(argv, opts, function(result, err)
+      local data, problem = decode(result, err)
+      if type(data) == "table" and data.id == args.id and not data.error then return done(data) end
+      return done(nil, ui.readable_error(problem or (type(data) == "table" and data.error) or "Invalid task response"))
     end, true)
   end
-  function form:on_key(key)
-    if saving then return key ~= "idle" end
-    if key == "quit" and editor.value:find("%S") then
-      self:confirm("Discard the decision on task #" .. id .. "?", function() self.closed = true end,
-        { danger = true, verb = "Discard" })
-      return true
-    end
-    if key == "page_up" or key == "page_down" then return question:handle(key) end
-    if key ~= "save" then return false end
-    if not task then self.edit_notice = self.loading and "Loading question…" or "⌃R Reload the question first" return true end
-    if not editor.value:find("%S") then self.edit_notice = "Write a decision first" return true end
-    local argv, opts = write_command{ op = "decide", id = id, version = task.version,
-      recipient_version = task.recipient_version, description = editor.value }
-    saving = true
-    return self:read_async(argv, opts, function(result, err)
-      saving = false
-      local posted, problem = decode(result, err)
-      if type(posted) == "table" and posted.id == id and not posted.error then
-        self.closed = true
-        -- A missing opener cannot undo the save. Other views still follow the board.
-        pcall(refresh_opener)
-      else
-        self.edit_notice = problem or (type(posted) == "table" and posted.error) or "Could not save decision"
-      end
-      return true
-    end, true)
+  local function summary(item, header, destination, width)
+    local project = item.project_title or ("Project #" .. item.project)
+    local lane = item.lane_title or lane_name(item)
+    local status = { { icon(item) .. " " .. title_case(item.effective_status), tone(item) } }
+    if item.priority and item.priority ~= 0 then status[#status + 1] = { "  ↑ Priority " .. item.priority, "muted" } end
+    header.left = { { "#" .. item.id .. "  ", tone(item) }, { item.title, "title" },
+      { "  ·  " .. icons.project .. " " .. project, "muted" }, { "  ›  " .. icons.lane .. " " .. lane, "info" } }
+    header.right = width >= ui.measure(status) + 18 and status or { { icon(item), tone(item) } }
+    local lead = item.coordinator and actor(item.coordinator, true)
+    destination.left = not lead and { { glyph("agent") .. " No lead", "muted" }, { "  ↩ Return to queue", "info" } }
+      or { { (item.destination == "lead queue" and "≡ Queue for " or "→ Assign to ") .. lead, "info" } }
+    local budget = returns(item)
+    if budget and width < ui.measure(destination.left) + #budget + 4 then budget = budget:match("%d+/%d+$") end
+    destination.right = budget and width >= ui.measure(destination.left) + #budget + 3
+      and { { "↻ " .. budget, "muted" } } or nil
   end
-  form:on_refresh()
+  local form = dofile(ui.plugin_dir() .. "decision.lua")(ui, {
+    id = rex.args.decision_id, request = request, summary = summary,
+  })
   return form:run{ id = child_status("tasks-decision"), app = "rex-tasks" }
 end
 
@@ -1139,7 +1047,9 @@ local function event_document(event, pane)
   for key, change in pairs(changes) do
     local shown = identity[key] ~= nil and identity[key] == change.after or
       ((key == "project" or key == "lane") and change.after == event.parent)
-    if key ~= "description" and key ~= "owner_program" and not key:match("pane_program$")
+    -- The readable request and comment already cover these structured fields.
+    if key ~= "decision_questions" and key ~= "decision_answers"
+        and key ~= "description" and key ~= "owner_program" and not key:match("pane_program$")
         and not (created and shown and change.before == nil) then
       keys[#keys + 1] = key
     end
@@ -1492,16 +1402,12 @@ local decision_pane = ui.pane_toggle(rex, function()
   return open_pane("Decisions", { collection = "decisions", project = state.project, project_title = state.project_title })
 end)
 
-local function viewer_status()
-  return state.id and child_status("tasks-record") or rex.args.status_id
-    or collection_title and child_status("tasks-questions")
-    or rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"
-end
-
+-- Track only our editor. When its layer closes, re-read the board right
+-- away, even if a remote long poll is pending or this list has been idle.
+local decision_editor = ui.pane_toggle(rex)
 local function decide(item)
   if route.read_only then app.edit_notice = read_only_message() return end
-  open_pane(ui.pane_title("Decision #" .. item.id, item.title), { decision_id = item.id,
-    decision_parent = rex.block_id, decision_parent_status = viewer_status() })
+  decision_editor.id = open_pane(ui.pane_title("Decision #" .. item.id, item.title), { decision_id = item.id })
 end
 
 function records:on_open(item)
@@ -1950,10 +1856,9 @@ app = ui.app{
     if not waiting_for_page() and not state.unavailable then return list end
   end,
   on_refresh = function() load_page{ keep_content = true } end,
-  -- Probe for a new revision every second while in use, every 10 s when idle
-  -- and every 30 s in a background tab. The long-poll read stays primary: the
-  -- scheduler never overlaps it.
-  auto_refresh = { every = 1, idle_every = 10, hidden_every = 30,
+  -- Keep visible decision queues current while the user reads or answers in
+  -- another pane. The scheduler never overlaps a pending long poll.
+  auto_refresh = { every = 1, idle_every = rex.args.collection == "decisions" and 1 or 10, hidden_every = 30,
     run = function() load_page{ quiet = true } return false end },
   on_tick = function(self, now)
     if handoff then
@@ -1973,6 +1878,10 @@ app = ui.app{
     end
     local expired = expire_notice(now)
     local pane_changed = activity_pane:check() or decision_pane:check()
+    if decision_editor:check() then
+      load_page{ keep_content = true }
+      pane_changed = true
+    end
     -- Without the run loop's scheduler (embedded or tests), probe from the tick.
     local fetched = (not self.refresh_state and now - last_poll >= 1 and load_page{ quiet = true }) or expired or pane_changed
     fetched = poll_lane_totals() or fetched
@@ -2323,5 +2232,7 @@ if rex.args.status_id and not state.id then
     end
   end
 end
-app:run{ id = viewer_status(), app = "rex-tasks" }
+local root_status = rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"
+app:run{ id = state.id and child_status("tasks-record") or rex.args.status_id
+  or collection_title and child_status("tasks-questions") or root_status, app = "rex-tasks" }
 if loaded then io.write("\27]7501;state=clear:id=board-loaded\7") io.flush() end

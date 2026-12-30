@@ -3021,7 +3021,7 @@ do
     }
     host.session = { list_blocks = function()
       return { blocks = { { block_id = "unrelated", window_id = "other" },
-        { block_id = host.block_id, window_id = "here" } } }
+        { block_id = host.block_id, window_id = "here" }, comment_layer and { block_id = "editor" } } }
     end, new_layer = function(spec)
       check(spec.window_id == "here" and spec.focus and #spec.bounds == 4)
       comment_layer = spec
@@ -3127,6 +3127,7 @@ do
     check(args.collection == "decisions" and args.project == project.id and args.board == "shared")
     local pane = start(args)
     check(request.id == project.id and request.tab == "decisions")
+    check(pane.auto_refresh.idle_every == 1 and root.auto_refresh.idle_every == 10)
     local queue = screen(pane, 90, 22)
     has(queue, "Ship the import feature now?")
     check(not queue:find("Decisions", 1, true), "The native pane already names the Decisions list")
@@ -3136,21 +3137,11 @@ do
     args = comment_layer.layout.block.options.command[4]
     check(args.decision_id == pending.id and args.board == "shared" and not args.decision_request)
     has(comment_layer.layout.block.label, "Decision #8 · Release")
-    check(args.decision_parent == "pane-" .. #parents and args.decision_parent_status == pane.status.id)
     comment_layer = nil
     key(pane, "open")
     check(comment_layer.layout.block.options.command[4].decision_id == pending.id)
-    local writes, job, deferred, refreshed = 0, nil, true, 0
+    local writes, job, deferred = 0, nil, true
     local host = { session = {}, json = { encode = function(v) return v end, decode = function(v) return v end },
-      block = { call = function(_, method, target)
-        check(target.block_id == args.decision_parent and target.session_id == "test")
-        if method == "program_status" then
-          return { records = { { id = pane.status.id, app = "rex-tasks", owner = { pid = 42 } } } }
-        elseif method == "process" then return { foreground = { pid = 42, name = "rex" } } end
-        check(method == "write" and target.data == "\18")
-        refreshed, feeds.decisions = refreshed + 1, {}
-        key(pane, pane:binding(target.data))
-      end },
       exec = { start = function(command, opts)
         job = { request = opts.stdin, running = function(self) return not self.result end,
           wait = function(self) return self.result end }
@@ -3167,6 +3158,12 @@ do
     job.result = { ok = false, stderr = "" }
     has(screen(form, 32, 11), "Task board unavailable")
     has(screen(form, 32, 11), "⌃R Retry")
+    key(form, "refresh")
+    job.result = { ok = false, stderr = "", stdout = { error = "Missing task" } }
+    has(screen(form), "Missing task")
+    key(form, "refresh")
+    job.result = { ok = true, stdout = { error = "Read refused" } }
+    has(screen(form), "Read refused")
     key(form, form:binding("\19"))
     check(writes == 0)
     deferred = false
@@ -3200,7 +3197,9 @@ do
     check(job.request.id == 8 and job.request.recipient_version == 3 and job.request.board == "shared")
     job.result = { ok = false, stderr = "Version changed" }
     has(screen(form), "Version changed")
-    check(refreshed == 0 and not form.closed)
+    pane.refresh_state = { mode = "idle" }
+    pane:on_tick(os.time())
+    check(not form.closed and pane:selection_value() == pending.decision_request)
     pending.version = 20
     pending.coordinator, pending.destination = nil, "general queue"
     key(form, "refresh")
@@ -3210,7 +3209,50 @@ do
     check(writes == 2 and job.request.version == 20 and job.request.description == "Wait for QA\nThen ship.")
     job.result = { ok = true, stdout = { id = 8 } }
     form:poll_read()
-    check(form.closed and not pane.closed and refreshed == 1)
+    check(form.closed and not pane.closed)
+    -- An idle list refreshes when its editor closes, without sending a key
+    -- to the opener. The next pending task is ready to answer immediately.
+    pending = item(9, "task", "Export", "Test the printed copy", lane.id, 0, "needs decision")
+    pending.project, pending.lane, pending.version = project.id, lane.id, 22
+    pending.recipient_version, pending.destination = 0, "general queue"
+    pending.decision_request = "Format? Pages? Where?"
+    pending.decision_questions = {
+      { type = "single", prompt = "Format?", options = { "PNG", "JPEG", "SVG" } },
+      { type = "multiple", prompt = "Pages?", options = { "Cover", "Index" }, allow_other = true },
+      { type = "text", prompt = "Where?" },
+    }
+    feeds.decisions, comment_layer = { pending }, nil
+    pane:on_tick(os.time())
+    has(screen(pane), "3 questions")
+    check(pane:selection_value() == pending.decision_request)
+    key(pane, "open")
+    form = launch("tasks", host, nil, comment_layer.layout.block.options.command[4])
+    has(screen(form), "○ PNG")
+    key(form, "down")
+    has(key(form, "text", " "), "● JPEG")
+    key(form, "tab")
+    key(form, "open")
+    key(form, "down")
+    key(form, "down")
+    key(form, "open")
+    key(form, "text", "Appendix")
+    has(screen(form, 20, 9), "Appendix")
+    key(form, "tab")
+    key(form, "text", "Archive")
+    key(form, form:binding("\19"))
+    local answers = job.request.answers
+    check(writes == 3 and job.request.id == 9 and job.request.version == 22 and not job.request.description)
+    check(#answers == 3 and answers[1].choices[1] == "JPEG" and answers[2].choices[1] == "Cover")
+    check(answers[2].other == "Appendix" and answers[3].text == "Archive")
+    job.result = { ok = true, stdout = { error = "Save refused" } }
+    has(screen(form), "Save refused")
+    check(not form.closed and form.focus.value == "Archive")
+    key(form, form:binding("F2"))
+    job.result = { ok = true, stdout = { id = 9 } }
+    form:poll_read()
+    check(form.closed)
+    feeds.decisions, comment_layer = {}, nil
+    pane:on_tick(os.time())
     has(screen(pane), "No decisions waiting")
     split, comment_layer = nil, nil
   end

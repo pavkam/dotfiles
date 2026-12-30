@@ -1,0 +1,284 @@
+-- Exercise the decision controller with the shared toolkit, including hit
+-- testing, keyboard bindings and delayed reads. No user board is involved.
+local tasks = require("tests.support.tasks")
+local ui = dofile(tasks.root .. "/lib/ui.lua")
+local decision = dofile(tasks.plugin .. "/decision.lua")
+
+describe("Decisions", function()
+  local form, item, writes, finish, get
+
+  local function frame(w, h)
+    w, h = w or 88, h or 24
+    local lines = form:frame(w, h)
+    for i = 1, h do
+      lines[i] = (lines[i] or ""):gsub("\27%[[%d;]*m", "")
+      assert.is_true(ui.width(lines[i]) <= w, lines[i])
+    end
+    return table.concat(lines, "\n"), lines
+  end
+
+  local function press(raw, input)
+    form:handle(form:binding(raw) or "text", input or raw)
+    return frame()
+  end
+
+  local function click(label, w, h)
+    local _, lines = frame(w, h)
+    for y, line in ipairs(lines) do
+      local pos = line:find(label, 1, true)
+      if pos then
+        local x = ui.width(line:sub(1, pos - 1)) + 1
+        form:handle("click", y, x)
+        form:handle("release", y, x)
+        return frame(w, h)
+      end
+    end
+    error("Cannot find " .. label .. "\n" .. table.concat(lines, "\n"))
+  end
+
+  local function start()
+    form = decision(ui, {
+      id = 12,
+      summary = function(_, header, destination)
+        header.left, destination.left = { "#12  Export" }, { "↩ Return to queue" }
+      end,
+      request = function(_, request, done)
+        assert.are.equal(12, request.id)
+        if request.op == "get" then return get(done) end
+        assert.are.equal("decide", request.op)
+        writes[#writes + 1], finish = request, done
+        return true
+      end,
+    })
+    return frame()
+  end
+
+  before_each(function()
+    item = { id = 12, version = 5, recipient_version = 2, destination = "general queue",
+      description = "Use this for the next export.",
+      decision_questions = {
+        { type = "single", prompt = "Format?", options = { "PNG", "PDF", "SVG" } },
+        { type = "multiple", prompt = "Pages?", options = { "Cover", "Notes", "Index" }, allow_other = true },
+        { type = "text", prompt = "Where?" },
+      } }
+    writes, finish = {}, nil
+    get = function(done) return done(item) end
+  end)
+
+  it("starts with no defaults, validates all pages and submits once with Ctrl+S", function()
+    local screen = start()
+    assert.matches("○ PNG", screen)
+    assert.matches("Question 3", screen)
+    assert.matches("⌃S Save", screen)
+    assert.matches("Choose an option first", press("\19"))
+    assert.matches("● PNG", press(" "))
+    press("[B")
+    screen = press("\r")
+    assert.matches("○ PNG", screen)
+    assert.matches("● PDF", screen)
+    assert.matches("Pages%?", press("F2"))
+    press(" ")
+    press("[B")
+    press("\r")
+    press("[B")
+    press("[B")
+    press(" ")
+    assert.matches("Write an answer for Other", press("\19"))
+    press("Appendix")
+    assert.matches("Where%?", press("\9"))
+    press("Shared folder")
+    press("\r")
+    press("Under drafts")
+    assert.matches("Appendix", press("[Z"))
+    assert.matches("● PDF", press("[Z"))
+    press("\19")
+    press("F2")
+    press("\18")
+    assert.are.same({ { op = "decide", id = 12, version = 5, recipient_version = 2, answers = {
+      { choices = { "PDF" } }, { choices = { "Cover", "Notes" }, other = "Appendix" },
+      { text = "Shared folder\nUnder drafts" },
+    } } }, writes)
+    finish(item)
+    assert.is_true(form.closed)
+  end)
+
+  it("uses the same radio and checkbox selections for mouse and keyboard", function()
+    start()
+    click("SVG")
+    assert.matches("● PDF", click("PDF"))
+    assert.are.equal("PDF", form:selection_value())
+    click("Question 2")
+    click("Cover")
+    click("Notes")
+    assert.matches("%[✓%] Notes", frame())
+    click("Other")
+    press("Summary")
+    form:handle("quit")
+    assert.is_nil(form.closed)
+    press("[A")
+    press(" ")
+    click("Question 3")
+    press("Archive")
+    click("Save")
+    assert.are.same({ { choices = { "PDF" } }, { choices = { "Cover", "Notes", "Index" }, other = "Summary" },
+      { text = "Archive" } }, writes[1].answers)
+    finish(nil, "Version changed")
+    assert.matches("Version changed", frame())
+    item.version = 8
+    assert.matches("Archive", press("\18"))
+    click("Question 2")
+    assert.matches("Summary", frame())
+    press("F2")
+    assert.are.equal(8, writes[2].version)
+    assert.are.same(writes[1].answers, writes[2].answers)
+  end)
+
+  it("keeps a write-in distinct from a single named choice", function()
+    local spec = item.decision_questions[1]
+    spec.allow_other, item.decision_questions = true, { spec }
+    start()
+    click("PDF")
+    click("Other")
+    press("EPS")
+    local screen = frame()
+    assert.matches("○ PDF", screen)
+    assert.matches("● Other", screen)
+    click("PNG")
+    assert.is_nil(frame():find("EPS", 1, true))
+    press("F2")
+    assert.are.same({ { choices = { "PNG" } } }, writes[1].answers)
+  end)
+
+  it("allows only a write-in and keeps the named choices unchecked", function()
+    item.decision_questions = { item.decision_questions[2] }
+    start()
+    click("Other")
+    press("Back cover")
+    assert.matches("Back cover", frame(20, 9))
+    assert.matches("Back cover", frame(32, 12))
+    press("\19")
+    assert.are.same({ { other = "Back cover" } }, writes[1].answers)
+  end)
+
+  it("resumes editing Other with Enter or typing, leaving Space to toggle", function()
+    start()
+    press(" ")
+    press("\9")
+    click("Other")
+    press("First")
+    form:handle("quit")
+    assert.matches("Edit", frame())
+    press("\r")
+    press(" draft")
+    form:handle("quit")
+    press("!")
+    assert.matches("First draft!", frame())
+    form:handle("quit")
+    press(" ")
+    assert.matches("%[ %] Other", frame())
+    press(" ")
+    assert.matches("First draft!", frame())
+    click("Other (write in)")
+    assert.matches("%[ %] Other", frame())
+  end)
+
+  it("shows the full wrapped question and lets a continuation line select an option", function()
+    local spec = item.decision_questions[1]
+    spec.prompt = "Which format should new exports use?"
+    spec.options[1] = "PNG with a transparent background for all pages"
+    start()
+    assert.matches("exports use%?", frame(32, 14))
+    click("background", 32, 18)
+    assert.matches("● PNG", frame(32, 18))
+    assert.are.equal(spec.options[1], form:selection_value())
+  end)
+
+  it("keeps the old draft until a changed question is accepted", function()
+    item.decision_questions = { item.decision_questions[3] }
+    start()
+    press("Old answer")
+    item.decision_questions = { { type = "text", prompt = "What time?" } }
+    item.version = 7
+    assert.matches("Discard the old answers", press("\18"))
+    press("\r")
+    assert.matches("Old answer", frame())
+    press("\19")
+    assert.are.equal(0, #writes)
+    press("\18")
+    form:handle("accelerator", "d")
+    local screen = frame()
+    assert.matches("What time%?", screen)
+    assert.is_nil(screen:find("Old answer", 1, true))
+    press("Morning")
+    press("\19")
+    assert.are.same({ { text = "Morning" } }, writes[1].answers)
+    assert.are.equal(7, writes[1].version)
+  end)
+
+  it("shows read-only and resolved tasks without an active save", function()
+    item.read_only = true
+    assert.matches("read%-only", start())
+    press("\19")
+    item.read_only, item.destination = nil, nil
+    assert.matches("no longer needs a decision", press("\18"))
+    press("F2")
+    assert.are.equal(0, #writes)
+  end)
+
+  it("treats missing questions, unknown types and incomplete replies as retryable", function()
+    local specs = item.decision_questions
+    for _, broken in ipairs({ {}, { { type = "text" } }, { { type = "other", prompt = "Where?" } },
+        { { type = "single", prompt = "Pick one" } }, { { type = "multiple", options = { false } } } }) do
+      item.decision_questions = broken
+      assert.matches("Incomplete decision details", start())
+      press("F2")
+      assert.are.equal(0, #writes)
+    end
+    item.decision_questions, item.recipient_version = specs, nil
+    assert.matches("Incomplete decision details", start())
+    item.recipient_version = 0
+    assert.matches("○ PNG", press("\18"))
+  end)
+
+  it("keeps Ctrl+S primary and F2 secondary in Actions and the small footer", function()
+    start()
+    for _, size in ipairs({ { 20, 9 }, { 24, 12 }, { 32, 14 }, { 76, 20 }, { 142, 34 } }) do
+      local screen = frame(size[1], size[2])
+      assert.matches("Format%?", screen)
+      assert.matches("⌃S Save", screen)
+      assert.matches("○ PNG", screen)
+      assert.matches("1/3", screen)
+    end
+    local saved
+    for _, action in ipairs(ui.palette_items(form)) do
+      if action.action == "save" then saved = action end
+    end
+    assert.are.equal("Ctrl+S", saved.key)
+    assert.are.equal("F2", saved.alias)
+  end)
+
+  it("shows a compact error and signals more content in a one-row prompt", function()
+    item.decision_questions[1].prompt = "Which format should we default to?"
+    start()
+    assert.matches("…", frame(20, 9))
+    form:handle("save")
+    assert.matches("Pick an option", frame(20, 9))
+    form:handle("page_down")
+    assert.matches("default", frame(20, 9))
+    assert.matches("Space Select", frame(32, 12))
+  end)
+
+  it("requires a reload after a failed read and preserves a written draft", function()
+    item.decision_questions = { item.decision_questions[3] }
+    start()
+    press("Draft")
+    get = function(done) return done(nil, "Network unavailable") end
+    assert.matches("Network unavailable", press("\18"))
+    press("\19")
+    assert.are.equal(0, #writes)
+    get = function(done) return done(item) end
+    assert.matches("Draft", press("\18"))
+    press("\19")
+    assert.are.same({ { text = "Draft" } }, writes[1].answers)
+  end)
+end)

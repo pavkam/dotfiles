@@ -91,10 +91,21 @@ project scope. The count includes folded work and tasks waiting on prerequisites
 Use **Enter** or click **Decide** on a question. The same action is on the
 Progress and Details bars for both blocked tasks and requests for a decision.
 
-Read the question and destination, type your decision and press **F2** or
-**Ctrl+S**. Scroll long questions with **PgUp/PgDn** or the mouse.
-**Esc** asks before discarding a draft. If a task or lead changed, **Ctrl+R**
-reloads the question without losing your text. Check the new context before saving.
+The editor shows the task, project, lane and where your answer will go.
+Use **Tab** and **Shift+Tab** or click a question to move between them.
+Check marks show which questions have answers. Use **↑/↓** and **Space** or
+click an option. Circles allow one choice and checkboxes allow several.
+When **Other** is available, select it and type a write-in. **Esc** returns
+to the options. On a checked **Other** row, **Enter** resumes editing.
+Written questions accept multiple lines.
+
+Press **Ctrl+S Save** or **F2** to send all answers together. An incomplete
+form takes you to the first missing answer. The list refreshes as soon as
+the editor closes. Scroll long questions with **PgUp/PgDn** or the mouse.
+**Esc** asks before discarding a draft. **Ctrl+R** retries a failed load and
+preserves answers when the questions are unchanged. If the questions changed,
+the editor asks before replacing the old draft. Older requests, blocked tasks
+and automatic return-limit questions still accept a written decision.
 
 Saving records one decision comment and lifts the hold together. The lead
 gets a notice pointing to the answer. The task goes into progress with the
@@ -299,8 +310,8 @@ project move TASK done
   Keep the affected task and describe the choice, recommendation and impact.
   Link one open question on that task when relevant. Saving the decision
   answers only that question. Other questions remain for the lead. For a
-  standalone question create a task in the appropriate lane with status
-  `needs decision` and the question in `description`. The Decisions pane
+  standalone decision use `project task LANE TITLE --questions JSON`.
+  Keep the task description for background. The Decisions pane
   excludes ordinary member questions and routine blocks.
 - **Review.** Submit from in progress with a fresh artifact reference.
   Use an immutable commit or patch plus the tests and base revision. A
@@ -397,6 +408,34 @@ decision, stop a direct filesystem edit, authenticate someone selecting a
 different pane, or prevent an older backend from writing. Use the same
 updated plugin everywhere and verify the actual work before release.
 
+### Asking for a decision
+
+Use `project escalate TASK --text PROMPT` for one written answer or
+`--questions` for a JSON array. Pass `-` to read from standard input.
+The same flags on `project task` create a task that starts in **Needs decision**.
+
+```sh
+project escalate 42 --questions - <<'JSON'
+[
+  {"type":"single","prompt":"Which format should we use?","options":["PNG","JPEG","SVG"]},
+  {"type":"multiple","prompt":"Which pages should be included?","options":["Cover","Notes","Index"],"allow_other":true},
+  {"type":"text","prompt":"What should the file be called?"}
+]
+JSON
+```
+
+Each question requires a nonempty prompt. For `single` and `multiple`, supply
+distinct one-line labels in `options`. Either type can include `allow_other`
+to offer a write-in. Provide at least two choices including that write-in.
+No option starts selected. Each question requires an answer.
+
+The board stores the pending form in `decision_questions` and a readable
+summary in `decision_request`. After saving, `project show TASK` includes
+a decision comment with `decision_answers` in question order. Each entry
+contains the prompt, type, and either `text` or the selected labels in
+`choices` and any write-in in `other`. A write-in can stand alone. Only
+the interactive viewer can submit answers.
+
 ### Team operations
 
 | Operation | Inputs and result |
@@ -405,7 +444,7 @@ updated plugin everywhere and verify the actual work before release.
 | `join` | `project`. Register this block as pending or refresh its existing entry. |
 | `assign` | `project`, numeric `member`, `role=builder\|reviewer\|ux\|remove`, optional `lane` and project `version`. |
 | `ask`, `answer` | Task ID for a question, question comment ID for its answer, both in `id`. Supply `description`. |
-| `request_decision` | Task `id`, current `version`, question in `description` and optional open question comment ID in `question`. Moves the task to Needs decision. |
+| `request_decision` | Task `id`, current `version`, `questions` as a JSON array encoded in a string and optional open member question ID in `question`. Moves the task to Needs decision. |
 | `ttl` | Task `id`, current `version` and positive integer `ttl` for the total return limit. The task reports remaining `ttl` and original `return_limit`. |
 | `review` | Task `id`, submitted task `version` and findings in `description`. Returns the review comment. |
 | `recover` | `project`, current project `version`, replacement reason in `description`. Returns the team snapshot. |
@@ -655,8 +694,9 @@ rex do -s "$session" -b "$block" task_contact thread="$CODEX_THREAD_ID"
 ## Status and completion
 
 Tasks start in `backlog`. Supply an optional positive `ttl` at creation.
-Create a question with `needs decision` or escalate an existing task with
-`request_decision`. The other writable statuses are `backlog`, `todo`,
+Create a task with `status=needs decision` or escalate an existing task with
+`request_decision`. Both require [structured questions](#asking-for-a-decision).
+The other writable statuses are `backlog`, `todo`,
 `blocked`, `in progress`, `in review`, `integrating`, `done`, `cancelled`
 and `superseded`. The API also accepts `superseeded`. Superseding requires
 another task's ID in `superseded_by` in the same write. Cycles, including
