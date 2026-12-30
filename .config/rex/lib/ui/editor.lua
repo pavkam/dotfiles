@@ -970,10 +970,12 @@ function rich:current_item()
   return self.rows[i].item
 end
 
-function rich:select_item(index)
+function rich:select_item(index, from_below)
   if not self.item_list or not self.item_list.rows[index] then return false end
   self.item_list:select(index)
-  self.cursor, self.anchor, self.goal = self.item_list:current().start, nil, nil
+  local item = self.item_list:current()
+  self.cursor, self.anchor, self.goal = item.start, nil, nil
+  if from_below and item.last - item.first >= self.page then self.cursor = self.rows[item.last].start end
   self.free_scroll, self.show_caret = false, false
   return true
 end
@@ -998,11 +1000,18 @@ local function browse_document(self, key)
   local down, step = key == "down", key == "down" and 1 or -1
   local top, bottom = self.top, math.min(#self.rows, self.top + self.page - 1)
   local current = self:current_item()
+  -- Paging or using the wheel can leave the caret outside the viewport.
+  -- Continue through a partly visible item instead of reselecting its start.
+  if not current and self.free_scroll then
+    local edge = self.rows[down and top or bottom]
+    local part = edge and edge.item
+    if part and ((down and part.first < top) or (not down and part.last > bottom)) then current = part end
+  end
   if current then
     -- A single tall item can span more than one screen.
     if (down and current.last > bottom) or (not down and current.first < top) then
       self.cursor = self.rows[down and bottom + 1 or top - 1].start
-    elseif self:select_item(current.index + step) then
+    elseif self:select_item(current.index + step, not down) then
       return true
     else
       self.cursor = down and #self.value or 0
@@ -1013,7 +1022,7 @@ local function browse_document(self, key)
     if (down and self.cursor ~= #self.value) or (not down and not above) then
       for i = down and top or bottom, down and bottom or top, step do
         local row = self.rows[i]
-        if row.item then return self:select_item(row.item.index) end
+        if row.item then return self:select_item(row.item.index, not down) end
       end
     end
   end

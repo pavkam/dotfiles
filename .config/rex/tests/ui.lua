@@ -1491,6 +1491,19 @@ do
   for _ = 1, 24 do if show("down"):find("Finish", 1, true) then break end end
   show("down")
   eq(reader:current_item().id, "third")
+  local tall = reader.item_list.items[2]
+  assert(show("up"):find("Finish", 1, true), "Enter an oversized item from its bottom edge")
+  eq(reader:current_item(), tall)
+  eq(reader.top, tall.last - reader.page + 1)
+  show("up")
+  eq(reader.top, tall.last - reader.page)
+  show("first")
+  for _ = 1, 7 do show("page_down") end
+  local offset = reader.top
+  assert(tall.first < offset and tall.last > offset + reader.page)
+  show("down")
+  eq(reader.top, offset + 1, "Paging into a tall item preserves the reading position")
+  eq(reader:current_item(), tall)
   eq(show("first"):find("Notes", 1, true), 1)
   eq(reader.top, 1)
   eq(reader:current_item(), nil)
