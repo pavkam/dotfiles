@@ -27,7 +27,6 @@ project lane PROJECT "Index"
 project task LANE "Build index" --description - --path search:src/index --needs ID --ready
 project assign PROJECT MEMBER reviewer         # builder, reviewer, ux or remove, --lane to restrict
 project edit TASK --needs ID --priority 5      # change a plan
-project edit LANE --progress-minutes 120       # time limits, also --blocked-minutes and --review-minutes, 0 inherits
 project team PROJECT --wip 2                   # start team mode on a project, or resize it
 project answer QUESTION "Keep it. Resume."
 project escalate TASK --text "What should the exported file be called?"
@@ -91,7 +90,7 @@ JSON
 
 Handoffs reach you through mesh. Wait on the project in the background for the rest. After a message, check-in or wait, inspect the roster, decisions, lead queue, reviews, capacity and ready work. Process pages in order and acknowledge only processed events in this project. Acknowledging a notice leaves decisions outstanding. Look at history on resume. A pane notice can be delayed or lost.
 
-**Time limits.** A task may stay in progress, in review or blocked for one hour each, unless its project or lane sets another limit. Then the board tells the owner, 10 minutes later the lead, and 10 minutes after that it returns the task to todo and frees the claim. A comment does not stop this. Finish, submit or return the task, or have the lead raise the limit before long work starts. When your claim has expired, stop writing, keep your changes and claim the task again. As the lead, confirm that the previous owner has stopped before you reassign it.
+**Time limits.** A task may stay in progress, in review or blocked by an agent for one hour each, unless its project or lane sets another limit. Then the board tells the owner, 10 minutes later the lead, and 10 minutes after that it reopens the task and frees the claim. That spends a return. On the last one the task goes to Needs decision and keeps its claim. Comments don't stop the clock. Finish, submit or return the task, or have the lead raise the limit before long work. When your claim expires, stop writing, keep your changes and claim the task again.
 
 Dispatch eligible work, answer questions, unblock prerequisites or integrate a submission before waiting again. If a slot is held without progress, check the pane, last contribution and working tree. Contact the owner. Preserve partial changes and confirm the old writer has stopped before returning a claim and reassigning it. Recheck cross-project file holders even without a new local event.
 

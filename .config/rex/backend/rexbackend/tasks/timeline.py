@@ -86,7 +86,7 @@ def describe(db, event, changes):
         return ("release", "Returned to todo at the time limit", ("Released the claim of " + previous) if text(previous) else None) \
             if field("status") == "todo" else ("dependency", "Needs decision after the time limit", field("decision_request"))
     if action == timeouts.WARNING:
-        detail = "Told %s · limit %s" % (field("told"), timeouts.duration((field("limit_minutes") or 0) * 60))
+        detail = "Alert for %s · limit %s" % (field("told"), timeouts.duration((field("limit_minutes") or 0) * 60))
         if text(field("unreached")):
             detail += " · notice to %s not delivered" % field("unreached")
         return "coordination", "Time limit passed" if field("timeout_stage") == "owner" else "Time limit escalated", detail
@@ -94,7 +94,8 @@ def describe(db, event, changes):
         return "coordination", "Time limit notice not delivered", field("told")
     if action in ("updated", timeouts.CHANGED) and any(key in changes for key in timeouts.NAMES) and "title" not in changes:
         return "work", "Changed time limits", " · ".join(
-            "%s %s" % (state.capitalize(), timeouts.duration(field(key) * 60) if field(key) else "inherited")
+            "%s %s" % (state.capitalize(), timeouts.duration(field(key) * 60) if field(key)
+                       else "inherited" if kind == "lane" else "default")
             for state, key in timeouts.FIELDS.items() if key in changes)
     if field("status") == "needs decision":
         return "dependency", "Needs decision", field("decision_request")

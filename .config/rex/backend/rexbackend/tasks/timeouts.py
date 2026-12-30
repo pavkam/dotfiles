@@ -269,6 +269,11 @@ def duration(seconds):
     return " ".join("%d%s" % part for part in ((days, "d"), (hours, "h"), (minutes, "m")) if part[0]) or "0m"
 
 
+def left(due, now):
+    """The time until a step in whole minutes. To the nearest, since both ends are rounded to seconds."""
+    return duration(max(60, due - int(now) + 30))
+
+
 ADVICE = {
     "blocked": "Clear the blocker and resume",
     "in progress": "Finish or submit it",
@@ -306,7 +311,7 @@ def message(db, row, current, now):
         return text + ("The claim of %s has expired. Their work on disk is untouched. Check that they stopped, and keep "
                        "their changes, before someone else claims it." % holder)
     owner, state = item.get("owner_block") or "", item["effective_status"]
-    left = "In %s" % duration(max(60, current["due"] - now + 59))
+    soon = "In " + left(current["due"], now)
     text += "%s has been %s for %s. The limit is %s. " % (
         name, state, duration(now - current["since"]), duration(current["minutes"] * 60))
     lead = lead_of(db, item["project"]).get("block_id")
@@ -327,6 +332,6 @@ def message(db, row, current, now):
         text += act + ("If it needs longer, ask the lead to raise the limit. " if lead else longer)
     text += "A comment does not stop the clock. "
     if row["stage"] == "lead":
-        return "%s%s %s." % (text, left, end)
-    return text + left + (" the lead is told" if lead and lead != block else " you get a last notice") + (
+        return "%s%s %s." % (text, soon, end)
+    return text + soon + (" the lead is told" if lead and lead != block else " you get a last notice") + (
         ", and 10 minutes later %s." % end)

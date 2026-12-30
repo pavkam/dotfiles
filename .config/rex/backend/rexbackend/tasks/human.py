@@ -3,7 +3,7 @@ import sys
 import time
 
 from .. import _output as output
-from . import timeouts
+from . import scheduling, timeouts
 from .reminders import timestamp
 
 STATUS = {"done": "ok", "in progress": "warn", "in review": "warn", "integrating": "warn", "blocked": "error",
@@ -47,15 +47,16 @@ def item(row, extra=""):
 
 
 def spent(row, now=None):
-    """How long a task has been in its status, of how long it may, and who heard about it."""
+    """How long a task has been in its status, of how long it may, and what the board does next."""
     since, limit = timestamp(row.get("status_since")), row["limit_minutes"] * 60
     now = time.time() if now is None else now
     stage, due = row.get("timeout_stage"), row.get("timeout_due")
     text = f"{timeouts.duration(int(now) - since)} of {timeouts.duration(limit)}" if since else f"limit {timeouts.duration(limit)}"
     if stage:
-        told = "not reached" if row.get("timeout_missed") else "told"
-        text += f", {stage} {told}, " + ("the lead is next" if stage == "owner" else "back to todo") + (
-            f" in {timeouts.duration(max(60, due - int(now) + 59))}" if due else "")
+        last = row.get("ttl") == 1 and scheduling.holding(row)  # The last return asks the user instead.
+        then = "next alert" if stage == "owner" else "needs decision" if last else "reopens"
+        text += (", alert missed, " if row.get("timeout_missed") else ", ") + then + (
+            f" in {timeouts.left(due, now)}" if due else "")
     late = since and now - since >= limit
     near = since and now - since >= limit * 0.8
     return "  " + output.paint(text, "error" if stage or late else "warn" if near else "muted")
@@ -63,8 +64,9 @@ def spent(row, now=None):
 
 def limits(row):
     """The limits of a project or lane. The ones it sets itself stand out."""
+    unset = " (inherited)" if row["kind"] == "lane" else " (default)"
     parts = [f"{output.clean(state)} " + output.paint(timeouts.duration(row["time_limits"][key] * 60)
-                                                      + ("" if row.get(key) else " (inherited)"), "value" if row.get(key) else "muted")
+                                                      + ("" if row.get(key) else unset), "value" if row.get(key) else "muted")
              for state, key in timeouts.FIELDS.items() if key in row["time_limits"]]
     return f"{output.paint('time limits', 'label')} " + " · ".join(parts)
 

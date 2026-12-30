@@ -272,7 +272,7 @@ class ProjectCommand(Cluster):
         self.assertEqual(self.project(lead, "show", solo["id"])["lanes"][0]["time_limits"], limits)
         limits["progress_minutes"] = 60
         self.assertEqual(self.project(lead, "edit", new["id"], "--progress-minutes", "0")["time_limits"], limits)
-        for value in ("-1", "1.5", "525601"):
+        for value in ("-1", "1.5", "1h", "525601"):
             self.assertIn("--progress-minutes", self.project(lead, "edit", lane, "--progress-minutes", value, error=True))
         self.assertIn("Only the team lead", self.project(builder, "edit", lane, "--progress-minutes", "900", error=True))
         self.project(lead, "edit", lane, "--progress-minutes", "45")

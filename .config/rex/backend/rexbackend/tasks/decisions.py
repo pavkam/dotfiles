@@ -5,6 +5,7 @@ from .values import events, fail, is_int, number, version
 PENDING = "needs decision"
 DEFAULT_TTL = 3
 EXHAUSTED = "Return limit reached (%d). How should the lead proceed?"
+OVERDUE = "Time limit passed while %s, which used the last return (%d). How should the lead proceed?"
 OPTIONS = {
     "ttl": "id ttl version", "request_decision": "id version questions question",
     "block": "id version", "decide": "id version description answers recipient_version",
@@ -31,7 +32,7 @@ def initialize(t, row, args):
         row.update(questions.request(args.get("questions")))
 
 
-def transition(item, values):
+def transition(item, values, overdue=False):
     """A pause remembers the review phase. Charge only a backwards handoff."""
     state, old = values.get("status"), item["status"]
     if not state or state == old:
@@ -63,7 +64,8 @@ def transition(item, values):
     if returned:
         values["ttl"] = item["ttl"] - 1
         if not values["ttl"]:
-            values.update(status=PENDING, decision_request=EXHAUSTED % item["return_limit"])
+            limit = item["return_limit"]
+            values.update(status=PENDING, decision_request=OVERDUE % (old, limit) if overdue else EXHAUSTED % limit)
 
 
 def destination(t, item):

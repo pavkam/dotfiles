@@ -509,9 +509,9 @@ def positive(value):
 
 
 def minutes(value):
-    number = int(value)
+    number = int(value) if value.isdecimal() else -1
     if not 0 <= number <= timeouts.MOST:
-        raise argparse.ArgumentTypeError(f"use 1 to {timeouts.MOST} minutes, or 0 for the inherited limit")
+        raise argparse.ArgumentTypeError(f"use whole minutes from 1 to {timeouts.MOST}, or 0 to remove the limit set here")
     return number
 
 
@@ -572,10 +572,14 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
         command.add_argument("--priority", type=int, help="higher goes first. The default is 0")
 
     def timed(command):
+        group = command.add_argument_group(
+            "time limits", "How long a task of this project or lane may keep a status, in whole minutes. Then the board "
+            "alerts its owner, 10 minutes later the lead, and 10 minutes after that it reopens the task as todo. On its "
+            "last return the task goes to needs decision instead. A lane without a limit uses the one of its project, and "
+            f"a project uses {timeouts.DEFAULT} minutes. 0 removes the limit set here.")
         for state, key in timeouts.FIELDS.items():
-            command.add_argument("--" + key.replace("_", "-"), type=minutes, metavar="N",
-                                 help=f"how long a task may stay {state} before the board steps in. A lane inherits from "
-                                      f"its project, a project has {timeouts.DEFAULT}. 0 goes back to that")
+            group.add_argument("--" + key.replace("_", "-"), type=minutes, metavar="MINUTES",
+                               help="manually blocked by an agent" if state == "blocked" else state)
 
     def decision(command, required):
         group = command.add_mutually_exclusive_group(required=required)

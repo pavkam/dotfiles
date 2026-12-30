@@ -78,6 +78,12 @@ class Rig(unittest.TestCase):
 
 
 class StepTests(Rig):
+    def test_a_message_sent_within_a_second_still_says_ten_minutes(self):
+        self.act("coordinate", id=self.project)
+        self.task()
+        self.assertIn("In 10m the lead is told", self.at(HOUR + 0.4)[0][1])
+        self.assertIn("In 10m the board reopens it", self.at(HOUR + GRACE + 1.4)[0][1])
+
     def test_owner_then_lead_then_todo_in_each_timed_status(self):
         self.act("coordinate", id=self.project)
         for state in ("in progress", "in review", "blocked"):
@@ -213,6 +219,8 @@ class StepTests(Rig):
         self.assertTrue(all("was not reopened" in text for text in last.values()), last)
         item = self.get(task)
         self.assertEqual((item["status"], item["ttl"], item["owner_block"]), ("needs decision", 0, OWNER))
+        self.assertRegex(item["decision_request"],
+                         r"^Time limit passed while in progress, which used the last return \(\d\)\. How should the lead proceed\?$")
         self.assertEqual(self.who(99 * HOUR), [])
 
     def test_a_reset_frees_the_slot_and_files_and_keeps_the_evidence(self):
@@ -709,11 +717,14 @@ class HumanTests(unittest.TestCase):
                "status_since": "2027-01-15T08:00:00.000Z", "timeout_due": START + 6000}
         self.assertIn("50m of 1h 30m", human.spent(row, START + 3000))
         late = dict(row, timeout_stage="owner")
-        self.assertIn("1h 32m of 1h 30m, owner told, the lead is next in 8m", human.spent(late, START + 5520))
-        self.assertIn("lead not reached, back to todo in 1m", human.spent(dict(late, timeout_stage="lead", timeout_missed=True), START + 6000))
+        self.assertIn("1h 32m of 1h 30m, next alert in 8m", human.spent(late, START + 5520))
+        final = dict(late, timeout_stage="lead", timeout_missed=True, status="in progress", ttl=2, return_limit=3)
+        self.assertIn("alert missed, reopens in 1m", human.spent(final, START + 6000))
+        self.assertIn("alert missed, needs decision in 1m", human.spent(dict(final, ttl=1), START + 6000))
         lane = {"kind": "lane", "id": 2, "title": "Main", "progress_minutes": 90,
                 "time_limits": {"blocked_minutes": 60, "progress_minutes": 90, "review_minutes": 60}}
         self.assertEqual(human.limits(lane), "time limits blocked 1h (inherited) · in progress 1h 30m · in review 1h (inherited)")
+        self.assertIn("blocked 1h (default) · in progress 1h 30m", human.limits(dict(lane, kind="project")))
 
 
 if __name__ == "__main__":

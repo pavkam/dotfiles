@@ -513,7 +513,7 @@ class Tracker:
             fail("Specify a field to update")
         values = self.fields(args, item)
         if item["kind"] == "task":
-            decisions.transition(item, values)
+            decisions.transition(item, values, action == timeouts.RESET)
         state = values.get("status")
         if state in ("todo", "backlog") or (state == "blocked" and item.get("status") in CLOSED):
             values["owner_block"], values["owner_agent"], values["owner_pane_name"] = "", "", ""
