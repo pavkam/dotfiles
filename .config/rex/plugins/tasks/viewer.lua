@@ -5,6 +5,7 @@ local viewer_panes = ui:viewer_panes(rex)
 -- forwards to the board's host itself (docs/tasks.md).
 local backend = require("dot.backend")
 local store = dofile(ui.plugin_dir() .. "store.lua")
+local limits = dofile(ui.plugin_dir() .. "limits.lua")(ui)
 local app, state, failure
 -- Redirect detached resource views left open across a live reload.
 local initial_tab = rex.args.collection
@@ -157,6 +158,8 @@ local function pane_field(item)
   if named_pane(name) then
     return { icon = "▣", label = "Pane", value = name }
   end
+  -- The board itself sends time limit alerts and resets tasks.
+  if item.block_id == "" then return { icon = "▣", label = "Sent by", value = "The board" } end
   -- Older events can lack a snapshot. Only look up contacts belonging to this host.
   local id, host = item.block_id:match("^([^@]+)@(.+)$")
   if (host and host == route.origin) or (not host and not remote) then
@@ -181,13 +184,23 @@ local feed_styles = {
   review = { "◎", "special" }, handoff = { "⇄", "special" }, dependency = { "◷", "warning" },
   release = { "○", "warning" }, artifact = { "◆", "success" }, file = { "▤", "info" },
 }
+local feed_short = {
+  ["Returned to todo at the time limit"] = "Returned to todo",
+  ["Needs decision after the time limit"] = "Needs decision",
+  ["Time limit notice not delivered"] = "Alert not delivered",
+}
 local function feed_line(e, w)
   local mark = feed_styles[e.category] or { "◇", "accent" }
   local name = ui.fit_head(actor(e) or "Agent", math.min(22, math.floor(w / 4)))
   local clock = w >= 66 and ui.local_time(e.at, "%H:%M:%S")
   local summary = e.category == "comment" and (e.summary == "Edited a comment" and "Edited comment" or "Comment") or e.summary
   local action = summary .. " #" .. e.subject_id
-  if w < 52 and e.category == "comment" then action = "#" .. e.subject_id end
+  if w < 52 then
+    -- Keep the number, and some of the title, in a small pane.
+    local id = "#" .. e.subject_id
+    local room = w - ui.width(mark[1] .. " " .. name .. "  ") - ui.width(" " .. id)
+    action = e.category == "comment" and id or ui.fit_head(feed_short[summary] or summary, math.max(1, room)) .. " " .. id
+  end
   return ui.line(w, { { clock and clock .. "  " or "", "muted" },
     { mark[1] .. " ", mark[2] }, { name .. "  ", "title" }, { action, mark[2] },
     { "  " .. (e.text or ""), "text" } })
@@ -368,13 +381,66 @@ local function until_change(label, next_change)
   if next_change then next_time_change = math.min(next_time_change, next_change) end
   return label
 end
--- How long a task has been in progress or in review. Another label in place of
--- the phase, such as a pending decision, has no age.
-local function status_age(item)
-  if item.effective_status ~= "in progress" and item.effective_status ~= "in review" then return end
+-- How long a task has been in progress, in review or blocked by an agent, and
+-- its limit when the board sends one. Another label in place of the phase, such
+-- as a pending decision, has no age. Amber starts at 80% of the limit. Returns
+-- the clock as spans, the longest first, and what happens once time is up.
+local function status_clock(item, now)
   if item.status == "needs decision" or item.lead_only or item.user_hold then return end
-  local label = until_change(ui.elapsed(item.status_since))
-  return label and { "◷ " .. label, "muted" }
+  local limit = tonumber(item.limit_minutes)
+  if limit and limit <= 0 then limit = nil end
+  local phase = item.effective_status
+  if phase ~= "in progress" and phase ~= "in review" and not (phase == "blocked" and limit) then return end
+  now = now or os.time()
+  local label, next_change, age = ui.elapsed(item.status_since, { now = now })
+  if not label then return end
+  until_change(label, next_change)
+  if not limit then return { { "◷ " .. label, "muted" } } end
+  -- The board's clock decides. This machine's may run a little behind.
+  local over = age >= limit * 60 or item.timeout_stage ~= nil
+  local style = over and "danger" or age >= limit * 48 and "warning" or "muted"
+  -- The colour can change between two minutes.
+  if not over then until_change(nil, math.ceil(now - age + limit * (style == "muted" and 48 or 60))) end
+  local mark = over and "⚠ " or "◷ "
+  local clock = { { mark .. label .. " / " .. limits.label(limit), style }, { mark .. label, style } }
+  if not over then return clock end
+  local due, wait = tonumber(item.timeout_due), " next"
+  if due and due > now then
+    local minutes = math.ceil((due - now) / 60)
+    -- A step takes ten minutes. The board rounds its end up to a whole second.
+    if item.timeout_stage then minutes = math.min(minutes, 10) end
+    until_change(nil, math.ceil(due - (minutes - 1) * 60))
+    wait = " in " .. limits.label(minutes)
+  end
+  if item.timeout_stage == "owner" then
+    -- The board says when a lead other than the owner is next.
+    return clock, { item.timeout_lead_next == true and "Lead alert" or "Next alert", wait, short = "Alert" }
+  end
+  if item.timeout_stage == "lead" then
+    -- The last return asks the user instead of reopening the task.
+    local last = item.owner_block and item.owner_block ~= "" and item.return_limit and (tonumber(item.ttl) or 0) <= 1
+    return clock, { last and "Needs decision" or "Reopens", wait, short = last and "Decision" or "Reopens" }
+  end
+  return clock, { "Alert", wait, short = "Alert" }
+end
+-- What the board does next about a task over its limit, the longest text first.
+local function timeout_texts(item, step)
+  local text = step[1] .. step[2]
+  if item.timeout_missed ~= true then return { "Over limit · " .. text, text } end
+  return { "Alert missed · " .. text, "Missed · " .. text, "Missed · " .. step.short .. step[2]:gsub("^ in", "") }
+end
+local function timeout_line(item, indent, step, width)
+  local texts = timeout_texts(item, step)
+  local room = math.max(1, width - ui.width(indent) - 2)
+  -- Leave room for the longest countdown, so the wording stays while it runs.
+  -- The clock above says over limit too, so rows drop those words together.
+  local longest = (item.timeout_missed == true and step[1] or "Needs decision") .. " in 10m"
+  local spare = math.max(0, ui.width(longest) - ui.width(step[1] .. step[2]))
+  local text = texts[#texts]
+  for _, each in ipairs(texts) do
+    if ui.width(each) + spare <= room then text = each break end
+  end
+  return { indent, { "⚠ " .. ui.fit_head(text, room), "danger" } }
 end
 
 local function task_activity(lines, item, phase, blocked, indent, width)
@@ -384,10 +450,13 @@ local function task_activity(lines, item, phase, blocked, indent, width)
     if phase then work[#work + 1] = { phase, tone(item) } end
     -- The age ends the phase line at the right edge, so what follows the phase
     -- wraps before it. Later lines have the full width.
-    local age, limit = status_age(item), width
-    if age then
-      limit = width - ui.width(age[1]) - 2
-      if ui.measure(work) > limit then age, limit = nil, width end
+    local clock, step = status_clock(item)
+    local age, limit = nil, width
+    for _, span in ipairs(clock or {}) do
+      if ui.measure(work) <= width - ui.width(span[1]) - 2 then
+        age, limit = span, width - ui.width(span[1]) - 2
+        break
+      end
     end
     local function finish()
       if age and ui.measure(work) <= limit then
@@ -419,6 +488,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
       work[#work + 1] = { " · Unassigned", "muted" }
     end
     finish()
+    if step then lines[#lines + 1] = timeout_line(item, indent, step, width) end
   end
   if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
 end
@@ -448,7 +518,7 @@ end
 
 -- Compact (phone) rows: one line each, shallow indents instead of guides,
 -- and no number, byline or meter. The mark and its colour carry the status;
--- Enter opens the full record.
+-- Enter opens the full record. Only an overdue task adds a line for its next step.
 local function compact_tree_row(item, width, flat)
   local first = {}
   if not flat then
@@ -481,12 +551,14 @@ local function compact_tree_row(item, width, flat)
   local room = width - ui.measure(first) - (#tail > 0 and ui.measure(tail) + 2 or 0)
   local title = item.title ~= "" and item.title or (item.kind .. " #" .. item.id)
   -- The age joins the priority only while a readable part of the title stays.
-  local age = item.kind == "task" and status_age(item)
-  if age then
+  local clock, step
+  if item.kind == "task" then clock, step = status_clock(item) end
+  for _, age in ipairs(clock or {}) do
     local left = room - ui.width(age[1]) - (#tail > 0 and 1 or 2)
     if left >= math.min(ui.width(title), 12) then
       if #tail > 0 then tail[#tail + 1] = " " end
       tail[#tail + 1], room = age, left
+      break
     end
   end
   first[#first + 1] = { ui.fit_head(title, math.max(4, room)), item.kind == "task" and "text" or "title" }
@@ -494,7 +566,7 @@ local function compact_tree_row(item, width, flat)
     first[#first + 1] = string.rep(" ", math.max(1, width - ui.measure(first) - ui.measure(tail)))
     for _, span in ipairs(tail) do first[#first + 1] = span end
   end
-  return { first }
+  return { first, step and timeout_line(item, flat and "" or "      ", step, width) or nil }
 end
 
 -- Where a row's fold arrow sits, counting the two-cell selection gutter.
@@ -607,7 +679,8 @@ end
 local function record_signature(item)
   return table.concat({ item.kind or "", item.effective_status or "", tostring(item.priority or ""), item.title or "",
     tostring(item.satisfied or ""), tostring(item.completed or ""), tostring(item.total or ""),
-    item.owner_agent or "", item.owner_block or "", item.owner_program or "", item.pane_program or "" }, "\31")
+    item.owner_agent or "", item.owner_block or "", item.owner_program or "", item.pane_program or "",
+    tostring(item.limit_minutes or ""), tostring(item.timeout_stage or "") }, "\31")
 end
 local list
 local records = ui.records{
@@ -674,7 +747,22 @@ local records = ui.records{
       local steps = math.min(12, math.floor(width / 4))
       second = progress_row(item, steps, detail, "   ")
     end
-    return { first, second }
+    local rows = { first, second }
+    if item.kind == "task" then
+      -- The clock ends the status line, or takes its own when that is full.
+      local clock, step = status_clock(item)
+      if clock then
+        local age = clock[1]
+        if ui.width(age[1]) + 3 > width then age = clock[2] or age end
+        local room = width - ui.measure(second) - ui.width(age[1])
+        if room >= 2 then
+          second[#second + 1] = string.rep(" ", room)
+          second[#second + 1] = age
+        else rows[3] = { "   ", age } end
+      end
+      if step then rows[#rows + 1] = timeout_line(item, "   ", step, width) end
+    end
+    return rows
   end,
 }
 -- A project stores lane counts only. When every lane is loaded in the tree,
@@ -692,9 +780,17 @@ function project_tasks(item)
   if known and known.lanes == item.total and known.total > 0 then return known.completed, known.total end
 end
 local function event_item(event) return event.kind .. " #" .. event.item end
+-- History names the steps of a time limit as Activity does.
+local function event_action(event)
+  if event.action == "time limit notice missed" then return "time limit notice not delivered" end
+  if event.action ~= "time limit warning" then return event.action end
+  local stage = event.changes.timeout_stage
+  return stage and stage.after == "lead" and "time limit escalated" or "time limit passed"
+end
 local function event_change(event)
   local change = event.changes.effective_status or event.changes.status
-  return change and change.after and (event.action .. " → " .. change.after) or event.action
+  local action = event_action(event)
+  return change and change.after and (action .. " → " .. change.after) or action
 end
 local history_kinds = icons
 -- One-cell glyphs only: a double-width icon would shift every column after it.
@@ -705,7 +801,9 @@ local history_actions = {
   attached = { "⊕", "accent" }, ["artifact updated"] = { "◆", "info" }, detached = { "⊖", "muted" },
   scope = { "▤", "accent" }, unscope = { "▤", "muted" },
   ["delivery reminder"] = { "✉", "warning" }, ["reminder scheduled"] = { "◷", "info" },
-  ["reminder cancelled"] = { "×", "muted" },
+  ["reminder cancelled"] = { "×", "muted" }, ["set time limits"] = { "◷", "info" },
+  ["time limit warning"] = { "◷", "warning" }, ["time limit notice missed"] = { "✉", "danger" },
+  ["time limit reset"] = { "↻", "warning" },
 }
 local function history_subject(label, event, width)
   local glyph = history_kinds[event.kind] or "▪"
@@ -921,7 +1019,7 @@ local function write_command(request)
       break
     end
   end
-  local argv, opts = command(request, request.op == "block" or request.op == "decide", label)
+  local argv, opts = command(request, request.op == "block" or request.op == "decide" or request.op == "set_limits", label)
   -- The three synchronous actions block keyboard input. Keep their shorter
   -- deadlines while editor saves and background reads can wait for the lock.
   if request.op == "block" or request.op == "cancel" or request.op == "delete" then
@@ -1066,6 +1164,15 @@ local field_icons = { effective_status = "◐", status = "◐", satisfied = "✓
   total = "Σ", priority = "↑", requires = "⇢", parent = "⊢", project = icons.project, lane = icons.lane,
   block_id = "▣", owner_block = "▣", agent = "♙", owner_agent = "♙", pane_name = "▣",
   owner_pane_name = "▣", title = "≡", location = "↗", path = "⌁", repo = glyph("repo"), artifact = "◆" }
+-- Time limits are stored as minutes and Unix seconds.
+local event_values = { limit_minutes = { "Time limit", limits.label }, timeout_stage = { "Alert to" },
+  timeout_due = { "Next step", ui.local_time } }
+for _, field in ipairs(limits.fields) do event_values[field.key] = { field.label .. " limit", limits.label } end
+for key in pairs(event_values) do field_icons[key] = "◷" end
+local function event_value(key, value)
+  local format = event_values[key] and event_values[key][2]
+  return format and type(value) == "number" and format(value) or value
+end
 local function event_document(event, pane)
   local changes = event.changes
   local created = event.action == "created"
@@ -1076,7 +1183,7 @@ local function event_document(event, pane)
   local subject = title_case(event_item(event))
   local parent = parent_label(event)
   if comment then subject = subject .. " " .. event.action .. (parent and " on " .. parent or "")
-  else subject = subject .. "  ·  " .. (actions[event.action] or title_case(event.action)) end
+  else subject = subject .. "  ·  " .. (actions[event.action] or title_case(event_action(event))) end
   local stamp = event_time(event.at, { precise = true })
   local byline = { ui.identity_span(author(event)), { "  ·  " .. stamp, "muted" } }
   if parent and not comment then byline[#byline + 1] = { "  ·  " .. parent, "muted" } end
@@ -1109,8 +1216,8 @@ local function event_document(event, pane)
   table.sort(keys)
   local fields = {}
   for _, key in ipairs(keys) do
-    local change = changes[key]
-    local label = title_case((key:gsub("_", " ")))
+    local change = { before = event_value(key, changes[key].before), after = event_value(key, changes[key].after) }
+    local label = event_values[key] and event_values[key][1] or title_case((key:gsub("_", " ")))
     local field = { icon = field_icons[key], label = label }
     local before = change.before ~= nil and change.before ~= ""
     local after = change.after ~= nil and change.after ~= ""
@@ -1246,7 +1353,27 @@ local function field_text(value, placeholder)
   return { value, "text" }
 end
 
-local function metadata(item)
+local edit_limits -- Defined with the record actions.
+-- The three limits in force for a project or lane, and where each comes from.
+-- Older board hosts send none.
+local function limit_section(item)
+  if type(item.time_limits) ~= "table" then return end
+  local entries = {}
+  for _, field in ipairs(limits.fields) do
+    local minutes = tonumber(item.time_limits[field.key])
+    if minutes then
+      local source = item[field.key] and "set here" or item.kind == "lane" and "inherited" or "default"
+      entries[#entries + 1] = { id = "limit:" .. field.key, icon = "◷", icon_style = "accent",
+        label = ui.compact() and field.short or field.label,
+        value = { { limits.label(minutes), "text" }, { "  ·  " .. source, item[field.key] and "accent" or "muted" } },
+        action = "Edit limits", on_open = function() edit_limits(item, field.key) end }
+    end
+  end
+  if #entries == 0 then return end
+  return { title = "Time limits", [route.read_only and "fields" or "items"] = entries }
+end
+
+local function metadata(item, now)
   local group = item.kind ~= "task"
   local rows = {}
   if group then
@@ -1257,6 +1384,9 @@ local function metadata(item)
     local status = styled(icon(item) .. " " .. title_case(item.effective_status), tone(item))
     if item.priority ~= nil then status[#status + 1] = { "  ·  Priority " .. item.priority, "muted" } end
     rows[#rows + 1] = status
+    local clock, step = status_clock(item, now)
+    if clock then rows[#rows + 1] = { clock[1] } end
+    if step then rows[#rows + 1] = styled(timeout_texts(item, step)[1], "danger") end
     if returns(item) then rows[#rows + 1] = returns(item) end
     if item.lead_only then rows[#rows + 1] = styled("Queued for lead", "info") end
     if item.user_hold then rows[#rows + 1] = styled("Blocked by user", "warning") end
@@ -1409,10 +1539,11 @@ local function describe(item, keep_position, compact)
     } }, keep_position)
     return
   end
-  local sections = { metadata(item), { title = "Description", paragraphs = { { body } } } }
+  local sections = { metadata(item, details.as_of), { title = "Description", paragraphs = { { body } } } }
   if item.decision_request then
     table.insert(sections, 1, { title = "Needs decision", paragraphs = { item.decision_request } })
   end
+  if item.kind == "project" or item.kind == "lane" then sections[#sections + 1] = limit_section(item) end
   if item.kind == "task" or item.kind == "project" then sections[#sections + 1] = relations(item, details.compact) end
   sections[#sections + 1] = recent_activity(item, details.as_of)
   details:set_content(ui.detail_document{ sections = sections }, keep_position)
@@ -1881,6 +2012,39 @@ local function reply_action()
     short = decision and "Decide" or "Comment", key = "Ctrl+D", alias = "F4",
     section = "Records", action = "reply" }
 end
+-- The project or lane whose limits Actions can change: the selected row of the
+-- outline, or the record these tabs belong to.
+local function limits_target()
+  if collection_title or waiting_for_page() or state.unavailable or app.source or route.read_only then return end
+  local item
+  if tree_active() then item = records:current()
+  elseif state.id or project_tab() then item = state.item end
+  if item and (item.kind == "project" or item.kind == "lane") and type(item.time_limits) == "table" then return item end
+end
+function edit_limits(item, key)
+  if route.read_only then app.edit_notice = read_only_message() return end
+  local function receive(id, done)
+    return function(result, err)
+      local data, problem = decode(result, err)
+      if type(data) == "table" and data.id == id and not data.error then return done(data) end
+      return done(nil, ui.readable_error(problem or type(data) == "table" and data.error or "Invalid task response"))
+    end
+  end
+  limits.edit(app, { item = item, focus = key,
+    read = function(page, id, done)
+      local argv, opts = command({ op = "get", id = id }, true)
+      return store.read(page, argv, opts, receive(id, done), true)
+    end,
+    save = function(page, request, done)
+      request.op = "set_limits"
+      local argv, opts = write_command(request)
+      return page:read_async(argv, opts, receive(request.id, done), true)
+    end,
+    saved = function()
+      app:notify("Time limits saved", "success")
+      load_page{ keep_content = true }
+    end })
+end
 local function can_cancel(item)
   return not collection_title and item and not closed_statuses[item.kind == "task" and item.status or item.effective_status]
 end
@@ -1901,7 +2065,12 @@ app = ui.app{
     if deletable_project() then
       actions[#actions + 1] = { label = "Delete project", key = "Delete", action = "delete", section = "Project" }
     end
-    local target = status_target()
+    local target, limited = status_target(), limits_target()
+    if limited then
+      actions[#actions + 1] = { label = "Set " .. limited.kind .. " time limits", short = "Time limits",
+        description = "Choose how long a task can wait before the board alerts its agents",
+        section = title_case(limited.kind), run = function() edit_limits(limited) end }
+    end
     actions[#actions + 1] = reply_action()
     if can_block(target) then
       actions[#actions + 1] = { label = "Block task", short = "Block", key = "Ctrl+B", action = "block", section = "Status" }

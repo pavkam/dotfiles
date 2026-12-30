@@ -452,7 +452,7 @@ Choose a unique accelerator per page. The full label defines the key at every pa
 
 **F1**, **Ctrl+P** or a click on **⌃P Actions** opens a searchable card of the active page's commands, grouped by section, each with its key on the right. The card uses up to half the pane height, including borders and footer. One blank line separates groups. Headings, gaps and commands scroll together between the fixed prompt and footer. **Tab** and **Shift+Tab** jump between groups. A proportional scrollbar appears on overflow, with one blank cell between the list and the track. Both cells return to the list when it fits. Drag its thumb or click the track to reposition the list. Use the same behavior with `ui.grouped_list{ continuous = true, scrollbar = true, ... }` or set `scrollbar = true` on a plain single-line list. Group shortcuts by purpose. Use Tabs, Navigate, Selection, Search, Rex or Panes for the shared gestures and keep plugin actions in their own sections. **F10** is an alias. Set `palette_title` to name the card and `palette_enabled = false` during a modal edit or confirmation. Type to filter by label, key, alias, section or description, **Enter** runs, **Esc** clears the query and then closes. Use a short verb or phrase for each row. For shortcuts that need an explanation, use `{ "F5", "Open the board on the new host.", short = "Switch board" }`. One blank row separates the list from the help text. The card shows up to two italic lines of help for the current selection and searches the full text. Recently used commands lead an empty query. Call `app:palette{ title = "Actions" }` to open it from your own key.
 
-Commands come from `actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = fn | action = "archive", enabled = fn, reason = "Needs a remote" } }` (a list or a function of the app), then from footer hints whose key is bound to an action, then from `shortcuts` entries that carry `action`. Disabled commands stay listed, dimmed, with their reason. Use `menu_only = true` on a bound hint to include it only in the palette. Other shortcut entries describe the matching command or appear as reference rows for gestures and navigation.
+Commands come from `actions = { { label = "&Archive", key = "Alt+A", section = "Files", run = fn | action = "archive", enabled = fn, reason = "Needs a remote" } }` (a list or a function of the app), then from footer hints whose key is bound to an action, then from `shortcuts` entries that carry `action`. Disabled commands stay listed, dimmed, with their reason. Give an action a `description` when its label needs an explanation below the list. Use `menu_only = true` on a bound hint to include it only in the palette. Other shortcut entries describe the matching command or appear as reference rows for gestures and navigation.
 
 ### Footer hints
 
@@ -767,7 +767,8 @@ permanent label, `next_change` is nil.
 
 Use `local label, next_change = ui.elapsed(value, { now = seconds })` for a running
 duration such as `<1m`, `12m`, `1h 05m` or `2d 4h`. It takes the same values. A
-time ahead of the clock reads `<1m`, and unrecognized input returns nil.
+time ahead of the clock reads `<1m`, and unrecognized input returns nil. The third
+value is the age in seconds, for comparing it with a limit.
 
 ### Agent and shell names
 
