@@ -6,13 +6,14 @@ return function(ui, options)
   local question = ui.text_view{ scrollbar = true, word_wrap = true }
   local tabs = ui.tabs{ items = {}, height = 1 }
   local rule, write_in = ui.rule{}, ui.rule{ left = { { "✎ Other", "accent" } } }
-  local pages, current = {}
+  local pages, current, typed = {}
   local form = ui.app{
     body = ui.column{ header, question, destination }, focus = question,
     keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
     shortcuts = ui.edit_shortcuts{ title = "Decision",
       { "Ctrl+S", "Save decision", alias = "F2", short = "Save" },
-      { "PgUp / PgDn", "Scroll question" }, { "Ctrl+R", "Reload questions and keep draft" },
+      { "1, 2, 3…", "Choose an answer by its number" }, { "PgUp / PgDn", "Scroll question" },
+      { "Ctrl+R", "Reload questions and keep draft" },
       { "Esc", "Cancel" } },
   }
 
@@ -46,14 +47,24 @@ return function(ui, options)
     local multiple, items = spec.type == "multiple", {}
     for i, label in ipairs(spec.options) do items[i] = { id = i, label = label } end
     if spec.allow_other then items[#items + 1] = { id = "other", label = "Other (write in)" } end
+    -- Numbers align on their dots, so ten or more answers share one column.
+    local number = "%" .. #tostring(#items) .. "d. "
+    local longest = 0
+    for i, option in ipairs(items) do
+      option.number = number:format(i)
+      longest = math.max(longest, ui.width((option.label:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))))
+    end
+    -- Selection gutter, number, mark, the longest label and a cell of padding.
+    page.fit = 2 + ui.width(items[1].number) + (multiple and 4 or 2) + longest + 1
     page.choices = ui.records{
       items = items, open_on_click = true, wheel_select = true,
       render = function(option, width)
         local checked = page.selected[option.id]
         local mark = multiple and (checked and "[✓] " or "[ ] ") or (checked and "● " or "○ ")
-        local indent, rows = ui.width(mark), {}
+        local indent, rows = ui.width(option.number .. mark), {}
         for i, line in ipairs(ui.wrap_words(option.label, math.max(1, width - indent))) do
-          rows[i] = { { i == 1 and mark or string.rep(" ", indent), checked and "success" or "muted" },
+          rows[i] = { { i == 1 and option.number or string.rep(" ", indent), "muted" },
+            { i == 1 and mark or "", checked and "success" or "muted" },
             { line, checked and "title" or "text" } }
         end
         return rows
@@ -73,19 +84,32 @@ return function(ui, options)
         form.focus = page.writing and page.editor or page.choices
       end,
     }
+    -- The list and its rule end near the longest answer. The space beside them
+    -- picks nothing, but the wheel still scrolls the list from there.
+    local function blank(_, w, h)
+      local lines = {}
+      for i = 1, h do lines[i] = string.rep(" ", w) end
+      return lines
+    end
+    local beside = ui.widget({ focusable = true, draw = blank, handle = function(_, key)
+      form.focus = page.writing and page.editor or page.choices
+      return (key == "wheel_up" or key == "wheel_down") and page.choices:handle(key) or false
+    end })
+    page.list = ui.row{ page.choices, beside, hidden = function() return page.choices.hidden end }
+    page.heading = ui.row{ rule, ui.widget({ draw = blank }), height = 1, hidden = function() return rule.hidden end }
     return page
   end
 
   local function show(index)
-    tabs.index, current = index, pages[index]
+    tabs.index, current, typed = index, pages[index], nil
     local spec = current.spec
     local body = ui.column{ header }
     if #pages > 1 then body[#body + 1] = tabs end
     body[#body + 1] = question
     body[#body + 1] = destination
-    body[#body + 1] = rule
+    body[#body + 1] = current.heading or rule
     if current.choices then
-      body[#body + 1] = current.choices
+      body[#body + 1] = current.list
       body[#body + 1] = write_in
     end
     body[#body + 1] = current.editor
@@ -112,6 +136,25 @@ return function(ui, options)
   local function at_write_in(self)
     return current and self.focus == current.choices and current.selected.other
       and current.choices:current().id == "other"
+  end
+
+  -- A digit picks its answer at once, as Space does. With ten or more answers,
+  -- another digit within a second turns 1 into 12 and takes back the first pick.
+  local function pick(digit, prior)
+    local page, now = current, os.clock()
+    local count = #page.choices.items
+    local index, before = nil, {}
+    if prior and now - prior.at <= 1 then index = prior.index * 10 + tonumber(digit) end
+    if index and index <= count then
+      page.selected = prior.before
+    else
+      index = tonumber(digit)
+    end
+    if index < 1 or index > count then return end
+    for key, value in pairs(page.selected) do before[key] = value end
+    page.choices:select(index)
+    page.choices:handle("open")
+    if index * 10 <= count then typed = { index = index, before = before, at = now } end
   end
 
   function form:selection_value()
@@ -174,7 +217,10 @@ return function(ui, options)
     if choices then
       current.editor.hidden = not other
       choices.hidden = other and height < 3 and current.writing
-      choices.height = other and math.max(1, math.min(#choices.items, available - question.height - minimum + 1)) or nil
+      choices.width = math.min(width, current.fit)
+      rule.width = math.min(width, math.max(choices.width,
+        ui.measure(rule.left(width)) + ui.measure(rule.badge()) + 6))
+      current.list.height = other and math.max(1, math.min(#choices.items, available - question.height - minimum + 1)) or nil
     end
     if task then options.summary(task, header, destination, width) end
   end
@@ -253,6 +299,8 @@ return function(ui, options)
 
   function form:on_key(key, data)
     if saving then return key ~= "idle" end
+    local prior = typed
+    if key and key ~= "idle" then typed = nil end
     if key == "quit" and current and current.choices and self.focus == current.editor then
       current.writing, self.focus = false, current.choices
       return true
@@ -277,6 +325,10 @@ return function(ui, options)
     if at_write_in(self) and (key == "open" or key == "text" or key == "insert") then
       current.writing, self.focus = true, current.editor
       return key == "open" or current.editor:handle(key, data)
+    end
+    if key == "text" and type(data) == "string" and data:find("^%d$") and current and self.focus == current.choices then
+      pick(data, prior)
+      return true
     end
     if key ~= "save" then return false end
     if not task then self.edit_notice = self.loading and "Loading question…" or "⌃R Reload the question first" return true end

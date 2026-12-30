@@ -193,6 +193,104 @@ describe("Decisions", function()
     assert.are.equal(spec.options[1], form:selection_value())
   end)
 
+  local function choice_box(w, h)
+    local _, lines = frame(w, h)
+    for _, box in ipairs(form.boxes) do
+      if box.node.items and box.node.on_row_click then return box, lines end
+    end
+    error("Cannot find the choices")
+  end
+
+  it("numbers the choices and fits the list to the longest one", function()
+    start()
+    for _, w in ipairs({ 40, 88, 160 }) do
+      local box, lines = choice_box(w, 24)
+      -- Gutter, number, mark, label and one cell of padding.
+      assert.are.equal(2 + 3 + 2 + 3 + 1, box.w)
+      assert.matches("❯ 1%. ○ PNG", lines[box.y])
+      assert.matches("  2%. ○ PDF", lines[box.y + 1])
+      -- The counter stays near the list instead of the far edge.
+      local counter
+      for _, line in ipairs(lines) do counter = counter or line:match("^(.*Choose one.*1/3)") end
+      assert.is_true(counter and ui.width(counter) <= 30)
+    end
+    click("Question 2")
+    local box, lines = choice_box(88, 24)
+    assert.are.equal(2 + 3 + 4 + #"Other (write in)" + 1, box.w)
+    assert.matches("4%. %[ %] Other %(write in%)", lines[box.y + 3])
+    assert.are.equal(20, choice_box(20, 12).w)
+  end)
+
+  it("ignores clicks beside the choices and scrolls them from there", function()
+    start()
+    local box = choice_box()
+    form:handle("click", box.y + 1, box.x + box.w + 5)
+    form:handle("release", box.y + 1, box.x + box.w + 5)
+    assert.is_nil(frame():find("●[^\n]*P"))
+    form:handle("wheel_down", box.y, box.x + box.w + 5)
+    assert.are.equal("SVG", form:selection_value())
+    form:handle("click", box.y + 1, box.x + box.w - 1)
+    assert.matches("● PDF", frame())
+    assert.are.equal(0, #writes)
+  end)
+
+  it("chooses by number without saving, and types digits into write-ins", function()
+    start()
+    assert.matches("2%. ● PDF", press("2"))
+    local screen = press("1")
+    assert.matches("1%. ● PNG", screen)
+    assert.matches("2%. ○ PDF", screen)
+    for _, digit in ipairs({ "0", "4", "9" }) do assert.matches("1%. ● PNG", press(digit)) end
+    assert.are.equal(0, #writes)
+    click("Question 2")
+    press("1")
+    assert.matches("3%. %[✓%] Index", press("3"))
+    assert.matches("1%. %[ %] Cover", press("1"))
+    press("4")
+    assert.matches("Page 12", press("Page 12"))
+    assert.matches("Page 123", press("3"))
+    click("Question 3")
+    press("2")
+    press("\19")
+    assert.are.same({ { choices = { "PNG" } }, { choices = { "Index" }, other = "Page 123" }, { text = "2" } },
+      writes[1].answers)
+  end)
+
+  it("reaches two-digit choices and takes back the first digit's pick", function()
+    local clock, now = os.clock, 100
+    finally(function() os.clock = clock end)
+    os.clock = function() return now end
+    local labels = {}
+    for i = 1, 12 do labels[i] = "Choice " .. string.char(64 + i) end
+    item.decision_questions = { { type = "multiple", prompt = "Which?", options = labels } }
+    start()
+    assert.matches(" 1%. %[ %] Choice A", frame(60, 30))
+    assert.matches("12%. %[ %] Choice L", frame(60, 30))
+    press("1")
+    assert.matches(" 1%. %[✓%] Choice A", frame(60, 30))
+    press("2")
+    local screen = frame(60, 30)
+    assert.matches("12%. %[✓%] Choice L", screen)
+    assert.matches(" 1%. %[ %] Choice A", screen)
+    -- After a second, or when no such number exists, each digit stands alone.
+    press("1")
+    now = now + 2
+    press("2")
+    press("1")
+    press("5")
+    screen = frame(60, 30)
+    for _, label in ipairs({ " 2%. %[✓%] Choice B", " 5%. %[✓%] Choice E", "12%. %[✓%] Choice L" }) do
+      assert.matches(label, screen)
+    end
+    -- A number scrolls its choice into view on a short pane.
+    now = now + 2
+    press("1")
+    press("1")
+    assert.matches("11%. %[✓%] Choice K", frame(32, 9))
+    press("\19")
+    assert.are.same({ { choices = { labels[2], labels[5], labels[11], labels[12] } } }, writes[1].answers)
+  end)
+
   it("keeps the old draft until a changed question is accepted", function()
     item.decision_questions = { item.decision_questions[3] }
     start()
