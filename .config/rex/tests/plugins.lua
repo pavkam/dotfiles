@@ -3176,6 +3176,16 @@ do
       end } }
     local form = launch("tasks", host, nil, args)
     has(screen(form, 32, 11), "Loading question")
+    local busy = { ok = false, stderr = "Could not acquire Tasks lock: /board/.lock" }
+    local attempt = job
+    job.result = busy
+    form:poll_read()
+    check(job ~= attempt and job.request.id == pending.id and job.request.op == "get" and form.loading)
+    has(screen(form), "Retrying")
+    job.result = busy
+    has(screen(form, 32, 11), "Task board is busy")
+    check(not form.pending_read and not form.notice and writes == 0, "One lock retry only")
+    key(form, "refresh")
     job.result = { ok = false, stderr = "" }
     has(screen(form, 32, 11), "Task board unavailable")
     has(screen(form, 32, 11), "⌃R Retry")
@@ -3232,6 +3242,12 @@ do
     key(form, form:binding("F2"))
     check(writes == 1 and job.request.op == "decide" and job.request.version == 18)
     check(job.request.id == 8 and job.request.recipient_version == 3 and job.request.board == "shared")
+    job.result = busy
+    has(screen(form), "Task board is busy")
+    check(writes == 1 and not form.pending_read, "Never replay a decision after a busy reply")
+    key(form, "refresh")
+    key(form, form:binding("F2"))
+    check(writes == 2)
     job.result = { ok = false, stderr = "Version changed" }
     has(screen(form), "Version changed")
     pane.refresh_state = { mode = "idle" }
@@ -3243,7 +3259,7 @@ do
     has(screen(form), "No lead  ↩ Return to queue")
     check(form.focus.value == "Wait for QA\nThen ship." and not form.closed)
     key(form, form:binding("\19"))
-    check(writes == 2 and job.request.version == 20 and job.request.description == "Wait for QA\nThen ship.")
+    check(writes == 3 and job.request.version == 20 and job.request.description == "Wait for QA\nThen ship.")
     job.result = { ok = true, stdout = { id = 8 } }
     form:poll_read()
     check(form.closed and not pane.closed)
@@ -3283,7 +3299,7 @@ do
     key(form, "text", "Archive")
     key(form, form:binding("\19"))
     local answers = job.request.answers
-    check(writes == 3 and job.request.id == 9 and job.request.version == 22 and not job.request.description)
+    check(writes == 4 and job.request.id == 9 and job.request.version == 22 and not job.request.description)
     check(#answers == 3 and answers[1].choices[1] == "JPEG" and answers[2].choices[1] == "Cover")
     check(answers[2].other == "Appendix" and answers[3].text == "Archive")
     job.result = { ok = true, stdout = { error = "Save refused" } }
@@ -4552,7 +4568,8 @@ do
     has(slow, "Task board took too long")
     check(resumed:reload_state().route.read_only, "Cached read-only boards stay read-only across reloads")
     resumed:on_tick(os.time() + 5)
-    check(jobs[#jobs].request.since == 5, "Keep polling after a transient reload failure")
+    check(resumed.pending_read and not jobs[#jobs].request.since and not jobs[#jobs].request.timeout,
+      "Verify recovery immediately without waiting for another change")
     has(reply(resumed, { revision = 6, items = { project, task } }), "Publish a revision")
     check(not resumed:reload_state().route.read_only)
     key(resumed, "quit")

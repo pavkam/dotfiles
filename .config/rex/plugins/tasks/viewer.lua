@@ -933,7 +933,7 @@ if rex.args.decision_id then
   local function request(view, args, done)
     local argv, opts
     if args.op == "get" then argv, opts = command(args, true) else argv, opts = write_command(args) end
-    return view:read_async(argv, opts, function(result, err)
+    local function received(result, err)
       local data, problem = decode(result, err)
       if type(data) == "table" and data.id == args.id and not data.error then
         -- A partial get must not reach the summary renderer or enable Save.
@@ -945,7 +945,9 @@ if rex.args.decision_id then
         return done(data)
       end
       return done(nil, ui.readable_error(problem or (type(data) == "table" and data.error) or "Invalid task response"))
-    end, true)
+    end
+    if args.op == "get" then return store.read(view, argv, opts, received, true) end
+    return view:read_async(argv, opts, received, true)
   end
   local function summary(item, header, destination, width)
     local project = item.project_title or ("Project #" .. item.project)
@@ -1013,7 +1015,7 @@ local function fetch(view, request, foreground, apply)
     request.timeout = 50
   end
   local argv, opts = command(request, true)
-  local started = view:read_async(argv, opts, function(result, err)
+  local started = store.read(view, argv, opts, function(result, err)
     last_poll = os.time()
     local data, failure = decode(result, err)
     if not data and (request.timeout or request.live) and failure and failure:find("Unknown field", 1, true) then
@@ -1701,7 +1703,9 @@ local function load_page(options)
     snapshot = { revision = state.revision, watch_revision = state.watch_revision }
     return read(state.next_cursor)
   end
-  return read(nil, quiet)
+  -- After an error, verify the board even if nothing has changed. A normal
+  -- long poll could leave the failure visible for another 50 seconds.
+  return read(nil, quiet and not failure)
 end
 
 function finished:on_change()
