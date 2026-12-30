@@ -96,8 +96,10 @@ opens the decision editor for blocked tasks and requests in Progress and Details
 
 The editor shows the task, project, lane and where your answer will go.
 Use **Tab** and **Shift+Tab** or click a question to move between them.
-Check marks show which questions have answers. Use **↑/↓** and **Space** or
-click an option. Circles allow one choice and checkboxes allow several.
+Check marks show which questions have answers. Type an option's number, click
+it or use **↑/↓** and **Space**. For options 10 and up, type the digits
+within a second of each other. Circles allow one choice. With checkboxes,
+type a number again to clear that choice.
 When **Other** is available, select it and type a write-in. **Esc** returns
 to the options. On a checked **Other** row, **Enter** resumes editing.
 Written questions accept multiple lines.
