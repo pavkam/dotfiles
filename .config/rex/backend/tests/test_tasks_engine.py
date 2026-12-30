@@ -69,13 +69,14 @@ class HistoricalBoardTests(unittest.TestCase):
         self.assertEqual(requests, ["show"])
         self.assertEqual(lane["tasks"], self.run_op("list", kind="task", lane=10)["items"])
 
-        def legacy(op, **args):
-            if op == "show":
-                raise Failure("Choose an operation: get, list")
-            return call(op, **args)
+        for refusal in ("Choose an operation: get, list", "The reply is too large for mesh. Ask for less with limit."):
+            def separate(op, **args):
+                if op == "show":
+                    raise Failure(refusal)
+                return call(op, **args)
 
-        board.call = legacy
-        self.assertEqual(cli.show(board, SimpleNamespace(id=6)), task)
+            board.call = separate
+            self.assertEqual(cli.show(board, SimpleNamespace(id=6)), task)
         board.call = Mock(side_effect=Failure("Board unavailable"))
         with self.assertRaisesRegex(Failure, "Board unavailable"):
             cli.show(board, SimpleNamespace(id=6))

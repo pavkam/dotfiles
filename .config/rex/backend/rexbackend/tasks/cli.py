@@ -261,8 +261,9 @@ def show(board, args):
     try:
         snapshot = board.call("show", id=args.id)
     except Failure as error:
-        # A linked machine may still speak only the individual list operations.
-        if not str(error).startswith("Choose an operation:"):
+        # Older boards only support separate reads. A combined reply may also
+        # exceed the mesh frame size even when every individual page fits.
+        if not str(error).startswith(("Choose an operation:", "The reply is too large for mesh.")):
             raise
         snapshot = {"item": board.call("get", id=args.id), "pages": {}}
     item = snapshot["item"]
