@@ -54,7 +54,7 @@ def spent(row, now=None):
     text = f"{timeouts.duration(int(now) - since)} of {timeouts.duration(limit)}" if since else f"limit {timeouts.duration(limit)}"
     if stage:
         last = row.get("ttl") == 1 and scheduling.holding(row)  # The last return asks the user instead.
-        then = "next alert" if stage == "owner" else "needs decision" if last else "reopens"
+        then = ("lead alert" if row.get("timeout_lead_next") else "next alert") if stage == "owner" else "needs decision" if last else "reopens"
         text += (", alert missed, " if row.get("timeout_missed") else ", ") + then + (
             f" in {timeouts.left(due, now)}" if due else "")
     late = since and now - since >= limit

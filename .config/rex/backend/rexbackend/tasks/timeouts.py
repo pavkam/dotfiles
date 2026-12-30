@@ -142,6 +142,9 @@ def annotate(db, item):
                 item["status_since"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(row["since"]))
             if row.get("stage"):
                 item["timeout_stage"] = row["stage"]
+                if row["stage"] == "owner" and row["owner"] and lead_of(db, item["project"]).get("block_id") not in (
+                        None, "", row["owner"]):
+                    item["timeout_lead_next"] = True
                 if (notice(db, row) or {}).get("status") == "missed":
                     item["timeout_missed"] = True
     return item
@@ -270,8 +273,8 @@ def duration(seconds):
 
 
 def left(due, now):
-    """The time until a step in whole minutes. To the nearest, since both ends are rounded to seconds."""
-    return duration(max(60, due - int(now) + 30))
+    """The time until a step in whole minutes, rounded up like in the viewer. Never more than the grace."""
+    return duration(min(GRACE, max(60, due - int(now) + 59)))
 
 
 ADVICE = {

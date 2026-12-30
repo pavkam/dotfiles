@@ -83,6 +83,25 @@ class StepTests(Rig):
         self.task()
         self.assertIn("In 10m the lead is told", self.at(HOUR + 0.4)[0][1])
         self.assertIn("In 10m the board reopens it", self.at(HOUR + GRACE + 1.4)[0][1])
+        self.assertEqual([timeouts.left(START + 600, START + spent) for spent in (0, 29, 60, 61, 599, 700)],
+                         ["10m", "10m", "9m", "9m", "1m", "1m"])
+
+    def test_the_task_says_whether_the_next_alert_goes_to_a_separate_lead(self):
+        task = self.task()
+        self.at(HOUR)
+        self.assertNotIn("timeout_lead_next", self.get(task))
+        self.act("coordinate", id=self.project)
+        self.assertTrue(self.get(task)["timeout_lead_next"])
+        [row] = [r for r in self.act("screen", tab="tree")["items"] if r["id"] == task]
+        self.assertTrue(row["timeout_lead_next"])
+        self.at(HOUR + GRACE)
+        self.assertEqual(self.get(task)["timeout_stage"], "lead")
+        self.assertNotIn("timeout_lead_next", self.get(task))
+        self.act("coordinate", OWNER, id=self.project, version=self.get(self.project)["version"])
+        mine = self.task()
+        self.at(3 * HOUR)
+        self.assertEqual(self.get(mine)["timeout_stage"], "owner")
+        self.assertNotIn("timeout_lead_next", self.get(mine))
 
     def test_owner_then_lead_then_todo_in_each_timed_status(self):
         self.act("coordinate", id=self.project)
@@ -718,6 +737,7 @@ class HumanTests(unittest.TestCase):
         self.assertIn("50m of 1h 30m", human.spent(row, START + 3000))
         late = dict(row, timeout_stage="owner")
         self.assertIn("1h 32m of 1h 30m, next alert in 8m", human.spent(late, START + 5520))
+        self.assertIn(", lead alert in 8m", human.spent(dict(late, timeout_lead_next=True), START + 5520))
         final = dict(late, timeout_stage="lead", timeout_missed=True, status="in progress", ttl=2, return_limit=3)
         self.assertIn("alert missed, reopens in 1m", human.spent(final, START + 6000))
         self.assertIn("alert missed, needs decision in 1m", human.spent(dict(final, ttl=1), START + 6000))
