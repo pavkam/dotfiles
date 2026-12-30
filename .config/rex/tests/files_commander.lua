@@ -260,18 +260,14 @@ local function check_paths(app, index, from, to)
   for _ = 2, index do press(app, "[B") end
   enter(app)
   local detail = frame(app)
-  local addresses, role = {}
-  for line in detail:gmatch("[^\n]+") do
-    local trimmed = line:match("^%s*(.-)%s*$")
-    local label, host = trimmed:match("^(%a+)%s+(%S+)$")
-    if label == "Source" or label == "Destination" then
-      role, addresses[label] = label, host == "Local" and "" or "ssh://" .. host
-    elseif role then
-      addresses[role], role = addresses[role] .. trimmed, nil
-    end
+  local function address(label)
+    -- A host heading has a rule and exactly one blank row before its path.
+    local host, path = detail:match(label .. "  (%S+) ─[^\n]*\n *\n *([^\n]+)")
+    assert(host and path, detail)
+    return (host == "Local" and "" or "ssh://" .. host) .. path:match("^(.-)%s*$")
   end
-  eq(addresses.Source, from, "Exact source displayed for job " .. index)
-  eq(addresses.Destination, to, "Exact destination displayed for job " .. index)
+  eq(address("Source"), from, "Exact source displayed for job " .. index)
+  eq(address("Destination"), to, "Exact destination displayed for job " .. index)
   eq(page(app):selected_value(), to, "Path detail copies the full destination")
   app:handle("quit")
 end
@@ -1655,7 +1651,8 @@ for _, icons in ipairs({ true, false }) do
   local app = t.apps[work_id]
   press(app, "F10")
   local menu = page(app).focus
-  local display = frame(app, 100, 2 * (#menu.items + 24))
+  -- Fit the entire list, including group headings, before checking every key.
+  local display = frame(app, 100, 2 * (#menu.lines + 7))
   for _, entry in ipairs(menu.items) do
     -- The palette card frames each row; read the text between its borders.
     local item, prefix = { label = entry.label, detail = entry.keys }

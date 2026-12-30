@@ -1,4 +1,6 @@
 """One request runs against one locked board snapshot. The caller commits on success."""
+from itertools import islice
+
 from . import coordination, decisions, scheduling, system, team, timeline
 from .values import (DEFAULTS, add_event, assign, clean, copy, event_record, events, fail, first, is_int,
                      item_record, lua_string, next_id, number, ordered, page_size, pair, prefix, same, trim,
@@ -663,7 +665,7 @@ class Tracker:
 
         return sorted(rows, key=order)
 
-    def activity(self, item):
+    def activity(self, item, include_timeline=False):
         decisions.context(self, item)
         comments = self.page(self.rows("comment", {"parent": item["id"]}), {"limit": 2}, True)
         if comments["count"] > 0:
@@ -677,8 +679,15 @@ class Tracker:
                 if truncated:
                     entry["truncated"] = True
                 item["recent_comments"].append(entry)
+        # The audit index is already in ID order. Read this record's events
+        # once for both the API's raw history and the viewer's timeline.
+        history = self.scoped_events({"id": item["id"]})
+        if include_timeline:
+            visible = filter(timeline.visible, reversed(history))
+            item["recent_activity"] = [timeline.contribution(self, event) for event in islice(visible, 6)]
         item["recent_history"] = []
-        for e in self.history({"id": item["id"], "limit": 2})["items"]:
+        for event in reversed(history[-2:]):
+            e = event_record(event)
             change = e["changes"].get("effective_status") or e["changes"].get("status") or {}
             state = change.get("after")
             entry = {"action": e.get("action"), "kind": e.get("kind"), "item": e.get("item"),
@@ -871,15 +880,9 @@ class Tracker:
         elif tab == "artifacts" and header:
             result = coordination.run(self, "artifacts", page)
         elif tab == "details" and header:
-            # Preserve the older summaries for API callers and the comment byline.
-            if self.viewer and header["kind"] != "comment":
-                decisions.context(self, header)
-            else:
-                self.activity(header)
+            self.activity(header, include_timeline=header["kind"] != "comment")
             if header["kind"] in ("task", "project"):
                 header["relations"] = self.relations(header)
-            if header["kind"] != "comment":
-                header["recent_activity"] = timeline.page(self, {"id": header["id"], "limit": 6})["items"]
             result = {}
         elif tab == "timeline":
             if args.get("actor_event") is not None:

@@ -938,11 +938,16 @@ local function group_previews(self, w, h)
   local limit = self.preview and math.min(self.preview_lines or 2, h - 1) or 0
   local width = w - 4
   if width < 4 then limit = 0 end
-  if not self.base_lines and limit == 0 then return end
+  local compact = h <= ui.section_height
+  if not self.base_lines and limit == 0 and not compact then return end
   self.base_lines = self.base_lines or self.lines
   local lines = {}
-  for _, index in ipairs(self.base_lines) do
-    lines[#lines + 1] = index
+  for i, index in ipairs(self.base_lines) do
+    -- A two-row viewport fits a heading and a command. Keep the full
+    -- stream for the next resize and calculate hits on the visible rows.
+    if not (compact and index == false and type(self.base_lines[i - 1]) == "table") then
+      lines[#lines + 1] = index
+    end
     if type(index) == "number" then
       local row = self.rows[index]
       self.line_of[index] = #lines
@@ -976,8 +981,8 @@ local function draw_continuous(self, w, h, focus)
   end
   -- Reveal the heading when navigating up to a group. A dragged thumb
   -- owns its exact top line, even if it lands just below a heading.
-  local heading = top - ui.section_height
-  if index == top and h > ui.section_height and top < self.line_top and type(self.lines[heading]) == "table" then
+  local heading = top - math.min(h - 1, ui.section_height)
+  if index == top and top < self.line_top and type(self.lines[heading]) == "table" then
     top = heading
   end
   self.line_top = top

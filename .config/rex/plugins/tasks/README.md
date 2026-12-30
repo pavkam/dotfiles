@@ -156,7 +156,8 @@ their headings. Returning to a table or refreshing it keeps the last rows or
 empty message visible while the footer shows progress.
 Use **Ctrl+R** to retry a failed read.
 
-**Ready** lists tasks available to claim, highest priority first.
+**Ready** lists tasks available to claim, highest priority first. Use
+**Ctrl+D** to comment on the selected task without claiming it.
 
 Use **Delete** or **Ctrl+P → Delete project** on an unfiltered Progress project
 row or in the project's own Details. Child lists and search results cannot delete

@@ -376,7 +376,12 @@ do
   eq(#page.pages, 0)
   local short = ui.app{ body = ui.label{ text = "Short" }, actions = { actions[1] } }
   short:palette{ title = "Commands" }
+  local compact = plain(table.concat(short:frame(80, 19), "\n"))
+  assert(compact:match("First ─[^\n]*\n[^\n]*Command 01"), "A tight menu keeps the heading with its command")
+  eq(short.pages[1].focus:row_at(2, 4), 1)
   short:frame(80, 90)
+  eq(short.pages[1].focus:row_at(2, 4), nil)
+  eq(short.pages[1].focus:row_at(3, 4), 1)
   eq(short.pages[1].focus.bar, nil)
   assert(short.pages[1].height + 2 < 45, "A short menu only uses its content height")
 end

@@ -1812,7 +1812,7 @@ end
 local function reply_target()
   if waiting_for_page() or state.unavailable or app.source or route.read_only then return end
   local item
-  if tree_active() or state.tab == "decisions" then item = records:current()
+  if tree_active() or state.tab == "decisions" or state.tab == "ready" then item = list:current()
   elseif not collection_title and (state.id or project_tab()) then item = state.item end
   if item and item.kind ~= "comment" then return item end
 end

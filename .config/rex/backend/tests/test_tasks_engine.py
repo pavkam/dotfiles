@@ -133,11 +133,11 @@ class HistoricalBoardTests(unittest.TestCase):
         note = run("create", kind="comment", parent=6, description="Ready for review")
         run("update", id=6, status="blocked")
         run("update", id=note["id"], description="Waiting for review")
-        self.t.viewer = True
         for key in (6, 10, 30):
             item = run("screen", id=key, tab="details")["item"]
-            self.assertNotIn("recent_comments", item)
-            self.assertNotIn("recent_history", item)
+            self.assertEqual(item["recent_history"][0]["item"], note["id"])
+            if key == 6:
+                self.assertEqual(item["recent_comments"][0]["body"], "Waiting for review")
             activity = item["recent_activity"]
             self.assertEqual([e["summary"] for e in activity[:4]],
                              ["Edited a comment", "Marked blocked", "Left a comment", "Started work"])

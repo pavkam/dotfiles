@@ -4360,6 +4360,11 @@ do
   has(screen(board), "Design")
   has(screen(board), "P5")
   has(footer(board, 100, 20), "View task")
+  has(footer(board, 120, 20), "⌃D Comment")
+  comment_layer, written = nil, nil
+  key(board, board:binding("\4"))
+  check(not written and comment_layer.layout.block.options.command[4].comment_target.id == urgent.id)
+  comment_layer = nil
   check_sizes()
   has(open_child(), "Priority 5")
   close_child()
