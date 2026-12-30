@@ -1,8 +1,11 @@
 """Time limits: when the board warns the owner and the lead, returns a task, and what it leaves alone."""
+import contextlib
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -731,6 +734,31 @@ class ProcessTests(unittest.TestCase):
 
 
 class HumanTests(unittest.TestCase):
+    LANE = {"kind": "lane", "id": 2, "title": "Main", "progress_minutes": 90,
+            "time_limits": {"blocked_minutes": 60, "progress_minutes": 90, "review_minutes": 60}}
+
+    def setUp(self):
+        # Plain text by default, also when the tests run in a terminal.
+        plain = contextlib.redirect_stdout(io.StringIO())
+        plain.__enter__()
+        self.addCleanup(plain.__exit__, None, None, None)
+
+    def test_a_terminal_gets_the_same_words_in_color(self):
+        row = {"limit_minutes": 90, "status_since": "2027-01-15T08:00:00.000Z"}
+
+        def shown():
+            return [human.spent(row, START + 60 * minutes) for minutes in (50, 72, 90)] + [human.limits(self.LANE)]
+        plain, (reader, writer) = shown(), os.openpty()
+        self.addCleanup(os.close, reader)
+        with open(writer, "w") as terminal, contextlib.redirect_stdout(terminal), \
+                patch.dict(os.environ, {"TERM": "xterm"}):
+            os.environ.pop("NO_COLOR", None)
+            colored = shown()
+        self.assertNotIn("\x1b", "".join(plain))
+        self.assertEqual([re.sub(r"\x1b\[\d*m", "", text) for text in colored], plain)
+        self.assertEqual([text.strip().partition("m")[0] for text in colored[:3]], ["\x1b[2", "\x1b[33", "\x1b[31"])
+        self.assertIn("\x1b[94m1h 30m\x1b[0m", colored[3])
+
     def test_age_limit_and_stage_are_readable(self):
         row = {"kind": "task", "id": 7, "title": "Build", "effective_status": "in progress", "limit_minutes": 90,
                "status_since": "2027-01-15T08:00:00.000Z", "timeout_due": START + 6000}
@@ -741,10 +769,8 @@ class HumanTests(unittest.TestCase):
         final = dict(late, timeout_stage="lead", timeout_missed=True, status="in progress", ttl=2, return_limit=3)
         self.assertIn("alert missed, reopens in 1m", human.spent(final, START + 6000))
         self.assertIn("alert missed, needs decision in 1m", human.spent(dict(final, ttl=1), START + 6000))
-        lane = {"kind": "lane", "id": 2, "title": "Main", "progress_minutes": 90,
-                "time_limits": {"blocked_minutes": 60, "progress_minutes": 90, "review_minutes": 60}}
-        self.assertEqual(human.limits(lane), "time limits blocked 1h (inherited) · in progress 1h 30m · in review 1h (inherited)")
-        self.assertIn("blocked 1h (default) · in progress 1h 30m", human.limits(dict(lane, kind="project")))
+        self.assertEqual(human.limits(self.LANE), "time limits blocked 1h (inherited) · in progress 1h 30m · in review 1h (inherited)")
+        self.assertIn("blocked 1h (default) · in progress 1h 30m", human.limits(dict(self.LANE, kind="project")))
 
 
 if __name__ == "__main__":
