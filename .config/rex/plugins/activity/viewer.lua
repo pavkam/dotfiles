@@ -1055,7 +1055,7 @@ local conns = ui.list{
   on_open = function(_, c) if c.pid > 0 then open_process(c.pid, c.process) end end,
 }
 local conns_title = ui.section{
-  title = "Connections", height = 2,
+  title = "Connections",
   detail = function()
     if not rates then return end
     local hidden = 0
@@ -1555,7 +1555,6 @@ app = ui.app{
       local show_conns = mode == "narrow" and self.height >= 48
       conns.hidden, conns_title.hidden = not show_conns, not show_conns
       header.hidden = h < 10
-      procs_title.height = 1
       procs.height = nil
       return
     end
@@ -1574,9 +1573,6 @@ app = ui.app{
     local show_conns = self.height >= 40
     conns.hidden, conns_title.hidden = not show_conns, not show_conns
     header.hidden = h < 10
-    -- Leave room for the table header and at least three processes before adding a gap.
-    local table_room = room - (overview[3].hidden and 0 or card_height)
-    procs_title.height = not header.hidden and table_room >= 5 and 2 or 1
     -- Anchor Connections in the bottom quarter so a wrapping footer cannot move a row between clicks.
     local above_table = tabs.height + header.height + card_height + procs_title.height
     procs.height = show_conns and math.floor(self.height * 0.75) - above_table or nil
@@ -1600,7 +1596,7 @@ app = ui.app{
     if active == "overview" then
       if key == "click" and pinned then
         for _, box in ipairs(self.boxes) do
-          if box.node == procs_title and value == box.y + box.h - 1 then
+          if box.node == procs_title and value == box.y then
             pinned, self.focus = false, procs
             procs:select(1)
             return true

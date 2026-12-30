@@ -87,15 +87,17 @@ do
   }
   local empty = list:draw(36, 8, true)
   assert(plain(empty[1]):find("Alpha ─") and plain(empty[1]):find("Ignored"))
-  assert(plain(empty[2]):find("No A") and plain(empty[5]):find("No B"))
+  assert(plain(empty[3]):find("No A") and plain(empty[7]):find("No B"))
   eq(list:counter(), "0/0")
   list:set_items{ "a1", "a2", "b1" }
   local lines = list:draw(32, 12, true)
   eq(list:row_at(1, 4), nil)
-  eq(list:row_at(5, 4), 2)
-  eq(list:row_at(7, 4), nil)
-  eq(list:row_at(9, 4), 3)
-  list:handle("click", 9, 4)
+  eq(list:row_at(2, 4), nil, "Space below a title has no hit target")
+  eq(list:row_at(6, 4), 2)
+  eq(list:row_at(8, 4), nil)
+  eq(list:row_at(9, 4), nil)
+  eq(list:row_at(11, 4), 3)
+  list:handle("click", 11, 4)
   eq(list:current(), "b1")
   lines = list:draw(24, 5, true)
   assert(plain(lines[5]):find("b1 preview") and list.bar)
@@ -104,7 +106,7 @@ do
   eq(count, cached, "Reuse wrapped previews between frames")
   list.preview = nil
   lines = list:draw(36, 10, true)
-  eq(list:row_at(6, 4), 3)
+  eq(list:row_at(8, 4), 3)
   eq(list:current(), "b1")
 end
 do
@@ -262,14 +264,14 @@ do
     page:handle("first")
     local y = draw(w, h)
     local frame, caret = page:frame(w, h)
-    local first = y - 1
+    local first = y - ui.section_height
     local bar = assert(list.bar)
     local thumb = assert(plain(frame[first]):find("█", 1, true))
     local bx = ui.width(plain(frame[first]):sub(1, thumb - 1)) + 1
     local last, middle = first + bar.height - 1, first + math.floor(bar.height / 2)
     local footer = menu.footer_offset
     assert(plain(frame[first]):find("─ █", 1, true), "A blank cell separates the rule and thumb")
-    assert(plain(frame[y]):find("F8 " .. (bar.last > 1 and "█" or "│"), 1, true),
+    assert(plain(frame[y]):find("F8 " .. (bar.last > ui.section_height and "█" or "│"), 1, true),
       "One blank cell separates shortcuts and the scrollbar")
     page:handle("click", y + 1, bx - 1)
     page:handle("release", y + 1, bx - 1)
@@ -281,7 +283,7 @@ do
     page:handle("click", last + 1, bx)
     page:handle("release", last + 1, bx)
     eq(ran, nil, "The help gap is outside the list and scrollbar")
-    eq(bar.count, #list.rows + 2 * #list.sections - 1, "Headings and gaps count toward the thumb length")
+    eq(bar.count, #list.rows + 3 * #list.sections - 1, "Headings and gaps count toward the thumb length")
     eq(bar.first, 1)
     eq(bar.size, math.max(1, math.floor(bar.height ^ 2 / bar.count + 0.5)))
     assert(not plain(table.concat(frame, "\n")):find("%+%d+ more"))
@@ -303,8 +305,8 @@ do
     page:handle("down")
     draw(w, h)
     eq(list.index, 41)
-    eq(list.lines[list.line_of[41] - 1].title, "Second")
-    local gap = list.line_of[41] - list.line_top - 1
+    eq(list.lines[list.line_of[41] - ui.section_height].title, "Second")
+    local gap = list.line_of[41] - list.line_top - ui.section_height
     eq(list:row_at(gap, 1), nil, "A group gap is not a command")
     assert(plain(page:frame(w, h)[first + gap - 1]):match("│%s+[│█]"), "Blank line before the next heading")
     page:handle("up")
@@ -811,7 +813,19 @@ do
   local heading = plain(ui.section_line(20, "Pinned", { inset = " ", detail = "2" }))
   eq(heading, " Pinned ────────── 2")
   eq(ui.width(heading), 20)
-  eq(plain(ui.section{ title = "Pinned" }:draw(12, 1)[1]), "Pinned ─────")
+  local title = ui.section{ title = "Pinned" }
+  local frame = title:draw(12)
+  eq(plain(frame[1]), "Pinned ─────")
+  eq(plain(frame[2]), string.rep(" ", 12))
+  eq(#title:draw(12, 1), 1)
+  local body = ui.column{ title, ui.list{ items = { "First" } }, ui.label{ text = "Footer" } }
+  for _, h in ipairs({ 4, 3, 4 }) do
+    local boxes = {}
+    ui.layout(body, boxes, 1, 1, 30, h)
+    eq(boxes[1].h, h - 2)
+    eq(boxes[2].h, 1)
+    eq(boxes[3].y, h)
+  end
   local group = ui.grouped_list{ items = { "a" }, groups = { { id = "g", title = "Group" } }, group_of = function() return "g" end }
   eq(plain(group:draw(12, 3, true)[1]), " Group ─────")
 end
@@ -1399,7 +1413,7 @@ do
   local app = ui.app{ body = reader, focus = reader }
   local expected = "Build\nCI\n\nStatus  Running\n\nSteps\nSet up  Passed\n" .. long ..
     "  Running\nTest 界  Queued\n\nOutput\nStarted\nWaiting\n\nArtifacts\nbuild.log\n\nNotes\nReview ✓\n\nFollow-up\nArchive the run"
-  eq(reader.value, expected)
+  eq(reader:plain_text(), expected)
   local frame = app:frame(101, 28)
   local wide = plain(table.concat(frame, "\n"))
   -- Section headings carry the shared rule to the edge of their column.
@@ -1455,7 +1469,9 @@ do
   local lead = {}
   for _, line in ipairs(app:frame(120, 12)) do lead[#lead + 1] = plain(line) end
   eq(lead[1]:match("^Status") ~= nil and lead[1]:match("Notes") == nil, true, "A lead section takes its own rows")
-  eq((lead[4]:match("^Notes.*Files")) ~= nil, true, "Later sections pair below it")
+  assert(lead[2]:match("^%s*$") and lead[3]:match("^Open"), "One blank row after the title")
+  eq((lead[5]:match("^Notes.*Files")) ~= nil, true, "Later sections pair below it")
+  assert(lead[6]:match("^%s*$") and lead[7]:match("^one.*README"))
   local help = ui.reader_shortcuts{ title = "Job", { "Ctrl+O", "Open job" } }
   eq(help.title, "Job")
   eq(help[1][1], "Ctrl+O")

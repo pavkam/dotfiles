@@ -56,6 +56,13 @@ class TeamTests(unittest.TestCase):
             return self.viewer("decide", task, recipient_version=task["recipient_version"], answers=[{"text": text}])
         return self.viewer("decide", task, recipient_version=task["recipient_version"], description=text)
 
+    def test_project_activity_names_assigned_members(self):
+        person = self.enroll("sam", "reviewer")
+        self.lead("assign", project=self.p, member=person["member"], role="remove")
+        events = self.lead("screen", id=self.p, tab="details")["item"]["recent_activity"]
+        self.assertEqual([(e["summary"], e["detail"]) for e in events if e["action"] == "assigned member"],
+                         [("Removed team member", "agent-sam"), ("Assigned reviewer", "agent-sam")])
+
     def test_return_budget_is_not_priority_or_a_timer(self):
         task = self.lead("claim", project=self.p)["task"]
         self.assertEqual(task["ttl"], 3)

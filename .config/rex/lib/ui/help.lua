@@ -90,7 +90,8 @@ function ui.shortcuts(w, shortcuts, query)
         if spaced and last then out[#out + 1] = string.rep(" ", colw) end
         last = row.section
         starts[#starts + 1] = #out + 1
-        append(ui.section_line(colw, last, { inset = colw >= 20 and " " or "" }))
+        entries[#out + 1] = row.number
+        ui.append_section(out, ui.section_line(colw, last, { inset = colw >= 20 and " " or "" }), string.rep(" ", colw))
       end
       local key = row[1] .. (row.alias and " · " .. row.alias or "")
       local keys

@@ -623,6 +623,46 @@ class Tracker:
     def dependencies(self, args):
         return self.page(self.prerequisites(self.item(args.get("id"), {"task", "project"})), args)
 
+    def relations(self, item):
+        """Both ends of each link in this snapshot, without the list preview limit."""
+        edges = self.inputs()
+        rows = []
+
+        def add(row, relation, scope=None):
+            entry = {key: row[key] for key in ("id", "kind", "title", "effective_status", "satisfied")}
+            entry["relation"] = relation
+            if relation in ("requires", "project requires", "required by"):
+                dependent, prerequisite = (row, item) if relation == "required by" else (item, row)
+                entry["unmet"] = dependent["effective_status"] == "unmet prerequisites" and not prerequisite["satisfied"]
+            if scope:
+                entry.update({key: value for key, value in scope.items()
+                              if key in ("repo", "path") or key.startswith("owner_")})
+            rows.append(entry)
+
+        for link in edges[item["id"]]:
+            if link["relation"] != "child":
+                add(link["row"], link["relation"])
+        # A project link is inherited by its tasks. Show the referring project
+        # just once on the other end, not one row for every task in it.
+        reverse = {"requires": "required by", "replacement": "replaces"}
+        for dependent, links in edges.items():
+            for link in links:
+                if link["row"]["id"] == item["id"] and link["relation"] in reverse:
+                    add(self.db.items[dependent], reverse[link["relation"]])
+        if item["kind"] == "task":
+            for scope in scheduling.conflicts(self, item["id"]):
+                add(self.db.items[scope["task"]], "conflict", scope)
+
+        def order(row):
+            # Put what holds this task up first, then the work waiting on it.
+            if row.get("unmet"):
+                rank = 1 if row["relation"] == "required by" else 0
+            else:
+                rank = 2 if row["relation"] == "conflict" else 3
+            return rank, row["relation"], row["id"], row.get("repo", ""), row.get("path", "")
+
+        return sorted(rows, key=order)
+
     def activity(self, item):
         decisions.context(self, item)
         comments = self.page(self.rows("comment", {"parent": item["id"]}), {"limit": 2}, True)
@@ -831,19 +871,15 @@ class Tracker:
         elif tab == "artifacts" and header:
             result = coordination.run(self, "artifacts", page)
         elif tab == "details" and header:
-            self.activity(header)
-            if header["kind"] == "task":
-                # Read the four summaries from this snapshot, including over SSH.
-                preview = {"id": header["id"], "limit": 3}
-                related = {
-                    "dependencies": self.dependencies(preview),
-                    "scopes": scheduling.run(self, "scopes", preview),
-                    "conflicts": scheduling.run(self, "conflicts", preview),
-                    "artifacts": coordination.run(self, "artifacts", preview),
-                }
-                for artifact in related["artifacts"]["items"]:
-                    artifact.pop("description", None)
-                header["related"] = related
+            # Preserve the older summaries for API callers and the comment byline.
+            if self.viewer and header["kind"] != "comment":
+                decisions.context(self, header)
+            else:
+                self.activity(header)
+            if header["kind"] in ("task", "project"):
+                header["relations"] = self.relations(header)
+            if header["kind"] != "comment":
+                header["recent_activity"] = timeline.page(self, {"id": header["id"], "limit": 6})["items"]
             result = {}
         elif tab == "timeline":
             if args.get("actor_event") is not None:

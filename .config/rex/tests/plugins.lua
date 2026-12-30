@@ -709,7 +709,7 @@ do
   git_summary(log, "2 commits", "abc1234 · Ada")
   has(screen(log), "Merge UI")
   local nested_detail = open_child(log)
-  has(screen(nested_detail), "2 files changed")
+  has(screen(nested_detail, 80, 21), "2 files changed")
   has(key(log, "text", "Bea"), "Add tabs")
   has(key(log, "refresh"), "  Bea")
   check(log_ref == linked_sha)
@@ -1425,7 +1425,7 @@ do
   check(scoped:binding("\18") == "refresh")
   has(screen(scoped), "Home ─")
   key(scoped, "quit")
-  key(scoped, "click", 7, 6)
+  key(scoped, "click", 9, 6)
   check(scoped.focus:current().origin.target == "/data/notes.json", "Preview click selects Home")
   cwd = "/project/second"
   scoped:on_tick(os.time() + 3)
@@ -2744,7 +2744,7 @@ end
 do
   local request, paged
   local revision, watch_revision = 1, 0
-  local feeds = { ready = {}, scopes = {}, conflicts = {}, artifacts = {} }
+  local feeds = { ready = {}, scopes = {}, artifacts = {} }
   local function item(id, kind, title, description, parent, total, status)
     return { id = id, kind = kind, title = title, description = description, parent = parent,
       completed = 0, total = total, effective_status = status or "open", status = status or "",
@@ -2818,8 +2818,11 @@ do
     data.items = rows
     return data
   end
-  task.recent_comments = { { agent = "Builder", pane_program = "claude", body = "Narrow layout ready" } }
-  task.recent_history = { event }
+  local note = { id = 11, kind = "comment", action = "created", agent = "Builder", pane_program = "claude",
+    at = "2026-01-02T12:35:59Z", category = "comment", summary = "Left a comment", subject_id = task.id,
+    subject_title = task.title, detail = "Narrow layout ready" }
+  event.subject_id, event.subject_title, event.summary = task.id, task.title, "Edited task"
+  task.recent_activity = { note, event }
   do
     -- A pane inside ssh names its machine and folder, and an empty board says where it looked.
     local empty_host = { exec = function() return { ok = true, stdout = "board" } end,
@@ -3126,7 +3129,7 @@ do
     screen(root)
     root.focus:select_id(task.id)
     for _, width in ipairs({ 20, 24, 26, 32 }) do
-      has(footer(root, width, 14), "⌃B Block")
+      has(footer(root, width, 14), "⌃D Comment")
       task.status = "blocked"
       has(footer(root, width, 14), "⌃D Decide")
       task.status = "in review"
@@ -3313,12 +3316,12 @@ do
       has(key(board, "accelerator", "d"), "Content")
       check(request.id == other.id and request.tab == "details")
       local strip = screen(board, 150, 24):match("^[^\n]*")
-      for _, label in ipairs({ "Progress", "History", "Ready", "Details", "Comments", "Prerequisites", "Artifacts" }) do
+      for _, label in ipairs({ "Progress", "History", "Ready", "Details", "Comments", "Artifacts" }) do
         has(strip, label)
       end
-      check(not strip:find("Lanes"))
+      check(not strip:find("Lanes") and not strip:find("Prerequisites"))
       key(board, "accelerator", "q")
-      check(request.id == other.id and request.tab == "dependencies")
+      check(request.id == other.id and request.tab == "details")
       key(board, "accelerator", "p")
       check(#board.pages == 0 and not board.closed and board.focus == tree and tree:current() == other)
     end
@@ -3326,6 +3329,8 @@ do
     for _, code in ipairs({ "\4", "[100;5u" }) do
       key(board, board:binding(code))
       check(board.focus == tree and tree:current() == other and request == prior and not split)
+      check(comment_layer.layout.block.options.command[4].comment_target.id == other.id)
+      comment_layer = nil
       check(not screen(board, 160, 28):find("Content", 1, true))
     end
     key(board, board:binding("[20~"))
@@ -3372,10 +3377,10 @@ do
     check(block.flavor == "com.superlogical.terminal.shell" and block.label:find("#" .. target, 1, true))
     check(args.store == nil and args.source_block == "fixture" and args.source_label == "Planner")
     check(block.options.command[3] == "tasks" and not args.location and not args.description)
-    check((args.entry_id or args.event_id or args.record_id) == target and board.focus:current() == selected)
+    check((args.event_id or args.record_id) == target and board.focus:current() == selected)
     parents[#parents + 1] = board
     board = start(args)
-    check(board.status.id == (args.event_id and "tasks-event" or args.entry_id and "tasks-entry" or "tasks-record"))
+    check(board.status.id == (args.event_id and "tasks-event" or "tasks-record"))
     return screen(board)
   end
   local function close_child()
@@ -3496,7 +3501,7 @@ do
   local bar = footer(board, 132, 24)
   local previous = 0
   for _, label in ipairs({ "⌃P Actions", "Esc Close", "⌃C Copy", "⌃V Send", "/ Search", "⌃R Refresh",
-    "↵ Open", "F4 Comment", "F7 Finished", "F8 Activity" }) do
+    "↵ Open", "⌃D Comment", "F7 Finished", "F8 Activity" }) do
     local at = bar:find(label, 1, true)
     check(at and at > previous, label .. " out of order in " .. bar)
     previous = at
@@ -3799,7 +3804,7 @@ do
     check(board:selection_value() == "task #4 Review")
   end
   open_child()
-  has(screen(board, 80, 40), "Recent comments")
+  has(screen(board, 80, 40), "Recent activity")
   has(screen(board, 80, 40), "Narrow layout ready")
   local function check_record_tabs(record)
     local header = board:frame(100, 32)[1]
@@ -3820,13 +3825,14 @@ do
   end
   check_record_tabs(task)
   local styled = table.concat(board:frame(100, 32), "\n")
-  has(styled, ui.paint(ui.style("heading"), "Recent comments"))
+  has(styled, ui.paint(ui.style("heading"), "Recent activity"))
   has(styled, ui.paint(ui.style("special"), "◎ In review"))
   has(styled, ui.paint(ui.style("info"), ui.identity("Builder", "claude")))
   has(styled, ui.paint(ui.style("muted"), task.block_id))
   has(screen(board, 100, 32), "Claimed and last updated by " .. ui.identity("Planner", "codex"))
   local reviewer_time = os.date("%Y-%m-%d %H:%M:%S %Z", 1767357296)
-  has(styled, ui.paint(ui.style("muted"), ui.identity("Reviewer", "shell") .. " · " .. reviewer_time))
+  has(styled, ui.paint(ui.style("info"), ui.identity("Reviewer", "shell")))
+  has(styled, ui.paint(ui.style("muted"), "  ·  " .. reviewer_time))
   key(board, "tab")
   open_child()
   check_record_tabs(comment)
@@ -3842,15 +3848,18 @@ do
   check_record_tabs(lane)
   has(close_child(), "2/2")
   key(board, "left")
-  local lane_change = { action = "state", kind = "lane", item = lane.id, status = "done",
-    agent = event.agent, block_id = event.block_id, at = "2026-01-02T12:34:56.009Z" }
-  project.recent_history = { lane_change, event }
-  project.recent_comments = { { agent = "Builder", body = string.rep("Review the project ", 9) .. "end", truncated = true } }
+  local lane_change = { id = 22, kind = "lane", subject_id = lane.id, subject_title = lane.title,
+    category = "handoff", summary = "Assigned reviewer", detail = "Sam", agent = event.agent,
+    block_id = event.block_id, at = "2026-01-02T12:34:56.009Z" }
+  local long_note = setmetatable({ subject_id = project.id, detail = string.rep("Review the project ", 9) .. "end…" },
+    { __index = note })
+  project.recent_activity = { long_note, lane_change, event }
   has(key(board, "accelerator", "d"), "Shared toolkit")
   local wide = screen(board, 120, 32)
   check(not wide:match("Progress[^\n]*Description"), "Progress sits above Description, not beside it")
   check(wide:find("Progress", 1, true) < wide:find("Description", 1, true))
-  check(wide:match("Description[^\n]*Recent comments"))
+  check(wide:find("Description", 1, true) < wide:find("Relations", 1, true))
+  check(wide:find("Relations", 1, true) < wide:find("Recent activity", 1, true))
   local box
   for _, b in ipairs(board.boxes) do if b.node == board.focus then box = b end end
   local left = box.x
@@ -3865,21 +3874,16 @@ do
   check(board.focus:selected_text():find("Progress.*\n\nDescription\nShared toolkit"))
   board:handle("document_start")
   has(wide, "end…")
-  has(wide, "Lane #3 → Done")
-  has(wide, "Task #4 Updated")
-  local pattern = reviewer_time:gsub("(%W)", "%%%1")
-  local _, stamps = wide:gsub(pattern, "")
-  check(stamps == 1, "One byline per contributor and displayed second")
-  lane_change.block_id = "block:another-reviewer"
-  key(board, "refresh")
-  local _, different = screen(board, 119, 32):gsub(pattern, "")
-  check(different == 2, "Separate Rex blocks keep their own history bylines")
-  local narrow = screen(board, 42, 48)
-  check(not narrow:match("Recent comments[^\n]*Recent history"))
+  has(wide, "Assigned reviewer  #3 Design")
+  has(wide, "Sam")
+  has(wide, "Edited task  #4 Review")
+  has(wide, "│")
+  local narrow = screen(board, 42, 55)
+  check(not narrow:find("Recent comments") and not narrow:find("Recent history"))
   has(narrow, "end…")
   screen(board, 30, 10)
   board:handle("document_end")
-  has(screen(board, 30, 10), "Task #4")
+  has(screen(board, 30, 10), "#4 Review")
   board:handle("document_start")
   has(key(board, "accelerator", "p"), "1/2")
   paged = true
@@ -3889,7 +3893,7 @@ do
   check(board.focus:current() == task)
   check(board.focus:current() == task and #board.focus.rows == 3, "Join the tree without repeating ancestor context")
   open_child()
-  has(screen(board, 80, 40), "Recent history")
+  has(screen(board, 80, 40), "Recent activity")
   has(close_child(), "3/3")
   key(board, "left")
   check(board.focus:current() == lane)
@@ -3902,7 +3906,7 @@ do
   key(board, "accelerator", "d")
   do
     local frame = table.concat(board:frame(80, 32), "\n")
-    for _, label in ipairs({ "No description", "No comments yet", "No changes yet" }) do
+    for _, label in ipairs({ "No description", "No relations", "No activity yet" }) do
       has(frame, ui.paint(ui.style("muted"), label))
     end
   end
@@ -3953,8 +3957,8 @@ do
   board = start({ store = "store", project = project.id, source_block = "fixture", source_label = "Planner" })
   screen(board)
   local root_tabs = board.body[1].items
-  check(#root_tabs == 7)
-  for i, name in ipairs({ "tree", "history", "ready", "details", "comments", "dependencies", "artifacts" }) do
+  check(#root_tabs == 6)
+  for i, name in ipairs({ "tree", "history", "ready", "details", "comments", "artifacts" }) do
     check(root_tabs[i].key == name)
   end
   project.watching = true -- A subscription from the agent API is independent of the viewer.
@@ -3972,7 +3976,7 @@ do
   check(#board.pages == 0 and request.op ~= "delete", "Project deletion defaults to Cancel")
   show_tab("history")
   check(#board.pages == 0 and request.id == project.id and request.tab == "history")
-  for _, tab in ipairs({ "comments", "dependencies", "artifacts" }) do
+  for _, tab in ipairs({ "comments", "artifacts" }) do
     show_tab(tab)
     key(board, "delete")
     check(#board.pages == 0 and request.op ~= "delete", "No parent deletion on " .. tab)
@@ -3988,9 +3992,16 @@ do
   check(#board.pages == 0, "Task selection cannot delete its project")
   do
     for _, width in ipairs({ 20, 24, 28, 32, 42, 120 }) do
-      has(footer(board, width, 16), "⌃B Block")
-      click_footer(board, "Block", width, 16)
-      check(written.op == "block" and written.id == task.id)
+      local bar = footer(board, width, 16)
+      has(bar, "⌃D Comment")
+      check(not bar:find("F4", 1, true))
+      click_footer(board, "Comment", width, 16)
+      check(comment_layer.layout.block.options.command[4].comment_target.id == task.id)
+      comment_layer = nil
+      if width >= 42 then
+        click_footer(board, "Block", width, 16)
+        check(written.op == "block" and written.id == task.id)
+      end
       task.status = "blocked"
       has(footer(board, width, 16), "⌃D Decide")
       click_footer(board, "⌃D", width, 16)
@@ -4030,7 +4041,8 @@ do
     check(written and written.op == "block" and written.id == task.id)
     written, comment_layer = nil, nil
     key(board, board:binding("\4"))
-    check(not written and not comment_layer, "Ctrl+D never blocks a task")
+    check(not written and comment_layer.layout.block.options.command[4].comment_target.id == task.id)
+    comment_layer = nil
     task.status = "blocked"
     for _, code in ipairs({ "\2", "[98;5u" }) do
       key(board, board:binding(code))
@@ -4041,9 +4053,23 @@ do
       check(comment_layer.layout.block.options.command[4].decision_id == task.id)
       comment_layer = nil
     end
-    has(footer(board, 80, 24), "⌃D Decide")
-    for _, action in ipairs(board:actions()) do
-      if action.short == "Decide" then check(action.key == "Ctrl+D" and action.action == "decide") end
+    for _, status in ipairs({ "blocked", "needs decision" }) do
+      task.status = status
+      local bar = footer(board, 130, 24)
+      has(bar, "⌃D Decide")
+      check(not bar:find("Comment", 1, true) and not bar:find("F4", 1, true))
+      local count = 0
+      for _, action in ipairs(ui.palette_items(board)) do
+        if action.action == "reply" then
+          check(action.short == "Decide" and action.key == "Ctrl+D" and action.alias == "F4")
+          count = count + 1
+        end
+        check(action.label ~= "Add comment" and action.key ~= "F4")
+      end
+      check(count == 1)
+      key(board, board:binding("F4"))
+      check(comment_layer.layout.block.options.command[4].decision_id == task.id)
+      comment_layer = nil
     end
     task.status = "in review"
     written = nil
@@ -4054,67 +4080,106 @@ do
   end
   check(not screen(board):find("Watch", 1, true))
   do
-    check(#board.body[2].items == 3, "Tasks have Details, Comments and History")
-    task.related = {
-      dependencies = { items = { { id = 7, title = "Set up board", effective_status = "todo" } } },
-      scopes = { items = { { repo = "dotfiles", path = "lib/core" } }, next_cursor = 3 },
-      conflicts = { items = { { task = 6, title = "Update config", repo = "dotfiles", path = "lib",
-        owner_agent = "Alice", owner_block = "block:owner" } } },
-      artifacts = { items = { { title = "Report", location = "out/report" } } },
+    local tabs = board.body[2].items
+    check(#tabs == 5)
+    for i, name in ipairs({ "details", "work", "scopes", "artifacts", "history" }) do
+      check(tabs[i].key == name)
+    end
+    local description = task.description
+    task.description = string.rep("123456789 ", 12) .. "full width"
+    task.satisfied = 0
+    task.relations = {
+      { id = 7, kind = "task", title = "Set up board", effective_status = "todo", satisfied = 0, relation = "requires", unmet = true },
+      { id = 8, kind = "task", title = "Run CI", effective_status = "todo", satisfied = 0, relation = "required by", unmet = true },
+      { id = 9, kind = "project", title = "Platform", effective_status = "done", satisfied = 1, relation = "project requires" },
+      { id = 6, kind = "task", title = "Update config", repo = "dotfiles", path = "lib", effective_status = "in progress",
+        relation = "conflict", owner_agent = "Alice", owner_block = "block:owner" },
     }
     key(board, "refresh")
-    for _, width in ipairs({ 42, 120 }) do
-      local frame = screen(board, width, 55)
-      for _, label in ipairs({ "Prerequisites", "#7 Set up board", "File scopes", "lib/core", "More…",
-        "Conflicts", "Alice", "Artifacts", "out/report" }) do has(frame, label) end
-      for _, label in ipairs({ "Prerequisites ⌃E ↗", "File scopes ⌃S ↗", "Conflicts ⌃N ↗", "Artifacts ⌃F ↗" }) do
-        has(frame, label)
+    for _, width in ipairs({ 42, 160 }) do
+      local frame = screen(board, width, 65)
+      for _, label in ipairs({ "Relations", "Blocked by", "Blocking", "Conflicts with", "Requires", "Alice",
+          "Recent activity", "Commented", "Edited task" }) do has(frame, label) end
+      check(frame:find("Description", 1, true) < frame:find("Relations", 1, true))
+      check(frame:find("Relations", 1, true) < frame:find("Recent activity", 1, true))
+      for _, heading in ipairs({ "Status", "Description", "Relations", "Recent activity" }) do
+        check(frame:match(heading .. " ─[^\n]*\n *\n *%S"), "Exactly one row under " .. heading)
+      end
+      check(not frame:find("Prerequisites", 1, true) and not frame:find("↗", 1, true))
+      if width == 160 then
+        check(frame:match("Relation +Record +Status"), "Align the table headings")
+        has(frame, task.description)
+        has(frame, "Project #9 Platform")
+        has(frame, "dotfiles:lib")
+        has(frame, "#7 Set up board")
+        check(not frame:find("Narrow layout ready.*Narrow layout ready"))
       end
     end
     board:handle(board:binding("\1"))
-    has(board.focus:selected_text(), "out/report")
-    check(not board.focus:selected_text():find("⌃", 1, true))
+    local copy = board.focus:selected_text()
+    has(copy, task.description)
+    has(copy, "Description\n" .. task.description)
+    has(copy, "Relations\nRelation  Record  Status")
+    has(copy, "Blocking  #8 Run CI  Todo")
+    has(copy, "dotfiles:lib")
+    check(not copy:find("│", 1, true) and not copy:find("⌃", 1, true))
     board:handle("document_start")
-    key(board, board:binding("\16"))
-    has(key(board, "text", "scope"), "File scopes")
-    key(board, "quit")
-    key(board, "quit")
     split = nil
-    local frame = board:frame(120, 35)
+    for _, letter in ipairs({ "e", "s", "n", "f" }) do
+      for _, raw in ipairs({ string.char(letter:byte() - 96), "[" .. letter:byte() .. ";5u" }) do
+        local binding = board:binding(raw)
+        if binding then key(board, binding) end
+        check(not split and request.tab == "details")
+      end
+    end
+    for _, entry in ipairs(ui.palette_items(board)) do
+      check(entry.section ~= "Open in pane" and entry.label ~= "Conflicts" and entry.label ~= "Prerequisites")
+    end
+    local frame = board:frame(160, 42)
     for y, line in ipairs(frame) do
-      if line:find("File scopes", 1, true) then board:handle("click", y, 2) break end
+      if line:find("Set up board", 1, true) then
+        board:handle("click", y, 24)
+        board:handle("release", y, 24)
+        break
+      end
     end
-    check(assert(split).layout.block.options.command[4].collection == "scopes")
+    check(assert(split).layout.block.options.command[4].record_id == 7)
+    split = nil
+    key(board, "down")
+    key(board, "open")
+    check(assert(split).layout.block.options.command[4].record_id == 8)
+    split = nil
+    task.description, task.relations = description, nil
   end
-  local function open_section(letter, name)
-    local args
-    for _, raw in ipairs({ string.char(letter:byte() - 96), "[" .. letter:byte() .. ";5u" }) do
-      split = nil
-      key(board, board:binding(raw))
-      args = assert(split).layout.block.options.command[4]
-      check(args.collection == name and args.record_id == task.id)
-    end
-    parents[#parents + 1] = board
-    board = start(args)
-    return screen(board)
-  end
-  has(open_section("s", "scopes"), "No file scopes declared")
+  has(show_tab("scopes"), "No file scopes declared")
   centered("No file scopes declared", 100, 28)
   centered("No file scopes declared", 42, 12)
   local compact_frame = board:frame(100, 6)
-  has(compact_frame[1], "File scopes")
-  check(board.body[1].height == 1, "Preserve a content row in shallow panes")
+  has(compact_frame[1], task.title)
+  check(board.boxes[1].node == board.body[1] and board.boxes[1].h == 1, "Preserve a content row in shallow panes")
   check_sizes()
   for i = 1, 26 do feeds.scopes[i] = { id = i, task = task.id, repo = "dotfiles", path = "lib/file-" .. i } end
   revision = revision + 1
   has(tick(), "lib/file-1")
-  has(open_child(4), "File scope #1")
+  local function open_reference()
+    split = nil
+    local frame = key(board, "open")
+    check(not split and #board.pages == 1, "Open the reference in the same pane")
+    has(frame, "Esc Back")
+    return frame
+  end
+  local function close_reference()
+    local frame = key(board, "quit")
+    check(not board.closed and #board.pages == 0 and not split)
+    return frame
+  end
+  has(open_reference(), "File scope #1")
   check(request.cursor == nil and request.id == task.id and request.limit == 1)
-  close_child()
+  close_reference()
   board.focus:select_id(25)
   screen(board)
   has(key(board, "down"), "lib/file-26")
-  has(open_child(), "lib/file-26")
+  has(open_reference(), "lib/file-26")
   check(request.cursor == 25 and request.id == task.id)
   check(board:selection_value() == "lib/file-26")
   key(board, "palette")
@@ -4122,26 +4187,12 @@ do
   key(board, "quit")
   key(board, "quit")
   board:handle(board:binding("\1"))
-  has(board.focus.value, "Repository  dotfiles")
-  copy_highlight(board, board.focus.value)
-  has(close_child(), "26/26")
+  has(board.pages[1].focus.value, "Repository  dotfiles")
+  copy_highlight(board.pages[1], board.pages[1].focus.value)
+  has(close_reference(), "26/26")
   key(board, "up")
   check(board.focus:current().id == 25)
-  close_child()
-  has(open_section("n", "conflicts"), "No overlapping claims")
-  centered("No overlapping claims", 80, 22)
-  feeds.conflicts[1] = { id = 99, task = 6, project = 1, lane = 3, title = "Update shared config",
-    path = "lib", repo = "dotfiles", owner_agent = "Builder", owner_block = "block:builder", status = "in progress" }
-  local holder = item(6, "task", "Update shared config", "Update config", lane.id, 0, "in progress")
-  by_id[holder.id] = holder
-  revision = revision + 1
-  has(tick(), "Builder")
-  has(screen(board), "#6 Update shared config")
-  check_sizes()
-  has(open_child(nil, holder.id), "Update shared config")
-  close_child()
-  close_child()
-  has(open_section("f", "artifacts"), "No artifacts attached")
+  has(key(board, "tab"), "No artifacts attached")
   centered("No artifacts attached", 80, 22)
   feeds.artifacts = {
     { id = 2, item = task.id, kind = "report", title = "Test report", location = "file:///tmp/a report; echo hi",
@@ -4153,29 +4204,26 @@ do
   has(tick(), "Test report")
   check_sizes()
   has(key(board, "text", "report"), "1/1")
-  has(open_child(), feeds.artifacts[1].location)
+  has(open_reference(), feeds.artifacts[1].location)
   has(screen(board), "Two focused checks passed.")
   has(screen(board), "block:builder")
   key(board, "document_start")
   key(board, "select_last")
-  copy_highlight(board, "Test report")
+  copy_highlight(board.pages[1], "Test report")
   key(board, "refresh")
-  check(board.focus:selected_text() == "Test report" and board:selection_value() == feeds.artifacts[1].location)
+  check(board.pages[1].focus:selected_text() == "Test report" and board.pages[1]:selection_value() == feeds.artifacts[1].location)
   check_sizes()
   table.remove(feeds.artifacts, 1)
   revision = revision + 1
-  has(tick(), "Artifact no longer attached")
+  board.pages[1]:on_tick(os.time() + 3)
+  has(screen(board), "Artifact no longer attached")
   check(not screen(board):find("Build log", 1, true), "Never substitute a different attachment after removal")
-  close_child()
+  close_reference()
   has(tick(), "No matches")
   centered(ui.empty_state(board.focus.empty, board.focus.query, board.focus).title, 80, 22)
   key(board, "clear")
+  has(key(board, "backtab"), "lib/file-1")
   close_child()
-  open_section("e", "dependencies")
-  centered("No dependencies", 80, 22)
-  close_child()
-  close_child()
-  task.related = nil
   do
     local update = { id = 2, item = task.id, kind = "task", category = "comment", summary = "Left a comment", subject_id = task.id,
       agent = "Planner", pane_program = "codex", at = event.at, text = "Here is the latest update", detail = "Here is the latest update" }
@@ -4208,7 +4256,7 @@ do
     has(board:selection_value(), update.detail)
     check(board:selection_value():match("^Planner  "), "Activity copies the raw agent name")
     local hints = footer(board, 120, 24)
-    check(not hints:find("Tab Views", 1, true) and not hints:find("F4 Comment", 1, true))
+    check(not hints:find("Tab Views", 1, true) and not hints:find("⌃D Comment", 1, true))
     check(request.tab == "timeline" and request.id == project.id)
     split = nil
     click_footer(board, "View event", 120, 24)
@@ -4883,8 +4931,8 @@ do
   has(first, "Processes ─")
   has(first, "Following top · 3  ·  by CPU\n")
   has(first, "Connections ─")
-  check(first:match("\n *\nProcesses ─"), "Separate the process table from the metric cards")
-  check(first:match("\n *\nConnections ─"), "Separate the connection list from the process table")
+  check(first:match("Processes ─[^\n]*\n *\n%s*%S"), "One blank row below the process title")
+  check(first:match("Connections ─[^\n]*\n *\n%s*%S"), "One blank row below the connection title")
   has(first, "─ 1 established  ·  1 listening\n")
   has(screen(activity, 24, 48), "Connections " .. string.rep("─", 12))
   -- Short panes use a two-row footer, so 11 rows is as shallow as 13 rows used to be.

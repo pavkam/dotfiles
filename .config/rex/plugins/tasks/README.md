@@ -1,9 +1,9 @@
 # Agent Tasks
 
 Press **Ctrl+Space**, then **T**, or choose **Toggle Tasks** from the Rex
-palette. All seven tabs share one screen. **Progress**, **History** and **Ready**
+palette. All six board tabs share one screen. **Progress**, **History** and **Ready**
 cover one board, normally the current directory’s. Select a project, lane or task in **Progress**
-to choose the project for **Details**, **Comments**, **Prerequisites** and **Artifacts**.
+to choose the project for **Details**, **Comments** and **Artifacts**.
 Click a tab or use **Tab** and **Shift+Tab** to switch views. **Esc** closes the board.
 The viewer follows changes automatically. Pass `project=<id>` to limit the board to one project.
 
@@ -124,7 +124,7 @@ in progress or in review end that line with the time since they entered the
 status, such as `◷ 12m`, `◷ 1h 05m` or `◷ 2d 4h`. Comments and edits don't reset it.
 Phone-size panes show it on the title row when there is room. A task
 waiting on prerequisites names the first blocker and counts any others. Open
-**Prerequisites** in task Details for the full list, including inherited project dependencies.
+**Details** and look under **Relations** for the full list, including inherited project dependencies.
 **Manually blocked** identifies a task an agent explicitly paused.
 
 The badge at the right end of the tab divider is the route badge every Rex
@@ -169,19 +169,24 @@ Use **↑ / ↓** to select a row. **← / →** fold or expand a branch and mov
 between parents and children. Clicking a disclosure arrow also folds the branch.
 Progress keeps the tree full width. **Enter** or a double-click opens a lane
 or task in its own pane. Selecting a row alone keeps you in the tree.
-For project information, press **Alt+D** for Details, **Alt+C** for Comments,
-**Alt+Q** for Prerequisites or **Alt+A** for Artifacts. **Alt+P** returns to
-Progress with the tree selection, folds and filter intact.
+For project information, press **Alt+D** for Details, **Alt+C** for Comments
+or **Alt+A** for Artifacts. **Alt+P** returns to Progress with the tree
+selection, folds and filter intact.
 
-The record’s **Details** tab
-shows the description, status or progress,
-contributor block IDs and recent activity. Wide panes show comments beside history.
-In smaller panes the sections stack and scroll together. **Esc** closes a separate
-detail pane. The parent keeps its selection, scroll position and filter.
+**Details** shows status or progress, contributors and a full-width description.
+The **Relations** table lists blockers, work waiting on this record, file
+conflicts, other prerequisites and replacements. Click a related row or move
+to it and press **Enter** to open that record. **Recent activity** shows the
+six newest events together, including comments, assignments and status changes.
+Use **Comments** for the discussion or **History** for the full audit trail.
+**Esc** closes a separate detail pane. The parent keeps its selection,
+scroll position and filter.
 
-**F4** or **Ctrl+O** opens a floating Rex pane for a comment on the selected
-project, lane or task. **F2** or **Ctrl+S** posts it. **Esc** cancels an empty
-comment immediately and asks before discarding a draft.
+Press **Ctrl+D** to reply to the selected record. On a blocked task or one
+marked **Needs decision**, **Decide** opens the decision editor. Otherwise
+**Comment** opens a floating editor for the project, lane or task. **F4**
+is a second key for the same action. **F2** or **Ctrl+S** posts a comment.
+**Esc** cancels an empty comment immediately and asks before discarding a draft.
 The board stays in place while you type. If posting fails, the draft stays open.
 
 History shows the item, change, time and agent in a sortable table.
@@ -200,12 +205,9 @@ arrows and new values in three columns. **Pane** shows the name recorded at
 the time of the event. For older entries without a name, **Current pane** shows
 the live local pane name when available. Otherwise **Rex block** shows the ID.
 
-Task **Details** shows up to three entries each for **Prerequisites** (Ctrl+E),
-**File scopes** (Ctrl+S), **Conflicts** (Ctrl+N) and **Artifacts** (Ctrl+F).
-Click a section heading, use its shortcut or choose it in **Ctrl+P** to open
-the full list in a pane below. **Enter** opens a prerequisite, the task holding
-a conflicting path, a file scope or an artifact reference. Projects and
-lanes retain their **Artifacts** tab.
+Tasks have **File scopes** (**Alt+S**) and **Artifacts** (**Alt+A**) tabs.
+Use **Enter** to read the selected entry in place and **Esc** to return to
+the same list, filter and selection. Projects and lanes also have **Artifacts**.
 
 Drag or hold **Shift** with the arrows to select text in detail
 panes. **Ctrl+A** selects the document. **Ctrl+C** copies the selection and

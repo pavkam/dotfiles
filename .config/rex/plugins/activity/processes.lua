@@ -750,7 +750,7 @@ end
 
 local summary, timing = ui.status {}, ui.status {}
 local notice = ui.label { style = "warning" }
-local info_title = ui.section { title = "Details", height = 1 }
+local info_title = ui.section { title = "Details" }
 local info = ui.rich_text { word_wrap = true }
 local details = tabs and ui.details_toggle(options.shared.prefs)
 local browse = ui.split{ master = tree, detail = ui.column{ info_title, info }, toggle = details,

@@ -66,6 +66,13 @@ def describe(db, event, changes):
         return "comment", "Left a comment" if action == "created" else "Edited a comment", field("description")
     if action == "claimed":
         return "claim", "Claimed task", None
+    if action == "assigned member":
+        member = field("member")
+        join = db.events.get(member) or {}
+        name = join.get("pane_name") or join.get("agent") or ("Member #" + lua_string(member))
+        if field("role") == "remove":
+            return "release", "Removed team member", name
+        return "handoff", "Assigned " + (field("role") or "member"), name
     if action == "decided":
         detail = "Queued for lead" if field("lead_only") else "Returned to queue"
         if field("status") == "in progress":

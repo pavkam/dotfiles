@@ -622,7 +622,7 @@ do
   eq(flashing(opened), "2", "Opening a page flashes its body only")
   opened = ui.app{ body = ui.column{ ui.section{ title = "Delete 1 item" }, ui.rows(function() return { "body" } end) } }
   flashing()
-  eq(flashing(opened), "2", "A section title stays steady too")
+  eq(flashing(opened), "3", "A section title and its gap stay steady too")
   page.body = ui.column{ tabs, ui.rows(function() return { "a", "b", "c", "d" } end) }
   flashing()
   page.body = ui.column{ tabs, ui.status{ left = "One" }, ui.rule(), content }

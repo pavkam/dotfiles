@@ -113,6 +113,7 @@ local function layout(node, boxes, x, y, w, h, app)
   local horizontal = node.axis == "width"
   local space = horizontal and w or h
   local gap, fixed, weight, children = node.gap or 0, 0, 0, {}
+  local minimum = 0
   for _, child in ipairs(node) do
     if not ui.resolve(child.hidden, child) then
       children[#children + 1] = child
@@ -122,12 +123,21 @@ local function layout(node, boxes, x, y, w, h, app)
         fixed = fixed + n
       else
         weight = weight + (child.weight or 1)
+        minimum = minimum + (child.columns and 2 or 1)
       end
     end
   end
-  local free = math.max(0, space - fixed - gap * (#children - 1))
+  local free = space - fixed - gap * (#children - 1)
+  -- Sacrifice optional spacing before a data row or a fixed control below it.
+  local compact = not horizontal and free < minimum
+  if compact then
+    for _, child in ipairs(children) do
+      if child.compact_height then free = free + child.height - child.compact_height end
+    end
+  end
+  free = math.max(0, free)
   for _, child in ipairs(children) do
-    local size = child[node.axis]
+    local size = compact and child.compact_height or child[node.axis]
     if not size then
       local share = child.weight or 1
       size = math.floor(free * share / weight)
@@ -1273,7 +1283,7 @@ function ui.palette_items(app)
   end
   for _, a in ipairs(actions or {}) do
     add { label = (ui.caption(ui.text(a.label or a[1]))), key = a.key or a[2], section = a.section or "Current view", short = a.short,
-      action = a.action, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon, checked = ui.resolve(a.checked, app) }
+      action = a.action, alias = a.alias, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon, checked = ui.resolve(a.checked, app) }
   end
   local toggles = app.option_strip and app.option_strip:option_hints() or {}
   for _, list in ipairs({ hints or {}, toggles }) do

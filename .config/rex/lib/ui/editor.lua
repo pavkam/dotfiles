@@ -544,7 +544,8 @@ function ui.detail_document(spec)
       separate()
       if rows.sections then rows.sections[#rows + 1] = true end
       if section.title and section.title ~= "" then
-        rows[#rows + 1] = { section_heading = section.title, on_open = section.on_open, shortcut = section.shortcut }
+        ui.append_section(rows, { section_heading = section.title, on_open = section.on_open,
+          shortcut = section.shortcut }, { section_gap = true })
       end
       if section.fields and #section.fields > 0 then rows[#rows + 1] = ui.field_list(section.fields) end
       if section.items and #section.items > 0 then rows[#rows + 1] = { fields = section.items, selectable = true } end
@@ -584,12 +585,17 @@ function rich:prepare(w)
     local columns = field.columns
     local label_width = not columns and fitting[field.group] or field.label_width
     local aligned = icon_width + label_width + 2
-    local inline = not field.multiline and field.width <= label_width and self.room - aligned >= (field.cell_width or 8)
+    local inline = field.labelled and not field.multiline and field.width <= label_width and self.room - aligned >= (field.cell_width or 8)
     if inline and columns then
       -- Choose one layout for the group. Stack labels if that lets the
       -- values fit, otherwise wrap long values within their own column.
       local space = self.room - aligned - columns.suffix - 2
-      inline = space >= columns.value or (space >= 8 and space + label_width + 2 < columns.value)
+      if columns.tabular then
+        -- Keep a table aligned even when just one record has a long title.
+        inline = space >= math.min(columns.value, 18)
+      else
+        inline = space >= columns.value or (space >= 8 and space + label_width + 2 < columns.value)
+      end
     elseif inline and ui.compact() and not field.cell_width
         and ui.width(self.value:sub(field.body + 1, field.stop)) > self.room - aligned then
       -- Stack ordinary values that would wrap beside their labels.
@@ -609,7 +615,8 @@ function rich:prepare(w)
       end
     end
     local first = #rows + 1
-    if not inline then
+    local stacked = columns and columns.tabular and not inline
+    if field.labelled and not inline and not field.column_heading then
       wrap(field.start, field.body - 2, icon_width)
       rows[#rows].stop, rows[#rows].soft = field.body, true
       line = rows[#rows].line
@@ -623,6 +630,9 @@ function rich:prepare(w)
       local row = rows[i]
       row.start, row.indent = field.body, indent
       row.pad_at, row.pad = field.arrow_at, field.old_column - field.old_width
+    elseif stacked then
+      -- The record and status share the full width below the row label.
+      wrap(field.column_heading and field.start or field.body, field.stop, icon_width)
     elseif columns then
       local width = math.min(columns.value, self.room - indent - columns.suffix - 2)
       if width >= math.min(8, columns.value) then
@@ -647,6 +657,13 @@ function rich:prepare(w)
     end
     local head = rows[first]
     head.prefix, head.indent, head.icon_style = icon, icon_width, field.icon_style
+    if field.continuation and icon_width > gutter then
+      local rail = ui.fit_head(field.continuation, icon_width - gutter)
+      rail = rail .. string.rep(" ", icon_width - gutter - ui.width(rail))
+      for i = first + 1, #rows do
+        rows[i].prefix, rows[i].icon_style = rail, "divider"
+      end
+    end
     if inline then
       head.start, head.gap_at = field.start, field.body - 2
       head.gap = label_width - field.width
@@ -710,10 +727,10 @@ function rich:set_content(paragraphs, keep_position)
     if type(block) == "table" and block.fields then
       local group = #fields + 1
       local label_width, icon_width, old_column = 0, 0, 0
-      local columns = { value = 0, suffix = 0 }
+      local columns = { value = 0, suffix = 0, tabular = block.fields[1] and block.fields[1].column_heading }
       local widths, cell_width = {}, 0
       for _, f in ipairs(block.fields) do
-        label_width = math.max(label_width, ui.width(f.label))
+        label_width = math.max(label_width, ui.width(f.label or ""))
         icon_width = math.max(icon_width, ui.width(f.icon or "•"))
         for i, cell in ipairs(f.cells or {}) do
           widths[i] = math.max(widths[i] or 0, ui.width(cell[1]))
@@ -727,10 +744,11 @@ function rich:set_content(paragraphs, keep_position)
       for _, f in ipairs(block.fields) do
         if f.gap and lines > 0 then paragraph("") end
         local start = lines > 0 and pos + 1 or pos
-        local spans = { { f.label, f.label_style or "muted" }, "  " }
-        local field = { group = group, start = start, body = start + #f.label + 2, icon = f.icon or "•",
-          on_open = f.on_open, multiline = f.label:find("[\r\n\t]"),
-          width = ui.width(f.label), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width,
+        local spans = f.label and { { f.label, f.label_style or "muted" }, "  " } or {}
+        local field = { group = group, start = start, body = start + (f.label and #f.label + 2 or 0), icon = f.icon or "•",
+          labelled = f.label ~= nil, column_heading = f.column_heading, continuation = f.continuation,
+          on_open = f.on_open, multiline = f.label and f.label:find("[\r\n\t]"),
+          width = ui.width(f.label or ""), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width,
           cell_width = cell_width > 0 and cell_width or nil }
         if block.selectable then
           field.entry, field.id, field.index = f, assert(f.id, "Missing item ID"), #items + 1
@@ -777,6 +795,10 @@ function rich:set_content(paragraphs, keep_position)
       rules[lines > 0 and pos + 1 or pos] = block
       paragraph(type(block.section_heading) == "string" and { { block.section_heading, "help_section" } }
         or block.section_heading)
+    elseif type(block) == "table" and block.section_gap then
+      self.copy_gaps = self.copy_gaps or {}
+      self.copy_gaps[#self.copy_gaps + 1] = { pos, pos + 1 }
+      paragraph("")
     else paragraph(block) end
   end
   local text = table.concat(chunks)

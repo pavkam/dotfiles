@@ -256,10 +256,12 @@ function M.new(ui, fs, icons)
     end
     local function exact_paths(_, item)
       if removing then return inspect(item.job.from, item.job.directory) end
-      local paragraphs = {
-        {{"Source  ", "heading"}, {host_name(item.job.from), host_style(item.job.from)}}, path_text(item.job.from), "",
-        {{"Destination  ", "heading"}, {host_name(item.job.to), host_style(item.job.to)}}, path_text(item.job.to),
-      }
+      local paragraphs = ui.detail_document{ sections = {
+        { title = {{"Source  ", "heading"}, {host_name(item.job.from), host_style(item.job.from)}},
+          paragraphs = { path_text(item.job.from) } },
+        { title = {{"Destination  ", "heading"}, {host_name(item.job.to), host_style(item.job.to)}},
+          paragraphs = { path_text(item.job.to) } },
+      } }
       local reader = ui.rich_text{ paragraphs = paragraphs }
       app:push(ui.app{
         body = ui.column{ ui.section{ title = title .. " paths", detail = item.id .. "/" .. #jobs }, reader },
@@ -351,8 +353,8 @@ function M.new(ui, fs, icons)
         manifest.hidden, items.hidden = h < 7, h < (danger and 3 or 2)
         local hint = page.focus == items and (removing and "Enter to inspect" or "Enter for paths") or "↑↓ to review"
         manifest.detail = #jobs > 1 and items:counter() .. " · " .. hint or hint
-        local fixed = 1 + (heading.hidden and 0 or 1) + (peers.hidden and 0 or peers.height)
-          + (warning.hidden and 0 or 1) + (manifest.hidden and 0 or 1)
+        local fixed = 1 + (heading.hidden and 0 or heading.height) + (peers.hidden and 0 or peers.height)
+          + (warning.hidden and 0 or 1) + (manifest.hidden and 0 or manifest.height)
         local available = math.max(1, math.min(10, h - fixed))
         local count = 0
         for _, item in ipairs(rows) do

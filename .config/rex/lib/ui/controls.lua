@@ -103,17 +103,30 @@ function ui.section_line(w, title, opts)
   return ui.line(w, spans)
 end
 
+-- Keep the title and its breathing room together. A reader, a list and a
+-- rendered frame each have their own representation of an empty row.
+ui.section_height = 2
+function ui.append_section(rows, heading, blank, height)
+  rows[#rows + 1] = heading
+  if (height or ui.section_height) > 1 then rows[#rows + 1] = blank end
+end
+
+-- Status lines and rules can head a section without a separate spacer widget.
+function ui.section_header(widget)
+  widget.height, widget.compact_height = ui.section_height, 1
+  return widget
+end
+
 function ui.section(opts)
   if opts.transitions == nil then opts.transitions = false end
   local function draw(self, w, h, _, header_width)
-    w, h = header_width or w, h or self.height
     local lines = {}
-    for row = 1, h - 1 do lines[row] = string.rep(" ", w) end
-    lines[h] = ui.section_line(w, ui.resolve(self.title, self),
-      { detail = ui.resolve(self.detail, self), icon = self.icon, icon_style = self.icon_style })
+    ui.append_section(lines, ui.section_line(header_width or w, ui.resolve(self.title, self),
+      { detail = ui.resolve(self.detail, self), icon = self.icon, icon_style = self.icon_style }),
+      string.rep(" ", w), h or self.height)
     return lines
   end
-  return ui.widget(opts, { height = 1, draw = draw })
+  return ui.widget(opts, { height = ui.section_height, compact_height = 1, draw = draw })
 end
 
 function ui.rule(opts)

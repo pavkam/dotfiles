@@ -26,8 +26,10 @@ function activity:update(scope, events)
 end
 
 function activity:draw(w, h)
-  local lines = { self:heading(w) }
-  for i = 2, h do lines[i] = self.render(self.events[#self.events - h + i], w) end
+  local lines = {}
+  ui.append_section(lines, self:heading(w), string.rep(" ", w), math.min(self.heading_height or 1, h - 1))
+  self.first_event = #lines + 1
+  for i = self.first_event, h do lines[i] = self.render(self.events[#self.events - h + i], w) end
   if self.burst then
     self.burst.lines = {}
     for i, e in ipairs(self.burst.rows) do self.burst.lines[i] = self.render(e, w) end
@@ -45,7 +47,7 @@ function activity:overlay(lines, now, box)
     return false
   end
   local bottom = math.min(#burst.rows, burst.first + math.floor(elapsed / step))
-  for y = 2, #lines do
+  for y = self.first_event, #lines do
     local i = bottom - #lines + y
     local line = burst.lines[i]
     if line then

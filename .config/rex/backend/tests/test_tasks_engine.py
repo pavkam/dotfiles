@@ -79,7 +79,7 @@ class HistoricalBoardTests(unittest.TestCase):
         self.assertEqual(after["items"][0]["id"], 1500)
         self.assertEqual(jsonx.encode(run("search", tab="tree", query="absent")["items"]), "[]")
 
-    def test_task_details_include_related_lists_in_one_snapshot(self):
+    def test_details_list_both_ends_of_links_and_claims_in_one_snapshot(self):
         run = self.run_op
         run("depend", id=6, requires=2)
         for i in range(5):
@@ -87,20 +87,66 @@ class HistoricalBoardTests(unittest.TestCase):
         run("scope", id=2, repo="app", path="lib")
         run("update", id=2, status="in progress")
         run("attach", id=6, title="Report", location="out/report", description="Long content")
+        earlier = run("create", kind="project", title="Platform")["id"]
+        run("depend", id=30, requires=earlier)
+        dependents = []
+        for i in range(5):
+            task = run("create", kind="task", parent=10, title=f"Build {i}")["id"]
+            run("depend", id=task, requires=6)
+            dependents.append(task)
         result = run("screen", id=6, tab="details")
-        related = result["item"]["related"]
-        for key in ("dependencies", "conflicts", "scopes"):
-            self.assertEqual(related[key], run(key, id=6, limit=3))
-        self.assertEqual(related["dependencies"]["items"][0]["id"], 2)
-        self.assertEqual(related["conflicts"]["items"][0]["task"], 2)
-        self.assertIn("next_cursor", related["scopes"])
-        artifact = related["artifacts"]["items"][0]
-        self.assertEqual(artifact["location"], "out/report")
-        self.assertNotIn("description", artifact)
-        self.assertEqual(run("artifacts", id=6)["items"][0]["description"], "Long content")
-        self.assertNotIn("related", run("get", id=6))
-        self.assertNotIn("related", run("screen", id=30, tab="details")["item"])
+        relations = result["item"]["relations"]
+        self.assertEqual({(r["relation"], r["id"]) for r in relations},
+                         {("requires", 2), ("project requires", earlier), ("conflict", 2)}
+                         | {("required by", task) for task in dependents})
+        self.assertEqual({r["id"] for r in relations[:2]}, {2, earlier})
+        self.assertTrue(all(r["unmet"] for r in relations[:-1]))
+        self.assertEqual(relations[-1]["relation"], "conflict")
+        holder = relations[-1]
+        self.assertEqual((holder["repo"], holder["path"], holder["owner_agent"]), ("app", "lib", "Builder"))
+        self.assertNotIn("related", result["item"])
+        scopes = run("screen", id=6, tab="scopes", limit=3)
+        self.assertIn("next_cursor", scopes)
+        self.assertEqual(run("screen", id=6, tab="artifacts")["items"][0]["description"], "Long content")
+        self.assertNotIn("relations", run("get", id=6))
+        self.assertNotIn("relations", scopes["item"])
+        reverse = run("screen", id=earlier, tab="details")["item"]["relations"]
+        self.assertEqual([(r["relation"], r["id"]) for r in reverse], [("required by", 30)])
         self.assertNotIn("item", run("screen", id=6, tab="details", since=result["revision"]))
+
+    def test_replacements_and_unlinked_relations(self):
+        run = self.run_op
+        run("depend", id=2, requires=6)
+        run("update", id=2, status="cancelled")
+        for item in (2, 6):
+            self.assertFalse(run("screen", id=item, tab="details")["item"]["relations"][0]["unmet"])
+        run("undepend", id=2, requires=6)
+        self.assertEqual(run("screen", id=6, tab="details")["item"]["relations"], [])
+        run("update", id=2, status="superseded", superseded_by=6)
+        for item, expected in [(2, ("replacement", 6)), (6, ("replaces", 2))]:
+            rows = run("screen", id=item, tab="details")["item"]["relations"]
+            self.assertEqual([(r["relation"], r["id"]) for r in rows], [expected])
+
+    def test_recent_activity_uses_the_event_body_once_in_audit_order(self):
+        run = self.run_op
+        run("update", id=6, status="in progress")
+        note = run("create", kind="comment", parent=6, description="Ready for review")
+        run("update", id=6, status="blocked")
+        run("update", id=note["id"], description="Waiting for review")
+        self.t.viewer = True
+        for key in (6, 10, 30):
+            item = run("screen", id=key, tab="details")["item"]
+            self.assertNotIn("recent_comments", item)
+            self.assertNotIn("recent_history", item)
+            activity = item["recent_activity"]
+            self.assertEqual([e["summary"] for e in activity[:4]],
+                             ["Edited a comment", "Marked blocked", "Left a comment", "Started work"])
+            self.assertEqual([e["detail"] for e in activity if e["category"] == "comment"],
+                             ["Waiting for review", "Ready for review"])
+            self.assertFalse(any(e["action"] == "state" for e in activity))
+            self.assertEqual(activity, run("timeline", id=key, limit=6)["items"])
+        self.assertNotIn("recent_activity", run("screen", id=note["id"], tab="details")["item"])
+        self.assertNotIn("recent_activity", self.db.items[6])
 
     def test_invalid_requests_change_nothing(self):
         for request in [[], {"op": "get", "id": "6"}, {"op": "event", "id": 80, "live": 1},

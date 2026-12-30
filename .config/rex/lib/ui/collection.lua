@@ -278,7 +278,7 @@ local function group_rows(self)
       self.sections[#self.sections + 1] = { group = group, start = #self.rows, count = #bucket }
       if self.continuous then
         if self.group_gap and #self.lines > 0 then self.lines[#self.lines + 1] = false end
-        self.lines[#self.lines + 1] = group
+        ui.append_section(self.lines, group, false)
         if #bucket == 0 and group.empty then self.lines[#self.lines + 1] = { empty_group = group } end
       end
       for _, row in ipairs(bucket) do
@@ -976,7 +976,10 @@ local function draw_continuous(self, w, h, focus)
   end
   -- Reveal the heading when navigating up to a group. A dragged thumb
   -- owns its exact top line, even if it lands just below a heading.
-  if index == top and h > 1 and top < self.line_top and type(self.lines[top - 1]) == "table" then top = top - 1 end
+  local heading = top - ui.section_height
+  if index == top and h > ui.section_height and top < self.line_top and type(self.lines[heading]) == "table" then
+    top = heading
+  end
   self.line_top = top
   w = scrollbar(self, w, h, top, #self.lines)
   for i = top, math.min(top + h - 1, #self.lines) do
@@ -1009,7 +1012,7 @@ end
 local function draw_section(self, section, w, height, focus, lines, hits)
   local group = section.group
   local blank = string.rep(" ", w)
-  local capacity = math.max(1, height - 2)
+  local capacity = math.max(1, height - ui.section_height)
   local selected = self.index - section.start
   local active = selected >= 1 and selected <= section.count
   local top, last
@@ -1023,11 +1026,10 @@ local function draw_section(self, section, w, height, focus, lines, hits)
     -- A group that cannot show every row says how many are out of view, on
     -- its heading, so the cue costs no row and the window follows the selection.
     local hidden = top and section.count - (last - top + 1) or 0
-    lines[#lines + 1] = ui.section_line(w, group.title, {
+    ui.append_section(lines, ui.section_line(w, group.title, {
       inset = w > 1 and " " or "", icon = self.icons ~= false and group.icon or nil,
       detail = hidden > 0 and ("+" .. hidden .. " more") or nil,
-    })
-    if height >= 3 then lines[#lines + 1] = blank end
+    }), blank, height - capacity)
   end
   if section.count == 0 then
     lines[#lines + 1] = group_empty(self, group, w)

@@ -111,7 +111,7 @@ app:handle("copy")
 assert(copied == fs.format(ssh))
 app:handle("select_all")
 app:handle("copy")
-assert(copied == app.focus.value and copied:find(fs.format(ssh), 1, true))
+assert(copied == app.focus:plain_text() and copied:find(fs.format(ssh), 1, true))
 for name, epoch in pairs({ Modified = 1735689600, Created = 1735689500, Accessed = 1751328000, Changed = 1751328002 }) do
   assert(copied:find(name .. "  " .. os.date("%Y-%m-%d %H:%M:%S %Z", epoch), 1, true), copied)
 end
@@ -125,7 +125,7 @@ app:handle("copy")
 assert(copied == "report", tostring(copied))
 app:handle("select_all")
 app:handle("copy")
-assert(copied == app.focus.value)
+assert(copied == app.focus:plain_text())
 for _, owners in ipairs({ { "writer", "team" }, { "owner-界-operations", "ops" },
   { "ops", "remote-files-界-maintainers" } }) do
   local owner, group = owners[1], owners[2]

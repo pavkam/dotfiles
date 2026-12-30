@@ -208,9 +208,8 @@ local function copy_report()
   return table.concat(lines, "\n")
 end
 
-local spacer = ui.label{}
 page = ui.app{
-  body = ui.column{ usage.header, spacer, charts, usage.updated }, focus = charts,
+  body = ui.column{ ui.section_header(usage.header), charts, usage.updated }, focus = charts,
   footer_order = ui.action_order{ open = false },
   selection_value = copy_report, copy_label = "Copy exact usage and history",
   shortcuts = {
@@ -220,7 +219,6 @@ page = ui.app{
   },
   on_layout = function(_, width, height)
     usage.header.hidden, usage.updated.hidden = height < 4, height < 5
-    spacer.hidden = usage.header.hidden
     usage.place_billing(type(charts.text) == "table" and charts.text, width)
   end,
 }

@@ -5,6 +5,12 @@ local viewer_panes = ui:viewer_panes(rex)
 -- forwards to the board's host itself (docs/tasks.md).
 local backend = require("dot.backend")
 local app, state, failure
+-- Redirect detached resource views left open across a live reload.
+local initial_tab = rex.args.collection
+if initial_tab == "dependencies" or initial_tab == "conflicts" then initial_tab = "details" end
+if initial_tab == "details" or initial_tab == "scopes" or initial_tab == "artifacts" then
+  rex.args.collection = nil
+end
 local last_poll = 0
 local board = rex.args.board
 -- A plain SSH pane resolves its repository once. Child panes inherit it.
@@ -187,7 +193,7 @@ local function feed_line(e, w)
 end
 
 local feed = ui.activity_feed{
-  hidden = true, render = feed_line,
+  hidden = true, render = feed_line, heading_height = ui.section_height,
   heading = function(self, w)
     return ui.section_line(w, "Activity · " .. ui.fit_head(self.title, w - 13), { style = "accent" })
   end,
@@ -197,7 +203,7 @@ function feed:layout(project, width, height)
   local events = project and project.feed
   self.hidden = not events or #events == 0 or height < 12 or width < 32
   if self.hidden then self:update(nil, {}) return 0 end
-  self.height = 1 + math.min(#events, math.max(2, math.floor(height / 7)))
+  self.height = self.heading_height + math.min(#events, math.max(2, math.floor(height / 7)))
   self.title = project.title
   self:update(project.id, events)
   return self.height
@@ -262,7 +268,7 @@ local function board_route(width)
 end
 -- Only project tabs follow the selection. Progress, History and Ready
 -- keep the scope the board was launched with.
-local project_tabs = { details = true, comments = true, dependencies = true, artifacts = true }
+local project_tabs = { details = true, comments = true, artifacts = true }
 local function project_tab() return not state.id and project_tabs[state.tab] end
 local function scope_id()
   return state.id or (project_tab() and state.selected_project) or state.project
@@ -323,9 +329,7 @@ local function summary(item)
 end
 
 local function row_parts(item)
-  if item.relation then
-    return item.satisfied == 1 and "✓" or "◌", tone(item), item.title, item.relation .. "  ·  " .. item.effective_status
-  elseif item.kind == "comment" then
+  if item.kind == "comment" then
     return "›", "info", first_line(item.description), contact(item)
   end
   local detail = summary(item)
@@ -766,16 +770,6 @@ local scopes = ui.table{
     { title = "Repository", key = "repo", min = 10, tail = true, style = "accent" },
   },
 }
-local conflicts = ui.table{
-  wheel_select = true, center_empty = true, empty = "No overlapping claims",
-  columns = {
-    { title = "Held path", key = "path", min = 10, weight = 2, tail = true },
-    { title = "Claimed by", value = function(e) return owner(e, true) end, min = 10, style = "info",
-      format = function(_, e) return owner(e) end },
-    { title = "Holding task", value = function(t) return "#" .. t.task .. " " .. t.title end, min = 12, weight = 2 },
-    { title = "Repository", key = "repo", min = 10, tail = true },
-  },
-}
 local artifacts = ui.table{
   wheel_select = true, center_empty = true, empty = "No artifacts attached",
   columns = {
@@ -807,7 +801,7 @@ local activity = ui.records{
   end,
 }
 local collections = { history = history, timeline = activity, ready = ready, scopes = scopes,
-  conflicts = conflicts, artifacts = artifacts }
+  artifacts = artifacts }
 list = records
 local function forget_deleted_project()
   notice, notice_until = nil, nil
@@ -824,6 +818,7 @@ local tabs = ui.tabs{ items = {}, divider_segments = board_location, icons = rex
     if lists_work() then return { finished } end
   end }
 local heading = ui.status{ hidden = rex.args.collection == "decisions" }
+if not rex.args.collection then ui.section_header(heading) end
 
 local function command(request, viewer, source_label)
   request.directory, request.repository = rex.args.directory, rex.args.repository
@@ -1173,16 +1168,31 @@ if rex.args.event_id then
   return event_view:run{ id = child_status("tasks-event"), app = "rex-tasks" }
 end
 
--- Re-read the selected attachment or scope by ID. Locations are plain text,
--- and even a very large artifact description stays out of the launch command.
-if rex.args.entry_id then
-  local id, tab = rex.args.entry_id, rex.args.entry_tab
+-- Keep the list, filter and scroll position underneath the entry reader.
+-- Refresh by ID so removing a row never substitutes the next attachment.
+local function open_entry(_, item)
+  local id, tab, parent = item.id, state.tab, scope_id()
   local artifact = tab == "artifacts"
   local label = (artifact and "Artifact #" or "File scope #") .. id
   local body = ui.rich_text{ word_wrap = true, max_width = 96 }
   local revision, watch_revision, location
+  local function show(entry)
+    location = entry and entry.id == id and (artifact and entry.location or entry.path)
+    local document
+    if not location then
+      document = { byline = artifact and "Artifact no longer attached" or "File scope no longer declared" }
+    elseif artifact then
+      document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  ·  " .. author(entry), "info" } },
+        fields = { { icon = "↗", label = "Location", value = entry.location }, pane_field(entry) },
+        sections = { { title = "Description", paragraphs = entry.description ~= "" and { entry.description } or nil } } }
+    else
+      document = { title = label, fields = { { icon = "⌁", label = "File or directory", value = entry.path },
+        { icon = glyph("repo"), label = "Repository", value = entry.repo } } }
+    end
+    body:set_content(ui.detail_document(document), true)
+  end
   local function read(self, quiet)
-    return fetch(self, { op = "screen", tab = tab, id = rex.args.record_id,
+    return fetch(self, { op = "screen", tab = tab, id = parent,
       limit = 1, cursor = id > 1 and id - 1 or nil,
       since = quiet and revision or nil, since_watch = quiet and watch_revision or nil },
       not quiet, function(data, err)
@@ -1191,19 +1201,7 @@ if rex.args.entry_id then
       if quiet and data.revision == revision and data.watch_revision == watch_revision then return false end
       revision, watch_revision = data.revision, data.watch_revision
       local entry = data.items and data.items[1]
-      location = entry and entry.id == id and (artifact and entry.location or entry.path)
-      local document
-      if not location then
-        document = { byline = artifact and "Artifact no longer attached" or "File scope no longer declared" }
-      elseif artifact then
-        document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  ·  " .. author(entry), "info" } },
-          fields = { { icon = "↗", label = "Location", value = entry.location }, pane_field(entry) },
-          sections = { { title = "Description", paragraphs = entry.description ~= "" and { entry.description } or nil } } }
-      else
-        document = { title = label, fields = { { icon = "⌁", label = "File or directory", value = entry.path },
-          { icon = glyph("repo"), label = "Repository", value = entry.repo } } }
-      end
-      body:set_content(ui.detail_document(document), true)
+      show(entry)
       return true
     end)
   end
@@ -1211,6 +1209,7 @@ if rex.args.entry_id then
     selection_value = function() return location end,
     body = reader_body(body), focus = body, on_layout = layout_reader,
     shortcuts = ui.reader_shortcuts{ title = label },
+    hints = { { "Esc", "Back", "muted", action = "quit" }, ui.refresh_hint },
     on_refresh = function(self) read(self) end,
     -- Re-read every second in use, 10 s idle, 30 s hidden.
     auto_refresh = { every = 1, idle_every = 10, hidden_every = 30, run = function(self) read(self, true) return false end },
@@ -1220,11 +1219,11 @@ if rex.args.entry_id then
       return (not self.refresh_state and now - last_poll >= 1 and read(self, true)) or expired
     end,
   }
+  show(item)
+  app:push(entry_view)
   entry_view:on_refresh()
-  return entry_view:run{ id = child_status("tasks-entry"), app = "rex-tasks" }
 end
-
-local function excerpt(comment) return comment.body .. (comment.truncated and "…" or "") end
+scopes.on_open, artifacts.on_open = open_entry, open_entry
 
 local function field_text(value, placeholder)
   if not value or value == "" then return { placeholder, "muted" } end
@@ -1239,13 +1238,13 @@ local function metadata(item)
     if item.effective_status ~= "open" then bar[#bar + 1] = { "  ·  " .. item.effective_status, tone(item) } end
     rows[#rows + 1] = bar
   else
-    rows[#rows + 1] = styled(icon(item) .. " " .. title_case(item.effective_status), tone(item))
-    if item.priority ~= nil then rows[#rows + 1] = "Priority " .. item.priority end
+    local status = styled(icon(item) .. " " .. title_case(item.effective_status), tone(item))
+    if item.priority ~= nil then status[#status + 1] = { "  ·  Priority " .. item.priority, "muted" } end
+    rows[#rows + 1] = status
     if returns(item) then rows[#rows + 1] = returns(item) end
     if item.lead_only then rows[#rows + 1] = styled("Queued for lead", "info") end
     if item.user_hold then rows[#rows + 1] = styled("Blocked by user", "warning") end
     if item.effective_status ~= item.status then rows[#rows + 1] = "Workflow · " .. item.status end
-    if item.superseded_by then rows[#rows + 1] = "Superseded by #" .. item.superseded_by end
   end
   local function byline(label, agent, block, name)
     rows[#rows + 1] = { { label .. " ", "muted" }, ui.identity_span(person(agent, block)) }
@@ -1264,34 +1263,30 @@ local function metadata(item)
   return { title = group and "Progress" or "Status", paragraphs = rows }
 end
 
-local function comment_rows(item)
-  local rows = {}
-  for i, c in ipairs(item.recent_comments or {}) do
-    if i > 1 then rows[#rows + 1] = "" end
-    rows[#rows + 1] = { ui.identity_span(author(c)) }
-    rows[#rows + 1] = excerpt(c)
-  end
-  if #rows == 0 then rows[1] = styled("No comments yet", "muted") end
-  return { title = "Recent comments", paragraphs = rows }
-end
-
-local function history_rows(item, now)
-  local rows, prior, last_stamp = {}
-  for _, event in ipairs(item.recent_history or {}) do
-    local stamp = ui.local_time(event.at) or event.at
-    if not prior or actor(prior, true) ~= actor(event, true) or prior.block_id ~= event.block_id or last_stamp ~= stamp then
-      if prior then rows[#rows + 1] = "" end
-      rows[#rows + 1] = { ui.identity_span(author(event) .. " · " .. event_time(event.at, { now = now }), "muted") }
+-- A single event stream keeps the text next to its author and timestamp.
+-- Generated state rows and comment audit records never need a second byline.
+local function recent_activity(item, now)
+  local fields = {}
+  local events = item.recent_activity or {}
+  for i, event in ipairs(events) do
+    local mark = feed_styles[event.category] or { "◇", "accent" }
+    local action = event.summary
+    if event.category == "comment" then action = event.action == "updated" and "Edited comment" or "Commented" end
+    local line = { ui.identity_span(author(event)), { "  " .. action, mark[2] } }
+    if event.subject_id ~= item.id then
+      line[#line + 1] = { "  #" .. event.subject_id .. " " .. event.subject_title, "title" }
     end
-    local action = event.action == "state" and "Status changed" or title_case(event.action)
-    if event.status then
-      action = (event.action == "state" and "" or action .. " ") .. "→ " .. title_case(event.status)
+    line[#line + 1] = { "  ·  " .. event_time(event.at, { now = now }), "muted" }
+    if event.detail and event.detail ~= "" then
+      line[#line + 1] = { "\n" .. event.detail, "text" }
     end
-    rows[#rows + 1] = title_case(event_item(event)) .. " " .. action
-    prior, last_stamp = event, stamp
+    if i < #events then line[#line + 1] = "\n" end
+    fields[#fields + 1] = { icon = event.category == "comment" and "●" or mark[1], icon_style = mark[2],
+      continuation = i < #events and "│" or nil,
+      value = line }
   end
-  if #rows == 0 then rows[1] = styled("No changes yet", "muted") end
-  return { title = "Recent history", paragraphs = rows }
+  return { title = "Recent activity", fields = fields,
+    paragraphs = #fields == 0 and { styled("No activity yet", "muted") } or nil }
 end
 
 local function open_pane(label, options)
@@ -1302,7 +1297,7 @@ local function open_pane(label, options)
   options.source_block = rex.args.source_block or rex.block_id
   options.source_label = rex.args.source_label
   options.source_pane_name, options.source_program = rex.args.source_pane_name, rex.args.source_program
-  local glyph = options.comment_target and "💬" or options.event_id and "🕓" or options.entry_tab and "📎"
+  local glyph = options.comment_target and "💬" or options.event_id and "🕓"
     or options.collection and "📊" or ({ project = "📋", lane = "📂", task = "📌", comment = "💬" })[options.record_kind]
   local title = ui.pane_title((glyph or "📄") .. " " .. label)
   local floating = options.decision_id and { bounds = { 0.1, 0.15, 0.8, 0.7 } }
@@ -1312,31 +1307,37 @@ local function open_pane(label, options)
   return result and result.block_ids and result.block_ids[1]
 end
 
--- Ctrl+P opens Actions and Ctrl+A selects the whole document.
-local resources = {
-  { key = "dependencies", title = "Prerequisites", letter = "e", icon = "⇢",
-    row = function(r)
-      return { { r.satisfied == 1 and "✓ " or "◌ ", tone(r) }, { "#" .. r.id .. " " .. r.title, "title" },
-        { "  " .. r.effective_status, tone(r) } }
-    end },
-  { key = "scopes", title = "File scopes", letter = "s", icon = "▤",
-    row = function(r) return { { r.repo .. "  ", "muted" }, { r.path, "text" } } end },
-  { key = "conflicts", title = "Conflicts", letter = "n", icon = "⊘",
-    row = function(r)
-      return { { "#" .. r.task .. " " .. r.title, "warning" }, "  ", ui.identity_span(owner(r)),
-        { "  " .. r.repo .. "  " .. r.path, "text" } }
-    end },
-  { key = "artifacts", title = "Artifacts", letter = "f", icon = "⌁",
-    row = function(r) return { { r.title .. "  ", "title" }, { r.location, "info" } } end },
-}
-for _, resource in ipairs(resources) do
-  resource.shortcut = "Ctrl+" .. resource.letter:upper()
-  resource.open = function()
-    open_pane(resource.title .. " · Task #" .. state.id,
-      { record_id = state.id, record_kind = "task", collection = resource.key })
+local function relation_label(row)
+  if row.relation == "conflict" then return "Conflicts with", "warning", "⊘" end
+  if row.relation == "replacement" then return "Superseded by", "muted", "↪" end
+  if row.relation == "replaces" then return "Supersedes", "muted", "↩" end
+  if row.relation == "required by" then
+    if row.unmet then return "Blocking", "warning", "→" end
+    return "Required by", "accent", "→"
   end
+  if row.unmet then return "Blocked by", "danger", "←" end
+  return "Requires", "accent", "←"
 end
-local details = ui.rich_text{ word_wrap = true, max_width = 96 }
+
+local function relations(item)
+  local fields = {}
+  for _, row in ipairs(item.relations or {}) do
+    local label, style, mark = relation_label(row)
+    local title = (row.kind == "project" and "Project " or "") .. "#" .. row.id .. " " .. ui.text(row.title)
+    if row.relation == "conflict" then
+      title = title .. "  ·  " .. owner(row, true) .. "  ·  " .. row.repo .. ":" .. row.path
+    end
+    fields[#fields + 1] = { label = label, label_style = style, icon = mark, icon_style = style, value = title,
+      suffix = title_case(row.effective_status), suffix_style = tone(row),
+      on_open = function() records:on_open(row) end }
+  end
+  if #fields == 0 then return { title = "Relations", paragraphs = { styled("No relations", "muted") } } end
+  table.insert(fields, 1, { column_heading = true, label = "Relation", value = "Record", suffix = "Status", icon = "",
+    label_style = "table_heading", style = "table_heading", suffix_style = "table_heading" })
+  return { title = "Relations", fields = fields }
+end
+
+local details = ui.rich_text{ word_wrap = true }
 local function describe(item, keep_position)
   details.as_of = details:selection() and details.as_of or os.time()
   local body = field_text(item.description, item.kind == "comment" and "Empty comment" or "No description")
@@ -1359,21 +1360,9 @@ local function describe(item, keep_position)
   if item.decision_request then
     table.insert(sections, 1, { title = "Needs decision", paragraphs = { item.decision_request } })
   end
-  if item.kind == "task" then
-    for _, resource in ipairs(resources) do
-      local page = item.related and item.related[resource.key]
-      local rows = {}
-      for _, row in ipairs(page and page.items or {}) do rows[#rows + 1] = resource.row(row) end
-      if not page then rows[1] = styled("Open list", "muted")
-      elseif #rows == 0 then rows[1] = styled("None", "muted")
-      elseif page.next_cursor then rows[#rows + 1] = styled("More…", "accent") end
-      sections[#sections + 1] = { title = resource.title, shortcut = ui.key_label(resource.shortcut),
-        on_open = resource.open, paragraphs = rows }
-    end
-  end
-  sections[#sections + 1] = comment_rows(item)
-  sections[#sections + 1] = history_rows(item, details.as_of)
-  details:set_content(ui.detail_document{ columns = 2, lead = true, sections = sections }, keep_position)
+  if item.kind == "task" or item.kind == "project" then sections[#sections + 1] = relations(item) end
+  sections[#sections + 1] = recent_activity(item, details.as_of)
+  details:set_content(ui.detail_document{ sections = sections }, keep_position)
 end
 
 -- Keep Progress alive while other tabs read their own rows. In particular,
@@ -1382,7 +1371,9 @@ local project_rows = ui.records{ center_empty = true, whole_records = true, whee
   search_text = records.search_text, render = records.render, format = records.format }
 local function select_list()
   list = collections[state.tab] or (project_tab() and project_rows or records)
-  state.projects, state.item = nil, nil
+  state.projects = nil
+  -- Tabs of one record share its heading, including during a background read.
+  if not state.id then state.item = nil end
   if not tree_active() then
     if list == records or list == project_rows then list:set_items({}) end
     if list.query ~= "" then list:filter("") end
@@ -1402,9 +1393,6 @@ local function configure_tabs()
   if rex.args.collection then
     if state.tab == "timeline" then collection_title = "Activity" end
     if state.tab == "decisions" then collection_title = "Decisions" end
-    for _, resource in ipairs(resources) do
-      if resource.key == state.tab then collection_title = resource.title end
-    end
     assert(collection_title, "Unknown Tasks collection")
     return
   end
@@ -1417,9 +1405,9 @@ local function configure_tabs()
   if kind == "lane" or kind == "task" then
     add("work", kind == "lane" and "Tas&ks" or "&Comments", nil, "▦")
   end
-  if not kind or kind == "lane" then add("comments", "&Comments", "Chat", "›") end
-  if not kind then add("dependencies", "Prere&quisites", "Deps", "⇢") end
-  if not kind or kind == "lane" then add("artifacts", "&Artifacts", "Art", "⌁") end
+  if not kind or kind == "lane" or kind == "project" then add("comments", "&Comments", "Chat", "›") end
+  if kind == "task" then add("scopes", "File &scopes", "Scopes", "▤") end
+  if kind ~= "comment" then add("artifacts", "&Artifacts", "Art", "⌁") end
   if kind then add("history", "&History", "Hist", glyph("history")) end
   tabs.items = items
 end
@@ -1453,10 +1441,9 @@ end
 
 function records:on_open(item)
   if state.tab == "decisions" then return decide(item) end
-  if item.kind == "project" then
+  if item.kind == "project" and not item.relation then
     if tree_active() and not app.source then return end
-    -- A project link in search, History or Prerequisites targets the
-    -- existing Details tab. Progress itself only selects the project.
+    -- A project link in search or History targets the existing Details tab.
     if not state.id then
       state.selected_project = item.id
       return tabs:accelerate("d")
@@ -1472,19 +1459,11 @@ function history:on_open(item)
 end
 activity.on_open = history.on_open
 ready.on_open, project_rows.on_open = records.on_open, records.on_open
-function conflicts:on_open(item)
-  records:on_open({ id = item.task, kind = "task", title = item.title })
-end
-local function open_entry(_, item)
-  local label = state.tab == "artifacts" and "Artifact" or "File scope"
-  open_pane(ui.pane_title(label .. " #" .. item.id, item.title or item.path), { record_id = scope_id(), entry_tab = state.tab, entry_id = item.id })
-end
-scopes.on_open, artifacts.on_open = open_entry, open_entry
 
 local function source_label(item)
   if list == activity then return author(item, true) .. "  " .. item.summary .. " #" .. item.subject_id .. "  " .. activity_text(item) end
   if list == history then return event_item(item) .. "  " .. event_change(item) end
-  if list == scopes or list == conflicts then return item.repo .. "  " .. item.path end
+  if list == scopes then return item.repo .. "  " .. item.path end
   if list == artifacts then return item.title .. "  " .. item.location end
   return title_case(item.kind or "task") .. " #" .. item.id .. "  " ..
     (item.kind == "comment" and first_line(item.description) or item.title or "")
@@ -1770,18 +1749,13 @@ local function comment(target)
 end
 
 local keys = {
-  F3 = "boards", F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F8 = "activity", F9 = "decisions",
+  F3 = "boards", F4 = "reply", F5 = "local_board", F7 = "toggle_finished", F8 = "activity", F9 = "decisions",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
-  ["\15"] = "comment", ["[111;5u"] = "comment",
-  ["\4"] = "decide", ["[100;5u"] = "decide",
+  ["\15"] = "reply", ["[111;5u"] = "reply",
+  ["\4"] = "reply", ["[100;5u"] = "reply",
   ["[57349u"] = "delete",
   ["\24"] = "cancel", ["[120;5u"] = "cancel",
 }
-for _, resource in ipairs(resources) do
-  local code = resource.letter:byte()
-  keys[string.char(code - 96)] = resource.key
-  keys["[" .. code .. ";5u"] = resource.key
-end
 local shortcuts = {
   title = "Agent Tasks",
   { section = "Navigate" },
@@ -1796,7 +1770,6 @@ local shortcuts = {
   { "← →", "Fold or expand a branch, or move to its parent or first child.", short = "Fold / expand" },
   { "F7", "Include finished work in Progress and Tasks.", short = "Show finished" },
   { section = "Records" },
-  { "F4", "Add comment", alias = "Ctrl+O" },
   { "Ctrl+X", "Cancel the selected task, or every unfinished task in a lane.", short = "Cancel" },
   { "Drag / Shift+arrows", "Select text" },
   { "Ctrl+T / Ctrl+B", "Sort loaded rows by the next column or reverse the order.", short = "Sort / reverse" },
@@ -1829,20 +1802,35 @@ local function status_target()
   elseif state.tab == "details" then item = state.item end
   if item and (item.kind == "task" or item.kind == "lane") then return item end
 end
-local function status_action(item)
-  if not item or item.kind ~= "task" or closed_statuses[item.status] then return end
-  if item.status == "blocked" or item.status == "needs decision" then
-    return { label = "Write decision and unblock", short = "Decide", key = "Ctrl+D", action = "decide", section = "Status" }
-  end
-  return { label = "Block task", short = "Block", key = "Ctrl+B", action = "block", section = "Status" }
+local function needs_decision(item)
+  return item.kind == "task" and (item.status == "blocked" or item.status == "needs decision")
+end
+local function can_block(item)
+  return item and item.kind == "task" and not closed_statuses[item.status] and not needs_decision(item)
+end
+-- Every way of replying uses the same record, including from its other tabs.
+local function reply_target()
+  if waiting_for_page() or state.unavailable or app.source or route.read_only then return end
+  local item
+  if tree_active() or state.tab == "decisions" then item = records:current()
+  elseif not collection_title and (state.id or project_tab()) then item = state.item end
+  if item and item.kind ~= "comment" then return item end
+end
+local function reply_action()
+  local item = reply_target()
+  if not item then return end
+  local decision = needs_decision(item)
+  return { label = decision and "Write decision and unblock" or "Add comment",
+    short = decision and "Decide" or "Comment", key = "Ctrl+D", alias = "F4",
+    section = "Records", action = "reply" }
 end
 local function can_cancel(item)
   return not collection_title and item and not closed_statuses[item.kind == "task" and item.status or item.effective_status]
 end
 app = ui.app{
   body = board_body,
-  footer_order = ui.action_order{ "Ctrl+Enter", "Ctrl+B", "Ctrl+D", "Ctrl+X",
-    "F3", "F4", "F5", "F7", "F8", "F9" },
+  footer_order = ui.action_order{ "Ctrl+Enter", "Ctrl+D", "Ctrl+B", "Ctrl+X",
+    "F3", "F5", "F7", "F8", "F9" },
   actions = function()
     local actions = {}
     if can_choose() then
@@ -1857,8 +1845,10 @@ app = ui.app{
       actions[#actions + 1] = { label = "Delete project", key = "Delete", action = "delete", section = "Project" }
     end
     local target = status_target()
-    local status = status_action(target)
-    if status then actions[#actions + 1] = status end
+    actions[#actions + 1] = reply_action()
+    if can_block(target) then
+      actions[#actions + 1] = { label = "Block task", short = "Block", key = "Ctrl+B", action = "block", section = "Status" }
+    end
     if tree_active() then
       actions[#actions + 1] = { label = decision_pane.id and "Close decisions" or "Open pending decisions",
         short = "Decisions", key = "F9", checked = decision_pane.id ~= nil,
@@ -1867,12 +1857,6 @@ app = ui.app{
     if can_cancel(target) then
       actions[#actions + 1] = { label = "Cancel " .. target.kind, short = "Cancel", key = "Ctrl+X",
         action = "cancel", section = "Status" }
-    end
-    if state.kind == "task" and state.tab == "details" then
-      for _, resource in ipairs(resources) do
-        actions[#actions + 1] = { label = resource.title, key = resource.shortcut,
-          section = "Open in pane", run = resource.open }
-      end
     end
     return actions
   end,
@@ -1884,7 +1868,7 @@ app = ui.app{
     if list == activity then return source_label(item) end
     if state.tab == "decisions" then return item.decision_request or item.description end
     if state.tab == "history" then return event_item(item) .. " " .. event_change(item) end
-    if state.tab == "scopes" or state.tab == "conflicts" then return item.path end
+    if state.tab == "scopes" then return item.path end
     if state.tab == "artifacts" then return item.location end
     if item.kind == "comment" then return item.description end
     return (item.kind or "task") .. " #" .. item.id .. " " .. (item.title or "")
@@ -1893,8 +1877,6 @@ app = ui.app{
   shortcuts = rex.args.collection and {
     title = "Agent Tasks", { "Enter", rex.args.collection == "decisions" and "Write decision" or "Open in pane" },
     { "Ctrl+R", "Refresh" }, ui.close_hint,
-    (rex.args.collection ~= "dependencies" and rex.args.collection ~= "timeline" and rex.args.collection ~= "decisions") and
-      { "Ctrl+T / Ctrl+B", "Sort / reverse" } or nil,
   } or shortcuts,
   search = function(self)
     if state.tab == "details" or (project_tab() and not scope_id()) then return end
@@ -2017,20 +1999,17 @@ function app:before_frame()
     end
   end
   for _, hint in ipairs(switches) do self.hints[#self.hints + 1] = hint end
-  local target = tree_active() and list:current() or ((state.id or project_tab()) and item)
+  local reply = reply_action()
+  if reply then
+    self.hints[#self.hints + 1] = { reply.key, reply.short, reply.short == "Decide" and "success" or "info",
+      action = reply.action, priority = -1 }
+  end
   local status_item = status_target()
-  local status = status_action(status_item)
-  if status then
-    -- In a single-column footer keep the task action alongside Actions, even
-    -- when the pending count and other core commands need the same rows.
-    self.hints[#self.hints + 1] = { status.key, status.short,
-      status.action == "block" and "warning" or "success", action = status.action, priority = -1 }
+  if can_block(status_item) then
+    self.hints[#self.hints + 1] = { "Ctrl+B", "Block", "warning", action = "block", priority = 0 }
   end
   if can_cancel(status_item) then
     self.hints[#self.hints + 1] = { "Ctrl+X", "Cancel " .. status_item.kind, "danger", short = "Cancel", action = "cancel" }
-  end
-  if not collection_title and target and target.kind ~= "comment" then
-    self.hints[#self.hints + 1] = { "F4", "Comment", "info" }
   end
   if tree_active() then
     self.hints[#self.hints + 1] = { "← →", "Fold", "accent", reminder = true }
@@ -2067,8 +2046,6 @@ function app:before_frame()
 end
 
 function app:on_layout(width, height)
-  -- Leave room below the title when the tabs, column headings and a data row still fit.
-  heading.height = not collection_title and height >= 6 and 2 or 1
   local project = not waiting_for_page() and not state.unavailable and feed:current()
   feed:layout(project, width, height)
 end
@@ -2148,7 +2125,7 @@ function records:on_row_click(item, y, x)
 end
 
 function app:on_key(key)
-  if collection_title and (key == "tab" or key == "backtab" or key == "comment" or key == "delete") then return true end
+  if collection_title and (key == "tab" or key == "backtab" or key == "delete") then return true end
   if key == "decisions" then
     if state.tab == "decisions" then self.closed = true
     elseif tree_active() then
@@ -2195,28 +2172,26 @@ function app:on_key(key)
     return move_in_tree(key)
   end
   if key == "tab" or key == "backtab" then return tabs:handle(key) end
-  if state.tab == "details" and state.kind == "task" then
-    for _, resource in ipairs(resources) do
-      if key == resource.key then resource.open() return true end
+  if key == "reply" then
+    local target = reply_target()
+    if target then
+      if needs_decision(target) then decide(target) else comment(target) end
     end
+    return true
   end
-  local target = tree_active() and list:current() or ((state.id or project_tab()) and state.item)
-  if key == "comment" and target then comment(target) return true end
   if key == "root" and list == history then
     local event = history_target()
     if event then records:on_open({ kind = event.kind, id = event.item }) end
     return true
   end
-  if key == "block" or key == "decide" or key == "cancel" or key == "cut" or key == "sort_reverse" then
+  if key == "block" or key == "cancel" or key == "cut" or key == "sort_reverse" then
     local item = status_target()
     if key == "sort_reverse" then
       if not item then return false end
       key = "block"
     end
-    if key == "block" or key == "decide" then
-      local status = status_action(item)
-      if not status or status.action ~= key then return true end
-      if key == "decide" then decide(item) return true end
+    if key == "block" then
+      if not can_block(item) then return true end
     elseif not can_cancel(item) then
       return true
     end
@@ -2272,6 +2247,7 @@ local function resume(saved)
   locating, finished.checked = false, saved.finished
   activity_pane.id, decision_pane.id, decision_editor.id = saved.activity, saved.decisions, saved.editor
   state.tab, state.folded, state.selected_project = saved.tab, saved.folded, saved.selected_project
+  if state.tab == "dependencies" or state.tab == "conflicts" then state.tab = "details" end
   -- Opening another board clears the original launcher's project scope.
   state.project, state.project_title = saved.project, saved.project_title
   configure_tabs()
@@ -2280,7 +2256,7 @@ local function resume(saved)
     records:quietly(records.set_items, saved.progress.items)
     records:restore_position(saved.progress.position)
   end
-  list:quietly(list.set_items, saved.items)
+  if state.tab == saved.tab then list:quietly(list.set_items, saved.items) end
   if state.tab == "details" and state.item then
     describe(state.item)
     details.top = saved.details_top
@@ -2288,7 +2264,7 @@ local function resume(saved)
 end
 state = { id = rex.args.record_id, kind = rex.args.record_kind, project = rex.args.project,
   project_title = rex.args.project_title,
-  tab = rex.args.collection or (rex.args.record_id and "details" or "tree"), folded = {} }
+  tab = initial_tab or (rex.args.record_id and "details" or "tree"), folded = {} }
 if ui.reload_state then resume(ui.reload_state) else configure_tabs() end
 load_page{ keep_content = ui.reload_state ~= nil }
 if not ui.reload_state and rex.args.pick and can_choose() then

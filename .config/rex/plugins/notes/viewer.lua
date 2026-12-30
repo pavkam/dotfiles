@@ -221,9 +221,11 @@ local browse = ui.split{
   on_select = function(_, item)
     if not item then preview:set_content({}) return end
     local title, body = ui.split_document(item.text)
-    local paragraphs = { { { title:find("%S") and title or "Unnamed", "title" } }, "" }
+    local paragraphs = {}
     for line in ((body or "") .. "\n"):gmatch("(.-)\r?\n") do paragraphs[#paragraphs + 1] = line end
-    preview:set_content(paragraphs)
+    preview:set_content(ui.detail_document{ sections = {
+      { title = title:find("%S") and title or "Unnamed", paragraphs = paragraphs },
+    } })
   end,
 }
 

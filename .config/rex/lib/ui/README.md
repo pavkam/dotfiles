@@ -590,7 +590,7 @@ end, true)
 | `ui.label` | `text` string or function, `style`, `align` left, center or right |
 | `ui.status` | `left` and `right` strings, span arrays or functions. For a segmented left side, pass `segments` as a list or a function returning one. The right side takes priority |
 | `ui.rule()` | Horizontal divider with optional `style`. Supply `badge` for right-aligned spans and `left` for a summary. Both accept functions of available width. The summary takes priority when both cannot fit. Use `segments` alone for a Powerline strip. |
-| `ui.section` | A horizontal rule connects the `title` to optional right-aligned `detail` text when it fits. Pass a function for live detail. The heading uses one row by default. Set `height = 2` for a blank row above it. |
+| `ui.section` | A horizontal rule connects the `title` to optional right-aligned `detail` text when it fits. Pass a function for live detail. The heading includes one blank row below it. Tight columns reclaim that row for content. Wrap an existing status or rule in `ui.section_header(widget)` for the same spacing. |
 | `ui.sparkbars(samples, width, height, ceiling, opts)` | Returns chart rows, top first, with eight vertical levels per cell. Pass a fixed ceiling to compare charts. Set `bar_width` and `gap` in cells for wider, spaced bars. |
 | `ui.sparkline(samples, width, ceiling)` | Fixed-width text for a row of nonnegative measurements, oldest first. Omit the ceiling to scale to the visible peak. |
 | `ui.progress` | `value` fraction or function, `style`, optional `percent = false` |
@@ -607,7 +607,7 @@ end, true)
 | `ui.field` | Single-line UTF-8 editor with `prefix`, `placeholder`, `value`, `on_change(field, text)`, `on_submit(field, text)`. Ctrl+U clears. `:set(text)` changes the value silently |
 | `ui.text_view` | Scrollable wrapped text. Supply a string, a list of paragraphs, or a function returning either. Each paragraph can be a string or `{text, style}`. Wrapped lines keep the paragraph style. Use `word_wrap = true` to break prose at spaces while keeping line breaks, and `scrollbar = true` for a draggable track on overflow. A custom `render(value, width, height)` returns display rows and optionally a click handler receiving the document row and column. Also supports `style`, `focus_style`, `line_style(line, index)` and `top` |
 | `ui.field_list` | A field group inside `ui.rich_text` paragraphs. Supply `icon`, `label`, and either `value` (text, a number, a boolean, or styled spans) or `transition = { before = "open", after = "done" }`. Transitions align the old value, arrow and new value in columns. Small panes wrap values below their labels. Optional `gap = true` adds a blank line. Copying omits icons and layout padding. |
-| `ui.detail_document` | Builds selectable paragraphs from a title, byline, fields and ordered sections. Each section accepts a title, fields, list items and paragraphs. An optional `on_open` callback makes its heading clickable. The viewer binds the displayed `shortcut` and exposes it in Actions. The shortcut and ↗ stay out of copied text. Empty sections take no space. |
+| `ui.detail_document` | Builds selectable paragraphs from a title, byline, fields and ordered sections. Each section accepts a title, fields, list items and paragraphs. An optional `on_open` callback makes its heading clickable. The viewer binds the displayed `shortcut` and exposes it in Actions. The shortcut, ↗ and the blank row below the heading stay out of copied text. Empty sections take no space. |
 | `ui.rich_text` | Selectable, read-only text. Supply `paragraphs` as a list of strings or lists of spans, e.g. `{ "Message", { { "+3", "success" }, " lines" } }`. Use `:set_content(paragraphs)` to refresh. A field with `on_open` activates on Enter or mouse release anywhere on its wrapped rows. Dragging selects text. Pass `true` as the second argument to retain the viewport and caret position when live text changes. `word_wrap = true` wraps at spaces and `max_width` limits the reading width in terminal cells. |
 | `ui.editor` | Multiline UTF-8 editor with soft wrapping, undo and click positioning. Pass `value`, `on_change(editor, text)` and `word_wrap = true` to wrap at spaces where possible. `:set(text, cursor)` resets undo and takes a byte offset |
 | `ui.document` | Fixed title field, divider and word-wrapped multiline body. Pass `value`, `title_hint`, `placeholder`, `on_change(document, text)` and `on_copy(document, text)`. Use `:set(text)` to open another document |
@@ -678,7 +678,12 @@ For a third column, give a single-line value a `suffix`, for example
 aligns suffixes after the widest value in the field group, measured in
 terminal cells. It stacks labels or wraps long values when space is tight.
 `suffix_style` defaults to `"muted"`. Copied text keeps two spaces between
-columns, regardless of the display width.
+columns, regardless of the display width. Set `column_heading = true` on
+the first field for a three-column table. Rows stay aligned while the middle
+column has room, then the record and its status wrap below the label.
+Omit the label for an icon followed by styled text. Set `continuation = "│"`
+to draw a vertical line beside subsequent lines of that field. Icons and
+continuation lines stay out of copied text.
 
 Use `ui.reader_shortcuts{ title = "…" }` to put selection and scrolling in
 Actions. A standard reader needs no explicit footer hints. It shows **⌃P Actions**
@@ -901,7 +906,7 @@ The selected row is an accent tint (`selection`, about 15% cyan over a dark back
 
 Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Ordinary shortcuts use `key`. Toggle keys use `success` when on and `warning` when off. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
 
-Section headings share one style: `ui.section`, `ui.grouped_list` group titles, `ui.detail_document` section titles and Actions all draw a bold title with a rule to the right edge. Call `ui.section_line(width, title, {inset=, icon=, detail=})` to draw one in a custom widget. Keep Powerline segments for location breadcrumbs.
+`ui.section`, `ui.grouped_list`, `ui.detail_document`, Help and Actions draw a bold section title, a rule to the right edge and one blank row before the content. In custom controls, use `ui.append_section(rows, ui.section_line(width, title, opts), blank)` with the control’s empty row. Reserve `ui.section_height` rows and pass a fourth argument of `1` when only the title fits. Keep Powerline segments for location breadcrumbs.
 
 Roles can name a richer variant per colour tier: `{ fg = "black", fg256 = 236, fg24 = "#303030" }`, and the same with `bg256` and `bg24`. `ui.color_depth()` returns 16, 256 or 24 from `REX_COLOR_DEPTH`, `COLORTERM` and `TERM`. Panes on 16-colour terminals keep the plain `fg` and `bg`, so `raised` has no fill there and should sit inside a `border`. `ui.set_color_depth(n)` forces a tier and rebuilds the theme; pass nil to detect it again. The gallery's Colors tab cycles the tiers.
 
