@@ -233,6 +233,34 @@ class ProjectCommand(Cluster):
                           self.env("a", REX_BLOCK=pane.block, STORE=str(BACKEND)))
         self.assertEqual([p["title"] for p in json.loads(listed.stdout)], ["Search"])
 
+    def test_escalations_and_standalone_forms_require_structured_questions(self):
+        _, lane = self.staffed()
+        lead = "agent-lead"
+        task = self.project(lead, "task", lane, "Export", "--description", "Keep the original")
+        form = [{"type": "single", "prompt": "Which format?", "options": ["PNG", "SVG", "TIFF"]},
+                {"type": "multiple", "prompt": "Which pages?", "options": ["One", "Two"], "allow_other": True},
+                {"type": "text", "prompt": "Where?"}]
+        for args, message in ((("What now?",), "--questions"), (("--questions", "{"), "Invalid questions JSON"),
+                              (("--questions", "[]"), "nonempty"), (("--text", " "), "prompt"),
+                              (("--questions", '[{"type":"multiple","prompt":"?"}]'), "options"),
+                              (("--questions", "[]", "--text", "?"), "not allowed")):
+            self.assertIn(message, self.project(lead, "escalate", task["id"], *args, error=True))
+        self.assertIn("questions", self.project(lead, "api", "create", "kind=task", f"parent={lane}", "title=Extra",
+                                               "status=needs decision", "description=Choose", error=True))
+        self.assertIn("not allowed", self.project(lead, "task", lane, "Pick", "--ready", "--text", "?", error=True))
+        result = self.project(lead, "escalate", task["id"], "--questions", "-", text=json.dumps(form))
+        self.assertEqual(result["decision_questions"], form)
+        self.assertEqual(result["description"], "Keep the original")
+        self.assertEqual(result["status"], "needs decision")
+        asked = self.project(lead, "task", lane, "Pick", "--text", "-", text="Where?\n")
+        self.assertEqual(asked["decision_questions"], [form[2]])
+        self.assertEqual(asked["status"], "needs decision")
+        asked = self.project(lead, "task", lane, "Create", "--questions", json.dumps(form))
+        self.assertEqual(asked["decision_questions"], form)
+        other = self.project(lead, "task", lane, "Default")
+        asked = self.project(lead, "escalate", other["id"], "--text", "Which one?")
+        self.assertEqual(asked["decision_questions"], [{"type": "text", "prompt": "Which one?"}])
+
     def test_other_operations_and_errors(self):
         project, lane = self.staffed()
         found = self.project("agent-lead", "api", "search", "query=Index", "tab=tree")

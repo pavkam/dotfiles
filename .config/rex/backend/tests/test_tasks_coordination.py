@@ -222,7 +222,7 @@ class LeadClockTests(unittest.TestCase):
         question = self.action("ask", PEER, id=task, description="Choose a release")
         self.tick()
         self.assertEqual(len(self.calls), 4, "A blocked teammate asked a question")
-        self.action("request_decision", id=task, question=question["id"], description="Please choose",
+        self.action("request_decision", id=task, question=question["id"], questions=[{"type": "text", "prompt": "Please choose"}],
                     version=self.action("get", id=task)["version"])
         self.assertIsNone(self.tick(), "Only the user can answer the escalated question")
         other = self.action("ask", PEER, id=task, description="Which build?")

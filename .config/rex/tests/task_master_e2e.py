@@ -92,11 +92,12 @@ class MasterEndToEnd(unittest.TestCase):
         self.store("rigrex", dict(op="team", project=project, wip=1), lead)
         lane = self.store("rigrex", dict(op="create", kind="lane", parent=project, title="Work"), lead)["id"]
         task = self.store("rigrex", dict(op="create", kind="task", parent=lane, title="Scope",
-                                         status="needs decision", description="Include migration?"), lead)
+                                         status="needs decision", questions=[{"type": "single", "prompt": "Include migration?",
+                                                                              "options": ["Yes", "Defer"]}]), lead)
         question = self.store("rigmac", dict(op="screen", tab="decisions", id=project), viewer, viewer=True)["items"][0]
         self.assertEqual(question["id"], task["id"])
         decision = dict(op="decide", id=task["id"], version=question["version"],
-                        recipient_version=question["recipient_version"], description="Defer to next release")
+                        recipient_version=question["recipient_version"], answers=[{"choices": ["Defer"]}])
         denied = self.store("rigmac", dict(decision, _viewer_action=True), viewer, check=False)
         self.assertNotEqual(denied.returncode, 0)
         self.assertIn("interactive board", denied.stderr)
@@ -106,6 +107,8 @@ class MasterEndToEnd(unittest.TestCase):
         local = self.store("rigrex", dict(op="get", id=task["id"]), lead)
         self.assertEqual(local["owner_block"], lead)
         self.assertEqual(local["block_id"], viewer + "@rigmac")
+        note = self.store("rigrex", dict(op="list", kind="comment", parent=task["id"]), lead)["items"][0]
+        self.assertEqual(note["decision_answers"][0]["choices"], ["Defer"])
         self.store("rigrex", dict(op="cancel", id=task["id"]), lead)
         self.store("rigrex", dict(op="uncoordinate", id=project), lead)
 

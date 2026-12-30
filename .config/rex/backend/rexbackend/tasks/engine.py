@@ -21,7 +21,8 @@ FIELDS = "title description color icon status superseded_by"
 EDITABLE = words(FIELDS)
 PAGING = "limit cursor"
 OPTIONS = {
-    "create": "kind parent ttl " + FIELDS, "update": "id version " + FIELDS, "delete": "id version", "cancel": "id version",
+    "create": "kind parent ttl questions " + FIELDS, "update": "id version " + FIELDS,
+    "delete": "id version", "cancel": "id version",
     "depend": "id requires", "undepend": "id requires", "get": "id",
     "list": "kind parent project lane status " + PAGING,
     "dependencies": "id " + PAGING, "history": "id " + PAGING, "event": "id live",
@@ -395,12 +396,15 @@ class Tracker:
             if item_id in affected:
                 recompute(self, self.db.items[item_id], edges[item_id])
 
-    def create(self, args):
+    def create(self, args, *, decision_answers=None):
         kind = args.get("kind")
         if kind not in KINDS:
             fail("Choose project, lane, task or comment")
         row = copy(DEFAULTS)
         row["kind"], row["block_id"], row["agent"] = kind, self.block, self.agent
+        # Only the viewer's decision handoff can add verified answers to a comment.
+        if decision_answers is not None:
+            row["decision_answers"] = decision_answers
         if kind == "project":
             if args.get("parent") is not None:
                 fail("A project has no parent")

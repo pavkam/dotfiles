@@ -1,13 +1,13 @@
-"""Bound rework, escalate one question, and return a decision to the current lead."""
-from . import coordination, scheduling, team
+"""Bound rework, ask for a decision and return it to the current lead."""
+from . import coordination, questions, scheduling, team
 from .values import events, fail, is_int, number, version
 
 PENDING = "needs decision"
 DEFAULT_TTL = 3
 EXHAUSTED = "Return limit reached (%d). How should the lead proceed?"
 OPTIONS = {
-    "ttl": "id ttl version", "request_decision": "id version description question",
-    "block": "id version", "decide": "id version description recipient_version",
+    "ttl": "id ttl version", "request_decision": "id version questions question",
+    "block": "id version", "decide": "id version description answers recipient_version",
 }
 
 
@@ -19,6 +19,8 @@ def budget(limit, used=0):
 
 
 def initialize(t, row, args):
+    if "questions" in args and row["status"] != PENDING:
+        fail("Questions require a task with status needs decision")
     if row["kind"] != "task":
         if "ttl" in args:
             fail("ttl applies only to tasks")
@@ -26,7 +28,7 @@ def initialize(t, row, args):
     if "ttl" in args or team.policy(t, row["project"]):
         row.update(budget(args.get("ttl", DEFAULT_TTL)))
     if row["status"] == PENDING:
-        row["decision_request"] = team.message(args)
+        row.update(questions.request(args.get("questions")))
 
 
 def transition(item, values):
@@ -35,9 +37,10 @@ def transition(item, values):
     if not state or state == old:
         return
     if state == PENDING:
-        fail("Use request_decision with the question for the user")
+        fail("Use project escalate with --text PROMPT or --questions JSON")
     if state in ("cancelled", "superseded"):
-        values.update(user_hold=None, lead_only=None, resume_from=None, decision_request=None, decision_question=None)
+        values.update(user_hold=None, lead_only=None, resume_from=None, decision_request=None,
+                      decision_questions=None, decision_question=None)
         return
     if old in ("cancelled", "superseded") and item.get("ttl") == 0:
         values.update(status=PENDING, decision_request=EXHAUSTED % item["return_limit"],
@@ -95,13 +98,13 @@ def request(t, item, group, args):
         fail("A user decision is already pending")
     if item.get("lead_only"):
         fail("Claim the previous decision first")
-    text = team.message(args)
+    form = questions.request(args.get("questions"))
     question = args.get("question")
     if question is not None:
         number(question, "question")
         if not group or not any(q["task"] == item["id"] and q["id"] == question for q in group["questions"]):
             fail("Choose an open question on this task")
-    t.change(item, {"status": PENDING, "decision_request": text, "decision_question": question}, "requested decision")
+    t.change(item, {"status": PENDING, **form, "decision_question": question}, "requested decision")
 
 
 def resolve(t, item, group, args):
@@ -110,14 +113,24 @@ def resolve(t, item, group, args):
         fail("This task no longer needs a decision")
     if not is_int(args.get("recipient_version")) or args["recipient_version"] != item["recipient_version"]:
         fail("The lead changed. Refresh the question before saving")
-    text = team.message(args)
+    answers = None
+    if "decision_questions" in item:
+        if "description" in args:
+            fail("Use the structured answers for this decision")
+        answers, text = questions.answers(item["decision_questions"], args.get("answers"))
+    else:
+        # Already pending on older boards, blocked by the user, or out of returns.
+        if "answers" in args:
+            fail("This decision needs a written response")
+        text = team.message(args)
     lead, target = item["coordinator"], item["destination"]
     question = item.get("decision_question")
     if question:
         group["questions"] = [q for q in group["questions"] if q["id"] != question]
-    note = team.comment(t, item, ("User decision on #%d: " % question if question else "User decision: ") + text)
+    title = "User decision on #%d" % question if question else "User decision"
+    note = team.comment(t, item, title + (":\n" if answers else ": ") + text, decision_answers=answers)
     values = dict(status="todo", owner_block="", owner_agent="", owner_pane_name="",
-                  decision_request=None, decision_question=None, user_hold=None, resume_from=None,
+                  decision_request=None, decision_questions=None, decision_question=None, user_hold=None, resume_from=None,
                   lead_only=True if target == "lead queue" else None)
     if item.get("ttl") == 0:
         values["ttl"] = item["return_limit"]

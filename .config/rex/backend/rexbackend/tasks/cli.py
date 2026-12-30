@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import _output as output
 from ..mesh import MeshError, hostname, identity, service
-from . import human, remote
+from . import human, jsonx, questions, remote
 from .values import Failure
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/projects/SKILL.md"
@@ -306,7 +306,8 @@ def plan(board, item, args):
 
 
 def task(board, args):
-    item = board.call("create", kind="task", parent=args.lane, title=args.title, description=args.description)
+    item = board.call("create", kind="task", parent=args.lane, title=args.title, description=args.description,
+                      status="needs decision" if args.questions else None, questions=args.questions)
 
     def finish():
         plan(board, item["id"], args)
@@ -374,7 +375,7 @@ def answer(board, args):
 
 def escalate(board, args):
     version = args.version or board.call("get", id=args.task)["version"]
-    return board.call("request_decision", id=args.task, version=version, description=args.text, question=args.question)
+    return board.call("request_decision", id=args.task, version=version, questions=args.questions, question=args.question)
 
 
 def submit(board, args):
@@ -515,6 +516,7 @@ def parser():
   project lane 12 "Index"
   project task 13 "Build index" --path search:src/index --ready
   project claim 12
+  project escalate 14 --questions '[{"type":"single","prompt":"Where should the index live?","options":["Memory","Disk"]}]'
   project comment 14 "Approach: rebuild in place"
   project submit 14 1a2b3c4 --evidence "Index tests passed"
   project review 14 87 "No findings"
@@ -525,7 +527,7 @@ The list has the projects for this repository on every computer that mesh reache
 one, and works as it is in every command. You need a clone of the repository, and no other setup.
 Every command prints one line of JSON without empty fields. Add --human, before or after any command, for readable
 text that is colored on a terminal. An error is {"error": "..."} with exit code 2, or a line on stderr with --human.
-A TEXT, --description or --evidence of - is read from standard input.
+A TEXT, --description, --evidence, --text or --questions of - is read from standard input.
 "told" lists who got a mesh message about the change. Tell anyone listed as "not sent" yourself.""")
     top.add_argument("--skill", action="store_true", help="print the guide for agents")
     output.add_flags(top)
@@ -548,6 +550,15 @@ A TEXT, --description or --evidence of - is read from standard input.
                              help="an item that has to be done first. Repeat for more")
         command.add_argument("--priority", type=int, help="higher goes first. The default is 0")
 
+    def decision(command, required):
+        group = command.add_mutually_exclusive_group(required=required)
+        group.add_argument("--text", metavar="PROMPT", help="request one written answer. Use - for stdin")
+        group.add_argument("--questions", metavar="JSON",
+                           help="ask one or more questions as a JSON array, or - for stdin. Each has a prompt and "
+                                "type text, single or multiple. Choices need an options array of labels and may "
+                                "include allow_other=true for a write-in")
+        return group
+
     sub(list_projects, "Show the open projects.", name="list").add_argument("--all", action="store_true", help="also finished ones")
     sub(show, "Show a project with its lanes and team, or a task with its comments, evidence and prerequisites.", "id")
     command = sub(tasks, "Show the unfinished tasks of a project.", "project")
@@ -561,11 +572,12 @@ A TEXT, --description or --evidence of - is read from standard input.
     command = sub(lane, "Add a lane to a project.", "project")
     command.add_argument("title")
     command.add_argument("--description")
-    command = sub(task, "Add a task to a lane, in backlog.", "lane")
+    command = sub(task, "Add a task to a lane. It starts in backlog unless ready or asking for a decision.", "lane")
     command.add_argument("title")
     command.add_argument("--description")
     planned(command)
-    command.add_argument("--ready", action="store_true", help="publish it as todo once its paths and prerequisites are set")
+    decision(command, False).add_argument("--ready", action="store_true",
+                                          help="publish it as todo once its paths and prerequisites are set")
     command = sub(edit, "Change what a project, lane or task says or needs.", "id")
     command.add_argument("--title")
     command.add_argument("--description")
@@ -579,8 +591,8 @@ A TEXT, --description or --evidence of - is read from standard input.
     sub(comment, "Add to the work log of a task, lane or project.", "id").add_argument("text")
     sub(ask, "Ask the lead about a task. Tells the lead.", "task").add_argument("text")
     sub(answer, "Answer a question as the lead. Tells who asked.", "question").add_argument("text")
-    command = sub(escalate, "Put a choice before the user as the lead. The task waits for the decision.", "task")
-    command.add_argument("text", help="the choice, your recommendation and the impact")
+    command = sub(escalate, "Ask the user for a decision. The task waits for all answers.", "task")
+    decision(command, True)
     command.add_argument("--question", type=item_id, help="the member's question it answers")
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
     command = sub(submit, "Attach your result and submit the task for review. Tells the reviewers and the lead.", "task")
@@ -618,9 +630,16 @@ def main(argv):
             top.print_help()
             return 0
         op = args.op
-        for field in ("text", "description", "evidence"):
-            if getattr(args, field, None) == "-":
-                setattr(args, field, sys.stdin.read())
+        inputs = [key for key in ("text", "description", "evidence", "questions") if getattr(args, key, None) == "-"]
+        if len(inputs) > 1:
+            raise Failure("Only one argument can read from stdin")
+        if inputs:
+            setattr(args, inputs[0], sys.stdin.read())
+        if op in ("escalate", "task"):
+            if args.text is not None:
+                args.questions = [{"type": "text", "prompt": args.text}]
+            if args.questions is not None:
+                args.questions = jsonx.encode(questions.validate(args.questions))
         if args.op == "move" and args.status.replace("-", " ") not in STATUSES:
             raise Failure(f"Choose a status: {', '.join(STATUSES)}. Use project api update for superseded.")
         hosts = holders(args)

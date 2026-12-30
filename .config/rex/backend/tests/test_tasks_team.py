@@ -52,6 +52,8 @@ class TeamTests(unittest.TestCase):
         return files.transaction(self.path, True, write)
 
     def decide(self, task, text="Proceed"):
+        if task.get("decision_questions"):
+            return self.viewer("decide", task, recipient_version=task["recipient_version"], answers=[{"text": text}])
         return self.viewer("decide", task, recipient_version=task["recipient_version"], description=text)
 
     def test_return_budget_is_not_priority_or_a_timer(self):
@@ -95,7 +97,8 @@ class TeamTests(unittest.TestCase):
         def ask():
             return self.api("worker", "ask", id=self.a, description="Choose one")["id"]
         question = ask()
-        request = dict(id=self.a, version=self.lead("get", id=self.a)["version"], description="Which release?",
+        request = dict(id=self.a, version=self.lead("get", id=self.a)["version"],
+                       questions=[{"type": "text", "prompt": "Which release?"}],
                        question=question)
         with self.assertRaisesRegex(Failure, "lead"):
             self.api("worker", "request_decision", **request)
@@ -128,19 +131,101 @@ class TeamTests(unittest.TestCase):
             self.decide(task)
         comments = self.lead("list", kind="comment", parent=self.a)["items"]
         self.assertEqual([c["description"] for c in comments if c["description"].startswith("User decision")],
-                         ["User decision on #%d: First release\nRun checks" % question])
+                         ["User decision on #%d:\nWhich release?\nFirst release\nRun checks" % question])
 
     def test_cancel_drops_question_link(self):
         task = self.lead("claim", project=self.p)["task"]
         question = self.lead("ask", id=self.a, description="What?")["id"]
-        self.lead("request_decision", id=self.a, version=task["version"], description="Please choose", question=question)
+        self.lead("request_decision", id=self.a, version=task["version"],
+                  questions=[{"type": "text", "prompt": "Please choose"}], question=question)
         self.lead("cancel", id=self.a)
         self.lead("update", id=self.a, status="todo")
         self.viewer("block", self.lead("get", id=self.a))
         task = self.lead("get", id=self.a)
         self.assertNotIn("decision_request", task)
+        self.assertNotIn("decision_questions", task)
         self.decide(task)
         self.assertEqual(self.brief()["questions"][0]["id"], question)
+
+    def test_both_entry_points_require_well_formed_questions(self):
+        task = self.lead("get", id=self.a)
+        version = task["version"]
+        new = dict(kind="task", parent=self.lane, title="Decide", status="needs decision")
+        with self.assertRaisesRegex(Failure, "questions"):
+            self.lead("create", description="Plain text?", **new)
+        with self.assertRaises(Failure):
+            self.lead("request_decision", id=self.a, version=version, description="Plain text?")
+        with self.assertRaises(Failure):
+            self.lead("create", **dict(new, status="todo"), questions=[{"type": "text", "prompt": "Choose"}])
+        choice = {"type": "single", "prompt": "Which?", "options": ["One", "Two"]}
+        for bad in ("{", "[]", [], None, {}, ["?"], [{}], [dict(choice, type="multi")],
+                    [dict(choice, type="text")], [dict(choice, type="multiple", options=[])],
+                    [dict(choice, options=["Only"])], [dict(choice, extra=True)], [dict(choice, prompt=" \n ")],
+                    [dict(choice, options=["A", " a "])], [dict(choice, options=["X", "Y\nZ"])],
+                    [dict(choice, options=["", "X"])], [dict(choice, options=[1, 2])],
+                    [dict(choice, allow_other="true")], [dict(choice, options=["Other"], allow_other=True)],
+                    [choice, {"prompt": "Missing type"}]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(Failure):
+                    self.lead("create", **new, questions=bad)
+                with self.assertRaises(Failure):
+                    self.lead("request_decision", id=self.a, version=version, questions=bad)
+        self.assertEqual(self.lead("get", id=self.a), task)
+        self.assertEqual(self.lead("screen", tab="decisions")["count"], 0)
+
+    def test_mixed_answers_are_validated_and_recorded_as_one_decision(self):
+        form = [{"type": "single", "prompt": "Format?", "options": ["PNG", "PDF", "SVG"]},
+                {"type": "multiple", "prompt": "Pages?", "options": ["Cover", "Notes"], "allow_other": True},
+                {"type": "text", "prompt": "Where?"}]
+        request = self.lead("claim", project=self.p)["task"]
+        self.lead("request_decision", id=self.a, version=request["version"], questions=json.dumps(form))
+        task = self.lead("get", id=self.a)
+        self.assertEqual(task["decision_questions"], form)
+        self.assertIn("Other (write in)", task["decision_request"])
+        self.assertEqual(self.lead("search", query="SVG", tab="decisions")["count"], 1)
+        recipient = task["recipient_version"]
+        one, many, written = {"choices": ["SVG"]}, {"choices": ["Notes", "Cover"], "other": " Index "}, {"text": "Here\nPlease"}
+        for bad in ([], [one, many], [one, many, written, written], [written, many, written],
+                    [dict(choices=["PDF", "SVG"]), many, written], [dict(other="JPEG"), many, written],
+                    [dict(choices=["unknown"]), many, written], [one, {}, written], [one, dict(other=" "), written],
+                    [one, dict(choices=["Notes", "Notes"]), written], [one, dict(choices="Notes"), written],
+                    [one, many, dict(text="  ")], [one, many, dict(text="Ok", other="extra")]):
+            with self.subTest(bad=bad), self.assertRaises(Failure):
+                self.viewer("decide", task, recipient_version=recipient, answers=bad)
+        with self.assertRaises(Failure):
+            self.viewer("decide", task, recipient_version=recipient, description="Bypass")
+        with self.assertRaisesRegex(Failure, "interactive"):
+            self.lead("decide", id=self.a, version=task["version"], recipient_version=recipient, answers=[one, many, written])
+        with self.assertRaisesRegex(Failure, "lead changed"):
+            self.viewer("decide", task, recipient_version=recipient + 1, answers=[one, many, written])
+        self.assertEqual(self.lead("get", id=self.a), task)
+        self.assertEqual(self.lead("list", kind="comment", parent=self.a)["count"], 0)
+        done = self.viewer("decide", task, recipient_version=recipient, answers=[one, many, written])
+        self.assertNotIn("decision_questions", done)
+        self.assertEqual(done["owner_block"], "block:lead")
+        note, = self.lead("list", kind="comment", parent=self.a)["items"]
+        self.assertEqual(note["decision_answers"], [
+            dict(type="single", prompt="Format?", choices=["SVG"]),
+            dict(type="multiple", prompt="Pages?", choices=["Cover", "Notes"], other="Index"),
+            dict(type="text", prompt="Where?", text="Here\nPlease")])
+        self.assertIn("2. Pages?\nCover · Notes · Other: Index", note["description"])
+        self.assertIn("3. Where?\nHere\nPlease", note["description"])
+        with self.assertRaisesRegex(Failure, "Version changed"):
+            self.viewer("decide", task, recipient_version=recipient, answers=[one, many, written])
+
+    def test_other_can_stand_alone_but_is_exclusive_on_single_choice(self):
+        form = [dict(type=kind, prompt="Which?", options=["Default"], allow_other=True)
+                for kind in ("single", "multiple")]
+        task = self.lead("create", kind="task", parent=self.lane, title="Options", status="needs decision",
+                         questions=form, description="Context for both questions")
+        task = self.lead("get", id=task["id"])
+        other = {"other": "Something new"}
+        with self.assertRaisesRegex(Failure, "exactly one"):
+            self.viewer("decide", task, recipient_version=task["recipient_version"],
+                        answers=[dict(other, choices=["Default"]), other])
+        self.viewer("decide", task, recipient_version=task["recipient_version"], answers=[other, other])
+        note, = self.lead("list", kind="comment", parent=task["id"])["items"]
+        self.assertEqual([a["other"] for a in note["decision_answers"]], ["Something new"] * 2)
 
     def test_busy_lead_recovery_and_exclusive_queue(self):
         self.enroll("worker", "builder")
@@ -172,7 +257,7 @@ class TeamTests(unittest.TestCase):
 
     def test_decisions_filter_and_prerequisite(self):
         task = self.lead("create", kind="task", parent=self.lane, title="Decision", status="needs decision",
-                         description="Ship it?", ttl=1)
+                         questions=[{"type": "text", "prompt": "Ship it?"}], ttl=1)
         self.lead("depend", id=task["id"], requires=self.a)
         self.assertEqual(self.lead("list", kind="task", status="needs decision")["count"], 1)
         row = self.lead("screen", tab="decisions")["items"][0]

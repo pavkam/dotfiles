@@ -201,8 +201,8 @@ def message(args):
     return value
 
 
-def comment(t, task, text):
-    return t.create({"kind": "comment", "parent": task["id"], "description": text})
+def comment(t, task, text, *, decision_answers=None):
+    return t.create({"kind": "comment", "parent": task["id"], "description": text}, decision_answers=decision_answers)
 
 
 def collaborate(t, op, args):

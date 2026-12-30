@@ -318,7 +318,7 @@ function tasks.setup(opts)
       query = "string?", tab = "string?", live = "boolean?", since = "integer?", since_watch = "integer?", folded = "string?", actor_event = "integer?",
       hide_finished = "boolean?",
       due = "string?", delay = "integer?", location = "string?", artifact = "integer?", timeout = "integer?",
-      wip = "integer?", member = "integer?", role = "string?", ttl = "integer?", question = "integer?",
+      wip = "integer?", member = "integer?", role = "string?", ttl = "integer?", question = "integer?", questions = "string?",
       priority = "integer?", repo = "string?", path = "string?", revision = "integer?",
     },
     run = function(ctx, args)
