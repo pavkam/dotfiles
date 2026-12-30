@@ -714,6 +714,7 @@ function rich:set_content(paragraphs, keep_position)
   local chunks, runs, fields, pos, lines = {}, {}, {}, 0, 0
   local starts, rules = {}, {}
   local previous = keep_position and self:current_item()
+  local item_row = previous and self.scroll_to_items and locate(self) - previous.first
   local items = {}
   local function paragraph(spans)
     if lines > 0 then chunks[#chunks + 1], pos = "\n", pos + 1 end
@@ -859,7 +860,15 @@ function rich:set_content(paragraphs, keep_position)
   -- logical items, independently of their number of wrapped display lines.
   self.item_list = #items > 0 and ui.list{ items = items } or nil
   if previous and self.item_list and self.item_list:select_id(previous.id) then
-    self.cursor = self.item_list:current().start
+    local item = self.item_list:current()
+    self.cursor = item.start
+    -- A live update can insert rows above a long entry. Keep the same
+    -- display line within it even when the timestamp changes byte length.
+    if item_row and item_row > 0 then
+      self:prepare(self.width)
+      self.cursor = self.rows[math.min(item.first + item_row, item.last)].start
+      if self.free_scroll then self.top = math.max(1, self.top + item.first - previous.first) end
+    end
   end
   -- Map heading offsets to buffer lines; a paragraph may span several lines.
   self.rule_lines = {}
