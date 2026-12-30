@@ -397,7 +397,7 @@ local function progress_spans(item, cells, label_width, compact)
     completed, total = tasks_done, tasks
     label = ("%d/%d %s"):format(tasks_done, tasks, tasks == 1 and "task" or "tasks")
   end
-  if compact then label = completed .. "/" .. total end
+  if compact or (label_width and ui.width(label) > label_width) then label = completed .. "/" .. total end
   local done = total > 0 and completed >= total
   local spans = ui.meter_spans(cells, total > 0 and completed / total or 0, { style = "accent", done = "success" })
   if label_width then label = string.rep(" ", math.max(0, label_width - ui.width(label))) .. label end
@@ -479,21 +479,11 @@ local function tree_row(item, width, flat)
   local narrow = width < 58
   local kind = tree_kinds[item.kind]
   first[#first + 1] = { narrow and "#" .. item.id .. " " or kind .. (width >= 48 and " #" .. item.id or "") .. "  ", "muted" }
-  -- From 60 columns a task keeps quiet right-aligned columns, status then
-  -- priority ("P90"), and its title gives way first.
-  local columns = item.kind == "task" and not narrow
-  local meta_width = 10 + 1 + 4 -- status, gap, priority; lane counts share this area
-  local column_width = 2 + meta_width
-  local title = item.title
-  -- A narrow row keeps a top-band priority (P80 and up) at its right edge.
-  local urgent = narrow and item.kind == "task" and (item.priority or 0) >= 80 and "P" .. item.priority or nil
-  if columns then
-    title = ui.fit_head(title, math.max(8, width - ui.measure(first) - column_width))
-  elseif urgent then
-    title = ui.fit_head(title, math.max(8, width - ui.measure(first) - ui.width(urgent) - 1))
-  end
-  first[#first + 1] = { title, item.kind == "task" and "text" or "title" }
-  local title_span = first[#first]
+  -- Lane counts share the space used by status, a gap and priority.
+  local meta_width = 10 + 1 + 4
+  local available = width - ui.measure(first)
+  local title_span = { item.title, item.kind == "task" and "text" or "title" }
+  first[#first + 1] = title_span
   local lines = { first }
   local indent = string.rep(" ", ui.width(guide) + ui.width(icon(item)) + (item.kind == "task" and 1 or 3))
   local blocked = blocker_label(item)
@@ -503,15 +493,18 @@ local function tree_row(item, width, flat)
     elseif item.lead_only then phase = "Queued for lead"
     elseif item.user_hold then phase = "Blocked by user" end
     local status = not (phase or blocked) and other_statuses[item.effective_status] or nil
-    if columns then
+    if not narrow then
+      -- Use the gap first for longer priorities, then shorten the title.
       local priority = item.priority and item.priority ~= 0 and "P" .. item.priority or ""
-      local pad = width - ui.measure(first) - column_width + 2
-      first[#first + 1] = string.rep(" ", math.max(2, pad))
-      first[#first + 1] = { ui.fit_head(status or "", 10) .. string.rep(" ", 10 - ui.width(ui.fit_head(status or "", 10))), tone(item) }
-      first[#first + 1] = { " " .. string.rep(" ", 4 - math.min(4, ui.width(priority))) .. priority, "muted" }
-    elseif urgent then
-      first[#first + 1] = string.rep(" ", math.max(1, width - ui.measure(first) - ui.width(urgent)))
-      first[#first + 1] = { urgent, "muted" }
+      local used = ui.width(status or "") + ui.width(priority)
+      local gap = math.max(1, meta_width - used)
+      title_span[1] = ui.fit_head(item.title, math.max(0, available - used - gap - 2), true)
+      first[#first + 1] = { "  " .. (status or ""), tone(item) }
+      first[#first + 1] = { string.rep(" ", gap) .. priority, "muted" }
+    elseif (item.priority or 0) >= 80 then
+      local urgent = "P" .. item.priority
+      title_span[1] = ui.fit_head(item.title, math.max(0, available - ui.width(urgent) - 1), true)
+      first[#first + 1] = { " " .. urgent, "muted" }
     elseif status then
       first[#first + 1] = { "  " .. status, tone(item) }
     end
@@ -523,21 +516,14 @@ local function tree_row(item, width, flat)
     if item.total == 0 then
       first[#first + 1] = { "  · empty", "faint" }
     else
-      -- From the column layout the meter sits at a fixed distance from the right
-      -- edge and its count is right-aligned in the status/priority area, so the
-      -- title gives way first. Narrow rows use a 6-cell meter and a bare count.
-      local cells, label_width, compact = width >= 90 and 12 or 8, meta_width, false
-      if narrow then
-        local tasks_done, tasks = project_tasks(item)
-        cells, compact = 6, true
-        label_width = ui.width((tasks_done or item.completed) .. "/" .. (tasks or item.total))
-      end
-      local used = ui.measure(first)
-      local room = width - (used - ui.width(title_span[1])) - cells - 2 - label_width - 2
+      -- Choose the meter width once for the pane, regardless of title length.
+      local cells = narrow and 6 or width >= 90 and 12 or 8
+      local bar = progress_spans(item, cells, not narrow and meta_width or nil, narrow)
+      local room = available - ui.measure(bar) - 2
       if room >= 8 then
-        title_span[1] = ui.fit_head(title_span[1], room)
-        first[#first + 1] = string.rep(" ", width - ui.measure(first) - cells - 2 - label_width)
-        for _, span in ipairs(progress_spans(item, cells, label_width, compact)) do first[#first + 1] = span end
+        title_span[1] = ui.fit_head(item.title, room, true)
+        first[#first + 1] = "  "
+        for _, span in ipairs(bar) do first[#first + 1] = span end
       else
         lines[2] = progress_row(item, math.max(4, math.min(12, math.floor((width - #indent) / 3))), indent)
       end

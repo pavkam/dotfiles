@@ -259,12 +259,12 @@ function ui.records(opts)
     end
     -- An optional rule between two displayed records costs one row. It never
     -- leads the viewport and never trails it, so no hit area or orphan appears.
-    local separate = opts.separator
-    local rules = {}
+    local rules = self.separator and {}
     local function rule(i)
+      if not rules then return end
       if rules[i] == nil then
         local next_row = self.rows[i + 1]
-        rules[i] = separate and next_row and separate(self.rows[i].item, next_row.item, math.max(1, w - 2)) or false
+        rules[i] = next_row and self.separator(self.rows[i].item, next_row.item, math.max(1, w - 2)) or false
       end
       return rules[i]
     end

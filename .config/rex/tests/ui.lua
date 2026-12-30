@@ -2086,21 +2086,18 @@ do
   local list = ui.records{ items = { "a", "b", "c" }, whole_records = true,
     render = function(item) return { { item } } end,
     separator = function(item) if item == "b" then return { { "──", "faint" } } end end }
-  local function plain(lines)
-    local out = {}
-    for i, line in ipairs(lines) do out[i] = (line:gsub("\27%[[%d;]*m", ""):gsub("%s+$", "")) end
-    return out
-  end
-  local lines = plain(list:draw(20, 4, true))
+  local lines = list:draw(20, 4, true)
   eq(#lines, 4, "A rule takes one row between records")
-  eq(not not (lines[3]:find("──", 1, true) and lines[4]:find("c", 1, true)), true, "The rule sits before the next record")
-  eq(list.preview_hits[3], nil, "The rule has no hit area")
-  lines = plain(list:draw(20, 3, true))
-  eq(not not (not lines[3] or not lines[3]:find("──", 1, true)), true, "No orphan rule at the bottom edge")
-  list.index = 3
-  lines = plain(list:draw(20, 3, true))
-  eq(not not (not lines[1]:find("──", 1, true)), true, "No rule leads the viewport")
-  eq(list:current(), "c")
+  eq(plain(lines[3]):gsub("%s+$", ""), "  ──")
+  eq(list:row_at(3, 4), nil, "The rule has no hit area")
+  eq(list:row_at(4, 4), 3, "The record below the rule is clickable")
+  eq(#list:draw(20, 3, true), 2, "The rule and the last record need two free rows")
+  list:select(2)
+  list:handle("down")
+  eq(list:current(), "c", "Keyboard navigation skips the rule")
+  lines = list:draw(20, 2, true)
+  eq(#lines, 1, "A leading rule never displaces the selected record")
+  eq(list:row_at(1, 4), 3)
 end
 do
   -- The same capture logic runs in scrolled lists, tables, records and trees.

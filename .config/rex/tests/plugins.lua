@@ -3632,7 +3632,7 @@ do
     check(not tree_lines(empty, 80):find("yet", 1, true), "Empty lanes take no extra row")
     -- Lane meters keep one column whatever the title, with a right-aligned count
     -- that never clips, and task status and priority end at the same edge.
-    for _, pane in ipairs({ 60, 62, 80, 104 }) do
+    for _, pane in ipairs({ 60, 61, 62, 80, 104 }) do
       local width = pane - 2 -- The records gutter takes two cells.
       local function lane_with(title, completed, total)
         return setmetatable({ title = title, completed = completed, total = total }, { __index = lane })
@@ -3645,7 +3645,10 @@ do
       local short = tree_lines(lane_with("Design", 5, 9), width, pane)
       local long = tree_lines(lane_with("A very long lane title that needs shortening here", 105, 119), width, pane)
       check(not long:find("\n", 1, true), "A long lane title keeps its meter on one row at " .. pane)
-      check(long:find("105/119 tasks", 1, true), "Three-digit counts are not clipped at " .. pane)
+      check(long:match("105/119 tasks$"), "Three-digit counts reach the right edge at " .. pane)
+      local large = tree_lines(lane_with("Translations 日本語", 10255, 10255), width, pane)
+      check(large:match("10255/10255$"), "Drop the unit before clipping a count at " .. pane)
+      check(bar_column(large) == bar_column(short), "A larger count keeps the meter in place at " .. pane)
       check(bar_column(short) == bar_column(long), "The meter column ignores the title at " .. pane)
       check(ui.width(long) <= width, "A lane row fits the pane at " .. pane)
       local function task_with(status, priority)
@@ -3654,7 +3657,15 @@ do
       end
       local todo = tree_lines(task_with("todo", 40), width, pane):match("^[^\n]*")
       local backlog = tree_lines(task_with("backlog", 100), width, pane):match("^[^\n]*")
-      check(todo:find("P40%s*$") and backlog:find("P100%s*$"), "Priorities end at the right edge at " .. pane)
+      check(todo:match("P40$") and backlog:match("P100$"), "Priorities end at the right edge at " .. pane)
+      for _, priority in ipairs({ 1000, -100, 2147483647 }) do
+        local row = task_with("backlog", priority)
+        row.title = string.rep("Long title ", 12)
+        local text = tree_lines(row, width, pane):match("^[^\n]*")
+        local value = "P" .. priority
+        check(text:find("Backlog", 1, true) and text:sub(-#value) == value,
+          "The title yields before a large priority at " .. pane)
+      end
       check(ui.width(todo) == width and ui.width(backlog) == width, "Task rows span the pane at " .. pane)
       local todo_at, backlog_at = todo:find("To do", 1, true), backlog:find("Backlog", 1, true)
       check(todo_at and backlog_at and ui.width(todo:sub(1, todo_at - 1)) == ui.width(backlog:sub(1, backlog_at - 1)),
@@ -3665,6 +3676,12 @@ do
     check(graph.separator(rule_lane, lane, 70), "A rule follows a task before another lane")
     check(not graph.separator(lane, task, 70), "No rule between a lane and its task")
     check(not graph.separator(task, task, 70), "No rule between two tasks")
+    ui.pane_width = 42
+    local divider = graph.separator(rule_lane, lane, 40)
+    check(divider and ui.measure(divider) == 40, "A compact lane divider fits the content width")
+    graph:filter("Review")
+    check(not graph.separator(rule_lane, lane, 40), "Flat search results have no lane dividers")
+    graph:filter("")
     local sample = setmetatable({ effective_status = "unmet prerequisites",
       blocker = { id = 9, kind = "task", title = "Approve mockups", count = 2 } }, { __index = task })
     local waiting = tree_lines(sample, 80)
