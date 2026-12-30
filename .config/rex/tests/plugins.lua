@@ -3452,7 +3452,7 @@ do
           limit_minutes = { after = 90 }, timeout_stage = { before = "owner", after = "lead" },
           timeout_due = { before = 1767357296, after = 1767357896 } } }
       local alert = screen(start{ store = "store", event_id = 32 }, 90, 24)
-      for _, text in ipairs({ "Time limit passed", "1h 30m", "Alert to", ui.local_time(1767357896), "The board" }) do
+      for _, text in ipairs({ "Time limit escalated", "1h 30m", "Alert to", ui.local_time(1767357896), "The board" }) do
         has(alert, text)
       end
       check(alert:find("owner +→ lead"))
@@ -3888,26 +3888,40 @@ do
           local text = lines[#lines]:gsub("^%s+", ""):gsub("%s+$", "")
           return text
         end
-        for _, width in ipairs({ 38, 78 }) do
-          check(step({}, width) == "⚠ Over limit · Alert next", width .. ": " .. step({}, width))
-          check(step({ timeout_stage = "owner", timeout_due = now + 361 }, width) == "⚠ Over limit · Next alert in 7m")
-          check(step({ timeout_stage = "owner", timeout_due = now + 360 }, width) == "⚠ Over limit · Next alert in 6m")
-          check(step({ timeout_stage = "lead", timeout_due = now + 5 }, width) == "⚠ Over limit · Reopens in 1m")
-          check(step({ timeout_stage = "lead", timeout_due = now }, width) == "⚠ Over limit · Reopens next")
-          check(step({ timeout_stage = "owner", timeout_due = now + 600, age = 3590 }, width) == "⚠ Over limit · Next alert in 10m")
+        for width, reason in pairs({ [30] = "", [38] = "", [78] = "Over limit · " }) do
+          local function shows(fields, text)
+            local actual = step(fields, width)
+            check(actual == "⚠ " .. reason .. text, width .. ": " .. actual)
+          end
+          shows({}, "Alert next")
+          shows({ timeout_stage = "owner", timeout_due = now + 361 }, "Next alert in 7m")
+          shows({ timeout_stage = "owner", timeout_due = now + 360 }, "Next alert in 6m")
+          shows({ timeout_stage = "lead", timeout_due = now + 5 }, "Reopens in 1m")
+          shows({ timeout_stage = "lead", timeout_due = now }, "Reopens next")
+          -- The board rounds the end of a step up, and this clock can run behind.
+          for _, seconds in ipairs({ 541, 600, 601 }) do
+            shows({ timeout_stage = "owner", timeout_due = now + seconds, age = 3590 }, "Next alert in 10m")
+          end
+          shows({ timeout_stage = "owner", timeout_due = now + 540 }, "Next alert in 9m")
+        end
+        check(step({ timeout_stage = "owner", timeout_due = now + 60, timeout_lead_next = true }, 78) == "⚠ Over limit · Lead alert in 1m")
+        check(step({ timeout_stage = "owner", timeout_due = now + 600, timeout_lead_next = true, timeout_missed = true }, 38)
+          == "⚠ Missed · Lead alert in 10m")
+        -- A missed alert stays in words in every tree, and the wording stays while the countdown runs.
+        for _, seconds in ipairs({ 600, 60 }) do
+          local left = seconds / 60 .. "m"
+          for _, case in ipairs({ { 78, "Alert missed · Next alert in " }, { 38, "Missed · Next alert in " }, { 30, "Missed · Alert " } }) do
+            check(step({ timeout_stage = "owner", timeout_due = now + seconds, timeout_missed = true }, case[1]) == "⚠ " .. case[2] .. left)
+          end
+          for text, fields in pairs({ ["Missed · Reopens "] = {}, ["Missed · Decision "] = { return_limit = 3, ttl = 1, owner_block = "block:w" } }) do
+            fields.timeout_stage, fields.timeout_due, fields.timeout_missed = "lead", now + seconds, true
+            check(step(fields, 30) == "⚠ " .. text .. left)
+          end
         end
         check(step({ timeout_stage = "lead", timeout_due = now + 60, return_limit = 3, ttl = 1 }, 78)
           == "⚠ Over limit · Needs decision in 1m", "The last return asks the user")
-        check(step({ timeout_stage = "owner", timeout_due = now + 60, timeout_missed = true }, 78)
-          == "⚠ Alert missed · Next alert in 1m")
         check(step({ timeout_stage = "lead", timeout_due = now + 600, return_limit = 3, ttl = 1, owner_block = "block:w" }, 38)
           == "⚠ Needs decision in 10m", "The next step wins over the reason in a small pane")
-        local lead = { agent = "Lead", block_id = "block:lead" }
-        project.coordinator = lead
-        check(step({ timeout_stage = "owner", timeout_due = now + 60 }, 78) == "⚠ Over limit · Lead alert in 1m")
-        check(step({ timeout_stage = "owner", timeout_due = now + 60, owner_block = "block:lead" }, 78)
-          == "⚠ Over limit · Next alert in 1m", "A lead who owns the task gets both alerts")
-        project.coordinator = nil
         -- An unusable limit keeps the plain clock.
         for _, limit in ipairs({ 0, -5, "soon", {} }) do
           check(lines_of(limited(3900, { limit_minutes = limit }), 78)[2]:match("  ◷ 1h 05m$"))
@@ -3934,6 +3948,15 @@ do
         now = now + 30
         check(board:on_tick(now), "The countdown redraws")
         has(screen(board, 80, 24), "Next alert in 1m")
+        task.timeout_due = now + 601
+        has(screen(board, 80, 24), "Next alert in 10m")
+        board:on_tick(now)
+        now = now + 60
+        board:on_tick(now)
+        has(screen(board, 80, 24), "Next alert in 10m")
+        now = now + 1
+        check(board:on_tick(now), "The capped countdown redraws when 9m are left")
+        has(screen(board, 80, 24), "Next alert in 9m")
         task.limit_minutes, task.timeout_stage, task.timeout_due = nil, nil, nil
       end
       task.status_since, os.time = nil, real_time
@@ -4077,6 +4100,7 @@ do
     screen(board, 80, 24)
     local action = limit_action(board)
     check(action.label == "Set lane time limits" and action.section == "Lane")
+    check(action.description:find("alerts", 1, true), "The description adds to the label")
     action.run(board)
     check(request.op == "get" and request.id == project.id, "Read the inherited limits too")
     has(screen(board, 80, 24), "Inherited 1h")
@@ -4088,14 +4112,37 @@ do
     board.focus:select_id(project.id)
     check(limit_action(board).label == "Set project time limits")
     key(board, "accelerator", "d")
+    local text
     for _, size in ipairs({ { 40, 60 }, { 80, 40 }, { 160, 40 } }) do
-      local text = screen(board, size[1], size[2])
+      text = screen(board, size[1], size[2])
       has(text, "Time limits")
-      check(text:find("In progress +1h  ·  default") and text:find("Manually blocked +1h  ·  default"))
+      check(text:find("In progress +1h  ·  default") and text:find("[Bb]locked +1h  ·  default"))
     end
+    project.time_limits.review_minutes, project.review_minutes = 90, 90
+    key(board, "refresh")
+    check(screen(board, 39, 60):find("In review +1h 30m  ·  set here"), "Values stay beside their labels in a small pane")
+    project.review_minutes = nil
+    -- History and Activity use the same words for the steps.
+    local function step(id, action, changes)
+      return { id = id, item = task.id, kind = "task", action = action, agent = "Tasks", block_id = "", pane_name = "",
+        at = "2026-01-02T12:34:56Z", project = 1, parent = 3, changes = changes }
+    end
+    feeds.history = { step(43, "time limit notice missed", {}), step(42, "time limit warning", { timeout_stage = { after = "lead" } }),
+      step(41, "time limit warning", { timeout_stage = { after = "owner" } }) }
+    key(board, "accelerator", "h")
+    text = screen(board, 110, 30)
+    for _, words in ipairs({ "time limit passed", "time limit escalated", "time limit notice not delivered" }) do has(text, words) end
+    feeds.history = nil
+    key(board, "accelerator", "p")
+    project.feed = { { id = 44, item = task.id, kind = "task", category = "release", summary = "Returned to todo at the time limit",
+      subject_id = task.id, agent = "Tasks", at = "2026-01-02T12:34:56Z", text = task.title } }
+    key(board, "refresh")
+    has(screen(board, 39, 24), "Returned to todo #" .. task.id .. "  Rev")
+    has(screen(board, 110, 24), "Returned to todo at the time limit #" .. task.id)
+    project.feed = nil
     -- The lane's own pane, with its tasks and their clocks.
     board = start({ store = "store", record_id = lane.id, record_kind = "lane", source_block = "fixture" })
-    local text = screen(board, 80, 40)
+    text = screen(board, 80, 40)
     check(text:find("In review +1h 30m  ·  set here") and text:find("In progress +1h  ·  inherited"))
     key(board, "down")
     has(footer(board, 80, 40), "Edit limits")
@@ -4114,6 +4161,15 @@ do
     has(screen(board, 80, 40), "⚠ 1h 20m / 1h 30m")
     has(screen(board, 80, 40), "Over limit · Reopens in 10m")
     check(not limit_action(board))
+    do
+      -- Times copy as the text on screen.
+      local y = 1
+      for line in screen(board, 80, 40):gmatch("([^\n]*)\n") do if line:find("1h 20m / 1h 30m", 1, true) then break end y = y + 1 end
+      board:handle("click", y, 1)
+      board:handle("drag", y + 1, 80)
+      board:handle("release", y + 1, 80)
+      copy_highlight(board, "⚠ 1h 20m / 1h 30m\nOver limit · Reopens in 10m")
+    end
     project.time_limits, lane.time_limits, lane.review_minutes = nil, nil, nil
     task.limit_minutes, task.status_since, task.timeout_stage, task.timeout_due = nil, nil, nil, nil
   end

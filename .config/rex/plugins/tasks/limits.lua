@@ -4,7 +4,7 @@ return function(ui)
   local limits = { default = 60, maximum = 525600, fields = {
     { key = "progress_minutes", label = "In progress" },
     { key = "review_minutes", label = "In review" },
-    { key = "blocked_minutes", label = "Manually blocked" },
+    { key = "blocked_minutes", label = "Manually blocked", short = "Blocked" },
   } }
 
   -- 45m, 1h 05m, 25h 30m or 2d 4h, in the form ui.elapsed uses and parse reads.
@@ -217,7 +217,7 @@ return function(ui)
       if room < rows then return cw, math.min(room, 3 + fixed), border, #feedback_lines end
       -- The longest help that fits with a blank row on either side.
       local empty = lane and "Leave a field empty to use the project's limit." or "Leave a field empty to use the default."
-      for _, help in ipairs({ "Boards alerts the owner at the limit, then the lead 10m later. "
+      for _, help in ipairs({ "The board alerts the owner at the limit, then the lead 10m later. "
           .. "After another 10m without a change, the task reopens. " .. empty, empty }) do
         local lines = ui.wrap_words(help, width)
         if rows + #lines + 2 <= room then

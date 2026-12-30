@@ -1285,7 +1285,8 @@ function ui.palette_items(app)
   end
   for _, a in ipairs(actions or {}) do
     add { label = (ui.caption(ui.text(a.label or a[1]))), key = a.key or a[2], section = a.section or "Current view", short = a.short,
-      action = a.action, alias = a.alias, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon, checked = ui.resolve(a.checked, app) }
+      action = a.action, alias = a.alias, run = a.run, enabled = a.enabled, reason = a.reason, icon = a.icon,
+      description = a.description, checked = ui.resolve(a.checked, app) }
   end
   local toggles = app.option_strip and app.option_strip:option_hints() or {}
   for _, list in ipairs({ hints or {}, toggles }) do

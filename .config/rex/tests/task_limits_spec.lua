@@ -80,7 +80,7 @@ describe("Time limits", function()
     assert.matches("In review +Inherited 1h 30m", screen)
     assert.matches("1h 30m from the project", screen)
     assert.matches("Manually blocked +Inherited 1h", screen)
-    assert.matches("Boards alerts the owner at the limit", screen)
+    assert.matches("The board alerts the owner at the limit", screen)
     -- The value starts selected, so typing replaces it.
     assert.matches("In progress +2h", press("2h"))
     press("\9")

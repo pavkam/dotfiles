@@ -184,13 +184,23 @@ local feed_styles = {
   review = { "◎", "special" }, handoff = { "⇄", "special" }, dependency = { "◷", "warning" },
   release = { "○", "warning" }, artifact = { "◆", "success" }, file = { "▤", "info" },
 }
+local feed_short = {
+  ["Returned to todo at the time limit"] = "Returned to todo",
+  ["Needs decision after the time limit"] = "Needs decision",
+  ["Time limit notice not delivered"] = "Alert not delivered",
+}
 local function feed_line(e, w)
   local mark = feed_styles[e.category] or { "◇", "accent" }
   local name = ui.fit_head(actor(e) or "Agent", math.min(22, math.floor(w / 4)))
   local clock = w >= 66 and ui.local_time(e.at, "%H:%M:%S")
   local summary = e.category == "comment" and (e.summary == "Edited a comment" and "Edited comment" or "Comment") or e.summary
   local action = summary .. " #" .. e.subject_id
-  if w < 52 and e.category == "comment" then action = "#" .. e.subject_id end
+  if w < 52 then
+    -- Keep the number, and some of the title, in a small pane.
+    local id = "#" .. e.subject_id
+    local room = w - ui.width(mark[1] .. " " .. name .. "  ") - ui.width(" " .. id)
+    action = e.category == "comment" and id or ui.fit_head(feed_short[summary] or summary, math.max(1, room)) .. " " .. id
+  end
   return ui.line(w, { { clock and clock .. "  " or "", "muted" },
     { mark[1] .. " ", mark[2] }, { name .. "  ", "title" }, { action, mark[2] },
     { "  " .. (e.text or ""), "text" } })
@@ -394,35 +404,43 @@ local function status_clock(item, now)
   local mark = over and "⚠ " or "◷ "
   local clock = { { mark .. label .. " / " .. limits.label(limit), style }, { mark .. label, style } }
   if not over then return clock end
-  local owned = item.owner_block and item.owner_block ~= ""
   local due, wait = tonumber(item.timeout_due), " next"
   if due and due > now then
     local minutes = math.ceil((due - now) / 60)
+    -- A step takes ten minutes. The board rounds its end up to a whole second.
+    if item.timeout_stage then minutes = math.min(minutes, 10) end
     until_change(nil, math.ceil(due - (minutes - 1) * 60))
     wait = " in " .. limits.label(minutes)
   end
   if item.timeout_stage == "owner" then
-    -- Name the lead only where the project is loaded and has one besides the
-    -- owner. Otherwise the same agent can get both alerts.
-    local project = state and state.projects and state.projects[item.project]
-    local lead = project and project.coordinator
-    return clock, (lead and owned and lead.block_id ~= item.owner_block and "Lead alert" or "Next alert") .. wait
+    -- The board says when a lead other than the owner is next.
+    return clock, { item.timeout_lead_next == true and "Lead alert" or "Next alert", wait, short = "Alert" }
   end
   if item.timeout_stage == "lead" then
     -- The last return asks the user instead of reopening the task.
-    local last = owned and item.return_limit and (tonumber(item.ttl) or 0) <= 1
-    return clock, (last and "Needs decision" or "Reopens") .. wait
+    local last = item.owner_block and item.owner_block ~= "" and item.return_limit and (tonumber(item.ttl) or 0) <= 1
+    return clock, { last and "Needs decision" or "Reopens", wait, short = last and "Decision" or "Reopens" }
   end
-  return clock, "Alert next"
+  return clock, { "Alert", wait, short = "Alert" }
 end
--- What the board does next about a task over its limit.
-local function timeout_text(item, step)
-  return (item.timeout_missed == true and "Alert missed · " or "Over limit · ") .. step
+-- What the board does next about a task over its limit, the longest text first.
+local function timeout_texts(item, step)
+  local text = step[1] .. step[2]
+  if item.timeout_missed ~= true then return { "Over limit · " .. text, text } end
+  return { "Alert missed · " .. text, "Missed · " .. text, "Missed · " .. step.short .. step[2]:gsub("^ in", "") }
 end
 local function timeout_line(item, indent, step, width)
-  local text = timeout_text(item, step)
+  local texts = timeout_texts(item, step)
   local room = math.max(1, width - ui.width(indent) - 2)
-  return { indent, { "⚠ " .. (ui.width(text) <= room and text or ui.fit_head(step, room)), "danger" } }
+  -- Leave room for the longest countdown, so the wording stays while it runs.
+  -- The clock above says over limit too, so rows drop those words together.
+  local longest = (item.timeout_missed == true and step[1] or "Needs decision") .. " in 10m"
+  local spare = math.max(0, ui.width(longest) - ui.width(step[1] .. step[2]))
+  local text = texts[#texts]
+  for _, each in ipairs(texts) do
+    if ui.width(each) + spare <= room then text = each break end
+  end
+  return { indent, { "⚠ " .. ui.fit_head(text, room), "danger" } }
 end
 
 local function task_activity(lines, item, phase, blocked, indent, width)
@@ -762,9 +780,17 @@ function project_tasks(item)
   if known and known.lanes == item.total and known.total > 0 then return known.completed, known.total end
 end
 local function event_item(event) return event.kind .. " #" .. event.item end
+-- History names the steps of a time limit as Activity does.
+local function event_action(event)
+  if event.action == "time limit notice missed" then return "time limit notice not delivered" end
+  if event.action ~= "time limit warning" then return event.action end
+  local stage = event.changes.timeout_stage
+  return stage and stage.after == "lead" and "time limit escalated" or "time limit passed"
+end
 local function event_change(event)
   local change = event.changes.effective_status or event.changes.status
-  return change and change.after and (event.action .. " → " .. change.after) or event.action
+  local action = event_action(event)
+  return change and change.after and (action .. " → " .. change.after) or action
 end
 local history_kinds = icons
 -- One-cell glyphs only: a double-width icon would shift every column after it.
@@ -1153,11 +1179,11 @@ local function event_document(event, pane)
   local comment = event.kind == "comment"
   local actions = { state = "Status changed", depend = "Dependency added", undepend = "Dependency removed",
     attached = "Artifact attached", detached = "Artifact detached", scope = "File scope added",
-    unscope = "File scope removed", ["time limit warning"] = "Time limit passed", coordinator = "Coordinator changed", prioritized = "Priority changed" }
+    unscope = "File scope removed", coordinator = "Coordinator changed", prioritized = "Priority changed" }
   local subject = title_case(event_item(event))
   local parent = parent_label(event)
   if comment then subject = subject .. " " .. event.action .. (parent and " on " .. parent or "")
-  else subject = subject .. "  ·  " .. (actions[event.action] or title_case(event.action)) end
+  else subject = subject .. "  ·  " .. (actions[event.action] or title_case(event_action(event))) end
   local stamp = event_time(event.at, { precise = true })
   local byline = { ui.identity_span(author(event)), { "  ·  " .. stamp, "muted" } }
   if parent and not comment then byline[#byline + 1] = { "  ·  " .. parent, "muted" } end
@@ -1337,7 +1363,8 @@ local function limit_section(item)
     local minutes = tonumber(item.time_limits[field.key])
     if minutes then
       local source = item[field.key] and "set here" or item.kind == "lane" and "inherited" or "default"
-      entries[#entries + 1] = { id = "limit:" .. field.key, icon = "◷", icon_style = "accent", label = field.label,
+      entries[#entries + 1] = { id = "limit:" .. field.key, icon = "◷", icon_style = "accent",
+        label = ui.compact() and field.short or field.label,
         value = { { limits.label(minutes), "text" }, { "  ·  " .. source, item[field.key] and "accent" or "muted" } },
         action = "Edit limits", on_open = function() edit_limits(item, field.key) end }
     end
@@ -1359,7 +1386,7 @@ local function metadata(item, now)
     rows[#rows + 1] = status
     local clock, step = status_clock(item, now)
     if clock then rows[#rows + 1] = { clock[1] } end
-    if step then rows[#rows + 1] = styled(timeout_text(item, step), "danger") end
+    if step then rows[#rows + 1] = styled(timeout_texts(item, step)[1], "danger") end
     if returns(item) then rows[#rows + 1] = returns(item) end
     if item.lead_only then rows[#rows + 1] = styled("Queued for lead", "info") end
     if item.user_hold then rows[#rows + 1] = styled("Blocked by user", "warning") end
@@ -2041,6 +2068,7 @@ app = ui.app{
     local target, limited = status_target(), limits_target()
     if limited then
       actions[#actions + 1] = { label = "Set " .. limited.kind .. " time limits", short = "Time limits",
+        description = "Choose how long a task can wait before the board alerts its agents",
         section = title_case(limited.kind), run = function() edit_limits(limited) end }
     end
     actions[#actions + 1] = reply_action()
