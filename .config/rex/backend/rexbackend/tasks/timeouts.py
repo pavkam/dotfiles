@@ -298,22 +298,35 @@ def message(db, row, current, now):
     if row["stage"] == "reset":
         state, after = changes["status"]
         text += "%s passed its time limit %s. " % (name, state)
+        # A message that got through late must not give orders for a state that has passed.
+        moved = any(e["id"] > row["event"] and {"status", "owner_block", "owner_agent", "deleted"} & set(e.get("changes") or {})
+                    for e in events(db, item["id"]))
+        look = "Check its current state with project show %s." % ref(item["id"])
         if after != "todo":
-            owner = item.get("owner_block")
-            return text + ("That was its last return, so it was not reopened. It now needs a decision by the user. The "
-                           "claim and its files stay reserved, and the work on disk is untouched. "
-                           + ("Stop work on it until then." if block == owner else
-                              "Read it with project show %s." % ref(item["id"])))
+            text += "That was its last return, so it was not reopened. "
+            if moved:
+                return text + ("It needed a decision by the user, and it has changed since. The board did not touch the "
+                               "work on disk. " + look)
+            return text + ("It now needs a decision by the user. The claim and its files stay reserved, and the work on "
+                           "disk is untouched. " + ("Stop work on it until then." if block == item.get("owner_block") else
+                                                    "Read it with project show %s." % ref(item["id"])))
         text += "The board reopened it as todo. "
         # The item may have a new owner by now. The event leaves out what was empty before the reset.
         owner, pane, agent = ((changes.get(key) or [""])[0] or "" for key in ("owner_block", "owner_pane_name", "owner_agent"))
+        holder = pane or agent or "its former owner"
+        if moved:
+            text += "It has changed since. "
+            if not (owner or pane or agent):
+                return text + "It had no owner then. " + look
+            return text + "%s expired then. The board did not touch the work on disk. %s" % (
+                "Your claim" if block == owner else "The claim of " + holder, look)
         if block == owner:
             return text + ("Your claim has expired and its files are free for others. Your work on disk is untouched. "
                            "Stop writing and keep your changes. To go on, claim it again.")
         if not (owner or pane or agent):
             return text + "It had no owner."
         return text + ("The claim of %s has expired. Their work on disk is untouched. Check that they stopped, and keep "
-                       "their changes, before someone else claims it." % (pane or agent or "its former owner"))
+                       "their changes, before someone else claims it." % holder)
     owner, state = item.get("owner_block") or "", item["effective_status"]
     soon = "In " + left(current["due"], now)
     text += "%s has been %s for %s. The limit is %s. " % (

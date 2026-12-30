@@ -487,39 +487,74 @@ class DeliveryTests(Rig):
         inbox = self.act("inbox", OWNER)["items"]
         self.assertEqual([e["action"] for e in inbox], ["time limit warning", "time limit reset"])
 
-    def test_a_delayed_reset_message_names_the_owner_who_lost_the_claim(self):
-        """Another agent claims the task before the message gets through."""
-        for state, before, words in (
-                ("in progress", {}, "The claim of the-owner has expired"),
-                ("in progress", {"owner_pane_name": ""}, "The claim of old-agent has expired"),
-                ("in progress", {"owner_pane_name": "", "owner_agent": ""}, "The claim of its former owner has expired"),
-                ("blocked", {"owner_block": "", "owner_pane_name": ""}, "The claim of old-agent has expired"),
-                ("blocked", {"owner_block": "", "owner_pane_name": "", "owner_agent": ""}, "It had no owner.")):
-            with self.subTest(state=state, before=before):
-                self.now = START
-                task = self.task()
+    ORDERS = ("Stop w", "files are free", "claim it again", "before someone else", "stay reserved", "now needs")
 
-                def prepare(db):
-                    db.items[task].update({"owner_agent": "old-agent", **before})
-                    engine.new(db, LEAD, "the-lead", "the-lead").log(db.items[task], "prepared", {})
-                files.transaction(self.path, True, prepare)
-                if state == "blocked":
-                    self.act("update", id=task, status="blocked")
-                owner = self.get(task)["owner_block"]
-                self.at(HOUR)
-                self.at(HOUR + GRACE)
-                reached = {LEAD, owner} - {""}
-                first = dict(self.at(HOUR + 2 * GRACE, answer="held"))
-                self.assertEqual(set(first), reached)
-                self.assertTrue(self.act("claim", OTHER, project=self.project)["claimed"])
-                again = dict(self.at(HOUR + 2 * GRACE + timeouts.RETRY))
-                self.assertEqual(self.get(task)["owner_block"], OTHER)
-                self.assertEqual(again, first, "A new owner changes nothing")
-                self.assertIn(words, again[LEAD])
-                self.assertNotIn("the-other", again[LEAD])
-                if owner:
-                    self.assertIn("Your claim has expired", again[owner])
-                self.act("cancel", id=task)
+    def late(self, task, change):
+        """The messages of a reset, first held and then sent again after a change."""
+        self.at(HOUR)
+        self.at(HOUR + GRACE)
+        first = dict(self.at(HOUR + 2 * GRACE, answer="held"))
+        change()
+        return first, dict(self.at(HOUR + 2 * GRACE + timeouts.RETRY))
+
+    def test_a_late_reset_message_names_who_lost_the_claim_and_gives_no_old_orders(self):
+        for state, before, holder in (
+                ("in progress", {}, "the-owner"),
+                ("in progress", {"owner_pane_name": ""}, "old-agent"),
+                ("in progress", {"owner_pane_name": "", "owner_agent": ""}, "its former owner"),
+                ("blocked", {"owner_block": "", "owner_pane_name": ""}, "old-agent"),
+                ("blocked", {"owner_block": "", "owner_pane_name": "", "owner_agent": ""}, None)):
+            for claimer in (OTHER, OWNER):
+                with self.subTest(state=state, before=before, claimer=claimer):
+                    self.now = START
+                    task = self.task()
+
+                    def prepare(db):
+                        db.items[task].update({"owner_agent": "old-agent", **before})
+                        engine.new(db, LEAD, "the-lead", "the-lead").log(db.items[task], "prepared", {})
+                    files.transaction(self.path, True, prepare)
+                    if state == "blocked":
+                        self.act("update", id=task, status="blocked")
+                    owner = self.get(task)["owner_block"]
+                    first, again = self.late(task, lambda: self.assertTrue(
+                        self.act("claim", claimer, project=self.project)["claimed"]))
+                    self.assertEqual(self.get(task)["owner_block"], claimer)
+                    self.assertEqual((set(first), set(again)), ({LEAD, owner} - {""},) * 2)
+                    self.assertIn("The claim of %s has expired" % holder if holder else "It had no owner.", first[LEAD])
+                    self.assertIn("The claim of %s expired then" % holder if holder else "It had no owner then", again[LEAD])
+                    self.assertNotIn("the-other", again[LEAD])
+                    if owner:
+                        self.assertIn("Your claim expired then", again[owner])
+                    for text in again.values():
+                        self.assertIn("It has changed since", text)
+                        self.assertIn("Check its current state with project show %d." % task, text)
+                        self.assertFalse([words for words in self.ORDERS if words in text], text)
+                    self.act("cancel", id=task)
+
+    def test_a_late_reset_message_keeps_its_advice_while_it_applies(self):
+        for ttl, advice in ((3, "To go on, claim it again"), (1, "Stop work on it until then")):
+            self.now = START
+            task = self.task(ttl=ttl)
+            first, again = self.late(task, lambda: self.act("create", kind="comment", parent=task, description="Note"))
+            self.assertEqual(again, first, "A comment changes neither the status nor the owner")
+            self.assertIn(advice, again[OWNER])
+            self.act("cancel", id=task)
+
+    def test_a_late_message_after_the_decision_does_not_ask_for_a_stop(self):
+        task = self.task(ttl=1)
+
+        def decide():
+            item = self.get(task)
+            self.act("decide", USER, viewer=True, id=task, version=item["version"],
+                     recipient_version=item["recipient_version"], description="Go on")
+        first, again = self.late(task, decide)
+        self.assertIn("Stop work on it until then", first[OWNER])
+        self.assertNotEqual(self.get(task)["status"], "needs decision")
+        self.assertEqual(set(again), {OWNER, LEAD})
+        for text in again.values():
+            self.assertIn("It needed a decision by the user, and it has changed since", text)
+            self.assertIn("Check its current state with project show %d." % task, text)
+            self.assertFalse([words for words in self.ORDERS if words in text], text)
 
     def test_every_message_has_its_own_key_and_a_retry_keeps_it(self):
         self.task()
