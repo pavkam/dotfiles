@@ -3251,7 +3251,7 @@ do
   -- A percentage inside the bar keeps the width and splits its colours at the fill.
   local function inside(w, f, opts)
     opts = opts or {}
-    opts.inside, opts.done = true, "success"
+    opts.percent, opts.done = "inside", "success"
     local spans = ui.meter_spans(w, f, opts)
     eq(ui.measure(spans), w, "inside meter width " .. w)
     return plain(ui.line(w, spans)), spans
@@ -3270,7 +3270,12 @@ do
   local _, full_bar = inside(12, 1)
   eq(full_bar[2][2], ui.style("success") .. ";7", "A full bar uses its done colour")
   eq((inside(12, 0, { track = false })), "     0%     ")
-  assert(ui.line(12, spans, { background = "selection" }):find(filled, 1, true), "A selected row keeps the fill")
+  assert(ui.line(12, spans, { background = "selection" }):find(filled .. "m50", 1, true),
+    "A selected row keeps the fill behind its digits")
+  local meter = ui.meter{ value = 46 / 47, percent = "inside", animate = false }
+  eq(plain(meter:draw(12, 1)[1]), "████98%████▊", "Round to the nearest percent and label the bar once")
+  meter.percent = true
+  eq(plain(meter:draw(12, 1)[1]), "██████▉  98%", "An outside label keeps its own column")
   eq(ui.ramp_style(0), "chart_1")
   eq(ui.ramp_style(0.5), "chart_3")
   eq(ui.ramp_style(1), "chart_4")

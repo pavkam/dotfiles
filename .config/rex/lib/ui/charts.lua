@@ -348,39 +348,20 @@ function ui.meter_track()
   return ui.color_depth() <= 16 and "░" or "─"
 end
 
--- A bar with its percentage in the middle. The fill continues behind the
--- digits as a reversed cell, so its colour matches the blocks beside it. A cell
--- under a digit cannot show eighths and counts as filled from the half.
--- Below five cells the label would hide the bar and is left out.
-local function inside_spans(width, f, full, part, style, opts)
-  -- Started work never reads 0%, and only finished work reads 100%.
-  local value = f >= 1 and 100 or f <= 0 and 0 or math.max(1, math.min(99, math.floor(f * 100 + 1e-9)))
-  local label = width >= 5 and value .. "%" or ""
-  local first = math.floor((width - #label) / 2)
-  local code = ui.style(style)
-  local reversed = (code == "" and "" or code .. ";") .. "7"
-  local track, track_style = opts.track == false and " " or "░", opts.track_style or "faint"
-  local spans = {}
-  for i = 1, width do
-    local digit = i > first and i <= first + #label and label:sub(i - first, i - first)
-    local text, ink
-    if digit then
-      text, ink = digit, (i <= full or i == full + 1 and part >= 4) and reversed or "text"
-    elseif i <= full then text, ink = "█", style
-    elseif i == full + 1 and part > 0 then text, ink = eighths[part], style
-    else text, ink = track, track_style end
-    local last = spans[#spans]
-    if last and last[2] == ink then last[1] = last[1] .. text else spans[#spans + 1] = { text, ink } end
-  end
-  return spans
+local function percent(fraction, inside)
+  local f = clamp01(fraction)
+  local value = math.floor(f * 100 + 0.5)
+  -- The number inside a bar agrees with its first and last visible eighths.
+  if inside and f > 0 and f < 1 then value = math.max(1, math.min(99, value)) end
+  return value .. "%"
 end
 
 -- Bar spans for a table row, tree or document. opts.style colours the fill
 -- (default accent), opts.ramp colours it by value, opts.done colours a full
 -- bar (for example "success" for finished work), opts.track = false leaves
 -- the empty part blank. Any value above zero shows at least an eighth, and
--- the bar fills its last cell only at 1. opts.inside centres the percentage
--- in the bar over a shaded track.
+-- the bar fills its last cell only at 1. percent = "inside" centres a
+-- percentage on a dotted track when there are at least five cells.
 function ui.meter_spans(width, fraction, opts)
   opts = opts or {}
   width = math.max(0, math.floor(width or 0))
@@ -392,20 +373,36 @@ function ui.meter_spans(width, fraction, opts)
   if f < 1 and units >= total then units = total - 1 end
   local full, part = math.floor(units / 8), units % 8
   local style = (f >= 1 and opts.done) or (opts.ramp and ui.ramp_style(f)) or opts.style or "accent"
-  if opts.inside then return inside_spans(width, f, full, part, style, opts) end
+  local inside = opts.percent == "inside"
   local spans = {}
-  local bar = string.rep("█", full) .. (part > 0 and eighths[part] or "")
-  if bar ~= "" then spans[1] = { bar, style } end
-  local rest = width - full - (part > 0 and 1 or 0)
-  if rest > 0 then
-    spans[#spans + 1] = opts.track == false and string.rep(" ", rest)
-      or { string.rep(ui.meter_track(), rest), opts.track_style or "faint" }
+  -- Draw the whole bar or the runs on either side of the label, keeping
+  -- the same fractional edge and track in each case.
+  local function draw(from, to)
+    local blocks = math.max(0, math.min(to, full) - from)
+    local edge = part > 0 and from <= full and full < to
+    local bar = string.rep("█", blocks) .. (edge and eighths[part] or "")
+    if bar ~= "" then spans[#spans + 1] = { bar, style } end
+    local rest = to - from - blocks - (edge and 1 or 0)
+    if rest > 0 then
+      spans[#spans + 1] = opts.track == false and string.rep(" ", rest)
+        or { string.rep(inside and "░" or ui.meter_track(), rest), opts.track_style or (inside and "muted" or "faint") }
+    end
   end
-  return spans
-end
+  if not inside or width < 5 then draw(0, width) return spans end
 
-local function percent(fraction)
-  return string.format("%d%%", math.floor(clamp01(fraction) * 100 + 0.5))
+  local label = percent(f, true)
+  local left = math.floor((width - #label) / 2)
+  draw(0, left)
+  -- A digit occupies a whole cell. Round the fill beneath it to the
+  -- nearest cell and reverse the bar colour only on the filled side.
+  local covered = math.max(0, math.min(#label, math.floor((units + 4) / 8) - left))
+  if covered > 0 then
+    local code = ui.style(style)
+    spans[#spans + 1] = { label:sub(1, covered), code == "" and "7" or code .. ";7", opaque = true }
+  end
+  if covered < #label then spans[#spans + 1] = { label:sub(covered + 1), "text" } end
+  draw(left + #label, width)
+  return spans
 end
 
 -- A labelled bar: "CPU ▕████▍     ▏ 42%". label sits left in label_width
@@ -450,12 +447,12 @@ local function single_row(opts, render)
   end })
 end
 
--- ui.meter{ value = fraction or function, ramp, style, done, percent = true }
+-- ui.meter{ value = fraction or function, ramp, style, done, percent = true or "inside" }
 function ui.meter(opts)
   return single_row(opts, function(self, w)
     local f = ui.resolve(self.value, self) or 0
     if self.animate ~= false then f = ui.animate_value(self, f) end
-    local label = self.percent and w >= 9 and " " .. string.format("%4s", percent(f)) or ""
+    local label = self.percent and self.percent ~= "inside" and w >= 9 and " " .. string.format("%4s", percent(f)) or ""
     local spans = ui.meter_spans(w - ui.width(label), f, self)
     if label ~= "" then spans[#spans + 1] = { label, "title" } end
     return spans

@@ -429,7 +429,8 @@ local function progress_spans(item, cells, label_width, compact)
   end
   if compact or (label_width and ui.width(label) > label_width) then label = completed .. "/" .. total end
   local done = total > 0 and completed >= total
-  local spans = ui.meter_spans(cells, total > 0 and completed / total or 0, { style = "accent", done = "success", inside = true })
+  local spans = ui.meter_spans(cells, total > 0 and completed / total or 0,
+    { style = "accent", done = "success", percent = "inside" })
   if label_width then label = string.rep(" ", math.max(0, label_width - ui.width(label))) .. label end
   spans[#spans + 1] = { "  " .. label, done and "success" or "muted" }
   return spans
