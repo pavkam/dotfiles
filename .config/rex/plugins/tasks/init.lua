@@ -6,6 +6,7 @@ function tasks.setup(opts)
   -- The store is the backend's tasks module (docs/tasks.md): here for local
   -- boards, and it forwards to boards on other computers, ssh panes and the master.
   local backend = require("dot.backend")
+  local store = dofile(opts.root .. "/store.lua")
   local function store_run(args, run_opts)
     return backend.run({ exec = rex.exec }, "tasks", args, run_opts)
   end
@@ -335,11 +336,11 @@ function tasks.setup(opts)
       args.pane_name = label or opts.ui.pane_name(rex, source)
       args.pane_program = opts.ui.pane_program(rex, source)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0
-      local timeout = 8 + math.max(0, math.min(wait, 60))
-      if args.board and args.board ~= "local" then timeout = timeout + 8 end
-      local result, err = store_run({ source.block_id, actor },
-        { stdin = assert(rex.json.encode(args)), timeout = timeout })
-      if not result or not result.ok then error(err or (result and result.stderr) or "Tracker unavailable", 0) end
+      local request = store.options(assert(rex.json.encode(args)), args.board and args.board ~= "local", math.max(0, wait))
+      -- Rex actions have a 30-second ceiling. Leave time to report a timeout.
+      request.timeout = math.min(28, request.timeout)
+      local result, err = store_run({ source.block_id, actor }, request)
+      if not result or not result.ok then error(store.problem(result, err) or "Task board unavailable", 0) end
       local reply = assert(rex.json.decode(result.stdout))
       if label then
         local ok, problem = rex.session.set_block_label{ block_id = source.block_id, label = label }

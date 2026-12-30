@@ -1877,7 +1877,7 @@ do
   local file = assert(io.open(root .. "/plugins/tasks/init.lua"))
   local plugin = assert((loadstring or load)("local rex = ...\n" .. file:read("*a"), "@tasks/init"))(host)
   file:close()
-  plugin.setup{ root = "tasks", ui = ui, sidebar = { source = function() return source end } }
+  plugin.setup{ root = root .. "/plugins/tasks", ui = ui, sidebar = { source = function() return source end } }
   local function claim()
     actions.task_tracker({}, { op = "claim", project = 1, agent = "Reviewer" })
     -- The store is the backend: python3 <backend> tasks <block> <agent>, no shell.
@@ -3166,6 +3166,7 @@ do
         job = { request = opts.stdin, running = function(self) return not self.result end,
           wait = function(self) return self.result end }
         if opts.stdin.op == "get" then
+          check(opts.timeout > 12, "Let the store finish waiting for its lock")
           if not deferred then job.result = { ok = true, stdout = pending } end
         else
           check(command[#command] == "--viewer")
@@ -3178,6 +3179,11 @@ do
     job.result = { ok = false, stderr = "" }
     has(screen(form, 32, 11), "Task board unavailable")
     has(screen(form, 32, 11), "⌃R Retry")
+    key(form, "refresh")
+    job.result = { ok = false, timed_out = true, stderr = "" }
+    has(screen(form, 32, 11), "Task board took too long")
+    has(screen(form, 32, 11), "⌃R Retry")
+    check(writes == 0)
     key(form, "refresh")
     job.result = { ok = false, stderr = "", stdout = { error = "Missing task" } }
     has(screen(form), "Missing task")
@@ -4449,7 +4455,7 @@ do
     local resolving = argv[1] == "rex" and argv[3]:match("/resolve%.lua$") and argv[#argv] == "--json"
     check(resolving or (argv[1] == "python3" and argv[3] == "tasks" and argv[#argv] == "--viewer"
       and options.stdin.board == expected_board))
-    local job = { request = options.stdin, resolving = resolving }
+    local job = { request = options.stdin, resolving = resolving, timeout = options.timeout }
     function job:running() return not self.result end
     function job:kill() self.killed = true end
     function job:wait()
@@ -4531,10 +4537,26 @@ do
     owner_block = "block:w@hub.cloud", owner_agent = "Builder", agent = "Reviewer", block_id = "block:r@mac" }
   local project = { id = 1, kind = "project", title = "Cross-host", effective_status = "open", completed = 0,
     total = 1, agent = "Reviewer", block_id = "block:r@mac", coordinator = { agent = "Alex", block_id = "block:a@mac" } }
-  local progress = reply(board, { revision = 4, items = { project, task } })
+  local progress = reply(board, { revision = 4, stamp = "four", items = { project, task } })
   board:on_tick(os.time() + 5)
-  check(jobs[#jobs].request.since == 4 and not board.loading)
+  check(jobs[#jobs].request.since == 4 and jobs[#jobs].request.stamp == "four" and not board.loading)
   reply(board, { revision = 5, items = { project, task } })
+  do
+    local cached = board:reload_state()
+    cached.route = { origin = "mac", master = "hub.cloud", read_only = true }
+    local resumed = launch("tasks", host, nil, { board = "team", project = 1 }, cached)
+    has(screen(resumed), "Publish a revision")
+    jobs[#jobs].result = { ok = false, timed_out = true, stderr = "" }
+    local slow = screen(resumed)
+    has(slow, "Publish a revision")
+    has(slow, "Task board took too long")
+    check(resumed:reload_state().route.read_only, "Cached read-only boards stay read-only across reloads")
+    resumed:on_tick(os.time() + 5)
+    check(jobs[#jobs].request.since == 5, "Keep polling after a transient reload failure")
+    has(reply(resumed, { revision = 6, items = { project, task } }), "Publish a revision")
+    check(not resumed:reload_state().route.read_only)
+    key(resumed, "quit")
+  end
   do
     -- A live update marks only the changed row and keeps the selection by ID;
     -- an unchanged revision and a tab switch mark nothing.
@@ -4581,6 +4603,8 @@ do
   board:poll_read()
   has(screen(board), "Offline")
   has(screen(board), "⌃R to retry")
+  has(screen(board), "Publish a revision")
+  check(board.focus == visible, "A failed refresh keeps the current board available")
   key(board, "refresh")
   check(board.loading)
   has(reply(board, { revision = 4, items = { project, task } }), "Publish a revision")
@@ -4805,6 +4829,7 @@ do
 
     expected_board = "local"
     local local_view = launch("tasks", host, nil, { store = "store", board = expected_board })
+    check(jobs[#jobs].timeout > 12, "A local board must outlast its lock wait")
     jobs[#jobs].result = { ok = true, stdout = { revision = 1, items = {}, route = { origin = "workstation" } } }
     local_view:poll_read()
     local badge = local_view:frame(80, 16)[2]
@@ -4818,6 +4843,7 @@ do
     reply(local_view, { revision = 1, items = {} })
     local_view:on_tick(os.time() + 2)
     check(jobs[#jobs].request.since == 1 and jobs[#jobs].request.timeout > 0 and not local_view.loading)
+    check(jobs[#jobs].timeout > jobs[#jobs].request.timeout + 12)
     local activity = { summary = "Claimed task", subject_id = 12, subject_title = "Ship",
       agent = "Builder", pane_name = "Alpha" }
     local changed = reply(local_view, { revision = 2, items = {}, activity = activity })

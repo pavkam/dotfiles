@@ -17,6 +17,7 @@ local function client(layout)
     exec = function(argv, options)
       if fake.tracker and argv[3] == "tasks" then
         fake.request = json.decode(options.stdin)
+        fake.timeout = options.timeout
         return fake.tracker()
       end
       fake.execs[#fake.execs + 1] = argv
@@ -103,6 +104,19 @@ describe("Tasks palette actions", function()
     fake.tracker = function() return { ok = false, stderr = "Rejected" } end
     assert.has_error(function() run(ctx, { op = "team", project = 1, wip = 1 }) end, "Rejected")
     assert.is_nil(fake.rename)
+  end)
+
+  it("allows a full board lock wait and reports timeouts even with empty stderr", function()
+    local fake = client({})
+    local run = fake.actions.task_tracker.run
+    local function get()
+      run({ block_id = fake.pane.block_id }, { op = "get", id = 7 })
+    end
+    fake.tracker = function() return { ok = false, stderr = "", timed_out = true } end
+    assert.has_error(get, "Task board took too long. Refresh before retrying.")
+    assert.is_true(fake.timeout > 12)
+    fake.tracker = function() return { ok = false, stderr = "" } end
+    assert.has_error(get, "Task board unavailable")
   end)
 
   it("groups the board and master commands under Tasks", function()

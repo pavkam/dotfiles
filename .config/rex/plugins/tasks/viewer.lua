@@ -4,6 +4,7 @@ local viewer_panes = ui:viewer_panes(rex)
 -- or the bundle's copy on another Rex host (ui points dot.backend at it). It
 -- forwards to the board's host itself (docs/tasks.md).
 local backend = require("dot.backend")
+local store = dofile(ui.plugin_dir() .. "store.lua")
 local app, state, failure
 -- Redirect detached resource views left open across a live reload.
 local initial_tab = rex.args.collection
@@ -826,7 +827,8 @@ local function command(request, viewer, source_label)
   local args = { rex.args.source_block or rex.block_id,
     (source_label or rex.args.source_label or "Agent Tasks") .. " (board)" }
   if viewer then args[#args + 1] = "--viewer" end
-  return backend.command({ exec = rex.exec }, "tasks", args), { stdin = assert(rex.json.encode(request)), timeout = (remote and 16 or 8) + (request.timeout or 0) }
+  return backend.command({ exec = rex.exec }, "tasks", args),
+    store.options(assert(rex.json.encode(request)), remote, request.timeout)
 end
 
 local function home_path(path)
@@ -892,7 +894,7 @@ local function poll_lane_totals()
 end
 function decode(result, err)
   if not result or not result.ok then
-    local message = first_line(err or (result and result.stderr))
+    local message = first_line(store.problem(result, err))
     if not message:find("%S") and result and result.stdout then
       local ok, reply = pcall(rex.json.decode, result.stdout)
       if ok and type(reply) == "table" and type(reply.error) == "string" then message = first_line(reply.error) end
@@ -1574,10 +1576,11 @@ local function load_page(options)
   local check_anchor = not fold and not options.after
   local function failed(err)
     if extend then state.more_error = true end
-    if not extend and not quiet and (not fold or not state.keep_content) then
+    if not extend and not quiet and not state.keep_content then
       state.unavailable, state.revision = true, nil
     end
     state.fold_request, state.advance, failure = nil, nil, err or "Cannot read task tracker"
+    if state.keep_content and not quiet and not extend then failure = failure .. " · ⌃R to retry" end
     return true
   end
   if not quiet then
@@ -1600,7 +1603,6 @@ local function load_page(options)
     end
     return fetch(app, request, not quiet, function(data, err)
       if not data then return failed(err) end
-      if data.stamp then state.stamp = data.stamp end
       local found = locating and data.located
       locating, picked = false, nil
       if found then board_folder = found.repository end
@@ -1616,7 +1618,7 @@ local function load_page(options)
       end
       if probe and data.revision == state.revision and data.watch_revision == state.watch_revision then
         local recovered = failure ~= nil
-        failure, state.more_error = nil, nil
+        failure, state.more_error, state.stamp = nil, nil, data.stamp
         return recovered
       end
       if snapshot and (data.revision ~= snapshot.revision or data.watch_revision ~= snapshot.watch_revision) then
@@ -1643,7 +1645,8 @@ local function load_page(options)
       end
       if data.next_cursor and #items < target then return read(data.next_cursor) end
 
-      state.revision, state.watch_revision = data.revision, data.watch_revision
+      -- A partial refresh must never pair the new stamp with the old rows.
+      state.revision, state.watch_revision, state.stamp = data.revision, data.watch_revision, data.stamp
       state.item, state.next_cursor = data.item, data.next_cursor
       if data.decision_count then state.decision_count = data.decision_count end
       if state.project and data.item and data.item.id == state.project then state.project_title = data.item.title end
@@ -2288,6 +2291,7 @@ function app:reload_state()
     tab = state.tab, folded = state.folded, selected_project = state.selected_project,
     project = state.project, project_title = state.project_title,
     item = state.item, projects = state.projects, revision = state.revision, decision_count = state.decision_count,
+    next_cursor = state.next_cursor, watch_revision = state.watch_revision, route = route,
     items = list.items, progress = list ~= records and { items = records.items, position = records:save_position() },
     details_top = details.top,
     finished = finished.checked, activity = activity_pane.id, decisions = decision_pane.id, editor = decision_editor.id,
@@ -2302,6 +2306,10 @@ local function resume(saved)
   state.project, state.project_title = saved.project, saved.project_title
   configure_tabs()
   state.item, state.projects, state.revision, state.decision_count = saved.item, saved.projects, saved.revision, saved.decision_count
+  route = saved.route or {}
+  if state.tab == saved.tab then
+    state.next_cursor, state.watch_revision = saved.next_cursor, saved.watch_revision
+  end
   if saved.progress then
     records:quietly(records.set_items, saved.progress.items)
     records:restore_position(saved.progress.position)

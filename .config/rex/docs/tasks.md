@@ -10,6 +10,7 @@ The originating pane supplies an optional `pane_program` alongside its agent and
 |---|---|---|
 | `plugins/tasks/init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `agent_message`, `task_master`…), board resolution, opening panes |
 | `plugins/tasks/viewer.lua`, `messages.lua` | Rex | The live board viewer (Progress, History and Ready), record details and agent messages |
+| `plugins/tasks/store.lua` | Rex | Request deadlines and error messages shared by the viewer and the Tasks API |
 | `plugins/tasks/project` | Python | The command that agents run, linked to `~/.local/bin/project` |
 | `backend/rexbackend/tasks/` | [Python backend](backend.md) | The store, run as `python3 <backend> tasks …` where the board lives |
 
