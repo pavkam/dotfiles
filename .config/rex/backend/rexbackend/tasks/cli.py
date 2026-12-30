@@ -14,6 +14,7 @@ from pathlib import Path
 from .. import _output as output
 from ..mesh import MeshError, hostname, identity, service
 from . import human, jsonx, questions, remote
+from .engine import show_lists
 from .values import Failure
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/projects/SKILL.md"
@@ -146,15 +147,15 @@ class Board:
         request = {"op": op, **self.scope, **{k: v for k, v in args.items() if v is not None}}
         return self.rex("task_tracker", "--args", "-", text=json.dumps(request))
 
-    def every(self, op, **args):
-        """All pages of a list."""
-        found, cursor = [], None
-        while True:
-            page = self.call(op, limit=100, cursor=cursor, **args)
+    def every(self, op, page=None, **args):
+        """All pages of a list, optionally starting with a page already read."""
+        if page is None:
+            page = self.call(op, limit=100, **args)
+        found = list(rows(page.get("items")))
+        while page.get("next_cursor") is not None:
+            page = self.call(op, limit=100, cursor=page["next_cursor"], **args)
             found += rows(page.get("items"))
-            cursor = page.get("next_cursor")
-            if cursor is None:
-                return found
+        return found
 
     def together(self, *calls):
         with ThreadPoolExecutor(len(calls)) as pool:
@@ -257,7 +258,16 @@ def tasks(board, args):
 
 
 def show(board, args):
-    item = board.call("get", id=args.id)
+    try:
+        snapshot = board.call("show", id=args.id)
+    except Failure as error:
+        # A linked machine may still speak only the individual list operations.
+        if not str(error).startswith("Choose an operation:"):
+            raise
+        snapshot = {"item": board.call("get", id=args.id), "pages": {}}
+    item = snapshot["item"]
+    if snapshot.get("read_only"):
+        item["read_only"] = True
     kind = item["kind"]
     if kind == "project":
         # The brief also says how to reach the coordinator, who is the lead of a team.
@@ -267,14 +277,10 @@ def show(board, args):
         return reply if reply["team"] else {**reply, "coordinator": brief.get("coordinator")}
     if kind == "comment":
         return {"item": item}
-    comments, artifacts, extra, *more = board.together(
-        lambda: board.every("list", kind="comment", parent=args.id),
-        lambda: board.every("artifacts", id=args.id),
-        lambda: board.every("list", kind="task", lane=args.id) if kind == "lane" else board.every("dependencies", id=args.id),
-        *((lambda: board.every("scopes", id=args.id), lambda: board.every("conflicts", id=args.id))
-          if kind == "task" else ()))
-    reply = {"item": item, "tasks" if kind == "lane" else "needs": extra, "comments": comments[::-1], "artifacts": artifacts}
-    return {**reply, **dict(zip(("paths", "conflicts"), more))}
+    lists = {name: board.every(page=snapshot["pages"].get(name), **request)
+             for name, request in show_lists(item).items()}
+    lists["comments"].reverse()
+    return {"item": item, **lists}
 
 
 def create(board, args):

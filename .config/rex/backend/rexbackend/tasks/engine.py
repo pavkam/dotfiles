@@ -26,7 +26,7 @@ PAGING = "limit cursor"
 OPTIONS = {
     "create": "kind parent ttl questions " + FIELDS, "update": "id version " + FIELDS,
     "delete": "id version", "cancel": "id version",
-    "depend": "id requires", "undepend": "id requires", "get": "id",
+    "depend": "id requires", "undepend": "id requires", "get": "id", "show": "id",
     "list": "kind parent project lane status " + PAGING,
     "dependencies": "id " + PAGING, "history": "id " + PAGING, "event": "id live",
     "timeline": "id actor_event " + PAGING, "search": "id tab actor_event query hide_finished " + PAGING,
@@ -55,6 +55,20 @@ FILE_FIELDS = words(FIELDS + " parent project lane priority")
 
 def is_write(op):
     return op in WRITES
+
+
+def show_lists(item):
+    """The lists displayed by project show, also used to continue long lists."""
+    kind, key = item["kind"], item["id"]
+    if kind not in ("lane", "task"):
+        return {}
+    lists = {"comments": dict(op="list", kind="comment", parent=key), "artifacts": dict(op="artifacts", id=key)}
+    if kind == "lane":
+        lists["tasks"] = dict(op="list", kind="task", lane=key)
+    else:
+        lists.update(needs=dict(op="dependencies", id=key), paths=dict(op="scopes", id=key),
+                     conflicts=dict(op="conflicts", id=key))
+    return lists
 
 
 def ascending(a, b):
@@ -916,6 +930,12 @@ class Tracker:
         return result
 
     def read(self, op, args):
+        if op == "show":
+            # Hold the lock for one snapshot instead of queuing five more
+            # reads behind the board and any open decision editors.
+            item = self.read("get", args)
+            pages = {key: self.run(dict(request, limit=100)) for key, request in show_lists(item).items()}
+            return {"item": item, "pages": pages}
         if op == "get":
             item = self.item(args.get("id"))
             decisions.context(self, item)

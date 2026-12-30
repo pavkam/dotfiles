@@ -1,11 +1,12 @@
 """Board logic on sparse historical boards from before pane and priority fields."""
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rexbackend.tasks import engine, files, jsonx, timeline  # noqa: E402
+from rexbackend.tasks import cli, engine, files, jsonx, timeline  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
 
 
@@ -36,6 +37,49 @@ class HistoricalBoardTests(unittest.TestCase):
 
     def run_op(self, op, **args):
         return self.t.run(dict(args, op=op))
+
+    def test_project_show_takes_one_snapshot_and_continues_only_overflowing_lists(self):
+        requests = []
+        board = cli.Board.__new__(cli.Board)
+
+        def call(op, **args):
+            requests.append(op)
+            return self.run_op(op, **{k: v for k, v in args.items() if v is not None})
+
+        board.call = call
+        self.run_op("depend", id=6, requires=2)
+        self.run_op("scope", id=6, repo="app", path="lib")
+        self.run_op("attach", id=6, title="Report", location="report")
+        task = cli.show(board, SimpleNamespace(id=6))
+        self.assertEqual(requests, ["show"])
+        self.assertEqual(task["item"], self.run_op("get", id=6))
+        self.assertEqual(task["needs"], self.run_op("dependencies", id=6)["items"])
+        self.assertEqual(task["paths"], self.run_op("scopes", id=6)["items"])
+        self.assertEqual(task["artifacts"], self.run_op("artifacts", id=6)["items"])
+        self.assertEqual(task["comments"], [])
+        self.assertEqual(task["conflicts"], [])
+        for i in range(101):
+            self.run_op("create", kind="comment", parent=6, description=str(i))
+        requests.clear()
+        task = cli.show(board, SimpleNamespace(id=6))
+        self.assertEqual(requests, ["show", "list"])
+        self.assertEqual([row["description"] for row in task["comments"]], [str(i) for i in range(101)])
+        requests.clear()
+        lane = cli.show(board, SimpleNamespace(id=10))
+        self.assertEqual(requests, ["show"])
+        self.assertEqual(lane["tasks"], self.run_op("list", kind="task", lane=10)["items"])
+
+        def legacy(op, **args):
+            if op == "show":
+                raise Failure("Choose an operation: get, list")
+            return call(op, **args)
+
+        board.call = legacy
+        self.assertEqual(cli.show(board, SimpleNamespace(id=6)), task)
+        board.call = Mock(side_effect=Failure("Board unavailable"))
+        with self.assertRaisesRegex(Failure, "Board unavailable"):
+            cli.show(board, SimpleNamespace(id=6))
+        board.call.assert_called_once_with("show", id=6)
 
     def test_program_type_survives_renames_and_handoffs(self):
         # Both agents have custom labels. A later comment must not replace
