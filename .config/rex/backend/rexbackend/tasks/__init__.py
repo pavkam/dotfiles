@@ -49,7 +49,12 @@ def local_request(block, agent, request, pane):
         tracker = engine.new(db, block, agent, pane, program)
         tracker.viewer = viewer
         before = reminders.lead_deadlines(db.state)
-        return tracker.run(request), before, db.state
+        result = tracker.run(request)
+        if op == "screen" or (op == "revision" and seconds > 0):
+            # Start the first poll without a second full read. Take the stamp
+            # under the lock so a later writer cannot give old rows its stamp.
+            result["stamp"] = system.file_digest(path + "/.board.json")
+        return result, before, db.state
 
     def read():
         # The transaction recomputes lead deadlines after the operation, including
@@ -73,7 +78,7 @@ def local_request(block, agent, request, pane):
     # full read while the board is unchanged; a change or the deadline reads.
     seen = request.pop("stamp", None)
     unchanged = (polling and seconds > 0 and request.get("since") is not None and isinstance(seen, str)
-                 and seen == system.file_digest(path + "/.board.json"))
+                 and previous is not None and seen == system.sha256(previous))
     if unchanged:
         result = {"revision": request["since"]}
         if request.get("since_watch") is not None:
@@ -100,8 +105,6 @@ def local_request(block, agent, request, pane):
                 pause = 0.15
     if waiting:
         result["timed_out"] = result.get("count") == 0
-    if polling and seconds > 0:
-        result["stamp"] = system.file_digest(path + "/.board.json")
     return result
 
 

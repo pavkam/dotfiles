@@ -123,6 +123,22 @@ class HistoricalBoardTests(unittest.TestCase):
         self.assertEqual(after["items"][0]["id"], 1500)
         self.assertEqual(jsonx.encode(run("search", tab="tree", query="absent")["items"]), "[]")
 
+    def test_tree_previews_match_details_for_ancestors_and_comments(self):
+        run = self.run_op
+        for parent in (30, 10, 6, 2):
+            for n in range(3):
+                run("create", kind="comment", parent=parent, description=f"Follow-up {n}")
+        run("update", id=6, title="Follow-up task")
+        run("update", id=10, title="Follow-up lane")
+        with patch.object(self.t, "scoped_events", wraps=self.t.scoped_events) as scan:
+            tree = run("screen", tab="tree", cursor=10)
+            search = run("search", tab="tree", query="Follow-up")
+            scan.assert_not_called()
+        for row in tree["context"] + tree["items"] + search["items"]:
+            item = run("screen", tab="details", id=row["id"])["item"]
+            for field in ("recent_comments", "recent_history"):
+                self.assertEqual(row.get(field), item.get(field), (row["id"], field))
+
     def test_details_list_both_ends_of_links_and_claims_in_one_snapshot(self):
         run = self.run_op
         run("depend", id=6, requires=2)

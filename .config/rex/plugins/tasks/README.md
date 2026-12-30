@@ -519,6 +519,7 @@ acknowledgements belong to the caller's block.
 | --- | --- |
 | `create` | `kind=project\|lane\|task\|comment`. A lane takes a project `parent`, a task takes a lane, and a comment takes a project, lane or task. Work items require `title`. A comment requires its body in `description`. |
 | `get`, `update` | `id`. Update any combination of `title`, `description`, `color` (#RRGGBB), `icon`, or the task's `status` and `superseded_by`. Pass the last observed `version` to detect intervening changes. |
+| `show` | `id`. Returns `item` and the first 100 entries of each related list under `pages` in one board read. Lanes have comments, artifacts and tasks. Tasks have comments, artifacts, needs, paths and conflicts. `project show` fetches any remaining pages. |
 | `list` | Required `kind`, optional `project`, `lane`, `parent`, effective `status`, `limit` and `cursor`. The `needs decision` filter checks workflow status even with unmet prerequisites. |
 | `screen` with `tab=decisions` | Optional project `id` and paging. Returns the pending questions, their destinations and a total `decision_count`. |
 | `claim` | Required `project`, optional `lane`. Takes the highest-priority eligible todo task (oldest ID on a tie), sets it in progress and records its owner. Returns `claimed` and, on success, `task`. Returning a task to todo or backlog clears its claim. |

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-from rexbackend.tasks import repository  # noqa: E402
+from rexbackend.tasks import files, local_request, repository  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
 
 GIT = ["git", "-c", "user.name=Test", "-c", "user.email=user@example.invalid", "-c", "commit.gpgsign=false"]
@@ -155,6 +155,25 @@ class BoardTests(Base):
         self.assertEqual(run({"op": "get", "id": 1})["title"], "Recovered")
         self.assertFalse(os.path.exists(self.first + "/.tasks/.pending.json"))
         self.assertEqual(run({"op": "list", "kind": "project"})["count"], 1)
+
+    def test_first_screen_has_its_own_stamp_even_if_a_writer_runs_as_the_lock_drops(self):
+        run = self.tracker("block:worker", "Worker", self.first)
+        run({"op": "create", "kind": "project", "title": "First"})
+        start = run({"op": "screen", "tab": "decisions"})
+        self.assertRegex(start["stamp"], r"^[0-9a-f]{64}$")
+        transaction = files.transaction
+
+        def interrupt(*args):
+            result = transaction(*args)
+            run({"op": "create", "kind": "project", "title": "Second"})
+            return result
+
+        with patch.object(files, "transaction", side_effect=interrupt), patch.dict(os.environ, self.env):
+            older = local_request("block:worker", "Worker", {"op": "screen", "repository": self.first}, "")
+        self.assertEqual(older["stamp"], start["stamp"])
+        newer = run({"op": "screen", "timeout": 1, "since": older["revision"], "stamp": older["stamp"]})
+        self.assertGreater(newer["revision"], older["revision"])
+        self.assertNotEqual(newer["stamp"], older["stamp"])
 
     def test_long_poll_with_a_stamp_never_skips_a_change(self):
         run = self.tracker("block:12345678-1234-1234-1234-123456789abc", "Worker", self.first)

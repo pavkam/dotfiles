@@ -1,4 +1,5 @@
 """One request runs against one locked board snapshot. The caller commits on success."""
+from collections import deque
 from itertools import islice
 
 from . import coordination, decisions, scheduling, system, team, timeline
@@ -626,9 +627,9 @@ class Tracker:
         page["items"] = [event_record(event) for event in page["items"]]
         return page
 
-    def prerequisites(self, item):
+    def prerequisites(self, item, edges=None):
         rows = []
-        for link in self.inputs()[item["id"]]:
+        for link in (edges if edges is not None else self.inputs())[item["id"]]:
             if link["relation"] in ("requires", "project requires"):
                 r = link["row"]
                 rows.append({"id": r["id"], "kind": r["kind"], "title": r.get("title"),
@@ -679,9 +680,9 @@ class Tracker:
 
         return sorted(rows, key=order)
 
-    def activity(self, item, include_timeline=False):
+    def activity(self, item, comments, history, include_timeline=False):
         decisions.context(self, item)
-        comments = self.page(self.rows("comment", {"parent": item["id"]}), {"limit": 2}, True)
+        comments = self.page(comments, {"limit": 2}, True)
         if comments["count"] > 0:
             item["recent_comments"] = []
             for r in comments["items"]:
@@ -695,14 +696,13 @@ class Tracker:
                 item["recent_comments"].append(entry)
         # The audit index is already in ID order. Read this record's events
         # once for both the API's raw history and the viewer's timeline.
-        history = self.scoped_events({"id": item["id"]})
         if include_timeline:
             visible = filter(timeline.visible, reversed(history))
             item["recent_activity"] = [timeline.contribution(self, event, details=True) for event in islice(visible, 6)]
             if next(visible, None):
                 item["more_activity"] = True
         item["recent_history"] = []
-        for event in reversed(history[-2:]):
+        for event in islice(reversed(history), 2):
             e = event_record(event)
             change = e["changes"].get("effective_status") or e["changes"].get("status") or {}
             state = change.get("after")
@@ -713,10 +713,32 @@ class Tracker:
                 entry["status"] = state
             item["recent_history"].append({k: v for k, v in entry.items() if v is not None})
 
-    def tree_properties(self, item):
+    def tree_activity(self, rows):
+        """Collect the visible rows' previews in one pass over each source."""
+        if not rows:
+            return
+        comments = {row["id"]: [] for row in rows}
+        history = {row["id"]: deque(maxlen=2) for row in rows}
+        for row in self.db.items.values():
+            if row["kind"] == "comment" and not row["deleted"] and row.get("parent") in comments:
+                comments[row["parent"]].append(row)
+        for event in events(self.db):
+            if self.live_project(event):
+                # The parent can also be the lane or project. Count it once.
+                for key in {event.get(field) for field in coordination.ANCESTORS}:
+                    if key in history:
+                        history[key].append(event)
+        edges = None
+        for item in rows:
+            if item.get("effective_status") == "unmet prerequisites" and edges is None:
+                edges = self.inputs()
+            self.tree_properties(item, edges)
+            self.activity(item, comments[item["id"]], history[item["id"]])
+
+    def tree_properties(self, item, edges):
         if item.get("effective_status") == "unmet prerequisites":
             found, count = None, 0
-            for r in self.prerequisites(item):
+            for r in self.prerequisites(item, edges):
                 if r["satisfied"] == 0:
                     count += 1
                     if (found is None or (r["kind"] == "task" and found["kind"] == "project")
@@ -731,7 +753,6 @@ class Tracker:
                 item["status_since"] = since
         if item["kind"] == "project":
             item["coordinator"] = coordination.coordinator(self, item["id"])
-        self.activity(item)
 
     def status_since(self, item):
         """When the item entered its current effective status, or None if the audit does not say."""
@@ -771,12 +792,12 @@ class Tracker:
             result["context"] = [self.item(head["project"])]
             if head["kind"] == "task":
                 result["context"].append(self.item(head["lane"]))
-        for group in (result.get("context") or [], result["items"]):
-            for item in group:
-                self.tree_properties(item)
-                if item.get("parent") is not None:
-                    item["last_child"] = last_child.get(item["parent"]) == item["id"]
-            coordination.mark_watches(self, group)
+        visible_rows = result.get("context", []) + result["items"]
+        self.tree_activity(visible_rows)
+        for item in visible_rows:
+            if item.get("parent") is not None:
+                item["last_child"] = last_child.get(item["parent"]) == item["id"]
+        coordination.mark_watches(self, visible_rows)
         return result
 
     def search(self, args):
@@ -797,8 +818,7 @@ class Tracker:
                     if contains(text, needle):
                         rows.append(row)
             result = self.page(rows, args)
-            for item in result["items"]:
-                self.tree_properties(item)
+            self.tree_activity(result["items"])
             coordination.mark_watches(self, result["items"])
             return result
         # Each tab has its own visibility and continuation rules. Its first batch
@@ -896,7 +916,8 @@ class Tracker:
         elif tab == "artifacts" and header:
             result = coordination.run(self, "artifacts", page)
         elif tab == "details" and header:
-            self.activity(header, include_timeline=header["kind"] != "comment")
+            self.activity(header, self.rows("comment", {"parent": header["id"]}), self.scoped_events(page),
+                          include_timeline=header["kind"] != "comment")
             if header["kind"] in ("task", "project"):
                 header["relations"] = self.relations(header)
             result = {}
