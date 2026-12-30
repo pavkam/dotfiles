@@ -48,8 +48,9 @@ Progress and the Tasks list inside a lane, including their search results. A rec
 the board inherits the setting. Progress bars still count all children.
 
 Click **Block** or press **Ctrl+B** on a task in Progress or Details to pause it.
-This keeps the claim and prevents agents from resuming the task. The button
-changes to **Decide**. In sortable tables **Ctrl+B** still reverses the order.
+This keeps the claim and prevents agents from resuming the task. Click
+**Decide** or press **Ctrl+D** to answer. In sortable tables **Ctrl+B** still
+reverses the order.
 **Ctrl+X** asks for confirmation before cancelling a task or every unfinished
 task in a lane.
 
@@ -90,8 +91,8 @@ board from a script.
 Press **F9** in Progress or choose **Tasks: Decisions** in Rex. A separate pane
 lists only tasks marked **Needs decision** on this board or in the selected
 project scope. The count includes folded work and tasks waiting on prerequisites.
-Use **Enter** or click **Decide** on a question. The same action is on the
-Progress and Details bars for both blocked tasks and requests for a decision.
+Use **Enter**, **Ctrl+D** or click **Decide** on a question. **Ctrl+D** also
+opens the decision editor for blocked tasks and requests in Progress and Details.
 
 The editor shows the task, project, lane and where your answer will go.
 Use **Tab** and **Shift+Tab** or click a question to move between them.
@@ -197,8 +198,8 @@ arrows and new values in three columns. **Pane** shows the name recorded at
 the time of the event. For older entries without a name, **Current pane** shows
 the live local pane name when available. Otherwise **Rex block** shows the ID.
 
-Task **Details** shows up to three entries each for **Prerequisites** (Alt+P),
-**File scopes** (Alt+S), **Conflicts** (Alt+N) and **Artifacts** (Alt+A).
+Task **Details** shows up to three entries each for **Prerequisites** (Ctrl+E),
+**File scopes** (Ctrl+S), **Conflicts** (Ctrl+N) and **Artifacts** (Ctrl+F).
 Click a section heading, use its shortcut or choose it in **Ctrl+P** to open
 the full list in a pane below. **Enter** opens a prerequisite, the task holding
 a conflicting path, a file scope or an artifact reference. Projects and

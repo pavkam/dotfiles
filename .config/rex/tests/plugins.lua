@@ -3116,7 +3116,7 @@ do
     for _, width in ipairs({ 20, 24, 26, 32 }) do
       has(footer(root, width, 14), "⌃B Block")
       task.status = "blocked"
-      has(footer(root, width, 14), "⌃B Decide")
+      has(footer(root, width, 14), "⌃D Decide")
       task.status = "in review"
     end
     root.focus:select_id(project.id)
@@ -3131,12 +3131,15 @@ do
     local queue = screen(pane, 90, 22)
     has(queue, "Ship the import feature now?")
     check(not queue:find("Decisions", 1, true), "The native pane already names the Decisions list")
-    has(footer(pane, 32, 14), "Decide")
+    has(footer(pane, 32, 14), "⌃D Decide")
     check(pane:selection_value() == pending.decision_request)
     click_footer(pane, "Decide", 32, 14)
     args = comment_layer.layout.block.options.command[4]
     check(args.decision_id == pending.id and args.board == "shared" and not args.decision_request)
     has(comment_layer.layout.block.label, "Decision #8 · Release")
+    comment_layer = nil
+    key(pane, pane:binding("\4"))
+    check(comment_layer.layout.block.options.command[4].decision_id == pending.id)
     comment_layer = nil
     key(pane, "open")
     check(comment_layer.layout.block.options.command[4].decision_id == pending.id)
@@ -3977,8 +3980,8 @@ do
       click_footer(board, "Block", width, 16)
       check(written.op == "block" and written.id == task.id)
       task.status = "blocked"
-      has(footer(board, width, 16), "⌃B Decide")
-      click_footer(board, "⌃B", width, 16)
+      has(footer(board, width, 16), "⌃D Decide")
+      click_footer(board, "⌃D", width, 16)
       check(comment_layer.layout.block.options.command[4].decision_id == task.id)
       task.status, comment_layer = "in review", nil
     end
@@ -4013,6 +4016,24 @@ do
     written = nil
     key(board, board:binding("\2"))
     check(written and written.op == "block" and written.id == task.id)
+    written, comment_layer = nil, nil
+    key(board, board:binding("\4"))
+    check(not written and not comment_layer, "Ctrl+D never blocks a task")
+    task.status = "blocked"
+    for _, code in ipairs({ "\2", "[98;5u" }) do
+      key(board, board:binding(code))
+      check(not written and not comment_layer, "Ctrl+B cannot decide a blocked task")
+    end
+    for _, code in ipairs({ "\4", "[100;5u" }) do
+      key(board, board:binding(code))
+      check(comment_layer.layout.block.options.command[4].decision_id == task.id)
+      comment_layer = nil
+    end
+    has(footer(board, 80, 24), "⌃D Decide")
+    for _, action in ipairs(board:actions()) do
+      if action.short == "Decide" then check(action.key == "Ctrl+D" and action.action == "decide") end
+    end
+    task.status = "in review"
     written = nil
     key(board, board:binding("\24"))
     key(board, "tab")
@@ -4034,12 +4055,15 @@ do
       local frame = screen(board, width, 55)
       for _, label in ipairs({ "Prerequisites", "#7 Set up board", "File scopes", "lib/core", "More…",
         "Conflicts", "Alice", "Artifacts", "out/report" }) do has(frame, label) end
+      for _, label in ipairs({ "Prerequisites ⌃E ↗", "File scopes ⌃S ↗", "Conflicts ⌃N ↗", "Artifacts ⌃F ↗" }) do
+        has(frame, label)
+      end
     end
-    board:handle("select_all")
+    board:handle(board:binding("\1"))
     has(board.focus:selected_text(), "out/report")
-    check(not board.focus:selected_text():find("Alt+", 1, true))
+    check(not board.focus:selected_text():find("⌃", 1, true))
     board:handle("document_start")
-    key(board, "palette")
+    key(board, board:binding("\16"))
     has(key(board, "text", "scope"), "File scopes")
     key(board, "quit")
     key(board, "quit")
@@ -4051,10 +4075,13 @@ do
     check(assert(split).layout.block.options.command[4].collection == "scopes")
   end
   local function open_section(letter, name)
-    split = nil
-    board:handle("accelerator", letter)
-    local args = assert(split).layout.block.options.command[4]
-    check(args.collection == name and args.record_id == task.id)
+    local args
+    for _, raw in ipairs({ string.char(letter:byte() - 96), "[" .. letter:byte() .. ";5u" }) do
+      split = nil
+      key(board, board:binding(raw))
+      args = assert(split).layout.block.options.command[4]
+      check(args.collection == name and args.record_id == task.id)
+    end
     parents[#parents + 1] = board
     board = start(args)
     return screen(board)
@@ -4102,7 +4129,7 @@ do
   has(open_child(nil, holder.id), "Update shared config")
   close_child()
   close_child()
-  has(open_section("a", "artifacts"), "No artifacts attached")
+  has(open_section("f", "artifacts"), "No artifacts attached")
   centered("No artifacts attached", 80, 22)
   feeds.artifacts = {
     { id = 2, item = task.id, kind = "report", title = "Test report", location = "file:///tmp/a report; echo hi",
@@ -4132,7 +4159,7 @@ do
   centered(ui.empty_state(board.focus.empty, board.focus.query, board.focus).title, 80, 22)
   key(board, "clear")
   close_child()
-  open_section("p", "dependencies")
+  open_section("e", "dependencies")
   centered("No dependencies", 80, 22)
   close_child()
   close_child()

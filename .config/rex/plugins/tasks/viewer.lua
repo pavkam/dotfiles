@@ -1311,8 +1311,9 @@ local function open_pane(label, options)
   return result and result.block_ids and result.block_ids[1]
 end
 
+-- Ctrl+P opens Actions and Ctrl+A selects the whole document.
 local resources = {
-  { key = "dependencies", title = "Prerequisites", letter = "p", icon = "⇢",
+  { key = "dependencies", title = "Prerequisites", letter = "e", icon = "⇢",
     row = function(r)
       return { { r.satisfied == 1 and "✓ " or "◌ ", tone(r) }, { "#" .. r.id .. " " .. r.title, "title" },
         { "  " .. r.effective_status, tone(r) } }
@@ -1324,23 +1325,17 @@ local resources = {
       return { { "#" .. r.task .. " " .. r.title, "warning" }, "  ", ui.identity_span(owner(r)),
         { "  " .. r.repo .. "  " .. r.path, "text" } }
     end },
-  { key = "artifacts", title = "Artifacts", letter = "a", icon = "⌁",
+  { key = "artifacts", title = "Artifacts", letter = "f", icon = "⌁",
     row = function(r) return { { r.title .. "  ", "title" }, { r.location, "info" } } end },
 }
 for _, resource in ipairs(resources) do
-  resource.shortcut = "Alt+" .. resource.letter:upper()
+  resource.shortcut = "Ctrl+" .. resource.letter:upper()
   resource.open = function()
     open_pane(resource.title .. " · Task #" .. state.id,
       { record_id = state.id, record_kind = "task", collection = resource.key })
   end
 end
 local details = ui.rich_text{ word_wrap = true, max_width = 96 }
-function details:accelerate(letter)
-  if state.kind ~= "task" then return false end
-  for _, resource in ipairs(resources) do
-    if letter == resource.letter then resource.open() return true end
-  end
-end
 local function describe(item, keep_position)
   details.as_of = details:selection() and details.as_of or os.time()
   local body = field_text(item.description, item.kind == "comment" and "Empty comment" or "No description")
@@ -1371,7 +1366,7 @@ local function describe(item, keep_position)
       if not page then rows[1] = styled("Open list", "muted")
       elseif #rows == 0 then rows[1] = styled("None", "muted")
       elseif page.next_cursor then rows[#rows + 1] = styled("More…", "accent") end
-      sections[#sections + 1] = { title = resource.title, shortcut = resource.shortcut,
+      sections[#sections + 1] = { title = resource.title, shortcut = ui.key_label(resource.shortcut),
         on_open = resource.open, paragraphs = rows }
     end
   end
@@ -1777,9 +1772,15 @@ local keys = {
   F3 = "boards", F4 = "comment", F5 = "local_board", F7 = "toggle_finished", F8 = "activity", F9 = "decisions",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
   ["\15"] = "comment", ["[111;5u"] = "comment",
+  ["\4"] = "decide", ["[100;5u"] = "decide",
   ["[57349u"] = "delete",
   ["\24"] = "cancel", ["[120;5u"] = "cancel",
 }
+for _, resource in ipairs(resources) do
+  local code = resource.letter:byte()
+  keys[string.char(code - 96)] = resource.key
+  keys["[" .. code .. ";5u"] = resource.key
+end
 local shortcuts = {
   title = "Agent Tasks",
   { section = "Navigate" },
@@ -1829,15 +1830,17 @@ local function status_target()
 end
 local function status_action(item)
   if not item or item.kind ~= "task" or closed_statuses[item.status] then return end
-  if item.status == "blocked" or item.status == "needs decision" then return "Decide" end
-  return "Block"
+  if item.status == "blocked" or item.status == "needs decision" then
+    return { label = "Write decision and unblock", short = "Decide", key = "Ctrl+D", action = "decide", section = "Status" }
+  end
+  return { label = "Block task", short = "Block", key = "Ctrl+B", action = "block", section = "Status" }
 end
 local function can_cancel(item)
   return not collection_title and item and not closed_statuses[item.kind == "task" and item.status or item.effective_status]
 end
 app = ui.app{
   body = board_body,
-  footer_order = ui.action_order{ "Ctrl+Enter", "Ctrl+B", "Ctrl+X",
+  footer_order = ui.action_order{ "Ctrl+Enter", "Ctrl+B", "Ctrl+D", "Ctrl+X",
     "F3", "F4", "F5", "F7", "F8", "F9" },
   actions = function()
     local actions = {}
@@ -1853,12 +1856,8 @@ app = ui.app{
       actions[#actions + 1] = { label = "Delete project", key = "Delete", action = "delete", section = "Project" }
     end
     local target = status_target()
-    local verb = status_action(target)
-    if verb then
-      actions[#actions + 1] = { label = verb == "Block" and "Block task" or "Write decision and unblock",
-        short = verb, key = "Ctrl+B", action = "block",
-        section = "Status" }
-    end
+    local status = status_action(target)
+    if status then actions[#actions + 1] = status end
     if tree_active() then
       actions[#actions + 1] = { label = decision_pane.id and "Close decisions" or "Open pending decisions",
         short = "Decisions", key = "F9", checked = decision_pane.id ~= nil,
@@ -2019,12 +2018,12 @@ function app:before_frame()
   for _, hint in ipairs(switches) do self.hints[#self.hints + 1] = hint end
   local target = tree_active() and list:current() or ((state.id or project_tab()) and item)
   local status_item = status_target()
-  local verb = status_action(status_item)
-  if verb then
+  local status = status_action(status_item)
+  if status then
     -- In a single-column footer keep the task action alongside Actions, even
     -- when the pending count and other core commands need the same rows.
-    self.hints[#self.hints + 1] = { state.tab == "decisions" and "↵" or "Ctrl+B", verb,
-      verb == "Block" and "warning" or "success", action = "block", priority = -1 }
+    self.hints[#self.hints + 1] = { status.key, status.short,
+      status.action == "block" and "warning" or "success", action = status.action, priority = -1 }
   end
   if can_cancel(status_item) then
     self.hints[#self.hints + 1] = { "Ctrl+X", "Cancel " .. status_item.kind, "danger", short = "Cancel", action = "cancel" }
@@ -2195,6 +2194,11 @@ function app:on_key(key)
     return move_in_tree(key)
   end
   if key == "tab" or key == "backtab" then return tabs:handle(key) end
+  if state.tab == "details" and state.kind == "task" then
+    for _, resource in ipairs(resources) do
+      if key == resource.key then resource.open() return true end
+    end
+  end
   local target = tree_active() and list:current() or ((state.id or project_tab()) and state.item)
   if key == "comment" and target then comment(target) return true end
   if key == "root" and list == history then
@@ -2202,19 +2206,26 @@ function app:on_key(key)
     if event then records:on_open({ kind = event.kind, id = event.item }) end
     return true
   end
-  if key == "block" or key == "cancel" or key == "cut" or key == "sort_reverse" then
+  if key == "block" or key == "decide" or key == "cancel" or key == "cut" or key == "sort_reverse" then
     local item = status_target()
-    local block = key == "block" or key == "sort_reverse"
-    if not item or (block and not status_action(item)) or (not block and not can_cancel(item)) then
-      return key ~= "sort_reverse"
+    if key == "sort_reverse" then
+      if not item then return false end
+      key = "block"
+    end
+    if key == "block" or key == "decide" then
+      local status = status_action(item)
+      if not status or status.action ~= key then return true end
+      if key == "decide" then decide(item) return true end
+    elseif not can_cancel(item) then
+      return true
     end
     local function write(request)
       request.id, request.version = item.id, item.version
       local result, err = decode(rex.exec(write_command(request)))
       if result then load_page{ keep_content = true } else failure = err end
     end
-    if block then
-      if status_action(item) == "Decide" then decide(item) else write{ op = "block" } end
+    if key == "block" then
+      write{ op = "block" }
     else
       self:confirm({ "Mark " .. item.kind .. " #" .. item.id .. " “" .. item.title .. "” as cancelled?",
         "Board · " .. (board or "local"),
