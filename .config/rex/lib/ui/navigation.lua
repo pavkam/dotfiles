@@ -397,6 +397,20 @@ function ui.tree(opts)
     self.query, self.follow = text, true
     self:quietly(self.set_roots, roots)
   end
+  local save_position, restore_position = view.save_position, view.restore_position
+  function view:save_position()
+    local position = save_position(self)
+    position.folds = {}
+    for id, value in pairs(collapsed) do position.folds[id] = value end
+    return position
+  end
+  function view:restore_position(position)
+    if position.folds then
+      collapsed = position.folds
+      if #roots > 0 then self:quietly(self.set_roots, roots) end
+    end
+    restore_position(self, position)
+  end
   function view:on_open(node)
     if node.children then
       -- Folding and unfolding reveal rows; they are not changes.

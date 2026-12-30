@@ -24,6 +24,9 @@ track(lib .. "ui/reload.lua")
 for _, name in ipairs(modules) do track(lib .. "ui/" .. name .. ".lua") end
 for _, name in ipairs(ui.sys.modules) do track(lib .. name:gsub("%.", "/") .. ".lua") end
 local function discover()
+  -- A stand-alone viewer can live alongside unrelated code. Watch its own
+  -- file and the toolkit, and only enumerate dedicated plugin directories.
+  if dir ~= rex.args.plugin_dir and not dir:match("/plugins/[^/]+/$") then return false end
   local listing = rex.block.call("com.superlogical.terminal", "list_dir", { path = dir, files = true })
   local added = false
   for _, entry in ipairs(listing and listing.entries or {}) do
@@ -100,10 +103,15 @@ local function replace(root, page, width, height)
     fresh.mount = function(app, current)
       next_view.root, next_view.current = app, current
     end
-    -- The same local ui as a bundled viewer, preserving line numbers and the
-    -- entry path used when the new viewer opens a child.
+    -- Supply ui just as a bundled viewer does. A standalone script may
+    -- unconditionally dofile the toolkit. Give it the same staged instance
+    -- so its :run() cannot start a second terminal loop.
+    local function load_local(path)
+      if path == toolkit then return fresh end
+      return dofile(path)
+    end
     local source = assert(sources[viewer], "Cannot read " .. viewer)
-    assert((loadstring or load)("local ui = ...; " .. source, "@" .. viewer))(fresh)
+    assert((loadstring or load)("local ui, dofile = ...; " .. source, "@" .. viewer))(fresh, load_local)
     fresh.mount, fresh.reload_state = nil, nil
     assert(next_view.root, "Viewer did not open")
     restore(page, next_view.current, width, height)
@@ -123,6 +131,9 @@ local due, pending, failed = os.clock() + 1, false, false
 return function(root, page, clock, width, height)
   if clock < due then return end
   due = clock + 1
+  -- Reuse the refresh scheduler's visibility check. When a tab comes back
+  -- into view its first scan sees all edits made while it was hidden.
+  if page.refresh_state and page.refresh_state.hidden then return end
   -- A viewer can start referring to a new helper before its first save.
   local changed = failed and discover()
   for path, previous in pairs(sources) do

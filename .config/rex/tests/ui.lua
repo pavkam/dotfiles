@@ -934,7 +934,8 @@ do
     if key == "tab" then current = ports return true end
   end
   local input, fullscreen, render, host = ui.input, ui.full_screen, ui.render, rex
-  if not host then rex = { block = { call = function() return { rows = 8, columns = 40 } end } } end
+  -- Never change the real tty's input mode when this synthetic page animates.
+  rex = { block = { call = function() return { rows = 8, columns = 40 } end } }
   ui.full_screen = function(_, _, run) run() end
   ui.input = function(keys)
     return function()

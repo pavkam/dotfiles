@@ -988,20 +988,21 @@ end
 -- may tail-call :run() from a helper. Never watch a browsing directory, the
 -- server configuration or a remote bundle's cache.
 if not ui.remote and rex and rex.args and os.getenv("REX_HOT_RELOAD") ~= "0" then
-  local entry
+  local entry, host = nil, rex
   for level = 2, 12 do
     local info = debug.getinfo(level, "S")
     if not info then break end
     local source = (info.source or ""):gsub("^@", "")
-    local dir = source:match("^(.*/)[^/]+%.lua$")
-    if dir and (dir == rex.args.plugin_dir or dir:match("/plugins/[^/]+/$")) then
+    if info.what == "main" and source:match("%.lua$") then
       entry = source
       break
     end
   end
   function ui.watch_viewer(viewer, previous)
     viewer = viewer or entry
-    if viewer then return assert(loadfile(module_dir .. "reload.lua"))(ui, module_path, modules, viewer, previous) end
+    if viewer and rex == host then
+      return assert(loadfile(module_dir .. "reload.lua"))(ui, module_path, modules, viewer, previous)
+    end
   end
 end
 

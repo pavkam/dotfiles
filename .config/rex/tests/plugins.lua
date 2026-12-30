@@ -13,14 +13,14 @@ local function check(ok, msg)
 end
 local function has(screen, text) check(screen:find(text, 1, true), "Missing " .. text .. " in\n" .. screen) end
 
-local function launch(name, host, filesystem, args)
+local function launch(name, host, filesystem, args, reload_state)
   local path = root .. "/plugins/" .. name .. (name == "files" and "/browser.lua" or "/viewer.lua")
   if name == "ui" then path = root .. "/lib/ui/demo.lua" end
   local file = assert(io.open(path))
   local source = file:read("*a")
   file:close()
   local app, current
-  local facade = setmetatable({}, { __index = ui })
+  local facade = setmetatable({ reload_state = reload_state }, { __index = ui })
   -- Keep real user preferences out of both fake plugin reads and writes.
   function facade.preferences(plugin) return host.preferences or ui.preferences(plugin, false) end
   function facade.plugin_dir() return root .. "/plugins/" .. name .. "/" end
@@ -2971,6 +2971,18 @@ do
     for _, size in ipairs({ { 46, 40 }, { 30, 10 }, { 20, 6 } }) do screen(empty, size[1], size[2]) end
     key(empty, "open")
     check(#empty.pages == 0 and requests[#requests].repository == "/work" and requests[#requests].remember)
+
+    local scoped = open_board({ repository = "/work", reason = "folder" }, { project = 91 })
+    check(requests[#requests].id == 91)
+    scoped = launch("tasks", boards_host, nil, boards_host.args, scoped:reload_state())
+    check(requests[#requests].id == 91, "Reload keeps a scoped board on its project")
+    key(scoped, "boards")
+    key(scoped, "open")
+    check(requests[#requests].repository == "/src/tools" and not requests[#requests].id)
+    local resumed = launch("tasks", boards_host, nil, boards_host.args, scoped:reload_state())
+    check(requests[#requests].repository == "/src/tools" and not requests[#requests].id,
+      "Reload after a board switch must not apply an old project ID to a different board")
+    has(screen(resumed, 90, 20), "Search")
 
     local gone = open_board({ repository = "/work", reason = "gone", empty = true, others = 1 }, { directory = "/removed" })
     has(screen(gone, 90, 24), "This pane's folder is gone")

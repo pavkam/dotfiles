@@ -927,13 +927,14 @@ Key tables by strings when the keys are large integers such as process IDs (`by_
 
 ## Live reload
 
-Local viewers using `ui.app:run()` reload automatically. Keep the usual
+Local viewers using `app:run()` reload automatically. Keep the usual
 `local ui = ui or dofile(rex.args.ui_path)` entry point. The framework
-checks the viewer, sibling Lua helpers and the shared UI and `dot.*` modules
-once a second, then waits for a burst of saves to finish. It tries the new
-code and first layout in the same pane. A failure keeps the working view and
-shows the error until the next edit. Set `REX_HOT_RELOAD=0` in the viewer's
-environment to disable it.
+checks the viewer and the shared UI and `dot.*` modules once a second.
+In a plugin directory it also checks sibling Lua helpers. Viewers with a
+refresh scheduler pause these checks in hidden tabs. After a burst of saves,
+the framework tries the new code and first layout in the same pane.
+A failure keeps the working view and shows the error until the next edit.
+Set `REX_HOT_RELOAD=0` in the viewer's environment to disable it.
 
 The framework restores the active tab and focused collection's filter, sort,
 scroll position and selected row. Give rows stable IDs. Dialogs, source

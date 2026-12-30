@@ -307,6 +307,20 @@ function M.new(ui, fs, ops, opts)
   panel.list.highlight_changes = function(e)
     return (e.kind or "") .. ":" .. tostring(e.size) .. ":" .. tostring(e.mtime) .. ":" .. (e.mode or "")
   end
+  -- Populate open folders from fresh directory reads, without holding onto
+  -- old file entries or their handlers. The Git tab may be in front.
+  if opts.restored then
+    local saved = opts.restored
+    for _, order in ipairs(sorts) do if order.label == saved.order then panel.order = order end end
+    for i, item in ipairs(saved.history or {}) do panel.history[i] = item end
+    if saved.position then
+      for path, folded in pairs(saved.position.folds or {}) do
+        if not folded then panel.children[path] = {} end
+      end
+      panel.list:restore_position(saved.position)
+    end
+    opts.restored = nil
+  end
   function panel.list:selected_items()
     local items = {}
     for _, e in pairs(panel.marks) do items[#items + 1] = e end

@@ -112,6 +112,7 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
     directory_watch = module("watch").new(ui, fs, rex)
     manager, panel = module("commander").new(ui, fs, ops, {
       preferences = prefs,
+      restored = ui.reload_state,
       icons = icons, start = start, select = not ui.reload_state and rex.args.select, open = open_entry, places = module("places").new(fs),
       panes = registry, transfer_ui = module("transfer_ui").new(ui, fs, icons),
       watch = directory_watch,
@@ -1674,7 +1675,7 @@ if manager then
   -- still shows the place it last followed; a folder the user chose stays.
   local work_block = rex.args.work_block
   if not worktree_pane and work_block and ui.host and ui.host.follow and fs.locate then
-    local home = not panel.loc.host and panel.loc or nil
+    panel.home = not panel.loc.host and panel.loc or ui.reload_state and ui.reload_state.home
     -- Resolve the same name Rex shows for the work pane. Only look it up
     -- on open and when following a new location, never on each repaint.
     local function work_name()
@@ -1688,19 +1689,19 @@ if manager then
       end
       return "#" .. work_block:sub(-8)
     end
-    panel.following = work_name()
+    if not ui.reload_state or ui.reload_state.following then panel.following = work_name() end
     local function reroot(page, where)
       local loc, err = fs.locate(where)
       -- Right after exit the local shell may not have reported its directory
       -- yet; go back to the local folder Files last showed.
-      if not loc and where and where.kind == "local" then loc = home end
+      if not loc and where and where.kind == "local" then loc = panel.home end
       if not loc then return page:notify(err, "warning") end
       if not panel.visit(loc) then panel.following = nil return end
       -- Resume can run between host polls. Compare the next cd against the
       -- folder we just opened, even if it returns to the last polled path.
       page.where = where
       panel.following = work_name()
-      if not panel.loc.host then home = panel.loc end
+      if not panel.loc.host then panel.home = panel.loc end
     end
     panel.resume = function()
       reroot(manager, ui.host.where(rex, work_block))
@@ -1712,7 +1713,9 @@ if manager then
     ui.host.follow(manager, { block = work_block, on_change = follow_change, on_cwd = follow_change })
     -- If the pane was already remote but Files opened locally, catch up once.
     local now = manager.where
-    if now and now.kind ~= "local" and now.kind ~= "unreachable" and not panel.loc.host then reroot(manager, now) end
+    if not ui.reload_state and now and now.kind ~= "local" and now.kind ~= "unreachable" and not panel.loc.host then
+      reroot(manager, now)
+    end
   end
   -- Watched changes refresh Git badges at most every five seconds.
   local watch_git_at
@@ -1730,7 +1733,8 @@ if manager then
   end
   switch(rex.args.git_log and 2 or 1)
   function manager:reload_state()
-    return { location = panel.loc, git = active ~= "files" }
+    return { location = panel.loc, git = active ~= "files", following = panel.following ~= nil, home = panel.home,
+      order = panel.order.label, history = panel.history, position = panel.list:save_position() }
   end
   function manager:on_exit()
     directory_watch:stop()

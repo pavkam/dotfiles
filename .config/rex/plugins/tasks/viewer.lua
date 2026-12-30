@@ -2260,7 +2260,8 @@ function app:can_reload()
 end
 function app:reload_state()
   return {
-    tab = state.tab, folded = state.folded, selected_project = state.selected_project, project_title = state.project_title,
+    tab = state.tab, folded = state.folded, selected_project = state.selected_project,
+    project = state.project, project_title = state.project_title,
     item = state.item, projects = state.projects, revision = state.revision, decision_count = state.decision_count,
     items = list.items, progress = list ~= records and { items = records.items, position = records:save_position() },
     details_top = details.top,
@@ -2270,7 +2271,9 @@ end
 local function resume(saved)
   locating, finished.checked = false, saved.finished
   activity_pane.id, decision_pane.id, decision_editor.id = saved.activity, saved.decisions, saved.editor
-  state.tab, state.folded, state.selected_project, state.project_title = saved.tab, saved.folded, saved.selected_project, saved.project_title
+  state.tab, state.folded, state.selected_project = saved.tab, saved.folded, saved.selected_project
+  -- Opening another board clears the original launcher's project scope.
+  state.project, state.project_title = saved.project, saved.project_title
   configure_tabs()
   state.item, state.projects, state.revision, state.decision_count = saved.item, saved.projects, saved.revision, saved.decision_count
   if saved.progress then

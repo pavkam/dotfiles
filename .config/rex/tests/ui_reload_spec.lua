@@ -160,6 +160,52 @@ describe("Local viewer hot reload", function()
     assert.are.equal("one-new", poll().root.version)
   end)
 
+  it("picks up changes on return to a hidden tab", function()
+    app.refresh_state = { hidden = true }
+    put(dir .. "helper.lua", "return 'new'")
+    assert.is_nil(poll())
+    assert.is_nil(poll())
+    app.refresh_state.hidden = false
+    apply()
+    assert.are.equal("one-new", app.version)
+  end)
+
+  it("watches a standalone entry without listing the surrounding folder", function()
+    rex.args.plugin_dir = nil
+    rex.block.call = function(_, action) assert.are_not.equal("list_dir", action) end
+    local standalone = source:gsub('dofile%(ui%.plugin_dir%(%) %.%. "helper%.lua"%)', '"plain"')
+    put(dir .. "viewer.lua", standalone)
+    app, ui = dofile(dir .. "viewer.lua")
+    watch = assert(ui.watch_viewer())
+    put(dir .. "helper.lua", "error('unrelated')")
+    assert.is_nil(poll())
+    assert.is_nil(poll())
+    put(dir .. "viewer.lua", standalone:gsub("one%-", "two-"))
+    apply()
+    assert.are.equal("two-plain", app.version)
+  end)
+
+  it("stages a direct toolkit dofile without nesting a second terminal loop", function()
+    local direct = source:gsub("ui or dofile", "dofile"):gsub("one%-", "two-")
+    put(dir .. "viewer.lua", direct)
+    apply()
+    assert.are.equal("two-red", app.version)
+  end)
+
+  it("keeps an expanded tree and the selection when the new roots arrive", function()
+    local function folder()
+      return { id = "docs", label = "Docs", collapsed = true, children = { { id = "faq", label = "FAQ" } } }
+    end
+    local tree = ui.tree{ roots = { folder() } }
+    tree:handle("right")
+    tree:handle("right")
+    assert.are.equal("faq", tree:current().id)
+    local rebuilt = ui.tree{}
+    rebuilt:restore_position(tree:save_position())
+    rebuilt:set_roots({ folder() })
+    assert.are.equal("faq", rebuilt:current().id)
+  end)
+
   it("restores an asynchronous list once, and lets new input take precedence", function()
     app.focus:select(2)
     local list = ui.list{}

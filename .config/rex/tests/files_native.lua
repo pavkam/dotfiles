@@ -227,7 +227,15 @@ local function cases()
   local pointer = ("\27[<35;14;%dM"):format(find_row(origin, "Open as root"))
   key(origin, "up")
   visible(origin, "Open a local or SSH path")
-  local before = command(origin, "capture", "--format=vt")
+  -- Compare passive motion against the settled keyboard selection, not an
+  -- intermediate frame of the transition that opened the Actions menu.
+  local before
+  wait_for("Actions to settle", function()
+    local current = command(origin, "capture", "--format=vt")
+    local stable = before == current
+    before = current
+    return stable
+  end)
   command(origin, "send", pointer)
   rex.sleep(0.15)
   assert(command(origin, "capture", "--format=vt") == before, "Passive motion changed Actions")
@@ -347,6 +355,8 @@ local function cases()
   local restored = isolated_files(shell, source, state)
   command(restored, "do", "com.superlogical.terminal.resize", "columns=120", "rows=28")
   toggle_key(restored, "⌃H", "Hidden", false)
+  -- The files arrive before repository detection adds the Git tabs.
+  visible(restored, "Git Log")
   for _, tab in ipairs({ "alt+o", "alt+t", "alt+b" }) do
     key(restored, tab)
     visible(restored, tab == "alt+b" and "↵ View log" or "⌃D Details")
