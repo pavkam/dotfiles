@@ -578,32 +578,32 @@ function rich:prepare(w)
       rows[#rows + 1], index = base[index], index + 1
     end
     local line = base[index].line
-    local gutter = field.entry and self.room >= 6 and 2 or 0
+    local gutter = (field.entry or field.column_heading) and self.room >= 6 and 2 or 0
     local icon_width = field.icon_width > 0 and self.room - gutter >= field.icon_width + 3 and field.icon_width + 1 or 0
     local icon = icon_width > 0 and field.icon .. string.rep(" ", icon_width - ui.width(field.icon)) or ""
     icon_width = icon_width + gutter
     local columns = field.columns
-    local label_width = not columns and fitting[field.group] or field.label_width
+    local label_width = not field.badge_at and not columns and fitting[field.group] or field.label_width
     local aligned = icon_width + label_width + 2
-    local inline = field.labelled and not field.multiline and field.width <= label_width and self.room - aligned >= (field.cell_width or 8)
+    -- Keep badges beside the label and give their values a readable
+    -- column, or the whole row below the pair on a small screen.
+    local min_value = field.badge_at and 12 or field.cell_width or 8
+    local inline = field.labelled and not field.multiline and field.width <= label_width
+        and self.room - aligned >= min_value and (not field.badge_at or not ui.compact(w))
     if inline and columns then
       -- Choose one layout for the group. Stack labels if that lets the
       -- values fit, otherwise wrap long values within their own column.
       local space = self.room - aligned - columns.suffix - 2
-      if columns.tabular then
-        -- Keep a table aligned even when just one record has a long title.
-        inline = space >= math.min(columns.value, 18)
-      else
-        inline = space >= columns.value or (space >= 8 and space + label_width + 2 < columns.value)
-      end
-    elseif inline and ui.compact() and not field.cell_width
+      inline = space >= columns.value or (space >= 8 and space + label_width + 2 < columns.value)
+    elseif inline and ui.compact() and not field.cell_width and not field.badge_at
         and ui.width(self.value:sub(field.body + 1, field.stop)) > self.room - aligned then
       -- Stack ordinary values that would wrap beside their labels.
       inline = false
     end
     -- Long labels can occupy a separate line while their cells still line
     -- up with shorter labels. Stack the whole group if no label fits.
-    local indent = (inline or field.cell_width and fitting[field.group]) and aligned or icon_width
+    local indent = icon_width
+    if inline or field.cell_width and fitting[field.group] then indent = aligned end
     local function wrap(start, stop, inset, limit)
       local part = { value = self.value:sub(start + 1, stop), word_wrap = self.word_wrap }
       editor.prepare(part, limit and limit + 1 or w - inset)
@@ -615,9 +615,14 @@ function rich:prepare(w)
       end
     end
     local first = #rows + 1
-    local stacked = columns and columns.tabular and not inline
-    if field.labelled and not inline and not field.column_heading then
-      wrap(field.start, field.body - 2, icon_width)
+    if field.labelled and not inline then
+      if field.badge_at and self.room - icon_width < field.width then
+        wrap(field.start, field.label_end, icon_width)
+        rows[#rows].stop, rows[#rows].soft = field.badge_at, true
+        wrap(field.badge_at, field.body - 2, icon_width)
+      else
+        wrap(field.start, field.body - 2, icon_width)
+      end
       rows[#rows].stop, rows[#rows].soft = field.body, true
       line = rows[#rows].line
     end
@@ -630,9 +635,6 @@ function rich:prepare(w)
       local row = rows[i]
       row.start, row.indent = field.body, indent
       row.pad_at, row.pad = field.arrow_at, field.old_column - field.old_width
-    elseif stacked then
-      -- The record and status share the full width below the row label.
-      wrap(field.column_heading and field.start or field.body, field.stop, icon_width)
     elseif columns then
       local width = math.min(columns.value, self.room - indent - columns.suffix - 2)
       if width >= math.min(8, columns.value) then
@@ -656,6 +658,7 @@ function rich:prepare(w)
       field.first, field.last = first, #rows
     end
     local head = rows[first]
+    if field.column_heading then icon = string.rep(" ", gutter) .. icon end
     head.prefix, head.indent, head.icon_style = icon, icon_width, field.icon_style
     if field.continuation and icon_width > gutter then
       local rail = ui.fit_head(field.continuation, icon_width - gutter)
@@ -727,10 +730,12 @@ function rich:set_content(paragraphs, keep_position)
     if type(block) == "table" and block.fields then
       local group = #fields + 1
       local label_width, icon_width, old_column = 0, 0, 0
-      local columns = { value = 0, suffix = 0, tabular = block.fields[1] and block.fields[1].column_heading }
+      local columns = { value = 0, suffix = 0 }
+      local badge_width = 0
       local widths, cell_width = {}, 0
       for _, f in ipairs(block.fields) do
         label_width = math.max(label_width, ui.width(f.label or ""))
+        if f.badge then badge_width = math.max(badge_width, ui.width(f.badge)) end
         icon_width = math.max(icon_width, ui.width(f.icon or "•"))
         for i, cell in ipairs(f.cells or {}) do
           widths[i] = math.max(widths[i] or 0, ui.width(cell[1]))
@@ -750,7 +755,16 @@ function rich:set_content(paragraphs, keep_position)
           on_open = f.on_open, multiline = f.label and f.label:find("[\r\n\t]"),
           width = ui.width(f.label or ""), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width,
           cell_width = cell_width > 0 and cell_width or nil }
-        if block.selectable then
+        if f.badge then
+          local padding = label_width - field.width
+          if padding > 0 then spans[#spans + 1] = { string.rep(" ", padding), copy_skip = padding } end
+          spans[#spans + 1] = { f.badge, f.badge_style or "muted" }
+          spans[#spans + 1] = "  "
+          field.label_end, field.badge_at = field.body - 2, field.body + padding
+          field.body = field.badge_at + #f.badge + 2
+          field.width, field.label_width = label_width + 2 + ui.width(f.badge), label_width + 2 + badge_width
+        end
+        if block.selectable and not f.column_heading then
           field.entry, field.id, field.index = f, assert(f.id, "Missing item ID"), #items + 1
           items[field.index] = field
         end

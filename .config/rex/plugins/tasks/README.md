@@ -176,14 +176,17 @@ selection, folds and filter intact.
 
 **Details** shows status or progress, contributors and a full-width description.
 The **Relations** table lists blockers, work waiting on this record, file
-conflicts, other prerequisites and replacements. Click a related row or move
-to it and press **Enter** to open that record. **Recent activity** shows the
-six newest events together, including comments, assignments and status changes.
-Use **Comments** for the discussion or **History** for the full audit trail.
+conflicts, other prerequisites and replacements. **Recent activity** follows
+with the six newest events, including comments, assignments and status changes.
+Use **↑ / ↓** or click to select a relation or event. **Enter** or a
+double-click opens the linked record or the full event. **Comments** keeps the
+discussion and **History** shows the full audit trail. Older board hosts show
+the previews they have and tell you when the list is incomplete.
 **Esc** closes a separate detail pane. The parent keeps its selection,
 scroll position and filter.
 
-Press **Ctrl+D** to reply to the selected record. On a blocked task or one
+Press **Ctrl+D** to reply to the selected record. This follows the highlighted
+task in **Ready** and in a lane’s **Tasks** tab. On a blocked task or one
 marked **Needs decision**, **Decide** opens the decision editor. Otherwise
 **Comment** opens a floating editor for the project, lane or task. **F4**
 is a second key for the same action. **F2** or **Ctrl+S** posts a comment.

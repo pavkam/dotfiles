@@ -144,9 +144,23 @@ class HistoricalBoardTests(unittest.TestCase):
             self.assertEqual([e["detail"] for e in activity if e["category"] == "comment"],
                              ["Waiting for review", "Ready for review"])
             self.assertFalse(any(e["action"] == "state" for e in activity))
-            self.assertEqual(activity, run("timeline", id=key, limit=6)["items"])
+            feed = run("timeline", id=key, limit=6)["items"]
+            self.assertEqual([e["id"] for e in activity], [e["id"] for e in feed])
+            self.assertEqual(activity[1]["status"], "blocked")
         self.assertNotIn("recent_activity", run("screen", id=note["id"], tab="details")["item"])
         self.assertNotIn("recent_activity", self.db.items[6])
+
+    def test_details_keep_comment_paragraphs_and_indicate_older_activity(self):
+        run = self.run_op
+        self.assertNotIn("more_activity", run("screen", id=6, tab="details")["item"])
+        text = "Review\n\n- First\n- Second\n" + "界" * 220
+        for _ in range(7):
+            run("create", kind="comment", parent=6, description=text)
+        item = run("screen", id=6, tab="details")["item"]
+        self.assertTrue(item["more_activity"])
+        self.assertEqual(len(item["recent_activity"]), 6)
+        self.assertEqual(item["recent_activity"][0]["detail"], text[:240] + "…")
+        self.assertNotIn("\n", run("timeline", id=6)["items"][0]["detail"])
 
     def test_invalid_requests_change_nothing(self):
         for request in [[], {"op": "get", "id": "6"}, {"op": "event", "id": 80, "live": 1},

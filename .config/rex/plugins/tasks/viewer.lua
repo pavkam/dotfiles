@@ -1205,9 +1205,14 @@ local function open_entry(_, item)
       return true
     end)
   end
+  local context = ui.section_header(ui.status{ left = heading.left, right = heading.right })
   local entry_view = ui.app{
     selection_value = function() return location end,
-    body = reader_body(body), focus = body, on_layout = layout_reader,
+    body = ui.column{ context, ui.rule{ segments = board_location, icons = rex.args.icons }, body }, focus = body,
+    on_layout = function(self, _, height)
+      context.hidden = height < 2
+      self.body[2].hidden = height < 4 or (not remote and not route.origin)
+    end,
     shortcuts = ui.reader_shortcuts{ title = label },
     hints = { { "Esc", "Back", "muted", action = "quit" }, ui.refresh_hint },
     on_refresh = function(self) read(self) end,
@@ -1263,30 +1268,42 @@ local function metadata(item)
   return { title = group and "Progress" or "Status", paragraphs = rows }
 end
 
--- A single event stream keeps the text next to its author and timestamp.
--- Generated state rows and comment audit records never need a second byline.
+-- Keep every excerpt attached to its original audit event, even after edits.
 local function recent_activity(item, now)
-  local fields = {}
-  local events = item.recent_activity or {}
+  local entries = {}
+  local events = item.recent_activity
+  if not events then
+    -- Older board hosts return comment excerpts without event IDs. Keep
+    -- them readable without guessing which history row they came from.
+    local paragraphs = {}
+    for _, comment in ipairs(item.recent_comments or {}) do
+      paragraphs[#paragraphs + 1] = { ui.identity_span(author(comment)), { "  Commented", "info" },
+        { "\n" .. comment.body .. (comment.truncated and "…" or ""), "text" } }
+    end
+    paragraphs[#paragraphs + 1] = styled("Open History for all events. Update Rex on the board host for the timeline.", "muted")
+    return { title = "Recent activity", paragraphs = paragraphs }
+  end
   for i, event in ipairs(events) do
     local mark = feed_styles[event.category] or { "◇", "accent" }
+    local symbol, style = status_icons[event.status] or mark[1], colors[event.status] or mark[2]
     local action = event.summary
-    if event.category == "comment" then action = event.action == "updated" and "Edited comment" or "Commented" end
-    local line = { ui.identity_span(author(event)), { "  " .. action, mark[2] } }
+    if event.category == "comment" then
+      symbol = "●"
+      action = event.action == "updated" and "Edited comment" or "Commented"
+    elseif event.category == "claim" then symbol = status_icons["in progress"] end
+    local line = { ui.identity_span(author(event)), { "  " .. action, style },
+      { "  ·  " .. event_time(event.at, { now = now }), "muted" } }
     if event.subject_id ~= item.id then
-      line[#line + 1] = { "  #" .. event.subject_id .. " " .. event.subject_title, "title" }
+      line[#line + 1] = { "\n#" .. event.subject_id .. " " .. event.subject_title, "title" }
     end
-    line[#line + 1] = { "  ·  " .. event_time(event.at, { now = now }), "muted" }
-    if event.detail and event.detail ~= "" then
-      line[#line + 1] = { "\n" .. event.detail, "text" }
-    end
+    if event.detail and event.detail ~= "" then line[#line + 1] = { "\n" .. event.detail, "text" } end
     if i < #events then line[#line + 1] = "\n" end
-    fields[#fields + 1] = { icon = event.category == "comment" and "●" or mark[1], icon_style = mark[2],
-      continuation = i < #events and "│" or nil,
-      value = line }
+    entries[#entries + 1] = { id = "event:" .. event.id, icon = symbol, icon_style = style, value = line,
+      continuation = i < #events and "│" or nil, action = "View event",
+      on_open = function() history:on_open(event) end }
   end
-  return { title = "Recent activity", fields = fields,
-    paragraphs = #fields == 0 and { styled("No activity yet", "muted") } or nil }
+  local note = #entries == 0 and "No activity yet" or item.more_activity and "More in History"
+  return { title = "Recent activity", items = entries, paragraphs = note and { styled(note, "muted") } or nil }
 end
 
 local function open_pane(label, options)
@@ -1319,26 +1336,50 @@ local function relation_label(row)
   return "Requires", "accent", "←"
 end
 
-local function relations(item)
-  local fields = {}
-  for _, row in ipairs(item.relations or {}) do
+-- Older hosts only previewed a few prerequisites and file conflicts.
+local function relation_preview(item)
+  local preview, rows = item.related or {}, {}
+  for _, link in ipairs(preview.dependencies and preview.dependencies.items or {}) do
+    rows[#rows + 1] = { id = link.id, title = link.title, kind = link.kind, relation = link.relation,
+      effective_status = link.effective_status,
+      unmet = item.effective_status == "unmet prerequisites" and link.satisfied == 0 }
+  end
+  for _, scope in ipairs(preview.conflicts and preview.conflicts.items or {}) do
+    rows[#rows + 1] = { id = scope.task, title = scope.title, kind = "task", relation = "conflict",
+      effective_status = scope.status, repo = scope.repo, path = scope.path,
+      owner_agent = scope.owner_agent, owner_pane_name = scope.owner_pane_name, owner_block = scope.owner_block }
+  end
+  return rows
+end
+
+local function relations(item, compact)
+  local entries = {}
+  for _, row in ipairs(item.relations or relation_preview(item)) do
     local label, style, mark = relation_label(row)
     local title = (row.kind == "project" and "Project " or "") .. "#" .. row.id .. " " .. ui.text(row.title)
+    local value = { { title, "text" } }
     if row.relation == "conflict" then
-      title = title .. "  ·  " .. owner(row, true) .. "  ·  " .. row.repo .. ":" .. row.path
+      value[#value + 1] = { "\n" .. owner(row, true) .. "  ·  " .. row.repo .. ":" .. row.path, "muted" }
     end
-    fields[#fields + 1] = { label = label, label_style = style, icon = mark, icon_style = style, value = title,
-      suffix = title_case(row.effective_status), suffix_style = tone(row),
+    entries[#entries + 1] = {
+      id = table.concat({ row.relation, row.id, row.repo or "", row.path or "" }, "\0"),
+      label = label, label_style = style, icon = mark, icon_style = style, value = value,
+      badge = title_case(row.effective_status), badge_style = tone(row), action = "Open " .. row.kind,
       on_open = function() records:on_open(row) end }
   end
-  if #fields == 0 then return { title = "Relations", paragraphs = { styled("No relations", "muted") } } end
-  table.insert(fields, 1, { column_heading = true, label = "Relation", value = "Record", suffix = "Status", icon = "",
-    label_style = "table_heading", style = "table_heading", suffix_style = "table_heading" })
-  return { title = "Relations", fields = fields }
+  local note
+  if not item.relations then note = "Update Rex on the board host to see all relations."
+  elseif #entries == 0 then note = "No relations" end
+  if #entries > 0 and not compact then
+    table.insert(entries, 1, { column_heading = true, label = "Relation", badge = "Status", value = "Record", icon = "",
+      label_style = "table_heading", style = "table_heading", badge_style = "table_heading" })
+  end
+  return { title = "Relations", items = entries, paragraphs = note and { styled(note, "muted") } or nil }
 end
 
 local details = ui.rich_text{ word_wrap = true }
-local function describe(item, keep_position)
+local function describe(item, keep_position, compact)
+  if compact ~= nil then details.compact = compact end
   details.as_of = details:selection() and details.as_of or os.time()
   local body = field_text(item.description, item.kind == "comment" and "Empty comment" or "No description")
   if item.kind == "comment" then
@@ -1360,7 +1401,7 @@ local function describe(item, keep_position)
   if item.decision_request then
     table.insert(sections, 1, { title = "Needs decision", paragraphs = { item.decision_request } })
   end
-  if item.kind == "task" or item.kind == "project" then sections[#sections + 1] = relations(item) end
+  if item.kind == "task" or item.kind == "project" then sections[#sections + 1] = relations(item, details.compact) end
   sections[#sections + 1] = recent_activity(item, details.as_of)
   details:set_content(ui.detail_document{ sections = sections }, keep_position)
 end
@@ -1761,7 +1802,7 @@ local shortcuts = {
   { section = "Navigate" },
   { "Tab / Shift+Tab", "Switch tabs" },
   { "↑ ↓", "Select row" },
-  { "Double-click", "Open a lane or task" },
+  { "Double-click", "Open the selected record or activity event" },
   { "Ctrl+R", "Refresh" },
   { "F5", "Open the local board or follow the work pane to its new host.", short = "Switch board" },
   { "F3", "Open another board from the ones this machine knows, or from any folder.", short = "Open a board" },
@@ -1812,7 +1853,7 @@ end
 local function reply_target()
   if waiting_for_page() or state.unavailable or app.source or route.read_only then return end
   local item
-  if tree_active() or state.tab == "decisions" or state.tab == "ready" then item = list:current()
+  if lists_work() or state.tab == "decisions" or state.tab == "ready" then item = list:current()
   elseif not collection_title and (state.id or project_tab()) then item = state.item end
   if item and item.kind ~= "comment" then return item end
 end
@@ -1944,6 +1985,9 @@ function app:before_frame()
   ready.columns[2].fit = ui.compact(self.size and self.size.width or 80) and 14 or 28
   heading.left = item and { { icon(item) .. "  ", color(item) }, { item.title ~= "" and item.title or "Comment", "title" } }
   local compact = ui.compact(self.size and self.size.width or 80)
+  if state.tab == "details" and item and details.compact ~= compact and not details:selection() then
+    describe(item, true, compact)
+  end
   local location = item and (compact and "#" .. item.id or item.kind .. " #" .. item.id)
   heading.right = location and { { location, "muted" } } or nil
   if item and item.parent and not collection_title then
@@ -1988,7 +2032,13 @@ function app:before_frame()
   self.counter = not reading and (list:counter() .. (state.next_cursor and "+" or "")) or nil
   self.message = failure or read_only_message()
   self.hints = collection_title and { ui.refresh_hint } or { ui.views_hint, ui.refresh_hint }
-  if not reading and list:current() then
+  if reading and details.item_list then
+    local selected = details:current_item()
+    self.hints[#self.hints + 1] = ui.move_hint
+    if selected then
+      self.hints[#self.hints + 1] = { "↵", selected.entry.action, "success", action = "open" }
+    end
+  elseif not reading and list:current() then
     self.hints[#self.hints + 1] = ui.move_hint
     local label = (list == history or list == activity) and "View event" or list == ready and "View task" or "Open"
     if state.tab ~= "decisions" and (list ~= records or list:current().kind ~= "project") then

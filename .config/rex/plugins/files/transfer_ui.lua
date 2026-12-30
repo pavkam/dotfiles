@@ -353,8 +353,9 @@ function M.new(ui, fs, icons)
         manifest.hidden, items.hidden = h < 7, h < (danger and 3 or 2)
         local hint = page.focus == items and (removing and "Enter to inspect" or "Enter for paths") or "↑↓ to review"
         manifest.detail = #jobs > 1 and items:counter() .. " · " .. hint or hint
-        local fixed = 1 + (heading.hidden and 0 or heading.height) + (peers.hidden and 0 or peers.height)
-          + (warning.hidden and 0 or 1) + (manifest.hidden and 0 or manifest.height)
+        -- Let the column collapse heading gaps before clipping the list.
+        local fixed = 1 + (heading.hidden and 0 or heading.compact_height) + (peers.hidden and 0 or peers.height)
+          + (warning.hidden and 0 or 1) + (manifest.hidden and 0 or manifest.compact_height)
         local available = math.max(1, math.min(10, h - fixed))
         local count = 0
         for _, item in ipairs(rows) do

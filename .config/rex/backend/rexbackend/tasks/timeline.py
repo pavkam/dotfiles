@@ -137,7 +137,7 @@ def visible(event):
     return event.get("action") != "state" and (event.get("action") != "deleted" or event.get("kind") == "project")
 
 
-def contribution(t, row):
+def contribution(t, row, *, details=False):
     e = event_row(row)
     subject_id = row.get("item")
     if e.get("kind") == "comment":
@@ -156,7 +156,15 @@ def contribution(t, row):
         owner = owner_at(t.db, e.get("item"), e["id"], True)
         if owner and owner["block_id"] != e.get("block_id"):
             e["task_owner"] = owner
-    e["category"], e["summary"], e["detail"] = category, summary, excerpt(detail)
+    e["category"], e["summary"] = category, summary
+    if details and category == "comment":
+        # Use the message as written at this event, including lists and paragraph breaks.
+        body, truncated = prefix(detail or "", 240)
+        e["detail"] = body + ("…" if truncated else "")
+    else:
+        e["detail"] = excerpt(detail)
+    if details and changes.get("status"):
+        e["status"] = changes["status"][1]
     e["subject_title"] = title_at(t.db, subject_id, e["id"])
     return e
 

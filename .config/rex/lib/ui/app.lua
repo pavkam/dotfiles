@@ -123,7 +123,9 @@ local function layout(node, boxes, x, y, w, h, app)
         fixed = fixed + n
       else
         weight = weight + (child.weight or 1)
-        minimum = minimum + (child.columns and 2 or 1)
+        -- Keep room for a table heading and up to three data rows.
+        local rows = child.columns and math.min(3, math.max(1, #(child.rows or child.items or {})))
+        minimum = minimum + (rows and 1 + rows or 1)
       end
     end
   end

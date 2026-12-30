@@ -831,6 +831,16 @@ do
     eq(boxes[2].h, 1)
     eq(boxes[3].y, h)
   end
+  local table_body = ui.column{ title, ui.table{
+    columns = { { title = "Name", key = "name" } },
+    items = { { name = "A" }, { name = "B" }, { name = "C" } },
+  } }
+  for _, h in ipairs({ 6, 5, 4, 6 }) do
+    local boxes = {}
+    ui.layout(table_body, boxes, 1, 1, 30, h)
+    eq(boxes[1].h, h < 6 and 1 or 2)
+    eq(boxes[2].h, math.min(h - 1, 4))
+  end
   local group = ui.grouped_list{ items = { "a" }, groups = { { id = "g", title = "Group" } }, group_of = function() return "g" end }
   eq(plain(group:draw(12, 3, true)[1]), " Group ─────")
 end
@@ -1398,6 +1408,36 @@ do
   for _, w in ipairs({ 1, 4, 12, 20 }) do fits(rich, w, 24) end
   rich:handle("select_all")
   eq(rich:selected_text(), "界.lua  +2  −9  added\nlong/path/to/a/file.lua  +312  −17  removed")
+end
+do
+  local reader = ui.rich_text{ word_wrap = true, paragraphs = ui.detail_document{ sections = {
+    { title = "Work", items = {
+      { column_heading = true, label = "Relation", badge = "Status", value = "Record", icon = "" },
+      { id = "first", icon = "←", label = "Blocked by", badge = "Todo", value = "#4 Review request" },
+      { id = "second", icon = "→", label = "Blocking", badge = "In progress", value = "#5 Implement\nOwner" },
+    } }
+  } } }
+  local page = ui.app{ body = reader, focus = reader }
+  local wide = page:frame(90, 20)
+  local col = plain(wide[3]):find("Record", 1, true)
+  for i = 4, 5 do
+    eq(ui.width(plain(wide[i]):match("^(.-)#")) + 1, col, "Align values under their heading")
+  end
+  eq(ui.width(plain(wide[6]):match("^(.-)Owner")) + 1, col)
+  page:handle("click", 3, col)
+  page:handle("release", 3, col)
+  eq(reader:current_item(), nil, "A column heading cannot open a record")
+  page:handle("click", 5, col)
+  page:handle("release", 5, col)
+  eq(reader:current_item().id, "second")
+  page:handle("up")
+  eq(reader:current_item().id, "first")
+  local compact = plain(table.concat(page:frame(42, 20), "\n"))
+  assert(compact:match("Blocked by +Todo *\n +#4 Review request"), compact)
+  eq(reader:current_item().id, "first")
+  for _, w in ipairs({ 1, 3, 12, 20, 26, 32, 42, 54, 60, 90 }) do fits(reader, w, 30) end
+  reader:handle("select_all")
+  eq(reader:selected_text(), "Work\nRelation  Status  Record\nBlocked by  Todo  #4 Review request\nBlocking  In progress  #5 Implement\nOwner")
 end
 do
   local long = "Run compatibility checks on the full integration build"

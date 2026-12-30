@@ -684,7 +684,9 @@ class Tracker:
         history = self.scoped_events({"id": item["id"]})
         if include_timeline:
             visible = filter(timeline.visible, reversed(history))
-            item["recent_activity"] = [timeline.contribution(self, event) for event in islice(visible, 6)]
+            item["recent_activity"] = [timeline.contribution(self, event, details=True) for event in islice(visible, 6)]
+            if next(visible, None):
+                item["more_activity"] = True
         item["recent_history"] = []
         for event in reversed(history[-2:]):
             e = event_record(event)

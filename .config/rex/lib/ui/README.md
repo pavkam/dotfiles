@@ -678,9 +678,13 @@ For a third column, give a single-line value a `suffix`, for example
 aligns suffixes after the widest value in the field group, measured in
 terminal cells. It stacks labels or wraps long values when space is tight.
 `suffix_style` defaults to `"muted"`. Copied text keeps two spaces between
-columns, regardless of the display width. Set `column_heading = true` on
-the first field for a three-column table. Rows stay aligned while the middle
-column has room, then the record and its status wrap below the label.
+columns, regardless of the display width.
+
+For multiline records, give each field a `label`, a short `badge` (with
+optional `badge_style`) and a `value`. The reader aligns the badge column
+and wraps the value in the last column. On narrow panes the value moves
+below the label and badge. Set `column_heading = true` on the first row
+of a selectable `items` group for aligned headings that skip selection.
 Omit the label for an icon followed by styled text. Set `continuation = "│"`
 to draw a vertical line beside subsequent lines of that field. Icons and
 continuation lines stay out of copied text.

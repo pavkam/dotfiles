@@ -844,6 +844,12 @@ do
   end
   app:handle("text", "file-1")
   press(app, "F8")
+  for _, size in ipairs({ { 8, 3 }, { 9, 4 }, { 10, 3 } }) do
+    local dialog = frame(app, 60, size[1])
+    local _, visible = dialog:gsub("file%-%d", "")
+    eq(visible + 1, size[2], "Keep folder and file rows before spacing at height " .. size[1])
+    eq(#t.writes, 0)
+  end
   assert(frame(app, 50, 10):find("Permanent · 8 · Local", 1, true))
   enter(app)
   eq(#t.writes, 0, "Default action is Cancel")

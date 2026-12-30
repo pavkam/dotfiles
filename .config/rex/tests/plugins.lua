@@ -2748,6 +2748,7 @@ do
   local function item(id, kind, title, description, parent, total, status)
     return { id = id, kind = kind, title = title, description = description, parent = parent,
       completed = 0, total = total, effective_status = status or "open", status = status or "",
+      recent_activity = {}, relations = {},
       agent = "Planner", block_id = "block:planner", owner_agent = "", owner_block = "", watching = false }
   end
   local project = item(1, "project", "Rex", "Shared toolkit", nil, 1)
@@ -2760,7 +2761,7 @@ do
   local other = item(2, "project", "Website", "Content", nil, 0)
   local comment = item(5, "comment", "", "Narrow layout ready", task.id, 0)
   local by_id = { project, other, lane, task, comment }
-  local event = { action = "updated", kind = "task", item = task.id, agent = "Reviewer", pane_program = "shell",
+  local event = { id = 10, action = "updated", kind = "task", item = task.id, agent = "Reviewer", pane_program = "shell",
     block_id = "block:review", at = "2026-01-02T12:34:56Z" }
   local events = {
     { id = 2, item = 4, kind = "task", action = "updated", changes = { status = { before = "todo", after = "done" } },
@@ -2818,7 +2819,8 @@ do
     data.items = rows
     return data
   end
-  local note = { id = 11, kind = "comment", action = "created", agent = "Builder", pane_program = "claude",
+  local note = { id = 11, kind = "comment", item = comment.id, action = "created", agent = "Builder",
+    block_id = "block:builder", pane_program = "claude",
     at = "2026-01-02T12:35:59Z", category = "comment", summary = "Left a comment", subject_id = task.id,
     subject_title = task.title, detail = "Narrow layout ready" }
   event.subject_id, event.subject_title, event.summary = task.id, task.title, "Edited task"
@@ -3846,16 +3848,23 @@ do
   has(key(board, "left"), "2/2")
   has(open_child(), "Approve the mockups")
   check_record_tabs(lane)
+  key(board, "tab")
+  check(board.focus:current() == task)
+  task.status = "blocked"
+  has(footer(board, 130, 24), "⌃D Decide")
+  key(board, board:binding("\4"))
+  check(comment_layer.layout.block.options.command[4].decision_id == task.id)
+  task.status, comment_layer = "in review", nil
   has(close_child(), "2/2")
   key(board, "left")
-  local lane_change = { id = 22, kind = "lane", subject_id = lane.id, subject_title = lane.title,
+  local lane_change = { id = 22, kind = "lane", item = lane.id, subject_id = lane.id, subject_title = lane.title,
     category = "handoff", summary = "Assigned reviewer", detail = "Sam", agent = event.agent,
     block_id = event.block_id, at = "2026-01-02T12:34:56.009Z" }
   local long_note = setmetatable({ subject_id = project.id, detail = string.rep("Review the project ", 9) .. "end…" },
     { __index = note })
   project.recent_activity = { long_note, lane_change, event }
   has(key(board, "accelerator", "d"), "Shared toolkit")
-  local wide = screen(board, 120, 32)
+  local wide = screen(board, 120, 40)
   check(not wide:match("Progress[^\n]*Description"), "Progress sits above Description, not beside it")
   check(wide:find("Progress", 1, true) < wide:find("Description", 1, true))
   check(wide:find("Description", 1, true) < wide:find("Relations", 1, true))
@@ -3874,9 +3883,11 @@ do
   check(board.focus:selected_text():find("Progress.*\n\nDescription\nShared toolkit"))
   board:handle("document_start")
   has(wide, "end…")
-  has(wide, "Assigned reviewer  #3 Design")
+  has(wide, "Assigned reviewer")
+  has(wide, "#3 Design")
   has(wide, "Sam")
-  has(wide, "Edited task  #4 Review")
+  has(wide, "Edited task")
+  has(wide, "#4 Review")
   has(wide, "│")
   local narrow = screen(board, 42, 55)
   check(not narrow:find("Recent comments") and not narrow:find("Recent history"))
@@ -4107,11 +4118,14 @@ do
       end
       check(not frame:find("Prerequisites", 1, true) and not frame:find("↗", 1, true))
       if width == 160 then
-        check(frame:match("Relation +Record +Status"), "Align the table headings")
+        check(frame:match("Relation +Status +Record"), "Align the table headings")
         has(frame, task.description)
         has(frame, "Project #9 Platform")
         has(frame, "dotfiles:lib")
-        has(frame, "#7 Set up board")
+        check(frame:match("Blocked by +Todo +#7 Set up board"))
+      else
+        check(not frame:match("Relation +Status +Record"))
+        check(frame:match("Blocked by +Todo *\n +#7 Set up board"), frame)
         check(not frame:find("Narrow layout ready.*Narrow layout ready"))
       end
     end
@@ -4119,8 +4133,8 @@ do
     local copy = board.focus:selected_text()
     has(copy, task.description)
     has(copy, "Description\n" .. task.description)
-    has(copy, "Relations\nRelation  Record  Status")
-    has(copy, "Blocking  #8 Run CI  Todo")
+    has(copy, "Relations\nRelation  Status  Record")
+    has(copy, "Blocking  Todo  #8 Run CI")
     has(copy, "dotfiles:lib")
     check(not copy:find("│", 1, true) and not copy:find("⌃", 1, true))
     board:handle("document_start")
@@ -4143,13 +4157,37 @@ do
         break
       end
     end
+    check(not split)
+    has(footer(board, 160, 42), "Open task")
+    key(board, "open")
     check(assert(split).layout.block.options.command[4].record_id == 7)
     split = nil
     key(board, "down")
     key(board, "open")
     check(assert(split).layout.block.options.command[4].record_id == 8)
     split = nil
-    task.description, task.relations = description, nil
+    for _ = 1, 3 do key(board, "down") end
+    has(footer(board, 160, 42), "View event")
+    key(board, "open")
+    check(assert(split).layout.block.options.command[4].event_id == note.id)
+    split = nil
+    -- A mixed-version mesh exposes just the old three-row previews.
+    task.description, task.relations, task.recent_activity = description, nil, nil
+    task.related = {
+      dependencies = { items = { { id = 7, kind = "task", title = "Legacy blocker", effective_status = "todo",
+        satisfied = 0, relation = "requires" } } },
+      conflicts = { items = { { task = 6, title = "Legacy conflict", status = "in progress", repo = "repo",
+        path = "src", owner_agent = "Owner", owner_block = "block:other" } } },
+    }
+    task.recent_comments = { { agent = "Owner", block_id = "block:other", body = "Legacy reply" } }
+    key(board, "refresh")
+    local old = screen(board, 100, 48)
+    for _, text in ipairs({ "Legacy blocker", "Legacy conflict", "Legacy reply", "see all relations", "Open History" }) do
+      has(old, text)
+    end
+    check(not old:find("No relations", 1, true) and not old:find("No activity yet", 1, true))
+    task.related, task.recent_comments = nil, nil
+    task.relations, task.recent_activity = {}, { note, event }
   end
   has(show_tab("scopes"), "No file scopes declared")
   centered("No file scopes declared", 100, 28)
