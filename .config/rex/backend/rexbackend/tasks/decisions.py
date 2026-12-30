@@ -85,7 +85,9 @@ def context(t, item):
     lead, target = destination(t, item)
     # A host may qualify a block ID in transit. Pin the coordinator event instead.
     cursor = next((e["id"] for e in reversed(events(t.db, item["project"])) if e["action"] == "coordinator"), 0)
-    item.update(recipient_version=cursor, destination=target, coordinator=lead)
+    item.update(recipient_version=cursor, destination=target, coordinator=lead,
+                project_title=t.db.items[item["project"]]["title"],
+                lane_title=t.db.items[item["lane"]]["title"])
 
 
 def request(t, item, group, args):

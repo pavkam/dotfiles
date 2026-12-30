@@ -3105,6 +3105,7 @@ do
   do
     local pending = item(8, "task", "Release", "Build", lane.id, 0, "needs decision")
     pending.project, pending.version, pending.recipient_version = project.id, 18, 3
+    pending.lane, pending.lane_title, pending.project_title = lane.id, lane.title, project.title
     pending.decision_request = "Ship the import feature now? " .. string.rep("Additional details. ", 20)
     pending.ttl, pending.return_limit, pending.destination = 1, 3, "lead queue"
     pending.coordinator = { agent = "Lead", block_id = "block:lead" }
@@ -3126,21 +3127,35 @@ do
     check(args.collection == "decisions" and args.project == project.id and args.board == "shared")
     local pane = start(args)
     check(request.id == project.id and request.tab == "decisions")
-    has(screen(pane, 90, 22), "Ship the import feature now?")
+    local queue = screen(pane, 90, 22)
+    has(queue, "Ship the import feature now?")
+    check(not queue:find("Decisions", 1, true), "The native pane already names the Decisions list")
     has(footer(pane, 32, 14), "Decide")
     check(pane:selection_value() == pending.decision_request)
     click_footer(pane, "Decide", 32, 14)
     args = comment_layer.layout.block.options.command[4]
     check(args.decision_id == pending.id and args.board == "shared" and not args.decision_request)
+    has(comment_layer.layout.block.label, "Decision #8 · Release")
+    check(args.decision_parent == "pane-" .. #parents and args.decision_parent_status == pane.status.id)
     comment_layer = nil
     key(pane, "open")
     check(comment_layer.layout.block.options.command[4].decision_id == pending.id)
-    local writes, job = 0
+    local writes, job, deferred, refreshed = 0, nil, true, 0
     local host = { session = {}, json = { encode = function(v) return v end, decode = function(v) return v end },
+      block = { call = function(_, method, target)
+        check(target.block_id == args.decision_parent and target.session_id == "test")
+        if method == "program_status" then
+          return { records = { { id = pane.status.id, app = "rex-tasks", owner = { pid = 42 } } } }
+        elseif method == "process" then return { foreground = { pid = 42, name = "rex" } } end
+        check(method == "write" and target.data == "\18")
+        refreshed, feeds.decisions = refreshed + 1, {}
+        key(pane, pane:binding(target.data))
+      end },
       exec = { start = function(command, opts)
         job = { request = opts.stdin, running = function(self) return not self.result end,
           wait = function(self) return self.result end }
-        if opts.stdin.op == "get" then job.result = { ok = true, stdout = pending }
+        if opts.stdin.op == "get" then
+          if not deferred then job.result = { ok = true, stdout = pending } end
         else
           check(command[#command] == "--viewer")
           writes = writes + 1
@@ -3148,9 +3163,20 @@ do
         return job
       end } }
     local form = launch("tasks", host, nil, args)
+    has(screen(form, 32, 11), "Loading question")
+    job.result = { ok = false, stderr = "" }
+    has(screen(form, 32, 11), "Task board unavailable")
+    has(screen(form, 32, 11), "⌃R Retry")
+    key(form, form:binding("\19"))
+    check(writes == 0)
+    deferred = false
+    key(form, "refresh")
     has(screen(form, 32, 11), "Queue for Lead")
-    has(footer(form, 20, 9), "F2 Decide")
+    has(footer(form, 20, 9), "⌃S Save")
+    has(screen(form, 32, 11), "#8  Release")
+    has(screen(form, 120, 26), "◇ Design")
     has(screen(form, 120, 26), "Returns used 2/3")
+    check(form:binding("\19") == "save" and form:binding("[115;5u") == "save" and form:binding("F2") == "save")
     screen(form, 32, 11)
     local body, editor = form.body[2], form.focus
     check(body.page >= 2 and body.bar and body.top == 1)
@@ -3168,22 +3194,24 @@ do
     has(key(form, "quit"), "Discard the decision on task #8?")
     key(form, "open")
     check(not form.closed and writes == 0)
-    click_footer(form, "Decide", 32, 14)
+    click_footer(form, "Save", 32, 14)
     key(form, form:binding("F2"))
     check(writes == 1 and job.request.op == "decide" and job.request.version == 18)
     check(job.request.id == 8 and job.request.recipient_version == 3 and job.request.board == "shared")
     job.result = { ok = false, stderr = "Version changed" }
     has(screen(form), "Version changed")
+    check(refreshed == 0 and not form.closed)
     pending.version = 20
+    pending.coordinator, pending.destination = nil, "general queue"
     key(form, "refresh")
+    has(screen(form), "No lead  ↩ Return to queue")
     check(form.focus.value == "Wait for QA\nThen ship." and not form.closed)
     key(form, form:binding("\19"))
     check(writes == 2 and job.request.version == 20 and job.request.description == "Wait for QA\nThen ship.")
     job.result = { ok = true, stdout = { id = 8 } }
     form:poll_read()
-    check(form.closed and not pane.closed)
-    feeds.decisions = {}
-    has(key(pane, "refresh"), "No decisions waiting")
+    check(form.closed and not pane.closed and refreshed == 1)
+    has(screen(pane), "No decisions waiting")
     split, comment_layer = nil, nil
   end
   local board = start({ store = "store", source_block = "fixture", source_label = "Planner" })

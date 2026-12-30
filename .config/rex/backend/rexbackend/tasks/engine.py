@@ -800,7 +800,6 @@ class Tracker:
             result = self.page(self.rows("task", filters), page)
             for item in result["items"]:
                 decisions.context(self, item)
-                item["project_title"] = self.db.items[item["project"]]["title"]
         elif tab == "ready" and project_view:
             if header:
                 page["project"] = header["id"]

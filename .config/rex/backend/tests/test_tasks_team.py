@@ -104,6 +104,8 @@ class TeamTests(unittest.TestCase):
             self.lead("answer", id=question, description="Bypass")
         task = self.lead("screen", tab="decisions", id=self.p)["items"][0]
         self.assertEqual(task["decision_request"], "Which release?")
+        for view in (task, self.lead("get", id=self.a)):
+            self.assertEqual((view["project_title"], view["lane_title"]), ("Team", "Code"))
         self.assertEqual(self.lead("screen", tab="tree", folded=str(self.p))["decision_count"], 1)
         self.assertEqual(self.lead("search", tab="decisions", query="release")["count"], 1)
         other = ask()  # A later member question is for the lead, outside the user's decision.
