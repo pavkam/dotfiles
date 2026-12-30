@@ -10,6 +10,7 @@ The originating pane supplies an optional `pane_program` alongside its agent and
 |---|---|---|
 | `plugins/tasks/init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `agent_message`, `task_master`…), board resolution, opening panes |
 | `plugins/tasks/viewer.lua`, `messages.lua` | Rex | The live board viewer (Progress, History and Ready), record details and agent messages |
+| `plugins/tasks/limits.lua` | Rex | The card that edits time limits, and how durations are read and written |
 | `plugins/tasks/store.lua` | Rex | Request deadlines and error messages shared by the viewer and the Tasks API |
 | `plugins/tasks/project` | Python | The command that agents run, linked to `~/.local/bin/project` |
 | `backend/rexbackend/tasks/` | [Python backend](backend.md) | The store, run as `python3 <backend> tasks …` where the board lives |
@@ -25,7 +26,8 @@ The store package, one module per concern:
 | `boards` | Which board a pane opens, and the boards offered to choose from (`--boards`) |
 | `remote` | Boards on other computers over mesh |
 | `transport`, `discovery`, `peer` | Boards over SSH, master discovery, Codex peers |
-| `reminders` | Deadline clock, one per board, under a `flock` on `.clock` |
+| `reminders` | Deadline clock, one per board, under a `flock` on `.clock-2` |
+| `timeouts` | Time limits of blocked, in progress and in review tasks: settings, timers, warnings and the return to todo |
 | `system` | Processes from argument lists, atomic writes, `flock(2)` locks |
 | `cli` | The `project` command. Finds the caller's pane, calls the `task_tracker` action and tells people through [Mesh](mesh.md) |
 
@@ -123,13 +125,29 @@ sequenceDiagram
 
 ## Reminder clock
 
-A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock` (rewritten in place, since it is also the lock inode), publishes due reminders to the inbox, then delivers them over mesh, or into the pane of an agent without it, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never types twice. Only a confirmed draft hold, an unreachable computer or a missing receipt puts a delivery back, due 30 seconds later, up to 20 times. A notice keeps its ID, so a mailbox takes it only once.
+A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock-2` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock`, takes the due steps of [time limits](#time-limits), publishes due reminders to the inbox, then delivers them over mesh, or into the pane of an agent without it, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never types twice. Only a confirmed draft hold, an unreachable computer or a missing receipt puts a delivery back, due 30 seconds later, up to 20 times. A notice keeps its ID, so a mailbox takes it only once.
+
+- **Older clocks** hold `.clock` and know no time limits. One can run beside the new clock until it has no work left. Both mark a delivery under the board lock before they send it, so nothing goes out twice.
+- **Updates:** before each tick the clock compares its code on disk with what it runs. After a change it ends and starts the new code.
+- **Failures:** after a failed tick, such as a busy lock, it waits 5 seconds, then twice as long each time up to 5 minutes. It gives up after 20 failures in a row, and the next request starts it again. It ends when the board is gone.
+
+## Time limits
+
+`timeouts` in `.board.json` holds one timer per timed task: the event ID that brought it into its effective status, the owner, the start, the limit, the next deadline and the stage with its event and recipient. Every write, tick and delivery rebuilds the list from the items and the audit under the board lock, so file edits, prerequisites and older clients need no hooks. A stage survives only while the status entry, the owner and the passed limit do.
+
+- **Steps:** a tick takes at most one step per task and sets the next deadline 10 minutes after that. An outage never skips a step.
+- **Audit:** a warning is an event on the task that raises the board revision and leaves the task's version alone, so reviews of that version stay valid. The return is an ordinary update by `Tasks`, with the usual return count.
+- **Messages:** `timeout_notices` is a queue of its own. A warning is checked against its timer before each attempt and dropped when the task has moved on. The message about a return always goes out. Finished entries stay for a week for the inbox.
+- **Existing boards** have no timers. The first read, or `tasks --resume <board>`, starts the clock, and long overdue tasks begin with the owner's warning. A read also starts it when an older client left the timers outdated.
+- **A copy** that is read while the master is unreachable never starts a clock.
+- **Settings** are fields of the project and lane documents, there only when set. `set_limits` is trusted from a viewer only, like `block` and `decide`. Other writes follow the team rules.
 
 ## Tests
 
 - `backend/tests/test_tasks_boards.py`: which board a pane opens and the list of boards.
 - `backend/tests/test_tasks_cli.py`: the `project` command with the real store and a real mesh daemon, behind a fake `rex`.
 - `backend/tests/test_tasks_mesh.py`: one board for agents on two computers, with two real daemons and clones, and what another computer cannot do.
+- `backend/tests/test_tasks_timeouts.py`: every step of a time limit at a controlled time, settings and permissions, delivery, and real clocks beside an older one and after an update.
 - `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.
 - `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport and masters.
 - `tests/task_*_e2e.py` on the [SSH rig](testing.md): the master and messages over a real sshd, shipping the backend into each sandbox.

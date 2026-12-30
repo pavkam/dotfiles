@@ -89,6 +89,20 @@ The list belongs to the machine the pane runs on. It is not offered for a board
 read through plain SSH. Pass `repository=` to `open_tasks` to open a folder’s
 board from a script.
 
+### Set time limits on the board
+
+Select a project or lane in Progress and choose **Ctrl+P → Set project time limits**
+or **Set lane time limits**. **Details** lists the three limits in force under
+**Time limits** and says whether each is set here, inherited or the default.
+Press **Enter** on one to change it.
+
+Enter a time such as `45m`, `1h 30m` or `2d`. A plain number counts minutes. Leave a
+field empty, or choose **Reset** for all three, to use the project's limit on a lane
+and one hour on a project. **Tab** and **↑/↓** move between the fields. **Enter**, **F2**
+or **Ctrl+S** saves and **Esc** cancels. If someone else changed the record in the
+meantime, press **Ctrl+R** to load it. The card keeps what you typed.
+[Time limits](#time-limits) says what happens when one passes.
+
 ### Questions for you
 
 Press **F9** in Progress or choose **Tasks: Decisions** in Rex. A separate pane
@@ -123,10 +137,17 @@ Without a coordinator, an ordinary project returns the task to its general queue
 User decisions start a fresh submission. Attach new evidence before review.
 
 Active tasks show their workflow stage and claim owner below the title. Tasks
-in progress or in review end that line with the time since they entered the
-status, such as `◷ 12m`, `◷ 1h 05m` or `◷ 2d 4h`. Comments and edits don't reset it.
-Phone-size panes show it on the title row when there is room. A task
-waiting on prerequisites names the first blocker and counts any others. Open
+in progress, in review or blocked by an agent end that line with the time since
+they entered the status and their limit, such as `◷ 48m / 1h`. Comments and edits
+don't reset it. The clock turns amber at 80% of the limit and red with `⚠` once it
+is over. A line below then says what the board does next: **Next alert in 7m**
+(**Lead alert** when another agent leads the project), **Reopens in 4m**, or **Needs decision in 4m** when the task has no returns left.
+**Alert missed** means that the last alert could not be delivered.
+A lane's **Tasks** tab and the task's **Details** show the same. Phone-size panes
+show the clock on the title row when there is room, and drop the limit first.
+Your own holds, pending decisions, integration and tasks waiting on prerequisites have no clock.
+A board on a computer with an older Rex shows the time without a limit.
+A task waiting on prerequisites names the first blocker and counts any others. Open
 **Details** and look under **Relations** for the full list, including inherited project dependencies.
 **Manually blocked** identifies a task an agent explicitly paused.
 
@@ -316,7 +337,9 @@ project move TASK done
   Review, integration, owned blocks and active work hidden by dependencies
   retain their slots. If blocked work holds the last slot needed for its
   prerequisite, preserve the patch and return the task to the queue with its
-  dependency set. Never release a live writer on a timeout.
+  dependency set. Past its [time limit](#time-limits) the board returns a task by
+  itself. That frees the claim and leaves the worktree alone, so check that the
+  previous writer has stopped before you assign the task again.
 - **Questions.** Ask on an active task before integration. Pause explicitly
   if necessary. A question remains in the brief after acknowledgement and
   after lead recovery. The lead answers once by question ID. Both messages
@@ -360,6 +383,39 @@ At zero the task switches to **Needs decision**, retaining its claim and file
 reservations. A user decision restores the exhausted budget. Other decisions
 preserve the remaining count. Check **Returns used** in Details. The lead can
 change the limit before exhaustion without erasing returns already used.
+
+### Time limits
+
+A task can stay in progress, in review or manually blocked for **one hour** each.
+Then the board acts, on every project and with no viewer open:
+
+1. It tells the owner.
+2. If the status is the same 10 minutes later, it tells the lead.
+3. If it is the same after 10 more minutes, the task goes back to todo without an
+   owner. The WIP slot and files are free, and both get a message.
+
+A new status or owner stops this, and so does a limit raised past the time already
+spent. Comments and edits don't. Each step gets its
+full 10 minutes, also after the computer was off. Without a lead the owner gets both
+warnings, and without an owner the lead does. With neither, nothing happens. A
+lead who takes over after the second warning gets a new one and another 10 minutes.
+The return spends one of the task's returns. When none is left, the task goes to
+**Needs decision** and keeps its claim. Artifacts, comments and worktrees stay.
+
+A user's block, a pending decision, an unmet prerequisite and integration have no limit.
+
+Set limits in minutes for a project or a lane. A lane inherits what it doesn't set
+from its project. `0` goes back to the inherited limit. In team mode only the lead
+and you, on the board, can change them.
+
+```sh
+project create "Search indexing" --review-minutes 120
+project lane PROJECT "Migrations" --progress-minutes 180
+project edit LANE --progress-minutes 0 --blocked-minutes 30
+```
+
+A message that was held or refused goes out again every 30 seconds, up to 20 times.
+If the owner's never arrived, History says so and the lead is told.
 
 ### Keep the team moving
 
@@ -483,6 +539,7 @@ project task LANE "Verify index" --needs BUILD --ready
 project claim PROJECT --lane LANE
 project comment BUILD "Index built. Corpus checks passed."
 project move BUILD done
+project edit LANE --progress-minutes 120
 project tasks PROJECT --lane LANE --status todo
 ```
 
@@ -520,8 +577,9 @@ acknowledgements belong to the caller's block.
 
 | Operation | Arguments and result |
 | --- | --- |
-| `create` | `kind=project\|lane\|task\|comment`. A lane takes a project `parent`, a task takes a lane, and a comment takes a project, lane or task. Work items require `title`. A comment requires its body in `description`. |
-| `get`, `update` | `id`. Update any combination of `title`, `description`, `color` (#RRGGBB), `icon`, or the task's `status` and `superseded_by`. Pass the last observed `version` to detect intervening changes. |
+| `create` | `kind=project\|lane\|task\|comment`. A lane takes a project `parent`, a task takes a lane, and a comment takes a project, lane or task. Work items require `title`. A comment requires its body in `description`. A project or lane takes the [time limits](#time-limits) `blocked_minutes`, `progress_minutes` and `review_minutes`, from 1 to 525600. |
+| `get`, `update` | `id`. Update any combination of `title`, `description`, `color` (#RRGGBB), `icon`, the task's `status` and `superseded_by`, or the time limits of a project or lane, where 0 removes one. Pass the last observed `version` to detect intervening changes. Projects and lanes return the limits that apply as `time_limits`. A timed task returns `status_since`, `limit_minutes` and the Unix time of the next step as `timeout_due`. `timeout_stage` is `owner` or `lead` once they were warned, and `timeout_missed` is true if that message did not arrive. `show`, `list`, `claim` and the `tree`, `work` and `details` screens return the task fields too. |
+| `set_limits` | Project or lane `id`, current `version` and one or more time limits. For the interactive board only. |
 | `show` | `id`. Returns `item` and the first 100 entries of each related list under `pages` in one board read. Lanes have comments, artifacts and tasks. Tasks have comments, artifacts, needs, paths and conflicts. `project show` fetches any remaining pages. |
 | `list` | Required `kind`, optional `project`, `lane`, `parent`, effective `status`, `limit` and `cursor`. The `needs decision` filter checks workflow status even with unmet prerequisites. |
 | `screen` with `tab=decisions` | Optional project `id` and paging. Returns the pending questions, their destinations and a total `decision_count`. |
@@ -609,7 +667,7 @@ one Rex timer while reminders are pending, independently of open viewers. When d
 every Rex block that has contributed to the project by then receives one durable notification.
 The reminder also goes to each agent over mesh, on whichever computer it runs.
 A closed pane or unreachable return route leaves the reminder in the agent’s inbox. Project deletion
-removes pending reminders and inbox entries. After an authority restart, the next Tasks request resumes overdue work.
+removes pending reminders and inbox entries. After an authority restart, the next Tasks request resumes overdue work, including time limits.
 Deadlines and cancellation appear in project History.
 
 **Deliverables.** Attach a reference to an accessible file, patch, commit, report
@@ -722,7 +780,8 @@ cycles across project and task dependencies, roll back the whole change.
 
 An unfinished task with an unsatisfied prerequisite gets the effective status
 `unmet prerequisites`. Its requested workflow status resumes when those inputs
-clear. Manual `blocked` covers a blocker that an agent needs to clear.
+clear. Manual `blocked` covers a blocker that an agent needs to clear. It has a
+[time limit](#time-limits), as do `in progress` and `in review`.
 A done task satisfies a dependency. A cancelled prerequisite holds its
 dependents until the edge is removed. A superseded prerequisite follows its
 replacement. Project prerequisites apply to every task in the waiting project.
@@ -764,9 +823,9 @@ and projects removed directly on disk are excluded from the viewer and event
 queries. Reading a board does not purge those archives.
 
 To copy or version a board, include its numbered directories, `.board.json`
-(coordination state, links and cursors) and `.history/` (audit events). The tracker
+(coordination state, time limits, links and cursors) and `.history/` (audit events). The tracker
 locks the board during a request and finishes an interrupted file transaction
-on the next access. Keep `.lock`, `.clock` and `.pending.json` local. Newly
+on the next access. Keep `.lock`, `.clock`, `.clock-2` and `.pending.json` local. Newly
 created boards are Git-ignored by default.
 
 ## Development

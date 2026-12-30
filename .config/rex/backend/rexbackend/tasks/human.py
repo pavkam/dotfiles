@@ -1,7 +1,10 @@
 """How project prints for people. --human shows these views, and every other reply the generic rendering."""
 import sys
+import time
 
 from .. import _output as output
+from . import timeouts
+from .reminders import timestamp
 
 STATUS = {"done": "ok", "in progress": "warn", "in review": "warn", "integrating": "warn", "blocked": "error",
           "needs decision": "error", "unmet prerequisites": "muted", "cancelled": "muted", "superseded": "muted",
@@ -37,8 +40,33 @@ def item(row, extra=""):
         tail.append(f"{row.get('completed', 0)}/{row['total']} done")
     if row.get("version") is not None:
         tail.append(f"v{row['version']}")
+    if row.get("limit_minutes"):
+        extra = spent(row) + extra
     line = " ".join(p for p in parts if p)
     return line + (f"  {output.paint(', '.join(map(str, tail)), 'muted')}" if tail else "") + extra
+
+
+def spent(row, now=None):
+    """How long a task has been in its status, of how long it may, and who heard about it."""
+    since, limit = timestamp(row.get("status_since")), row["limit_minutes"] * 60
+    now = time.time() if now is None else now
+    stage, due = row.get("timeout_stage"), row.get("timeout_due")
+    text = f"{timeouts.duration(int(now) - since)} of {timeouts.duration(limit)}" if since else f"limit {timeouts.duration(limit)}"
+    if stage:
+        told = "not reached" if row.get("timeout_missed") else "told"
+        text += f", {stage} {told}, " + ("the lead is next" if stage == "owner" else "back to todo") + (
+            f" in {timeouts.duration(max(60, due - int(now) + 59))}" if due else "")
+    late = since and now - since >= limit
+    near = since and now - since >= limit * 0.8
+    return "  " + output.paint(text, "error" if stage or late else "warn" if near else "muted")
+
+
+def limits(row):
+    """The limits of a project or lane. The ones it sets itself stand out."""
+    parts = [f"{output.clean(state)} " + output.paint(timeouts.duration(row["time_limits"][key] * 60)
+                                                      + ("" if row.get(key) else " (inherited)"), "value" if row.get(key) else "muted")
+             for state, key in timeouts.FIELDS.items() if key in row["time_limits"]]
+    return f"{output.paint('time limits', 'label')} " + " · ".join(parts)
 
 
 def comment(row):
@@ -117,7 +145,7 @@ def people(reply):
 def detail(reply):
     head = item(reply["item"])
     body = paragraph(reply["item"]["description"]) if reply["item"].get("description") else ""
-    out = [head] + ([body] if body else [])
+    out = [head] + ([body] if body else []) + ([limits(reply["item"])] if reply["item"].get("time_limits") else [])
     if reply["item"].get("decision_request"):
         out.append(f"{output.paint('Waiting for the user', 'warn')}\n{paragraph(reply['item']['decision_request'])}")
     lines = ((("lanes", "Lanes"), item), (("tasks", "Tasks"), item), (("needs", "Needs"), item))
@@ -161,6 +189,8 @@ def view(op, data):
         text = item(data) + ("\n" + paragraph(data["description"]) if data.get("kind") != "comment" and data.get("description") else "")
         if data.get("kind") == "comment":
             text = comment(data)
+        if data.get("time_limits"):
+            text += "\n" + limits(data)
         if data.get("decision_request"):
             text += f"\n{output.paint('Waiting for the user', 'warn')}\n{paragraph(data['decision_request'])}"
         return text + extra

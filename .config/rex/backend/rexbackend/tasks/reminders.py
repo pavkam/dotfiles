@@ -1,9 +1,11 @@
 """Project deadlines live on the board authority, independently of open viewers.
 
-One clock per board serves all its projects. It runs under an exclusive
-flock(2) on .tasks/.clock (the lock older clients also take) in a detached
-process, sleeps until the next deadline or a change of .clock, and delivers
-due reminders through the inbox and the recipient panes.
+One clock per board serves all its projects, with their time limits
+(timeouts.py). It runs under an exclusive flock(2) on .tasks/.clock-2 in a
+detached process, sleeps until the next deadline or a change of .clock, and
+delivers what is due through the inbox and to the agents. Clocks from before
+time limits hold .clock instead. One can run beside this clock until it
+retires: both mark a delivery under the board lock before they send it.
 """
 import fcntl
 import os
@@ -11,12 +13,15 @@ import re
 import sys
 import time
 
-from . import coordination, jsonx, scheduling, system, team
+from . import coordination, jsonx, scheduling, system, team, timeouts
 from .values import fail, first, is_int, number, trim
 
 LEAD_INTERVAL = 600
 HOLD_INTERVAL = 30
 HOLD_RETRIES = 20
+LOCK = "/.clock-2"
+# After a failed tick the clock waits this long, twice as long each time up to the most, and gives up at last.
+PAUSE, LONGEST_PAUSE, FAILURES = 5, 300, 20
 
 
 def review_needs_handoff(t, group, task, after, through):
@@ -330,7 +335,8 @@ def read_in_inbox(db, event, project, block):
 def claim(db):
     # File edits can change the next recipient's work while the previous send runs.
     schedule_leads(db)
-    notice = lead_notice(db)
+    timeouts.schedule(db)
+    notice = lead_notice(db) or timeouts.claim(db)
     if notice:
         return notice
     rows, deliveries = records(db)
@@ -367,6 +373,11 @@ def lead_deadlines(state):
     return deadlines
 
 
+def deadlines(state):
+    """Everything that a request can reschedule."""
+    return lead_deadlines(state) + timeouts.deadlines(state)
+
+
 def next_wake(path):
     """Seconds until the board's next reminder work (0: deliveries pending),
     or None. Reads only the atomically replaced state file."""
@@ -378,11 +389,13 @@ def next_wake(path):
         fail("Expected a Tasks state file")
     raw = system.read(state_path) if found else b"{}"
     state = jsonx.decode(raw if raw is not None else b"{}")
+    if "timeouts" not in state and state.get("fingerprints"):
+        return 0  # A board from before time limits
     retries = [retry_time(d) for d in state.get("reminder_deliveries") or []
                if first(d.get("status"), "pending") == "pending"]
     if 0 in retries:
         return 0
-    due = min(lead_deadlines(state) + retries, default=None)
+    due = min(deadlines(state) + retries, default=None)
     for row in state.get("reminders") or []:
         if first(row.get("status"), "scheduled") == "scheduled" and (due is None or row["due"] < due):
             due = row["due"]
@@ -403,6 +416,7 @@ def tick(boardpath, send=None):
 
     def first_pass(db):
         publish(db, int(time.time()))
+        timeouts.advance(db)
         return claim(db)
     delivery = transaction(path, True, first_pass)
     for attempt in range(1, 5):
@@ -430,6 +444,8 @@ def tick(boardpath, send=None):
                     if (lead and lead["block_id"] == delivery["block_id"]
                             and lead.get("checked_through") == delivery["checked_through"]):
                         lead["review_retry"] = note
+            if "timeout" in delivery:
+                timeouts.settle(db, delivery, queued if ok else None)
             if ok and queued in (True, "held") and "event" in delivery:
                 for d in db.state["reminder_deliveries"]:
                     if d.get("event") == delivery["event"] and d.get("block_id") == delivery["block_id"]:
@@ -452,11 +468,12 @@ def entry():
     return [sys.executable or "python3", os.path.dirname(os.path.dirname(os.path.abspath(rexbackend.__file__)))]
 
 
-def ensure_clock(boardpath, schedule_changed):
+def ensure_clock(boardpath, schedule_changed, outdated=False):
     """Starts the board's reminder clock unless one already runs; a changed
-    schedule touches .clock, which wakes a running clock."""
+    schedule touches .clock, which wakes a running clock. Outdated time limits
+    need a tick before the state says what is due."""
     path = board_path(boardpath)
-    pending = next_wake(path) is not None
+    pending = outdated or next_wake(path) is not None
     if not pending and not schedule_changed:
         return
     signal = path + "/.clock"
@@ -468,8 +485,7 @@ def ensure_clock(boardpath, schedule_changed):
     if not pending and not found:
         return
     if schedule_changed or not found:
-        # Prepare the lock inode before detaching, even on resume. A wake must
-        # rewrite it in place so the supervisor keeps the same lock.
+        # Rewrite it in place: a clock from before time limits holds a lock on this inode.
         previous = os.umask(0o077)
         try:
             with open(signal, "w") as handle:
@@ -479,25 +495,52 @@ def ensure_clock(boardpath, schedule_changed):
     if not pending:
         return
     # Frequent board reads should not spawn another process for a running clock.
-    if found:
-        with open(signal, "rb") as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return
+    try:
+        with open(path + LOCK, "rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass
+    except BlockingIOError:
+        return
     system.detach(entry() + ["tasks", "--supervise", path])
 
 
+def code():
+    """What this backend looks like on disk, to notice an update. None when it is gone."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        if not os.path.isdir(here):
+            return os.stat(entry()[1]).st_mtime_ns
+        with os.scandir(here) as files:
+            return sorted((f.name, f.stat().st_mtime_ns) for f in files if f.name.endswith(".py"))
+    except OSError:
+        return None
+
+
 def clock(path, sleep=time.sleep):
-    """Ticks while reminder work remains: when a deadline passes or .clock changes."""
-    signal, next_due = None, 0
+    """Ticks while reminder work remains: when a deadline passes or .clock changes.
+    Ends for an update of its code, so that supervise starts the new one."""
+    signal, next_due, running, failures = None, 0, code(), 0
     while True:
         stamp = system.read(path + "/.clock")
+        if stamp is None:
+            return  # The board is gone.
         if stamp == signal and time.time() < next_due:
             sleep(1)
             continue
+        if code() != running:
+            return
         signal = stamp
-        delay = tick(path)
+        try:
+            delay = tick(path)
+            failures = 0
+        except Exception as error:
+            # A busy lock or a file somebody is editing must not end all reminders of the board.
+            failures += 1
+            if failures == FAILURES:
+                raise
+            sys.stderr.write("Tasks clock: %s\n" % error)
+            delay = min(LONGEST_PAUSE, PAUSE * 2 ** (failures - 1))
         if delay is None:
             return
         next_due = time.time() + delay
@@ -506,10 +549,9 @@ def clock(path, sleep=time.sleep):
 def supervise(path):
     """The clock under the lock, then a resume once it is released, since a
     writer may have tried to start a clock while this one was retiring."""
-    signal = path + "/.clock"
     previous = os.umask(0o077)
     try:
-        fd = os.open(signal, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(path + LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     finally:
         os.umask(previous)
     try:

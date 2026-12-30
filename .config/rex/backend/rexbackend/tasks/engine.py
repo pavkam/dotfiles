@@ -2,7 +2,7 @@
 from collections import deque
 from itertools import islice
 
-from . import coordination, decisions, scheduling, system, team, timeline
+from . import coordination, decisions, scheduling, system, team, timeline, timeouts
 from .values import (DEFAULTS, add_event, assign, clean, copy, event_record, events, fail, first, is_int,
                      item_record, lua_string, next_id, number, ordered, page_size, pair, prefix, same, trim,
                      casefold, version)
@@ -18,10 +18,9 @@ TASKS = {"task"}
 PROJECTS = {"project"}
 CLOSED = words("done cancelled superseded")
 ACTIVE = {"in progress", "in review", "integrating"}
-TIMED = {"in progress", "in review"}  # Progress shows how long a task has been in these
 STATUSES = {"backlog", "todo", "blocked", decisions.PENDING} | CLOSED | ACTIVE
 
-FIELDS = "title description color icon status superseded_by"
+FIELDS = "title description color icon status superseded_by " + " ".join(timeouts.NAMES)
 EDITABLE = words(FIELDS)
 PAGING = "limit cursor"
 OPTIONS = {
@@ -45,9 +44,11 @@ OPTIONS = {
 }
 OPTIONS.update(team.OPTIONS)
 OPTIONS.update(decisions.OPTIONS)
+OPTIONS.update(timeouts.OPTIONS)
 OPTIONS = {op: words(keys) for op, keys in OPTIONS.items()}
 WRITES = words("create update delete cancel depend undepend claim prioritize scope unscope watch unwatch ack "
-               "attach detach coordinate uncoordinate remind cancel_reminder") | set(team.OPTIONS) | set(decisions.OPTIONS)
+               "attach detach coordinate uncoordinate remind cancel_reminder") | (
+                   set(team.OPTIONS) | set(decisions.OPTIONS) | set(timeouts.OPTIONS))
 SCHEDULED = words("claim queue prioritize scope unscope scopes conflicts")
 COORDINATED = words("watch unwatch watches inbox wait ack attach detach artifacts coordinate uncoordinate brief")
 REMINDERS = words("remind reminders cancel_reminder")
@@ -248,7 +249,8 @@ class Tracker:
                 out.append(copy(row))
         return out
 
-    def log(self, row, action, changes):
+    def log(self, row, action, changes, touch=True):
+        """Record an event. Without touch the item keeps its version, so reviews and version checks still hold."""
         event_id = next_id(self.db.revision)
         event = {"project": row.get("project"), "lane": row.get("lane"), "parent": row.get("parent"),
                  "kind": row.get("kind"), "id": event_id, "item": row.get("id"), "action": action,
@@ -257,6 +259,8 @@ class Tracker:
         if self.pane_program:
             event["pane_program"] = self.pane_program
         add_event(self.db, event)
+        if not touch:
+            return event_id
         target = self.db.items[row["id"]]
         target["pane_program"] = self.pane_program
         target["version"], target["block_id"], target["agent"], target["pane_name"] = (
@@ -292,6 +296,8 @@ class Tracker:
                         out["status"] = status(value)
                     else:
                         out["superseded_by"] = self.item(value, TASKS)["id"]
+                elif key in timeouts.NAMES:
+                    out.update(timeouts.chosen(item, {key: value}))
                 else:
                     if item.get("kind") == "comment" and key != "description":
                         fail("Comments use description for the body")
@@ -324,6 +330,8 @@ class Tracker:
         text = {"description": row.get("description")}
         if row["kind"] != "comment":
             text["title"], text["icon"], text["color"] = row.get("title"), row.get("icon"), row.get("color")
+        if row["kind"] in timeouts.HOLDERS:
+            text.update((key, row[key]) for key in timeouts.NAMES if key in row)
         self.fields(text, row)
         if row["kind"] == "task":
             self.fields({"status": status(row.get("status"))}, row)
@@ -500,7 +508,7 @@ class Tracker:
         self.refresh(affected)
         return {"deleted": pid}
 
-    def update(self, item, args):
+    def update(self, item, args, action="updated"):
         if not any(key in EDITABLE for key in args):
             fail("Specify a field to update")
         values = self.fields(args, item)
@@ -512,7 +520,7 @@ class Tracker:
         elif state in ACTIVE and (item.get("owner_block") == "" or item.get("status") in CLOSED):
             values["owner_block"], values["owner_agent"], values["owner_pane_name"] = (
                 self.block, self.agent, self.pane_name)
-        if self.change(item, values, "updated") and (args.get("status") is not None
+        if self.change(item, values, action) and (args.get("status") is not None
                                                      or args.get("superseded_by") is not None):
             self.refresh([item["id"]])
 
@@ -551,7 +559,7 @@ class Tracker:
 
     def mutate(self, op, args):
         if op == "create":
-            return self.create(args)
+            return timeouts.annotate(self.db, self.create(args))
         item = self.item(args.get("id"))
         version(item, args)
         if op == "delete":
@@ -562,7 +570,7 @@ class Tracker:
             self.update(item, args)
         else:
             self.dependency(item, op, args)
-        return self.item(item["id"])
+        return timeouts.annotate(self.db, self.item(item["id"]))
 
     def page(self, rows, args, newest=False, order=None):
         limit = page_size(args)
@@ -592,7 +600,11 @@ class Tracker:
                 fail("Unknown status")
             filters["status" if state == decisions.PENDING else "effective_status"] = state
         rows = [row for row in self.rows(args["kind"], filters) if visible(row, args)]
-        return self.page(rows, args, args["kind"] == "comment")
+        page = self.page(rows, args, args["kind"] == "comment")
+        if args["kind"] == "task":
+            for item in page["items"]:
+                timeouts.annotate(self.db, item)
+        return page
 
     def projects(self, args):
         rows = [row for row in self.rows("project") if visible(row, args)]
@@ -747,20 +759,9 @@ class Tracker:
             if found:
                 item["blocker"] = {"id": found["id"], "kind": found["kind"],
                                    "title": prefix(found["title"], 160)[0], "count": count}
-        if item.get("effective_status") in TIMED:
-            since = self.status_since(item)
-            if since:
-                item["status_since"] = since
+        timeouts.annotate(self.db, item)
         if item["kind"] == "project":
             item["coordinator"] = coordination.coordinator(self, item["id"])
-
-    def status_since(self, item):
-        """When the item entered its current effective status, or None if the audit does not say."""
-        for event in reversed(events(self.db, item["id"])):
-            change = (event.get("changes") or {}).get("effective_status")
-            if change:
-                return event.get("at") if change[1] == item["effective_status"] else None
-        return None
 
     def tree(self, args, project):
         folded = set()
@@ -942,8 +943,11 @@ class Tracker:
             if args.get("hide_finished") is not None:
                 page["hide_finished"] = args["hide_finished"]
             result = self.listing(page)
+            for item in result["items"] if page["kind"] in timeouts.HOLDERS else ():
+                timeouts.annotate(self.db, item)
         result.update(revision)
         if header:
+            timeouts.annotate(self.db, header)
             coordination.mark_watches(self, [header])
             if header["kind"] == "project":
                 header["coordinator"] = coordination.coordinator(self, header["id"])
@@ -962,7 +966,7 @@ class Tracker:
             decisions.context(self, item)
             if item["kind"] == "project":
                 item["coordinator"] = coordination.coordinator(self, item["id"])
-            return item
+            return timeouts.annotate(self.db, item)
         if op == "event":
             row = self.db.events.get(number(args.get("id"), "id"))
             if not row or not self.live_project(row):
@@ -1026,6 +1030,8 @@ class Tracker:
                 return response(team.run(self, op, args))
             if op in decisions.OPTIONS:
                 return response(decisions.run(self, op, args))
+            if op in timeouts.OPTIONS:
+                return response(timeouts.run(self, op, args))
             if self.db.state.get("teams"):
                 team.guard(self, op, args)
         if op in REMINDERS:

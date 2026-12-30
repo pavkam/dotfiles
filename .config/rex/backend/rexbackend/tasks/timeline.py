@@ -1,4 +1,5 @@
 """Attribute contributions using only the audit that existed at the event cursor."""
+from . import timeouts
 from .values import collapse, event_row, events, fail, first, lua_string, number, prefix, trim
 
 STATUS_LABELS = {
@@ -80,6 +81,21 @@ def describe(db, event, changes):
         return "handoff", "User decided", detail
     if action == "blocked by user":
         return "dependency", "Blocked by user", None
+    if action == timeouts.RESET:
+        previous = field("owner_pane_name", 1) or field("owner_agent", 1)
+        return ("release", "Returned to todo at the time limit", ("Released the claim of " + previous) if text(previous) else None) \
+            if field("status") == "todo" else ("dependency", "Needs decision after the time limit", field("decision_request"))
+    if action == timeouts.WARNING:
+        detail = "Told %s · limit %s" % (field("told"), timeouts.duration((field("limit_minutes") or 0) * 60))
+        if text(field("unreached")):
+            detail += " · notice to %s not delivered" % field("unreached")
+        return "coordination", "Time limit passed" if field("timeout_stage") == "owner" else "Time limit escalated", detail
+    if action == timeouts.MISSED:
+        return "coordination", "Time limit notice not delivered", field("told")
+    if action in ("updated", timeouts.CHANGED) and any(key in changes for key in timeouts.NAMES) and "title" not in changes:
+        return "work", "Changed time limits", " · ".join(
+            "%s %s" % (state.capitalize(), timeouts.duration(field(key) * 60) if field(key) else "inherited")
+            for state, key in timeouts.FIELDS.items() if key in changes)
     if field("status") == "needs decision":
         return "dependency", "Needs decision", field("decision_request")
     if edit and kind == "task":

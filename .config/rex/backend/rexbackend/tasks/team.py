@@ -1,5 +1,5 @@
 """Optional project rules for cooperative agents. All decisions use the board lock."""
-from . import coordination, scheduling
+from . import coordination, scheduling, timeouts
 from .values import clean, events, fail, number, pair, trim, version
 
 OPTIONS = {
@@ -85,6 +85,8 @@ def snapshot(t, group):
     for event in reversed(events(t.db)):
         if not by_id:
             break
+        if event["action"] in timeouts.CLOCK:
+            continue
         row = by_id.pop(event.get("parent") if event["kind"] == "comment" else event["item"], None)
         if row:
             row["last_event"], row["at"] = event["id"], event["at"]

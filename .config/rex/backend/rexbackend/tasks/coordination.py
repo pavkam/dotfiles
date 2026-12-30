@@ -72,7 +72,8 @@ def set_watch(t, item_id, enabled, since=None):
 
 
 def deliveries(t):
-    return {d.get("event") for d in rows(t.db, "reminder_deliveries") if d.get("block_id") == t.block}
+    return {d.get("event") for name in ("reminder_deliveries", "timeout_notices") for d in t.db.state.get(name) or []
+            if d.get("block_id") == t.block}
 
 
 def matching_watch(event, watched):
@@ -203,9 +204,10 @@ def assign_coordinator(t, args, enabled):
 
 def brief(t, args):
     project = t.item(args.get("project"), PROJECTS)
+    from . import team, timeouts
     lanes = t.page(t.rows("lane", {"project": project["id"]}), args)
     for index, row in enumerate(lanes["items"]):
-        lane = item_record(row)
+        lane = timeouts.annotate(t.db, item_record(row))
         lanes["items"][index] = lane
         lane["statuses"] = {}
         for task in t.rows("task", {"lane": lane["id"]}):
@@ -213,7 +215,6 @@ def brief(t, args):
             lane["statuses"][state] = lane["statuses"].get(state, 0) + 1
     lanes["project"], lanes["coordinator"], lanes["version"] = (
         project["id"], coordinator(t, project["id"]), project.get("version"))
-    from . import team
     group = team.policy(t, project["id"])
     if group:
         lanes["team"] = team.snapshot(t, group)

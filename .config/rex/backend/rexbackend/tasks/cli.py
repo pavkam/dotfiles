@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import _output as output
 from ..mesh import MeshError, hostname, identity, service
-from . import human, jsonx, questions, remote
+from . import human, jsonx, questions, remote, timeouts
 from .engine import show_lists
 from .values import Failure
 
@@ -284,15 +284,20 @@ def show(board, args):
     return {"item": item, **lists}
 
 
+def limits(args):
+    """The time limits given as options."""
+    return {key: getattr(args, key) for key in timeouts.NAMES if getattr(args, key) is not None}
+
+
 def create(board, args):
-    item = board.call("create", kind="project", title=args.title, description=args.description)
+    item = board.call("create", kind="project", title=args.title, description=args.description, **limits(args))
     if not args.wip:
         return item
     return after(item, lambda: board.call("team", project=item["id"], wip=args.wip) and board.call("get", id=item["id"]))
 
 
 def lane(board, args):
-    return board.call("create", kind="lane", parent=args.project, title=args.title, description=args.description)
+    return board.call("create", kind="lane", parent=args.project, title=args.title, description=args.description, **limits(args))
 
 
 def after(item, step):
@@ -325,6 +330,7 @@ def task(board, args):
 
 def edit(board, args):
     fields = {k: getattr(args, k) for k in ("title", "description") if getattr(args, k) is not None}
+    fields.update(limits(args))
     if not fields and not args.path and not args.needs and args.priority is None:
         raise Failure("Name something to change. See project edit --help.")
     if fields:
@@ -502,6 +508,13 @@ def positive(value):
     return number
 
 
+def minutes(value):
+    number = int(value)
+    if not 0 <= number <= timeouts.MOST:
+        raise argparse.ArgumentTypeError(f"use 1 to {timeouts.MOST} minutes, or 0 for the inherited limit")
+    return number
+
+
 def place(value):
     repo, _, path = value.partition(":")
     if not repo or not path:
@@ -522,6 +535,7 @@ def parser():
   project create "Search indexing" --wip 1
   project lane 12 "Index"
   project task 13 "Build index" --path search:src/index --ready
+  project edit 13 --progress-minutes 120
   project claim 12
   project escalate 14 --questions '[{"type":"single","prompt":"Where should the index live?","options":["Memory","Disk"]}]'
   project comment 14 "Approach: rebuild in place"
@@ -557,6 +571,12 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
                              help="an item that has to be done first. Repeat for more")
         command.add_argument("--priority", type=int, help="higher goes first. The default is 0")
 
+    def timed(command):
+        for state, key in timeouts.FIELDS.items():
+            command.add_argument("--" + key.replace("_", "-"), type=minutes, metavar="N",
+                                 help=f"how long a task may stay {state} before the board steps in. A lane inherits from "
+                                      f"its project, a project has {timeouts.DEFAULT}. 0 goes back to that")
+
     def decision(command, required):
         group = command.add_mutually_exclusive_group(required=required)
         group.add_argument("--text", metavar="PROMPT", help="request one written answer. Use - for stdin")
@@ -576,19 +596,22 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
     command.add_argument("title")
     command.add_argument("--description")
     command.add_argument("--wip", type=positive, help="start a team that you lead, with this many tasks in progress at once")
+    timed(command)
     command = sub(lane, "Add a lane to a project.", "project")
     command.add_argument("title")
     command.add_argument("--description")
+    timed(command)
     command = sub(task, "Add a task to a lane. It starts in backlog unless ready or asking for a decision.", "lane")
     command.add_argument("title")
     command.add_argument("--description")
     planned(command)
     decision(command, False).add_argument("--ready", action="store_true",
                                           help="publish it as todo once its paths and prerequisites are set")
-    command = sub(edit, "Change what a project, lane or task says or needs.", "id")
+    command = sub(edit, "Change what a project, lane or task says or needs, or the time limits of a project or lane.", "id")
     command.add_argument("--title")
     command.add_argument("--description")
     planned(command)
+    timed(command)
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
     command = sub(move, "Set the status of a task. Tells its owner, or the lead when you block or return your own.", "id")
     command.add_argument("status", help=", ".join(STATUSES))

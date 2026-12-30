@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-from rexbackend.tasks import coordination as notices, engine, files, local_request, reminders, system  # noqa: E402
+from rexbackend.tasks import coordination as notices, engine, files, local_request, reminders, system, timeouts  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
 
 LEAD, PEER, OBSERVER = "block:lead", "block:peer@test", "block:reader"
@@ -37,6 +37,10 @@ class LeadClockTests(unittest.TestCase):
         clock = patch.object(reminders.time, "time", return_value=1000)
         self.now = clock.start()
         self.addCleanup(clock.stop)
+        # Time limits have their own tests in test_tasks_timeouts.py. Here only the lead has deadlines.
+        untimed = patch.object(timeouts, "timed", return_value=False)
+        untimed.start()
+        self.addCleanup(untimed.stop)
         self.calls = []
         self.project = self.action("create", kind="project", title="Delivery")["id"]
         self.lane = self.action("create", kind="lane", title="Main", parent=self.project)["id"]
@@ -587,7 +591,8 @@ class CoordinationTests(unittest.TestCase):
             calls.append((block, message))
             return "held" if len(calls) == 2 else True
 
-        with patch.object(reminders.time, "time", return_value=1000) as now:
+        with patch.object(timeouts, "timed", return_value=False), \
+                patch.object(reminders.time, "time", return_value=1000) as now:
             project = action(lead, "create", kind="project", title="Delivery")["id"]
             lane = action(lead, "create", kind="lane", title="Main", parent=project)["id"]
             action(lead, "team", project=project, wip=1)
@@ -653,7 +658,7 @@ class CoordinationTests(unittest.TestCase):
             reminders.tick = original
         self.assertEqual((ticks, naps), ([path, path], [1, 1]))
 
-    def test_detached_clock_holds_the_legacy_lock(self):
+    def test_detached_clock_holds_its_lock(self):
         path = self.tmp + "/clock/.tasks"
         found = {}
 
@@ -675,7 +680,7 @@ class CoordinationTests(unittest.TestCase):
             subprocess.run(cli + ["--resume", path], env=env, check=True)
 
         def held():
-            fd = os.open(path + "/.clock", os.O_RDWR)
+            fd = os.open(path + reminders.LOCK, os.O_RDWR | os.O_CREAT, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return False
@@ -686,7 +691,7 @@ class CoordinationTests(unittest.TestCase):
         deadline = time.time() + 5
         while not held() and time.time() < deadline:
             time.sleep(0.05)
-        self.assertTrue(held(), "the detached clock holds the .clock lock")
+        self.assertTrue(held(), "the detached clock holds its lock")
 
         def replace(db):
             a = tracker(db, LEAD)

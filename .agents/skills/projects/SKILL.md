@@ -27,6 +27,7 @@ project lane PROJECT "Index"
 project task LANE "Build index" --description - --path search:src/index --needs ID --ready
 project assign PROJECT MEMBER reviewer         # builder, reviewer, ux or remove, --lane to restrict
 project edit TASK --needs ID --priority 5      # change a plan
+project edit LANE --progress-minutes 120       # time limits, also --blocked-minutes and --review-minutes, 0 inherits
 project team PROJECT --wip 2                   # start team mode on a project, or resize it
 project answer QUESTION "Keep it. Resume."
 project escalate TASK --text "What should the exported file be called?"
@@ -90,6 +91,8 @@ JSON
 
 Handoffs reach you through mesh. Wait on the project in the background for the rest. After a message, check-in or wait, inspect the roster, decisions, lead queue, reviews, capacity and ready work. Process pages in order and acknowledge only processed events in this project. Acknowledging a notice leaves decisions outstanding. Look at history on resume. A pane notice can be delayed or lost.
 
-Dispatch eligible work, answer questions, unblock prerequisites or integrate a submission before waiting again. If a slot is held without progress, check the pane, last contribution and working tree. Contact the owner. A timeout alone never releases work. Preserve partial changes and confirm the old writer has stopped before returning a claim and reassigning it. Recheck cross-project file holders even without a new local event.
+**Time limits.** A task may stay in progress, in review or blocked for one hour each, unless its project or lane sets another limit. Then the board tells the owner, 10 minutes later the lead, and 10 minutes after that it returns the task to todo and frees the claim. A comment does not stop this. Finish, submit or return the task, or have the lead raise the limit before long work starts. When your claim has expired, stop writing, keep your changes and claim the task again. As the lead, confirm that the previous owner has stopped before you reassign it.
+
+Dispatch eligible work, answer questions, unblock prerequisites or integrate a submission before waiting again. If a slot is held without progress, check the pane, last contribution and working tree. Contact the owner. Preserve partial changes and confirm the old writer has stopped before returning a claim and reassigning it. Recheck cross-project file holders even without a new local event.
 
 For a missing lead, verify the departure or agreed handoff. A fresh lead pane recovers with a current project version and a recorded reason. Reconcile the roster, active claims, open decisions and artifacts before proceeding. Never run two leads. Finish only after verification and cleanup, or report a concrete external blocker with its owner and resume condition. Release coordination and watches when finished.

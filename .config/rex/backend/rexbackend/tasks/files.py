@@ -606,8 +606,9 @@ def transaction(boardpath, write, fn):
             reconcile(db, edited)
         result = fn(db)
         if write or edited:
-            from . import reminders
+            from . import reminders, timeouts
             reminders.schedule_leads(db)
+            timeouts.schedule(db)
             changes = collect(db, disk)
             if changes:
                 current = snapshot(path, set(changes))

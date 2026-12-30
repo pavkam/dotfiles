@@ -261,6 +261,28 @@ class ProjectCommand(Cluster):
         asked = self.project(lead, "escalate", other["id"], "--text", "Which one?")
         self.assertEqual(asked["decision_questions"], [{"type": "text", "prompt": "Which one?"}])
 
+    def test_time_limits_are_set_inherited_and_shown(self):
+        lead, builder = "agent-lead", "agent-builder"
+        project, lane = self.staffed(builder)
+        solo = self.project(lead, "create", "Solo", "--review-minutes", "90")
+        self.assertEqual((solo["review_minutes"], solo["time_limits"]["review_minutes"]), (90, 90))
+        new = self.project(lead, "lane", solo["id"], "Long", "--progress-minutes", "120")
+        limits = {"blocked_minutes": 60, "progress_minutes": 120, "review_minutes": 90}
+        self.assertEqual(new["time_limits"], limits)
+        self.assertEqual(self.project(lead, "show", solo["id"])["lanes"][0]["time_limits"], limits)
+        limits["progress_minutes"] = 60
+        self.assertEqual(self.project(lead, "edit", new["id"], "--progress-minutes", "0")["time_limits"], limits)
+        for value in ("-1", "1.5", "525601"):
+            self.assertIn("--progress-minutes", self.project(lead, "edit", lane, "--progress-minutes", value, error=True))
+        self.assertIn("Only the team lead", self.project(builder, "edit", lane, "--progress-minutes", "900", error=True))
+        self.project(lead, "edit", lane, "--progress-minutes", "45")
+        task = self.project(lead, "task", lane, "Build", "--ready")["id"]
+        self.assertIn("projects and lanes", self.project(lead, "edit", task, "--progress-minutes", "5", error=True))
+        self.assertEqual(self.project(builder, "claim", project)["task"]["limit_minutes"], 45)
+        shown = self.project(lead, "show", task)["item"]
+        self.assertAlmostEqual(shown["timeout_due"], time.time() + 45 * 60, delta=30)
+        self.assertIn("status_since", self.project(lead, "tasks", project)[0])
+
     def test_other_operations_and_errors(self):
         project, lane = self.staffed()
         found = self.project("agent-lead", "api", "search", "query=Index", "tab=tree")

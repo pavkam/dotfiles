@@ -170,7 +170,10 @@ def notify(address, message, key=None):
         return False
     home = hostname()
     away = host not in ("", home)
-    hint = "\n" + (f"The board is on {home}. Add @{home} to its IDs, as in project show 12@{home}. " if away else "") + "Do not reply here."
+    # A message that names its IDs with the computer needs no advice about them.
+    qualified = f"@{home}" in message.partition("\n")[0]
+    hint = "\n" + (f"The board is on {home}. Add @{home} to its IDs, as in project show 12@{home}. "
+                   if away and not qualified else "") + "Do not reply here."
     ident = hashlib.sha256(repr(key or (address, message, time.time())).encode()).hexdigest()[:32]
     text = "".join(c for c in message if c.isprintable() or c in "\n\t")
     held = False

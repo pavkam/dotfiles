@@ -27,8 +27,8 @@ def read_object():
     return request
 
 
-def local_request(block, agent, request, pane):
-    from . import engine, files, reminders, repository
+def local_request(block, agent, request, pane, clock=True):
+    from . import engine, files, reminders, repository, timeouts
     path = repository.board(request.get("repository") or request.get("directory"))
     request.pop("repository", None)
     request.pop("directory", None)
@@ -48,25 +48,26 @@ def local_request(block, agent, request, pane):
     def run(db):
         tracker = engine.new(db, block, agent, pane, program)
         tracker.viewer = viewer
-        before = reminders.lead_deadlines(db.state)
+        before = reminders.deadlines(db.state)
         result = tracker.run(request)
         if polling and (seconds > 0 or (op == "screen" and "since" not in request)):
             # Start the first poll without a second full read. Take the stamp
             # under the lock so a later writer cannot give old rows its stamp.
             # A non-waiting check with "since" keeps its revision-only reply.
             result["stamp"] = system.file_digest(path + "/.board.json")
-        return result, before, db.state
+        # An older client may have written the board, or nobody has timed it yet.
+        return result, before, db.state, not engine.is_write(op) and timeouts.outdated(db)
 
     def read():
-        # The transaction recomputes lead deadlines after the operation, including
+        # The transaction recomputes the deadlines after the operation, including
         # when a read discovers a file edit. Wake the clock only for schedule changes.
-        result, before, state = files.transaction(path, engine.is_write(op), run)
-        changed = op in ("remind", "cancel_reminder", "delete") or before != reminders.lead_deadlines(state)
-        if changed or not (waiting or polling):
-            reminders.ensure_clock(path, changed)
+        result, before, state, outdated = files.transaction(path, engine.is_write(op), run)
+        changed = outdated or op in ("remind", "cancel_reminder", "delete") or before != reminders.deadlines(state)
+        if clock and (changed or not (waiting or polling)):
+            reminders.ensure_clock(path, changed, outdated)
         return result
 
-    if waiting or polling:
+    if clock and (waiting or polling):
         reminders.ensure_clock(path, False)
 
     def stamp():
@@ -151,7 +152,7 @@ def request(args):
     agent = args[1] if len(args) > 1 else ""
     viewer = len(args) > 2 and args[2] == "--viewer"
     req.pop("_viewer_action", None)
-    if viewer and req.get("op") in ("block", "decide"):
+    if viewer and req.get("op") in ("block", "decide", "set_limits"):
         req["_viewer_action"] = True
     # A viewer opened from a pane asks for the board its agent works on, and
     # notes the board a person picked instead.
@@ -227,7 +228,8 @@ def answer(board, block, agent, req, viewer, pane):
                     raise Failure("Board on " + master["label"] + " is unreachable; nothing was changed. "
                                   + (problem or ""))
                 req.pop("timeout", None)
-                result = local_request(block, agent, req, pane)
+                # The master times the real board. A copy must never warn anyone.
+                result = local_request(block, agent, req, pane, clock=False)
                 result["read_only"] = True
                 if viewer:
                     result["route"] = {"origin": transport.hostname(), "host": master["label"],

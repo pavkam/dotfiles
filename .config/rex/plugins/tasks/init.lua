@@ -321,6 +321,7 @@ function tasks.setup(opts)
       due = "string?", delay = "integer?", location = "string?", artifact = "integer?", timeout = "integer?",
       wip = "integer?", member = "integer?", role = "string?", ttl = "integer?", question = "integer?", questions = "string?",
       priority = "integer?", repo = "string?", path = "string?", revision = "integer?",
+      blocked_minutes = "integer?", progress_minutes = "integer?", review_minutes = "integer?",
     },
     run = function(ctx, args)
       local source, blocks = sidebar.source(ctx, "Target the calling agent's Rex block")

@@ -186,7 +186,8 @@ def run(t, op, args):
         t.change(task, {"status": "in progress", "owner_block": t.block, "owner_agent": t.agent,
                         "owner_pane_name": t.pane_name, "lead_only": None}, "claimed")
         t.refresh([task["id"]])
-        return {"claimed": True, "task": t.item(task["id"])}
+        from . import timeouts
+        return {"claimed": True, "task": timeouts.annotate(t.db, t.item(task["id"]))}
     item = t.item(args.get("id"), {"task"})
     if op == "scopes":
         return t.page([s for s in t.db.state["task_scopes"] if s.get("task") == item["id"]], args)
