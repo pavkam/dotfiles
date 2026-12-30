@@ -1071,6 +1071,24 @@ do
     eq(ui.local_time(raw), nil)
   end
   eq(ui.timestamp(nil), "")
+  -- Elapsed time keeps two units and names the second when it next changes.
+  for _, case in ipairs({ { -7200, "<1m", 60 }, { 0, "<1m", 60 }, { 59, "<1m", 60 }, { 60, "1m", 120 },
+    { 754, "12m", 780 }, { 3599, "59m", 3600 }, { 3600, "1h 00m", 3660 }, { 3900, "1h 05m", 3960 },
+    { 86399, "23h 59m", 86400 }, { 86400, "1d 0h", 90000 }, { 187200, "2d 4h", 190800 } }) do
+    for _, value in ipairs({ start, "2024-02-29T00:30:00Z", "2024-02-28T19:30:00-05:00" }) do
+      local shown, due = ui.elapsed(value, { now = start + case[1] })
+      eq(shown, case[2])
+      eq(due, start + case[3])
+    end
+  end
+  local shown, change = ui.elapsed(event, { now = start + 60 })
+  eq(shown, "<1m", "A fraction of a second counts")
+  eq(change, start + 61)
+  eq(ui.elapsed(event, { now = change }), "1m")
+  for _, raw in ipairs({ "", "pending", "2024-02-30T00:30:00Z", "2024-02-29T00:30:00", {}, false }) do
+    eq(ui.elapsed(raw), nil)
+  end
+  eq(ui.elapsed(nil), nil)
 end
 do
   local drawn = {}

@@ -3697,6 +3697,82 @@ do
     check(not tree_lines(sample, 45):find("In progress", 1, true), "Its mark carries the status")
     sample.effective_status = "done"
     check(not tree_lines(sample, 45):find("\n", 1, true))
+    do
+      -- Active and review rows end with the time in that status.
+      local real_time, now = os.time, 1709253000
+      os.time = function() return now end
+      local function since(age) return os.date("!%Y-%m-%dT%H:%M:%S.000Z", now - age) end
+      local function row(fields)
+        fields.status = fields.status or fields.effective_status or "in progress"
+        fields.effective_status = fields.effective_status or "in progress"
+        fields.status_since = fields.status_since or since(3900)
+        return setmetatable(fields, { __index = task })
+      end
+      local function lines_of(entity, width)
+        local lines = {}
+        for line in (tree_lines(entity, width) .. "\n"):gmatch("(.-)\n") do
+          check(ui.width(line) <= width, "A row fits " .. width)
+          lines[#lines + 1] = line
+        end
+        return lines
+      end
+      for _, width in ipairs({ 60, 78, 158 }) do
+        for _, status in ipairs({ "in progress", "in review" }) do
+          local lines = lines_of(row{ effective_status = status, priority = 90 }, width)
+          check(#lines == 2 and lines[1]:match("P90$"), "The priority keeps the title row at " .. width)
+          has(lines[2], " · Owner " .. ui.identity("Planner", "codex"))
+          check(lines[2]:match(" ◷ 1h 05m$") and ui.width(lines[2]) == width, "The age ends the phase row at " .. width)
+        end
+      end
+      for _, case in ipairs({ { 0, "<1m" }, { 720, "12m" }, { 187200, "2d 4h" }, { -30, "<1m" } }) do
+        check(lines_of(row{ status_since = since(case[1]) }, 78)[2]:match("◷ (.-)$") == case[2])
+      end
+      check(lines_of(row{ owner_block = "" }, 78)[2]:match("In progress · Unassigned +◷ 1h 05m$"))
+      -- A long owner and another machine's badge wrap below without touching the age.
+      local long = lines_of(row{ owner_agent = string.rep("builder-", 5), owner_block = "block:w@another-host" }, 60)
+      check(long[2]:match("In progress +◷ 1h 05m$"), "The age stays with the phase")
+      check(long[3]:find("Owner ", 1, true) and not long[3]:find("◷", 1, true))
+      check(table.concat(long, "\n", 3):find("another-host", 1, true), "The badge stays visible")
+      local badge = lines_of(row{ owner_agent = "builder-one", owner_block = "block:w@another-host" }, 60)
+      check(#badge == 3 and badge[2]:match("builder%-one +◷ 1h 05m$") and badge[3]:match("another%-host *$"),
+        "A badge that would reach the age takes the next row")
+      -- Other states, held tasks and unusable times show no age.
+      for _, status in ipairs({ "todo", "blocked", "integrating", "done", "unmet prerequisites" }) do
+        for _, width in ipairs({ 40, 78 }) do
+          local text = tree_lines(row{ effective_status = status }, width)
+          check(not text:find("1h 05m", 1, true), "No age for " .. status)
+        end
+      end
+      for _, fields in ipairs({ { status = "needs decision" }, { lead_only = true }, { user_hold = true },
+        { status_since = "yesterday" }, { status_since = "" }, { status_since = false } }) do
+        if fields.status_since == false then fields = { status_since = {} } end
+        for _, width in ipairs({ 40, 78 }) do
+          check(not tree_lines(row(fields), width):find("◷", 1, true), "No age without a phase and a time")
+        end
+      end
+      check(not tree_lines(setmetatable({ effective_status = "in progress" }, { __index = task }), 78):find("◷", 1, true),
+        "Boards that send no time show no age")
+      -- Phone rows stay on one line and give the title precedence.
+      local compact = lines_of(row{ priority = 90 }, 40)
+      check(#compact == 1 and compact[1]:match("Review +P90 ◷ 1h 05m$") and ui.width(compact[1]) == 40)
+      compact = lines_of(row{ title = "A long title that needs its room" }, 40)
+      check(#compact == 1 and compact[1]:match("  ◷ 1h 05m$") and ui.width(compact[1]) == 40)
+      compact = lines_of(row{ title = "A long title that needs its room", priority = 90 }, 26)
+      check(#compact == 1 and compact[1]:match("P90$") and not compact[1]:find("◷", 1, true))
+      -- A quiet board moves the age with the clock: no read, and no change glow.
+      task.status_since = since(3900)
+      has(screen(board, 80, 24), "◷ 1h 05m")
+      local motion, sent = ui.transitions(), request
+      motion:observe(board, 80, 24, os.clock())
+      check(not board:on_tick(now), "Nothing to redraw within the minute")
+      now = now + 60
+      check(board:on_tick(now), "The next minute redraws")
+      has(screen(board, 80, 24), "◷ 1h 06m")
+      motion:observe(board, 80, 24, os.clock())
+      check(not motion.active and #graph:changed_rows() == 0, "A clock change does not flash")
+      check(request == sent, "The clock needs no read")
+      task.status_since, os.time = nil, real_time
+    end
   end
   for _, width in ipairs({ 40, 80, 160 }) do
     local frame = screen(board, width, 32)

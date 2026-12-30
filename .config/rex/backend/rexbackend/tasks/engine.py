@@ -15,6 +15,7 @@ TASKS = {"task"}
 PROJECTS = {"project"}
 CLOSED = words("done cancelled superseded")
 ACTIVE = {"in progress", "in review", "integrating"}
+TIMED = {"in progress", "in review"}  # Progress shows how long a task has been in these
 STATUSES = {"backlog", "todo", "blocked", decisions.PENDING} | CLOSED | ACTIVE
 
 FIELDS = "title description color icon status superseded_by"
@@ -659,9 +660,21 @@ class Tracker:
             if found:
                 item["blocker"] = {"id": found["id"], "kind": found["kind"],
                                    "title": prefix(found["title"], 160)[0], "count": count}
+        if item.get("effective_status") in TIMED:
+            since = self.status_since(item)
+            if since:
+                item["status_since"] = since
         if item["kind"] == "project":
             item["coordinator"] = coordination.coordinator(self, item["id"])
         self.activity(item)
+
+    def status_since(self, item):
+        """When the item entered its current effective status, or None if the audit does not say."""
+        for event in reversed(events(self.db, item["id"])):
+            change = (event.get("changes") or {}).get("effective_status")
+            if change:
+                return event.get("at") if change[1] == item["effective_status"] else None
+        return None
 
     def tree(self, args, project):
         folded = set()

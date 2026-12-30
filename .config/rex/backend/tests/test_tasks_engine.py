@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rexbackend.tasks import engine, files, jsonx, timeline  # noqa: E402
@@ -125,6 +126,53 @@ class HistoricalBoardTests(unittest.TestCase):
         self.assertEqual(self.db.revision, revision)
         with self.assertRaises(Failure):
             run("cancel", id=30)
+
+    def test_tree_dates_the_current_active_status(self):
+        def stamp(minute):
+            return "2026-01-02T03:%02d:00.000Z" % minute
+
+        def at(minute, op, **args):
+            with patch.object(engine.system, "utc_stamp", return_value=stamp(minute)):
+                return self.run_op(op, **args)
+
+        def since(item=6):
+            tree = {r["id"]: r for r in self.run_op("screen", tab="tree")["items"]}
+            found = {r["id"]: r for r in self.run_op("search", tab="tree", query="#%d" % item)["items"]}
+            self.assertEqual(tree[item].get("status_since"), found[item].get("status_since"))
+            return tree[item].get("status_since")
+
+        self.assertIsNone(since())
+        at(1, "update", id=6, status="in progress")
+        self.assertEqual(since(), stamp(1))
+        # Later activity keeps the time, however many events follow.
+        at(2, "create", kind="comment", parent=6, description="Halfway")
+        at(3, "update", id=6, title="Renamed")
+        at(4, "update", id=6, description="More")
+        at(5, "prioritize", id=6, priority=90)
+        self.assertEqual(since(), stamp(1))
+        at(6, "update", id=6, status="in review")
+        self.assertEqual(since(), stamp(6))
+        at(7, "update", id=6, status="in progress")
+        self.assertEqual(since(), stamp(7))
+        # An unmet prerequisite interrupts the displayed status.
+        at(8, "depend", id=6, requires=2)
+        self.assertIsNone(since())
+        at(9, "update", id=2, status="done")
+        self.assertEqual(since(), stamp(9))
+        self.assertIsNone(since(2))
+        revision = self.db.revision
+        since()
+        self.assertEqual(self.db.revision, revision)
+        self.assertNotIn("status_since", self.db.items[6])
+        # An audit that ends in another status, or has none, gives no time.
+        self.db.items[2]["effective_status"] = "in review"
+        self.assertIsNone(since(2))
+        for event in self.db.events.values():
+            if event["item"] == 6:
+                event["changes"].pop("effective_status", None)
+        self.assertIsNone(since())
+        at(10, "update", id=6, status="done")
+        self.assertIsNone(since())
 
     def test_queue_supersede_comments_and_file_edits(self):
         db, run = self.db, self.run_op

@@ -437,6 +437,24 @@ function ui.timestamp(value, options)
   return text, due
 end
 
+-- Return how long ago a value was, such as 12m, 1h 05m or 2d 4h, and the next
+-- whole Unix second when that changes. A time ahead of this clock, as from a
+-- host whose clock runs fast, reads <1m. Values without a time return nil.
+function ui.elapsed(value, options)
+  local seconds, fraction = instant(value)
+  if not seconds then return end
+  local start = seconds + math.ceil(fraction)
+  local age = math.max(0, (options and options.now or os.time()) - seconds - fraction)
+  local minutes = math.floor(age / 60)
+  if minutes < 1 then return "<1m", start + 60 end
+  if minutes < 1440 then
+    local label = minutes < 60 and minutes .. "m" or ("%dh %02dm"):format(math.floor(minutes / 60), minutes % 60)
+    return label, start + (minutes + 1) * 60
+  end
+  local hours = math.floor(minutes / 60)
+  return ("%dd %dh"):format(math.floor(hours / 24), hours % 24), start + (hours + 1) * 3600
+end
+
 -- dot.* (lib/dot): OS access and tool modules. A bundled viewer carries their
 -- sources; locally they load from beside this file.
 local lib_dir = module_path:match("^(.*)/") or "."

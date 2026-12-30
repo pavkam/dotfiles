@@ -114,7 +114,10 @@ current lead when capacity, prerequisites and file scopes allow it. Otherwise
 Without a coordinator, an ordinary project returns the task to its general queue.
 User decisions start a fresh submission. Attach new evidence before review.
 
-Active tasks show their workflow stage and claim owner below the title. A task
+Active tasks show their workflow stage and claim owner below the title. Tasks
+in progress or in review end that line with the time since they entered the
+status, such as `◷ 12m`, `◷ 1h 05m` or `◷ 2d 4h`. Comments and edits don't reset it.
+Phone-size panes show it on the title row when there is room. A task
 waiting on prerequisites names the first blocker and counts any others. Open
 **Prerequisites** in task Details for the full list, including inherited project dependencies.
 **Manually blocked** identifies a task an agent explicitly paused.

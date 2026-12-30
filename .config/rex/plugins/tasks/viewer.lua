@@ -357,25 +357,55 @@ local function blocker_label(item)
   if item.effective_status == "unmet prerequisites" then return "Waiting on prerequisites" end
 end
 
+-- The next second when a relative time on screen reads differently.
+local next_time_change = math.huge
+local function until_change(label, next_change)
+  if next_change then next_time_change = math.min(next_time_change, next_change) end
+  return label
+end
+-- How long a task has been in progress or in review. Another label in place of
+-- the phase, such as a pending decision, has no age.
+local function status_age(item)
+  if item.effective_status ~= "in progress" and item.effective_status ~= "in review" then return end
+  if item.status == "needs decision" or item.lead_only or item.user_hold then return end
+  local label = until_change(ui.elapsed(item.status_since))
+  return label and { "◷ " .. label, "muted" }
+end
+
 local function task_activity(lines, item, phase, blocked, indent, width)
   local claimed = item.owner_block and item.owner_block ~= ""
   if phase or claimed then
     local work = { indent }
     if phase then work[#work + 1] = { phase, tone(item) } end
+    -- The age ends the phase line at the right edge, so what follows the phase
+    -- wraps before it. Later lines have the full width.
+    local age, limit = status_age(item), width
+    if age then
+      limit = width - ui.width(age[1]) - 2
+      if ui.measure(work) > limit then age, limit = nil, width end
+    end
+    local function finish()
+      if age and ui.measure(work) <= limit then
+        work[#work + 1] = string.rep(" ", width - ui.measure(work) - ui.width(age[1]))
+        work[#work + 1] = age
+      end
+      lines[#lines + 1] = work
+      age, limit = nil, width
+    end
     if claimed then
       local name = owner_name(item)
       if not name or name == "" then name = item.owner_block end
       local label = phase and " · Owner " or "Claim held by "
-      if phase and ui.measure(work) + ui.width(label .. name) > width then
-        lines[#lines + 1] = work
+      if phase and ui.measure(work) + ui.width(label .. name) > limit then
+        finish()
         work, label = { indent }, "Owner "
       end
       work[#work + 1] = { label, "muted" }
       work[#work + 1] = { name, "info" }
       local badge, ink = machine(item.owner_block)
       if badge then
-        if ui.measure(work) + ui.width(badge) + 2 > width then
-          lines[#lines + 1] = work
+        if ui.measure(work) + ui.width(badge) + 2 > limit then
+          finish()
           work = { indent }
         end
         work[#work + 1] = { (#work > 1 and "  " or "") .. badge, ink }
@@ -383,7 +413,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
     elseif phase ~= "Manually blocked" and not item.lead_only and item.status ~= "needs decision" then
       work[#work + 1] = { " · Unassigned", "muted" }
     end
-    lines[#lines + 1] = work
+    finish()
   end
   if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
 end
@@ -444,6 +474,15 @@ local function compact_tree_row(item, width, flat)
   end
   local room = width - ui.measure(first) - (#tail > 0 and ui.measure(tail) + 2 or 0)
   local title = item.title ~= "" and item.title or (item.kind .. " #" .. item.id)
+  -- The age joins the priority only while a readable part of the title stays.
+  local age = item.kind == "task" and status_age(item)
+  if age then
+    local left = room - ui.width(age[1]) - (#tail > 0 and 1 or 2)
+    if left >= math.min(ui.width(title), 12) then
+      if #tail > 0 then tail[#tail + 1] = " " end
+      tail[#tail + 1], room = age, left
+    end
+  end
   first[#first + 1] = { ui.fit_head(title, math.max(4, room)), item.kind == "task" and "text" or "title" }
   if #tail > 0 then
     first[#first + 1] = string.rep(" ", math.max(1, width - ui.measure(first) - ui.measure(tail)))
@@ -677,12 +716,7 @@ local function history_change(label, event)
   end
   return { { (glyph and glyph[1] or "·") .. " ", glyph and glyph[2] or "muted" }, label }
 end
-local next_time_change = math.huge
-local function event_time(at, opts)
-  local label, next_change = ui.timestamp(at, opts)
-  if next_change then next_time_change = math.min(next_time_change, next_change) end
-  return label
-end
+local function event_time(at, opts) return until_change(ui.timestamp(at, opts)) end
 local function title_case(text) return (text:gsub("^%l", string.upper)) end
 -- Fit values before spreading spare width across the visible fields.
 local history = ui.table{

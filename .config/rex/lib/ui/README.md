@@ -748,6 +748,10 @@ a full timestamp, or `now` to supply the comparison time in Unix seconds.
 `on_tick` handler can redraw at that time without fetching data. For a
 permanent label, `next_change` is nil.
 
+Use `local label, next_change = ui.elapsed(value, { now = seconds })` for a running
+duration such as `<1m`, `12m`, `1h 05m` or `2d 4h`. It takes the same values. A
+time ahead of the clock reads `<1m`, and unrecognized input returns nil.
+
 ### Agent and shell names
 
 Use `ui.identity(name, program, icons)` for a one-cell program icon followed
