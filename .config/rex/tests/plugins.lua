@@ -3164,6 +3164,17 @@ do
     key(form, "refresh")
     job.result = { ok = true, stdout = { error = "Read refused" } }
     has(screen(form), "Read refused")
+    key(form, "refresh")
+    local decode = host.json.decode
+    host.json.decode = function() error("unexpected end of JSON") end
+    job.result = { ok = true, stdout = "{" }
+    has(screen(form), "Invalid task response")
+    host.json.decode = decode
+    key(form, "refresh")
+    job.result = { ok = true, stdout = { id = pending.id, version = 18, recipient_version = 3,
+      destination = "lead queue", decision_request = "Missing task context" } }
+    has(screen(form), "Incomplete task details")
+    has(screen(form), "⌃R Retry")
     key(form, form:binding("\19"))
     check(writes == 0)
     deferred = false

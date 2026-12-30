@@ -879,7 +879,9 @@ function decode(result, err)
     end
     return nil, message:find("%S") and message or "Task board unavailable"
   end
-  return rex.json.decode(result.stdout)
+  local ok, reply = pcall(rex.json.decode, result.stdout)
+  if not ok or reply == nil then return nil, "Invalid task response" end
+  return reply
 end
 
 local function write_command(request)
@@ -911,7 +913,15 @@ if rex.args.decision_id then
     if args.op == "get" then argv, opts = command(args, true) else argv, opts = write_command(args) end
     return view:read_async(argv, opts, function(result, err)
       local data, problem = decode(result, err)
-      if type(data) == "table" and data.id == args.id and not data.error then return done(data) end
+      if type(data) == "table" and data.id == args.id and not data.error then
+        -- A partial get must not reach the summary renderer or enable Save.
+        -- A write receipt, on the other hand, only needs the matching ID.
+        if args.op == "get" and data.destination and (data.kind ~= "task" or type(data.title) ~= "string"
+          or type(data.effective_status) ~= "string" or not data.project or not data.lane) then
+          return done(nil, "Incomplete task details. Press ⌃R to retry.")
+        end
+        return done(data)
+      end
       return done(nil, ui.readable_error(problem or (type(data) == "table" and data.error) or "Invalid task response"))
     end, true)
   end
