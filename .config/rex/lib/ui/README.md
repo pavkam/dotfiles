@@ -689,6 +689,14 @@ Omit the label for an icon followed by styled text. Set `continuation = "│"`
 to draw a vertical line beside subsequent lines of that field. Icons and
 continuation lines stay out of copied text.
 
+Give a short span such as a relative time `keep_together = true` to wrap
+the phrase as a unit. If it exceeds the whole line, its spaces still wrap.
+
+For single-column documents with long prose before a list, set
+`scroll_to_items = true` on `ui.rich_text`. The arrow keys scroll the text
+until an item is visible, then select whole items. Home and End go to
+the ends of the document.
+
 Use `ui.reader_shortcuts{ title = "…" }` to put selection and scrolling in
 Actions. A standard reader needs no explicit footer hints. It shows **⌃P Actions**
 and **Esc Close**, plus **⌃R Refresh** when it has an `on_refresh` callback. Set the app's `selection_value`

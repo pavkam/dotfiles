@@ -1291,13 +1291,14 @@ local function recent_activity(item, now)
       symbol = "●"
       action = event.action == "updated" and "Edited comment" or "Commented"
     elseif event.category == "claim" then symbol = status_icons["in progress"] end
+    -- Keep the separator and age together when the byline wraps.
     local line = { ui.identity_span(author(event)), { "  " .. action, style },
-      { "  ·  " .. event_time(event.at, { now = now }), "muted" } }
+      { "  ·  " .. event_time(event.at, { now = now }), "muted", keep_together = true } }
     if event.subject_id ~= item.id then
       line[#line + 1] = { "\n#" .. event.subject_id .. " " .. event.subject_title, "title" }
     end
     if event.detail and event.detail ~= "" then line[#line + 1] = { "\n" .. event.detail, "text" } end
-    if i < #events then line[#line + 1] = "\n" end
+    if i < #events or item.more_activity then line[#line + 1] = "\n" end
     entries[#entries + 1] = { id = "event:" .. event.id, icon = symbol, icon_style = style, value = line,
       continuation = i < #events and "│" or nil, action = "View event",
       on_open = function() history:on_open(event) end }
@@ -1377,7 +1378,7 @@ local function relations(item, compact)
   return { title = "Relations", items = entries, paragraphs = note and { styled(note, "muted") } or nil }
 end
 
-local details = ui.rich_text{ word_wrap = true }
+local details = ui.rich_text{ word_wrap = true, scroll_to_items = true }
 local function describe(item, keep_position, compact)
   if compact ~= nil then details.compact = compact end
   details.as_of = details:selection() and details.as_of or os.time()
@@ -1792,7 +1793,6 @@ end
 local keys = {
   F3 = "boards", F4 = "reply", F5 = "local_board", F7 = "toggle_finished", F8 = "activity", F9 = "decisions",
   ["\20"] = "sort_next", ["[116;5u"] = "sort_next", ["\2"] = "sort_reverse", ["[98;5u"] = "sort_reverse",
-  ["\15"] = "reply", ["[111;5u"] = "reply",
   ["\4"] = "reply", ["[100;5u"] = "reply",
   ["[57349u"] = "delete",
   ["\24"] = "cancel", ["[120;5u"] = "cancel",

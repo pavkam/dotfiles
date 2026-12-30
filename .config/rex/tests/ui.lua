@@ -1440,6 +1440,66 @@ do
   eq(reader:selected_text(), "Work\nRelation  Status  Record\nBlocked by  Todo  #4 Review request\nBlocking  In progress  #5 Implement\nOwner")
 end
 do
+  local byline = { "Assigned", { "  ·  27m ago", "muted", keep_together = true } }
+  local reader = ui.rich_text{ word_wrap = true, paragraphs = { byline } }
+  local lines = reader:draw(18, 4, true)
+  eq(plain(lines[1]):match("^%S+"), "Assigned")
+  eq(plain(lines[2]):match("^(.-) *$"), "·  27m ago")
+  reader:handle("select_all")
+  eq(reader:selected_text(), "Assigned  ·  27m ago")
+  byline[2].keep_together = false
+  reader:set_content({ byline })
+  eq(plain(reader:draw(18, 4, true)[2]):match("^(.-) *$"), "ago")
+end
+do
+  local reader = ui.rich_text{ word_wrap = true, scroll_to_items = true, paragraphs = ui.detail_document{ sections = {
+    { title = "Notes", paragraphs = { string.rep("Read me\n", 60) .. "Last paragraph" } },
+    { title = "Related", items = {
+      { id = "first", icon = "→", label = "Conflicts with", badge = "In progress", value = "#1 Other" },
+      { id = "second", icon = "●", value = "Start\n" .. string.rep("More\n", 20) .. "Finish" },
+      { id = "third", icon = "●", value = "Last item" },
+    }, paragraphs = { "End" } },
+  } } }
+  local function show(key)
+    if key then reader:handle(key) end
+    return plain(table.concat(reader:draw(32, 10, true), "\n"))
+  end
+  show()
+  show("down")
+  eq(reader.top, 2, "Long prose scrolls instead of jumping to the first item")
+  eq(reader:current_item(), nil)
+  eq(show("up"):find("Notes", 1, true), 1)
+  for _ = 1, 60 do
+    local text = show("down")
+    if text:find("Conflicts with", 1, true) then
+      assert(text:find("In progress", 1, true) and not text:find("…", 1, true), text)
+      break
+    end
+  end
+  show("down")
+  eq(reader:current_item().id, "first")
+  show("up")
+  eq(reader:current_item(), nil)
+  show("down")
+  eq(reader:current_item().id, "first")
+  show("down")
+  eq(reader:current_item().id, "second")
+  local start = reader.top
+  show("down")
+  eq(reader.top, start + 1, "Read the whole of a tall list entry")
+  eq(reader:current_item().id, "second")
+  for _ = 1, 24 do if show("down"):find("Finish", 1, true) then break end end
+  show("down")
+  eq(reader:current_item().id, "third")
+  eq(show("first"):find("Notes", 1, true), 1)
+  eq(reader.top, 1)
+  eq(reader:current_item(), nil)
+  show("document_end")
+  eq(reader.top, #reader.rows - 9)
+  show("document_start")
+  eq(reader.top, 1)
+end
+do
   local long = "Run compatibility checks on the full integration build"
   local blocks = ui.detail_document{ title = "Build", byline = "CI", columns = 2,
     fields = { { label = "Status", value = "Running" } },

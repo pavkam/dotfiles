@@ -3299,7 +3299,8 @@ do
     has(screen(board, 38, 16), "Design")
     has(screen(board, 100, 35), "Website")
     check(board:selection_value() == "project #1 Rex")
-    key(board, board:binding("\15"))
+    check(not board:binding("\15") and not board:binding("[111;5u"))
+    key(board, board:binding("\4"))
     check(comment_layer.layout.block.options.command[4].comment_target.id == project.id and not split)
     key(board, "left")
     check(request.folded == "1" and not request.id)
@@ -4098,6 +4099,7 @@ do
     end
     local description = task.description
     task.description = string.rep("123456789 ", 12) .. "full width"
+    task.more_activity = true
     task.satisfied = 0
     task.relations = {
       { id = 7, kind = "task", title = "Set up board", effective_status = "todo", satisfied = 0, relation = "requires", unmet = true },
@@ -4113,6 +4115,7 @@ do
           "Recent activity", "Commented", "Edited task" }) do has(frame, label) end
       check(frame:find("Description", 1, true) < frame:find("Relations", 1, true))
       check(frame:find("Relations", 1, true) < frame:find("Recent activity", 1, true))
+      check(frame:match("Edited task.-\n *\nMore in History"), "Separate the History cue from the last event")
       for _, heading in ipairs({ "Status", "Description", "Relations", "Recent activity" }) do
         check(frame:match(heading .. " ─[^\n]*\n *\n *%S"), "Exactly one row under " .. heading)
       end
@@ -4149,6 +4152,14 @@ do
     for _, entry in ipairs(ui.palette_items(board)) do
       check(entry.section ~= "Open in pane" and entry.label ~= "Conflicts" and entry.label ~= "Prerequisites")
     end
+    for _, home in ipairs({ "first", "document_start" }) do
+      screen(board, 160, 42)
+      board:handle(home)
+      screen(board, 160, 42)
+      board:handle("down")
+      has(footer(board, 160, 42), "Open task")
+      check(board.focus:current_item().entry.label == "Blocked by")
+    end
     local frame = board:frame(160, 42)
     for y, line in ipairs(frame) do
       if line:find("Set up board", 1, true) then
@@ -4171,6 +4182,26 @@ do
     key(board, "open")
     check(assert(split).layout.block.options.command[4].event_id == note.id)
     split = nil
+    local lines = board:frame(160, 42)
+    for y, line in ipairs(lines) do
+      if line:find("Narrow layout ready", 1, true) then
+        for _ = 1, 2 do
+          board:handle("click", y, 12)
+          board:handle("release", y, 12)
+        end
+        break
+      end
+    end
+    check(assert(split).layout.block.options.command[4].event_id == note.id)
+    split, task.more_activity = nil, nil
+    task.description = string.rep("A long description\n", 60) .. "Last paragraph"
+    key(board, "refresh")
+    board:handle("document_start")
+    screen(board, 100, 24)
+    board:handle("down")
+    screen(board, 100, 24)
+    check(board.focus.top == 2 and not board.focus:current_item(), "Scroll the description before selecting a relation")
+    board:handle("first")
     -- A mixed-version mesh exposes just the old three-row previews.
     task.description, task.relations, task.recent_activity = description, nil, nil
     task.related = {

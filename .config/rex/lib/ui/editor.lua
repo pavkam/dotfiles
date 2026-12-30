@@ -103,7 +103,10 @@ function editor:prepare(w)
       end
       if cells > 0 and cells + width > self.room then finish(pos, true) end
       cells, pos = cells + width, pos + size
-      if self.word_wrap and (byte == 32 or byte == 9) then wrap_at, wrap_cells = pos, cells end
+      if self.word_wrap and (byte == 32 or byte == 9) then
+        local span = self.keep_words and self.keep_words[pos + (self.offset or 0)]
+        if not span or span > room then wrap_at, wrap_cells = pos, cells end
+      end
     end
   end
   finish(pos)
@@ -258,7 +261,7 @@ function editor:draw_row(i, w, caret)
     parts[#parts + 1] = string.rep(" ", row.pad)
     start = row.pad_at
   end
-  draw_text(self, parts, start, row.stop, not row.soft, row.room)
+  draw_text(self, parts, start, row.paint_stop or row.stop, not row.soft, row.room)
   -- Section headings extend to the edge with the shared rule. It is not part of the text.
   local rule = self.rule_lines and self.rule_lines[row.line]
   if rule and not row.soft then
@@ -605,7 +608,8 @@ function rich:prepare(w)
     local indent = icon_width
     if inline or field.cell_width and fitting[field.group] then indent = aligned end
     local function wrap(start, stop, inset, limit)
-      local part = { value = self.value:sub(start + 1, stop), word_wrap = self.word_wrap }
+      local part = { value = self.value:sub(start + 1, stop), word_wrap = self.word_wrap,
+        keep_words = self.keep_words, offset = start }
       editor.prepare(part, limit and limit + 1 or w - inset)
       for _, row in ipairs(part.rows) do
         row.start, row.stop = start + row.start, start + row.stop
@@ -614,16 +618,22 @@ function rich:prepare(w)
         rows[#rows + 1] = row
       end
     end
+    -- Keep the buffer separator for selection, but don't draw it at the
+    -- end of a stacked column. Padding can otherwise cause a false ellipsis.
+    local function stack_at(offset)
+      local row = rows[#rows]
+      row.paint_stop, row.stop, row.soft = row.stop, offset, true
+    end
     local first = #rows + 1
     if field.labelled and not inline then
       if field.badge_at and self.room - icon_width < field.width then
         wrap(field.start, field.label_end, icon_width)
-        rows[#rows].stop, rows[#rows].soft = field.badge_at, true
+        stack_at(field.badge_at)
         wrap(field.badge_at, field.body - 2, icon_width)
       else
         wrap(field.start, field.body - 2, icon_width)
       end
-      rows[#rows].stop, rows[#rows].soft = field.body, true
+      stack_at(field.body)
       line = rows[#rows].line
     end
     -- Wrap the new value at its own column when both columns fit. The
@@ -644,7 +654,7 @@ function rich:prepare(w)
         tail.stop = field.stop
       else
         wrap(field.body, field.suffix_at, indent)
-        rows[#rows].stop, rows[#rows].soft = field.suffix_at + 2, true
+        stack_at(field.suffix_at + 2)
         wrap(field.suffix_at + 2, field.stop, indent)
       end
     else
@@ -699,7 +709,8 @@ function rich:selected_text()
 end
 
 function rich:set_content(paragraphs, keep_position)
-  self.copy_gaps = nil
+  local had_keep_words = self.keep_words ~= nil
+  self.copy_gaps, self.keep_words = nil, nil
   local chunks, runs, fields, pos, lines = {}, {}, {}, 0, 0
   local starts, rules = {}, {}
   local previous = keep_position and self:current_item()
@@ -711,6 +722,16 @@ function rich:set_content(paragraphs, keep_position)
       local text, style = span, nil
       if type(span) == "table" then
         text, style = span[1], span[2]
+        if span.keep_together then
+          -- Allow a wrap before the first word. The buffer retains normal
+          -- spaces, including when copied or selected across a line break.
+          local first = text:find("%S") or 1
+          local width = ui.width(text:sub(first))
+          self.keep_words = self.keep_words or {}
+          for i in text:gmatch("()[ \t]") do
+            if i > first then self.keep_words[pos + i] = width end
+          end
+        end
         if span.copy_skip then
           self.copy_gaps = self.copy_gaps or {}
           self.copy_gaps[#self.copy_gaps + 1] = { pos, pos + math.min(#text, span.copy_skip) }
@@ -829,7 +850,7 @@ function rich:set_content(paragraphs, keep_position)
       self.cursor = at_end and #text or at_column(self, self.rows[math.min(row, #self.rows)], x)
       self.top, self.free_scroll, self.show_caret = top, scroll, caret
     end
-  elseif #fields > 0 or (self.fields and #self.fields > 0) then
+  elseif #fields > 0 or (self.fields and #self.fields > 0) or had_keep_words or self.keep_words then
     self.fields, self.rows = fields, nil
   end
   self.style_runs, self.section_starts, self.mapped_rows = runs, starts, nil
@@ -964,6 +985,43 @@ function rich:field_action()
   return row and row.on_open
 end
 
+-- A document can start with many pages of prose before its first list.
+-- Scroll through that text, then navigate visible items as whole records.
+local function browse_document(self, key)
+  local home = key == "first" or key == "document_start"
+  if home or key == "last" or key == "document_end" then
+    self.cursor, self.anchor, self.goal = home and 0 or #self.value, nil, nil
+    self.free_scroll, self.show_caret = false, false
+    return true
+  end
+  if key ~= "up" and key ~= "down" then return false end
+  local down, step = key == "down", key == "down" and 1 or -1
+  local top, bottom = self.top, math.min(#self.rows, self.top + self.page - 1)
+  local current = self:current_item()
+  if current then
+    -- A single tall item can span more than one screen.
+    if (down and current.last > bottom) or (not down and current.first < top) then
+      self.cursor = self.rows[down and bottom + 1 or top - 1].start
+    elseif self:select_item(current.index + step) then
+      return true
+    else
+      self.cursor = down and #self.value or 0
+    end
+  elseif self.item_list then
+    -- Moving away from the first or last item must not reselect it.
+    local above = self.cursor == 0 and top < self.item_list.items[1].first
+    if (down and self.cursor ~= #self.value) or (not down and not above) then
+      for i = down and top or bottom, down and bottom or top, step do
+        local row = self.rows[i]
+        if row.item then return self:select_item(row.item.index) end
+      end
+    end
+  end
+  self.top = ui.viewport(top + step, 1, #self.rows, self.page, false)
+  self.free_scroll, self.show_caret = true, false
+  return true
+end
+
 function rich:handle(key, data, x, click)
   if key == "open" then
     local action = self:field_action()
@@ -971,6 +1029,7 @@ function rich:handle(key, data, x, click)
   end
   if not key or key == "idle" or self.disabled or mutations[key] then return false end
   reader_layout(self, self.viewport_width or self.width or 80)
+  if self.scroll_to_items and not self.sheet and not self:selection() and browse_document(self, key) then return true end
   if self.item_list and not self:selection() then
     local current = self:current_item()
     if current and (key == "up" or key == "down" or key == "first" or key == "last") then
