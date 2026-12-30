@@ -156,6 +156,13 @@ def wait_time(request):
     return wait
 
 
+def ssh_timeout(request):
+    # A pane or master can spend 12 seconds waiting for the board lock.
+    # Leave time to read it and return before the viewer's own deadline.
+    extra = 16 if request.get("op") in ("screen", "get", "show") else 12
+    return wait_time(request) + extra
+
+
 def forward_pane(target, block, agent, request, viewer, pane):
     """A board in the repository a plain ssh pane is in. target comes from the
     Rex action: the path there, a host label, and the argv (the pane's ssh
@@ -170,7 +177,7 @@ def forward_pane(target, block, agent, request, viewer, pane):
     request.pop("directory", None)
     envelope = {"protocol": PROTOCOL, "origin": settings()["origin"], "block": block, "agent": agent,
                 "request": request, "pane_name": pane}
-    ok, _, out, err = system.run_result(command, jsonx.encode(envelope), wait_time(request) + 12)
+    ok, _, out, err = system.run_result(command, jsonx.encode(envelope), ssh_timeout(request))
     check(ok, "SSH to " + host + " failed. Check the board before retrying a write. " + _text(err))
     try:
         reply = jsonx.decode(out)
@@ -286,9 +293,9 @@ def forward_master(found, ident, block, agent, request, viewer, pane):
     envelope = {"protocol": MASTER_PROTOCOL, "origin": settings()["origin"], "block": block, "agent": agent,
                 "request": request, "pane_name": pane,
                 "identity": {k: v for k, v in ident.items() if v is not None}}
-    wait = wait_time(request)
     config = found.get("config") or settings()
-    ok, _, out, err = remote_backend(found["dest"], ["tasks", "--stdio"], jsonx.encode(envelope), config, wait + 12)
+    ok, _, out, err = remote_backend(found["dest"], ["tasks", "--stdio"], jsonx.encode(envelope), config,
+                                    ssh_timeout(request))
     if not ok:
         return None, _text(err) or "SSH failed"
     try:

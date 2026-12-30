@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-from rexbackend.tasks import files, local_request, repository  # noqa: E402
+from rexbackend.tasks import files, local_request, repository, transport  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
 
 GIT = ["git", "-c", "user.name=Test", "-c", "user.email=user@example.invalid", "-c", "commit.gpgsign=false"]
@@ -86,6 +86,14 @@ class LocationTests(Base):
 
 
 class BoardTests(Base):
+    def test_ssh_reads_outlast_the_lock_without_extending_writes(self):
+        for op in ("screen", "get", "show"):
+            timeout = transport.ssh_timeout({"op": op})
+            self.assertGreater(timeout, 12)
+            self.assertLess(timeout, 20)
+        self.assertEqual(transport.ssh_timeout({"op": "screen", "timeout": 50}), 66)
+        self.assertEqual(transport.ssh_timeout({"op": "decide"}), 12)
+
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         Path(path).write_text(text)

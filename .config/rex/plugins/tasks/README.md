@@ -10,6 +10,9 @@ The viewer follows changes automatically. Pass `project=<id>` to limit the board
 The pane opens while Tasks finds the board and loads the first page. The footer
 divider shows loading progress. Switching tabs updates the highlight immediately
 and waits 120 ms before reading the selected tab. **Ctrl+R** refreshes immediately.
+The board and Decisions list keep trying after a busy or timed-out read,
+even on first open. A failed refresh keeps the last rows and selection visible.
+Tasks never resubmits a decision automatically.
 
 When the work pane changes hosts, the open board stays on its original host.
 Use **F5** to open the offered board. Tasks waits for the new board to load

@@ -50,9 +50,10 @@ def local_request(block, agent, request, pane):
         tracker.viewer = viewer
         before = reminders.lead_deadlines(db.state)
         result = tracker.run(request)
-        if op == "screen" or (op == "revision" and seconds > 0):
+        if polling and (seconds > 0 or (op == "screen" and "since" not in request)):
             # Start the first poll without a second full read. Take the stamp
             # under the lock so a later writer cannot give old rows its stamp.
+            # A non-waiting check with "since" keeps its revision-only reply.
             result["stamp"] = system.file_digest(path + "/.board.json")
         return result, before, db.state
 

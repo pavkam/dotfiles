@@ -274,6 +274,7 @@ return function(ui, options)
     question.top, question.text = 1, "Loading question…"
     destination.left, destination.right = {}, nil
     return options.request(self, { op = "get", id = id }, function(item, problem)
+      self.edit_notice = nil
       if not item then unavailable(problem)
       elseif item.read_only then unavailable("This board is read-only")
       elseif not item.destination then unavailable("This task no longer needs a decision")

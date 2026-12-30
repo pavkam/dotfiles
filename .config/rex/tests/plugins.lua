@@ -3029,7 +3029,13 @@ do
   local function start(options, preferences)
     local host = {
       preferences = preferences,
-      exec = function() return { ok = true, stdout = "board" } end,
+      exec = function(_, opts)
+        if opts and (opts.stdin == "block" or opts.stdin == "cancel" or opts.stdin == "delete") then
+          check(opts.timeout == (options.board and options.board ~= "local" and 16 or 8),
+            "Synchronous actions keep the shorter keyboard-blocking timeout")
+        end
+        return { ok = true, stdout = "board" }
+      end,
       json = { encode = function(args)
         request = args
         if args.op == "update" or args.op == "block" or args.op == "cancel" then written = args end
@@ -3216,6 +3222,14 @@ do
     deferred = false
     key(form, "refresh")
     has(screen(form, 32, 11), "Queue for Lead")
+    deferred = true
+    key(form, "refresh")
+    key(form, form:binding("F2"))
+    check(form.edit_notice and writes == 0)
+    job.result = { ok = true, stdout = pending }
+    has(screen(form, 32, 11), "Queue for Lead")
+    check(not form.edit_notice, "Save while reloading cannot leave a stale loading message")
+    deferred = false
     has(footer(form, 20, 9), "⌃S Save")
     has(screen(form, 32, 11), "#8  Release")
     has(screen(form, 120, 26), "◇ Design")
@@ -4633,6 +4647,32 @@ do
   key(board, "refresh")
   key(board, "quit")
   check(board.closed and jobs[#jobs].killed and not board.pending_read)
+  do
+    local queue = launch("tasks", host, nil, { board = "team", collection = "decisions" })
+    local locked = { ok = false, stderr = "Could not acquire Tasks lock: /board/.lock" }
+    for _ = 1, 2 do
+      jobs[#jobs].result = locked
+      queue:poll_read()
+    end
+    has(screen(queue), "Board unavailable")
+    check(not queue.pending_read)
+    queue:on_tick(os.time() + 5)
+    check(queue.pending_read and jobs[#jobs].request.tab == "decisions" and not jobs[#jobs].request.since,
+      "A busy first load recovers without Ctrl+R")
+    jobs[#jobs].result = { ok = false, timed_out = true }
+    queue:poll_read()
+    queue:on_tick(os.time() + 6)
+    check(queue.pending_read and not queue.loading, "A timed-out first load retries in the background")
+    has(reply(queue, { revision = 1, items = {} }), "No decisions waiting")
+    key(queue, "quit")
+
+    local missing = launch("tasks", host, nil, { board = "team" })
+    jobs[#jobs].result = { ok = false, stderr = "Unknown board" }
+    missing:poll_read()
+    missing:on_tick(os.time() + 5)
+    check(not missing.pending_read, "Permanent failures wait for a manual refresh")
+    key(missing, "quit")
+  end
   do
     local live = launch("tasks", host, nil, { board = "team" })
     local function message(id, text)

@@ -894,12 +894,13 @@ local function poll_lane_totals()
 end
 function decode(result, err)
   if not result or not result.ok then
-    local message = first_line(store.problem(result, err))
+    local problem, transient = store.problem(result, err)
+    local message = first_line(problem)
     if not message:find("%S") and result and result.stdout then
       local ok, reply = pcall(rex.json.decode, result.stdout)
       if ok and type(reply) == "table" and type(reply.error) == "string" then message = first_line(reply.error) end
     end
-    return nil, message:find("%S") and message or "Task board unavailable"
+    return nil, message:find("%S") and message or "Task board unavailable", transient
   end
   local ok, reply = pcall(rex.json.decode, result.stdout)
   if not ok or reply == nil then return nil, "Invalid task response" end
@@ -920,7 +921,13 @@ local function write_command(request)
       break
     end
   end
-  return command(request, request.op == "block" or request.op == "decide", label)
+  local argv, opts = command(request, request.op == "block" or request.op == "decide", label)
+  -- The three synchronous actions block keyboard input. Keep their shorter
+  -- deadlines while editor saves and background reads can wait for the lock.
+  if request.op == "block" or request.op == "cancel" or request.op == "delete" then
+    opts.timeout = remote and 16 or 8
+  end
+  return argv, opts
 end
 
 local function returns(item)
@@ -1017,7 +1024,7 @@ local function fetch(view, request, foreground, apply)
   local argv, opts = command(request, true)
   local started = store.read(view, argv, opts, function(result, err)
     last_poll = os.time()
-    local data, failure = decode(result, err)
+    local data, failure, transient = decode(result, err)
     if not data and (request.timeout or request.live) and failure and failure:find("Unknown field", 1, true) then
       live_reads, request.timeout, request.live = false, nil, nil
       return fetch(view, request, foreground, apply)
@@ -1041,7 +1048,7 @@ local function fetch(view, request, foreground, apply)
       -- Deletion advances the revision without leaving a new event to show.
       forget_deleted_project()
     end
-    return apply(data, failure) or change ~= nil
+    return apply(data, failure, transient) or change ~= nil
   end, foreground)
   if request.timeout and view.pending_read then view.pending_read.revision_wait = true end
   return started
@@ -1545,7 +1552,7 @@ local choose_board
 local function load_page(options)
   options = options or {}
   local quiet, extend, fold = options.quiet, options.extend, options.fold
-  if quiet and (app.pending_read or (app.readers and app.readers.tab) or state.unavailable) then return false end
+  if quiet and (app.pending_read or (app.readers and app.readers.tab) or state.unavailable == "manual") then return false end
   app:cancel_named("tab")
   if rex.args.ssh then
     if app.pending_read then return false end
@@ -1558,7 +1565,7 @@ local function load_page(options)
       local target, problem = decode(result, err)
       if not target then
         app:cancel_named("tab")
-        state.unavailable, failure = true, problem
+        state.unavailable, failure = "manual", problem
         return true
       end
       rex.args.repository, rex.args.ssh = target, nil
@@ -1576,10 +1583,12 @@ local function load_page(options)
   local target = options.after and batch_size or math.max(batch_size, #list.items + (extend and step or 0))
   local items, snapshot, restarted = {}, nil, false
   local check_anchor = not fold and not options.after
-  local function failed(err)
+  local function failed(err, transient)
     if extend then state.more_error = true end
-    if not extend and not quiet and not state.keep_content then
-      state.unavailable, state.revision = true, nil
+    if not extend and (state.unavailable or (not quiet and not state.keep_content)) then
+      -- Keep polling after a busy or timed-out first read. Other errors
+      -- (such as an unknown board) need a manual refresh.
+      state.unavailable, state.revision = transient and "retry" or "manual", nil
     end
     state.fold_request, state.advance, failure = nil, nil, err or "Cannot read task tracker"
     if state.keep_content and not quiet and not extend then failure = failure .. " · ⌃R to retry" end
@@ -1603,8 +1612,8 @@ local function load_page(options)
       for id in pairs(folded) do ids[#ids + 1] = tostring(id) end
       request.folded = table.concat(ids, ",")
     end
-    return fetch(app, request, not quiet, function(data, err)
-      if not data then return failed(err) end
+    return fetch(app, request, not quiet, function(data, err, transient)
+      if not data then return failed(err, transient) end
       local found = locating and data.located
       locating, picked = false, nil
       if found then board_folder = found.repository end

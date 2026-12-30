@@ -25,9 +25,10 @@ function store.read(view, argv, options, done, foreground)
   end, true)
 end
 
+-- The second result identifies temporary failures for the board refresh loop.
 function store.problem(result, err)
-  if result and result.timed_out then return "Task board took too long. Refresh before retrying." end
-  if busy(result, err) then return "Task board is busy" end
+  if result and result.timed_out then return "Task board took too long. Refresh before retrying.", true end
+  if busy(result, err) then return "Task board is busy", true end
   if err and err:find("%S") then return err end
   local text = result and result.stderr
   if text and text:find("%S") then return text end
