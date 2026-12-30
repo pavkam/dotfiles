@@ -257,10 +257,21 @@ function ui.records(opts)
       if not rendered[i] then rendered[i] = self.render(self.rows[i].item, math.max(1, w - 2), i == self.index, h) end
       return rendered[i]
     end
+    -- An optional rule between two displayed records costs one row. It never
+    -- leads the viewport and never trails it, so no hit area or orphan appears.
+    local separate = opts.separator
+    local rules = {}
+    local function rule(i)
+      if rules[i] == nil then
+        local next_row = self.rows[i + 1]
+        rules[i] = separate and next_row and separate(self.rows[i].item, next_row.item, math.max(1, w - 2)) or false
+      end
+      return rules[i]
+    end
     local function top_for(last)
       local used = 0
       for i = last, 1, -1 do
-        used = used + #rows(i)
+        used = used + #rows(i) + (i < last and rule(i) and 1 or 0)
         if used > h then return math.min(i + 1, last) end
       end
       return 1
@@ -287,6 +298,14 @@ function ui.records(opts)
         self.preview_hits[#lines] = i
       end
       self.visible = i - self.top + 1
+      local line = rule(i)
+      if line then
+        -- The rule and the record after it appear together or not at all.
+        if #lines + 1 + (self.whole_records and #rows(i + 1) or 1) > h then break end
+        local parts = { { "  ", "muted" } }
+        for _, span in ipairs(line) do parts[#parts + 1] = span end
+        lines[#lines + 1] = ui.line(w, parts)
+      end
     end
     return lines
   end

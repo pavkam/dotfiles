@@ -400,7 +400,7 @@ local function progress_spans(item, cells, label_width, compact)
   if compact then label = completed .. "/" .. total end
   local done = total > 0 and completed >= total
   local spans = ui.meter_spans(cells, total > 0 and completed / total or 0, { style = "accent", done = "success" })
-  if label_width then label = label .. string.rep(" ", math.max(0, label_width - ui.width(label))) end
+  if label_width then label = string.rep(" ", math.max(0, label_width - ui.width(label))) .. label end
   spans[#spans + 1] = { "  " .. label, done and "success" or "muted" }
   return spans
 end
@@ -475,13 +475,15 @@ local function tree_row(item, width, flat)
     first[#first + 1] = { item.icon .. " ", item.color ~= "" and item.color or "accent" }
   end
   -- Narrow rows drop the kind word (the mark already says it) and keep the number.
-  local narrow = width < 60
+  -- The records gutter takes two cells, so a 60-column pane renders at 58.
+  local narrow = width < 58
   local kind = tree_kinds[item.kind]
   first[#first + 1] = { narrow and "#" .. item.id .. " " or kind .. (width >= 48 and " #" .. item.id or "") .. "  ", "muted" }
   -- From 60 columns a task keeps quiet right-aligned columns, status then
   -- priority ("P90"), and its title gives way first.
-  local columns = item.kind == "task" and width >= 60
-  local column_width = 2 + 10 + 1 + 4
+  local columns = item.kind == "task" and not narrow
+  local meta_width = 10 + 1 + 4 -- status, gap, priority; lane counts share this area
+  local column_width = 2 + meta_width
   local title = item.title
   -- A narrow row keeps a top-band priority (P80 and up) at its right edge.
   local urgent = narrow and item.kind == "task" and (item.priority or 0) >= 80 and "P" .. item.priority or nil
@@ -521,27 +523,20 @@ local function tree_row(item, width, flat)
     if item.total == 0 then
       first[#first + 1] = { "  · empty", "faint" }
     else
-      -- Keep the meter on the title row, right-aligned so lanes line up, when
-      -- it fits beside the title; otherwise it takes the row below.
-      local cells, label_width = width >= 90 and 12 or 8, 11
-      local used = ui.measure(first)
-      local pad = width - used - cells - 2 - label_width
-      local compact
-      if pad < 3 then
-        -- Narrow: a 6-cell meter and a bare count stay on the title row; the
-        -- title gives way down to 8 cells before the meter takes its own row.
+      -- From the column layout the meter sits at a fixed distance from the right
+      -- edge and its count is right-aligned in the status/priority area, so the
+      -- title gives way first. Narrow rows use a 6-cell meter and a bare count.
+      local cells, label_width, compact = width >= 90 and 12 or 8, meta_width, false
+      if narrow then
         local tasks_done, tasks = project_tasks(item)
-        local count = (tasks_done or item.completed) .. "/" .. (tasks or item.total)
-        cells, label_width = 6, ui.width(count)
-        local room = width - (used - ui.width(title_span[1])) - cells - 2 - label_width - 2
-        if room >= 8 then
-          title_span[1] = ui.fit_head(title_span[1], room)
-          used, compact = ui.measure(first), true
-          pad = width - used - cells - 2 - label_width
-        end
+        cells, compact = 6, true
+        label_width = ui.width((tasks_done or item.completed) .. "/" .. (tasks or item.total))
       end
-      if pad >= 2 then
-        first[#first + 1] = string.rep(" ", pad)
+      local used = ui.measure(first)
+      local room = width - (used - ui.width(title_span[1])) - cells - 2 - label_width - 2
+      if room >= 8 then
+        title_span[1] = ui.fit_head(title_span[1], room)
+        first[#first + 1] = string.rep(" ", width - ui.measure(first) - cells - 2 - label_width)
         for _, span in ipairs(progress_spans(item, cells, label_width, compact)) do first[#first + 1] = span end
       else
         lines[2] = progress_row(item, math.max(4, math.min(12, math.floor((width - #indent) / 3))), indent)
@@ -586,6 +581,15 @@ end
 local list
 local records = ui.records{
   highlight_changes = record_signature,
+  -- A faint rule closes a lane's visible tasks before the next lane in the
+  -- unfiltered Progress tree. It keeps the guide of the lanes still to come.
+  separator = function(item, following, width)
+    if not (tree_active() and item.kind == "task" and following.kind == "lane"
+      and not (list and list.query and list.query ~= "")) then return nil end
+    -- Compact rows have no trunk, so their rule only indents.
+    local guide = ui.compact() and "  " or item.last_lane and "   " or "│  "
+    return { { guide, "divider" }, { string.rep("─", math.max(0, width - ui.width(guide))), "faint" } }
+  end,
   wheel_select = true, whole_records = true, center_empty = true,
   search_text = function(item)
     local _, _, title, detail = row_parts(item)

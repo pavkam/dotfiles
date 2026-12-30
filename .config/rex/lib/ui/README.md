@@ -844,7 +844,7 @@ Header buttons can specify a fixed cell `width`. The bottom bar sorts F keys num
 Click the key or caption, or press the shortcut. For a toggle owned directly by a view, add `checked` and `action` to its footer hint, for example `{ "F7", "Legend", "accent", checked = show_legend, action = "toggle_legend" }`.
 Bind the shortcut to the control’s `action` in the app and pass `option_strip = tabs`. This keeps checkbox shortcuts active throughout the view and shows their state in the footer, including while searching.
 
-`ui.records` uses the list API. Return an array of rows from `render`, each an array of spans. The widget draws the selection marker and measures the viewport in rows. Use `whole_records = true` to leave a partial record off the bottom. Keep the rendered height within the viewport height passed to `render`. A click anywhere on a record selects it. Double-click or press Enter to open it.
+`ui.records` uses the list API. Return an array of rows from `render`, each an array of spans. The widget draws the selection marker and measures the viewport in rows. Use `whole_records = true` to leave a partial record off the bottom. Keep the rendered height within the viewport height passed to `render`. A click anywhere on a record selects it. Double-click or press Enter to open it. Pass `separator = function(item, next_item, width)` to draw one rule row, returned as spans, between two displayed records. It counts toward scrolling, is never selectable, and appears only together with the record after it, so no rule leads or trails the viewport.
 
 ```lua
 local branches = ui.tree{

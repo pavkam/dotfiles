@@ -3602,8 +3602,8 @@ do
   has(progress, "In review · Owner " .. ui.identity("Planner", "codex"))
   do
     local graph = board.focus
-    local function tree_lines(entity, width)
-      ui.pane_width = width -- Compact rows follow the pane, as after a frame.
+    local function tree_lines(entity, width, pane)
+      ui.pane_width = pane or width -- Compact rows follow the pane, as after a frame.
       local lines = {}
       for _, spans in ipairs(graph.render(entity, width)) do
         lines[#lines + 1] = ui.line(width, spans):gsub("\27%[[%d;]*m", "")
@@ -3630,6 +3630,41 @@ do
     local empty = setmetatable({ completed = 0, total = 0 }, { __index = lane })
     has(tree_lines(empty, 80), "◇ Lane #3  Design  · empty")
     check(not tree_lines(empty, 80):find("yet", 1, true), "Empty lanes take no extra row")
+    -- Lane meters keep one column whatever the title, with a right-aligned count
+    -- that never clips, and task status and priority end at the same edge.
+    for _, pane in ipairs({ 60, 62, 80, 104 }) do
+      local width = pane - 2 -- The records gutter takes two cells.
+      local function lane_with(title, completed, total)
+        return setmetatable({ title = title, completed = completed, total = total }, { __index = lane })
+      end
+      local function bar_column(text)
+        local at = text:find("█", 1, true)
+        check(at, "The meter shows at " .. pane)
+        return ui.width(text:sub(1, at - 1))
+      end
+      local short = tree_lines(lane_with("Design", 5, 9), width, pane)
+      local long = tree_lines(lane_with("A very long lane title that needs shortening here", 105, 119), width, pane)
+      check(not long:find("\n", 1, true), "A long lane title keeps its meter on one row at " .. pane)
+      check(long:find("105/119 tasks", 1, true), "Three-digit counts are not clipped at " .. pane)
+      check(bar_column(short) == bar_column(long), "The meter column ignores the title at " .. pane)
+      check(ui.width(long) <= width, "A lane row fits the pane at " .. pane)
+      local function task_with(status, priority)
+        return setmetatable({ effective_status = status, status = status, priority = priority, kind = "task" },
+          { __index = task })
+      end
+      local todo = tree_lines(task_with("todo", 40), width, pane):match("^[^\n]*")
+      local backlog = tree_lines(task_with("backlog", 100), width, pane):match("^[^\n]*")
+      check(todo:find("P40%s*$") and backlog:find("P100%s*$"), "Priorities end at the right edge at " .. pane)
+      check(ui.width(todo) == width and ui.width(backlog) == width, "Task rows span the pane at " .. pane)
+      local todo_at, backlog_at = todo:find("To do", 1, true), backlog:find("Backlog", 1, true)
+      check(todo_at and backlog_at and ui.width(todo:sub(1, todo_at - 1)) == ui.width(backlog:sub(1, backlog_at - 1)),
+        "Task status columns line up at " .. pane)
+    end
+    -- A rule closes a lane's tasks, only before a lane, and only unfiltered.
+    local rule_lane = setmetatable({ last_lane = false }, { __index = task })
+    check(graph.separator(rule_lane, lane, 70), "A rule follows a task before another lane")
+    check(not graph.separator(lane, task, 70), "No rule between a lane and its task")
+    check(not graph.separator(task, task, 70), "No rule between two tasks")
     local sample = setmetatable({ effective_status = "unmet prerequisites",
       blocker = { id = 9, kind = "task", title = "Approve mockups", count = 2 } }, { __index = task })
     local waiting = tree_lines(sample, 80)
