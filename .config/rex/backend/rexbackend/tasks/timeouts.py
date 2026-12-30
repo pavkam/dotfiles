@@ -298,21 +298,22 @@ def message(db, row, current, now):
     if row["stage"] == "reset":
         state, after = changes["status"]
         text += "%s passed its time limit %s. " % (name, state)
-        owner = changes.get("owner_block", [item.get("owner_block")])[0]
-        holder = changes.get("owner_pane_name", [item.get("owner_pane_name")])[0] or "Its owner"
         if after != "todo":
+            owner = item.get("owner_block")
             return text + ("That was its last return, so it was not reopened. It now needs a decision by the user. The "
                            "claim and its files stay reserved, and the work on disk is untouched. "
                            + ("Stop work on it until then." if block == owner else
                               "Read it with project show %s." % ref(item["id"])))
         text += "The board reopened it as todo. "
+        # The item may have a new owner by now. The event leaves out what was empty before the reset.
+        owner, pane, agent = ((changes.get(key) or [""])[0] or "" for key in ("owner_block", "owner_pane_name", "owner_agent"))
         if block == owner:
             return text + ("Your claim has expired and its files are free for others. Your work on disk is untouched. "
                            "Stop writing and keep your changes. To go on, claim it again.")
-        if not owner:
+        if not (owner or pane or agent):
             return text + "It had no owner."
         return text + ("The claim of %s has expired. Their work on disk is untouched. Check that they stopped, and keep "
-                       "their changes, before someone else claims it." % holder)
+                       "their changes, before someone else claims it." % (pane or agent or "its former owner"))
     owner, state = item.get("owner_block") or "", item["effective_status"]
     soon = "In " + left(current["due"], now)
     text += "%s has been %s for %s. The limit is %s. " % (
