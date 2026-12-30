@@ -418,7 +418,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
   if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
 end
 
--- Done/total as a meter with an eighth-cell edge, then the count in muted ink
+-- Done/total as a meter with its percentage inside, then the count in muted ink
 -- (success once everything is closed).
 local function progress_spans(item, cells, label_width, compact)
   local completed, total, label = item.completed, item.total, progress_count(item)
@@ -429,7 +429,7 @@ local function progress_spans(item, cells, label_width, compact)
   end
   if compact or (label_width and ui.width(label) > label_width) then label = completed .. "/" .. total end
   local done = total > 0 and completed >= total
-  local spans = ui.meter_spans(cells, total > 0 and completed / total or 0, { style = "accent", done = "success" })
+  local spans = ui.meter_spans(cells, total > 0 and completed / total or 0, { style = "accent", done = "success", inside = true })
   if label_width then label = string.rep(" ", math.max(0, label_width - ui.width(label))) .. label end
   spans[#spans + 1] = { "  " .. label, done and "success" or "muted" }
   return spans

@@ -348,11 +348,39 @@ function ui.meter_track()
   return ui.color_depth() <= 16 and "░" or "─"
 end
 
+-- A bar with its percentage in the middle. The fill continues behind the
+-- digits as a reversed cell, so its colour matches the blocks beside it. A cell
+-- under a digit cannot show eighths and counts as filled from the half.
+-- Below five cells the label would hide the bar and is left out.
+local function inside_spans(width, f, full, part, style, opts)
+  -- Started work never reads 0%, and only finished work reads 100%.
+  local value = f >= 1 and 100 or f <= 0 and 0 or math.max(1, math.min(99, math.floor(f * 100 + 1e-9)))
+  local label = width >= 5 and value .. "%" or ""
+  local first = math.floor((width - #label) / 2)
+  local code = ui.style(style)
+  local reversed = (code == "" and "" or code .. ";") .. "7"
+  local track, track_style = opts.track == false and " " or "░", opts.track_style or "faint"
+  local spans = {}
+  for i = 1, width do
+    local digit = i > first and i <= first + #label and label:sub(i - first, i - first)
+    local text, ink
+    if digit then
+      text, ink = digit, (i <= full or i == full + 1 and part >= 4) and reversed or "text"
+    elseif i <= full then text, ink = "█", style
+    elseif i == full + 1 and part > 0 then text, ink = eighths[part], style
+    else text, ink = track, track_style end
+    local last = spans[#spans]
+    if last and last[2] == ink then last[1] = last[1] .. text else spans[#spans + 1] = { text, ink } end
+  end
+  return spans
+end
+
 -- Bar spans for a table row, tree or document. opts.style colours the fill
 -- (default accent), opts.ramp colours it by value, opts.done colours a full
 -- bar (for example "success" for finished work), opts.track = false leaves
 -- the empty part blank. Any value above zero shows at least an eighth, and
--- the bar fills its last cell only at 1.
+-- the bar fills its last cell only at 1. opts.inside centres the percentage
+-- in the bar over a shaded track.
 function ui.meter_spans(width, fraction, opts)
   opts = opts or {}
   width = math.max(0, math.floor(width or 0))
@@ -364,6 +392,7 @@ function ui.meter_spans(width, fraction, opts)
   if f < 1 and units >= total then units = total - 1 end
   local full, part = math.floor(units / 8), units % 8
   local style = (f >= 1 and opts.done) or (opts.ramp and ui.ramp_style(f)) or opts.style or "accent"
+  if opts.inside then return inside_spans(width, f, full, part, style, opts) end
   local spans = {}
   local bar = string.rep("█", full) .. (part > 0 and eighths[part] or "")
   if bar ~= "" then spans[1] = { bar, style } end

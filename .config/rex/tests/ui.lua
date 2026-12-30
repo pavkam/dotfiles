@@ -3248,6 +3248,29 @@ do
   eq(units(ui.meter_spans(4, 0 / 0)), 0, "NaN draws an empty meter")
   eq(plain(ui.line(10, ui.meter_spans(10, 0.5))), "█████─────")
   eq(plain(ui.line(4, ui.meter_spans(4, 0.25, { track = false }))), "█   ")
+  -- A percentage inside the bar keeps the width and splits its colours at the fill.
+  local function inside(w, f, opts)
+    opts = opts or {}
+    opts.inside, opts.done = true, "success"
+    local spans = ui.meter_spans(w, f, opts)
+    eq(ui.measure(spans), w, "inside meter width " .. w)
+    return plain(ui.line(w, spans)), spans
+  end
+  for _, case in ipairs({ { 12, 0, "░░░░░0%░░░░░" }, { 12, 0.5, "████50%░░░░░" }, { 12, 1, "████100%████" },
+    { 8, 0.25, "██25%░░░" }, { 6, 0.5, "█50%░░" }, { 6, 1, "█100%█" }, { 5, 0, "░0%░░" }, { 4, 0.5, "██░░" },
+    { 12, 0.999, "████99%████▉" }, { 12, 0.001, "▏░░░░1%░░░░░" }, { 12, 0 / 0, "░░░░░0%░░░░░" },
+    { 100, 0.29, string.rep("█", 29) .. string.rep("░", 19) .. "29%" .. string.rep("░", 49) } }) do
+    eq((inside(case[1], case[2])), case[3], case[1] .. " cells at " .. case[2])
+  end
+  for w = 1, 12 do for step = 0, 20 do inside(w, step / 20) end end
+  local filled = ui.style("accent") .. ";7"
+  local _, spans = inside(12, 0.5)
+  eq(spans[2][1] .. "|" .. spans[2][2] .. "|" .. spans[3][1] .. "|" .. spans[3][2], "50|" .. filled .. "|%|text",
+    "Digits over the fill take the bar colour as background")
+  local _, full_bar = inside(12, 1)
+  eq(full_bar[2][2], ui.style("success") .. ";7", "A full bar uses its done colour")
+  eq((inside(12, 0, { track = false })), "     0%     ")
+  assert(ui.line(12, spans, { background = "selection" }):find(filled, 1, true), "A selected row keeps the fill")
   eq(ui.ramp_style(0), "chart_1")
   eq(ui.ramp_style(0.5), "chart_3")
   eq(ui.ramp_style(1), "chart_4")

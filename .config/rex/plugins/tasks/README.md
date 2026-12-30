@@ -18,7 +18,8 @@ From a record, **Ctrl+Space → T** focuses its parent board. Use
 **Ctrl+P → Zoom / restore** for more room in a short record pane.
 
 Within Progress, project bars count completed lanes and lane bars count closed
-tasks. Expand a lane to see its tasks. Wider panes show each record’s ID beside
+tasks. Each bar shows its percentage in the middle, with 100% only when
+everything is closed. Expand a lane to see its tasks. Wider panes show each record’s ID beside
 its kind. Lane and task records open in a pane below.
 
 The **Activity** strip above the Progress footer follows the selected row’s
