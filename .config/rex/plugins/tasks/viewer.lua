@@ -601,16 +601,26 @@ local records = ui.records{
   render = function(item, width, _, _, flat)
     if state.tab == "decisions" then
       local rows = { { { "? #" .. item.id .. "  ", "warning" }, { item.title, "title" } } }
-      local questions = item.decision_questions
-      if questions and #questions > 1 then
-        rows[1][1][1] = "? #" .. item.id .. " · " .. #questions .. " questions  "
+      local questions = type(item.decision_questions) == "table" and item.decision_questions or {}
+      if #questions > 1 then
+        -- Keep the title and up to three separate prompts readable. Copy and
+        -- search still use the complete request including all option labels.
+        for i = 1, math.min(3, #questions) do
+          local prompt = type(questions[i]) == "table" and questions[i].prompt
+          rows[#rows + 1] = { { "  " .. i .. ". ", "muted" },
+            { type(prompt) == "string" and prompt:gsub("%s+", " ") or "Question unavailable", "text" } }
+        end
+      else
+        local prompt = type(questions[1]) == "table" and questions[1].prompt
+        local text = type(prompt) == "string" and prompt or item.decision_request or item.description
+        local lines = ui.wrap_words(text, math.max(1, width - 2))
+        for i = 1, math.min(3, #lines) do
+          rows[#rows + 1] = { { "  " .. lines[i] .. (i == 3 and #lines > 3 and "…" or ""), "text" } }
+        end
       end
-      local lines = ui.wrap_words(item.decision_request or item.description, math.max(1, width - 2))
-      for i = 1, math.min(3, #lines) do
-        rows[#rows + 1] = { { "  " .. lines[i] .. (i == 3 and #lines > 3 and "…" or ""), "text" } }
-      end
-      rows[#rows + 1] = { { "  " .. (item.project_title or "Project #" .. item.project) .. "  ·  ", "muted" },
-        { item.coordinator and actor(item.coordinator, true) or "No lead", "info" } }
+      local count = #questions > 1 and #questions .. " questions  ·  " or ""
+      rows[#rows + 1] = { { "  " .. (item.project_title or "Project #" .. item.project) .. "  ·  " .. count, "muted" },
+        { glyph("agent") .. " " .. (item.coordinator and actor(item.coordinator, true) or "No lead"), "info" } }
       return rows
     end
     if tree_active() and item.kind ~= "comment" then

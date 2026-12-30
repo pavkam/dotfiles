@@ -3215,7 +3215,7 @@ do
     pending = item(9, "task", "Export", "Test the printed copy", lane.id, 0, "needs decision")
     pending.project, pending.lane, pending.version = project.id, lane.id, 22
     pending.recipient_version, pending.destination = 0, "general queue"
-    pending.decision_request = "Format? Pages? Where?"
+    pending.decision_request = "1. Format?\nChoose one · PNG / JPEG / SVG\n2. Pages?\n3. Where?"
     pending.decision_questions = {
       { type = "single", prompt = "Format?", options = { "PNG", "JPEG", "SVG" } },
       { type = "multiple", prompt = "Pages?", options = { "Cover", "Index" }, allow_other = true },
@@ -3223,7 +3223,12 @@ do
     }
     feeds.decisions, comment_layer = { pending }, nil
     pane:on_tick(os.time())
-    has(screen(pane), "3 questions")
+    local next_row = screen(pane)
+    has(next_row, "3 questions")
+    has(next_row, "1. Format?")
+    has(next_row, "2. Pages?")
+    has(next_row, "3. Where?")
+    check(not next_row:find("PNG", 1, true), "Keep the options in the editor")
     check(pane:selection_value() == pending.decision_request)
     key(pane, "open")
     form = launch("tasks", host, nil, comment_layer.layout.block.options.command[4])
