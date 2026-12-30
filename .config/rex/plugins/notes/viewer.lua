@@ -1,6 +1,6 @@
 local ui = ui or dofile(rex.args.ui_path)
 local viewer_panes = ui:viewer_panes(rex)
-local note_id = rex.args.note_id
+local note_id = ui.reload_state and ui.reload_state.note_id or rex.args.note_id
 local is_editor = note_id ~= nil or rex.args.new_note == true
 local keys = {
   F4 = "open", F8 = "delete_note", ["[57349u"] = "delete",
@@ -556,6 +556,8 @@ end
 
 -- Ctrl+P lists the commands with their keys.
 if is_editor then
+  function app:can_reload() return not dirty() end
+  function app:reload_state() return { note_id = note_id } end
   app.actions = {
     { label = "Save", key = "F2", action = "save", section = "Note" },
     { label = "Undo", key = "Ctrl+Z", action = "undo", section = "Note" },

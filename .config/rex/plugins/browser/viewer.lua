@@ -543,7 +543,7 @@ if ui.host and ui.host.follow and args.work_block then
   end })
 end
 
-if args.url and args.url ~= "" then open(args.url) end
+if not ui.reload_state and args.url and args.url ~= "" then open(args.url) end
 if not app.closed then
   app:refresh("initial")
   scan_listeners(app)

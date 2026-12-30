@@ -37,8 +37,12 @@ return function(ui, options)
 
   local function dirty()
     for _, page in ipairs(pages) do
-      if next(page.selected) or page.editor.value:find("%S") then return true end
+      if next(page.selected) or page.editor.value ~= "" then return true end
     end
+  end
+
+  function form:can_reload()
+    return not saving and not dirty()
   end
 
   local function make_page(spec)

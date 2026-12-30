@@ -982,6 +982,7 @@ if rex.args.comment_target then
   }
   local form = ui.app{
     selection_value = function() return editor.value end,
+    can_reload = function(self) return editor.value == "" and not self.pending_read end,
     body = ui.column{ heading, ui.rule(), editor },
     focus = editor, bracketed_paste = true, keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
     hints = { { "F2", "Post", "success" }, { "Esc", "Cancel", "muted" } },
@@ -2252,12 +2253,42 @@ function app:on_key(key)
   return false
 end
 
+-- Pass only data to the next viewer. Its widgets and callbacks come from the
+-- new code. Keep the loaded prefix so selection survives past the first page.
+function app:can_reload()
+  return not handoff and not self.loading and not state.advance and not state.fold_request
+end
+function app:reload_state()
+  return {
+    tab = state.tab, folded = state.folded, selected_project = state.selected_project, project_title = state.project_title,
+    item = state.item, projects = state.projects, revision = state.revision, decision_count = state.decision_count,
+    items = list.items, progress = list ~= records and { items = records.items, position = records:save_position() },
+    details_top = details.top,
+    finished = finished.checked, activity = activity_pane.id, decisions = decision_pane.id, editor = decision_editor.id,
+  }
+end
+local function resume(saved)
+  locating, finished.checked = false, saved.finished
+  activity_pane.id, decision_pane.id, decision_editor.id = saved.activity, saved.decisions, saved.editor
+  state.tab, state.folded, state.selected_project, state.project_title = saved.tab, saved.folded, saved.selected_project, saved.project_title
+  configure_tabs()
+  state.item, state.projects, state.revision, state.decision_count = saved.item, saved.projects, saved.revision, saved.decision_count
+  if saved.progress then
+    records:quietly(records.set_items, saved.progress.items)
+    records:restore_position(saved.progress.position)
+  end
+  list:quietly(list.set_items, saved.items)
+  if state.tab == "details" and state.item then
+    describe(state.item)
+    details.top = saved.details_top
+  end
+end
 state = { id = rex.args.record_id, kind = rex.args.record_kind, project = rex.args.project,
   project_title = rex.args.project_title,
   tab = rex.args.collection or (rex.args.record_id and "details" or "tree"), folded = {} }
-configure_tabs()
-load_page()
-if rex.args.pick and can_choose() then
+if ui.reload_state then resume(ui.reload_state) else configure_tabs() end
+load_page{ keep_content = ui.reload_state ~= nil }
+if not ui.reload_state and rex.args.pick and can_choose() then
   if rex.args.pick == "folder" then choose_folder() else choose_board() end
 end
 -- Follow the opener pane: when it enters or leaves ssh, say so and offer its
@@ -2279,6 +2310,9 @@ end
 -- F5 opens the destination without focus. Its predecessor waits for a successful first paint.
 local loaded
 if rex.args.status_id and not state.id then
+  function app:on_exit()
+    if loaded then io.write("\27]7501;state=clear:id=board-loaded\7") io.flush() end
+  end
   function app:on_paint()
     local ready = state.revision ~= nil and not state.unavailable
     if (loaded or false) ~= ready then
@@ -2291,4 +2325,3 @@ end
 local root_status = rex.args.board and rex.args.board ~= "local" and "tasks-view-" .. rex.args.board or "tasks-view"
 app:run{ id = state.id and child_status("tasks-record") or rex.args.status_id
   or collection_title and child_status("tasks-questions") or root_status, app = "rex-tasks" }
-if loaded then io.write("\27]7501;state=clear:id=board-loaded\7") io.flush() end

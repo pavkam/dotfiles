@@ -925,6 +925,33 @@ Rex runs plugins on a Lua host where two common idioms are slow on large inputs.
 
 Key tables by strings when the keys are large integers such as process IDs (`by_pid[tostring(pid)]`, `id_of = function(p) return tostring(p.pid) end`). The host grows a table's array part up to its largest integer key, so a few hundred PIDs in the millions cost seconds of CPU and hundreds of megabytes. Small sequential integers are fine.
 
+## Live reload
+
+Local viewers using `ui.app:run()` reload automatically. Keep the usual
+`local ui = ui or dofile(rex.args.ui_path)` entry point. The framework
+checks the viewer, sibling Lua helpers and the shared UI and `dot.*` modules
+once a second, then waits for a burst of saves to finish. It tries the new
+code and first layout in the same pane. A failure keeps the working view and
+shows the error until the next edit. Set `REX_HOT_RELOAD=0` in the viewer's
+environment to disable it.
+
+The framework restores the active tab and focused collection's filter, sort,
+scroll position and selected row. Give rows stable IDs. Dialogs, source
+searches, marked rows, selections and active operations delay a reload.
+The default guard also protects edited fields. Two optional hooks cover
+state that belongs to a plugin.
+
+- Return false from `app:can_reload()` while a draft or write needs protection.
+  This replaces the default field check. The newest save applies when safe.
+- Return plain data from `app:reload_state()` for the next viewer to read
+  from `ui.reload_state` during startup. For example, Tasks carries folded
+  lanes and the loaded part of the board. Skip one-time launch actions when
+  this table is present. Release owned resources in `app:on_exit()`.
+
+Reopen viewers started before live reload was installed and remote viewers
+launched from a source bundle. Server bindings and plugin `init.lua` files
+use the Rex configuration reload described below.
+
 ## Packaging and checks
 
 Run `~/.dotfiles/install.sh --rex-only` on a new machine to link both `lib/ui.lua` and `lib/ui/`. Check with `rex config check`, then run `rex config reload` when the configuration changes. The shared [sidebar launcher](../sidebar.lua) calls `ui.command(viewer_path, args, ctx.server)`. Local viewers receive `rex.args.ui_path`. Remote commands transmit the toolkit, viewer source and options in chunks of up to 64 KiB, split at UTF-8 character boundaries. The launcher passes the toolkit as a local `ui` variable and restores the viewer’s original `rex.args`. Keep the first line of the example so both work. Add new toolkit modules to the manifest in [ui.lua](../ui.lua).

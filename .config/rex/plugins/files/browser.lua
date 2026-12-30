@@ -70,7 +70,7 @@ local function module(name)
   return assert(loadfile(helper_dir() .. name .. ".lua"))(ui)
 end
 local function location(path) return { host = ssh_host, path = path } end
-local fs, open_entry, open_directory, manager, panel
+local fs, open_entry, open_directory, manager, panel, directory_watch
 local function relaunch(options)
   options.icons = icons
   if options.path and ui.display(options.path) ~= options.path then
@@ -101,19 +101,20 @@ if rex.args.manager or rex.args.file_detail or ssh_host then
       return result and result.block_ids[1] or nil, err
     end
     local registry = directories.new(rex, fs, ui, open_directory)
-    local start = location(assert(rex.args.path))
-    if rex.args.start_from then
+    local start = ui.reload_state and ui.reload_state.location or location(assert(rex.args.path))
+    if not ui.reload_state and rex.args.start_from then
       local origin = registry.get(rex.args.start_from)
       if origin then
         start = origin.loc
       end
     end
     ssh_host = start.host
+    directory_watch = module("watch").new(ui, fs, rex)
     manager, panel = module("commander").new(ui, fs, ops, {
       preferences = prefs,
-      icons = icons, start = start, select = rex.args.select, open = open_entry, places = module("places").new(fs),
+      icons = icons, start = start, select = not ui.reload_state and rex.args.select, open = open_entry, places = module("places").new(fs),
       panes = registry, transfer_ui = module("transfer_ui").new(ui, fs, icons),
-      watch = module("watch").new(ui, fs, rex),
+      watch = directory_watch,
     })
   end
 end
@@ -1719,7 +1720,7 @@ if manager then
     local now = os.clock()
     if not watch_git_at or now - watch_git_at >= 5 then watch_git_at, directory = now, nil end
   end
-  if rex.args.git_log then
+  if rex.args.git_log or ui.reload_state and ui.reload_state.git then
     -- Direct log launches need repository routing but no working-tree scan.
     ssh_host = panel.loc.host
     detect()
@@ -1728,7 +1729,11 @@ if manager then
     update_directory_context()
   end
   switch(rex.args.git_log and 2 or 1)
+  function manager:reload_state()
+    return { location = panel.loc, git = active ~= "files" }
+  end
   function manager:on_exit()
+    directory_watch:stop()
     if hosted then hosted:cancel() end
     app:cancel_read()
   end

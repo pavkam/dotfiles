@@ -110,6 +110,8 @@ The sidebars share the same habits:
 - **Ctrl+V** copies it and pastes it into a work pane in the same tab. If several panes qualify, choose one from the picker. You still press **Enter** yourself to submit.
 - **Ctrl+R** refreshes the current tab. In the Notes list use **Actions → Refresh**. A short sweep at the left of the footer divider shows it working.
 
+Editing a sidebar? Save its local Lua code or a [shared toolkit](.config/rex/lib/ui/README.md#live-reload) module and the open pane updates within a couple of seconds. A broken save leaves the working view open. Fix it and save again. Reload waits for open dialogs, drafts and operations.
+
 The details for each one are tucked away below.
 
 <details>

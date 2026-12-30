@@ -28,6 +28,9 @@ local side_by_side, card_height = 120, 7
 -- own. A folder that was never opened starts with the agent used last. An agent picked here counts
 -- for whichever row opens next.
 local last_agent, folder_agents, agent_chosen = data.agent, data.folder_agents, false
+if ui.reload_state and ui.reload_state.agent then
+  last_agent, folder_agents, agent_chosen = ui.reload_state.agent, {}, true
+end
 local function agent_for(row)
   local folder = row and items.folder(row)
   return folder and folder_agents[folder] or last_agent
@@ -407,7 +410,10 @@ function app:handle(key, y, x)
   return handle(self, key, y, x)
 end
 
+function app:reload_state() return { agent = agent_chosen and last_agent } end
+-- Leaving for the shell still remembers a newly chosen agent.
+function app:on_exit()
+  if self.closed and not picked and agent_chosen then remember(last_agent) end
+end
 app:refresh("initial")
 app:run{ id = "start-menu", app = "rex-start-menu" }
--- Leaving for the shell still remembers a newly chosen agent.
-if not picked and agent_chosen then remember(last_agent) end

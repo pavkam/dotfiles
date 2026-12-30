@@ -901,16 +901,18 @@ end
 
 -- A tab can own reads outside the visible page, such as a shared sampler.
 -- Close them even if the terminal disappears or a renderer raises an error.
-function app:shutdown()
+function app:shutdown(current)
+  if current and current ~= self then current:shutdown() end
   for _, page in ipairs(self.pages) do page:shutdown() end
   self:end_source()
   self:cancel_read()
   if self.on_exit then self:on_exit() end
 end
 
-function app:run(status, current)
-  status = status or { id = "view", app = "rex-ui" }
-  current = current or function() return self end
+-- Each replacement brings its own input bindings, renderers and event loop.
+-- Keep the terminal session outside the loop so swapping never leaves raw
+-- mode, flickers through the shell or nests calls to :run().
+function app:run_loop(current, options, watch)
   local function visible_page()
     local page = current()
     while #page.pages > 0 do page = page.pages[#page.pages] end
@@ -921,10 +923,8 @@ function app:run(status, current)
       return visible_page():binding(raw)
     end,
   })
-  local options = { idle = "idle", text = "utf8", kitty_keys = self.kitty_keys ~= false,
-    bracketed_paste = self.bracketed_paste }
   local read = ui.input(keys, options)
-  local ok, err = pcall(ui.full_screen, status, options, function()
+  local function loop()
     local drawn, w, h, checked, dirty = {}, 80, 24, nil, true
     local frame, row, col, sized, deadline
     local hangups = 0
@@ -967,6 +967,14 @@ function app:run(status, current)
       if now ~= checked then
         checked = now
         if page.on_tick and page:on_tick(now) then dirty = true end
+      end
+      if watch and frame then
+        local replacement = watch(self, current(), clock, w, h)
+        if replacement then
+          if deadline then ui.input_wait(ui.idle_tenths) end
+          options.patient = nil
+          return replacement
+        end
       end
       if page.auto_refresh and ui.auto_refresh(page, clock) then dirty = true end
       if page.expire_notice and page:expire_notice(clock) then dirty = true end
@@ -1025,10 +1033,26 @@ function app:run(status, current)
       if page.closed or page ~= visible_page() then page.repaint = nil end
     end
     if deadline then ui.input_wait(ui.idle_tenths) end
+  end
+  return loop()
+end
+
+function app:run(status, current)
+  status = status or { id = "view", app = "rex-ui" }
+  current = current or function() return self end
+  if ui.mount then return ui.mount(self, current, status) end
+  local options = { idle = "idle", text = "utf8", kitty_keys = self.kitty_keys ~= false,
+    bracketed_paste = self.bracketed_paste }
+  local root, watch = self, ui.watch_viewer and ui.watch_viewer()
+  local ok, err = pcall(ui.full_screen, status, options, function()
+    while true do
+      local next_view = root:run_loop(current, options, watch)
+      if not next_view then break end
+      root:shutdown(current())
+      root, current, watch = next_view.root, next_view.current, next_view.watch
+    end
   end)
-  local last = current()
-  if last ~= self then last:shutdown() end
-  self:shutdown()
+  root:shutdown(current())
   if not ok then error(err, 0) end
 end
 

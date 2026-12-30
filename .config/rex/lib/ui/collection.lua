@@ -228,6 +228,21 @@ function view:current()
   local row = self.rows[self.index]
   if row then return row.item end
 end
+-- Only carry data across a rebuild. New rows may arrive asynchronously and
+-- in another order, so prefer the row ID to a numeric cursor position.
+function view:save_position()
+  local row = self.rows[self.index]
+  return { id = row and row.id, index = self.index, top = self.top, follow = self.follow,
+    query = self.query, sorted = self.sorted, desc = self.desc }
+end
+function view:restore_position(position)
+  if position.sorted and self.columns and self.columns[position.sorted] then
+    self.sorted, self.desc = position.sorted, position.desc
+  end
+  self.pending_position = position
+  if self.query ~= position.query then self:filter(position.query)
+  elseif #self.items > 0 then self:quietly(self.set_items, self.items) end
+end
 function view:select_id(id)
   for i, row in ipairs(self.rows) do
     if row.id == id then
@@ -239,7 +254,7 @@ function view:select_id(id)
 end
 function view:counter() return (#self.rows == 0 and 0 or self.index) .. "/" .. #self.rows end
 function view:select(index)
-  self.mark_range = nil
+  self.mark_range, self.pending_position = nil, nil
   local old = self.index
   self.index, self.follow = clamp(index, #self.rows), true
   if self.index ~= old and self.on_change then self:on_change(self:current(), self.index) end
@@ -461,6 +476,11 @@ function view:set_items(items)
       return x < y
     end)
   end
+  local position = self.pending_position
+  if position and #items > 0 then
+    self.pending_position, keep = nil, position.id
+    self.index, self.top, self.follow = position.index, position.top, position.follow
+  end
   self.index = clamp(self.index, #self.rows)
   for i, row in ipairs(self.rows) do
     if row.id == keep then
@@ -468,7 +488,7 @@ function view:set_items(items)
       break
     end
   end
-  self.top = ui.viewport(self.top, self.index, #self.rows, self.visible or 1, self.follow)
+  if not position then self.top = ui.viewport(self.top, self.index, #self.rows, self.visible or 1, self.follow) end
 end
 function view:filter(query)
   self.query, self.follow = ui.text(query), true
