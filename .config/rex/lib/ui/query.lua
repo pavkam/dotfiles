@@ -227,10 +227,10 @@ function client:set(key, value)
   local changed = not entry.has or not same(entry.data, value, 0)
   if changed then entry.data = value end
   local failed = entry.error ~= nil
-  entry.has, entry.at, entry.updated, entry.error, entry.failures = true, self:now(), os.time(), nil, 0
-  entry.invalid = reading or nil
+  entry.has, entry.at, entry.updated = true, self:now(), os.time()
+  entry.error, entry.failed_at, entry.failures, entry.invalid = nil, nil, 0, reading or nil
   if reading and reader_of(entry) then self:request(entry) end
-  if changed or failed then self:publish(entry, changed) end
+  if changed or failed then self:publish(entry, changed) else redraw_flags(entry) end
   return value
 end
 
@@ -275,7 +275,7 @@ function client:want(observer, rest, now)
   local entry = observer.entry
   if not observer.enabled or entry.fetch or entry.due then return end
   if entry.failed_at and now - entry.failed_at < defaults.rest then return end
-  if not entry.has or entry.invalid
+  if not entry.has or entry.invalid or entry.error
     or age(entry, now) >= math.max(rest, observer.def.stale or defaults.stale) then self:request(entry) end
 end
 
