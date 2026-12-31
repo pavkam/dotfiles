@@ -777,7 +777,7 @@ local function start_samples(page, news)
     return news()
   end
   -- The other tabs start from the same answer.
-  ui.host.follow(page, { rex = rex, block = work_block, pending = true, interval = 2, idle_every = 10,
+  ui.host.follow(page, { rex = rex, block = work_block, interval = 2, idle_every = 10,
     hidden_every = 10, idle_after = 15, on_change = function(self) place(self.where) end })
   if page.where.kind ~= "pending" then return place(page.where) end
   news()

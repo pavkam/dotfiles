@@ -824,7 +824,7 @@ if grouped then
     end
   end
   if rex.args.work_block then
-    ui.host.follow(app, { rex = rex, block = rex.args.work_block, pending = true, on_change = follow, on_cwd = follow })
+    ui.host.follow(app, { rex = rex, block = rex.args.work_block, on_change = follow, on_cwd = follow })
   else
     app.where = { kind = "local", id = "local", cwd = rex.args.directory }
   end

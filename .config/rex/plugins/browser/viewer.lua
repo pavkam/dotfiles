@@ -701,7 +701,7 @@ if not ui.reload_state and args.url and args.url ~= "" then start_address = args
 
 -- Follow the work pane between machines: badge, Open row, forwards and listeners.
 if args.work_block then
-  ui.host.follow(app, { block = args.work_block, pending = true, on_change = function(_, where)
+  ui.host.follow(app, { block = args.work_block, on_change = function(_, where)
     follow_listeners(where)
     open_start_address()
   end })

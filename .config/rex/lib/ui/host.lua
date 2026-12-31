@@ -797,6 +797,8 @@ local messages = {
 -- resolve, unreachable or missing-tool, with a short message. nil on success.
 function host.classify(result, err)
   if result and result.ok then return nil end
+  -- Rex ends a command that runs too long with code -1 and says so only here.
+  if result and result.timed_out then return "timeout", messages.timeout end
   local text = ((result and result.stderr) or "") .. "\n" .. tostring(err or "")
   local code = result and result.code
   if code == 255 or code == nil then
@@ -1062,8 +1064,9 @@ end
 -- When the machine changes it pulses the divider, shows "Now on rigbox" / "Back
 -- on Local" and calls on_change(app, where, previous). A changed directory on
 -- the same machine calls on_cwd(app, where, previous) when given.
--- The first lookup still waits, unless opts.pending: then app.where starts as a
--- place of kind "pending", and on_change delivers the first one.
+-- Nothing waits for the first lookup. app.where starts as the place that another
+-- page already found, or as one of kind "pending", and on_change delivers the
+-- first one. Show the page at once, and act only on a place that host.known accepts.
 function host.follow(app, opts)
   opts = opts or {}
   local rex_host = opts.rex or rex
@@ -1110,13 +1113,7 @@ function host.follow(app, opts)
   local cache = ui.queries(app.host)
   local key = { "ui.host", opts.block or false, source.discover, source.peek }
   -- Without keep, nothing is left of a pane once its last page has closed.
-  if not app.where then app.where = cache:get(key) end
-  if not app.where and opts.pending then
-    app.where = { kind = "pending", id = "pending", label = "Finding host" }
-  elseif not app.where then
-    app.where = look(rex_host)
-    cache:set(key, app.where)
-  end
+  app.where = app.where or cache:get(key) or { kind = "pending", id = "pending", label = "Finding host" }
   arrived = host.known(app.where)
   local every = opts.interval or 1
   ui.observe(app, "ui.host", {

@@ -328,7 +328,6 @@ describe("The machine of the opener's pane", function()
 
   it("opens before the machine is known, and offers its board when it is", function()
     open({ kind = "pending", id = "pending", label = "Finding host" })
-    assert.is_true(options.pending)
     assert.is_nil(page.edit_notice)
     assert.not_matches("F5 Open", hint())
     options.on_change(page, away, page.where)

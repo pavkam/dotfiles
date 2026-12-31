@@ -1914,7 +1914,7 @@ if manager then
       missed = nil
       if find and panel.following then reroot(manager, find) end
     end
-    ui.host.follow(manager, { block = work_block, pending = true, on_change = follow_change, on_cwd = follow_change })
+    ui.host.follow(manager, { block = work_block, on_change = follow_change, on_cwd = follow_change })
   end
   -- Watched changes refresh Git badges at most every five seconds.
   local watch_git_at

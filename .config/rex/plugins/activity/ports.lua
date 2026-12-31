@@ -809,7 +809,7 @@ local work_block = rex.args.source_block or rex.args.work_block
 if options.shared and options.shared.where then app.where = options.shared.where() end
 if work_block and ui.host and ui.host.follow then
   -- Every 2 s while in use, every 10 s once idle or hidden.
-  ui.host.follow(app, { rex = rex, block = work_block, pending = true, interval = 2, idle_every = 10, hidden_every = 10,
+  ui.host.follow(app, { rex = rex, block = work_block, interval = 2, idle_every = 10, hidden_every = 10,
     idle_after = 15, on_change = function(self, _, before)
       -- Another machine: its listeners are unknown until its first scan answers.
       -- What is open here belongs to the old one.

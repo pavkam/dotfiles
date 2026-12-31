@@ -2905,7 +2905,7 @@ if not state.id and not collection_title and board == "local" and ui.host and ui
   end
   -- A first place from the cache is no change, so on_change does not hear of it.
   place(app, ui.host.follow(app, { rex = rex, block = rex.args.source_block, interval = 2, peek = true,
-    pending = true, on_change = place }))
+    on_change = place }))
 end
 -- F5 opens the destination without focus. Its predecessor waits for a successful first paint.
 local loaded

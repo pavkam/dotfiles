@@ -241,6 +241,11 @@ do -- quoting, destinations and command shape
   eq(host.classify({ ok = false, code = 127, stderr = "sh: 1: git: not found" }), "missing-tool")
   eq(host.classify({ ok = false, code = 1, stderr = "No such file" }), nil, "ordinary failures pass through")
   eq(host.classify(nil, "command timed out"), "timeout")
+  local cut = { ok = false, code = -1, timed_out = true, stdout = "", stderr = "" }
+  eq(host.classify(cut), "timeout", "the way Rex reports it")
+  eq(select(2, host.classify(cut)), "The host did not answer in time")
+  cut.stderr = "find: /root: Permission denied"
+  eq(host.classify(cut), "timeout", "what the command printed before is no reason")
 end
 
 do -- layers: sudo, su, containers and nested sessions
@@ -418,7 +423,7 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
       if method == "process" then calls = calls + 1 end
       return state[method]
     end },
-    -- A plain call would hold up the viewer. Only the first lookup may do that.
+    -- A plain call would hold up the viewer.
     exec = setmetatable({ start = function(argv)
       local job = { argv = argv }
       function job:running() return not self.result end
@@ -452,8 +457,13 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
   local page, changes, moves = new_page(), {}, 0
   eq(host.follow(page, { rex = rex_host, block = "work", on_change = function(_, where, previous)
     changes[#changes + 1] = previous.id .. " to " .. where.id
-  end, on_cwd = function() moves = moves + 1 end }).id, "local", "the first lookup is there at once")
-  eq(host.ready(page), true)
+  end, on_cwd = function() moves = moves + 1 end }).kind, "pending", "nobody waits for the first lookup")
+  eq(calls, 0, "follow asks nothing itself") eq(host.ready(page), false)
+  page:frame(60, 8)
+  eq(calls, 0, "nor does the first frame")
+  pass(page) pass(page)
+  eq(page.where.id, "local") eq(host.ready(page), true) eq(changes[1], "pending to local")
+  changes = {}
   local first = calls
   pass(page) pass(page)
   eq(calls > first, true, "the pane is looked up again") eq(#jobs, 0) eq(#changes, 0)
@@ -498,14 +508,14 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
   ui.release_queries(page) ui.release_queries(other)
   state.process = away
   local fresh = new_page()
-  eq(host.follow(fresh, { rex = rex_host, block = "work", pending = true }).kind, "pending")
+  eq(host.follow(fresh, { rex = rex_host, block = "work" }).kind, "pending")
   ui.release_queries(fresh)
 
   -- pending: nothing waits, and until the answer the place is unknown.
   target = "slowbox"
   local late, arrived = new_page(), {}
   local function arrive(_, where, previous) arrived[#arrived + 1] = previous.kind .. " to " .. where.id end
-  local place = host.follow(late, { rex = rex_host, block = "slow", pending = true, on_change = arrive })
+  local place = host.follow(late, { rex = rex_host, block = "slow", on_change = arrive })
   eq(place.kind, "pending") eq(host.ready(late), false)
   eq(host.command(late.where, { "kill", "42" }), nil, "a pending host gets no command")
   pass(late)
@@ -517,7 +527,7 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
   state.process = nil
   local gone, reports = new_page(), {}
   local function report(_, where) reports[#reports + 1] = where.id end
-  host.follow(gone, { rex = rex_host, block = "gone", pending = true, on_change = report })
+  host.follow(gone, { rex = rex_host, block = "gone", on_change = report })
   pass(gone) pass(gone)
   eq(gone.where.kind, "unreachable", "a pane that cannot be read does not stay pending") eq(host.ready(gone), false)
   eq(#reports, 1)
@@ -531,7 +541,7 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
   -- An answer for a page that closed goes nowhere.
   state.process, target = away, "lastbox"
   local closed, told = new_page(), 0
-  host.follow(closed, { rex = rex_host, block = "closed", pending = true, on_change = function() told = told + 1 end })
+  host.follow(closed, { rex = rex_host, block = "closed", on_change = function() told = told + 1 end })
   pass(closed)
   local running = jobs[#jobs]
   ui.release_queries(closed)
@@ -600,6 +610,7 @@ do -- verify(): a new lookup right before an action
   local rex_host = fake(state)
   local app = {}
   host.follow(app, { rex = rex_host, block = "work" })
+  app.where = host.where(rex_host, "work")
   local agreed = app.where.id
   eq(agreed, "ssh:me@192.0.2.1")
   eq(host.verify(rex_host.exec, app, agreed).id, agreed)

@@ -890,7 +890,7 @@ if options.shared then options.shared.where = function() return app.where end en
 -- Re-resolving the machine costs a few process calls: every 2 s while
 -- someone works in the pane, every 10 s once the refresh has backed off.
 if tabs and source_block and ui.host and ui.host.follow then
-  ui.host.follow(app, { rex = rex, block = source_block, pending = true, interval = 2, idle_every = 10,
+  ui.host.follow(app, { rex = rex, block = source_block, interval = 2, idle_every = 10,
     hidden_every = 10, idle_after = 15, on_change = function(self, _, before)
       snapshot, collapsed, message, read_problem, failed = nil, {}, nil, nil, nil
       options.shared.leave_search(self, before)
