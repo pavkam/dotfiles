@@ -23,6 +23,7 @@ def parse(argv):
 
   mesh join --role writer --description "Update the release notes"
   mesh list
+  mesh machines --project release
   mesh send release-review "Please check the notes"
   mesh channels
   mesh channel create release "Use this channel to plan the release"
@@ -62,6 +63,8 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     sub("whoami", "Show the agent you are on the mesh.", True)
     sub("leave", "Withdraw your agent and remove its mailbox.", True)
     roster = sub("list", "Show reachable agents and their full addresses.")
+    machines = sub("machines", "Show linked and offline computers, free capacity, installed agents and local policy.")
+    machines.add_argument("--project", help="check the project name against each computer's policy")
     send = sub("send", "Send one message to a name or agent@host.", True)
     send.add_argument("target", nargs="?", help="agent or agent@host")
     send.add_argument("body", nargs="?", help="message text")

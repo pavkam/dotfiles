@@ -4,7 +4,7 @@
 
 | Tab | Shows |
 |---|---|
-| Nodes | Every computer, how it is reached, and its agents with their purpose, role and unread mail |
+| Nodes | Every computer, its capacity and launch rules, and its agents with their purpose, role and unread mail |
 | Channels | Every channel with its agents, its messages of the last day and what it is for. `general` holds everyone and comes last |
 | Traffic | The messages of the last 24 hours between all agents of the mesh, with how far each got. It lists the latest 200 |
 
@@ -43,6 +43,21 @@ One daemon dials the others through `rex forward`, one forward for each host in 
 ## Task boards
 
 Mesh also carries the requests of [task boards](tasks.md#boards-over-mesh) between computers, and the notices of a board to its agents. It names the computer that asks and starts the tasks backend, which decides. Every linked computer can use the boards of the others. A board writes as `project@HOST`, which is no agent and takes no mail.
+
+## Computers
+
+`mesh machines` includes the local computer, linked peers and disconnected Rex targets. Each computer samples its own capacity on demand using the same sampler as `fleet status`. Results are shared for 20 seconds. The Nodes pane uses the existing traffic refresh. A missing metric is unknown. A peer with older software can still carry mail while reporting no capacity.
+
+CPU free is the idle percentage over a one-second sample. Free memory uses Linux MemAvailable or the macOS estimate after app, wired and compressed memory. Disk free is space available on the system data volume. Memory and disk counts use bytes. The sample time is Unix seconds. Harness names indicate installed programs. Sign-in and checkout trust are separate.
+
+A machine can set `MESH_MACHINE` to a JSON object in its local environment or as one quoted export in `~/.zshenv.local`. Changes to the daemon environment take effect at restart. These are examples for separate computers.
+
+```sh
+export MESH_MACHINE='{"details":"Reserved for work","spawn":false}'
+export MESH_MACHINE='{"details":"Has the simulator","allow_projects":["app","docs"],"deny_projects":["archived"]}'
+```
+
+All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `spawn` to false to prevent Mesh from starting any worker. A nonempty allow list restricts project names. Deny takes precedence, ignoring case. `mesh machines --project NAME` shows the policy decision for that name. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
 
 ## Fleet events
 

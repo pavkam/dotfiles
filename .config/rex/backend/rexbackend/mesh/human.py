@@ -47,6 +47,8 @@ def receipt(row):
 
 def agent(row):
     line = f"{output.paint(row.get('address', ''), 'heading')}  {tint(row.get('role', ''))}"
+    if row.get("from", "").startswith("openclaw:"):
+        line += "  " + stamp("OpenClaw")
     if row.get("workspace"):
         line += f"  {output.paint('workspace', 'label')} {tint(row['workspace'])}"
     if row.get("description"):
@@ -56,6 +58,35 @@ def agent(row):
         names = sorted(channels) if isinstance(channels, (list, dict)) else [channels]
         line += f"\n  {output.paint('channels', 'label')} {tint(', '.join(map(str, names)))}"
     return line
+
+
+def machine(row):
+    head = [output.paint(row["host"], "heading"), tint(row.get("os", "unknown")), stamp(row.get("arch", ""))]
+    if row.get("rex_host"):
+        head.append(tag("Rex", row["rex_host"]))
+    head.append(tag("agents", row["agents"]))
+    pieces = ["  ".join(filter(None, head))]
+    room = []
+    if "cpu_free_pct" in row:
+        room.append(tag("CPU free", f"{row['cpu_free_pct']:g}%"))
+    for key, label in (("mem_free_bytes", "memory free"), ("disk_free_bytes", "disk free")):
+        if key in row:
+            room.append(tag(label, f"{row[key] / 2**30:.1f} GiB"))
+    if room:
+        pieces.append("  ".join(room))
+    allowed = row.get("project_allowed", row["spawn"])
+    harnesses = ", ".join(row.get("harnesses", []))
+    details = [tag("spawn", (harnesses or "no harness") if allowed else "disabled",
+                   "ok" if allowed and harnesses else "warn")]
+    for key, label in (("allow_projects", "only"), ("deny_projects", "exclude")):
+        if row.get(key):
+            details.append(tag(label, ", ".join(row[key])))
+    pieces.append("  ".join(details))
+    if row.get("details"):
+        pieces.append(tint(row["details"]))
+    if row.get("error"):
+        pieces.append(tint(row["error"], "warn"))
+    return "\n  ".join(pieces)
 
 
 def channel(row):
@@ -109,6 +140,8 @@ def view(op, data):
             return lines(rows, receipt, "Nobody else is in that channel.")
     if op == "list" and isinstance(data, list):
         return lines(data, agent, "Nobody matches.")
+    if op == "machines" and isinstance(data, list):
+        return lines(data, machine, "No computers.")
     if op == "channels" and isinstance(data, list):
         return lines(data, channel, "No channels.")
     if op == "channel" and isinstance(data, dict) and "agents" in data:

@@ -12,6 +12,7 @@ from . import fleet
 from .backend import Gone
 from .boards import PATIENCE, Boards
 from .identity import Caller
+from .machines import Machines
 from .network import Network
 from .overview import Traffic, overview
 from .store import BURST, RETRY_FOR, Store
@@ -108,6 +109,7 @@ class Directory:
         self.arriving = {}
         self.stopping = asyncio.Event()
         self.network = Network(host, self)
+        self.machines = Machines(self)
 
     def local(self):
         # A machine's short hostname can change between daemon starts.
@@ -404,6 +406,8 @@ class Directory:
     async def receive(self, origin, doc):
         """The peer protocol deliberately cannot join, leave, run commands or change a mailbox."""
         op = doc.get("op")
+        if op == "machine":
+            return await self.machines.get(self.host)
         # The Mesh pane shows the user the messages of every computer.
         if op == "traffic":
             return self.traffic.answer(doc["node"], doc["after"])
@@ -620,6 +624,9 @@ class Directory:
             return {**member, "channels": sorted(member["channels"]), "available": available}
         if op == "list":
             return [{**m, "channels": sorted(m["channels"])} for m in self.listed(args)]
+        if op == "machines":
+            project = args.get("project")
+            return await self.machines.listing(name(project, "project") if project is not None else None)
         if op == "channels":
             return self.channels()
         if op == "routes":

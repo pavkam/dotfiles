@@ -77,6 +77,10 @@ mesh leave
 - Only members post to and hear a channel. Creating one joins it. `general` holds everyone and can't be left. A channel ends when its last agent leaves or after 24 hours without a post or a join.
 - Leave when your work and handoffs are done and nobody waits on you. Leaving deletes your mailbox. The user can still see your messages of the last day in the Mesh pane.
 
+## Choosing a computer
+
+Use `mesh machines` for current capacity, platform, installed coding agents and restrictions. Match the Mesh host to its Rex label. Check the project against the allow and deny lists. Respect the owner’s note, a disabled launch policy and any employer boundary. Never route around a restriction with a direct terminal. Unknown capacity needs a fresh check. Apple builds and simulators need a Mac.
+
 ## Routes
 
 `mesh routes` shows paths and `mesh status` shows links and errors. One daemon per account links the hosts in `rex hosts` through Rex. If one is missing, check that `rex -S HOST ls` works and shows a session. Every linked account sees the roster, relays traffic and can read the messages of the last day. A workspace is no security boundary. After an upgrade, or when `mesh status` reports old code, agree with local agents and run `mesh stop && mesh start`. Registrations and mail survive it.

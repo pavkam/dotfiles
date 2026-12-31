@@ -1,0 +1,126 @@
+"""On-demand inventory. No link needs to publish machine data to keep delivering mail."""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_mesh_protocol import Case
+from rexbackend.mesh import UNKNOWN, MeshError, Unreachable
+from rexbackend.mesh import machines
+from rexbackend.mesh.human import view
+
+
+SAMPLE = dict(cores=4, cpu_pct=21.3, load_1m=1.0, mem_total_bytes=20, mem_used_bytes=9,
+              disk_free_bytes=92, disk_total_bytes=234)
+
+
+class Machine(unittest.TestCase):
+    def test_capacity_type_and_installed_harnesses(self):
+        for system, expected in (("Darwin", "macos"), ("Linux", "linux"), ("Windows", "windows"), ("iOS", "ios")):
+            with mock.patch.object(machines.platform, "system", return_value=system), \
+                    mock.patch.object(machines.shutil, "which", side_effect=lambda h: h == "codex"), \
+                    mock.patch.object(machines, "probe_local", return_value=SAMPLE):
+                row = machines.sample()
+            self.assertEqual(row["os"], expected)
+            self.assertEqual(row["harnesses"], ["codex"])
+            self.assertEqual((row["cpu_free_pct"], row["mem_free_bytes"], row["disk_free_bytes"]), (78.7, 11, 92))
+            self.assertTrue(row["updated"] <= time.time())
+
+    def test_policy_is_typed_and_deny_wins(self):
+        with mock.patch.dict(os.environ, MESH_MACHINE=json.dumps({
+                "details": "Work only", "allow_projects": ["App", "Site"], "deny_projects": ["site"]})):
+            policy = machines.policy()
+        self.assertEqual(policy["details"], "Work only")
+        self.assertTrue(machines.permits(policy, "app"))
+        self.assertFalse(machines.permits(policy, "other"))
+        self.assertFalse(machines.permits(policy, "SITE"))
+        self.assertFalse(machines.permits({**policy, "spawn": False}, "App"))
+
+    def test_broken_settings_never_permit_spawning_or_echo_unknown_fields(self):
+        for bad in ("not json", "[]", "false", '{"spawn":"no"}', '{"deny_projects":"App"}',
+                    '{"spawn":true,"secret":"private"}', '{"details":"a\\nb"}', '{"deny_projects":["*"]}'):
+            with self.subTest(bad=bad), mock.patch.dict(os.environ, MESH_MACHINE=bad):
+                row = machines.policy()
+                self.assertFalse(row["spawn"])
+                self.assertNotIn("private", json.dumps(row))
+                self.assertIn("MESH_MACHINE", row["error"])
+
+    def test_plain_exports_read_without_executing_shell_and_bad_quotes_fail_closed(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, ZDOTDIR=root):
+            os.environ.pop("MESH_MACHINE", None)
+            config = Path(root) / ".zshenv.local"
+            config.write_text("""export MESH_MACHINE='{"spawn":false,"details":"No new work"}'\n""")
+            self.assertFalse(machines.policy()["spawn"])
+            config.write_text("export MESH_MACHINE='bad\n")
+            self.assertFalse(machines.policy()["spawn"])
+
+
+class Inventory(Case):
+    async def test_pane_reuses_the_traffic_request_and_drops_bad_machine_data(self):
+        network = self.directory.network
+        network.table["peer"] = (("here", "peer"), [])
+        with mock.patch.object(machines, "probe_local", return_value=SAMPLE):
+            await self.directory.machines.get("here")
+            answer = await self.directory.receive("peer", {"op": "traffic", "node": "", "after": 0})
+        self.assertIn("machine", answer)
+        with mock.patch.object(network, "call", return_value=answer) as send:
+            await self.directory.command({"op": "overview"})
+            await asyncio.gather(*self.directory.traffic.tasks.values())
+            self.assertEqual(send.await_count, 1)
+            self.assertEqual(send.await_args.args[1]["op"], "traffic")
+            answer["machine"] = {"os": 123}
+            pane = await self.directory.command({"op": "overview"})
+            self.assertEqual(pane["nodes"][1]["machine"]["mem_free_bytes"], 11)
+            await asyncio.gather(*self.directory.traffic.tasks.values())
+            self.assertNotIn("peer", self.directory.traffic.pause)
+
+    async def test_parallel_requests_share_a_sample_and_the_pane_uses_it(self):
+        with mock.patch.object(machines, "probe_local", return_value=SAMPLE) as probe:
+            a, b = await asyncio.gather(*[self.directory.command({"op": "machines"}) for _ in range(2)])
+            self.assertEqual(a, b)
+            self.assertEqual(a[0]["host"], "here")
+            self.assertTrue(a[0]["online"])
+            self.assertEqual(a[0]["agents"], 2)
+            for label in ("CPU free", "memory free", "disk free", "spawn"):
+                self.assertIn(label, view("machines", a))
+            pane = await self.directory.command({"op": "overview"})
+            self.assertEqual(pane["nodes"][0]["machine"]["mem_free_bytes"], 11)
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual((await self.directory.receive("peer", {"op": "machine"}))["cpu_free_pct"], 78.7)
+            self.assertEqual(probe.call_count, 1)
+
+    async def test_outages_older_peers_and_bad_replies_remain_visible_and_ineligible(self):
+        network = self.directory.network
+        for host in ("old", "bad", "away", "secret"):
+            network.table[host] = (("here", host), [])
+        network.diallers["other"] = ("Other", None)
+        network.learned["computer"] = "old"
+        network.diallers["computer"] = ("Computer", None)
+
+        async def answer(host, doc):
+            self.assertEqual(doc, {"op": "machine"})
+            if host == "old":
+                raise MeshError(UNKNOWN)
+            if host == "away":
+                raise Unreachable("timeout")
+            if host == "bad":
+                return {"os": "os", "spawn": True, "cpu_free_pct": float("inf")}
+            return {**machines.sample(), "secret": "not published"}
+
+        with mock.patch.object(network, "call", side_effect=answer), \
+                mock.patch.object(machines, "probe_local", return_value=SAMPLE):
+            rows = {r["host"]: r for r in await self.directory.command({"op": "machines"})}
+        self.assertEqual(set(rows), {"here", "old", "bad", "away", "other", "secret"})
+        self.assertEqual(rows["old"]["rex_host"], "Computer")
+        self.assertFalse(rows["other"]["online"])
+        for host in ("old", "bad", "away", "other"):
+            self.assertFalse(rows[host]["spawn"])
+            self.assertIn("error", rows[host])
+        self.assertNotIn("secret", rows["secret"])
+        self.assertEqual(rows["secret"]["cpu_free_pct"], 78.7)

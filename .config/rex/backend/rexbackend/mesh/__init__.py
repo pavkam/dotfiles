@@ -32,7 +32,7 @@ class Unreachable(MeshError):
     """A route or receipt was lost. Retrying with the same message ID is safe."""
 
 
-def setting(key, default=""):
+def setting(key, default="", *, strict=False):
     """Read plain exports, also in a shell that skips them. Never run shell code."""
     if key in os.environ:
         return os.environ[key]
@@ -41,9 +41,14 @@ def setting(key, default=""):
         matches = re.findall(rf"^\s*(?:export\s+)?{key}=(.*)$", private.read_text(), re.M)
         if matches:
             words = shlex.split(matches[-1], comments=True)
+            if strict and len(words) != 1:
+                raise MeshError(f"Invalid {key}.")
             return words[0] if words else ""
+    except FileNotFoundError:
+        return default
     except (OSError, ValueError, IndexError):
-        pass
+        if strict:
+            raise MeshError(f"Cannot read {key}.") from None
     return default
 
 

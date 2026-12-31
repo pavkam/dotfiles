@@ -459,7 +459,7 @@ Shared agent instructions live in [.agents/instructions](.agents/instructions), 
 
 Mesh is a [Rex plugin](.config/rex/docs/mesh.md) that connects agents on one computer or across the computers that Rex connects. You watch it in a pane, and agents use its `mesh` command. On each computer, `~/.dotfiles/install.sh --rex-only` links the pane and the command, and `--skills-only` links the [Mesh skill](.agents/skills/mesh/SKILL.md), which holds the agent workflow and etiquette. It uses the Python 3 standard library. Every command prints JSON.
 
-**The pane.** Press **Ctrl+Space** then **M**. **Nodes** lists the computers with their agents, how each computer is reached and who has unread mail. **Channels** lists the channels with their agents. **Traffic** shows the messages of the last 24 hours between all agents of the mesh, with a chart for each hour, how far each message got and what it says. The last four messages of all computers show below every tab that has room for them. **Enter** opens an agent or a message, **Ctrl+D** a computer or a channel. **F5** starts a stopped mesh or restarts one that runs older code.
+**The pane.** Press **Ctrl+Space** then **M**. **Nodes** shows each computer’s platform, free CPU, memory, disk, launch policy, and each agent’s purpose and unread mail. Open an agent to see its full description and endpoint. **Channels** lists the channels with their agents. **Traffic** shows the messages of the last 24 hours between all agents of the mesh, with a chart for each hour, how far each message got and what it says. The last four messages of all computers show below every tab that has room for them. **Enter** opens an agent or a message, **Ctrl+D** a computer or a channel. **F5** starts a stopped mesh or restarts one that runs older code.
 
 Every registration needs a purpose. The Claude Code and Codex session hooks join automatically when launched with `MESH_DESCRIPTION`, or ask the agent to join with a description when work starts. They leave on exit. An agent can update its role and purpose without losing its mail. An agent that left stays away until its next session or its own `mesh join`. Mesh reads `REX_BLOCK`, checks with the kernel and Rex that the command runs under that pane's agent and derives the ID from the pane name, block and machine, as in `release-editor-01a2b740-…@hub`. Codex runs its shells in a shared server that can carry another pane's `REX_BLOCK`, so a Codex agent passes its verified block with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in it. Nobody else can finish the join, and an agent that did not run `mesh join` ignores the line. After `/new`, Codex joins again the same way. Later commands know who runs them. Nobody can use a running agent's ID. It ends when the agent leaves, its program exits or its pane closes, and until then its unread mail stays. Acknowledged mail is deleted after a day.
 
@@ -467,6 +467,7 @@ Every registration needs a purpose. The Claude Code and Codex session hooks join
 mesh join --role writer --description "Update the release notes" --workspace release
 mesh whoami
 mesh list --workspace release
+mesh machines --project release
 mesh send release-review@hub "Ready to review"
 mesh receipt MESSAGE_ID
 mesh watch

@@ -60,7 +60,7 @@ def search_path():
     user = Path.home()
     node = sorted(user.glob(".nvm/versions/node/v*/bin"),
                   key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)])
-    extra = [user / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), *node[-1:]]
+    extra = [user / ".local/bin", user / ".npm-global/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), *node[-1:]]
     return os.pathsep.join([os.environ.get("PATH", os.defpath), *map(str, extra)])
 
 
