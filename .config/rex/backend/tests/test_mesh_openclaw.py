@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mesh_protocol import Case
 from rexbackend.mesh import MeshError
 from rexbackend.mesh.directory import Directory
-from rexbackend.mesh.openclaw import BELL, OpenClaw, gateway_process
+from rexbackend.mesh.openclaw import BELL, OpenClaw, gateway_process, live_turn
 from rexbackend.mesh.rex import Rex
 
 
@@ -90,7 +90,7 @@ class Gateway(Case):
         self.store.prune()
         self.assertEqual(await self.tool("ops", "inbox"), [])
 
-    async def test_one_fixed_notice_no_peer_text_and_no_repeat_after_unknown_outcome(self):
+    async def test_one_fixed_notice_no_peer_text_and_backoff_after_a_gateway_restart(self):
         record = self.cli.with_name("args.json")
         self.cli.write_text(f"#!{sys.executable}\nimport json,sys,time\n"
                             f"open({str(record)!r},'w').write(json.dumps([sys.argv[1:],sys.stdin.read()]))\n"
@@ -106,10 +106,28 @@ class Gateway(Case):
         self.assertNotIn("private peer message", record.read_text())
         self.assertEqual(self.bridge.status()["agents"]["ops"], "uncertain")
         self.start()
-        self.clock.move(900)
+        self.cli.write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n")
+        self.clock.move(295)
         self.bridge.schedule(self.directory)
         self.assertFalse(self.bridge.running)
+        self.clock.move(5)
+        self.bridge.schedule(self.directory)
+        self.assertEqual(len(self.bridge.running), 1)
+        await asyncio.gather(*self.bridge.running.values())
+        self.assertEqual(self.bridge.status()["agents"]["ops"], "completed")
+        self.start()
+        self.clock.move(1795)
+        self.bridge.schedule(self.directory)
+        self.assertFalse(self.bridge.running)
+        self.clock.move(5)
+        self.bridge.schedule(self.directory)
+        self.assertEqual(len(self.bridge.running), 1)
+        await asyncio.gather(*self.bridge.running.values())
         self.assertEqual(len(await self.tool("ops", "inbox")), 1)
+        await self.tool("ops", "ack")
+        self.clock.move(86400)
+        self.bridge.schedule(self.directory)
+        self.assertFalse(self.bridge.running)
 
     async def test_missing_gateway_does_not_mark_delivery_or_block_other_agents(self):
         with mock.patch("rexbackend.mesh.openclaw.gateway_pid", new=mock.AsyncMock(return_value=None)):
@@ -117,13 +135,26 @@ class Gateway(Case):
             self.bridge.schedule(self.directory)
             await asyncio.gather(*self.bridge.running.values())
             self.assertEqual(self.bridge.status()["agents"]["ops"], "unavailable")
-            self.assertEqual(len(self.store.unnoticed()), 1)
+            self.assertEqual(len(self.store.wakes_due()), 1)
         self.start()
         self.bridge.schedule(self.directory)
         await asyncio.gather(*self.bridge.running.values())
         self.assertEqual(self.bridge.status()["agents"]["ops"], "completed")
-        self.assertFalse(self.store.unnoticed())
+        self.assertFalse(self.store.wakes_due())
         self.assertEqual(len(await self.tool("ops", "inbox")), 1)
+
+    async def test_live_cli_prevents_overlap_after_a_mesh_restart(self):
+        actor = await self.tool("ops", "whoami")
+        await self.run_as("lead", "send", to="ops", message="Question")
+        turn = live_turn(os.getpid())
+        if not turn:
+            self.skipTest("The Gateway host needs a Linux process table.")
+        self.store.waking(actor["id"], turn, 0)
+        self.start()
+        self.clock.move(600)
+        self.bridge.schedule(self.directory)
+        self.assertFalse(self.bridge.running)
+        self.assertTrue(self.store.wakes_due())
 
     async def test_bad_config_does_not_break_rex_or_register_partial_list(self):
         for value in ("", " ", "x" * 257):

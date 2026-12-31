@@ -89,7 +89,7 @@ Restart Mesh after configuration. Check `mesh status`, then address the particip
 
 The Gateway tool sends one local socket request with the current agent ID and session key supplied by OpenClaw. Mesh verifies that the peer itself is the supervised Gateway and the session belongs to that agent. A terminal, child process, forwarded connection or name flag cannot select another inbox. Processes running as the same user share the account's trust boundary.
 
-Agent mail wakes the configured main session with `openclaw agent --agent ID --session-key agent:ID:main --message-file - --json`. Only a fixed notice goes to stdin. No peer text becomes a user turn and no channel delivery is requested. One wake can cover multiple messages. An unavailable Gateway can recover on its next check. A started turn with an unknown outcome is never blindly repeated. Check the original receipt to distinguish queued, received, read and acknowledged. Automatic machine alerts stay with the existing service and coding agents.
+Agent mail wakes the configured main session with `openclaw agent --agent ID --session-key agent:ID:main --message-file - --json`. Only a fixed notice goes to stdin. No peer text becomes a user turn and no channel delivery is requested. One wake can cover multiple messages. If the Gateway is unavailable Mesh checks again in a minute. Unacknowledged mail gets a reminder after 5 minutes, then 30 minutes, then 2 hours and finally every 6 hours until expiry. An active CLI prevents overlapping turns, including across daemon restarts. Check the original receipt to distinguish queued, received, read and acknowledged. Automatic machine alerts stay with the existing service and coding agents.
 
 ## Fleet events
 

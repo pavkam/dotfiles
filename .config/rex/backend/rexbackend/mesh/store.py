@@ -17,6 +17,8 @@ EXCERPT = 300
 LATE = "No receipt before retry deadline"
 # How long a fleet event ID is remembered, also when nobody was there to get the event.
 FLEET_FOR = 7 * 86400
+# OpenClaw notices can start a model turn. Back off until acknowledgement and across restarts.
+WAKE_DELAYS = (300, 1800, 7200, 21600)
 
 
 class Store:
@@ -196,10 +198,24 @@ class Store:
             for row in rows:
                 self.tracked(row["id"], "read")
 
-    def unnoticed(self):
-        return [r[0] for r in self.db.execute("""SELECT DISTINCT agent FROM inbox
-                    WHERE kind='message' AND ack=0 AND noticed IS NULL
-                    AND agent IN (SELECT id FROM agents WHERE owner LIKE 'openclaw/%')""")]
+    def wakes_due(self):
+        """A new message rings promptly. The last wake sets the deadline for older unacknowledged mail."""
+        due = {}
+        for aid, seen, raw in self.db.execute("""
+                SELECT i.agent, MIN(COALESCE(i.noticed,0)), m.value FROM inbox i
+                JOIN agents a ON a.id=i.agent LEFT JOIN meta m ON m.key='wake:'||i.agent
+                WHERE i.kind='message' AND i.ack=0 AND a.owner LIKE 'openclaw/%' GROUP BY i.agent"""):
+            last = json.loads(raw) if raw else {}
+            if not seen or time.time() >= last.get("next", 0):
+                due[aid] = (last.get("turn"), last.get("step", 0) if seen else 0)
+        return due
+
+    def waking(self, aid, turn, step):
+        now = time.time()
+        wake = {"next": now + WAKE_DELAYS[step], "step": min(step + 1, len(WAKE_DELAYS) - 1), "turn": turn}
+        with self.db:
+            self.db.execute("UPDATE inbox SET noticed=? WHERE agent=? AND kind='message' AND ack=0", (now, aid))
+            self.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("wake:" + aid, json.dumps(wake)))
 
     def overdue(self, after, again):
         """The agents with mail that is this many seconds old and unacknowledged, and when they were told about it

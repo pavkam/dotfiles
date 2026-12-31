@@ -24,6 +24,15 @@ def standing(member):
     return member["from"].startswith("openclaw:")
 
 
+def live_turn(pid):
+    """PID and Linux process start time distinguish an in-flight CLI from a reused PID."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        return None if fields[0] == "Z" else [pid, fields[19]]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def gateway_process(pid, launcher, root=Path("/proc")):
     """The service may run Node directly or use a launcher. Never trust a descendant shell."""
     process = from_proc(pid, root)
@@ -143,19 +152,22 @@ class OpenClaw:
     def schedule(self, directory):
         if not self.ids:
             return
-        for ident in directory.store.unnoticed():
-            if ident in self.ids and ident not in self.running and time.monotonic() >= self.retry.get(ident, 0):
-                self.running[ident] = asyncio.create_task(self.ring(directory, ident))
+        for ident, (turn, step) in directory.store.wakes_due().items():
+            if ident not in self.ids or ident in self.running or time.monotonic() < self.retry.get(ident, 0):
+                continue
+            if turn and turn == live_turn(turn[0]):
+                continue
+            self.running[ident] = asyncio.create_task(self.ring(directory, ident, step))
 
-    async def ring(self, directory, ident):
-        """One detached turn per mailbox. Never signal an accepted turn or repeat an uncertain one."""
+    async def ring(self, directory, ident, step):
+        """One detached turn per mailbox. Never signal an accepted turn or repeat an acknowledged notice."""
         key = self.ids[ident]
         try:
             if not await gateway_pid():
                 self.retry[ident] = time.monotonic() + 60
                 self.last[key] = "unavailable"
                 return
-            if directory.stopping.is_set() or ident not in directory.store.unnoticed():
+            if directory.stopping.is_set() or ident not in directory.store.wakes_due():
                 return
             # The fixed bell is the only operator input. The Gateway tool fetches the peer's text separately.
             # Popen lets an active CLI keep running if the daemon stops. Terminating it would abort the turn.
@@ -167,7 +179,7 @@ class OpenClaw:
                 self.retry[ident] = time.monotonic() + 60
                 self.last[key] = "unavailable"
                 return
-            directory.store.rang(ident)
+            directory.store.waking(ident, live_turn(proc.pid), step)
             self.last[key] = "running"
             try:
                 with proc.stdin:
