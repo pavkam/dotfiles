@@ -143,20 +143,36 @@ local function rank_branches(entries)
   order(entries)
 end
 
+-- Options whose value is a secret: whole words, and endings by their last four letters.
+local secret_words = { bearer = true, auth = true, key = true }
+local secret_endings = { word = "password", sswd = "passwd", cret = "secret", oken = "token", ikey = "apikey",
+  tion = "authorization", okie = "cookie" }
+local function sensitive(word)
+  local key = word:find("[-_]") and word:gsub("[-_]", "") or word
+  local ending = secret_endings[key:sub(-4)]
+  return secret_words[key] or ending and key:sub(-#ending) == ending
+end
+
 -- ps flattens argv. Once a sensitive option appears, omit the remainder
--- instead of guessing where a quoted or multi-word value ends.
-local function display_command(line)
-  line = line:gsub("(://)[^/%s]+@", "%1…@")
-  for pos, word in line:lower():gmatch("()([%w_%-]+)") do
-    local key = word:gsub("[-_]", "")
-    if key:match("password$") or key:match("passwd$") or key:match("secret$")
-      or key:match("token$") or key:match("apikey$") or key:match("authorization$")
-      or key:match("cookie$") or key == "bearer" or key == "auth" or key == "key" then
-      line = line:sub(1, pos + #word - 1) .. " …"
-      break
+-- instead of guessing where a quoted or multi-word value ends. A command line
+-- can be 128 KiB long, so before and after hold the lines of the previous and
+-- of this pass that hide nothing, with their text. A line with a secret is
+-- never kept.
+local function display_command(line, before, after)
+  local text = before[line]
+  if not text then
+    local shown, hidden = line:gsub("(://)[^/%s]+@", "%1…@")
+    for pos, word in shown:lower():gmatch("()([%w_%-]+)") do
+      if sensitive(word) then
+        shown, hidden = shown:sub(1, pos + #word - 1) .. " …", 1
+        break
+      end
     end
+    text = ui.text(shown)
+    if hidden > 0 then return text end
   end
-  return ui.text(line)
+  after[line] = text
+  return text
 end
 
 -- Batch lookups for this tree only. No arguments or directories are needed
@@ -209,12 +225,15 @@ local function files_read(text)
 end
 
 -- Apply "pid lstart args" lines to matching entries. Folders and executables
--- replace earlier values only for the processes whose files were read.
-local function apply_args(text, entries, paths, executables, read)
+-- replace earlier values only for the processes whose files were read. Returns
+-- the command lines to pass as before the next time.
+local function apply_args(text, entries, paths, executables, read, before)
+  local after = {}
   for _, line in ipairs(ui.lines(text)) do
-    local id, started, command = line:match("^%s*(%d+)%s+(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+(.+)$")
+    local id, started, at = line:match("^%s*(%d+)%s+(%a+%s+%a+%s+%d+%s+%d+:%d+:%d+%s+%d+)%s+()%S")
     local entry = id and entries[id]
     if entry and entry.started == started then
+      local command = line:sub(at)
       if not read or read[entry.key] then entry.cwd = paths[entry.key] end
       local path = entry.executable or executables[entry.key] or entry.binary
       entry.binary = path
@@ -224,13 +243,14 @@ local function apply_args(text, entries, paths, executables, read)
       if path and command:sub(1, 1) ~= "/" then
         local name = first:gsub("^%-", ""):match("[^/]+$")
         local suffix = name == entry.name and command:sub(#first + 1) or " " .. command
-        entry.args = path .. display_command(suffix)
+        entry.args = path .. display_command(suffix, before, after)
       else
-        entry.args = display_command(command)
+        entry.args = display_command(command, before, after)
       end
       entry.executable = path and entry.args:sub(1, #path) == path and path or entry.args:match("^%S+")
     end
   end
+  return after
 end
 
 local function memory(kib)
@@ -594,7 +614,8 @@ local function read_snapshot(exec, where, previous, selected)
     if read[pid] then entry.files_read = true end
   end
   local paths, executables = parse_files(files)
-  apply_args(parts.args or "", fresh.reachable, paths, executables, read)
+  fresh.commands = apply_args(parts.args or "", fresh.reachable, paths, executables, read,
+    previous and previous.commands or {})
   if scope == "all" then rank_branches(fresh.roots) end
   local shown = selected or (parts.root or ""):match("%d+") or foreground and tostring(foreground.pid)
   local entry = shown and fresh.reachable[shown]

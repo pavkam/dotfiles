@@ -168,6 +168,90 @@ describe("Activity", function()
     end)
   end)
 
+  describe("a command line", function()
+    -- What the Processes tab cleans for display, by the words of the last process.
+    local cleaned
+    local function answer(args, start)
+      local text = pass:gsub("@@args\n", function() return "@@args\n110 " .. started .. " " .. args .. "\n" end)
+      -- Another start time is another process with the same PID.
+      if start then text = text:gsub("(\n110 [^\n]-)" .. started, "%1" .. start) end
+      replies["near pass"] = text
+    end
+    local function open(args)
+      answer(args)
+      local clean = ui.text
+      cleaned = 0
+      function ui.text(value, ...)
+        if tostring(value):find("server.py", 1, true) then cleaned = cleaned + 1 end
+        return clean(value, ...)
+      end
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 3 do turn(page) end
+      return page
+    end
+    -- Another pass has answered.
+    local function again(page)
+      local passes = 0
+      for _, job in ipairs(jobs) do if job.step == "near pass" then passes = passes + 1 end end
+      page:refresh("manual")
+      for _ = 1, 3 do turn(page) end
+      local now = 0
+      for _, job in ipairs(jobs) do if job.step == "near pass" then now = now + 1 end end
+      assert.is_true(now > passes)
+    end
+
+    it("is cleaned once while it stays the same, and shown anew when it changes", function()
+      local page = open("/usr/bin/python3 server.py --port 3000")
+      assert.is_truthy(plain(page, 140):find("server.py --port 3000", 1, true))
+      local first = cleaned
+      assert.is_true(first > 0)
+      again(page)
+      assert.equal(first, cleaned)
+      assert.is_truthy(plain(page, 140):find("server.py --port 3000", 1, true))
+      answer("/usr/bin/python3 server.py --port 4000")
+      again(page)
+      assert.is_true(cleaned > first)
+      assert.is_truthy(plain(page, 140):find("server.py --port 4000", 1, true))
+    end)
+
+    it("hides a secret in every pass and is not kept", function()
+      local options = { "--token", "--db-password", "--api_key", "--KEY", "Bearer", "--my-secret", "--cookie" }
+      for _, option in ipairs(options) do
+        jobs, seen = {}, 0
+        local page = open("/usr/bin/python3 server.py " .. option .. " hidden-value")
+        for _ = 1, 2 do
+          local shown = plain(page, 140)
+          assert.is_truthy(shown:find("server.py " .. option .. " …", 1, true), option)
+          assert.is_nil(shown:find("hidden-value", 1, true), option)
+          local before = cleaned
+          again(page)
+          assert.is_true(cleaned > before, "Not kept: " .. option)
+        end
+      end
+      local page = open("/usr/bin/python3 server.py https://me:hidden-value@host/x --monkey 1 --tokens 2 --nation 3")
+      for _ = 1, 2 do
+        assert.is_truthy(plain(page, 160):find("https://…@host/x --monkey 1 --tokens 2 --nation 3", 1, true))
+        local before = cleaned
+        again(page)
+        assert.is_true(cleaned > before)
+      end
+    end)
+
+    it("belongs to its process, also when the PID is used again", function()
+      local page = open("/usr/bin/python3 server.py --port 3000")
+      answer("/usr/bin/python3 server.py --token hidden-value")
+      again(page)
+      local shown = plain(page, 140)
+      assert.is_truthy(shown:find("server.py --token …", 1, true), "Changed arguments of the same process")
+      assert.is_nil(shown:find("hidden-value", 1, true) or shown:find("3000", 1, true))
+      answer("/usr/bin/python3 server.py --port 3000", "Tue Feb  2 01:02:03 2021")
+      again(page)
+      shown = plain(page, 140)
+      assert.is_truthy(shown:find("server.py --port 3000", 1, true), "A new process with this PID")
+      assert.is_nil(shown:find("--token", 1, true))
+    end)
+  end)
+
   it("samples the pane's machine, and nothing before it is known", function()
     block = away
     local page = launch({ source_block = "work" })
