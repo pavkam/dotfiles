@@ -158,18 +158,19 @@ function M.new(ui, fs, icons)
       group.height = split and 4 or 2
       for i, pane in ipairs({source, destination}) do
         local loc, head, address = pane.loc, lines[2 * i - 1], lines[2 * i]
-        local role = i == 1 and "↗ From  " or "↘ To    "
+        local role = i == 1 and "↗ From" or "↘ To"
         local id = pane.custom and "" or ids[pane.id]
         local label_width = split and math.max(1, w - 7 - ui.width(id)) or math.min(names, 22, math.floor(w / 5))
-        local header = { { role, "muted" }, { id .. " ", "info" },
-          { ui.fit_head(ui.text(pane_name(pane)), label_width, not split), "title" } }
+        local header = { { role, "muted", width = 8 }, { id .. " ", "info" } }
+        header[3] = split and { ui.fit_head(ui.text(pane_name(pane)), label_width), "title" }
+          or { pane_name(pane), "title", width = label_width }
         head.left, address.hidden = header, not split
-        local row = split and { "        " } or header
-        if not split then row[#row + 1] = "  " end
+        local row = split and { { "", width = 8 } } or header
+        if not split then row[#row + 1] = { "", width = 2 } end
         local symbol = themed_icons and host_icon(loc) .. " " or ""
         local host_width = math.min(hosts + ui.width(symbol), math.max(5, math.floor(w / 3)))
-        local host = ui.fit_head(symbol .. host_name(loc), host_width, true)
-        row[#row + 1] = { host .. " ", host_style(loc) }
+        row[#row + 1] = { symbol .. host_name(loc), host_style(loc), width = host_width }
+        row[#row + 1] = " "
         row[#row + 1] = { ui.fit_tail(path_text(loc), w - ui.measure(row)), "text" }
         if split then address.left = row end
       end

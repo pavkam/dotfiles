@@ -1157,7 +1157,9 @@ local function leaders(by, render)
     height = 5, wheel_select = true, empty = unread(),
     id_of = function(p) return tostring(p.pid) end,
     format = function(p)
-      return { label = process_name(p.name), detail = ("PID %d  %9s"):format(p.pid, render(p)) }
+      local value = render(p)
+      return { label = process_name(p.name),
+        detail = { ("PID %d  "):format(p.pid), { value, width = math.max(9, ui.width(value)), align = "right" } } }
     end,
     on_open = function(_, p) open_process(p.pid, p.name) end,
   }

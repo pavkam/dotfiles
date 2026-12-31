@@ -3814,6 +3814,17 @@ do
   eq(plain(row_text(ui.label{ spans = columns }, 16)), "PID    42界… |  ")
   local records = ui.records{ items = { "a" }, render = function() return { columns } end }
   eq(plain(records:draw(18, 1, true)[1]), "❯ PID    42界… |  ", "The selected row keeps its columns")
+  -- In the detail of a list row, spans without a style look as its text would.
+  for _, selected in ipairs({ true, false }) do
+    local function drawn(detail, style)
+      return row_text(ui.list_row(30, { label = "a", detail = detail, detail_style = style }, selected, true), 30)
+    end
+    eq(plain(drawn{ "PID 7", { "3%", width = 5, align = "right" } }), plain(drawn("PID 7   3%")))
+    for _, style in ipairs({ false, "warning" }) do
+      eq(drawn({ { "PID 7" } }, style or nil), drawn("PID 7", style or nil))
+      eq(drawn({ { "PID 7", "danger" } }, style or nil), drawn("PID 7", "danger"))
+    end
+  end
 
   -- A text view scrolls a node that is taller than the pane, with its clicks.
   local pressed, word

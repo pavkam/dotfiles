@@ -36,9 +36,21 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks, guid
   if meta.icon then parts[#parts + 1] = { meta.icon .. " ", meta.icon_style or "accent" } end
   parts[#parts + 1] = { label, compact_marks and marked and "warning" or meta.style or (selected and "selected" or "text") }
   for _, span in ipairs(meta.after or {}) do parts[#parts + 1] = span end
-  local right = meta.detail
-  if right and type(right) ~= "table" then
-    right = { { ui.text(right), meta.detail_style or (selected and "selected" or "muted") } }
+  local right, ink = meta.detail, meta.detail_style or (selected and "selected" or "muted")
+  if right and type(right) ~= "table" then right = { { ui.text(right), ink } }
+  elseif right then
+    -- A span without a style has the one of the detail.
+    local spans = {}
+    for i, span in ipairs(right) do
+      if type(span) ~= "table" then span = { span, ink }
+      elseif not span[2] and not span.live then
+        local styled = { span[1], ink }
+        for name, value in pairs(span) do if type(name) == "string" then styled[name] = value end end
+        span = styled
+      end
+      spans[i] = span
+    end
+    right = spans
   end
   local n = right and ui.measure(right) or 0
   local background = selected and (focus == false and "selection_inactive" or "selection") or nil

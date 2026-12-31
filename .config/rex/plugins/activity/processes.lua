@@ -943,15 +943,16 @@ local function ancestry_rows(snap, entry)
   end
   local rows = {}
   for i, item in ipairs(chain) do
-    local indent = i == 1 and "" or string.rep("   ", i - 2) .. "└─ "
     local style = item == entry and "bright" or item == (snap and snap.root) and "accent" or "text"
-    rows[#rows + 1] = { { indent, "muted" }, name_span(item.name, style), { "  " .. item.pid, "muted" } }
+    rows[#rows + 1] = { { "", width = 3 * math.max(0, i - 2) }, { i == 1 and "" or "└─ ", "muted" },
+      name_span(item.name, style), { "  " .. item.pid, "muted" } }
   end
-  local depth = string.rep("   ", math.max(0, #chain - 1))
+  local depth = 3 * math.max(0, #chain - 1)
   for i, child in ipairs(entry.children or {}) do
     local branch = i == #entry.children and "└─ " or "├─ "
-    rows[#rows + 1] = { { depth .. branch, "muted" }, name_span(child.name, "text"), { "  " .. child.pid, "muted" },
-      { ("  %.1f%%"):format(child.cpu), "accent" }, { "  " .. memory(child.rss), "special" } }
+    rows[#rows + 1] = { { "", width = depth }, { branch, "muted" }, name_span(child.name, "text"),
+      { "  " .. child.pid, "muted" }, { ("  %.1f%%"):format(child.cpu), "accent" },
+      { "  " .. memory(child.rss), "special" } }
   end
   return rows
 end
