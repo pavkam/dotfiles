@@ -22,7 +22,8 @@ describe("Files provider answers", function()
   local function settle(owner)
     for _ = 1, 4 do
       clock = clock + 0.01
-      ;(owner or page):poll_work(clock)
+      local target = owner or page
+      target:poll_work(clock)
     end
   end
   -- Leave the page for longer than an answer stays fresh, and return to it.
@@ -34,10 +35,11 @@ describe("Files provider answers", function()
     host:activity(host.view)
     settle()
   end
-  local function refresh()
-    host:retry()
-    ui.refetch(page)
-    settle()
+  -- Ctrl+R as the app handles it.
+  local function refresh(owner)
+    local target = owner or page
+    target:handle("refresh")
+    settle(target)
   end
   local function copy(value)
     if type(value) ~= "table" then return value end
@@ -66,7 +68,11 @@ describe("Files provider answers", function()
         wait = function() return { ok = true, stdout = copy(reply) } end }
     end }
     provider = dofile(root .. "/plugins/files/hosted.lua")
-    page = ui.app{ host = rex, body = ui.label{ text = "" } }
+    page = ui.app{ host = rex, body = ui.label{ text = "" }, on_refresh = function()
+      if not host.view then return end
+      host:retry()
+      host:activity(host.view)
+    end }
     host = new_host()
   end)
 
@@ -181,6 +187,7 @@ describe("Files provider answers", function()
     settle()
     page:frame(80, 20)
     assert.equal(2, #host.data.reviews.items)
+    before.paged = 0
     assert.same(before, shared())
   end)
 
@@ -191,7 +198,10 @@ describe("Files provider answers", function()
       function made:run() return self end
       return made
     end
-    local pane = host:detail(item, function() end)
+    local git = { file = function(_, path, _, _, _, on_open)
+      return { id = path, label = path, cells = {}, on_open = on_open }
+    end }
+    local pane = host:detail(item, function() end, nil, git)
     ui.app = make
     settle(pane)
     return pane
@@ -216,6 +226,7 @@ describe("Files provider answers", function()
     local list = open_pane({ kind = "group", section = "issues", title = "Issues" })
     local row = assert(list.focus:current())
     row.title = "Changed by the view"
+    before.paged = 0
     for _, entry in pairs(ui.queries(rex).entries) do assert.same(before, entry.data) end
   end)
 
@@ -235,6 +246,71 @@ describe("Files provider answers", function()
     assert.equal(2, #host.data.reviews.items)
     assert.equal("review:3", host.data.reviews.items[2].id)
     assert.equal("review:1", tree:current().id)
+  end)
+
+  local function load_more(tree, answer)
+    reply = answer
+    assert.is_true(tree:select_id("reviews:more"))
+    tree:handle("open")
+    settle()
+  end
+
+  it("starts again from an unchanged first page too", function()
+    reply.reviews.next_cursor = "2"
+    local first = copy(reply)
+    local tree = host:overview(function() end)
+    host:activity(tree)
+    settle()
+    load_more(tree, { items = { review(2) } })
+    assert.equal(2, #host.data.reviews.items)
+    reply = first
+    refresh()
+    assert.equal(1, #host.data.reviews.items)
+    assert.is_true(tree:select_id("reviews:more"))
+    load_more(tree, { error = "Request timed out" })
+    assert.equal("Request timed out", host.data.reviews.page_error)
+    reply = first
+    refresh()
+    assert.is_nil(host.data.reviews.page_error)
+  end)
+
+  it("starts the files of a review again on refresh", function()
+    local function files(...)
+      local rows = {}
+      for i, path in ipairs({ ... }) do
+        rows[i] = { path = path, previous = "", status = "modified", added = 1, removed = 0, index = i, blob = "b" }
+      end
+      return rows
+    end
+    local first = { files_total = 2, files = { items = files("one.lua"), next_cursor = "2" } }
+    reply = first
+    local pane = open_pane(review(1))
+    pane:frame(80, 30)
+    assert.is_nil(pane.focus:plain_text():find("two.lua", 1, true))
+    reply = { items = files("two.lua") }
+    for _ = 1, 8 do pane:handle("down") end -- "Load more" is the last row
+    pane:handle("open")
+    settle(pane)
+    pane:frame(80, 30)
+    assert.is_truthy(pane.focus:plain_text():find("two.lua", 1, true))
+    reply = first
+    refresh(pane)
+    pane:frame(80, 30)
+    assert.is_nil(pane.focus:plain_text():find("two.lua", 1, true))
+  end)
+
+  it("stops asking by itself when a further page reports the rate limit", function()
+    reply.reviews.next_cursor = "2"
+    local tree = host:overview(function() end)
+    host:activity(tree)
+    settle()
+    load_more(tree, { error = "Rate limited. Try again later" })
+    local asked = #jobs
+    reply = good()
+    come_back()
+    assert.equal(asked, #jobs)
+    refresh()
+    assert.equal(asked + 1, #jobs)
   end)
 
   it("never shares an answer between two hosts of one path", function()

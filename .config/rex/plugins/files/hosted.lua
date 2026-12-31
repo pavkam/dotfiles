@@ -31,7 +31,7 @@ end
 function M.new(ui, rex, target, place, owner_of)
   target = type(target) == "table" and target or { exec = rex.exec }
   local backend = require("dot.backend")
-  local host = {}
+  local host = { paged = 0 }
   local branch_glyph = ui.glyph("branch", "unicode")
   status_names.merged = branch_glyph .. " Merged" -- registry glyph; ⑂ lacks font coverage
 
@@ -95,6 +95,9 @@ function M.new(ui, rex, target, place, owner_of)
     return { key = key, stale = 60, retry = 0, fetch = function(exec, context)
       if host.refused then return nil, host.refused end
       local data = decode(read(exec))
+      -- Loading further pages counts as a change, so that this answer replaces
+      -- a longer list even when the first page is the same.
+      data.paged = host.paged
       if not data.error then return keep_sections(data, context.data) end
       if refused(data.error) then host.refused = data.error end
       return nil, data.error
@@ -119,7 +122,12 @@ function M.new(ui, rex, target, place, owner_of)
     local name = "provider:" .. mode .. "/" .. tostring((...) or "")
     if owner.readers and owner.readers[name] then return end
     local read = request(24, mode, assert(rex.json.encode(host.project)), ...)
-    owner:effect(name, function(exec) apply(decode(read(exec))) end)
+    host.paged = host.paged + 1
+    owner:effect(name, function(exec)
+      local data = decode(read(exec))
+      if data.error and refused(data.error) then host.refused = data.error end
+      apply(data)
+    end)
   end
 
   -- Ctrl+R asks again, whatever the last answer was.
