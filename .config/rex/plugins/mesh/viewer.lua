@@ -20,44 +20,31 @@ local function full_text(exec, post)
   return nil, err or "This message is gone"
 end
 
-local last_text
 -- Every reply has a new time. One that says nothing else new is the answer that is shown already.
+local text_of = setmetatable({}, { __mode = "k" })
 local function overview(exec, context)
   local result, err = exec(command("overview"), { timeout = 15, stdin = "" })
   local reply, why = model.reply(result, err, rex.json.decode)
   if not reply then return nil, why end
   local text = result.stdout:gsub('"now": [%d.]+', "", 1)
-  if text == last_text and context.data then return context.data end
-  last_text = text
+  if context.data and text_of[context.data] == text then return context.data end
+  text_of[reply] = text
   return reply
 end
 
--- A mesh that F5 starts: when to give up, and the process it replaces.
-local restart
+local overview_key = { "mesh", "overview" }
 local function follow(page, show)
-  page:observe("mesh", { key = { "mesh", "overview" }, stale = 2, every = 2, idle_every = 10, fetch = overview },
+  page:observe("mesh", { key = overview_key, stale = 2, every = 2, idle_every = 10, fetch = overview },
     function(found, result)
       problem, old = result.error, result.error == model.outdated or not result.error and found.warning ~= nil
       if found then data = found.running and found or { host = "", nodes = {}, channels = {}, posts = {}, hourly = {},
         messages = 0, stopped = true } end
-      local back = restart and not problem and not old and not data.stopped
-        and (not restart.pid or data.pid ~= restart.pid)
-      if back then
-        restart = nil
-        page:notify("Mesh is running", "success")
-      end
       model.due = nil
       show()
     end)
   function page:on_tick(now)
     -- After failures a query waits up to five minutes. The mesh is on this computer, so ask sooner.
-    if restart and now >= restart.till then
-      restart = nil
-      self:notify("Mesh did not start in 15 seconds. Press F5 to try again", "error")
-      show()
-      return true
-    end
-    if restart or problem and now % 30 == 0 then ui.refetch(self) end
+    if problem and now % 30 == 0 then ui.refetch(self) end
     -- An age on screen has passed its step.
     if not data or now < (model.due or math.huge) then return false end
     model.due = nil
@@ -210,11 +197,21 @@ local function view() return views[tabs.index] end
 -- The list that has the keyboard: the one of the tab, or the latest messages below it.
 local function active() return app.focus == recent and recent or view() end
 
+-- What F5 can do. Only the last answer counts, and none after a failed read.
+local launch
+local function offer()
+  if launch.pending then return end
+  if old then return "restart" end
+  if problem or not data then return end
+  return data.stopped and "start" or "ask"
+end
+
 -- What is wrong with mesh itself, and the key that helps.
 local function trouble()
-  if restart then return "Starting mesh…" end
-  if old then return model.outdated .. ". Press F5 to restart it." end
-  if data and data.stopped then return model.stopped .. ". Press F5 to start it." end
+  if launch.pending then return "Starting mesh…" end
+  local can = offer()
+  if can == "restart" then return model.outdated .. ". Press F5 to restart it." end
+  if can == "start" then return model.stopped .. ". Press F5 to start it." end
   return problem
 end
 
@@ -224,9 +221,11 @@ local function no_posts(_, query)
 end
 
 local function show()
-  local help = restart and { title = "Starting mesh…" }
-    or old and { title = model.outdated, key = "F5", hint = "Restart mesh" }
-    or data and data.stopped and { title = model.stopped, key = "F5", hint = "Start mesh" }
+  local can = offer()
+  local help = launch.pending and { title = "Starting mesh…" }
+    or can == "restart" and { title = model.outdated, key = "F5", hint = "Restart mesh" }
+    or can == "start" and { title = model.stopped, key = "F5", hint = "Start mesh" }
+    or data and data.stopped and { title = problem, key = "Ctrl+R", hint = "Retry" }
   for i, empty in ipairs({ "No computers", "No channels", no_posts }) do views[i].empty = help or empty end
   fault.hidden = data ~= nil or help ~= false and help ~= nil or not problem
   if not fault.hidden then
@@ -250,10 +249,10 @@ app = ui.app{
     local enter = item and item.children and (view():is_expanded(item) and "Fold" or "Unfold") or "Open"
     local hints = { ui.views_hint, { "↵", enter, action = "open" }, ui.move_hint, ui.refresh_hint, ui.close_hint }
     if item and (item.kind == "node" or item.kind == "channel") then hints[#hints + 1] = ui.details_hint end
-    local stopped = data and data.stopped
-    if stopped or old then
-      hints[#hints + 1] = { "F5", stopped and "Start mesh" or "Restart mesh", short = stopped and "Start" or "Restart",
-        action = "restart_mesh" }
+    local can = offer()
+    if can == "start" or can == "restart" then
+      hints[#hints + 1] = { "F5", can == "start" and "Start mesh" or "Restart mesh",
+        short = can == "start" and "Start" or "Restart", action = "restart_mesh" }
     end
     return hints
   end,
@@ -261,7 +260,6 @@ app = ui.app{
   actions = {
     { label = "Start or restart mesh", key = "F5", section = "Mesh", action = "restart_mesh" },
   },
-  busy = function() return restart ~= nil end,
   counter = function() return active():counter() end,
   message = function()
     -- An empty view says it in its middle.
@@ -307,12 +305,41 @@ function app:on_details(item)
   if item.to then active():on_open(item) else open_item(item) end
 end
 
-local function start_mesh()
-  if restart then return end
-  -- It goes on when this pane closes. Agents that watch their mail wait for it.
-  local ok, err = rex.exec.start({ "sh", "-c", '"$@" stop; "$@" start', "sh", unpack(command()) }, { detach = true })
-  if not ok then return app:notify(err or "Cannot start mesh", "error") end
-  restart = { till = os.time() + 15, pid = data and data.pid }
+-- Start leaves a mesh that runs alone, so only a restart stops one. The command
+-- goes on when this pane is gone, since agents that watch their mail wait for it.
+local restart_line = 'said=$("$@" stop) || { printf "%s\n" "$said"; exit 2; }; "$@" start'
+launch = app:mutation{
+  scope = "mesh", closing = "Starting mesh…",
+  run = function(exec, can)
+    if can == "restart" then
+      -- Another pane may have done this since the last read.
+      local found, why = overview(exec, {})
+      if found and found.running and not found.warning then return found end
+      if not found and why ~= model.outdated then return nil, "Mesh was not restarted: " .. why end
+    end
+    local argv = can == "start" and command("start") or { "sh", "-c", restart_line, "sh", unpack(command()) }
+    -- A mesh that delivers its last mail can take over a minute to stop.
+    local result, err = exec(argv, { stdin = "", timeout = 90, detach = true })
+    if result and result.timed_out then return nil, "No answer in time, mesh may still start" end
+    local reply, why = model.reply(result, err, rex.json.decode)
+    if not reply then return nil, "Mesh did not start: " .. why end
+    if not reply.running then return nil, "Mesh did not start" end
+    -- Show what runs now, or leave that to the next read.
+    return overview(exec, {}) or false
+  end,
+  invalidates = function(found) return found and {} or { overview_key } end,
+  on_success = function(found)
+    if found then ui.queries(app.host):set(overview_key, found) end
+    if not found or found.running then app:notify("Mesh is running", "success") end
+    show()
+  end,
+  on_error = function(err)
+    app:notify(err, "error")
+    show()
+  end,
+}
+local function start_mesh(can)
+  launch:run(can)
   show()
 end
 
@@ -329,8 +356,15 @@ function app:on_key(key, y, x)
     return true
   end
   if key == "restart_mesh" then
-    if old or not data or data.stopped then start_mesh() return true end
-    self:confirm("Restart mesh? Its links drop for a moment. No mail is lost.", start_mesh, { verb = "Restart" })
+    local can = offer()
+    if can == "start" or can == "restart" then start_mesh(can)
+    elseif can == "ask" then
+      self:confirm("Restart mesh? Its links drop for a moment. No mail is lost.", function() start_mesh(can) end,
+        { verb = "Restart" })
+    elseif not launch.pending then
+      self:notify(problem and "Mesh did not answer, so F5 leaves it alone. Press ⌃R to ask again"
+        or "Still asking whether Mesh runs", "warning")
+    end
     return true
   end
 end

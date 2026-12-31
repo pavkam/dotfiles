@@ -369,11 +369,19 @@ describe("Mesh pane", function()
     host.exec = setmetatable({ start = function(argv, options)
       state.ran = argv
       if argv[1] == "pbcopy" then state.copied = options.stdin end
-      if argv[1] == "sh" then state.starts, state.detached = (state.starts or 0) + 1, options.detach end
-      local reply = table.concat(argv, " "):find("overview", 1, true) and state.reply or state.text or state.reply
-      return { running = function() return false end,
-        kill = function() state.killed = argv[1] == "sh" or state.killed end,
-        wait = function() return { ok = true, stdout = reply, stderr = "" } end }
+      -- What F5 runs: a start, or a shell line that stops mesh first.
+      local kind = argv[1] == "sh" and "restart" or argv[#argv]
+      local launches = kind == "restart" or kind == "start"
+      if launches then
+        state.asked = state.asked or {}
+        state.asked[#state.asked + 1], state.launched, state.detached = kind, argv, options.detach
+      end
+      return { running = function() return state.held ~= nil and state.held[kind] or false end,
+        kill = function() state.killed = launches or state.killed end,
+        wait = function()
+          if launches then return state.answer or { ok = true, stdout = '{"running":true}', stderr = "" } end
+          return { ok = true, stdout = kind == "overview" and state.reply or state.text or state.reply, stderr = "" }
+        end }
     end }, { __call = function(_, argv)
       state.ran = argv
       return { ok = true, stdout = state.text or state.reply, stderr = "" }
@@ -433,85 +441,238 @@ describe("Mesh pane", function()
     assert.equal("p2", app.focus:current().id)
   end)
 
-  it("offers to start a stopped mesh and to restart an old one", function()
-    local state = { reply = '{"running":false}' }
-    local app, screen = launch(state)
-    local text = screen()
-    assert.truthy(text:find("Mesh is not running", 1, true) and text:find("F5 Start mesh", 1, true))
-    app:handle("restart_mesh")
-    assert.equal("sh", state.ran[1])
-    assert.truthy(state.ran[3]:find('stop; "$@" start', 1, true))
-    state.reply = json.encode(fixture())
-    screen()
-    app:notify(nil)
+  local stopped = '{"running":false}'
+  local function healthy() return json.encode(fixture()) end
+  local function outdated()
     local data = fixture()
     data.warning = "The daemon runs other code"
-    data.posts[1].message = nil
-    state.reply = json.encode(data)
-    screen(90, 34)
-    assert.truthy(screen():find("Press F5 to restart it", 1, true))
-  end)
-
-  -- Names of agents are looked up all the time here, so look for the restart alone.
+    return json.encode(data)
+  end
+  local function pass(app, times) for _ = 1, times or 3 do clock = clock + 1 app:poll_work(clock) end end
+  -- Names of agents are looked up all the time here, so look for the launch alone.
   local function starting(app)
-    for _, work in ipairs(app:work()) do if work.kind == "busy" then return true end end
+    for _, work in ipairs(app:work()) do if work.kind == "mutation" then return true end end
     return false
   end
+  local ways = {
+    F5 = function(app) app:handle(app:binding("F5")) end,
+    Actions = function(app)
+      app:handle("palette")
+      app:frame(90, 30)
+      app:handle("text", "restart mesh")
+      app:frame(90, 30)
+      app:handle("open")
+    end,
+  }
 
-  it("shows a restart as work until another process answers", function()
-    local data = fixture()
-    data.pid, data.warning = 41, "The daemon runs other code"
-    local state = { reply = json.encode(data) }
+  for way, press in pairs(ways) do
+    it("starts a stopped mesh with " .. way .. " and never stops one for it", function()
+      local state = { reply = stopped }
+      local app, screen = launch(state)
+      local text = screen()
+      assert.truthy(text:find("Mesh is not running", 1, true) and text:find("F5 Start mesh", 1, true))
+      press(app)
+      assert.is_true(starting(app))
+      assert.truthy(plain((app:frame(90, 30))):find("Starting mesh…", 1, true))
+      state.reply = healthy()
+      pass(app)
+      assert.same({ "start" }, state.asked)
+      assert.is_nil(table.concat(state.launched, " "):find("stop", 1, true))
+      assert.is_false(starting(app))
+      assert.equal("Mesh is running", app.notice.text)
+      assert.truthy(plain((app:frame(90, 30))):find("agent-reviewer", 1, true))
+    end)
+
+    it("runs nothing with " .. way .. " before the first answer", function()
+      local state = { reply = healthy(), held = { overview = true } }
+      local app = launch(state)
+      app:frame(90, 30)
+      pass(app)
+      assert.is_nil(plain((app:frame(90, 30))):find("F5", 1, true))
+      press(app)
+      pass(app)
+      assert.is_nil(state.asked)
+      assert.equal("Still asking whether Mesh runs", app.notice.text)
+      state.held.overview = nil
+      pass(app)
+      assert.truthy(plain((app:frame(90, 30))):find("agent-reviewer", 1, true))
+      assert.is_nil(state.asked)
+    end)
+
+    it("runs nothing with " .. way .. " while mesh does not answer", function()
+      for _, before in ipairs({ false, stopped, healthy() }) do
+        local state = { reply = before or json.encode({ error = "The daemon does not answer." }) }
+        local app, screen = launch(state)
+        screen()
+        state.reply = json.encode({ error = "The daemon does not answer." })
+        local text = screen()
+        assert.truthy(text:find("The daemon does not answer.", 1, true))
+        assert.is_nil(text:find("F5", 1, true))
+        press(app)
+        pass(app)
+        assert.is_nil(state.asked)
+        assert.truthy(app.notice.text:find("F5 leaves it alone", 1, true))
+      end
+    end)
+
+    it("restarts an old mesh with " .. way, function()
+      local refused = json.encode({ error = "Unknown command. The daemon runs other code than this command." })
+      for _, reply in ipairs({ outdated(), refused }) do
+        local state = { reply = reply }
+        local app, screen = launch(state)
+        assert.truthy(screen():find("F5 Restart", 1, true))
+        state.held = { restart = true }
+        press(app)
+        pass(app)
+        assert.same({ "restart" }, state.asked)
+        assert.is_true(starting(app))
+        state.reply, state.held = healthy(), nil
+        pass(app)
+        assert.is_false(starting(app))
+        assert.equal("Mesh is running", app.notice.text)
+        assert.is_nil(screen():find("F5", 1, true))
+      end
+    end)
+
+    it("asks before it restarts a mesh that is fine with " .. way, function()
+      local state = { reply = healthy() }
+      local app, screen = launch(state)
+      screen()
+      press(app)
+      pass(app)
+      assert.is_nil(state.asked)
+      assert.truthy(plain((app:frame(90, 30))):find("Restart mesh?", 1, true))
+      app:handle("open")
+      pass(app)
+      assert.is_nil(state.asked, "Cancel has the focus")
+      press(app)
+      app:frame(90, 30)
+      app:handle("tab") app:handle("open")
+      pass(app)
+      assert.same({ "restart" }, state.asked)
+    end)
+  end
+
+  it("does not restart a mesh that another pane has restarted already", function()
+    local state = { reply = outdated() }
     local app, screen = launch(state)
     screen()
-    assert.is_false(starting(app))
+    state.reply = healthy()
     app:handle("restart_mesh")
-    assert.is_true(starting(app))
-    assert.truthy(screen():find("Starting mesh…", 1, true))
-    app:handle("restart_mesh")
-    assert.equal(1, state.starts, "One start at a time")
-    data.warning = nil
-    state.reply = json.encode(data)
-    screen()
-    assert.is_true(starting(app), "The old process still answers")
-    state.reply = '{"running":false}'
-    assert.truthy(screen():find("Starting mesh…", 1, true))
-    data.pid = 42
-    state.reply = json.encode(data)
-    screen()
-    assert.is_false(starting(app))
+    pass(app)
+    assert.is_nil(state.asked)
     assert.equal("Mesh is running", app.notice.text)
-    assert.equal(1, state.starts)
+    assert.is_nil(screen():find("F5", 1, true))
   end)
 
-  it("gives up on a mesh that does not start, and starts it again only when asked", function()
-    local state = { reply = '{"running":false}' }
+  it("leaves an old mesh alone when it stops answering before the restart", function()
+    local state = { reply = outdated() }
     local app, screen = launch(state)
     screen()
+    state.reply = json.encode({ error = "The daemon does not answer." })
     app:handle("restart_mesh")
-    app:on_tick(os.time() + 5)
-    screen()
-    assert.is_true(starting(app))
-    app:on_tick(os.time() + 16)
-    screen()
-    assert.is_false(starting(app))
-    assert.equal("Mesh did not start in 15 seconds. Press F5 to try again", app.notice.text)
+    pass(app)
+    assert.is_nil(state.asked)
+    assert.equal("Mesh was not restarted: The daemon does not answer.", app.notice.text)
     assert.equal("error", app.notice.kind)
-    assert.equal(1, state.starts)
-    app:handle("restart_mesh")
-    assert.equal(2, state.starts)
   end)
 
-  it("lets a restart go on when the pane closes", function()
-    local state = { reply = '{"running":false}' }
+  it("shows what runs after a restart that failed", function()
+    local state = { reply = outdated() }
+    local app, screen = launch(state)
+    screen()
+    local data = fixture()
+    data.warning = "The daemon runs other code"
+    data.nodes[1].agents[2].description = "Newer purpose"
+    state.reply, state.answer = json.encode(data), { stdout = '{"error":"Mesh is still shutting down."}' }
+    app:handle("restart_mesh")
+    pass(app)
+    assert.equal("Mesh did not start: Mesh is still shutting down.", app.notice.text)
+    app:notify(nil)
+    assert.truthy(screen():find("Newer purpose", 1, true))
+  end)
+
+  it("starts once, however often F5 is pressed", function()
+    local state = { reply = stopped, held = { start = true } }
+    local app, screen = launch(state)
+    screen()
+    for _ = 1, 3 do
+      app:handle("restart_mesh")
+      assert.truthy(screen():find("Starting mesh…", 1, true))
+    end
+    assert.is_true(starting(app))
+    assert.same({ "start" }, state.asked)
+    state.reply, state.held = healthy(), nil
+    pass(app)
+    app:frame(90, 30)
+    pass(app)
+    assert.same({ "start" }, state.asked)
+    assert.is_false(starting(app))
+  end)
+
+  it("says why mesh did not start, and starts it again only when asked", function()
+    local state = { reply = stopped }
+    local app, screen = launch(state)
+    for i, case in ipairs({
+      { { stdout = '{"error":"Could not start mesh."}' }, "Mesh did not start: Could not start mesh." },
+      { { stdout = "", stderr = "python3: not found" }, "Mesh did not start: python3: not found" },
+      { { stdout = stopped }, "Mesh did not start" },
+      { { stdout = "", timed_out = true }, "No answer in time, mesh may still start" },
+    }) do
+      screen()
+      state.answer = case[1]
+      app:handle("restart_mesh")
+      pass(app)
+      assert.same({ case[2], "error" }, { app.notice.text, app.notice.kind })
+      assert.is_false(starting(app))
+      app:on_tick(os.time() + 40)
+      assert.truthy(screen():find("F5 Start mesh", 1, true))
+      assert.equal(i, #state.asked)
+    end
+    state.answer = nil
+    app:handle("restart_mesh")
+    pass(app)
+    assert.equal(5, #state.asked)
+  end)
+
+  it("finishes a start when the pane closes", function()
+    local state = { reply = stopped, held = { start = true } }
     local app, screen = launch(state)
     screen()
     app:handle("restart_mesh")
+    pass(app)
     app:handle("quit")
+    assert.is_true(app:holds_close())
+    assert.truthy(app.notice.text:find("Starting mesh…", 1, true))
+    state.reply, state.held = healthy(), nil
+    pass(app)
     assert.is_false(app:holds_close())
     app:shutdown()
-    assert.same({ 1, nil }, { state.starts, state.killed })
+    assert.same({ "start" }, state.asked)
+    assert.is_nil(state.killed)
     assert.is_true(state.detached)
+  end)
+
+  it("stops a mesh before it starts the new one, and starts none when the old one stays", function()
+    local state = { reply = outdated() }
+    local app, screen = launch(state)
+    screen()
+    app:handle("restart_mesh")
+    pass(app)
+    local fake = os.tmpname()
+    local function run(code)
+      local script = assert(io.open(fake, "w"))
+      script:write('echo "$1" >&2\n', '[ "$1" = stop ] && { echo \'{"error":"Mesh is still shutting down."}\'; exit ',
+        code, "; }\n", "echo '{\"running\":true}'\n")
+      script:close()
+      local pipe = assert(io.popen(("sh -c '%s' sh sh %s 2>&1"):format(state.launched[3]:gsub("'", "'\\''"), fake)))
+      local said = pipe:read("*a")
+      pipe:close()
+      return said
+    end
+    assert.equal('stop\nstart\n{"running":true}\n', run(0))
+    assert.equal('stop\n{"error":"Mesh is still shutting down."}\n', run(2))
+    os.remove(fake)
   end)
 
   it("says nothing about the mesh before it knows", function()
@@ -665,16 +826,6 @@ describe("Mesh pane", function()
     assert.is_nil(screen(46, 24):find("Last 24 hours", 1, true))
     app:handle("text", "zzz")
     assert.truthy(screen():find("No matches in the latest 2 messages", 1, true))
-  end)
-
-  it("asks before it restarts a mesh that is fine", function()
-    local state = { reply = json.encode(fixture()) }
-    local app, screen = launch(state)
-    screen()
-    state.ran = nil
-    app:handle("restart_mesh")
-    assert.is_nil(state.ran)
-    assert.truthy(plain((app:frame(90, 30))):find("Restart mesh?", 1, true))
   end)
 
   it("selects, opens, folds and finds rows of two lines", function()
