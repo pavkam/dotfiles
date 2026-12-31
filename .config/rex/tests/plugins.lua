@@ -1321,8 +1321,17 @@ end
 
 local created, changed, saved_at = 1700000000, 1700100000, 1700300000
 local function note_date(v) return os.date("%Y-%m-%d", v) end
--- Notes re-reads its store on the auto-refresh pass; the scheduler pulses the divider on a change.
-local function reread(app) if app.auto_refresh.run(app) then app:pulse() end return app end
+-- Notes re-reads its store on a schedule, and pulses the divider on a change.
+local function reread(app) follow_pane(app) return app end
+-- Esc saves. The run loop keeps the pane until that has ended, and also when it failed.
+local function leave(app)
+  app:handle("quit")
+  if app.closed and app:holds_close() then
+    for _ = 1, 3 do app:poll_work(os.clock()) end
+    app:holds_close()
+  end
+  return screen(app)
+end
 local notes = {
   { id = "a", text = "first\ncontinued", created_at = created, updated_at = changed },
   { id = "b", text = "second" },
@@ -1331,18 +1340,25 @@ local revision, copied, pasted, deleted = 1
 local blocks = {}
 local split, split_error, renamed
 local notes_host = {
-  json = { decode = function() return notes end, encode = function(edit) return edit end },
+  json = { decode = function(value) return value end, encode = function(edit) return edit end },
   exec = function(argv, opts)
     if argv[1] == "pbcopy" then
       copied = opts.stdin
-    elseif argv[#argv] == "list" then
-      return { ok = true, stdout = tostring(revision) }
-    elseif argv[#argv] == "add" then
-      table.insert(notes, 1, { id = "new", text = opts.stdin })
-      revision = revision + 1
-      return { ok = true, stdout = "new\n" }
+    elseif argv[#argv] == "inspect" then
+      local text = {}
+      for i, note in ipairs(notes) do
+        text[i] = {}
+        for name, value in pairs(note) do text[i][name] = value end
+      end
+      return { ok = true, stdout = { path = "notes", text = text, revision = tostring(revision) } }
     elseif argv[#argv] == "edit" then
       local edit = opts.stdin
+      if not edit.original then
+        check(#edit.id == 32 and edit.revision == tostring(revision), "A new note has an ID and a revision")
+        table.insert(notes, 1, { id = edit.id, text = edit.text })
+        revision = revision + 1
+        return { ok = true, stdout = edit.id .. "\n" }
+      end
       for _, note in ipairs(notes) do
         if note.id == edit.id and note.text == edit.original then
           note.text, note.updated_at, revision = edit.text, saved_at, revision + 1
@@ -1352,7 +1368,8 @@ local notes_host = {
       return { ok = false, stderr = "Edit conflict" }
     else
       assert(argv[#argv] == "delete")
-      deleted = opts.stdin
+      deleted = opts.stdin.id
+      check(#notes == 1 and notes[1].text == opts.stdin.original, "Delete names the text it showed")
       notes, revision = {}, revision + 1
     end
     return { ok = true }
@@ -1401,6 +1418,7 @@ end
 do
   local cwd = "/project/first"
   local git, last, hide_home, hide_folder = "visible"
+  local asked = {}
   local host = setmetatable({
     json = rex.json,
     block = { call = function(_, method)
@@ -1409,12 +1427,11 @@ do
     end },
     exec = function(argv)
       last = argv[#argv - 1]
+      asked[last] = true
       local text = rex.json.encode{ { id = "shared-id", text = last .. "\nbody" } }
       if (last:match("^folder:") and hide_folder) or (not last:match("^folder:") and hide_home) then text = "[]" end
-      if argv[#argv] == "inspect" then
-        text = rex.json.encode{ path = "/data/notes.json", git = git, text = text }
-      else check(argv[#argv] == "list" and last == "/data/notes.json") end
-      return { ok = true, stdout = text }
+      check(argv[#argv] == "inspect")
+      return { ok = true, stdout = rex.json.encode{ path = "/data/notes.json", git = git, text = text } }
     end,
   }, { __index = notes_host })
   local scoped = launch("notes", host, nil, { work_block = "work", directory = "/fallback" })
@@ -1455,7 +1472,7 @@ do
   check(scoped.focus:current().text == "default\nbody")
   git = "ignored"
   has(key(scoped, "refresh"), "Git · Ignored")
-  check(scoped.focus:current().text == "/data/notes.json\nbody", "Same note ID in different stores stays distinct")
+  check(scoped.focus:current().text == "default\nbody", "Same note ID in different stores stays distinct")
   key(scoped, "open")
   check(split.layout.block.options.command[4].note_store.target == "/data/notes.json")
   split = nil
@@ -1470,7 +1487,8 @@ do
   check(scoped.focus:current().origin.target == "/data/notes.json", "Preview click selects Home")
   cwd = "/project/second"
   follow_pane(scoped)
-  check(last == "folder:/project/second" and editor_args.note_store.target == "folder:/project/first")
+  screen(scoped) -- the pane has moved; now its notes
+  check(asked["folder:/project/second"] and editor_args.note_store.target == "folder:/project/first")
   check(scoped.focus:current().origin.target == "/data/notes.json")
   git = "tracked"
   has(key(scoped, "refresh"), "Git · Versioned")
@@ -1494,9 +1512,10 @@ do
   check(not empty:find("Home ─", 1, true) and not empty:find("Folder", 1, true))
   check(not empty:find("⌃N", 1, true) and not empty:find("Alt+", 1, true))
   hide_home = false
-  local no_folder = launch("notes", host, nil, { directory = "/" })
-  check(last == "default")
+  local no_folder = launch("notes", setmetatable({}, { __index = host }), nil, { directory = "/" })
+  asked = {}
   check(not screen(no_folder):find("Folder", 1, true))
+  check(next(asked) == "default" and next(asked, "default") == nil)
   has(key(no_folder, no_folder:binding("\18")), "use Home")
   check(not split)
 end
@@ -1567,12 +1586,14 @@ do
   -- Cross UTC midnight, then local midnight, without changing either stored time.
   for _, midnight in ipairs({ 1735689600, os.time{ year = 2025, month = 1, day = 1, hour = 0 } }) do
     notes[1].created_at, notes[1].updated_at = midnight - 60, midnight + 60
+    reread(notes_list)
     local view = screen(notes_list, 90, 20)
     local same = note_date(midnight - 60) == note_date(midnight + 60)
     check(not view:find(" ", 1, true) == same, view)
     has(view, " " .. note_date(midnight + 60))
   end
   notes[1].created_at, notes[1].updated_at = created, changed
+  reread(notes_list)
 end
 has(screen(notes_list, 35, 15), " " .. note_date(changed))
 screen(notes_list)
@@ -1634,8 +1655,8 @@ key(notes_app, "document_start")
 key(notes_app, "text", "A ")
 key(notes_app, "quit")
 check(notes_app.closed and not notes_list.closed)
--- The list re-reads the store on its auto-refresh pass, not on every tick.
-notes_list.auto_refresh.run(notes_list)
+-- The list re-reads the store on its schedule, not on every tick.
+reread(notes_list)
 local updated = screen(notes_list)
 has(updated, "A first")
 has(updated, "\n    jk?G")
@@ -1656,7 +1677,7 @@ key(notes_app, "text", " locally")
 notes, revision = { { id = "b", text = "other edit" } }, revision + 1
 reread(notes_app)
 has(screen(notes_app), "second edited locally")
-has(key(notes_app, "quit"), "Edit conflict")
+has(leave(notes_app), "Edit conflict")
 key(notes_app, "copy")
 check(copied == "second edited locally")
 has(key(notes_app, "discard"), "again")
@@ -1690,7 +1711,7 @@ do
   local args = split.layout.block.options.command[4]
   check(#notes == 0 and args.new_note and #notes_list.pages == 0)
   split = nil
-  local fresh = launch("notes", setmetatable({}, { __index = notes_host }), nil, args)
+  local fresh = launch("notes", setmetatable({}, { __index = notes_host }), io, args)
   has(screen(fresh), "Home")
   key(fresh, "text", "Fresh")
   key(fresh, "open")
@@ -1711,7 +1732,7 @@ do
   check(notes[1].text == "Updated\r\n\r\nline 2\n" and not split)
   has(click_footer(notes_list, "F8 Delete"), "Delete “Updated”?")
   key(notes_list, "quit")
-  check(notes[1].id == "new")
+  check(#notes[1].id == 32)
   check(notes_list:binding("[57349u") == "delete" and notes_list:binding("[3~") == "delete")
   key(notes_list, "text", "Updated")
   key(notes_list, "left")
@@ -1724,7 +1745,7 @@ do
   key(notes_list, "text", "Rename note")
   has(key(notes_list, "open"), "Rename note")
   key(notes_list, "text", "Stale")
-  notes, revision = { { id = "new", text = "Changed elsewhere" } }, revision + 1
+  notes, revision = { { id = notes[1].id, text = "Changed elsewhere" } }, revision + 1
   has(key(notes_list, "open"), "Edit conflict")
   check(notes[1].text == "Changed elsewhere" and notes_list.pages[1].focus.value == "Stale")
   key(notes_list, "quit")
