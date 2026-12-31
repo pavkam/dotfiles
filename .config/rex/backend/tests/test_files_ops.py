@@ -1,6 +1,9 @@
 """File operation steps: publication, staging, fingerprints, chmod, removal."""
+import errno
+import importlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -10,8 +13,8 @@ from unittest import mock
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-from rexbackend.files import ops
-from rexbackend.files.common import Failure
+ops = importlib.import_module("rexbackend.files.ops")
+Failure = importlib.import_module("rexbackend.files.common").Failure
 
 
 def files(*args, **kw):
@@ -167,6 +170,319 @@ class OpsTests(unittest.TestCase):
         files("op", "unlock", str(self.root / "gone"))
         self.assertEqual(files("op", "remove", str(self.root / "gone"), self.tmp.name).returncode, 0)
         self.assertFalse(os.path.lexists(self.root / "gone"))
+
+    def token(self, path):
+        reply = files("op", "identify", str(path)).stdout.split(b"\0")
+        self.assertEqual((reply[0], reply[3]), (b"identities", b"end 1"))
+        return reply[1].decode()
+
+    def delete(self, path, token, stage=".rex-files.abcdefghij"):
+        return files("op", "delete", str(path), str(path.parent), token, stage)
+
+    def names(self):
+        return sorted(os.listdir(self.root))
+
+    def test_identify_names_state_missing_and_error(self):
+        (self.root / "f").write_text("abc")
+        (self.root / "link").symlink_to("f")
+        (self.root / "bad\n\u00e9").mkdir()
+        paths = [str(self.root / name) for name in ("f", "link", "none", "f/below", "bad\n\u00e9")]
+        parts = files("op", "identify", *paths).stdout.split(b"\0")
+        self.assertEqual((parts[0], parts[-2], parts[-1]), (b"identities", b"end 5", b""))
+        found = dict(zip(paths, zip(parts[1:-2:2], parts[2:-2:2])))
+        st = os.lstat(paths[0])
+        self.assertEqual(found[paths[0]][0].decode(), ":".join(map(str, (
+            st.st_dev, st.st_ino, 0o100000, 0o777 & st.st_mode, 3, st.st_mtime_ns, st.st_ctime_ns))))
+        self.assertTrue(found[paths[0]][1].startswith(b"-rw"))
+        self.assertTrue(found[paths[1]][1].startswith(b"l"))
+        self.assertEqual(found[paths[2]], (b"missing", b""))
+        self.assertEqual(found[paths[3]][0], b"error")
+        self.assertTrue(found[paths[4]][1].startswith(b"d"))
+
+    def test_delete_takes_only_the_confirmed_item(self):
+        (self.root / "f").write_text("one")
+        (self.root / "keep").write_text("kept")
+        (self.root / "link").symlink_to("keep")
+        self.tree(self.root / "dir")
+        for name in ("f", "link", "dir"):
+            done = self.delete(self.root / name, self.token(self.root / name))
+            self.assertEqual((done.returncode, done.stderr), (0, b""), name)
+        self.assertEqual(self.names(), ["keep"])
+
+    def test_delete_refuses_what_changed(self):
+        path = self.root / "f"
+        path.write_text("one")
+        old = self.token(path)
+        path.write_text("other")
+        self.assertIn(b"Changed since the question", self.delete(path, old).stderr)
+        path.unlink()
+        path.write_text("new")  # often on the same inode
+        self.assertIn(b"Changed", self.delete(path, old).stderr)
+        self.assertEqual(path.read_text(), "new")
+        folder = self.root / "d"
+        folder.mkdir()
+        old = self.token(folder)
+        (folder / "late").touch()
+        self.assertIn(b"Changed", self.delete(folder, old).stderr)
+        self.assertEqual(self.names(), ["d", "f"])
+        self.assertTrue((folder / "late").exists())
+        now = self.token(path)
+        for wrong in ("", "1:2:3", "-:" * 6 + "-", ":".join(now.split(":")[:2])):
+            self.assertIn(b"Invalid identity", self.delete(path, wrong).stderr, wrong)
+            commit = files("op", "replace-commit", wrong, str(self.root / "x"), self.tmp.name, "f")
+            self.assertIn(b"Invalid identity", commit.stderr, wrong)
+        self.assertTrue(path.exists())
+
+    def test_hard_links_of_one_selection(self):
+        (self.root / "a").write_text("x")
+        os.link(self.root / "a", self.root / "b")
+        first, second = self.token(self.root / "a"), self.token(self.root / "b")
+        self.assertEqual(self.delete(self.root / "a", first).returncode, 0)
+        self.assertIn(b"Changed", self.delete(self.root / "b", second).stderr)
+        again = second.rsplit(":", 1)[0] + ":-"
+        self.assertEqual(self.delete(self.root / "b", again).returncode, 0)
+        self.assertEqual(self.names(), [])
+
+    def test_swapped_after_the_check(self):
+        path, stage = self.root / "f", b".rex-files.abcdefghij"
+        path.write_text("confirmed")
+        expected, rename = ops.token(os.lstat(path)), os.rename
+
+        def swap(*args, **kw):
+            if not (self.root / "saved").exists():
+                rename(path, self.root / "saved")
+                path.write_text("rival")
+            return rename(*args, **kw)
+        with mock.patch("os.rename", side_effect=swap), self.assertRaisesRegex(Failure, "Changed"):
+            ops.delete(os.fsencode(path), self.b, expected, stage)
+        self.assertEqual((path.read_text(), self.names()), ("rival", ["f", "saved"]))
+
+        # Somebody takes the name while the rival is aside: nothing is overwritten.
+        path.unlink()
+        (self.root / "saved").rename(path)
+        expected = ops.token(os.lstat(path))
+
+        def twice(*args, **kw):
+            rename(path, self.root / "saved")
+            path.write_text("rival")
+            rename(*args, **kw)
+            path.write_text("newest")
+        with mock.patch("os.rename", side_effect=twice), \
+                self.assertRaisesRegex(Failure, "Check for it at .*abcdefghij/f"):
+            ops.delete(os.fsencode(path), self.b, expected, stage)
+        self.assertEqual(path.read_text(), "newest")
+        self.assertEqual((self.root / os.fsdecode(stage) / "f").read_text(), "rival")
+
+    def test_folder_swapped_after_the_check(self):
+        folder = self.root / "d"
+        self.tree(folder)
+        expected, clear = ops.token(os.lstat(folder)), ops.clear
+
+        def swap(top):
+            folder.rename(self.root / "moved")
+            folder.mkdir()
+            (folder / "rival").touch()
+            return clear(top)
+        with mock.patch.object(ops, "clear", side_effect=swap), \
+                self.assertRaisesRegex(Failure, "Another item.*already deleted"):
+            ops.delete(os.fsencode(folder), self.b, expected, b"")
+        self.assertTrue((folder / "rival").exists())
+
+    def test_folder_contents_stay_inside_the_handle(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "keep").touch()
+        folder = self.root / "d"
+        folder.mkdir()
+        (folder / "link").symlink_to(outside)
+        deep = folder
+        for _ in range(300):  # deeper than any limit on open files needs
+            deep = deep / "n"
+            deep.mkdir()
+            (deep / "f").touch()
+        self.assertEqual(self.delete(folder, self.token(folder)).stderr, b"")
+        self.assertEqual((self.names(), os.listdir(outside)), (["outside"], ["keep"]))
+
+    def test_a_folder_that_cannot_be_emptied(self):
+        folder = self.root / "d"
+        (folder / "locked").mkdir(parents=True)
+        (folder / "locked" / "f").touch()
+        (folder / "locked").chmod(0o500)
+        empty = self.root / "empty"
+        empty.mkdir()
+        empty.chmod(0o500)
+        self.assertEqual(self.delete(empty, self.token(empty)).returncode, 0)
+        if os.geteuid():
+            self.assertIn(b"locked", self.delete(folder, self.token(folder)).stderr)
+            self.assertTrue((folder / "locked" / "f").exists())
+
+    def test_no_space_for_the_private_folder(self):
+        path = self.root / "f"
+        path.touch()
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch("os.mkdir", side_effect=full), self.assertRaisesRegex(Failure, "free space"):
+            ops.delete(os.fsencode(path), self.b, ops.token(os.lstat(path)), b".rex-files.abcdefghij")
+        self.assertTrue(path.exists())
+        self.assertIn(b"Invalid", self.delete(path, self.token(path), "../elsewhere").stderr)
+
+    def test_without_hard_links_nothing_is_put_back_over_a_name(self):
+        path, rename, stage = self.root / "f", os.rename, self.root / ".rex-files.abcdefghij"
+        path.write_text("confirmed")
+        expected = ops.token(os.lstat(path))
+
+        def swap(*args, **kw):
+            path.write_text("rival!")
+            return rename(*args, **kw)
+        with mock.patch("os.rename", side_effect=swap) as renamed, \
+                mock.patch("os.link", side_effect=OSError(errno.EPERM, "no hard links")), \
+                self.assertRaisesRegex(Failure, "Changed.*Check for it at .*abcdefghij/f"):
+            ops.delete(os.fsencode(path), self.b, expected, os.fsencode(stage.name))
+        self.assertEqual(renamed.call_count, 1)
+        self.assertEqual((stage / "f").read_text(), "rival!")
+        self.assertFalse(path.exists())
+
+    def test_a_moved_parent_never_leads_elsewhere(self):
+        """The folder around the item moves, and another one takes its place."""
+        stage, rename = b".rex-files.abcdefghij", os.rename
+        for case in ("deleted", "restored", "taken"):
+            with TemporaryDirectory(dir=self.tmp.name) as top:
+                top = Path(top)
+                (top / "p").mkdir()
+                path, there = top / "p" / "f", top / "moved" / "f"
+                path.write_text("confirmed")
+                expected = ops.token(os.lstat(path))
+
+                def move(*args, **kw):
+                    if case != "deleted":
+                        path.unlink()
+                        path.write_text("rival")
+                    rename(*args, **kw)
+                    rename(top / "p", top / "moved")
+                    if case == "taken":
+                        there.write_text("newest")
+                    (top / "p" / os.fsdecode(stage)).mkdir(parents=True)
+                    path.write_text("other")
+                    (path.parent / os.fsdecode(stage) / "f").write_text("other")
+                with mock.patch("os.rename", side_effect=move):
+                    if case == "deleted":
+                        ops.delete(os.fsencode(path), os.fsencode(path.parent), expected, stage)
+                    else:
+                        with self.assertRaises(Failure) as failed:
+                            ops.delete(os.fsencode(path), os.fsencode(path.parent), expected, stage)
+                        self.assertIn("Changed", str(failed.exception))
+                self.assertEqual(path.read_text(), "other", case)
+                self.assertEqual((path.parent / os.fsdecode(stage) / "f").read_text(), "other", case)
+                held = there.parent / os.fsdecode(stage) / "f"
+                self.assertEqual(there.exists(), case != "deleted")
+                self.assertEqual(held.exists(), case == "taken")
+                if case == "taken":
+                    self.assertEqual((there.read_text(), held.read_text()), ("newest", "rival"))
+                    self.assertIn(os.path.realpath(held), str(failed.exception))
+                elif case == "restored":
+                    self.assertEqual(there.read_text(), "rival")
+
+    def test_a_folder_swapped_inside_is_left_alone(self):
+        folder = self.root / "d"
+        (folder / "sub").mkdir(parents=True)
+        (folder / "sub" / "f").touch()
+        expected, opening = ops.token(os.lstat(folder)), os.open
+
+        def swap(name, flags, **kw):
+            if name == b"sub":
+                (folder / "sub").rename(self.root / "saved")
+                (folder / "sub").mkdir()
+                (folder / "sub" / "rival").write_text("")
+            return opening(name, flags, **kw)
+        with mock.patch("os.open", side_effect=swap), self.assertRaisesRegex(Failure, "sub: Another item"):
+            ops.delete(os.fsencode(folder), self.b, expected, b"")
+        self.assertTrue((folder / "sub" / "rival").exists())
+        self.assertTrue((self.root / "saved" / "f").exists())
+
+    def test_a_failed_deletion_says_what_is_gone(self):
+        folder = self.root / "d"
+        self.tree(folder)
+        expected, unlink = ops.token(os.lstat(folder)), os.unlink
+
+        def second(name, **kw):
+            if name == b"link":
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            return unlink(name, **kw)
+        with mock.patch("os.unlink", side_effect=second), self.assertRaises(Failure) as failed:
+            ops.delete(os.fsencode(folder), self.b, expected, b"")
+        self.assertTrue(str(failed.exception).startswith("link: Operation not permitted"))
+        self.assertEqual("already deleted" in str(failed.exception), not (folder / "sub").exists())
+        self.assertTrue((folder / "link").is_symlink())
+
+    def test_delete_keeps_the_mount_check(self):
+        path = self.root / "f"
+        path.touch()
+        table = self.root / "mountinfo"
+        table.write_text("12 1 0:1 / %s rw - tmpfs tmpfs rw\n" % os.path.realpath(path))
+        done = files("op", "--mountinfo=%s" % table, "delete", str(path), self.tmp.name, self.token(path),
+                     ".rex-files.abcdefghij")
+        self.assertIn(b"mount point", done.stderr)
+        self.assertTrue(path.exists())
+
+    def test_temp_with_a_chosen_name(self):
+        name = ".rex-files.abcdefghij"
+        self.assertEqual(files("op", "temp", self.tmp.name, "x", "new", name).stdout.decode(), name + "\n")
+        self.assertEqual(files("op", "temp", self.tmp.name, "x", "new", name).returncode, 1)
+        self.assertEqual(files("op", "temp", self.tmp.name, "x", "new", "x").returncode, 1)
+
+    def test_other_writes_refuse_a_changed_item(self):
+        path, stage = self.root / "f", self.root / "s"
+        path.write_text("one")
+        path.chmod(0o644)
+        stage.mkdir()
+        old = self.token(path)
+        path.write_text("two!")
+        move = ("op", "rename-publish", str(path), self.tmp.name, str(stage), "f", "g", self.tmp.name)
+        for args in (("op", "chmod", str(path), "600", self.tmp.name, old), move + (old,),
+                     ("op", "inspect", str(path), "marker", self.tmp.name, "", old),
+                     ("op", "replace-commit", old, str(stage / "f"), self.tmp.name, "f"),
+                     ("op", "detach", str(path), str(stage / "f"), old, self.tmp.name)):
+            self.assertIn(b"hanged", files(*args).stderr, args[1])
+            for name in ("out", "back"):
+                shutil.rmtree(stage / name, ignore_errors=True)
+            if args[-1] == old:
+                for wrong in ("", ":".join(old.split(":")[:2]), "missing"):
+                    self.assertIn(b"Invalid identity", files(*args[:-1], wrong).stderr, args[1])
+                    for name in ("out", "back"):
+                        shutil.rmtree(stage / name, ignore_errors=True)
+            for name in ("out", "back"):
+                shutil.rmtree(stage / name, ignore_errors=True)
+        self.assertEqual((path.read_text(), path.stat().st_mode & 0o777), ("two!", 0o644))
+        os.link(path, self.root / "g2")
+        first, second = self.token(path), self.token(self.root / "g2")
+        self.assertEqual(files("op", "chmod", str(path), "600", self.tmp.name, first).returncode, 0)
+        fields = second.split(":")
+        fields[3] = fields[6] = "-"
+        done = files("op", "chmod", str(self.root / "g2"), "600", self.tmp.name, ":".join(fields))
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(files(*(move + (self.token(path),))).stderr, b"")
+        self.assertEqual((self.root / "g").read_text(), "two!")
+
+    def test_a_move_puts_a_swapped_item_back(self):
+        path, rename = self.root / "f", os.rename
+        for step in ("rename-publish", "detach"):
+            path.write_text("confirmed")
+            stage = self.root / step
+            stage.mkdir()
+            expected = ops.token(os.lstat(path))
+            swapped = []
+
+            def swap(*args, **kw):
+                if not swapped:
+                    swapped.append(path.unlink())
+                    path.write_text("rival!")
+                return rename(*args, **kw)
+            with mock.patch("os.rename", side_effect=swap), self.assertRaisesRegex(Failure, "hanged"):
+                if step == "detach":
+                    ops.detach(os.fsencode(path), os.fsencode(stage / "f"), expected, self.b)
+                else:
+                    ops.rename_publish(os.fsencode(path), self.b, os.fsencode(stage), b"f", b"g", self.b, expected)
+            self.assertEqual(path.read_text(), "rival!", step)
+            self.assertFalse((self.root / "g").exists())
 
 
 if __name__ == "__main__":

@@ -5,6 +5,8 @@ the steps across hosts and decides what to roll back.
 Paths are bytes end to end. Nothing follows a symbolic link unless a step
 says so: a link is copied, moved, hashed and removed as itself.
 """
+import errno
+import fcntl
 import hashlib
 import os
 import platform
@@ -15,11 +17,14 @@ import string
 import subprocess
 import tempfile
 
-from .common import Failure, fail_os, out
+from .common import Failure, describe, fail_os, out
+from .listing import row
 
 ALPHABET = string.ascii_letters + string.digits
 # Tests point this at a model of the mount table (files op --mountinfo=<path> …).
 MOUNTINFO = "/proc/self/mountinfo"
+CHANGED = "Changed since the question, so it was left alone. Start again to see it as it is now"
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def b(path):
@@ -33,6 +38,54 @@ def lexists(path):
 def identity(path):
     st = os.lstat(path)
     return "%d:%d" % (st.st_dev, st.st_ino)
+
+
+def token(st):
+    """What the viewer confirms: the item itself and its state at that moment.
+    An inode number alone proves little, a new file often gets the old one."""
+    return ":".join(str(field) for field in (
+        st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode),
+        st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+
+
+def matches(st, expected, moved=False):
+    """Whether st is still the confirmed item. A caller writes "-" for the
+    permissions or the ctime when it changed them itself, through another hard
+    link of the same operation. Moving an item changes its ctime, and moving a
+    folder may change more than that."""
+    fields = expected.split(":")
+    if len(fields) != 7 or "-" in fields[:3] + fields[4:6]:
+        raise Failure("Invalid identity")
+    count = 7
+    if moved:
+        count = 4 if stat.S_ISDIR(st.st_mode) else 6
+    return all(want in ("-", have) for want, have in zip(fields[:count], token(st).split(":")))
+
+
+def confirm(st, expected, moved=False):
+    """Without an identity there is nothing to compare. An empty one is an error."""
+    if expected is not None and not matches(st, expected, moved):
+        raise Failure(CHANGED)
+
+
+def identify(paths):
+    """The current state of each path, for the question before a write:
+
+      identities\0 (<token>\0<listing row>\0)* end <count>\0
+
+    "missing" and "error" take the place of a token, the reason that of a row."""
+    reply = [b"identities\0"]
+    for path in paths:
+        try:
+            st = os.lstat(path)
+            found = token(st).encode(), row(st, os.path.isdir(path))
+        except FileNotFoundError:
+            found = b"missing", b""
+        except OSError as exc:
+            found = b"error", str(fail_os(exc)).encode("utf-8", "surrogateescape")
+        reply.append(b"\0".join(found) + b"\0")
+    reply.append(b"end %d\0" % len(paths))
+    return b"".join(reply)
 
 
 def walk(top):
@@ -114,39 +167,56 @@ def check_types(path):
             raise Failure("Cannot transfer a special file")
 
 
-def publish(payload, parent):
+def publish(payload, parent, beside=None, exclusive=False):
     """Give payload its final name in parent without replacing anything there.
     Prefer an exclusive hard link; volumes such as exFAT have none and fall
-    back to a checked rename. A directory reserves its name with mkdir."""
-    dest = os.path.join(parent, os.path.basename(payload))
-    try:
-        st = os.lstat(payload)
-    except FileNotFoundError:
-        st = None
+    back to a checked rename. A directory reserves its name with mkdir.
+    With beside, an open handle of parent, payload is relative to it and
+    parent is not looked up again. exclusive refuses the checked rename, which
+    could replace what takes the name right after the check."""
+    dest = os.path.basename(payload) if beside is not None else os.path.join(parent, os.path.basename(payload))
+
+    def look(path):
+        try:
+            return os.stat(path, dir_fd=beside, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+    st = look(payload)
     if st is not None and not stat.S_ISDIR(st.st_mode):
         try:
-            os.link(payload, dest, follow_symlinks=False)
+            os.link(payload, dest, src_dir_fd=beside, dst_dir_fd=beside, follow_symlinks=False)
             return
         except OSError:
-            pass
-        if lexists(dest):
+            if exclusive:
+                raise
+        if look(dest):
             raise Failure("Destination already exists")
-        os.rename(payload, dest)
+        os.rename(payload, dest, src_dir_fd=beside, dst_dir_fd=beside)
     elif st is not None:
-        os.mkdir(dest, 0o700)
+        os.mkdir(dest, 0o700, dir_fd=beside)
         try:
-            os.rename(payload, dest)
+            os.rename(payload, dest, src_dir_fd=beside, dst_dir_fd=beside)
         except OSError:
-            os.rmdir(dest)
+            os.rmdir(dest, dir_fd=beside)
             raise
     else:
         raise Failure("Missing or unsupported transfer payload")
 
 
-def temp(parent, name, refuse_existing):
-    """A private staging directory beside the destination; prints its name."""
+def stage_name(name):
+    if not re.fullmatch(rb"\.rex-files\.[A-Za-z0-9]{10}", name):
+        raise Failure("Invalid staging directory")
+    return name
+
+
+def temp(parent, name, refuse_existing, chosen=None):
+    """A private staging directory beside the destination; prints its name.
+    A name chosen by the caller is known even when this reply gets lost."""
     if refuse_existing and lexists(os.path.join(parent, name)):
         raise Failure("Destination already exists")
+    if chosen:
+        os.mkdir(os.path.join(parent, stage_name(chosen)), 0o700)
+        return chosen + b"\n"
     for _ in range(100):
         stage = b".rex-files." + "".join(secrets.choice(ALPHABET) for _ in range(10)).encode()
         try:
@@ -157,8 +227,9 @@ def temp(parent, name, refuse_existing):
     raise Failure("Cannot create a staging directory")
 
 
-def inspect(path, marker, parent, volume):
+def inspect(path, marker, parent, volume, expected=None):
     present(path)
+    confirm(os.lstat(path), expected)
     if volume:
         check_volume(path, parent)
     for found, _ in walk(path):
@@ -171,13 +242,53 @@ def same_device(first, second):
     return b"yes\n" if os.lstat(first).st_dev == os.lstat(second).st_dev else b"no\n"
 
 
-def rename_publish(src, parent, stage, src_name, dst_name, src_parent):
+def same_item(one, two):
+    return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
+
+
+def whereabouts(beside, parent):
+    """The present path of an open folder, which may have moved since."""
+    try:
+        if same_item(os.stat(parent), os.fstat(beside)):
+            return parent
+    except OSError:
+        pass
+    try:
+        if hasattr(fcntl, "F_GETPATH"):
+            return fcntl.fcntl(beside, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0")
+        return os.readlink(b"/proc/self/fd/%d" % beside)
+    except OSError:
+        return b"(moved from " + parent + b")"
+
+
+def restore(held, parent, why, beside=None):
+    """Put an item that was moved aside back under its name. If something else
+    took the name, or the volume has no hard links to do it safely, the item
+    stays where it is and the message says why and where."""
+    try:
+        publish(held, parent, beside, exclusive=True)
+    except (OSError, Failure):
+        place = held if beside is None else os.path.join(whereabouts(beside, parent), held)
+        raise Failure("%s. Its name is taken or cannot be used. Check for it at %s" % (why, describe(place)))
+    try:
+        os.unlink(held, dir_fd=beside)  # the second hard link that publish leaves
+    except OSError:
+        pass  # moved, not linked
+
+
+def rename_publish(src, parent, stage, src_name, dst_name, src_parent, expected=None):
     """A same-volume move keeps the original inode. If its new name is taken,
     put it back; if that fails too, it stays in the private stage."""
     os.mkdir(os.path.join(stage, b"out"))
     os.mkdir(os.path.join(stage, b"back"))
+    confirm(os.lstat(src), expected)
     target = os.path.join(stage, b"out", dst_name)
     os.rename(src, target)
+    if expected is not None and not matches(os.lstat(target), expected, moved=True):
+        back = os.path.join(stage, b"back", src_name)
+        os.rename(target, back)
+        restore(back, src_parent, "Changed since the question")
+        raise Failure(CHANGED)
     try:
         publish(target, parent)
         return b""
@@ -270,10 +381,16 @@ def fingerprint(directory, name):
 
 
 def detach(path, held, expected, parent):
-    if identity(path) != expected:
+    # The callers of today still pass device and inode, and compare again themselves.
+    short = expected.count(":") == 1
+    same = identity(path) == expected if short else matches(os.lstat(path), expected)
+    if not same:
         raise Failure("Source changed during copy")
     check_volume(path, parent)
     os.rename(path, held)
+    if not short and not matches(os.lstat(held), expected, moved=True):
+        restore(held, parent, "Source changed during copy")
+        raise Failure("Source changed during copy")
 
 
 def check_file(path):
@@ -288,7 +405,11 @@ def snapshot(path):
 
 
 def replace_commit(previous, payload, parent, name):
-    if snapshot(os.path.join(parent, name)) != previous:
+    dest = os.path.join(parent, name)
+    if previous.count(b":") != 4:  # not a snapshot
+        check_file(dest)
+        confirm(os.lstat(dest), previous.decode())
+    elif snapshot(dest) != previous:
         raise Failure("Destination changed during copy")
     if not (os.path.isfile(payload) or os.path.islink(payload)):
         raise Failure("Source type changed during copy")
@@ -309,6 +430,150 @@ def remove(path, parent):
     present(path)
     check_volume(path, parent)
     delete_tree(path)
+
+
+def partly(text, done):
+    return Failure(text + (". Part of the folder is already deleted" if done else ""))
+
+
+def remove_empty(name, beside, opened):
+    """rmdir a name that still belongs to the folder that was opened there."""
+    if not same_item(os.stat(name, dir_fd=beside, follow_symlinks=False), opened):
+        raise Failure("Another item took this name during the deletion. It was left alone")
+    os.rmdir(name, dir_fd=beside)
+
+
+def clear(top):
+    """Delete everything below the open folder top. Each folder is opened from
+    the one above, never by its path, so nothing swapped in is ever entered.
+    Only one folder stays open, however deep the tree is."""
+    device = os.fstat(top).st_dev
+    here, above, done = os.dup(top), [], 0
+
+    def names(fd):
+        with os.scandir(fd) as listing:
+            return [os.fsencode(entry.name) for entry in listing]
+
+    def failed(exc, name=b""):
+        place = b"/".join([level[0] for level in above] + ([name] if name else []))
+        text = str(exc) if isinstance(exc, Failure) else exc.strerror or str(exc)
+        if place:
+            text = "%s: %s" % (describe(place), text)
+        return partly(text, done)
+
+    name, left = b"", []
+    try:
+        left = names(here)
+        while True:
+            if left:
+                name = left.pop()
+                try:
+                    seen = os.stat(name, dir_fd=here, follow_symlinks=False)
+                    if not stat.S_ISDIR(seen.st_mode):
+                        os.unlink(name, dir_fd=here)
+                        done += 1
+                        continue
+                    child = os.open(name, FOLDER, dir_fd=here)
+                except FileNotFoundError:
+                    continue  # already gone
+                try:
+                    opened = os.fstat(child)
+                    if opened.st_dev != device:
+                        raise Failure("Tree contains a mount point")
+                    if not same_item(opened, seen):
+                        raise Failure("Another item took this name during the deletion. It was left alone")
+                    inside = names(child)
+                except BaseException:
+                    os.close(child)
+                    raise
+                if not inside:
+                    os.close(child)
+                    remove_empty(name, here, opened)
+                    done += 1
+                    continue
+                above.append((name, opened, os.fstat(here), left))
+                os.close(here)
+                here, left, name = child, inside, b""
+            elif above:
+                name, (folder, opened, parent, rest) = b"", above[-1]
+                up = os.open(b"..", FOLDER, dir_fd=here)
+                os.close(here)
+                here = up
+                if not same_item(os.fstat(here), parent):
+                    raise Failure("Moved during the deletion")
+                remove_empty(folder, here, opened)
+                above.pop()
+                left, done = rest, done + 1
+            else:
+                return done
+    except (OSError, Failure) as exc:
+        raise failed(exc, name)
+    finally:
+        os.close(here)
+
+
+def delete_folder(name, beside, expected):
+    """Delete the folder that was confirmed where it is. What a failure leaves
+    is still under its own name."""
+    top = os.open(name, FOLDER, dir_fd=beside)
+    try:
+        confirm(os.fstat(top), expected)
+        done = clear(top)
+        try:
+            remove_empty(name, beside, os.fstat(top))
+        except OSError as exc:
+            raise partly(exc.strerror or str(exc), done)
+        except Failure as exc:
+            raise partly(str(exc), done)
+    finally:
+        os.close(top)
+
+
+def delete_item(name, beside, parent, expected, stage):
+    """Delete a file or link: move it aside, look again and only then delete.
+    The private folder goes last. Without it and without the item, the
+    deletion is complete, also when the reply was lost."""
+    try:
+        os.mkdir(stage, 0o700, dir_fd=beside)
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise Failure("Nothing was deleted. Files needs a little free space for a safe deletion")
+        raise
+    held, aside = os.path.join(stage, name), False
+    try:
+        os.rename(name, held, src_dir_fd=beside, dst_dir_fd=beside)
+        aside = True
+        confirm(os.stat(held, dir_fd=beside, follow_symlinks=False), expected, moved=True)
+        os.unlink(held, dir_fd=beside)
+    except (OSError, Failure) as exc:
+        if aside:
+            why = "Changed since the question" if str(exc) == CHANGED else "Not deleted: " + str(
+                fail_os(exc, name) if isinstance(exc, OSError) else exc)
+            restore(held, parent, why, beside)
+        os.rmdir(stage, dir_fd=beside)
+        raise
+    try:
+        os.rmdir(stage, dir_fd=beside)
+    except OSError:
+        place = os.path.join(whereabouts(beside, parent), stage)
+        raise Failure("Deleted. A private folder remains at " + describe(place))
+
+
+def delete(path, parent, expected, stage):
+    """Delete the item that was confirmed, or refuse and leave it alone."""
+    present(path)
+    check_volume(path, parent)
+    name = os.path.basename(path)
+    beside = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        st = os.stat(name, dir_fd=beside, follow_symlinks=False)
+        confirm(st, expected)
+        if stat.S_ISDIR(st.st_mode):
+            delete_folder(name, beside, expected)
+        else:
+            delete_item(name, beside, parent, expected, stage_name(stage))
+    finally:
+        os.close(beside)
 
 
 def unlock(path):
@@ -344,11 +609,12 @@ def chmod_sftp(parent, name, mode):
     raise Failure("No no-follow chmod or local OpenSSH SFTP server is available for this entry")
 
 
-def chmod(path, mode, parent):
+def chmod(path, mode, parent, expected=None):
     """Set exact permission bits on the selected inode, never through a link,
     even if somebody replaces the name meanwhile."""
     present(path)
     st = os.lstat(path)
+    confirm(st, expected)
     if stat.S_ISLNK(st.st_mode):
         raise Failure("Cannot change permissions on a symbolic link")
     bits = int(mode, 8)
@@ -368,6 +634,7 @@ def chmod(path, mode, parent):
         try:
             if not same(os.fstat(fd)):
                 raise Failure("File changed before setting permissions")
+            confirm(os.fstat(fd), expected)
             os.chmod("/proc/self/fd/%d" % fd, bits)
         finally:
             os.close(fd)
@@ -406,17 +673,22 @@ def main(args):
     step, rest = args[0], args[1:]
     p = [b(arg) for arg in rest]
     reply = b""
+
+    def expected(index):
+        return rest[index] if len(rest) > index else None
     try:
         if step == "temp":
-            reply = temp(p[0], p[1], rest[2] == "new")
+            reply = temp(p[0], p[1], rest[2] == "new", p[3] if len(p) > 3 else None)
+        elif step == "identify":
+            reply = identify(p)
         elif step == "inspect":
-            reply = inspect(p[0], p[1], p[2], rest[3:4] == ["volume"])
+            reply = inspect(p[0], p[1], p[2], rest[3:4] == ["volume"], expected(4))
         elif step == "check-types":
             check_types(p[0])
         elif step == "same-device":
             reply = same_device(p[0], p[1])
         elif step == "rename-publish":
-            reply = rename_publish(*p[:6])
+            reply = rename_publish(*p[:6], expected=expected(6))
         elif step == "publish":
             publish(p[0], p[1])
         elif step == "fingerprint":
@@ -440,7 +712,9 @@ def main(args):
         elif step == "chmod":
             if not re.fullmatch(r"[0-7]{3,4}", rest[1]):
                 raise Failure("Enter three or four octal digits (0–7)")
-            chmod(p[0], rest[1], p[2])
+            chmod(p[0], rest[1], p[2], expected(3))
+        elif step == "delete":
+            delete(p[0], p[1], rest[2], p[3])
         elif step == "remove":
             remove(p[0], p[1])
         elif step == "discard":
