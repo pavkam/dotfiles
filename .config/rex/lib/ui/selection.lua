@@ -48,16 +48,36 @@ local function reported_agent(status)
   end
 end
 
+-- The agent that a pane runs now and its process ID, or nil. A report without an
+-- owner belongs to whatever runs in front, but not to the shell that an agent
+-- has left behind.
+local function live_agent(status, process)
+  local agent, pid = ui.running_agent(status, process)
+  if agent then return agent, pid end
+  local fg, open = process.foreground, {}
+  if ui.program_kind(fg.name) == "shell" then return end
+  for _, report in ipairs(status.records or {}) do if not report.owner then open[#open + 1] = report end end
+  agent = reported_agent{ records = open }
+  if agent then return agent, fg.pid end
+end
+
+-- What a pane runs, to be stored with a name: an agent or a shell, and nil for
+-- anything else or when Rex does not tell. A stored program is final, while
+-- ui.agent still finds the harness for a name without one.
 function ui.pane_program(host, block)
   if not (host.block and host.block.call and block and block.block_id) then return end
   if block.creator_name and block.creator_name ~= terminal then return end
-  local args = { block_id = block.block_id }
-  local ok, status = pcall(host.block.call, terminal, "program_status", args)
-  local agent = ok and type(status) == "table" and reported_agent(status)
+  local function ask(method)
+    local ok, reply = pcall(host.block.call, terminal, method, { block_id = block.block_id })
+    return ok and type(reply) == "table" and reply or nil
+  end
+  local process = ask("process")
+  if not process or type(process.foreground) ~= "table" then return end
+  local status = ask("program_status")
+  local agent = live_agent(status or {}, process)
   if agent then return agent end
-  local live, process = pcall(host.block.call, terminal, "process", args)
-  local fg = live and type(process) == "table" and process.foreground
-  if type(fg) == "table" then return ui.program_kind(fg.name) end
+  -- Without the reports, an agent under another name could be above the shell.
+  return status and ui.program_kind(process.foreground.name) or nil
 end
 
 local viewers = { ["rex-files"] = true, ["rex-git-log"] = true, ["rex-commit"] = true, ["rex-tasks"] = true,
@@ -109,14 +129,7 @@ local function destination(host, block, origin)
   local name = fg.name or ""
   if name == "rex" then return end
   local kind = ui.program_kind(name)
-  local agent, pid = ui.running_agent(status, process)
-  if not agent and kind ~= "shell" then
-    -- A report without an owner belongs to whatever runs in front, but not to
-    -- the shell that an agent has left behind.
-    local open = {}
-    for _, report in ipairs(status.records or {}) do if not report.owner then open[#open + 1] = report end end
-    agent, pid = reported_agent{ records = open }, fg.pid
-  end
+  local agent, pid = live_agent(status, process)
   if agent and not pid then return nil, true end
   if id == origin or agent or kind == "shell" then
     local program = agent or name

@@ -1011,8 +1011,10 @@ A document is built once and drawn often, so `ui.rich_text` asks its *live* part
 
 Use `ui.identity(name, program, icons)` for a one-cell program icon followed
 by one space and the visible name. Read `ui.pane_program(rex, block)` when
-the pane is live. It checks the effective app before the foreground process,
-so custom labels and wrappers keep their actual type. For a renderer with a
+the pane is live, for example to store it with a name. It counts a report only
+while its owner still runs there, so custom labels and wrappers keep their
+actual type and a reused pane does not keep its old one. It returns nil when Rex
+does not tell. Store nothing then, and `ui.agent` asks again later. For a renderer with a
 separate icon slot, use `ui.identity_glyph(program, icons)`. In a mixed
 process list, `ui.process_name(name, icons)` decorates known agent and shell
 names and leaves other executables unchanged. Keep original

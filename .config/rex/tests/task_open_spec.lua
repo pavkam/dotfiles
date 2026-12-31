@@ -56,6 +56,7 @@ local function client(layout)
   _G.rex = rex
   ui.display, ui.fit_head = function(value) return value end, function(value) return value end
   assert(loadfile(root .. "/lib/ui/selection.lua"))(ui)
+  assert(loadfile(root .. "/lib/ui/agent.lua"))(ui)
   assert(loadfile(root .. "/lib/ui/host.lua"))(ui)
   assert(loadfile(root .. "/lib/ui/panes.lua"))(ui)
   assert(loadfile(root .. "/lib/ui/split.lua"))(ui)

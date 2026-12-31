@@ -489,3 +489,46 @@ describe("Agent", function()
     assert.truthy(screen:find(ui.identity("lead", "codex") .. " → gone", 1, true), screen)
   end)
 end)
+
+describe("The program stored with a pane", function()
+  local terminal = "com.superlogical.terminal"
+  local shell, node, codex = { pid = 12, name = "zsh" }, { pid = 14, name = "node" }, { pid = 16, name = "codex" }
+
+  -- A missing reply is a call that fails.
+  local function program(records, process)
+    local answers = { program_status = records and { records = records }, process = process }
+    return ui.pane_program({ block = { call = function(_, method)
+      return answers[method] or error("No answer")
+    end } }, { block_id = "block:1", creator_name = terminal, label = "claude-lead" })
+  end
+  local function report(owner, app) return { app = "node", effective_app = app or "claude-code", owner = owner } end
+
+  it("is the agent in front, not the one that left a report", function()
+    assert.equal("codex", program({ report(node) }, { foreground = codex, ancestors = { shell } }))
+    assert.equal("shell", program({ report(node) }, { foreground = shell }))
+    -- A new process under the old number.
+    assert.equal("codex", program({ report(node) }, { foreground = { pid = 14, name = "codex" } }))
+    assert.is_nil(program({ report(node) }, { foreground = { pid = 18, name = "vim" }, ancestors = { shell } }))
+  end)
+
+  it("is an agent whose report still has its owner", function()
+    assert.equal("claude", program({ report(node) }, { foreground = node, ancestors = { shell } }))
+    local tool = { pid = 20, name = "bash" }
+    assert.equal("claude", program({ report(node) }, { foreground = tool, ancestors = { node, shell } }))
+    assert.equal("codex", program({}, { foreground = codex }))
+  end)
+
+  it("takes a report without an owner for the program in front, but not for a shell", function()
+    assert.equal("claude", program({ report() }, { foreground = node }))
+    assert.equal("shell", program({ report() }, { foreground = shell }))
+    assert.equal("codex", program({ report() }, { foreground = codex }))
+  end)
+
+  it("stays open when Rex does not tell, whatever the name of the pane", function()
+    assert.is_nil(program({ report(node) }, nil))
+    assert.is_nil(program({ report() }, {}))
+    assert.is_nil(program(nil, { foreground = shell }))
+    assert.is_nil(program(nil, { foreground = node }))
+    assert.equal("codex", program(nil, { foreground = codex }))
+  end)
+end)

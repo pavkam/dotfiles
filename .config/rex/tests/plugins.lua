@@ -2003,6 +2003,7 @@ do
     block = { call = function(_, method, args)
       if method == "list_dir" then return { status = "ok", path = "/checkout" } end
       if method == "program_status" then return { records = { { app = "node", effective_app = "claude-code" } } } end
+      if method == "process" then return { foreground = { pid = 5, name = "node" } } end
       check(method == "title" and args.block_id == source.block_id)
       return { title = title }
     end },
