@@ -586,6 +586,11 @@ function ui.empty_message(state, w, h, indent, center)
   return rows
 end
 
+-- Only a first read shows "Loading…"; a refresh keeps what the view already showed.
+function view:first_load()
+  return #self.rows == 0 and not self.received and (self.loading or self.page_loading) and true or false
+end
+
 function view:empty_rows(w, h, indent)
   return ui.empty_message(ui.empty_state(self.empty, self.query, self), w, h, indent, self.center_empty)
 end
@@ -683,8 +688,7 @@ function view:build(w, h, focus)
     self.scroll = nil
   end
   self.drawn_w, self.drawn_focus = w, focus
-  -- Only a first read shows "Loading…"; a refresh keeps what the view already showed.
-  local loading = #self.rows == 0 and not self.received and (self.loading or self.page_loading) and self.visible > 0
+  local loading = self.visible > 0 and self:first_load()
   -- Scroll easing runs as an overlay, so opted-out views join the layer only then.
   local moving = self.scroll
   if moving and rawget(self, "overlay") == false then self.overlay, self.overlay_borrowed = nil, true
@@ -1014,7 +1018,11 @@ end
 
 local function grouped_tree(self, w, h, focus)
   self.preview_hits, self.preview_cols, self.visible, self.bar = {}, nil, 0, nil
-  if #self.sections == 0 then return self:empty_rows(w, h) end
+  if #self.sections == 0 then
+    -- Groups without rows can be hidden, so there may be none to carry the label.
+    if h > 0 and self:first_load() then return ui.column{ ui.loading_label(self.loading_label) } end
+    return self:empty_rows(w, h)
+  end
   if self.continuous then return continuous_rows(self, w, h, focus) end
   -- Wide panes: one column per group, side by side, when group_columns cells fit them.
   local n = #self.sections

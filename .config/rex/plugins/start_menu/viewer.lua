@@ -159,7 +159,6 @@ list = ui.grouped_list{
   -- items.search has matched and ranked the rows already.
   search_text = function() return list.query end,
   empty = function(_, query)
-    if list.loading then return { title = "Loading…" } end
     return { title = "Nothing matches “" .. ui.fit_head(query, 24) .. "”", short = "No matches" }
   end,
   highlight_changes = function(row)
@@ -178,7 +177,7 @@ function list:filter(query)
   self:quietly(self.set_items, rows(self.query))
   self:select(1)
 end
-list:set_items(rows(""))
+if data ~= empty then list:set_items(rows("")) end -- until then it says "Loading…"
 
 -- The selected row in full, below the list when the pane has room.
 local function commits(repo, lines, count)
@@ -357,7 +356,7 @@ app = ui.app{
     card.hidden = details.hidden or not details.checked or not list:current()
   end,
   on_layout = function(self, width, height)
-    if list.query ~= "" then return end
+    if data == empty or list.query ~= "" then return end
     local room = height - tabs.height - (card.hidden and 0 or card.height) - (self.body == roomy_body and banner.height or 0)
     local fit = items.plan(data, room, width >= side_by_side)
     if fit.repos ~= plan.repos or fit.sessions ~= plan.sessions or fit.trees ~= plan.trees then
