@@ -90,6 +90,14 @@ local function folder_store(where)
   return folder
 end
 
+-- True when a command was cut off, killed (128 and up) or lost its connection (255),
+-- so nobody knows what it did. The backend answers with other codes. Without a
+-- result it never ran.
+local function unsure(result)
+  return result ~= nil and not result.ok
+    and (result.timed_out or result.code == nil or result.code < 0 or result.code >= 128) or false
+end
+
 local function store_run(exec, store, op, stdin, failure)
   local backend = require("dot.backend")
   local target = { host = ui.host, where = store.where, command_opts = { connect_timeout = 5 } }
@@ -125,14 +133,16 @@ end
 -- Writes note.text over note.original, which is nil for a new note. It can be
 -- repeated after a lost reply: note.sent lists the texts of the same draft
 -- whose reply never came. See backend/rexbackend/notes.py. The third result is
--- true when a new note was refused because the file has another revision now.
--- Any other failure leaves open whether the note was written.
+-- "refused" when a new note was not stored because the file has another revision
+-- now, and "unsure" when there was no answer.
 local function write_note(exec, store, note)
   local request, err = rex.json.encode{ id = note.id, original = note.original, text = note.text,
     sent = #note.sent > 0 and note.sent or nil, revision = note.revision }
   if not request then return nil, err end
   local done, why, result = store_run(exec, store, "edit", request, "Cannot save note")
-  return done, why, not done and result ~= nil and result.code == 4 and (result.stdout or "") == ""
+  if done then return done end
+  if result and result.code == 4 and (result.stdout or "") == "" then return nil, why, "refused" end
+  return nil, why, unsure(result) and "unsure" or nil
 end
 
 -- A new note names the revision of the file it saw. When an earlier save of it
@@ -140,7 +150,7 @@ end
 -- deleted, so only the user can decide to store it again.
 local named -- the revision of the last try
 local function create_note(exec, store, note, uncertain)
-  local done, err, refused
+  local done, err, outcome
   for _ = 1, 3 do
     if not uncertain or not named then
       local report, why = inspect(exec, store)
@@ -148,14 +158,23 @@ local function create_note(exec, store, note, uncertain)
       named = report.revision
     end
     note.revision = named
-    done, err, refused = write_note(exec, store, note)
-    if not refused then return done, err end
+    done, err, outcome = write_note(exec, store, note)
+    if outcome ~= "refused" then return done, err, outcome end
     named = nil
     if uncertain then
       return nil, "Notes changed. This note may have been saved and deleted. F2 saves it again"
     end
   end
   return nil, err
+end
+
+-- After a write without an answer: the stored text of the note, false when it is
+-- gone, and nil when that cannot be read either.
+local function stored_text(exec, store, id)
+  local found = read_notes(exec, store)
+  if not found then return nil end
+  for _, note in ipairs(found.notes) do if note.id == id then return note.text end end
+  return false
 end
 
 -- An ID that no other note has. There is no weaker source to fall back to.
@@ -168,6 +187,9 @@ local function new_note_id()
 end
 
 local message, expires
+-- Writes without an answer. They stay on screen until a read shows what became of
+-- them. Each one raises doubts, so a read tells whether it began after the last one.
+local doubts, unconfirmed_save, unconfirmed_delete = 0, nil, nil
 local editor = ui.document { title_hint = "Unnamed", placeholder = "Write a note…" }
 -- draft is the note as it is known to be stored. note_id is nil until a new note is.
 local draft, discarding
@@ -232,17 +254,30 @@ local folder = { id = "folder", icon = ui.glyph("folder"), title = function(grou
   return "Folder · " .. ui.fit_tail(title, room)
 end }
 local groups = grouped and { folder, personal } or { personal }
+-- A group waits for its host or its first answer.
+local function waiting(group) return group.waiting end
+folder.loading, personal.loading = waiting, waiting
 local function group_of(item) return item.origin.directory and "folder" or "home" end
 local no_notes = { title = "No notes yet", actions = {
   { new_home[1], "New in Home" }, { new_folder[1], "New in repo" },
 } }
+-- A store that could not be read may hold notes.
+local function nothing_shown()
+  local unread, read = false, false
+  for _, group in ipairs(groups) do
+    if group.items then read = true elseif group.error then unread = true end
+  end
+  if not unread then return no_notes end
+  return { title = read and "Some notes are unavailable" or "Notes unavailable", hint = "Trying again" }
+end
 local list_width = 0
 local collection = grouped and ui.grouped_list or ui.list
 local list = collection {
   groups = grouped and groups or nil, group_of = grouped and group_of or nil,
   continuous = grouped, group_gap = grouped, scrollbar = grouped,
   id_of = grouped and function(item) return group_of(item) .. ":" .. item.id end or nil,
-  empty = no_notes, hide_empty_groups = true, icons = icons,
+  empty = function(_, query) return query == "" and nothing_shown() or nil end,
+  hide_empty_groups = true, icons = icons,
   -- New and edited notes glow once when another pane or the capture action writes them.
   highlight_changes = function(item) return tostring(item.updated_at) .. "\0" .. item.text end,
   format = function(item)
@@ -341,7 +376,10 @@ local app = ui.app {
     end
     return edit_hints
   end,
-  message = function() return message or personal.error or folder.error end,
+  message = function()
+    return message or not save_note.pending and unconfirmed_save or unconfirmed_delete and unconfirmed_delete.text
+      or personal.error or folder.error
+  end,
 }
 
 function app:on_layout(w, h)
@@ -421,26 +459,40 @@ end
 -- The note is known to be stored with this text. What was typed since then stays unsaved.
 local function confirm_stored(note, on_the_way)
   local renamed = not note_id or ui.split_document(draft.text) ~= ui.split_document(note.text)
-  note_id, draft, message = note.id, note, nil
+  note_id, draft, message, unconfirmed_save = note.id, note, nil, nil
   sent = on_the_way and on_the_way ~= note.text and { on_the_way } or {}
   if renamed and not app.closed then viewer_panes.rename(note_label(editor_store, draft)) end
 end
 
+-- Notices: success and info expire; a warning holds the discard confirmation window.
+local function notify(text, kind)
+  expires = os.time() + 4
+  app:notify(text, { kind = kind or "success", ttl = 4 })
+end
+
 -- Compares what the store holds with the draft.
-local function examine(notes)
+local function examine(answer)
   local id, found = note_id or fresh_id, nil
-  for _, note in ipairs(notes) do if note.id == id then found = note end end
+  for _, note in ipairs(answer.notes) do if note.id == id then found = note end end
+  local lost = unconfirmed_save and answer.doubts == doubts
   if found and draft and found.text ~= draft.text and #without(sent, found.text) < #sent then
     -- The reply was lost, but the text arrived.
+    if lost and not app.closed then notify("Saved") end
     confirm_stored(found, save_note.pending and save_note.text or nil)
   elseif save_note.pending then
     return -- this read can be older than the save, whose end reads again
   elseif not found then
-    if not note_id then return end
+    if not note_id then
+      if lost then unconfirmed_save = "Couldn't confirm the save. The note isn't stored yet · F2 saves again" end
+      return
+    end
+    unconfirmed_save = nil
     if dirty() then message = "Deleted elsewhere. Ctrl+C copies body" else app.closed = true end
   elseif draft and found.text == draft.text then
     draft = found -- only its times can be new, so the cursor and undo history stay
+    if lost then unconfirmed_save = "Couldn't confirm the save. The stored note is unchanged · F2 saves again" end
   elseif dirty() then
+    unconfirmed_save = nil
     message = "Changed elsewhere. Ctrl+C copies body"
   else
     draft = found
@@ -450,25 +502,50 @@ local function examine(notes)
 end
 local function examine_again()
   local result = app:observed(personal.id)
-  if result and result.data and not result.error then examine(result.data.notes) end
+  if result and result.data and not result.error then examine(result.data) end
+end
+
+local function still_here(item)
+  return "Couldn't confirm the delete. " .. item.name .. " is still here · F8 tries again"
+end
+-- A read that began after a delete without an answer shows what became of it.
+local function settle_delete(origin, answer)
+  local lost = unconfirmed_delete
+  if not lost or answer.doubts < lost.doubts or origin.target ~= lost.item.origin.target
+    or origin.host ~= lost.item.origin.host then return end
+  for _, note in ipairs(answer.notes) do
+    if note.id == lost.item.id then
+      lost.text, lost.seen = still_here(lost.item), true
+      return
+    end
+  end
+  unconfirmed_delete = nil
+  notify("Deleted " .. lost.item.name)
 end
 
 -- Each group reads its own store, so a slow Home host cannot hold up Folder.
 local function group_query(group)
   local store = group.store
   return { key = { "notes", store.where and store.where.id or "local", store.target }, stale = 3, every = 3,
-    fetch = function(exec) return read_notes(exec, store) end }
+    fetch = function(exec)
+      local before = doubts
+      local found, err = read_notes(exec, store)
+      if found then found.doubts = before end
+      return found, err
+    end }
 end
 
 local function follow_group(group)
   group.items, group.error, group.git, group.origin = nil, nil, nil, nil
+  group.waiting = group.store ~= nil or group == folder and app.where.kind == "pending"
   if not group.store then app:unobserve(group.id) return end
   local store = group.store
   if is_editor then group.git = rex.args.git_state end
   app:observe(group.id, group_query(group), function(found, result)
-    group.error = result.error
+    group.error, group.waiting = result.error, false
     if not found then
       if store.directory then group.git = "unknown" end
+      if not is_editor then combine() end
       return
     end
     group.git = found.git
@@ -480,9 +557,10 @@ local function follow_group(group)
     group.origin = origin
     if is_editor then
       editor_store = origin
-      if not result.error then examine(found.notes) end
+      if not result.error then examine(found) end
       return
     end
+    if not result.error then settle_delete(origin, found) end
     group.items = {}
     for i, note in ipairs(found.notes) do
       local item = { origin = origin }
@@ -517,12 +595,6 @@ function app:on_tick(now)
   return (next_change and now >= next_change) or false
 end
 
--- Notices: success and info expire; a warning holds the discard confirmation window.
-local function notify(text, kind)
-  expires = os.time() + 4
-  app:notify(text, { kind = kind or "success", ttl = 4 })
-end
-
 local function rename_note(item)
   local store = item.origin
   -- Preserve everything after the first line, including its exact line ending.
@@ -542,7 +614,12 @@ local function rename_note(item)
       local text = value .. suffix
       local before = without(tried, text)
       tried = remember(tried, text)
-      local done, err = write_note(work.exec, store, { id = item.id, original = item.text, text = text, sent = before })
+      local done, err, outcome = write_note(work.exec, store,
+        { id = item.id, original = item.text, text = text, sent = before })
+      -- Look instead of sending it again.
+      if outcome == "unsure" then
+        done, err = stored_text(work.exec, store, item.id) == text, "Couldn't confirm the rename · " .. err
+      end
       ui.queries(app.host):invalidate{ "notes" }
       if not done then return nil, err end
       return "Note renamed"
@@ -556,12 +633,17 @@ save_note = app:mutation{
     -- Look at the draft only now: a save before this one may have changed it.
     local before, uncertain = without(sent, text), #sent > 0
     sent, save_note.text = remember(sent, text), text
-    if not note_id then
-      return create_note(exec, editor_store, { id = fresh_id, text = text, sent = before }, uncertain)
+    local done, err, outcome
+    if note_id then
+      done, err, outcome = write_note(exec, editor_store,
+        { id = note_id, original = draft.text, text = text, sent = before })
+    else
+      done, err, outcome = create_note(exec, editor_store, { id = fresh_id, text = text, sent = before }, uncertain)
     end
-    local done, err = write_note(exec, editor_store,
-      { id = note_id, original = draft.text, text = text, sent = before })
-    return done, err
+    if outcome ~= "unsure" then return done, err end
+    doubts = doubts + 1
+    unconfirmed_save = "Couldn't confirm the save · " .. err
+    return nil, unconfirmed_save
   end,
   on_success = function(_, text)
     confirm_stored{ id = note_id or fresh_id, text = text,
@@ -570,8 +652,9 @@ save_note = app:mutation{
   end,
   on_error = function(err)
     message = nil
+    local lost = err == unconfirmed_save
     examine_again() -- a read that came during the save was left alone
-    message = message or err
+    if not lost then message = message or err end
   end,
 }
 
@@ -601,7 +684,7 @@ end
 local function reload_note()
   if not note_id then app.closed = true return end
   editor:set(draft.text)
-  sent = {}
+  sent, unconfirmed_save = {}, nil
   notify("Changes discarded")
   examine_again()
   ui.queries(app.host):invalidate{ "notes" }
@@ -612,10 +695,24 @@ local delete_note = app:mutation{
   run = function(exec, item)
     local request, err = rex.json.encode{ id = item.id, original = item.text }
     if not request then return nil, err end
-    return store_run(exec, item.origin, "delete", request, "Cannot delete note")
+    local done, why, result = store_run(exec, item.origin, "delete", request, "Cannot delete note")
+    if done or not unsure(result) then return done, why end
+    -- Look instead of sending it again.
+    local text = stored_text(exec, item.origin, item.id)
+    if text == false then return "" end
+    doubts = doubts + 1
+    why = text and still_here(item) or "Couldn't confirm the delete of " .. item.name .. " · " .. why
+    item.lost = { item = item, text = why, doubts = doubts, seen = text ~= nil }
+    return nil, why
   end,
-  on_success = function(_, item) notify("Deleted " .. item.name) end,
-  on_error = function(err) message = err end,
+  on_success = function(_, item)
+    unconfirmed_delete = nil
+    notify("Deleted " .. item.name)
+  end,
+  on_error = function(err, item)
+    unconfirmed_delete = item.lost
+    message = not item.lost and err or nil
+  end,
 }
 
 local handle = app.handle
@@ -628,6 +725,7 @@ function app:on_key(action, y, x)
   if not action or action == "idle" then return false end
   local confirm = discarding and expires and os.time() < expires
   discarding, message, expires = nil, nil, nil
+  if unconfirmed_delete and unconfirmed_delete.seen then unconfirmed_delete = nil end
   local item = list:current()
   if draft and (action == "save" or action == "quit" or action == "close") then
     local saving = save(action ~= "save")
@@ -704,6 +802,10 @@ if grouped then
     folder.store = folder_store(where)
     follow_group(folder)
     combine()
+    -- Nothing reads the folder that was left, so its delete stays unknown until a key.
+    local lost = unconfirmed_delete
+    if lost and lost.item.origin.directory and (not folder.store or folder.store.target ~= lost.item.origin.target
+        or folder.store.host ~= lost.item.origin.host) then lost.seen = true end
   end
   if rex.args.work_block then
     ui.host.follow(app, { rex = rex, block = rex.args.work_block, pending = true, on_change = follow, on_cwd = follow })
@@ -713,4 +815,5 @@ if grouped then
   follow()
 end
 follow_group(personal)
+if not is_editor then combine() end
 app:run { id = is_editor and "note-editor" or "notes-view", app = "rex-notes" }

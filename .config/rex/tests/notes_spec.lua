@@ -173,6 +173,25 @@ describe("Notes", function()
       assert.equal(1, #renamed)
     end)
 
+    it("keeps an unconfirmed save on screen until a read shows it", function()
+      local app = editor(add(home(), "O"))
+      type_text(app, "1")
+      held.edit, held.inspect = true, true
+      app:handle("save")
+      pass(app)
+      lose(last("edit"))
+      has(pass(app), "Couldn't confirm the save · " .. LOST)
+      app:handle("left")
+      has(pass(app), "Couldn't confirm the save · " .. LOST)
+      held.inspect = nil
+      answer(last("inspect"))
+      local text = pass(app)
+      has(text, "Saved")
+      lacks(text, "Couldn't confirm")
+      lacks(text, "●")
+      assert.equal(1, count("edit"))
+    end)
+
     it("saves on from a text whose reply was lost", function()
       local id = add(home(), "O")
       local app = editor(id)
@@ -304,6 +323,8 @@ describe("Notes", function()
       pass(app)
       fail(last("edit"))
       has(pass(app), LOST)
+      app:handle("left") -- the notice of the close goes
+      has(reread(app), "The stored note is unchanged")
       assert.is_nil(app.closed)
       assert.equal("O1", app.focus.value)
       held.edit = nil
@@ -430,7 +451,7 @@ describe("Notes", function()
       app:handle("save")
       pass(app)
       last("edit").result = { ok = false, code = 255, stdout = "", stderr = "Notes changed meanwhile. " .. LOST }
-      has(pass(app), LOST)
+      has(pass(app), "The note isn't stored yet")
       assert.equal(1, count("edit"))
       app:handle("save")
       pass(app)
@@ -527,10 +548,161 @@ describe("Notes", function()
       assert.same({ "Same" }, texts(folder("two")))
     end)
 
+    it("says that it loads until every group has answered or failed", function()
+      add(home(), "At home")
+      held.inspect = true
+      local app = browser()
+      local text = pass(app)
+      assert.equal(2, select(2, text:gsub("Loading…", ""))) -- under Folder and under Home
+      lacks(text, "No notes")
+      local folder_read, home_read
+      for _, job in ipairs(jobs) do
+        if job.op == "inspect" then
+          if job.target:find("^folder:") then folder_read = job else home_read = job end
+        end
+      end
+      answer(home_read)
+      text = pass(app)
+      has(text, "At home")
+      has(text, "Folder")
+      has(text, "Loading…")
+      answer(folder_read)
+      text = pass(app)
+      has(text, "At home")
+      lacks(text, "Loading…")
+    end)
+
+    it("does not call notes missing that it could not read", function()
+      held.inspect = true
+      local app = browser()
+      for _ = 1, 8 do
+        for _, job in ipairs(jobs) do if job.op == "inspect" and job:running() then fail(job) end end
+        pass(app, 4, 1)
+      end
+      local text = pass(app)
+      has(text, "Notes unavailable")
+      lacks(text, "Retry") -- Ctrl+R makes a note here
+      has(text, LOST)
+      lacks(text, "No notes yet")
+      held.inspect = nil
+      app:handle("refresh")
+      text = pass(app)
+      has(text, "No notes yet")
+      lacks(text, LOST)
+    end)
+
+    local function lost_delete(app)
+      held.delete, held.inspect = true, true
+      app:handle("delete")
+      pass(app)
+      app:handle("accelerator", "d")
+      pass(app)
+      return last("delete")
+    end
+    local function fail_reads(app)
+      for _, job in ipairs(jobs) do if job.op == "inspect" and job:running() then fail(job) end end
+      return pass(app)
+    end
+
+    it("keeps an unconfirmed delete on screen until a read shows that it worked", function()
+      add(home(), "O")
+      local app = browser()
+      pass(app, 1, 10)
+      lose(lost_delete(app))
+      pass(app)
+      has(fail_reads(app), "Couldn't confirm the delete of “O” · " .. LOST)
+      app:handle("down")
+      has(pass(app), "Couldn't confirm the delete of “O”") -- a key does not make it known
+      held.inspect = nil
+      app:handle("refresh")
+      for _, job in ipairs(jobs) do if job.op == "inspect" and job:running() then answer(job) end end
+      local text = reread(app)
+      has(text, "Deleted “O”")
+      lacks(text, "Couldn't confirm")
+      lacks(text, LOST)
+      assert.equal(1, count("delete"))
+    end)
+
+    it("deletes with the mouse, and the doubt outlives a click", function()
+      add(home(), "O")
+      add(home(), "Other")
+      local app = browser()
+      local function click(words)
+        local rows = pass(app)
+        local y = 0
+        for line in (rows .. "\n"):gmatch("(.-)\n") do
+          y = y + 1
+          local at = line:find(words, 1, true)
+          if at then
+            local x = ui.width(line:sub(1, at - 1)) + 2
+            app:handle("click", y, x)
+            app:handle("release", y, x)
+            return
+          end
+        end
+        error("No " .. words .. " in\n" .. rows)
+      end
+      local name = app.focus:current().text
+      held.delete, held.inspect = true, true
+      click("F8 Delete")
+      click("[ Delete ]")
+      pass(app)
+      fail(last("delete"))
+      pass(app)
+      has(fail_reads(app), "Couldn't confirm the delete of “" .. name .. "”")
+      click(name == "O" and "Other" or "O  ")
+      has(pass(app), "Couldn't confirm the delete of “" .. name .. "”")
+      assert.equal(1, count("delete"))
+    end)
+
+    it("says that a note is still here when the delete did not arrive", function()
+      add(home(), "O")
+      local app = browser()
+      lost_delete(app).result = { ok = false, code = 137, stdout = "", stderr = "Killed" }
+      held.inspect = nil
+      pass(app)
+      for _, job in ipairs(jobs) do if job.op == "inspect" and job:running() then answer(job) end end
+      has(pass(app), "“O” is still here · F8 tries again")
+      assert.equal(1, count("delete"))
+      held.delete = nil
+      app:handle("delete")
+      lacks(pass(app), "still here")
+      app:handle("accelerator", "d")
+      has(pass(app), "Deleted “O”")
+      assert.same({}, texts(home()))
+    end)
+
+    it("notices a delete that arrives late", function()
+      add(home(), "O")
+      local app = browser()
+      local late = lost_delete(app)
+      fail(late)
+      held.inspect = nil
+      pass(app)
+      for _, job in ipairs(jobs) do if job.op == "inspect" and job:running() then answer(job) end end
+      has(pass(app), "is still here")
+      apply(late)
+      local text = reread(app)
+      has(text, "Deleted “O”")
+      lacks(text, "still here")
+    end)
+
+    it("takes a command that never started for a plain failure", function()
+      add(home(), "O")
+      local app = browser()
+      lost_delete(app).result = { ok = false, code = 1, stdout = "", stderr = "Disk full" }
+      held.inspect = nil
+      local text = pass(app)
+      has(text, "Disk full")
+      lacks(text, "Couldn't confirm")
+      app:handle("down")
+      lacks(pass(app), "Disk full")
+    end)
+
     it("can repeat a rename and a delete whose reply was lost", function()
       add(home(), "O\nbody")
       local app = browser()
-      held.edit = true
+      held.edit, held.inspect = true, true
       app:handle("rename")
       pass(app)
       app:handle("select_all")
@@ -538,7 +710,9 @@ describe("Notes", function()
       app:handle("open")
       pass(app)
       lose(last("edit"))
-      has(pass(app), LOST)
+      pass(app)
+      has(fail_reads(app), "Couldn't confirm the rename")
+      held.inspect = nil
       app:handle("select_all")
       app:handle("text", "Two")
       app:handle("open")
@@ -552,8 +726,9 @@ describe("Notes", function()
       app:handle("accelerator", "d")
       pass(app)
       lose(last("delete"))
-      has(pass(app), LOST)
+      has(pass(app), "Deleted “Two”")
       has(reread(app), "No notes yet")
+      assert.equal(1, count("delete"))
     end)
 
     it("keeps the notes of a group whose read fails, and the other group goes on", function()
