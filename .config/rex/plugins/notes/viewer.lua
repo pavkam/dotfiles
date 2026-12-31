@@ -92,8 +92,10 @@ end
 
 local function store_run(store, op, stdin, exec)
   if not store then return nil, "Choose a work folder or switch to Home." end
-  return require("dot.backend").run({ exec = exec or rex.exec, build_exec = exec, host = ui.host, where = store.where,
-    command_opts = { connect_timeout = 5 } }, "notes", { store.target, op },
+  local backend = require("dot.backend")
+  local target = { exec = rex.exec, host = ui.host, where = store.where, command_opts = { connect_timeout = 5 } }
+  if exec then target = backend.through(target, exec) end
+  return backend.run(target, "notes", { store.target, op },
     { stdin = stdin or "", timeout = store.where and 10 or 5 })
 end
 

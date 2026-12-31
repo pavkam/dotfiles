@@ -413,7 +413,7 @@ function host.discover(rex_host, place)
   local port, shared = host.client_port(rex_host, place)
   if not port then return nil, "no-port" end
   local where = { kind = "ssh", ssh = place.ssh, id = "ssh:" .. tostring(place.ssh.dest) .. ":" .. tostring(place.ssh.port or "") }
-  local target = { exec = rex_host.exec, host = host, where = where, command_opts = { exec = rex_host.exec } }
+  local target = backend().through({ host = host, where = where }, rex_host.exec)
   local result = backend().run(target, "host", { "session", tostring(port) }, { timeout = 4 })
   if not result or not result.ok then return nil, "remote" end
   local layer, sessions = host.parse_session(result.stdout)
@@ -427,7 +427,6 @@ local hostnames = {}
 -- The first hop's short host name, read once per machine over the connection.
 function host.remote_hostname(rex_host, place)
   if hostnames[place.id] ~= nil then return hostnames[place.id] or nil end
-  hostnames[place.id] = false
   local command = rex_host.exec and host.command({ kind = "ssh", ssh = place.ssh }, { "hostname" },
     { exec = rex_host.exec })
   local result = command and rex_host.exec(command, { timeout = 3 })

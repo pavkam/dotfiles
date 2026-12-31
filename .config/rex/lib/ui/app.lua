@@ -470,6 +470,10 @@ function reader:cancel_read()
   self:cancel_effects()
 end
 
+-- argv can also be a function(exec) that returns a result, or nil and an
+-- error. Each command it runs through exec suspends it, so a read of several
+-- steps leaves the input loop free. It is still one read: a new one replaces
+-- it with whichever step runs.
 function reader:read_async(argv, options, done, foreground)
   cancel_single(self)
   local exec = (self.host or rex).exec
@@ -479,6 +483,7 @@ function reader:read_async(argv, options, done, foreground)
     return changed
   end
   if foreground then self:pulse() end
+  if type(argv) == "function" then return self:read_steps(argv, complete, foreground) end
   if type(exec) ~= "table" or not exec.start then return complete(exec(argv, options)) end
   local job, err = exec.start(argv, options)
   if not job then return complete(nil, err) end
@@ -487,13 +492,49 @@ function reader:read_async(argv, options, done, foreground)
   return not not foreground
 end
 
+local not_started = { running = function() return false end, wait = function() end }
+function reader:read_steps(run, complete, foreground)
+  local exec = (self.host or rex).exec
+  if type(exec) ~= "table" or not exec.start then
+    return complete(run(function(argv, options) return exec(argv, options) end))
+  end
+  local thread = coroutine.create(function()
+    return run(function(argv, options)
+      local job, err = exec.start(argv, options)
+      if not job then return nil, err end
+      return coroutine.yield(job)
+    end)
+  end)
+  local read = { quiet = not foreground, started = os.clock() }
+  local function settle(ok, value, err)
+    if not ok then return complete(nil, tostring(value)) end
+    if coroutine.status(thread) == "dead" then return complete(value, err) end
+    read.job = value
+    self.pending_read, self.loading = read, foreground or nil
+    return false
+  end
+  function read.done(...) return settle(coroutine.resume(thread, ...)) end
+  -- Rex ends a coroutine's jobs when the one around it returns, so a read
+  -- that starts inside an effect takes its first step from the main loop.
+  local outer, main = coroutine.running()
+  if outer and not main then
+    read.job = not_started
+    self.pending_read, self.loading = read, foreground or nil
+    return not not foreground
+  end
+  local changed = read.done()
+  if self.pending_read == read then return not not foreground end
+  return changed
+end
+
 function reader:poll_read()
   local read = self.pending_read
   if not read then return false end
   if read.job:running() then return false end
   local visible = self.loading ~= nil
   self.pending_read, self.loading = nil, nil
-  return read.done(read.job:wait()) or visible
+  local changed = read.done(read.job:wait())
+  return changed or visible and self.pending_read ~= read
 end
 
 -- A content area for a page's first read. opts.label replaces "Loading…".

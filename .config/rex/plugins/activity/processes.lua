@@ -505,7 +505,8 @@ end
 -- foreground process (false when remote), or nil and a reason.
 local function pass_command(where, metrics, known, again, exec)
   local args = { "pass" }
-  local target = { exec = exec or rex.exec, host = ui.host, where = where, command_opts = { exec = exec } }
+  local target = { exec = rex.exec, host = ui.host, where = where }
+  if exec then target = backend.through(target, exec) end
   local function add(...) for _, word in ipairs({ ... }) do args[#args + 1] = tostring(word or "") end end
   -- Dashboard PIDs need not belong to the work pane. Inspect their own
   -- tree, making the selection its root (never a signal target).

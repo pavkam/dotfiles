@@ -431,7 +431,9 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
       return { ok = true, stdout = "" }
     end }),
   }
-  local argv_of, target = host.read_argv, "rigbox"
+  -- Under rex do the real pane may be hidden, which slows every lookup.
+  local argv_of, target, pane_hidden = host.read_argv, "rigbox", ui.pane_hidden
+  ui.pane_hidden = function() return false end
   host.read_argv = function() return { "ssh", target } end
   local function new_page()
     return ui.app{ host = rex_host, body = ui.label{ text = "x" }, hints = { ui.close_hint } }
@@ -537,7 +539,7 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
   late:poll_work(clock + 1)
   eq(running.killed, true) eq(told, 0) eq(closed.where.kind, "pending")
   eq(waited, 0, "no lookup held up a viewer")
-  host.read_argv = argv_of
+  host.read_argv, ui.pane_hidden = argv_of, pane_hidden
 end
 
 do -- A bundled viewer's host name never holds up a frame

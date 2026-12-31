@@ -59,9 +59,10 @@ function fs.where(loc)
 end
 
 -- loc selects the host. Callers pass the paths their command needs explicitly.
-function fs.command(loc, argv, interactive)
+-- exec looks for a live SSH master, so a query or mutation passes its own.
+function fs.command(loc, argv, interactive, exec)
   if not valid_location(loc) then return nil, "Invalid file location" end
-  return host.command(fs.where(loc), argv, { interactive = interactive, connect_timeout = 5 })
+  return host.command(fs.where(loc), argv, { interactive = interactive, connect_timeout = 5, exec = exec })
 end
 
 -- dot.backend from the Rex session, or from this checkout's lib when a test
@@ -78,8 +79,9 @@ end
 -- fs.command, so the pane's ssh options and the connect timeout apply.
 function fs.backend(loc, exec)
   local where = fs.where(loc)
-  local via = where and { command = function(_, words) return fs.command(loc, words) end }
-  return { exec = exec or rex.exec, build_exec = exec, host = via or host, where = where, command_opts = { connect_timeout = 5 } }
+  local via = where and { command = function(_, words, opts) return fs.command(loc, words, nil, opts and opts.exec) end }
+  local target = { exec = rex.exec, host = via or host, where = where, command_opts = { connect_timeout = 5 } }
+  return exec and dot_backend().through(target, exec) or target
 end
 
 -- A Files location for a ui.host place: the local cwd, or the remote shell's
@@ -114,7 +116,7 @@ local function command_output(name, result, failure)
 end
 
 function fs.run(loc, argv, opts, exec)
-  local command, err = fs.command(loc, argv)
+  local command, err = fs.command(loc, argv, nil, exec)
   if not command then return nil, err end
   return command_output(argv[1], (exec or rex.exec)(command, opts or { timeout = 30 }))
 end
