@@ -156,13 +156,18 @@ local function amount(value, row)
   return { { row.history_pending and "" or "—", "muted" } }
 end
 
-local columns = {
-  { title = "Agent", key = "label", min = 6, format = function(_, row, width)
-    local label = row.id == "claude" and width < 14 and "Claude" or row.label
-    local icon = width >= 11 and ui.padded_icon(row.icon) or ""
-    return ui.item_summary(icon, row.style, label, nil, width)
-  end },
-}
+-- The reason stays with the details of the selected agent, so its row carries a mark.
+local function agent_label(_, row, width)
+  local mark = row.failed and " " .. ui.glyph("warning") or ""
+  local icon = width >= 11 and ui.padded_icon(row.icon) or ""
+  width = width - ui.width(mark)
+  local label = row.id == "claude" and width < 14 and "Claude" or row.label
+  local spans = ui.item_summary(icon, row.style, label, nil, width)
+  spans[#spans + 1] = { mark, "warning" }
+  return spans
+end
+
+local columns = { { title = "Agent", key = "label", min = 6, format = agent_label } }
 for _, period in ipairs(periods) do
   local title, key, width = unpack(period)
   columns[#columns + 1] = {

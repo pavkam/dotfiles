@@ -211,6 +211,66 @@ describe("Agent Usage", function()
     lacks(finish(app, "allowanceclaude", plan), "Allowance unavailable")
   end)
 
+  describe("marks the row of an agent whose read failed", function()
+    local mark = " " .. ui.glyph("warning")
+    local function line(frame, label)
+      for text in frame:gmatch("[^\n]+") do
+        if text:find(label, 1, true) and not text:find("─", 1, true) then return text end
+      end
+      error("No row " .. label .. " in\n" .. frame)
+    end
+    local function marked(app, failed, other)
+      for _, width in ipairs({ 15, 18, 24, 32, 49, 80, 118 }) do
+        for _, height in ipairs({ 9, 18, 32 }) do
+          local frame = screen(app, width, height)
+          local row = line(frame, failed)
+          assert(row:find(mark, 1, true), ("No mark at %dx%d in\n%s"):format(width, height, frame))
+          assert(not line(frame, other):find(mark, 1, true), frame)
+        end
+      end
+    end
+
+    it("while another agent is selected, until it recovers", function()
+      local app = loaded()
+      lacks(screen(app), mark)
+      local copied = app:selection_value()
+      refresh(app)
+      lacks(screen(app), mark)
+      fail(app, "allowanceclaude")
+      assert.equal("codex", app.focus:current().id)
+      assert.equal(copied, app:selection_value())
+      marked(app, "Cla", "Cod")
+      has(screen(app), "11.2B", "Claude Code" .. mark)
+      has(screen(app, 32), ui.padded_icon("codex") .. "Codex", ui.padded_icon("claude") .. "Claude" .. mark)
+      lacks(screen(app), "Allowance unavailable")
+      app:handle("down")
+      has(screen(app), "Allowance unavailable · Showing ")
+      lacks(app:selection_value(), ui.glyph("warning"))
+      app:handle("up")
+      -- The other part of the row ends well, so only one of the two failed.
+      finish(app, "historyclaude", report())
+      marked(app, "Cla", "Cod")
+      refresh(app)
+      marked(app, "Cla", "Cod")
+      lacks(finish(app, "allowanceclaude", plan), mark)
+    end)
+
+    it("when there is no earlier answer, and leaves a slow one alone", function()
+      local app = start()
+      app:handle("down")
+      finish(app, "allowancecodex", api)
+      fail(app, "historycodex")
+      assert.is_true(jobs.historyclaude:running())
+      marked(app, "Cod", "Cla")
+    end)
+
+    it("but not one that is only signed out", function()
+      local app = start()
+      finish(app, "allowancecodex", { billing = "signed_out", windows = {}, quota_note = "Not signed in" })
+      lacks(finish(app, "historycodex", report()), mark)
+    end)
+  end)
+
   it("treats a store or an account that could not be read as a failure", function()
     local app = loaded()
     app:handle("down")

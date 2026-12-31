@@ -41,6 +41,7 @@ local function row(id, page)
     history_pending = past.status == "loading", allowance_pending = account.status == "loading",
     history_note = history.history_note or "", quota_note = quota.quota_note or "",
     history_kept = kept(past), allowance_kept = kept(account),
+    failed = (past.error or account.error) ~= nil,
     windows = quota.windows or {}, billing = quota.billing,
   }
   local totals = history.totals
