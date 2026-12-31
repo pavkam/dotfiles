@@ -200,8 +200,8 @@ describe("Mesh model", function()
   local function said(rows)
     local lines = {}
     for i, row in ipairs(rows) do
-      lines[i] = ""
-      for _, span in ipairs(row) do lines[i] = lines[i] .. (type(span) == "table" and span[1] or span) end
+      -- Drawn, so a span with a width counts as the column that it is.
+      lines[i] = plain(ui.label{ spans = row }:draw(ui.measure(row), 1))
     end
     return lines
   end

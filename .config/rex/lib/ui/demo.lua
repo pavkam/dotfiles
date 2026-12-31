@@ -33,19 +33,22 @@ local function reset()
   end, { verb = "Reset" })
 end
 local load = { 3, 5, 4, 8, 12, 9, 15, 22, 18, 30, 26, 41, 38, 52, 47, 63, 58, 71, 66, 84, 78, 92, 70, 55 }
+-- A component of your own: build returns leaves and other components.
+local load_row = ui.component({ height = 1 }, { build = function()
+  local scale = { ceiling = 100, ramp = true }
+  return ui.cells {
+    { text = "Load", style = "muted", width = 8 },
+    { spans = ui.spark_spans(load, 24, scale), width = 26 },
+    { spans = ui.braille_spark(load, 12, scale), width = 12 },
+  }
+end })
 local controls = ui.column {
   grid,
   ui.section { title = "Meters and sparklines" },
   ui.gauge { height = 1, label = "Build", label_width = 7, value = 0.62, done = "success" },
   ui.gauge { height = 1, label = "CPU", label_width = 7, value = 0.83, ramp = true },
   ui.gauge { height = 1, label = "Done", label_width = 7, value = 1, done = "success", detail = "7/7" },
-  ui.status { left = function()
-    local spans = { { "Load    ", "muted" } }
-    for _, s in ipairs(ui.spark_spans(load, 24, { ceiling = 100, ramp = true })) do spans[#spans + 1] = s end
-    spans[#spans + 1] = "  "
-    for _, s in ipairs(ui.braille_spark(load, 12, { ceiling = 100, ramp = true })) do spans[#spans + 1] = s end
-    return spans
-  end },
+  load_row,
   ui.row {
     height = 1, gap = 1,
     ui.button { width = 10, label = "Reset", on_press = reset },
@@ -59,7 +62,7 @@ local controls = ui.column {
 local slots = {}
 for name, index in pairs(ui.palette) do slots[index] = name end
 local function swatches(label, first)
-  local spans = { { label, "title" } }
+  local spans = { { label, "title", width = 10 } }
   for i = first, first + 7 do
     spans[#spans + 1] = { "██ ", slots[i] }
   end
@@ -67,7 +70,7 @@ local function swatches(label, first)
 end
 -- Data ramps, surfaces and the colour tier. Cycle the tier to compare 16, 256 and truecolor.
 local function ramp(label, prefix, count)
-  local spans = { { label, "title" } }
+  local spans = { { label, "title", width = 10 } }
   for i = 1, count do spans[#spans + 1] = { "██ ", prefix .. i } end
   return ui.status { left = spans }
 end
@@ -122,10 +125,10 @@ local description = ui.text_view {
   end,
 }
 local palette = ui.column {
-  swatches("  Normal  ", 0),
-  swatches("  Bright  ", 8),
-  ramp("  Ramp    ", "chart_", 4),
-  ramp("  Series  ", "series_", 6),
+  swatches("  Normal", 0),
+  swatches("  Bright", 8),
+  ramp("  Ramp", "chart_", 4),
+  ramp("  Series", "series_", 6),
   surfaces,
   ui.row { height = 1, gap = 1, ui.label { width = 10, text = "" }, depth_button },
   ui.rule(), themes, ui.rule(), description,
@@ -141,7 +144,7 @@ local function motion_rows(w, now)
   local track = math.max(4, w - 16)
   for i, name in ipairs(easings) do
     local pos = math.max(0, math.min(track - 1, math.floor(ui.ease[name](t) * (track - 1) + 0.5)))
-    rows[i + 1] = ui.row{ height = 1, ui.label{ text = { ("  %-13s"):format(name), "muted" }, width = 15 },
+    rows[i + 1] = ui.row{ height = 1, ui.label{ text = { "  " .. name, "muted" }, width = 15 },
       ui.fill{ width = pos, style = "border" }, ui.label{ text = { "●", "focus" }, width = 1 },
       ui.fill{ width = track - pos - 1, style = "border" }, ui.spacer{} }
   end
@@ -153,9 +156,10 @@ local function motion_rows(w, now)
     spin[#spin + 1] = { " " .. kind .. "   ", "muted" }
   end
   rows[8] = spin
-  rows[9] = { { "Counter ", "title" }, { ("  %6d"):format(math.floor(counter_spring:value(now) + 0.5)), "bright" },
+  rows[9] = { { "Counter ", "title" },
+    { math.floor(counter_spring:value(now) + 0.5), "bright", width = 8, align = "right" },
     { "  spring, half-life 0.12 s", "muted" } }
-  local swatch = { "Ramp      " }
+  local swatch = { { "Ramp", width = 10 } }
   for _, code in ipairs(ui.ramp()) do
     swatch[#swatch + 1] = { "━━━", code }
     swatch[#swatch + 1] = " "

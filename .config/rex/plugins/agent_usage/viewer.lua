@@ -72,8 +72,7 @@ local function billing_lines(row, width, compact)
   end
   local lines = {}
   for i, line in ipairs(ui.wrap_words(label, room)) do
-    local prefix = i == 1 and icon or string.rep(" ", ui.width(icon))
-    lines[i] = { { prefix, kind[2] }, { line, "muted" } }
+    lines[i] = { { i == 1 and icon or "", kind[2], width = ui.width(icon) }, { line, "muted" } }
   end
   return lines
 end

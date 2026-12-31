@@ -3738,6 +3738,44 @@ do
   eq(plain(sheet[3]), "        ", "A sheet fills the rows its page leaves out")
 end
 do
+  -- A span with a width is a column of its row.
+  local columns = { { "PID", "muted", width = 5 }, { 42, "text", width = 4, align = "right" },
+    { "界界界", width = 4 }, "|" }
+  eq(ui.measure(columns), 14)
+  eq(plain(row_text(ui.label{ spans = columns }, 16)), "PID    42界… |  ")
+  local records = ui.records{ items = { "a" }, render = function() return { columns } end }
+  eq(plain(records:draw(18, 1, true)[1]), "❯ PID    42界… |  ", "The selected row keeps its columns")
+
+  -- A text view scrolls a node that is taller than the pane, with its clicks.
+  local pressed, drawn_rows = nil, 0
+  local tall = ui.text_view{ text = "", scrollbar = true, render = function()
+    local rows = ui.column{ height = 6 }
+    for i = 1, 5 do
+      rows[i] = ui.label{ text = function() drawn_rows = drawn_rows + 1 return "row " .. i end }
+    end
+    rows[6] = ui.plot{ height = 1, stretch = true, series = { { values = { 1, 2 } } },
+      on_sample = function(i) pressed = i end }
+    return rows
+  end }
+  assert(plain(tall:draw(12, 3, true)[1]):find("^row 1"))
+  tall:handle("last")
+  local shown = tall:draw(12, 3, true)
+  assert(plain(shown[1]):find("^row 4") and plain(shown[2]):find("^row 5"), plain(shown[1]))
+  eq(tall:counter(), "4/6")
+  eq(drawn_rows, 5, "Scrolling does not draw the rows again")
+  eq(tall:handle("click", 1, 2), false)
+  assert(tall:handle("click", 3, 1) and pressed, "A click reaches the chart under it")
+
+  -- With focus_border, a card shows that its body has the keyboard.
+  local inside, other = ui.list{ items = { "a" } }, ui.list{ items = { "b" }, height = 1 }
+  local page = ui.app{ focus = inside,
+    body = ui.column{ other, ui.card{ title = "Box", focus_border = true, body = inside } } }
+  local lit = ui.paint(ui.theme.border_focus, "╭─")
+  assert(page:frame(20, 8)[2]:find(lit, 1, true), "The border follows the focus")
+  page.focus = other
+  assert(not page:frame(20, 8)[2]:find(lit, 1, true))
+end
+do
   -- A footer is a list of rows that know their cells; the counter shares the last.
   local hints = { ui.actions_hint, { "Ctrl+R", "Refresh" }, ui.close_hint }
   for _, w in ipairs{ 1, 8, 14, 30, 60 } do

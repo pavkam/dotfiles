@@ -72,11 +72,11 @@ end
 
 -- Row details, right aligned: branch, changes and age. Phone panes keep changes and age.
 local function age(time, width)
-  if not time or time == 0 then return { string.rep(" ", width or 0), "muted" } end
+  if not time or time == 0 then return { "", "muted", width = width } end
   local text = ui.timestamp(time, { days = true })
   local old = os.time() - time
-  return { string.rep(" ", (width or 0) - ui.width(text)) .. text,
-    old < 3600 and "success" or old < 86400 and "accent" or "muted" }
+  return { text, old < 3600 and "success" or old < 86400 and "accent" or "muted",
+    width = width and math.max(width, ui.width(text)), align = "right" }
 end
 
 local function column_width()
@@ -241,14 +241,13 @@ local card = ui.card{
     if row.command and row.command.run ~= "" then return end
     return { { row.session and "Resumes with " or "Opens with ", "muted" }, agent_span(agent) }
   end,
-  body = ui.widget({ draw = function(_, width, height)
-    local row, lines = list:current(), {}
+  body = ui.component({}, { build = function(_, width)
+    local row, lines = list:current(), ui.column{}
     for i, line in ipairs(row and detail_lines(row, width) or {}) do
-      if i > height then break end
       local right = line.right and ui.measure(line.right) + 2 or 0
-      lines[i] = ui.line(width - right, line.left) .. ui.line(right, { "  ", unpack(line.right or {}) })
+      lines[i] = ui.cells{ { spans = line.left, width = math.max(0, width - right) },
+        { spans = line.right, align = "right" } }
     end
-    for i = #lines + 1, height do lines[i] = ui.line(width, {}) end
     return lines
   end }),
 }
@@ -263,27 +262,34 @@ tabs = ui.tabs{ items = agent_tabs(), index = agent_index(last_agent), icons = i
   end }
 
 -- The header: the cat, and which machine this is.
-local banner = ui.widget({ height = cat.height + 1, search_header = true, transitions = false }, {})
-function banner:draw(width, _, _, header_width)
-  local art = cat.lines((cat.step(os.clock())))
-  local found = count(#data.repos, "repository", "repositories")
-  if data.limits.sessions[2] > 0 then found = found .. " and " .. count(#data.sessions, "recent session", "recent sessions") end
-  local beside = {
-    {}, { { data.title, "title" }, { "  " .. (ui.here():hostname() or ""), "muted" } },
-    { { "Type to search " .. found, "muted" } },
-    {},
-  }
-  local lines = {}
-  for i = 1, cat.height do
-    local room = i == 1 and header_width or width
-    lines[i] = " " .. art[i] .. ui.line(room - cat.width - 1, { "  ", unpack(beside[i]) })
-  end
-  lines[cat.height + 1] = ui.line(width, {}) -- air above the tabs
-  return lines
+local function cat_art(step)
+  local art = ui.column{ width = cat.width }
+  for i, row in ipairs(cat.rows(step)) do art[i] = ui.label{ spans = row } end
+  return art
 end
+local banner = ui.component({ height = cat.height + 1, search_header = true, transitions = false }, {
+  build = function()
+    local art = cat.rows((cat.step(os.clock())))
+    local found = count(#data.repos, "repository", "repositories")
+    if data.limits.sessions[2] > 0 then
+      found = found .. " and " .. count(#data.sessions, "recent session", "recent sessions")
+    end
+    local beside = {
+      {}, { { data.title, "title" }, { "  " .. (ui.here():hostname() or ""), "muted" } },
+      { { "Type to search " .. found, "muted" } },
+      {},
+    }
+    local header = ui.column{}
+    for i = 1, cat.height do
+      header[i] = ui.cells{ { width = 1 }, { spans = art[i], width = cat.width }, { width = 2 }, { spans = beside[i] } }
+    end
+    header[cat.height + 1] = ui.spacer{ height = 1 } -- air above the tabs
+    return header
+  end,
+})
 function banner:overlay(lines, now)
   local step, due = cat.step(now)
-  for i, art in ipairs(cat.lines(step)) do lines[i] = ui.splice(lines[i], 2, cat.width + 1, art) end
+  ui.place(lines, cat_art(step), 2, 1, cat.width, cat.height)
   return due or false
 end
 

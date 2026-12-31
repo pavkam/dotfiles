@@ -153,10 +153,19 @@ function ui.text(value)
   return ui.display(tostring(value))
 end
 
--- An opaque span keeps its own background inside a filled row.
+-- An opaque span keeps its own background inside a filled row. A span with a
+-- width is a column: it is cut or padded to that many cells, on the side that
+-- align leaves free.
 local function unpack_span(span)
-  if type(span) == "table" then return ui.text(span[1]), span[2], span.opaque end
-  return ui.text(span)
+  if type(span) ~= "table" then return ui.text(span) end
+  local text = ui.text(span[1])
+  if span.width then
+    text = ui.fit_head(text, span.width)
+    local spare = span.width - ui.width(text)
+    local left = ui.align_offset(span.align, spare)
+    text = string.rep(" ", left) .. text .. string.rep(" ", spare - left)
+  end
+  return text, span[2], span.opaque
 end
 
 function ui.measure(spans)

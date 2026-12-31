@@ -377,12 +377,12 @@ local function record(entry, w, selected, height, searching)
   title[#title + 1] = { name, selected and "selected" or "title" }
   title[#title + 1] = { badge, "warning" }
   title[#title + 1] = { pid, "muted" }
-  title[#title + 1] = string.rep(" ", math.max(0, left - ui.measure(title)))
+  title[#title + 1] = { "", width = math.max(0, left - ui.measure(title)) }
   if chip > 0 then
     local status = state(entry.state, chip, selected)
     title[#title + 1] = "  "
     for _, span in ipairs(status) do title[#title + 1] = span end
-    title[#title + 1] = string.rep(" ", math.max(0, chip - ui.measure(status)))
+    title[#title + 1] = { "", width = math.max(0, chip - ui.measure(status)) }
   end
   local cpu_style = entry.cpu >= 100 and "danger" or entry.cpu >= 70 and "warning" or "accent"
   if meter > 0 then
@@ -390,10 +390,10 @@ local function record(entry, w, selected, height, searching)
     for _, span in ipairs(ui.meter_spans(meter, entry.cpu / 100, { ramp = true })) do title[#title + 1] = span end
   end
   local value = ("%.1f%%"):format(entry.cpu)
-  title[#title + 1] = { string.rep(" ", math.max(1, 6 - #value)) .. value, cpu_style }
+  title[#title + 1] = { value, cpu_style, width = math.max(6, #value + 1), align = "right" }
   if rss > 0 then
     local size = memory(entry.rss)
-    title[#title + 1] = { "  " .. string.rep(" ", math.max(0, rss - #size)) .. size, "special" }
+    title[#title + 1] = { size, "special", width = 2 + math.max(rss, #size), align = "right" }
   end
   if spark > 0 then
     title[#title + 1] = "  "

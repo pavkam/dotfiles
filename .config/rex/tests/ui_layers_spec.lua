@@ -12,10 +12,6 @@ local leaves = { ["lib/ui.lua"] = true, ["lib/ui/theme.lua"] = true, ["lib/ui/mo
 -- What is left to move. A number may only go down, and a file that reaches
 -- zero leaves the list. New files start at zero.
 local debt = {
-  ["plugins/agent_usage/details.lua"] = 2,
-  ["plugins/mesh/viewer.lua"] = 2,
-  ["plugins/start_menu/cat.lua"] = 1,
-  ["plugins/start_menu/viewer.lua"] = 8,
   ["plugins/tasks/decision.lua"] = 2,
   ["plugins/tasks/viewer.lua"] = 1,
 }

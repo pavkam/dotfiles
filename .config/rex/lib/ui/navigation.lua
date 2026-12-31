@@ -293,7 +293,9 @@ function ui.records(opts)
           else
             local parts = { gutter }
             for _, span in ipairs(spans) do
-              if active and type(span) == "table" and span[2] == "muted" then span = { span[1], "text" } end
+              if active and type(span) == "table" and span[2] == "muted" then
+                span = { span[1], "text", width = span.width, align = span.align }
+              end
               parts[#parts + 1] = span
             end
             lines[#lines + 1] = ui.label{ spans = parts, background = background }

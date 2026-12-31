@@ -163,28 +163,15 @@ local chart = ui.card{
 }
 local traffic = ui.column{ hidden = true, chart, posts }
 local tabs
-local latest, lit
-local box = ui.card{
+local latest = ui.card{
+  focus_border = true,
   title = "Latest messages",
   right = function()
     local _, missing = model.earlier(data)
     if missing then return { { count(missing, "computer") .. " missing", "warning" } } end
   end,
-  body = ui.widget({}, { draw = function(_, w, h) return recent:draw(w, h, lit) end }),
+  body = recent,
 }
--- A card only draws what is in it, so this passes the keyboard and the mouse on.
-latest = ui.widget({}, {
-  focusable = true,
-  draw = function(_, w, h, focus)
-    lit = focus
-    return box:draw(w, h, focus)
-  end,
-  handle = function(_, key, y, x, click)
-    -- A border row and two cells at the left.
-    if x then y, x = y - 1, x - 2 end
-    return recent:handle(key, y, x, click)
-  end,
-})
 -- A long problem wraps here when there is nothing else to show.
 local fault = ui.rich_text{ word_wrap = true, hidden = true }
 channels.hidden = true
@@ -203,7 +190,7 @@ tabs = ui.tabs{
 }
 local function view() return views[tabs.index] end
 -- The list that has the keyboard: the one of the tab, or the latest messages below it.
-local function active() return app.focus == latest and recent or view() end
+local function active() return app.focus == recent and recent or view() end
 
 -- What is wrong with mesh itself, and the key that helps.
 local function trouble()
@@ -288,7 +275,7 @@ app = ui.app{
     end
     latest.height = 2 + 2 * #recent.items
     latest.hidden = #recent.items == 0 or h - tabs.height - used < latest.height
-    if latest.hidden and self.focus == latest then self.focus = view() end
+    if latest.hidden and self.focus == recent then self.focus = view() end
   end,
 }
 
@@ -309,9 +296,9 @@ function app:on_key(key, y, x)
   end
   -- The arrows go on from the last row of the tab into the latest messages, and back.
   if key == "down" and self.focus == view() and not latest.hidden and view().index >= #view().rows then
-    self.focus, recent.index = latest, 1
+    self.focus, recent.index = recent, 1
     return true
-  elseif key == "up" and self.focus == latest and recent.index == 1 then
+  elseif key == "up" and self.focus == recent and recent.index == 1 then
     self.focus = view()
     return true
   end

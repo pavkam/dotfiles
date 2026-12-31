@@ -382,8 +382,8 @@ function M.branch(item, data, width, selected)
   local detail = row.detail
   if room - ui.measure(detail) < 7 then detail = {} end
   local label = ui.fit_head(row.label, math.max(1, room - ui.measure(detail) - 1))
-  local line = { { row.icon .. " ", row.icon_style }, { label, selected and "selected" or "title" },
-    (" "):rep(math.max(0, room - ui.width(label) - ui.measure(detail))) }
+  local line = { { row.icon .. " ", row.icon_style },
+    { label, selected and "selected" or "title", width = math.max(ui.width(label), room - ui.measure(detail)) } }
   for _, span in ipairs(detail) do line[#line + 1] = span end
   return line
 end
@@ -408,7 +408,7 @@ function M.who(item, room, selected, bare)
   return after
 end
 
-local function pad(line, cells) line[#line + 1] = (" "):rep(math.max(0, cells - ui.measure(line))) end
+local function pad(line, cells) line[#line + 1] = { "", width = math.max(0, cells - ui.measure(line)) } end
 
 -- An agent's name, role and purpose: in one row on a wide pane, otherwise with the purpose below the name.
 local function agent_rows(item, width, wide, selected)
@@ -438,7 +438,7 @@ local function agent_rows(item, width, wide, selected)
   pad(line, stop)
   for _, span in ipairs(right) do line[#line + 1] = span end
   if wide then return { line } end
-  return { line, { (" "):rep(indent), { ui.fit_head(purpose, math.max(1, width - indent)), style } } }
+  return { line, { { "", width = indent }, { ui.fit_head(purpose, math.max(1, width - indent)), style } } }
 end
 
 -- The rows of an item without items below it, in `width` cells of a pane that is `pane` cells wide.
@@ -454,7 +454,7 @@ function M.leaf(item, data, width, pane, selected)
   local first = icon("capacity") .. " "
   local rows = machine_rows(item.node, wide)
   for i, row in ipairs(rows) do
-    table.insert(row, 1, i == 1 and { first, "accent" } or (" "):rep(ui.width(first)))
+    table.insert(row, 1, { i == 1 and first or "", "accent", width = ui.width(first) })
   end
   return rows
 end
@@ -473,10 +473,10 @@ function M.post_rows(post, data, width)
     to = M.recipient_span(post, data, math.max(1, room - ui.width(from[1])))
   end
   local gap = math.max(1, room + 1 - ui.width(from[1]) - ui.width(to[1]))
-  local indent = (" "):rep(ui.width(icon))
+  local indent = ui.width(icon)
   return {
-    { { icon, style }, from, { " → ", "muted" }, to, (" "):rep(gap), { time, "muted" } },
-    { indent, { ui.fit_head(ui.display(M.excerpt(post)), math.max(1, width - ui.width(indent))), "text" } },
+    { { icon, style }, from, { " → ", "muted" }, to, { time, "muted", width = gap + ui.width(time), align = "right" } },
+    { { "", width = indent }, { ui.fit_head(ui.display(M.excerpt(post)), math.max(1, width - indent)), "text" } },
   }
 end
 

@@ -61,13 +61,13 @@ local function scene(t)
   return ears, eyes, look, tail, paws, sky
 end
 
--- Four styled lines at step t.
-function cat.lines(t)
+-- Four rows of spans at step t.
+function cat.rows(t)
   local ears, eyes, look, pose, paws, sky = scene(t)
   local air, at = {}, 0
   for _, thing in ipairs(sky) do
     if thing[1] >= at then
-      air[#air + 1] = string.rep(" ", thing[1] - at)
+      air[#air + 1] = { "", width = thing[1] - at }
       air[#air + 1] = { thing[2], thing[3] }
       at = thing[1] + ui.width(thing[2])
     end
@@ -77,15 +77,13 @@ function cat.lines(t)
   local feet = {}
   for char in paws:gmatch(".") do feet[#feet + 1] = { char, char == '"' and bean or fur } end
   feet[#feet + 1] = { tail[3], tail_ink }
-  local rows = {
+  return {
     air,
     { { "  " .. ears .. " ", fur }, { tail[1], tail_ink } },
     { { " (" .. left, fur }, { eyes:sub(1, 1), eye }, { eyes:sub(2, 2), nose }, { eyes:sub(3, 3), eye },
       { right .. ") ", fur }, { tail[2], tail_ink } },
     feet,
   }
-  for i, row in ipairs(rows) do rows[i] = ui.line(cat.width, row) end
-  return rows
 end
 
 function cat.enabled() return os.getenv("DOTFILES_CAT") ~= "0" end

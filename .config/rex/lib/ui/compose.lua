@@ -66,6 +66,27 @@ function ui.place(lines, node, x, y, w, h)
   end
 end
 
+-- The rows of a taller tree from top on, for a view that scrolls it. The tree
+-- is drawn once per width and theme. Its boxes move with it, so a click finds
+-- the child under it.
+local window = {}
+function window:draw(w, h)
+  local node, drawn = self.body, self.drawn
+  if not drawn or drawn.w ~= w or drawn.theme ~= ui.theme then
+    local lines, boxes = ui.compose(node, w, node.height)
+    drawn = { lines = lines, boxes = boxes, w = w, theme = ui.theme }
+    self.drawn = drawn
+  end
+  local lines, top = {}, self.top or 1
+  for i = 1, math.min(h, node.height - top + 1) do lines[i] = drawn.lines[top + i - 1] end
+  self.child_boxes = {}
+  for i, box in ipairs(drawn.boxes) do
+    self.child_boxes[i] = { node = box.node, x = box.x, y = box.y - top + 1, w = box.w, h = box.h }
+  end
+  return lines
+end
+function ui.window(opts) return ui.widget(opts, window) end
+
 -- A widget made of other widgets. build(self, w, h, focus) returns a node, and
 -- the child that has the focus when there is one. It never returns text.
 -- placed(self, boxes) runs after the layout with the box of every child, so
@@ -136,7 +157,9 @@ local function bottom_edge(self) return ui.card_edge("╰", "╯", self.style) e
 
 local surface = { focusable = false, axis = "height" }
 
-function surface:arrange(w, h)
+function surface:arrange(w, h, app)
+  -- The body takes the keyboard itself, so only the app knows that it has it.
+  if self.focus_border and app then self.lit = app.focus == self.body end
   local parts, style = self.edges, self.lit and "border_focus" or self.border or "border"
   if w < 6 or h < 3 then
     self[1], self[2], self[3] = parts.title, self.body, nil

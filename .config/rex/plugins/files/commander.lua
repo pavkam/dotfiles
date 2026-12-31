@@ -272,9 +272,9 @@ function M.new(ui, fs, ops, opts)
     if not recursive and (panel.list.width or panel.header_width or 0) >= 80 then
       local when, due = ui.timestamp(entry.mtime, { now = panel.now, days = true, width = 10 })
       if due and (not panel.next_age or due < panel.next_age) then panel.next_age = due end
-      local spans = { { ("%9s  "):format(detail or ""), "muted" } }
+      local spans = { { detail or "", "muted", width = 9, align = "right" }, "  " }
       for _, span in ipairs(ui.file_mode(entry.mode or "          ")) do spans[#spans + 1] = span end
-      spans[#spans + 1] = { ("  %10s"):format(when), "muted" }
+      spans[#spans + 1] = { when, "muted", width = 12, align = "right" }
       detail = spans
     end
     return {

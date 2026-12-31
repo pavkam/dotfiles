@@ -112,10 +112,10 @@ local function week_card(row, width)
   }
 end
 
-local function add_note(lines, width, text, style)
+local function add_note(rows, width, text, style)
   if not text or text == "" then return end
   for _, line in ipairs(ui.wrap_words(text, width)) do
-    lines[#lines + 1] = ui.line(width, { { line, style or "muted" } })
+    rows[#rows + 1] = ui.label{ text = line, style = style or "muted" }
   end
 end
 
@@ -141,52 +141,54 @@ local function totals(row, width)
   return spans
 end
 
-local function notes(lines, row, width)
-  add_note(lines, width, row.history_note, "warning")
+local function notes(rows, row, width)
+  add_note(rows, width, row.history_note, "warning")
   if #row.windows == 0 and not usage.updated.right then
-    for _, line in ipairs(usage.billing_lines(row, width)) do lines[#lines + 1] = ui.line(width, line) end
+    for _, line in ipairs(usage.billing_lines(row, width)) do rows[#rows + 1] = ui.label{ spans = line } end
   end
   if row.id == "cursor" and not row.history_pending and not row.daily then
-    add_note(lines, width, "Save a Cursor usage export to ~/.config/rex/cursor-usage.csv and press Ctrl+R.")
+    add_note(rows, width, "Save a Cursor usage export to ~/.config/rex/cursor-usage.csv and press Ctrl+R.")
   end
 end
 
-local function allowance(lines, row, width)
+local function allowance(rows, row, width)
   if #row.windows == 0 then return end
   local gauges = usage.allowance_lines(row, math.max(1, width - 4))
-  local card = ui.stats_card("Allowance", function() return gauges end)
-  for _, line in ipairs(ui.compose(card, width, #gauges + 2)) do lines[#lines + 1] = line end
+  rows[#rows + 1] = ui.stats_card("Allowance", function() return gauges end, #gauges + 2)
+end
+
+-- The report is as tall as its cards need. The view around it scrolls.
+local function sized(rows)
+  rows.height = 0
+  for _, row in ipairs(rows) do rows.height = rows.height + row.height end
+  return rows
 end
 
 local function report(row, width, height)
-  local lines = {}
-  if type(row) ~= "table" then return lines end
-  notes(lines, row, width)
-  allowance(lines, row, width)
-  if not row.daily then return lines end
+  local rows = ui.column{}
+  if type(row) ~= "table" then return sized(rows) end
+  notes(rows, row, width)
+  allowance(rows, row, width)
+  if not row.daily then return sized(rows) end
   if stats(row.totals.history) == 0 then
-    add_note(lines, width, "No usage recorded in the last 30 days.")
-    return lines
+    add_note(rows, width, "No usage recorded in the last 30 days.")
+    return sized(rows)
   end
 
   local wide = width >= 75
-  local available = height - #lines
-  local rows = wide and 2 or 3
-  local size = math.max(6, math.min(13, math.floor(available / rows)))
+  local available = height - sized(rows).height
+  local count = wide and 2 or 3
+  local size = math.max(6, math.min(13, math.floor(available / count)))
   local daily = daily_card(row, width)
-  daily.height = math.max(6, math.min(16, available - size * (rows - 1)))
+  daily.height = math.max(6, math.min(16, available - size * (count - 1)))
   local week, hours = week_card(row, wide and math.floor((width - 1) / 2) or width), hour_card(row)
-  local cards
-  if wide then
-    cards = ui.column{ daily, ui.row{ gap = 1, height = size, week, hours } }
+  rows[#rows + 1] = daily
+  if wide then rows[#rows + 1] = ui.row{ gap = 1, height = size, week, hours }
   else
     week.height, hours.height = size, size
-    cards = ui.column{ daily, week, hours }
+    rows[#rows + 1], rows[#rows + 2] = week, hours
   end
-  local offset = #lines
-  local plots, boxes = ui.compose(cards, width, daily.height + size * (rows - 1))
-  for _, line in ipairs(plots) do lines[#lines + 1] = line end
-  return lines, function(y, x) return ui.chart_click(boxes, y - offset, x) end
+  return sized(rows)
 end
 
 local charts = ui.text_view{ text = "", render = report, scrollbar = true }

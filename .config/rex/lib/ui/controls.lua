@@ -266,7 +266,7 @@ end
 
 function ui.button(opts)
   opts.accelerate = press_caption
-  return single(opts, function(self, w, focus)
+  return single(opts, function(self, _, focus)
     local style = self.disabled and "muted" or focus and (self.focus_style or "button") or self.style or "accent"
     local text, at = ui.caption(ui.resolve(self.label, self))
     local solid = not self.disabled and ui.resolve(self.primary, self)
@@ -391,8 +391,15 @@ function ui.text_view(opts)
   end
   local function wrap(self, text, w, h)
     self.styles, self.on_line_click = nil, nil
+    self.window = nil
     if self.render then
       self.lines, self.on_line_click = self.render(text, w, h)
+      -- A node with a height scrolls as a whole and routes its own clicks.
+      if self.lines.axis or self.lines.draw then
+        local node = self.lines
+        self.window, self.lines = ui.window{ body = node }, {}
+        for i = 1, node.height do self.lines[i] = "" end
+      end
     elseif type(text) == "table" then
       -- Each paragraph is plain text or {text, style}. Wrapped rows inherit its style.
       self.lines, self.styles = {}, {}
@@ -428,8 +435,9 @@ function ui.text_view(opts)
     self:prepare(w, h)
     self.page = h
     self.top = ui.viewport(self.top, 1, #self.lines, h, false)
-    local rows = ui.column{}
-    for i = self.top, math.min(#self.lines, self.top + h - 1) do
+    local rows = ui.column{ self.window }
+    if self.window then self.window.top = self.top end
+    for i = self.top, self.window and 0 or math.min(#self.lines, self.top + h - 1) do
       local row = self.lines[i]
       if self.render then rows[#rows + 1] = ui.row_content(row, { height = 1 })
       else
@@ -449,6 +457,7 @@ function ui.text_view(opts)
     if key == "click" and type(self.on_line_click) == "function" and x <= self.content_width then
       return self.on_line_click(self.top + y - 1, x)
     end
+    if key == "click" and self.window then return ui.chart_click(self.window.child_boxes, y, x) end
     local n = ui.navigate(self.top, #self.lines, key, self.page)
     if not n then return false end
     self.top = ui.viewport(n, 1, #self.lines, self.page, false)
