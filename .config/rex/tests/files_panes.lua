@@ -41,9 +41,14 @@ ui.here = real_here
 
 local wire = table.concat({ "-rw-r----- 5698 1735689600 501 20 0", "", "0640", "writer", "team",
   "1751328000", "1751328002", "1735689500" }, "\0")
-function fs.backend_command(loc, args)
-  assert(loc == ssh and args[1] == "info" and args[2] == ssh.path and args[3] == "--details")
-  return args
+local bytes
+function fs.backend_run(loc, args, options, exec)
+  if args[1] == "hexdump" then return bytes end
+  assert(loc == ssh and args[2] == ssh.path)
+  assert((args[1] == "info" and args[3] == "--details") or (args[1] == "count" and #args == 2))
+  local result, err = exec(args, options)
+  if result and result.ok then return result.stdout end
+  return nil, err or result.stderr
 end
 local original = ui.app
 function ui.app(opts)
@@ -54,8 +59,6 @@ function ui.app(opts)
   end }
   return page
 end
-local bytes
-function fs.backend_run(_, args) assert(args[1] == "hexdump") return bytes end
 local app = panes.detail(ui, fs, { location = ssh, file_detail = "info" })
 app:on_paint()
 assert(not app.focus.value:find("Files  ", 1, true))
@@ -162,11 +165,6 @@ assert(frame(50, 18):find("Directory · Entry size  96 bytes", 1, true))
 -- Control both reads independently, including callbacks after cancellation.
 do
   local jobs = {}
-  function fs.backend_command(loc, args)
-    assert(loc == ssh and args[2] == ssh.path)
-    assert((args[1] == "info" and args[3] == "--details") or (args[1] == "count" and #args == 2))
-    return args
-  end
   app.host.exec = { start = function(argv)
     local job = { name = argv[1] }
     function job:running() return not self.result and not self.killed end
@@ -184,6 +182,7 @@ do
     local n = #jobs
     app:handle("refresh")
     app:on_paint()
+    app:poll_read() -- a read asked for by a refresh starts from the main loop
     assert(#jobs == n + 1 and jobs[n + 1].name == "info")
     finish(wire)
     local text = frame(36, 32)

@@ -106,9 +106,11 @@ local job = { id="job:22", kind="job", title="Compile", number=22, state="succes
 -- empty local filter. Loaded rows supplement provider results by stable ID.
 do
   local response
-  local page = { host=rex, read_async=function(_, argv, _, done)
-    assert(argv[3] == "files" and argv[4] == "hosted" and argv[5] == "search" and argv[7] == "activity")
-    return done({ok=true, stdout=response})
+  local page = { host=rex, read_async=function(_, read, _, done)
+    return done(read(function(argv)
+      assert(argv[3] == "files" and argv[4] == "hosted" and argv[5] == "search" and argv[7] == "activity")
+      return {ok=true, stdout=response}
+    end))
   end }
   local function find(query, expected)
     local called
@@ -226,8 +228,9 @@ for _, name in ipairs({ "GitHub", "GitLab" }) do
   job_replies.filtered = {items={older}, next_cursor="only-closed"}
   job_replies["only-closed"] = {items={closed}, next_cursor="drafts"}
   job_replies.drafts = {items={local_review, fork}}
-  assert(backend:poll() and started == reads + 2)
-  assert(backend:poll() and started == reads + 3)
+  -- The next page is asked for by the answer before it, and starts a turn later.
+  assert(backend:poll() and not backend:poll() and started == reads + 2)
+  assert(backend:poll() and not backend:poll() and started == reads + 3)
   assert(backend:poll() and tree:current().id == local_review.id)
   assert(not tree:select_id(merged.id) and not tree:select_id(closed.id) and tree:select_id("reviews"))
   assert(tree:current().count == "2 of 5")
@@ -237,10 +240,12 @@ for _, name in ipairs({ "GitHub", "GitLab" }) do
     status={items={merged}, next_cursor="second"}, second={items={closed}, next_cursor="third"},
     third={items={merged, closed, fork, closed_issue}, next_cursor="next"},
   }
-  local search_page = { host=rex, read_async=function(_, argv, _, done)
-    local cursor = argv[#argv]
-    lookups[#lookups + 1] = cursor
-    return done({ok=true, stdout=assert(search_pages[cursor])})
+  local search_page = { host=rex, read_async=function(_, read, _, done)
+    return done(read(function(argv)
+      local cursor = argv[#argv]
+      lookups[#lookups + 1] = cursor
+      return {ok=true, stdout=assert(search_pages[cursor])}
+    end))
   end }
   tree.source_search().run(search_page, "status", nil, function(rows, err, cursor)
     assert(#rows == 2 and rows[1] == fork and rows[2] == closed_issue and not err and cursor == "next")
@@ -381,6 +386,7 @@ do
   assert(capture(pane.pages[1], 120, 20):find("Log unavailable"))
   reply = { text = "combined job log" }
   pane:handle("refresh")
+  pane.pages[1]:poll_read() -- a read asked for by a refresh starts from the main loop
   assert(pane.pages[1]:poll_read())
   assert(capture(pane.pages[1], 120, 20):find("combined job log"))
 end
@@ -429,6 +435,7 @@ do
   refreshed.display_title = "Workflow #12345678.2"
   reply = { run = refreshed, checks = data.checks }
   pane:handle("refresh")
+  detail_host:poll() -- a read asked for by a refresh starts a turn later
   assert(detail_host:poll())
   local narrow = capture(pane, 22, 18)
   assert(narrow:find("Workflow #12345678", 1, true) and narrow:find("Run #5", 1, true), narrow)

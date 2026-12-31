@@ -1,0 +1,140 @@
+-- Files reads over SSH: the look for a live master, the request and an upload all
+-- run on the exec of the read, so nothing holds up a frame.
+-- Run with: busted (from .config/rex)
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
+local ui = dofile(root .. "/lib/ui.lua")
+
+describe("Files reads over SSH", function()
+  local fs, host, page, jobs, answers, blob_path, old_rex, old_mux
+  local there = { host = "box", path = "/work" }
+
+  -- What a command is for. The words after "--" are one quoted shell line.
+  local function step(argv)
+    local line = table.concat(argv, " ")
+    if line:find("build.py", 1, true) then return "build" end
+    if line:find("-O check", 1, true) then return "master" end
+    return line:match("'files' '(%a+)'") or "other"
+  end
+  local function steps()
+    local out = {}
+    for i, job in ipairs(jobs) do out[i] = job.step end
+    return table.concat(out, " ")
+  end
+  local function settle()
+    for _ = 1, 12 do page:poll_work() end
+  end
+
+  before_each(function()
+    package.loaded["dot.backend"] = nil
+    old_rex, old_mux = rawget(_G, "rex"), ui.host.mux_dir
+    blob_path = os.tmpname()
+    jobs = {}
+    answers = { build = { ok = true, code = 0, stdout = ("a"):rep(64) .. " " .. blob_path .. "\n", stderr = "" },
+      master = { ok = false, code = 255, stdout = "", stderr = "" } }
+    local function start(argv, options)
+      local job = { argv = argv, options = options or {}, step = step(argv) }
+      function job:running() return false end
+      function job:wait() return answers[self.step] or { ok = false, code = 1, stdout = "", stderr = "No answer" } end
+      function job.kill() end
+      jobs[#jobs + 1] = job
+      return job
+    end
+    host = { exec = setmetatable({ start = start },
+      { __call = function(_, argv) error("This would block the viewer: " .. step(argv), 0) end }) }
+    _G.rex = host
+    ui.host.reset()
+    -- The private socket folder is made once per process, on this machine.
+    ui.host.mux_dir = function() return "/tmp/mux" end
+    fs = assert(loadfile(root .. "/plugins/files/location.lua"))(ui)
+    require("dot.backend").locate = function() return root .. "/backend" end
+    page = ui.app{ host = host, body = ui.label{ text = "x" } }
+  end)
+  after_each(function()
+    ui.host.mux_dir = old_mux
+    _G.rex = old_rex
+    os.remove(blob_path)
+    package.loaded["dot.backend"] = nil
+  end)
+
+  local row = "-rw-r--r-- 7 100 0 0 0\0a.txt\0"
+  local listing = "files\0" .. row .. ("end 1 %d\0"):format(#row)
+
+  it("lists a folder without blocking", function()
+    answers.list = { ok = true, code = 0, stdout = listing, stderr = "" }
+    local entries, resolved
+    fs.list_async(page, there, function(found, err, loc)
+      entries, resolved = assert(found, err), loc
+      return true
+    end)
+    assert.is_nil(entries)
+    settle()
+    assert.equal("build master list", steps())
+    assert.equal(20, jobs[3].options.timeout)
+    assert.equal("/work/a.txt", entries[1].path)
+    assert.equal(there, resolved)
+  end)
+
+  it("says why a folder can't be read", function()
+    answers.list = { ok = false, code = 255, stdout = "", stderr = "ssh: connect to host box: Connection refused" }
+    local problem
+    fs.list_async(page, there, function(found, err) problem = not found and err return true end)
+    settle()
+    assert.equal("The host refused the SSH connection", problem)
+    fs.list_async(page, { path = "relative" }, function(_, err) problem = err return true end)
+    settle()
+    assert.equal("Invalid file location", problem)
+  end)
+
+  it("searches, reads properties and counts without blocking", function()
+    answers.search = { ok = true, code = 0, stdout = listing, stderr = "" }
+    answers.info = { ok = true, code = 0, stdout = "-rw-r--r-- 7 100 0 0 0\0", stderr = "" }
+    answers.count = { ok = true, code = 0, stdout = "12 complete\n", stderr = "" }
+    local found, info, count
+    fs.search_async(page, there, "a", false, function(rows, err) found = assert(rows, err) return true end)
+    settle()
+    fs.info(there, page, function(entry, err) info = assert(entry, err) return true end)
+    settle()
+    fs.count_files(there, page, function(result, err) count = assert(result, err) return true end)
+    settle()
+    assert.equal("a.txt", found[1].name)
+    assert.equal(7, info.size)
+    assert.same({ total = 12, complete = true }, count)
+    assert.equal("build master search info count", steps())
+  end)
+
+  it("finds the folder of a pane on the exec that it is given", function()
+    answers.locate = { ok = true, code = 0, stdout = "/home/me\n", stderr = "" }
+    local loc
+    page:effect("locate", function(exec)
+      loc = assert(fs.locate({ kind = "ssh", id = "ssh:box", label = "box", cwd = "~",
+        ssh = { dest = "box", argv = {} } }, exec))
+    end)
+    settle()
+    assert.same({ host = "box", path = "/home/me" }, loc)
+    assert.equal("build master locate", steps())
+  end)
+
+  it("watches folders by their times without blocking", function()
+    answers.mtimes = { ok = true, code = 0, stdout = "100\n", stderr = "" }
+    local watch = dofile(root .. "/plugins/files/watch.lua").new(ui, fs, host)
+    watch:set("box", { "/work" }, 0)
+    for i = 1, 6 do assert.is_nil(watch:poll(i / 10, 2)) end
+    assert.equal("build master mtimes", steps())
+    answers.mtimes = { ok = true, code = 0, stdout = "101\n", stderr = "" }
+    local changed
+    for i = 1, 6 do changed = changed or watch:poll(3 + i / 5, 2) end
+    assert.is_true(changed["/work"])
+    watch:stop()
+  end)
+
+  it("looks for the provider without blocking", function()
+    answers.hosted = { ok = true, code = 0, stdout = "{}", stderr = "" }
+    host.json = { decode = function() return { provider = "GitHub", path = "o/r" } end }
+    local hosted = dofile(root .. "/plugins/files/hosted.lua").new(ui, host, fs.backend(there))
+    page:effect("detect", function(exec) hosted:detect("/work", "main", exec) end)
+    settle()
+    assert.equal("GitHub", hosted.project.provider)
+    assert.equal("build master hosted", steps())
+    assert.equal(5, jobs[3].options.timeout)
+  end)
+end)

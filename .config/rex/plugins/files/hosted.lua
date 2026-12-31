@@ -33,10 +33,12 @@ function M.new(ui, rex, target)
   local branch_glyph = ui.glyph("branch", "unicode")
   status_names.merged = branch_glyph .. " Merged" -- registry glyph; ⑂ lacks font coverage
 
-  local function command(mode, ...)
+  -- A provider request as a function(exec), so the SSH check and an upload before
+  -- it never hold up a frame either.
+  local function request(timeout, mode, ...)
     local args = { "hosted", mode }
     for _, value in ipairs({...}) do args[#args + 1] = tostring(value) end
-    return backend.command(target, "files", args)
+    return backend.request(target, "files", args, { timeout = timeout })
   end
 
   local function decode(result)
@@ -48,8 +50,7 @@ function M.new(ui, rex, target)
   end
 
   function host:detect(root, branch, exec)
-    local argv = command("detect", root, branch)
-    local project = decode(argv and (exec or rex.exec)(argv, { timeout = 5 }))
+    local project = decode(request(5, "detect", root, branch)(exec or rex.exec))
     if project.provider then self.project, self.head = project, branch end
   end
 
@@ -57,9 +58,8 @@ function M.new(ui, rex, target)
     -- Repeated reads of the same item coalesce.
     local key = mode .. "/" .. tostring((...) or "")
     if not self.project or (self.readers and self.readers[key]) then return end
-    local argv = command(mode, assert(rex.json.encode(self.project)), ...)
-    if not argv then return apply(decode(nil)) end
-    self:read_named(key, argv, { timeout = 24 }, function(result) apply(decode(result)) end)
+    local read = request(24, mode, assert(rex.json.encode(self.project)), ...)
+    self:effect(key, function(exec) apply(decode(read(exec))) end)
   end
 
   function host:poll() return self:poll_named() end
@@ -237,7 +237,7 @@ function M.new(ui, rex, target)
         local visited = {}
         local function read(after)
           if after then visited[after] = true end
-          return ui.read_search_json(page, command("search", project, section, query, after), { timeout = 24 },
+          return ui.read_search_json(page, request(24, "search", project, section, query, after), nil,
             function(rows, err, more)
               if not rows and err and after ~= cursor then return done({}, err, after) end
               if visited[more] and not err then more = nil end
@@ -431,10 +431,9 @@ function M.new(ui, rex, target)
     local reader = ui.rich_text{ word_wrap = true }
     local notice = ui.status{ hidden = true }
     local function read(page)
-      local argv = command("log", assert(rex.json.encode(host.project)), job.number,
+      local log = request(24, "log", assert(rex.json.encode(host.project)), job.number,
         step and assert(rex.json.encode(step)))
-      if not argv then return reader:set_content({ "Provider unavailable" }) end
-      page:read_async(argv, { timeout = 24 }, function(result)
+      page:read_async(log, nil, function(result)
         local data = decode(result)
         local notes = {}
         if data.approximate then notes[#notes + 1] = "Approximate step times" end
@@ -525,9 +524,9 @@ function M.new(ui, rex, target)
   end
 
   function host:read_patch(page, target, done)
-    local argv = command("file_patch", assert(rex.json.encode(self.project)), target.number, target.index, target.blob, target.path)
-    if not argv then return done(nil, "Provider unavailable") end
-    page:read_async(argv, { timeout = 24 }, function(result)
+    local read = request(24, "file_patch", assert(rex.json.encode(self.project)), target.number, target.index,
+      target.blob, target.path)
+    page:read_async(read, nil, function(result)
       local patch = decode(result)
       return done(patch.text, patch.error, patch.truncated)
     end, true)
@@ -705,7 +704,7 @@ function M.new(ui, rex, target)
         run = function(page, query, _, done)
           local project = assert(rex.json.encode(host.project))
           local refs = item.commit_refs or table.concat(host:issue_refs(item.subject), ",")
-          page:read_async(command("commit", project, item.sha, refs), { timeout = 24 }, function(result)
+          page:read_async(request(24, "commit", project, item.sha, refs), nil, function(result)
             local data = decode(result)
             if data.error then return done(nil, data.error) end
             local rows, errors = {}, {}

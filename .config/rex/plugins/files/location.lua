@@ -79,7 +79,9 @@ end
 -- fs.command, so the pane's ssh options and the connect timeout apply.
 function fs.backend(loc, exec)
   local where = fs.where(loc)
-  local via = where and { command = function(_, words, opts) return fs.command(loc, words, nil, opts and opts.exec) end }
+  local via = where and { command = function(_, words, opts)
+    return fs.command(loc, words, nil, opts and opts.exec)
+  end }
   local target = { exec = rex.exec, host = via or host, where = where, command_opts = { connect_timeout = 5 } }
   return exec and dot_backend().through(target, exec) or target
 end
@@ -87,7 +89,8 @@ end
 -- A Files location for a ui.host place: the local cwd, or the remote shell's
 -- directory on a plain ssh host (title paths may start with ~). The pane's
 -- ssh options are kept for that authority. nil and a message otherwise.
-function fs.locate(where)
+-- Pass the exec of a query or effect, since the far side has to answer.
+function fs.locate(where, exec)
   if not where then return nil, "No work pane" end
   if where.kind == "local" then
     if where.cwd and where.cwd:sub(1, 1) == "/" then return { path = where.cwd } end
@@ -96,8 +99,9 @@ function fs.locate(where)
   if where.kind ~= "ssh" or not where.ssh or where.via or not host.destination(where.ssh.dest) then
     return nil, "Files cannot browse " .. tostring(where.chain or where.label)
   end
-  local result, problem = dot_backend().run({ exec = rex.exec, host = host, where = where,
-    command_opts = { connect_timeout = 5 } }, "files", { "locate", where.cwd or "" }, { timeout = 10 })
+  local target = { exec = rex.exec, host = host, where = where, command_opts = { connect_timeout = 5 } }
+  if exec then target = dot_backend().through(target, exec) end
+  local result, problem = dot_backend().run(target, "files", { "locate", where.cwd or "" }, { timeout = 10 })
   local path = result and result.ok and result.stdout:match("^(/[^\n]*)")
   if not path then return nil, (result and result.message) or problem or "Cannot reach " .. where.label end
   fs.use_ssh_options(where.ssh.dest, where.ssh.argv)
@@ -135,9 +139,6 @@ function fs.backend_run(loc, args, opts, exec)
   end
   return command_output("files", dot_backend().run(fs.backend(loc, exec), "files", args, opts or { timeout = 30 }))
 end
-
--- The command_output reading for callers that start a backend job themselves.
-fs.output = command_output
 
 local function uri_path(path)
   return (path:gsub("([^%w/_.~-])", hex):gsub("^/~(/?)", "/%%7E%1"))
@@ -275,31 +276,14 @@ end
 -- List in the background so a large or slow directory never holds back the
 -- first frame. done(entries, err, loc) runs when the listing arrives.
 function fs.list_async(page, loc, done)
-  local argv, err = scan_argv(loc, "list")
-  if not argv then return done(nil, err) end
-  local limit = loc.host and 20 or 30
-  local started = os.time()
-  local command, problem = fs.backend_command(loc, argv)
-  if not command then return done(nil, problem) end
-  return page:read_async(command, { timeout = limit }, function(result, failure)
-    local data, problem = command_output("files", result, failure)
-    if not data and os.time() - started >= limit - 1 then
-      problem = ("Listing timed out after %d s · ⌃R to retry"):format(limit)
-    end
-    local entries, scan_err = decode_scan(loc, data, problem)
-    if not entries then return done(nil, scan_err) end
+  return page:read_async(function(exec) return fs.list(loc, exec) end, nil, function(entries, err)
+    if not entries then return done(nil, err) end
     return done(entries, nil, loc)
   end, true)
 end
 
 function fs.search_async(page, loc, query, show_hidden, done)
-  local argv, err = scan_argv(loc, "search", query, show_hidden)
-  if not argv then return done(nil, err) end
-  local command, problem = fs.backend_command(loc, argv)
-  if not command then return done(nil, problem) end
-  return page:read_async(command, { timeout = 30 }, function(result, failure)
-    return done(decode_scan(loc, command_output("files", result, failure)))
-  end, true)
+  return page:read_async(function(exec) return scan(loc, "search", query, show_hidden, exec) end, nil, done, true)
 end
 
 -- NUL-delimited so names and link targets can contain whitespace.
@@ -322,26 +306,17 @@ local function decode_info(data, err)
 end
 
 function fs.info(loc, page, done)
-  if not valid_location(loc) then
-    if done then return done(nil, "Invalid file location") end
-    return nil, "Invalid file location"
-  end
   local args = { "info", loc.path, "--details" }
   local opts = { timeout = loc.host and 8 or 30 }
-  if not page then return decode_info(fs.backend_run(loc, args, opts)) end
-  local command, err = fs.backend_command(loc, args)
-  if not command then return done(nil, err) end
-  return page:read_async(command, opts, function(result, failure)
-    return done(decode_info(command_output("files", result, failure)))
-  end, true)
+  local function read(exec) return decode_info(fs.backend_run(loc, args, opts, exec)) end
+  if not page then return read() end
+  return page:read_async(read, nil, done, true)
 end
 
 function fs.count_files(loc, page, done)
-  if not valid_location(loc) then return done(nil, "Invalid file location") end
-  local command, err = fs.backend_command(loc, { "count", loc.path })
-  if not command then return done(nil, err) end
-  return page:read_async(command, { timeout = 3600 }, function(result, failure)
-    local raw, problem = command_output("count", result, failure)
+  return page:read_async(function(exec)
+    return fs.backend_run(loc, { "count", loc.path }, { timeout = 3600 }, exec)
+  end, nil, function(raw, problem)
     if not raw then return done(nil, problem) end
     local total, status = raw:match("^(%d+) (%a+)\n$")
     if status ~= "complete" and status ~= "incomplete" then return done(nil, "Invalid file count") end

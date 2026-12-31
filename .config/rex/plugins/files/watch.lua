@@ -11,6 +11,7 @@ function M.new(ui, fs, rex, opts)
   local limit, debounce, every = opts.limit or 32, opts.debounce or 0.15, opts.every or 2
   local w = { paths = {}, key = "", mode = nil, changed = {}, due = nil }
   local starter = opts.start or (type(rex.exec) == "table" and rex.exec.start)
+  local reads = ui.effects(opts.start and { exec = { start = opts.start } } or rex)
   local inotify_ok
 
   -- opts.has_inotify answers for tests; otherwise a PATH lookup, no process.
@@ -27,6 +28,22 @@ function M.new(ui, fs, rex, opts)
     w.job = nil
   end
 
+  -- The mtimes of a host as a job. Over SSH that can take several steps, such as
+  -- the look for a live master, and none of them may wait here.
+  local function mtimes_job(host, paths)
+    local args, answer, done = { "mtimes" }, nil, false
+    for _, path in ipairs(paths) do args[#args + 1] = path end
+    reads:effect("mtimes", function(exec)
+      local text = fs.backend_run({ host = host, path = paths[1] }, args, { timeout = 10 }, exec)
+      answer, done = { ok = text ~= nil, stdout = text }, true
+    end, { on_error = function() done = true end })
+    return {
+      running = function() reads:poll_named() return not done end,
+      wait = function() return answer end,
+      kill = function() reads:cancel_effects() end,
+    }
+  end
+
   local function start(clock)
     stop_job()
     if #w.paths == 0 or not starter then return end
@@ -36,11 +53,7 @@ function M.new(ui, fs, rex, opts)
       for _, path in ipairs(w.paths) do argv[#argv + 1] = path end
       w.job = starter(argv, { timeout = 65 })
     else
-      local args = { "mtimes" }
-      for _, path in ipairs(w.paths) do args[#args + 1] = path end
-      local command = fs.backend_command({ host = w.host, path = w.paths[1] }, args)
-      w.job = command and starter(command, { timeout = 10 })
-      w.stat_started = clock
+      w.job = mtimes_job(w.host, w.paths)
     end
   end
 

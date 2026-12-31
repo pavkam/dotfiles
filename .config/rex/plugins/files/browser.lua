@@ -160,14 +160,24 @@ local files
 -- Keep all Git invocations on the same host and in the directory shown by Files.
 -- No shell interpolation, background fetches, optional index writes or external diff tools.
 local app, repo
-local function git_command(path, ...)
+-- Over SSH, building the command looks for a live master first. exec is that of the
+-- query, effect or read that runs the command, so the look waits there too.
+local function git_argv(exec, path, ...)
   local argv = { "git", "--no-pager", "--no-optional-locks", "-C", path,
     "-c", "color.ui=false", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", ... }
-  return ssh_host and assert(fs.command(location(path), argv)) or argv
+  return ssh_host and assert(fs.command(location(path), argv, nil, exec)) or argv
+end
+
+-- One Git read as a function(exec), for page:read_async.
+local function git_read(timeout, path, ...)
+  local args, count = { ... }, select("#", ...)
+  return function(exec)
+    return exec(git_argv(exec, path, (table.unpack or unpack)(args, 1, count)), { timeout = timeout })
+  end
 end
 
 local function run_git(exec, path, ...)
-  local result, err = exec(git_command(path, ...), { timeout = 5 })
+  local result, err = exec(git_argv(exec, path, ...), { timeout = 5 })
   if not result or not result.ok then
     return nil, err or (result.stderr or ""):match("[^\r\n]+") or "Git command failed"
   end
@@ -412,8 +422,7 @@ if rex.args.file_diff then
     end
     if hosted then return hosted:read_patch(page, target, done) end
     local args = patch_args(target.sha, target.path, target.previous)
-    local argv = git_command(rex.args.path, (table.unpack or unpack)(args))
-    page:read_async(argv, { timeout = 20 }, function(result, err)
+    page:read_async(git_read(20, rex.args.path, (table.unpack or unpack)(args)), nil, function(result, err)
       if result and result.ok then return done(result.stdout) end
       return done(nil, err or (result and (result.stderr or ""):match("[^\r\n]+")))
     end, true)
@@ -483,7 +492,7 @@ if rex.args.hosted_item then
   hosted.project = rex.args.project
   local function review_commit(row)
     -- Forks and shallow clones may have no local object for a PR commit.
-    local result = rex.exec(git_command(repo.root, "cat-file", "-e", row.id), { timeout = 5 })
+    local result = git_read(5, repo.root, "cat-file", "-e", row.id)(rex.exec)
     if result and result.ok then
       return open_commit{ id = row.id, hash = row.id:sub(1, 8), subject = row.subject }
     end
@@ -857,10 +866,11 @@ end
 
 local function load_log(view, limit)
   limit = limit or view.limit
-  local argv = git_command(repo.root, "log", "--graph", "--topo-order", "--no-color", "--decorate=short",
+  local read_log = git_read(20, repo.root, "log", "--graph", "--topo-order", "--no-color", "--decorate=short",
     log_format, log_parents(view), "-n", tostring(limit + 1), view.ref or "--all", "--")
   view.loading = true
-  app:read_named("log", argv, { timeout = 20 }, function(result, err)
+  app:effect("log", function(exec)
+    local result, err = read_log(exec)
     view.loading = false
     if not result or not result.ok then
       view.failed = true
@@ -902,10 +912,10 @@ local function new_log_view(ref, label, limit)
     copy = function(item) return item.id end,
     open = function(item) return view:on_open(item) end,
     run = function(page, query, cursor, done)
-      local argv = git_command(repo.root, "log", "--topo-order", "--decorate=short", log_format,
+      local read_log = git_read(20, repo.root, "log", "--topo-order", "--decorate=short", log_format,
         "--fixed-strings", "--regexp-ignore-case", "--grep=" .. query, "--skip=" .. (cursor or 0),
         log_parents(view), "-n", "101", view.ref or "--all", "--")
-      page:read_async(argv, { timeout = 20 }, function(result, err)
+      page:read_async(read_log, nil, function(result, err)
         if not result or not result.ok then return done(nil, err or result.stderr) end
         local items = parse_log(result.stdout, 100)
         local last = items[#items]
@@ -1020,9 +1030,8 @@ else
       -- The Files backend searches where the files are, here or over SSH.
       local args = { "find", files:directory(), query, tostring(cursor or 0) }
       if not files.show_hidden then args[#args + 1] = "--hide-hidden" end
-      local argv, err = require("dot.backend").command(files_backend(files:directory()), "files", args)
-      if not argv then return done(nil, err) end
-      ui.read_search_json(page, argv, { timeout = 30 }, done)
+      local find = require("dot.backend").request(files_backend(files:directory()), "files", args, { timeout = 30 })
+      ui.read_search_json(page, find, nil, done)
     end,
     copy = function(item) return ssh_host and fs.format(location(item.path)) or item.path end,
     open = function(item)
