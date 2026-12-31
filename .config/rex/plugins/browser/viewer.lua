@@ -314,7 +314,6 @@ end
 
 -- Every change of the history names the wanted state, one after the other.
 local wanted = {} -- pins that were asked for and have not ended
-local stamp, store_stamp
 local change
 local function settled()
   if not change.pending then wanted = {} end
@@ -324,7 +323,6 @@ change = app:mutation{
   run = function(exec, input) return history(exec, input.op, input.url) end,
   on_success = function(items, input)
     settled()
-    stamp = store_stamp()
     ui.queries(app.host):set(history_key, items)
     if input.op ~= "pin" and input.op ~= "unpin" then return end
     for _, item in ipairs(items) do if item.url == input.url then return end end
@@ -580,7 +578,7 @@ function list:on_open(item) open(item.fallback and item.text or item.url) end
 local state_home = os.getenv("XDG_STATE_HOME")
 if not state_home or state_home == "" then state_home = (os.getenv("HOME") or "") .. "/.local/state" end
 local history_store = args.history_store or state_home .. "/rex/browser.sqlite3"
-function store_stamp()
+local function store_stamp()
   local file = io and io.open and io.open(history_store, "rb")
   if not file then return "missing" end
   file:seek("set", 24)
@@ -589,18 +587,24 @@ function store_stamp()
   file:close()
   return counter .. ":" .. size
 end
+-- The state of the file just before the last read. A write during or after that
+-- read differs from it, also when nobody has looked at the file in between.
+local read_at
 app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
-  if self.source then return false end
+  if self.source or not read_at then return false end
   local now = store_stamp()
-  local changed = stamp ~= nil and now ~= stamp
-  stamp = now
-  if changed then ui.queries(self.host):invalidate(history_key) end
-  return changed
+  if now == read_at then return false end
+  read_at = now
+  ui.queries(self.host):invalidate(history_key)
+  return true
 end }
 -- The file tells of changes, so only a failed read is repeated by the clock.
 local function follow_history()
   app:observe("history", { key = history_key, every = history_error and 5 or nil, idle_every = 5,
-    fetch = function(exec) return history(exec, "list") end },
+    fetch = function(exec)
+      read_at = store_stamp()
+      return history(exec, "list")
+    end },
     function(items, result)
       local failed = history_error ~= nil
       history_error = result.error

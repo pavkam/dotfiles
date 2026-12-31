@@ -86,7 +86,7 @@ describe("Browser", function()
   local function launch(args, reload_state)
     local app
     args = args or {}
-    args.history_store = "/nonexistent"
+    args.history_store = args.history_store or "/nonexistent"
     local host = { args = args, json = json, session_id = "s", block_id = "picker", exec = {},
       block = { call = function(_, method)
         if method == "process" then return pane.process end
@@ -604,6 +604,75 @@ describe("Browser", function()
       has(text, "database is locked")
       reply.list = function() return { { url = "https://other.example/", pinned = false } } end
       has(pass(app, 30, 0.6), "other.example")
+    end)
+
+    describe("written by another pane", function()
+      local store, writes, urls
+
+      -- The change counter of SQLite, and what a read finds.
+      local function write(...)
+        writes, urls = writes + 1, { ... }
+        local out = assert(io.open(store, "wb"))
+        out:write(("S"):rep(24), string.char(0, 0, 0, writes), ("x"):rep(72))
+        out:close()
+      end
+      local function watch(app)
+        app.auto_refresh.run(app)
+        return pass(app)
+      end
+
+      before_each(function()
+        store, writes = os.tmpname(), 0
+        write(SITE)
+        reply.list = function()
+          local items = {}
+          for i, url in ipairs(urls) do items[i] = { url = url, pinned = false } end
+          return items
+        end
+      end)
+      after_each(function() os.remove(store) end)
+
+      it("shows a write between the first read and the first check", function()
+        held.list = true
+        local app = launch{ history_store = store }
+        pass(app)
+        last("list"):finish() -- has its rows, and is not taken yet
+        write("https://late.example/", SITE)
+        lacks(pass(app), "late.example")
+        held.list = nil
+        has(watch(app), "late.example")
+        local read = count("list")
+        for _ = 1, 5 do watch(app) end
+        assert.equal(read, count("list")) -- nothing else was written
+      end)
+
+      it("shows a write that follows a change made here", function()
+        local app = started{ history_store = store }
+        reply.pin = function(job)
+          write(SITE)
+          local answered = { { url = job.stdin, pinned = true } }
+          write("https://late.example/", SITE)
+          return answered
+        end
+        app:handle("down")
+        app:handle("down")
+        app:handle("pin")
+        has(pass(app), "late.example")
+        write("https://later.example/", SITE)
+        has(watch(app), "later.example")
+        local read = count("list")
+        for _ = 1, 5 do watch(app) end
+        assert.equal(read, count("list"))
+      end)
+
+      it("waits for the retry while the history cannot be read", function()
+        reply.list = function() return { code = 1, err = "database is locked" } end
+        local app = started{ history_store = store }
+        local read = count("list")
+        for _ = 1, 5 do app.auto_refresh.run(app) end
+        pass(app, 1)
+        assert.equal(read, count("list"))
+      end)
     end)
 
     it("says when the address was removed elsewhere", function()
