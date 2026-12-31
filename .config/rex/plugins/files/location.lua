@@ -273,15 +273,6 @@ function fs.search(loc, query, show_hidden)
   return scan(loc, "search", query, show_hidden)
 end
 
--- List in the background so a large or slow directory never holds back the
--- first frame. done(entries, err, loc) runs when the listing arrives.
-function fs.list_async(page, loc, done)
-  return page:read_async(function(exec) return fs.list(loc, exec) end, nil, function(entries, err)
-    if not entries then return done(nil, err) end
-    return done(entries, nil, loc)
-  end, true)
-end
-
 function fs.search_async(page, loc, query, show_hidden, done)
   return page:read_async(function(exec) return scan(loc, "search", query, show_hidden, exec) end, nil, done, true)
 end

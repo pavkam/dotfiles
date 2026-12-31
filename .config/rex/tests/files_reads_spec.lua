@@ -62,9 +62,9 @@ describe("Files reads over SSH", function()
   it("lists a folder without blocking", function()
     answers.list = { ok = true, code = 0, stdout = listing, stderr = "" }
     local entries, resolved
-    fs.list_async(page, there, function(found, err, loc)
+    page:effect("list", function(exec)
+      local found, err, loc = fs.list(there, exec)
       entries, resolved = assert(found, err), loc
-      return true
     end)
     assert.is_nil(entries)
     settle()
@@ -77,10 +77,10 @@ describe("Files reads over SSH", function()
   it("says why a folder can't be read", function()
     answers.list = { ok = false, code = 255, stdout = "", stderr = "ssh: connect to host box: Connection refused" }
     local problem
-    fs.list_async(page, there, function(found, err) problem = not found and err return true end)
+    page:effect("list", function(exec) problem = select(2, fs.list(there, exec)) end)
     settle()
     assert.equal("The host refused the SSH connection", problem)
-    fs.list_async(page, { path = "relative" }, function(_, err) problem = err return true end)
+    page:effect("list", function(exec) problem = select(2, fs.list({ path = "relative" }, exec)) end)
     settle()
     assert.equal("Invalid file location", problem)
   end)

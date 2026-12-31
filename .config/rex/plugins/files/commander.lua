@@ -78,6 +78,14 @@ local section_of = {
   preview = "View", refresh = "View", info = "View", sort = "View", hidden = "View", new_pane = "View",
 }
 
+-- These act on the rows on screen, so they need rows that were just read.
+local changes_files = {}
+for action, section in pairs(section_of) do
+  if section == "Create" or section == "Transfer" and action ~= "mark" or section == "Change" and action ~= "edit" then
+    changes_files[action] = true
+  end
+end
+
 local commands = {
   { "F2", "Path", "path", "Open a local or SSH path", "" },
   { "F3", "View", "preview", "Preview a file or folder", "" },
@@ -115,7 +123,8 @@ function M.new(ui, fs, ops, opts)
   local prefs = opts.preferences or ui.preferences("files")
   local panes, transfer_ui, hotlist = opts.panes, opts.transfer_ui, {}
   local pane_label = panes and ("#" .. panes.id:sub(-8)) or "Files"
-  local panel = { loc = opts.start, entries = {}, children = {}, history = {}, marks = {}, order = sorts[1], hidden = prefs:get("hidden", false) }
+  local panel = { loc = opts.start, entries = {}, children = {}, history = {}, marks = {}, opening = {}, order = sorts[1],
+    hidden = prefs:get("hidden", false) }
 
   local function mark_count()
     local count = 0
@@ -140,9 +149,8 @@ function M.new(ui, fs, ops, opts)
   end
 
   -- Keep the raw listings so filtering or folding a folder preserves its marks.
-  -- Only refresh directories the user has already expanded.
-  local function populate(refresh, reset)
-    local retained, children, warning = {}, {}
+  local function populate(reset)
+    local retained, children = {}, {}
     local function nodes(entries)
       local visible = {}
       for _, entry in ipairs(entries) do
@@ -150,12 +158,7 @@ function M.new(ui, fs, ops, opts)
         if panel.marks[entry.path] then retained[entry.path] = entry end
         if entry.is_dir then
           local cached = panel.children[entry.path]
-          if cached and refresh then
-            local err
-            cached, err = fs.list(at(panel.loc, entry.path))
-            if not cached then warning = warning or err end
-          end
-          if not cached then panel.list:collapse(entry) end
+          if not cached and not panel.opening[entry.path] then panel.list:collapse(entry) end
           children[entry.path] = cached
           entry.collapsed = true
           entry.children = cached and nodes(cached) or {}
@@ -171,21 +174,44 @@ function M.new(ui, fs, ops, opts)
     for path in pairs(retained) do panel.list.marked[path] = true end
     panel.list:set_roots(roots, reset)
     if not reset then publish_marks() end
-    return warning
   end
 
-  local function show_listing(loc, entries)
-    local changed = not same(panel.loc, loc)
+  -- Read a folder and, when it is the one on screen, the folders open in it.
+  -- Nothing on screen changes before show_listing gets the whole answer.
+  local function read_folder(loc, exec)
+    local items, err, resolved = fs.list(loc, exec)
+    if not items then return nil, err or "Cannot read directory" end
+    local found = { loc = resolved or loc, items = items, children = {}, asked = {} }
+    local function open_folders(entries)
+      for _, entry in ipairs(entries) do
+        if entry.is_dir and panel.children[entry.path] then
+          local rows, problem = fs.list(at(loc, entry.path), exec)
+          found.asked[entry.path], found.children[entry.path] = true, rows
+          if rows then open_folders(rows) else found.warning = found.warning or problem end
+        end
+      end
+    end
+    if same(panel.loc, found.loc) then open_folders(items) end
+    return found
+  end
+
+  local function show_listing(found)
+    local loc, changed = found.loc, not same(panel.loc, found.loc)
     if changed then
       panel.following = nil
-      panel.marks, panel.children = {}, {}
+      for path in pairs(panel.opening) do app:cancel_named("expand:" .. path) end
+      panel.marks, panel.children, panel.opening = {}, {}, {}
       panel.list:filter("")
+    else
+      -- A folder opened during the read was not part of it and keeps its rows.
+      for path in pairs(found.asked) do panel.children[path] = found.children[path] end
     end
-    panel.loc, panel.entries, panel.list.empty = loc, entries, "Empty directory"
-    panel.counts = totals(ui, entries)
+    panel.list.loading, panel.failed = nil, nil
+    panel.loc, panel.entries, panel.list.empty = loc, found.items, "Empty directory"
+    panel.counts = totals(ui, found.items)
     -- A new location is not a change; only a refresh of the same one glows.
     panel.list.quiet = changed or nil
-    local warning = populate(not changed, changed)
+    populate(changed)
     panel.list.quiet = nil
     if changed then panel.list:select(1) end
     remember(loc)
@@ -197,7 +223,7 @@ function M.new(ui, fs, ops, opts)
       end
       published, panel.published_marks = loc, 0
     end
-    return warning
+    return found.warning
   end
 
   -- A listing that failed on another machine reads as a state with its next
@@ -218,25 +244,75 @@ function M.new(ui, fs, ops, opts)
     return { title = text, key = "Ctrl+R", hint = "Retry" }
   end
 
-  local function load(loc, select_path, exec)
-    local items, err, resolved = fs.list(loc, exec)
-    if not items then
-      if same(panel.loc, loc) then
-        panel.entries, panel.list.empty = {}, failure_state(loc, err)
-        panel.counts = nil
-        populate(false, true)
-      end
-      return nil, err or "Cannot read directory"
-    end
-    local warning = show_listing(resolved or loc, items)
-    if select_path then panel.list:select_id(select_path) end
-    return true, warning
+  -- The rows of the last good read stay. Only a folder that was never read
+  -- gives its place to the reason.
+  local function read_failed(err)
+    panel.list.loading, panel.failed = nil, err
+    if panel.counts then return end
+    panel.entries, panel.list.empty = {}, failure_state(panel.loc, err)
+    populate(true)
   end
 
-  local function visit(loc, select_path)
-    local ok, err = load(loc, select_path)
-    app:notify(err, "warning")
-    return ok, err
+  -- One effect reads folders, so a later choice replaces an earlier one and a
+  -- late answer changes nothing.
+  local function reading() return app ~= nil and app.readers ~= nil and app.readers.folder ~= nil end
+  local function visiting() return reading() and panel.visiting or nil end
+
+  -- Read the folder on screen again. Keys and frames go on meanwhile.
+  local function refresh(quiet, done)
+    if visiting() or panel.writing then
+      panel.again = true
+      return
+    end
+    panel.visiting, panel.again = nil, nil
+    app:effect("folder", function(exec)
+      local found, err = read_folder(panel.loc, exec)
+      if found then err = show_listing(found) else read_failed(err) end
+      if err then app:notify(err, "warning") end
+      if done then done() end
+    end, { quiet = quiet })
+  end
+
+  -- Go to a folder, or to the one target(exec) finds. The current folder stays
+  -- until the new one has answered. done(ok) runs then, but not after a later choice.
+  local function visit(target, select_path, done, follow)
+    -- Without this folder's own first read, a failure returns to that.
+    if reading() and not visiting() then panel.again = true end
+    panel.visiting = { loc = type(target) == "table" and target or nil, follow = follow }
+    app:effect("folder", function(exec)
+      local loc, err, found = target, nil, nil
+      if type(target) == "function" then loc, err = target(exec) end
+      if loc then found, err = read_folder(loc, exec) end
+      panel.visiting = nil
+      if found then
+        panel.again = nil
+        err = show_listing(found)
+        if select_path then panel.list:select_id(select_path) end
+      elseif loc and same(loc, panel.loc) then read_failed(err) end
+      if err then app:notify(err, "warning") end
+      if done then done(found ~= nil) end
+      if found then return end
+      if panel.again then refresh() end
+      if panel.on_stay then panel.on_stay() end
+    end)
+  end
+
+  -- Show a folder that a dialog has read.
+  local function arrive(found)
+    app:cancel_named("folder")
+    panel.visiting, panel.again = nil, nil
+    return show_listing(found)
+  end
+
+  -- The listing after a write is part of the write and runs on its exec.
+  local function load(exec)
+    if reading() and not visiting() then app:cancel_named("folder") end
+    panel.writing = true
+    local found, err = read_folder(panel.loc, exec)
+    panel.writing = nil
+    if found then err = show_listing(found) else read_failed(err) end
+    if panel.again and not visiting() then refresh(true) end
+    return err
   end
 
   -- Say where the file went: the preview or editor opens in another pane.
@@ -253,9 +329,8 @@ function M.new(ui, fs, ops, opts)
 
   local function open_entry(entry)
     if entry.is_dir then
-      local ok, err = visit(at(panel.loc, entry.path))
-      if ok then app:end_source() end
-      return ok, err
+      visit(at(panel.loc, entry.path), nil, function(ok) if ok then app:end_source() end end)
+      return true
     end
     return open_pane("preview", at(panel.loc, entry.path), entry)
   end
@@ -294,12 +369,15 @@ function M.new(ui, fs, ops, opts)
     id_of = function(e) return e.path end, search_text = function(e) return e.name end,
     format = function(e) return item_label(e) end,
     on_expand = function(_, e)
-      if not panel.children[e.path] then
-        local entries, err = fs.list(at(panel.loc, e.path))
-        if not entries then app:notify(err or "Cannot read directory", "warning") return false end
-        panel.children[e.path] = entries
+      if panel.children[e.path] or panel.opening[e.path] then return end
+      -- Its rows appear when they arrive. A later fold or refresh stays valid.
+      panel.opening[e.path] = true
+      app:effect("expand:" .. e.path, function(exec)
+        local entries, err = fs.list(at(panel.loc, e.path), exec)
+        panel.opening[e.path], panel.children[e.path] = nil, entries
         populate()
-      end
+        if not entries then app:notify(err or "Cannot read directory", "warning") end
+      end)
     end,
     on_open = function(_, e) open_entry(e) end,
     on_toggle = function(_, e, marked) panel.marks[e.path] = marked and e or nil end,
@@ -407,8 +485,13 @@ function M.new(ui, fs, ops, opts)
     local list = ui.list{
       items = hotlist, format = location_label, empty = "Press F2 to save this directory", open_on_click = true,
       on_open = function(_, item)
-        local ok, err = visit(item.loc)
-        if ok then app:pop() else page:notify(err, "warning") end
+        page:effect("visit", function(exec)
+          local found, err = read_folder(item.loc, exec)
+          if not found then return page:notify(err, "warning") end
+          app:pop()
+          err = arrive(found)
+          if err then app:notify(err, "warning") end
+        end)
       end,
     }
     page = ui.app{
@@ -468,7 +551,7 @@ function M.new(ui, fs, ops, opts)
   local function prompt(title, initial, label, validate, accepted, help, options)
     options = options or {}
     app:prompt{ title = title, value = initial, label = label, placeholder = options.placeholder,
-      validate = validate, accepted = accepted, help = help, verb = options.verb or "&Review",
+      validate = not options.read and validate or nil, read = options.read and validate or nil, accepted = accepted, help = help, verb = options.verb or "&Review",
       complete = options.base and completion(options.base, options.panes, options.directories) }
   end
 
@@ -556,7 +639,7 @@ function M.new(ui, fs, ops, opts)
       if enter_path then
         return enter_path({ source = source, destination = { custom = true, loc = source.loc } }, choices)
       end
-      local function directory(value, exec)
+      local function directory(exec, value)
         local loc, parse_error = fs.parse(value, source.loc, exec)
         if not loc then return nil, parse_error end
         local entries, read_error, resolved = fs.list(loc, exec)
@@ -568,13 +651,13 @@ function M.new(ui, fs, ops, opts)
         if id and not focus_new then await_directory(id, loc, select_target) end
       end, { { icon = "↗", label = "From", value = fs.format(source.loc) } },
         { base = source.loc, directories = true, panes = choices, placeholder = "Path or ssh://host/path",
-          verb = "&Open pane" })
+          read = true, verb = "&Open pane" })
     end, here, enter_path and "E&nter path" or nil)
   end
 
   local function refresh_after_write(jobs, method, exec)
     local errors = {}
-    local _, err = load(panel.loc, nil, exec)
+    local err = load(exec)
     if err then errors[#errors + 1] = fs.format(panel.loc) .. " · " .. err end
     if not panes then return errors end
     local targets, list_error = panes.list()
@@ -606,8 +689,8 @@ function M.new(ui, fs, ops, opts)
 
   local function compare(other_id, other, notify, expected)
     -- Read both snapshots before touching the local listing or its marks.
-    local items, err, resolved = fs.list(panel.loc)
-    if not items then
+    local found, err = read_folder(panel.loc)
+    if not found then
       app:notify(fs.format(panel.loc) .. " · " .. (err or "Cannot compare directory"), "warning")
       return true
     end
@@ -628,7 +711,7 @@ function M.new(ui, fs, ops, opts)
     end
     local neighbors = {}
     for _, entry in ipairs(theirs) do neighbors[entry.name] = entry end
-    local warning = show_listing(resolved or panel.loc, items)
+    local warning = show_listing(found)
     local count = 0
     panel.marks, panel.list.marked = {}, {}
     for _, row in ipairs(panel.list.rows) do
@@ -652,7 +735,7 @@ function M.new(ui, fs, ops, opts)
     local event = panes and panes.poll()
     if not event then return false end
     if event.kind == "refresh" then
-      visit(panel.loc)
+      refresh()
     elseif event.kind == "compare" and same(panel.loc, event.to) then
       -- Either pane may have navigated while this request waited in the queue.
       local sender = panes.get(event.source_id)
@@ -945,16 +1028,16 @@ function M.new(ui, fs, ops, opts)
   end
 
   local function name_prompt(method, title, entry)
+    -- The folder the dialog names, also when the pane moves on meanwhile.
+    local current = entry or panel.list:current()
+    local base = current and parent(at(panel.loc, current.path)) or panel.loc
     local function validate(name)
       if name == "" or name == "." or name == ".." or name:find("/", 1, true) then
         return nil, "Enter one file or directory name"
       end
       if entry and name == entry.name then return nil, "Enter a different name" end
-      local current = entry or panel.list:current()
-      return child(current and parent(at(panel.loc, current.path)) or panel.loc, name)
+      return child(base, name)
     end
-    local current = entry or panel.list:current()
-    local base = current and parent(at(panel.loc, current.path)) or panel.loc
     prompt(title, entry and entry.name or "", "Name", validate, function(dest)
       local job = entry and { from = at(panel.loc, entry.path), to = dest } or { from = dest }
       confirm_jobs(title, method, { job }, dest.path)
@@ -1018,7 +1101,9 @@ function M.new(ui, fs, ops, opts)
   local function handle(self, key, y)
     if key == "accelerator" then key = alt_keys[y] or key end
     local entry = panel.list:current()
-    if key == "quit" and next(panel.marks) then
+    if panel.failed and changes_files[key] then
+      self:notify("This folder could not be read again. Refresh it before changing files.", "warning")
+    elseif key == "quit" and next(panel.marks) then
       panel.marks, panel.list.marked, panel.list.mark_range = {}, {}, nil
       publish_marks()
     elseif key == "switch_pane" then
@@ -1065,13 +1150,16 @@ function M.new(ui, fs, ops, opts)
     elseif key == "rename" then
       if entry then name_prompt("move", "Rename", entry) else self:notify("Select an item to rename", "warning") end
     elseif key == "path" then
-      prompt("Open directory", fs.format(panel.loc), "Directory", function(value)
-        local loc, err = fs.parse(value, panel.loc)
+      prompt("Open directory", fs.format(panel.loc), "Directory", function(exec, value)
+        local loc, err = fs.parse(value, panel.loc, exec)
         if not loc then return nil, err end
-        return visit(loc)
-      end, nil, { { icon = "↗", label = "From", value = fs.format(panel.loc) },
+        return read_folder(loc, exec)
+      end, function(found)
+        local err = arrive(found)
+        if err then self:notify(err, "warning") end
+      end, { { icon = "↗", label = "From", value = fs.format(panel.loc) },
         "Use file:/// for local paths or ssh://host/ for SSH." },
-        { base = panel.loc, directories = true, verb = "&Open", placeholder = "Path or ssh://host/path" })
+        { base = panel.loc, directories = true, read = true, verb = "&Open", placeholder = "Path or ssh://host/path" })
     elseif key == "history" then
       picker("Directory history", panel.history, function(item) visit(item.loc) end)
     elseif key == "sort" then
@@ -1138,22 +1226,21 @@ function M.new(ui, fs, ops, opts)
       local every = mode == "hidden" and 30 or mode == "idle" and 10 or (big and 8 or 2)
       local changed = opts.watch:poll(clock, every)
       if changed then panel.watch_pending = changed end
-      if not panel.watch_pending or (panel.watch_rest and clock < panel.watch_rest) then return false end
+      if not panel.watch_pending or reading() or panel.writing or (panel.watch_rest and clock < panel.watch_rest) then return false end
       changed, panel.watch_pending = panel.watch_pending, nil
       local started = os.clock()
-      load(panel.loc)
       -- A big folder that keeps changing (/tmp) re-lists at most every 30 s or
       -- more; Ctrl+R still reads it at once.
-      local entries = #(panel.entries or {})
-      local rest = math.max(1, 10 * (os.clock() - started), entries > 2000 and math.max(30, entries / 200) or 0)
-      panel.watch_rest = os.clock() + rest
-      opts.watch:hold(panel.watch_rest)
+      refresh(true, function()
+        local entries = #(panel.entries or {})
+        local rest = math.max(1, 10 * (os.clock() - started), entries > 2000 and math.max(30, entries / 200) or 0)
+        panel.watch_rest = os.clock() + rest
+        opts.watch:hold(panel.watch_rest)
+      end)
       if panel.on_watch then panel.on_watch(changed) end
-      return true
+      return false
     end } or nil,
-    on_refresh = function()
-      visit(panel.loc)
-    end,
+    on_refresh = function() refresh() end,
     selection_value = function()
       local e = panel.list:current()
       if e then return fs.format(at(panel.loc, e.path)) end
@@ -1170,11 +1257,16 @@ function M.new(ui, fs, ops, opts)
         end
       end
       local left
-      if panel.counts then
+      local going = visiting()
+      if going and going.loc and going.loc.host and panel.counts then
+        left = { { "Reading " .. fs.format(going.loc) .. "…", "muted" } }
+      elseif panel.failed and panel.counts then
+        left = { { "⚠ Not up to date · " .. ui.display(panel.failed), "warning" } }
+      elseif panel.counts then
         local metrics = directory_metrics(panel.counts, shown)
         left = ui.metric_spans(metrics, w, opts.icons)
       else
-        left = { { self.loading and "Reading " .. fs.format(panel.loc) .. "…" or "Directory unavailable", "muted" } }
+        left = { { reading() and "Reading " .. fs.format(panel.loc) .. "…" or "Directory unavailable", "muted" } }
       end
       local entry = panel.list:current()
       local right = {}
@@ -1194,40 +1286,18 @@ function M.new(ui, fs, ops, opts)
   -- files_reveal opens at a file's directory with the file selected. List the
   -- first location in the background: the pane draws at once with "Loading…"
   -- under its headings, even when the directory is large or remote.
-  if fs.list_async then
-    local start = panel.loc
-    -- "Loading…" holds the list's place until the first listing lands.
-    panel.list.received, panel.list.loading = nil, true
-    fs.list_async(app, start, function(items, err, resolved)
-      panel.list.loading = nil
-      if not same(panel.loc, start) then return false end
-      if not items then
-        panel.entries, panel.list.empty = {}, failure_state(start, err)
-        panel.counts = nil
-        populate(false, true)
-        app:notify(err, "warning")
-        return true
-      end
-      local warning = show_listing(resolved or start, items)
-      if opts.select then
-        panel.list:select_id(opts.select)
-        local chosen = panel.list:current()
-        if not chosen or chosen.path ~= opts.select then
-          warning = "Missing or hidden · " .. ui.display(opts.select)
-        end
-      end
-      if warning then app:notify(warning, "warning") end
-      return true
-    end)
-  else
-    local ok = visit(panel.loc, opts.select)
+  -- "Loading…" holds the list's place until the first listing lands.
+  panel.list.received, panel.list.loading = nil, true
+  refresh(false, function()
+    if not opts.select or not panel.counts then return end
+    panel.list:select_id(opts.select)
     local chosen = panel.list:current()
-    if ok and opts.select and (not chosen or chosen.path ~= opts.select) then
+    if not chosen or chosen.path ~= opts.select then
       app:notify("Missing or hidden · " .. ui.display(opts.select), "warning")
     end
-  end
+  end)
   -- Re-root from outside (the work pane moved to another machine).
-  panel.visit = visit
+  panel.visit, panel.going = visit, visiting
   return app, panel
 end
 
