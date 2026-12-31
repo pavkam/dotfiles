@@ -3,6 +3,7 @@
 local json = require("tests.support.json")
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 local ui = dofile(root .. "/lib/ui.lua")
+ui.clipboard_writer = function() return { "pbcopy" } end
 local model = assert(loadfile(root .. "/plugins/mesh/model.lua"))(ui)
 
 local uuid = "-01a2b740-1111-4222-8333-0123456789ab"
@@ -365,10 +366,13 @@ describe("Mesh pane", function()
     local host = { args = args or {}, session_id = "s", block_id = "viewer", json = json, block = { call = function() end },
       session = { new_split = function(spec) state.split = spec return { block_ids = { "child" } } end, list_blocks = function() return { blocks = {} } end },
       call = function() return {} end }
-    host.exec = setmetatable({ start = function(argv)
+    host.exec = setmetatable({ start = function(argv, options)
       state.ran = argv
+      if argv[1] == "pbcopy" then state.copied = options.stdin end
+      if argv[1] == "sh" then state.starts, state.detached = (state.starts or 0) + 1, options.detach end
       local reply = table.concat(argv, " "):find("overview", 1, true) and state.reply or state.text or state.reply
-      return { running = function() return false end, kill = function() end,
+      return { running = function() return false end,
+        kill = function() state.killed = argv[1] == "sh" or state.killed end,
         wait = function() return { ok = true, stdout = reply, stderr = "" } end }
     end }, { __call = function(_, argv)
       state.ran = argv
@@ -437,6 +441,8 @@ describe("Mesh pane", function()
     app:handle("restart_mesh")
     assert.equal("sh", state.ran[1])
     assert.truthy(state.ran[3]:find('stop; "$@" start', 1, true))
+    state.reply = json.encode(fixture())
+    screen()
     app:notify(nil)
     local data = fixture()
     data.warning = "The daemon runs other code"
@@ -444,6 +450,68 @@ describe("Mesh pane", function()
     state.reply = json.encode(data)
     screen(90, 34)
     assert.truthy(screen():find("Press F5 to restart it", 1, true))
+  end)
+
+  -- Names of agents are looked up all the time here, so look for the restart alone.
+  local function starting(app)
+    for _, work in ipairs(app:work()) do if work.kind == "busy" then return true end end
+    return false
+  end
+
+  it("shows a restart as work until another process answers", function()
+    local data = fixture()
+    data.pid, data.warning = 41, "The daemon runs other code"
+    local state = { reply = json.encode(data) }
+    local app, screen = launch(state)
+    screen()
+    assert.is_false(starting(app))
+    app:handle("restart_mesh")
+    assert.is_true(starting(app))
+    assert.truthy(screen():find("Starting mesh…", 1, true))
+    app:handle("restart_mesh")
+    assert.equal(1, state.starts, "One start at a time")
+    data.warning = nil
+    state.reply = json.encode(data)
+    screen()
+    assert.is_true(starting(app), "The old process still answers")
+    state.reply = '{"running":false}'
+    assert.truthy(screen():find("Starting mesh…", 1, true))
+    data.pid = 42
+    state.reply = json.encode(data)
+    screen()
+    assert.is_false(starting(app))
+    assert.equal("Mesh is running", app.notice.text)
+    assert.equal(1, state.starts)
+  end)
+
+  it("gives up on a mesh that does not start, and starts it again only when asked", function()
+    local state = { reply = '{"running":false}' }
+    local app, screen = launch(state)
+    screen()
+    app:handle("restart_mesh")
+    app:on_tick(os.time() + 5)
+    screen()
+    assert.is_true(starting(app))
+    app:on_tick(os.time() + 16)
+    screen()
+    assert.is_false(starting(app))
+    assert.equal("Mesh did not start in 15 seconds. Press F5 to try again", app.notice.text)
+    assert.equal("error", app.notice.kind)
+    assert.equal(1, state.starts)
+    app:handle("restart_mesh")
+    assert.equal(2, state.starts)
+  end)
+
+  it("lets a restart go on when the pane closes", function()
+    local state = { reply = '{"running":false}' }
+    local app, screen = launch(state)
+    screen()
+    app:handle("restart_mesh")
+    app:handle("quit")
+    assert.is_false(app:holds_close())
+    app:shutdown()
+    assert.same({ 1, nil }, { state.starts, state.killed })
+    assert.is_true(state.detached)
   end)
 
   it("says nothing about the mesh before it knows", function()
@@ -499,9 +567,22 @@ describe("Mesh pane", function()
     local app, screen = launch(state)
     screen()
     app:handle("tab") app:handle("tab")
-    assert.equal("one\ntwo\nthree", app:selection_value())
+    local function copy()
+      state.ran = nil
+      app:handle("copy")
+      assert.is_nil(state.ran, "A key runs no command")
+      for _ = 1, 3 do clock = clock + 1 app:poll_work(clock) end
+    end
+    copy()
+    assert.equal("one\ntwo\nthree", state.copied)
     state.text = json.encode({ error = "No route to laptop." })
-    assert.same({ nil, "No route to laptop." }, { app:selection_value() })
+    copy()
+    assert.same({ "No route to laptop.", "error" }, { app.notice.text, app.notice.kind })
+    assert.equal("one\ntwo\nthree", state.copied, "Never the start in its place")
+    state.ran = nil
+    app:handle("palette")
+    app:frame(90, 30)
+    assert.is_nil(state.ran, "Nor does Actions")
   end)
 
   it("shows the last four messages of all computers below a tab that leaves room for them, or none", function()
@@ -556,7 +637,9 @@ describe("Mesh pane", function()
     end
     for _ = 1, 2 do app:handle("click", row, 10) app:handle("release", row, 10) end
     assert.equal("p2", opened())
-    assert.equal("all of it", app:selection_value())
+    app:handle("copy")
+    for _ = 1, 3 do clock = clock + 1 app:poll_work(clock) end
+    assert.equal("all of it", state.copied)
     app:handle("up") app:handle("up")
     assert.not_equal("all of it", app:selection_value())
     for _ = 1, 12 do app:handle("down") end
