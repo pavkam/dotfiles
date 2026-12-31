@@ -59,6 +59,19 @@ export MESH_MACHINE='{"details":"Has the simulator","allow_projects":["app","doc
 
 All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `spawn` to false to prevent Mesh from starting any worker. A nonempty allow list restricts project names. Deny takes precedence, ignoring case. `mesh machines --project NAME` shows the policy decision for that name. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
 
+## Worker dispatch
+
+Start with `mesh list` and `mesh inspect HOST`. Inspect returns session names, active coding programs, their states and Mesh addresses when known. It does not read screens. A partial result means at least one pane or session could not be checked. Contact the existing owner first.
+
+```sh
+mesh spawn laptop --harness codex --workspace release-notes --description "Check release notes" \
+  --cwd '~/Development/docs' --id release-42 --brief - --dry-run < assignment.txt
+```
+
+Omit `--dry-run` to launch a lead. Alternatively choose `--role dev`, `review` or `ux`. Use the same ID and identical input for retries. Each destination retains its receipt for seven days, scoped to the sender. A created tab can still be waiting for sign-in or trust. Only a joined worker has a Mesh address. Inspect before acting on an exited or uncertain result. The brief is available through `mesh brief ID` to the assigned pane for one day. Keep secrets out of assignments.
+
+Any registered agent with direct Rex access can request a worker. Mail links alone cannot start one. The receiving daemon verifies the Rex connection and a one-use proof from the sender, resolves the existing checkout and checks its original project name and the workspace against local restrictions. A project allow list applies to the checkout name. A deny list also blocks the workspace. Mesh chooses the executable on the destination. It accepts no shell, model, environment or approval overrides. The worker runs with that account's existing harness permissions.
+
 ## Fleet events
 
 A service of this computer, such as a health monitor, tells every agent in `general` that a machine is under pressure, unreachable or healthy again:

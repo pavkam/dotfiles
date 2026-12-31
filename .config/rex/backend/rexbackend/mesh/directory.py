@@ -11,6 +11,7 @@ from . import GENERAL, MAX_CHANNELS, UNKNOWN, MeshError, Unreachable, encode, me
 from . import fleet
 from .backend import Gone
 from .boards import PATIENCE, Boards
+from .dispatch import Dispatch
 from .identity import Caller
 from .machines import Machines
 from .network import Network
@@ -110,6 +111,7 @@ class Directory:
         self.stopping = asyncio.Event()
         self.network = Network(host, self)
         self.machines = Machines(self)
+        self.dispatch = Dispatch(self)
 
     def local(self):
         # A machine's short hostname can change between daemon starts.
@@ -408,6 +410,8 @@ class Directory:
         op = doc.get("op")
         if op == "machine":
             return await self.machines.get(self.host)
+        if op == "verify-dispatch":
+            return self.dispatch.verify(origin, doc)
         # The Mesh pane shows the user the messages of every computer.
         if op == "traffic":
             return self.traffic.answer(doc["node"], doc["after"])
@@ -652,6 +656,15 @@ class Directory:
         if op == "leave":
             self.depart(caller)
         sender = self.acting(args, caller)
+        return await self.as_member(sender, args)
+
+    async def as_member(self, sender, args):
+        """Only for locally authenticated agents."""
+        op = args["op"]
+        if op in ("spawn", "inspect"):
+            return await self.dispatch.ask(sender, args)
+        if op == "brief":
+            return self.dispatch.brief(sender, args["id"])
         if op == "whoami":
             return {**sender, "channels": sorted(sender["channels"])}
         if op == "leave":

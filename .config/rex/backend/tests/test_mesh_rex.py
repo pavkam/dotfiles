@@ -101,6 +101,45 @@ class RealRex(unittest.TestCase):
             time.sleep(0.1)
         self.fail(self.mesh("b", "status"))
 
+    def test_worker_starts_through_a_direct_forward_once_in_the_right_checkout(self):
+        # A registered requester on b, a real destination Rex on c, no model usage.
+        self.panes["b"] = Pane(self.root / "b", "requester")
+        self.addCleanup(lambda: self.panes.pop("b").exit())
+        binary = self.root / "c/.local/bin"
+        (binary / "rex").unlink()
+        (binary / "rex").symlink_to(self.rex)
+        worker = binary / "claude"
+        worker.write_text("#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$MESH_DESCRIPTION\" \"$@\" > started\nexec sleep 60\n")
+        worker.chmod(0o700)
+        checkout = self.root / "c/Project Space"
+        (checkout / ".git").mkdir(parents=True)
+        self.mesh("a", "start")
+        self.mesh("c", "start")
+        self.mesh("b", "join", "--role", "lead", "--description", "Request a worker")
+        self.linked()
+        for _ in range(60):
+            if self.mesh("c", "list"):
+                break
+            time.sleep(0.1)
+        args = ["spawn", "c", "--harness", "claude", "--cwd", str(checkout), "--workspace", "release-check",
+                "--description", "Check the release", "--id", "one", "--brief", "Only the worker reads this"]
+        self.assertEqual(self.mesh("b", *args, "--dry-run")["status"], "ready")
+        made = self.mesh("b", *args)
+        self.assertEqual(made["status"], "created", made)
+        self.assertEqual(self.mesh("b", *args), made)
+        for _ in range(60):
+            if (checkout / "started").exists():
+                break
+            time.sleep(0.1)
+        started = (checkout / "started").read_text()
+        self.assertEqual(started.splitlines()[:2], [str(checkout), "Check the release"])
+        self.assertIn("mesh brief " + made["id"], started)
+        self.assertNotIn(args[-1], started)
+        info = self.mesh("b", "inspect", "c")
+        self.assertEqual([s["workspace"] for s in info["sessions"]].count("release-check"), 1)
+        self.assertEqual(len(self.forwards("c")), 1)
+        self.control("c", "kill", made["session_id"])
+
     def test_only_middle_host_can_dial(self):
         self.mesh("a", "join", "--role", "lead", "--description", "Check the release")
         self.mesh("c", "join", "--role", "writer", "--description", "Check the release")

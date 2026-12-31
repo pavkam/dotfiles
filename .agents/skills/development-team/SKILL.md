@@ -75,7 +75,7 @@ Everything a team opens carries one work name of two or three words, the same on
 - **Mac work needs a Mac**: Apple apps, Xcode, simulators, anything seen or run on macOS. A Linux computer takes only the rest, such as servers, web, scripts, documents and reading code.
 - The computer needs a clone of the repository and a signed-in agent. Members there use a worktree of that clone.
 - Commits travel as a pushed branch where pushing is allowed, else as a `git bundle` that you copy over.
-- Employer work stays on the employer's computer. Other work goes there only when the project already has a clone there.
+- Respect the machine's Mesh restrictions and public note even when starting work directly through Rex. Employer work stays on the employer's computer. Other work goes there only when the project already has a clone there.
 
 ## Remove the bottleneck
 

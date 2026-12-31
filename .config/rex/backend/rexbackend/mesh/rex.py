@@ -10,7 +10,7 @@ import signal
 import subprocess
 from pathlib import Path
 
-from . import MAX_FRAME, MeshError, hostname, slug, text
+from . import MAX_FRAME, MeshError, encode, hostname, new_id, read_frame, slug, text
 from .backend import Backend, Found, Gone
 
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -78,10 +78,10 @@ class Rex(Backend):
         return found["sessions"][0]["session_id"]
 
     @contextlib.asynccontextmanager
-    async def reach(self, host):
+    async def reach(self, host, *, transient=False):
         session, proc = await self.session(host), None
         # Always the same path for a host. When it slept and could not end a forward, the next one takes that over.
-        local = self.folder / hashlib.sha256(host.encode()).hexdigest()[:8]
+        local = self.folder / (new_id()[:8] if transient else hashlib.sha256(host.encode()).hexdigest()[:8])
         try:
             proc = await asyncio.create_subprocess_exec(
                 "sh", "-c", TIED, "sh",
@@ -111,6 +111,20 @@ class Rex(Backend):
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(proc.pid, signal.SIGKILL)
             local.unlink(missing_ok=True)
+
+    async def direct(self, host, request):
+        """A separate Rex forward, never through an intermediary or the mail protocol."""
+        try:
+            async with self.reach(host, transient=True) as (reader, writer):
+                writer.write(encode(request))
+                answer = await asyncio.wait_for(read_frame(reader), 23)
+        except (OSError, EOFError, ValueError, asyncio.TimeoutError):
+            raise MeshError("No Rex response. Inspect the destination before retrying with the same request ID.") from None
+        if "error" in answer:
+            raise MeshError(text(answer["error"], "Rex error", 512))
+        if not isinstance(answer.get("result"), dict):
+            raise MeshError("Invalid Rex response. Check the destination before retrying.")
+        return answer["result"]
 
     async def wake(self, host):
         # A block outside every window. It closes when the command ends, and the daemon stays.

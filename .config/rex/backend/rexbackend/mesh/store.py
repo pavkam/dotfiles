@@ -101,6 +101,10 @@ class Store:
             self.db.execute("""DELETE FROM outbox WHERE created<? AND status!='received'
                                AND json_extract(document,'$.event') IS NULL""", (now - KEEP_FOR,))
             self.db.execute("DELETE FROM meta WHERE key LIKE 'fleet:%' AND json_extract(value,'$.at')<?", (now - FLEET_FOR,))
+            self.db.execute("DELETE FROM meta WHERE key LIKE 'launch:%' AND json_extract(value,'$.at')<?", (now - FLEET_FOR,))
+            self.db.execute("""UPDATE meta SET value=json_remove(value,'$.brief')
+                               WHERE key LIKE 'launch:%' AND json_extract(value,'$.at')<?
+                               AND json_extract(value,'$.brief') IS NOT NULL""", (now - KEEP_FOR,))
             self.db.execute("""DELETE FROM outbox WHERE created<? AND json_extract(document,'$.event') IS NOT NULL""",
                             (now - FLEET_FOR,))
             self.db.execute("UPDATE outbox SET status='failed',error=? WHERE status='pending' AND created<?",
@@ -109,6 +113,17 @@ class Store:
                                             (now - RETRY_FOR,)).fetchall():
                 self.tracked(ident, "failed", LATE)
             self.db.execute("DELETE FROM messages WHERE created<?", (now - KEEP_FOR,))
+
+    def save_launch(self, ident, record):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("launch:" + ident, json.dumps(record)))
+
+    def launch_record(self, ident):
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", ("launch:" + ident,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def launches(self):
+        return [json.loads(row[0]) for row in self.db.execute("SELECT value FROM meta WHERE key LIKE 'launch:%'")]
 
     def change(self):
         """The next number for a changed row, in a transaction. Two rows never share one, so a page can end anywhere."""

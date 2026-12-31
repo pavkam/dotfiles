@@ -19,7 +19,7 @@ from pathlib import Path
 from . import BUILD, COMMAND, MAX_FRAME, MeshError, encode, hostname, read_frame
 from .backend import load
 from .directory import Directory
-from .identity import identify
+from .identity import identify, peer_pid
 from .network import Link
 
 
@@ -212,6 +212,8 @@ async def serve(home, path, backend):
                         (home / "stopped").touch()
                         stopped.set()
                         result = {"running": False}
+                    elif args["op"] == "dispatch":
+                        result = await directory.dispatch.accept(args, peer_pid(writer.get_extra_info("socket")))
                     elif args["op"] in ("start", "status", "overview"):
                         op = "status" if args["op"] == "start" else args["op"]
                         result = {"running": True, "pid": os.getpid(), "build": BUILD,

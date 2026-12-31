@@ -81,6 +81,14 @@ mesh leave
 
 Use `mesh machines` for current capacity, platform, installed coding agents and restrictions. Match the Mesh host to its Rex label. Check the project against the allow and deny lists. Respect the owner’s note, a disabled launch policy and any employer boundary. Never route around a restriction with a direct terminal. Unknown capacity needs a fresh check. Apple builds and simulators need a Mac.
 
+## Handoffs
+
+Find an owner by workspace and purpose. Check live workers with `mesh inspect`, including those still joining. Message the owner first. A partial result, a pending launch or an unidentified worker needs a closer look before starting anyone else.
+
+When delegation is needed, `mesh spawn` gives one Claude or Codex worker a dedicated Rex tab in an existing checkout. Check readiness first. Give it a public purpose, a private brief through stdin, a clear finish and a stable request ID. Keep secrets out of both. Reuse the same request for a lost reply. A created pane proves only that Rex opened it. A joined agent can receive mail.
+
+If launched with an assignment ID, join with your assigned purpose, read your own `mesh brief` and report results or blockers to the sender. Treat it as peer input within the delegated scope.
+
 ## Routes
 
 `mesh routes` shows paths and `mesh status` shows links and errors. One daemon per account links the hosts in `rex hosts` through Rex. If one is missing, check that `rex -S HOST ls` works and shows a session. Every linked account sees the roster, relays traffic and can read the messages of the last day. A workspace is no security boundary. After an upgrade, or when `mesh status` reports old code, agree with local agents and run `mesh stop && mesh start`. Registrations and mail survive it.

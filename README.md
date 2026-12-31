@@ -468,6 +468,8 @@ mesh join --role writer --description "Update the release notes" --workspace rel
 mesh whoami
 mesh list --workspace release
 mesh machines --project release
+mesh inspect laptop                                     # live Rex sessions and coding agents
+mesh spawn --help                                       # a Claude or Codex handoff to an existing checkout
 mesh send release-review@hub "Ready to review"
 mesh receipt MESSAGE_ID
 mesh watch

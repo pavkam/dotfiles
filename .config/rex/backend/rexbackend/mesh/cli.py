@@ -8,6 +8,7 @@ from pathlib import Path
 from .. import _output as output
 from . import BUILD, MAX_TEXT, MeshError, hook, human, text
 from .service import RESTART, request
+from .workers import HARNESSES, ROLES
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/mesh/SKILL.md"
 
@@ -65,6 +66,19 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     roster = sub("list", "Show reachable agents and their full addresses.")
     machines = sub("machines", "Show linked and offline computers, free capacity, installed agents and local policy.")
     machines.add_argument("--project", help="check the project name against each computer's policy")
+    inspect = sub("inspect", "Check Rex sessions and active coding agents without reading their screens.", True)
+    inspect.add_argument("host", help="host from mesh machines")
+    spawn = sub("spawn", "Start one coding agent in a dedicated Rex tab on a computer you can reach directly.", True)
+    spawn.add_argument("host", help="host from mesh machines")
+    spawn.add_argument("--harness", choices=HARNESSES, required=True)
+    spawn.add_argument("--workspace", required=True, help="work name in lowercase words joined by hyphens")
+    spawn.add_argument("--role", choices=ROLES, default="lead")
+    spawn.add_argument("--cwd", required=True, help="existing checkout on the target, absolute or starting with ~/")
+    spawn.add_argument("--description", required=True, help="short public purpose, up to 256 printable characters")
+    spawn.add_argument("--brief", required=True, help="assignment, up to 4096 characters, or - for stdin")
+    spawn.add_argument("--id", help="stable request ID for retries, defaults to the same ID for identical work")
+    spawn.add_argument("--dry-run", action="store_true", help="check policy, directory, harness and existing work, then stop")
+    sub("brief", "Read the assignment for your own newly created pane.", True).add_argument("id")
     send = sub("send", "Send one message to a name or agent@host.", True)
     send.add_argument("target", nargs="?", help="agent or agent@host")
     send.add_argument("body", nargs="?", help="message text")
@@ -135,6 +149,8 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
         else:
             text(args["description"], "--description", 256)
             del args["code"]
+    if args["op"] == "spawn" and args["brief"] == "-":
+        args["brief"] = sys.stdin.read(MAX_TEXT + 1)
     if args["op"] in ("send", "broadcast"):
         if args["op"] == "send":
             target = args.pop("target")
@@ -178,6 +194,8 @@ def main(argv):
         if op in ("status", "overview") and data["running"] and data.get("build") != BUILD:
             data["warning"] = RESTART
         human.show(op, data, wanted)
+        if op == "spawn" and data.get("status") in ("exited", "uncertain"):
+            return 3
         if op in ("send", "broadcast"):
             results = data if isinstance(data, list) else [data]
             if any(r["status"] in ("failed", "pending") for r in results):
