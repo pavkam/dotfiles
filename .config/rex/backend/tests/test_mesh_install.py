@@ -66,7 +66,7 @@ class MeshInstall(unittest.TestCase):
             result = pane.run([self.binary, *args], dict(self.env, REX_BLOCK=pane.block))
             self.assertEqual(result.returncode, 0, (args, result.stderr, result.stdout))
             return json.loads(result.stdout)
-        member = lead("join", "--role", "lead")
+        member = lead("join", "--role", "lead", "--description", "Check the release")
         self.assertEqual(member["address"], f"lead-{pane.block[6:]}@station")
         self.assertEqual([row["id"] for row in member.pop("available")], ["general"])
         self.install()

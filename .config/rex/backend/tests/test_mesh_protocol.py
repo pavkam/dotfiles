@@ -68,7 +68,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
 
     async def join(self, label):
         self.callers.setdefault(label, caller(label, 101 + len(self.callers)))
-        joined = await self.run_as(label, "join", role="dev", description="")
+        joined = await self.run_as(label, "join", role="dev", description="Check the search index")
         return self.directory.registered(joined["id"])
 
     async def member(self, label):
@@ -350,7 +350,7 @@ class Claims(Case):
         """An agent the kernel cannot place, which says that it runs in the worker's pane."""
         self.callers["rival"] = caller("rival", 999)
         self.backend.unplaced.add(999)
-        return await self.run_as("rival", "join", role="dev", description="", **{"from": self.target["from"]})
+        return await self.run_as("rival", "join", role="dev", description="Check the search index", **{"from": self.target["from"]})
 
     async def test_only_the_agent_that_reads_a_pane_can_take_its_id(self):
         for days in range(3):
@@ -412,9 +412,9 @@ class Claims(Case):
 
     async def test_one_agent_has_one_id(self):
         with self.assertRaisesRegex(MeshError, "You are already worker-102@here. Run mesh leave"):
-            await self.run_as("worker", "join", role="dev", description="", **{"from": "fake:elsewhere"})
+            await self.run_as("worker", "join", role="dev", description="Check the search index", **{"from": "fake:elsewhere"})
         await self.run_as("worker", "leave")
-        joined = await self.run_as("worker", "join", role="dev", description="", **{"from": "fake:elsewhere"})
+        joined = await self.run_as("worker", "join", role="dev", description="Check the search index", **{"from": "fake:elsewhere"})
         self.assertEqual(joined["address"], "worker-elsewhere@here")
 
     async def test_an_unanswered_agent_keeps_its_id_and_mail_until_it_stops(self):
@@ -454,18 +454,30 @@ class Sessions(Case):
         await asyncio.gather(*self.directory.arriving.values(), return_exceptions=True)
         self.assertEqual(self.directory.arriving, {})
 
+    async def test_purpose_required_even_for_raw_requests_and_start_hooks(self):
+        for purpose in (None, "", "   ", "a\nb", "a" * 257):
+            with self.subTest(purpose=purpose), self.assertRaisesRegex(MeshError, "description"):
+                await self.run_as("new", "join", role="dev", description=purpose)
+        self.assertEqual(await self.run_as("new", "arrive"), {"needs_description": True})
+        await self.settled()
+        self.assertEqual(len(self.directory.local()), 2)
+        self.assertEqual(self.backend.asked, [])
+        # Keep accepting rosters and mailboxes from earlier versions.
+        old = {**self.remote("old"), "description": ""}
+        self.assertEqual(self.directory.validate(old, "peer")["description"], "")
+
     async def test_a_new_session_joins_once_rex_sees_it(self):
         self.backend.unseen.add(500)
-        self.assertEqual(await self.run_as("new", "arrive"), {"arriving": True})
+        self.assertEqual(await self.run_as("new", "arrive", description="Fix the index"), {"arriving": True})
         await asyncio.sleep(0.05)
         with self.assertRaisesRegex(MeshError, "not joined"):
             await self.run_as("new", "whoami")
         self.backend.unseen.clear()
         await self.settled()
         member = await self.run_as("new", "whoami")
-        self.assertEqual((member["role"], member["description"], member["channels"]), ("agent", "", ["general"]))
+        self.assertEqual((member["role"], member["description"], member["channels"]), ("agent", "Fix the index", ["general"]))
         # After /clear the same agent starts again and stays who it is.
-        self.assertEqual((await self.run_as("new", "arrive"))["id"], member["id"])
+        self.assertEqual((await self.run_as("new", "arrive", description="Fix the index"))["id"], member["id"])
         self.assertEqual(self.directory.arriving, {})
 
     async def test_a_passing_problem_of_rex_does_not_end_it(self):
@@ -476,13 +488,13 @@ class Sessions(Case):
                 raise busy.pop()
             return await find(*args)
         with mock.patch.object(self.backend, "find", flaky):
-            await self.run_as("new", "arrive")
+            await self.run_as("new", "arrive", description="Fix the index")
             await self.settled()
         self.assertEqual((await self.run_as("new", "whoami"))["role"], "agent")
 
     async def test_what_an_agent_said_itself_stays(self):
         self.backend.unseen.add(500)
-        await self.run_as("new", "arrive")
+        await self.run_as("new", "arrive", description="Fix the index")
         self.backend.unseen.clear()
         mine = await self.run_as("new", "join", role="lead", description="Search")
         await self.settled()
@@ -490,13 +502,13 @@ class Sessions(Case):
         self.assertEqual((now["id"], now["role"], now["description"]), (mine["id"], "lead", "Search"))
         # And an agent that joined through the hook can still say what it does.
         await self.run_as("new", "leave")
-        await self.run_as("new", "arrive")
+        await self.run_as("new", "arrive", description="Fix the index")
         await self.settled()
         self.assertEqual((await self.run_as("new", "join", role="lead", description="Search"))["role"], "lead")
 
     async def test_a_session_that_ends_early_never_joins(self):
         self.backend.unseen.add(500)
-        await self.run_as("new", "arrive")
+        await self.run_as("new", "arrive", description="Fix the index")
         with self.assertRaisesRegex(MeshError, "not joined"):
             await self.run_as("new", "leave")
         self.backend.unseen.clear()
@@ -505,7 +517,7 @@ class Sessions(Case):
 
     async def test_an_agent_without_a_pane_of_its_own_gets_neither_an_id_nor_a_code(self):
         self.backend.unplaced.add(500)
-        await self.run_as("new", "arrive")
+        await self.run_as("new", "arrive", description="Fix the index")
         await self.settled()
         self.assertEqual((len(self.directory.local()), self.backend.asked), (2, []))
         with self.assertRaisesRegex(MeshError, "Only an agent"):
@@ -513,9 +525,9 @@ class Sessions(Case):
 
     async def test_it_gives_up_and_a_second_start_replaces_the_first(self):
         self.backend.unseen.add(500)
-        await self.run_as("new", "arrive")
+        await self.run_as("new", "arrive", description="Fix the index")
         first = self.directory.arriving[500]
-        await self.run_as("new", "arrive")
+        await self.run_as("new", "arrive", description="Fix the index")
         await self.settled()
         self.assertTrue(first.cancelled())
         self.assertEqual(len(self.directory.local()), 2)

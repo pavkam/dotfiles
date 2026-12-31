@@ -4,7 +4,7 @@
 
 | Tab | Shows |
 |---|---|
-| Nodes | Every computer, how it is reached, and its agents with their role and unread mail |
+| Nodes | Every computer, how it is reached, and its agents with their purpose, role and unread mail |
 | Channels | Every channel with its agents, its messages of the last day and what it is for. `general` holds everyone and comes last |
 | Traffic | The messages of the last 24 hours between all agents of the mesh, with how far each got. It lists the latest 200 |
 
@@ -34,7 +34,7 @@ The backend modules: `cli` (arguments and output), `service` (daemon and its soc
 
 The hooks of Claude Code and Codex run `mesh hook start` and `mesh hook end`. [agent-hooks.py](../../../shell/agent-hooks.py) puts them into the settings, and `hook.py` decides what they do, so that can change without a change to the settings.
 
-Rex sees a new agent about half a second after its start hook began. The hook therefore only reports the session. The daemon notes which process that was, waits until Rex sees it and joins it in the background, for at most 25 seconds. A restart of the daemon within that time forgets the session, and then the agent joins by itself. A hook never types a code into a pane, never starts a mesh that someone stopped and never fails a session. **/clear** ends and starts a session in the same process, which keeps its ID and mail.
+Rex sees a new agent about half a second after its start hook began. The hook reports a session with its assigned purpose from `MESH_DESCRIPTION`. Without it, the agent must explicitly join with a nonblank description. A roster from an older peer can still have blank purposes. The daemon notes which process that was, waits until Rex sees it and joins it in the background, for at most 25 seconds. A restart of the daemon within that time forgets the session, and then the agent joins by itself. A hook never types a code into a pane, never starts a mesh that someone stopped and never fails a session. **/clear** ends and starts a session in the same process, which keeps its ID and mail.
 
 ## Links
 

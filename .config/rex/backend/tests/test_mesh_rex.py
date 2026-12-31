@@ -102,8 +102,8 @@ class RealRex(unittest.TestCase):
         self.fail(self.mesh("b", "status"))
 
     def test_only_middle_host_can_dial(self):
-        self.mesh("a", "join", "--role", "lead")
-        self.mesh("c", "join", "--role", "writer")
+        self.mesh("a", "join", "--role", "lead", "--description", "Check the release")
+        self.mesh("c", "join", "--role", "writer", "--description", "Check the release")
         self.mesh("b", "start")
         self.linked()
         self.assertEqual([len(self.forwards(node)) for node in "ac"], [1, 1])
@@ -141,8 +141,8 @@ class RealRex(unittest.TestCase):
         return [line for line in found if f"{self.root}/{node}/" in line and " forward new " in line and "sh -c" not in line]
 
     def test_a_killed_daemon_leaves_no_forwards(self):
-        self.mesh("a", "join", "--role", "lead")
-        self.mesh("c", "join", "--role", "writer")
+        self.mesh("a", "join", "--role", "lead", "--description", "Check the release")
+        self.mesh("c", "join", "--role", "writer", "--description", "Check the release")
         for _ in range(3):
             pid = self.mesh("b", "start")["pid"]
             self.linked()
@@ -157,8 +157,8 @@ class RealRex(unittest.TestCase):
         self.assertEqual([len(self.forwards(node)) for node in "ac"], [1, 1])
 
     def test_a_computer_that_sleeps_keeps_one_forward(self):
-        self.mesh("a", "join", "--role", "lead")
-        self.mesh("c", "join", "--role", "writer")
+        self.mesh("a", "join", "--role", "lead", "--description", "Check the release")
+        self.mesh("c", "join", "--role", "writer", "--description", "Check the release")
         self.mesh("b", "start")
         self.linked()
         for _ in range(2):

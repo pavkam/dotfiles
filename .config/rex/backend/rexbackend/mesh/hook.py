@@ -8,7 +8,7 @@ import os
 import sqlite3
 import sys
 
-from . import MeshError
+from . import MeshError, text
 from .service import request
 
 # The program keeps running after these, with a new conversation. Its mail and channels stay.
@@ -21,7 +21,11 @@ def start(source):
     if source == "compact":
         # The same conversation goes on. An agent that left did so on purpose.
         return request({"op": "whoami", "agent": None})
-    return request({"op": "arrive"})
+    try:
+        description = text(os.environ.get("MESH_DESCRIPTION"), "description", 256)
+    except MeshError:
+        description = None
+    return request({"op": "arrive", "description": description})
 
 
 def say(agent, text):
@@ -41,9 +45,14 @@ def run(when, agent):
             os.environ["CODEX_THREAD_ID"] = data["session_id"]
         if when == "start":
             member = start(data.get("source"))
-            say(agent, f"[mesh] You are on mesh as {member['address']}." if "address" in member else
-                "[mesh] The session hook adds you to mesh. If mesh whoami says that you have not joined, "
-                "run mesh join yourself.")
+            if "address" in member:
+                say(agent, f"[mesh] You are on mesh as {member['address']}.")
+            elif member.get("arriving"):
+                say(agent, "[mesh] Registering your assigned purpose. If mesh whoami says you have not joined, "
+                    "run mesh join with --role and --description.")
+            else:
+                say(agent, "[mesh] Join with mesh join --role ROLE --description \"Your current purpose\" "
+                    "when you start work. Use a short description safe for every linked account.")
         elif not (agent == "claude" and data.get("reason") in GOES_ON) and request({"op": "status"})["running"]:
             request({"op": "leave", "agent": None})
     except (MeshError, OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):

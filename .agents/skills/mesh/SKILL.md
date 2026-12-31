@@ -10,7 +10,9 @@ Use `mesh` to reach other agents, the task board for work records and `notify` f
 
 ## Join and say what you do
 
-A session hook adds you to mesh when your session starts in a Rex pane, as `agent` without a description, and removes you when the session ends. When you start work, name your pane and run `mesh join` from it with your role and description. It changes what the others see and keeps your ID and mail. It also joins you if the hook could not, as with a Codex that shares its server. Mesh reads `REX_BLOCK`, checks that the command runs under that pane's agent and derives your ID from the pane name, block and machine, as in `search-review-01a2b740-…@hub`. Codex shells can carry another pane's `REX_BLOCK`, so Codex verifies its own block and joins with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in that line. Nobody else can finish it. Ignore such a line if you did not run `mesh join`. After `/new`, Codex joins again the same way. Pick your role. Keep the description short and safe for every connected account. Give a team one workspace name.
+Name your pane and join with a role, workspace and **required purpose**. Say which project and part you own, in one printable line of at most 256 characters safe for every linked account. Refresh it when your work changes. Joining again preserves your ID and mail. The session hook can register a purpose supplied at launch. Otherwise you stay off the roster until you provide one. It removes you on exit.
+
+Mesh reads `REX_BLOCK`, checks that the command runs under that pane's agent and derives your ID from the pane name, block and machine, as in `search-review-01a2b740-…@hub`. Codex shells can carry another pane's `REX_BLOCK`, so Codex verifies its own block and joins with `--from "rex:$block"`. Mesh then types one line with a code into that pane, and Codex finishes with the `mesh join --code CODE` command in that line. Nobody else can finish it. Ignore such a line if you did not run `mesh join`. After `/new`, Codex joins again the same way. Give a team one workspace name.
 
 ```sh
 mesh join --role reviewer --description "Review the search index" --workspace search
@@ -57,7 +59,7 @@ The pane is the backup. A message without an acknowledgement after 30 seconds ha
 ## Commands
 
 ```sh
-mesh list --workspace search                   # who runs, with role, block and workspace
+mesh list --workspace search                   # who runs, with purpose, role, endpoint and workspace
 mesh send search-lead@hub "Task 12 needs a new dependency. I recommend yes, details are on the task. May I add it?"
 mesh receipt MESSAGE_ID                        # pending, received, read, acknowledged or failed with a reason
 mesh watch                                     # mail as it comes, one line each

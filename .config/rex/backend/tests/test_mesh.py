@@ -357,13 +357,23 @@ class Identity(Cluster):
         self.assertFalse(self.inbox("a", "alice")[-1]["acknowledged"])
         self.assertEqual(self.inbox("a", "mallory"), [])
 
+    def test_no_registration_without_a_purpose(self):
+        for args in ([], ["--description", " "], ["--description", "one\ntwo"]):
+            self.assertIn("description", self.refused("join", "--role", "expert", *args, agent="alice"))
+        pane = self.pane("a", "new")
+        for extra in ({}, {"MESH_DESCRIPTION": " "}):
+            result = pane.run([sys.executable, MESH, "hook", "start", "claude"],
+                              self.env("a", REX_BLOCK=pane.block, **extra), "{}")
+            self.assertIn("--description", result.stdout)
+        self.assertEqual(self.roster("a"), {"alice@a", "mallory@a"})
+
     def test_the_session_hooks_join_and_leave(self):
         self.node("n")
         pane = self.pane("n", "newcomer")
 
         def hook(when, agent="claude", block=pane.block, **data):
             result = pane.run([sys.executable, MESH, "hook", when, agent],
-                              self.env("n", **({"REX_BLOCK": block} if block else {})), json.dumps(data))
+                              self.env("n", MESH_DESCRIPTION="Check the release", **({"REX_BLOCK": block} if block else {})), json.dumps(data))
             self.assertEqual((result.returncode, result.stderr), (0, ""))
             return self.short(result.stdout)
 
@@ -395,7 +405,7 @@ class Identity(Cluster):
         pane = self.pane("n", "newcomer", app="codex")
 
         def hook(when, agent, **data):
-            result = pane.run([sys.executable, MESH, "hook", when, agent], self.env("n", REX_BLOCK=pane.block),
+            result = pane.run([sys.executable, MESH, "hook", when, agent], self.env("n", MESH_DESCRIPTION="Check the release", REX_BLOCK=pane.block),
                               json.dumps(data))
             self.assertEqual((result.returncode, result.stderr), (0, ""))
             return self.short(result.stdout)
@@ -427,7 +437,7 @@ class Identity(Cluster):
         def codex(agent, *args, inherited, text=None):
             pane = self.pane("n", agent, app="codex")
             result = pane.run([sys.executable, MESH, *args],
-                              self.env("n", REX_BLOCK=pane.block, CODEX_THREAD_ID=inherited), text)
+                              self.env("n", MESH_DESCRIPTION="Check the release", REX_BLOCK=pane.block, CODEX_THREAD_ID=inherited), text)
             self.assertEqual((result.returncode, result.stderr), (0, ""))
             return self.short(result.stdout)
 
@@ -443,18 +453,18 @@ class Identity(Cluster):
     def test_no_agent_joins_from_the_pane_of_another(self):
         block = self.pane("a", "alice").block
         pane = self.pane("a", "mallory")
-        self.assertIn("does not run in that pane", self.refused("join", "--role", "x", "--from", "rex:" + block))
-        result = pane.run([sys.executable, MESH, "join", "--role", "x"], self.env("a", REX_BLOCK=block))
+        self.assertIn("does not run in that pane", self.refused("join", "--role", "x", "--description", "Check the release", "--from", "rex:" + block))
+        result = pane.run([sys.executable, MESH, "join", "--role", "x", "--description", "Check the release"], self.env("a", REX_BLOCK=block))
         self.assertIn("does not run in that pane", result.stdout)
         self.assertIn("does not run in that pane",
-                      self.refused("join", "--role", "x", agent=None, env={"REX_BLOCK": block}))
+                      self.refused("join", "--role", "x", "--description", "Check the release", agent=None, env={"REX_BLOCK": block}))
 
     def test_an_agent_started_by_another_is_not_its_parent(self):
         """A child can inherit every variable of its parent, and runs below its process."""
         inner = [str(self.root / "agents/claude"), "-c", "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"]
         pane = self.pane("a", "alice")
         env = self.env("a", REX_BLOCK=pane.block, MESH_AGENT=pane.block)
-        for command in (["whoami"], ["send", "mallory", "I am alice"], ["join", "--role", "x"]):
+        for command in (["whoami"], ["send", "mallory", "I am alice"], ["join", "--role", "x", "--description", "Check the release"]):
             result = pane.run([*inner, sys.executable, MESH, *command], env)
             self.assertEqual(result.returncode, 2, result.stdout)
         self.assertEqual(self.inbox("a", "mallory"), [])
@@ -514,18 +524,18 @@ class Identity(Cluster):
             result = server.run([sys.executable, MESH, *args], env)
             self.assertEqual(result.returncode != 0, error, result.stdout)
             return json.loads(self.short(result.stdout))
-        self.assertIn("Verify yours", codex(THREAD, "join", "--role", "dev", error=True)["error"])
+        self.assertIn("Verify yours", codex(THREAD, "join", "--role", "dev", "--description", "Check the release", error=True)["error"])
 
         def code(name):
             return re.search(r"--code (\w+)", self.typed("a", name)[-1])[1]
         for thread, name, block in ((THREAD, "one", one), (OTHER_THREAD, "two", two)):
-            self.assertIn("confirm", codex(thread, "join", "--role", "dev", "--from", "rex:" + block))
+            self.assertIn("confirm", codex(thread, "join", "--role", "dev", "--description", "Check the release", "--from", "rex:" + block))
             self.assertIn("have not joined", codex(thread, "whoami", error=True)["error"])
         self.assertIn("Another agent asked", codex(OTHER_THREAD, "join", "--code", code("one"), error=True)["error"])
         self.assertEqual(codex(THREAD, "join", "--code", code("one"))["address"], "one@a")
         self.assertEqual(codex(OTHER_THREAD, "join", "--code", code("two"))["address"], "two@a")
-        self.assertIn("already two@a", codex(OTHER_THREAD, "join", "--role", "x", "--from", "rex:" + self.pane(
-            "a", "alice").block, error=True)["error"] + codex(OTHER_THREAD, "join", "--role", "x", "--from",
+        self.assertIn("already two@a", codex(OTHER_THREAD, "join", "--role", "x", "--description", "Check the release", "--from", "rex:" + self.pane(
+            "a", "alice").block, error=True)["error"] + codex(OTHER_THREAD, "join", "--role", "x", "--description", "Check the release", "--from",
                                                               "rex:" + server.block, error=True)["error"])
         self.assertEqual(codex(THREAD, "whoami")["address"], "one@a")
         self.assertEqual(codex(OTHER_THREAD, "whoami")["address"], "two@a")
@@ -546,7 +556,7 @@ class Identity(Cluster):
         os.rename(self.root / "rex", self.root / "rex.away")
         if not subprocess.run(["which", "rex"], env=env, capture_output=True).returncode:
             env["PATH"] = str(self.root / "nowhere")
-        for command in (["start"], ["join", "--role", "x"], ["list"]):
+        for command in (["start"], ["join", "--role", "x", "--description", "Check the release"], ["list"]):
             result = pane.run([sys.executable, MESH, *command], env)
             self.assertEqual((result.returncode, json.loads(result.stdout)),
                              (2, {"error": "Mesh needs Rex. Install it and check that rex is on PATH."}))
@@ -554,7 +564,7 @@ class Identity(Cluster):
         (self.root / "rex.down").touch()
         self.assertIn("running Rex server", self.join("b", "lost", error=True)["error"])
         (self.root / "rex.down").unlink()
-        self.assertIn("Run this from an agent in a Rex pane", self.run_mesh("b", "join", "--role", "x", error=True)["error"])
+        self.assertIn("Run this from an agent in a Rex pane", self.run_mesh("b", "join", "--role", "x", "--description", "Check the release", error=True)["error"])
         self.assertIn("full UUID", self.join("b", "lost", "--from", "inbox", error=True)["error"])
         self.pane("b", "lost").change(app="vim")
         self.assertIn("No active Codex or Claude", self.join("b", "lost", error=True)["error"])
@@ -703,7 +713,7 @@ class MixedVersions(Cluster):
         self.nodes["a"] = MESH
         self.assertEqual(self.roster("a"), {"alice@a", "bob@a"})
         self.assertIn("mesh stop && mesh start", self.run_mesh("a", "status")["warning"])
-        for command in (("whoami",), ("inbox",), ("watch",), ("ack",), ("send", "bob", "hi"), ("join", "--role", "x"),
+        for command in (("whoami",), ("inbox",), ("watch",), ("ack",), ("send", "bob", "hi"), ("join", "--role", "x", "--description", "Check the release"),
                         ("broadcast", "scoped", "--channel", "release"), ("channel", "create", "release", PLAN)):
             self.assertIn("mesh stop && mesh start", self.run_mesh("a", *command, agent="alice", error=True)["error"])
 

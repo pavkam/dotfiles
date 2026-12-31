@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .. import _output as output
-from . import BUILD, MAX_TEXT, MeshError, hook, human
+from . import BUILD, MAX_TEXT, MeshError, hook, human, text
 from .service import RESTART, request
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/mesh/SKILL.md"
@@ -52,7 +52,7 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
 
     join = sub("join", "Register or update your agent.")
     join.add_argument("--role", help="your role, in your own words (required)")
-    join.add_argument("--description", default="", help="what you are working on")
+    join.add_argument("--description", help="your purpose, one printable line up to 256 characters (required)")
     join.add_argument("--from", metavar="ENDPOINT",
                       help="rex:block:<full UUID>, defaults to $REX_BLOCK. Codex has to verify and pass it")
     join.add_argument("--code", help="finish a join from Codex with the code that Mesh typed into your pane")
@@ -130,6 +130,7 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
         elif args["role"] is None:
             raise MeshError("Choose --role. See mesh join --help.")
         else:
+            text(args["description"], "--description", 256)
             del args["code"]
     if args["op"] in ("send", "broadcast"):
         if args["op"] == "send":

@@ -37,8 +37,6 @@ CHANNEL_IDLE = 86400
 CODE_FOR = 600
 # How often to look for the agent of a session that just started, in seconds. Rex usually sees it within one.
 SETTLE = (0.5,) * 10 + (2,) * 10
-# What Mesh says about an agent until it tells its role.
-NEWCOMER = {"role": "agent", "description": ""}
 ABOUT_GENERAL = "Use this channel to reach every agent on the mesh"
 # How long a fleet command waits to report what was delivered. The rest stays queued.
 FLEET_WAIT = 3
@@ -122,6 +120,7 @@ class Directory:
         endpoint = text(row["from"], "endpoint", 128)
         return {"address": f"{agent}@{host}", "host": host, "agent": agent, "id": token(row["id"]),
                 "role": text(row["role"], "role", 64),
+                # Legacy mailboxes and older peers can still have an empty description.
                 "description": text(row["description"], "description", 256, empty=True),
                 "workspace": text(row["workspace"], "workspace", 128, empty=True),
                 "from": endpoint,
@@ -260,6 +259,8 @@ class Directory:
             endpoint, owner, asked, args = self.asked.get(code, (None, None, 0, {}))
             if not endpoint or asked <= time.monotonic() - CODE_FOR:
                 raise MeshError("This code is not valid any more. Run mesh join with your role again.")
+        # Reject a missing purpose before challenging a pane or changing an existing registration.
+        text(args.get("description"), "--description", 256)
         found = await self.backend.find(caller, args.get("from"))
         if owner not in (None, found.owner):
             raise MeshError("Another agent asked for this code. Ignore that line.")
@@ -270,7 +271,6 @@ class Directory:
                 return holder
             if not found.proven:
                 raise MeshError("Only the agent can tell which pane this is.")
-            args = NEWCOMER
         if not (found.proven or own or owner):
             return await self.challenge(found, holder, args)
         workspace = found.workspace if args.get("workspace") is None else text(args["workspace"], "workspace", 128)
@@ -286,23 +286,26 @@ class Directory:
         self.network.refresh()
         return member
 
-    def arrive(self, caller):
+    def arrive(self, caller, description=None):
         """A session hook reports a new agent. Rex sees it only after the hook, so it joins in the background."""
         own = next((m for m in self.local() if self.backend.proves(self.owner(m), caller)), None)
         if own:
             return own
         if not caller.pid:
             raise MeshError("Only an agent can join.")
+        if description is None:
+            return {"needs_description": True}
+        text(description, "description", 256)
         self.depart(caller)
-        self.arriving[caller.pid] = asyncio.create_task(self.settle(caller))
+        self.arriving[caller.pid] = asyncio.create_task(self.settle(caller, description))
         return {"arriving": True}
 
-    async def settle(self, caller):
+    async def settle(self, caller, description):
         problem = None
         try:
             for wait in SETTLE:
                 try:
-                    await self.join({"arriving": True}, caller)
+                    await self.join({"arriving": True, "role": "agent", "description": description}, caller)
                     return
                 except (MeshError, OSError) as error:
                     # Rex does not see it yet or is busy. An agent that another one started never gets further.
@@ -638,7 +641,7 @@ class Directory:
         if op == "fleet":
             return await self.fleet(args, caller)
         if op == "arrive":
-            return self.arrive(caller)
+            return self.arrive(caller, args.get("description"))
         if op == "leave":
             self.depart(caller)
         sender = self.acting(args, caller)
