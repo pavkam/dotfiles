@@ -1520,6 +1520,7 @@ local function refresh_views()
     or { text = "Waiting for the first sample", short = "Measuring" }
   conns.empty = rates and no_connections or waiting
   event_list.empty = rates and no_events or waiting
+  wall.empty = unread()
   if not rates then
     event_list:set_items({})
     -- No readings (a remote host down or refusing): no stale rows either.

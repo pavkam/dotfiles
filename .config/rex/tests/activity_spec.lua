@@ -195,7 +195,7 @@ describe("Activity", function()
         for _, step_name in ipairs({ "pass", "sample", "ports" }) do waiting[side .. step_name] = true end
       end
       for tab, text in pairs({ [0] = "Waiting for the first sample", [2] = "Loading…", [3] = "Measuring…",
-        [4] = "Measuring…", [5] = "Measuring…", [6] = "Waiting for the first sample" }) do
+        [4] = "Measuring…", [5] = "Measuring…", [6] = "Waiting for the first sample", [7] = "Measuring…" }) do
         check(tab, text)
       end
       local page = launch({ source_block = "work" }, "Processes")
@@ -223,7 +223,7 @@ describe("Activity", function()
     it("that failed leaves no card measuring", function()
       block = away
       replies["far sample"] = { ok = false, code = 255, stdout = "", stderr = "Permission denied (publickey)." }
-      for tab = 3, 6 do
+      for tab = 3, 7 do
         local page = open(tab)
         for _ = 1, 12 do turn(page) end
         local shown = plain(page, 100, 44)
