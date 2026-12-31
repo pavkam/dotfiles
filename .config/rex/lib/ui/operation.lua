@@ -103,9 +103,11 @@ function ui.operation(opts)
   function work:arrange(_, h)
     gap.hidden = h < self:rows()
     feed.height = self.errors and 1 or math.min(#feed.events + 1, math.max(1, h - (gap.hidden and 1 or 2)))
-    meter.hidden = h < 2
+    -- The reason of a failure needs the row more than a finished bar.
+    meter.hidden = h < (self.errors and 4 or 2)
   end
   function work:cancel()
+    if not self.thread then return end
     self.cancelled = true
     self.cancel_button.label = "■ Stopping"
     self.cancel_button.disabled = true
@@ -139,6 +141,34 @@ function ui.operation(opts)
     coroutine.yield()
     return job:wait()
   end
+  -- The work is over: free its page and read again what it may have changed,
+  -- also after a failure or a cancellation, which can leave part of it done.
+  -- Returns the summary and its errors, or nil and the reason why nothing was done.
+  local function settle(ok, summary, errors)
+    work.page.operation, work.thread, work.job = nil, nil, nil
+    if not ok then summary, errors = "Operation failed", { tostring(summary) } end
+    -- Something to read before the viewer goes.
+    work.failed = errors ~= nil and #errors > 0
+    for _, prefix in ipairs(ui.resolve_invalidates(opts.invalidates, summary, errors)) do
+      ui.queries(work.owner.host):invalidate(prefix)
+    end
+    return summary, errors
+  end
+  -- The viewer goes away, and nothing draws or polls any more. The step that
+  -- runs is waited for, however long it takes: no limit here is right for every
+  -- file. After it only cleaning up and putting back still run, as after Cancel.
+  function work:finish()
+    if not self.thread then return end
+    self:cancel()
+    local ok, summary, errors
+    repeat ok, summary, errors = coroutine.resume(self.thread) until coroutine.status(self.thread) == "dead"
+    summary, errors = settle(ok, summary, errors)
+    if not self.failed then return end
+    -- Nobody sees the dialog any more, and it may say where a file was left.
+    local lines = { summary or "Nothing was done" }
+    for _, line in ipairs(type(errors) == "table" and errors or { errors }) do lines[#lines + 1] = line end
+    ui.sys.report(lines)
+  end
   -- covered: another page is on top, so finish but leave closing for later.
   function work:poll(now, covered)
     if self.until_time then
@@ -155,14 +185,10 @@ function ui.operation(opts)
     local ok, summary, errors = coroutine.resume(self.thread)
     if coroutine.status(self.thread) ~= "dead" then return true end
     local page, cancel, old = self.page, self.cancel_button, self.original
-    page.operation = nil
-    self.thread = nil
-    -- Also after a failure or a cancellation, which can leave part of the work done.
-    for _, prefix in ipairs(ui.resolve_invalidates(opts.invalidates, summary, errors)) do
-      ui.queries(self.owner.host):invalidate(prefix)
-    end
+    summary, errors = settle(ok, summary, errors)
+    -- A question has nothing to correct, so its dialog shows the reason.
+    if not summary and opts.once then summary, errors = "Nothing was done", { errors or "Check the value" } end
     cancel.disabled, cancel.on_press, cancel.label, cancel.width = false, old.press, old.label, old.width
-    if not ok then errors, summary = { tostring(summary) }, "Operation failed" end
     if not summary then
       self.hidden, self.verb.disabled, page.focus = true, false, old.focus
       if self.input then self.input.disabled = false end

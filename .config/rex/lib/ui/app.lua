@@ -239,8 +239,31 @@ function app:push(page)
   return page
 end
 
+-- Asks every operation on this page and the pages above it to stop, and returns
+-- those that still run.
+local function stop_operations(page)
+  local live = {}
+  local function visit(open)
+    local work = open.operation
+    if work and work.thread then
+      work:cancel()
+      live[#live + 1] = work
+    end
+    for _, child in ipairs(open.pages or {}) do visit(child) end
+  end
+  visit(page)
+  return live
+end
+
+-- A page whose operation runs stays: the operation stops as after Cancel, and
+-- its dialog closes when everything is cleaned up, or shows what went wrong.
 function app:pop()
-  local page = table.remove(self.pages)
+  local page = self.pages[#self.pages]
+  if page and #stop_operations(page) > 0 then
+    page.closed = nil
+    return nil
+  end
+  table.remove(self.pages)
   if page then page:shutdown() end
   return page
 end
@@ -1063,6 +1086,7 @@ end
 function app:shutdown(current)
   if current and current ~= self then current:shutdown() end
   for _, page in ipairs(self.pages) do page:shutdown() end
+  if self.operation then self.operation:finish() end
   self:end_source()
   self:cancel_read()
   ui.release_queries(self)
@@ -1107,20 +1131,23 @@ function app:poll_work(now)
 end
 
 -- A closed viewer stays on screen until its writes are done, and stays open
--- when one fails, so nothing typed is lost.
+-- when one fails, so nothing typed is lost. An operation stops as after Cancel.
 function app:holds_close()
   local saving, work = ui.saving(self)
-  if saving then
+  local stopping = stop_operations(self)
+  if saving or #stopping > 0 then
     if not self.closing then
-      self.closing, self.close_failed = true, nil
-      self:notify(work .. " Closes when done", "progress")
+      self.closing, self.close_failed, self.stopped = true, nil, {}
+      self:notify((saving and work or "Stopping safely…") .. " Closes when done", "progress")
       self.needs_frame = true
     end
+    for _, operation in ipairs(stopping) do self.stopped[operation] = true end
     return true
   end
   if not self.closing then return false end
   local failed = self.close_failed
-  self.closing, self.close_failed = nil, nil
+  for operation in pairs(self.stopped) do failed = failed or operation.failed end
+  self.closing, self.close_failed, self.stopped = nil, nil, nil
   if failed then self.closed = nil end
   return failed == true
 end
@@ -1746,10 +1773,15 @@ function app:confirm(question, accepted, opts)
   for _, line in ipairs(opts.detail or {}) do detail[#detail + 1] = line end
   local verb = dialog_verb(opts.verb)
   local cancel_button = ui.button { label = "&Cancel", width = 10, on_press = function() owner:pop() end }
-  local verb_button = ui.button {
+  -- opts.run(progress) works in the dialog, which then shows progress and the result.
+  local dialog
+  local work = opts.run and ui.operation{ invalidates = opts.invalidates, once = true }
+  local verb_button
+  verb_button = ui.button {
     label = verb, width = ui.width((ui.caption(verb))) + 4,
     style = opts.danger and "danger" or "accent", focus_style = opts.danger and "button_danger" or "button",
     on_press = function()
+      if work then return work:start(owner, dialog, cancel_button, verb_button, nil, opts.run) end
       owner:pop()
       accepted()
     end,
@@ -1762,9 +1794,11 @@ function app:confirm(question, accepted, opts)
     end,
   })
   local gap = ui.label{ text = "" }
-  local dialog = ui.app {
+  dialog = ui.app {
+    host = work and owner.host or nil,
     focus = cancel_button, close_hint = false, keys = opts.keys,
     on_key = function(_, key)
+      if work and not work.hidden then return work:handle(key) end
       if key == "confirm" and opts.keys then
         if not verb_button.disabled then verb_button:on_press()
         elseif opts.on_too_small then owner:pop() opts.on_too_small() end
@@ -1781,7 +1815,7 @@ function app:confirm(question, accepted, opts)
         return true
       end
     end,
-    body = ui.column { copy, gap, ui.dialog_buttons(cancel_button, verb_button) },
+    body = ui.column { copy, gap, work or ui.label{ hidden = true }, ui.dialog_buttons(cancel_button, verb_button) },
   }
   return as_card(self, dialog, function(_, cw, h, _, min_h)
     -- Drop the border before the buttons stop fitting side by side.
@@ -1811,10 +1845,16 @@ function app:confirm(question, accepted, opts)
     if not border and #body > 0 then rows[#rows + 1] = {} end
     for _, row in ipairs(body) do rows[#rows + 1] = row end
     gap.hidden = #rows == 0 or h < (#body > 0 and 5 or 3)
+    local running = work and not work.hidden
     local actions = gap.hidden and 1 or 2
+    if running then
+      -- One row of the question stays, and progress gets the others it needs.
+      work.height = math.max(1, math.min(work:rows(), h - inset - actions - 1))
+      actions = actions + work.height
+    end
     copy.rows, copy.height = rows, math.max(1, math.min(math.max(#rows, min_h - inset - actions), h - inset - actions))
     copy.offset = math.max(0, math.min(copy.offset or 0, #rows - copy.height))
-    verb_button.disabled = h < 2 or iw < cancel_button.width + verb_button.width + 1
+    verb_button.disabled = running or h < 2 or iw < cancel_button.width + verb_button.width + 1
     if verb_button.disabled then dialog.focus = cancel_button end
     return cw, copy.height + actions, border
   end, opts, 60)

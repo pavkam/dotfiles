@@ -575,7 +575,17 @@ Set `invalidates` on a prompt, `ui.item_prompt`, `ui.transfer_dialog` or
 `ui.operation` to the query keys the work changes, or to a function that
 returns them. They are read again after success, failure and cancellation.
 An operation keeps going while another page covers its dialog, and closes the
-dialog only once it is on top again.
+dialog only once it is on top again. While it runs, `app:pop()` and closing the
+viewer only ask it to stop, as Cancel does. The dialog and the viewer close when
+the work has cleaned up, and stay when its result has errors or a reason. If the
+viewer has to shut down, it waits for the running step and the cleanup, and leaves
+errors on the terminal through `ui.sys.report`. So `run` must check
+`work.cancelled` before each step that changes something and clean up after it.
+
+`app:confirm(question, nil, { verb = …, run = function(work) … end })` does its
+work in the dialog of the question. Returning nil and a reason shows the reason
+there, and the question cannot be accepted again. Without `run` it closes first and calls the
+function given.
 
 The operation and Tasks share `ui.activity_feed{ heading = fn, render = fn }`.
 `heading(self, width)` returns the options of `ui.heading` or a node, and

@@ -59,6 +59,26 @@ function sys.check_argv(argv)
   end
 end
 
+-- Text of any origin as one line that a terminal shows and never obeys. Control
+-- and broken bytes read as \x1b, so that a path can still be recognised.
+local function hex(byte) return ("\\x%02x"):format(byte:byte()) end
+function sys.printable(text)
+  return (tostring(text):gsub("[%z\1-\31\127-\255][\128-\191]*", function(bytes)
+    local lead, second, n = bytes:byte(1), bytes:byte(2), #bytes
+    if n == 2 and lead >= 194 and lead <= 223 and (lead ~= 194 or second >= 160) then return bytes end
+    if n == 3 and lead >= 224 and lead <= 239 and (lead ~= 224 or second >= 160)
+      and (lead ~= 237 or second < 160) then return bytes end
+    if n == 4 and lead >= 240 and lead <= 244 and (lead ~= 240 or second >= 144)
+      and (lead ~= 244 or second < 144) then return bytes end
+    return (bytes:gsub(".", hex))
+  end))
+end
+
+-- Leaves a message on the terminal after the viewer has closed, one line each.
+function sys.report(lines, out)
+  for _, line in ipairs(lines) do (out or io.stderr):write(sys.printable(line), "\n") end
+end
+
 local backend
 
 -- The backend for this machine.
