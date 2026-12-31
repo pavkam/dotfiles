@@ -33,9 +33,11 @@ local function launch(name, host, filesystem, args, reload_state)
   end
   function facade.relaunch(options) return { "rex", "do", name, options } end
   function facade.file_view(opts)
-    opts.list_dir = function(path, block)
-      return host.block.call("com.superlogical.terminal", "list_dir", { path = path, block_id = block })
-    end
+    -- Files asks Rex with a command. The fixtures answer the call behind it.
+    opts.listing = { key = { "fixture", "folders" }, fetch = function(_, path)
+      return host.block.call("com.superlogical.terminal", "list_dir",
+        { path = path, block_id = path == "" and opts.source_block or nil })
+    end }
     return ui.file_view(opts)
   end
   -- A viewer is a process of its own, so a board never finds the answers of
@@ -63,6 +65,12 @@ local function launch(name, host, filesystem, args, reload_state)
   -- It may open a dialog, which is an app too.
   local viewer = app
   if name == "tasks" and app.observers then for _ = 1, 2 do app:poll_work() end end
+  if name == "files" and app.frame and not app.readers then
+    for _ = 1, 3 do
+      app:frame(80, 18)
+      app:poll_work()
+    end
+  end
   app = viewer
   check(not app:binding("\17") and not app:binding("[113;5u"), "Ctrl+Q must not dismiss " .. name)
   return app, current
@@ -89,6 +97,12 @@ local function screen(app, w, h)
     for _ = 1, 2 do app:poll_work() end
     -- The first lookup of the host may have started one.
     deliver()
+  end
+  -- A folder tree asks for its listings while it draws.
+  for _ = 1, app.status and app.status.app == "rex-files" and 3 or 0 do
+    if not next(app.drawn_queries or {}) then break end
+    app:poll_work()
+    app:frame(w, h)
   end
   local lines = app:frame(w, h)
   -- It also calls on_paint after a paint, where a board reads its next rows.
@@ -317,7 +331,7 @@ do
     commands[#commands + 1] = cmd
     local stdout
     if cmd == "rev-parse" then
-      if argv[5] == "/" then return { ok = false } end
+      if argv[5] == "/" or argv[5] == "/old" then return { ok = false } end
       stdout = argv[5] .. "\ntrue\n"
     elseif cmd == "symbolic-ref" then stdout = "main\n"
     elseif cmd == "status" then stdout = " M main.lua\0?? folder/\0"
@@ -903,6 +917,14 @@ do
     end },
     exec = setmetatable({ start = function(argv)
       local git = argv[1] == "git"
+      -- What a folder belongs to answers at once. The other reads wait for the test.
+      local fact = git and (argv[12] == "rev-parse" or argv[12] == "symbolic-ref" or argv[12] == "status")
+      if fact or argv[5] == "detect" then
+        if argv[12] == "status" then count("status") end
+        return { running = function() return false end, kill = function() end, wait = function()
+          return fact and host.exec(argv) or { ok = true, stdout = project }
+        end }
+      end
       check(git or argv[5] == "activity" or argv[5] == "commit")
       count(git and argv[12] or argv[5])
       local job = {}
@@ -926,17 +948,24 @@ do
   }
   hosted_host.preferences = ui.preferences("files", false)
   local hosted = launch("files", hosted_host, nil, { source_block = "fixture", ui_path = root .. "/lib/ui.lua" })
+  local function settle() for _ = 1, 8 do hosted:poll_work() end end
   local function refresh_reads(expected)
     reads = {}
     key(hosted, hosted:binding("\18"))
+    if expected.status then settle() end
     for _ = 1, 4 do
       if not (hosted.readers and hosted.readers.refs) then break end
       if hosted.readers.refs.job then jobs[#jobs].done = true end
       hosted:poll_named()
     end
+    -- A read asked for by the refresh starts from the loop.
+    hosted:poll_named()
+    hosted:on_tick(os.time())
     for name, n in pairs(expected) do check(reads[name] == n, "Expected active read: " .. name) end
     for name in pairs(reads) do check(expected[name], "Refreshed an inactive source: " .. name) end
   end
+  screen(hosted)
+  settle()
   screen(hosted)
   local loading = key(hosted, "backtab")
   check(hosted:busy() and loading:find("━", 1, true) and not loading:find("Loading", 1, true))
@@ -1030,12 +1059,14 @@ do
   has(loading_log, "Loading…")
   check(#jobs == before, "Git Log paints before starting the history read")
   hosted:poll_named()
+  hosted:poll_named() -- the list's own effect asks for the read, which starts a turn later
   local slow = jobs[#jobs]
   local log_view = hosted.focus
   check(hosted.readers.log and slow and not slow.done)
   key(hosted, "backtab")
   check(slow.killed and not hosted.readers)
   key(hosted, "tab")
+  hosted:poll_named()
   hosted:poll_named()
   jobs[#jobs].done = true
   check(hosted:poll_named())
@@ -1160,6 +1191,7 @@ do
   local reader = commit.focus
   local index = assert(reader.value:find("main.lua", 1, true)) - 1
   reader.anchor, reader.cursor = index, index + #"main.lua"
+  commit:on_tick(os.time())
   jobs[#jobs].done = true
   commit:on_tick(os.time())
   check(reader:selected_text() == "main.lua" and not reader.value:find("Related change", 1, true))
@@ -1171,6 +1203,7 @@ do
   key(commit, "refresh")
   jobs[#jobs].done = true
   check(commit:poll_named())
+  commit:on_tick(os.time())
   jobs[#jobs].done = true
   commit:on_tick(os.time())
   has(screen(commit, 120, 32), "No related activity")
@@ -1182,6 +1215,7 @@ do
   has(screen(related), "Search provider")
   key(related, "refresh")
   check(related:busy())
+  related:on_tick(os.time())
   jobs[#jobs].done = true
   related:on_tick(os.time())
   has(screen(related), "No loaded matches")

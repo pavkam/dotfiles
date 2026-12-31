@@ -3,7 +3,6 @@ local viewer_panes = ui:viewer_panes(rex)
 if rex.args.path_hex then
   rex.args.path = rex.args.path_hex:gsub("%x%x", function(pair) return string.char(tonumber(pair, 16)) end)
 end
-local terminal = "com.superlogical.terminal"
 local source_block = rex.args.source_block or (rex.args.path and rex.block_id)
 local move_hint, tree_hint = ui.move_hint, ui.tree_hint
 local view_hint = { "F3", "View", action = "preview" }
@@ -184,11 +183,6 @@ local function run_git(exec, path, ...)
   return result.stdout
 end
 
-local function git(path, ...)
-  if not rex.exec then return end
-  return run_git(function(...) return app:exec(...) end, path, ...)
-end
-
 -- git show arguments for a commit summary. NULs separate commit fields from
 -- Git's file statistics, even if the message contains tabs, newlines, or text
 -- that looks like a diff.
@@ -305,59 +299,141 @@ local function read(exec, ...)
   return result
 end
 
-local function status(exec)
-  -- With renames disabled each NUL-delimited record has exactly one path.
-  local raw = read(exec or rex.exec, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal")
-  if not raw then return end
-  local base = repo.root:gsub("/$", "") .. "/"
-  for change, path in raw:gmatch("([ MADRCUT?!][ MADRCUT?!]) ([^%z]+)%z") do
-    local conflict = change:find("U") or change == "DD" or change == "AA"
-    local code = conflict and "U" or change:match("%S")
-    if code then
-      local color = (code == "D" or code == "U") and "danger" or code == "M" and "warning" or "success"
-      path = path:gsub("/$", "")
-      badges[base .. path] = { code, color }
-      for i in path:gmatch("()/") do
-        local parent = base .. path:sub(1, i - 1)
-        badges[parent] = badges[parent] or { "●", "warning" }
+-- What Git says about a folder: its repository, the files that changed and the
+-- provider of its remote. Each is a query, so moving, refreshing and drawing never
+-- wait. An answer for another folder, repository or host is never shown.
+
+-- stdout, false when Git ran and refused, or nil and a reason when it never answered.
+local function ask_git(exec, path, ...)
+  local result, err = exec(git_argv(exec, path, ...), { timeout = 5 })
+  if result and result.ok then return result.stdout end
+  if result and result.code ~= 255 and result.code ~= -1 and not result.timed_out then return false end
+  return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Git did not answer"
+end
+
+local function repo_query(path)
+  return { key = { "files", "repo", ssh_host or false, path }, stale = 2, pulse = false, fetch = function(exec)
+    if not rex.exec then return false end
+    local found, err = ask_git(exec, path, "rev-parse", "--show-toplevel", "--is-inside-work-tree")
+    local root = found and found:match("^(.-)\ntrue\n$")
+    if found == nil then return nil, err elseif not root then return false end
+    local head, problem = ask_git(exec, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if head == nil then return nil, problem end
+    local detached = not head
+    head = head or ask_git(exec, root, "rev-parse", "--short", "HEAD") or "HEAD"
+    return { root = root, head = head:gsub("\n$", ""), detached = detached }
+  end }
+end
+
+local function status_query(root, enabled)
+  return { key = { "files", "status", ssh_host or false, root }, stale = 2, enabled = enabled, pulse = false,
+    fetch = function(exec)
+      -- With renames disabled each NUL-delimited record has exactly one path.
+      local raw, err = run_git(exec, root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal")
+      if not raw then return nil, err end
+      local marks, base = {}, root:gsub("/$", "") .. "/"
+      for change, path in raw:gmatch("([ MADRCUT?!][ MADRCUT?!]) ([^%z]+)%z") do
+        local conflict = change:find("U") or change == "DD" or change == "AA"
+        local code = conflict and "U" or change:match("%S")
+        if code then
+          local color = (code == "D" or code == "U") and "danger" or code == "M" and "warning" or "success"
+          path = path:gsub("/$", "")
+          marks[base .. path] = { code, color }
+          for i in path:gmatch("()/") do
+            local parent = base .. path:sub(1, i - 1)
+            marks[parent] = marks[parent] or { "●", "warning" }
+          end
+        end
       end
-    end
+      return marks
+    end }
+end
+
+local function provider_query(root, head)
+  return { key = { "files", "provider", ssh_host or false, root, head }, stale = 300, pulse = false,
+    fetch = function(exec)
+      local found = new_host()
+      if not found then return false end
+      return found:detect(root, head, exec)
+    end }
+end
+
+local switch, update_tabs, tabs_index
+local opening -- a pane that starts on the Git Log waits for its repository
+local function facts_pages() return manager and { manager, app } or { app } end
+
+local function show_status(marks, result)
+  if marks then badges = marks end
+  if result.error then notice(result.error) end
+end
+
+local function show_provider(project)
+  if project == nil or not repo then return end
+  local old = hosted and hosted.project or false
+  if hosted and (project == old or project and old and project.host == old.host
+      and project.path == old.path and project.remote == old.remote) then
+    hosted.head = repo.head
+    return
+  end
+  if hosted then hosted:cancel() end
+  hosted, pages.hosted = new_host(), nil
+  if hosted and project then hosted.project, hosted.head = project, repo.head end
+  update_tabs()
+  if active == "hosted" then switch(tabs_index())
+  elseif active ~= "files" and project then hosted:activity() end
+end
+
+-- Only the file list shows the status, so only that keeps it fresh.
+local function observe_facts()
+  local list = manager or app
+  if repo then list:observe("files.status", status_query(repo.root, active == "files"), show_status)
+  else list:unobserve("files.status") end
+  for _, page in ipairs(facts_pages()) do
+    if repo then page:observe("files.provider", provider_query(repo.root, repo.head), show_provider)
+    else page:unobserve("files.provider") end
   end
 end
 
-local function detect(force, exec)
-  local function query(path, ...)
-    if exec then return run_git(exec, path, ...) end
-    return git(path, ...)
-  end
-  directory = panel and panel.loc.path or files:directory()
-  local root = query(directory, "rev-parse", "--show-toplevel", "--is-inside-work-tree")
-  root = root and root:match("^(.-)\ntrue\n$")
-  local same = root and repo and repo.host == ssh_host and repo.root == root
-  -- Finish discovery before publishing a different repo, tab set or provider.
-  local next_repo, next_host
-  if root then
-    local head = query(root, "symbolic-ref", "--quiet", "--short", "HEAD")
-    local detached = not head
-    head = head or query(root, "rev-parse", "--short", "HEAD") or "HEAD"
-    next_repo = { root = root, host = ssh_host, head = head:gsub("\n$", ""), detached = detached }
-    if force or not same or repo.head ~= next_repo.head or not hosted then
-      next_host = new_host()
-      if next_host then next_host:detect(root, next_repo.head, exec) end
-    else
-      next_host = hosted
+local function show_repo(found, result)
+  if result and result.error then
+    -- Git gave no answer. What is known about this folder stays.
+    if opening then
+      opening = nil
+      switch(1)
+      notice(result.error)
     end
+    return
   end
-  if not same then pages, badges = {}, {} end
-  local project, old = next_host and next_host.project, hosted and hosted.project
-  if same and old and project and project.host == old.host
-    and project.path == old.path and project.remote == old.remote then
-    hosted.head = next_repo.head
-  elseif hosted ~= next_host then
+  local had, same = repo ~= nil, found and repo and repo.host == ssh_host and repo.root == found.root
+  if not same then
+    pages, badges = {}, {}
     if hosted then hosted:cancel() end
-    hosted, pages.hosted = next_host, nil
+    hosted = nil
   end
-  repo = next_repo
+  repo = found and { root = found.root, host = ssh_host, head = found.head, detached = found.detached } or nil
+  observe_facts()
+  if opening and result then
+    opening = nil
+    switch(repo and 2 or 1)
+    if not repo then notice("Not in a Git working tree", "warning") end
+  elseif active ~= "files" then
+    if not same then switch(tabs_index()) end
+  elseif had ~= (repo ~= nil) or not app.body then switch(1)
+  else update_tabs() end
+end
+
+-- Ask about the folder on screen. Inside the same repository its tabs, branch and
+-- marks stay until the answer is there, and elsewhere they go at once.
+local function follow_folder()
+  local path, host = files:directory(), ssh_host
+  if panel then path, host = panel.loc.path, panel.loc.host end
+  -- The pane's own folder has no name until its first listing.
+  if not path or path == "" or directory == path and ssh_host == host then return end
+  local inside = repo and repo.host == host
+    and (path == repo.root or path:sub(1, #repo.root + 1) == repo.root:gsub("/$", "") .. "/")
+  directory, ssh_host = path, host
+  if not inside then show_repo(false) end
+  for _, page in ipairs(facts_pages()) do page:observe("files.repo", repo_query(path), show_repo) end
 end
 
 local function copy(value)
@@ -968,9 +1044,11 @@ if rex.args.log_ref then
   }
   hosted = new_host()
   if hosted then
-    local head = git(repo.root, "symbolic-ref", "--quiet", "--short", "HEAD") or ""
-    hosted:detect(repo.root, head:gsub("\n$", ""))
-    hosted:activity()
+    app:effect("provider", function(exec)
+      local head = run_git(exec, repo.root, "symbolic-ref", "--quiet", "--short", "HEAD") or ""
+      hosted:detect(repo.root, head:gsub("\n$", ""), exec)
+      hosted:activity()
+    end, { quiet = true })
   end
   load_log(view)
   return app:run{ id = "git-log-view", app = "rex-git-log" }
@@ -982,11 +1060,15 @@ local function tree_entries(entries)
   end
   return entries
 end
-local function ssh_directory(path)
-  path = path ~= nil and path ~= "" and path or (panel and panel.loc.path or rex.args.path)
-  local entries, err, resolved = fs.list(location(path))
-  if not entries then return nil, err end
-  return { status = "ok", path = resolved and resolved.path or path, entries = tree_entries(entries) }
+-- The folders of an SSH host. Without it the view asks Rex for this machine's.
+local function ssh_listing()
+  local start = rex.args.path
+  return { key = { "files", "folders", ssh_host }, fetch = function(exec, path)
+    path = path ~= "" and path or start
+    local entries, err, resolved = fs.list(location(path), exec)
+    if not entries then return nil, err end
+    return { status = "ok", path = resolved and resolved.path or path, entries = tree_entries(entries) }
+  end }
 end
 if manager then
   files = panel.list
@@ -996,11 +1078,7 @@ else
   files = assert(ui.file_view{
     source_block = assert(source_block, "Open this browser with the Rex Open Files action"),
     path = rex.args.path, icons = rex.args.icons, on_open = preview, on_edit = edit,
-    show_hidden = prefs:get("hidden", true),
-    list_dir = ssh_host and ssh_directory or function(path, block, folders)
-      return rex.block.call("com.superlogical.terminal", "list_dir",
-        { block_id = block or rex.block_id, path = path, files = not folders })
-    end,
+    show_hidden = prefs:get("hidden", true), listing = ssh_host and ssh_listing() or nil, host = rex,
     context = function()
       if repo and not ui.compact() then return { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon } end
     end,
@@ -1057,6 +1135,7 @@ elseif not worktree_pane then
   table.insert(tab_items, 3, { id = "worktrees", label = "Work&trees", short = "Trees", icon = "" })
 end
 local tabs = ui.tabs{ compact = ui.compact, icons = icons, items = tab_items }
+function tabs_index() return tabs.index end
 local hosted_index = #tab_items + 1
 
 local function log_view()
@@ -1195,17 +1274,18 @@ local function worktree_view()
     end,
     render = worktree_rows,
     on_open = function(_, t)
-      local dir, err
-      if ssh_host then dir, err = ssh_directory(t.path)
-      else dir, err = rex.block.call(terminal, "list_dir", { path = t.path, limit = 1 }) end
-      if not dir or dir.status ~= "ok" then
-        notice("Cannot open worktree: " .. (err or (dir and dir.status) or t.path))
-        return nil, message
-      end
-      local name = t.path:match("([^/]+)/*$") or t.path
-      local ref = t.branch and t.branch:gsub("^refs/heads/", "") or (t.HEAD and t.HEAD:sub(1, 8))
-      local title = ui.pane_title("🌳 Worktree", ui.fit_head(ui.display(name), 29), ref, ssh_host)
-      return open_viewer(title, { path = t.path, worktree = true })
+      local host = ssh_host
+      -- Git lists a worktree also when its folder is gone.
+      app:effect("worktree", function(exec)
+        local found, err = ask_git(exec, t.path, "rev-parse", "--show-toplevel", "--is-inside-work-tree")
+        if ssh_host ~= host then return end
+        if not found then return notice("Cannot open worktree: " .. (err or "No folder at " .. ui.display(t.path))) end
+        local name = t.path:match("([^/]+)/*$") or t.path
+        local ref = t.branch and t.branch:gsub("^refs/heads/", "") or (t.HEAD and t.HEAD:sub(1, 8))
+        local title = ui.pane_title("🌳 Worktree", ui.fit_head(ui.display(name), 29), ref, ssh_host)
+        open_viewer(title, { path = t.path, worktree = true })
+      end)
+      return true
     end,
   }
   function view:open_details(t)
@@ -1425,7 +1505,7 @@ local function open_details(_, item)
 end
 
 local switch_shortcut = manager and #manager.shortcuts + 1
-local function update_tabs()
+function update_tabs()
   local provider = hosted and hosted.project and hosted.project.provider
   tab_items[hosted_index] = provider and { id = "hosted", label = "&" .. provider, icon = provider == "GitHub" and "" or "" } or nil
   tabs.items = manager and not repo and { tab_items[1] } or tab_items
@@ -1435,7 +1515,7 @@ local function update_tabs()
   return provider
 end
 local function file_counter() return files:counter() end
-local function switch(index)
+function switch(index)
   local provider = update_tabs()
   tabs.index = (repo or manager) and tabs.items[index] and index or 1
   local next_tab = tabs:current().id
@@ -1447,6 +1527,7 @@ local function switch(index)
     app.pulse_start = nil
   end
   active = next_tab
+  observe_facts()
   if manager and active == "files" then
     tabs.options = nil
     return
@@ -1488,31 +1569,19 @@ local function switch(index)
 end
 tabs.on_change = function(_, _, index) switch(index) end
 
+-- Ctrl+R also asks Git and the provider again, as it does for every query here.
+-- When the repository turns out to be another one, show_repo starts its tab anew.
 local function refresh()
+  if opening then return end
   local view = pages[active]
-  if active == "files" then
-    files:refresh()
-    detect(true)
-    badges = {}
-    if repo then status() end
-    switch(1)
-    return
-  end
-  -- The repository or upstream can change outside Rex. Recheck routing before
-  -- reading the visible tab, keeping the other tabs' contents and selection.
-  detect(active == "hosted")
-  update_tabs()
-  if not repo or view ~= pages[active] then
-    switch(tabs.index)
-    return
-  end
-  if active == "hosted" then view:refresh(true)
+  if active == "files" then files:refresh()
+  elseif active == "hosted" then view:refresh(true)
   elseif active == "log" then load_log(view)
-  elseif view.load_refs then refresh_refs(view)
-  end
+  elseif view.load_refs then refresh_refs(view) end
 end
 
 local function hints()
+  if opening then return { ui.close_hint } end
   if active == "files" then
     local result = (manager or repo) and { ui.views_hint } or {}
     local item = files:current()
@@ -1578,14 +1647,7 @@ app = ui.app{
   counter = file_counter,
   message = function() return active == "files" and files.message or nil end,
   busy = hosted_busy, on_tick = expire_notice, on_refresh = refresh,
-  before_frame = function()
-    if not manager and directory ~= files:directory() then
-      detect()
-      badges = {}
-      if repo then status() end
-      switch(1)
-    end
-  end,
+  before_frame = function() if not manager then follow_folder() end end,
   on_layout = function(self, w, height)
     tabs.hidden = height <= 2
     tabs.height = height >= 4 and 2 or 1
@@ -1597,6 +1659,7 @@ app = ui.app{
   end,
   on_key = function(_, key, value, x)
     if key == "idle" then return false end
+    if opening then return key ~= "quit" end
     message = nil
     if active == "files" and key == "edit" and not (files:current() and files:current().file) then
       app:notify("Select a file to edit", "warning")
@@ -1639,26 +1702,12 @@ app = ui.app{
     return true
   end,
 }
+if not manager then switch(1) end
 if manager then
   table.insert(manager.body, 1, tabs)
   local before, layout, handle = manager.before_frame, manager.on_layout, manager.on_key
-  local function update_directory_context()
-    if directory == panel.loc.path and ssh_host == panel.loc.host then return end
-    if directory and directory ~= panel.loc.path or ssh_host ~= panel.loc.host then
-      repo, badges = nil, {}
-      update_tabs()
-    end
-    directory, ssh_host = panel.loc.path, panel.loc.host
-    manager:effect("directory", function(exec)
-      detect(false, exec)
-      update_tabs()
-      manager.needs_frame = true
-      badges = {}
-      if repo then status(exec) end
-    end, { quiet = true })
-  end
   function manager:before_frame(w, h)
-    update_directory_context()
+    follow_folder()
     before(self, w, h)
   end
   function manager:on_layout(w, h)
@@ -1675,11 +1724,6 @@ if manager then
       return tabs:handle(key, y, x)
     end
     return handle(self, key, y, x)
-  end
-  local refresh_directory = manager.on_refresh
-  function manager:on_refresh()
-    refresh_directory()
-    directory = nil
   end
   panel.badge = function(entry) return badges[entry.path] end
   panel.branch = function() return repo and repo.head end
@@ -1733,17 +1777,18 @@ if manager then
   local watch_git_at
   panel.on_watch = function()
     local now = os.clock()
-    if not watch_git_at or now - watch_git_at >= 5 then watch_git_at, directory = now, nil end
+    if watch_git_at and now - watch_git_at < 5 then return end
+    watch_git_at = now
+    -- A poll, so an idle pane beside a busy folder stays still.
+    local cache = ui.queries(manager.host)
+    cache:request(cache:entry(repo_query(panel.loc.path).key), nil, true)
+    if repo then cache:request(cache:entry(status_query(repo.root).key), nil, true) end
   end
-  if rex.args.git_log or ui.reload_state and ui.reload_state.git then
-    -- Direct log launches need repository routing but no working-tree scan.
-    ssh_host = panel.loc.host
-    detect()
-    directory = nil
-  else
-    update_directory_context()
-  end
-  switch(rex.args.git_log and 2 or 1)
+  switch(1)
+  follow_folder()
+  if rex.args.git_log and not repo then
+    opening, app.body = true, ui.loader{}
+  elseif rex.args.git_log then switch(2) end
   function manager:reload_state()
     return { location = panel.loc, git = active ~= "files", following = panel.following ~= nil, home = panel.home,
       order = panel.order.label, history = panel.history, position = panel.list:save_position() }
@@ -1759,7 +1804,7 @@ if manager then
     return tick(self, now) or updated
   end
   return manager:run({ id = "files-directory", app = "rex-files" }, function()
-    return active == "files" and manager or app
+    return active == "files" and not opening and manager or app
   end)
 end
 app:run{ id = rex.args.tree and "tree-files-view" or worktree_pane and "worktree-files-view" or "files-view", app = "rex-files" }

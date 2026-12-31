@@ -52,6 +52,7 @@ function M.new(ui, rex, target)
   function host:detect(root, branch, exec)
     local project = decode(request(5, "detect", root, branch)(exec or rex.exec))
     if project.provider then self.project, self.head = project, branch end
+    return self.project or not project.error and false or nil, project.error
   end
 
   function host:fetch(mode, apply, ...)

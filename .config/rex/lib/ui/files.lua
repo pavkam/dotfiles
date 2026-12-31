@@ -513,9 +513,9 @@ function ui.file_view(opts)
   function view:directory() return path or wanted and wanted.path end
   function view:display_path(value) return display(path_label(value, home)) end
   function view:query() return query end
-  function view:set_show_hidden(show)
+  function view:set_show_hidden(visible)
     local entry = self:current()
-    self.show_hidden = show
+    self.show_hidden = visible
     filter(entry and entry.path)
   end
   function view:filter(text)
