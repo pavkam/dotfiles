@@ -470,6 +470,10 @@ if metrics_pid and rex.args.history then
   end
   process_history[tostring(metrics_pid)] = history
 end
+-- What the samples add up to stays here. The reads are queries of one page: the
+-- dashboard, or a details pane.
+local sampler = { paused = not shared.prefs:get("sampling", true), took = {} }
+
 -- Per-process network bytes a second, from the two latest nettop readings.
 local net_rates, net_previous, net_previous_at = nil, nil, nil
 
@@ -592,141 +596,169 @@ local function ingest(s, at)
     end
     push(h.cpu, p.cpu)
     push(h.memory, p.footprint)
-    push(h.network, p.has_net and p.net or 0 / 0)
+    -- An old rate is no new sample.
+    push(h.network, p.has_net and not sampler.network_problem and p.net or 0 / 0)
     alive[key] = h
   end
   process_history = alive
   previous, previous_at, rates = s, at, r
 end
 
-local sampler = ui.effects(rex)
-sampler.paused, sampler.input = not shared.prefs:get("sampling", true), os.clock()
-local function toggle_sampling()
-  sampler.paused = not sampler.paused
-  shared.prefs:set("sampling", not sampler.paused)
-end
-
-local function due(started, every) return not started or os.clock() - started >= (every or interval) end
-
--- Start rounds when none is running and the interval has passed. Returns true
--- when a finished round changed the data.
--- The machine the work pane is on, when that is not this one, resolved at
--- most every two seconds.
+-- The machine the work pane is on, when that is not this one.
 local function remote(where)
   return where and where.kind ~= "local" and where or nil
 end
 local work_block = rex.args.source_block or rex.args.work_block
 local follows = work_block ~= nil and ui.host ~= nil and ui.host.where ~= nil
-local resolved, resolved_at
 
 -- A different machine starts fresh: its history, rates, events and process
 -- counters say nothing about the one before.
 local function reset_samples()
-  sampler:cancel_effects()
-  sampler.started, sampler.net_started = nil, nil
-  sampler.problem, sampler.unsupported = nil, nil
+  sampler.problem, sampler.network_problem, sampler.unsupported, sampler.took = nil, nil, nil, {}
   rates, previous, previous_at, net_rates, net_previous, net_previous_at = nil, nil, nil, nil, nil, nil
   process_history, linux_previous = {}, {}
   for _, list in pairs(hist) do for i = #list, 1, -1 do list[i] = nil end end
   for i = #events, 1, -1 do events[i] = nil end
 end
 
--- Take the machine to sample. Returns whether it is another one than before.
+-- Take the machine to sample.
 local function set_place(where)
   local where_id = where and where.id or "local"
   if metrics_pid and rex.args.host_id and rex.args.host_id ~= where_id then
     sampler.host_changed, sampler.problem = true, "Process host changed"
-    return true
+    return
   end
-  local another = sampler.where_id ~= nil and sampler.where_id ~= where_id
-  if another then reset_samples() end
+  if sampler.where_id ~= nil and sampler.where_id ~= where_id then reset_samples() end
   sampler.where_id, sampler.where = where_id, where
-  return another
 end
 
--- Look the pane up here rather than borrow Processes' answer, which only
--- updates while its tab is on screen. A detail pane looks once, since it
--- stays on the machine that owns the PID.
-local function find_place()
-  if not follows then return sampler.where_id == nil and set_place(nil) end
-  if sampler.readers and sampler.readers.place or resolved and metrics_pid then return false end
-  if not due(resolved_at, 2) then return false end
-  resolved_at = os.clock()
-  local changed = false
-  sampler:effect("place", function(exec)
-    local where = ui.host.where({ exec = exec, block = rex.block }, work_block, resolved, { discover = false })
-    local first = not resolved
-    -- A closed pane keeps the machine it was last on. One that was never read
-    -- gets no samples, not even this machine's.
-    if ui.host.known(where) or first then resolved = where end
-    changed = set_place(remote(resolved)) or first
-    return changed
-  end, { quiet = true })
-  return changed
+local function failure(result, err)
+  local detail = result and ((result.stderr or ""):gsub("%s+$", "")) or tostring(err or "No answer")
+  return detail ~= "" and detail or "exit " .. tostring(result.code)
 end
 
-local function poll(manual)
-  if sampler.host_changed then return false end
-  local changed = sampler:poll_named()
-  changed = find_place() or changed
-  if sampler.host_changed or not sampler.where_id then return changed end
-  local where = sampler.where
-  local function receive(result, failure)
-    if result and (result.ok or (result.stdout or ""):find("\n@@top\n", 1, true)) then
-      local s, problem = snapshot(result.stdout or "")
-      if s then
-        ingest(s, sampler.started)
-        sampler.problem = nil
-      else
-        sampler.problem, sampler.unsupported = problem, problem and problem:match("^Activity reads") ~= nil
-      end
-    else
-      local detail = result and ((result.stderr or ""):gsub("%s+$", "")) or tostring(failure or "")
-      if result and detail == "" then detail = "exit " .. tostring(result.code) end
-      local _, message = where and ui.host.classify(result, failure)
-      if where then
-        -- Never keep another machine's readings up: say which and why.
-        rates = nil
-        sampler.problem = (ui.host.label(where, 40) or where.label or "Remote host") .. ": " .. (message or detail)
-      else
-        sampler.problem = "Sampling failed: " .. (failure and tostring(failure) or detail)
-      end
-    end
+-- One round. Its text is read when it arrives, because rates and history need
+-- every round once and in order.
+local function read_sample(exec, context)
+  local asked, where = sampler.asked, sampler.where
+  sampler.asked = nil
+  -- top measures for as long as a round lasts. Only the first round and one that
+  -- was asked for count as work.
+  if rates and not rates.linux and not asked then context.wait() end
+  local at = os.clock()
+  local result, err = backend.request({ host = ui.host, where = where }, "activity",
+    { "sample", tostring(interval), network and "1" or "0", sampler.wide and "1" or "0" }, { timeout = 30 })(exec)
+  if result and (result.ok or (result.stdout or ""):find("\n@@top\n", 1, true)) then
+    return { at = at, took = os.clock() - at, text = result.stdout or "" }
   end
-  if sampler.unsupported or (sampler.paused and manual ~= true) then return changed end
+  if not where then return nil, failure(result, err) end
+  local _, message = ui.host.classify(result, err)
+  return nil, message or failure(result, err)
+end
+
+-- nettop waits for its counters, so it never counts as work.
+local function read_network(exec, context)
+  context.wait()
+  local at = os.clock()
+  local result, err = exec(nettop_argv, { timeout = 60 })
+  if result and result.stdout and parse_nettop(result.stdout) then
+    return { at = at, took = os.clock() - at, text = result.stdout }
+  end
+  return nil, result and result.ok and "nettop gave no readings" or failure(result, err)
+end
+
+-- Observe what the page needs now. While paused only a round that was asked for
+-- is read. Without a place, or on a system it cannot read, nothing is.
+local function follow_samples()
+  local page, where = sampler.page, sampler.where
+  if not page or not sampler.where_id then return end
   -- Over SSH sample every two seconds at most: one batched pass per round.
-  -- After 15 s without keys sample five times less often, and every
-  -- 30 s while the pane's window is not the one on screen.
+  -- Five times less often after 15 s without keys, and every 30 s while hidden.
   local every = where and math.max(2, interval) or interval
-  if os.clock() - (sampler.input or 0) >= 15 then every = every * 5 end
-  if not sampler.hidden_at or os.clock() - sampler.hidden_at >= 5 then
-    sampler.hidden_at, sampler.hidden = os.clock(), ui.pane_hidden and ui.pane_hidden() or false
+  local function observe(name, key, on, asked, fetch, receive)
+    -- A query rests between two reads. Rounds start at a steady pace instead, and
+    -- top alone takes as long as one of them.
+    local took = sampler.took[name] or 0
+    local function rest(seconds) return math.max(0.1, seconds - took) end
+    page:observe(name, { key = { "activity", name, key },
+      enabled = on and not sampler.unsupported and (asked or not sampler.paused),
+      every = not sampler.paused and rest(every) or nil, idle_every = rest(every * 5), idle_after = 15,
+      hidden_every = rest(math.max(30, every)), keep = 0, pulse = false, fetch = fetch }, receive)
   end
-  if sampler.hidden then every = math.max(every, 30) end
-  if not (sampler.readers and sampler.readers.sample) and due(sampler.started, every) then
-    local round = backend.request({ host = ui.host, where = where }, "activity",
-      { "sample", tostring(interval), network and "1" or "0", sampler.wide and "1" or "0" }, { timeout = 30 })
-    sampler.started = os.clock()
-    sampler:effect("sample", function(exec)
-      receive(round(exec))
-      changed = true
-    end, { quiet = true, on_error = function(err)
-      receive(nil, err)
-      changed = true
-    end })
-  end
+  observe("sample", sampler.where_id, true, sampler.once, read_sample, function(found, result)
+    sampler.once, sampler.asked = nil, nil
+    if not result.error then sampler.took.sample = found.took end
+    if result.error and where then
+      -- Never keep another machine's readings up: say which and why.
+      rates = nil
+      sampler.problem = (ui.host.label(where, 40) or where.label or "Remote host") .. ": " .. result.error
+    elseif result.error then
+      sampler.problem = "Sampling failed: " .. result.error
+    else
+      local s, problem = snapshot(found.text)
+      if s then ingest(s, found.at) end
+      sampler.problem, sampler.unsupported = problem, not s and problem:match("^Activity reads") ~= nil
+    end
+    follow_samples()
+    sampler.news()
+  end)
   -- Wait for the first main round, so a Linux host never runs nettop.
-  if network and rates and not rates.linux and not where and not (sampler.readers and sampler.readers.network)
-    and due(sampler.net_started) then
-    local at = os.clock()
-    sampler.net_started = at
-    sampler:read_named("network", nettop_argv, { timeout = 60 }, function(result)
-      local net = result and result.stdout and parse_nettop(result.stdout)
-      if net then ingest_net(net, at) end
-      return false
+  local nettop = network and rates ~= nil and not rates.linux and not where
+  if nettop or ui.observed(page, "network") then
+    observe("network", metrics_pid or "all", nettop, sampler.once_network, read_network, function(found, result)
+      sampler.once_network = nil
+      -- The last rates stay up, with the reason that they are old.
+      sampler.network_problem = result.error and "Per-process network is not updating: " .. result.error
+      if not result.error then
+        sampler.took.network = found.took
+        ingest_net(parse_nettop(found.text), found.at)
+      end
+      follow_samples()
+      sampler.news()
     end)
   end
-  return changed
+end
+
+-- Sample for a page. news runs whenever a round, the machine or the pause changed.
+local function start_samples(page, news)
+  sampler.page, sampler.news = page, news
+  local function place(where)
+    set_place(remote(where))
+    follow_samples()
+    news()
+  end
+  if not follows then return place(nil) end
+  if metrics_pid then
+    -- A details pane looks until it knows, and then stays on that machine.
+    page:observe("place", { key = { "activity", "place", work_block }, every = 2, keep = 0, pulse = false,
+      fetch = function(exec)
+        local where = ui.host.where({ exec = exec, block = rex.block }, work_block, nil, { discover = false })
+        if ui.host.known(where) then return where end
+        local _, reason = ui.host.command(where, { "true" })
+        return nil, reason or "The host of the work pane is not known"
+      end }, function(where, result)
+        if result.error then
+          sampler.problem = result.error
+          return news()
+        end
+        page:unobserve("place")
+        sampler.problem = nil
+        place(where)
+      end)
+    return news()
+  end
+  -- The other tabs start from the same answer.
+  ui.host.follow(page, { rex = rex, block = work_block, pending = true, interval = 2, idle_every = 10,
+    hidden_every = 10, idle_after = 15, on_change = function(self) place(self.where) end })
+  if page.where.kind ~= "pending" then return place(page.where) end
+  news()
+end
+
+local function toggle_sampling()
+  sampler.paused = not sampler.paused
+  shared.prefs:set("sampling", not sampler.paused)
+  follow_samples()
+  sampler.news()
 end
 
 local function ranked(by)
@@ -755,7 +787,7 @@ local function faint(text) return { { text, "muted" } } end
 
 -- Pages -------------------------------------------------------------------
 
-local app, tabs, switch, open_process, update
+local app, tabs, switch, open_process
 local host = rex.exec({ "uname", "-s" }, { timeout = 2 })
 local system = host and host.ok and host.stdout:match("%S+")
 local pages, page_index = {}, {}
@@ -816,6 +848,7 @@ local header = ui.status{
   end,
   right = function()
     if sampler.paused then return { { "paused", "warning" } } end
+    if not rates and sampler.problem then return { { "no readings", "warning" } } end
     if not rates or rates.interval == 0 then return { { "measuring", "muted" } } end
     return { { "● ", "success" }, { "live", "muted" } }
   end,
@@ -1064,9 +1097,12 @@ local procs_title = ui.section{
   end,
 }
 
+local no_connections = {
+  text = network and "No established connections visible" or "Connections disabled", short = "None",
+}
 local conns = ui.list{
   items = {}, wheel_select = true, center_empty = true,
-  empty = { text = network and "No established connections visible" or "Connections disabled", short = "None" },
+  empty = no_connections,
   format = function(c)
     -- Another user's socket has no visible owner without root: a muted dash.
     return { label = c.process or "—", style = not c.process and "muted" or nil,
@@ -1160,7 +1196,8 @@ local net_page = ui.column{
     if not rates then return { faint("Measuring…") } end
     return {
       { { "Download " .. size_text(rates.rx) .. "/s", "accent" }, { "  ·  ", "muted" }, { "upload " .. size_text(rates.tx) .. "/s", "danger" } },
-      faint(not network and "Per-process network and connections disabled"
+      sampler.network_problem and { { "Per-process network is not updating", "warning" } }
+        or faint(not network and "Per-process network and connections disabled"
         or rates.nettop and "Per-process network from nettop" or "Per-process network unavailable"),
     }
   end, 4),
@@ -1344,10 +1381,14 @@ local function pause_hint()
   return { "F5", "Sampling", "warning", checked = not sampler.paused, action = "pause" }
 end
 
-local function refresh_sample()
-  if sampler.readers and sampler.readers.sample then return end
-  sampler.started, sampler.net_started = nil, nil
-  poll(true)
+-- The queries of a page that samples are read again already.
+local function refresh_sample(_, reason)
+  if reason ~= "manual" then return end
+  sampler.asked = true
+  if sampler.paused then
+    sampler.once, sampler.once_network = true, true
+    follow_samples()
+  end
 end
 
 local function process_metrics(pid)
@@ -1369,7 +1410,9 @@ local function process_metrics(pid)
   end
   local scale = function(format)
     return function(peak, n, current)
-      if not current or current ~= current then return "Measuring…" end
+      if not current or current ~= current then
+        return sampler.network_problem and "Not updating" or "Measuring…"
+      end
       return format(current) .. "  ·  peak " .. format(peak) .. "  ·  " .. span_text(n)
     end
   end
@@ -1389,22 +1432,15 @@ local function process_metrics(pid)
     place = function() return sampler.where_id and (sampler.where or ui.host.here(rex)) or nil end,
     host_changed = function() return sampler.host_changed end,
     connections = connections, size = size_text, count = count_text,
-    poll = function() return poll() end, refresh = refresh_sample, toggle = toggle_sampling,
-    input = function() sampler.input = os.clock() end,
+    follow = start_samples, refresh = refresh_sample, toggle = toggle_sampling,
     pause_hint = pause_hint, paused = function() return sampler.paused end,
-    problem = function() return sampler.problem end,
+    problem = function() return sampler.problem or sampler.network_problem end,
   }
 end
 
-local function run_sampled(viewer, id, current)
-  viewer.on_exit = function() sampler:cancel_effects() end
-  return viewer:run({ id = id, app = "rex-activity" }, current)
-end
-
 if metrics_pid then
-  poll()
   shared.metrics = process_metrics(metrics_pid)
-  return run_sampled(load_tab("processes", nil, nil, system), "process-details")
+  return load_tab("processes", nil, nil, system):run({ id = "process-details", app = "rex-activity" })
 end
 
 -- Application -------------------------------------------------------------
@@ -1426,7 +1462,7 @@ function switch(index)
   if bodies[active] then
     app.body = bodies[active]
     app.focus = active == "overview" and procs or active == "events" and event_list or rankings[active]
-    if not update() and rankings[active] then rankings[active]:refresh() end
+    if rankings[active] then rankings[active]:refresh() end
   elseif not tools[active] then
     local page = load_tab(active, tabs, navigate, system)
     -- The dashboard samples only while one of its tabs is on screen, so the
@@ -1438,16 +1474,19 @@ tabs.on_change = function(_, _, index) switch(index) end
 
 local function refresh_views()
   if rankings[active] then rankings[active]:refresh() end
+  local waiting = sampler.problem and { text = "No readings", short = "None" }
+    or { text = "Waiting for the first sample", short = "Measuring" }
+  conns.empty = rates and no_connections or waiting
   if not rates then
     event_list:set_items({})
     -- No readings (a remote host down or refusing): no stale rows either.
     procs:set_items({})
     conns:set_items({})
     procs.empty = sampler.problem and { title = sampler.problem, short = "Unreachable", key = "Ctrl+R", hint = "Retry" }
-      or { text = "Waiting for the first sample", short = "Measuring" }
+      or waiting
     return
   end
-  procs.empty = { text = "Waiting for the first sample", short = "Measuring" }
+  procs.empty = waiting
   procs:set_items(rates.processes)
   if not pinned then procs:select(1) end
   local open = {}
@@ -1458,14 +1497,6 @@ local function refresh_views()
   local recent = {}
   for i = #events, 1, -1 do recent[#recent + 1] = events[i] end
   event_list:set_items(recent)
-end
-
-function update()
-  if poll() then
-    refresh_views()
-    return true
-  end
-  return false
 end
 
 local shortcuts = {
@@ -1525,6 +1556,7 @@ app = ui.app{
   end,
   message = function()
     if sampler.problem then return sampler.problem end
+    if sampler.network_problem and (active == "overview" or active == "network") then return sampler.network_problem end
     local item = app.focus and app.focus.current and app.focus:current()
     if item and item.pid and item.pid <= 0 then return "No process" end
   end,
@@ -1548,7 +1580,6 @@ app = ui.app{
     return hints
   end,
   on_refresh = refresh_sample,
-  on_tick = function() return update() end,
   on_layout = function(self, w, h)
     if rankings[active] then
       local page = bodies[active]
@@ -1581,9 +1612,11 @@ app = ui.app{
     local card_height = wide and clamp(math.floor(room * 0.32), 6, 13) or clamp(math.floor(room * 0.4), 10, 14)
     -- Until the first sample lands, a still "Loading…" line holds the cards' place.
     if not rates then overview[3] = cards_loader end
-    procs.loading = not rates
+    procs.loading = not rates and not sampler.problem
+    -- Without readings and with a reason nothing is loading.
+    if not rates and sampler.problem then card_height = 0 end
     overview[3].height = card_height
-    overview[3].hidden = room < 12
+    overview[3].hidden = room < 12 or card_height == 0
     if not wide then
       grid_cards[1].height = math.floor(card_height / 2)
     end
@@ -1596,10 +1629,7 @@ app = ui.app{
     procs.height = show_conns and math.floor(self.height * 0.75) - above_table or nil
   end,
   on_key = function(self, key, value, x)
-    if key ~= "idle" then sampler.input = os.clock() end
-    if key == "idle" then
-      return update()
-    end
+    if key == "idle" then return false end
     if navigate(key, value, x) then return true end
     if key == "pause" then
       toggle_sampling()
@@ -1646,4 +1676,5 @@ app = ui.app{
 }
 
 switch(1)
-run_sampled(app, "activity", current_app)
+start_samples(app, refresh_views)
+app:run({ id = "activity", app = "rex-activity" }, current_app)

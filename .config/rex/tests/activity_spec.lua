@@ -4,7 +4,7 @@ local json = require("tests.support.json")
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 
 describe("Activity", function()
-  local ui, backend, host, jobs, block, old_rex, clock, replies, current
+  local ui, backend, host, jobs, block, old_rex, clock, replies, current, system
   local shell = { foreground = { pid = 100, name = "zsh" } }
   local away = { foreground = { pid = 900, name = "ssh" } }
   local started = "Mon Feb  1 01:02:03 2021"
@@ -18,6 +18,7 @@ describe("Activity", function()
     if line:find("-O check", 1, true) then return "master" end
     if line:find("client-port", 1, true) then return "port" end
     if argv[1] == "id" then return "id" end
+    if argv[1] == "/usr/bin/nettop" then return "nettop" end
     if line:find("'%-%-install'$") then return "install" end
     if argv[1] == "rex" then return "forwards" end
     local far = argv[1] == "ssh" and "far " or "near "
@@ -30,7 +31,11 @@ describe("Activity", function()
   local function launch(args, tab)
     local source = assert(io.open(root .. "/plugins/activity/viewer.lua")):read("*a")
     local facade = setmetatable({}, { __index = ui })
-    function facade.preferences(plugin) return ui.preferences(plugin, false) end
+    function facade.preferences(plugin)
+      local prefs = ui.preferences(plugin, false)
+      if args.paused then prefs:set("sampling", false) end
+      return prefs
+    end
     function facade.plugin_dir() return root .. "/plugins/activity/" end
     function facade.app(opts)
       opts.host = host
@@ -78,7 +83,7 @@ describe("Activity", function()
   end
 
   before_each(function()
-    old_rex, jobs, seen, clock, block = rawget(_G, "rex"), {}, 0, 100, shell
+    old_rex, jobs, seen, clock, block, system = rawget(_G, "rex"), {}, 0, 100, shell, "Linux"
     package.loaded["dot.backend"] = nil
     backend = require("dot.backend")
     backend.locate = function() return root .. "/backend" end
@@ -104,7 +109,7 @@ describe("Activity", function()
       return job
     end }, { __call = function(_, argv)
       -- The tabs depend on the system, so this one is asked before the first frame.
-      if argv[1] == "uname" then return { ok = true, stdout = "Linux\n" } end
+      if argv[1] == "uname" then return { ok = true, stdout = system .. "\n" } end
       error("This holds up the viewer: " .. step(argv), 2)
     end })
     _G.rex = host
@@ -130,7 +135,11 @@ describe("Activity", function()
     replies["far sample"] = { ok = false, code = 255, stdout = "", stderr = "Permission denied (publickey)." }
     local page = launch({ source_block = "work" })
     for _ = 1, 12 do turn(page) end
-    assert.is_truthy(plain(page):find("rigbox: Permission denied", 1, true))
+    assert.is_truthy(plain(page):find("rigbox: Sign in with ssh", 1, true))
+    replies["far sample"] = { ok = false, code = 1, stdout = "", stderr = "no /proc" }
+    page:refresh("manual")
+    for _ = 1, 3 do turn(page) end
+    assert.is_truthy(plain(page):find("rigbox: no /proc", 1, true), "A reason nobody knows is shown as it came")
   end)
 
   it("keeps a details pane on the machine of its process", function()
@@ -200,6 +209,295 @@ describe("Activity", function()
     assert.is_nil(page.source)
   end)
 
+  local function count(name)
+    local n = 0
+    for _, job in ipairs(jobs) do if job.step == name then n = n + 1 end end
+    return n
+  end
+  local function last(name)
+    for i = #jobs, 1, -1 do if jobs[i].step == name then return jobs[i] end end
+  end
+
+  describe("the samples", function()
+    local function linux(model)
+      return table.concat({ "@@linux", "cpus 1", "tick 100", "page 4096", "host box 6.8.0", "model " .. model,
+        "@@lstat", "cpu 400 0 10 200 0 0 0 0", "cpu0 400 0 10 200 0 0 0 0", "procs_running 1", "btime 1700000000",
+        "@@meminfo", "MemTotal: 16000000 kB", "MemFree: 4000000 kB", "MemAvailable: 9000000 kB",
+        "@@vmstat", "pgmajfault 1", "pgfault 1", "@@loadavg", "1.50 1.00 0.50 2/100 123", "@@netdev",
+        "@@diskstats", "sda 1 1", "@@pstat", "100 1 50 1 10 1000 builder", "@@lconn", "" }, "\n")
+    end
+    local mac = table.concat({ "@@sysctl", "17179869184", "8", "{ sec = 1796914609, usec = 1 }", "Apple M1",
+      "vm.swapusage: total = 8192.00M  used = 1024.00M  free = 1024.00M", "vm.loadavg: { 2.50 2.00 1.50 }",
+      "@@vm", "Mach Virtual Memory Statistics: (page size of 16384 bytes)", "Pages free: 6348.",
+      "@@net", "@@disk", "@@ps", "@@conn", "@@top", "Processes: 1 total, 1 running, 0 sleeping, 4 threads",
+      "CPU usage: 30.0% user, 10.0% sys, 60.0% idle", "PID PPID %CPU MEM CYCLES INSTRS COMMAND",
+      "501 1 0.0 1200M 0 0 node", "Processes: 1 total, 1 running, 0 sleeping, 4 threads",
+      "CPU usage: 55.5% user, 30.0% sys, 14.5% idle", "PID PPID %CPU MEM CYCLES INSTRS COMMAND",
+      "501 1 88.0 1200M 3000 6000 node", "" }, "\n")
+
+    it("come every interval, less often without input and rarely while hidden", function()
+      replies["near sample"] = linux("Test CPU")
+      local page = launch({ source_block = "work" })
+      for _ = 1, 4 do turn(page) end
+      assert.is_truthy(plain(page, 140, 40):find("Test CPU", 1, true))
+      -- Each answer takes one turn here, so a round every 2 s comes every third.
+      local before = count("near sample")
+      for _ = 1, 9 do turn(page) end
+      assert.equal(3, count("near sample") - before)
+      for _ = 1, 10 do turn(page) end
+      before = count("near sample")
+      for _ = 1, 22 do turn(page) end
+      assert.equal(2, count("near sample") - before)
+      ui.pane_hidden = function() return true end
+      for _ = 1, 12 do turn(page) end
+      before = count("near sample")
+      for _ = 1, 28 do turn(page) end
+      assert.is_true(count("near sample") - before <= 1)
+    end)
+
+    it("wait for a request while paused", function()
+      replies["near sample"] = linux("Test CPU")
+      local page = launch({ source_block = "work" })
+      for _ = 1, 3 do turn(page) end
+      page:handle("pause")
+      for _ = 1, 3 do turn(page) end
+      local before = count("near sample")
+      for _ = 1, 9 do turn(page) end
+      assert.equal(before, count("near sample"))
+      page:refresh("manual")
+      for _ = 1, 9 do turn(page) end
+      assert.equal(before + 1, count("near sample"), "One round for one request")
+      page:handle("tab")
+      for _ = 1, 8 do turn(current()) end
+      current():handle("backtab")
+      assert.equal(page, current())
+      for _ = 1, 3 do turn(page) end
+      assert.equal(before + 1, count("near sample"), "Coming back is no request")
+      page:handle("pause")
+      for _ = 1, 4 do turn(page) end
+      assert.is_true(count("near sample") > before + 1)
+    end)
+
+    it("do not start in a pane that opens paused", function()
+      replies["near sample"] = linux("Test CPU")
+      local page = launch({ source_block = "work", paused = true })
+      for _ = 1, 8 do turn(page) end
+      assert.equal(0, count("near sample"))
+      page:handle("pause")
+      for _ = 1, 3 do turn(page) end
+      assert.is_true(count("near sample") > 0)
+    end)
+
+    it("leave the screen when their machine stops answering or the pane moves", function()
+      replies["near sample"], replies["far sample"] = linux("Near CPU"), linux("Far CPU")
+      block = away
+      local page = launch({ source_block = "work" })
+      for _ = 1, 12 do turn(page) end
+      assert.is_truthy(plain(page, 140, 40):find("Far CPU", 1, true))
+      replies["far sample"] = { ok = false, code = 255, stdout = "", stderr = "Connection refused" }
+      for _ = 1, 4 do turn(page) end
+      local shown = plain(page, 140, 40)
+      assert.is_nil(shown:find("Far CPU", 1, true))
+      assert.is_truthy(shown:find("rigbox: The host refused the SSH connection", 1, true))
+      for _, text in ipairs({ "Loading", "Waiting", "measuring" }) do
+        assert.is_nil(shown:find(text, 1, true), "Nothing is loading after a failure: " .. text)
+      end
+      block = shell
+      local start = host.exec.start
+      host.exec.start = function(argv, options)
+        local job = start(argv, options)
+        job.held = job.step == "far sample"
+        return job
+      end
+      for _ = 1, 14 do turn(page) end
+      assert.is_truthy(plain(page, 140, 40):find("Near CPU", 1, true))
+      block = away
+      for _ = 1, 24 do turn(page) end
+      assert.is_true(last("far sample").held)
+      assert.is_nil(plain(page, 140, 40):find("Near CPU", 1, true))
+    end)
+
+    it("slow down after failures, say why and recover on request", function()
+      replies["near sample"] = linux("Test CPU")
+      local page = launch({ source_block = "work" })
+      for _ = 1, 4 do turn(page) end
+      replies["near sample"] = { ok = false, code = 1, stdout = "", stderr = "no /proc" }
+      local before = count("near sample")
+      for _ = 1, 60 do turn(page) end
+      assert.is_true(count("near sample") - before <= 5, "Got " .. count("near sample") - before)
+      local shown = plain(page, 140, 40)
+      assert.is_truthy(shown:find("Sampling failed: no /proc", 1, true))
+      assert.is_truthy(shown:find("Test CPU", 1, true), "The last readings of this machine stay")
+      replies["near sample"] = linux("Test CPU")
+      page:refresh("manual")
+      for _ = 1, 2 do turn(page) end
+      assert.is_nil(plain(page, 140, 40):find("Sampling failed", 1, true))
+    end)
+
+    it("never cross from one machine to the other", function()
+      replies["near sample"], replies["far sample"] = linux("Near CPU"), linux("Far CPU")
+      local page = launch({ source_block = "work" })
+      for _ = 1, 4 do turn(page) end
+      -- A round of the first machine is still running when the pane moves.
+      local start = host.exec.start
+      host.exec.start = function(argv, options)
+        local job = start(argv, options)
+        job.held = job.step == "near sample"
+        return job
+      end
+      for _ = 1, 3 do turn(page) end
+      local late = last("near sample")
+      block = away
+      for _ = 1, 12 do turn(page) end
+      late.result = { ok = true, code = 0, stdout = linux("Near CPU"), stderr = "" }
+      for _ = 1, 3 do turn(page) end
+      local shown = plain(page, 140, 40)
+      assert.is_truthy(shown:find("Far CPU", 1, true))
+      assert.is_nil(shown:find("Near CPU", 1, true))
+      assert.is_true(late.killed)
+    end)
+
+    it("show their first round and a request as work, not the wait of the next on a Mac", function()
+      system = "Darwin"
+      replies["near sample"], replies.nettop = mac, ",bytes_in,bytes_out,\nnode.501,10,20,\n"
+      local page = launch({ source_block = "work" })
+      local start = host.exec.start
+      host.exec.start = function(argv, options)
+        local job = start(argv, options)
+        job.held = job.step == "near sample" or job.step == "nettop"
+        return job
+      end
+      local function answer()
+        for _, job in ipairs(jobs) do job.held = nil end
+      end
+      for _ = 1, 3 do turn(page) end
+      assert.is_true(page:working(clock + 1))
+      assert.equal(0, count("nettop"), "The first round says which system this is")
+      answer()
+      for _ = 1, 6 do turn(page) end
+      assert.equal(2, count("near sample"))
+      assert.equal(1, count("nettop"))
+      assert.is_false(page:working(clock + 1), "top and nettop only wait here")
+      page:refresh("manual")
+      turn(page)
+      assert.equal(3, count("near sample"))
+      assert.is_true(page:working(clock + 1))
+    end)
+
+    it("start at a steady pace however long one takes", function()
+      replies["near sample"] = linux("Test CPU")
+      local now = 100
+      local clock_of = stub(os, "clock", function() return now end)
+      local page = launch({ source_block = "work" })
+      local start = host.exec.start
+      host.exec.start = function(argv, options)
+        local job = start(argv, options)
+        if job.step == "near sample" then
+          job.held = true
+          job.ready = now + 1.9
+        end
+        return job
+      end
+      local before
+      for i = 1, 140 do
+        now = now + 0.1
+        clock = now - 1
+        for _, job in ipairs(jobs) do if job.ready and now >= job.ready then job.held = nil end end
+        turn(page)
+        if i == 40 then before = count("near sample") end
+      end
+      clock_of:revert()
+      local rounds = count("near sample") - before
+      assert.is_true(rounds >= 4, "A round of 1.9 s every 2 s, got " .. rounds .. " in 10 s")
+    end)
+
+    describe("of nettop", function()
+      local clock_of, bytes
+      before_each(function()
+        system, bytes = "Darwin", 0
+        clock_of = stub(os, "clock", function() return clock end)
+      end)
+      after_each(function() clock_of:revert() end)
+      -- Two readings make a rate: a megabyte more each time.
+      local function run(page, rounds)
+        for _ = 1, rounds do
+          if not replies.broken then
+            bytes = bytes + 1e6
+            replies.nettop = (",bytes_in,bytes_out,\nnode.501,%d,0,\n"):format(bytes)
+          end
+          turn(page)
+        end
+      end
+      local function breaks(reply) replies.nettop, replies.broken = reply, true end
+
+      it("stay when it fails, with the reason until it answers again", function()
+        replies["near sample"] = mac
+        local page = launch({ source_block = "work" })
+        run(page, 12)
+        local rate = plain(page, 160, 40):match("node[^\n]*↓ [%d.]+ [KM]B")
+        assert.is_truthy(rate, plain(page, 160, 40))
+        assert.is_nil(plain(page, 160, 40):find("not updating", 1, true))
+        breaks({ ok = false, code = 1, stdout = "", stderr = "nettop: not permitted" })
+        run(page, 8)
+        local shown = plain(page, 160, 40)
+        assert.is_truthy(shown:find("Per-process network is not updating: nettop: not permitted", 1, true), shown)
+        assert.equal(rate, shown:match("node[^\n]*↓ [%d.]+ [KM]B"), "The last rate stays")
+        replies.broken = nil
+        page:refresh("manual")
+        run(page, 4)
+        assert.is_nil(plain(page, 160, 40):find("not updating", 1, true))
+      end)
+
+      it("say so when it answers without readings", function()
+        replies["near sample"] = mac
+        breaks("")
+        local page = launch({ source_block = "work" })
+        run(page, 8)
+        assert.is_truthy(plain(page, 160, 40):find("not updating: nettop gave no readings", 1, true))
+        assert.is_truthy(plain(page, 160, 40):find("node", 1, true), "The processes themselves are fine")
+      end)
+
+      it("leave a gap in the chart of a process instead of an old value", function()
+        replies["near sample"] = mac
+        replies["near pass"] = pass:gsub("110 100", "501 100")
+        local page = launch({ source_block = "work", detail_pid = 501, host_id = "local" })
+        run(page, 12)
+        assert.is_truthy(plain(page, 120, 40):find("MB/s  ·  peak", 1, true), plain(page, 120, 40))
+        breaks({ ok = false, code = 1, stdout = "", stderr = "nettop: not permitted" })
+        run(page, 12)
+        local shown = plain(page, 120, 40)
+        assert.is_truthy(shown:find("Not updating", 1, true), shown)
+        assert.is_truthy(shown:match("↓ [%d.]+ [KM]B/s"), "The last rate stays among the resources")
+      end)
+
+      it("name the reason in a details pane too", function()
+        replies["near sample"] = mac
+        breaks({ ok = false, code = 1, stdout = "", stderr = "nettop: not permitted" })
+        local page = launch({ source_block = "work", detail_pid = 110, host_id = "local" })
+        run(page, 8)
+        assert.is_truthy(plain(page, 100, 40):find("not updating: nettop: not permitted", 1, true))
+      end)
+    end)
+
+    it("never start nettop for Linux", function()
+      replies["near sample"] = linux("Test CPU")
+      local page = launch({ source_block = "work" })
+      for _ = 1, 8 do turn(page) end
+      assert.equal(0, count("nettop"))
+    end)
+  end)
+
+  it("looks for the pane's session through the ssh process that runs now", function()
+    block = away
+    local page = launch({ source_block = "work" }, "Processes")
+    for _ = 1, 14 do turn(page) end
+    assert.is_truthy(table.concat(last("port").argv, " "):find("900", 1, true))
+    -- ssh ended and was started again to the same machine.
+    block = { foreground = { pid = 901, name = "ssh" } }
+    for _ = 1, 24 do turn(page) end
+    assert.is_truthy(table.concat(last("port").argv, " "):find("901", 1, true))
+  end)
+
   describe("a signal", function()
     local function confirm(page)
       for _ = 1, 8 do turn(page) end
@@ -224,6 +522,150 @@ describe("Activity", function()
       for _ = 1, 6 do turn(page) end
       assert.is_nil(has("/bin/kill -TERM 110"))
       assert.is_truthy(plain(page):find("Not sent: Could not read", 1, true))
+    end)
+  end)
+
+  describe("the process tree", function()
+    local function tree_text(cpu, extra)
+      return ("100 1 2.1 4096 501 S 00:01 @ root\n110 100 " .. cpu .. " 4096 501 S 00:01 @ python3\n" .. (extra or ""))
+        :gsub("@", started)
+    end
+    local function answer(table_text, args, files)
+      return table_text .. "\n@@args\n" .. (args or "") .. "\n@@files\n" .. (files or "")
+        .. "\n@@metrics\n\n@@root\n100\n@@uid\n501\n"
+    end
+
+    it("keeps command lines and CPU history from pass to pass", function()
+      replies["near pass"] = answer(tree_text("9.0"),
+        "100 " .. started .. " root --all\n110 " .. started .. " python3 serve.py\n", "p100\0p110\0")
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 4 do turn(page) end
+      assert.is_truthy(plain(page):find("serve.py", 1, true))
+      replies["near pass"] = answer(tree_text("12.0"))
+      for _ = 1, 6 do turn(page) end
+      assert.is_truthy(plain(page):find("serve.py", 1, true))
+      local child = page.focus.items[2]
+      assert.is_true(#child.history > 1)
+      assert.equal(12, child.history[#child.history])
+      local known = last("near pass").argv
+      assert.is_truthy(table.concat(known, " "):find("1%d0,1%d0"), "What was read is not asked for again")
+    end)
+
+    it("sweeps the divider only when the processes change", function()
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 4 do turn(page) end
+      local pulses, pulse = 0, page.pulse
+      function page:pulse(...) pulses = pulses + 1 return pulse(self, ...) end
+      replies["near pass"] = answer(tree_text("12.0"))
+      for _ = 1, 4 do turn(page) end
+      assert.equal(0, pulses)
+      assert.is_truthy(plain(page):find("12", 1, true))
+      replies["near pass"] = answer(tree_text("12.0", "120 100 0.0 10 501 S 00:01 @ node\n"))
+      for _ = 1, 4 do turn(page) end
+      assert.equal(1, pulses)
+    end)
+
+    it("keeps the last tree of this machine and says why it is old", function()
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 4 do turn(page) end
+      replies["near pass"] = { ok = false, code = 1, stdout = "", stderr = "ps: no" }
+      for _ = 1, 8 do turn(page) end
+      local shown = plain(page)
+      assert.is_truthy(shown:find("python3", 1, true))
+      assert.is_truthy(shown:find("Could not read the host's process table", 1, true))
+      replies["near pass"] = pass
+      page:refresh("manual")
+      for _ = 1, 2 do turn(page) end
+      assert.is_nil(plain(page):find("Could not read", 1, true))
+    end)
+
+    it("removes the tree of another machine that stops answering", function()
+      block = away
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 14 do turn(page) end
+      assert.is_truthy(plain(page):find("python3", 1, true))
+      replies["far pass"] = { ok = false, code = 255, stdout = "", stderr = "Connection refused" }
+      for _ = 1, 8 do turn(page) end
+      local shown = plain(page)
+      assert.is_nil(shown:find("python3", 1, true))
+      assert.is_truthy(shown:find("rigbox: ", 1, true))
+    end)
+
+    it("reads less often without input", function()
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 4 do turn(page) end
+      for _ = 1, 30 do turn(page) end
+      local before = count("near pass")
+      for _ = 1, 20 do turn(page) end
+      assert.is_true(count("near pass") - before <= 3, "Got " .. count("near pass") - before)
+      assert.is_true(count("near pass") - before >= 1)
+    end)
+
+    it("starts over when the scope changes and never mixes the two", function()
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 4 do turn(page) end
+      page:handle("toggle_all")
+      assert.is_nil(plain(page):find("python3", 1, true))
+      for _ = 1, 4 do turn(page) end
+      assert.is_truthy(plain(page):find("python3", 1, true))
+      assert.is_truthy(table.concat(last("near pass").argv, " "):find("pass all", 1, true))
+    end)
+
+    it("shows the last tree of a machine or scope at once when it returns", function()
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 4 do turn(page) end
+      page:handle("toggle_all")
+      for _ = 1, 3 do turn(page) end
+      page:handle("toggle_all")
+      assert.is_truthy(plain(page):find("python3", 1, true))
+      replies["far pass"] = pass:gsub("python3", "ruby")
+      -- The last local tree is that of the ssh process that led away.
+      replies["near pass"] = answer(tree_text("9.0", "900 100 0.0 10 501 S 00:01 @ ssh\n"))
+      block = away
+      for _ = 1, 14 do turn(page) end
+      local shown = plain(page)
+      assert.is_truthy(shown:find("ruby", 1, true))
+      assert.is_nil(shown:find("python3", 1, true))
+      block = shell
+      replies["near pass"] = { ok = false, code = 1, stdout = "", stderr = "" }
+      for _ = 1, 12 do turn(page) end
+      assert.equal("ssh", page.focus.items[1].name)
+      assert.is_nil(plain(page):find("ruby", 1, true))
+    end)
+
+    it("reads again right after a signal", function()
+      replies["/bin/kill -TERM 110"] = ""
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 8 do turn(page) end
+      -- Nothing is read on schedule in the next seconds.
+      ui.pane_hidden = function() return true end
+      for _ = 1, 6 do turn(page) end
+      plain(page)
+      for _, key in ipairs({ "last", "TERM", "\25", "confirm" }) do page:handle(key) end
+      for _ = 1, 8 do
+        if has("/bin/kill -TERM 110") then break end
+        turn(page)
+      end
+      assert.is_truthy(has("/bin/kill -TERM 110"))
+      local before = count("near pass")
+      for _ = 1, 2 do turn(page) end
+      assert.equal(before + 1, count("near pass"))
+    end)
+
+    it("reads a paused details pane only when asked", function()
+      local page = launch({ source_block = "work", detail_pid = 110, host_id = "local" })
+      assert.is_truthy(plain(page):find("Loading…", 1, true))
+      for _ = 1, 5 do turn(page) end
+      assert.is_nil(plain(page):find("Loading…", 1, true))
+      assert.is_true(count("near pass") >= 1)
+      page:handle("pause")
+      for _ = 1, 3 do turn(page) end
+      local before = count("near pass")
+      for _ = 1, 6 do turn(page) end
+      assert.equal(before, count("near pass"))
+      page:refresh("manual")
+      turn(page)
+      assert.equal(before + 1, count("near pass"))
     end)
   end)
 

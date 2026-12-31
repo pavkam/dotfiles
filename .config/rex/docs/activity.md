@@ -52,8 +52,12 @@ A remote host needs only `python3` and its usual tools (`ps`, `ss` or `lsof`; `/
 
 For a local session, Ports runs `rex forward new -L` directly. For another Rex host, the opening action passes the server name and viewing app's client ID and label to the bundled sidebar. On Save the sidebar calls `activity_forward` on that Mac over Rex. Both computers must list each other as Rex hosts. The action checks the client ID and starts `rex -S HOST forward open --url-only` on loopback in the original remote session.
 
-Rex returns the actual port, including when it chooses one automatically. The sidebar waits for a matching active forward from the right computer before retiring an old one. Closing the sidebar leaves the tunnel running. Unmap closes its block in the remote session.
+Rex returns the actual port, including when it chooses one automatically. The sidebar retires an old mapping only when the new one is proven to be its own: by the process that opened a local forward, or by the port the viewing Mac confirmed. Without proof both stay open and the sidebar says so. Closing the sidebar leaves the tunnel running. Unmap closes its block in the remote session.
 
 ## Cadence
 
-The dashboard samples every interval (at least every 2 s over SSH), five times less often after 15 s without keys and every 30 s while hidden. Processes and Ports refresh every 2 s while in use. A new round starts only when the previous one has finished.
+Every recurring reading is a [query](../lib/ui/README.md#queries) of the page that shows it, keyed by the machine it comes from. The dashboard samples every interval (at least every 2 s over SSH). Processes, Ports and process details refresh every 2 s. All of them read five times less often after 15 s without keys and every 30 s while hidden, and wait longer after each failure. A new round starts only when the previous one has finished.
+
+- Rates, histories and events are built in `viewer.lua` from the rounds in order. Another machine starts them afresh.
+- A failure keeps the last readings of this machine and names the reason. The readings of another machine leave the screen, so nothing outdated can be acted on.
+- On macOS, `top` and `nettop` measure for a while. The divider treats that as waiting. It moves for the first round, for **Ctrl+R** and for a reading that is slow.

@@ -2092,7 +2092,14 @@ check(source_results(processes, "server.py"):selection_value() == "110")
 key(processes, "quit")
 common(processes, true)
 searchable(processes)
-check(processes.pulse_start, "Automatic processes refresh")
+processes.pulse_start = nil
+round(processes)
+check(not processes.pulse_start, "A routine sample only redraws")
+child = "changed"
+round(processes)
+check(processes.pulse_start, "A changed set of processes sweeps the divider")
+child = "python3.12"
+round(processes)
 processes.pulse_start = nil
 key(processes, "refresh")
 check(processes.pulse_start, "Manual processes refresh")
@@ -2140,7 +2147,7 @@ key(processes, "refresh")
 has(key(processes, "click", 6, 9), "2/3")
 check(not detail_split)
 key(processes, "release", 6, 9)
-processes:refresh("auto")
+round(processes)
 screen(processes)
 key(processes, "click", 5, 9)
 check(detail_split.layout.block.options.command[4].detail_pid == 110, "Open the same process across a refresh")
@@ -2205,7 +2212,7 @@ do
     pane:handle("drag", row, ui.width(command) + 1)
     pane:handle("release", row, ui.width(command) + 1)
     child_cpu = "128.7"
-    pane:refresh("auto")
+    round(pane)
     screen(pane, 38, 12)
     check(pane.focus:selected_text() == command and pane.focus.value:find("115.2%", 1, true),
       "Keep a masked command selected across live updates and soft wraps")
@@ -2300,7 +2307,7 @@ has(key(processes, "text", "example-value"), "No matches")
 key(processes, "clear")
 check(processes:binding("\24") == "TERM" and processes:binding("\11") == "KILL")
 has(key(processes, "click", 3, 3), "1/3")
-for _ = 1, 70 do processes:refresh("auto") end
+for _ = 1, 70 do round(processes) end
 check(#processes.focus:current().history == 60)
 -- Each record ends in a 12-cell braille sparkline of its CPU history.
 local function braille_cells(text) return select(2, text:gsub("\226[\160-\163][\128-\191]", "")) end
@@ -2318,8 +2325,8 @@ has(screen(processes), "⌃Y Send TERM")
 key(processes, "cancel")
 key(processes, "KILL")
 child = "replaced"
+-- A refused signal reads the tree again by itself.
 has(key(processes, "confirm"), "Process changed or exited")
-processes:refresh("auto")
 has(screen(processes), "1/3")
 check(#processes.focus.items[2].history == 1, "A replacement process must start a fresh history")
 has(key(processes, "wheel_down", 4, 2), "3/3")
@@ -2331,11 +2338,11 @@ do
   -- A process whose kind of load changes glows once; the raw CPU number alone doesn't.
   local tree_view = processes.focus
   child_cpu = "2.0"
-  processes:refresh("auto")
+  round(processes)
   local glowing = tree_view.changed_rows and tree_view:changed_rows() or {}
   check(not ui.motion_enabled() or #glowing > 0, "A changed CPU level highlights the row")
   child_cpu = "115.2"
-  processes:refresh("auto")
+  round(processes)
 end
 
 do
@@ -2388,7 +2395,7 @@ do
   ui.host.read_argv = function() return { "ssh", "rigbox" } end
   follow_pane(scoped)
   check(scoped.where.id == "ssh:rigbox")
-  scoped:refresh("host")
+  round(scoped)
   local far = screen(scoped, 90, 40)
   has(far, "SSH → rigbox")
   check(not far:find("Local%s+·"), "An SSH pane never shows the Local badge")
@@ -2479,7 +2486,11 @@ do
   child = "reused"
   scoped:handle(confirm)
   sends_nothing("Process changed or exited")
+  has(screen(scoped), "reused")
   child = kept_child
+  round(scoped)
+  key(scoped, "first")
+  key(scoped, "down")
   ask()
   scoped:handle(confirm)
   scoped:handle("down")
@@ -5578,9 +5589,12 @@ do
     return { block_ids = { "detail" } }
   end }
   local activity, current = launch("activity", host, nil, { interval = 1, source_block = "fixture" })
+  check(counts() == 0, "Nothing is read before the first frame")
+  has(screen(activity, 140, 40), "Waiting for the first sample")
+  check(not screen(activity, 140, 40):find("No established connections", 1, true), "Say nothing before it is known")
+  local first = screen(activity, 140, 40)
   local rounds, killed, nettops = counts()
   check(rounds == 1 and killed == 0, "Activity starts one round and consumes the finished sample")
-  local first = screen(activity, 140, 40)
   has(first, "Apple M1  ·  8 cores  ·  16 GB")
   has(first, "measuring")
   has(first, "Google Chrome")
@@ -5601,13 +5615,12 @@ do
   check(not shallow:match("\n *\nProcesses ─"), "A shallow overview spends its rows on processes")
   has(first, "192.168.1.2:59529  →  104.18.4.104:443")
   check(not first:find("launchd ", 1, true) or true)
-  -- Ctrl+R starts the next round at once; the next tick collects it.
+  -- Ctrl+R starts the next round at once.
   check(select(3, counts()) == 1, "nettop starts after the first round")
   key(activity, "refresh")
-  activity:on_tick(os.time())
   check(counts() == 2 and select(3, counts()) == 2, "Refresh starts both jobs")
   key(activity, "refresh")
-  activity:on_tick(os.time())
+  round(activity)
   local second = screen(activity, 140, 40)
   has(second, "● live")
   has(second, "↓ ")
@@ -5615,7 +5628,7 @@ do
   check(activity:selection_value() == "501")
   key(activity, "down")
   key(activity, "refresh")
-  activity:on_tick(os.time())
+  round(activity)
   check(activity:selection_value() == "777", "A chosen row stays selected across rounds")
   key(activity, "first")
   check(activity:selection_value() == "501")
@@ -5652,6 +5665,7 @@ do
   local args = assert_split(501)
   check(#args.history.cpu > 0 and args.history.network[1] == false)
   local child = launch("activity", fake_host(round_output), nil, args)
+  round(child)
   local details = screen(child, 110, 34)
   check(child.status.id == "process-details" and tostring(child:selection_value()) == "501")
   has(details, "PID 501")
@@ -5695,8 +5709,7 @@ do
   -- Pages, then the wall's own keys.
   local function page(label)
     key(current(), "tab")
-    local shown = current()
-    if shown ~= activity and shown.on_tick then shown:on_tick(os.time()) else round(shown) end
+    if current() ~= activity then round(current()) end
     local text = screen(current(), 120, 36)
     has(text, label)
     return text
@@ -5820,7 +5833,7 @@ do
   local dash, dash_page = launch("activity", dash_host, nil, { interval = 1, source_block = "fixture" })
   check(dash.body[1]:current().id == "overview", "Overview opens first on Linux")
   local board = dash_page()
-  for _ = 1, 3 do board:on_tick(os.time()) board:handle("idle") end
+  for _ = 1, 3 do round(board) end
   local narrow = screen(board, 46, 40)
   -- Phone-width panes page through plain tabs instead of abbreviating them.
   has(narrow, "Overview  ›  1/8")
@@ -5908,13 +5921,14 @@ do
   end
   local far, far_page = launch("activity", far_host, nil, { interval = 1, source_block = "fixture" })
   local far_board = far_page()
-  for _ = 1, 3 do far_board:on_tick(os.time()) far_board:handle("idle") end
+  for _ = 1, 3 do round(far_board) end
   local remote_view = screen(far_board, 120, 40)
   check(far_rounds > 0, "The dashboard sampler runs over ssh")
   has(remote_view, "rigbox")
   has(remote_view, "builder")
   local remote_detail = launch("activity", far_host, nil, { source_block = "fixture", detail_pid = 110,
     host_id = "ssh:rigbox" })
+  round(remote_detail)
   local combined = screen(remote_detail, 126, 46)
   for _, label in ipairs({ "server", "PID 110", "Command line", "CPU %", "1.2.3.4:443" }) do has(combined, label) end
   local wrong_host = launch("activity", far_host, nil, { source_block = "fixture", detail_pid = 110, host_id = "local" })
@@ -5922,9 +5936,9 @@ do
   check(not wrong_host.pending_read and not wrong_host.focus.value:find("server", 1, true))
   refused = true
   key(far_board, "refresh")
-  for _ = 1, 3 do far_board:handle("idle") end
+  round(far_board)
   local refused_view = screen(far_board, 120, 40)
-  has(refused_view, "Connection refused")
+  has(refused_view, "rigbox: The host refused the SSH connection")
   has(refused_view, "⌃R Retry")
   check(not refused_view:find("builder", 1, true), "No stale remote rows while the host refuses")
   ui.host.where, ui.host.client_port = real_where, real_port
