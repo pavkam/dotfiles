@@ -926,8 +926,10 @@ function app:handle(key, y, x)
   local focus = field or self.focus
   if (key == "copy" or key == "cut") and focus and type(focus.selection) == "function"
     and focus:selection() then
-    if key == "copy" and focus.selected_text and not focus.on_copy then
-      return self:copy_value(focus:selected_text())
+    local input = focus.cell_editor and focus.cell_editor.field or focus
+    if input.selected_text and not input.on_copy then
+      if key == "copy" then return self:copy_value(input:selected_text()) end
+      if input.single_line or input.active or input.editable then return ui.cut_selection(self, focus, input) end
     end
     local ok, err = focus:handle(key)
     if ok then self:notify(key == "copy" and "Copied" or "Cut", "success")

@@ -110,10 +110,15 @@ for _, w in ipairs({ 8, 27, 32, 50, 51, 95, 96, 120 }) do
 end
 local copied
 function ui.copy_text(value) copied = value return true end
-app:handle("copy")
+-- The run loop copies in the pass after the key.
+local function copy()
+  app:handle("copy")
+  app:poll_work(os.clock())
+end
+copy()
 assert(copied == fs.format(ssh))
 app:handle("select_all")
-app:handle("copy")
+copy()
 assert(copied == app.focus:plain_text() and copied:find(fs.format(ssh), 1, true))
 for name, epoch in pairs({ Modified = 1735689600, Created = 1735689500, Accessed = 1751328000, Changed = 1751328002 }) do
   assert(copied:find(name .. "  " .. os.date("%Y-%m-%d %H:%M:%S %Z", epoch), 1, true), copied)
@@ -124,10 +129,10 @@ assert(not copied:find("─", 1, true) and not copied:find("\27", 1, true))
 app:handle("click", 1, 1)
 app:handle("drag", 1, 7)
 app:handle("release", 1, 7)
-app:handle("copy")
+copy()
 assert(copied == "report", tostring(copied))
 app:handle("select_all")
-app:handle("copy")
+copy()
 assert(copied == app.focus:plain_text())
 for _, owners in ipairs({ { "writer", "team" }, { "owner-界-operations", "ops" },
   { "ops", "remote-files-界-maintainers" } }) do
@@ -141,7 +146,7 @@ for _, owners in ipairs({ { "writer", "team" }, { "owner-界-operations", "ops" 
     assert(text:find("Directory", 1, true))
     permissions(text, "0755", mode, w >= 50 and widest)
     app:handle("select_all")
-    app:handle("copy")
+    copy()
     assert(copied:find("Mode  " .. mode .. "  (0755)\nOwner  " .. owner ..
       "  (UID 501)\nGroup  " .. group .. "  (GID 20)", 1, true))
   end
@@ -209,13 +214,13 @@ do
   app:handle("drag", 1, 7)
   finish("1031 complete\n")
   app:handle("release", 1, 7)
-  app:handle("copy")
+  copy()
   assert(copied == "report" and not app:on_tick())
   app:handle("click", 1, 1)
   app:handle("release", 1, 1)
   assert(app:on_tick() and frame(120, 32):find("Files  1031", 1, true))
   app:handle("select_all")
-  app:handle("copy")
+  copy()
   assert(copied:find("Files  1031\n", 1, true))
   start()
   finish("0 incomplete\n")

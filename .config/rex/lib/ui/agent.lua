@@ -50,7 +50,8 @@ local function ask(host, exec, label, ...) return run(host, exec, rex_command(la
 
 -- A pane keeps an agent's last report after that agent exits, so a report
 -- counts only while its owner is the program in front or one above it.
-local function running(status, process)
+-- Returns the harness and its process ID, or false.
+function ui.running_agent(status, process)
   local owners = {}
   for _, record in ipairs(type(status.records) == "table" and status.records or {}) do
     -- Text keys: Rex would allocate a slot for every number below a process ID.
@@ -67,7 +68,7 @@ local function running(status, process)
     record = record or {}
     for _, name in ipairs({ record.effective_app or false, record.app or false, program.name or false }) do
       local kind = ui.program_kind(name)
-      if kind and kind ~= "shell" then return kind end
+      if kind and kind ~= "shell" then return kind, program.pid end
     end
   end
   return false
@@ -189,7 +190,7 @@ function ui.agent_harness(identity)
       process, problem = method(call, id, "process")
       if not process then return process, problem end
     end
-    local kind = running(status, process)
+    local kind = ui.running_agent(status, process)
     if kind then return { kind = kind, near = near } end
     -- The agent has left its pane: drop what was known, then look again.
     if known and known.kind then return { left = true } end

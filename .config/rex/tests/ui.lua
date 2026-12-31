@@ -3123,7 +3123,12 @@ do
   local view = ui.app{ body = field, focus = field, host = host, selection_value = function() return value end }
   eq(plain(view:frame(80, 8)[8]), "⌃P Actions • Esc Close")
   eq(ui.send_label(view), "Send to work pane")
-  local function press(raw) view:handle(view:binding(raw)) end
+  -- The run loop starts a copy, or a paste after a choice, in its next pass.
+  local function act(key)
+    view:handle(key)
+    view:poll_work(os.clock())
+  end
+  local function press(raw) act(view:binding(raw)) end
   press("\3")
   eq(copied, value)
   eq(#sent, 0)
@@ -3134,7 +3139,7 @@ do
   eq(#sent, 0)
   eq(#view.pages[1].focus.items, 3)
   eq(view.pages[1].focus:current().id, "work")
-  view:handle("open")
+  act("open")
   eq(view.notice.text, "Copied and pasted")
   eq(view.notice.kind, "success")
   now = 14
@@ -3149,14 +3154,14 @@ do
   view:handle("select_all")
   press("\22")
   eq(copied, "filter")
-  view:handle("open")
+  act("open")
   eq(sent[2].text, "filter")
   view:handle("right")
   opener.window_id = "elsewhere"
   press("\22")
   eq(#sent, 2)
   eq(#view.pages[1].focus.items, 2)
-  view:handle("open")
+  act("open")
   eq(focused, agent.block_id)
   shell.app, shell.name, shell.label = "claude-code", "node", "Reviewer"
   eq(ui.pane_program(host, shell), "claude")
@@ -3182,14 +3187,14 @@ do
   press("\22")
   view:handle("down")
   shell.window_id = "elsewhere"
-  view:handle("open")
+  act("open")
   eq(#view.pages, 0)
   eq(#sent, 3)
   eq(view.notice.text, "Work pane no longer available")
   shell.window_id = "tab"
   press("\22")
   view:handle("down")
-  view:handle("open")
+  act("open")
   eq(focused, shell.block_id)
   eq(#sent, 4)
   shell.placement = "detached"
@@ -3266,6 +3271,7 @@ do
   eq(requests[2][2], "next")
   eq(source:current().id, 2)
   app:handle("copy")
+  app:poll_work(os.clock())
   eq(copied, "/two")
   app:frame(90, 10)
   app:handle("click", 2, 3)

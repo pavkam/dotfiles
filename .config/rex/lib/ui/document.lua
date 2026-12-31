@@ -114,7 +114,7 @@ function ui.document(opts)
   self.body = ui.editor { word_wrap = true }
   local function copy(_, text)
     if self.on_copy then return self:on_copy(text) end
-    return ui.copy_text(text)
+    return false
   end
   self.title.on_copy, self.body.on_copy = copy, copy
   self:set(self.value)

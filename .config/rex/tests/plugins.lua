@@ -130,6 +130,8 @@ end
 local function key(app, action, y, x)
   app:handle(action, y, x)
   if action == "click" then app:handle("release", y, x) end
+  -- The run loop copies and pastes in the pass after the key.
+  if action == "copy" or action == "paste_work" then app:poll_work(os.clock()) end
   return screen(app)
 end
 local function footer(app, w, h)
@@ -526,13 +528,17 @@ do
     check(page:binding("F1") == "palette")
     check(page:binding("\16") == (diff and "paste_work" or "palette"))
     check(page:binding("[112;5u") == page:binding("\16"))
-    page:handle(page:binding("\3"))
+    local function press(raw)
+      page:handle(page:binding(raw))
+      page:poll_work(os.clock())
+    end
+    press("\3")
     check(clipboard == expected and not pasted)
-    page:handle(page:binding(diff and "\16" or "\22"))
+    press(diff and "\16" or "\22")
     check(clipboard == expected and pasted == expected)
     if diff then
       pasted = nil
-      page:handle(page:binding("[118;5u"))
+      press("[118;5u")
       check(pasted == expected)
       local found
       for _, item in ipairs(ui.palette_items(page)) do
@@ -3811,6 +3817,7 @@ do
         return {}
       end }
     pane:handle(pane:binding("\22"))
+    pane:poll_work(os.clock())
     check(copied == "First" and pasted == copied)
     pane.host = original_host
     pane:handle(pane:binding("\1"))

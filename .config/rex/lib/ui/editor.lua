@@ -18,6 +18,7 @@ local function visible(text, width)
 end
 
 function editor:set(text, cursor)
+  self.touched = (self.touched or 0) + 1
   self.value = self.single_line and ui.text(text) or text or ""
   self.cursor, self.anchor = cursor or (self.single_line and #self.value or 0), nil
   self.top, self.goal, self.rows, self.history = 1, nil, nil, {}
@@ -453,6 +454,9 @@ end
 
 function editor:handle(key, data, x)
   if self.disabled or not key or key == "idle" then return false end
+  -- A cut waits for its copy. Whatever happens here meanwhile, also an edit that
+  -- is taken back, means that the selection is no longer the one it was for.
+  if key ~= "copy" and key ~= "cut" then self.touched = (self.touched or 0) + 1 end
   local pos, value, goal = self.cursor, self.value, self.goal
   local a, b = self:selection()
   local first, last = a or pos, b or pos
@@ -460,10 +464,10 @@ function editor:handle(key, data, x)
   if key == "select_all" then
     self.anchor, self.cursor = 0, #value
   elseif key == "copy" or key == "cut" then
-    if not a then return false end
-    local text = self:selected_text()
-    local ok, err
-    if self.on_copy then ok, err = self:on_copy(text) else ok, err = ui.copy_text(text) end
+    -- The page copies in the background (ui.copy_selection, ui.cut_selection).
+    -- Only a widget with a clipboard of its own does it here.
+    if not a or not self.on_copy then return false end
+    local ok, err = self:on_copy(self:selected_text())
     if not ok then return false, err or "Cannot copy selection" end
     if key == "cut" then return replace(self, a, b, "") end
   elseif key == "text" or key == "insert" then

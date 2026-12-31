@@ -93,21 +93,28 @@ local function destination(host, block, origin)
   if label:match("^task%-") or label:match("^media%-") then return end
   local status = host.block.call(terminal, "program_status", { block_id = id })
   if not status then return end
-  local agent = reported_agent(status)
   for _, report in ipairs(status.records or {}) do
     local name = report.effective_app or report.app
     if viewers[name] or viewers[report.app] then return end
   end
   local process = host.block.call(terminal, "process", { block_id = id })
   local fg = process and process.foreground
+  -- A pane keeps the report of an agent that has left. One without an owner
+  -- can't be checked.
+  local agent, pid = ui.running_agent(status, process or {})
+  if not agent then
+    local open = {}
+    for _, report in ipairs(status.records or {}) do if not report.owner then open[#open + 1] = report end end
+    agent = reported_agent{ records = open }
+    pid = agent and fg and fg.pid
+  end
   if not fg and not agent then return end
   local name = fg and fg.name or ""
   if name == "rex" then return end
   local kind = ui.program_kind(name)
-  agent = agent or (agents[kind] and kind)
   if id == origin or agent or kind == "shell" then
     local program = agent or name
-    return { id = id, label = label ~= "" and label or program, program = program, agent = agent }
+    return { id = id, label = label ~= "" and label or program, program = program, agent = agent or nil, pid = pid or nil }
   end
 end
 
@@ -132,12 +139,22 @@ local function targets(host, only)
   return items, nil, #items == 1 and items[1] or nil
 end
 
-function ui.send_label(app)
-  local host = app.host or rex
+-- The name of a pane that can receive text. Agents look as they do everywhere.
+local function target_name(app, item)
+  if item.agent then return ui.agent({ name = item.label, program = item.agent, icons = app.icons })[1] end
+  return ui.identity(item.label, item.program, app.icons)
+end
+
+-- The one pane that a send goes to, or nil when there is none or a choice.
+function ui.send_target(host)
   if host and host.session and host.session.list_blocks and host.args and host.block and host.block.call then
-    local _, _, target = targets(host)
-    if target then return "Send to " .. ui.fit_head(ui.identity(target.label, target.program, app.icons), 28) end
+    return (select(3, targets(host)))
   end
+end
+
+function ui.send_label(app)
+  local target = ui.send_target(app.host or rex)
+  if target then return "Send to " .. ui.fit_head(target_name(app, target), 28) end
   return "Send to work pane"
 end
 
@@ -163,7 +180,7 @@ end
 
 -- Ask only when there is no unique destination. The owner stays mounted
 -- behind the card, with its own focus, filter, cursor and scroll position.
-function ui.pick_work_pane(app, items, choose, cancel)
+function ui.pick_work_pane(app, items, choose, cancel, title)
   local width = 32
   for _, item in ipairs(items) do
     width = math.max(width, ui.width(item.label) + ui.width(item.program) + 21)
@@ -172,7 +189,7 @@ function ui.pick_work_pane(app, items, choose, cancel)
     items = items, open_on_click = true, wheel_select = true, scrollbar = true,
     search_text = function(item) return item.label .. " " .. item.program .. " " .. item.id end,
     draw_item = function(item, w, selected, focus)
-      local id, label = item.id:sub(-6), ui.identity(item.label, item.program, app.icons)
+      local id, label = item.id:sub(-6), target_name(app, item)
       local detail = item.program .. "  " .. id
       if ui.width(detail) + math.min(12, ui.width(label)) + 3 > w then detail = id end
       return ui.list_row(w, { label = label, detail = detail }, selected, focus)
@@ -180,7 +197,7 @@ function ui.pick_work_pane(app, items, choose, cancel)
     on_open = function(_, item) app:pop() choose(item) end,
   }
   local picker = ui.app{
-    card_title = "Paste into work pane", body = list, focus = list, search = list,
+    card_title = title or "Paste into work pane", body = list, focus = list, search = list,
     icons = app.icons, show_search = true, close_hint = false, footer_lines = 1, footer_divider = false,
     on_key = function(_, key)
       if key == "quit" and list.query == "" and cancel then cancel() end
@@ -205,51 +222,142 @@ function ui.copy_selection(app, focus, send)
   return app:copy_value(text, { send = send, describe = true })
 end
 
--- Selection shortcuts and plugin commands (copy URL, SHA, etc.) share the
--- clipboard, destination picker, paste checks and notice lifetime.
-local function transfer(app, text, options, exec)
-  local host = app.host or rex
-  local copied, copy_err = ui.copy_text(text, host, exec)
-  if not options.send then
-    -- Name what was copied; the footer trims a long value.
-    local label = options.label or (options.describe and text:match("^[^\r\n]*"))
-    if copied then app:notify(label and "Copied " .. label or "Copied", "success")
-    else app:notify(copy_err or "Cannot copy selection", "error") end
-    return
+-- Whether the page that asked is still there. A viewer that waits to close is not.
+local function still_open(page)
+  while page.parent_page do
+    local found = false
+    for _, child in ipairs(page.parent_page.pages) do found = found or child == page end
+    if not found or page.closed then return false end
+    page = page.parent_page
   end
-  local function feedback(message, kind)
-    app:notify(message, { kind = kind or "warning", ttl = 5 })
-  end
-  local function finish(id)
-    local sent, err = paste(host, id, text)
-    if sent then
-      local message = copied and "Copied and pasted" or "Pasted · clipboard unavailable"
-      feedback(message .. (err and " · " .. err or ""), copied and not err and "success" or "warning")
-    else
-      feedback((copied and "Copied · " or "") .. (err or "Could not paste"))
-    end
-  end
-  local items, err, preferred = targets(host)
-  if preferred then finish(preferred.id) return end
-  if not items or #items == 0 then
-    feedback((copied and "Copied · " or "") .. (err or "No work pane in this tab"))
-    return
-  end
-  ui.pick_work_pane(app, items, function(item)
-    local valid, failure = targets(host, item.id)
-    if valid and valid[1] then finish(item.id)
-    else feedback(failure or "Work pane no longer available") end
-  end, function()
-    if copied then feedback("Copied, nothing sent", "info")
-    else feedback(copy_err or "Nothing sent") end
-  end)
+  return not page.closed and not page.closing
 end
 
+-- The page the user sees, for news that must not get lost.
+local function visible_page(page)
+  while page.parent_page do page = page.parent_page end
+  while #page.pages > 0 do page = page.pages[#page.pages] end
+  return page
+end
+
+-- An agent that was started again in the same pane is another one.
+local function same_target(a, b)
+  return a.id == b.id and a.program == b.program and (not (a.agent or b.agent) or a.pid == b.pid)
+end
+
+-- The second half of a send, inside its mutation: look at the panes right now,
+-- then paste and focus. input.target is the pane that the user saw named, and
+-- input.chosen the one they picked. Another one is never taken in its place, also
+-- when it is the only one left. Returns { choose = items } to ask, or the news.
+local function deliver(app, input)
+  local host, chosen = app.host or rex, input.chosen
+  if not still_open(app) then return { text = "nothing sent", quiet = true } end
+  local items, err, preferred = targets(host, chosen and chosen.id)
+  if chosen then
+    local found = items and items[1]
+    if not found then return { text = err or "Work pane no longer available", bare = true } end
+    if not same_target(found, chosen) then
+      return { text = "Another program runs in that pane now. Nothing sent", bare = true }
+    end
+    preferred = found
+  elseif not items or #items == 0 then
+    return { text = err or "No work pane in this tab" }
+  else
+    local moved = input.target and not (preferred and same_target(preferred, input.target))
+    if moved or not preferred then return { choose = items, moved = moved } end
+  end
+  local sent, why = paste(host, preferred.id, input.text)
+  if not sent then return { text = why or "Could not paste" } end
+  return { sent = true, text = why }
+end
+
+local copy
+
+-- What a send came to, or the question where to paste.
+local function sent(app, input, result)
+  local copied = input.copied
+  local function feedback(message, kind) app:notify(message, { kind = kind or "warning", ttl = 5 }) end
+  if result.quiet then
+    visible_page(app):notify(copied and "Copied, nothing sent" or input.copy_err or "Nothing sent", "info")
+  elseif result.choose then
+    ui.pick_work_pane(app, result.choose, function(item)
+      copy(app, { text = input.text, send = true, chosen = item, copied = copied, copy_err = input.copy_err })
+    end, function()
+      if copied then feedback("Copied, nothing sent", "info")
+      else feedback(input.copy_err or "Nothing sent") end
+    end, result.moved and "Work pane changed. Paste into" or nil)
+  elseif result.sent then
+    local message = copied and "Copied and pasted" or "Pasted · clipboard unavailable"
+    feedback(message .. (result.text and " · " .. result.text or ""), copied and not result.text and "success" or "warning")
+  else
+    feedback((copied and not result.bare and "Copied · " or "") .. result.text)
+  end
+end
+
+-- Every copy and paste of a viewer goes through one scope, so an older copy
+-- never lands on a newer one. It is a write: nothing cancels it, and a closed
+-- viewer waits for it. input.load(exec) fetches a text that is not at hand. If it
+-- fails, nothing is copied. A send can go on without the clipboard.
+function copy(app, job)
+  app.clipboard = app.clipboard or app:mutation{
+    scope = "clipboard", closing = "Copying…",
+    run = function(exec, input)
+      if input.load then
+        local text, why = input.load(exec)
+        if type(text) ~= "string" or text == "" then return nil, why or "Cannot read the text to copy" end
+        input.text = text
+      end
+      if not input.chosen then
+        input.copied, input.copy_err = ui.copy_text(input.text, app.host or rex, exec)
+        if not input.copied and not input.send then return nil, input.copy_err or "Cannot copy selection" end
+      end
+      return input.send and deliver(app, input) or {}
+    end,
+    on_success = function(result, input)
+      if input.send then sent(app, input, result) else input.done() end
+    end,
+    on_error = function(message, input)
+      if input.failed then input.failed() end
+      visible_page(app):notify(message, "error")
+    end,
+  }
+  return app.clipboard:run(job)
+end
+
+-- Selection shortcuts and plugin commands (copy URL, SHA, etc.) share the
+-- clipboard, destination picker, paste checks and notice lifetime. text is a
+-- string, or { text = shown, load = function(exec) } for one to be fetched.
 function ui.copy_value(app, text, options)
-  if text == nil or text == "" then return app:notify("Nothing selected", "warning") end
-  return app:effect("clipboard", function(exec)
-    transfer(app, tostring(text), options or {}, exec)
-  end, { quiet = true })
+  options = options or {}
+  local load = type(text) == "table" and text.load or nil
+  if type(text) == "table" then text = text.text end
+  if not load and (text == nil or text == "") then return app:notify("Nothing selected", "warning") end
+  local job = { text = tostring(text or ""), load = load, send = options.send, target = options.target }
+  function job.done()
+    -- Name what was copied; the footer trims a long value.
+    local label = options.label or (options.describe and job.text:match("^[^\r\n]*"))
+    app:notify(label and "Copied " .. label or "Copied", "success")
+  end
+  return copy(app, job)
+end
+
+-- Cut only what is on the clipboard. The copy runs in the background, so the
+-- text goes afterwards, and stays when the field was used meanwhile. focus is
+-- the widget with the keyboard, field the one in it that holds the selection.
+function ui.cut_selection(app, focus, field)
+  if field.cutting then return true end
+  local part, text = field.active or field, field:selected_text()
+  local touched = part.touched
+  field.cutting = true
+  return copy(app, { text = text, failed = function() field.cutting = nil end, done = function()
+    field.cutting = nil
+    if still_open(app) and (field.active or field) == part and part.touched == touched
+      and part:selected_text() == text and focus:handle("backspace") then
+      app:notify("Cut", "success")
+    else
+      visible_page(app):notify("Copied, but not cut: the text was edited meanwhile", "warning")
+    end
+  end })
 end
 
 function ui.selection_shortcuts(source, send_with_ctrl_p)
