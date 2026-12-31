@@ -909,7 +909,7 @@ render = function(item, width)
 end
 ```
 
-- The name shows in the first frame. A stored `program` is final and runs nothing. Without one, the component asks the agent's Rex pane after the frame, once for all rows that show it, and the icon joins the name when the answer arrives.
+- The name shows in the first frame. A stored `program` is final and runs nothing. Without one, the component asks the agent's Rex pane after the frame, once for all rows that show it, and the icon joins the name when the answer arrives. A pane of the viewer's own session is asked without starting a command, and rows still on screen ask again every ten seconds.
 - An unknown harness, a closed pane or a failed lookup leaves the bare name. A failed or empty answer is asked for again after a few seconds, then ever less often, up to every five minutes. A name or a pane label never tells the harness.
 - `block` can name its computer, as in `block:…@studio`. `here` is what the data calls this computer. The name can be the computer's label in Rex or its name in Mesh. Pass `host = false` when an ID without a computer could belong to another one, so that no local pane answers for it.
 - `width` shortens the name and drops the `suffix`, then the icon, before the name is lost. `icons = false` takes the Unicode set.

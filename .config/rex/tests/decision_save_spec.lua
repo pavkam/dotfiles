@@ -43,9 +43,9 @@ describe("Decision save gate", function()
       opts.host = host
       return ui.app(opts)
     end }, { __index = ui })
-    function finish(saved, problem)
+    function finish(saved, problem, lost)
       assert(not job.killed, "A save must not be cancelled")
-      job.result = { ok = true, saved = saved, problem = problem }
+      job.result = { ok = true, saved = saved, problem = problem, lost = lost }
       form:poll_work()
     end
     form = decision(facade, {
@@ -64,7 +64,7 @@ describe("Decision save gate", function()
         assert.are.equal("decide", request.op)
         writes[#writes + 1] = request
         local result = exec({ "save" }, {})
-        return result.saved, result.problem
+        return result.saved, result.problem, result.lost
       end,
     })
     return frame()
@@ -86,6 +86,154 @@ describe("Decision save gate", function()
   local function written(prompt)
     item.decision_questions = { { type = "text", prompt = prompt } }
   end
+
+  local function lead(name)
+    item.destination, item.coordinator = "lead", { agent = name, block_id = "block:" .. name }
+  end
+
+  it("says that it is saving, with and without motion, and ignores keys until it knows", function()
+    for _, motion in ipairs({ true, false }) do
+      ui.set_motion(motion)
+      written("Where?")
+      item.version = 5
+      start()
+      press("Friday")
+      local before = #writes
+      assert.matches("Saving…", press("\19"))
+      for _, key in ipairs({ "\27", "\19", "x" }) do assert.matches("Saving…", press(key)) end
+      assert.matches("Friday", frame())
+      assert.is_nil(frame():find("Fridayx", 1, true))
+      assert.are.equal(before + 1, #writes)
+      finish(nil, "Version changed")
+      local screen = frame()
+      assert.is_nil(screen:find("Saving", 1, true))
+      assert.matches("Not saved · Version changed", screen)
+      assert.matches("Friday", screen)
+    end
+    ui.set_motion(true)
+  end)
+
+  it("reads the task after a save without an answer, and says once what became of it", function()
+    written("Where?")
+    lead("planner")
+    start()
+    press("Friday")
+    press("\19")
+    -- The board can't be read either, so nobody knows yet.
+    get = function(done) return done(nil, "Task board took too long") end
+    finish(nil, "Task board took too long", true)
+    local screen = frame()
+    assert.matches("Save not confirmed", screen)
+    assert.matches("⌃R Check", screen)
+    assert.is_nil(screen:find("took too long", 1, true))
+    assert.are.equal(1, select(2, screen:gsub("Save not confirmed", "")))
+    assert.matches("Friday", screen)
+    press("\19")
+    assert.are.equal(1, #writes)
+    -- It never arrived: the task is as it was, and the draft can be sent again.
+    get = function(done) return done(item) end
+    screen = press("\18")
+    assert.matches("Not saved yet", screen)
+    assert.is_nil(screen:find("Save not confirmed", 1, true))
+    press("\19")
+    assert.are.equal(2, #writes)
+    assert.are.equal(writes[1].version, writes[2].version)
+  end)
+
+  it("never sends again what may have arrived", function()
+    written("Where?")
+    start()
+    press("Friday")
+    press("\19")
+    item.destination, item.version = nil, 6
+    finish(nil, "Task board took too long", true)
+    local screen = frame()
+    assert.matches("Your save may have arrived", screen)
+    assert.matches("Friday", screen)
+    press("\19")
+    assert.are.equal(1, #writes)
+    assert.is_nil(form.closed)
+  end)
+
+  it("asks for a second look when the task changed after a save without an answer", function()
+    written("Where?")
+    start()
+    press("Friday")
+    press("\19")
+    item.version = 6
+    finish(nil, "Task board took too long", true)
+    assert.matches("The task changed", frame())
+    press("\19")
+    assert.are.equal(6, writes[2].version)
+  end)
+
+  it("names the recipient in every pane that can save", function()
+    for _, kind in ipairs({ "text", "single", "all" }) do
+      for _, size in ipairs({ { 18, 5 }, { 24, 7 }, { 40, 6 }, { 24, 9 }, { 60, 8 }, { 110, 30 } }) do
+        if kind == "text" then written("Where?")
+        elseif kind == "single" then
+          item.decision_questions = { { type = "single", prompt = "Format?", options = { "PNG", "PDF", "SVG" } } }
+        else
+          item.decision_questions = { { type = "single", prompt = "Format?", options = { "PNG", "PDF", "SVG" } },
+            { type = "text", prompt = "Where?" } }
+        end
+        lead("planner")
+        start()
+        local screen = frame(size[1], size[2])
+        assert.matches("Assign to plan", screen, kind .. " " .. size[1] .. "x" .. size[2])
+        assert.matches(kind == "text" and "Where" or "PNG", screen)
+      end
+    end
+  end)
+
+  it("refuses to save where the recipient has no room, and keeps the draft", function()
+    written("Where?")
+    lead("planner")
+    start()
+    press("Friday")
+    for _, size in ipairs({ { 14, 4 }, { 12, 9 }, { 40, 3 } }) do
+      frame(size[1], size[2])
+      form:handle("save")
+      frame(size[1], size[2])
+      assert.are.equal(0, #writes, size[1] .. "x" .. size[2])
+    end
+    -- A question about a new recipient needs more room than the form.
+    item.recipient_version = 3
+    lead("builder")
+    press("\18")
+    frame(24, 7)
+    form:handle("save")
+    assert.are.equal(0, #form.pages)
+    assert.are.equal(0, #writes)
+    frame()
+    form:handle("save")
+    assert.matches("Assign to builder", frame(24, 9))
+    form:handle("accelerator", "s")
+    frame()
+    assert.are.equal(1, #writes)
+  end)
+
+  it("knows which failed saves a board may have taken", function()
+    local store = dofile(tasks.plugin .. "/store.lua")
+    for _, case in ipairs({ { true, nil }, { true, { ok = false, timed_out = true, stderr = "" } },
+      { true, { ok = false, stderr = "" } }, { true, { ok = true, stdout = "" } },
+      { true, { ok = false, stderr = "Mesh stopped. Check the board before you repeat a change." } },
+      { true, { ok = false, stderr = "SSH to hub failed. Check the board before retrying a write." } },
+      { true, { ok = false, stderr = "Invalid Tasks reply from hub." } },
+      { true, { ok = false, stderr = "Board on hub is unreachable; nothing was changed. Connection reset by peer" } },
+      { true, { ok = false, stderr = "", stdout = '{"error":"Check the board before you repeat a change."}' } },
+      { false, { ok = false,
+        stderr = "Board on hub is unreachable; nothing was changed. ssh: connect to host hub port 22: timed out" } },
+      { false, { ok = true, stdout = "" }, { error = "Version changed" } },
+      { false, { ok = false, stderr = "Version changed" } },
+      { false, { ok = false, stderr = "Could not acquire Tasks lock: /board/.lock" } },
+      { false, { ok = false, stderr = "", stdout = '{"error":"Version changed"}' } },
+      { false, { ok = false, stderr = "hub is away. Nothing was changed." } } }) do
+      local result = case[2]
+      local label = result and (result.stderr or "") .. (result.stdout or "")
+      assert.are.equal(case[1], store.unconfirmed(result, nil, case[3]), label)
+    end
+  end)
 
   it("does not send to a changed recipient without a second look", function()
     written("Where?")

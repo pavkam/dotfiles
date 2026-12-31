@@ -379,7 +379,8 @@ describe("Decisions", function()
       assert.matches("Format%?", screen)
       assert.matches("⌃S Save", screen)
       assert.matches("○ PNG", screen)
-      assert.matches("1/3", screen)
+      -- The smallest pane gives this row to the recipient.
+      assert.matches(size[2] > 9 and "1/3" or "Return to queue", screen)
     end
     local saved
     for _, action in ipairs(ui.palette_items(form)) do

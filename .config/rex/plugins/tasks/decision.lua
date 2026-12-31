@@ -3,6 +3,7 @@
 --
 -- options: id, key (of the shared query), read(exec, form) and save(exec, request),
 -- which answer with the task or nil and a problem, and summary (the two status rows).
+-- save adds true when the board may have taken it all the same.
 -- The last good question, recipient and drafts stay readable whatever a later
 -- read says. Saving needs a last read that succeeded.
 return function(ui, options)
@@ -10,6 +11,8 @@ return function(ui, options)
   -- Why the shown task can't be saved, a changed task that waits for the draft,
   -- and the recipient that the person has seen or confirmed for this draft.
   local problem, changed, seen
+  -- A save that got no answer: the version it was for, until a read tells more.
+  local unconfirmed
   local header, destination, trouble = ui.status{}, ui.status{}, ui.status{}
   local question = ui.text_view{ scrollbar = true, word_wrap = true }
   local tabs = ui.tabs{ items = {}, height = 1 }
@@ -172,8 +175,29 @@ return function(ui, options)
   end
 
   local waiting = { "Loading question…", "Checking for changes…" }
-  function form:before_frame(width)
-    local reading = self:observed("task").fetching
+  -- A narrow pane gets the short words whole rather than half of the long ones.
+  local function hint(text, short)
+    form.edit_notice = ui.width(text) + 6 <= (form.width or 80) and text or short
+    return true
+  end
+
+  -- The task tells what became of a save that got no answer.
+  local function settle_save(read)
+    if not unconfirmed or save.pending or read.fetching or read.stale or read.error then return end
+    local version = unconfirmed
+    unconfirmed = nil
+    if not read.data.destination then
+      problem = "Your save may have arrived. This task no longer needs a decision."
+    elseif read.data.version == version then hint("Not saved yet · ⌃S Save again", "Not saved yet")
+    else hint("The task changed. Check it before you save again", "The task changed") end
+  end
+
+  function form:before_frame(width, height)
+    -- The question, the answer and the recipient come before a taller key bar.
+    self.footer_lines = height < 6 and 1 or height < 8 and 2 or nil
+    local read = self:observed("task")
+    local reading = read.fetching
+    settle_save(read)
     local notice = self.edit_notice
     if not reading and (notice == waiting[1] or notice == waiting[2]) then self.edit_notice = nil end
     local writing = false
@@ -210,23 +234,25 @@ return function(ui, options)
     local other = choices and current.selected.other
     -- Reserve the prompt and answer before spending rows on labels and gaps.
     -- An active write-in must always have a visible cursor, even on a phone.
-    tabs.height, tabs.hidden, tabs.disabled = 1, height < 4, not task
+    tabs.height, tabs.hidden, tabs.disabled = 1, height < 5, not task
     local fixed = multi and not tabs.hidden and 1 or 0
-    local reason = task and problem
+    local reason = unconfirmed and not save.pending and "Save not confirmed" or task and problem
     trouble.hidden = not reason
     if reason then
-      local retry = { { "⌃R Retry", "info" } }
+      local retry = { { unconfirmed and "⌃R Check" or "⌃R Retry", "info" } }
       trouble.left = { { "⚠ " .. reason, "warning" } }
       trouble.right = width >= ui.measure(trouble.left) + ui.measure(retry) + 3 and retry or nil
       fixed = fixed + 1
     end
     write_in.hidden = not other or height < 7
-    local minimum = other and (write_in.hidden and 2 or 3) or choices and 2 or 1
+    local minimum = other and (write_in.hidden and 2 or 3) or choices and height > 3 and 2 or 1
+    -- Who gets the decision matters more than the labels around it.
+    destination.hidden = height < fixed + minimum + 2
+    fixed = fixed + (destination.hidden and 0 or 1)
     rule.hidden = height < fixed + minimum + 2
     if current and not rule.hidden then fixed = fixed + 1 end
     header.hidden = height < fixed + minimum + 2
-    destination.hidden = height < fixed + minimum + 3
-    fixed = fixed + (header.hidden and 0 or 1) + (destination.hidden and 0 or 1)
+    fixed = fixed + (header.hidden and 0 or 1)
     local gaps = fixed + (other and 3 or 1)
     self.body.gap = height >= fixed + gaps + minimum + 2 and 1 or 0
     local available = height - fixed - self.body.gap * gaps
@@ -335,12 +361,24 @@ return function(ui, options)
 
   save = form:mutation{
     scope = "tasks",
-    run = options.save,
+    run = function(exec, request)
+      local saved, reason, lost = options.save(exec, request)
+      unconfirmed = not saved and lost and request.version or nil
+      return saved, reason
+    end,
     -- A failed save may still have reached the board. Reading the task again tells.
     invalidates = function(saved) return saved == nil and { { "tasks" } } or {} end,
     on_success = function() form.closed = true end,
-    on_error = function(reason) form.edit_notice = reason end,
+    on_error = function(reason)
+      form:notify(nil)
+      if not unconfirmed then form.edit_notice = "Not saved · " .. reason end
+    end,
   }
+  local function too_small() return hint("Enlarge the pane to save", "Too small") end
+  local function submit(request)
+    form:notify("Saving…", "progress")
+    return save:run(request)
+  end
 
   -- The form itself is read again by the shared query.
   function form.on_refresh()
@@ -386,6 +424,7 @@ return function(ui, options)
       self.edit_notice = waiting[task and 2 or 1]
       return true
     end
+    if unconfirmed then self.edit_notice = "⌃R Check the last save first" return true end
     if not task or problem then self.edit_notice = "⌃R Reload the question first" return true end
     local answers = {}
     for i, page in ipairs(pages) do
@@ -401,9 +440,12 @@ return function(ui, options)
     end
     local request = { op = "decide", id = id, version = task.version, recipient_version = task.recipient_version }
     if task.decision_questions then request.answers = answers else request.description = answers[1].text end
-    if recipient(task) == seen then return save:run(request) end
+    -- Never send to somebody whom this pane has no room to name.
+    if destination.hidden or (self.width or 80) < 14 then return too_small() end
+    if recipient(task) == seen then return submit(request) end
     -- The draft was written for someone else. Name the new recipient and ask.
     local asked, row = task, {}
+    if (self.height or 24) < 8 then return too_small() end
     options.summary(task, {}, row, math.max(8, math.min(52, (self.width or 80) - 8)))
     self:confirm({ "The recipient changed. Save this decision?", row.left }, function()
       if task ~= asked or problem or self:observed("task").fetching then
@@ -411,7 +453,7 @@ return function(ui, options)
         return
       end
       seen = recipient(task)
-      save:run(request)
+      submit(request)
     end, { verb = "Save" })
     return true
   end

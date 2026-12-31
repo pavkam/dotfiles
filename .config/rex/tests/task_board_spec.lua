@@ -306,6 +306,32 @@ describe("A task board", function()
     assert.matches("Dig", settle())
   end)
 
+  it("keeps trying a connection that failed, also after a refresh by hand, but not a rejected key", function()
+    local refused = "SSH to hub failed. Check the board before retrying a write. ssh: Connection refused"
+    board.broken = refused
+    assert.matches("connection refused", open())
+    for _ = 1, 3 do
+      press("refresh")
+      assert.matches("connection refused", settle())
+    end
+    local before = #asked()
+    settle(301)
+    assert.is_true(#asked() > before)
+    -- Each failure doubles the pause, so a computer that is off is not asked every second.
+    before = #asked()
+    for _ = 1, 20 do pass(1) end
+    assert.is_true(#asked() - before <= 2, #asked() - before .. " requests in 20 seconds")
+    board.broken = nil
+    assert.matches("Dig", settle(301))
+
+    page:shutdown()
+    board.broken = "builder@hub: Permission denied (publickey). Connection closed by hub"
+    open{ board = "elsewhere" }
+    before = #jobs
+    settle(120)
+    assert.are.equal(before, #jobs)
+  end)
+
   it("reads the next rows after the paint, and starts over when the board changed", function()
     for id = 11, 60 do board.tree[#board.tree + 1] = task(id, "Row " .. id) end
     open()
@@ -359,10 +385,17 @@ describe("A task board", function()
     assert.are.equal(1, #jobs)
     jobs[1].target = { ok = false, stderr = "SSH offline" }
     assert.matches("SSH offline", settle())
+    settle(60)
+    assert.are.equal(1, #jobs)
     press("refresh")
     settle()
     assert.are.equal(2, #jobs)
-    jobs[2].target = { ok = true, stdout = { host = "box", path = "/garden", id = "ssh:box" } }
+    -- A connection that failed is tried again without a key.
+    jobs[2].target = { ok = false, stderr = "ssh: connect to host box port 22: Connection refused" }
+    assert.matches("connection refused", settle())
+    settle(45)
+    assert.are.equal(3, #jobs)
+    jobs[3].target = { ok = true, stdout = { host = "box", path = "/garden", id = "ssh:box" } }
     assert.matches("task #20", settle(1))
     assert.are.equal("/garden", asked()[1].request.repository.path)
     assert.are.equal("history", asked()[1].request.tab)
@@ -420,6 +453,21 @@ describe("A task board", function()
     press("refresh")
     assert.matches("Dig", settle())
     assert.is_nil(asked()[2].request.locate)
+  end)
+
+  it("keeps the recipient of a decision readable, before the count and the project", function()
+    local ask = task(8, "Release", "needs decision")
+    ask.project_title, ask.destination = "Website relaunch in spring", "lead"
+    ask.decision_questions = { { type = "text", prompt = "When?" }, { type = "text", prompt = "Where?" } }
+    ask.coordinator = { agent = "planner-lead", block_id = "block:lead", pane_program = "claude" }
+    board.decisions = { ask }
+    open{ collection = "decisions", project = 1 }
+    for _, width in ipairs({ 20, 24, 32, 46, 60, 100 }) do
+      assert.matches("planner%-lead", draw(width, 16), "At " .. width)
+    end
+    assert.matches("2 questions", draw(100, 16))
+    assert.is_nil(draw(46, 16):find("questions", 1, true))
+    assert.matches("Website", draw(46, 16))
   end)
 
   it("stops reading and waiting when it closes", function()

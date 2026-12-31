@@ -731,11 +731,19 @@ local records = ui.records{
           rows[#rows + 1] = { { "  " .. lines[i] .. (i == 3 and #lines > 3 and "…" or ""), "text" } }
         end
       end
-      local count = #questions > 1 and #questions .. " questions  ·  " or ""
-      local place = "  " .. (item.project_title or "Project #" .. item.project) .. "  ·  " .. count
-      rows[#rows + 1] = { { place, "muted" },
-        item.coordinator and agent_span(item.coordinator, false, { width = math.max(0, width - ui.width(place)) })
-          or { glyph("agent") .. " No lead", "info" } }
+      local project = item.project_title or "Project #" .. item.project
+      local who = item.coordinator and agent_span(item.coordinator, false) or { glyph("agent") .. " No lead", "info" }
+      -- The recipient matters most: the count goes first, then part of the project.
+      local room = width - 2 - ui.width(who[1])
+      local place = "  " .. project .. "  ·  " .. (#questions > 1 and #questions .. " questions  ·  " or "")
+      if ui.width(place) - 2 > room then place = "  " .. project .. "  ·  " end
+      if ui.width(place) - 2 > room then
+        place = "  " .. (room >= 10 and ui.fit_head(project, room - 5) .. "  ·  " or "")
+      end
+      if item.coordinator then
+        who = agent_span(item.coordinator, false, { width = math.max(0, width - ui.width(place)) })
+      end
+      rows[#rows + 1] = { { place, "muted" }, who }
       return rows
     end
     if tree_active() and item.kind ~= "comment" then
@@ -1056,7 +1064,11 @@ if rex.args.decision_id then
     local argv, opts = command({ op = "get", id = id }, true)
     return reply("get", store.fetch(exec, argv, opts, view))
   end
-  local function save(exec, request) return reply("decide", exec(write_command(request))) end
+  local function save(exec, request)
+    local result, err = exec(write_command(request))
+    local saved, problem = reply("decide", result, err)
+    return saved, problem, not saved and store.unconfirmed(result, err, (decode(result, err)))
+  end
   local function recipient(item, width)
     local label = item.destination == "lead queue" and "≡ Queue for " or "→ Assign to "
     -- A narrow pane keeps the arrow and the name.
@@ -1790,16 +1802,27 @@ local function find_board()
   argv[#argv + 1] = "--json"
   local key = { "tasks", "target", rex.args.source_block or "", tostring(rex.args.ssh.id) }
   local before = app:observed("target")
-  app:observe("target", { key = key, stale = math.huge, keep = 0, fetch = function(exec)
-    return decode(exec(argv, { timeout = 45 }))
-  end }, function(target, result)
+  -- Trying again by hand doesn't end the tries that the board makes by itself.
+  local def = { key = key, stale = math.huge, keep = 0, every = before and store.retry_target and 1 or nil,
+    idle_every = 10, hidden_every = 30, fetch = function(exec)
+      local target, problem, transient = decode(exec(argv, { timeout = 45 }))
+      store.retry_target = transient or false
+      return target, problem
+    end }
+  local function found(target, result)
+    if result.error and not result.fetching and store.retry_target ~= (def.every ~= nil) then
+      -- A connection that failed is tried again, ever less often.
+      def.every = store.retry_target and 1 or nil
+      app:observe("target", def, found)
+    end
     if not target or result.error then return end
     rex.args.repository, rex.args.ssh = target, nil
     pane_remote, remote = true, true
     app:unobserve("target")
     -- A tab that has not settled yet reads by itself.
     if not (app.readers and app.readers.tab) then load_page{ after = state.first_row } end
-  end)
+  end
+  app:observe("target", def, found)
   if before and before.error then ui.queries(app.host):invalidate(key) end
 end
 
@@ -1977,7 +2000,7 @@ function load_page(options)
         local row = list:current()
         return row and row.id
       end or nil })
-    state.transient = transient
+    state.transient = transient or false
     if not data or data.deleted then return data, problem or "Cannot read task tracker" end
     -- Each read counts as new, so one that ends with the same rows is heard too.
     store.asked = (store.asked or 0) + 1
@@ -2031,6 +2054,8 @@ function load_page(options)
     end
   end
   plan.def = { key = key, fetch = fetch, on_change = on_change, enabled = not options.hold,
+    -- Reading by hand doesn't end the tries that the board makes by itself.
+    every = same and state.revision == nil and state.transient and 1 or nil,
     idle_every = 10, hidden_every = 30 }
   app:observe("page", plan.def, on_change)
   if same and not held then ui.queries(app.host):invalidate(key) end
