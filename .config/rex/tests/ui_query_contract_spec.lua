@@ -322,6 +322,47 @@ describe("Shared data", function()
     for _, i in ipairs({ 1, 3 }) do assert.is_true(jobs[i].waited) end
   end)
 
+  it("holds a closing viewer for its save and keeps it open when that fails", function()
+    for _, problem in ipairs({ false, "Disk full" }) do
+      write_as():run("text")
+      pass()
+      page.closed = true
+      assert.is_true(page:holds_close())
+      page:handle("text", "x")
+      pass()
+      assert.is_true(page:holds_close())
+      reply(jobs[#jobs], "saved", problem or nil)
+      assert.are.equal(problem ~= false, page:holds_close())
+      if problem then
+        assert.is_nil(page.closed)
+        assert.matches("Disk full", draw())
+      end
+      page.closed = nil
+    end
+    assert.are.same({ "write text", "write text" }, names())
+  end)
+
+  it("limits a command without a timeout and takes no answer as a failure", function()
+    local limits, start = {}, host.exec.start
+    host.exec.start = function(argv, options)
+      limits[#limits + 1] = options and options.timeout or false
+      return start(argv, options)
+    end
+    page:observe("rows", read("rows"))
+    page:observe("own", read("own", { fetch = function(exec) return exec({ "read" }, { timeout = 3 }).stdout end }))
+    local failed
+    write_as({ scope = "bare", run = function(exec) exec({ "write" }) end,
+      on_error = function(problem) failed = problem end }):run()
+    pass()
+    for _, job in ipairs(jobs) do job.result = { ok = true, stdout = "x" } end
+    pass()
+    table.sort(limits)
+    assert.are.equal(3, limits[1])
+    assert.are.equal(3, #limits)
+    for _, limit in ipairs(limits) do assert.is_true(limit <= 60) end
+    assert.is_string(failed)
+  end)
+
   it("counts first reads, refreshes and saves as work until they end", function()
     assert.is_false(busy())
     page:observe("rows", read("rows"))
@@ -355,6 +396,26 @@ describe("Shared data", function()
     assert.is_true(busy())
     reply(jobs[2], "row 2")
     assert.is_false(busy())
+  end)
+
+  it("ends the work of a read that finished under a dialog", function()
+    local rows
+    for _, foreground in ipairs({ false, true }) do
+      rows = nil
+      page:read_async({ "list" }, {}, function(result) rows = result.stdout return true end, foreground)
+      pass(1)
+      local dialog = page:push(new_page())
+      pass(1)
+      assert.is_true(busy())
+      jobs[#jobs].result = { ok = true, stdout = "rows" }
+      pass(1)
+      assert.is_false(busy(), foreground and "A foreground read" or "A background read")
+      page:pop()
+      dialog.closed = true
+      pass(1)
+      assert.are.equal("rows", rows)
+      assert.is_false(busy())
+    end
   end)
 
   it("does not count a read that only waits for news", function()

@@ -585,16 +585,19 @@ function mutation:run(input)
 end
 
 function client:start_writes()
+  -- Collect first: a run may ask for another write, which adds a scope.
+  local due = {}
   for scope, queue in pairs(self.scopes) do
-    local save = queue[1]
-    if save and not save.started then
-      save.started = true
-      local function finish(data, err) save.finished, save.data, save.error = true, data, err end
-      self.writer:effect(scope, function(exec)
-        finish(save.mutation.def.run(limited(exec), save.input))
-        return false
-      end, { quiet = true, on_error = function(err) finish(nil, err or "Save failed") end })
-    end
+    if queue[1] and not queue[1].started then due[#due + 1] = { scope = scope, save = queue[1] } end
+  end
+  for _, item in ipairs(due) do
+    local save = item.save
+    save.started = true
+    local function finish(data, err) save.finished, save.data, save.error = true, data, err end
+    self.writer:effect(item.scope, function(exec)
+      finish(save.mutation.def.run(limited(exec), save.input))
+      return false
+    end, { quiet = true, on_error = function(err) finish(nil, err or "Save failed") end })
   end
 end
 

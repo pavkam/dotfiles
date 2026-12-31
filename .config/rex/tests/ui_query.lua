@@ -434,4 +434,16 @@ do -- A host without background commands answers in the same pass.
   eq(ui.query{ key = "v", fetch = command("v") }.status, "loading", "Outside a frame another host's cache stays apart")
   eq(calls, 1)
 end
+do -- A write may ask for others in new scopes while it starts.
+  local host = rig()
+  local page, ran = page_with(host, "x"), 0
+  page:mutation{ scope = "first", run = function()
+    for i = 1, 20 do
+      page:mutation{ scope = "next" .. i, run = function() ran = ran + 1 return true end }:run()
+    end
+    return true
+  end }:run()
+  for i = 1, 5 do page:poll_work(i) end
+  check(ran == 20 and not ui.saving(page), "Every write runs once")
+end
 print("ui_query: " .. checks .. " checks passed")

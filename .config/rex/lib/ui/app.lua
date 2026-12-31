@@ -289,8 +289,10 @@ function app:work(now)
   local function add(kind, key) items[#items + 1] = { kind = kind, key = key } end
   each_page(root, function(page)
     local shown = page == visible
-    if page.loading then add("read", "loading")
-    elseif reading(page.pending_read, shown, now) then add("read", "read") end
+    -- Under a dialog a read that has ended waits to be collected: no work.
+    if page.pending_read then
+      if reading(page.pending_read, shown, now) then add("read", "read") end
+    elseif page.loading then add("read", "loading") end
     if shown and page.refreshing then add("effect", "refresh") end
     for _, owner in ipairs({ page, page.source }) do
       for key, task in pairs(owner.readers or {}) do

@@ -136,6 +136,7 @@ save:run{ id = 12, title = "New title" }
 - A write is never repeated and never cancelled by navigation, a refresh or a closed page. `save.pending`, `save.error` and `save.data` describe the latest state.
 - `invalidates` applies after a failure as well, since part of the write may have happened.
 - Without `on_error` the visible page shows the error as a notice, even when the page that asked is gone.
+- `on_success` runs even if the page that asked has closed, and a notice on that page is then not seen. A dialog that closes at once should notify the page beneath it.
 - There are no optimistic values. Show `save.pending`, and `:set` the reply in `on_success` when a new read would take long.
 - A command without a `timeout` gets 60 s, in a query too, so a hung write can't hold a closing viewer.
 - A viewer that is closed during a write keeps drawing "Saving…" and closes when the write ends. If it fails, the viewer stays open with the error.
