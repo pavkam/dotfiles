@@ -1503,10 +1503,6 @@ function ui.palette_items(app)
     add { label = "Refresh", key = key, action = "refresh", section = "Current view" }
   end
   ui.palette_shortcuts(app, items, add)
-  if seen.paste_work then
-    local destination = ui.send_label(app)
-    if destination ~= seen.paste_work.label then seen.paste_work.description = destination end
-  end
   return items
 end
 
@@ -1522,7 +1518,7 @@ function app:palette(opts)
   owner.palette_recent = owner.palette_recent or {}
   local rank = {}
   for i, id in ipairs(owner.palette_recent) do rank[id] = i end
-  local groups, known, entries = {}, {}, {}
+  local groups, known, entries, send = {}, {}, {}, nil
   local function group(name)
     if not known[name] then
       known[name] = true
@@ -1542,6 +1538,7 @@ function app:palette(opts)
       section = rank[item.id] and "Recent" or item.section or "Current view",
     }
     group(entry.section)
+    if item.action == "paste_work" then send = item end
     entries[#entries + 1] = entry
   end
   table.sort(entries, function(a, b)
@@ -1573,7 +1570,10 @@ function app:palette(opts)
       end
       table.insert(owner.palette_recent, 1, item.id)
       owner.palette_recent[6] = nil
+      -- A send may only go to the pane that this card named.
+      owner.named_target = item.target
       if item.run then item.run(owner) else owner:handle(item.action) end
+      owner.named_target = nil
     end,
   }
   -- The selected row already shows the shortcut. Keep the explanation brief
@@ -1597,6 +1597,12 @@ function app:palette(opts)
       return { group_hint, close }
     end,
     on_layout = function(_, w, h)
+      if send then
+        -- The card is on screen before anyone looks at the panes.
+        local found = ui.query(ui.send_target_query(owner.host or rex)).data
+        send.target = found and found.target
+        send.description = send.target and ui.send_label(owner, send.target) or nil
+      end
       local entry = list:current()
       description.hidden = h < 5
       if description.hidden then return end

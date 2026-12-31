@@ -3122,7 +3122,7 @@ do
   local field = ui.field{ value = "filter" }
   local view = ui.app{ body = field, focus = field, host = host, selection_value = function() return value end }
   eq(plain(view:frame(80, 8)[8]), "⌃P Actions • Esc Close")
-  eq(ui.send_label(view), "Send to work pane")
+  eq(ui.send_label(view, ui.send_target(host)), "Send to work pane")
   -- The run loop starts a copy, or a paste after a choice, in its next pass.
   local function act(key)
     view:handle(key)
@@ -3172,7 +3172,7 @@ do
   eq(#sent, 3)
   shell.app, shell.name, shell.label = nil, "fish", "terminal"
   agent.app, agent.name = nil, "bash"
-  eq(ui.send_label(view), "Send to work pane")
+  eq(ui.send_label(view, ui.send_target(host)), "Send to work pane")
   press("\22")
   eq(#view.pages, 1)
   eq(#sent, 3)
@@ -3198,7 +3198,7 @@ do
   eq(focused, shell.block_id)
   eq(#sent, 4)
   shell.placement = "detached"
-  eq(ui.send_label(view), "Send to " .. ui.icon("shell") .. "assistant")
+  eq(ui.send_label(view, ui.send_target(host)), "Send to " .. ui.icon("shell") .. "assistant")
   value = "line one\nline two"
   press("\22")
   eq(copied, value)

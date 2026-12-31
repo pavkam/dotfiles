@@ -114,7 +114,8 @@ local function destination(host, block, origin)
   local kind = ui.program_kind(name)
   if id == origin or agent or kind == "shell" then
     local program = agent or name
-    return { id = id, label = label ~= "" and label or program, program = program, agent = agent or nil, pid = pid or nil }
+    label = label ~= "" and label or program
+    return { id = id, label = label, program = program, agent = agent or nil, pid = pid or nil }
   end
 end
 
@@ -152,8 +153,14 @@ function ui.send_target(host)
   end
 end
 
-function ui.send_label(app)
-  local target = ui.send_target(app.host or rex)
+-- For a query of the page being drawn. What it names is only shown: a send looks
+-- at the panes again.
+function ui.send_target_query(host)
+  return { key = { "ui.send_target" }, every = 2, idle_every = 2, keep = 30,
+    fetch = function() return { target = ui.send_target(host) } end }
+end
+
+function ui.send_label(app, target)
   if target then return "Send to " .. ui.fit_head(target_name(app, target), 28) end
   return "Send to work pane"
 end
@@ -219,7 +226,7 @@ function ui.copy_selection(app, focus, send)
   local empty
   if not text then text, empty = app:selected_value() end
   if not text or text == "" then app.edit_notice = empty or "Nothing selected" return end
-  return app:copy_value(text, { send = send, describe = true })
+  return app:copy_value(text, { send = send, describe = true, target = send and app.named_target or nil })
 end
 
 -- Whether the page that asked is still there. A viewer that waits to close is not.
@@ -288,7 +295,8 @@ local function sent(app, input, result)
     end, result.moved and "Work pane changed. Paste into" or nil)
   elseif result.sent then
     local message = copied and "Copied and pasted" or "Pasted · clipboard unavailable"
-    feedback(message .. (result.text and " · " .. result.text or ""), copied and not result.text and "success" or "warning")
+    if result.text then message = message .. " · " .. result.text end
+    feedback(message, copied and not result.text and "success" or "warning")
   else
     feedback((copied and not result.bare and "Copied · " or "") .. result.text)
   end

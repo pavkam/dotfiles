@@ -378,6 +378,46 @@ describe("The clipboard", function()
       assert.is_false(page:holds_close())
     end)
 
+    it("name the pane in Actions once the card is open, and keep to it", function()
+      local work = pane("work", "claude")
+      local list_blocks, looks = host.session.list_blocks, 0
+      host.session.list_blocks = function() looks = looks + 1 return list_blocks() end
+      local function card()
+        return (table.concat(page:frame(100, 40), "\n"):gsub("\27%[[%d;]*m", ""))
+      end
+      page:handle("palette")
+      page:handle("text", "send to")
+      local text = card()
+      assert.is_truthy(text:find("Send to work pane", 1, true))
+      assert.is_nil(text:find("Send to " .. ui.identity_glyph("claude"), 1, true))
+      assert.are.equal(0, looks, "Nobody looks at the panes before the card is drawn")
+      pass()
+      assert.is_true(looks > 0)
+      assert.is_truthy(card():find("Send to " .. ui.identity_glyph("claude") .. " work", 1, true))
+      work.pid = 999
+      page:handle("open")
+      assert.are.equal(0, #page.pages)
+      pass()
+      finish()
+      assert.are.same({}, pasted, "The agent that was named is another one now")
+      assert.are.equal(1, #page.pages)
+      page:handle("quit")
+      page:handle("palette")
+      page:handle("text", "send to")
+      card()
+      pass()
+      card()
+      page:handle("open")
+      pass()
+      finish()
+      assert.are.same({ { "work", "the item" } }, pasted)
+      -- Ctrl+V alone named nothing, so it is not held to an older card.
+      work.pid = 1000
+      press("\22")
+      finish()
+      assert.are.equal(2, #pasted)
+    end)
+
     it("refuse control characters and several lines without bracketed paste", function()
       pane("work", "zsh")
       for _, text in ipairs({ "a\27[2J", "a\nb" }) do
