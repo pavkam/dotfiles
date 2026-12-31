@@ -288,6 +288,20 @@ class MasterWriteTests(unittest.TestCase):
         run = subprocess.run([shell, "-c", command], capture_output=True)
         self.assertEqual(transport.fate(run.returncode, run.stdout, b"", run.stderr), transport.MISSING)
 
+    def test_the_log_has_every_error_whatever_the_config_says(self):
+        self.assertIn("LogLevel=ERROR", transport.ssh_argv("hub", "true", None, "/log"))
+        self.assertNotIn("LogLevel=ERROR", transport.ssh_argv("hub", "true"))
+        ssh = shutil.which("ssh", path=os.defpath)
+        if not ssh:
+            self.skipTest("ssh is not installed")
+        for level in ("QUIET", "FATAL", "DEBUG3"):
+            config = self.root / "ssh_config"
+            config.write_text("Host *\n  LogLevel %s\n" % level)
+            argv = transport.ssh_argv("hub", "true", {"ssh_config": str(config)}, str(self.root / "log"))
+            # -G prints the settings that ssh would use and connects nowhere.
+            shown = subprocess.run([ssh, "-G"] + argv[1:], capture_output=True, text=True, check=True).stdout
+            self.assertIn("loglevel ERROR", shown.splitlines(), level)
+
     def test_no_log_of_its_own_leaves_it_open(self):
         self.plan(hub=[{"code": 255, "own": REFUSED}])
         with patch.object(transport.tempfile, "mkdtemp", side_effect=OSError("No space left")):

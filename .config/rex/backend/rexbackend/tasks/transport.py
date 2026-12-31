@@ -99,7 +99,8 @@ def backend_command(words):
 def ssh_argv(dest, command, config=None, log=None):
     args = ["ssh"]
     if log:
-        args += ["-E", log]
+        # fate() needs every error line. The user's config could hide some.
+        args += ["-E", log, "-o", "LogLevel=ERROR"]
     if config and config.get("ssh_config"):
         args += ["-F", system.expand(config["ssh_config"])]
     return args + SSH_OPTIONS + ["--", dest, command]
