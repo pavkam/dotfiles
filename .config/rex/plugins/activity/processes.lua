@@ -864,8 +864,6 @@ app = ui.app {
   end,
   -- Back off after 15 s without input: an idle pane refreshes every 10 s.
   auto_refresh = { every = 2, idle_after = 15, run = function(self)
-    local state = self.refresh_state
-    if follow_opts then follow_opts.interval = state and state.mode ~= "active" and 10 or 2 end
     refresh(self, "auto")
     return false
   end },
@@ -878,16 +876,14 @@ app = ui.app {
 if options.shared then options.shared.where = function() return app.where end end
 -- Re-resolving the machine costs a few process calls: every 2 s while
 -- someone works in the pane, every 10 s once the refresh has backed off.
-local follow_opts
 if tabs and source_block and ui.host and ui.host.follow then
-  follow_opts = { rex = rex, block = source_block, interval = 2 }
-  follow_opts.on_change = function(self)
-    snapshot, collapsed, message = nil, {}, nil
-    tree.empty = "Reading " .. (ui.host.label(self.where) or "the host") .. "…"
-    rebuild()
-    self:refresh("host")
-  end
-  ui.host.follow(app, follow_opts)
+  ui.host.follow(app, { rex = rex, block = source_block, interval = 2, idle_every = 10, hidden_every = 10,
+    idle_after = 15, on_change = function(self)
+      snapshot, collapsed, message = nil, {}, nil
+      tree.empty = "Reading " .. (ui.host.label(self.where) or "the host") .. "…"
+      rebuild()
+      self:refresh("host")
+    end })
 end
 
 local function start_time(value)

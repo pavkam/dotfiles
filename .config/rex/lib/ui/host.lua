@@ -232,12 +232,21 @@ function host.local_name(rex_host)
   return local_name
 end
 
+-- The same name for a badge. A frame never waits for it: "Rex host" until then.
+local function shown_name(rex_host)
+  if local_name or not ui.drawing then return host.local_name(rex_host or rex) end
+  return ui.query{ key = { "ui.host", "name" }, stale = math.huge,
+    fetch = function(exec) return host.local_name({ exec = exec }) end }.data or "Rex host"
+end
+
 local function local_place(rex_host, block, process, evidence)
   local fg = process.foreground or process.child or {}
   local pwd = call(rex_host, "pwd", block)
   local _, path = host.parse_uri(pwd and pwd.pwd)
   local source = path and "osc7"
   evidence.pwd = pwd
+  if not path then path, source = fg.cwd, fg.cwd and "process" end
+  -- Lists the whole directory only to name it, so ask last.
   if not path then
     local listing = call(rex_host, "list_dir", block)
     path, source = listing and listing.path, listing and "list_dir"
@@ -245,7 +254,7 @@ local function local_place(rex_host, block, process, evidence)
   local place = { kind = "local", id = "local", label = "Local", cwd = path, cwd_source = source,
     home = process.home, fg_pid = fg.pid, evidence = evidence }
   -- A viewer bundled onto another Rex host names that host.
-  if ui.remote then place.rex, place.label, place.id = true, host.local_name(rex_host), "rex:" .. host.local_name(rex_host) end
+  if ui.remote then place.rex, place.label, place.id = true, host.local_name(rex_host), "rex" end
   return place
 end
 
@@ -404,8 +413,8 @@ function host.discover(rex_host, place)
   local port, shared = host.client_port(rex_host, place)
   if not port then return nil, "no-port" end
   local where = { kind = "ssh", ssh = place.ssh, id = "ssh:" .. tostring(place.ssh.dest) .. ":" .. tostring(place.ssh.port or "") }
-  local result = backend().run({ exec = rex_host.exec, host = host, where = where }, "host", { "session", tostring(port) },
-    { timeout = 4 })
+  local target = { exec = rex_host.exec, host = host, where = where, command_opts = { exec = rex_host.exec } }
+  local result = backend().run(target, "host", { "session", tostring(port) }, { timeout = 4 })
   if not result or not result.ok then return nil, "remote" end
   local layer, sessions = host.parse_session(result.stdout)
   -- Several panes share this master: a layer may belong to another pane.
@@ -419,7 +428,8 @@ local hostnames = {}
 function host.remote_hostname(rex_host, place)
   if hostnames[place.id] ~= nil then return hostnames[place.id] or nil end
   hostnames[place.id] = false
-  local command = rex_host.exec and host.command({ kind = "ssh", ssh = place.ssh }, { "hostname" })
+  local command = rex_host.exec and host.command({ kind = "ssh", ssh = place.ssh }, { "hostname" },
+    { exec = rex_host.exec })
   local result = command and rex_host.exec(command, { timeout = 3 })
   local name = result and result.ok and result.stdout:match("^([^.%s]+)")
   hostnames[place.id] = name or false
@@ -688,10 +698,11 @@ function host.known(where)
 end
 
 -- True when an action may be offered on the place the page shows: it is known,
--- and the pane that a page follows could be read the last time.
+-- and the last lookup of a followed pane could read it.
 function host.ready(app)
-  if not app.where then return app.where_source == nil end
-  return host.known(app.where) and app.where_state ~= "lost"
+  if not app.where_source then return app.where == nil or host.known(app.where) end
+  local latest = ui.observed(app, "ui.host")
+  return host.known(app.where) and latest ~= nil and not latest.error and host.known(latest.data)
 end
 
 -- argv to run on where's machine. Without a place, or for a local one, argv is
@@ -892,8 +903,7 @@ local badge_icons = { ["local"] = "local", ssh = "host", container = "remote", r
 -- (a store, a browsed location) pass it to host.route and host.segment.
 function host.here(rex_host)
   if ui.remote then
-    local name = host.local_name(rex_host or rex)
-    return { kind = "local", rex = true, id = "rex:" .. name, label = name }
+    return { kind = "local", rex = true, id = "rex", label = shown_name(rex_host) }
   end
   return { kind = "local", id = "local", label = "Local" }
 end
@@ -998,7 +1008,7 @@ function host.route(where, width, opts)
   end
   if mode == "ssh" and opts.origin ~= false then
     local origin = ui.remote
-      and { text = "Rex → " .. host.local_name(rex), icon = glyph("rex_host", icons), style = "info", mode = "rex" }
+      and { text = "Rex → " .. shown_name(), icon = glyph("rex_host", icons), style = "info", mode = "rex" }
       or { text = opts.name and opts.name ~= "" and opts.name or "Local", icon = glyph("local", icons), style = "success",
         mode = "local" }
     if used(segments) + used({ origin }) <= budget then table.insert(segments, 1, origin) end
@@ -1027,49 +1037,72 @@ function host.badge(where, width, icons, name)
   return spans
 end
 
--- Keeps app.where on the work pane's machine. Each tick resolves cheaply
--- (no nested-layer scan unless opts.layers). When the machine changes it
--- pulses the divider, shows "Now on rigbox" / "Back on Local" and calls
--- on_change(app, where, previous). A changed directory on the same machine
--- calls on_cwd(app, where, previous) when given.
+-- Keeps app.where on the work pane's machine. A query looks the pane up in the
+-- background every opts.interval seconds (1), so ssh, ps or a slow host never
+-- hold up input. Pages that follow the same pane share the answer. There is no
+-- nested-layer scan unless opts.layers.
+-- When the machine changes it pulses the divider, shows "Now on rigbox" / "Back
+-- on Local" and calls on_change(app, where, previous). A changed directory on
+-- the same machine calls on_cwd(app, where, previous) when given.
+-- The first lookup still waits, unless opts.pending: then app.where starts as a
+-- place of kind "pending", and on_change delivers the first one.
 function host.follow(app, opts)
   opts = opts or {}
   local rex_host = opts.rex or rex
-  local resolve = function(previous)
-    return host.where(rex_host, opts.block, previous, { discover = opts.layers == true, peek = opts.peek })
+  local source = { rex = rex_host, block = opts.block, discover = opts.layers == true, peek = opts.peek == true }
+  app.where_source = source
+  local function look(reader, previous)
+    local where = host.where(reader, opts.block, previous, { discover = source.discover, peek = source.peek })
+    -- Leave out what changes with every command or title and shows nowhere.
+    where.evidence = nil
+    if where.kind == "local" then where.fg_pid = nil end
+    if not source.discover then where.title_text, where.title_identity, where.discovered_at = nil, nil, nil end
+    return where
   end
-  app.where = app.where or resolve()
-  app.where_source = { rex = rex_host, block = opts.block, discover = opts.layers == true, peek = opts.peek }
-  app.where_state = host.known(app.where) and "ready" or "lost"
-  local tick, last = app.on_tick, 0
-  app.on_tick = function(self, now)
-    local dirty = tick and tick(self, now) or false
-    now = now or os.time()
-    if now - last < (opts.interval or 1) then return dirty end
-    last = now
-    local previous = self.where
-    local where = resolve(previous)
-    self.where_state = host.known(where) and "ready" or "lost"
-    -- A pane that cannot be read (closed, or a test double) keeps the last
-    -- place unless the plugin asks to hear about it.
-    if where.kind == "unreachable" and not opts.unreachable then return dirty end
-    self.where = where
-    if previous and previous.kind == "unreachable" and not opts.unreachable then return dirty end
-    if previous and where.id ~= previous.id then
-      if self.pulse then self:pulse() end
-      if self.notify then
+
+  local function take(where, result)
+    local previous = app.where
+    -- An error or a pane that cannot be read (closed, or a test double) keeps
+    -- the last place on display, and host.ready refuses. opts.unreachable
+    -- hears about it too.
+    if result.error then return end
+    if previous.kind == "pending" then
+      app.where = where
+      if opts.on_change then opts.on_change(app, where, previous) end
+      return
+    end
+    if where.kind == "unreachable" and not opts.unreachable then return end
+    app.where = where
+    if previous.kind == "unreachable" and not opts.unreachable then return end
+    if where.id ~= previous.id then
+      if app.pulse then app:pulse() end
+      if app.notify then
         local text = where.kind == "unreachable" and "Lost the work pane" or
           ((where.kind == "local" and "Back on " or "Now on ") .. (host.label(where) or where.label or "?"))
-        self:notify(text, { kind = where.kind == "unreachable" and "warning" or "info", ttl = 3 })
+        app:notify(text, { kind = where.kind == "unreachable" and "warning" or "info", ttl = 3 })
       end
-      if opts.on_change then opts.on_change(self, where, previous) end
-      return true
-    elseif previous and where.cwd ~= previous.cwd and opts.on_cwd then
-      opts.on_cwd(self, where, previous)
-      return true
+      if opts.on_change then opts.on_change(app, where, previous) end
+    elseif where.cwd ~= previous.cwd and opts.on_cwd then
+      opts.on_cwd(app, where, previous)
     end
-    return dirty
   end
+
+  local cache = ui.queries(app.host)
+  local key = { "ui.host", opts.block or false, source.discover, source.peek }
+  -- Without keep, nothing is left of a pane once its last page has closed.
+  if not app.where then app.where = cache:get(key) end
+  if not app.where and opts.pending then
+    app.where = { kind = "pending", id = "pending", label = "Finding host" }
+  elseif not app.where then
+    app.where = look(rex_host)
+    cache:set(key, app.where)
+  end
+  local every = opts.interval or 1
+  ui.observe(app, "ui.host", {
+    key = key, stale = every, every = every, idle_every = opts.idle_every or every, hidden_every = opts.hidden_every,
+    idle_after = opts.idle_after, keep = 0, pulse = false,
+    fetch = function(exec, ctx) return look({ exec = exec, block = rex_host.block }, ctx.data) end,
+  }, take)
   return app.where
 end
 

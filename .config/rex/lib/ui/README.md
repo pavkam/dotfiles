@@ -111,9 +111,10 @@ end
 | `enabled = false` | Show the cache, never fetch |
 | `select(data)` | The part this reader needs. Prefer one batched key for many rows |
 | `placeholder` | Shown until the first answer, never cached |
+| `pulse = false` | `observe` only: a changed answer of a poll leaves the divider still |
 | `previous = true` | `observe` only: keep the old key's data until the new key answers |
 
-Readers of one key share one fetch, and at most six fetches run together. A replaced or cancelled fetch never publishes. Only the visible page refreshes on its interval. A covered page or another tab catches up when it is shown. **Ctrl+R** reads everything the page observes again, together with `on_refresh`.
+Readers of one key share one fetch, and at most six fetches run together. A replaced or cancelled fetch never publishes. Only the visible page refreshes on its interval. A covered page or another tab catches up when it is shown. The `on_change` of a tab waits until then too. **Ctrl+R** reads everything the page observes again, together with `on_refresh`.
 
 `ui.queries(page.host)` is the cache. `:get(key)` reads it, `:set(key, value)` stores a value known to be right, such as the reply to a save, and takes a function of the old value too. `:invalidate({ "tasks" })` marks `{ "tasks", 12 }` and every other key that starts so as outdated. Open pages read those again at once, also when an older read is still running. The cache belongs to one viewer process. Other Rex panes have their own.
 
@@ -652,7 +653,7 @@ local where = ui.host.where(rex, rex.args.work_block)
 -- where.ssh: { argv = replayable options such as -F/-J/-p/-o, dest = "rigbox" }
 ```
 
-- `id` is a stable key per machine (`local`, `ssh:user@hostname:port`), `cwd_source` is `osc7`, `title`, `list_dir` or `home`, and `hostname`, `user`, `port`, `controlpath` and `jump` come from `ssh -G`.
+- `id` is a stable key per machine (`local`, `ssh:user@hostname:port`), `cwd_source` is `osc7`, `title`, `process`, `list_dir` or `home`, and `hostname`, `user`, `port`, `controlpath` and `jump` come from `ssh -G`.
 - Pass the previous result to reuse its parsed client while the same ssh process runs. A repeat costs the pane's `process` call plus a `pwd` or `title` read. `ui.host.same(a, b)` tells whether the machine or directory changed.
 - Remote shells rarely send OSC 7 over ssh, so the title (`user@host: path`, as this repository's `.zshrc` sets it) is the usual source. A title path can start with `~`.
 - `sh -c 'ssh …'` wrappers resolve through the title's owner. mosh and Eternal Terminal report `kind = "ssh"` without `ssh`, since their sessions cannot be replayed.
@@ -673,9 +674,9 @@ header.segments = function(_, w) return { ui.host.segment(app.where, w), { text 
 - `ui.host.route(where, width, opts)` adds where the viewer runs, as Tasks shows its board: `Local › SSH → rigbox`. `opts.name` names this machine, `opts.alias` follows an SSH destination in parentheses and `opts.origin = false` leaves the origin out. Narrow widths drop the origin first.
 - Data that does not follow a pane uses `ui.host.here()` (this machine, or the Rex host of a bundled viewer) or `ui.host.remote_place(dest [, arrow])` (an SSH destination the plugin reaches itself, or another way there such as `"Mesh → "`), as Files does for a browsed location and Notes for its store.
 - `ui.status` passes its room to a `segments` function as the second argument.
-- `ui.host.follow(app, opts)` sets `app.where` and resolves it again on each tick, at most once per `opts.interval` seconds (1). When the machine changes, the divider pulses, a 3 second notice says "Now on rigbox" or "Back on Local", and `on_change(app, where, previous)` reloads the data. `on_cwd` handles a changed directory on the same machine. `app.host` remains the Rex host table. Following skips the nested-layer scan unless `opts.layers = true`.
+- `ui.host.follow(app, opts)` sets `app.where` and looks the pane up again in the background every `opts.interval` seconds (1). Pages that follow the same pane share the lookup. `idle_every`, `idle_after` and `hidden_every` slow it down as in a query. By default it only slows down while the pane is hidden. The first lookup still waits. With `opts.pending = true` it doesn't: `app.where` starts as a `pending` place and `on_change` delivers the first one. When the machine changes, the divider pulses, a 3 second notice says "Now on rigbox" or "Back on Local", and `on_change(app, where, previous)` reloads the data. `on_cwd` handles a changed directory on the same machine. `app.host` remains the Rex host table. Following skips the nested-layer scan unless `opts.layers = true`.
 - A place can be unknown: `pending` before the first lookup has answered, `unreachable` when the pane can't be read. Neither ever stands for this machine. `ui.host.known(where)` tells, and `ui.host.command` returns nil and a reason for them. Pass such a place on instead of turning it into nil, since no place means this machine.
-- `ui.host.ready(app)` says whether an action may be offered now. After a lost pane `app.where` keeps the last place for display, and `app.where_state` is `lost`.
+- `ui.host.ready(app)` says whether an action may be offered now. When a pane is lost, `app.where` keeps the last place for display and `ready` is false.
 - `ui.host.verify(exec, app, id)` is the first step of an action that changes something. Call it in the mutation with the `where.id` the user agreed to. It looks the pane up again without any cache and returns the place, or nil and a reason. Use the returned place for every further step, and send nothing on nil. A page that follows no pane keeps its own place.
 
 ### Layers inside a session

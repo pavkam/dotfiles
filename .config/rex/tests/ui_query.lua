@@ -446,4 +446,21 @@ do -- A write may ask for others in new scopes while it starts.
   for i = 1, 5 do page:poll_work(i) end
   check(ran == 20 and not ui.saving(page), "Every write runs once")
 end
+do -- A page that is not open hears of a change when it is shown. pulse = false keeps the divider still.
+  local host, jobs = rig()
+  local shown, tab = page_with(host, "shown"), page_with(host, "tab")
+  local heard = {}
+  shown:observe("v", { key = "v", every = 2, stale = 2, pulse = false, fetch = command("v") },
+    function(data) heard[#heard + 1] = "shown " .. data end)
+  tab:observe("v", { key = "v", every = 2, stale = 2, fetch = command("v") },
+    function(data) heard[#heard + 1] = "tab " .. data end)
+  shown:poll_work(1) jobs[1]:reply("a") shown:poll_work(2)
+  shown:poll_work(5) jobs[2]:reply("b") shown:poll_work(6)
+  eq(table.concat(heard, ", "), "shown a, shown b")
+  check(not shown.pulse_start and not tab.pulse_start, "Neither page pulses")
+  tab:poll_work(6.1)
+  eq(table.concat(heard, ", "), "shown a, shown b, tab b", "Only the newest answer counts")
+  tab:poll_work(6.2)
+  eq(#heard, 3)
+end
 print("ui_query: " .. checks .. " checks passed")

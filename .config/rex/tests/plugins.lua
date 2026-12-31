@@ -74,6 +74,12 @@ local function screen(app, w, h)
   end
   return table.concat(lines, "\n")
 end
+-- Let the run loop look the followed pane up again.
+local function follow_pane(app)
+  local clock = math.max(os.clock(), app.followed_at or 0)
+  for i = 1, 3 do app:poll_work(clock + i * 11) end
+  app.followed_at = clock + 33
+end
 local function key(app, action, y, x)
   app:handle(action, y, x)
   if action == "click" then app:handle("release", y, x) end
@@ -1439,7 +1445,7 @@ do
   key(scoped, "click", 9, 6)
   check(scoped.focus:current().origin.target == "/data/notes.json", "Preview click selects Home")
   cwd = "/project/second"
-  scoped:on_tick(os.time() + 3)
+  follow_pane(scoped)
   check(last == "folder:/project/second" and editor_args.note_store.target == "folder:/project/first")
   check(scoped.focus:current().origin.target == "/data/notes.json")
   git = "tracked"
@@ -2364,22 +2370,31 @@ do
     has(screen(scoped), text)
     check(#kills() == 0, "Nothing is sent: " .. text)
   end
+  follow_pane(scoped)
   for _, kind in ipairs({ "pending", "unreachable", "lost" }) do
     ran = {}
-    if kind == "lost" then scoped.where_state = "lost" else scoped.where = { kind = kind, id = kind, label = kind } end
+    if kind == "lost" then
+      local alive = process_host.block.call
+      process_host.block.call = function() return nil end
+      follow_pane(scoped)
+      process_host.block.call = alive
+      ran = {}
+    else
+      scoped.where = { kind = kind, id = kind, label = kind }
+    end
     key(scoped, "TERM")
     check(not scoped.pages or #scoped.pages == 0, "No question while the host is " .. kind)
     has(screen(scoped), "The host of the work pane is not known")
     detail_split = nil
     key(scoped, "open")
     check(not detail_split and #ran == 0, "No details and no command while the host is " .. kind)
-    scoped.where_state = "ready"
     if kind ~= "lost" then
       scoped:refresh("manual")
       screen(scoped)
       check(#ran == 0, "A refresh reads no process table while the host is " .. kind)
     end
     scoped.where = far_place
+    follow_pane(scoped)
     scoped:refresh("manual")
     screen(scoped)
     key(scoped, "first")
@@ -2392,6 +2407,7 @@ do
   sends_nothing("Not sent: The work pane is gone")
   check(#ran == 0, "A lost pane runs no command at all")
   process_host.block.call = ssh_call
+  follow_pane(scoped)
   ask()
   local kept_child = child
   child = "reused"
@@ -2422,7 +2438,8 @@ do
   local sent_to = kills()
   check(#sent_to == 1 and sent_to[1][1] == "ssh" and sent_to[1][#sent_to[1] - 1] == "rigbox",
     "The kill goes to the host of the sample")
-  process_host.exec, process_host.block.call, ui.host.read_argv = run, pane_call, read_argv
+  process_host.exec, process_host.block.call = run, ssh_call
+  follow_pane(scoped)
   check(not screen(scoped, 30, 20):find("  · This", 1, true), "Narrow panes drop the empty host badge")
 
   -- When the far machine refuses, the stale tree goes and the reason and retry show.
@@ -2435,6 +2452,7 @@ do
   remote_down = false
   scoped:refresh("manual")
   has(screen(scoped, 90, 40), "This pane · root · 3 processes")
+  process_host.block.call, ui.host.read_argv = pane_call, read_argv
 end
 
 -- A bundled viewer runs on the service host. It must ask the viewing Mac
@@ -4832,6 +4850,8 @@ do
   local expected_board = "team"
   local host = { exec = {}, json = { encode = function(v) return v end, decode = function(v) return v end } }
   function host.exec.start(argv, options)
+    -- The harness icons look their panes up on their own. None is open here.
+    if argv[2] == "--autostart=false" then return nil, "No such pane" end
     local resolving = argv[1] == "rex" and argv[3]:match("/resolve%.lua$") and argv[#argv] == "--json"
     check(resolving or (argv[1] == "python3" and argv[3] == "tasks" and argv[#argv] == "--viewer"
       and options.stdin.board == expected_board))

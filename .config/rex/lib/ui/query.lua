@@ -175,7 +175,8 @@ local function redraw_flags(entry)
   end
 end
 
--- Tell every page that shows the entry. Callbacks may add or drop observers.
+-- Tell every page that shows the entry. Callbacks may add or drop observers. A
+-- page that is not open, such as another tab, hears of it when it is shown.
 function client:publish(entry, changed, pulse)
   local observers = {}
   for observer in pairs(entry.observers) do observers[#observers + 1] = observer end
@@ -184,8 +185,12 @@ function client:publish(entry, changed, pulse)
     if entry.observers[observer] then
       local page = observer.page
       page.needs_frame = true
-      if changed and pulse and page.pulse then page:pulse() end
-      self:deliver(observer)
+      if self.pages and not self.pages[page] then
+        observer.held = true
+      else
+        if changed and pulse and observer.def.pulse ~= false and page.pulse then page:pulse() end
+        self:deliver(observer)
+      end
     end
   end
 end
@@ -194,7 +199,7 @@ end
 function client:deliver(observer)
   local entry = observer.entry
   if not entry.has and not entry.error then return end
-  observer.previous = nil
+  observer.previous, observer.held = nil, nil
   if not observer.on_change then return end
   local result = snapshot(entry, observer.def, self:now(), observer)
   if observer.delivered and observer.error == result.error
@@ -503,6 +508,7 @@ function client:schedule(now, page)
   each_observer(page, function(observer)
     if observer.client ~= self then return end
     local entry = observer.entry
+    if observer.held and entry.observers[observer] then self:deliver(observer) end
     if observer.fresh_for and is_stale(entry, observer.fresh_for, now) then
       observer.fresh_for, page.needs_frame = nil, true
     end

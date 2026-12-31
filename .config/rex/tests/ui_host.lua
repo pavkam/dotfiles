@@ -129,6 +129,9 @@ do -- where(): local, ssh with OSC 7, title fallback, wrapper, exit
   eq(w.kind, "local") eq(w.cwd, "/home/me/src") eq(w.cwd_source, "osc7")
   state.pwd = {}
   eq(host.where(rex_host, "work").cwd_source, "list_dir")
+  state.process.foreground = { pid = 10, name = "zsh", cwd = "/home/me/src" }
+  eq(host.where(rex_host, "work").cwd_source, "process", "the directory is not listed only to name it")
+  state.process.foreground = zsh
 
   local ssh = { pid = 20, name = "ssh" }
   state.process = { child = zsh, foreground = ssh, ancestors = { zsh } }
@@ -402,23 +405,151 @@ do -- badge and follow
   eq(host.mode(here), "rex", "a bundled viewer works beside its data")
   eq(host.here({ exec = function() return { ok = true, stdout = "devbox.lan\n" } end }).label, host.local_name())
   ui.remote = nil
+end
 
-  -- follow(): resolve on tick, notify and reload on a machine change.
-  local places, at = { here, here, box, box, here }, 0
-  local saved = host.where
-  host.where = function() at = at + 1 return places[math.min(at, #places)] end
-  local events, changes = {}, 0
-  local app = { pulse = function() events[#events + 1] = "pulse" end,
-    notify = function(_, text) events[#events + 1] = text end,
-    on_tick = function() return false end }
-  eq(host.follow(app, { block = "work", on_change = function(_, w, p) changes = changes + 1 end }).id, "local")
-  eq(app:on_tick(10), false, "same machine")
-  eq(app:on_tick(10), false, "at most once per interval")
-  eq(app:on_tick(11), true, "ssh into rigbox")
-  eq(app.where.label, "rigbox") eq(changes, 1) eq(events[1], "pulse") eq(events[2], "Now on rigbox")
-  eq(app:on_tick(12), false)
-  eq(app:on_tick(13), true) eq(events[4], "Back on Local") eq(changes, 2)
-  host.where = saved
+do -- follow(): look the pane up in the background, notify and reload on a change
+  local zsh, ssh = { pid = 10, name = "zsh" }, { pid = 20, name = "ssh" }
+  local away = { child = zsh, foreground = ssh, ancestors = { zsh } }
+  local state = { pwd = {}, title = {}, list_dir = { path = "/home/me" } }
+  state.process = { child = zsh, foreground = zsh }
+  local jobs, waited, calls = {}, 0, 0
+  local rex_host = {
+    block = { call = function(_, method)
+      if method == "process" then calls = calls + 1 end
+      return state[method]
+    end },
+    -- A plain call would hold up the viewer. Only the first lookup may do that.
+    exec = setmetatable({ start = function(argv)
+      local job = { argv = argv }
+      function job:running() return not self.result end
+      function job:wait() return self.result end
+      function job:kill() self.killed = true end
+      jobs[#jobs + 1] = job
+      return job
+    end }, { __call = function()
+      waited = waited + 1
+      return { ok = true, stdout = "" }
+    end }),
+  }
+  local argv_of, target = host.read_argv, "rigbox"
+  host.read_argv = function() return { "ssh", target } end
+  local function new_page()
+    return ui.app{ host = rex_host, body = ui.label{ text = "x" }, hints = { ui.close_hint } }
+  end
+  local clock = 100
+  -- One second of the run loop.
+  local function pass(page, seconds)
+    clock = clock + (seconds or 1)
+    ui.refresh_input(page, clock - 1)
+    page:poll_work(clock)
+  end
+  local function answer(name)
+    jobs[#jobs].result = { ok = true, stdout = "user me\nhostname " .. name .. "\nport 22\n" }
+  end
+
+  local page, changes, moves = new_page(), {}, 0
+  eq(host.follow(page, { rex = rex_host, block = "work", on_change = function(_, where, previous)
+    changes[#changes + 1] = previous.id .. " to " .. where.id
+  end, on_cwd = function() moves = moves + 1 end }).id, "local", "the first lookup is there at once")
+  eq(host.ready(page), true)
+  local first = calls
+  pass(page) pass(page)
+  eq(calls > first, true, "the pane is looked up again") eq(#jobs, 0) eq(#changes, 0)
+
+  state.process = away
+  pass(page) pass(page)
+  eq(#jobs, 1, "ssh -G runs in the background") eq(jobs[1].argv[2], "-G")
+  eq(page.where.id, "local", "the old place stays while ssh is slow")
+  page:frame(60, 8) pass(page, 10)
+  eq(#jobs, 1, "a slow lookup never overlaps itself")
+  answer("192.0.2.10")
+  pass(page) pass(page)
+  eq(page.where.id, "ssh:me@192.0.2.10") eq(changes[1], "local to ssh:me@192.0.2.10") eq(#changes, 1)
+  eq(plainline(table.concat(page:frame(60, 8), "\n")):find("Now on rigbox", 1, true) ~= nil, true)
+  eq(page.pulse_start ~= nil, true, "another machine pulses the divider")
+  page.pulse_start = nil
+  state.title = { title = "me@rigbox: /srv", owner = ssh }
+  pass(page) pass(page)
+  eq(page.where.cwd, "/srv") eq(moves, 1) eq(#changes, 1)
+  eq(page.pulse_start, nil, "a changed directory leaves the divider still")
+
+  -- A lost pane keeps the place on display, but no action may use it.
+  state.process = nil
+  pass(page) pass(page)
+  eq(page.where.id, "ssh:me@192.0.2.10") eq(host.ready(page), false)
+  state.process = away
+  pass(page) pass(page)
+  eq(host.ready(page), true) eq(#changes, 1, "found again on the same machine")
+
+  -- Another tab on the pane shares the answer. It hears of a move when shown.
+  local other, heard = new_page(), 0
+  eq(host.follow(other, { rex = rex_host, block = "work", on_change = function() heard = heard + 1 end }).id,
+    "ssh:me@192.0.2.10")
+  eq(#jobs, 1)
+  state.process = { child = zsh, foreground = zsh }
+  pass(page) pass(page)
+  eq(page.where.id, "local") eq(#changes, 2) eq(heard, 0, "a tab that is not shown does no work")
+  pass(other)
+  eq(other.where.id, "local") eq(heard, 1)
+  -- Nothing outlives the last page, so a new one looks for itself.
+  ui.release_queries(page) ui.release_queries(other)
+  state.process = away
+  local fresh = new_page()
+  eq(host.follow(fresh, { rex = rex_host, block = "work", pending = true }).kind, "pending")
+  ui.release_queries(fresh)
+
+  -- pending: nothing waits, and until the answer the place is unknown.
+  target = "slowbox"
+  local late, arrived = new_page(), {}
+  local function arrive(_, where, previous) arrived[#arrived + 1] = previous.kind .. " to " .. where.id end
+  local place = host.follow(late, { rex = rex_host, block = "slow", pending = true, on_change = arrive })
+  eq(place.kind, "pending") eq(host.ready(late), false)
+  eq(host.command(late.where, { "kill", "42" }), nil, "a pending host gets no command")
+  pass(late)
+  eq(#jobs, 2) eq(late.where.kind, "pending") eq(late:working(clock), true, "finding the host is work")
+  answer("192.0.2.20")
+  pass(late) pass(late)
+  eq(late.where.id, "ssh:me@192.0.2.20") eq(arrived[1], "pending to ssh:me@192.0.2.20") eq(#arrived, 1)
+  eq(late.notice, nil, "the first answer is no move") eq(host.ready(late), true)
+  state.process = nil
+  local gone = new_page()
+  host.follow(gone, { rex = rex_host, block = "gone", pending = true })
+  pass(gone) pass(gone)
+  eq(gone.where.kind, "unreachable", "a pane that cannot be read does not stay pending") eq(host.ready(gone), false)
+
+  -- An answer for a page that closed goes nowhere.
+  state.process, target = away, "lastbox"
+  local closed, told = new_page(), 0
+  host.follow(closed, { rex = rex_host, block = "closed", pending = true, on_change = function() told = told + 1 end })
+  pass(closed)
+  local running = jobs[#jobs]
+  ui.release_queries(closed)
+  running.result = { ok = true, stdout = "" }
+  late:poll_work(clock + 1)
+  eq(running.killed, true) eq(told, 0) eq(closed.where.kind, "pending")
+  eq(waited, 0, "no lookup held up a viewer")
+  host.read_argv = argv_of
+end
+
+do -- A bundled viewer's host name never holds up a frame
+  local own = dofile(root .. "/lib/ui.lua")
+  own.remote = true
+  local job, waited = nil, 0
+  local rex_host = { exec = setmetatable({ start = function()
+    job = { running = function(self) return not self.result end, wait = function(self) return self.result end,
+      kill = function() end }
+    return job
+  end }, { __call = function() waited = waited + 1 return { ok = true, stdout = "devbox.lan\n" } end }) }
+  local page = own.app{ host = rex_host, body = own.label{ text = function() return own.host.here(rex_host).label end },
+    hints = { own.close_hint } }
+  local function shown() return plainline(table.concat(page:frame(60, 8), "\n")) end
+  eq(shown():find("Rex host", 1, true) ~= nil, true, "a stand-in until the name is known")
+  eq(job, nil, "a frame starts nothing")
+  page:poll_work(1)
+  job.result = { ok = true, stdout = "devbox.lan\n" }
+  page:poll_work(2)
+  eq(shown():find("devbox", 1, true) ~= nil, true) eq(waited, 0)
+  eq(own.host.here(rex_host).id, "rex", "a late name is no other host")
 end
 
 do -- /proc argv reader on Linux
