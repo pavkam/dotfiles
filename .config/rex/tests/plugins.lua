@@ -61,7 +61,9 @@ local function screen(app, w, h)
     if not (app.poll_work and ui.saving(app)) then break end
     app:poll_work(os.clock())
   end
-  if app.observers then for _ = 1, 2 do app:poll_work() end end
+  local observing = app.observers
+  for _, page in ipairs(app.pages or {}) do observing = observing or page.observers end
+  if observing then for _ = 1, 2 do app:poll_work() end end
   local lines = app:frame(w, h)
   -- It also calls on_paint after a paint, where a board reads its next rows.
   if app.on_paint and app.status and app.status.app == "rex-tasks" then
@@ -2899,7 +2901,15 @@ do
       check(request.tab == "tree" and request.query == "unloaded")
       return { items = { item(500, "task", "A result from the board", "Source task description", lane.id, 0, "in review") } }
     elseif request.op == "event" then
-      for _, entry in ipairs(events) do if entry.id == request.id then return entry end end
+      -- A real reply is decoded anew each time, so a change shows as one.
+      for _, entry in ipairs(events) do
+        if entry.id == request.id then
+          local base, sent = getmetatable(entry), {}
+          for field, content in pairs(base and base.__index or {}) do sent[field] = content end
+          for field, content in pairs(entry) do sent[field] = content end
+          return sent
+        end
+      end
     elseif request.op == "get" then return by_id[request.id]
     elseif request.op == "set_limits" then return { id = request.id, version = request.version + 1 }
     end
@@ -3652,8 +3662,9 @@ do
     e.block_id = "block:writer@worker"
     key(pane, "refresh")
     has(pane.focus.value, "Rex block  block:writer@worker")
-    screen(pane)
-    check(looked_up == 0, "Drawing runs no command")
+    local before = looked_up
+    pane:frame(80, 18)
+    check(looked_up == before, "Drawing runs no command")
     for _ = 1, 3 do pane:poll_work(os.clock() + 1) screen(pane) end
     has(pane.focus.value, "Current pane  Build queue")
     local frame = screen(pane, 58, 15)
@@ -4691,7 +4702,7 @@ do
   check_sizes()
   table.remove(feeds.artifacts, 1)
   revision = revision + 1
-  board.pages[1]:on_tick(os.time() + 3)
+  follow_pane(board)
   has(screen(board), "Artifact no longer attached")
   check(not screen(board):find("Build log", 1, true), "Never substitute a different attachment after removal")
   close_reference()
@@ -5298,18 +5309,19 @@ do
     has(reply(local_view, { revision = 6, items = {} }), "No history")
 
     local entry = launch("tasks", host, nil, { store = "store", board = expected_board, event_id = event.id })
+    screen(entry)
     check(jobs[#jobs].request.live)
     local historic = {}
     for k, v in pairs(event) do historic[k] = v end
     historic.revision = 2
     reply(entry, historic)
     local document = entry.focus.value
-    entry:on_tick(os.time() + 2)
     check(jobs[#jobs].request.op == "revision" and jobs[#jobs].request.id == event.item)
+    check(not entry:observed("news").fetching, "Waiting for news is no work")
     has(reply(entry, { revision = 3, activity = activity }), "Claimed task #12")
     check(entry.focus.value == document, "A live notice leaves the historical document intact")
 
-    entry:on_tick(os.time() + 4)
+    follow_pane(entry)
     reply(entry, { revision = 4, deleted = true })
     check(entry.closed, "A deleted project also closes an open History event")
   end
