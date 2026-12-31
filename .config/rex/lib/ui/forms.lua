@@ -135,7 +135,7 @@ end
 function ui.path_completion(opts)
   opts = opts or {}
   local base = opts.base or {}
-  local aliases, source
+  local names_key, source = { "ssh", "host names" }, nil
   local function addresses(query, names)
     local user, prefix = query:match("^(.-@)(.*)$")
     prefix = (prefix or query):lower()
@@ -157,7 +157,9 @@ function ui.path_completion(opts)
   end
   return function(page, value, done, key)
     local query = value:match("^ssh://([^/]*)$")
-    if query and aliases then return done(addresses(query, aliases)) end
+    local shared = ui.queries(page.host)
+    local names = query and shared:get(names_key)
+    if names then return done(addresses(query, names)) end
     if value == "ssh:" or value == "ssh:/" or (base.host and value == "ssh") then
       return done({ { value = "ssh://" } })
     end
@@ -193,8 +195,9 @@ function ui.path_completion(opts)
       local ok, rows = pcall(json and json.decode, result and result.ok and result.stdout or "")
       if not ok or type(rows) ~= "table" then rows = nil end
       if query then
-        aliases = rows or {}
-        return done(addresses(query, aliases))
+        -- Only an answer is kept, so the next text asks again after a failure.
+        if rows then shared:set(names_key, rows) end
+        return done(addresses(query, rows or {}), not rows and "Unavailable" or nil)
       end
       if not rows then return done(nil, "Unavailable") end
       if value == "ss" or value == "ssh" then

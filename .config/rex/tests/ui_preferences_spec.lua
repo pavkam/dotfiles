@@ -1,5 +1,5 @@
 -- Settings of a viewer: they hold at once, are written in the background and
--- say so when that fails.
+-- say so when that fails. Also the ssh host names that a path field offers.
 -- Run with: busted (from .config/rex)
 local ui = dofile("lib/ui.lua")
 local json = require("tests.support.json")
@@ -111,5 +111,41 @@ describe("viewer settings", function()
     pass(app)
     assert.is_true(prefs:get("hidden"))
     assert.equal(0, #jobs)
+  end)
+
+  describe("ssh host names", function()
+    local answers
+    local function ask(complete, app, text)
+      answers = nil
+      complete(app, text, function(items, err) answers = { items = items, err = err } return true end, {})
+    end
+    local function read_ends(app, result)
+      jobs[#jobs].result = result
+      clock = clock + 1
+      app:poll_named(clock)
+    end
+    local function offered()
+      local values = {}
+      for i, item in ipairs(answers.items or {}) do values[i] = item.label end
+      return values
+    end
+
+    it("are read again after a failure, and kept after an answer", function()
+      local app, complete = page(), ui.path_completion{ hosts = { "web" } }
+      ask(complete, app, "ssh://")
+      read_ends(app, { ok = false, stdout = "", stderr = "gone" })
+      assert.same({ "web" }, offered()) -- the names known already
+      assert.equal("Unavailable", answers.err)
+      ask(complete, app, "ssh://w")
+      assert.equal(2, #jobs)
+      read_ends(app, { ok = true, stdout = json.encode{ "wiki", "db" }, stderr = "" })
+      assert.same({ "web", "wiki" }, offered())
+      assert.is_nil(answers.err)
+      ask(complete, app, "ssh://d")
+      assert.same({ "db" }, offered())
+      ask(ui.path_completion(), app, "ssh://wi") -- another field shares the answer
+      assert.same({ "wiki" }, offered())
+      assert.equal(2, #jobs)
+    end)
   end)
 end)
