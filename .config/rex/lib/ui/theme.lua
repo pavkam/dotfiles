@@ -182,15 +182,15 @@ end
 -- width is a column: it is cut or padded to that many cells, on the side that
 -- align leaves free. fill repeats a glyph over the free cells in place of blanks,
 -- for bars, tracks and rules.
-local glyphs = {}
+local fill_glyphs = {}
 local function free_cells(n, fill)
   if n < 1 then return "" end
   if not fill then return string.rep(" ", n) end
-  local glyph = glyphs[fill]
+  local glyph = fill_glyphs[fill]
   if not glyph then
     glyph = { text = ui.text(fill) }
     glyph.size = math.max(1, ui.width(glyph.text))
-    glyphs[fill] = glyph
+    fill_glyphs[fill] = glyph
   end
   if glyph.size == 1 then return string.rep(glyph.text, n) end
   return string.rep(glyph.text, math.floor(n / glyph.size)) .. string.rep(" ", n % glyph.size)
