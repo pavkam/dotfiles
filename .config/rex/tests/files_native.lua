@@ -157,6 +157,8 @@ end
 local function choose(src, dest, shortcut, title, query)
   key(src, shortcut)
   visible(src, title)
+  -- Enter chooses nothing before the panes are listed.
+  wait_for("the panes to choose from", function() return not screen(src):find("Loading…", 1, true) end)
   command(src, "send", query or dest.id:sub(-8))
   key(src, "enter")
 end
@@ -224,6 +226,13 @@ local function cases()
   key(reopened, "escape")
   key(origin, "ctrl+p")
   visible(origin, "Actions · Files")
+  -- The divider moves while Actions looks up the pane that Send goes to. Wait
+  -- for that name, so that nothing else changes the screen during the check.
+  command(origin, "send", "Ctrl+V")
+  wait_for("the pane of Send", function() return screen(origin):find("Send to [^\n]*Build") end)
+  key(origin, "escape")
+  key(origin, "home")
+  visible(origin, "Open as root")
   local pointer = ("\27[<35;14;%dM"):format(find_row(origin, "Open as root"))
   key(origin, "up")
   visible(origin, "Open a local or SSH path")
@@ -232,7 +241,7 @@ local function cases()
   local before
   wait_for("Actions to settle", function()
     local current = command(origin, "capture", "--format=vt")
-    local stable = before == current
+    local stable = before == current and not current:find("━", 1, true)
     before = current
     return stable
   end)
@@ -473,6 +482,8 @@ local function cases()
   choose(origin, remote_sink, "f5", "Copy to Files pane", "QA transfer inbox")
   visible(origin, "Copy files")
   visible(origin, "copy-me")
+  -- The buttons are the last rows of the card that are drawn.
+  visible(origin, "[ Cancel ]")
   local sheet = screen(origin)
   assert(sheet:match("╭─ Copy files[^\n]*1 item ╮") and not sheet:find("├─", 1, true), "Inline title and count")
   assert(sheet:match("From[^\n]*\n.-copy%-me.-Destination"), "Narrow review stacks the source above the destination")
