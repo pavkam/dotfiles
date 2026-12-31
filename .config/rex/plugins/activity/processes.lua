@@ -817,6 +817,7 @@ local function follow_pass()
     return
   end
   local where = remote(app.where)
+  if not snapshot then tree.empty = "Reading " .. (where and ui.host.label(where) or "processes") .. "…" end
   -- Every 2 s while in use, every 10 s once idle.
   app:observe("pass", pass_query(app, function()
     local entry = tree:current()
@@ -908,7 +909,6 @@ if tabs and source_block and ui.host and ui.host.follow then
     hidden_every = 10, idle_after = 15, on_change = function(self, _, before)
       snapshot, collapsed, message, read_problem = nil, {}, nil, nil
       options.shared.leave_search(self, before)
-      tree.empty = "Reading " .. (ui.host.label(self.where) or "the host") .. "…"
       rebuild()
       follow_pass()
     end })

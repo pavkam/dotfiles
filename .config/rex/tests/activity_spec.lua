@@ -63,10 +63,12 @@ describe("Activity", function()
   local function has(name)
     for _, job in ipairs(jobs) do if job.step == name then return job end end
   end
-  -- One second of the run loop. Every job that runs is answered first.
+  -- One second of the run loop. Every job that runs is answered first, but for
+  -- the steps in waiting.
+  local waiting
   local function turn(page)
     for _, job in ipairs(jobs) do
-      if not job.result and not job.killed and not job.held then
+      if not job.result and not job.killed and not job.held and not waiting[job.step] then
         local reply = replies[job.step]
         assert(reply, "No reply for " .. job.step)
         job.result = type(reply) == "table" and reply or { ok = true, code = 0, stdout = reply, stderr = "" }
@@ -84,6 +86,7 @@ describe("Activity", function()
 
   before_each(function()
     old_rex, jobs, seen, clock, block, system = rawget(_G, "rex"), {}, 0, 100, shell, "Linux"
+    waiting = {}
     package.loaded["dot.backend"] = nil
     backend = require("dot.backend")
     backend.locate = function() return root .. "/backend" end
@@ -164,6 +167,69 @@ describe("Activity", function()
         page:handle("tab")
         for _ = 1, 3 do turn(current()) end
         assert.is_truthy(tabs(current()):find("Ports", 1, true))
+      end
+    end)
+  end)
+
+  describe("a first read", function()
+    local claims = { "No items", "No listening ports", "No active interface traffic", "No threshold crossings",
+      "No readings", "No visible remote connections" }
+    local function open(tab)
+      launch({ source_block = "work" })
+      for _ = 1, tab do current():handle("tab") end
+      return current()
+    end
+    -- The first frame, then a read that takes its time.
+    local function check(tab, text)
+      local page = open(tab)
+      for _ = 1, 7 do
+        local shown = plain(page, 100, 44)
+        for _, claim in ipairs(claims) do assert.is_nil(shown:find(claim, 1, true), claim) end
+        assert.is_truthy(shown:find(text, 1, true), text)
+        turn(page)
+      end
+    end
+
+    it("never says that there is nothing while it runs", function()
+      for _, side in ipairs({ "near ", "far " }) do
+        for _, step_name in ipairs({ "pass", "sample", "ports" }) do waiting[side .. step_name] = true end
+      end
+      for tab, text in pairs({ [0] = "Waiting for the first sample", [2] = "Loading…", [3] = "Measuring…",
+        [4] = "Measuring…", [5] = "Measuring…", [6] = "Waiting for the first sample" }) do
+        check(tab, text)
+      end
+      local page = launch({ source_block = "work" }, "Processes")
+      turn(page)
+      assert.is_truthy(plain(page):find("Reading processes…", 1, true))
+      assert.is_nil(plain(page):find("No items", 1, true))
+      waiting = {}
+      for _ = 1, 3 do turn(page) end
+      assert.is_truthy(plain(page):find("python3", 1, true))
+      assert.is_nil(plain(page):find("Reading", 1, true))
+      -- Another scope is another first read.
+      waiting["near pass"] = true
+      page:handle("toggle_all")
+      turn(page)
+      assert.is_truthy(plain(page):find("Reading processes…", 1, true))
+    end)
+
+    it("names the other machine", function()
+      block, waiting["far pass"] = away, true
+      local page = launch({ source_block = "work" }, "Processes")
+      for _ = 1, 8 do turn(page) end
+      assert.is_truthy(plain(page):find("Reading rigbox…", 1, true))
+    end)
+
+    it("that failed leaves no card measuring", function()
+      block = away
+      replies["far sample"] = { ok = false, code = 255, stdout = "", stderr = "Permission denied (publickey)." }
+      for tab = 3, 6 do
+        local page = open(tab)
+        for _ = 1, 12 do turn(page) end
+        local shown = plain(page, 100, 44)
+        assert.is_truthy(shown:find("No readings", 1, true), "Tab " .. tab)
+        assert.is_nil(shown:find("Measuring…", 1, true) or shown:find("No active", 1, true)
+          or shown:find("No threshold", 1, true), "Tab " .. tab)
       end
     end)
   end)

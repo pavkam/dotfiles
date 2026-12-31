@@ -787,6 +787,8 @@ local function plot(series, opts)
 end
 
 local function faint(text) return { { text, "muted" } } end
+-- What stands in for a reading before the first sample, or when none can be had.
+local function unread() return sampler.problem and "No readings" or "Measuring…" end
 
 -- Pages -------------------------------------------------------------------
 
@@ -916,7 +918,7 @@ end
 local cpu_card_mac = card(function() return "CPU  " .. percent_text(rates and rates.cpu) end, nil, ui.column{
   cpu_chips,
   ui.rows(function()
-    if not rates then return { faint("Measuring…") } end
+    if not rates then return { faint(unread()) } end
     local unit = rates.linux and rates.cores and #rates.cores > 0 and "core" or "sample"
     return { faint(("one chip per %s  ·  load %.1f"):format(unit, rates.load[1])) }
   end, { height = 1 }),
@@ -926,7 +928,7 @@ local cpu_card_linux = card(function() return "CPU  " .. percent_text(rates and 
   cpu_chips,
   plot(function() return { { values = hist.cpu, style = "red", fill = true }, { values = hist.sys, style = "yellow" } } end, { ceiling = 1 }),
   ui.rows(function()
-    if not rates then return { faint("Measuring…") } end
+    if not rates then return { faint(unread()) } end
     return { faint(("one chip per core  ·  load %.1f  ·  red busy, yellow system"):format(rates.load[1])) }
   end, { height = 1 }),
 }, "cpu")
@@ -989,7 +991,7 @@ local disk_card = card(function()
 end, nil, ui.column{
   ui.rows(function(w)
     local d = rates and rates.disk_root
-    if not d then return { faint(rates and "No root filesystem reading" or "Measuring…") } end
+    if not d then return { faint(rates and "No root filesystem reading" or unread()) } end
     return { ui.gauge_spans(w, root_fraction(), { label = "/", value = size_text(d.total - d.used, 1024) .. " free",
       ramp = true, brackets = w >= 24 }) }
   end, { height = 1 }),
@@ -1126,7 +1128,7 @@ local overview = ui.column{ tabs, header, wide_cards, procs_title, procs, conns_
 -- ranking changes, and follow the leader until the user moves in the list.
 local function leaders(by, render)
   local view = ui.list{
-    height = 5, wheel_select = true, empty = "Measuring…",
+    height = 5, wheel_select = true, empty = unread(),
     id_of = function(p) return tostring(p.pid) end,
     format = function(p)
       return { label = process_name(p.name), detail = ("PID %d  %9s"):format(p.pid, render(p)) }
@@ -1134,6 +1136,7 @@ local function leaders(by, render)
     on_open = function(_, p) open_process(p.pid, p.name) end,
   }
   function view:refresh()
+    self.empty = unread()
     self:set_items(ranked(by))
     if not self.pinned then self:select(1) end
   end
@@ -1147,7 +1150,7 @@ local rankings = {
 local cpu_page = ui.column{
   tabs,
   ui.stats_card("CPU", function()
-    if not rates then return { faint("Measuring…") } end
+    if not rates then return { faint(unread()) } end
     return {
       { { "Busy " .. percent_text(rates.cpu), "title" }, { "   user " .. percent_text(rates.user), "danger" },
         { "   system " .. percent_text(rates.sys), "warning" } },
@@ -1166,7 +1169,7 @@ local cpu_page = ui.column{
 local mem_page = ui.column{
   tabs,
   ui.stats_card("Breakdown", function(w)
-    if not rates then return { faint("Measuring…") } end
+    if not rates then return { faint(unread()) } end
     local m = rates.memory
     local strip = {}
     local parts = { fills.coral, fills.maroon, fills.salmon, fills.cream, fills.dim }
@@ -1189,7 +1192,7 @@ local mem_page = ui.column{
 local net_page = ui.column{
   tabs,
   ui.stats_card("Throughput", function()
-    if not rates then return { faint("Measuring…") } end
+    if not rates then return { faint(unread()) } end
     return {
       { { "Download " .. size_text(rates.rx) .. "/s", "accent" }, { "  ·  ", "muted" }, { "upload " .. size_text(rates.tx) .. "/s", "danger" } },
       sampler.network_problem and { { "Per-process network is not updating", "warning" } }
@@ -1208,7 +1211,7 @@ local net_page = ui.column{
     for _, i in ipairs(rates and rates.interfaces or {}) do
       lines[#lines + 1] = { { i.name, "bright" }, { "  ↓ " .. size_text(i["in"]) .. "/s  ↑ " .. size_text(i.out) .. "/s", "muted" } }
     end
-    if #lines == 0 then lines[1] = faint("No active interface traffic") end
+    if #lines == 0 then lines[1] = faint(rates and "No active interface traffic" or unread()) end
     return lines
   end, 6),
 }
@@ -1216,7 +1219,7 @@ local net_page = ui.column{
 local cycles_page = ui.column{
   tabs,
   ui.stats_card("Current", function()
-    if not rates then return { faint("Measuring…") } end
+    if not rates then return { faint(unread()) } end
     return {
       { { count_text(rates.cycles) .. " cycles/s", "danger" }, { ("  ·  IPC %.2f  ·  %s instructions/s"):format(rates.ipc, count_text(rates.instructions)) } },
       { { "Disk read " .. size_text(rates.disk_read) .. "/s", "accent" }, { "  ·  write " .. size_text(rates.disk_write) .. "/s", "special" } },
@@ -1234,9 +1237,10 @@ local cycles_page = ui.column{
   },
 }
 
+local no_events = { text = "No threshold crossings yet  ·  CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB",
+  short = "No events yet" }
 local event_list = ui.list{
-  items = {}, center_empty = true,
-  empty = { text = "No threshold crossings yet  ·  CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB", short = "No events yet" },
+  items = {}, center_empty = true, empty = { text = "Waiting for the first sample", short = "Measuring" },
   format = function(e)
     local ago = rates and math.max(0, rates.at - e.at) or 0
     return { label = e.label or e.description, detail = ("%.0fs ago  ·  %s"):format(ago, e.clock), icon = "◆",
@@ -1515,6 +1519,7 @@ local function refresh_views()
   local waiting = sampler.problem and { text = "No readings", short = "None" }
     or { text = "Waiting for the first sample", short = "Measuring" }
   conns.empty = rates and no_connections or waiting
+  event_list.empty = rates and no_events or waiting
   if not rates then
     event_list:set_items({})
     -- No readings (a remote host down or refusing): no stale rows either.
