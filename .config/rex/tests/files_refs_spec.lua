@@ -537,6 +537,121 @@ describe("Files Git lists", function()
     end)
   end)
 
+  describe("the lookup of the provider", function()
+    local project = { provider = "GitHub", host = "github.com", path = "org/repo", remote = "origin" }
+    local away = "Provider unavailable · Cannot reach the machine"
+    local told
+    local function has(text) return draw():find(text, 1, true) ~= nil end
+    -- Every message that the page shows from now on.
+    local function listen()
+      local notify = app.notify
+      told = {}
+      function app:notify(text, ...)
+        if text then told[#told + 1] = text end
+        return notify(self, text, ...)
+      end
+    end
+    local function fails(text) answer("detect", ok({ error = text or "Cannot reach the machine" })) end
+    local function reload()
+      app:handle(app:binding("\18"))
+      draw()
+      poll()
+    end
+    local function again()
+      ui.queries(app.host):invalidate{ "files", "provider" }
+      poll()
+    end
+    before_each(function()
+      open_tabs()
+      listen()
+    end)
+
+    it("says why it failed, and marks the Git tabs until it is known", function()
+      fails()
+      assert.same({ away }, told)
+      assert.is_true(has(away))
+      app:notify("Copied")
+      press("tab")
+      answer("log", commits(3, 1))
+      assert.is_true(has("Provider unavailable"))
+      assert.is_false(has("Cannot reach"))
+      press("web")
+      assert.is_true(has(away))
+      app:notify("Copied")
+      press("tab")
+      assert.is_true(has("Provider unavailable"))
+      -- A short pane has no row for the mark alone.
+      assert.is_nil(table.concat(app:frame(46, 14), "\n"):find("Provider unavailable", 1, true))
+      press("tab")
+      assert.is_true(has("Provider unavailable"))
+      assert.is_true(table.concat(app:frame(46, 14), "\n"):find("Provider unavailable", 1, true) ~= nil)
+      reload()
+      answer("detect", ok(project))
+      assert.is_false(has("Provider unavailable"))
+      assert.is_true(has("GitHub"))
+    end)
+
+    it("says the same reason again after Ctrl+R, but not after a quiet try", function()
+      fails()
+      again()
+      fails()
+      again()
+      fails("Another reason")
+      again()
+      fails()
+      assert.same({ away }, told)
+      reload()
+      local job = open("detect")[1]
+      app.needs_frame = nil
+      job.done, job.result = true, ok({ error = "Cannot reach the machine" })
+      poll()
+      assert.is_true(app.needs_frame, "The same words need a frame to be said")
+      draw()
+      assert.same({ away, away }, told)
+    end)
+
+    it("is silent when there is no provider", function()
+      answer("detect", ok({}))
+      press("tab")
+      answer("log", commits(3, 1))
+      assert.is_false(has("Provider"))
+      reload()
+      answer("detect", ok({}))
+      assert.same({}, told)
+    end)
+
+    it("keeps a known project when a later try fails", function()
+      answer("detect", ok(project))
+      again()
+      fails()
+      assert.same({}, told)
+      assert.is_true(has("GitHub"))
+      reload()
+      fails()
+      assert.same({ away }, told)
+      app:notify("Copied")
+      press("tab")
+      answer("log", commits(3, 1))
+      assert.is_true(has("GitHub"))
+      assert.is_false(has("Provider unavailable"))
+    end)
+
+    it("drops the mark with its repository", function()
+      fails()
+      press("tab")
+      answer("log", commits(3, 1))
+      app:notify("Copied")
+      assert.is_true(has("Provider unavailable"))
+      ui.queries(app.host):invalidate{ "files", "repo" }
+      poll()
+      answer("rev-parse", ok("/r/nested\ntrue\n"))
+      answer("symbolic-ref", ok("main\n"))
+      assert.is_false(has("Provider unavailable"))
+      fails()
+      assert.is_true(has(away))
+    end)
+  end)
+
   describe("the provider of a log pane", function()
     local project = { provider = "GitHub", host = "github.com", path = "org/repo", remote = "origin" }
     local function has(text)
@@ -586,6 +701,17 @@ describe("Files Git lists", function()
       assert.equal(1, #open("activity"))
       app:notify("Copied")
       assert.is_nil(draw():find("Provider unavailable", 1, true))
+    end)
+
+    it("says the same reason again after Ctrl+R", function()
+      for _ = 1, 2 do
+        answer("symbolic-ref", ok("main\n"))
+        answer("detect", ok({ error = "Cannot reach the machine" }))
+        has("Provider unavailable · Cannot reach the machine")
+        press(app:binding("\18"))
+        assert.is_nil(draw():find("Cannot reach", 1, true))
+        answer("log", commits(3, 1))
+      end
     end)
 
     it("says when Git does not answer about the branch, and asks nobody else", function()

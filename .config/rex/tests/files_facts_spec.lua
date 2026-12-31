@@ -9,6 +9,7 @@ describe("Files Git facts", function()
     if argv[1] == "git" then return argv[12], argv[5] end
     if argv[1] == "rex" and argv[3] == "call" then return "place" end
     local line = table.concat(argv, " ")
+    if line:find(" detect ", 1, true) then return "detect", argv[#argv - 1] end
     if line:find("files list", 1, true) then return "list", argv[#argv] end
     if line:find("files locate", 1, true) then return "locate", argv[#argv] end
     return "other"
@@ -68,7 +69,9 @@ describe("Files Git facts", function()
         work_block = "work", source_block = "work", ui_path = root .. "/lib/ui.lua" },
       exec = setmetatable({ start = start },
         { __call = function(_, argv) error("This would block the viewer: " .. table.concat(argv, " "), 0) end }),
-      json = { encode = function() return "{}" end, decode = function() return {} end },
+      json = { encode = function() return "{}" end, decode = function(text)
+        return type(text) == "table" and text or {}
+      end },
       block = { call = function() end }, session = {} }
     ui = dofile(root .. "/lib/ui.lua")
     _G.ui = ui
@@ -254,6 +257,34 @@ describe("Files Git facts", function()
     visit("/plain")
     move("/other")
     assert.falsy(find("locate", "/other"))
+  end)
+
+  it("says once why the provider is unknown, on the page that is shown", function()
+    local told = {}
+    for name, page in pairs({ files = manager, git = app }) do
+      local notify = page.notify
+      function page:notify(text, ...)
+        if text then told[#told + 1] = name .. ": " .. text end
+        return notify(self, text, ...)
+      end
+    end
+    list("/r")
+    repo("/r", "/r", "main", "")
+    answer("detect", "/r", ok({ error = "Offline" }))
+    draw()
+    assert.same({ "files: Provider unavailable · Offline" }, told)
+    manager:handle(manager:binding("\18"))
+    draw()
+    poll()
+    answer("detect", "/r", ok({ error = "Offline" }))
+    draw()
+    assert.equal(2, #told)
+    assert.equal(told[1], told[2])
+    manager:handle("tab")
+    app:frame(100, 20)
+    poll()
+    assert.truthy(table.concat(app:frame(100, 20), "\n"):find("Provider unavailable", 1, true))
+    assert.equal(2, #told)
   end)
 
   it("follows a branch change on refresh", function()

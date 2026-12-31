@@ -418,8 +418,22 @@ local function same_project(a, c)
   return a == c or a and c and a.host == c.host and a.path == c.path and a.remote == c.remote
 end
 
-local function show_provider(project)
-  if project == nil or not repo then return end
+-- failed is why nobody knows yet whether the repository has a provider, and stays
+-- in the headings. The reason is said once each time somebody waits for the
+-- answer: asked is set for another repository and by Ctrl+R, not by a quiet try.
+local lookup = {}
+local function say_lookup(page)
+  local state = lookup.asked and page:observed("files.provider")
+  -- Reading fetching also asks for a frame when a try ends with the same words.
+  if not state or state.fetching or state.status == "loading" then return end
+  lookup.asked = nil
+  if state.error then notice("Provider unavailable · " .. state.error, "warning") end
+end
+
+local function show_provider(project, result)
+  if not repo then return end
+  lookup.failed = project == nil and not hosted and result.error or nil
+  if project == nil then return end
   if hosted and same_project(project, hosted.project or false) then
     hosted.head = repo.head
     return
@@ -464,7 +478,7 @@ local function show_repo(found, result)
     if active ~= "files" then app:end_source() end
     pages, badges = {}, {}
     if hosted then hosted:cancel() end
-    hosted = nil
+    hosted, lookup.failed, lookup.asked = nil, nil, found and true or nil
   end
   local moved = same and repo.head ~= found.head
   repo = found and { root = found.root, host = ssh_host, head = found.head, detached = found.detached } or nil
@@ -1159,10 +1173,9 @@ end
 if rex.args.log_ref then
   repo = { root = assert(rex.args.path) }
   local view = new_log_view(rex.args.log_ref, rex.args.log_label)
-  local lookup -- why nobody knows yet whose repository this is
+  lookup.asked = true
   local function show_provider_of_log(answer, result)
-    lookup = not answer and result.error or nil
-    if result.error then notice("Provider unavailable · " .. result.error, "warning") end
+    lookup.failed = not answer and result.error or nil
     if not answer then return end
     hosted.head = answer.head
     if same_project(answer.project, hosted.project or false) then return end
@@ -1172,7 +1185,7 @@ if rex.args.log_ref then
   end
   local heading = ui.status{ icons = icons, segments = function()
     return { { text = "Git Log", icon = "" }, { text = refs_label(view), tail = true },
-      lookup and { text = "Provider unavailable" } or nil }
+      lookup.failed and { text = "Provider unavailable" } or nil }
   end }
   app = ui.app{
     compact_max = compact_max, navigation_hints = false,
@@ -1181,7 +1194,10 @@ if rex.args.log_ref then
     search = view, counter = false,
     on_layout = function(self, w, h) layout_summary(self, "log", view, w, h - 1) end,
     on_details = function(_, item) if not item.more then view:on_open(item) end end,
-    on_tick = expire_notice, on_refresh = function() if hosted then hosted:retry() end end,
+    before_frame = say_lookup, on_tick = expire_notice, on_refresh = function()
+      lookup.asked = true
+      if hosted then hosted:retry() end
+    end,
     hints = function()
       local item = view:current()
       local list = { { "↵", item and item.more and "100 older" or "Open", "success", action = "open" }, ui.move_hint,
@@ -1200,7 +1216,7 @@ if rex.args.log_ref then
     on_key = function(_, key)
       if key == "more" then more(view)
       elseif key == "web" and hosted and hosted.project then open_related(activity_for("log", view:current()))
-      elseif key == "web" and lookup then notice("Provider unavailable · " .. lookup, "warning")
+      elseif key == "web" and lookup.failed then notice("Provider unavailable · " .. lookup.failed, "warning")
       elseif key == "yank" then
         local item = view:current()
         if item and not item.more then copy(item.id) end
@@ -1625,9 +1641,11 @@ end
 local header = ui.status{
   icons = icons,
   segments = function(_, w)
+    local mark = lookup.failed and { text = "Provider unavailable" } or nil
     if active == "worktrees" then
       local view = pages.worktrees
-      return view.failed and view.loaded and { { text = refs_label(view), tail = true } } or {}
+      if view.failed and view.loaded then return { { text = refs_label(view), tail = true }, mark } end
+      return { mark }
     end
     if active == "hosted" then
       local state = hosted.failed and hosted.data and "Not up to date · " .. hosted.failed
@@ -1635,12 +1653,12 @@ local header = ui.status{
         { text = state or app.source and "All activity" or "Reviews · 30 per page" } }
     end
     if active == "branches" then
-      return { { text = repo.head, icon = branch_icon }, { text = refs_label(pages.branches) } }
+      return { { text = repo.head, icon = branch_icon }, { text = refs_label(pages.branches) }, mark }
     end
     local list = { { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon },
       { text = refs_label(pages.log), tail = true },
       { text = files:display_path(repo.root), icon = folder_icon, tail = true } }
-    if ui.compact() then list[3] = nil end
+    if ui.compact() then list[3] = mark elseif mark then table.insert(list, 3, mark) end
     -- Lead with the shared route badge (Local, SSH → host, Rex → host) when it fits.
     local place = ui.host and (ssh_host and ui.host.remote_place(ssh_host) or ui.host.here())
     local badge = place and ui.host.segment(place, w, icons)
@@ -1755,6 +1773,7 @@ tabs.on_change = function(_, _, index) switch(index) end
 -- When the repository turns out to be another one, show_repo starts its tab anew.
 local function refresh()
   if opening then return end
+  lookup.asked = true
   local view = pages[active]
   if active == "files" then files:refresh()
   elseif active == "hosted" then view:refresh(true) end
@@ -1827,12 +1846,17 @@ app = ui.app{
   counter = file_counter,
   message = function() return active == "files" and files.message or nil end,
   on_tick = expire_notice, on_refresh = refresh,
-  before_frame = function() if not manager then follow_folder() end end,
+  before_frame = function(self)
+    if not manager then follow_folder() end
+    say_lookup(self)
+  end,
   on_layout = function(self, w, height)
     tabs.hidden = height <= 2
     tabs.height = height >= 4 and 2 or 1
-    -- Worktrees need no heading, except to say that the list is old.
-    header.hidden = height <= 4 or active == "worktrees" and #header.segments(header, w) == 0
+    -- Worktrees need no heading, except to say that the list is old. The mark of the
+    -- provider alone is not worth a row of a short pane.
+    header.hidden = height <= 4 or active == "worktrees" and (#header.segments(header, w) == 0
+      or height < 16 and not pages.worktrees.failed)
     if active ~= "files" then
       local available = height - (tabs.hidden and 0 or tabs.height) - (header.hidden and 0 or 1)
       layout_summary(self, active, pages[active], w, available)
@@ -1874,6 +1898,8 @@ app = ui.app{
       open_web(item.url, app)
     elseif key == "web" and hosted and hosted.project and active ~= "hosted" and item then
       open_related(activity_for(active, item))
+    elseif key == "web" and lookup.failed then
+      notice("Provider unavailable · " .. lookup.failed, "warning")
     elseif key == "yank" and active == "hosted" then
       if item then copy(item.url) end
     elseif key == "yank" and item and not item.more and not item.children then
@@ -1886,9 +1912,15 @@ if not manager then switch(1) end
 if manager then
   table.insert(manager.body, 1, tabs)
   local before, layout, handle = manager.before_frame, manager.on_layout, manager.on_key
+  local read_folder = manager.on_refresh
   function manager:before_frame(w, h)
     follow_folder()
     before(self, w, h)
+    say_lookup(self)
+  end
+  function manager:on_refresh(reason, exec)
+    if reason == "manual" then lookup.asked = true end
+    return read_folder(self, reason, exec)
   end
   function manager:on_layout(w, h)
     tabs.hidden, tabs.height = #tabs.items < 2 or h < 3, h >= 5 and 2 or 1
