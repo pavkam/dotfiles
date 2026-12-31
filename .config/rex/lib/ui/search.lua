@@ -171,10 +171,14 @@ function ui.start_source(app, source, view, provider, query)
   end
   source.results = results
 
-  function source:schedule()
+  -- answered: the rows are an answer to this question. Asking the same question
+  -- again keeps them in use, also when it fails. Other text or another option
+  -- that changes what is searched is a new question.
+  function source:schedule(again)
     self:cancel_read()
     self.revision = (self.revision or 0) + 1
-    self.ready, self.cursor, self.message, self.retry_more = false, nil, nil, false
+    self.message, self.retry_more = nil, false
+    if not again or not self.answered then self.answered, self.ready, self.cursor = false, false, nil end
     self.due = field.value:find("%S") and os.clock() + 0.25 or nil
     if not self.due then
       self.display = false
@@ -192,7 +196,7 @@ function ui.start_source(app, source, view, provider, query)
       self.retry_more = err and (append or cursor ~= nil)
       if not items then
         self.message = err or "Search failed"
-        if not append then
+        if not append and not self.answered then
           results.empty = "Search failed"
           results:set_items({})
         end
@@ -212,13 +216,14 @@ function ui.start_source(app, source, view, provider, query)
         end
       end
       results.match_query = query_text
-      self.cursor, self.ready = cursor, true
+      local again = self.answered
+      self.cursor, self.ready, self.answered = cursor, true, true
       if cursor then rows[#rows + 1] = more end
       results.empty = "No matches"
       results:set_items(rows)
       if append and rows[first] then
         results:select_id(id(rows[first]))
-      elseif not append then
+      elseif not append and not again then
         results:select(1)
       end
       return true

@@ -949,7 +949,7 @@ function app:handle(key, y, x)
       if source.retry_more and source.cursor then
         source:load(true)
       else
-        source:schedule()
+        source:schedule(true)
         if source.due then source:load(false) end
       end
       return true
