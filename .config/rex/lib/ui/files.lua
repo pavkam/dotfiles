@@ -224,6 +224,7 @@ end
 -- place in the background, one query for each folder. fetch returns { status = "ok",
 -- path, home, entries, truncated } or nil and a reason. The view adds the path and
 -- folders-only to the key. opts.list_dir is the older provider, which blocks.
+local asked = 0 -- numbers the questions for a default folder
 function ui.file_view(opts)
   local view = ui.component(opts, { focusable = true, search_header = true })
   view.show_hidden = opts.show_hidden ~= false
@@ -272,21 +273,41 @@ function ui.file_view(opts)
     return arrange(answer)
   end
 
-  local function folder_key(directory)
+  -- The default folder, an empty path, moves with its pane. So each question for
+  -- it has a number of its own and never takes an older answer.
+  local function folder_key(directory, number)
     local key = {}
     for i, part in ipairs(listing_source.key) do key[i] = part end
     key[#key + 1], key[#key + 2] = directory, opts.folders and true or false
+    if directory == "" then key[#key + 1] = number end
     return key
   end
+  local function want(target)
+    if target.path == "" then asked = asked + 1 target.number = asked end
+    -- What is typed from now on belongs to the new rows.
+    target.filter, query = query, nil
+    wanted = target
+    if target.filter then view.refilter() end
+  end
   -- Read a folder for as long as frames ask for it.
-  local function answer_for(directory)
+  local function answer_for(directory, number)
     local source = listing_source
-    return ui.query{ key = folder_key(directory), stale = 2, fetch = function(exec)
+    return ui.query{ key = folder_key(directory, number), stale = 2, fetch = function(exec)
       local answer, err = source.fetch(exec, directory, opts.folders and true or false)
       if not answer then return nil, err or "Cannot read this folder" end
       if answer.status ~= "ok" then return nil, unread[answer.status] or answer.status or "Cannot read this folder" end
       return answer
     end }
+  end
+  -- A key asks for this folder, so it is read again although it just failed.
+  local function answer_anew(holder, directory)
+    local answer = answer_for(directory, holder.number)
+    if holder.asked then return answer end
+    holder.asked = true
+    if not answer.error or not page then return answer end
+    ui.queries(page.host):invalidate(folder_key(directory, holder.number))
+    holder.retrying = true
+    return answer_for(directory, holder.number)
   end
 
   -- Change glow: rows whose name, size or time differ after a refresh. A new
@@ -360,11 +381,17 @@ function ui.file_view(opts)
     end
   end
 
+  function view.refilter()
+    local entry = view:current()
+    filter(entry and entry.path)
+  end
+
   local function show(result, select_path, refresh)
     path, home, root = result.path, result.home, result
     view.message = nil
     if not refresh then
-      expanded, query, top = {}, nil, 1
+      if list then query = nil end
+      expanded, top = {}, 1
       signatures, changed_at = nil, {}
     end
     filter(select_path, refresh)
@@ -381,12 +408,12 @@ function ui.file_view(opts)
       -- The rows on screen stay until the new ones are there.
       if refresh then
         local cache = page and ui.queries(page.host)
-        if wanted and cache then cache:invalidate(folder_key(wanted.path)) end
+        if wanted and cache then cache:invalidate(folder_key(wanted.path, wanted.number)) end
         if root and cache then
           cache:invalidate(folder_key(path))
           for directory in pairs(expanded) do cache:invalidate(folder_key(directory)) end
         end
-      else wanted = { path = path_request, select = select_path } end
+      else want{ path = path_request, select = select_path } end
       return true
     end
     local result = listing(path_request, block)
@@ -397,7 +424,7 @@ function ui.file_view(opts)
   -- answer for a folder that was given up changes nothing.
   local function follow()
     while wanted do
-      local target, answer = wanted, answer_for(wanted.path)
+      local target, answer = wanted, answer_anew(wanted, wanted.path)
       if answer.data then
         local result = arrange(answer.data)
         local above = target.above and parent_of(result.path)
@@ -424,6 +451,10 @@ function ui.file_view(opts)
           if not root then return end -- Refresh asks again
           wanted = nil
           view.message = "Cannot read directory: " .. answer.error
+          if not query and target.filter then
+            query = target.filter
+            view.refilter()
+          end
           if page then page.needs_frame = true end
         end
       else
@@ -444,13 +475,17 @@ function ui.file_view(opts)
       for _, entry in ipairs(directory.entries) do
         local child = not entry.file and expanded[entry.path]
         if child then
-          local answer = answer_for(entry.path)
+          local answer = answer_anew(child, entry.path)
           if answer.data and answer.data ~= child.source then
             changed, again = true, again or child.source ~= nil
             child = arrange(answer.data)
+            child.asked = true
             expanded[entry.path] = child
           end
-          child.error, child.waiting = answer.error, not child.source and not answer.error
+          -- The old error goes once a key asks again, not on each later poll.
+          child.retrying = child.retrying and answer.fetching
+          child.error = not child.retrying and answer.error or nil
+          child.waiting = not child.source and not child.error
           visit(child)
         end
       end
@@ -577,8 +612,8 @@ function ui.file_view(opts)
     if self.disabled or action == "idle" then return false end
     self.message = nil
     if not root then
-      if action ~= "refresh" then return false end
-      return load("", nil, nil, true)
+      if action == "refresh" then return load("", nil, nil, true) end
+      return ui.search_input(ui.search_field(self), action, value) or false
     end
     local height = visible_rows
     if action == "drag" then return self:drag_to(value) end
@@ -649,7 +684,7 @@ function ui.file_view(opts)
   if not list then
     listing_source = listing_source or block_listing(opts.host or rex, source_block)
     -- A chooser starts in the folder above, and somewhere else when it can't be read.
-    wanted = { path = opts.path or "", above = opts.above, otherwise = opts.otherwise }
+    want{ path = opts.path or "", above = opts.above, otherwise = opts.otherwise }
     return view
   end
   if not load(opts.path or "", nil, source_block) then

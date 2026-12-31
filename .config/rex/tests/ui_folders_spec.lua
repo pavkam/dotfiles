@@ -76,7 +76,6 @@ describe("folder reads", function()
     has(text, "Loading…")
     assert.equal("0/0", files:counter())
     for _, key in ipairs({ "down", "right", "open", "backspace", "left" }) do app:handle(key) end
-    app:handle("text", "x")
     assert.equal(1, #jobs)
     answer(jobs[1])
     app:poll_work(clock + 1)
@@ -165,6 +164,85 @@ describe("folder reads", function()
     app:handle("backspace")
     settle(app)
     assert.equal("/", files:directory())
+  end)
+
+  it("goes to where the pane is now, not to where it was", function()
+    local place, app = "/a", nil
+    local function reply()
+      for _, job in ipairs(open_jobs()) do
+        local path = path_of(job)
+        answer(job)
+        if path == "" then
+          local result = json.decode(job.result.stdout)
+          result.path, result.entries = place, {}
+          job.result.stdout = json.encode(result)
+        end
+      end
+      return pass(app)
+    end
+    local first, files = tree{ source_block = "source" }
+    app = first
+    for _ = 1, 3 do pass(app) reply() end
+    assert.equal("/a", files:directory())
+    place = "/a/two"
+    app:handle("source")
+    for _ = 1, 3 do pass(app) reply() end
+    assert.equal("/a/two", files:directory())
+    place = "/b"
+    local other, second = tree{ source_block = "source" }
+    app = other
+    for _ = 1, 3 do pass(app) reply() end
+    assert.equal("/b", second:directory())
+  end)
+
+  it("reads again when a key asks right after a failure", function()
+    local app, files = tree{ path = "/a/one" }
+    settle(app)
+    app:handle("backspace")
+    pass(app)
+    fail(open_jobs()[1])
+    pass(app)
+    app:handle("backspace")
+    lacks(pass(app), "connection lost")
+    settle(app)
+    assert.equal("/a", files:directory())
+    app:handle("last") -- two
+    app:handle("right")
+    pass(app)
+    fail(open_jobs()[1])
+    has(pass(app), "connection lost")
+    app:handle("open")
+    app:handle("open")
+    has(pass(app), "two/ · Loading…")
+    answer(open_jobs()[1])
+    lacks(pass(app), "connection lost")
+  end)
+
+  it("keeps what is typed while a folder loads", function()
+    local app, files = tree{ path = "/a/one" }
+    app:handle("text", "d")
+    settle(app)
+    assert.equal("d", files:query())
+    assert.equal("deep", files:current().name)
+    app:handle("clear")
+    app:handle("backspace")
+    pass(app)
+    app:handle("text", "tw")
+    pass(app)
+    settle(app)
+    assert.equal("tw", files:query())
+    assert.equal("two", files:current().name)
+    assert.equal("1/1", files:counter())
+    -- A filter from before goes with its rows, and comes back when they stay.
+    files:load("/b")
+    pass(app)
+    fail(open_jobs()[1])
+    pass(app)
+    assert.equal("tw", files:query())
+    files:load("/b")
+    settle(app)
+    assert.equal("/b", files:directory())
+    assert.is_nil(files:query())
   end)
 
   it("drops the answer for a folder that was given up", function()
