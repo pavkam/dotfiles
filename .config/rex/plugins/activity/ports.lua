@@ -122,8 +122,8 @@ local function mapping_rows(text)
   return rows
 end
 
-local function scan_mappings(app)
-  local result, err = app:exec({ "rex", "forward", "ls", "-s", session, "--json" }, { timeout = 2 })
+local function scan_mappings(exec)
+  local result, err = exec({ "rex", "forward", "ls", "-s", session, "--json" }, { timeout = 2 })
   if not result or not result.ok then return nil, failure(result, err) end
   return mapping_rows(result.stdout)
 end
@@ -155,8 +155,8 @@ local function listeners_of(parts)
 end
 
 -- This machine's listeners at once, for mapping and search.
-local function scan_listeners(app)
-  local result = app:exec(backend.command({}, "activity", ports_args("remote")), { timeout = 4, stdin = "" })
+local function scan_listeners(exec)
+  local result = exec(backend.command({}, "activity", ports_args("remote")), { timeout = 4, stdin = "" })
   if not result or not result.ok then return nil, "Can't read host listeners. Check lsof or ss." end
   return listeners_of(scan_sections(result.stdout or ""))
 end
@@ -412,25 +412,20 @@ local function remote(where)
   return where and where.kind ~= "local" and where or nil
 end
 
-local function scan_command(where)
-  if not where then return backend.command({}, "activity", ports_args()) end
-  -- Prefer ss on the other machine; the backend falls back to lsof.
-  return backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity",
-    { "ports", "Linux", "", "remote" })
+-- Prefer ss on the other machine; the backend falls back to lsof.
+local function scan_request(where)
+  return backend.request({ host = ui.host, where = where }, "activity",
+    where and { "ports", "Linux", "", "remote" } or ports_args(), { timeout = where and 8 or 4, stdin = "" })
 end
 
 local function refresh(app, reason)
   if form then return end
   if reason == "auto" and app.pending_read then return end
   if reason == "manual" then notify(nil) end
+  -- The first lookup of the host starts the first scan.
+  if app.where and app.where.kind == "pending" then return end
   local where = remote(app.where)
-  local argv, problem = scan_command(where)
-  if not argv then
-    if where then listeners, mappings = {}, {} end
-    apply_scan(nil, (where and ((ui.host.label(where) or "Remote host") .. ": ") or "") .. clean(problem), nil, nil)
-    return
-  end
-  app:read_async(argv, { timeout = where and 8 or 4, stdin = "" }, function(result, err)
+  app:read_async(scan_request(where), nil, function(result, err)
       if form then return false end
       if not result or not result.ok then
         local _, message = where and ui.host.classify(result, err)
@@ -500,7 +495,8 @@ local function submit(app)
       return finish()
     end
   end
-  local forwards, err = scan_mappings(app)
+  local function exec(argv, opts) return app:exec(argv, opts) end
+  local forwards, err = scan_mappings(exec)
   if not forwards then
     if form.remove then
       finish()
@@ -521,7 +517,7 @@ local function submit(app)
     local ok, reason = close_mapping(old)
     if ok then notify("Closed " .. old.listen, "success") else notify(reason, "warning") end
   else
-    local live, scan_error = scan_listeners(app)
+    local live, scan_error = scan_listeners(exec)
     if not live then form.error = scan_error return end
     local listening = false
     for _, listener in ipairs(live) do
@@ -623,14 +619,19 @@ grid.source_search = {
   end,
   label = function(row) return row.protocol .. "  " .. row.address .. "  " .. row.name end,
   copy = function(row) return row.address end,
-  run = function(_, query, _, done)
+  run = function(page, query, _, done)
     -- A remote pane searches the listeners of its latest scan.
     if remote(app.where) then return done(ui.match_items(visible_rows(listeners, {}), query, grid.search_text)) end
-    local live, err = scan_listeners(app)
-    if not live then return done(nil, err) end
-    local forwards, failure = scan_mappings(app)
-    if not forwards then return done(nil, failure) end
-    return done(ui.match_items(visible_rows(live, forwards), query, grid.search_text))
+    return page:read_async(function(exec)
+      local live, err = scan_listeners(exec)
+      if not live then return nil, err end
+      local forwards, reason = scan_mappings(exec)
+      if not forwards then return nil, reason end
+      return visible_rows(live, forwards)
+    end, nil, function(rows, err)
+      if not rows then return done(nil, err) end
+      return done(ui.match_items(rows, query, grid.search_text))
+    end, true)
   end,
   open = function(row, page)
     refresh(app, "manual")
@@ -735,7 +736,7 @@ local work_block = rex.args.source_block or rex.args.work_block
 if options.shared and options.shared.where then app.where = options.shared.where() end
 if work_block and ui.host and ui.host.follow then
   -- Every 2 s while in use, every 10 s once idle or hidden.
-  ui.host.follow(app, { rex = rex, block = work_block, interval = 2, idle_every = 10, hidden_every = 10,
+  ui.host.follow(app, { rex = rex, block = work_block, pending = true, interval = 2, idle_every = 10, hidden_every = 10,
     idle_after = 15, on_change = function(self)
       -- Another machine: its listeners are unknown until its first scan answers.
       listeners, mappings, scanned = {}, {}, 0

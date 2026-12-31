@@ -1954,6 +1954,8 @@ process_host = {
       return { ok = true, stdout = remote .. "\n@@root\n100\n@@uid\n501\n" }
     end
     if cmd[1] == "python3" and cmd[3] == "host" then return { ok = true, stdout = "" } end
+    -- What is shipped to another machine is built for real.
+    if cmd[1] == "python3" and cmd[2]:find("/build%.py$") then return rex.exec(cmd) end
     if cmd[1] == "python3" and cmd[4] == "sample" then return { ok = true, stdout = "@@unsupported\nFixture\n" } end
     if cmd[1] == "python3" and cmd[3] == "activity" and cmd[4] == "pass" then
       -- The backend's single refresh pass, assembled from the commands it replaces.

@@ -7,9 +7,9 @@ local function glyph(icon) return icons and icon .. " " or "" end
 -- process the viewer's user owns as a forest, busiest branches first.
 local scope = rex.args.scope == "all" and "all" or "pane"
 local own_uid
-local function read_uid()
+local function read_uid(exec)
   if own_uid == nil then
-    local id = rex.exec({ "id", "-u" }, { timeout = 2 })
+    local id = (exec or rex.exec)({ "id", "-u" }, { timeout = 2 })
     own_uid = id and id.ok and tonumber(id.stdout:match("%d+")) or false
   end
   return own_uid or nil
@@ -493,29 +493,36 @@ local function client_port(where, exec)
   local key = (where.id or "") .. " " .. tostring(where.fg_pid)
   local known = ports_of[key]
   if not known or (not known.port and os.time() - known.at >= 10) then
-    local port, shared = ui.host.client_port(exec and { exec = exec } or rex, where)
+    local port, shared = ui.host.client_port({ exec = exec }, where)
     known = { port = port, shared = shared, at = os.time() }
     ports_of[key] = known
   end
   return known.port and tostring(known.port) or "", known.shared
 end
 
--- Arguments for one pass: on this host rooted at the pane's foreground
--- process, over SSH at the pane's remote session. Returns argv, the local
--- foreground process (false when remote), or nil and a reason.
-local function pass_command(where, metrics, known, again, exec)
+-- Runs one pass: on this host rooted at the pane's foreground process, over
+-- SSH at the pane's remote session. Returns the result and its error, then the
+-- local foreground process (false when remote) and why nothing was asked, if
+-- so. exec is the one of a background read or a mutation, since the look for
+-- the session, the SSH master and the backend each run commands of their own.
+local function run_pass(exec, where, metrics, known, again)
   local args = { "pass" }
-  local target = { exec = rex.exec, host = ui.host, where = where }
-  if exec then target = backend.through(target, exec) end
+  if where and not ui.host.known(where) then
+    local _, reason = ui.host.command(where, { "true" })
+    return nil, reason, false, reason
+  end
+  local function run()
+    return backend.run(backend.through({ host = ui.host, where = where }, exec), "activity", args,
+      { timeout = where and 8 or 4, stdin = "" })
+  end
   local function add(...) for _, word in ipairs({ ... }) do args[#args + 1] = tostring(word or "") end end
   -- Dashboard PIDs need not belong to the work pane. Inspect their own
   -- tree, making the selection its root (never a signal target).
   if rex.args.detail_pid and not rex.args.detail_identity then
     local pid = tonumber(rex.args.detail_pid)
     add("pane", pid, "", known, again, pid)
-    local argv, problem = backend.command(target, "activity", args)
-    if not argv then return nil, problem end
-    return argv, { pid = pid }
+    local result, err = run()
+    return result, err, { pid = pid }
   end
   if where then
     local port, shared = "", false
@@ -523,15 +530,15 @@ local function pass_command(where, metrics, known, again, exec)
     add(scope == "all" and "all" or "session", port, "", known, again, metrics, where.cwd,
       remote_root and remote_root.id == where.id and remote_root.pid or "", shared and "shared" or "",
       where.kind == "container" and "any" or "")
-    local argv, problem = backend.command(target, "activity", args)
-    if not argv then return nil, problem end
-    return argv, false
+    local result, err = run()
+    return result, err, false
   end
   local foreground, problem = source_foreground()
-  if foreground == nil then return nil, problem end
+  if foreground == nil then return nil, problem, false, problem end
   local root = foreground and foreground.pid or ""
-  add(scope, root, scope == "all" and read_uid() or "", known, again, metrics or root)
-  return backend.command({}, "activity", args), foreground
+  add(scope, root, scope == "all" and read_uid(exec) or "", known, again, metrics or root)
+  local result, err = run()
+  return result, err, foreground
 end
 
 local function pass_failure(where, result, err)
@@ -557,38 +564,32 @@ local function pass_snapshot(text, foreground, where)
   return fresh, problem, parts
 end
 
--- A fresh snapshot read at once, for signals, details and search. place is a
--- verified place and exec its mutation's, instead of the page's own.
-local function sample(app, metrics, done, place, exec)
-  local where = remote(place or app.where)
-  local argv, foreground = pass_command(where, metrics and tostring(metrics) or nil, "", "", exec)
-  if not argv then
-    if done then return done(nil, foreground) end
-    return nil, foreground
+-- A fresh snapshot of place for signals, details and search, or nil and a
+-- reason. exec belongs to the read or mutation that asks.
+local function sample(exec, place, metrics)
+  local where = remote(place)
+  local result, err, foreground, refused = run_pass(exec, where, metrics and tostring(metrics) or nil, "", "")
+  if refused then return nil, refused end
+  if not result or not result.ok then return nil, pass_failure(where, result, err) end
+  local fresh, problem, parts = pass_snapshot(result.stdout, foreground, where)
+  if fresh then
+    local files = parts.files or ""
+    local paths, executables = parse_files(files)
+    apply_args(parts.args or "", fresh.reachable, paths, executables, files_read(files))
+    local entry = metrics and fresh.reachable[tostring(metrics)]
+    if entry then parse_metrics(parts.metrics or "", entry) end
   end
-  local function parse(result, err)
-    if not result or not result.ok then return nil, pass_failure(where, result, err) end
-    local fresh, problem, parts = pass_snapshot(result.stdout, foreground, where)
-    if fresh then
-      local files = parts.files or ""
-      local paths, executables = parse_files(files)
-      apply_args(parts.args or "", fresh.reachable, paths, executables, files_read(files))
-      local entry = metrics and fresh.reachable[tostring(metrics)]
-      if entry then parse_metrics(parts.metrics or "", entry) end
-    end
-    return fresh, problem
-  end
-  local opts = { timeout = where and 8 or 4 }
-  if done then
-    return app:read_async(argv, opts, function(result, err) return done(parse(result, err)) end)
-  end
-  if exec then return parse(exec(argv, opts)) end
-  return parse(app:exec(argv, opts))
+  return fresh, problem
 end
 
 local function refresh(app, reason)
   -- A scheduled pass never piles up behind a slow one.
   if reason == "auto" and app.pending_read then return false end
+  -- The first lookup of the host starts the first pass.
+  if app.where and app.where.kind == "pending" then
+    tree.loading = true
+    return false
+  end
   local where = remote(app.where)
   local selected = tree:current()
   local known, again = {}, {}
@@ -599,16 +600,23 @@ local function refresh(app, reason)
   end
   if selected then again[1] = tostring(selected.pid) end
   local metrics_pid = selected and tostring(selected.pid) or nil
-  local argv, foreground = pass_command(where, metrics_pid, table.concat(known, ","), table.concat(again, ","))
-  if not argv then
-    snapshot, tree.empty = nil, foreground
-    rebuild()
-    return true
+  local foreground, refused
+  local function pass(exec)
+    local result, err
+    result, err, foreground, refused = run_pass(exec, where, metrics_pid,
+      table.concat(known, ","), table.concat(again, ","))
+    return result, err
   end
   -- Until the first answer arrives the list says "Loading…", not "No items".
   tree.loading = not snapshot
-  app:read_async(argv, { timeout = where and 8 or 4, stdin = "" }, function(result, err)
+  app:read_async(pass, nil, function(result, err)
     tree.loading = nil
+    if refused then
+      local told = not snapshot and tree.empty == refused
+      snapshot, tree.empty = nil, refused
+      rebuild()
+      return not told
+    end
     if not result or not result.ok then
       local problem = pass_failure(where, result, err)
       if where then
@@ -695,7 +703,7 @@ end
 local function run_signal(app, exec, target)
   local where, moved = ui.host.verify(exec, app, target.host_id)
   if not where then return nil, "Not sent: " .. moved end
-  local live = sample(app, nil, nil, where, exec)
+  local live = sample(exec, where)
   local entry = live and live.reachable[tostring(target.pid)]
   if not live or not can_signal(entry, live.root) or entry.identity ~= target.identity then
     return nil, "Process changed or exited"
@@ -878,8 +886,8 @@ if options.shared then options.shared.where = function() return app.where end en
 -- Re-resolving the machine costs a few process calls: every 2 s while
 -- someone works in the pane, every 10 s once the refresh has backed off.
 if tabs and source_block and ui.host and ui.host.follow then
-  ui.host.follow(app, { rex = rex, block = source_block, interval = 2, idle_every = 10, hidden_every = 10,
-    idle_after = 15, on_change = function(self)
+  ui.host.follow(app, { rex = rex, block = source_block, pending = true, interval = 2, idle_every = 10,
+    hidden_every = 10, idle_after = 15, on_change = function(self)
       snapshot, collapsed, message = nil, {}, nil
       tree.empty = "Reading " .. (ui.host.label(self.where) or "the host") .. "…"
       rebuild()
@@ -1014,7 +1022,7 @@ local function process_details()
   local latest, displayed, latest_snapshot, displayed_wide = {}, nil, nil, nil
   local metrics = options.shared.metrics
   local identity, displayed_rates = rex.args.detail_identity, nil
-  local root, unavailable
+  local root, unavailable, poll
   local function received(live, err)
     local entry = live and live.reachable[tostring(pid)]
     if not entry or (identity and entry.identity ~= identity) then
@@ -1038,9 +1046,9 @@ local function process_details()
       hints[#hints + 1] = metrics.pause_hint()
       return hints
     end,
-    on_tick = metrics.poll,
+    on_tick = function() return poll() end,
     on_key = function(self, key)
-      if key == "idle" then return metrics.poll() end
+      if key == "idle" then return poll() end
       metrics.input()
       if key == "pause" then metrics.toggle() return true end
       return signal_key(self, key, latest, root)
@@ -1052,19 +1060,21 @@ local function process_details()
       (table.unpack or unpack)(signal_help),
     },
     on_refresh = function(self, reason)
-      if metrics.host_changed then return end
+      if metrics.host_changed() then return end
       if reason == "manual" then metrics.refresh() end
-      sample(self, pid, received)
+      local place = self.where
+      if place.kind == "pending" then return end
+      self:read_async(function(exec) return sample(exec, place, pid) end, nil, received)
     end,
     auto_refresh = { every = 2, idle_after = 15, run = function(self)
-      if metrics.host_changed or metrics.paused() or self.pending_read then return false end
+      if metrics.host_changed() or metrics.paused() or self.pending_read then return false end
       self:refresh("auto")
       return true
     end },
     before_frame = function(self, w, h)
       self.message = message or unavailable or metrics.problem()
       local rates, live = metrics.snapshot()
-      metrics.charts.hidden = metrics.host_changed or unavailable ~= nil or h < 17 or w < 38
+      metrics.charts.hidden = metrics.host_changed() or unavailable ~= nil or h < 17 or w < 38
       -- Keep the displayed snapshot under the pointer stable until copying is finished.
       local wide = w >= 100
       if (latest ~= displayed or wide ~= displayed_wide or rates ~= displayed_rates)
@@ -1089,8 +1099,16 @@ local function process_details()
     end,
   }
   -- Keep the charts and the process pass on the same host for the lifetime of this pane.
-  viewer.where = metrics.where or ui.host.here(rex)
-  viewer:refresh("initial")
+  viewer.where = { kind = "pending", id = "pending", label = "Finding host" }
+  function poll()
+    local changed = metrics.poll()
+    local place = viewer.where.kind == "pending" and metrics.place()
+    if not place then return changed end
+    viewer.where = place
+    viewer:refresh("initial")
+    return true
+  end
+  poll()
   return viewer
 end
 
@@ -1119,18 +1137,19 @@ tree.source_search = {
   title = scope == "all" and "All processes" or "Foreground processes",
   label = function(item) return item.pid .. "  " .. ui.process_name(item.name, icons) end,
   copy = function(item) return tostring(item.pid) end, open = inspect,
-  run = function(_, query, _, done)
-    local live, err = sample(app)
-    if not live then return done(nil, err) end
-    local rows = {}
-    for pid, entry in pairs(live.reachable) do
-      local prior = snapshot and snapshot.reachable[pid]
-      entry.history = prior and prior.identity == entry.identity and prior.history or { entry.cpu }
-      entry.sampled = live.sampled
-      rows[#rows + 1] = entry
-    end
-    table.sort(rows, function(a, b) return a.pid < b.pid end)
-    return done(ui.match_items(rows, query, tree.search_text))
+  run = function(page, query, _, done)
+    return page:read_async(function(exec) return sample(exec, app.where) end, nil, function(live, err)
+      if not live then return done(nil, err) end
+      local rows = {}
+      for pid, entry in pairs(live.reachable) do
+        local prior = snapshot and snapshot.reachable[pid]
+        entry.history = prior and prior.identity == entry.identity and prior.history or { entry.cpu }
+        entry.sampled = live.sampled
+        rows[#rows + 1] = entry
+      end
+      table.sort(rows, function(a, b) return a.pid < b.pid end)
+      return done(ui.match_items(rows, query, tree.search_text))
+    end, true)
   end,
 }
 

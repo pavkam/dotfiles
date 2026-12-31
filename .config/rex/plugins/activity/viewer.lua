@@ -610,21 +610,8 @@ local function remote(where)
   return where and where.kind ~= "local" and where or nil
 end
 local work_block = rex.args.source_block or rex.args.work_block
+local follows = work_block ~= nil and ui.host ~= nil and ui.host.where ~= nil
 local resolved, resolved_at
-local function sample_where()
-  -- Resolve here rather than borrow Processes' answer, which only updates
-  -- while its tab is on screen.
-  if not work_block or not (ui.host and ui.host.where) then return nil end
-  -- A detail pane stays on the machine that owns the PID.
-  if not resolved_at or (not metrics_pid and os.clock() - resolved_at >= 2) then
-    local where = ui.host.where(rex, work_block, resolved, { discover = false })
-    -- A closed pane keeps the machine it was last on. One that was never read
-    -- gets no samples, not even this machine's.
-    if ui.host.known(where) or not resolved then resolved = where end
-    resolved_at = os.clock()
-  end
-  return remote(resolved)
-end
 
 -- A different machine starts fresh: its history, rates, events and process
 -- counters say nothing about the one before.
@@ -638,20 +625,46 @@ local function reset_samples()
   for i = #events, 1, -1 do events[i] = nil end
 end
 
-local function poll(manual)
-  local changed = false
-  local where = sample_where()
+-- Take the machine to sample. Returns whether it is another one than before.
+local function set_place(where)
   local where_id = where and where.id or "local"
   if metrics_pid and rex.args.host_id and rex.args.host_id ~= where_id then
     sampler.host_changed, sampler.problem = true, "Process host changed"
-    return false
+    return true
   end
-  if sampler.where_id and sampler.where_id ~= where_id then
-    reset_samples()
-    changed = true
-  end
+  local another = sampler.where_id ~= nil and sampler.where_id ~= where_id
+  if another then reset_samples() end
   sampler.where_id, sampler.where = where_id, where
-  changed = sampler:poll_named() or changed
+  return another
+end
+
+-- Look the pane up here rather than borrow Processes' answer, which only
+-- updates while its tab is on screen. A detail pane looks once, since it
+-- stays on the machine that owns the PID.
+local function find_place()
+  if not follows then return sampler.where_id == nil and set_place(nil) end
+  if sampler.readers and sampler.readers.place or resolved and metrics_pid then return false end
+  if not due(resolved_at, 2) then return false end
+  resolved_at = os.clock()
+  local changed = false
+  sampler:effect("place", function(exec)
+    local where = ui.host.where({ exec = exec, block = rex.block }, work_block, resolved, { discover = false })
+    local first = not resolved
+    -- A closed pane keeps the machine it was last on. One that was never read
+    -- gets no samples, not even this machine's.
+    if ui.host.known(where) or first then resolved = where end
+    changed = set_place(remote(resolved)) or first
+    return changed
+  end, { quiet = true })
+  return changed
+end
+
+local function poll(manual)
+  if sampler.host_changed then return false end
+  local changed = sampler:poll_named()
+  changed = find_place() or changed
+  if sampler.host_changed or not sampler.where_id then return changed end
+  local where = sampler.where
   local function receive(result, failure)
     if result and (result.ok or (result.stdout or ""):find("\n@@top\n", 1, true)) then
       local s, problem = snapshot(result.stdout or "")
@@ -662,7 +675,7 @@ local function poll(manual)
         sampler.problem, sampler.unsupported = problem, problem and problem:match("^Activity reads") ~= nil
       end
     else
-      local detail = result and ((result.stderr or ""):gsub("%s+$", "")) or ""
+      local detail = result and ((result.stderr or ""):gsub("%s+$", "")) or tostring(failure or "")
       if result and detail == "" then detail = "exit " .. tostring(result.code) end
       local _, message = where and ui.host.classify(result, failure)
       if where then
@@ -685,17 +698,16 @@ local function poll(manual)
   end
   if sampler.hidden then every = math.max(every, 30) end
   if not (sampler.readers and sampler.readers.sample) and due(sampler.started, every) then
-    local argv, err = backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity",
-      { "sample", tostring(interval), network and "1" or "0", sampler.wide and "1" or "0" })
+    local round = backend.request({ host = ui.host, where = where }, "activity",
+      { "sample", tostring(interval), network and "1" or "0", sampler.wide and "1" or "0" }, { timeout = 30 })
     sampler.started = os.clock()
-    if argv then
-      sampler:read_named("sample", argv, { timeout = 30 }, function(result, failure)
-        receive(result, failure)
-        changed = true
-      end)
-    else
-      sampler.problem, changed = "Cannot start sampling: " .. tostring(err), true
-    end
+    sampler:effect("sample", function(exec)
+      receive(round(exec))
+      changed = true
+    end, { quiet = true, on_error = function(err)
+      receive(nil, err)
+      changed = true
+    end })
   end
   -- Wait for the first main round, so a Linux host never runs nettop.
   if network and rates and not rates.linux and not where and not (sampler.readers and sampler.readers.network)
@@ -1367,7 +1379,9 @@ local function process_metrics(pid)
       traffic.hidden = not (p and p.has_net)
       return rates, p
     end,
-    where = sampler.where, host_changed = sampler.host_changed,
+    -- The machine of the process, or nil while it is being looked up.
+    place = function() return sampler.where_id and (sampler.where or ui.host.here(rex)) or nil end,
+    host_changed = function() return sampler.host_changed end,
     connections = connections, size = size_text, count = count_text,
     poll = function() return poll() end, refresh = refresh_sample, toggle = toggle_sampling,
     input = function() sampler.input = os.clock() end,

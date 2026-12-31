@@ -172,6 +172,7 @@ function M.run(target, plugin, args, opts)
     local ok, problem = install(target, exec)
     if not ok then return nil, problem end
     result, err = request()
+    if missing(result) then return nil, "The Rex backend could not be installed on that host" end
   end
   if result and result.ok then ready[where_key(target.where)] = true end
   return result, err
