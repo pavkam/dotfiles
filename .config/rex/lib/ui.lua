@@ -223,6 +223,9 @@ end
 ui.sys = require("dot.sys")
 -- This machine through dot.sys (Rex's backend inside Rex).
 function ui.here() return ui.sys.at() end
+-- A frame opens no file, so the one with the name of this machine is read here. The
+-- answer is kept, also when there is no such file.
+ui.here():known_hostname()
 
 local module_dir = (module_path:match("^(.*)/") or ".") .. "/ui/"
 for _, name in ipairs(modules) do

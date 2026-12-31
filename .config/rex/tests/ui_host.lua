@@ -20,6 +20,14 @@ local function fits(node, w, h)
   for _, line in ipairs(lines) do eq(ui.width(plainline(line)), w, plainline(line)) end
 end
 
+do -- Files' location.lua loads this file without the toolkit when nobody passes one
+  local alone = {}
+  assert(loadfile(root .. "/lib/ui/host.lua"))(alone)
+  eq(alone.host.destination("me@box:22"), "me@box")
+  local fs = dofile(root .. "/plugins/files/location.lua")
+  eq(fs.format({ host = "me@box", path = "/srv" }), "ssh://me@box/srv")
+end
+
 do -- argv parsing
   local p = host.parse_ssh_argv({ "ssh", "-F", "/tmp/cfg", "-t", "rigbox", "cd /tmp; exec zsh -l" })
   eq(p.dest, "rigbox")
