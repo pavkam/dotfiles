@@ -50,7 +50,7 @@ function ui.notify(app, text, options)
 end
 
 -- Plain words for raw ssh failures, newlines and URL-encoded CR/LF folded into one line.
--- "alex@rigbox: Permission denied (publickey)." becomes "Can't reach rigbox: key rejected".
+-- "me@box: Permission denied (publickey)." becomes "Can't reach box: authentication failed (key rejected)".
 local ssh_reasons = {
   -- With its methods, as only ssh says it: "(publickey,password)". The words
   -- alone, or with "(os error 13)", can be about a file.

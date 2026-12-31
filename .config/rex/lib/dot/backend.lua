@@ -11,11 +11,11 @@
 -- uploads the SHA-named zipapp once, and retries.
 --
 -- In a viewer nothing may wait, also not the build, the SSH check or the
--- upload before the request. Give the page a request, or bind a target to the
--- exec of a query, effect or mutation:
+-- upload before the request. Bind the target to the exec of a query, mutation or
+-- effect, or give ui.search_json a request:
 --
---   page:read_async(backend.request(target, "files", args, { timeout = 30 }), nil, done, true)
 --   fetch = function(exec) return backend.run(backend.through(target, exec), "files", args) end
+--   ui.search_json(exec, backend.request(target, "files", args, { timeout = 30 }), nil, rex)
 local M = {}
 
 -- Rex's Lua reports the path without the "@" that stock Lua adds.
@@ -178,7 +178,7 @@ function M.run(target, plugin, args, opts)
   return result, err
 end
 
--- The same run as a function of exec, for page:read_async and ui.search_json.
+-- The same run as a function of exec, as ui.search_json takes it.
 function M.request(target, plugin, args, opts)
   return function(exec) return M.run(M.through(target, exec), plugin, args, opts) end
 end
