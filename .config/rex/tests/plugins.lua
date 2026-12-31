@@ -104,6 +104,11 @@ local function follow_pane(app)
   for i = 1, 3 do app:poll_work(clock + i * 11) end
   app.followed_at = clock + 33
 end
+-- One scheduled round of everything a page observes, and its answers.
+local function round(app)
+  for _, observer in pairs(app.observers or {}) do observer.client:request(observer.entry, nil, true) end
+  for _ = 1, 2 do app:poll_work() end
+end
 local function key(app, action, y, x)
   app:handle(action, y, x)
   if action == "click" then app:handle("release", y, x) end
@@ -2660,7 +2665,7 @@ do
   tree:handle("accelerator", "p")
   local ports = current_tab()
   ports:poll_read()
-  ports:refresh("auto")
+  round(ports)
   check(source_results(ports, "8000"):selection_value() == "0.0.0.0:8000")
   has(screen(ports), "Mapped port")
   key(ports, "open")
@@ -2671,7 +2676,9 @@ do
   common(ports)
   searchable(ports)
   local grid = ports.focus
-  check(ports.pulse_start, "Automatic ports refresh")
+  ports.pulse_start = nil
+  round(ports)
+  check(not ports.pulse_start, "An unchanged scan does not sweep the divider")
   ports.pulse_start = nil
   key(ports, "refresh")
   check(ports.pulse_start, "Manual ports refresh")
@@ -2783,7 +2790,7 @@ do
   check(grid.cell_editor.field:selected_text() == "9999")
   key(ports, "click", 5, x)
   ports:poll_read()
-  ports:refresh("auto")
+  round(ports)
   check(grid.index == 1 and grid.cell_editor.field.value == "9999")
   key(ports, "quit")
   check(not grid.cell_editor and not ports.closed and #started == 0)
@@ -5688,7 +5695,8 @@ do
   -- Pages, then the wall's own keys.
   local function page(label)
     key(current(), "tab")
-    if current() ~= activity then current():on_tick(os.time()) end
+    local shown = current()
+    if shown ~= activity and shown.on_tick then shown:on_tick(os.time()) else round(shown) end
     local text = screen(current(), 120, 36)
     has(text, label)
     return text

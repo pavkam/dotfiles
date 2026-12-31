@@ -362,7 +362,7 @@ describe("Port mappings", function()
     assert.is_false(has("old"))
     assert.is_true(has("arrived"))
     -- The page shows the other machine now, where this mapping has no place.
-    assert.is_nil(plain(page):find("127.0.0.1:8000", 1, true))
+    assert.equal(0, #page.focus.items)
   end)
 
   it("opens a search result that the list has not loaded", function()
@@ -385,6 +385,87 @@ describe("Port mappings", function()
     assert.is_truthy(page.focus.cell_editor)
   end)
 
+  describe("the scan", function()
+    local function scans() return #named("ports") end
+
+    it("keeps the rows in place under an open form and shows the news after it", function()
+      local page = launch()
+      page:handle("open")
+      reply.ports = function() return { ok = true, stdout = "@@ss\n\n@@forwards\n{\"forwards\":[]}\n" } end
+      turn(page, 6)
+      shows(page, "0.0.0.0:8000")
+      page:handle("quit")
+      assert.is_nil(plain(page):find("0.0.0.0:8000", 1, true))
+    end)
+
+    it("waits longer after each failure and recovers on request", function()
+      local page = launch()
+      reply.ports = function() return { ok = false, stderr = "ss: not permitted" } end
+      local before = scans()
+      turn(page, 60)
+      assert.is_true(scans() - before <= 6, "Failures have to slow the scan down, got " .. scans() - before)
+      shows(page, "ss: not permitted")
+      shows(page, "0.0.0.0:8000")
+      reply.ports = nil
+      page:refresh("manual")
+      turn(page, 2)
+      assert.is_nil(plain(page):find("not permitted", 1, true))
+    end)
+
+    it("shows the last rows of a machine at once when the pane returns", function()
+      local home, page = block, launch()
+      shows(page, "0.0.0.0:8000")
+      reply.python3 = function() return { ok = true, stdout = ("a"):rep(64) .. " /dev/null\n" } end
+      reply.ssh = function(argv)
+        if argv[2] == "-G" then return { ok = true, stdout = "user me\nhostname rigbox\nport 22\n" } end
+        local far = argv[#argv]:find("ports", 1, true)
+        return { ok = true, stdout = far
+          and "@@ss\ntcp LISTEN 0 1 0.0.0.0:7070 *:*\n@@forwards\n{\"forwards\":[]}\n" or "" }
+      end
+      block = { foreground = { pid = 900, name = "ssh" } }
+      turn(page, 12)
+      shows(page, "7070")
+      assert.is_nil(plain(page):find("0.0.0.0:8000", 1, true))
+      local during
+      reply.ports = function()
+        during = during or plain(page)
+        return { ok = false, stderr = "ss: not permitted" }
+      end
+      block = home
+      turn(page, 12)
+      assert.is_truthy(during:find("0.0.0.0:8000", 1, true))
+      assert.is_nil(during:find("7070", 1, true))
+    end)
+
+    it("shows a failure as it came on this machine", function()
+      reply.ports = function() return { ok = false, code = 255, stderr = "Connection refused" } end
+      local page = launch()
+      shows(page, "Connection refused")
+      assert.is_nil(plain(page):find("SSH", 1, true))
+    end)
+
+    it("removes the rows of another machine that stops answering", function()
+      block = { foreground = { pid = 900, name = "ssh" } }
+      local gone = false
+      reply.ssh = function(argv)
+        if argv[2] == "-G" then return { ok = true, stdout = "user me\nhostname rigbox\nport 22\n" } end
+        if gone then return { ok = false, code = 255, stderr = "Connection refused" } end
+        local far = argv[#argv]:find("ports", 1, true)
+        return { ok = true, stdout = far
+          and "@@ss\ntcp LISTEN 0 1 0.0.0.0:7070 *:*\n@@forwards\n{\"forwards\":[]}\n" or "" }
+      end
+      reply.python3 = function() return { ok = true, stdout = ("a"):rep(64) .. " /dev/null\n" } end
+      local page = launch()
+      turn(page, 8)
+      shows(page, "7070")
+      gone = true
+      turn(page, 6)
+      assert.is_nil(plain(page):find("7070", 1, true))
+      shows(page, "rigbox: The host refused the SSH connection")
+      assert.equal(0, #named("new"))
+    end)
+  end)
+
   describe("when the pane moves", function()
     local function move(page)
       block = { foreground = { pid = 900, name = "ssh" } }
@@ -404,6 +485,22 @@ describe("Port mappings", function()
       page:handle("open")
       turn(page, 8)
       assert.equal(0, #named("new"))
+    end)
+
+    it("shows no row of the old machine while the new one is read", function()
+      local page = launch()
+      shows(page, "0.0.0.0:8000")
+      reply.python3 = function() return { ok = true, stdout = ("a"):rep(64) .. " /dev/null\n" } end
+      local seen = {}
+      block = { foreground = { pid = 900, name = "ssh" } }
+      reply.ssh = function(argv)
+        seen[#seen + 1] = #page.focus.items
+        return { ok = true, stdout = argv[2] == "-G" and "user me\nhostname rigbox\nport 22\n" or "" }
+      end
+      turn(page, 12)
+      assert.is_true(#seen > 2)
+      assert.equal(0, seen[#seen], "The last request ran after the move was known")
+      assert.equal(0, #page.focus.items)
     end)
 
     it("ends the search", function()

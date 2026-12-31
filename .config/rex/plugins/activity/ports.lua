@@ -266,7 +266,7 @@ local shortcuts = {
   { "Esc", "Close Activity" },
 }
 
-local listeners, mappings, scanned = {}, {}, 0
+local listeners, mappings, scanned = {}, {}, false
 local form, pending, problem, app
 local function notify(text, kind)
   if app then app:notify(text, kind) end
@@ -497,12 +497,6 @@ local function visible_rows(live, forwards)
   return kept
 end
 
-local function apply_scan(live, listener_error, forwards, mapping_error)
-  listeners, mappings = live or listeners, forwards or mappings
-  scanned, problem = os.time(), listener_error or mapping_error
-  grid:set_items(visible_rows())
-end
-
 -- The machine the work pane is on, when that is not this host. Listeners
 -- are read there; mapping them through Rex is not offered yet. A place that is
 -- pending or lost counts too: it gets no command, never this host's.
@@ -516,41 +510,67 @@ local function scan_request(where)
     where and { "ports", "Linux", "", "remote" } or ports_args(), { timeout = where and 8 or 4, stdin = "" })
 end
 
-local function refresh(app, reason)
-  if form then return end
-  if reason == "auto" and app.pending_read then return end
-  if reason == "manual" then notify(nil) end
-  -- The first lookup of the host starts the first scan.
+-- One scan of a machine, shared by every reader of its ports. One part can
+-- fail alone, and then the last good answer of that part stays up.
+local function scan_key(where) return { "activity", "ports", session, where and where.id or "local" } end
+
+local function read_ports(exec, where)
+  local result, err = scan_request(where)(exec)
+  if not result or not result.ok then
+    if not where then return nil, failure(result, err) end
+    local _, message = ui.host.classify(result, err)
+    return nil, (ui.host.label(where) or "Remote host") .. ": " .. (message or failure(result, err))
+  end
+  local parts = scan_sections(result.stdout or "")
+  local found = {}
+  found.listeners, found.listener_error = listeners_of(parts)
+  if parts.forwards then
+    found.mappings, found.mapping_error = mapping_rows(parts.forwards)
+  else
+    found.mapping_error = clean(parts.forwarderror ~= "" and parts.forwarderror or "Rex command failed")
+  end
+  return found
+end
+
+local held
+local function show_scan(found, result)
+  -- The rows stay in place under an open form.
+  if form then held = { found, result } return end
+  if result.error and remote(app.where) then
+    -- Never keep another machine's stale listeners: name it and the reason.
+    listeners, mappings = {}, {}
+  elseif found and not result.error then
+    listeners, mappings = found.listeners or listeners, found.mappings or mappings
+  end
+  scanned, problem = true, result.error or found and (found.listener_error or found.mapping_error)
+  grid:set_items(visible_rows())
+end
+
+-- Reads nothing until the first lookup of the host has answered.
+local function follow_scan()
   if app.where and app.where.kind == "pending" then return end
   local where = remote(app.where)
-  app:read_async(scan_request(where), nil, function(result, err)
-      if form then return false end
-      if not result or not result.ok then
-        local _, message = where and ui.host.classify(result, err)
-        if where then
-          -- Never keep another machine's stale listeners: name it and the reason.
-          listeners, mappings = {}, {}
-          message = (ui.host.label(where) or "Remote host") .. ": " .. (message or failure(result, err))
-        end
-        apply_scan(nil, message or failure(result, err), nil, nil)
-        return true
-      end
-      local parts = scan_sections(result.stdout or "")
-      local live, listener_error = listeners_of(parts)
-      local forwards, mapping_error
-      if parts.forwards then
-        forwards, mapping_error = mapping_rows(parts.forwards)
-      else
-        mapping_error = clean(parts.forwarderror ~= "" and parts.forwarderror or "Rex command failed")
-      end
-      apply_scan(live, listener_error, forwards, mapping_error)
-      return true
-    end, reason ~= "auto")
+  -- Every 2 s while in use, less often once idle or hidden.
+  -- The same machine can be reached by a new ssh process since the last read.
+  app:observe("scan", { key = scan_key(where), every = 2, idle_after = 15,
+    fetch = function(exec) return read_ports(exec, remote(app.where)) end }, show_scan)
+end
+
+-- Store lists that a write or a search has just read on this machine.
+local function store_scan(live, forwards)
+  ui.queries(app.host):set(scan_key(), function(old)
+    return { listeners = live or old and old.listeners, mappings = forwards }
+  end)
 end
 
 local function finish()
   grid:edit_cell()
   form = nil
+  if held then
+    local found, result = held[1], held[2]
+    held = nil
+    show_scan(found, result)
+  end
 end
 
 local function can_edit(row)
@@ -582,23 +602,17 @@ local changes = nil
 
 local function change_ended(done)
   pending = nil
-  if done and remote(app.where) then
-    -- The pane moved on meanwhile. Its list holds another machine's listeners.
-    notify(done.warning or done.mapping and "Mapped " .. done.mapping.listen or "Closed " .. done.closed.listen,
-      done.warning and "warning" or "success")
-  elseif done then
-    mappings = {}
-    for _, mapping in ipairs(done.forwards) do
-      if not done.closed or mapping.id ~= done.closed.id then mappings[#mappings + 1] = mapping end
-    end
-    grid:set_items(visible_rows())
-    local current = done.mapping
-    if current then grid:select_id("forward:" .. current.id) end
-    if done.warning then notify(done.warning, "warning")
-    elseif current then notify("Mapped " .. current.listen .. " → " .. current.connect, "success")
-    else notify("Closed " .. done.closed.listen, "success") end
+  if not done then return end
+  local open, current = {}, done.mapping
+  for _, mapping in ipairs(done.forwards) do
+    if not done.closed or mapping.id ~= done.closed.id then open[#open + 1] = mapping end
   end
-  app:refresh("mapping")
+  store_scan(nil, open)
+  -- When the pane has moved on, the rows are those of another machine.
+  if current and not remote(app.where) then grid:select_id("forward:" .. current.id) end
+  if done.warning then notify(done.warning, "warning")
+  elseif current then notify("Mapped " .. current.listen .. " → " .. current.connect, "success")
+  else notify("Closed " .. done.closed.listen, "success") end
 end
 
 local function submit(app)
@@ -619,7 +633,7 @@ local function submit(app)
   local target = old and old.connect or row.target
   if route and not form.remove then target = canonical(target) end
   changes = changes or app:mutation{
-    scope = "mapping", run = change_mapping, on_success = change_ended,
+    scope = "mapping", run = change_mapping, invalidates = { scan_key() }, on_success = change_ended,
     on_error = function(err)
       notify(err, "warning")
       change_ended()
@@ -648,7 +662,7 @@ if tabs and options.tab_options then
   local scanning = ui.spinner and ui.spinner("braille")
   options.tab_badges.ports = function(available)
     -- No count before the first scan answers: a zero would be a guess.
-    if scanned == 0 then
+    if not scanned then
       return { { (scanning and scanning:frame(os.clock()) .. " " or "") .. "Scanning…", "muted" } }
     end
     local hidden = 0
@@ -691,13 +705,9 @@ app = ui.app {
     if row and not form then return row.address ~= "—" and row.address or row.mapping and row.mapping.listen end
   end,
   search = function() if not form or not form.remove then return grid end end,
-  shortcuts = ui.edit_shortcuts(shortcuts), on_refresh = refresh, fit_message = ui.fit_head,
+  shortcuts = ui.edit_shortcuts(shortcuts), fit_message = ui.fit_head,
+  on_refresh = function(_, reason) if reason == "manual" then notify(nil) end end,
   option_strip = mine_box and tabs or nil,
-  -- The scan only starts a read; its completion redraws and pulses the divider.
-  auto_refresh = { every = 2, idle_after = 15, run = function(self)
-    refresh(self, "auto")
-    return false
-  end },
 }
 
 -- What the latest search read, for opening one of its rows.
@@ -728,8 +738,7 @@ grid.source_search = {
   end,
   open = function(row, page)
     -- The search has just scanned. The list may not have, or not this row yet.
-    if searched then apply_scan(searched.live, nil, searched.forwards) end
-    refresh(app, "manual")
+    if searched then store_scan(searched.live, searched.forwards) end
     if problem then page.edit_notice = problem return end
     local found = false
     for _, item in ipairs(grid.items) do if item.id == row.id then found = true break end end
@@ -835,11 +844,11 @@ if work_block and ui.host and ui.host.follow then
         notify("The work pane is on another host now", "warning")
       end
       options.shared.leave_search(self, before)
-      listeners, mappings, scanned = {}, {}, 0
+      listeners, mappings, scanned, held = {}, {}, false, nil
       grid:set_items({})
-      self:refresh("host")
+      follow_scan()
     end })
 end
 
-app:refresh("initial")
+follow_scan()
 return app
