@@ -479,7 +479,7 @@ do -- verify(): a new lookup right before an action
     assert(coroutine.resume(both[i]))
   end
   for i = 1, 2 do
-    local ok, place = true, nil
+    local ok, place
     while coroutine.status(both[i]) ~= "dead" do ok, place = coroutine.resume(both[i]) assert(ok, place) end
     eq(place.id, "ssh:me@192.0.2.2")
   end

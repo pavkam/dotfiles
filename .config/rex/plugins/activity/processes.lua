@@ -699,9 +699,10 @@ local function run_signal(app, exec, target)
   if not live or not can_signal(entry, live.root) or entry.identity ~= target.identity then
     return nil, "Process changed or exited"
   end
-  local far, kill, problem = remote(where), { "/bin/kill", "-" .. target.signal, tostring(entry.pid) }, nil
+  local far, kill = remote(where), { "/bin/kill", "-" .. target.signal, tostring(entry.pid) }
   -- The remote login shell runs its own kill, wherever the binary lives.
   if far then
+    local problem
     kill, problem = ui.host.command(far, { "kill", "-" .. target.signal, tostring(entry.pid) }, { exec = exec })
     if not kill then return nil, "Not sent: " .. problem end
   end

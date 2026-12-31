@@ -2354,7 +2354,7 @@ do
     has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
     confirm, ran = scoped:binding("\25"), {}
   end
-  local function refused(text)
+  local function sends_nothing(text)
     has(screen(scoped), text)
     check(#kills() == 0, "Nothing is sent: " .. text)
   end
@@ -2383,19 +2383,19 @@ do
   ask()
   process_host.block.call = function() return nil end
   scoped:handle(confirm)
-  refused("Not sent: The work pane is gone")
+  sends_nothing("Not sent: The work pane is gone")
   check(#ran == 0, "A lost pane runs no command at all")
   process_host.block.call = ssh_call
   ask()
   local kept_child = child
   child = "reused"
   scoped:handle(confirm)
-  refused("Process changed or exited")
+  sends_nothing("Process changed or exited")
   child = kept_child
   ask()
   scoped:handle(confirm)
   scoped:handle("down")
-  refused("Not sent: Another process is selected")
+  sends_nothing("Not sent: Another process is selected")
   key(scoped, "up")
   ask()
   scoped:handle(confirm)
