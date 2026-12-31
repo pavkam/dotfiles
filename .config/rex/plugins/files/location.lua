@@ -119,10 +119,21 @@ local function command_output(name, result, failure)
   return nil, printable(detail:gsub("[\r\n]+$", ""))
 end
 
+-- Whether nobody knows if the command did its work: no answer, a lost
+-- connection, a timeout or a signal. An exit code of its own is an answer.
+local function unsure(result, err)
+  if not result then return not (err and err:find("executable file not found", 1, true)) end
+  local code = result.code
+  return result.timed_out == true or type(code) ~= "number" or code < 0 or code > 127
+end
+
 function fs.run(loc, argv, opts, exec)
   local command, err = fs.command(loc, argv, nil, exec)
   if not command then return nil, err end
-  return command_output(argv[1], (exec or rex.exec)(command, opts or { timeout = 30 }))
+  local result, problem = (exec or rex.exec)(command, opts or { timeout = 30 })
+  local output, failure = command_output(argv[1], result, problem)
+  if output then return output end
+  return nil, failure, unsure(result, problem)
 end
 
 -- The argv that runs "files <args…>" in the backend on loc's machine.
@@ -131,13 +142,17 @@ function fs.backend_command(loc, args, exec)
   return dot_backend().command(fs.backend(loc, exec), "files", args)
 end
 
--- Runs "files <args…>" there: its stdout, or nil and a readable message.
+-- Runs "files <args…>" there: its stdout, or nil, a readable message and
+-- whether the command may have done its work all the same.
 function fs.backend_run(loc, args, opts, exec)
   if not valid_location(loc) then return nil, "Invalid file location" end
   for _, word in ipairs(args) do
     if type(word) ~= "string" or word:find("%z") then return nil, "Invalid file argument" end
   end
-  return command_output("files", dot_backend().run(fs.backend(loc, exec), "files", args, opts or { timeout = 30 }))
+  local result, err = dot_backend().run(fs.backend(loc, exec), "files", args, opts or { timeout = 30 })
+  local output, failure = command_output("files", result, err)
+  if output then return output end
+  return nil, failure, unsure(result, err)
 end
 
 local function uri_path(path)
@@ -294,6 +309,43 @@ local function decode_info(data, err)
     entry.atime, entry.ctime, entry.birthtime = tonumber(fields[6]), tonumber(fields[7]), tonumber(fields[8])
   end
   return entry
+end
+
+-- The present state of each location, in order, for the question before a
+-- write: { identity, kind, size, mtime, mode }, { missing = true } or { problem }.
+-- The identity goes back with the write, which refuses when it no longer holds.
+function fs.identify(locs, exec)
+  local found, first = {}, 1
+  while first <= #locs do
+    local authority, args = locs[first].host, { "op", "identify" }
+    local last = first
+    while last <= #locs and locs[last].host == authority and last - first < 200 do
+      args[#args + 1] = locs[last].path
+      last = last + 1
+    end
+    local data, err = fs.backend_run(locs[first], args, { timeout = 30 }, exec)
+    if not data then return nil, err end
+    local fields = {}
+    for field in data:gmatch("([^%z]*)%z") do fields[#fields + 1] = field end
+    local count = last - first
+    if #fields ~= 2 * count + 2 or fields[1] ~= "identities" or fields[#fields] ~= "end " .. count then
+      return nil, "Incomplete file properties"
+    end
+    for i = 1, count do
+      local token, text = fields[2 * i], fields[2 * i + 1]
+      local item
+      if token == "missing" then item = { missing = true }
+      elseif token == "error" then item = { problem = printable(text) }
+      else
+        item = metadata(text)
+        if not item then return nil, "Invalid file properties" end
+        item.identity = token
+      end
+      found[#found + 1] = item
+    end
+    first = last
+  end
+  return found
 end
 
 function fs.info(loc, page, done)
