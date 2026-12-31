@@ -133,7 +133,7 @@ local palette = ui.column {
   ui.row { height = 1, gap = 1, ui.label { width = 10, text = "" }, depth_button },
   ui.rule(), themes, ui.rule(), description,
 }
-local files, err = ui.file_view { on_open = function(_, entry) notice = entry.path end }
+local files = ui.file_view { on_open = function(_, entry) notice = entry.path end }
 -- Motion: draw the settled state, and let the overlay animate cells on replay.
 local easings = { "linear", "out_cubic", "in_out_cubic", "out_back", "out_expo" }
 local replay_start, counter_spring, counter_target = nil, ui.spring(0, 0.12, 0.002), 0
@@ -206,7 +206,7 @@ split_page = ui.split {
   master = split_list, detail = split_detail, hidden = true,
   on_select = function(_, job) split_job = job end,
 }
-local pages = { controls, palette, files or ui.label { text = err, style = "danger" }, motion_page, split_page }
+local pages = { controls, palette, files, motion_page, split_page }
 local tabs = ui.tabs {
   items = { "Jobs", "Colors", "Files", "Motion", "Split" },
   on_change = function(_, item, index)
@@ -215,7 +215,7 @@ local tabs = ui.tabs {
     end
     notice = ({ "Click a heading to sort", "Select a role to see its style", "Type to filter · Enter to open",
       "Press Enter to replay the motion samples", "Ctrl+D toggles Details · Resize to adapt" })[index]
-    app.on_refresh = index == 3 and files and function() files:refresh() end or nil
+    app.on_refresh = index == 3 and function() files:refresh() end or nil
     app.pulse_start = nil
   end,
 }
@@ -244,7 +244,7 @@ app = ui.app {
     local view = views[tabs.index]
     return view and view:counter()
   end,
-  message = function() return tabs.index == 3 and files and files.message or nil end,
+  message = function() return tabs.index == 3 and files.message or nil end,
   shortcuts = ui.edit_shortcuts {
     title = "Gallery",
     { section = "Controls" },

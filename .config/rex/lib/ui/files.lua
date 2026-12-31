@@ -223,7 +223,7 @@ end
 -- opts.listing = { key, fetch(exec, path, folders) } reads the folders of another
 -- place in the background, one query for each folder. fetch returns { status = "ok",
 -- path, home, entries, truncated } or nil and a reason. The view adds the path and
--- folders-only to the key. opts.list_dir is the older provider, which blocks.
+-- folders-only to the key.
 local asked = 0 -- numbers the questions for a default folder
 function ui.file_view(opts)
   local view = ui.component(opts, { focusable = true, search_header = true })
@@ -234,7 +234,7 @@ function ui.file_view(opts)
   local expanded, query = {}, nil
   local selected, top, follow_selection = 1, 1, true
   local visible_rows = 0
-  local list, listing_source = opts.list_dir, opts.listing
+  local listing_source = opts.listing or block_listing(opts.host or rex, source_block)
   local page, wanted -- the page that draws the view, and the folder that it waits for
 
   local function move_selection(index)
@@ -262,15 +262,6 @@ function ui.file_view(opts)
       return left < right
     end)
     return result
-  end
-
-  local function listing(path_request, block)
-    local answer, err = list(path_request, block, opts.folders)
-    if not answer or answer.status ~= "ok" then
-      view.message = "Cannot read directory: " .. (err or (answer and answer.status) or path_request)
-      return nil
-    end
-    return arrange(answer)
   end
 
   -- The default folder, an empty path, moves with its pane. So each question for
@@ -359,10 +350,6 @@ function ui.file_view(opts)
         end
         local child = not entry.file and expanded[entry.path]
         if child then
-          if refresh and list then
-            child = listing(entry.path) or child
-            expanded[entry.path] = child
-          end
           local child_rails = depth > 0 and (rails .. (last_sibling and "  " or "│ ")) or ""
           walk(child, depth + 1, entry.path, child_rails)
         end
@@ -386,16 +373,12 @@ function ui.file_view(opts)
     filter(entry and entry.path)
   end
 
-  local function show(result, select_path, refresh)
+  local function show(result, select_path)
     path, home, root = result.path, result.home, result
     view.message = nil
-    if not refresh then
-      if list then query = nil end
-      expanded, top = {}, 1
-      signatures, changed_at = nil, {}
-    end
-    filter(select_path, refresh)
-    return true
+    expanded, top = {}, 1
+    signatures, changed_at = nil, {}
+    filter(select_path)
   end
 
   local function parent_of(directory)
@@ -403,21 +386,20 @@ function ui.file_view(opts)
     return parent == "" and "/" or parent
   end
 
-  local function load(path_request, select_path, block, refresh)
-    if not list then
-      -- The rows on screen stay until the new ones are there.
-      if refresh then
-        local cache = page and ui.queries(page.host)
-        if wanted and cache then cache:invalidate(folder_key(wanted.path, wanted.number)) end
-        if root and cache then
-          cache:invalidate(folder_key(path))
-          for directory in pairs(expanded) do cache:invalidate(folder_key(directory)) end
-        end
-      else want{ path = path_request, select = select_path } end
-      return true
+  -- The rows on screen stay until the new ones are there.
+  local function load(path_request, select_path)
+    want{ path = path_request, select = select_path }
+    return true
+  end
+  local function refresh_open()
+    local cache = page and ui.queries(page.host)
+    if not cache then return true end
+    if wanted then cache:invalidate(folder_key(wanted.path, wanted.number)) end
+    if root then
+      cache:invalidate(folder_key(path))
+      for directory in pairs(expanded) do cache:invalidate(folder_key(directory)) end
     end
-    local result = listing(path_request, block)
-    return result and show(result, select_path, refresh) or false
+    return true
   end
 
   -- Take the answers that this frame has. A later choice replaces wanted, so an
@@ -501,7 +483,7 @@ function ui.file_view(opts)
 
   -- Another place, such as another host. Nothing of the old one stays.
   function view:set_listing(source, directory)
-    list, listing_source = nil, source
+    listing_source = source
     path, home, root, shown, truncated = nil, nil, nil, {}, false
     expanded, query, selected, top, signatures, changed_at = {}, nil, 1, 1, nil, {}
     self.message = nil
@@ -524,10 +506,7 @@ function ui.file_view(opts)
     filter(entry and entry.path)
   end
   function view:load(directory) return load(directory) end
-  function view:refresh()
-    local entry = self:current()
-    return load(path, entry and entry.path, nil, true)
-  end
+  function view.refresh() return refresh_open() end
   local function location(columns)
     local shown_path = view:display_path(view:directory() or "")
     -- The reason of a failed refresh needs its room beside a long path.
@@ -561,7 +540,7 @@ function ui.file_view(opts)
     local available = math.max(0, rows - 1)
     visible_rows = available
     page = ui.drawing or page
-    if not list then follow() end
+    follow()
     top = ui.viewport(top, selected, #shown, available, follow_selection)
     local frame = ui.column{ location(columns) }
     if not root and available > 0 then
@@ -612,7 +591,7 @@ function ui.file_view(opts)
     if self.disabled or action == "idle" then return false end
     self.message = nil
     if not root then
-      if action == "refresh" then return load("", nil, nil, true) end
+      if action == "refresh" then return refresh_open() end
       return ui.search_input(ui.search_field(self), action, value) or false
     end
     local height = visible_rows
@@ -636,9 +615,9 @@ function ui.file_view(opts)
     elseif ui.search_input(ui.search_field(self), action, value) then
       return true
     elseif action == "refresh" then
-      load(path, target, nil, true)
+      refresh_open()
     elseif action == "source" then
-      load("", nil, source_block)
+      load("")
     elseif action == "backspace" then
       -- A second step up doesn't wait for the answer to the first one.
       local from = wanted and wanted.path or path
@@ -665,8 +644,7 @@ function ui.file_view(opts)
       if entry.file then
         if self.on_open then self:on_open(entry) end
       elseif not children then
-        if list then expanded[target] = listing(target)
-        else expanded[target] = { path = target, entries = {}, waiting = true } end
+        expanded[target] = { path = target, entries = {}, waiting = true }
         filter(target)
       elseif action == "open" then
         expanded[target] = nil
@@ -681,14 +659,7 @@ function ui.file_view(opts)
     return true
   end
   shown = {}
-  if not list then
-    listing_source = listing_source or block_listing(opts.host or rex, source_block)
-    -- A chooser starts in the folder above, and somewhere else when it can't be read.
-    want{ path = opts.path or "", above = opts.above, otherwise = opts.otherwise }
-    return view
-  end
-  if not load(opts.path or "", nil, source_block) then
-    if not source_block or opts.path or not load("") then return nil, view.message end
-  end
+  -- A chooser starts in the folder above, and somewhere else when it can't be read.
+  want{ path = opts.path or "", above = opts.above, otherwise = opts.otherwise }
   return view
 end

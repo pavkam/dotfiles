@@ -479,8 +479,7 @@ local listing = {
 
 `view:set_listing(listing, path)` moves the view to another place.
 `ui.queries(host):invalidate(prefix)` reads the open folders of a place again after
-a write. The older `list_dir(path, block, folders)` blocks and goes once Files has
-moved.
+a write.
 
 #### Dialog sizes
 
@@ -1065,7 +1064,7 @@ local files = assert(ui.file_view{
 })
 ```
 
-The default provider uses Rex's terminal `list_dir` method. Pass `path` for a different root and `icons = false` for plain chevrons. A custom `list_dir(path, block_id)` returns `{status="ok", path="/root", entries={{name="src"}, {name="main.lua", file=true}}}` or `nil, reason`. Return fresh entries since the view adds paths, labels and sorts them. Optional fields include `home`, `truncated` and `entry.symlink`.
+The view draws at once and reads each folder in the background, by default with Rex's terminal `list_dir` method. Pass `path` for a different root and `icons = false` for plain chevrons. For the folders of another place pass a `listing`, as described under [choosing a folder](#choosing-a-folder). Its answers can be shared, so the view works on copies. Optional fields include `home`, `truncated` and `entry.symlink`.
 
 A list row’s `detail` accepts text or styled spans. Use `ui.file_mode(mode)` for a ten-character Unix mode with distinct colors for read, write, execute, special bits and file type.
 

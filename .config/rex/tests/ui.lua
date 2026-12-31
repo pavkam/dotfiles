@@ -2598,9 +2598,14 @@ do
 end
 
 local opened, reads = nil, 0
+-- Folders are read between frames, so draw until every answer is there.
+local function settle_files(pane)
+  for _ = 1, 3 do pane:frame(60, 12) pane:poll_work() end
+  pane:frame(60, 12)
+end
 local files = assert(ui.file_view {
   path = "/test",
-  list_dir = function(path)
+  listing = { key = { "files fixture" }, fetch = function(_, path)
     reads = reads + 1
     if path == "/test" then
       return { status = "ok", path = path, entries = {
@@ -2612,11 +2617,14 @@ local files = assert(ui.file_view {
       return { status = "ok", path = path, entries = { { name = "foo bar.md", file = true, symlink = true } } }
     end
     return nil, "missing"
-  end,
+  end },
   on_open = function(_, entry) opened = entry.path end,
 })
+local files_pane = ui.app{ body = files }
+settle_files(files_pane)
 eq(files:current().name, "dir")
 files:handle("right")
+settle_files(files_pane)
 eq(files:counter(), "1/4")
 files:handle("right")
 eq(files:current().name, "foo bar.md")
@@ -2628,10 +2636,13 @@ files:handle("text", "fb")
 eq(files:counter(), "1/1")
 assert(files:draw(32, 5, true)[2]:find(ui.theme.match, 1, true))
 files:refresh()
+settle_files(files_pane)
 eq(files:current().path, opened)
 eq(reads, 4)
 files:handle("clear")
-eq(files:load("/bad"), false)
+files:load("/bad")
+settle_files(files_pane)
+eq(files.message, "Cannot read directory: missing")
 eq(files:directory(), "/test")
 eq(ui.file_style { name = "script.LUA", file = true }.color, "blue")
 eq(ui.file_style { name = "src" }.color, "accent")
@@ -2676,8 +2687,11 @@ for _, icons in ipairs({ true, false }) do
     { name = "match-dir" }, { name = ".match", file = true }, { name = "match.lua", file = true, symlink = true },
   }
   local tree = ui.file_view{ path = "/root", icons = icons,
-    list_dir = function() return { status = "ok", path = "/root", entries = directory } end,
+    listing = { key = { "matches fixture", icons }, fetch = function()
+      return { status = "ok", path = "/root", entries = directory }
+    end },
     badge = function(entry) if entry.name == "match.lua" then return { "M", "warning" } end end }
+  settle_files(ui.app{ body = tree })
   tree:filter("match")
   local deep = { name = "match.lua", label = "deeper/match.lua", path = "/root/deeper/match.lua", file = true }
   tree.source_search = { title = "Files", copy = function(entry) return entry.path end,
