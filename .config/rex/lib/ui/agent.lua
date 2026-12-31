@@ -190,8 +190,8 @@ function ui.agent_pane(identity)
 end
 
 -- opts: style; width, the cells it may take; suffix, such as the computer's badge.
--- The span is live: ui.rich_text asks it again on every draw. A row or a cell
--- calls ui.agent in its renderer and needs nothing else.
+-- The span is live: every label, cell and document that holds it asks it again
+-- in each frame, so a view can build it once, or in its renderer.
 function ui.agent(identity, opts)
   opts = opts or {}
   local agent = read(identity)
@@ -208,6 +208,8 @@ function ui.agent(identity, opts)
     -- Boards name unnamed agents agent-…, which says nothing in a narrow cell.
     if ui.width(name) > room then name = ui.fit_head((name:gsub("^agent%-(.)", "%1")), room) end
   end
-  return { icon .. name .. suffix, opts.style or "info", copy_skip = icon ~= "" and #icon or nil,
+  local span = { icon .. name .. suffix, opts.style or "info", copy_skip = icon ~= "" and #icon or nil,
     live = function() return ui.agent(identity, opts) end }
+  -- A span made while drawing is already current for that frame.
+  return ui.note_span(span, span)
 end

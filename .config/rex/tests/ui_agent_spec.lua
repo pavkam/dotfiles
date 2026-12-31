@@ -301,6 +301,88 @@ describe("Agent", function()
     assert.truthy(body:plain_text():find("By A lead today", 1, true))
   end)
 
+  -- Every way to hold the span, built once before the first frame.
+  local function prebuilt(span)
+    return {
+      label = ui.label{ spans = { span } },
+      text = ui.label{ text = span },
+      cached = ui.label{ cache = true, spans = { "By ", span } },
+      cells = ui.cells{ gap = 1, { text = "By", width = 2 }, { spans = { span } } },
+      cell = ui.cells{ { text = span } },
+      status = ui.status{ left = { { "By ", "muted" } }, right = { span } },
+      record = ui.records{ items = { 1 }, render = function() return { { span } } end },
+      scrolled = ui.text_view{ text = "", render = function()
+        return ui.column{ height = 1, ui.label{ cache = true, spans = { span } } }
+      end },
+    }
+  end
+
+  it("updates a span that was built before the first frame", function()
+    pane("here", "block:1", runs("codex"))
+    held = true
+    for name, body in pairs(prebuilt(ui.agent{ name = "planner", block = "block:1" })) do
+      jobs, held = {}, true
+      local draw = show(body, 40, 4)
+      assert.truthy(draw():find("planner", 1, true), name)
+      pass() draw()
+      assert.equal(1, #jobs, name .. " asks while it shows")
+      held = false
+      assert.truthy(settle(draw):find(ui.identity("planner", "codex"), 1, true), name)
+      page:shutdown()
+      host = { json = host.json, exec = host.exec } -- without the answers of this page
+    end
+  end)
+
+  it("keeps the bare name of a prebuilt span when its lookup fails late", function()
+    pane("here", "block:1", { program_status = "Connection refused" })
+    held = true
+    local span = ui.agent{ name = "planner", block = "block:1" }
+    local draw = show(ui.label{ cache = true, spans = { span, "|" } }, 30, 2)
+    for _ = 1, 3 do draw() pass() end
+    held = false
+    assert.truthy(settle(draw):find("^planner|"))
+    -- It recovers without being built again.
+    pane("here", "block:1", runs("claude-code"))
+    for _ = 1, 40 do pass() draw() end
+    assert.truthy(draw():find(ui.identity("planner", "claude") .. "|", 1, true))
+  end)
+
+  it("stops asking for a prebuilt span that leaves the screen", function()
+    pane("here", "block:1", runs("codex"))
+    held = true
+    local span, visible = ui.agent{ name = "planner", block = "block:1" }, true
+    local row = ui.label{ spans = { span } }
+    local empty = ui.label{ text = "empty" }
+    local draw = show(ui.component{ build = function() return visible and row or empty end }, 30, 2)
+    draw() pass() draw()
+    assert.is_not_nil(next(page.drawn_queries))
+    visible = false
+    draw() pass()
+    assert.is_nil(next(page.drawn_queries))
+    assert.is_true(jobs[1].killed)
+    visible, held = true, false
+    assert.truthy(settle(draw):find(ui.identity("planner", "codex"), 1, true))
+    page:shutdown()
+    local asked = #jobs
+    for _ = 1, 5 do pass() end
+    assert.equal(asked, #jobs)
+  end)
+
+  it("reads a live span once per frame, for measuring and painting alike", function()
+    local reads = 0
+    local function live() reads = reads + 1 return { "now " .. reads, "info", live = live } end
+    local span = { "then", "muted", live = live }
+    local draw = show(ui.status{ left = { "By ", span }, right = { span } }, 60, 2)
+    assert.truthy(draw():find("By now 1", 1, true))
+    assert.equal(1, reads)
+    draw()
+    assert.equal(2, reads)
+    -- A kept span holds only what its owner gave it, never the page.
+    assert.same({ "then", "muted", live = live }, span)
+    -- A width on the span that a view holds stays its column.
+    assert.equal(12, ui.measure{ { "then", live = live, width = 12 } })
+  end)
+
   it("shows the harness of Mesh agents and message parties", function()
     local model = assert(loadfile(root .. "/plugins/mesh/model.lua"))(ui)
     local lead, operator, gone = "lead@studio", "operator@studio", "gone@studio"

@@ -153,19 +153,46 @@ function ui.text(value)
   return ui.display(tostring(value))
 end
 
+-- What a span shows now. One with a live function is asked again in every frame,
+-- once however many times it is measured and painted, so its query keeps an
+-- observer. A row can therefore be built long before it is drawn.
+-- The page remembers what it read in this frame. The span knows no page, so a
+-- row that is kept never keeps a closed page.
+function ui.note_span(span, now)
+  local page = ui.drawing
+  if not page then return now end
+  local seen = page.live_spans
+  if not seen or seen.pass ~= page.query_pass then
+    seen = { pass = page.query_pass, now = {} }
+    page.live_spans = seen
+  end
+  seen.now[span] = now
+  return now
+end
+
+function ui.current_span(span)
+  if type(span) ~= "table" or not span.live then return span end
+  local page = ui.drawing
+  local seen = page and page.live_spans
+  local now = seen and seen.pass == page.query_pass and seen.now[span]
+  return now or ui.note_span(span, span.live())
+end
+
 -- An opaque span keeps its own background inside a filled row. A span with a
 -- width is a column: it is cut or padded to that many cells, on the side that
 -- align leaves free.
 local function unpack_span(span)
   if type(span) ~= "table" then return ui.text(span) end
-  local text = ui.text(span[1])
+  local now = ui.current_span(span)
+  if type(now) ~= "table" then now = { now, span[2] } end
+  local text = ui.text(now[1])
   if span.width then
     text = ui.fit_head(text, span.width)
     local spare = span.width - ui.width(text)
     local left = ui.align_offset(span.align, spare)
     text = string.rep(" ", left) .. text .. string.rep(" ", spare - left)
   end
-  return text, span[2], span.opaque
+  return text, now[2], span.opaque
 end
 
 function ui.measure(spans)

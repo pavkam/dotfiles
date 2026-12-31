@@ -3747,11 +3747,11 @@ do
   eq(plain(records:draw(18, 1, true)[1]), "❯ PID    42界… |  ", "The selected row keeps its columns")
 
   -- A text view scrolls a node that is taller than the pane, with its clicks.
-  local pressed, drawn_rows = nil, 0
+  local pressed, word
   local tall = ui.text_view{ text = "", scrollbar = true, render = function()
     local rows = ui.column{ height = 6 }
     for i = 1, 5 do
-      rows[i] = ui.label{ text = function() drawn_rows = drawn_rows + 1 return "row " .. i end }
+      rows[i] = ui.label{ text = function() return word or "row " .. i end }
     end
     rows[6] = ui.plot{ height = 1, stretch = true, series = { { values = { 1, 2 } } },
       on_sample = function(i) pressed = i end }
@@ -3762,7 +3762,8 @@ do
   local shown = tall:draw(12, 3, true)
   assert(plain(shown[1]):find("^row 4") and plain(shown[2]):find("^row 5"), plain(shown[1]))
   eq(tall:counter(), "4/6")
-  eq(drawn_rows, 5, "Scrolling does not draw the rows again")
+  word = "changed"
+  assert(plain(tall:draw(12, 3, true)[1]):find("^changed"), "A live row of a scrolled node stays live")
   eq(tall:handle("click", 1, 2), false)
   assert(tall:handle("click", 3, 1) and pressed, "A click reaches the chart under it")
 

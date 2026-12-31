@@ -14,15 +14,25 @@ local function fill_rows(lines, w, h, props)
   return lines
 end
 
+-- Whether a label can change without a new node.
+local function is_live(self)
+  if type(self.text) == "function" or type(self.spans) == "function" then return true end
+  for _, span in ipairs(self.spans or { self.text }) do
+    if type(span) == "table" and span.live then return true end
+  end
+  return false
+end
+
 -- One row of text. Set text to a value or one {text, style} span, or spans to
 -- a list of them. Either can be a function of the label and its width. tail
 -- keeps the end of a long text, caret is the cell of the terminal cursor and
 -- glow the seconds since the row changed. A parent that keeps the node of an
 -- unchanged row sets cache to draw it once per width and theme. Text or spans
--- from a function are read in every frame, so a query in them stays observed.
+-- from a function, and live spans, are read in every frame, so a query in them
+-- stays observed.
 ui.label = leaf(function(self, w, h, _, header_width)
   w = header_width or w
-  local cache = self.cache and type(self.text) ~= "function" and type(self.spans) ~= "function"
+  local cache = self.cache and not is_live(self)
   local drawn = cache and self.drawn
   if drawn and drawn.w == w and drawn.theme == ui.theme then return drawn end
   local spans = ui.resolve(self.spans, self, w)

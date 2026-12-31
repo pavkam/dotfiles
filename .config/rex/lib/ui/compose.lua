@@ -8,8 +8,9 @@ end
 
 -- Lay out a widget tree in a rectangle and return its rows, the box of every
 -- widget and the caret. focused names the widget with the keyboard focus. The
--- first row takes header_width cells when something else shares its end.
-function ui.compose(node, w, h, focused, header_width)
+-- first row takes header_width cells when something else shares its end. With
+-- top and last, only the widgets that touch those rows are drawn.
+function ui.compose(node, w, h, focused, header_width, top, last)
   local lines, boxes = {}, {}
   if w < 1 or h < 1 then
     for row = 1, math.max(0, h) do lines[row] = "" end
@@ -30,7 +31,7 @@ function ui.compose(node, w, h, focused, header_width)
   end
   local rows, positions = {}, {}
   local caret_row, caret_col
-  for _, box in ipairs(boxes) do
+  local function draw_box(box)
     local focus = focused ~= nil and box.node == focused
     local drawn, row, col = box.node:draw(box.w, box.h, focus, box.y == 1 and header_width or nil)
     if focus and row and col then
@@ -49,6 +50,9 @@ function ui.compose(node, w, h, focused, header_width)
       positions[y] = box.x + box.w
     end
   end
+  for _, box in ipairs(boxes) do
+    if not top or box.y <= last and box.y + box.h > top then draw_box(box) end
+  end
   for y = 1, h do
     local parts = rows[y] or {}
     local rest = (y == 1 and first or w) - (positions[y] or 1) + 1
@@ -66,21 +70,15 @@ function ui.place(lines, node, x, y, w, h)
   end
 end
 
--- The rows of a taller tree from top on, for a view that scrolls it. The tree
--- is drawn once per width and theme. Its boxes move with it, so a click finds
--- the child under it.
+-- The rows of a taller tree from top on, for a view that scrolls it. Its boxes
+-- move with it, so a click finds the child under it.
 local window = {}
 function window:draw(w, h)
-  local node, drawn = self.body, self.drawn
-  if not drawn or drawn.w ~= w or drawn.theme ~= ui.theme then
-    local lines, boxes = ui.compose(node, w, node.height)
-    drawn = { lines = lines, boxes = boxes, w = w, theme = ui.theme }
-    self.drawn = drawn
-  end
-  local lines, top = {}, self.top or 1
-  for i = 1, math.min(h, node.height - top + 1) do lines[i] = drawn.lines[top + i - 1] end
+  local node, top, lines = self.body, self.top or 1, {}
+  local drawn, boxes = ui.compose(node, w, node.height, nil, nil, top, top + h - 1)
+  for i = 1, math.min(h, node.height - top + 1) do lines[i] = drawn[top + i - 1] end
   self.child_boxes = {}
-  for i, box in ipairs(drawn.boxes) do
+  for i, box in ipairs(boxes) do
     self.child_boxes[i] = { node = box.node, x = box.x, y = box.y - top + 1, w = box.w, h = box.h }
   end
   return lines

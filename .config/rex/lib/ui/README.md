@@ -911,7 +911,7 @@ end
 - Sort, search and copy use the name in your data. The span's icon is left out of copied text.
 - `ui.agent_harness(identity)` returns only the harness, and `ui.agent_pane(identity)` the label and title of the pane, both nil until known.
 
-A document is built once and drawn often, so `ui.rich_text` asks its *live* parts again on every draw. A span or a field with `live = function() return part end` is replaced in place when its text changes, except during a text selection. `ui.agent` returns such a span. Give your own field a `live` function when its value comes from `ui.query`.
+A document is built once and drawn often, so `ui.rich_text` asks its *live* parts again on every draw. A span or a field with `live = function() return part end` is replaced in place when its text changes, except during a text selection. `ui.agent` returns such a span. Labels, cells, list rows and status bars do the same with a live span, once per frame, so a view can build the span before it draws. Give your own field a `live` function when its value comes from `ui.query`.
 
 ### Program and shell names
 
