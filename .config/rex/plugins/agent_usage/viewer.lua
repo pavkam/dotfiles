@@ -28,7 +28,7 @@ local function allowance_style(remaining)
   return "success"
 end
 
-local scan = assert(loadfile(ui.plugin_dir() .. "scan.lua"))(rex, agents)
+local scan = assert(loadfile(ui.plugin_dir() .. "scan.lua"))(rex, agents, ui.local_time)
 local where
 if not ui.remote then where = ui.host.here(rex) end
 local function host_badge(available)
@@ -37,8 +37,9 @@ local function host_badge(available)
 end
 local function updated_status()
   return ui.status{ left = function()
-    if not scan.checked_at then return {} end
-    return { { ui.padded_icon("time"), "accent" }, { ui.local_time(scan.checked_at, "Updated %H:%M"), "muted" } }
+    local at = scan.updated()
+    if not at then return {} end
+    return { { ui.padded_icon("time"), "accent" }, { ui.local_time(at, "Updated %H:%M"), "muted" } }
   end }
 end
 local header = ui.rule{ badge = host_badge }
@@ -130,6 +131,9 @@ local function copy_usage(row)
   end
   if row.history_note ~= "" then lines[#lines + 1] = row.history_note end
   if #row.windows == 0 and row.quota_note ~= "" then lines[#lines + 1] = row.quota_note end
+  for _, text in ipairs({ row.history_kept, row.allowance_kept }) do
+    if text ~= "" then lines[#lines + 1] = text end
+  end
   for _, window in ipairs(row.windows) do
     local remaining, reset = limit_text(window)
     lines[#lines + 1] = table.concat({ window.label, remaining, reset }, "\t")
@@ -203,10 +207,12 @@ local daily_plot = ui.bar_chart{
 
 local function status_lines(row, width)
   local lines = {}
-  local function note(text)
+  local function note(text, style)
     if text == "" then return end
-    for _, line in ipairs(ui.wrap_text(text, width)) do lines[#lines + 1] = { { line, "muted" } } end
+    for _, line in ipairs(ui.wrap_text(text, width)) do lines[#lines + 1] = { { line, style or "muted" } } end
   end
+  note(row.history_kept, "warning")
+  note(row.allowance_kept, "warning")
   note(row.history_note)
   if #row.windows == 0 and not updated.right then
     for _, line in ipairs(billing_lines(row, width)) do lines[#lines + 1] = line end
@@ -231,8 +237,9 @@ local details = ui.card{
   body = ui.column{ gap = 1, daily_plot, notes },
 }
 
-local function show_usage(rows)
-  grid.loading = false
+local problem
+local function show_usage(rows, why)
+  grid.loading, problem = false, why
   if not rows then grid.empty = "Usage scan unavailable" return end
   grid.empty = "No supported agents found"
   grid.columns[allowance_index] = nil
@@ -252,6 +259,7 @@ local screen = ui.app{
   hints = { { "↵", "Open agent details", short = "Open", action = "open" } },
   selection_value = function() return copy_usage(grid:current()) end,
   copy_label = "Copy agent usage",
+  message = function() return problem and problem .. " · ⌃R to retry" end,
   on_layout = function(_, width, height)
     header.hidden = height < 6
     updated.hidden = height < 7

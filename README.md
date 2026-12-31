@@ -319,7 +319,7 @@ Omit `enter=true` to type without submitting. Input is sent once. Reconnecting o
 
 ### Agent Usage
 
-Open the Rex command palette with **Alt+Space** and choose **Agent Usage**. Rex lists Codex, Claude Code, OpenCode and Cursor when it finds them on the pane’s host. Each agent’s history and allowance appear independently. The footer divider shows when reads are in progress.
+Open the Rex command palette with **Alt+Space** and choose **Agent Usage**. Rex lists Codex, Claude Code, OpenCode and Cursor when it finds them on the pane’s host. Each agent’s history and allowance appear independently. When one can’t be refreshed, its last answer stays with the reason and its time. The footer divider shows when reads are in progress.
 
 **Today**, **7 days** (including today) and **Month** follow the host’s local calendar. Select a row to see the last seven days. **Enter**, **Ctrl+D** or a double-click opens a separate Rex pane with allowance gauges, daily totals over 30 days, hourly activity and a comparison with the previous week through the same time of day. Click a chart for a value, use **Ctrl+C** to copy exact counts or **Esc** to close the pane. **Ctrl+R** refreshes the current pane.
 

@@ -142,6 +142,8 @@ local function totals(row, width)
 end
 
 local function notes(rows, row, width)
+  add_note(rows, width, row.history_kept, "warning")
+  add_note(rows, width, row.allowance_kept, "warning")
   add_note(rows, width, row.history_note, "warning")
   if #row.windows == 0 and not usage.updated.right then
     for _, line in ipairs(usage.billing_lines(row, width)) do rows[#rows + 1] = ui.label{ spans = line } end

@@ -1,24 +1,46 @@
--- Publish detection first. Each subsequent read can repaint independently.
-local rex, agents = ...
+-- Names first, then the history and the allowance of each agent. Every read is a query of its own,
+-- so a slow or failed one changes only its part of one row.
+local rex, agents, clock_time = ...
 local backend = require("dot.backend")
 local unpack = table.unpack or unpack
+local fresh = 300 -- seconds before a view that comes back reads again
 
-local function read(exec, args, timeout)
+local function read(exec, args, timeout, failure)
   local result = exec(backend.command({}, "agent_usage", args), { timeout = timeout, stdin = "" })
-  if not result or not result.ok then return end
+  if not result or not result.ok then return nil, failure end
   local ok, report = pcall(rex.json.decode, result.stdout)
   if ok and type(report) == "table" then return report end
+  return nil, failure
 end
 
--- A fresh row also invalidates the detail view's rendered chart cache.
-local function row(id, state)
+local parts = {
+  history = { timeout = 90, failure = "Usage history unavailable" },
+  allowance = { timeout = 30, failure = "Allowance unavailable" },
+}
+-- Only a few reads run together, so the quick ones of all agents go first.
+local order = { "allowance", "history" }
+-- The backend reports a store or an account that it could not read as an answer without numbers.
+function parts.history.failed(report) return report.history_note == parts.history.failure and report.history_note end
+function parts.allowance.failed(report)
+  return report.billing == "unavailable" and (report.quota_note or parts.allowance.failure)
+end
+
+-- What to say below an answer that a failed refresh left on screen.
+local function kept(result)
+  return result.data and result.error and result.error .. " · Showing " .. clock_time(result.updated, "%H:%M") or ""
+end
+
+local function row(id, page)
   local info = agents[id]
-  local history, quota = state.history or {}, state.allowance or {}
+  local past, account = page:observed("history/" .. id), page:observed("allowance/" .. id)
+  local history = past.data or { history_note = past.error }
+  local quota = account.data or { quota_note = account.error }
   local item = {
     id = id, label = info.label, icon = info.icon, style = info.style,
     checked_at = history.checked_at, unit = history.unit or "",
-    history_pending = not state.history, allowance_pending = not state.allowance,
+    history_pending = past.status == "loading", allowance_pending = account.status == "loading",
     history_note = history.history_note or "", quota_note = quota.quota_note or "",
+    history_kept = kept(past), allowance_kept = kept(account),
     windows = quota.windows or {}, billing = quota.billing,
   }
   local totals = history.totals
@@ -38,52 +60,61 @@ local function row(id, state)
 end
 
 local scan = {}
+-- receive(rows, error) gets the rows after every change. only names the one agent of a detail view.
 function scan.attach(page, receive, only)
-  local states = {}
-  function page:on_refresh(_, exec)
-    for id in pairs(states) do
-      self:cancel_named("history/" .. id)
-      self:cancel_named("allowance/" .. id)
+  local ids, problem
+  -- The time of the oldest answer on screen, once every part has answered or failed.
+  function scan.updated()
+    local oldest
+    for _, id in ipairs(ids or {}) do
+      for _, name in ipairs(order) do
+        local result = page:observed(name .. "/" .. id)
+        -- Reading fetching redraws the time when a refresh brings nothing new.
+        if result.fetching and result.status == "loading" then return end
+        if result.updated then oldest = math.min(oldest or math.huge, result.updated) end
+      end
     end
-    local found = only and { agents = { only }, checked_at = os.time() } or read(exec, { "detect" }, 10)
-    if not found or type(found.agents) ~= "table" then
-      if not scan.checked_at then receive(nil) end
-      self:notify("Could not detect agents · Ctrl+R to retry", "error")
-      return true
+    return oldest
+  end
+  local function publish()
+    if not ids then return receive(nil, problem) end
+    local rows = {}
+    for i, id in ipairs(ids) do rows[i] = row(id, page) end
+    receive(rows, problem)
+  end
+  local function follow(found)
+    local listed = {}
+    for _, id in ipairs(found) do listed[id] = true end
+    for _, id in ipairs(ids or {}) do
+      if not listed[id] then for _, name in ipairs(order) do page:unobserve(name .. "/" .. id) end end
     end
-    local previous = states
-    states = {}
-    local ids = found.agents
-    local pending = #ids * 2
-    self:notify(nil)
-    local function publish()
-      if pending == 0 then scan.checked_at = found.checked_at end
-      local rows = {}
-      for _, id in ipairs(ids) do rows[#rows + 1] = row(id, states[id]) end
-      receive(rows)
+    -- A row reads both parts, so none reports before all are registered.
+    local ready = false
+    for _, name in ipairs(order) do
+      local part, operation = parts[name], only and name == "history" and "detail" or name
+      for _, id in ipairs(found) do
+        page:observe(name .. "/" .. id, { key = { "usage", operation, id }, stale = fresh, fetch = function(exec)
+          local report, err = read(exec, { operation, id }, part.timeout, part.failure)
+          local failed = report and part.failed(report)
+          if failed then return nil, failed end
+          return report, err
+        end }, function() if ready then publish() end end)
+      end
     end
-    local function schedule(id, kind, args, timeout, fallback)
-      self:effect(kind .. "/" .. id, function(worker)
-        states[id][kind] = read(worker, args, timeout) or fallback
-        pending = pending - 1
-        publish()
-        return true
-      end, { delay = 0, quiet = true })
-    end
-    for _, id in ipairs(ids) do
-      -- Keep the last snapshot visible while a manual refresh is in flight.
-      states[id] = previous[id] or {}
-      schedule(id, "history", { only and "detail" or "history", id, found.checked_at }, 90,
-        { history_note = "Usage history unavailable" })
-      schedule(id, "allowance", { "allowance", id }, 30,
-        { quota_note = "Allowance unavailable" })
-    end
+    ids, ready = found, true
+  end
+  if only then
+    follow({ only })
+    return publish()
+  end
+  page:observe("agents", { key = { "usage", "agents" }, stale = fresh, fetch = function(exec)
+    local found, err = read(exec, { "detect" }, 10, "Could not detect agents")
+    if found and type(found.agents) == "table" then return found.agents end
+    return nil, err or "Could not detect agents"
+  end }, function(found, result)
+    problem = result.error
+    if found and not problem then follow(found) end
     publish()
-    return true
-  end
-  function page:on_paint()
-    self.on_paint = nil
-    self:refresh("initial")
-  end
+  end)
 end
 return scan
