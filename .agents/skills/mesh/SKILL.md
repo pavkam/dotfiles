@@ -79,7 +79,7 @@ mesh leave
 
 ## Choosing a computer
 
-Use `mesh machines` for current capacity, platform, installed coding agents and restrictions. Match the Mesh host to its Rex label. Check the project against the allow and deny lists. Respect the owner’s note, a disabled launch policy and any employer boundary. Never route around a restriction with a direct terminal. Unknown capacity needs a fresh check. Apple builds and simulators need a Mac.
+Use `mesh machines` for current capacity, platform, installed coding agents and restrictions. Match the Mesh host to its Rex label. The `spawn` result applies from your computer. A destination with `remote_spawn` set to false can start its own workers and refuses launches from elsewhere. Check the project against the allow and deny lists. Respect the owner’s note, a disabled launch policy and any employer boundary. Never route around a restriction with a direct terminal. Unknown capacity needs a fresh check. Apple builds and simulators need a Mac.
 
 ## Handoffs
 

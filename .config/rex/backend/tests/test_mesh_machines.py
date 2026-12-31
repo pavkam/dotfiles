@@ -105,6 +105,17 @@ class Inventory(Case):
             self.assertEqual((await self.directory.receive("peer", {"op": "machine"}))["cpu_free_pct"], 78.7)
             self.assertEqual(probe.call_count, 1)
 
+    async def test_local_inventory_does_not_change_what_peers_receive(self):
+        with mock.patch.dict(os.environ, MESH_MACHINE='{"remote_spawn":false}'), \
+                mock.patch.object(machines, "probe_local", return_value=SAMPLE):
+            row, = await self.directory.command({"op": "machines"})
+            self.assertTrue(row["spawn"])
+            pane = await self.directory.command({"op": "overview"})
+            self.assertTrue(pane["nodes"][0]["machine"]["spawn"])
+            self.assertFalse((await self.directory.receive("peer", {"op": "machine"}))["spawn"])
+            traffic = await self.directory.receive("peer", {"op": "traffic", "node": "", "after": 0})
+            self.assertFalse(traffic["machine"]["spawn"])
+
     async def test_no_new_workers_still_allows_mail_for_a_permitted_project(self):
         with mock.patch.dict(os.environ, MESH_MACHINE='{"spawn":false,"allow_projects":["app"]}'), \
                 mock.patch.object(machines, "probe_local", return_value=SAMPLE):

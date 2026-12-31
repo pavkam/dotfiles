@@ -53,11 +53,11 @@ CPU free is the idle percentage over a one-second sample. Free memory uses Linux
 A machine can set `MESH_MACHINE` to a JSON object in its local environment or as one quoted export in `~/.zshenv.local`. Changes to the daemon environment take effect at restart. These are examples for separate computers.
 
 ```sh
-export MESH_MACHINE='{"details":"Reserved for work","spawn":false}'
+export MESH_MACHINE='{"details":"Local workers only","remote_spawn":false}'
 export MESH_MACHINE='{"details":"Has the simulator","allow_projects":["app","docs"],"deny_projects":["archived"]}'
 ```
 
-All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `spawn` to false to prevent Mesh from starting any worker. A nonempty allow list restricts project names. Deny takes precedence, ignoring case and a trailing `.git`. `mesh machines --project NAME` shows the project decision separately from the launch switch. Both must permit a new worker. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
+All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `remote_spawn` to false to refuse launches from other computers. Agents on this computer can still start workers here. The `spawn` field in `mesh machines` and the Nodes pane shows whether you can launch from the computer you’re using. The old `spawn: false` configuration still disables all launches. Use just one spelling. A nonempty allow list restricts project names. Deny takes precedence, ignoring case and a trailing `.git`. `mesh machines --project NAME` shows the project decision separately from the launch switch. Both must permit a new worker. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
 
 ## Worker dispatch
 

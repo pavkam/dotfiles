@@ -62,8 +62,8 @@ def checkout(path):
     raise MeshError("Choose an existing checkout on that computer. No worker was started.")
 
 
-def prepare(task):
-    machine = policy()
+def prepare(task, *, local=False):
+    machine = policy(local=local)
     if not machine["spawn"] or task["workspace"] in machine["deny_projects"]:
         raise Refused("Machine policy prevents starting a worker for this workspace.")
     folder, project = checkout(task["cwd"])
