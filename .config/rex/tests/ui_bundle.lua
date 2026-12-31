@@ -55,26 +55,30 @@ local home = temp .. "/home"
 assert(rex.exec({ "mkdir", "-p", home .. "/.ssh", home .. "/a folder" }).ok)
 put(home .. "/.ssh/config", "Host sample\nHost *\n")
 local remote, lookups = false, 0
-local page = { host = rex }
-function page:read_named(key, argv, options, done)
+local function run(argv, options)
   lookups = lookups + 1
-  check(key == "field", "Lookup is scoped to the field")
   if argv[1] == "ssh" then
     check(argv[#argv - 1] == "dev@sample" and argv[#argv - 3] == "2222", "Remote lookup keeps user and port")
     remote = true
     argv = { "sh", "-c", argv[#argv] }
   end
   options.env = { HOME = home }
-  return done(rex.exec(argv, options))
+  return rex.exec(argv, options)
 end
 local complete = ui.path_completion{ base = { path = home }, directories = true, hosts = { "other" } }
 local function first(value)
-  local found
-  complete(page, value, function(items, err)
-    assert(items and items[1], err or value)
-    found = items[1].value
-  end, "field")
-  return found
+  local found, err = complete(value)
+  local rows = found
+  if found and found.key then
+    rows = ui.queries(rex):get(found.key)
+    if not rows then
+      rows, err = found.fetch(run, { host = rex })
+      ui.queries(rex):set(found.key, rows)
+    end
+    if rows and found.select then rows = found.select(rows) end
+  end
+  assert(rows and rows[1], err or value)
+  return rows[1].value
 end
 check(first("ssh://dev@sa") == "ssh://dev@sample/", "Local SSH aliases respect the typed user")
 check(first("ssh://ot") == "ssh://other/" and lookups == 1 and not remote, "Known hosts require no connection")

@@ -218,10 +218,8 @@ end
 
 -- Write a value that is known to be right, such as the reply to a save. An
 -- older read that is still running must not replace it, so it starts again.
--- keep: seconds it stays without an observer, when that is longer than usual.
-function client:set(key, value, keep)
+function client:set(key, value)
   local entry = self:entry(key)
-  if keep then entry.keep = math.max(entry.keep or defaults.keep, keep) end
   if type(value) == "function" then value = value(entry.data) end
   if value == nil then return end
   local reading = entry.fetch ~= nil or entry.due ~= nil

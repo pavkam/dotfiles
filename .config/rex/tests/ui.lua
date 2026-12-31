@@ -425,13 +425,30 @@ do
   eq(#ui.lines(nil), 0, "lines of nil")
 end
 do
-  local owner = ui.app{ body = ui.label{ text = "" } }
   local pending, submitted = {}, nil
+  local host = { exec = { start = function(argv)
+    local job = { query = argv[2] }
+    function job:running() return not self.answer end
+    function job:kill() self.killed, self.answer = true, {} end
+    function job:wait() return self.answer end
+    pending[#pending + 1] = job
+    return job
+  end } }
+  local owner = ui.app{ body = ui.label{ text = "" }, host = host }
+  local passes = os.clock()
+  local function pass()
+    passes = passes + 1
+    owner:poll_work(passes)
+  end
+  local function reply(i, matches)
+    pending[i].answer = { matches = matches }
+    pass()
+  end
   owner:prompt{ title = "Copy to Files pane", label = "Destination directory", verb = "&Open pane",
     placeholder = "Path or ssh://host/path", help = { { icon = "↗", label = "From", value = "/project/source" } },
-    complete = function(page, value, done, field)
-      eq(page.focus, field)
-      pending[#pending + 1] = { query = value, reply = done }
+    complete = function(value)
+      return { key = { "matches", value }, keep = 0,
+        fetch = function(exec) return exec({ "look", value }).matches end }
     end,
     accepted = function(value) submitted = value end }
   local dialog = owner.pages[1]
@@ -468,10 +485,13 @@ do
   owner:handle("insert", "l")
   eq(#pending, 0, "Typing does not run a lookup on each key")
   local before = row(settle(), "› al")
+  row(settle(), "Looking…")
+  eq(#pending, 0, "Drawing does not run a lookup")
+  pass()
   eq(#pending, 1)
   eq(pending[1].query, "al")
   local matches = { { value = "alpha/" }, { value = "alpine/" } }
-  pending[1].reply(matches)
+  reply(1, matches)
   eq(row(owner:frame(90, 20), "› al"), before, "Suggestions leave the field in place")
   owner:handle("down")
   owner:handle("tab")
@@ -480,13 +500,15 @@ do
   owner:handle("undo")
   eq(input.value, "al")
   owner:handle("tab")
+  pass()
   eq(#pending, 2, "Tab bypasses the debounce")
   owner:handle("insert", "x")
   owner:handle("backspace")
+  eq(pending[2].killed, true, "A newer edit drops the lookup")
   settle()
-  eq(pending[2].reply(matches), false, "A stale match cannot replace a newer edit")
+  pass()
   eq(input.value, "al")
-  pending[3].reply(matches)
+  reply(3, matches)
   local frame = owner:frame(42, 15)
   local y = row(frame, "alpine/")
   eq(input.value, "al")
@@ -494,7 +516,8 @@ do
   owner:handle("click", y, 6)
   eq(input.value, "alpine/", "Mouse acceptance is field-relative")
   owner:handle("tab")
-  pending[4].reply({ { value = "alpine/src/" } })
+  pass()
+  reply(4, { { value = "alpine/src/" } })
   eq(input.value, "alpine/src/", "Tab can await an outstanding result")
   local copied
   input.on_copy = function(_, text) copied = text return true end
@@ -632,8 +655,8 @@ do
   ui.item_prompt(owner, {
     title = "Copy files", source_label = "From", source = "~/.dotfiles", label = "Destination", verb = "C&opy",
     items = { { id = 1, label = "AGENTS.md" }, { id = 2, label = "install.sh" }, { id = 3, label = "README.md" } },
-    complete = function(_, _, reply)
-      reply{ { value = "/Applications/" }, { value = "/bin/" }, { value = "/cores/" }, { value = "/dev/" } }
+    complete = function()
+      return { { value = "/Applications/" }, { value = "/bin/" }, { value = "/cores/" }, { value = "/dev/" } }
     end,
     run = function(work, value)
       eq(value, "/bin/")

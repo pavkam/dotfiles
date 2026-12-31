@@ -118,7 +118,7 @@ Readers of one key share one fetch, and at most six fetches run together. A repl
 
 Call `context.wait()` before a request that the other side holds open until there is news. From then on the fetch is not work, takes none of the six places and leaves `fetching` false. **Ctrl+R** or an `invalidate` replaces it at once. Use it with `every = 0` and `idle_every = 0`, and give the command a `timeout` above the longest wait.
 
-`ui.queries(page.host)` is the cache. `:get(key)` reads it, `:set(key, value)` stores a value known to be right, such as the reply to a save, and takes a function of the old value too. A third argument is a longer `keep` for it. `:invalidate({ "tasks" })` marks `{ "tasks", 12 }` and every other key that starts so as outdated. Open pages read those again at once, also when an older read is still running. The cache belongs to one viewer process. Other Rex panes have their own.
+`ui.queries(page.host)` is the cache. `:get(key)` reads it, `:set(key, value)` stores a value known to be right, such as the reply to a save, and takes a function of the old value too. `:invalidate({ "tasks" })` marks `{ "tasks", 12 }` and every other key that starts so as outdated. Open pages read those again at once, also when an older read is still running. The cache belongs to one viewer process. Other Rex panes have their own.
 
 ### Mutations
 
@@ -516,11 +516,13 @@ completion. Ordinary fields keep Tab for focus traversal.
 For an inline form, add `local field = ui.form_field{ label = ..., complete = ... }`
 to a column, focus `field.input`, and forward `on_key(page, ...)` to
 `field:handle(page, ...)`. Read `field.input.value` on submission. A provider
-`complete(page, text, done, key)` returns results through
-`done({ { value = "...", label = "..." } })` or `done(nil, message)`. Labels are
-optional. Use `page:read_named(key, argv, opts, callback)` for cancellable work.
-The field waits 140 ms after typing and ignores stale replies. Tab requests
-immediate completion.
+`complete(text)` returns rows it knows at once, `{ { value = "...", label = "..." } }`,
+or `nil, message`. When rows take a command, return a [query](#queries) whose data
+are the rows. Labels are optional. The field asks 140 ms after typing, and other
+text or closing drops the read. Rows of an earlier answer are offered at once and
+replaced in place, with the highlight on the same row. When a new read fails they
+stay, marked "Not up to date". Tab asks at once and takes the first row of a new
+answer. It never takes an old row that was not on screen yet.
 
 `ui.path_completion{ base = { path = dir, host = authority }, directories = true }`
 resolves relative paths on the base host. Omit `host` for local paths and

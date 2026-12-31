@@ -42,28 +42,61 @@ function ui.form_field(opts)
   })
   local form = ui.column{ label, input, menu, notes }
   form.input = input
-  local function take(row)
-    if input:replace_value(row.value) then menu.items = {} end
+  local function forget()
+    if form.page then form.page:unobserve(input) end
+    menu.items, form.asked, form.problem, form.accept_next = {}, nil, nil, nil
   end
+  local function take(row)
+    if input:replace_value(row.value) then forget() end
+  end
+  -- A newer answer may come while the list is open. The highlight stays on its
+  -- row, so Tab takes what the user sees.
+  local function show(rows)
+    local held = menu.items[menu.index]
+    menu.items, menu.index = rows or {}, 1
+    for i, row in ipairs(menu.items) do
+      if held and row.value == held.value then menu.index = i end
+    end
+    if menu.index == 1 then menu.top = 1 end
+    form.page.needs_frame = true
+  end
+  -- Tab came before the rows. It takes the first of a new answer. Rows from an
+  -- older one are only shown, since the new ones may differ.
+  local function accept(newer_on_its_way)
+    if not form.accept_next or (newer_on_its_way and #menu.items == 0) then return end
+    form.accept_next = nil
+    if not newer_on_its_way and menu.items[1] and form.page.focus == input then take(menu.items[1]) end
+  end
+  -- Observing runs no command. The page starts it after a paint.
   local function start()
-    local query, page, request = input.value, form.page, {}
-    form.due, form.ready, form.pending = nil, nil, request
-    opts.complete(page, query, function(items, err)
-      if form.pending ~= request or query ~= input.value then return false end
-      form.pending = nil
-      menu.items, menu.index, menu.top = items or {}, 1, 1
-      form.status = #menu.items == 0 and (err or "No matches") or nil
-      local accept = form.accept_next
-      form.accept_next = nil
-      if accept and menu.items[1] and page.focus == input then take(menu.items[1]) end
-      page.needs_frame = true
-      return true
-    end, input)
+    local text, page = input.value, form.page
+    local found, err = opts.complete(text)
+    form.due, form.asked = nil, true
+    if found and found.key then
+      page:observe(input, found, function(rows, result)
+        if text ~= input.value then return end
+        show(rows)
+        accept(result.fetching)
+      end)
+    else
+      form.problem = err
+      show(found)
+      accept(false)
+    end
+    page.needs_frame = true
+  end
+  -- What to say in place of rows, whether they are still on their way, and
+  -- whether the rows on screen are old because a new read failed.
+  function form:lookup()
+    if not self.asked then return end
+    local result = self.page:observed(input)
+    if #menu.items > 0 then return nil, false, result and result.error ~= nil end
+    if result and result.fetching then return "Looking…", true end
+    return result and result.error or self.problem or "No matches", false
   end
   function form:clear_matches()
-    if self.page then self.page:cancel_named(input) end
-    menu.items, form.status = {}, nil
-    form.due, form.ready, form.pending, form.accept_next = nil, nil, nil, nil
+    forget()
+    form.due = nil
   end
   function input:on_change(value)
     if opts.on_change then opts.on_change(value) end
@@ -76,7 +109,7 @@ function ui.form_field(opts)
     form.timer = page:play{ settled = function(_, now)
       if form.due and now < form.due then return false end
       form.timer = nil
-      if form.due and page.focus == input then form.ready, page.needs_frame = true, true end
+      if form.due and page.focus == input then start() end
       return true
     end }
   end
@@ -94,11 +127,12 @@ function ui.form_field(opts)
     end
     if page.focus ~= input then return end
     if key == "tab" then
+      local status, looking = self:lookup()
       if #menu.items > 0 then take(menu.items[menu.index])
-      elseif self.status then return false
+      elseif status and not looking then return false
       else
         self.accept_next = true
-        if not self.pending then start() end
+        if not looking then start() end
       end
       return true
     elseif #menu.items > 0 and (key == "up" or key == "down") then
@@ -112,12 +146,12 @@ function ui.form_field(opts)
   end
   function form:arrange(w, h, page)
     self.page = page
-    if self.ready and page.focus == input then start() end
     label.hidden = not opts.label or h < 2
     label.right = opts.detail
     if opts.complete and page.focus == input then
-      local status = self.status or (self.pending and "Looking…")
+      local status, _, old = self:lookup()
       local hint = status and { { status, "muted" } } or { { "Tab", "key" }, { " complete", "muted" } }
+      if old then table.insert(hint, 1, { "Not up to date · ", "warning" }) end
       if ui.width(opts.label or "") + ui.measure(hint) + 2 <= w then label.right = hint end
     end
     local extra = h - (label.hidden and 1 or 2)
@@ -131,11 +165,22 @@ function ui.form_field(opts)
 end
 
 -- Use the same small read-only helper locally and over SSH. Sending it with the
--- lookup avoids a synchronous backend installation while the user is typing.
+-- lookup avoids installing a backend there while the user is typing. All of it
+-- runs in the fetch, so neither typing nor drawing waits for a file or ssh.
+local function lookup(exec, context, argv, stdin)
+  local result = exec(argv, { timeout = 8, stdin = stdin })
+  local json = context.host.json or rex.json
+  local ok, rows = pcall(json.decode, result and result.ok and result.stdout or "")
+  if ok and type(rows) == "table" then return rows end
+  return nil, "Unavailable"
+end
+local function helper() return require("dot.backend").dir() .. "/rexbackend/_completion.py" end
+
+-- Returns complete(text) for ui.form_field: rows known at once, nil and what is
+-- wrong with the text, or a query for the rows.
 function ui.path_completion(opts)
   opts = opts or {}
   local base = opts.base or {}
-  local names_key, source = { "ssh", "host names" }, nil
   local function addresses(query, names)
     local user, prefix = query:match("^(.-@)(.*)$")
     prefix = (prefix or query):lower()
@@ -155,61 +200,54 @@ function ui.path_completion(opts)
     table.sort(matches, function(a, b) return a.label < b.label end)
     return matches
   end
-  return function(page, value, done, key)
+  -- Every path field shares the names. They outlive a file that can't be read
+  -- for long: old names beat none.
+  local function host_names(query)
+    return {
+      key = { "ssh", "host names" }, stale = 60, keep = math.huge, retry = 1,
+      select = function(names) return addresses(query, names) end,
+      placeholder = addresses(query, {}),
+      fetch = function(exec, context) return lookup(exec, context, { "python3", helper(), "hosts" }) end,
+    }
+  end
+  return function(value)
     local query = value:match("^ssh://([^/]*)$")
-    local shared = ui.queries(page.host)
-    local names = query and shared:get(names_key)
-    if names then
-      done(addresses(query, names.rows))
-      if shared:now() - names.at < 60 then return end
-      -- Old names were offered at once. The next text gets those read now.
-      done = function() end
-    end
-    if value == "ssh:" or value == "ssh:/" or (base.host and value == "ssh") then
-      return done({ { value = "ssh://" } })
-    end
-    if value == "file:" or value == "file:/" or value == "file://" then
-      return done({ { value = "file:///" } })
-    end
+    if query then return host_names(query) end
+    if value == "ssh:" or value == "ssh:/" or (base.host and value == "ssh") then return { { value = "ssh://" } } end
+    if value == "file:" or value == "file:/" or value == "file://" then return { { value = "file:///" } } end
+    if value:match("^ssh:///") then return nil, "Check host" end
     local authority = value:match("^ssh://([^/]+)/")
-    if value:match("^ssh:///") then return done(nil, "Check host") end
-    if not authority and not query and not value:match("^file://") then authority = base.host end
-    local script = require("dot.backend").dir() .. "/rexbackend/_completion.py"
-    local options = { timeout = 8 }
-    local argv = { "python3", script, opts.directories and "directories" or "paths", base.path or ".", value }
-    if query then
-      argv = { "python3", script, "hosts" }
-    elseif authority then
-      local dest, port = ui.host.destination(authority)
-      if not dest then return done(nil, "Check host") end
-      if not source then
-        local file = io.open(script, "rb")
-        if not file then return done(nil, "Unavailable") end
-        source = file:read("*a")
-        file:close()
-      end
-      argv[2], options.stdin = "-", source
-      if authority ~= base.host then argv[4] = "/" end
-      local where = opts.where and opts.where({ host = authority, path = "/" })
-        or { kind = "ssh", ssh = { dest = dest, port = port } }
-      argv = ui.host.command(where, argv, { mux = false })
-      if not argv then return done(nil, "Check host") end
+    if not authority and not value:match("^file://") then authority = base.host end
+    local dest, port
+    if authority then
+      dest, port = ui.host.destination(authority)
+      if not dest then return nil, "Check host" end
     end
-    page:read_named(key, argv, options, function(result)
-      local json = (page.host or rex).json
-      local ok, rows = pcall(json and json.decode, result and result.ok and result.stdout or "")
-      if not ok or type(rows) ~= "table" then rows = nil end
-      if query then
-        -- Only an answer is kept, so the next text asks again after a failure.
-        -- It outlives a machine that is away for long: old names beat none.
-        if rows then shared:set(names_key, { rows = rows, at = shared:now() }, math.huge) end
-        return done(addresses(query, rows or {}), not rows and "Unavailable" or nil)
-      end
-      if not rows then return done(nil, "Unavailable") end
-      if value == "ss" or value == "ssh" then
-        table.insert(rows, 1, { value = "ssh://" })
-      end
-      return done(rows)
-    end)
+    local kind = opts.directories and "directories" or "paths"
+    local folder = authority ~= base.host and authority and "/" or base.path or "."
+    return {
+      -- Folders change, so nothing is offered from an earlier look.
+      key = { "path matches", kind, authority or "", folder, value }, keep = 0,
+      select = (value == "ss" or value == "ssh") and function(rows)
+        local all = { { value = "ssh://" } }
+        for _, row in ipairs(rows) do all[#all + 1] = row end
+        return all
+      end or nil,
+      fetch = function(exec, context)
+        local script = helper()
+        local argv = { "python3", script, kind, folder, value }
+        if not authority then return lookup(exec, context, argv) end
+        local file = io.open(script, "rb")
+        if not file then return nil, "Unavailable" end
+        local source = file:read("*a")
+        file:close()
+        argv[2] = "-"
+        local where = opts.where and opts.where({ host = authority, path = "/" })
+          or { kind = "ssh", ssh = { dest = dest, port = port } }
+        argv = ui.host.command(where, argv, { mux = false, exec = exec })
+        if not argv then return nil, "Check host" end
+        return lookup(exec, context, argv, source)
+      end,
+    }
   end
 end
