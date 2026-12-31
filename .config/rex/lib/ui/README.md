@@ -648,7 +648,24 @@ view.source_search = {
 }
 ```
 
-The JSON reader expects `{items = rows, next_cursor = cursor}` or `{error = message}`. For other data formats, use `page:read_async` and return `done(items, error, next_cursor)` from its completion callback. For a bounded in-memory snapshot, re-read the source and call `done(ui.match_items(items, query, text_of))`. It matches every whitespace-separated word literally, case-insensitively, in any order across the text supplied for each item.
+The JSON reader expects `{items = rows, next_cursor = cursor}` or `{error = message}`. For other data formats, use `page:read_async` and return `done(items, error, next_cursor)` from its completion callback.
+
+A list that the viewer holds completely needs no read of its own. Supply `rows` in place of `run`:
+
+```lua
+list.source_search = {
+  title = "Notes", gone = "Note is no longer available",
+  rows = function() return list.items, problem end,
+  open = function(item) open_note(item) end,
+}
+```
+
+- `rows(page)` returns the rows and the reason when a refresh failed. Return the same table until a row changes, since a new table is what makes the search look again. Return nil while the list has nothing to show, and the list itself appears.
+- Every whitespace-separated word has to occur in the text of a row, in any order and case. The text comes from `search_text` of the provider or the view.
+- Opening the search and Ctrl+R refresh the queries of the page. Open results follow the rows, and keep the text and the selected row.
+- `open` gets the row as the list has it at that moment. When the selected row is gone, Enter, Copy and Send show `gone` once and do nothing, also not with the row that took its place.
+
+Use `run` for a source that is larger than what the viewer holds.
 
 For multiple views, pass a function that returns the active collection. Return `nil` while an editor, form or confirmation owns input.
 

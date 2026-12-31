@@ -299,7 +299,8 @@ function app:work(now)
         if shown or (task.job and task.job:running()) then add("effect", key) end
       end
     end
-    if page.source and page.source.pending_read then add("search", "search") end
+    local search = page.source and page.source.pending_read
+    if search and (shown or reading(search, false, now)) then add("search", "search") end
     if page.operation and page.operation.thread then add("operation", "operation") end
     if ui.resolve(page.busy, page) then add("busy", "busy") end
     local host = page.host or rex or ui
@@ -561,6 +562,7 @@ function app:poll_source(now)
     source:load(false)
     return true
   end
+  if source.provider.rows then return source:follow() end
   local changed = source.readers and source:poll_named(now)
   return source:poll_read() or changed
 end
@@ -946,7 +948,9 @@ function app:handle(key, y, x)
     if source.provider.on_key and source.provider.on_key(source, key) then return true end
     if key == "accelerator" then return accelerate(self, y) end
     if key == "refresh" then
-      if source.retry_more and source.cursor then
+      if source.provider.rows then
+        self:refresh("manual")
+      elseif source.retry_more and source.cursor then
         source:load(true)
       else
         source:schedule(true)
@@ -985,6 +989,8 @@ function app:handle(key, y, x)
   if not (self.source and transfer) and self.on_key and self:on_key(key, y, x) then return true end
   if key == "accelerator" then return accelerate(self, y) end
   if transfer and (self.source or self.selection_value) then
+    local text = focus and focus.selected_text and focus:selected_text()
+    if self.source and not text and self.source:refuse() then return true end
     ui.copy_selection(self, focus, key == "paste_work")
     return true
   end

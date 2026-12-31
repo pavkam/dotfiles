@@ -105,7 +105,7 @@ function ui.source_shortcuts(shortcuts, active)
   return result
 end
 
--- For bounded sources (e.g. the host's listeners), match a freshly read snapshot.
+-- Every word has to occur in the text of an item, in any order.
 function ui.match_items(items, query, text)
   local matches, words = {}, {}
   for word in query:lower():gmatch("%S+") do words[#words + 1] = word end
@@ -176,18 +176,76 @@ function ui.start_source(app, source, view, provider, query)
   -- that changes what is searched is a new question.
   function source:schedule(again)
     self:cancel_read()
+    self.matched, self.lost, self.chosen = nil, nil, nil
     self.revision = (self.revision or 0) + 1
     self.message, self.retry_more = nil, false
     if not again or not self.answered then self.answered, self.ready, self.cursor = false, false, nil end
-    self.due = field.value:find("%S") and os.clock() + 0.25 or nil
+    self.due = field.value:find("%S") and os.clock() + (provider.rows and 0 or 0.25) or nil
     if not self.due then
       self.display = false
       results:set_items({})
     end
   end
 
+  -- A list that its viewer holds completely is matched where it is, without a
+  -- read of its own. provider.rows returns the same table until a row changes,
+  -- nil while the list has nothing to show, and the reason of a failed refresh.
+  function source:follow()
+    local query_text = field.value
+    if not query_text:find("%S") then return false end
+    local rows, problem = provider.rows(app)
+    if problem and rows and #rows == 0 then rows = nil end
+    local last = self.matched
+    if last and last.rows == rows and last.problem == problem then return false end
+    self.matched, self.message = { rows = rows, problem = problem }, problem
+    local again = last and self.ready
+    -- Without rows the list itself says why.
+    self.display, self.ready = rows ~= nil, rows ~= nil
+    -- The chosen row is remembered while the list has nothing to show.
+    local current = again and results:current()
+    if current and self.lost == nil then self.chosen = id(current) end
+    if not rows then
+      results:set_items({})
+      return true
+    end
+    results.match_query, results.empty = query_text, "No matches"
+    results:set_items(ui.match_items(rows, query_text, provider.search_text or view.search_text or ui.item_label))
+    if self.chosen == nil then
+      if not again then results:select(1) end
+      return true
+    end
+    -- Another row is where the chosen one was. Enter must not take it unseen.
+    results:select_id(self.chosen)
+    local now = results:current()
+    self.lost = now and id(now) ~= self.chosen and id(now) or nil
+    return true
+  end
+
+  -- The row as the list has it now, or nil when it is gone. Only looks, so that
+  -- a palette or a frame may ask too.
+  function source:present(item)
+    if not provider.rows then return item end
+    local wanted = id(item)
+    if self.lost ~= nil and self.lost == wanted then return nil end
+    for _, row in ipairs(provider.rows(app) or {}) do
+      if id(row) == wanted then return row end
+    end
+  end
+
+  -- True when the chosen row is gone. That is said once, for Enter, Copy or
+  -- Send. After it the row that is selected now can be used.
+  function source:refuse()
+    local item = self:current()
+    if not item or self:present(item) then return false end
+    self:follow()
+    self.lost, self.chosen = nil, nil
+    app.edit_notice = provider.gone or "No longer in the list"
+    return true
+  end
+
   function source:load(append)
     self.due, self.retry_more = nil, false
+    if provider.rows then return self:follow() end
     local revision = self.revision
     local query_text = field.value
     provider.run(self, query_text, append and self.cursor or nil, function(items, err, cursor)
@@ -241,6 +299,7 @@ function ui.start_source(app, source, view, provider, query)
   end
   function source:selection_value()
     local item = self:current()
+    item = item and self:present(item)
     if item then return (provider.copy or provider.label or ui.item_label)(item) end
   end
   function source:counter()
@@ -254,12 +313,21 @@ function ui.start_source(app, source, view, provider, query)
     if item == more then
       if not source.pending_read then source:load(true) end
     else
-      local _, err = provider.open(item, app)
+      if source:refuse() then return end
+      local _, err = provider.open(source:present(item), app)
       app.edit_notice = err or app.edit_notice
     end
   end
   function field:on_change() source:schedule() end
   source:schedule()
+  if provider.rows then
+    local handle = results.handle
+    function results:handle(key, ...)
+      if key ~= "open" then source.lost, source.chosen = nil, nil end
+      return handle(self, key, ...)
+    end
+    ui.refetch(app)
+  end
 end
 
 function ui.read_search_json(page, argv, options, done)

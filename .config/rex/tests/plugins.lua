@@ -175,7 +175,8 @@ local function source_results(app, query)
   local source = assert(app.source, "Expected inline source search")
   check(#app.pages == 0 and not app.closed)
   key(app, "insert", query)
-  load_source(app, assert(source.due))
+  -- A list that is loaded has its matches by now. Any other search waits first.
+  load_source(app, source.due or assert(source.matched) and os.clock())
   screen(app)
   return source
 end
