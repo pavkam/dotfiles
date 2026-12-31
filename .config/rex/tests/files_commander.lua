@@ -145,7 +145,7 @@ local function fixture(opts)
   ctx.focused, ctx.new_panes = work_id, {}
   local function get(id)
     local target = ctx.targets[id]
-    if not target or not target.loc then return nil, "Files pane unavailable" end
+    if not target or not target.loc then return nil, "Files pane unavailable", true end
     local copy = snapshot(target)
     copy.loc = snapshot(target.loc)
     return copy

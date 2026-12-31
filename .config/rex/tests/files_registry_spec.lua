@@ -92,7 +92,7 @@ describe("The registry of Files panes", function()
       results = { coroutine.resume(thread) }
       assert(results[1], results[2])
     until coroutine.status(thread) == "dead"
-    return results[2], results[3]
+    return results[2], results[3], results[4]
   end
   local function kinds(events)
     local out = {}
@@ -135,14 +135,16 @@ describe("The registry of Files panes", function()
     local one = pane(1)
     pane(2).publish({ path = "/b" })
     fault = function(name) if name == "target.resolve" then return { ok = false, stderr = "Rex is away\nmore" } end end
-    local found, err = finish(function() return one.get(block(2), exec) end)
+    local found, err, gone = finish(function() return one.get(block(2), exec) end)
     assert.is_nil(found)
     assert.equal("Rex is away", err)
+    assert.is_false(gone)
     fault = nil
     blocks[block(2)] = nil
-    found, err = finish(function() return one.get(block(2), exec) end)
+    found, err, gone = finish(function() return one.get(block(2), exec) end)
     assert.is_nil(found)
     assert.truthy(err:find("no longer available", 1, true))
+    assert.is_true(gone)
     sh("rm -r '" .. folder(2) .. "'")
     found, err = one.notify(block(2), "refresh", { path = "/a" }, { path = "/b" })
     assert.is_nil(found)
@@ -170,6 +172,8 @@ describe("The registry of Files panes", function()
       assert.equal("refresh /1, refresh /2", kinds(events))
       assert.equal(2, events_of(2))
       two.done(events[1])
+      assert.is_false(two.waiting())
+      two.later(true)
       assert.is_false(two.waiting())
       -- The second one has to wait for something, and a third comes.
       two.later()

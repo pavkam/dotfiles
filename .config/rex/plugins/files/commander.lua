@@ -877,7 +877,6 @@ function M.new(ui, fs, ops, opts)
 
   local function refresh_after_write(jobs, method, work)
     local errors = {}
-    panel.wrote = (panel.wrote or 0) + 1
     -- A viewer that is shutting down shows nothing more.
     local err = not work.finishing and load(work.exec) or nil
     if err then errors[#errors + 1] = fs.format(panel.loc) .. " · " .. err end
@@ -911,9 +910,11 @@ function M.new(ui, fs, ops, opts)
 
   -- Marks what differs from the folder of another pane. told: the other pane asks
   -- for it, and expected is the number of marks it saw here. Otherwise this pane
-  -- asks, and expected is what it saw there. Returns false when it has to wait.
+  -- asks, and expected is what it saw there. Returns false when it has to start
+  -- over, and true after that if Rex did not answer.
   local function compare(other_id, other, expected, exec, told)
-    local loc, count, shown, wrote = at(panel.loc, panel.loc.path), mark_count(), panel.shown, panel.wrote
+    local loc, count, shown = at(panel.loc, panel.loc.path), mark_count(), panel.shown
+    local covered = panel.covered
     if told and count ~= expected then
       app:notify("Marks changed. Compare again.", "warning")
       return true
@@ -928,10 +929,14 @@ function M.new(ui, fs, ops, opts)
       app:notify(fs.format(other) .. " · " .. (failure or "Cannot compare directory"), "warning")
       return true
     end
-    local current = panes.get(other_id, exec)
-    -- Decide here, after the last wait. Marks belong to a question while one is
-    -- open, and a write since the start may have changed what was read.
-    if #app.pages > 0 or panel.wrote ~= wrote then return false end
+    local current, problem, gone = panes.get(other_id, exec)
+    -- Decide here, after the last wait, and not on answers from before a dialog.
+    if panel.covered ~= covered then return false end
+    if not current and not gone then
+      if told then return false, true end
+      app:notify(problem or "Could not read the selected Files pane", "warning")
+      return true
+    end
     if not current or current.id ~= other_id or not same(current.loc, other) or not same(panel.loc, loc) then
       if not told then app:notify("The selected Files pane changed. Choose a pane again.", "warning") end
       return true
@@ -956,59 +961,47 @@ function M.new(ui, fs, ops, opts)
     end
     publish_marks()
     if not told then
-      local ok, problem = panes.notify(other_id, "compare", loc, other, expected)
-      if not ok then warning = problem or "Could not notify the selected Files pane" end
+      local ok, refused = panes.notify(other_id, "compare", loc, other, expected)
+      if not ok then warning = refused or "Could not notify the selected Files pane" end
     end
     app:notify(warning or ("Differences marked · %d · Metadata only"):format(count), "info")
     return true
   end
 
-  -- Does what other panes ask for, one after the other. All of it waits while a
-  -- question, a prompt or a write is open here, and what waits keeps its file.
+  -- Handles an event of another pane. Returns the same as compare, and third
+  -- whether nothing on screen changed.
+  local function take_event(event, exec)
+    if event.kind == "refresh" then
+      refresh()
+      return true
+    end
+    -- Either pane may have navigated while this request waited in the queue.
+    if not same(panel.loc, event.to) then return true, nil, true end
+    local covered = panel.covered
+    local sender, _, gone = panes.get(event.source_id, exec)
+    if panel.covered ~= covered then return false end
+    if not sender then return gone == true, not gone, true end
+    if sender.id ~= event.source_id or not same(sender.loc, event.from) then return true, nil, true end
+    return compare(event.source_id, event.from, event.marks or 0, exec, true)
+  end
+  -- Does what other panes ask for, one after the other. What has to start over
+  -- keeps its file, and the later ones stay behind it.
   local function take_events(exec)
-    local events, changed = panes.events(exec), false
-    for _, event in ipairs(events or {}) do
-      if #app.pages > 0 then
-        panes.later()
+    local changed = false
+    for _, event in ipairs(panes.events(exec) or {}) do
+      local handled, pause, quiet = take_event(event, exec)
+      if not handled then
+        panes.later(pause)
         break
       end
-      if event.kind == "refresh" then
-        refresh()
-        changed = true
-      elseif same(panel.loc, event.to) then
-        -- Either pane may have navigated while this request waited in the queue.
-        local sender = panes.get(event.source_id, exec)
-        local wait = #app.pages > 0
-        if not wait and sender and sender.id == event.source_id and same(sender.loc, event.from) then
-          wait = not compare(event.source_id, event.from, event.marks or 0, exec, true)
-          changed = true
-        end
-        if wait then
-          panes.later()
-          break
-        end
-      end
       panes.done(event)
+      changed = changed or not quiet
     end
     return changed
   end
   local function poll_panes()
-    if not panes then return end
-    local readers = app.readers or {}
-    if #app.pages > 0 then
-      -- This page stands still under another one, and its answers would be old
-      -- when it goes on. Events start over then. A comparison is asked for again.
-      if readers["pane-events"] then
-        app:cancel_named("pane-events")
-        panes.later()
-      end
-      if readers.compare then
-        app:cancel_named("compare")
-        app:notify("Compare stopped, because something else was opened. Compare again.", "warning")
-      end
-    elseif not readers["pane-events"] and panes.waiting() then
-      app:effect("pane-events", take_events)
-    end
+    if not panes or #app.pages > 0 or app.readers and app.readers["pane-events"] or not panes.waiting() then return end
+    app:effect("pane-events", take_events)
   end
 
   local function clear_marks(path, recursive)
@@ -1499,7 +1492,7 @@ function M.new(ui, fs, ops, opts)
           self:notify("Comparing…", "info")
           self:effect("compare", function(exec)
             if not compare(dest.id, dest.loc, dest.marks or 0, exec) then
-              self:notify("Not compared, because files changed meanwhile. Compare again.", "warning")
+              self:notify("Not compared, because something else was opened. Compare again.", "warning")
             end
           end)
         end
@@ -1680,6 +1673,14 @@ function M.new(ui, fs, ops, opts)
   end)
   -- Re-root from outside (the work pane moved to another machine).
   panel.visit, panel.going = visit, visiting
+  -- This page stands still under another one and while another tab is shown.
+  -- What it had asked for by then is old when it goes on.
+  function panel.cover() panel.covered = (panel.covered or 0) + 1 end
+  local push = app.push
+  function app:push(page)
+    panel.cover()
+    return push(self, page)
+  end
   return app, panel
 end
 

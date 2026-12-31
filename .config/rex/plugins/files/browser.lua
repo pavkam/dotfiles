@@ -1676,7 +1676,10 @@ function switch(index)
   if active ~= next_tab then
     app:cancel_read()
     app:end_source()
-    if manager then manager:end_source() end
+    if manager then
+      manager:end_source()
+      if active == "files" then panel.cover() end
+    end
     if hosted then hosted:cancel() end
     app:unobserve("files.refs")
     app.pulse_start = nil

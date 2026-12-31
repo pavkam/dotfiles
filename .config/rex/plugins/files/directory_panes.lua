@@ -136,11 +136,12 @@ function M.new(host, fs, ui, open)
     return items
   end
 
+  -- Returns the pane, or nil, a reason, and true if Rex says that it is gone.
   function panes.get(id, exec)
     if not uuid(id) then return nil, unavailable end
     local items, err = resolve({ id }, exec)
     if items and items[1] then return items[1] end
-    return nil, err or unavailable
+    return nil, err or unavailable, not err
   end
 
   -- The other panes, and after nil this one. names adds the name of each one's
@@ -230,7 +231,7 @@ function M.new(host, fs, ui, open)
   end
 
   -- The events in the order they came, oldest first. Call done(event) once it was
-  -- handled, or later() to get the ones that are left again.
+  -- handled, or later() to get the ones that are left again, if need be after a pause.
   function panes.events(exec)
     local seen = signals
     local found, err = command(exec, { "ls", "-1", own })
@@ -262,7 +263,7 @@ function M.new(host, fs, ui, open)
     return events
   end
   function panes.done(event) os.remove(event.path) end
-  function panes.later() signals = signals + 1 end
+  function panes.later(pause) signals, retry = signals + 1, pause and os.time() + 2 or 0 end
   return panes
 end
 

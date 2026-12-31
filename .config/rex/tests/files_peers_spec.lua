@@ -7,7 +7,7 @@ local commander = assert(loadfile(root .. "/plugins/files/commander.lua"))()
 local transfer_ui = assert(loadfile(root .. "/plugins/files/transfer_ui.lua"))()
 
 describe("Files and its other panes", function()
-  local app, panel, jobs, folders, peers, inbox, told, looks, writes, opened, old_rex, motion, problem
+  local app, panel, jobs, folders, peers, inbox, told, looks, writes, opened, old_rex, motion, problem, paused
 
   local function entry(path, size)
     return { path = path, name = path:match("[^/]+$"), kind = "file", is_dir = false, size = size or 5, mtime = 100,
@@ -41,8 +41,11 @@ describe("Files and its other panes", function()
     for _, job in ipairs(jobs) do if not job.done then names[#names + 1] = job.name end end
     return table.concat(names, " ")
   end
+  -- The run loop ticks only the page on top.
   local function tick()
-    app:on_tick(os.time())
+    local page = app
+    while #page.pages > 0 do page = page.pages[#page.pages] end
+    if page.on_tick then page:on_tick(os.time()) end
     return waiting()
   end
   local function marked()
@@ -79,11 +82,15 @@ describe("Files and its other panes", function()
     local fs = {
       format = function(loc) return loc.path end,
       parse = function(text) return { path = text } end,
+      -- A command answers what is true when it starts, not when it is heard.
       list = function(loc, exec)
+        local rows
+        for i, e in ipairs(folders[loc.path] or {}) do
+          rows = rows or {}
+          rows[i] = entry(e.path, e.size)
+        end
         exec({ "list" .. loc.path })
-        local rows = {}
-        if not folders[loc.path] then return nil, "Cannot read " .. loc.path end
-        for i, e in ipairs(folders[loc.path]) do rows[i] = entry(e.path, e.size) end
+        if not rows then return nil, "Cannot read " .. loc.path end
         return rows, nil, loc
       end,
       identify = function(locs, exec)
@@ -109,19 +116,20 @@ describe("Files and its other panes", function()
     end
     local panes = { id = id(1), label = "Files" }
     function panes.list(exec, names)
-      exec({ "panes" })
       looks[#looks + 1] = names and "list with names" or "list"
-      if problem then return nil, problem end
-      local found = {}
+      local found, failed = {}, problem
       for n in pairs(peers) do found[#found + 1] = record(n, names) end
+      exec({ "panes" })
+      if failed then return nil, failed end
       return found, nil, { id = id(1), label = "Mine", window_id = "w", session_id = "s" }
     end
     function panes.get(n, exec)
-      exec({ "pane" })
       looks[#looks + 1] = "get"
-      local found = record(n)
+      local found, failed = record(n), problem
+      exec({ "pane" })
+      if failed then return nil, failed, false end
       if found then return found end
-      return nil, "This Files pane is no longer available"
+      return nil, "This Files pane is no longer available", true
     end
     function panes.notify(n, kind, from, to)
       if not peers[n] then return nil, "This Files pane is no longer available" end
@@ -156,7 +164,10 @@ describe("Files and its other panes", function()
       assert.equal(e, table.remove(inbox, 1))
       inbox.seen = inbox.seen - 1
     end
-    function panes.later() again = true end
+    function panes.later(pause)
+      again = not pause
+      paused = pause or false
+    end
     app, panel = commander.new(ui, fs, ops, { start = { path = "/a" }, icons = false, panes = panes,
       preferences = ui.preferences("files", false), transfer_ui = transfer_ui.new(ui, fs, false), host = host })
     answer("list/a")
@@ -194,7 +205,9 @@ describe("Files and its other panes", function()
     end)
 
     it("says why there are no panes, and asks for a folder when there are none", function()
+      app:handle("quit")
       problem = "Rex is away"
+      app:handle("transfer_copy")
       answer("panes")
       shows("Rex is away")
       app:handle("quit")
@@ -208,8 +221,8 @@ describe("Files and its other panes", function()
     it("starts nothing when the pane has moved or gone, at any stage", function()
       for _, change in ipairs({ { path = "/c" }, false }) do
         for _, stage in ipairs({ "choice", "write" }) do
-          if #app.pages == 0 then app:handle("transfer_copy") end
           peers[id(2)] = { path = "/b" }
+          if #app.pages == 0 then app:handle("transfer_copy") end
           answer("panes")
           draw()
           if stage == "choice" then peers[id(2)] = change or nil end
@@ -263,8 +276,9 @@ describe("Files and its other panes", function()
     -- Not again at once.
     assert.equal("", waiting())
     app:poll_work(os.clock() + 1)
-    assert.equal("pane", waiting())
     peers[id(3)] = { path = "/c" }
+    answer("pane")
+    app:poll_work(os.clock() + 1)
     answer("pane")
     assert.is_nil(draw():find("Opening Files pane", 1, true))
     assert.equal(1, #app.pages)
@@ -311,34 +325,36 @@ describe("Files and its other panes", function()
       assert.same({}, told)
     end)
 
-    it("stops when something else is opened", function()
+    it("is not decided on answers from before something else was opened", function()
       answer("list/a")
+      answer("list/b")
       app:handle("mkdir")
-      assert.equal("", tick())
+      answer("pane")
       app:handle("quit")
-      shows("Compare stopped")
       assert.equal("", waiting())
+      shows("something else was opened")
       assert.equal("", marked())
       assert.same({}, told)
     end)
 
-    it("is not decided on what was read before a write here", function()
+    it("is not decided on answers from before another tab was shown", function()
       answer("list/a")
-      choose("one")
-      app:handle("remove")
-      answer("identify")
-      draw()
-      app:handle("accelerator", "d")
-      answer("remove")
+      answer("list/b")
+      panel.cover()
+      answer("pane")
+      shows("something else was opened")
+      assert.equal("", marked())
+      assert.same({}, told)
+    end)
+
+    it("says so when Rex does not answer the last look", function()
       answer("list/a")
-      answer("panes")
-      if #app.pages > 0 then app:handle("quit") end
-      assert.same({ "remove /a/one" }, writes)
+      problem = "Rex is away"
       answer("list/b")
       answer("pane")
-      shows("files changed meanwhile")
+      shows("Rex is away")
       assert.equal("", marked())
-      assert.same({ }, told)
+      assert.same({}, told)
     end)
 
     it("keeps rows that a refresh brought during its reads", function()
@@ -356,7 +372,7 @@ describe("Files and its other panes", function()
     end)
 
     it("changes nothing when marks, a folder or the pane changed meanwhile", function()
-      for _, change in ipairs({ "mark", "there", "gone", "question" }) do
+      for _, change in ipairs({ "mark", "there", "gone" }) do
         if waiting() == "" then
           app:handle("compare")
           answer("panes")
@@ -365,18 +381,16 @@ describe("Files and its other panes", function()
           answer("pane")
         end
         answer("list/a")
-        answer("list/b")
         if change == "mark" then
           choose("one")
           app:handle("mark")
         elseif change == "there" then peers[id(2)] = { path = "/c" }
-        elseif change == "gone" then peers[id(2)] = nil
-        else app:handle("mkdir") end
+        elseif change == "gone" then peers[id(2)] = nil end
+        answer("list/b")
         answer("pane")
         assert.equal(change == "mark" and "one" or "", marked())
         assert.same({}, told)
         if marked() ~= "" then app:handle("quit") end
-        if #app.pages > 0 then app:handle("quit") end
         peers[id(2)] = { path = "/b" }
       end
     end)
@@ -394,12 +408,14 @@ describe("Files and its other panes", function()
       answer("events")
       assert.equal("pane", waiting())
       app:handle("mkdir")
+      answer("pane")
       assert.equal("", tick())
+      app:handle("quit")
+      assert.equal("", tick()) -- hears the old answer and drops it
+      assert.equal("events", tick())
       assert.equal(1, #inbox)
       assert.equal("", marked())
-      app:handle("quit")
       peers[id(2)] = { path = "/c" } -- the sender has moved on
-      assert.equal("events", tick())
       answer("events")
       answer("pane")
       assert.equal(0, #inbox)
@@ -419,7 +435,9 @@ describe("Files and its other panes", function()
       assert.equal("", marked())
       assert.equal(1, #inbox)
       app:handle("quit")
-      tick()
+      assert.equal("pane", tick())
+      answer("pane")
+      assert.equal("events", tick())
       answer("events")
       answer("pane")
       answer("list/a")
@@ -428,6 +446,27 @@ describe("Files and its other panes", function()
       assert.equal("two", marked())
       assert.equal(0, #inbox)
       assert.same({}, told)
+    end)
+
+    it("keep their place when Rex does not answer, and are tried again after a pause", function()
+      event("compare")
+      tick()
+      problem = "Rex is away"
+      answer("events")
+      answer("pane")
+      assert.equal(1, #inbox)
+      assert.is_true(paused)
+      assert.equal("", tick())
+      problem = nil
+      event("refresh") -- a new one ends the pause
+      assert.equal("events", tick())
+      answer("events")
+      answer("pane")
+      answer("list/a")
+      answer("list/b")
+      answer("pane")
+      assert.equal("two", marked())
+      assert.equal(0, #inbox)
     end)
 
     it("are handled one after the other, and none is lost during a slow read", function()
@@ -465,6 +504,73 @@ describe("Files and its other panes", function()
       tick()
       app:cancel_effects()
       assert.equal(1, #inbox)
+    end)
+  end)
+
+  -- The real run loop with a fake terminal. A step is a key, or a function that
+  -- does something and may return a key. A pass of the loop follows each one, and
+  -- a second goes by.
+  describe("in the run loop", function()
+    local real, clock
+    before_each(function()
+      real = { input = ui.input, render = ui.render, full_screen = ui.full_screen, input_wait = ui.input_wait }
+      ui.full_screen = function(_, _, run) run() end
+      ui.input_wait, ui.render = function() end, function() end
+      _G.rex.block = { call = function() return { rows = 24, columns = 100 } end }
+      _G.rex.sleep = function() end
+      local now = os.time()
+      clock = stub(os, "time", function() return now end)
+      function clock.advance() now = now + 1 end
+    end)
+    after_each(function()
+      for name, value in pairs(real) do ui[name] = value end
+      clock:revert()
+    end)
+    local function run(steps)
+      local n, between = 0, false
+      ui.input = function()
+        return function()
+          between = not between
+          if not between then return "idle" end
+          clock.advance()
+          n = n + 1
+          local step = steps[n]
+          if type(step) == "function" then step = step() end
+          return step or n > #steps and "quit" or "idle"
+        end
+      end
+      app:run()
+    end
+    local function done(name)
+      return function()
+        for _, job in ipairs(jobs) do
+          if job.name == name and not job.done then job.done = true return end
+        end
+        error("Nothing runs " .. name)
+      end
+    end
+    local function other_moves()
+      folders["/c"] = { entry("/c/three") }
+      peers[id(2)] = { path = "/c", marks = 4 }
+    end
+
+    it("Compare does not use an answer from before a dialog that stayed open", function()
+      local seen
+      run{ "compare", done("panes"), "open", done("pane"), done("list/a"), done("list/b"), "mkdir", done("pane"),
+        other_moves, false, false, false, false, "quit", false, function() seen = marked() end }
+      assert.equal("", seen)
+      assert.same({}, told)
+    end)
+
+    it("an event is looked at again after a dialog that stayed open", function()
+      local seen, left
+      event("compare")
+      run{ false, done("events"), done("pane"), done("list/a"), done("list/b"), "mkdir", done("pane"),
+        other_moves, false, false, false, false, "quit", false, function() left = #inbox end,
+        done("events"), done("pane"), false, function() seen = marked() end }
+      assert.equal(1, left)
+      assert.equal("", seen)
+      assert.equal(0, #inbox)
     end)
   end)
 
