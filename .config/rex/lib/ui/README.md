@@ -598,10 +598,15 @@ paths. Cancel starts focused in that case. The source list stacks above the
 field at `compact_max` columns or less (default 50).
 
 Custom cards use `app:card(page, layout)` and `ui.operation()`. Add the
-operation to the body before the buttons, reserve `work:rows()` rows and
+operation to the body before the buttons, reserve `work:rows(width)` rows and
 route keys through `work:handle(key)` while visible. Start with
 `work:start(owner, page, cancel, primary, input, run)`. Pass nil for a
 read-only review without an editor.
+
+Return errors as they are. The operation escapes them on the screen, gives them
+the free rows and scrolls the rest with the arrows, page keys, wheel and
+scrollbar. **Ctrl+C** copies the summary and the errors in full, without the
+line breaks of the screen.
 
 Set `invalidates` on a prompt, `ui.item_prompt`, `ui.transfer_dialog` or
 `ui.operation` to the query keys the work changes, or to a function that

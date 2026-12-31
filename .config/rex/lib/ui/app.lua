@@ -1724,7 +1724,7 @@ function app:prompt(opts)
       if work and not work.hidden then return work:handle(...) end
       return form:handle(page, ...)
     end,
-    on_layout = function(page, _, h)
+    on_layout = function(page, w, h)
       title.hidden, buttons.hidden = page.bordered or not opts.title or h < 3, h < 2
       local running = work and not work.hidden
       local room = h - (title.hidden and 0 or 1) - (buttons.hidden and 0 or 1) - 1
@@ -1733,7 +1733,7 @@ function app:prompt(opts)
       below.hidden = h - feedback.height < (running and 7 or 5)
       if running then
         local extra = (title.hidden and 0 or 1) + (below.hidden and 0 or 1)
-        work.height = math.min(work:rows(), math.max(1, h - 3 - extra))
+        work.height = math.min(work:rows(w), math.max(1, h - 3 - extra))
       end
     end,
   }
@@ -1744,7 +1744,7 @@ function app:prompt(opts)
     page.bordered = border
     local width = math.max(1, cw - (border and 4 or 0) - 2)
     lines = problem and ui.wrap_words(problem, width) or {}
-    local extra = (work and work:rows() or 0) + #lines
+    local extra = (work and work:rows(width + 2) or 0) + #lines
     return cw, math.min(h - (border and 2 or 0), rows + (border and 2 or 3) + extra), border, matches + extra
   end, opts, 64) and true
 end
@@ -1840,7 +1840,7 @@ function app:confirm(question, accepted, opts)
     local actions = gap.hidden and 1 or 2
     if running then
       -- One row of the question stays, and progress gets the others it needs.
-      work.height = math.max(1, math.min(work:rows(), h - inset - actions - 1))
+      work.height = math.max(1, math.min(work:rows(iw), h - inset - actions - 1))
       actions = actions + work.height
     end
     copy.rows, copy.height = rows, math.max(1, math.min(math.max(#rows, min_h - inset - actions), h - inset - actions))

@@ -60,6 +60,10 @@ function activity:overlay(lines, now, box)
   return now + 0.05
 end
 
+-- The keys that move the reason of a failure.
+local scrolls = { up = true, down = true, page_up = true, page_down = true, first = true, last = true,
+  wheel_up = true, wheel_down = true }
+
 -- A dialog owns the job until it has finished cleanup. Unlike a replaceable
 -- preview, a write cannot just be killed when the user presses Escape.
 function ui.operation(opts)
@@ -68,14 +72,17 @@ function ui.operation(opts)
   local work = ui.column{ hidden = true }
   local gap = ui.label{ text = "" }
   local interval = 0.08
+  local copy_hint = "  Ctrl+C Copy"
   local spinner = ui.spinner("braille", interval)
   local feed = ui.activity_feed{
     heading = function(_, w)
       local text = work.summary or (work.cancelled and "Stopping safely…" or work.message or "Preparing…")
       local count = work.total and not work.summary and ("  %d of %d"):format(work.done, work.total) or ""
       local mark = work.summary and "" or spinner:frame() .. " "
+      local style = "accent"
+      if work.errors and w >= ui.width(text) + ui.width(copy_hint) then count, style = copy_hint, "muted" end
       return ui.row{ height = 1, ui.label{ text = { mark, "accent" }, width = ui.width(mark) },
-        ui.label{ text = { text, "title" } }, ui.label{ text = { count, "accent" }, width = math.min(w, #count) } }
+        ui.label{ text = { text, "title" } }, ui.label{ text = { count, style }, width = math.min(w, #count) } }
     end,
     render = function(e, w)
       return { { e.failed and "× " or "✓ ", e.failed and "danger" or "success" },
@@ -97,14 +104,26 @@ function ui.operation(opts)
     events[#events + 1] = { id = self.done, text = text, failed = failed }
     feed:update(self, events)
   end
-  function work:rows()
-    return self.hidden and 0 or 3 + (self.errors and 4 or #feed.events)
+  -- The rows that show everything at a width of w, by default the last one.
+  -- With less room the reason of a failure scrolls.
+  function work:rows(w)
+    if self.hidden then return 0 end
+    if not self.errors then return 3 + #feed.events end
+    w = math.max(1, w or self.errors.last_width or self.page.width or 1)
+    if self.measured ~= w then
+      self.measured, self.reason_rows = w, 0
+      for _, line in ipairs(self.errors.text) do
+        self.reason_rows = self.reason_rows + #ui.wrap_words(line, w)
+      end
+    end
+    return 3 + self.reason_rows
   end
-  function work:arrange(_, h)
-    gap.hidden = h < self:rows()
+  function work:arrange(w, h)
+    local rows = self:rows(w)
+    gap.hidden = h < rows
     feed.height = self.errors and 1 or math.min(#feed.events + 1, math.max(1, h - (gap.hidden and 1 or 2)))
     -- The reason of a failure needs the row more than a finished bar.
-    meter.hidden = h < (self.errors and 4 or 2)
+    meter.hidden = h < 2 or self.errors ~= nil and h < rows - 1
   end
   function work:cancel()
     if not self.thread then return end
@@ -154,6 +173,12 @@ function ui.operation(opts)
     end
     return summary, errors
   end
+  -- What happened, line by line and as it is: only the screen escapes a name.
+  local function report(summary, errors)
+    local lines = { summary or "Nothing was done" }
+    for _, line in ipairs(type(errors) == "table" and errors or { errors }) do lines[#lines + 1] = tostring(line) end
+    return lines
+  end
   -- The viewer goes away, and nothing draws or polls any more. The step that
   -- runs is waited for, however long it takes: no limit here is right for every
   -- file. After it only cleaning up and putting back still run, as after Cancel.
@@ -166,9 +191,7 @@ function ui.operation(opts)
     summary, errors = settle(ok, summary, errors)
     if not self.failed then return end
     -- Nobody sees the dialog any more, and it may say where a file was left.
-    local lines = { summary or "Nothing was done" }
-    for _, line in ipairs(type(errors) == "table" and errors or { errors }) do lines[#lines + 1] = line end
-    ui.sys.report(lines)
+    ui.sys.report(report(summary, errors))
   end
   -- covered: another page is on top, so finish but leave closing for later.
   function work:poll(now, covered)
@@ -200,7 +223,12 @@ function ui.operation(opts)
     self.summary, meter.animate = summary, false
     cancel.label, cancel.width, page.focus = "&Close", 9, cancel
     if errors and #errors > 0 then
-      self.errors = ui.text_view{ text = errors }
+      self.reason, self.measured = table.concat(report(summary, errors), "\n"), nil
+      local shown = {}
+      for _, text in ipairs(errors) do
+        for line in (tostring(text) .. "\n"):gmatch("(.-)\r?\n") do shown[#shown + 1] = ui.display(line) end
+      end
+      self.errors = ui.text_view{ text = shown, word_wrap = true, scrollbar = true }
       self[4] = self.errors
       feed.burst = nil
       self.errors.focusable = false
@@ -218,8 +246,12 @@ function ui.operation(opts)
       if self.summary then self.owner:pop() else self:cancel() end
       return true
     end
-    if self.errors and (key == "up" or key == "down" or key == "page_up" or key == "page_down") then
-      return self.errors:handle(key)
+    if self.errors then
+      if key == "copy" then
+        self.page:copy_value(self.reason)
+        return true
+      end
+      if scrolls[key] then return self.errors:handle(key) end
     end
     if key ~= "click" and key ~= "accelerator" and key ~= "open" and key ~= "idle" then return true end
   end
@@ -313,18 +345,23 @@ function ui.item_prompt(owner, opts)
     items.disabled = not work.hidden
   end
   local right = ui.column{ form, work }
-  function right:arrange(_, h)
-    work.height = math.min(work:rows(), math.max(1, h - 2))
+  function right:arrange(w, h)
     form.height = form:height_for(page)
+    work.height = math.min(work:rows(w), math.max(1, h - (work.errors and form.height or 2)))
     form.hidden = not work.hidden and h < (work.errors and 5 or 4)
     if form.hidden then work.height = h end
   end
   local split = ui.split{ master = left, detail = right, breakpoint = "xs", ratio = 0.39,
     gutter = 2, min_master = 18, min_detail = 26, min_height = 5,
-    detail_height = function(_, h)
+    detail_height = function(self, h)
       -- Extra height belongs below the field, not between it and the list.
-      return math.max(form:height_for(page) + work:rows(), h - 1 - (3 + count))
+      return math.max(form:height_for(page) + work:rows(self.room), h - 1 - (3 + count))
     end }
+  -- The rows for the progress or its result in a dialog of w by h cells.
+  local function work_rows(w, h)
+    local mode, master = ui.split_mode(split, w, h)
+    return work:rows(mode == "side" and w - master - 1 - split.gutter or w)
+  end
   local below = ui.label{ text = "" }
   local buttons = ui.dialog_buttons(cancel, primary)
   local body = ui.column{ heading, split, below, buttons }
@@ -338,7 +375,8 @@ function ui.item_prompt(owner, opts)
       -- or progress. Leave space for the failure reason before adding gaps.
       split.min_height = work.errors and 7 or 6
       local side = ui.split_mode(split, w, h) == "side"
-      local needed = form:height_for(page) + work:rows() + (side and 0 or 4)
+      split.room = w
+      local needed = form:height_for(page) + work_rows(w, h) + (side and 0 or 4)
       below.hidden = h < math.max(8, needed + 2)
       local room = h - (heading.hidden and 1 or 2) - (below.hidden and 0 or 1)
       -- An exceptionally short pane must still expose the input and controls.
@@ -383,7 +421,8 @@ function ui.item_prompt(owner, opts)
     local source_rows = 3 + count
     local fields, matches = form:height_for(page)
     local base = wide and math.max(6, source_rows) or source_rows + 1 + fields - matches
-    local rows = wide and math.max(base, fields + work:rows()) or base + matches + work:rows()
+    local result = work_rows(inner, h)
+    local rows = wide and math.max(base, fields + result) or base + matches + result
     return width, math.min(h - (border and 2 or 0), rows + (border and 2 or 3)), border, rows - base
   end, opts)
   if opts.check then

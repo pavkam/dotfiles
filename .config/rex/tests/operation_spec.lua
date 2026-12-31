@@ -191,6 +191,106 @@ describe("an operation", function()
     assert.is_nil(words)
   end)
 
+  describe("that failed", function()
+    local path = "/home/user/projects/example/archive/.rex-files.abcdefghij"
+    local errors, runs, copied, answer
+    local copy_text = ui.copy_text
+    before_each(function()
+      runs, copied, answer = 0, {}, true
+      errors = { "/a/tree · Not confirmed: Connection lost. Check /b/tree and " .. path, "Refresh · /b" }
+      ui.copy_text = function(text)
+        copied[#copied + 1] = text
+        return answer, not answer and "No clipboard" or nil
+      end
+    end)
+    after_each(function() ui.copy_text = copy_text end)
+    local function run(work)
+      runs = runs + 1
+      work:step("Moving tree", 0, 1)
+      work.exec({ "move" })
+      return "Move · 0 of 1 completed", errors
+    end
+    local dialogs = {
+      prompt = function() start(run) end,
+      confirm = function()
+        app:confirm({ "Move 2 items?", "/x/one", "/x/two" }, nil, { verb = "Move", run = run })
+        draw()
+        app:handle("accelerator", "m")
+      end,
+      transfer = function()
+        ui.transfer_dialog(app, { title = "Move files", verb = "&Move", source = "/a", value = "/b", icons = false,
+          items = { { name = "one" } }, run = run })
+        draw(100, 24)
+        app:handle("open")
+      end,
+    }
+    -- The text without the borders, breaks and scrollbar of the screen.
+    local function plain(text) return (text:gsub("[│█%s]", "")) end
+
+    for name, open in pairs(dialogs) do
+      it("shows the whole reason where there is room, in a " .. name, function()
+        open()
+        step()
+        for _, size in ipairs({ { 100, 24 }, { 64, 20 } }) do
+          local text = draw(size[1], size[2])
+          assert.truthy(plain(text):find(path, 1, true), text)
+          assert.truthy(text:find("Refresh · /b", 1, true), text)
+          assert.falsy(text:find("█ │", 1, true), text)
+        end
+        assert.truthy(draw(100, 24):find("Ctrl+C Copy", 1, true))
+      end)
+
+      it("scrolls it in a small pane, and can only be closed, in a " .. name, function()
+        for i = 3, 12 do errors[i] = "Refresh · /b" .. i end
+        errors[13] = "Last"
+        for _, size in ipairs({ { 40, 12 }, { 30, 8 } }) do
+          open()
+          step()
+          local text = draw(size[1], size[2])
+          assert.truthy(text:find("█", 1, true), text)
+          assert.falsy(text:find("Last", 1, true), text)
+          for _ = 1, 12 do
+            app:handle("page_down")
+            draw(size[1], size[2])
+          end
+          text = draw(size[1], size[2])
+          assert.truthy(text:find("Last", 1, true), text)
+          app:handle("wheel_up")
+          assert.not_equal(text, draw(size[1], size[2]))
+          for _ = 1, 12 do app:handle("page_up") end
+          assert.truthy(draw(size[1], size[2]):find("/a/tree", 1, true))
+          local before = runs
+          app:handle("accelerator", "m")
+          app:handle("accelerator", "o")
+          assert.equal(before, runs)
+          assert.equal(1, #app.pages)
+          app:handle("open") -- Close has the focus
+          assert.equal(0, #app.pages)
+        end
+      end)
+    end
+
+    it("copies the reason as it is, only on Ctrl+C, and says so", function()
+      errors[1] = errors[1] .. "\27[31m  x"
+      start(run)
+      app:handle("copy")
+      assert.same({}, copied)
+      step()
+      assert.falsy(app:frame(100, 24)[1]:find("\27[31m  x", 1, true))
+      assert.same({}, copied)
+      app:handle("copy")
+      pass()
+      assert.same({ "Move · 0 of 1 completed\n" .. errors[1] .. "\n" .. errors[2] }, copied)
+      assert.truthy(draw(100, 24):find("Copied", 1, true))
+      answer = false
+      app:handle("copy")
+      pass()
+      assert.truthy(draw(100, 24):find("No clipboard", 1, true))
+      assert.equal(1, #app.pages)
+      assert.equal(1, runs)
+    end)
+  end)
+
   it("stays open to say why nothing was done", function()
     start(function(work)
       work.exec({ "copy" })

@@ -1085,7 +1085,7 @@ function M.new(ui, fs, ops, opts)
       end
       local errors, completed, unsure, first_failed = {}, 0, 0, nil
       local function add(job, text)
-        errors[#errors + 1] = ui.display(fs.format(job.from)) .. " · " .. ui.display(text)
+        errors[#errors + 1] = fs.format(job.from) .. " · " .. text
       end
       local step = steps[method] .. "  "
       for i, job in ipairs(jobs) do
@@ -1121,7 +1121,7 @@ function M.new(ui, fs, ops, opts)
       if unsure > 0 then summary = summary .. " · " .. unsure .. " not confirmed" end
       local refresh_errors = refresh_after_write(jobs, method, work)
       if first_failed or select_after then panel.list:select_id(first_failed or select_after) end
-      for _, err in ipairs(refresh_errors) do errors[#errors + 1] = "Refresh · " .. ui.display(err) end
+      for _, err in ipairs(refresh_errors) do errors[#errors + 1] = "Refresh · " .. err end
       return summary, errors
     end
     if progress then return execute(progress) end
@@ -1349,7 +1349,7 @@ function M.new(ui, fs, ops, opts)
           for _, e in ipairs(entries) do clear_marks(e.path, e.kind == "directory") end
         end
         local errors = refresh_after_write({ { to = dest } }, "archive", work)
-        if err and not (err == "Cancelled" and work.cancelled) then table.insert(errors, 1, ui.display(err)) end
+        if err and not (err == "Cancelled" and work.cancelled) then table.insert(errors, 1, err) end
         if ok then return "Created " .. ui.display(fs.format(dest)), errors end
         if #errors == 0 then return "Cancelled · No archive created", errors end
         return state == "unsure" and "Create archive · not confirmed" or "Create archive failed", errors
