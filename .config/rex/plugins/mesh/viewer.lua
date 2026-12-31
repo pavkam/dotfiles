@@ -105,17 +105,21 @@ local function open(kind, id, label)
 end
 
 local function open_item(item)
-  open(item.kind, item.target or item.id, item.host and model.short(item.target, data.host) or item.label)
+  open(item.kind == "machine" and "node" or item.kind, item.target or item.id, item.host and model.short(item.target, data.host) or item.label)
 end
 
 local function tree()
   return ui.tree{
-    roots = {}, empty = "Loading…", wheel_select = true, search_branches = true,
-    format = function(item) return model.row(item, data, width) end,
+    roots = {}, empty = "Loading…", wheel_select = true, search_branches = true, whole_records = true,
+    render_branch = function(item, selected) return model.branch(item, data, width, selected) end,
+    render = function(item, w, selected) return model.leaf(item, data, w, width, selected) end,
     search_text = function(item)
-      if item.kind == "node" then return item.label end
+      if item.kind == "node" then return item.label .. " " .. (model.system(item.node) or "") end
+      -- Without its computer above it, this row would not say whose it is.
+      if item.kind == "machine" then return "" end
       if item.kind == "channel" then return item.label .. " " .. item.channel.description end
-      return table.concat({ item.agent.address, item.agent.role, item.agent.description, item.agent.workspace }, " ")
+      return table.concat({ item.agent.address, item.agent.role, item.agent.description, item.agent.workspace,
+        model.openclaw(item.agent) and "openclaw" or "" }, " ")
     end,
     on_open = function(_, item) open_item(item) end,
   }
@@ -238,7 +242,7 @@ app = ui.app{
     local item = active() ~= recent and tabs.index < 3 and view():current()
     local enter = item and item.children and (view():is_expanded(item) and "Fold" or "Unfold") or "Open"
     local hints = { ui.views_hint, { "↵", enter, action = "open" }, ui.move_hint, ui.refresh_hint, ui.close_hint }
-    if item and item.kind ~= "agent" then hints[#hints + 1] = ui.details_hint end
+    if item and (item.kind == "node" or item.kind == "channel") then hints[#hints + 1] = ui.details_hint end
     local stopped = data and data.stopped
     if stopped or old then
       hints[#hints + 1] = { "F5", stopped and "Start mesh" or "Restart mesh", short = stopped and "Start" or "Restart",
@@ -256,7 +260,7 @@ app = ui.app{
     local wrong = trouble()
     if wrong then return #view().items > 0 and wrong or nil end
     local item = tabs.index == 1 and nodes:current()
-    if item and item.kind == "node" then
+    if item and item.node then
       local why = model.problem(item.node, data)
       if why ~= "" then return why end
     end
@@ -274,8 +278,14 @@ app = ui.app{
     width = w
     chart.hidden = h < 20 or w < 60 or not data or data.messages == 0 or posts.query ~= ""
     -- A tree keeps all its rows. The list of messages can be endless, so it keeps ten.
-    local used = #view().items
-    if tabs.index == 3 then used = math.min(10, used) * 2 + (chart.hidden and 0 or chart.height) end
+    local used = 0
+    if tabs.index == 3 then used = math.min(10, #posts.items) * 2 + (chart.hidden and 0 or chart.height)
+    else
+      for _, item in ipairs(view().items) do
+        if used > h then break end
+        used = used + (item.children and 1 or #model.leaf(item, data, w, w))
+      end
+    end
     latest.height = 2 + 2 * #recent.items
     latest.hidden = #recent.items == 0 or h - tabs.height - used < latest.height
     if latest.hidden and self.focus == latest then self.focus = view() end

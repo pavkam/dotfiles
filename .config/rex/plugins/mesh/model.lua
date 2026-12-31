@@ -1,6 +1,7 @@
 -- What the Mesh pane says about one reply of `mesh overview`. No reads and no widgets here.
 local ui = ...
 local M = {}
+local unpack = table.unpack or unpack
 
 local hex = ("%x"):rep(4)
 local uuid = "%-" .. hex .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. hex .. hex .. "$"
@@ -13,6 +14,14 @@ ui.register_icon("role_review", 0xF002, "⌕", "?")
 ui.register_icon("role_test", 0xF0C3, "✓", "+")
 ui.register_icon("role_design", 0xF1FC, "✎", "~")
 ui.register_icon("role_build", 0xF0AD, "⚒", "T")
+ui.register_icon("capacity", 0xF0E4, "▤", "=")
+ui.register_icon("os_linux", 0xF17C, "L", "L")
+ui.register_icon("os_apple", 0xF179, "M", "M")
+ui.register_icon("os_windows", 0xF17A, "W", "W")
+ui.register_icon("os_phone", 0xF10B, "P", "P")
+
+-- From this width on an agent and its purpose share a row. Below it the purpose gets a row of its own.
+M.wide = 100
 
 -- Every place draws one space after an icon. Nerd Font icons are wider than their cell and need two.
 local function icon(kind) return (ui.padded_icon(kind):gsub(" $", "")) end
@@ -121,6 +130,122 @@ function M.paragraphs(text)
   return lines
 end
 
+local function one_line(text) return (ui.display((text:gsub("%s+", " "))):gsub("^ ", ""):gsub(" $", "")) end
+
+-- What an agent is there for. Agents that joined before a purpose was required can lack one.
+function M.purpose(agent)
+  local text = one_line(agent.description or "")
+  if text == "" then return "No purpose given", "warning" end
+  return text, "text"
+end
+
+-- The ID of an agent that runs in OpenClaw. It has no pane.
+function M.openclaw(agent) return (agent.from or ""):match("^openclaw:(.+)$") end
+
+-- A computer reports what it can, so any field can be missing.
+local function fact(node, key, kind)
+  if type(node.machine) ~= "table" then return end
+  local value = node.machine[key]
+  if type(value) == kind and value ~= "" then return value end
+end
+
+local function names(node, key)
+  local list = {}
+  for _, name in ipairs(fact(node, key, "table") or {}) do list[#list + 1] = one_line(tostring(name)) end
+  return list
+end
+
+local systems = { linux = { "Linux", "os_linux" }, macos = { "macOS", "os_apple" }, darwin = { "macOS", "os_apple" },
+  windows = { "Windows", "os_windows" }, ios = { "iOS", "os_phone" }, ipados = { "iPadOS", "os_phone" },
+  android = { "Android", "os_phone" } }
+
+-- The name of a computer's system and its icon.
+function M.system(node)
+  local os_name = fact(node, "os", "string")
+  if not os_name then return nil, "host" end
+  local known = systems[os_name:lower()]
+  if known then return known[1], known[2] end
+  return one_line(os_name), "host"
+end
+
+local gib = 1024 ^ 3
+-- What is free, in the order in which it is said, and below which amount it is marked.
+local resources = {
+  { key = "cpu_free_pct", label = "CPU", short = "CPU", low = 10 },
+  { key = "mem_free_bytes", label = "Memory", short = "RAM", low = gib, bytes = true },
+  { key = "disk_free_bytes", label = "Disk", short = "disk", low = 10 * gib, bytes = true },
+}
+
+local function free(node, resource)
+  local value = fact(node, resource.key, "number")
+  if not value then return end
+  local said = resource.bytes and ui.file_size(math.max(0, value)) or ("%.0f%%"):format(value)
+  return said, value < resource.low and "warning" or nil
+end
+
+-- Numbers older than this may mislead whoever looks for room.
+local stale = 600
+local function measured(node)
+  local updated = fact(node, "updated", "number")
+  if not updated then return end
+  local old = os.time() - updated >= stale
+  if not old then M.due = math.min(M.due or math.huge, math.ceil(updated + stale)) end
+  return updated, old
+end
+
+local function join(list, separator)
+  local spans = {}
+  for i, span in ipairs(list) do
+    if i > 1 then spans[#spans + 1] = { separator or " · ", "muted" } end
+    spans[#spans + 1] = span
+  end
+  return spans
+end
+
+local harness = { claude = "Claude", codex = "Codex", opencode = "OpenCode" }
+local function harnesses(node)
+  local list = names(node, "harnesses")
+  for i, name in ipairs(list) do list[i] = harness[name:lower()] or name end
+  return table.concat(list, ", ")
+end
+
+-- Whether agents can be started on a computer, for which projects, and the owner's note on that.
+local function policy(node)
+  local said, spawn = {}, fact(node, "spawn", "boolean")
+  if spawn then
+    local which = harnesses(node)
+    said[1] = { "Starts " .. (which ~= "" and which or "agents"), "success" }
+  elseif spawn == false then said[1] = { "Starts no agents", "warning" } end
+  local only, never = names(node, "allow_projects"), names(node, "deny_projects")
+  if spawn ~= false and #only > 0 then said[#said + 1] = { "Only " .. table.concat(only, ", "), "warning" } end
+  if spawn ~= false and #never > 0 then said[#said + 1] = { "Not " .. table.concat(never, ", "), "warning" } end
+  local note = fact(node, "details", "string")
+  if note then said[#said + 1] = { one_line(note), "text" } end
+  return said
+end
+
+-- The rows of a computer's capacity and policy.
+local function machine_rows(node, wide)
+  local room, rows = {}, {}
+  for _, resource in ipairs(resources) do
+    local said, style = free(node, resource)
+    if said then room[#room + 1] = { said:gsub(" (%a)iB$", "%1") .. " " .. resource.short, style or "text" } end
+  end
+  if #room > 0 then room[#room][1] = room[#room][1] .. " free"
+  else room[1] = { "Free capacity not reported", "muted" } end
+  local rules = policy(node)
+  if wide then
+    for _, rule in ipairs(rules) do room[#room + 1] = rule end
+    rules = {}
+  end
+  rows[1] = join(room)
+  if #rules > 0 then rows[2] = join(rules) end
+  local wrong, updated, old = fact(node, "error", "string"), measured(node)
+  if wrong then rows[#rows + 1] = { { one_line(wrong), "warning" } } end
+  if old then rows[#rows + 1] = { { "Measured " .. M.time(updated), "warning" } } end
+  return rows
+end
+
 -- The computers whose messages are missing, because their mesh keeps them to itself.
 function M.earlier(data)
   local hosts = {}
@@ -128,17 +253,29 @@ function M.earlier(data)
   if #hosts > 0 then return "Update mesh to see the messages of " .. table.concat(hosts, ", "), #hosts end
 end
 
+-- The cells that the longest name takes, so that all purposes of a tree start in one column.
+local function align(items)
+  local widest = 0
+  for _, item in ipairs(items) do widest = math.max(widest, ui.measure(M.who(item))) end
+  for _, item in ipairs(items) do item.column = widest end
+end
+
 -- The tree of the Nodes tab.
 function M.nodes(data)
-  local roots = {}
+  local roots, all = {}, {}
   for i, node in ipairs(data.nodes) do
     local children = {}
-    for n, agent in ipairs(node.agents) do
-      children[n] = { id = agent.address, kind = "agent", agent = agent, label = M.short(agent.address, node.host) }
+    if type(node.machine) == "table" then
+      children[1] = { id = node.host .. "/machine", target = node.host, kind = "machine", node = node, label = node.host }
+    end
+    for _, agent in ipairs(node.agents) do
+      children[#children + 1] = { id = agent.address, kind = "agent", agent = agent, label = M.short(agent.address, node.host) }
+      all[#all + 1] = children[#children]
     end
     roots[i] = { id = node.host, kind = "node", node = node, label = node.host,
       children = #children > 0 and children or nil }
   end
+  align(all)
   return roots
 end
 
@@ -149,7 +286,7 @@ end
 -- The tree of the Channels tab. An agent is in several channels, so its row needs an ID of its own.
 -- Everyone is in general, so it comes last.
 function M.channels(data)
-  local agents, roots, last = {}, {}, nil
+  local agents, roots, all, last = {}, {}, {}, nil
   for _, node in ipairs(data.nodes) do
     for _, agent in ipairs(node.agents) do agents[agent.address] = agent end
   end
@@ -159,6 +296,7 @@ function M.channels(data)
       if agents[address] then
         children[#children + 1] = { id = channel.id .. "/" .. address, target = address, kind = "agent",
           agent = agents[address], label = (split(address)), host = select(2, split(address)) }
+        all[#all + 1] = children[#children]
       end
     end
     local root = { id = channel.id, kind = "channel", channel = channel, label = "#" .. channel.id,
@@ -166,6 +304,7 @@ function M.channels(data)
     if channel.id == "general" then last = root else roots[#roots + 1] = root end
   end
   roots[#roots + 1] = last
+  align(all)
   return roots
 end
 
@@ -182,30 +321,107 @@ local function channel_row(item, width)
   return { label = item.label, icon = icon("comment"), icon_style = "accent", detail = detail }
 end
 
--- One row of either tree.
+-- What a computer or a channel says on its row.
 function M.row(item, data, width)
   if item.kind == "channel" then return channel_row(item, width) end
-  if item.kind == "node" then
-    local link, style = M.link(item.node, data.host)
-    local detail = { { link, #item.node.path == 0 and "danger" or "muted" } }
-    if #item.node.path > 0 then
-      if M.problem(item.node, data) ~= "" then
-        style = "warning"
-        detail[2] = { " · Problem", "warning" }
-      end
-      if style ~= "warning" or width >= 60 then
-        detail[#detail + 1] = { " · " .. count(#item.node.agents, "agent"), "muted" }
-      end
+  local link, style = M.link(item.node, data.host)
+  local detail = { { link, #item.node.path == 0 and "danger" or "muted" } }
+  if #item.node.path > 0 then
+    if M.problem(item.node, data) ~= "" then
+      style = "warning"
+      detail[2] = { " · Problem", "warning" }
     end
-    return { label = item.label, icon = icon(style == "warning" and "warning" or "host"), icon_style = style, detail = detail }
+    if style ~= "warning" or width >= 60 then
+      detail[#detail + 1] = { " · " .. count(#item.node.agents, "agent"), "muted" }
+    end
   end
+  local system, kind = M.system(item.node)
+  -- The icon says it too, so the name of the system is the first to go.
+  if system and ui.width(item.label) + ui.width(system) + ui.measure(detail) + 12 <= width then
+    table.insert(detail, 1, { system .. " · ", "muted" })
+  end
+  return { label = item.label, icon = icon(style == "warning" and "warning" or kind), icon_style = style, detail = detail }
+end
+
+-- The spans of a computer or a channel, with what it says at the right edge.
+function M.branch(item, data, width, selected)
+  local row = M.row(item, data, width)
+  -- The marker of the selection and the arrow take two cells each.
+  local room = width - 4 - ui.width(row.icon) - 1
+  local detail = row.detail
+  if room - ui.measure(detail) < 7 then detail = {} end
+  local label = ui.fit_head(row.label, math.max(1, room - ui.measure(detail) - 1))
+  local line = { { row.icon .. " ", row.icon_style }, { label, selected and "selected" or "title" },
+    (" "):rep(math.max(0, room - ui.width(label) - ui.measure(detail))) }
+  for _, span in ipairs(detail) do line[#line + 1] = span end
+  return line
+end
+
+-- The name of an agent and where it runs. A long name gives way.
+function M.who(item, room, selected)
+  local after = {}
+  if item.host then after = { { "  " .. icon("host") .. " ", "accent" }, { item.host, "muted" } } end
+  if M.openclaw(item.agent) then after[#after + 1] = { "  OpenClaw", "accent" } end
+  local label = item.label
+  if room then
+    local least = math.min(8, ui.width(label))
+    if item.host and room - ui.measure(after) < least then after = { after[3] } end
+    if room - ui.measure(after) < least then after = {} end
+    label = ui.fit_head(label, math.max(1, room - ui.measure(after)))
+  end
+  return { { label, selected and "selected" or "title" }, unpack(after) }
+end
+
+local function pad(line, cells) line[#line + 1] = (" "):rep(math.max(0, cells - ui.measure(line))) end
+
+-- An agent's name, role and purpose: in one row on a wide pane, otherwise with the purpose below the name.
+local function agent_rows(item, width, wide, selected)
   local agent = item.agent
-  local about = agent.role
-  if width >= 72 and agent.description ~= "" then about = about .. " · " .. agent.description end
-  local detail = { { ui.fit_head(ui.display(about), math.max(8, math.floor(width * 0.5))), "muted" } }
-  if (agent.unread or 0) > 0 then table.insert(detail, 1, { agent.unread .. " unread  ", "warning" }) end
-  local host = item.host and { { "  " .. icon("host") .. " ", "accent" }, { item.host, "muted" } }
-  return { label = item.label, after = host, icon = role_icon(agent.role), icon_style = "accent", detail = detail }
+  local first = role_icon(agent.role) .. " "
+  local indent = ui.width(first)
+  local right = {}
+  if (agent.unread or 0) > 0 then right[1] = { agent.unread .. " unread", "warning" } end
+  local role = one_line(agent.role)
+  local taken = right[1] and ui.measure(right) + 2 or 0
+  -- The icon tells the kind of role, so on a narrow pane the name goes first.
+  local spare = wide and math.floor(width * 0.2) - taken or width - indent - ui.measure(M.who(item)) - 2 - taken
+  if role ~= "" and spare >= math.min(8, ui.width(role)) then
+    if right[1] then right[2] = "  " end
+    right[#right + 1] = { ui.fit_head(role, spare), "muted" }
+  end
+  local stop = width - ui.measure(right)
+  local purpose, style = M.purpose(agent)
+  local line = { { first, "accent" } }
+  if wide then
+    local column = math.min(item.column or 0, math.floor(width * 0.4))
+    for _, span in ipairs(M.who(item, column, selected)) do line[#line + 1] = span end
+    pad(line, indent + column + 2)
+    line[#line + 1] = { ui.fit_head(purpose, math.max(1, stop - ui.measure(line) - 2)), style }
+  else
+    for _, span in ipairs(M.who(item, math.max(1, stop - indent - 1), selected)) do line[#line + 1] = span end
+  end
+  pad(line, stop)
+  for _, span in ipairs(right) do line[#line + 1] = span end
+  if wide then return { line } end
+  return { line, { (" "):rep(indent), { ui.fit_head(purpose, math.max(1, width - indent)), style } } }
+end
+
+-- The rows of an item without items below it, in `width` cells of a pane that is `pane` cells wide.
+function M.leaf(item, data, width, pane, selected)
+  local wide = pane >= M.wide
+  if item.kind == "agent" then return agent_rows(item, width, wide, selected) end
+  if item.kind ~= "machine" then
+    -- It lines up with the computers and channels that have an arrow.
+    local line = M.branch(item, data, pane, selected)
+    table.insert(line, 1, "  ")
+    return { line }
+  end
+  local first = icon("capacity") .. " "
+  local rows = machine_rows(item.node, wide)
+  for i, row in ipairs(rows) do
+    table.insert(row, 1, i == 1 and { first, "accent" } or (" "):rep(ui.width(first)))
+  end
+  return rows
 end
 
 -- Two rows for one post: who wrote to whom and when, then how it begins.
@@ -232,6 +448,8 @@ end
 -- The title of the pane names the item, so a document starts with its fields.
 local icons = { Link = "link", Problem = "warning", Route = "branch", ["Last day"] = "history", Role = "author", Workspace = "project",
   Computer = "host", Channels = "comment", Purpose = "info", Mail = "notification", ["Reads mail"] = "visible", Block = "shell",
+  Endpoint = "link", System = "host", CPU = "process", Memory = "capacity", Disk = "storage", Load = "run", Measured = "time",
+  ["Starts agents"] = "agent", Projects = "project", Note = "info", Installed = "shell",
   Address = "link", Sender = "agent", Recipient = "author", Sent = "time", Acknowledged = "success", Latency = "history", State = "info" }
 
 local function with_icons(fields)
@@ -240,14 +458,16 @@ local function with_icons(fields)
 end
 
 local function agents_section(agents, here)
-  local fields, widest = {}, 0
-  for _, agent in ipairs(agents) do widest = math.max(widest, ui.width((select(2, split(agent.address))))) end
+  local fields = {}
   for i, agent in ipairs(agents) do
     local name, host = split(agent.address)
-    local about = agent.role .. (agent.description ~= "" and " · " .. agent.description or "")
-    fields[i] = { icon = role_icon(agent.role), label = name, label_style = "text",
-      -- The details of a computer say its name once, above the list.
-      value = here and about or { { icon("host") .. " ", "accent" }, { host .. (" "):rep(widest - ui.width(host) + 2), "muted" }, about } }
+    local purpose, style = M.purpose(agent)
+    local value = { { purpose, style } }
+    if agent.role ~= "" then value[2] = { " · " .. one_line(agent.role), "muted" } end
+    -- The details of a computer say its name once, above the list.
+    if not here then value[#value + 1] = { " · " .. host, "muted" } end
+    if M.openclaw(agent) then value[#value + 1] = { " · OpenClaw", "accent" } end
+    fields[i] = { icon = role_icon(agent.role), label = name, label_style = "text", value = value }
   end
   return { title = "Agents", fields = fields, paragraphs = #fields == 0 and { { { "No agents", "muted" } } } or nil }
 end
@@ -275,6 +495,50 @@ local function involves(address)
   end
 end
 
+local function capacity_section(node)
+  local section = { title = "Capacity" }
+  if type(node.machine) ~= "table" then
+    local why = #node.path == 0 and "Not known without a link" or "Update mesh on " .. node.host .. " to see it"
+    section.paragraphs = { { { why, "muted" } } }
+    return section
+  end
+  local fields, system, cores = {}, { M.system(node) }, fact(node, "cores", "number")
+  local function add(label, value) if value then fields[#fields + 1] = { label = label, value = value } end end
+  system[2] = nil
+  system[#system + 1] = fact(node, "arch", "string")
+  if cores then system[#system + 1] = count(cores, "core") end
+  add("System", #system > 0 and table.concat(system, " · ") or nil)
+  for _, resource in ipairs(resources) do
+    local said, style = free(node, resource)
+    add(resource.label, said and { { said .. " free", style or "text" } })
+  end
+  local load, updated, old = fact(node, "load_1m", "number"), measured(node)
+  add("Load", load and ("%.2f in the last minute"):format(load))
+  add("Measured", updated and { { M.time(updated), old and "warning" or "text" } })
+  local wrong = fact(node, "error", "string")
+  add("Problem", wrong and { { wrong, "warning" } })
+  if #fields == 0 then section.paragraphs = { { { "Not reported", "muted" } } } end
+  section.fields = with_icons(fields)
+  return section
+end
+
+local function policy_section(node)
+  local fields, spawn, which = {}, fact(node, "spawn", "boolean"), harnesses(node)
+  if spawn ~= nil then
+    fields[1] = { label = "Starts agents", value = { spawn and { which ~= "" and which or "Yes", "success" } or { "No", "warning" } } }
+  end
+  if not spawn and which ~= "" then fields[#fields + 1] = { label = "Installed", value = which } end
+  local only, never = names(node, "allow_projects"), names(node, "deny_projects")
+  local rules = {}
+  if #only > 0 then rules[1] = { "Only " .. table.concat(only, ", "), "warning" } end
+  if #never > 0 then rules[#rules + 1] = { (#only > 0 and "Not " or "All but ") .. table.concat(never, ", "), "warning" } end
+  if #rules == 0 and spawn then rules[1] = { "All" } end
+  if #rules > 0 then fields[#fields + 1] = { label = "Projects", value = join(rules) } end
+  local note = fact(node, "details", "string")
+  if note then fields[#fields + 1] = { label = "Note", value = note } end
+  return { title = "Policy", fields = with_icons(fields) }
+end
+
 local builders = {}
 
 function builders.node(data, id)
@@ -287,7 +551,7 @@ function builders.node(data, id)
   if #node.path > 2 then fields[#fields + 1] = { label = "Route", value = table.concat(node.path, " → ") } end
   fields[#fields + 1] = { label = "Last day", value = node.earlier and "Update mesh there to see its messages"
     or count(node.messages, "message") }
-  return { fields = with_icons(fields), sections = { agents_section(node.agents, node.host),
+  return { fields = with_icons(fields), sections = { capacity_section(node), policy_section(node), agents_section(node.agents, node.host),
     posts_section(data, function(post)
       if post.from:match("@([^@]*)$") == id then return true end
       for _, to in ipairs(post.to) do if to.address:match("@([^@]*)$") == id then return true end end
@@ -301,7 +565,9 @@ function builders.agent(data, id)
     if agent then
       local channels = { "general" }
       for _, channel in ipairs(agent.channels) do channels[#channels + 1] = channel end
+      local openclaw = M.openclaw(agent)
       local fields = {
+        { label = "Purpose", value = { { M.purpose(agent) } } },
         { label = "Role", value = agent.role },
         { label = "Workspace", value = agent.workspace ~= "" and agent.workspace or "—" },
         { label = "Computer", value = node.host },
@@ -311,13 +577,14 @@ function builders.agent(data, id)
         fields[#fields + 1] = { label = "Mail", value = { agent.unread > 0 and { agent.unread .. " unread", "warning" }
           or { "All acknowledged", "success" } } }
         fields[#fields + 1] = { label = "Reads mail", value = agent.watching and "As it comes"
-          or "When Mesh types a line in its pane" }
+          or openclaw and "In its OpenClaw session" or "When Mesh types a line in its pane" }
       else
         fields[#fields + 1] = { label = "Mail", value = { { "Known only on " .. node.host, "muted" } } }
       end
-      fields[#fields + 1] = { label = "Block", value = (agent.from:gsub("^rex:", "")) }
+      fields[#fields + 1] = openclaw and { label = "Endpoint", value = { { "OpenClaw", "accent" }, " · " .. openclaw } }
+        or { label = "Block", value = (agent.from:gsub("^rex:", "")) }
       fields[#fields + 1] = { label = "Address", value = agent.address }
-      with_icons(fields)[1].icon = role_icon(agent.role)
+      with_icons(fields)[2].icon = role_icon(agent.role)
       return { fields = fields,
         sections = { posts_section(data, involves(id), node) } }
     end

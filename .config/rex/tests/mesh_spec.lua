@@ -130,9 +130,9 @@ describe("Mesh model", function()
     local icons = {}
     for i, role in ipairs({ "lead", "Test lead", "UX reviewer", "QA", "ux", "developer", "linux admin", "" }) do
       builds.agent.role = role
-      local row = model.row(builds, fixture(), 90)
-      assert.equal("laptop", row.after[2][1])
-      icons[i] = icon_kind(row.icon)
+      local row = model.leaf(builds, fixture(), 90, 94)[1]
+      assert.equal("laptop", row[4][1])
+      icons[i] = icon_kind(row[1][1])
     end
     assert.same({ "role_lead", "role_lead", "role_review", "role_test", "role_design", "role_build", "agent", "agent" }, icons)
     assert.are_not.equal(roots[1].children[1].id, roots[2].children[1].id)
@@ -189,6 +189,150 @@ describe("Mesh model", function()
     data.nodes[2].earlier = true
     assert.truthy(document(data, "node", "laptop"):find("Update mesh there", 1, true))
     assert.is_nil(model.document(data, "agent", "gone@studio"))
+  end)
+
+  local function said(rows)
+    local lines = {}
+    for i, row in ipairs(rows) do
+      lines[i] = ""
+      for _, span in ipairs(row) do lines[i] = lines[i] .. (type(span) == "table" and span[1] or span) end
+    end
+    return lines
+  end
+
+  local function style_of(rows, words)
+    for _, row in ipairs(rows) do
+      for _, span in ipairs(row) do if type(span) == "table" and span[1]:find(words, 1, true) then return span[2] end end
+    end
+  end
+
+  local gib = 1024 ^ 3
+  local function machine(extra)
+    local row = { os = "linux", arch = "x86_64", cores = 16, cpu_free_pct = 62.4, mem_free_bytes = 9.13 * gib,
+      disk_free_bytes = 120.3 * gib, load_1m = 3.2, updated = os.time() - 20, details = "Always on.", spawn = true,
+      deny_projects = {}, allow_projects = {}, harnesses = { "claude", "codex" } }
+    for key, value in pairs(extra or {}) do row[key] = value end
+    return row
+  end
+
+  it("puts the purpose of an agent beside its name, or below it on a narrow pane", function()
+    local data = fixture()
+    data.nodes[1].agents[2].description = "Reviews the index before\nit ships"
+    for _, roots in ipairs({ model.nodes(data), model.channels(data) }) do
+      for _, root in ipairs(roots) do
+        for _, item in ipairs(root.children or {}) do
+          for width = 24, 160 do
+            local rows = model.leaf(item, data, width - 5, width)
+            assert.equal(width >= model.wide and 1 or 2, #rows)
+            for _, row in ipairs(rows) do assert.is_true(ui.measure(row) <= width - 5, "width " .. width) end
+            assert.truthy(said(rows)[#rows]:find(item.agent.description:sub(1, 6), 1, true), "width " .. width)
+          end
+        end
+      end
+    end
+    local item = model.nodes(data)[1].children[2]
+    assert.truthy(said(model.leaf(item, data, 41, 46))[2]:find("Reviews the index before it ships", 1, true))
+    -- The purposes of a wide pane start in one column.
+    local function column(n) return (said(model.leaf(model.nodes(data)[1].children[n], data, 115, 120))[1]:find(n == 1 and "Search" or "Reviews")) end
+    assert.equal(column(1), column(2))
+    for _, empty in ipairs({ "", "  \n" }) do
+      item.agent.description = empty
+      for _, pane in ipairs({ 46, 120 }) do
+        local rows = model.leaf(item, data, pane - 5, pane)
+        assert.equal("warning", style_of(rows, "No purpose given"))
+      end
+    end
+    item.agent.description = nil
+    assert.truthy(document(data, "agent", reviewer):find("Purpose%s+No purpose given"))
+    assert.truthy(document(data, "node", "studio"):find("No purpose given · dev", 1, true))
+    assert.truthy(document(data, "channel", "search", nil, 46):find("Search · dev · laptop", 1, true))
+  end)
+
+  it("shows what a computer has free and what it starts", function()
+    local data = fixture()
+    data.nodes[1].machine = machine()
+    data.nodes[2].machine = machine{ os = "macos", arch = "arm64", cores = 10, cpu_free_pct = 4, mem_free_bytes = 0.4 * gib,
+      disk_free_bytes = 6 * gib, updated = os.time() - 7300, deny_projects = { "job", "inbox" }, harnesses = { "claude" } }
+    local roots = model.nodes(data)
+    local item = roots[1].children[1]
+    assert.same({ "machine", "studio" }, { item.kind, item.target })
+    assert.equal(3, #roots[1].children)
+    local narrow = said(model.leaf(item, data, 41, 46))
+    assert.equal(2, #narrow)
+    assert.truthy(narrow[1]:find("62% CPU · 9.1G RAM · 120.3G disk free", 1, true))
+    assert.is_true(ui.width(narrow[1]) <= 41)
+    assert.truthy(narrow[2]:find("Starts Claude, Codex · Always on.", 1, true))
+    assert.equal(1, #model.leaf(item, data, 115, 120))
+    local rows = model.leaf(roots[2].children[1], data, 41, 46)
+    for _, low in ipairs({ "4% CPU", "409.6M RAM", "6G disk", "Not job, inbox", "Measured 2h ago" }) do
+      assert.equal("warning", style_of(rows, low), low)
+    end
+    assert.equal("macOS · Linked · 1 agent", said({ model.row(roots[2], data, 60).detail })[1])
+    assert.equal("Linked · 1 agent", said({ model.row(roots[2], data, 30).detail })[1]:gsub("^macOS · ", ""))
+    local text = document(data, "node", "studio")
+    for _, words in ipairs({ "Linux · x86_64 · 16 cores", "62% free", "9.1 GiB free", "120.3 GiB free", "3.20 in the last minute",
+      "Claude, Codex" }) do
+      assert.truthy(text:find(words, 1, true), words)
+    end
+    assert.truthy(text:find("Projects%s+All") and text:find("Note%s+Always on%."))
+    data.nodes[1].machine.spawn, data.nodes[1].machine.details = false, "No new work"
+    assert.truthy(said(model.leaf(item, data, 41, 46))[2]:find("Starts no agents · No new work", 1, true))
+    assert.truthy(document(data, "node", "laptop"):find("All but job, inbox", 1, true))
+    data.nodes[2].machine.allow_projects = { "search" }
+    assert.truthy(document(data, "node", "laptop"):find("Only search · Not job, inbox", 1, true))
+  end)
+
+  it("copes with a computer that reports little or nothing", function()
+    local data = fixture()
+    for _, root in ipairs(model.nodes(data)) do
+      for _, item in ipairs(root.children or {}) do assert.equal("agent", item.kind) end
+    end
+    local text = document(data, "node", "laptop")
+    assert.truthy(text:find("Update mesh on laptop to see it", 1, true))
+    assert.is_nil(text:find("Policy", 1, true) or text:find("Starts agents", 1, true))
+    assert.truthy(document(data, "node", "attic"):find("Not known without a link", 1, true))
+    data.nodes[2].machine = {}
+    local item = model.nodes(data)[2].children[1]
+    assert.truthy(said(model.leaf(item, data, 41, 46))[1]:find("Free capacity not reported", 1, true))
+    assert.truthy(document(data, "node", "laptop"):find("Not reported", 1, true))
+    data.nodes[2].machine = { os = "Plan 9", cpu_free_pct = "?", mem_free_bytes = 2 * gib, spawn = false, harnesses = { "codex" },
+      error = "Cannot read the disk" }
+    item = model.nodes(data)[2].children[1]
+    local rows = said(model.leaf(item, data, 41, 46))
+    assert.truthy(rows[1]:find("2G RAM free", 1, true))
+    assert.truthy(rows[2]:find("Starts no agents", 1, true))
+    assert.truthy(rows[3]:find("Cannot read the disk", 1, true))
+    text = document(data, "node", "laptop")
+    for _, words in ipairs({ "Plan 9", "Starts agents  No", "Codex", "Cannot read the disk" }) do assert.truthy(text:find(words, 1, true), words) end
+    assert.is_nil(text:find("CPU", 1, true))
+  end)
+
+  it("redraws when the numbers of a computer get old", function()
+    local data = fixture()
+    data.nodes[1].machine = machine{ updated = os.time() - 100 }
+    local item = model.nodes(data)[1].children[1]
+    model.due = nil
+    assert.equal(2, #model.leaf(item, data, 41, 46))
+    assert.is_true(math.abs(model.due - (os.time() + 500)) <= 1)
+    model.due = nil
+  end)
+
+  it("marks an agent in OpenClaw and names its endpoint", function()
+    local data = fixture()
+    local archon = agent("archon@studio", { from = "openclaw:archon", role = "orchestrator", unread = 1, watching = false })
+    table.insert(data.nodes[1].agents, 1, archon)
+    table.insert(data.channels[1].agents, "archon@studio")
+    local item = model.nodes(data)[1].children[1]
+    for _, pane in ipairs({ 46, 72, 120 }) do
+      assert.equal("accent", style_of(model.leaf(item, data, pane - 5, pane), "OpenClaw"))
+    end
+    local general = model.channels(data)[2].children
+    assert.equal("accent", style_of(model.leaf(general[#general], data, 41, 46), "OpenClaw"))
+    local text = document(data, "agent", "archon@studio")
+    assert.truthy(text:find("Endpoint%s+OpenClaw · archon"))
+    assert.truthy(text:find("In its OpenClaw session", 1, true))
+    assert.is_nil(text:find("Block", 1, true) or text:find("types a line", 1, true))
+    assert.is_nil(document(data, "agent", lead):find("OpenClaw", 1, true))
   end)
 
   it("tells what is wrong with a reply", function()
@@ -411,6 +555,44 @@ describe("Mesh pane", function()
     app:handle("restart_mesh")
     assert.is_nil(state.ran)
     assert.truthy(plain((app:frame(90, 30))):find("Restart mesh?", 1, true))
+  end)
+
+  it("selects, opens, folds and finds rows of two lines", function()
+    local data = fixture()
+    data.nodes[1].machine = { os = "linux", cpu_free_pct = 50, spawn = true }
+    local state = { reply = json.encode(data) }
+    local app, screen = launch(state)
+    local function row_of(words, w)
+      local n = 0
+      for line in (screen(w, 40) .. "\n"):gmatch("(.-)\n") do
+        n = n + 1
+        if line:find(words, 1, true) then return n end
+      end
+      return nil
+    end
+    local function opened()
+      local id = state.split and json.encode(state.split):match('detail_id[^%w]*([%w%-@]+)')
+      state.split = nil
+      return id
+    end
+    local function press(y) app:handle("click", y, 12) app:handle("release", y, 12) end
+    -- The purpose belongs to the agent above it.
+    press(row_of("agent-reviewer", 46) + 1)
+    assert.equal(reviewer, app:selection_value())
+    -- What a computer has free opens the computer.
+    local free = row_of("50% CPU free", 46)
+    press(free + 1) press(free + 1)
+    assert.equal("studio", app:selection_value())
+    assert.equal("studio", opened())
+    app:handle("up") app:handle("open")
+    assert.is_nil(row_of("50% CPU free", 46))
+    app:handle("open")
+    assert.truthy(row_of("50% CPU free", 120))
+    app:handle("text", "linux")
+    -- The latest messages below the tree name computers too.
+    local text = screen(120, 40):match("^(.-)Latest messages")
+    assert.truthy(text:find("studio", 1, true))
+    assert.is_nil(text:find("laptop", 1, true) or text:find("50% CPU free", 1, true))
   end)
 
   it("opens an item in its own pane", function()
