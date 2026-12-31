@@ -431,7 +431,7 @@ local function timeout_texts(item, step)
 end
 local function timeout_line(item, indent, step, width)
   local texts = timeout_texts(item, step)
-  local room = math.max(1, width - ui.width(indent) - 2)
+  local room = math.max(1, width - indent - 2)
   -- Leave room for the longest countdown, so the wording stays while it runs.
   -- The clock above says over limit too, so rows drop those words together.
   local longest = (item.timeout_missed == true and step[1] or "Needs decision") .. " in 10m"
@@ -440,13 +440,14 @@ local function timeout_line(item, indent, step, width)
   for _, each in ipairs(texts) do
     if ui.width(each) + spare <= room then text = each break end
   end
-  return { indent, { "⚠ " .. ui.fit_head(text, room), "danger" } }
+  return { { "", width = indent }, { "⚠ " .. ui.fit_head(text, room), "danger" } }
 end
 
 local function task_activity(lines, item, phase, blocked, indent, width)
+  local inset = { "", width = indent }
   local claimed = item.owner_block and item.owner_block ~= ""
   if phase or claimed then
-    local work = { indent }
+    local work = { inset }
     if phase then work[#work + 1] = { phase, tone(item) } end
     -- The age ends the phase line at the right edge, so what follows the phase
     -- wraps before it. Later lines have the full width.
@@ -460,7 +461,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
     end
     local function finish()
       if age and ui.measure(work) <= limit then
-        work[#work + 1] = string.rep(" ", width - ui.measure(work) - ui.width(age[1]))
+        work[#work + 1] = { "", width = width - ui.measure(work) - ui.width(age[1]) }
         work[#work + 1] = age
       end
       lines[#lines + 1] = work
@@ -472,7 +473,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
       local label = phase and " · Owner " or "Claim held by "
       if phase and ui.measure(work) + ui.width(label .. who[1]) > limit then
         finish()
-        work, label = { indent }, "Owner "
+        work, label = { inset }, "Owner "
       end
       work[#work + 1] = { label, "muted" }
       work[#work + 1] = who
@@ -480,7 +481,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
       if badge then
         if ui.measure(work) + ui.width(badge) + 2 > limit then
           finish()
-          work = { indent }
+          work = { inset }
         end
         work[#work + 1] = { (#work > 1 and "  " or "") .. badge, ink }
       end
@@ -490,7 +491,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
     finish()
     if step then lines[#lines + 1] = timeout_line(item, indent, step, width) end
   end
-  if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
+  if blocked then lines[#lines + 1] = { inset, { blocked, "warning" } } end
 end
 
 -- Done/total as a meter with its percentage inside, then the count in muted ink
@@ -506,8 +507,9 @@ local function progress_spans(item, cells, label_width, compact)
   local done = total > 0 and completed >= total
   local spans = ui.meter_spans(cells, total > 0 and completed / total or 0,
     { style = "accent", done = "success", percent = "inside" })
-  if label_width then label = string.rep(" ", math.max(0, label_width - ui.width(label))) .. label end
-  spans[#spans + 1] = { "  " .. label, done and "success" or "muted" }
+  spans[#spans + 1] = "  "
+  spans[#spans + 1] = { label, done and "success" or "muted", align = "right",
+    width = label_width and math.max(label_width, ui.width(label)) }
   return spans
 end
 local function progress_row(item, width, indent)
@@ -563,10 +565,10 @@ local function compact_tree_row(item, width, flat)
   end
   first[#first + 1] = { ui.fit_head(title, math.max(4, room)), item.kind == "task" and "text" or "title" }
   if #tail > 0 then
-    first[#first + 1] = string.rep(" ", math.max(1, width - ui.measure(first) - ui.measure(tail)))
+    first[#first + 1] = { "", width = math.max(1, width - ui.measure(first) - ui.measure(tail)) }
     for _, span in ipairs(tail) do first[#first + 1] = span end
   end
-  return { first, step and timeout_line(item, flat and "" or "      ", step, width) or nil }
+  return { first, step and timeout_line(item, flat and 0 or 6, step, width) or nil }
 end
 
 -- Where a row's fold arrow sits, counting the two-cell selection gutter.
@@ -602,7 +604,7 @@ local function tree_row(item, width, flat)
   local title_span = { item.title, item.kind == "task" and "text" or "title" }
   first[#first + 1] = title_span
   local lines = { first }
-  local indent = string.rep(" ", ui.width(guide) + ui.width(icon(item)) + (item.kind == "task" and 1 or 3))
+  local indent = ui.width(guide) + ui.width(icon(item)) + (item.kind == "task" and 1 or 3)
   local blocked = blocker_label(item)
   if item.kind == "task" then
     local phase = task_phases[item.effective_status]
@@ -615,12 +617,13 @@ local function tree_row(item, width, flat)
       local priority = item.priority and item.priority ~= 0 and "P" .. item.priority or ""
       local used = ui.width(status or "") + ui.width(priority)
       local gap = math.max(1, meta_width - used)
-      title_span[1] = ui.fit_head(item.title, math.max(0, available - used - gap - 2), true)
+      title_span.width = math.max(0, available - used - gap - 2)
       first[#first + 1] = { "  " .. (status or ""), tone(item) }
-      first[#first + 1] = { string.rep(" ", gap) .. priority, "muted" }
+      first[#first + 1] = { "", width = gap }
+      first[#first + 1] = { priority, "muted" }
     elseif (item.priority or 0) >= 80 then
       local urgent = "P" .. item.priority
-      title_span[1] = ui.fit_head(item.title, math.max(0, available - ui.width(urgent) - 1), true)
+      title_span.width = math.max(0, available - ui.width(urgent) - 1)
       first[#first + 1] = { " " .. urgent, "muted" }
     elseif status then
       first[#first + 1] = { "  " .. status, tone(item) }
@@ -638,14 +641,15 @@ local function tree_row(item, width, flat)
       local bar = progress_spans(item, cells, not narrow and meta_width or nil, narrow)
       local room = available - ui.measure(bar) - 2
       if room >= 8 then
-        title_span[1] = ui.fit_head(item.title, room, true)
+        title_span.width = room
         first[#first + 1] = "  "
         for _, span in ipairs(bar) do first[#first + 1] = span end
       else
-        lines[2] = progress_row(item, math.max(4, math.min(12, math.floor((width - #indent) / 3))), indent)
+        local cells_below = math.max(4, math.min(12, math.floor((width - indent) / 3)))
+        lines[2] = progress_row(item, cells_below, { "", width = indent })
       end
     end
-    if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
+    if blocked then lines[#lines + 1] = { { "", width = indent }, { blocked, "warning" } } end
   end
 
   local role, record, held = attribution(item)
@@ -663,16 +667,17 @@ local function tree_row(item, width, flat)
   local needed = 12 + name_width + 2 + ui.width(badge)
   if used + 3 + needed <= width then
     local start = math.max(used + 3, math.min(48, width - needed))
-    line[#line + 1] = { string.rep(" ", start - used) .. role .. string.rep(" ", 12 - #role), "muted" }
+    line[#line + 1] = { "", width = start - used }
+    line[#line + 1] = { role, "muted", width = math.max(12, #role) }
     line[#line + 1] = who
-    line[#line + 1] = string.rep(" ", name_width + 2 - ui.width(who[1]))
+    line[#line + 1] = { "", width = name_width + 2 - ui.width(who[1]) }
     line[#line + 1] = { badge, style }
   else
     -- A second line keeps the machine visible even when the title fills its row.
-    local inset = math.min(#indent, math.max(0, width - ui.width(badge) - 12))
+    local inset = math.min(indent, math.max(0, width - ui.width(badge) - 12))
     local room = width - inset - ui.width(badge) - 2
     local label = room >= #role + 8 and role .. "  " or ""
-    lines[#lines + 1] = { { string.rep(" ", inset) .. label, "muted" },
+    lines[#lines + 1] = { { "", width = inset }, { label, "muted" },
       agent_span(record, held, { width = math.max(0, room - #label) }), "  ", { badge, style } }
   end
   return lines
@@ -695,7 +700,8 @@ local records = ui.records{
       and not (list and list.query and list.query ~= "")) then return nil end
     -- Compact rows have no trunk, so their rule only indents.
     local guide = ui.compact() and "  " or item.last_lane and "   " or "│  "
-    return { { guide, "divider" }, { string.rep("─", math.max(0, width - ui.width(guide))), "faint" } }
+    local rule = math.max(0, width - ui.width(guide))
+    return { { guide, "divider" }, { "", "faint", width = rule, fill = "─" } }
   end,
   wheel_select = true, whole_records = true, center_empty = true,
   search_text = function(item)
@@ -772,11 +778,11 @@ local records = ui.records{
         if ui.width(age[1]) + 3 > width then age = clock[2] or age end
         local room = width - ui.measure(second) - ui.width(age[1])
         if room >= 2 then
-          second[#second + 1] = string.rep(" ", room)
+          second[#second + 1] = { "", width = room }
           second[#second + 1] = age
         else rows[3] = { "   ", age } end
       end
-      if step then rows[#rows + 1] = timeout_line(item, "   ", step, width) end
+      if step then rows[#rows + 1] = timeout_line(item, 3, step, width) end
     end
     return rows
   end,

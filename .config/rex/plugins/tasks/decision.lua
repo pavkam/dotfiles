@@ -78,9 +78,9 @@ return function(ui, options)
         local mark = multiple and (checked and "[✓] " or "[ ] ") or (checked and "● " or "○ ")
         local indent, rows = ui.width(option.number .. mark), {}
         for i, line in ipairs(ui.wrap_words(option.label, math.max(1, width - indent))) do
-          rows[i] = { { i == 1 and option.number or string.rep(" ", indent), "muted" },
-            { i == 1 and mark or "", checked and "success" or "muted" },
-            { line, checked and "title" or "text" } }
+          local text = { line, checked and "title" or "text" }
+          rows[i] = i == 1 and { { option.number, "muted" }, { mark, checked and "success" or "muted" }, text }
+            or { { "", width = indent }, text }
         end
         return rows
       end,
