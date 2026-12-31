@@ -253,16 +253,18 @@ function editor:row_node(i, w, caret)
     end
   end
   if row.indent then
-    parts[#parts + 1] = { row.prefix or string.rep(" ", row.indent - (row.gutter or 0)), row.icon_style or "accent" }
+    if row.lead then parts[#parts + 1] = { "", width = row.lead } end
+    parts[#parts + 1] = { row.prefix or "", row.icon_style or "accent",
+      width = row.prefix_width or row.indent - (row.gutter or 0) }
   end
   if row.gap_at then
     draw_text(self, parts, row.start, row.gap_at)
-    parts[#parts + 1] = string.rep(" ", row.gap)
+    parts[#parts + 1] = { "", width = row.gap }
   end
   local start = row.gap_at or row.start
   if row.pad_at then
     draw_text(self, parts, start, row.pad_at)
-    parts[#parts + 1] = string.rep(" ", row.pad)
+    parts[#parts + 1] = { "", width = row.pad }
     start = row.pad_at
   end
   draw_text(self, parts, start, row.paint_stop or row.stop, not row.soft, row.room)
@@ -277,7 +279,7 @@ function editor:row_node(i, w, caret)
       parts[#parts + 1] = { " " .. badge, "accent" }
       room = room - 1 - ui.width(badge)
     end
-    if room > 0 then parts[#parts + 1] = { " " .. string.rep("─", room), "divider" } end
+    if room > 0 then parts[#parts + 1] = { " ", "divider", width = room + 1, fill = "─" } end
   end
   local col = caret and not self:selection() and math.min(w, column(self, row) + 1) or nil
   return ui.label{ spans = parts, style = style, background = background, caret = col }, col ~= nil
@@ -591,7 +593,7 @@ function rich:prepare(w)
     local line = base[index].line
     local gutter = (field.entry or field.column_heading) and self.room >= 6 and 2 or 0
     local icon_width = field.icon_width > 0 and self.room - gutter >= field.icon_width + 3 and field.icon_width + 1 or 0
-    local icon = icon_width > 0 and field.icon .. string.rep(" ", icon_width - ui.width(field.icon)) or ""
+    local icon, prefix_width = icon_width > 0 and field.icon or "", icon_width
     icon_width = icon_width + gutter
     local columns = field.columns
     local label_width = not field.badge_at and not columns and fitting[field.group] or field.label_width
@@ -676,13 +678,13 @@ function rich:prepare(w)
       field.first, field.last = first, #rows
     end
     local head = rows[first]
-    if field.column_heading then icon = string.rep(" ", gutter) .. icon end
+    if field.column_heading then head.lead = gutter end
     head.prefix, head.indent, head.icon_style = icon, icon_width, field.icon_style
+    head.prefix_width = prefix_width
     if field.continuation and icon_width > gutter then
-      local rail = ui.fit_head(field.continuation, icon_width - gutter)
-      rail = rail .. string.rep(" ", icon_width - gutter - ui.width(rail))
       for i = first + 1, #rows do
-        rows[i].prefix, rows[i].icon_style = rail, "divider"
+        rows[i].prefix, rows[i].icon_style = field.continuation, "divider"
+        rows[i].prefix_width = prefix_width
       end
     end
     if inline then
@@ -716,13 +718,16 @@ function rich:selected_text()
   if first then return self:plain_text(first, last) end
 end
 
+-- A column puts its padding in the buffer too, so that positions match the screen.
+local function buffer_text(span) return span.width and ui.span_text(span) or span[1] end
+
 -- What a live part shows, to tell whether it changed.
 local function live_text(part)
   if type(part) ~= "table" then return tostring(part) end
   local value = part.label and part.value or part[1]
   if type(value) == "table" then
     local texts = {}
-    for i, span in ipairs(value) do texts[i] = type(span) == "table" and span[1] or span end
+    for i, span in ipairs(value) do texts[i] = type(span) == "table" and buffer_text(span) or span end
     value = table.concat(texts)
   end
   return table.concat({ part.icon or "", part.label or "", tostring(value or "") }, "\0")
@@ -752,7 +757,7 @@ function rich:set_content(paragraphs, keep_position)
       span = current(span)
       local text, style = span, nil
       if type(span) == "table" then
-        text, style = span[1], span[2]
+        text, style = buffer_text(span), span[2]
         if span.keep_together then
           -- Allow a wrap before the first word. The buffer retains normal
           -- spaces, including when copied or selected across a line break.
@@ -811,7 +816,7 @@ function rich:set_content(paragraphs, keep_position)
           cell_width = cell_width > 0 and cell_width or nil }
         if f.badge then
           local padding = label_width - field.width
-          if padding > 0 then spans[#spans + 1] = { string.rep(" ", padding), copy_skip = padding } end
+          if padding > 0 then spans[#spans + 1] = { "", width = padding, copy_skip = padding } end
           spans[#spans + 1] = { f.badge, f.badge_style or "muted" }
           spans[#spans + 1] = "  "
           field.label_end, field.badge_at = field.body - 2, field.body + padding
@@ -832,7 +837,7 @@ function rich:set_content(paragraphs, keep_position)
           end
         elseif f.cells then
           local function pad(n)
-            if n > 0 then spans[#spans + 1] = { string.rep(" ", n), copy_skip = n } end
+            if n > 0 then spans[#spans + 1] = { "", width = n, copy_skip = n } end
           end
           for i, cell in ipairs(f.cells) do
             local spare = widths[i] - ui.width(cell[1])

@@ -1010,8 +1010,8 @@ local function detail_rows(entry, snap, opts)
   end
   if opts.history and #(entry.history or {}) > 1 then
     local rows = {}
-    for _, line in ipairs(ui.sparkbars(entry.history, opts.history, opts.chart_rows or 4, 100)) do
-      rows[#rows + 1] = { { line, "focus" } }
+    for _, line in ipairs(ui.sparkbars(entry.history, opts.history, opts.chart_rows or 4, 100, { style = "focus" })) do
+      rows[#rows + 1] = line
     end
     rows[#rows + 1] = { { ("last %d samples · full height is 100%% of one core"):format(#entry.history), "muted" } }
     sections[#sections + 1] = { title = heading("", "CPU history"), paragraphs = rows }

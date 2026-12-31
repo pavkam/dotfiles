@@ -295,7 +295,8 @@ function ui.records(opts)
             for _, span in ipairs(spans) do
               local now = active and ui.current_span(span)
               if type(now) == "table" and now[2] == "muted" then
-                span = { now[1], "text", width = span.width, align = span.align, copy_skip = now.copy_skip }
+                span = { now[1], "text", width = span.width, align = span.align, fill = span.fill,
+                  copy_skip = now.copy_skip }
               end
               parts[#parts + 1] = span
             end

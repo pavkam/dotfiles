@@ -174,45 +174,60 @@ function ui.progress(opts)
   return single(opts, function(self, w)
     local fraction = ui.resolve(self.value, self) or 0
     if self.animate ~= false then fraction = ui.animate_value(self, fraction) end
-    local label = w >= 9 and self.percent ~= false and string.format(" %3d%%", filled_units(100, fraction))
-      or ""
-    local cells = w - #label
-    local spans = ui.progress_spans(cells, fraction, self.style)
-    spans[#spans + 1] = { label, "title" }
-    return ui.label{ spans = spans }
+    local label = w >= 9 and self.percent ~= false
+      and { filled_units(100, fraction) .. "%", "title", width = 5, align = "right" }
+    local bar = ui.progress_spans(label and w - label.width or w, fraction, self.style)
+    if label then bar[#bar + 1] = label end
+    return ui.label{ spans = bar }
   end)
 end
 
--- Oldest to newest, right-aligned. Use a fixed ceiling for comparable rows.
+-- The rows of a bar chart, top first, each with one glyph per sample.
 local bars = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
+function ui.spark_glyphs(samples, height, ceiling)
+  local rows = {}
+  if not ceiling then
+    ceiling = 0
+    for _, sample in ipairs(samples) do ceiling = math.max(ceiling, sample) end
+  end
+  for row = 1, height do
+    local glyphs, base = {}, (height - row) * #bars
+    for i, sample in ipairs(samples) do
+      local level = ceiling > 0 and math.ceil(sample / ceiling * height * #bars) or 0
+      glyphs[i] = level > base and bars[math.min(level - base, #bars)] or row == height and "·" or " "
+    end
+    rows[row] = glyphs
+  end
+  return rows
+end
+
+-- The same rows as spans, oldest to newest and right-aligned. Use a fixed
+-- ceiling for comparable rows.
 function ui.sparkbars(samples, width, height, ceiling, opts)
   opts = opts or {}
   local bar_width, gap = opts.bar_width or 1, opts.gap or 0
   local visible = math.floor((width + gap) / (bar_width + gap))
   local start = math.max(1, #samples - visible + 1)
-  local shown = #samples - start + 1
-  local padding = width - shown * bar_width - math.max(0, shown - 1) * gap
-  local spacing = string.rep(" ", gap)
-  local rows = {}
-  if not ceiling then
-    ceiling = 0
-    for i = start, #samples do ceiling = math.max(ceiling, samples[i]) end
-  end
-  for row = 1, height do
-    local parts = {}
-    local base = (height - row) * #bars
-    for i = start, #samples do
-      local level = ceiling > 0 and math.ceil(samples[i] / ceiling * height * #bars) or 0
-      local glyph = level > base and bars[math.min(level - base, #bars)] or row == height and "·" or " "
-      parts[#parts + 1] = string.rep(glyph, bar_width)
+  local shown = {}
+  for i = start, #samples do shown[#shown + 1] = samples[i] end
+  local rows = ui.spark_glyphs(shown, height, ceiling)
+  for row, glyphs in ipairs(rows) do
+    if bar_width == 1 and gap == 0 then
+      rows[row] = { { table.concat(glyphs), opts.style, width = width, align = "right" } }
+    else
+      local parts = { { "", width = width - #glyphs * bar_width - math.max(0, #glyphs - 1) * gap } }
+      for i, glyph in ipairs(glyphs) do
+        if i > 1 then parts[#parts + 1] = { "", width = gap } end
+        parts[#parts + 1] = { "", opts.style, width = bar_width, fill = glyph }
+      end
+      rows[row] = parts
     end
-    rows[row] = string.rep(" ", padding) .. table.concat(parts, spacing)
   end
   return rows
 end
 
-function ui.sparkline(samples, width, ceiling)
-  return ui.sparkbars(samples, width, 1, ceiling)[1]
+function ui.sparkline(samples, width, ceiling, style)
+  return ui.sparkbars(samples, width, 1, ceiling, { style = style })[1]
 end
 
 local function activate(key, value) return key == "open" or key == "click" or (key == "text" and value == " ") end

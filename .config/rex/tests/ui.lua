@@ -2478,19 +2478,40 @@ do
   eq(#records:draw(24, 1, true), 1)
   eq(records.preview_hits[1], 2)
   local chart = ui.sparkbars({ 0, 25, 50, 75, 100, 125 }, 6, 3, 100)
-  eq(chart[1], "   ▂██")
-  eq(chart[2], "  ▄███")
-  eq(chart[3], "·▆████")
-  eq(ui.sparkbars({ 25 }, 3, 2, 100)[2], "  ▄")
+  eq(plain(ui.line(6, chart[1])), "   ▂██")
+  eq(plain(ui.line(6, chart[2])), "  ▄███")
+  eq(plain(ui.line(6, chart[3])), "·▆████")
+  eq(plain(ui.line(3, ui.sparkbars({ 25 }, 3, 2, 100)[2])), "  ▄")
   local spaced = ui.sparkbars({ 25, 0, 50, 100 }, 8, 2, 100, { bar_width = 2, gap = 1 })
-  eq(spaced[1], "      ██")
-  eq(spaced[2], "·· ██ ██")
+  eq(plain(ui.line(8, spaced[1])), "      ██")
+  eq(plain(ui.line(8, spaced[2])), "·· ██ ██")
 end
-eq(ui.sparkline({}, 3), "   ")
-eq(ui.sparkline({ 0, 25, 100, 150 }, 4, 100), "·▂██")
-eq(ui.sparkline({ 200, 0, 1, 2 }, 3), "·▄█")
-eq(ui.sparkline({ 0, 0 }, 3), " ··")
-eq(ui.sparkline({ 8 }, 0), "")
+do
+  local function spark(samples, width, ceiling)
+    local spans = ui.sparkline(samples, width, ceiling)
+    eq(ui.measure(spans), width)
+    return plain(ui.line(width, spans))
+  end
+  eq(spark({}, 3), "   ")
+  eq(spark({ 0, 25, 100, 150 }, 4, 100), "·▂██")
+  eq(spark({ 200, 0, 1, 2 }, 3), "·▄█")
+  eq(spark({ 0, 0 }, 3), " ··")
+  eq(spark({ 8 }, 0), "")
+end
+do
+  -- A column can fill its free cells with a glyph, on the side that align leaves free.
+  local function column(span, width) return plain(ui.line(width or ui.measure({ span }), { span })) end
+  eq(column({ "ab", "muted", width = 5, fill = "─" }), "ab───")
+  eq(column({ "ab", width = 5, fill = "─", align = "right" }), "───ab")
+  eq(column({ "ab", width = 5, fill = "·", align = "center" }), "·ab··")
+  eq(column({ "", width = 5, fill = "漢" }), "漢漢 ")
+  eq(column({ "abc", width = 2, fill = "─" }), "a…")
+  eq(column({ "", width = 0, fill = "─" }, 2), "  ")
+  eq(column({ "", width = -3, fill = "─" }, 2), "  ")
+  eq(ui.span_text({ "ab", width = 4, fill = "." }), "ab..")
+  eq(plain(ui.line(12, ui.gauge_spans(12, 0, { label = "漢字", label_width = 2, value = "" }))), "…  ▕       ▏",
+    "A wide label that is cut keeps its column")
+end
 do
   local table_view = ui.table{
     items = { { name = "shell" } },

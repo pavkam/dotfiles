@@ -342,7 +342,7 @@ function ui.file_view(opts)
           local guide = ""
           if needle then
             -- Search may omit a parent or sibling, so keep only the indentation.
-            guide = string.rep("  ", depth)
+            guide = rails
           elseif depth > 0 then
             guide = rails .. (last_sibling and "└ " or "├ ")
           end
@@ -350,7 +350,8 @@ function ui.file_view(opts)
         end
         local child = not entry.file and expanded[entry.path]
         if child then
-          local child_rails = depth > 0 and (rails .. (last_sibling and "  " or "│ ")) or ""
+          local child_rails = needle and rails .. "  "
+            or depth > 0 and (rails .. (last_sibling and "  " or "│ ")) or ""
           walk(child, depth + 1, entry.path, child_rails)
         end
       end

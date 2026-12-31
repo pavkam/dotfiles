@@ -401,7 +401,7 @@ end
 
 - `build(self, width, height, focus)` returns the tree for this frame. Return the child that holds the keyboard focus as a second value, and its caret and focus colours follow.
 - `placed(self, boxes, width, height)` runs after the layout with the `x`, `y`, `w`, `h` and `node` of every child. Take mouse targets from these boxes, so that they match the drawing.
-- Content is plain text or a list of spans, `{ text, style }`. A span with a `width`, and optionally `align`, is a column: it is cut or padded to that many cells. Use it instead of padding text yourself. Row renderers, such as `render` of `ui.records`, `ui.rows` and `ui.activity_feed`, return spans or a node. `ui.content(value, props)` turns either into a node.
+- Content is plain text or a list of spans, `{ text, style }`. A span with a `width`, and optionally `align`, is a column: it is cut or padded to that many cells. `fill` repeats a glyph over the free cells in place of blanks: `{ "", "divider", width = 12, fill = "─" }` is a rule. Use these instead of padding or repeating text yourself. Row renderers, such as `render` of `ui.records`, `ui.rows` and `ui.activity_feed`, return spans or a node. `ui.content(value, props)` turns either into a node.
 - A component keeps child widgets that hold state, such as a field, and builds the rest anew in each frame.
 - An overlay draws a node over finished rows with `ui.place(lines, node, x, y, width, height)`.
 
@@ -805,8 +805,8 @@ local status = {
 | `ui.status` | `left` and `right` strings, span arrays or functions. For a segmented left side, pass `segments` as a list or a function returning one. The right side takes priority |
 | `ui.rule()` | Horizontal divider with optional `style`. Supply `badge` for right-aligned spans and `left` for a summary. Both accept functions of available width. The summary takes priority when both cannot fit. Use `segments` alone for a Powerline strip. |
 | `ui.section` | A horizontal rule connects the `title` to optional right-aligned `detail` text when it fits. Pass a function for live detail. The heading includes one blank row below it. Tight columns reclaim that row for content. Wrap an existing status or rule in `ui.section_header(widget)` for the same spacing. |
-| `ui.sparkbars(samples, width, height, ceiling, opts)` | Returns chart rows, top first, with eight vertical levels per cell. Pass a fixed ceiling to compare charts. Set `bar_width` and `gap` in cells for wider, spaced bars. |
-| `ui.sparkline(samples, width, ceiling)` | Fixed-width text for a row of nonnegative measurements, oldest first. Omit the ceiling to scale to the visible peak. |
+| `ui.sparkbars(samples, width, height, ceiling, opts)` | Returns the spans of each chart row, top first, with eight vertical levels per cell. Pass a fixed ceiling to compare charts. `opts.style` colours them. Set `bar_width` and `gap` in cells for wider, spaced bars. |
+| `ui.sparkline(samples, width, ceiling, style)` | The spans of one such row for nonnegative measurements, oldest first. Omit the ceiling to scale to the visible peak. |
 | `ui.progress` | `value` fraction or function, `style`, optional `percent = false` |
 | `ui.progress_spans(width, fraction, style)` | The same progress bar embedded in a table row, tree or selectable document. The bar fills its last cell when the work finishes. |
 | `ui.meter_spans(width, fraction, opts)` | A bar with 1/8-cell precision on a faint track (`░` on 16-colour terminals). `style` colours the fill (accent), `ramp = true` colours it by value from `chart_1` to `chart_4`, `done` styles a full bar, and `track = false` leaves the rest blank. `percent = "inside"` uses a `░` track and centres the percentage in bars at least five cells wide. The fill continues behind the digits. Any positive value shows at least an eighth. Only a full bar reads 100%. |

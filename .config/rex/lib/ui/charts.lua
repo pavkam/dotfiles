@@ -19,12 +19,9 @@ function ui.chip(label, fill, width, ink)
   local cap = { fg = fill }
   if width == 1 then return { { "█", cap } } end
   local inner = width - 2
-  local text = inner > 0 and ui.fit_head(label, inner) or ""
-  local spare = inner - ui.width(text)
-  local left = math.floor(spare / 2)
   return {
     { "▐", cap },
-    { string.rep(" ", left) .. text .. string.rep(" ", spare - left), { fg = ink or ui.chip_ink(fill), bg = fill } },
+    { label, { fg = ink or ui.chip_ink(fill), bg = fill }, width = inner, align = "center" },
     { "▌", cap },
   }
 end
@@ -92,7 +89,7 @@ function ui.chip_grid(opts)
         for column = 1, columns do
           local chip = chips[(row - 1) * columns + column]
           if not chip then break end
-          if column > 1 then spans[#spans + 1] = string.rep(" ", gap) end
+          if column > 1 then spans[#spans + 1] = { "", width = gap } end
           for _, span in ipairs(ui.chip(chip.label or "", chip.fill or "bright_black", size, chip.ink)) do
             spans[#spans + 1] = span
           end
@@ -315,12 +312,15 @@ function ui.meter_spans(width, fraction, opts)
   local function draw(from, to)
     local blocks = math.max(0, math.min(to, full) - from)
     local edge = part > 0 and from <= full and full < to
-    local bar = string.rep("█", blocks) .. (edge and eighths[part] or "")
-    if bar ~= "" then spans[#spans + 1] = { bar, style } end
-    local rest = to - from - blocks - (edge and 1 or 0)
+    local size = blocks + (edge and 1 or 0)
+    if size > 0 then
+      spans[#spans + 1] = { edge and eighths[part] or "", style, width = size, align = "right", fill = "█" }
+    end
+    local rest = to - from - size
     if rest > 0 then
-      spans[#spans + 1] = opts.track == false and string.rep(" ", rest)
-        or { string.rep(inside and "░" or ui.meter_track(), rest), opts.track_style or (inside and "muted" or "faint") }
+      spans[#spans + 1] = opts.track == false and { "", width = rest }
+        or { "", opts.track_style or (inside and "muted" or "faint"), width = rest,
+          fill = inside and "░" or ui.meter_track() }
     end
   end
   if not inside or width < 5 then draw(0, width) return spans end
@@ -359,8 +359,7 @@ function ui.gauge_spans(width, fraction, opts)
     - (brackets and 2 or 0)
   if room < 1 then value_width, room = 0, room + ui.width(value) + 1 end
   if label_width > 0 then
-    spans[#spans + 1] = { ui.fit_head(label, label_width) .. string.rep(" ", label_width - math.min(label_width, ui.width(label))) .. " ",
-      opts.label_style or "muted" }
+    spans[#spans + 1] = { ui.fit_head(label, label_width), opts.label_style or "muted", width = label_width + 1 }
   end
   room = math.max(0, width - ui.measure(spans) - (value_width > 0 and value_width + 1 or 0) - (brackets and 2 or 0))
   if brackets then spans[#spans + 1] = { "▕", "faint" } end
@@ -368,8 +367,8 @@ function ui.gauge_spans(width, fraction, opts)
     track = not brackets and opts.track })) do spans[#spans + 1] = span end
   if brackets then spans[#spans + 1] = { "▏", "faint" } end
   if value_width > 0 then
-    local text = ui.fit_head(value, value_width)
-    spans[#spans + 1] = { " " .. string.rep(" ", value_width - ui.width(text)) .. text, opts.value_style or "title" }
+    spans[#spans + 1] = { ui.fit_head(value, value_width), opts.value_style or "title",
+      width = value_width + 1, align = "right" }
   end
   return spans
 end
@@ -385,9 +384,10 @@ function ui.meter(opts)
   return single_row(opts, function(self, w)
     local f = ui.resolve(self.value, self) or 0
     if self.animate ~= false then f = ui.animate_value(self, f) end
-    local label = self.percent and self.percent ~= "inside" and w >= 9 and " " .. string.format("%4s", percent(f)) or ""
-    local spans = ui.meter_spans(w - ui.width(label), f, self)
-    if label ~= "" then spans[#spans + 1] = { label, "title" } end
+    local label = self.percent and self.percent ~= "inside" and w >= 9
+      and { percent(f), "title", width = 5, align = "right" }
+    local spans = ui.meter_spans(label and w - label.width or w, f, self)
+    if label then spans[#spans + 1] = label end
     return spans
   end)
 end
@@ -419,7 +419,7 @@ function ui.spark_spans(samples, width, opts)
   end
   local spans = {}
   local pad = width - (#samples - start + 1)
-  if pad > 0 then spans[1] = string.rep(" ", pad) end
+  if pad > 0 then spans[1] = { "", width = pad } end
   for i = start, #samples do
     local v = finite(samples[i]) and math.max(0, samples[i]) or 0
     local f = ceiling > 0 and math.min(1, v / ceiling) or 0
@@ -502,7 +502,7 @@ function ui.chart_axis(width, count, labels, bar_gap)
         or (i - 1) * (width - 1) / math.max(1, count - 1) + 0.5
       local left = math.min(width - size, math.max(0, math.floor(center - size / 2 + 0.5)))
       if left >= used and (used == 0 or left > used) and (i == count or not last or left + size < last) then
-        spans[#spans + 1] = { string.rep(" ", left - used) .. label, style or "muted" }
+        spans[#spans + 1] = { label, style or "muted", width = left - used + size, align = "right" }
         used = left + size
       end
     end
@@ -528,14 +528,12 @@ function ui.bar_chart(opts)
     local rows = {}
     local labels = h > 1 and opts.labels and ui.chart_axis(w, n, opts.labels, gap)
     local axis = labels and #labels > 0
-    for y, bars in ipairs(ui.sparkbars(values, n, h - (axis and 1 or 0), ui.resolve(opts.ceiling))) do
-      local spans, i = {}, 0
-      for glyph in bars:gmatch(ui.utf8_char) do
-        local first = math.floor(i * (w + gap) / n)
-        i = i + 1
-        local size = math.floor(i * (w + gap) / n) - first - gap
-        local style = ui.resolve(opts.style, i, values[i]) or "accent"
-        spans[#spans + 1] = { string.rep(glyph, size) .. (i < n and string.rep(" ", gap) or ""), style }
+    for y, glyphs in ipairs(ui.spark_glyphs(values, h - (axis and 1 or 0), ui.resolve(opts.ceiling))) do
+      local spans = {}
+      for i, glyph in ipairs(glyphs) do
+        local size = math.floor(i * (w + gap) / n) - math.floor((i - 1) * (w + gap) / n) - gap
+        if i > 1 and gap > 0 then spans[#spans + 1] = { "", width = gap } end
+        spans[#spans + 1] = { "", ui.resolve(opts.style, i, values[i]) or "accent", width = size, fill = glyph }
       end
       rows[y] = spans
     end
@@ -683,7 +681,7 @@ local function wall_frame(self, w, h, now)
         if fit and #fit > 0 then label = fit[H(roll, 9) % #fit + 1] end
         for _, span in ipairs(ui.chip(label, kinds[kind], size)) do spans[#spans + 1] = span end
       else
-        spans[#spans + 1] = string.rep(" ", size)
+        spans[#spans + 1] = { "", width = size }
       end
       x = x0 + size + 1
     end

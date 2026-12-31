@@ -180,20 +180,38 @@ end
 
 -- An opaque span keeps its own background inside a filled row. A span with a
 -- width is a column: it is cut or padded to that many cells, on the side that
--- align leaves free.
+-- align leaves free. fill repeats a glyph over the free cells in place of blanks,
+-- for bars, tracks and rules.
+local glyphs = {}
+local function free_cells(n, fill)
+  if n < 1 then return "" end
+  if not fill then return string.rep(" ", n) end
+  local glyph = glyphs[fill]
+  if not glyph then
+    glyph = { text = ui.text(fill) }
+    glyph.size = math.max(1, ui.width(glyph.text))
+    glyphs[fill] = glyph
+  end
+  if glyph.size == 1 then return string.rep(glyph.text, n) end
+  return string.rep(glyph.text, math.floor(n / glyph.size)) .. string.rep(" ", n % glyph.size)
+end
 local function unpack_span(span)
   if type(span) ~= "table" then return ui.text(span) end
   local now = ui.current_span(span)
   if type(now) ~= "table" then now = { now, span[2] } end
+  if now[1] == "" and span.width then return free_cells(span.width, span.fill), now[2], span.opaque end
   local text = ui.text(now[1])
   if span.width then
     text = ui.fit_head(text, span.width)
     local spare = span.width - ui.width(text)
     local left = ui.align_offset(span.align, spare)
-    text = string.rep(" ", left) .. text .. string.rep(" ", spare - left)
+    text = free_cells(left, span.fill) .. text .. free_cells(spare - left, span.fill)
   end
   return text, now[2], span.opaque
 end
+
+-- The text that a span shows, as it is drawn.
+function ui.span_text(span) return (unpack_span(span)) end
 
 function ui.measure(spans)
   local n = 0
