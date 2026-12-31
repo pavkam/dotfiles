@@ -191,7 +191,8 @@ function host.resolve(rex_host, parsed, fresh)
   argv[#argv + 1] = parsed.dest
   local result = rex_host.exec and rex_host.exec(argv, { timeout = 3 })
   local config = result and result.ok and host.parse_ssh_config(result.stdout) or nil
-  resolved[key] = config or false
+  -- A fresh lookup that fails says nothing about the earlier answer.
+  if config or not fresh then resolved[key] = config or false end
   return config
 end
 

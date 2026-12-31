@@ -484,6 +484,13 @@ do -- verify(): a new lookup right before an action
     eq(place.id, "ssh:me@192.0.2.2")
   end
   eq(rex_host.count(), asked + 2, "simultaneous checks share no answer")
+  -- A lookup that fails refuses this action, and later ones work again.
+  local failing = function(argv, o)
+    if argv[2] == "-G" then return { ok = false, code = 255, stdout = "", stderr = "" } end
+    return rex_host.exec(argv, o)
+  end
+  eq(host.verify(failing, app, "ssh:me@192.0.2.2"), nil, "no answer, no action")
+  eq(host.where(rex_host, "work").id, "ssh:me@192.0.2.2", "a failed check keeps the good answer")
 
   state.process = { child = zsh, foreground = zsh }
   eq(host.verify(rex_host.exec, app, agreed), nil, "back on this machine is another host")

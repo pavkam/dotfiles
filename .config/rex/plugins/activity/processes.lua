@@ -705,7 +705,7 @@ local function run_signal(app, exec, target)
     kill, problem = ui.host.command(far, { "kill", "-" .. target.signal, tostring(entry.pid) }, { exec = exec })
     if not kill then return nil, "Not sent: " .. problem end
   end
-  -- The lookups took a moment. A closed viewer sends nothing and may go.
+  -- The lookups took a moment. If this page closed meanwhile, send nothing.
   if app.closed then return false end
   if not target.selected() then return nil, "Not sent: Another process is selected" end
   local result, err = exec(kill, { timeout = far and 8 or 3 })
