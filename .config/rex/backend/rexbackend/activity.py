@@ -326,7 +326,7 @@ def session_root(port, cwd, previous, shared, anywhere):
     if shared and sum(line[0] for line in lines) > 1:
         for line in lines:
             line[0] = 0
-    candidates = [line[2] for line in sorted(lines, key=lambda l: (-l[0], -l[1], " ".join(map(str, l))))]
+    candidates = [line[2] for line in sorted(lines, key=lambda row: (-row[0], -row[1], " ".join(map(str, row))))]
     if previous in candidates:
         return previous
     root = candidates[0] if candidates else ""
