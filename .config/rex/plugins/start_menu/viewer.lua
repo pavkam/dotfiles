@@ -394,13 +394,18 @@ local function hold(key, y, x)
   return true
 end
 
+-- Leaving for the shell still remembers a newly chosen agent. Asked for while
+-- the menu is open, so closing waits for the write and a failure is seen. One
+-- try for each choice: leaving again after a failure just leaves.
+local remembered
+local function remember()
+  if not app.closed or picked or not agent_chosen or pick.pending or remembered == last_agent then return end
+  remembered = last_agent
+  pick:run{ agent = last_agent }
+end
+
 local handle = app.handle
-function app:handle(key, y, x)
-  if key and key ~= "idle" then
-    cat.wake(os.clock())
-    if pick.pending then return false end -- the first choice counts
-  end
-  if hold(key, y, x) then return false end
+local function handle_key(self, key, y, x)
   if key == "text" and y:find("^[1-9]$") and list.query == "" and not self.filter_prompt and #self.pages == 0 then
     for index, row in ipairs(list.rows) do
       if row.item.key == y then
@@ -411,6 +416,17 @@ function app:handle(key, y, x)
     end
   end
   return handle(self, key, y, x)
+end
+
+function app:handle(key, y, x)
+  if key and key ~= "idle" then
+    cat.wake(os.clock())
+    if pick.pending then return false end -- the first choice counts
+  end
+  if hold(key, y, x) then return false end
+  local handled = handle_key(self, key, y, x)
+  remember()
+  return handled
 end
 
 function app:on_paint()
@@ -433,7 +449,8 @@ pick = app:mutation{
       stdin = rex.json.encode{ agent = input.agent, choice = input.choice }, timeout = 5,
     })
     if result and result.ok then return result.stdout end
-    return nil, result and result.stderr ~= "" and result.stderr or err or "the choice can't be saved"
+    local why = result and result.stderr ~= "" and result.stderr or err or "the choice can't be saved"
+    return nil, input.choice and why or "The agent isn't remembered: " .. why:gsub("%s+$", "")
   end,
   on_success = function(answer, input)
     if not input.choice then return end
@@ -495,9 +512,7 @@ end
 function app.reload_state()
   return { agent = agent_chosen and last_agent, data = data ~= empty and data or nil }
 end
--- Leaving for the shell still remembers a newly chosen agent. Closing waits for the write.
-function app:on_exit()
-  if self.closed and not picked and agent_chosen and not pick.pending then pick:run{ agent = last_agent } end
-end
+-- A menu that was closed without a key.
+app.on_exit = remember
 app:run{ id = "start-menu", app = "rex-start-menu" }
 if failure then error(failure, 0) end

@@ -242,14 +242,16 @@ def load_state():
         return {}
 
 def save_state(state):
+    """Why it could not be saved, or ''."""
     try:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         tmp = STATE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f)
         os.replace(tmp, STATE)
-    except OSError:
-        pass
+    except OSError as e:
+        return e.strerror or str(e)
+    return ""
 
 # ── repositories ─────────────────────────────────────────────────────────────
 def find_repos(cfg):
@@ -704,8 +706,10 @@ def pick(cfg, state, agent, choice):
         if not choice["run"]:
             remember_agent(state, choice["cwd"], agent)
             changed = True
-    if changed:
-        save_state(state)
+    problem = save_state(state) if changed else ""
+    # Opening goes on without it. When leaving, the agent is all there is to save.
+    if problem and not choice:
+        raise ConfigError(f"{os.path.basename(STATE)}: {problem}")
     return picked
 
 def folder_agents(state):

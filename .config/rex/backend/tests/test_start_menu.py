@@ -104,6 +104,15 @@ commands:
         self.assertEqual(self.ask("pick", request={"agent": "shell", "choice": None}).stdout, "")
         self.assertEqual(self.state()["agent"], "shell")
 
+    def test_an_agent_that_cannot_be_saved_is_named_only_when_leaving(self):
+        (self.home / ".local/state").mkdir(parents=True)
+        (self.home / ".local/state/start-menu").write_text("a file in its place")
+        result = self.ask("pick", request={"agent": "shell", "choice": None})
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertRegex(result.stderr, r"^state\.json: .*[a-z]")
+        result = self.ask("pick", request={"agent": "claude", "choice": {"kind": "repo", "path": str(self.repo)}})
+        self.assertEqual((result.returncode, result.stdout), (0, f"{self.repo}\nsh -c true\n"))
+
     def test_a_folder_that_would_split_the_answer_is_refused(self):
         for choice in ({"kind": "repo", "path": "/tmp\ntouch x"},
                        {"kind": "session", "agent": "claude", "id": "1", "cwd": "/tmp\ntouch x"}):
