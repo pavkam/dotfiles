@@ -153,6 +153,87 @@ local function padding(source)
   return found
 end
 
+-- Where a file runs a command and waits for it, so that nothing else moves.
+local function blocking(source)
+  local code, found = split(source), {}
+  for _, call in ipairs({ "rex%s*%.%s*exec", "host%s*%.%s*exec", "io%s*%.%s*popen", "os%s*%.%s*execute" }) do
+    -- Also as (exec or rex.exec)(argv).
+    for at in code:gmatch("()%f[%w_]" .. call .. "%s*%)?%s*%(") do
+      found[#found + 1] = { line = line_of(code, at), what = "a command that blocks" }
+    end
+  end
+  return found
+end
+
+-- Where a file reads around the queries: with the old readers, a first read by
+-- hand, or the private parts of the cache.
+local function around_queries(source)
+  local code, strings = split(source)
+  local found, literals, at = {}, {}, 0
+  for _, string in ipairs(strings) do if not string.long then literals[#literals + 1] = string.text end end
+  for _, name in ipairs({ "read_async", "search_async", "read_search_json" }) do
+    for position in code:gmatch("()%f[%w_]" .. name .. "%s*%(") do
+      found[#found + 1] = { line = line_of(code, position), what = name }
+    end
+  end
+  for _, name in ipairs({ "entry", "request", "cancel_fetch" }) do
+    for position in code:gmatch("():%s*" .. name .. "%s*%(") do
+      found[#found + 1] = { line = line_of(code, position), what = "the private " .. name .. " of the query cache" }
+    end
+  end
+  code = code:gsub('""', function() at = at + 1 return '"' .. at .. '"' end)
+  for position, number in code:gmatch('():%s*refresh%s*%(%s*"(%d+)"') do
+    if literals[tonumber(number)] == "initial" then
+      found[#found + 1] = { line = line_of(code, position), what = "a first read by hand" }
+    end
+  end
+  return found
+end
+
+-- The effects of a file, by the name each one starts with.
+local function effects(source)
+  local code, strings = split(source)
+  local found, literals, at = {}, {}, 0
+  for _, string in ipairs(strings) do if not string.long then literals[#literals + 1] = string.text end end
+  code = code:gsub('""', function() at = at + 1 return '"' .. at .. '"' end)
+  for position, name in code:gmatch("()[:.]%s*effect%s*%(%s*([^,%s)]*)") do
+    local number = name:match('^"(%d+)"')
+    found[#found + 1] = { line = line_of(code, position), name = number and literals[tonumber(number)] or name }
+  end
+  -- A widget can bring one along, which starts when it is shown.
+  for position in code:gmatch("()%f[%w_]effect%s*=[^=]") do
+    found[#found + 1] = { line = line_of(code, position), name = "of a widget" }
+  end
+  return found
+end
+
+-- Rex keeps the keys and values of a weak table for ever.
+local function weak(source)
+  local code, found = split(source), {}
+  for at in code:gmatch("()%f[%w_]__mode%f[^%w_]") do
+    found[#found + 1] = { line = line_of(code, at), what = "a weak table" }
+  end
+  return found
+end
+
+-- What may wait for a command: an action that opens a pane, a program of its
+-- own, and the two files whose functions take the exec of the read that asks.
+local waits = { ["plugins/activity/forward.lua"] = "called by the action that opens Activity",
+  ["plugins/files/directory_panes.lua"] = "exec", ["plugins/files/location.lua"] = "exec",
+  ["plugins/tasks/messages.lua"] = "a program", ["plugins/tmux/bridge.lua"] = "a program" }
+
+-- An effect is a step that somebody asked for once, not data on display. A new
+-- name here is a decision: what is shown and can go stale is a query.
+local steps = {
+  ["plugins/files/browser.lua"] = { worktree = "opens one", commit = "looks where to go" },
+  ["plugins/files/commander.lua"] = { ["pane-label"] = "names the pane", ["pane-events"] = "does what a pane asks",
+    folder = "goes to one", visit = "goes to one from a prompt", look = "waits for a new pane",
+    focus = "goes to a pane", compare = "marks files" },
+  ["plugins/files/transfer_ui.lua"] = { choice = "checks the chosen pane" },
+  ["plugins/files/watch.lua"] = { mtimes = "asks what changed" },
+  ["plugins/tasks/viewer.lua"] = { tab = "waits until the tab stays" },
+}
+
 -- Blanks that belong to a text: what a program has written to a terminal, and
 -- the hex dump of a file.
 local texts = { ["plugins/tasks/messages.lua"] = true, ["plugins/files/file_panes.lua"] = true }
@@ -219,6 +300,23 @@ describe("Toolkit layers", function()
     assert.are.equal(0, padded('-- string.rep(" ", 4)'))
   end)
 
+  it("sees commands that block and reads that go around the queries", function()
+    assert.are.equal(1, #blocking("local result = rex.exec(argv)"))
+    assert.are.equal(1, #blocking("local result = (exec or rex . exec)(argv, opts)"))
+    assert.are.equal(2, #blocking("host.exec(where, argv) local f = io.popen(line)"))
+    assert.are.equal(0, #blocking("rex.exec.start(argv) local target = { exec = rex.exec } if rex.exec then go() end"))
+    assert.are.equal(0, #blocking("local result = exec(argv) work.exec(argv) -- rex.exec(argv)"))
+    assert.are.equal(3, #around_queries("page:read_async(argv) fs.search_async(page) ui.read_search_json(page)"))
+    assert.are.equal(2, #around_queries("cache:request(cache:entry(key))"))
+    assert.are.equal(1, #around_queries("local a = 'x' app:refresh('initial')"))
+    assert.are.equal(0, #around_queries("app:refresh() app:refresh('manual') backend.request(target) request(24)"))
+    assert.are.same({ { line = 2, name = "folder" }, { line = 2, name = "name" } },
+      effects("local a = 'x'\napp:effect('folder', run) owner:effect(name, run)"))
+    assert.are.same({ { line = 1, name = "of a widget" } }, effects("header.effect = run if a.effect == b then end"))
+    assert.are.equal(1, #weak("setmetatable({}, { __mode = 'k' })"))
+    assert.are.equal(0, #weak("-- no __mode here"))
+  end)
+
   it("names the line of each finding", function()
     local source = "--[[ a\nb ]]\nlocal s = 'x\\\ny'\nlocal t = [[\n]]\nui.paint(s)\nlocal c = '\\27[1m'"
     local found = painting(source)
@@ -270,6 +368,60 @@ describe("Toolkit layers", function()
 
   it("leaves padding, gaps and rules of plugins to the leaf layer", function()
     assert.are.equal("", by_hand("plugins"))
+  end)
+
+  local function plugins(check, advice)
+    local wrong = {}
+    for _, path in ipairs(sources()) do
+      if path:find("^plugins/") then
+        local found = check(read(path), path)
+        if #found > 0 then wrong[#wrong + 1] = report(path, found, advice) end
+      end
+    end
+    return table.concat(wrong, "\n")
+  end
+
+  it("lets no viewer wait for a command", function()
+    local gone = {}
+    assert.are.equal("", plugins(function(source, path)
+      local found = path:find("/init%.lua$") and {} or blocking(source)
+      if not waits[path] then return found end
+      if #found == 0 then gone[#gone + 1] = path end
+      return {}
+    end, "Use the exec of a query, mutation or effect."))
+    assert.are.same({}, gone, "Take these out of the list above")
+  end)
+
+  it("reads what is shown through queries", function()
+    assert.are.equal("", plugins(around_queries, "Observe a query, and use ui.refetch and ui.read_state."))
+  end)
+
+  it("keeps effects to single steps that were looked at", function()
+    local seen = {}
+    assert.are.equal("", plugins(function(source, path)
+      local found = {}
+      for _, effect in ipairs(effects(source)) do
+        seen[path .. " " .. effect.name] = true
+        if not (steps[path] and steps[path][effect.name]) then
+          found[#found + 1] = { line = effect.line, what = "a new effect, " .. effect.name }
+        end
+      end
+      return found
+    end, "Data on display is a query. Add a step that is asked for once to the list above."))
+    local gone = {}
+    for path, names in pairs(steps) do
+      for name in pairs(names) do if not seen[path .. " " .. name] then gone[#gone + 1] = path .. " " .. name end end
+    end
+    assert.are.same({}, gone, "Take these out of the list above")
+  end)
+
+  it("has no weak tables, which Rex never empties", function()
+    local wrong = {}
+    for _, path in ipairs(sources()) do
+      local found = weak(read(path))
+      if #found > 0 then wrong[#wrong + 1] = report(path, found, "Keep the value on its owner.") end
+    end
+    assert.are.equal("", table.concat(wrong, "\n"))
   end)
 
   it("paints only in the leaf layer, and keeps the old bridges out of every file", function()
