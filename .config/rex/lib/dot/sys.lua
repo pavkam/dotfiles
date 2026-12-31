@@ -88,12 +88,11 @@ function sys.at()
 end
 
 -- A rex backend that runs commands through host (a rex table a plugin was
--- given, or a test's fake) instead of the global rex.
-local bound = setmetatable({}, { __mode = "k" })
+-- given, or a test's fake) instead of the global rex. Each call makes a new one
+-- that knows nothing yet, since Rex would never let go of a host kept here.
 function sys.bind(host)
   if host == nil or host == rex then return sys.at() end
-  if not bound[host] then bound[host] = require("dot.sys.rex").new(sys, host) end
-  return bound[host]
+  return require("dot.sys.rex").new(sys, host)
 end
 
 return sys

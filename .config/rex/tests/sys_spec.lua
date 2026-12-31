@@ -1,5 +1,6 @@
 -- What this machine tells without running a command.
 -- Run with: busted (from .config/rex)
+local tasks = require("tests.support.tasks")
 local sys = require("dot.sys")
 local new = require("dot.sys.rex").new
 
@@ -39,6 +40,72 @@ describe("The system name", function()
     assert.equal("FreeBSD", machine:sysname())
     assert.equal("FreeBSD", machine:known_sysname())
     assert.equal(1, asked)
+  end)
+end)
+
+describe("A backend for another Rex", function()
+  local old_rex, open, module
+  local function host(name)
+    local calls = {}
+    return { calls = calls, exec = function(argv)
+      calls[#calls + 1] = argv[1]
+      return { ok = true, stdout = name .. "\n" }
+    end }
+  end
+  before_each(function()
+    old_rex, _G.rex = rawget(_G, "rex"), host("default")
+    -- In Rex a weak table keeps everything.
+    local weak = setmetatable
+    _G.setmetatable = function(value) return value end
+    local ok, loaded = pcall(dofile, tasks.root .. "/lib/dot/sys.lua")
+    _G.setmetatable = weak
+    assert(ok, loaded)
+    module = loaded
+    -- No file tells anything, so each one has to ask its own Rex.
+    open = stub(io, "open", function() return nil end)
+  end)
+  after_each(function()
+    open:revert()
+    _G.rex = old_rex
+  end)
+
+  it("asks only its own, and shares nothing it found", function()
+    local one, two = host("one"), host("two")
+    local first, second = module.bind(one), module.bind(two)
+    assert.equal("one", first:sysname())
+    assert.equal("one", first:hostname())
+    assert.equal("two", second:sysname())
+    assert.equal("two", second:hostname())
+    assert.equal("one", first:sysname())
+    assert.equal("default", module.at():sysname())
+    assert.same({ "uname", "hostname" }, one.calls)
+    assert.same({ "uname", "hostname" }, two.calls)
+    assert.same({ "uname" }, _G.rex.calls)
+  end)
+
+  it("is the shared one for the default Rex", function()
+    assert.equal(module.at(), module.bind(_G.rex))
+    assert.equal(module.at(), module.bind())
+    assert.not_equal(module.at(), module.bind(host("other")))
+    module.bind(_G.rex):sysname()
+    module.at():sysname()
+    assert.same({ "uname" }, _G.rex.calls)
+  end)
+
+  it("leaves with its host, and does not change it", function()
+    local gone = setmetatable({}, { __mode = "k" })
+    for i = 1, 20 do
+      local other = host("host " .. i)
+      local before = {}
+      for name, value in pairs(other) do before[name] = value end
+      module.bind(other):sysname()
+      assert.same(before, other)
+      assert.is_nil(getmetatable(other))
+      gone[other] = true
+    end
+    collectgarbage()
+    collectgarbage()
+    assert.is_nil(next(gone))
   end)
 end)
 
