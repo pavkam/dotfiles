@@ -6,7 +6,7 @@ describe("Files Git lists", function()
   local ui, app, jobs, clock, old_rex, old_ui
 
   local function ok(text) return { ok = true, code = 0, stdout = text, stderr = "" } end
-  local function no(text) return { ok = false, code = 1, stdout = "", stderr = text } end
+  local function no(text, code) return { ok = false, code = code or 1, stdout = "", stderr = text } end
   local function sha(n) return ("%040x"):format(n) end
   -- Commits from newest to oldest, as git log prints them.
   local function commits(first, last)
@@ -58,8 +58,9 @@ describe("Files Git lists", function()
     args.ui_path, args.icons, args.path, args.source_block = root .. "/lib/ui.lua", false, "/r", "work"
     _G.rex = { block_id = "viewer", session_id = "session", args = args,
       exec = setmetatable({ start = function(argv)
-        local name = argv[1] == "git" and argv[12] or "other"
+        local name = argv[1] == "git" and argv[12] or argv[1]
         for i, arg in ipairs(argv) do if arg == "hosted" then name = argv[i + 1] end end
+        if args.without_git and argv[1] == "git" then return nil, "git: executable file not found in PATH" end
         local job = { argv = argv, kind = name }
         function job:running() return not self.done and not self.killed end
         function job:wait() return self.result end
@@ -245,6 +246,133 @@ describe("Files Git lists", function()
     press("refresh")
     answer("log", commits(2000, 900))
     assert.falsy(draw():find("Another branch now", 1, true))
+  end)
+
+  describe("when Git fails", function()
+    local absent = "fatal: not a git repository (or any of the parent directories): .git"
+    local function open_log_tab()
+      open_tabs()
+      press("tab")
+      answer("log", commits(50, 1))
+    end
+
+    it("keeps the tab and its rows with the reason, and recovers", function()
+      open_log_tab()
+      press("refresh")
+      answer("rev-parse", no("fatal: bad config line 6", 128))
+      answer("env", no("fatal: bad config line 6", 128))
+      answer("log", no("fatal: bad config line 6", 128))
+      for _, pane in ipairs({ { 100, 24 }, { 46, 20 }, { 24, 9 } }) do
+        local text = table.concat(app:frame(pane[1], pane[2]), "\n"):gsub("\27%[[%d;]*m", "")
+        assert.truthy(text:find("Commit 50", 1, true))
+        assert.truthy(text:find("bad config", 1, true), text)
+      end
+      press("refresh")
+      answer("rev-parse", ok("/r\ntrue\n"))
+      answer("symbolic-ref", ok("main\n"))
+      answer("log", commits(51, 1))
+      local text = draw()
+      assert.truthy(text:find("Commit 51", 1, true))
+      assert.falsy(text:find("Not up to date", 1, true))
+    end)
+
+    it("keeps the branch name when only HEAD cannot be read", function()
+      open_log_tab()
+      press("refresh")
+      answer("rev-parse", ok("/r\ntrue\n"))
+      answer("symbolic-ref", no("fatal: cannot read HEAD", 128))
+      local text = draw()
+      assert.truthy(text:find("main", 1, true))
+      assert.falsy(text:find("detached", 1, true))
+      assert.truthy(text:find("cannot read HEAD", 1, true))
+    end)
+
+    it("knows a detached HEAD by its exit code", function()
+      open_log_tab()
+      press("refresh")
+      answer("rev-parse", ok("/r\ntrue\n"))
+      answer("symbolic-ref", no("", 1))
+      answer("rev-parse", ok("abc1234\n"))
+      assert.truthy(draw():find("abc1234 (detached)", 1, true))
+    end)
+
+    it("keeps the tab while a damaged repository still has its .git", function()
+      open_log_tab()
+      press("refresh")
+      answer("rev-parse", no(absent, 128))
+      assert.same({ "test", "-e", "/r/.git" }, answer("test", ok("")).argv)
+      assert.truthy(draw():find("Commit 50", 1, true))
+      assert.truthy(draw():find("not a git repository", 1, true))
+    end)
+
+    it("lets the tab go without a word when the repository is gone", function()
+      open_log_tab()
+      press("refresh")
+      answer("rev-parse", no(absent, 128))
+      answer("test", no("", 1))
+      local text = draw()
+      assert.falsy(text:find("Git Log", 1, true))
+      assert.falsy(text:find("not a git repository", 1, true))
+    end)
+
+    it("lets the tab go without a word inside .git, in any language", function()
+      local bare = "fatal: this operation must be run in a work tree"
+      for _, said in ipairs({ bare, "fatal: Kein Arbeitsverzeichnis" }) do
+        jobs = {}
+        open_log_tab()
+        press("refresh")
+        answer("rev-parse", no(said, 128))
+        if said ~= bare then
+          local argv = answer("env", no(bare, 128)).argv
+          assert.same({ "rev-parse", "--show-toplevel", "--is-inside-work-tree" }, { argv[6], argv[7], argv[8] })
+        end
+        assert.equal(0, #open("env") + #open("test"))
+        assert.falsy(draw():find("Git Log", 1, true))
+        assert.falsy(draw():find("fatal", 1, true))
+      end
+    end)
+
+    it("stays silent outside a repository, in any language", function()
+      local bare = "fatal: this operation must be run in a work tree"
+      for _, said in ipairs({ absent, "fatal: Kein Git-Repository", bare }) do
+        jobs = {}
+        launch{}
+        answer("rev-parse", no(said, 128))
+        if said:find("Kein", 1, true) then answer("env", no(absent, 128)) end
+        assert.equal(0, #open("env") + #open("test"))
+        assert.falsy(draw():find("fatal", 1, true))
+        assert.falsy(draw():find("Git Log", 1, true))
+      end
+    end)
+
+    it("stays silent on a machine without Git", function()
+      launch{ without_git = true }
+      poll()
+      assert.falsy(draw():find("executable", 1, true))
+    end)
+
+    it("says why a repository cannot be read the first time", function()
+      launch{}
+      answer("rev-parse", no("fatal: detected dubious ownership", 128))
+      answer("env", no("fatal: detected dubious ownership", 128))
+      assert.truthy(draw():find("dubious ownership", 1, true))
+    end)
+
+    it("counts nothing before the first answer", function()
+      open_tabs()
+      press("backtab")
+      answer("for-each-ref", no("fatal: broken", 128))
+      press("backtab")
+      answer("worktree", no("fatal: broken", 128))
+      for _, key in ipairs({ "tab", "backtab" }) do
+        for _, pane in ipairs({ { 100, 24 }, { 24, 9 } }) do
+          local text = table.concat(app:frame(pane[1], pane[2]), "\n"):gsub("\27%[[%d;]*m", "")
+          assert.falsy(text:find("0 ", 1, true), text)
+          assert.truthy(text:find("broken", 1, true), text)
+        end
+        press(key)
+      end
+    end)
   end)
 
   describe("diff pane", function()

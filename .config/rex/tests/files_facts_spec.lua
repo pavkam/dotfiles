@@ -178,7 +178,7 @@ describe("Files Git facts", function()
     visit("/plain")
     assert.falsy(draw():find("Git Log", 1, true))
     assert.falsy(draw():find("main", 1, true))
-    answer("rev-parse", "/plain", no(128, "not a git repository"))
+    answer("rev-parse", "/plain", no(128, "fatal: not a git repository (or any of the parent directories): .git"))
     assert.falsy(draw():find("Git Log", 1, true))
   end)
 

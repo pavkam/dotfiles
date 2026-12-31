@@ -159,6 +159,7 @@ local files
 -- Keep all Git invocations on the same host and in the directory shown by Files.
 -- No shell interpolation, background fetches, optional index writes or external diff tools.
 local app, repo
+local unpack = table.unpack or unpack
 -- Over SSH, building the command looks for a live master first. exec is that of the
 -- query, effect or read that runs the command, so the look waits there too.
 local function git_argv(exec, path, ...)
@@ -171,7 +172,7 @@ end
 local function git_read(timeout, path, ...)
   local args, count = { ... }, select("#", ...)
   return function(exec)
-    return exec(git_argv(exec, path, (table.unpack or unpack)(args, 1, count)), { timeout = timeout })
+    return exec(git_argv(exec, path, unpack(args, 1, count)), { timeout = timeout })
   end
 end
 
@@ -303,22 +304,59 @@ end
 -- provider of its remote. Each is a query, so moving, refreshing and drawing never
 -- wait. An answer for another folder, repository or host is never shown.
 
--- stdout, false when Git ran and refused, or nil and a reason when it never answered.
+-- stdout, or false, what Git said and its exit code when it refused, or nil and a
+-- reason when it never answered.
 local function ask_git(exec, path, ...)
   local result, err = exec(git_argv(exec, path, ...), { timeout = 5 })
   if result and result.ok then return result.stdout end
-  if result and result.code ~= 255 and result.code ~= -1 and not result.timed_out then return false end
-  return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Git did not answer"
+  local said = result and (result.stderr or ""):match("[^\r\n]+")
+  if not result and err and err:find("executable file not found", 1, true) then return false, err, 127 end
+  if result and result.code ~= 255 and result.code ~= -1 and not result.timed_out then
+    return false, said, result.code
+  end
+  return nil, err or said or "Git did not answer"
+end
+
+local function run_there(exec, path, argv)
+  if ssh_host then argv = assert(fs.command(location(path), argv, nil, exec)) end
+  return exec(argv, { timeout = 5 })
+end
+
+-- Git exits with 128 outside a repository, and also when it cannot read one.
+-- Its words tell them apart, asked for in English when they are not known ones.
+-- Without a work tree, as inside .git, there is nothing to show. Otherwise a
+-- repository known before is gone only when its .git is.
+local function no_repository(exec, path, said, code, known)
+  if code == 127 then return not known end -- no Git there
+  local outside, bare = "not a git repository (or any", "must be run in a work tree"
+  local function says(words) return said ~= nil and said:find(words, 1, true) ~= nil end
+  if not says(outside) and not says(bare) then
+    local plain = run_there(exec, path, { "env", "LC_ALL=C", "git", "-C", path, "rev-parse",
+      "--show-toplevel", "--is-inside-work-tree" })
+    said = plain and plain.stderr
+  end
+  if says(bare) then return true end
+  if not says(outside) then return false end
+  if not known then return true end
+  local left = run_there(exec, known, { "test", "-e", known:gsub("/$", "") .. "/.git" })
+  return left ~= nil and left.code == 1
 end
 
 local function repo_query(path)
-  return { key = { "files", "repo", ssh_host or false, path }, stale = 2, pulse = false, fetch = function(exec)
+  return { key = { "files", "repo", ssh_host or false, path }, stale = 2, pulse = false, fetch = function(exec, context)
     if not rex.exec then return false end
-    local found, err = ask_git(exec, path, "rev-parse", "--show-toplevel", "--is-inside-work-tree")
-    local root = found and found:match("^(.-)\ntrue\n$")
-    if found == nil then return nil, err elseif not root then return false end
-    local head, problem = ask_git(exec, root, "symbolic-ref", "--quiet", "--short", "HEAD")
-    if head == nil then return nil, problem end
+    local known = context.data and context.data.root or repo and repo.root
+    local found, err, code = ask_git(exec, path, "rev-parse", "--show-toplevel", "--is-inside-work-tree")
+    if found == nil then return nil, err end
+    if not found then
+      if no_repository(exec, path, err, code, known) then return false end
+      return nil, err or "Git cannot read this repository"
+    end
+    local root = found:match("^(.-)\ntrue\n$")
+    if not root then return false end
+    local head, problem, refused = ask_git(exec, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    -- Only exit code 1 says that HEAD is no branch.
+    if head == nil or head == false and refused ~= 1 then return nil, problem or "Git cannot read HEAD" end
     local detached = not head
     head = head or ask_git(exec, root, "rev-parse", "--short", "HEAD") or "HEAD"
     return { root = root, head = head:gsub("\n$", ""), detached = detached }
@@ -400,12 +438,12 @@ end
 
 local function show_repo(found, result)
   if result and result.error then
-    -- Git gave no answer. What is known about this folder stays.
+    -- Git gave no answer or could not read. What is known about this folder stays.
     if opening then
       opening = nil
       switch(1)
-      notice(result.error)
     end
+    notice(result.error)
     return
   end
   local had, same = repo ~= nil, found and repo and repo.host == ssh_host and repo.root == found.root
@@ -497,7 +535,7 @@ if rex.args.file_diff then
     local args = patch_args(target.sha, target.path, target.previous)
     return { key = { "files", "patch", ssh_host or false, rex.args.path, target.sha, target.path or false,
       target.previous or false }, stale = math.huge, retry = 0, fetch = function(exec)
-        local result, err = git_read(20, rex.args.path, (table.unpack or unpack)(args))(exec)
+        local result, err = git_read(20, rex.args.path, unpack(args))(exec)
         if result and result.ok then return { text = result.stdout } end
         return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read patch"
       end }
@@ -635,7 +673,7 @@ if rex.args.commit_id then
     return ui.detail_document(document)
   end
   local function load_overview(exec)
-    local raw = read(exec, (table.unpack or unpack)(show_args(id)))
+    local raw = read(exec, unpack(show_args(id)))
     if not raw then return end
     local sha, author, date, body, files, summary = parse_commit(raw)
     if not sha then notice("Cannot read commit details") return end
@@ -658,7 +696,7 @@ if rex.args.commit_id then
     return overview_rows()
   end
   local function load_diff(exec)
-    diff.patch = read(exec, (table.unpack or unpack)(patch_args(id)))
+    diff.patch = read(exec, unpack(patch_args(id)))
     if diff.patch then return patch_rows(diff.patch) end
   end
   local function refresh_commit(_, reason, exec)
@@ -937,7 +975,8 @@ end
 local function layout_summary(page, tab, view, w, h)
   local source = page.source
   summary.hidden = h < 3 or (source and not source.ready)
-    or (not source and tab == "log" and not view.loaded)
+    -- Nothing was counted before the first answer.
+    or (not source and view.refs_query and not view.loaded)
     or (not source and tab == "hosted" and not hosted.data)
   if summary.hidden then return end
   local metrics, item
@@ -1352,7 +1391,10 @@ local function worktree_view()
       app:effect("worktree", function(exec)
         local found, err = ask_git(exec, t.path, "rev-parse", "--show-toplevel", "--is-inside-work-tree")
         if ssh_host ~= host then return end
-        if not found then return notice("Cannot open worktree: " .. (err or "No folder at " .. ui.display(t.path))) end
+        if not found then
+          local gone = not err or err:find("cannot change to", 1, true)
+          return notice("Cannot open worktree: " .. (gone and "No folder at " .. ui.display(t.path) or err))
+        end
         local name = t.path:match("([^/]+)/*$") or t.path
         local ref = t.branch and t.branch:gsub("^refs/heads/", "") or (t.HEAD and t.HEAD:sub(1, 8))
         local title = ui.pane_title("🌳 Worktree", ui.fit_head(ui.display(name), 29), ref, ssh_host)
