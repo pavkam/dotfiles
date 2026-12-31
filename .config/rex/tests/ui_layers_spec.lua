@@ -268,6 +268,10 @@ describe("Toolkit layers", function()
     assert.are.equal("", by_hand("lib"))
   end)
 
+  it("leaves padding, gaps and rules of plugins to the leaf layer", function()
+    assert.are.equal("", by_hand("plugins"))
+  end)
+
   it("paints only in the leaf layer, and keeps the old bridges out of every file", function()
     local files, wrong = sources(), {}
     assert.is_true(#files > 60, "The sources were not found")
