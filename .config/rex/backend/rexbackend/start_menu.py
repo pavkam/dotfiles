@@ -55,9 +55,11 @@ def _split_inline(s):
             if c == q:
                 q = None
         elif c in "\"'":
-            q = c; cur += c
+            q = c
+            cur += c
         elif c == ",":
-            out.append(cur); cur = ""
+            out.append(cur)
+            cur = ""
         else:
             cur += c
     out.append(cur)
@@ -313,8 +315,13 @@ def detect_kind(repo):
         names = set(os.listdir(repo))
     except OSError:
         return "git"
-    has = lambda *xs: any(x in names for x in xs)
-    ext = lambda *es: any(n.endswith(es) for n in names)
+
+    def has(*xs):
+        return any(x in names for x in xs)
+
+    def ext(*es):
+        return any(n.endswith(es) for n in names)
+
     if "package.json" in names:
         try:
             with open(os.path.join(repo, "package.json"), encoding="utf-8") as f:
@@ -373,8 +380,10 @@ def inspect(repo):
     if entries and entries[0].startswith("## "):
         head = entries[0][3:]
         branch = head.split("...")[0].split(" [")[0]
-        m = re.search(r"ahead (\d+)", head); ahead = int(m.group(1)) if m else 0
-        m = re.search(r"behind (\d+)", head); behind = int(m.group(1)) if m else 0
+        m = re.search(r"ahead (\d+)", head)
+        ahead = int(m.group(1)) if m else 0
+        m = re.search(r"behind (\d+)", head)
+        behind = int(m.group(1)) if m else 0
         if branch.startswith("HEAD (no branch)"):
             branch = "detached"
         elif branch.startswith("No commits yet on "):
