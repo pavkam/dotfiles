@@ -61,7 +61,8 @@ describe("Agent", function()
   end
 
   before_each(function()
-    jobs, replies, held, clock, drawing = {}, {}, false, os.clock(), false
+    -- Whole seconds keep the sums exact. A fraction can round a retry into the next pass.
+    jobs, replies, held, clock, drawing = {}, {}, false, math.ceil(os.clock()), false
     host = { json = { decode = function(value) return value end }, exec = {} }
     function host.exec.start(argv)
       assert.is_false(drawing, "A frame started " .. table.concat(argv, " "))
