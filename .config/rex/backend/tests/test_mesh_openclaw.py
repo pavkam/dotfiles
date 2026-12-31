@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mesh_protocol import Case
-from rexbackend.mesh import MeshError
+from rexbackend.mesh import MeshError, Refused
 from rexbackend.mesh.directory import Directory
 from rexbackend.mesh.openclaw import BELL, OpenClaw, gateway_process, live_turn
 from rexbackend.mesh.rex import Rex
@@ -66,6 +66,10 @@ class Gateway(Case):
         self.assertEqual((await self.run_as("lead", "receipt", id=r["id"]))["status"], "acknowledged")
         await self.tool("main", "send", to=self.source["address"], message="Answer")
         self.assertEqual((await self.run_as("lead", "inbox"))[0]["from"], "assistant@here")
+        with self.assertRaises(Refused):
+            await self.tool("ops", "send", to="left@here", message="Question")
+        with mock.patch.object(self.store, "pace", return_value=2), self.assertRaises(Refused):
+            await self.tool("ops", "send", to="assistant", message="Question")
 
     async def test_standing_mail_survives_restarts_and_does_not_go_to_rex(self):
         actor = await self.tool("ops", "whoami")

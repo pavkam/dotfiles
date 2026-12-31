@@ -5,7 +5,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import MeshError, message_text, name, text
+from . import MeshError, Refused, message_text, name, text
 from .machines import HARNESSES, permits, policy
 from .rex import at
 
@@ -65,10 +65,10 @@ def checkout(path):
 def prepare(task):
     machine = policy()
     if not machine["spawn"] or task["workspace"] in machine["deny_projects"]:
-        raise MeshError("Machine policy prevents starting a worker for this workspace.")
+        raise Refused("Machine policy prevents starting a worker for this workspace.")
     folder, project = checkout(task["cwd"])
     if not permits(machine, project):
-        raise MeshError("Machine policy prevents starting a worker for this project.")
+        raise Refused("Machine policy prevents starting a worker for this project.")
     program = shutil.which(task["harness"])
     if not program or not Path(program).is_absolute():
         raise MeshError(f"{task['harness']} is not installed on this computer.")

@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import BUILD, COMMAND, MAX_FRAME, MeshError, encode, hostname, read_frame
+from . import BUILD, COMMAND, MAX_FRAME, MeshError, Refused, encode, hostname, read_frame
 from .backend import load
 from .directory import Directory
 from .identity import identify, peer_pid
@@ -228,6 +228,8 @@ async def serve(home, path, backend):
                             return
                         result = await directory.command(args, caller)
                     writer.write(encode({"result": result}))
+                except Refused as error:
+                    writer.write(encode({"error": str(error), "refused": True}))
                 except (MeshError, ValueError, KeyError, TypeError) as error:
                     writer.write(encode({"error": str(error)}))
                 await writer.drain()

@@ -7,7 +7,7 @@ import re
 import secrets
 import time
 
-from . import GENERAL, MAX_CHANNELS, UNKNOWN, MeshError, Unreachable, encode, message_text, name, new_id, text, token
+from . import GENERAL, MAX_CHANNELS, UNKNOWN, MeshError, Refused, Unreachable, encode, message_text, name, new_id, text, token
 from . import fleet
 from .backend import Gone
 from .boards import PATIENCE, Boards
@@ -537,8 +537,8 @@ class Directory:
         doc = self.pair(sender, target, "message", id=new_id(), message=message_text(message), **extra)
         wait = self.store.pace(sender["id"], target["id"])
         if wait:
-            raise MeshError(f"Not sent to {target['address']}. You sent it {BURST} messages in a short time. "
-                            f"Wait {wait} seconds and put everything into one message.")
+            raise Refused(f"Not sent to {target['address']}. You sent it {BURST} messages in a short time. "
+                          f"Wait {wait} seconds and put everything into one message.")
         self.store.queue(doc)
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(asyncio.shield(self.flushed(target["id"])), SEND_WAIT)
@@ -682,7 +682,10 @@ class Directory:
         if op == "channel":
             return self.channel(sender, args)
         if op == "send":
-            target = self.resolve(args["to"])
+            try:
+                target = self.resolve(args["to"])
+            except MeshError as error:
+                raise Refused(str(error)) from None
             if fleet.is_system(target):
                 raise MeshError("This sender takes no mail.")
             return await self.send(sender, target, args["message"])

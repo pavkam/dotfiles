@@ -10,7 +10,7 @@ import signal
 import subprocess
 from pathlib import Path
 
-from . import MAX_FRAME, MeshError, encode, hostname, new_id, read_frame, slug, text
+from . import MAX_FRAME, MeshError, Refused, encode, hostname, new_id, read_frame, slug, text
 from .backend import Backend, Found, Gone
 
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -121,7 +121,8 @@ class Rex(Backend):
         except (OSError, EOFError, ValueError, asyncio.TimeoutError):
             raise MeshError("No Rex response. Inspect the destination before retrying with the same request ID.") from None
         if "error" in answer:
-            raise MeshError(text(answer["error"], "Rex error", 512))
+            error = Refused if answer.get("refused") is True else MeshError
+            raise error(text(answer["error"], "Rex error", 512))
         if not isinstance(answer.get("result"), dict):
             raise MeshError("Invalid Rex response. Check the destination before retrying.")
         return answer["result"]

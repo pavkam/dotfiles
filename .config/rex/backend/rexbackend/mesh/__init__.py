@@ -28,6 +28,10 @@ class MeshError(Exception):
     """A problem the agent can act on."""
 
 
+class Refused(MeshError):
+    """A definitive refusal before queueing mail or attempting a launch."""
+
+
 class Unreachable(MeshError):
     """A route or receipt was lost. Retrying with the same message ID is safe."""
 
