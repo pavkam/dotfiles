@@ -812,6 +812,16 @@ function host.classify(result, err)
   end
 end
 
+-- Whether the text of a failure says that signing in failed. Never repeat that
+-- unasked: a host may lock out somebody who fails again and again.
+function host.sign_in_failed(text)
+  text = tostring(text):lower()
+  for _, words in ipairs({ "sign in", "permission denied", "publickey", "authentication" }) do
+    if text:find(words, 1, true) then return true end
+  end
+  return false
+end
+
 -- rex.exec on where's machine, or the exec of a query or mutation as opts.exec.
 -- A failed result carries reason and message.
 function host.exec(where, argv, opts)

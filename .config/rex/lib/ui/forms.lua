@@ -91,17 +91,17 @@ function ui.form_field(opts)
     page.needs_frame = true
   end
   -- What to say in place of rows, whether they are still on their way, and
-  -- whether the rows on screen are old because a new read failed.
+  -- whether a read failed. Rows on screen are old then.
   function form:lookup()
     if not self.asked then return end
     local result = self.page:observed(input)
     if #menu.items > 0 then return nil, false, result and result.error ~= nil end
     if result and result.fetching then return "Looking…", true end
-    return result and result.error or self.problem or "No matches", false
+    return result and result.error or self.problem or "No matches", false, result and result.error ~= nil
   end
   function form:clear_matches()
     forget()
-    form.due = nil
+    self.due = nil
   end
   function input:on_change(value)
     if opts.on_change then opts.on_change(value) end
@@ -132,8 +132,10 @@ function ui.form_field(opts)
     end
     if page.focus ~= input then return end
     if key == "tab" then
-      local status, looking = self:lookup()
+      local status, looking, failed = self:lookup()
       if #menu.items > 0 then take(menu.items[menu.index])
+      -- Look once more. The rows are only shown, and the text stays.
+      elseif status and failed then ui.refetch(page, input)
       elseif status and not looking then return false
       else
         self.accept_next = true
@@ -154,9 +156,11 @@ function ui.form_field(opts)
     label.hidden = not opts.label or h < 2
     label.right = opts.detail
     if opts.complete and page.focus == input then
-      local status, _, old = self:lookup()
+      local status, _, failed = self:lookup()
       local hint = status and { { status, "muted" } } or { { "Tab", "key" }, { " complete", "muted" } }
-      if old then table.insert(hint, 1, { "Not up to date · ", "warning" }) end
+      if status and failed then
+        hint = { { status .. " · ", "warning" }, { "Tab", "key" }, { " retry", "muted" } }
+      elseif failed then table.insert(hint, 1, { "Not up to date · ", "warning" }) end
       if ui.width(opts.label or "") + ui.measure(hint) + 2 <= w then label.right = hint end
     end
     local extra = h - (label.hidden and 1 or 2)

@@ -75,7 +75,7 @@ describe("Files manager reads", function()
       parse = function(text, base) return { host = base.host, path = text } end,
       list = function(loc, exec)
         local rows = (exec or host.exec)({ "list", loc.path })
-        if not rows then return nil, "Cannot read " .. loc.path end
+        if not rows then return nil, dirs.problem or "Cannot read " .. loc.path end
         local copy = {}
         for i, e in ipairs(rows) do copy[i] = entry(e.path, e.kind) end
         return copy, nil, loc
@@ -500,6 +500,103 @@ describe("Files manager reads", function()
     choose("two")
     app:handle("remove")
     assert.equal("/a/b/two", asked)
+  end)
+
+  describe("a folder that failed", function()
+    -- Seconds until it is read again by itself, or nil.
+    local function wait(path, limit)
+      local from = later
+      while later - from < limit do
+        later = later + 1
+        if open_reads() == path then return later - from end
+      end
+    end
+
+    it("is read again by itself, and the same rows clear its state", function()
+      answer("/a")
+      expand("b")
+      app:refresh()
+      answer("/a")
+      answer("/a/b", false)
+      has("Not up to date")
+      local first = assert(wait("/a/b", 20), "It was never read again")
+      answer("/a/b", false)
+      assert.is_true(assert(wait("/a/b", 60)) > first)
+      answer("/a/b")
+      assert.is_nil(next(panel.old))
+      assert.equal("b two one", names())
+      assert.is_nil(wait("/a/b", 120), "A good folder is not polled")
+    end)
+
+    it("shows its first rows once it can be read", function()
+      answer("/a", false)
+      assert.truthy(panel.failed)
+      assert.truthy(wait("/a", 20))
+      answer("/a")
+      assert.is_nil(panel.failed)
+      assert.equal("b one", names())
+    end)
+
+    it("is left alone after another folder was opened", function()
+      answer("/a")
+      expand("b")
+      app:refresh()
+      answer("/a")
+      answer("/a/b", false)
+      panel.visit({ path = "/c" })
+      answer("/c")
+      later = later + 60
+      assert.equal("", open_reads())
+    end)
+
+    it("does not sign in again unasked", function()
+      panel.visit({ host = "box", path = "/c" })
+      answer("/c")
+      dirs.problem = "me@box: Permission denied (publickey)"
+      app:refresh()
+      answer("/c", false)
+      assert.truthy(panel.failed)
+      assert.is_nil(wait("/c", 300))
+      app:refresh()
+      assert.equal("/c", open_reads())
+    end)
+
+    -- Open a dialog, close it, and tell what is read then.
+    local function dialog()
+      app:confirm{ title = "Sure?", accept = "Yes", run = function() end }
+      later = later + 30
+      assert.equal("", open_reads())
+      app:pop()
+      return open_reads()
+    end
+
+    it("does not sign in again when a dialog closes", function()
+      dirs.problem = "me@box: Permission denied (publickey)"
+      panel.visit({ host = "box", path = "/a" })
+      answer("/a")
+      expand("b")
+      app:refresh()
+      answer("/a", false)
+      answer("/a/b", false)
+      assert.equal("", dialog())
+      dirs.problem = "Connection refused"
+      app:refresh()
+      answer("/a", false)
+      answer("/a/b", false)
+      assert.truthy(dialog():find("/a", 1, true))
+    end)
+
+    it("signs in once for one Ctrl+R", function()
+      panel.loc = { host = "box", path = "/a" }
+      dirs.problem = "Connection refused"
+      answer("/a", false)
+      if open_reads() == "" then assert(wait("/a", 20)) end
+      dirs.problem = "me@box: Permission denied (publickey)"
+      answer("/a", false)
+      assert.is_nil(wait("/a", 60))
+      app:handle("refresh")
+      assert.equal("/a", open_reads())
+    end)
   end)
 
   it("takes a folder for old when the one above it is", function()

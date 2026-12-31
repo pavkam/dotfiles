@@ -89,6 +89,21 @@ describe("a source search", function()
     has("beta")
   end)
 
+  it("takes the newer copy of a row from a later page, and keeps the chosen row", function()
+    local known = { { id = "alpha", label = "alpha known" }, { id = "beta", label = "beta known" } }
+    search("a").done(known, "away", "page 1")
+    has("away")
+    app:handle("down")
+    app:handle("refresh")
+    assert.equal("page 1", asked[#asked].cursor)
+    asked[#asked].done({ { id = "beta", label = "beta fresh" }, { id = "delta", label = "delta" } })
+    has("alpha known")
+    has("beta fresh")
+    lacks("beta known")
+    has("delta")
+    assert.equal("beta", app.source:current().id)
+  end)
+
   it("rests under a dialog, and takes its answer afterwards", function()
     local reads = 0
     local job = { running = function(self) return not self.result end, wait = function(self) return self.result end,

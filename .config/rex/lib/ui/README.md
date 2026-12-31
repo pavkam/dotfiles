@@ -108,13 +108,14 @@ end
 | `every` | Refresh interval, with `idle_every`, `hidden_every` and `idle_after` as in [Auto-refresh](#auto-refresh). Failures double it, up to five minutes |
 | `keep` | Seconds an answer nobody observes stays cached (300) |
 | `retry` | Extra attempts before a failure shows, after 1 s, 2 s, 4 s … (0) |
+| `recover` | Without `every`: seconds after which a query that has failed is read again, doubled with each failure up to five minutes. A good answer ends it. A function gets the error and returns nil for one that is not worth repeating, such as a refused sign-in |
 | `enabled = false` | Show the cache, never fetch |
 | `select(data)` | The part this reader needs. Prefer one batched key for many rows |
 | `placeholder` | Shown until the first answer, never cached |
 | `pulse = false` | `observe` only: a changed answer of a poll leaves the divider still |
 | `previous = true` | `observe` only: keep the old key's data until the new key answers |
 
-Readers of one key share one fetch, and at most six fetches run together. A replaced or cancelled fetch never publishes. Only the visible page refreshes on its interval. A covered page or another tab catches up when it is shown. The `on_change` of a tab waits until then too. **Ctrl+R** reads everything the page observes again, together with `on_refresh`.
+Readers of one key share one fetch, and at most six fetches run together. A replaced or cancelled fetch never publishes. Only the visible page refreshes on its interval. A covered page or another tab catches up when it is shown. The `on_change` of a tab waits until then too. **Ctrl+R** reads everything the page observes again, together with `on_refresh`. `ui.refetch(page, name)` reads one named query of it again.
 
 Call `context.wait()` before a request that the other side holds open until there is news. From then on the fetch is not work, takes none of the six places and leaves `fetching` false. **Ctrl+R** or an `invalidate` replaces it at once. Use it with `every = 0` and `idle_every = 0`, and give the command a `timeout` above the longest wait.
 
@@ -470,6 +471,7 @@ cannot be read. Old rows stay. For the folders of another place supply `listing`
 ```lua
 local listing = {
   key = { "files", "folders", machine }, -- the view adds the path and folders-only
+  recover = 2, -- optional, as for a query: reads a folder that failed again by itself
   fetch = function(exec, path, folders)  -- waits only through exec; "" is the default folder
     return { status = "ok", path = resolved, home = home, entries = { { name = "src" }, { name = "a.txt", file = true } } }
     -- or: return nil, reason
@@ -509,7 +511,8 @@ the parsed value or `nil, message` to keep the form open. `accepted(value)` runs
 after dismissal. When looking the value up takes commands, pass
 `read(exec, text)` in place of `validate`. The form stays open and usable until it
 returns, and typing or Esc drops the read. Esc cancels. With completion, use ↑/↓ to choose a match, Tab
-or a click to insert it, and Shift+Tab to reach the buttons. Ctrl+Z undoes a
+or a click to insert it, and Shift+Tab to reach the buttons. When the matches
+can't be read, Tab looks again and leaves the text as it is. Ctrl+Z undoes a
 completion. Ordinary fields keep Tab for focus traversal.
 
 For an inline form, add `local field = ui.form_field{ label = ..., complete = ... }`
@@ -634,7 +637,7 @@ For a permanent input with its own submit action, use `ui.search_field(list, { p
 
 ### Source search
 
-Set `view.source_search` to a provider or a function returning one for the current selection. A picker with its own input can use `app.source_search`, set `view` to the results collection and `input` to its header field, and return nil while editing an address. The shared field searches after 250 ms without edits. Results appear in the current collection's space, alongside its tabs and controls. Enter opens the selected result, Ctrl+R retries a read, and Esc cancels it and restores the local filter and selection. When a retry fails, its earlier results stay in use with the reason. After new text, or `app.source:schedule()` for an option that changes what is searched, a failure clears them. Return the same item fields that the normal view draws. Search reuses its row formatter, icons, colors, previews and table columns. Tree matches use the leaf renderer without ancestor guides. A record renderer receives `(item, width, selected, height, flat)`, with `flat` true for source matches. A custom layout can implement `view:source_results(opts)` to create its own results widget with independent selection and scroll state. Supply `copy(item)` for the clipboard value, or `label(item)` for a plain text label. Use a stable `id` on paged results.
+Set `view.source_search` to a provider or a function returning one for the current selection. A picker with its own input can use `app.source_search`, set `view` to the results collection and `input` to its header field, and return nil while editing an address. The shared field searches after 250 ms without edits. Results appear in the current collection's space, alongside its tabs and controls. Enter opens the selected result, Ctrl+R retries a read, and Esc cancels it and restores the local filter and selection. When a retry fails, its earlier results stay in use with the reason. After new text, or `app.source:schedule()` for an option that changes what is searched, a failure clears them. Return the same item fields that the normal view draws. Search reuses its row formatter, icons, colors, previews and table columns. Tree matches use the leaf renderer without ancestor guides. A record renderer receives `(item, width, selected, height, flat)`, with `flat` true for source matches. A custom layout can implement `view:source_results(opts)` to create its own results widget with independent selection and scroll state. Supply `copy(item)` for the clipboard value, or `label(item)` for a plain text label. Use a stable `id` on paged results. A row that comes again with a later page or a retry takes the place of the older one, and the selected row stays selected.
 
 ```lua
 view.source_search = {

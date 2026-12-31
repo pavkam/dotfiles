@@ -260,18 +260,23 @@ function ui.start_source(app, source, view, provider, query)
         end
         return true
       end
-      local rows, seen = {}, {}
+      local rows, at = {}, {}
+      local current = results:current()
+      local on_row = current ~= nil and current ~= more
       if append then
         for _, row in ipairs(results.items) do
-          if row ~= more then rows[#rows + 1], seen[id(row)] = row, true end
+          if row ~= more then rows[#rows + 1] = row at[id(row)] = #rows end
         end
       end
       local first = #rows + 1
       for _, row in ipairs(items) do
         local row_id = id(row)
-        if not seen[row_id] then
-          rows[#rows + 1], seen[row_id] = row, true
-        end
+        -- A later page can have a newer copy of a row that is here already, or
+        -- the real one in place of one that was only known from before.
+        if not at[row_id] then
+          rows[#rows + 1] = row
+          at[row_id] = #rows
+        elseif at[row_id] < first then rows[at[row_id]] = row end
       end
       results.match_query = query_text
       local again = self.answered
@@ -279,7 +284,7 @@ function ui.start_source(app, source, view, provider, query)
       if cursor then rows[#rows + 1] = more end
       results.empty = "No matches"
       results:set_items(rows)
-      if append and rows[first] then
+      if append and rows[first] and not on_row then
         results:select_id(id(rows[first]))
       elseif not append and not again then
         results:select(1)

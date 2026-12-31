@@ -104,6 +104,44 @@ describe("Files Git lists", function()
   end)
   after_each(function() _G.rex, _G.ui = old_rex, old_ui end)
 
+  it("reads a folder that failed again by itself", function()
+    launch{}
+    answer("rex", no("Offline"))
+    assert.truthy(draw():find("Offline", 1, true))
+    assert.equal(0, #open("rex"))
+    for _ = 1, 10 do
+      clock = clock + 1
+      poll()
+      draw()
+    end
+    answer("rex", ok({ status = "ok", path = "/r", entries = { { name = "sub" } } }))
+    assert.truthy(draw():find("sub", 1, true))
+    clock = clock + 600
+    poll()
+    assert.equal(0, #open("rex"))
+  end)
+
+  it("reads a folder of another machine again, except after a failed sign-in", function()
+    for _, case in ipairs({ { "Connection refused", true }, { "me@box: Permission denied (publickey).", false } }) do
+      jobs = {}
+      launch{ ssh_host = "box" }
+      local reads = 0
+      for _ = 1, 40 do
+        for _, job in ipairs(jobs) do
+          if not job.done and not job.killed then
+            job.done, job.result = true, job.kind == "python3" and ok("ab12 /blob") or no(case[1], 255)
+            if table.concat(job.argv, " "):find("'files' 'list'", 1, true) then reads = reads + 1 end
+          end
+        end
+        clock = clock + 1
+        poll()
+        draw()
+      end
+      assert.equal(case[2], reads > 1, case[1] .. ": " .. reads)
+      assert.is_true(reads >= 1 and reads < 8, case[1] .. ": " .. reads)
+    end
+  end)
+
   describe("an open search", function()
     local function find(text)
       app:handle("text", "/")
@@ -158,6 +196,24 @@ describe("Files Git lists", function()
       answer("rev-parse", ok("/r/nested\ntrue\n"))
       answer("symbolic-ref", ok("main\n"))
       assert.is_true(app.source == nil)
+    end)
+
+    it("drops the word Cached once the provider has answered again", function()
+      open_tabs()
+      local row = { id = "review:4", kind = "review", number = 4, title = "Fix the bug", state = "opened",
+        url = "https://github.com/org/one/pull/4", updated = "" }
+      answer("detect", ok({ provider = "GitHub", host = "github.com", path = "org/one", remote = "origin" }))
+      press("backtab")
+      answer("activity", ok({ reviews = { items = { row } }, issues = { items = {} }, runs = { items = {} } }))
+      find("bug")
+      -- The page that failed is still to come, so it has a cursor.
+      answer("search", ok({ items = {}, error = "Reviews: away", next_cursor = "page 1" }))
+      assert.truthy(draw():find("Cached · ", 1, true), draw())
+      press("refresh")
+      answer("search", ok({ items = { row } }))
+      assert.falsy(draw():find("Cached", 1, true))
+      assert.truthy(draw():find("Fix the bug", 1, true))
+      assert.equal("review:4", app.source:current().id)
     end)
 
     it("ends when the provider shows another project", function()

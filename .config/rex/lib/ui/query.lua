@@ -406,14 +406,18 @@ function ui.release_queries(page)
   page.observers, page.drawn_queries = nil, nil
 end
 
--- Ctrl+R reads everything the page observes, fresh or not.
-function ui.refetch(page)
-  return each_observer(page, function(observer)
-    if observer.enabled then
-      observer.entry.failed_at = nil
-      observer.client:request(observer.entry)
-    end
-  end)
+-- Ctrl+R reads everything the page observes, fresh or not. With a name only
+-- what the page observes under it.
+function ui.refetch(page, name)
+  local function ask(observer)
+    if not observer.enabled then return end
+    observer.entry.failed_at = nil
+    observer.client:request(observer.entry)
+  end
+  if name == nil then return each_observer(page, ask) end
+  local observer = page.observers and page.observers[name]
+  if observer then ask(observer) end
+  return observer ~= nil
 end
 
 -- True while a page model waits for its first answer.
@@ -512,6 +516,15 @@ function client:start_due(now)
   for i = 1, math.min(free, #ready) do self:start(ready[i], now) end
 end
 
+-- The interval of an observer. One without its own may still ask for more
+-- attempts after a failure, unless that one is not worth repeating.
+local function interval_of(observer)
+  local failed, recover = observer.entry.error, observer.def.recover
+  if observer.every or not failed then return observer.every end
+  if type(recover) == "function" then return recover(failed) end
+  return recover
+end
+
 -- Only the visible page keeps its queries fresh. It catches up when it returns.
 function client:schedule(now, page)
   local returned = self.visible ~= page
@@ -524,12 +537,16 @@ function client:schedule(now, page)
       observer.fresh_for, page.needs_frame = nil, true
     end
     if not observer.enabled then return end
-    if returned then self:want(observer, defaults.rest, now) end
-    if not observer.every or entry.fetch or entry.due then return end
+    local every = interval_of(observer)
+    -- Coming back is no reason to repeat what recover gave up.
+    local given_up = entry.error and observer.def.recover and not every
+    if returned and not given_up then self:want(observer, defaults.rest, now) end
+    if entry.fetch or entry.due then return end
+    if not every then return end
     local state = ui.refresh_presence(page, now)
     if now - state.input < ui.refresh_defaults.defer then return end
     local def = observer.def
-    local interval = ui.refresh_interval(page, now, { every = observer.every, idle_every = def.idle_every,
+    local interval = ui.refresh_interval(page, now, { every = every, idle_every = def.idle_every,
       hidden_every = def.hidden_every, idle_after = def.idle_after })
     if entry.failures > 0 then
       -- Without an interval, as for a request that waits for news, start at 1 s.

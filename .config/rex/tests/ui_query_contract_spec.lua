@@ -219,6 +219,80 @@ describe("Shared data", function()
     assert.is_true(after >= 30, "Reads after the recovery: " .. after)
   end)
 
+  describe("a query that recovers", function()
+    local function run(seconds, problem)
+      local before = #jobs
+      for _ = 1, seconds * 4 do
+        ui.refresh_input(page, now - 1)
+        pass(0.25)
+        for _, job in ipairs(jobs) do
+          if job.running() then
+            job.result = problem and { ok = false, stderr = problem } or { ok = true, stdout = "row" }
+          end
+        end
+      end
+      return #jobs - before
+    end
+
+    it("reads again after a failure, less and less often, and rests once it has an answer", function()
+      page:observe("list", read("list", { stale = 5, recover = 2 }))
+      assert.are.equal(1, run(120))
+      page:refresh()
+      local failing = run(120, "Offline")
+      assert.is_true(failing >= 4 and failing <= 7, "Failing reads: " .. failing)
+      assert.are.equal("Offline", page:observed("list").error)
+      assert.are.equal("row", page:observed("list").data)
+      assert.is_true(run(150) >= 1)
+      assert.is_nil(page:observed("list").error) -- with the same rows as before
+      assert.are.equal(0, run(120))
+    end)
+
+    it("leaves a failure alone that is not worth repeating", function()
+      page:observe("list", read("list", { recover = function(err) return err ~= "Denied" and 2 or nil end }))
+      assert.are.equal(1, run(120, "Denied"))
+      page:refresh()
+      assert.is_true(run(120, "Offline") >= 4)
+    end)
+
+    it("does not repeat such a failure when a dialog closes", function()
+      page:observe("list", read("list", { recover = function(err) return err ~= "Denied" and 2 or nil end }))
+      for problem, reads in pairs({ Denied = 0, Offline = 1 }) do
+        page:refresh()
+        run(1, problem)
+        page:push(new_page())
+        now = now + 30
+        run(1, problem)
+        page:pop()
+        assert.are.equal(reads, run(1, problem), problem)
+      end
+    end)
+
+    it("asks for nothing under a dialog, when disabled or when nobody observes it", function()
+      page:observe("list", read("list", { recover = 2 }))
+      run(2, "Offline")
+      page:push(new_page())
+      assert.are.equal(0, run(60, "Offline"))
+      page:pop()
+      run(1, "Offline")
+      page:observe("list", read("list", { recover = 2, enabled = false }))
+      assert.are.equal(0, run(60, "Offline"))
+      page:unobserve("list")
+      assert.are.equal(0, run(60, "Offline"))
+    end)
+  end)
+
+  it("reads one query of a page again by its name", function()
+    page:observe("one", read("one", { stale = 60 }))
+    page:observe("two", read("two", { stale = 60 }))
+    pass()
+    reply(jobs[1], "1")
+    reply(jobs[2], "2")
+    assert.is_true(ui.refetch(page, "two"))
+    pass()
+    assert.are.same({ "read one", "read two", "read two" }, names())
+    assert.is_false(ui.refetch(page, "three"))
+  end)
+
   it("pauses a page under a dialog and catches up when it returns", function()
     page:observe("feed", read("feed", { every = 2 }))
     pass()

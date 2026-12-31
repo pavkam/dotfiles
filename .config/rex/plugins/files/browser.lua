@@ -1175,7 +1175,9 @@ end
 -- The folders of an SSH host. Without it the view asks Rex for this machine's.
 local function ssh_listing()
   local start = rex.args.path
-  return { key = { "files", "folders", ssh_host }, fetch = function(exec, path)
+  return { key = { "files", "folders", ssh_host }, recover = function(err)
+    return not ui.host.sign_in_failed(err) and 2 or nil
+  end, fetch = function(exec, path)
     path = path ~= "" and path or start
     local entries, err, resolved = fs.list(location(path), exec)
     if not entries then return nil, err end

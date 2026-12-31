@@ -211,7 +211,7 @@ local function block_listing(host, source_block)
     if not ok or type(reply) ~= "table" then return nil, "Cannot read the folder listing" end
     return reply
   end
-  return { key = { "rex", "folders", source_block or own }, fetch = function(exec, path, folders)
+  return { key = { "rex", "folders", source_block or own }, recover = 2, fetch = function(exec, path, folders)
     local reply, err = read(exec, path == "" and source_block or own, path, folders)
     if path == "" and source_block and not (reply and reply.status == "ok") then
       reply, err = read(exec, own, path, folders)
@@ -223,7 +223,7 @@ end
 -- opts.listing = { key, fetch(exec, path, folders) } reads the folders of another
 -- place in the background, one query for each folder. fetch returns { status = "ok",
 -- path, home, entries, truncated } or nil and a reason. The view adds the path and
--- folders-only to the key.
+-- folders-only to the key. recover is that of the query.
 local asked = 0 -- numbers the questions for a default folder
 function ui.file_view(opts)
   local view = ui.component(opts, { focusable = true, search_header = true })
@@ -283,7 +283,7 @@ function ui.file_view(opts)
   -- Read a folder for as long as frames ask for it.
   local function answer_for(directory, number)
     local source = listing_source
-    return ui.query{ key = folder_key(directory, number), stale = 2, fetch = function(exec)
+    return ui.query{ key = folder_key(directory, number), stale = 2, recover = source.recover, fetch = function(exec)
       local answer, err = source.fetch(exec, directory, opts.folders and true or false)
       if not answer then return nil, err or "Cannot read this folder" end
       if answer.status ~= "ok" then return nil, unread[answer.status] or answer.status or "Cannot read this folder" end

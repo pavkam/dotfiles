@@ -171,6 +171,52 @@ describe("path completion", function()
     assert.equal("ssh://box/", input.value)
   end)
 
+  it("looks again on Tab after a failure, and keeps the text", function()
+    local app, input = open()
+    enter(app, "ssh://w")
+    answer(app, false)
+    pass(app, 1)
+    has(answer(app, false), "Unavailable · Tab retry")
+    local before = #jobs
+    app:handle("tab")
+    has(pass(app, 0.01), "Looking…")
+    assert.equal(before + 1, #jobs)
+    assert.equal(input, app.pages[1].focus)
+    has(answer(app, { "web", "wiki" }), "› web")
+    assert.equal("ssh://w", input.value) -- nobody has seen the rows yet
+    app:handle("tab")
+    assert.equal("ssh://web/", input.value)
+  end)
+
+  it("looks again on Ctrl+R too, also when old names are shown", function()
+    know({ "web" })
+    local app = open()
+    enter(app, "ssh://")
+    answer(app, false)
+    pass(app, 1)
+    has(answer(app, false), "Not up to date")
+    local before = #jobs
+    app:handle("refresh")
+    pass(app, 0.01)
+    assert.equal(before + 1, #jobs)
+    has(answer(app, { "web", "wiki" }), "wiki")
+    hasnt(draw(app), "Not up to date")
+  end)
+
+  it("moves on with Tab when there are no matches or the address is wrong", function()
+    for _, text in ipairs({ "ssh://q", "ssh:///x" }) do
+      local app, input = open()
+      enter(app, text)
+      if #jobs > 0 and not jobs[#jobs].result then answer(app, { "web" }) end
+      local before = #jobs
+      app:handle("tab")
+      pass(app, 0.01)
+      assert.equal(before, #jobs)
+      assert.not_equal(input, app.pages[1].focus)
+      app:pop()
+    end
+  end)
+
   it("drops the read when the text changes or the dialog closes", function()
     local app, input = open{ base = { path = "/src" } }
     enter(app, "a")

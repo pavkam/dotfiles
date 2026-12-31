@@ -235,10 +235,16 @@ function M.new(ui, fs, ops, opts)
 
   -- Observe what is on screen and nothing else.
   local folder_changed
+  -- Signing in again unasked could lock the user out.
+  local function worth_repeating(loc, err) return not (loc.host and ui.host.sign_in_failed(err)) end
+  -- Whether the folder on screen reads for itself. Its first read is an effect.
+  local function reads_itself()
+    return panel.counts ~= nil or panel.failed ~= nil and worth_repeating(panel.loc, panel.failed)
+  end
   local function sync_folders()
     local wanted, wait = {}, held()
     panel.holding = wait
-    if panel.counts then wanted[panel.loc.path] = true end
+    if reads_itself() then wanted[panel.loc.path] = true end
     for path in pairs(panel.children) do wanted[path] = true end
     for path in pairs(panel.opening) do wanted[path] = true end
     for path in pairs(panel.observed) do
@@ -254,6 +260,7 @@ function M.new(ui, fs, ops, opts)
         -- Coming back to the tab reads again what is older than this.
         key = key_of(loc), keep = 0, stale = #(panel.entries or {}) > 2000 and 60 or 5,
         enabled = not wait or panel.opening[path] == true,
+        recover = function(err) return worth_repeating(loc, err) and 2 or nil end,
         fetch = function(exec) return list_folder(loc, exec) end,
       }, function(answer, result) folder_changed(path, answer, result) end)
     end
@@ -323,8 +330,7 @@ function M.new(ui, fs, ops, opts)
     local text = tostring(err or "Cannot read directory")
     local lower = text:lower()
     local host = loc.host
-    if host and (lower:find("sign in", 1, true) or lower:find("permission denied", 1, true)
-        or lower:find("publickey", 1, true) or lower:find("authentication", 1, true)) then
+    if host and ui.host.sign_in_failed(text) then
       return { title = "Sign-in to " .. host .. " failed", key = "Ctrl+R", hint = "Retry",
         actions = { { nil, "Sign in with ssh in the pane first" } } }
     end
@@ -357,7 +363,9 @@ function M.new(ui, fs, ops, opts)
   function folder_changed(path, answer, result)
     local root, failure = path == panel.loc.path, result.error
     if failure then
-      if root then read_failed(failure)
+      if root then
+        read_failed(failure)
+        sync_folders()
       elseif answer then
         panel.old[path] = failure
         app.needs_frame = true
@@ -389,7 +397,7 @@ function M.new(ui, fs, ops, opts)
     panel.visiting, panel.again = nil, nil
     app:effect("folder", function(exec)
       local found, err = read_folder(panel.loc, exec)
-      if found then err = show_listing(found) else read_failed(err) end
+      if found then err = show_listing(found) else read_failed(err) sync_folders() end
       if err then app:notify(err, "warning") end
       if done then done() end
     end)
@@ -412,7 +420,7 @@ function M.new(ui, fs, ops, opts)
       return
     end
     panel.again = nil
-    if not panel.counts then return first_read() end
+    if not reads_itself() then return first_read() end
     each_entry(function(cache, entry)
       if quiet then cache:request(entry, nil, true) else cache:invalidate(entry.key) end
     end)
@@ -1465,7 +1473,7 @@ function M.new(ui, fs, ops, opts)
     end } or nil,
     on_refresh = function(_, reason)
       -- The page reads its queries again itself when a key asks.
-      if reason ~= "manual" or not panel.counts or held() then refresh() end
+      if reason ~= "manual" or not reads_itself() or held() then refresh() end
     end,
     selection_value = function()
       local e = panel.list:current()
