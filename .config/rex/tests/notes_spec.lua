@@ -623,6 +623,55 @@ describe("Notes", function()
       assert.equal(1, count("delete"))
     end)
 
+    it("says that a list with one store loads", function()
+      held.inspect = true
+      local app = launch{ path = home() }
+      local text = pass(app)
+      has(text, "Loading…")
+      lacks(text, "No notes yet")
+      fail(last("inspect"))
+      text = pass(app, 4, 1)
+      for _ = 1, 8 do text = fail_reads(app) pass(app, 2, 1) end
+      has(text, "Notes unavailable")
+      held.inspect = nil
+      app:handle("refresh")
+      for _, job in ipairs(jobs) do if job.op == "inspect" and job:running() then answer(job) end end
+      has(pass(app), "No notes yet")
+    end)
+
+    it("keeps the doubt about each delete until that one is settled", function()
+      add(home(), "At home")
+      add("folder:" .. dir .. "/one", "In folder")
+      local app = browser()
+      local function delete(name, finish)
+        app:handle(name == "In folder" and "first" or "last")
+        assert.equal(name, app.focus:current().text)
+        held.delete, held.inspect = true, true
+        app:handle("delete")
+        pass(app)
+        app:handle("accelerator", "d")
+        pass(app)
+        finish(last("delete"))
+        pass(app)
+      end
+      delete("In folder", lose)
+      has(fail_reads(app), "Couldn't confirm the delete of “In folder”")
+      delete("At home", lose)
+      has(fail_reads(app), "Couldn't confirm 2 deletes: “In folder”, “At home”")
+      -- A clear answer about one says nothing about the other.
+      delete("At home", answer)
+      pass(app, 1, 5) -- its notice goes with a key
+      app:handle("up")
+      has(pass(app), "Couldn't confirm the delete of “In folder”")
+      held.inspect = nil
+      app:handle("refresh")
+      for _, job in ipairs(jobs) do if job.op == "inspect" and job:running() then answer(job) end end
+      local text = reread(app)
+      has(text, "Deleted “In folder”")
+      lacks(text, "Couldn't confirm")
+      assert.equal(3, count("delete"))
+    end)
+
     it("deletes with the mouse, and the doubt outlives a click", function()
       add(home(), "O")
       add(home(), "Other")

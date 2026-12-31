@@ -189,7 +189,22 @@ end
 local message, expires
 -- Writes without an answer. They stay on screen until a read shows what became of
 -- them. Each one raises doubts, so a read tells whether it began after the last one.
-local doubts, unconfirmed_save, unconfirmed_delete = 0, nil, nil
+local doubts, unconfirmed_save, unconfirmed_deletes = 0, nil, {}
+local function same_store(a, b) return a.target == b.target and a.host == b.host end
+-- Each note has one entry, the newest last.
+local function drop_delete(item)
+  for i = #unconfirmed_deletes, 1, -1 do
+    local other = unconfirmed_deletes[i].item
+    if other.id == item.id and same_store(other.origin, item.origin) then table.remove(unconfirmed_deletes, i) end
+  end
+end
+local function delete_message()
+  local newest = unconfirmed_deletes[#unconfirmed_deletes]
+  if #unconfirmed_deletes < 2 then return newest and newest.text end
+  local names = {}
+  for i, lost in ipairs(unconfirmed_deletes) do names[i] = lost.item.name end
+  return ("Couldn't confirm %d deletes: %s"):format(#names, table.concat(names, ", "))
+end
 local editor = ui.document { title_hint = "Unnamed", placeholder = "Write a note…" }
 -- draft is the note as it is known to be stored. note_id is nil until a new note is.
 local draft, discarding
@@ -377,7 +392,7 @@ local app = ui.app {
     return edit_hints
   end,
   message = function()
-    return message or not save_note.pending and unconfirmed_save or unconfirmed_delete and unconfirmed_delete.text
+    return message or not save_note.pending and unconfirmed_save or delete_message()
       or personal.error or folder.error
   end,
 }
@@ -510,17 +525,20 @@ local function still_here(item)
 end
 -- A read that began after a delete without an answer shows what became of it.
 local function settle_delete(origin, answer)
-  local lost = unconfirmed_delete
-  if not lost or answer.doubts < lost.doubts or origin.target ~= lost.item.origin.target
-    or origin.host ~= lost.item.origin.host then return end
-  for _, note in ipairs(answer.notes) do
-    if note.id == lost.item.id then
-      lost.text, lost.seen = still_here(lost.item), true
-      return
+  local stored, gone = {}, {}
+  for _, note in ipairs(answer.notes) do stored[note.id] = true end
+  for _, lost in ipairs(unconfirmed_deletes) do
+    if answer.doubts >= lost.doubts and same_store(origin, lost.item.origin) then
+      if stored[lost.item.id] then lost.text, lost.seen = still_here(lost.item), true
+      else gone[#gone + 1] = lost.item end
     end
   end
-  unconfirmed_delete = nil
-  notify("Deleted " .. lost.item.name)
+  local names = {}
+  for i, item in ipairs(gone) do
+    drop_delete(item)
+    names[i] = item.name
+  end
+  if #names > 0 then notify("Deleted " .. table.concat(names, ", ")) end
 end
 
 -- Each group reads its own store, so a slow Home host cannot hold up Folder.
@@ -706,11 +724,12 @@ local delete_note = app:mutation{
     return nil, why
   end,
   on_success = function(_, item)
-    unconfirmed_delete = nil
+    drop_delete(item)
     notify("Deleted " .. item.name)
   end,
   on_error = function(err, item)
-    unconfirmed_delete = item.lost
+    drop_delete(item)
+    if item.lost then unconfirmed_deletes[#unconfirmed_deletes + 1] = item.lost end
     message = not item.lost and err or nil
   end,
 }
@@ -725,7 +744,9 @@ function app:on_key(action, y, x)
   if not action or action == "idle" then return false end
   local confirm = discarding and expires and os.time() < expires
   discarding, message, expires = nil, nil, nil
-  if unconfirmed_delete and unconfirmed_delete.seen then unconfirmed_delete = nil end
+  for i = #unconfirmed_deletes, 1, -1 do
+    if unconfirmed_deletes[i].seen then table.remove(unconfirmed_deletes, i) end
+  end
   local item = list:current()
   if draft and (action == "save" or action == "quit" or action == "close") then
     local saving = save(action ~= "save")
@@ -803,9 +824,10 @@ if grouped then
     follow_group(folder)
     combine()
     -- Nothing reads the folder that was left, so its delete stays unknown until a key.
-    local lost = unconfirmed_delete
-    if lost and lost.item.origin.directory and (not folder.store or folder.store.target ~= lost.item.origin.target
-        or folder.store.host ~= lost.item.origin.host) then lost.seen = true end
+    for _, lost in ipairs(unconfirmed_deletes) do
+      local origin = lost.item.origin
+      if origin.directory and not (folder.store and same_store(folder.store, origin)) then lost.seen = true end
+    end
   end
   if rex.args.work_block then
     ui.host.follow(app, { rex = rex, block = rex.args.work_block, pending = true, on_change = follow, on_cwd = follow })
@@ -815,5 +837,5 @@ if grouped then
   follow()
 end
 follow_group(personal)
-if not is_editor then combine() end
+if grouped then combine() end -- shows that both sections load; a single list says so until its first rows
 app:run { id = is_editor and "note-editor" or "notes-view", app = "rex-notes" }
