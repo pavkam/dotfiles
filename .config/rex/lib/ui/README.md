@@ -6,7 +6,7 @@ From a shell **inside Rex**, run the interactive [gallery](demo.lua).
 rex do ~/.config/rex/lib/ui/demo.lua
 ```
 
-Use **←/→** on the tab strip for Jobs, Colors and Files. **Tab** moves into the page. Try filtering jobs, clicking column headings, toggling bold rows and opening the Reset dialog. Files browses the current directory. Opening a file in the gallery only shows its path. Press **Ctrl+R** to refresh files and see the animation at the left end of the footer divider.
+Use **←/→** on the tab strip for Jobs, Colors, Files, Motion and Split. **Tab** moves into the page. Try filtering jobs, clicking column headings, toggling bold rows and opening the Reset dialog. Files browses the current directory. Opening a file in the gallery only shows its path. Press **Ctrl+R** to refresh files and see the animation on the footer divider.
 
 ## Build a viewer
 
@@ -44,7 +44,7 @@ Use named function keys in the app’s keymap, such as `keys = { F2 = "save", F4
 
 Use `footer_order = ui.action_order{ "Ctrl+D", "F5" }` to append page actions to the standard shortcuts. For a page with a specific set of commands, set `footer_order` to a list of keys in display order, starting with `"Ctrl+P"`. Only matching hints appear in the bar. Other commands remain available in Actions. Give each action its full name and set `short` on hints or `footer_short` on tab checkboxes for the bar. For example, `{ "Ctrl+M", "Show merged", short = "Merged", action = "merged", checked = true }` displays **Show merged** in Actions and **Merged** in the bar at every width. Already compact names can serve both. Include `"Ctrl+C"` and `"Ctrl+V"` on pages with `selection_value` to show **Copy** and **Send**. The default Send command is **Send to work pane**. Diff readers set `send_with_ctrl_p` and use **F1** for Actions and **Ctrl+P** for Send in the bar. **Ctrl+V** remains an alias.
 
-Set `on_refresh` to refresh the active tab on **Ctrl+R**. If the view binds that key to another action, Refresh stays in Actions without a shortcut. Set `refresh = false` in `ui.action_order` to position the new action explicitly. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the lower-left divider. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
+**Ctrl+R** reads the [queries](#queries) of the page again and calls `on_refresh`, if it has one. If the view binds that key to another action, Refresh stays in Actions without a shortcut. Set `refresh = false` in `ui.action_order` to position the new action explicitly. Keep inactive tab data and selections intact. The shared update indicator is a short sweep along the divider above the footer. The sweep finishes even on fast reads and repeats during longer commands. Very short screens omit the divider and the animation.
 
 ```lua
 local view = ui.text_view{ text = "" }
@@ -73,16 +73,29 @@ local screen = ui.app{
 screen:run()
 ```
 
-The page opens at once. The [query](#queries) reads after the first frame, again every five seconds and on **Ctrl+R**, and keeps the last answer on screen meanwhile. Use this for all data that a component shows.
+The page opens at once. The [query](#queries) reads after the first frame, again every five seconds and on **Ctrl+R**, and keeps the last answer on screen meanwhile.
 
-`on_refresh` and the calls below are for work that no component is bound to:
+## Data
 
-- `screen:refresh()` invokes the same callback as **Ctrl+R**, with reason `"manual"`. Return true to redraw after updating data. For a periodic refresh, use `every` on a query.
-- In the callback, use `self:exec(argv, options)` for external commands. The callback suspends while each command runs. Input, painting and independent reads continue. A new refresh cancels the previous refresh. Hosts without background execution run the callback inline.
-- For a slow read of the page itself, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. A read of several steps passes a `function(exec)` that returns a result, or nil and an error, in place of `argv`. Use this only for replaceable reads, since cancelling a process cannot undo a write.
-- Use `self:effect(key, function(exec) ... end)` for a chain of related reads and `self:read_named(key, argv, options, done)` for one command. A new request replaces only that key. Use `self:cancel_named(key)` when the result is no longer relevant. Keep edits, saves and transfers on their ordered operation paths.
-- Keep existing content visible when refreshing the same tab. A first read can leave the content area blank. Plugins that manage concurrent requests can set `busy = function() return pending end` on the app to drive the same divider for active work.
-- For polling, use `every` on a query. A `read_async` without `foreground` is quiet: the divider moves once the read has taken 0.15 s. Returning true from `done` pulses it. A synchronous change detector can call `self:pulse()` when it sees new data.
+Everything that a view reads, writes or searches goes through one of these. None of them holds up the input loop, and the [divider](#work-and-the-divider) moves while they run.
+
+| To… | Use |
+|---|---|
+| show data in a component | `ui.query(def)` while it draws, see [Queries](#queries) |
+| keep data in a page, such as the rows of a list | `page:observe(name, def, on_change)`, see [Queries](#queries) |
+| write | `page:mutation(def)`, see [Mutations](#mutations) |
+| write with a question or progress | `run(work, …)` of a dialog, see [Keep work in the dialog](#keep-work-in-the-dialog) |
+| search more than the view holds | `source_search` with `fetch`, see [Source search](#source-search) |
+| search all rows that the view holds | `source_search` with `rows`, or only [the filter](#type-to-filter) |
+| look something up once, such as a folder before it opens | `page:effect(key, run, opts)`, see below |
+
+- Run every command through the `exec` that the function gets. It suspends the function until the command ends. `rex.exec` holds up the input loop.
+- For the Python backend, call `backend.run(backend.through(target, exec), plugin, args, opts)`, or `backend.request(target, plugin, args, opts)(exec)`. See [Backend](../../docs/backend.md).
+- Put everything that changes the answer into the key of a query, also the machine. Name the keys that a write changes in `invalidates`.
+
+`page:effect(key, function(exec) … end, opts)` runs a chain of commands that nothing has to keep. A new one with the same key replaces it, and `page:cancel_named(key)` or closing the page ends it. So never write in it. Return false when nothing has to be drawn. `opts.on_error(reason)` gets an error that was thrown, and `opts.delay` waits that many seconds first.
+
+`on_refresh(app, reason, exec)` is for what **Ctrl+R** has to do besides reading the queries again. It runs as an effect too, and a new refresh replaces the one that runs. `app:refresh()` does the same as **Ctrl+R**, with the reason `"manual"`. When you detect a change yourself, call `app:pulse()` to show it on the divider.
 
 ### Queries
 
@@ -134,7 +147,7 @@ The row is built from components that load by themselves. [`ui.agent`](#agents) 
 | `fetch(exec, context)` | Returns the data, or nil and an error. `exec` suspends as in an effect. A thrown error or a bare nil is a failure. `context` has `key`, `host`, the present `data` and `wait()` |
 | `stale` | Seconds an answer counts as fresh (0). A stale one is shown and read again when a component mounts |
 | `every` | Refresh interval, with `idle_every`, `hidden_every` and `idle_after` as in [Auto-refresh](#auto-refresh). Failures double it, up to five minutes |
-| `keep` | Seconds an answer nobody observes stays cached (300) |
+| `keep` | Seconds an answer nobody observes stays cached (300). With 0 it is dropped at once |
 | `retry` | Extra attempts before a failure shows, after 1 s, 2 s, 4 s … (0) |
 | `recover` | Without `every`: seconds after which a query that has failed is read again, doubled with each failure up to five minutes. A good answer ends it. A function gets the error and returns nil for one that is not worth repeating, such as a refused sign-in |
 | `enabled = false` | Show the cache, never fetch |
@@ -178,9 +191,9 @@ save:run{ id = 12, title = "New title" }
 
 ### Work and the divider
 
-`page:work()` lists everything under way on the page and on the pages and dialogs above and below it: queries, mutations, reads, effects, operations, source searches and `busy`. The divider moves while there is any. When a dialog has no divider, the one on the page behind it moves. Next to a notice, only the spinner at the right end shows.
+`page:work()` lists everything under way on the page and on the pages and dialogs above and below it: queries, source searches, mutations, effects, operations and `busy`. The divider moves while there is any. When a dialog has no divider, the one on the page behind it moves. Next to a notice, only the spinner at the right end shows.
 
-- First loads, refreshes and writes show at once. A scheduled poll or a quiet `read_async` shows after 0.15 s, and pulses the divider when it brings a change.
+- First loads, refreshes and writes show at once. A scheduled poll shows after 0.15 s, and pulses the divider when it brings a change.
 - A long poll or a subscription that only waits for news is not work. Make it a query and call `context.wait()` in its fetch, as described under [Queries](#queries).
 - For a sampler of your own, set `busy = function() return sampler.readers end`.
 - In tests, `page:poll_work(now)` runs one pass with your clock, and a fake `host` has a cache of its own. See [ui_query.lua](../../tests/ui_query.lua).
@@ -204,6 +217,8 @@ local summary = ui.label{
 ```
 
 Use a stable value for `effect_key`. Keep intermediate results local until the last read completes. A completed effect redraws the page unless it returns false. Data shared across pages belongs in a query.
+
+## Motion and feedback
 
 ### Animation
 
@@ -242,7 +257,7 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 - A component that is bound to a query returns `ui.loading_label()` while `q.status == "loading"`: one still, muted line. Nothing in the content area moves; the divider spinner already says work is under way. A refresh keeps the last data on screen.
 - `ui.loader{ label = "Loading…" }` is the same line as a whole body, for a page that reads without a query. Swap it for the real view when the data arrives.
 - To show loading only in the footer, use `ui.loader{ label = "" }` or set `loading_label = ""` on a list or table. Tables keep their column headings.
-- A list, table or tree with no rows draws the same line under its real headings while its page's foreground read runs (`read_async(..., true)` sets `app.loading`), or while `view.loading` is true. Content replaces it in place.
+- A list, table or tree with no rows draws the same line under its real headings while a query that the page observes has no answer yet, or while `view.loading` is true. `set_items` ends it, also with no rows.
 - A grouped list that is filled from several reads gives each group `loading`, a value or a function. While it holds, the group shows the line under its heading, also with `hide_empty_groups`, and the list never claims to be empty. Call `set_items` after each answer.
 - While there is [work](#work-and-the-divider), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
 - Reduced motion holds the spinner on a fixed glyph.
@@ -278,12 +293,11 @@ Data refreshes with `every` on its [query](#queries). For periodic work that is 
 ui.app{ ..., auto_refresh = { every = 2, run = function(app, reason) return check_watcher(app) end } }
 ```
 
-- `run(app, "auto")` defaults to `on_refresh`. Return true only when data changed; the divider then pulses once. When `run` only starts a `read_async`, return false and let `done` return true.
-- It never overlaps a `read_async` of the page or a running refresh, and waits until 0.5 s (`defer`) after the last key so input never queues behind a read.
+- `run(app, "auto")` defaults to `on_refresh`. Return true only when data changed; the divider then pulses once.
+- It never overlaps a running refresh, and waits until 0.5 s (`defer`) after the last key so input never queues behind a read.
 - After `idle_after` (60) seconds without input the interval becomes `idle_every`, or `every × idle_factor` (5). While the pane's window is not the one its session shows, it is `hidden_every` (30); visibility is checked every 5 s, and every second while hidden. A key or regaining visibility after a backoff refreshes at once.
 - The run loop checks it on every pass, so fractional intervals work. `ui.refresh_interval(app, clock)` returns the interval in force and `"active"`, `"idle"` or `"hidden"`.
 - A modal or an `on_key` handler that consumes `"refresh"` takes precedence. Return false to let the application handle it.
-
 
 ### Motion and live data checklist
 
@@ -291,13 +305,14 @@ Every plugin view should get these from the toolkit rather than its own code:
 
 - **First load:** `ui.loading_label()` while a query has no answer yet, or an empty list, which shows the same line by itself. "Loading…" shows only on a view's first read; refreshes keep what was on screen.
 - **Live lists and tables:** `highlight_changes = true` or a signature of the fields the row displays, so new and changed rows glow once. Key rows by string IDs (`id_of`).
-- **Data:** `ui.query` or `page:observe` for what a view shows, `page:mutation` for writes.
+- **Data:** the calls under [Data](#data), for reads, writes and searches.
 - **Polling:** `every` on a query. Never fetch from `on_tick`. Use it only for clock-driven text such as "5m ago".
 - **Commands:** in the `fetch` of a query or the `run` of a mutation, never a blocking `rex.exec` in a key handler or tick. The divider spins while one runs.
 - **Counts and meters:** `ui.progress`, `ui.meter`, `ui.gauge` and `ui.rolling` for numbers that move. Show "Scanning…" or "Loading…" instead of a zero before the first result.
 - **Actions:** every key that does something answers with `app:notify` (success, error with the recovery key, or progress).
 - **Navigation:** tabs, page scrolling and refresh animate by themselves. Don't add motion that loops forever, except content that is itself live.
 - **Check it:** `screens.py <plugin> --burst 30 --burst-key <key>` for each motion (open, Tab, PgDn, Ctrl+R, a data change), and `REX_UI_MOTION=off` for the still frames tests compare.
+
 ### Action feedback
 
 Confirm an action in the pane that started it with `app:notify(text, options)`. The notice uses the divider above the footer. When there is no room for a divider, it shares the footer with **⌃P Actions**.
@@ -329,6 +344,8 @@ empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" }
 - A filter with no hits reads "No matches for “query”" with **Esc Clear filter**. To offer a better next step, pass a function `empty(view, query)` that returns the state. Esc is appended when it is missing. [Terminal Browser](../../plugins/browser/viewer.lua) offers to open the typed text.
 - Start with a plain verb, keep it under 60 characters, and don't blame the user. `ui.empty_state(spec, query, view)` returns the resolved state for custom drawing.
 
+## Pane sizes
+
 ### Wide panes
 
 `ui.breakpoint(w, h)` names the pane width: `xs` below 60 columns, `m` up to 119, `l` from 120 and `xl` from 200. Its second and third results are `short` (under 16 rows) and `tall` (40 rows or more). Set `compact_max` on `ui.app` to override the last compact column for that pane. For example, Files uses `compact_max = 50`, so normal layout starts at 51. The app sets `app.size` before `before_frame` and `on_layout` run, with `name`, `short`, `tall`, `width`, `height` and `size:at_least("l")`.
@@ -359,7 +376,7 @@ local page = ui.app{
 - From the breakpoint up, the panes sit side by side with a one-cell rule in the `border` role and a gutter cell. The master takes `ratio` of the width, but never less than `min_master` or so much that the detail gets fewer than `min_detail` cells.
 - Set `min_side_height` to drop the detail in short panes even when they are wide.
 - Below the breakpoint, `collapse = "below"` stacks the detail under the master behind a horizontal rule. `"hidden"` drops it, and short panes drop it too. Read `split.mode` (`side`, `below` or `hidden`) when drawing.
-- `on_select` runs right away for the first selection. While the selection keeps moving it waits until the selection has rested for 120 ms (`debounce`), so arrow-key scrolling stays smooth. The timer requests a redraw when it settles. For syntax-highlighted previews, set `cache_rows = true` on `ui.rich_text` to reuse rendered lines while moving through the list. For asynchronous previews, start the read in `on_paint` after the cursor is visible and cancel it when the selection changes.
+- `on_select` runs right away for the first selection. While the selection keeps moving it waits until the selection has rested for 120 ms (`debounce`), so arrow-key scrolling stays smooth. The timer requests a redraw when it settles. For syntax-highlighted previews, set `cache_rows = true` on `ui.rich_text` to reuse rendered lines while moving through the list. For a preview that has to be read, let the detail draw a [query](#queries) with the selected item in its key.
 - **Tab / Shift+Tab** move focus between focusable widgets in either pane. The master keeps its filter, selection and scroll position, and the mouse reaches both panes.
 - Any container can do the same: give it `arrange(self, w, h, app)`. The layout calls it with the container's box size before placing children. The **Split** tab in the [gallery](demo.lua) shows the split at any pane size.
 
@@ -811,7 +828,7 @@ local status = {
 - Reads reuse one connection. When `ssh -O check` finds a live master in the user's own configuration (checked once a minute), commands ride it, so hosts that need a password or a security key work after the user signs in once in the pane. Otherwise the toolkit keeps a private master for 10 minutes in `$XDG_RUNTIME_DIR/rex-ssh-<uid>`. On the rig a second call takes about a tenth of the first.
 - A master serves every login to the same user, host and port, whatever key the pane used.
 - Without `opts.exec`, `ui.host.exec` wraps `rex.exec` and holds up its caller. `ui.host.start` wraps `rex.exec.start`. Work on the far side runs through the plugins' Python backend (`require("dot.backend")`, see `docs/backend.md`), not inline scripts.
-- Preparing a remote command can take as long as the command: the look for a master, the build and the first upload. In a viewer pass `backend.request(target, plugin, args, opts)` to `page:read_async` or `ui.search_json` in place of an argv, or run `backend.run(backend.through(target, exec), …)` in a query, effect or mutation. `backend.command` with `rex.exec` holds up the input loop.
+- Preparing a remote command can take as long as the command: the look for a master, the build and the first upload. In a viewer run `backend.run(backend.through(target, exec), …)` in a query, mutation or effect, or pass `backend.request(target, plugin, args, opts)` to `ui.search_json` in place of an argv. `backend.command` with `rex.exec` holds up the input loop.
 - `ui.host.classify(result, err)` names an SSH failure: `auth`, `hostkey`, `timeout`, `refused`, `resolve`, `unreachable` or `missing-tool`, plus a short message for the footer. `ui.host.exec` stores both on the result. `ui.host.destination(authority)` validates a URI authority, and `ui.host.quote(word)` quotes one shell word.
 
 | Constructor | Options and behavior |
@@ -1239,7 +1256,7 @@ Capture `local panes = ui:viewer_panes(rex)` in the viewer entry file. Call `pan
 
 Use `ui.open_pane` for another command and `ui.pane_toggle` for an owned child. Its opener returns the new block ID. `toggle:watch(page, on_closed)` learns in the background when that pane was closed elsewhere. It reads only while the pane is open, shares one read between all toggles and counts as no work. A failed read says nothing about the pane, so the toggle keeps it. `toggle:switch(page)` opens the pane or closes it, `toggle:close(page)` only closes it, and `toggle:own(id)` takes one that was opened another way. The shared controls own focus, close, zoom, hide and restore.
 
-Run the [checks](../../tests/ui.lua) from the dotfiles checkout.
+Run the [checks](../../tests/ui.lua) from the dotfiles checkout. [Testing](../../docs/testing.md) lists all suites.
 
 ```sh
 rex do "$PWD/.config/rex/tests/ui.lua"

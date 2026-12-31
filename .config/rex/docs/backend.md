@@ -1,6 +1,6 @@
 # Backend
 
-> **Status:** done. Notes, Files, Browser, Activity, Agent Tasks and the toolkit's host probes run on it.
+> **Status:** done. Notes, Files, Browser, Activity, Agent Usage, Agent Tasks, Mesh, the start menu and the toolkit's host probes run on it.
 
 Every plugin's work on the pane's machine moves into **one Python backend**: a zipapp with one package per plugin, named by its SHA-256, deployed to each host once and run per request. Lua stays inside Rex: glue, viewers, the toolkit and `lib/dot`.
 
@@ -43,11 +43,11 @@ flowchart LR
 | Path | Role |
 |---|---|
 | `backend/__main__.py` | Entry point: `python3 <backend> <plugin> <args…>` |
-| `backend/rexbackend/` | One module or subpackage per plugin, each with `main(args)`: `notes`, `files/`, `browser`, `activity`, `tasks/`, `mesh/` (also a daemon, see [Mesh](mesh.md)), `host` (toolkit probes). Any public module is a plugin; there is no registry |
+| `backend/rexbackend/` | One module or subpackage per plugin, each with `main(args)`: `notes`, `files/`, `browser`, `activity`, `agent_usage/`, `start_menu`, `tasks/`, `mesh/` (also a daemon, see [Mesh](mesh.md)), `host` (toolkit probes). Any public module is a plugin; there is no registry |
 | `backend/boot.py` | The small bootstrap sent with every SSH request |
 | `backend/build.py` | Builds the shippable zipapp |
 | `backend/tests/` | Python tests: each plugin module, the boot protocol, a reproducible build |
-| `lib/dot/backend.lua` | The Lua runner plugins call: `backend.run(target, plugin, args, opts)` runs a request; `backend.command(target, plugin, args)` returns the argv for callers that start the process themselves (`rex.exec.start`, `ui.search_json`), after `backend.ensure` checks the far side once per host (`boot.py --check`, uploading when missing). In a viewer, `backend.request(target, plugin, args, opts)` gives `page:read_async` a run whose every step, also the build and the upload, leaves the input loop free. `backend.through(target, exec)` does the same for a query, effect or mutation |
+| `lib/dot/backend.lua` | The Lua runner plugins call: `backend.run(target, plugin, args, opts)` runs a request; `backend.command(target, plugin, args)` returns the argv for callers that start the process themselves (`rex.exec.start`, `ui.search_json`), after `backend.ensure` checks the far side once per host (`boot.py --check`, uploading when missing). In a viewer, `backend.run(backend.through(target, exec), …)` runs every step, also the build and the upload, on the `exec` of a query, mutation or effect, so the input loop stays free. `backend.request(target, plugin, args, opts)` is the same as a function of `exec`, for `ui.search_json` |
 
 ## Deploy
 

@@ -9,7 +9,7 @@ A file manager for local and SSH directories, with a Git view. **Ctrl+Space F** 
 | Part | Runtime | Role |
 |---|---|---|
 | `init.lua` | Rex | Actions (`open_files`, `open_git_log`, `open_files_tree`, agent `files_list`/`info`/`copy`/`move`/`open`/`reveal`), page-key forwarding |
-| `browser.lua` | Rex | The viewer: tabs for Files, Git Log, Worktrees and a GitHub/GitLab tab; search; detail pane |
+| `browser.lua` | Rex | The viewer: tabs for Files, Git Log, Branches, Worktrees (when it opens beside a pane) and GitHub or GitLab; search; detail panes |
 | `commander.lua`, `directory_panes.lua`, `transfer_ui.lua` | Rex | Two-pane operations across panes and hosts |
 | `location.lua` | Rex | Locations, addresses and the transport: `fs.command`/`fs.run` for plain argv, `fs.backend_command`/`fs.backend_run` for the Files backend on the location's machine |
 | `operations.lua`, `archive.lua` | Rex | Orchestrate copy, move, replace, remove and archives as backend steps on each host |
@@ -28,9 +28,9 @@ Path suggestions use the [shared form field](../lib/ui/README.md#forms-and-dialo
 
 | Module | Commands | Used by |
 |---|---|---|
-| `listing.py` | `list`, `search`, `info`, `mtimes`, `peek`, `hexdump`, `cat`, `locate`, `anchor` | `location.lua`, `watch.lua`, `preview.lua`, `file_panes.lua`, `init.lua` |
-| `ops.py` | `op <step>`: `temp`, `inspect`, `check-types`, `copy-local`, `tar-pack`, `tar-unpack`, `pipe`, `fingerprint`, `detach`, `publish`, `rename-publish`, `snapshot`, `replace-commit`, `touch`, `symlink`, `chmod`, `remove`, `discard`, `unlock` | `operations.lua` |
-| `archive.py` | `archive stage`, `archive pack`, `archive unpack` | `archive.lua` |
+| `listing.py` | `list`, `search`, `info`, `count`, `mtimes`, `peek`, `hexdump`, `cat`, `locate`, `anchor` | `location.lua`, `watch.lua`, `file_panes.lua` |
+| `ops.py` | `op <step>`: `temp`, `identify`, `identity`, `inspect`, `check-types`, `check-file`, `same-device`, `shared`, `copy-local`, `tar-pack`, `tar-unpack`, `pipe`, `fingerprint`, `detach`, `publish`, `rename-publish`, `snapshot`, `replace-commit`, `touch`, `symlink`, `chmod`, `remove`, `delete`, `discard`, `unlock` | `operations.lua`, `location.lua` |
+| `archive.py` | `archive stage`, `archive pack`, `archive members`, `archive unpack` | `archive.lua` |
 | `places.py` | `places read`, `places set` | `places.lua` |
 | `find.py`, `hosted.py` | `find` (JSON path search), `hosted` (gh/glab) | `browser.lua`, `hosted.lua` |
 

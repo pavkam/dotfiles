@@ -4,7 +4,7 @@ Tests live in [../tests](../tests). Each one runs in a specific runtime, and its
 
 | Kind | Run with | Examples |
 |---|---|---|
-| Toolkit and viewers inside Rex | `rex do "$PWD/tests/<name>.lua"` | `ui.lua`, `plugins.lua`, `files_*`, `notes_*`, `ui_bundle.lua`, `ui_read_steps.lua` (coroutines and jobs as Rex runs them) |
+| Toolkit and viewers inside Rex | `rex do "$PWD/tests/<name>.lua"` | `ui.lua`, `plugins.lua`, `files_*`, `notes_*`, `ui_bundle.lua`, `ui_read_steps.lua` (coroutines and jobs as Rex runs them), `ui_memory.lua` (memory given back, Linux) |
 | The checks of `plugins.lua`, failing also on a Rex call or command inside a frame. `run-all.sh` runs this one | `rex do "$PWD/tests/plugins_io.lua"` | `plugins_io.lua` |
 | Pure Lua (plain `lua`/`luajit`) | `lua "$PWD/tests/<name>.lua"` | `ui_host.lua`, `ui_motion.lua`, `ui_query.lua`, `files_watch.lua`, `task_messages.lua` |
 | busted specs | `~/.luarocks/bin/busted` from `.config/rex` | `*_spec.lua` |
