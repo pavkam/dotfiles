@@ -19,7 +19,7 @@ local board = rex.args.board
 local pane_remote = type(rex.args.repository) == "table"
 local remote = (board and board ~= "local") or pane_remote
 -- Set when the opener pane moved to another machine after this board opened.
-local moved, handoff
+local moved
 -- Until the first reply, reads ask the store which board this pane's agent
 -- works on. A board picked here is noted for the pane with its next read.
 local locating, picked = rex.args.locate == true, nil
@@ -1773,7 +1773,8 @@ end)
 local decision_editor = ui.pane_toggle(rex)
 local function decide(item)
   if route.read_only then app.edit_notice = read_only_message() return end
-  decision_editor.id = open_pane(ui.pane_title("Decision #" .. item.id, item.title), { decision_id = item.id })
+  local id = open_pane(ui.pane_title("Decision #" .. item.id, item.title), { decision_id = item.id })
+  if id then decision_editor:own(id) end
 end
 
 function records:on_open(item)
@@ -2165,10 +2166,9 @@ local function load_more()
 end
 
 local function open_board(repository, alias)
-  for _, pane in ipairs({ activity_pane, decision_pane }) do
-    pane:check()
-    if pane.id then pane:toggle() end
-  end
+  activity_pane:close(app)
+  decision_pane:close(app)
+  if app.handoff then app:end_handoff() end
   set_board(repository, alias)
   -- Start afresh, also when it is the board that is open already.
   app:unobserve("page")
@@ -2188,13 +2188,8 @@ local function open_board(repository, alias)
 end
 
 local function choose_folder()
-  local _, err = ui.pick_folder(app, { title = "Open a folder's board", verb = "Open", path = board_folder,
-    source_block = rex.block_id, icons = rex.args.icons, accepted = function(path) open_board(path) end,
-    list_dir = function(path, block, folders)
-      return rex.block.call("com.superlogical.terminal", "list_dir",
-        { block_id = block or rex.block_id, path = path, files = not folders })
-    end })
-  if err then app:notify(err, "warning") end
+  ui.pick_folder(app, { title = "Open a folder's board", verb = "Open", path = board_folder,
+    source_block = rex.block_id, icons = rex.args.icons, accepted = function(path) open_board(path) end })
 end
 
 -- The title says why when the list opens by itself.
@@ -2415,28 +2410,8 @@ app = ui.app{
   end,
   on_refresh = function() load_page{ keep_content = true } end,
   on_tick = function(self, now)
-    if handoff then
-      local reports = rex.block.call("com.superlogical.terminal", "program_status", { block_id = handoff.id })
-      for _, record in ipairs(reports and reports.records or {}) do
-        if record.app == "rex-tasks" and record.id == "board-loaded" then
-          local ok, problem = ui.focus_pane(rex, handoff.id)
-          handoff = nil
-          if ok then self.closed = true else self.edit_notice = problem or "Cannot focus board" end
-          return true
-        end
-      end
-      if not reports or now >= handoff.deadline then
-        handoff, self.edit_notice = nil, "Board unavailable · Current board kept open"
-        return true
-      end
-    end
-    local expired = expire_notice(now)
-    local pane_changed = activity_pane:check() or decision_pane:check()
-    if decision_editor:check() then
-      load_page{ keep_content = true }
-      pane_changed = true
-    end
-    local fetched = expired or pane_changed
+    self:follow_handoff(now)
+    local fetched = expire_notice(now)
     fetched = poll_lane_totals() or fetched
     if now < next_time_change then return fetched end
     local reader = state.tab == "details" and details
@@ -2446,6 +2421,93 @@ app = ui.app{
     return true
   end,
 }
+activity_pane:watch(app)
+decision_pane:watch(app)
+decision_editor:watch(app, function() load_page{ keep_content = true } end)
+
+-- F5 hands over to the board for another place. One write launches it, then a
+-- shared read asks for its first screen. This board closes only once that is
+-- there, and nothing launches twice by itself. app.handoff is the change that
+-- is under way. Another board in this pane drops it, and a late reply with it.
+app.launch = app:mutation{
+  run = function(exec, input)
+    local result, err = exec(input.argv, { timeout = 15 })
+    if result and result.timed_out then return nil, "No answer in time, the new board may still open" end
+    if not result or not result.ok then
+      return nil, (result and result.stderr or err or ""):match("[^\r\n]+") or "Cannot open the board"
+    end
+    local ok, data = pcall(rex.json.decode, result.stdout)
+    local id = ok and type(data) == "table" and (data.block_id or data.block_ids and data.block_ids[1])
+    if not id or id == rex.block_id then return nil, "Could not identify the new board" end
+    return id
+  end,
+  on_success = function(id, input)
+    -- Closed or moved on meanwhile: the new board stays, but takes nothing over.
+    if app.closed or app.handoff ~= input.handoff then return end
+    input.handoff.id, input.handoff.deadline = id, os.time() + 45
+    app:observe("handoff", { key = { "rex", "board-loaded", id }, every = 0.5, hidden_every = 2,
+      fetch = function(exec)
+        local answer, err = exec({ "rex", "block", "call", "-s", id, "-b", id, "program_status" }, { timeout = 5 })
+        if not answer or not answer.ok then
+          local problem = (answer and answer.stderr or err or ""):match("[^\r\n]+") or "No answer"
+          -- Any other failure says nothing about the board, so it is asked again.
+          if problem:find("not found", 1, true) then return { gone = true } end
+          return nil, problem
+        end
+        local ok, status = pcall(rex.json.decode, answer.stdout)
+        if not ok or type(status) ~= "table" then return nil, "Unreadable answer" end
+        for _, record in ipairs(status.records or {}) do
+          if record.app == "rex-tasks" and record.id == "board-loaded" then return { ready = true } end
+        end
+        return {}
+      end }, function(found)
+        if not app.handoff or not found then return end
+        if found.gone then app:end_handoff("The new board was closed") end
+        if found.ready then
+          app:unobserve("handoff")
+          app.handoff.ready = true
+          app:follow_handoff(os.time())
+        end
+      end)
+  end,
+  on_error = function(problem, input)
+    if app.handoff == input.handoff then app:end_handoff(problem) else app:notify(problem, "warning") end
+  end,
+}
+function app:busy() return self.handoff ~= nil end
+function app:hand_over(argv)
+  if self.launch.pending or self.handoff then return end
+  self.handoff = { notice = self:notify("Opening board…", "progress") }
+  self.launch:run{ argv = argv, handoff = self.handoff }
+end
+function app:end_handoff(problem)
+  if self.notice == self.handoff.notice then self:notify(nil) end
+  self.handoff = nil
+  self:unobserve("handoff")
+  self.edit_notice = problem and problem .. " · Current board kept open" or nil
+  self.needs_frame = true
+end
+-- Runs while this page is on top, so a comment being written is never closed.
+function app:follow_handoff(now)
+  local handoff = self.handoff
+  if not handoff or not handoff.id or self.closed or #self.pages > 0 then return end
+  if handoff.ready then
+    -- Someone who went to another tab meanwhile is not brought back.
+    local ok, problem = ui.pane_hidden(), nil
+    if not ok then ok, problem = ui.focus_pane(rex, handoff.id) end
+    if not ok then return self:end_handoff(problem or "Cannot focus the new board") end
+    self.handoff, self.closed = nil, true
+  elseif now >= handoff.deadline then
+    local read = self:observed("handoff")
+    if not handoff.last then
+      -- Looks rest under a dialog and after failures, so take a last one.
+      handoff.last = true
+      ui.queries(self.host):invalidate({ "rex", "board-loaded", handoff.id })
+    elseif not read.fetching then
+      self:end_handoff(read.error and "Cannot check the new board: " .. read.error or "Board unavailable")
+    end
+  end
+end
 local function history_target()
   local event = list == history and list:current()
   if event and event.item and event.action ~= "deleted" then return event end
@@ -2685,7 +2747,7 @@ function app:on_key(key)
   if key == "decisions" then
     if state.tab == "decisions" then self.closed = true
     elseif tree_active() then
-      local _, err = decision_pane:toggle()
+      local _, err = decision_pane:switch(self)
       if err then self.edit_notice = err end
     end
     return true
@@ -2693,7 +2755,7 @@ function app:on_key(key)
   if key == "activity" then
     if list == activity then self.closed = true
     elseif tree_active() then
-      local _, err = activity_pane:toggle()
+      local _, err = activity_pane:switch(self)
       if err then self.edit_notice = err end
     end
     return true
@@ -2710,18 +2772,9 @@ function app:on_key(key)
   if key == "local_board" and not state.id and not collection_title and (pane_remote or moved) then
     -- Hand over to the board for where the pane is now (or this machine's
     -- board from an ssh pane), then close.
-    if handoff then return true end
     local argv = { "rex", "do", "-b", rex.args.source_block or rex.block_id, "open_tasks", "--json", "handoff=true" }
     if not (moved and moved.kind == "ssh") then argv[#argv + 1] = "local_board=true" end
-    local result, err = rex.exec(argv, { timeout = 15 })
-    if result and result.ok then
-      local ok, data = pcall(rex.json.decode, result.stdout)
-      local id = ok and data and (data.block_id or (data.block_ids and data.block_ids[1]))
-      if id and id ~= rex.block_id then
-        handoff = { id = id, deadline = os.time() + 45 }
-        self.edit_notice = "Opening board…"
-      else self.edit_notice = "Could not identify the new board" end
-    else self.edit_notice = (result and (result.stderr or ""):match("[^\n]+")) or err or "Cannot open the local board" end
+    self:hand_over(argv)
     return true
   end
   if tree_active() and (key == "left" or key == "right") then
@@ -2785,8 +2838,8 @@ end
 -- new code. Keep the loaded prefix so selection survives past the first page.
 function app:can_reload()
   local read = app:observed("page")
-  return not handoff and not (read and read.fetching) and not app.board_write.pending and not state.advance
-    and not state.fold_request
+  return not app.handoff and not app.launch.pending and not (read and read.fetching)
+    and not app.board_write.pending and not state.advance and not state.fold_request
 end
 function app:reload_state()
   return {
@@ -2801,7 +2854,9 @@ function app:reload_state()
 end
 local function resume(saved)
   locating, finished.checked = false, saved.finished
-  activity_pane.id, decision_pane.id, decision_editor.id = saved.activity, saved.decisions, saved.editor
+  if saved.activity then activity_pane:own(saved.activity) end
+  if saved.decisions then decision_pane:own(saved.decisions) end
+  if saved.editor then decision_editor:own(saved.editor) end
   state.tab, state.folded, state.selected_project = saved.tab, saved.folded, saved.selected_project
   if state.tab == "dependencies" or state.tab == "conflicts" then state.tab = "details" end
   -- Opening another board clears the original launcher's project scope.

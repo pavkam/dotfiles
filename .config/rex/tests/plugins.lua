@@ -3070,28 +3070,35 @@ do
     check(not remote_board:selection_value())
     has(key(remote_board, "accelerator", "p"), "No Rex Tasks board")
     local reports, focused = {}, nil
+    local launches = 0
     empty_host.exec = function(argv)
-      if argv[1] == "rex" then
+      if argv[2] == "do" then
         has(table.concat(argv, " "), "handoff=true local_board=true")
+        launches = launches + 1
         return { ok = true, stdout = "target" }
       end
-      return { ok = true, stdout = "board" }
+      return { ok = true, stdout = argv[2] == "block" and "status" or "board" }
     end
     empty_host.json.decode = function(value)
       if value == "target" then return { block_ids = { "other" } } end
+      if value == "status" then return { records = reports } end
       return { revision = 1, items = {} }
     end
-    empty_host.block = { call = function() return { records = reports } end }
     empty_host.session = { focus_block = function(opt) focused = opt.block_id return true end }
+    -- The steps in between are in task_handoff_spec.lua.
     key(remote_board, "local_board")
-    remote_board:on_tick(os.time())
-    check(not remote_board.closed and not focused, "Wait for the new board's first successful screen")
+    follow_pane(remote_board)
+    check(launches == 1 and not remote_board.closed and not focused, "Wait for the new board's first successful screen")
+    remote_board:on_tick(os.time() + 60) -- it looks a last time
+    follow_pane(remote_board)
     remote_board:on_tick(os.time() + 60)
-    check(not remote_board.closed and not focused, "A failed switch keeps the previous board")
-    key(remote_board, "local_board")
+    check(launches == 1 and not remote_board.closed and not focused, "A failed switch keeps the previous board")
+    has(screen(remote_board, 90, 20), "Board unavailable · Current board kept open")
     reports[1] = { app = "rex-tasks", id = "board-loaded" }
-    remote_board:on_tick(os.time())
-    check(remote_board.closed and focused == "other", "Focus the ready board before closing the old one")
+    key(remote_board, "local_board")
+    follow_pane(remote_board)
+    check(launches == 2 and remote_board.closed and focused == "other",
+      "Focus the ready board before closing the old one")
   end
   do
     -- A pane opens the board its agent works on, offers the others when its own
@@ -3105,16 +3112,17 @@ do
     local boards_host = { block_id = "viewer",
       json = { encode = function(args) return args end, decode = function(value) return value end },
       session = { set_block_label = function(spec) renamed = spec.label return {} end, list_blocks = function() return { blocks = {} } end },
-      block = { call = function(_, method, spec)
-        if method ~= "list_dir" then return end
-        local path = spec.path ~= "" and spec.path or "/work"
-        if not folders[path] then return { status = "missing" } end
-        check(not spec.files, "The folder dialog never asks for files")
-        local entries = {}
-        for i, name in ipairs(folders[path]) do entries[i] = { name = name } end
-        return { status = "ok", path = path, entries = entries }
-      end },
+      block = { call = function(_, method) check(method ~= "list_dir", "The folder dialog never blocks") end },
       exec = function(argv, options)
+        if argv[1] == "rex" and argv[8] == "list_dir" then
+          local spec = argv[9]
+          local path = spec.path ~= "" and spec.path or "/work"
+          if not folders[path] then return { ok = true, stdout = { status = "missing" } } end
+          check(not spec.files, "The folder dialog never asks for files")
+          local entries = {}
+          for i, name in ipairs(folders[path]) do entries[i] = { name = name } end
+          return { ok = true, stdout = { status = "ok", path = path, entries = entries } }
+        end
         if argv[4] == "--boards" then
           listed = argv
           return { ok = true, stdout = { items = known } }
@@ -3182,16 +3190,26 @@ do
     key(empty, "refresh")
     check(not requests[#requests].remember, "A choice is noted once")
 
-    -- The folder dialog starts on the board's folder in its parent.
+    -- The folder dialog starts on the board's folder in its parent. It reads each
+    -- folder in the background, after a frame asked for it.
+    local function settle(app)
+      for _ = 1, 4 do
+        screen(app, 90, 24)
+        follow_pane(app)
+      end
+    end
     key(empty, "boards") key(empty, empty:binding("\15"))
+    settle(empty)
     local page = empty.pages[1]
     check(#empty.pages == 1 and page.focus:current().path == "/src/tools")
     check(not screen(empty, 90, 24):find("hidden", 1, true))
     key(empty, empty:binding("[104;5u"))
     has(screen(empty, 90, 24), ".hidden")
     key(empty, "backspace")
+    settle(empty)
     check(page.focus:current().path == "/src")
     key(empty, "right")
+    settle(empty)
     has(screen(empty, 90, 24), "tools")
     key(empty, "down") key(empty, "down")
     check(page.focus:current().path == "/src/tools")
@@ -3201,7 +3219,8 @@ do
     has(screen(empty, 90, 24), "4/4")
     folders["/work"] = nil
     key(empty, "right")
-    has(screen(empty, 90, 24), "Cannot read directory")
+    settle(empty)
+    has(screen(empty, 90, 24), "No such folder")
     folders["/work"] = {}
     for _, size in ipairs({ { 46, 40 }, { 30, 10 }, { 20, 6 } }) do screen(empty, size[1], size[2]) end
     key(empty, "open")
@@ -3230,7 +3249,7 @@ do
 
     local direct = open_board({ repository = "/work", reason = "folder", empty = true, others = 1 }, { pick = "folder" })
     check(#direct.pages == 1 and direct.pages[1].card_title == "Open a folder's board", "The palette opens the dialog at once")
-    screen(direct, 90, 24)
+    settle(direct)
     local window, before = ui.double_click_seconds, #requests
     ui.double_click_seconds = 10
     for _ = 1, 2 do direct:handle("click", 5, 15) direct:handle("release", 5, 15) end
@@ -3258,9 +3277,11 @@ do
   local parents = {}
   local written
   local function start(options, preferences)
-    local host = {
+    local host
+    host = {
       preferences = preferences,
-      exec = function(_, opts)
+      exec = function(argv, opts)
+        if argv[6] == "session.list_blocks" then return { ok = true, stdout = "panes" } end
         if opts and (opts.stdin == "block" or opts.stdin == "cancel" or opts.stdin == "delete") then
           check(opts.timeout > 12, "A write can wait for the lock of the board")
         end
@@ -3271,11 +3292,14 @@ do
         if not args.since then request = args end
         if args.op == "update" or args.op == "block" or args.op == "cancel" then written = args end
         return args.op
-      end, decode = reply },
+      end, decode = function(text) return text == "panes" and host.session.list_blocks() or reply() end },
     }
     host.session = { list_blocks = function()
-      return { blocks = { { block_id = "unrelated", window_id = "other" },
-        { block_id = host.block_id, window_id = "here" }, comment_layer and { block_id = "editor" } } }
+      local open = { { block_id = "unrelated", window_id = "other" },
+        { block_id = host.block_id, window_id = "here" } }
+      if split then open[#open + 1] = { block_id = "child" } end
+      if comment_layer then open[#open + 1] = { block_id = "editor" } end
+      return { blocks = open }
     end, new_layer = function(spec)
       check(spec.window_id == "here" and spec.focus and #spec.bounds == 4)
       comment_layer = spec
@@ -4864,6 +4888,7 @@ do
     click_footer(board, "Close", 120, 24)
     check(board.closed, "Clicking Esc Close dismisses Activity")
     close_child()
+    split = nil
     tick()
     toggle_key(board, "F8", "Activity", false, 132, 24)
     screen(board, 48, 9)

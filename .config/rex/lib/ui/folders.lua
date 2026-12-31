@@ -7,23 +7,16 @@ local ui = ...
 --   opts: title, verb, path, source_block, listing, icons, show_hidden,
 --   validate(path) -> path | nil, message; accepted(path).
 -- listing is the provider of ui.file_view, for the folders of another place.
--- Returns the dialog page. With the older list_dir, which blocks, it can also
--- return nil and a message.
+-- Returns the dialog page.
 function ui.pick_folder(owner, opts)
   local dialog
-  local function view(path)
-    return ui.file_view{
-      folders = true, path = path, source_block = opts.source_block, list_dir = opts.list_dir, icons = opts.icons,
-      listing = opts.listing, host = owner.host, above = true, otherwise = os.getenv("HOME"),
-      -- A start inside a dot folder has to stay visible in its parent.
-      show_hidden = opts.show_hidden or (path or ""):find("/%.[^/]") ~= nil,
-    }
-  end
-  local files, err = view(opts.path)
-  if not files then files = view(os.getenv("HOME")) end
-  if not files then return nil, err or "Cannot read this folder" end
+  local files = ui.file_view{
+    folders = true, path = opts.path, source_block = opts.source_block, icons = opts.icons,
+    listing = opts.listing, host = owner.host, above = true, otherwise = os.getenv("HOME"),
+    -- A start inside a dot folder has to stay visible in its parent.
+    show_hidden = opts.show_hidden or (opts.path or ""):find("/%.[^/]") ~= nil,
+  }
   local browse = files.handle
-  if opts.list_dir then browse(files, "backspace") end
 
   local function dismiss()
     if owner.pages[#owner.pages] == dialog then owner:pop() end

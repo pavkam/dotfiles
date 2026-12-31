@@ -139,6 +139,41 @@ describe("a pane toggle", function()
     assert.same({ "child1" }, closed)
   end)
 
+  it("says so when the pane it opens instead can't open", function()
+    local room = true
+    local control = ui.pane_toggle(host, function()
+      if not room then return nil, "No room for a pane" end
+      return "child1"
+    end)
+    control:watch(app)
+    control:switch(app)
+    pass()
+    room = false -- and the list doesn't have child1: it was closed elsewhere
+    control:switch(app)
+    pass()
+    local text = reply()
+    assert.truthy(text:find("No room for a pane", 1, true), text)
+    assert.is_nil(control.id)
+    assert.same({}, closed)
+  end)
+
+  it("only closes with close, also when the pane is gone already", function()
+    local control = toggle()
+    control:close(app)
+    pass()
+    assert.equal(0, #jobs)
+    control:switch(app)
+    pass()
+    reply()
+    panes = { "viewer" }
+    control:close(app)
+    pass()
+    reply()
+    assert.is_nil(control.id)
+    assert.equal(1, opened)
+    assert.same({}, closed)
+  end)
+
   it("shares one read between the toggles of a page", function()
     local first, second = toggle(), toggle()
     first:switch(app)

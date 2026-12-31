@@ -87,7 +87,7 @@ end
 --     pane of this control is open. It counts as no work. All controls of a host
 --     share the read. on_closed() runs after the pane went away.
 --   switch(page): opens a pane, or closes the one that is there.
--- check() and toggle() are older and block. Use them only without a page.
+--   close(page): closes the one that is there, if any.
 local openings = 0 -- a read knows only the panes that were opened before it began
 local function panes_query(host)
   return { key = { "rex", "panes", host.session_id }, stale = 1, every = 2, idle_every = 5,
@@ -129,56 +129,36 @@ function ui.pane_toggle(host, open)
       if self.on_closed then self.on_closed() end
     end)
   end
+  function control:close(page, reopen)
+    if not self.id then return end
+    self.closer = self.closer or page:mutation{
+      run = function(exec, input)
+        local panes, err = panes_query(host).fetch(exec)
+        if not panes then return nil, err end
+        return { there = panes.open[input.id] or false, id = input.id, reopen = input.reopen }
+      end,
+      on_success = function(found)
+        if self.id ~= found.id then return end
+        if found.there then
+          local closed, problem = ui.close_pane(host, found.id)
+          if not closed then page:notify(problem or "Cannot close pane", "warning") return end
+        end
+        self.id = nil
+        if self.page then self:follow() end
+        if found.there or not found.reopen then return end
+        -- It was closed elsewhere, so the key opens one.
+        local opened, problem = self:switch(page)
+        if not opened then page:notify(problem or "Cannot open pane", "warning") end
+      end,
+      on_error = function(err) page:notify(err, "warning") end,
+    }
+    if not self.closer.pending then self.closer:run{ id = self.id, reopen = reopen } end
+  end
   function control:switch(page)
-    if self.id then
-      local closing = self.id
-      self.closer = self.closer or page:mutation{
-        run = function(exec, id)
-          local panes, err = panes_query(host).fetch(exec)
-          if not panes then return nil, err end
-          return { there = panes.open[id] or false, id = id }
-        end,
-        on_success = function(found)
-          if self.id ~= found.id then return end
-          if found.there then
-            local closed, problem = ui.close_pane(host, found.id)
-            if not closed then page:notify(problem or "Cannot close pane", "warning") return end
-          end
-          self.id = nil
-          if self.page then self:follow() end
-          if not found.there then self:switch(page) end -- it was closed elsewhere, so open one
-        end,
-        on_error = function(err) page:notify(err, "warning") end,
-      }
-      if not self.closer.pending then self.closer:run(closing) end
-      return true
-    end
+    if self.id then self:close(page, true) return true end
     local id, err = open()
     if err then return nil, err end
     if id then self:own(id) end
-    return true
-  end
-  function control:check()
-    if not self.id then return false end
-    local listed, err = host.session.list_blocks{}
-    if not listed then return false, err or "Cannot check pane" end
-    for _, block in ipairs(listed.blocks) do
-      if block.block_id == self.id then return false end
-    end
-    self.id = nil
-    return true
-  end
-  function control:toggle()
-    local _, err = self:check()
-    if err then return nil, err end
-    if self.id then
-      local closed, problem = ui.close_pane(host, self.id)
-      if not closed then return nil, problem or "Cannot close pane" end
-      self.id = nil
-    else
-      self.id, err = open()
-      if err then return nil, err end
-    end
     return true
   end
   return control
