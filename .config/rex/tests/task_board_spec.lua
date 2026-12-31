@@ -401,6 +401,46 @@ describe("A task board", function()
     assert.are.equal("history", asked()[1].request.tab)
   end)
 
+  it("says that it is loading during a slow first read, under the title it was opened with", function()
+    board.busy = true
+    for _, args in ipairs({ {}, { record_id = 8, record_kind = "task", record_title = "Dig" },
+      { collection = "decisions", project = 1 } }) do
+      local screen = open(args)
+      assert.matches("Loading…", screen)
+      if args.record_title then
+        assert.matches("Dig", screen)
+        assert.matches("#8", screen)
+      end
+      for _, size in ipairs({ { 20, 6 }, { 46, 14 } }) do assert.matches("Loading", draw(size[1], size[2])) end
+      page:shutdown()
+    end
+    board.busy = nil
+    assert.not_matches("Loading", open())
+    press("tab")
+    assert.not_matches("Loading", settle(1))
+  end)
+
+  it("keeps what each tab showed when the board goes away, and recovers on both", function()
+    open{ record_id = 8, record_kind = "task" }
+    local screen = settle(1)
+    assert.matches("Dig", screen)
+    local details = page.body
+    board.broken = "Offline"
+    press("refresh")
+    assert.matches("Dig", settle())
+    press("tab")
+    assert.matches("Board unavailable", settle(1))
+    press("backtab")
+    screen = settle(1)
+    assert.matches("Dig", screen)
+    assert.matches("Offline", screen)
+    assert.not_matches("Board unavailable", screen)
+    assert.are.equal(details, page.body)
+    board.broken = nil
+    assert.not_matches("Offline", settle(12))
+    assert.matches("Dig", draw())
+  end)
+
   it("keeps the rows of a reloaded viewer while the board cannot be read", function()
     open()
     local cached = page:reload_state()

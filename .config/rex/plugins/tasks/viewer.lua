@@ -1711,7 +1711,7 @@ function records:on_open(item)
   end
   local label = title_case(item.kind) .. " #" .. item.id
   if item.title and item.title ~= "" then label = label .. " · " .. ui.fit_head(item.title, 48) end
-  open_pane(label, { record_id = item.id, record_kind = item.kind, hide_finished = not finished.checked })
+  open_pane(label, { record_id = item.id, record_kind = item.kind, record_title = item.title, hide_finished = not finished.checked })
 end
 function history:on_open(item)
   open_pane("History #" .. item.id .. " · " .. event_item(item), { event_id = item.id })
@@ -1745,7 +1745,6 @@ end
 records.source_search, project_rows.source_search = board_search, board_search
 for _, view in pairs(collections) do
   view.source_search = board_search
-  view.loading_label = "" -- The footer divider already shows the pending read.
 end
 
 -- Rows are on screen once state.revision is known. Before that the board is
@@ -2019,6 +2018,10 @@ function load_page(options)
   local function on_change(data, result)
     local current = not result.fetching and state.held ~= plan
     if result.error then
+      -- Rows that this tab had before stay readable, with the failure above them.
+      if data and state.revision == nil and not data.deleted and data.forgotten == (store.forgotten or 0) then
+        show_page(plan, data)
+      end
       state.advance = nil
       if state.fold_request then
         -- The rows on screen still have the old folds.
@@ -2059,6 +2062,11 @@ function load_page(options)
     idle_every = 10, hidden_every = 30 }
   app:observe("page", plan.def, on_change)
   if same and not held then ui.queries(app.host):invalidate(key) end
+  -- A tab that comes back with its last failure hears nothing if it fails the
+  -- same way again. Ask from here on whether the board is back.
+  if not options.hold and state.revision ~= nil and app:observed("page").error and not app:observed("news") then
+    follow_board()
+  end
   return true
 end
 end
@@ -2185,7 +2193,7 @@ local shortcuts = {
 local board_body = ui.column{ tabs, records, details, feed }
 local record_nav = rex.args.collection and ui.rule{ segments = board_location, icons = rex.args.icons } or tabs
 local record_body = ui.column{ heading, record_nav, records, details }
-local loader = ui.loader{ label = "" }
+local loader = ui.loader{}
 local board_loading = ui.column{ tabs, loader }
 local no_project = ui.column{ tabs, ui.list{ center_empty = true, empty = "Select a project in Progress" } }
 local record_loading = ui.column{ heading, record_nav, loader }
@@ -2394,6 +2402,11 @@ function app:before_frame()
     local prefix = (compact and ("#" .. item.parent) or parent) .. " › "
     heading.left = { { prefix, "muted" }, { icon(item) .. "  ", color(item) },
       { item.title ~= "" and item.title or "Comment", "title" } }
+  end
+  if state.id and not item and not collection_title and rex.args.record_title then
+    -- Whoever opened this pane knew the title before the board answers.
+    heading.left = { { (icons[state.kind] or "○") .. "  ", "muted" }, { first_line(rex.args.record_title), "title" } }
+    heading.right = { { (compact and "" or (state.kind or "") .. " ") .. "#" .. state.id, "muted" } }
   end
   if collection_title then
     heading.left = { { collection_title, "title" }, { item and " · " .. item.title or "", "muted" } }
