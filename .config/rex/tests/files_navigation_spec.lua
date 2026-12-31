@@ -326,6 +326,37 @@ describe("Files manager reads", function()
     assert.equal("/c", open_reads())
   end)
 
+  for name, old_rows in pairs({ old = { entry("/a/older") }, failed = false }) do
+  it("ignores the " .. name .. " listing of a write after a later visit of the same folder", function()
+    local execute
+    answer("/a")
+    transfer.confirm = function(_, _, run) execute = run end
+    ops.remove = function() return true end
+    choose("one")
+    app:handle("remove")
+    app:effect("write", function(exec)
+      execute{ exec = exec, step = function() end, log = function() end }
+    end)
+    local late = jobs[#jobs]
+    assert.equal("/a", late.path)
+    panel.visit({ path = "/c" })
+    answer("/c")
+    panel.visit({ path = "/a" })
+    jobs[#jobs].done, jobs[#jobs].rows = true, { entry("/a/newest") }
+    poll()
+    assert.equal("newest", names())
+    late.done, late.rows = true, old_rows
+    poll()
+    assert.equal("newest", names())
+    assert.is_nil(panel.failed)
+    -- One more read settles which of the two was right.
+    assert.equal("/a", open_reads())
+    answer("/a", { entry("/a/settled") })
+    assert.equal("settled", names())
+    assert.equal("", open_reads())
+  end)
+  end
+
   it("goes up twice when asked twice before the answer", function()
     dirs["/"] = { entry("/a", "directory") }
     answer("/a")

@@ -207,6 +207,7 @@ function M.new(ui, fs, ops, opts)
       for path in pairs(found.asked) do panel.children[path] = found.children[path] end
     end
     panel.list.loading, panel.failed = nil, nil
+    panel.shown = (panel.shown or 0) + 1
     panel.loc, panel.entries, panel.list.empty = loc, found.items, "Empty directory"
     panel.counts = totals(ui, found.items)
     -- A new location is not a change; only a refresh of the same one glows.
@@ -306,14 +307,18 @@ function M.new(ui, fs, ops, opts)
   end
 
   -- The listing after a write is part of the write and runs on its exec.
-  -- A folder that opened meanwhile stays, whatever the answer says.
+  -- A folder that opened meanwhile stays, whatever the answer says. When that is
+  -- the same folder again, neither answer is known to be the newer one.
   local function load(exec)
     if reading() and not visiting() then app:cancel_named("folder") end
-    local loc = panel.loc
+    local loc, shown = panel.loc, panel.shown
     panel.writing = true
     local found, err = read_folder(loc, exec)
     panel.writing = nil
-    if not same(panel.loc, loc) then return end
+    if panel.shown ~= shown then
+      if same(panel.loc, loc) and not visiting() then refresh(true) end
+      return
+    end
     if found then err = show_listing(found) else read_failed(err) end
     if panel.again and not visiting() then refresh(true) end
     return err
