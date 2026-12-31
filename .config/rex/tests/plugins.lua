@@ -61,6 +61,7 @@ local function screen(app, w, h)
     if not (app.poll_work and ui.saving(app)) then break end
     app:poll_work(os.clock())
   end
+  if app.observers then for _ = 1, 2 do app:poll_work() end end
   local lines = app:frame(w, h)
   for i = 1, h do
     lines[i] = (lines[i] or ""):gsub("\27%[[%d;]*m", "")
@@ -3267,13 +3268,19 @@ do
     key(pane, "open")
     check(comment_layer.layout.block.options.command[4].decision_id == pending.id)
     local writes, job, deferred = 0, nil, true
+    -- Decoding makes a new table for every reply.
+    local function fresh(reply)
+      local copied = {}
+      for name, value in pairs(reply) do copied[name] = value end
+      return copied
+    end
     local host = { session = {}, json = { encode = function(v) return v end, decode = function(v) return v end },
       exec = { start = function(command, opts)
         job = { request = opts.stdin, running = function(self) return not self.result end,
           wait = function(self) return self.result end }
         if opts.stdin.op == "get" then
           check(opts.timeout > 12, "Let the store finish waiting for its lock")
-          if not deferred then job.result = { ok = true, stdout = pending } end
+          if not deferred then job.result = { ok = true, stdout = fresh(pending) } end
         else
           check(command[#command] == "--viewer")
           writes = writes + 1
@@ -3285,12 +3292,12 @@ do
     local busy = { ok = false, stderr = "Could not acquire Tasks lock: /board/.lock" }
     local attempt = job
     job.result = busy
-    form:poll_read()
-    check(job ~= attempt and job.request.id == pending.id and job.request.op == "get" and form.loading)
     has(screen(form), "Retrying")
+    check(job ~= attempt and job.request.id == pending.id and job.request.op == "get")
+    has(screen(form), "Loading question")
     job.result = busy
     has(screen(form, 32, 11), "Task board is busy")
-    check(not form.pending_read and not form.notice and writes == 0, "One lock retry only")
+    check(not form:observed("task").fetching and not form.notice and writes == 0, "One lock retry only")
     key(form, "refresh")
     job.result = { ok = false, stderr = "" }
     has(screen(form, 32, 11), "Task board unavailable")
@@ -3326,7 +3333,8 @@ do
     key(form, "refresh")
     key(form, form:binding("F2"))
     check(form.edit_notice and writes == 0)
-    job.result = { ok = true, stdout = pending }
+    has(screen(form, 32, 11), "Queue for Lead")
+    job.result = { ok = true, stdout = fresh(pending) }
     has(screen(form, 32, 11), "Queue for Lead")
     check(not form.edit_notice, "Save while reloading cannot leave a stale loading message")
     deferred = false
@@ -3358,7 +3366,7 @@ do
     check(job.request.id == 8 and job.request.recipient_version == 3 and job.request.board == "shared")
     job.result = busy
     has(screen(form), "Task board is busy")
-    check(writes == 1 and not form.pending_read, "Never replay a decision after a busy reply")
+    check(writes == 1 and job.request.op == "get", "Read a decision again after a busy reply, never replay it")
     key(form, "refresh")
     key(form, form:binding("F2"))
     check(writes == 2)
@@ -3372,10 +3380,14 @@ do
     key(form, "refresh")
     has(screen(form), "No lead  ↩ Return to queue")
     check(form.focus.value == "Wait for QA\nThen ship." and not form.closed)
-    key(form, form:binding("\19"))
+    has(key(form, form:binding("\19")), "The recipient changed")
+    has(screen(form), "No lead  ↩ Return to queue")
+    check(writes == 2, "A draft for the lead never goes to the queue without a yes")
+    form:handle("accelerator", "s")
+    screen(form)
     check(writes == 3 and job.request.version == 20 and job.request.description == "Wait for QA\nThen ship.")
     job.result = { ok = true, stdout = { id = 8 } }
-    form:poll_read()
+    screen(form)
     check(form.closed and not pane.closed)
     -- An idle list refreshes when its editor closes, without sending a key
     -- to the opener. The next pending task is ready to answer immediately.
@@ -3421,7 +3433,7 @@ do
     check(not form.closed and form.focus.value == "Archive")
     key(form, form:binding("F2"))
     job.result = { ok = true, stdout = { id = 9 } }
-    form:poll_read()
+    screen(form)
     check(form.closed)
     feeds.decisions, comment_layer = {}, nil
     pane:on_tick(os.time())

@@ -5,10 +5,20 @@ local ui = dofile(tasks.root .. "/lib/ui.lua")
 local decision = dofile(tasks.plugin .. "/decision.lua")
 
 describe("Decisions", function()
-  local form, item, writes, finish, get
+  local form, item, writes, finish, get, reads
 
+  -- Every reply is a fresh table, as after decoding.
+  local function copy(value)
+    if type(value) ~= "table" then return value end
+    local result = {}
+    for k, v in pairs(value) do result[k] = copy(v) end
+    return result
+  end
+
+  -- Two passes of the run loop: one starts a read or a write, one delivers it.
   local function frame(w, h)
     w, h = w or 88, h or 24
+    for _ = 1, 2 do form:poll_work() end
     local lines = form:frame(w, h)
     for i = 1, h do
       lines[i] = (lines[i] or ""):gsub("\27%[[%d;]*m", "")
@@ -37,17 +47,36 @@ describe("Decisions", function()
   end
 
   local function start()
-    form = decision(ui, {
-      id = 12,
+    local host, job = {}, nil
+    host.exec = { start = function()
+      job = { running = function(self) return not self.result end, wait = function(self) return self.result end,
+        kill = function(self) self.killed = true end }
+      return job
+    end }
+    local facade = setmetatable({ app = function(opts)
+      opts.host = host
+      return ui.app(opts)
+    end }, { __index = ui })
+    function finish(saved, problem)
+      assert(not job.killed, "A save must not be cancelled")
+      job.result = { ok = true, saved = saved, problem = problem }
+      form:poll_work()
+    end
+    form = decision(facade, {
+      id = 12, key = { "tasks", "decision", 12 },
       summary = function(_, header, destination)
         header.left, destination.left = { "#12  Export" }, { "↩ Return to queue" }
       end,
-      request = function(_, request, done)
+      read = function(exec)
+        reads = reads + 1
+        return get(function(reply, problem) return copy(reply), problem end, exec)
+      end,
+      save = function(exec, request)
         assert.are.equal(12, request.id)
-        if request.op == "get" then return get(done) end
         assert.are.equal("decide", request.op)
-        writes[#writes + 1], finish = request, done
-        return true
+        writes[#writes + 1] = request
+        local result = exec({ "save" }, {})
+        return result.saved, result.problem
       end,
     })
     return frame()
@@ -61,7 +90,7 @@ describe("Decisions", function()
         { type = "multiple", prompt = "Pages?", options = { "Cover", "Notes", "Index" }, allow_other = true },
         { type = "text", prompt = "Where?" },
       } }
-    writes, finish = {}, nil
+    writes, reads, finish = {}, 0, nil
     get = function(done) return done(item) end
   end)
 
@@ -383,5 +412,73 @@ describe("Decisions", function()
     assert.matches("Draft", press("\18"))
     press("\19")
     assert.are.same({ { text = "Draft" } }, writes[1].answers)
+  end)
+
+  it("keeps the question, the recipient and the draft while every refresh fails", function()
+    local spec = item.decision_questions[1]
+    spec.allow_other, item.decision_questions = true, { spec }
+    start()
+    click("Other")
+    press("EPS")
+    get = function(done) return done(nil, "Network unavailable") end
+    for _ = 1, 3 do
+      press("\18")
+      for _, size in ipairs({ { 88, 24 }, { 32, 14 }, { 20, 11 } }) do
+        local screen = frame(size[1], size[2])
+        assert.matches("Format%?", screen)
+        assert.matches("Network", screen)
+        assert.matches("EPS", screen)
+      end
+      local screen = frame()
+      assert.matches("#12  Export", screen)
+      assert.matches("Return to queue", screen)
+      assert.matches("⌃R Retry", screen)
+      assert.matches("Reload the question first", press("\19"))
+    end
+    assert.are.equal(4, reads)
+    assert.are.equal(0, #writes)
+    -- The task moved on meanwhile. The draft goes out with the new version.
+    get, item.version = function(done) return done(item) end, 9
+    assert.is_nil(press("\18"):find("Network", 1, true))
+    press("\19")
+    assert.are.equal(9, writes[1].version)
+    assert.are.same({ { other = "EPS" } }, writes[1].answers)
+  end)
+
+  it("waits for a running refresh before it saves", function()
+    item.decision_questions = { item.decision_questions[3] }
+    start()
+    press("Draft")
+    get = function(done, exec)
+      exec({ "read" }, {})
+      return done(item)
+    end
+    press("\18")
+    assert.matches("Checking for changes", press("\19"))
+    assert.are.equal(0, #writes)
+    finish()
+    assert.is_nil(frame():find("Checking", 1, true))
+    press("\19")
+    assert.are.equal(1, #writes)
+  end)
+
+  it("reads the task again after a failed save, and never repeats the save", function()
+    item.decision_questions = { item.decision_questions[3] }
+    start()
+    press("Friday")
+    press("\19")
+    -- The board took the answer, but its reply got lost.
+    item.destination, item.version = nil, 6
+    finish(nil, "Task board took too long")
+    local screen = frame()
+    assert.matches("Task board took too long", screen)
+    assert.matches("no longer needs a decision", screen)
+    assert.matches("Where%?", screen)
+    assert.matches("Friday", screen)
+    assert.are.equal(2, reads)
+    press("\19")
+    press("F2")
+    assert.are.equal(1, #writes)
+    assert.is_nil(form.closed)
   end)
 end)

@@ -25,9 +25,14 @@ describe("Decision recipient", function()
     return table.concat(lines, "\n"), lines
   end
 
+  -- One pass starts the read of the task and one delivers it. Nothing is drawn yet.
+  local function receive()
+    for _ = 1, 2 do form:poll_work(os.clock()) end
+  end
+
   -- The passes of the run loop that deliver background work, without a terminal.
   local function settle(w, h)
-    for _ = 1, 6 do
+    for _ = 1, 8 do
       if form.pending_read then form:poll_read() end
       if form.readers then form:poll_named(math.huge) end
       if form.poll_work then form:poll_work(os.clock() + 1) end
@@ -83,7 +88,7 @@ describe("Decision recipient", function()
     local where, block, method = "here", nil, argv[#argv]
     for i, word in ipairs(argv) do
       if word == "-S" then where = argv[i + 1] elseif word == "-b" then block = argv[i + 1]
-      elseif word == "inspect" then block, method = argv[i + 1], "inspect"
+      elseif word == "inspect" then block, method = argv[i + 3], "inspect"
       elseif word == "hosts" then method = "hosts" end
     end
     if failure then return { ok = false, stderr = failure } end
@@ -136,7 +141,7 @@ describe("Decision recipient", function()
       for _, kind in ipairs({ "claude", "codex" }) do
         item.coordinator.pane_program = kind
         open()
-        form:poll_read()
+        receive()
         assert.are.equal(verb .. ui.identity("Lead", kind), recipient())
       end
     end)
@@ -153,7 +158,7 @@ describe("Decision recipient", function()
   it("names the lead at once and adds the harness when the lookup answers", function()
     held, panes.here = true, { ["block:other"] = running("codex"), ["block:lead"] = running("claude-code") }
     open()
-    form:poll_read()
+    receive()
     assert.are.equal("→ Assign to Lead", recipient())
     settle()
     assert.are.equal("→ Assign to Lead", recipient())
@@ -168,7 +173,7 @@ describe("Decision recipient", function()
     item.coordinator.agent, item.coordinator.pane_name = "agent", "rex-ux-lead"
     blocks = { { block_id = "block:lead", label = "rex-ux-lead", creator_name = "com.superlogical.terminal" } }
     open()
-    form:poll_read()
+    receive()
     assert.truthy(recipient():find("rex-ux-lead", 1, true))
     settle()
     assert.are.equal(0, calls.drawing)
@@ -228,6 +233,7 @@ describe("Decision recipient", function()
     form:handle("text", "Wait")
     assert.truthy(frame():find("Wait", 1, true))
     form:handle(form:binding("F2"))
+    form:poll_work(os.clock())
     assert.are.equal(1, calls.writes)
     form:shutdown()
     for _, job in ipairs(lookups) do assert.is_true(job.killed) end
@@ -246,6 +252,21 @@ describe("Decision recipient", function()
     open()
     settle(32, 14)
     assert.are.equal("≡ Queue for " .. ui.identity("Lead", "claude"), recipient(32, 14))
+  end)
+
+  it("never shows the harness without the name, down to 14 columns and less", function()
+    for _, destination in ipairs({ "lead", "lead queue" }) do
+      item.destination = destination
+      item.coordinator = { agent = "rex-ux-lead", block_id = "block:lead", pane_name = "", pane_program = "codex" }
+      open()
+      settle(14, 20)
+      for width = 12, 60 do
+        local screen = frame(width, 20)
+        local mark = destination == "lead" and "→ " or "≡ "
+        assert.truthy(screen:find(ui.glyph("codex") .. " rex", 1, true), width .. "\n" .. screen)
+        assert.truthy(screen:find(mark, 1, true), width .. "\n" .. screen)
+      end
+    end
   end)
 
   it("says so when there is no lead", function()

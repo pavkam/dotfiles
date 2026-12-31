@@ -1,8 +1,16 @@
 -- One task, one versioned save. Each question keeps its own draft, selection
 -- and cursor while the user moves through the form.
+--
+-- options: id, key (of the shared query), read(exec, form) and save(exec, request),
+-- which answer with the task or nil and a problem, and summary (the two status rows).
+-- The last good question, recipient and drafts stay readable whatever a later
+-- read says. Saving needs a last read that succeeded.
 return function(ui, options)
-  local id, task, saving = options.id
-  local header, destination = ui.status{}, ui.status{}
+  local id, task, save = options.id
+  -- Why the shown task can't be saved, a changed task that waits for the draft,
+  -- and the recipient that the person has seen or confirmed for this draft.
+  local problem, changed, seen
+  local header, destination, trouble = ui.status{}, ui.status{}, ui.status{}
   local question = ui.text_view{ scrollbar = true, word_wrap = true }
   local tabs = ui.tabs{ items = {}, height = 1 }
   local rule, write_in = ui.rule{}, ui.rule{ left = { { "✎ Other", "accent" } } }
@@ -42,7 +50,7 @@ return function(ui, options)
   end
 
   function form:can_reload()
-    return not saving and not dirty()
+    return not save.pending and not dirty()
   end
 
   local function make_page(spec)
@@ -110,6 +118,7 @@ return function(ui, options)
     local body = ui.column{ header }
     if #pages > 1 then body[#body + 1] = tabs end
     body[#body + 1] = question
+    body[#body + 1] = trouble
     body[#body + 1] = destination
     body[#body + 1] = current.heading or rule
     if current.choices then
@@ -167,7 +176,11 @@ return function(ui, options)
     return current.editor.value
   end
 
+  local waiting = { "Loading question…", "Checking for changes…" }
   function form:before_frame(width)
+    local reading = self:observed("task").fetching
+    local notice = self.edit_notice
+    if not reading and (notice == waiting[1] or notice == waiting[2]) then self.edit_notice = nil end
     local writing = false
     if current then
       if self.focus == current.editor then current.writing = true
@@ -204,6 +217,14 @@ return function(ui, options)
     -- An active write-in must always have a visible cursor, even on a phone.
     tabs.height, tabs.hidden, tabs.disabled = 1, height < 4, not task
     local fixed = multi and not tabs.hidden and 1 or 0
+    local reason = task and problem
+    trouble.hidden = not reason
+    if reason then
+      local retry = { { "⌃R Retry", "info" } }
+      trouble.left = { { "⚠ " .. reason, "warning" } }
+      trouble.right = width >= ui.measure(trouble.left) + ui.measure(retry) + 3 and retry or nil
+      fixed = fixed + 1
+    end
     write_in.hidden = not other or height < 7
     local minimum = other and (write_in.hidden and 2 or 3) or choices and 2 or 1
     rule.hidden = height < fixed + minimum + 2
@@ -267,43 +288,73 @@ return function(ui, options)
     return specs
   end
 
-  function form:on_refresh()
-    if saving then return end
-    task, self.edit_notice = nil, nil
-    header.left, header.right = { { "◷ Loading task #" .. id .. "…", "muted" } }, nil
-    question.top, question.text = 1, "Loading question…"
-    destination.left, destination.right = {}, nil
-    return options.request(self, { op = "get", id = id }, function(item, problem)
-      self.edit_notice = nil
-      if not item then unavailable(problem)
-      elseif item.read_only then unavailable("This board is read-only")
-      elseif not item.destination then unavailable("This task no longer needs a decision")
-      else
-        local specs = questions(item)
-        if not specs or not item.version or not item.recipient_version then
-          unavailable("Incomplete decision details. Press ⌃R to retry.")
-          return true
-        end
-        local unchanged = same_form(specs)
-        local function load()
-          task = item
-          if not unchanged then
-            pages, tabs.items = {}, {}
-            for i, spec in ipairs(specs) do pages[i] = make_page(spec) end
-          end
-          show(unchanged and tabs.index or 1)
-        end
-        if not unchanged and dirty() then
-          unavailable("The questions changed. Your old draft is still here.")
-          self:confirm("Discard the old answers and load the new questions?", load, { danger = true, verb = "Discard" })
-        else load() end
-      end
-      return true
-    end)
+  -- Why a reply can't be decided on, or nil and its questions.
+  local function refused(item)
+    if item.read_only then return "This board is read-only" end
+    if not item.destination then return "This task no longer needs a decision" end
+    local specs = questions(item)
+    if not specs or not item.version or not item.recipient_version then
+      return "Incomplete decision details. Press ⌃R to retry."
+    end
+    return nil, specs
+  end
+
+  -- Who gets the decision. A new version or a harness icon is no new recipient.
+  local function recipient(item)
+    local lead = item.coordinator or {}
+    return table.concat({ item.destination, lead.block_id or "", lead.agent or "" }, "\n")
+  end
+
+  local function load(item, specs)
+    local unchanged = task and same_form(specs)
+    task, changed, problem = item, nil, form:observed("task").error
+    if not unchanged then
+      pages, tabs.items = {}, {}
+      for i, spec in ipairs(specs) do pages[i] = make_page(spec) end
+    end
+    if not dirty() then seen = recipient(item) end
+    show(unchanged and tabs.index or 1)
+  end
+
+  -- A second question must not cover the first. ⌃R asks again.
+  local function ask_to_replace()
+    if #form.pages > 0 then return end
+    form:confirm("Discard the old answers and load the new questions?", function()
+      if changed then load(changed.item, changed.specs)
+      else form.edit_notice = "The task changed again. Check it first" end
+    end, { danger = true, verb = "Discard" })
+  end
+
+  -- Runs when the task or the error of the last read changed.
+  local function receive(item, result)
+    local specs
+    problem, changed = result.error, nil
+    if not problem then problem, specs = refused(item) end
+    if problem then
+      if not task then unavailable(problem) end
+    elseif task and not same_form(specs) and dirty() then
+      changed, problem = { item = item, specs = specs }, "The questions changed. Your old draft is still here."
+      ask_to_replace()
+    else load(item, specs) end
+  end
+
+  save = form:mutation{
+    scope = "tasks",
+    run = options.save,
+    -- A failed save may still have reached the board. Reading the task again tells.
+    invalidates = function(saved) return saved == nil and { { "tasks" } } or {} end,
+    on_success = function() form.closed = true end,
+    on_error = function(reason) form.edit_notice = reason end,
+  }
+
+  -- The form itself is read again by the shared query.
+  function form.on_refresh()
+    if changed then ask_to_replace() end
+    return changed ~= nil
   end
 
   function form:on_key(key, data)
-    if saving then return key ~= "idle" end
+    if save.pending then return key ~= "idle" end
     local prior = typed
     if key and key ~= "idle" then typed = nil end
     if key == "quit" and current and current.choices and self.focus == current.editor then
@@ -336,14 +387,18 @@ return function(ui, options)
       return true
     end
     if key ~= "save" then return false end
-    if not task then self.edit_notice = self.loading and "Loading question…" or "⌃R Reload the question first" return true end
+    if self:observed("task").fetching then
+      self.edit_notice = waiting[task and 2 or 1]
+      return true
+    end
+    if not task or problem then self.edit_notice = "⌃R Reload the question first" return true end
     local answers = {}
     for i, page in ipairs(pages) do
-      local value, problem, short = answer(page)
+      local value, missing, short = answer(page)
       if not value then
         if page.selected.other then page.writing = true end
         show(i)
-        local message = (#pages > 1 and "Question " .. i .. " · " or "") .. problem
+        local message = (#pages > 1 and "Question " .. i .. " · " or "") .. missing
         self.edit_notice = ui.width(message) + 5 <= (self.width or 80) and message or short
         return true
       end
@@ -351,13 +406,23 @@ return function(ui, options)
     end
     local request = { op = "decide", id = id, version = task.version, recipient_version = task.recipient_version }
     if task.decision_questions then request.answers = answers else request.description = answers[1].text end
-    saving = true
-    return options.request(self, request, function(posted, problem)
-      saving = false
-      if posted then self.closed = true else self.edit_notice = problem end
-      return true
-    end)
+    if recipient(task) == seen then return save:run(request) end
+    -- The draft was written for someone else. Name the new recipient and ask.
+    local asked, row = task, {}
+    options.summary(task, {}, row, math.max(8, math.min(52, (self.width or 80) - 8)))
+    self:confirm({ "The recipient changed. Save this decision?", row.left }, function()
+      if task ~= asked or problem or self:observed("task").fetching then
+        self.edit_notice = "The task changed again. Check it first"
+        return
+      end
+      seen = recipient(task)
+      save:run(request)
+    end, { verb = "Save" })
+    return true
   end
-  form:on_refresh()
+
+  header.left, question.text = { { "◷ Loading task #" .. id .. "…", "muted" } }, "Loading question…"
+  form:observe("task", { key = options.key, stale = 60,
+    fetch = function(exec) return options.read(exec, form) end }, receive)
   return form
 end

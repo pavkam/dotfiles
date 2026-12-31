@@ -1042,25 +1042,25 @@ end
 -- Pass just the task ID to the editor. Fetch fresh questions and handoff
 -- information together, and bind the entire answer to that snapshot.
 if rex.args.decision_id then
-  local function request(view, args, done)
-    local argv, opts
-    if args.op == "get" then argv, opts = command(args, true) else argv, opts = write_command(args) end
-    local function received(result, err)
-      local data, problem = decode(result, err)
-      if type(data) == "table" and data.id == args.id and not data.error then
-        -- A partial get must not reach the summary renderer or enable Save.
-        -- A write receipt, on the other hand, only needs the matching ID.
-        if args.op == "get" and data.destination and (data.kind ~= "task" or type(data.title) ~= "string"
-          or type(data.effective_status) ~= "string" or not data.project or not data.lane) then
-          return done(nil, "Incomplete task details. Press ⌃R to retry.")
-        end
-        return done(data)
+  local id = rex.args.decision_id
+  local function reply(op, result, err)
+    local data, problem = decode(result, err)
+    if type(data) == "table" and data.id == id and not data.error then
+      -- A partial get must not reach the summary renderer or enable Save.
+      -- A write receipt, on the other hand, only needs the matching ID.
+      if op == "get" and data.destination and (data.kind ~= "task" or type(data.title) ~= "string"
+        or type(data.effective_status) ~= "string" or not data.project or not data.lane) then
+        return nil, "Incomplete task details. Press ⌃R to retry."
       end
-      return done(nil, ui.readable_error(problem or (type(data) == "table" and data.error) or "Invalid task response"))
+      return data
     end
-    if args.op == "get" then return store.read(view, argv, opts, received, true) end
-    return view:read_async(argv, opts, received, true)
+    return nil, ui.readable_error(problem or (type(data) == "table" and data.error) or "Invalid task response")
   end
+  local function read(exec, view)
+    local argv, opts = command({ op = "get", id = id }, true)
+    return reply("get", store.fetch(exec, argv, opts, view))
+  end
+  local function save(exec, request) return reply("decide", exec(write_command(request))) end
   local function recipient(item, width)
     local label = item.destination == "lead queue" and "≡ Queue for " or "→ Assign to "
     -- A narrow pane keeps the arrow and the name.
@@ -1084,7 +1084,7 @@ if rex.args.decision_id then
       and { { "↻ " .. budget, "muted" } } or nil
   end
   local form = dofile(ui.plugin_dir() .. "decision.lua")(ui, {
-    id = rex.args.decision_id, request = request, summary = summary,
+    id = id, key = { "tasks", "decision", id }, read = read, save = save, summary = summary,
   })
   return form:run{ id = child_status("tasks-decision"), app = "rex-tasks" }
 end

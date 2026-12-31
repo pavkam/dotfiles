@@ -25,6 +25,16 @@ function store.read(view, argv, options, done, foreground)
   end, true)
 end
 
+-- The same for a query, whose exec suspends until the reply is there.
+function store.fetch(exec, argv, options, view)
+  local result, err = exec(argv, options)
+  if not busy(result, err) then return result, err end
+  local notice = view:notify("Task board busy · Retrying", "warning")
+  result, err = exec(argv, options)
+  if view.notice == notice then view:notify(nil) end
+  return result, err
+end
+
 -- The second result identifies temporary failures for the board refresh loop.
 function store.problem(result, err)
   if result and result.timed_out then return "Task board took too long. Refresh before retrying.", true end
