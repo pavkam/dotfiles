@@ -48,16 +48,22 @@ local function reported_agent(status)
   end
 end
 
+-- The agent of a report that does not say whose it is.
+local function unowned_agent(status)
+  local open = {}
+  for _, report in ipairs(status.records or {}) do if not report.owner then open[#open + 1] = report end end
+  return reported_agent{ records = open }
+end
+
 -- The agent that a pane runs now and its process ID, or nil. A report without an
 -- owner belongs to whatever runs in front, but not to the shell that an agent
 -- has left behind.
 local function live_agent(status, process)
   local agent, pid = ui.running_agent(status, process)
   if agent then return agent, pid end
-  local fg, open = process.foreground, {}
+  local fg = process.foreground
   if ui.program_kind(fg.name) == "shell" then return end
-  for _, report in ipairs(status.records or {}) do if not report.owner then open[#open + 1] = report end end
-  agent = reported_agent{ records = open }
+  agent = unowned_agent(status)
   if agent then return agent, fg.pid end
 end
 
@@ -76,8 +82,10 @@ function ui.pane_program(host, block)
   local status = ask("program_status")
   local agent = live_agent(status or {}, process)
   if agent then return agent end
-  -- Without the reports, an agent under another name could be above the shell.
-  return status and ui.program_kind(process.foreground.name) or nil
+  -- An agent under another name could be above the shell: Rex gave no reports, or
+  -- one that does not say whose it is.
+  if not status or unowned_agent(status) then return end
+  return ui.program_kind(process.foreground.name)
 end
 
 local viewers = { ["rex-files"] = true, ["rex-git-log"] = true, ["rex-commit"] = true, ["rex-tasks"] = true,

@@ -520,8 +520,16 @@ describe("The program stored with a pane", function()
 
   it("takes a report without an owner for the program in front, but not for a shell", function()
     assert.equal("claude", program({ report() }, { foreground = node }))
-    assert.equal("shell", program({ report() }, { foreground = shell }))
     assert.equal("codex", program({ report() }, { foreground = codex }))
+  end)
+
+  it("stays open for a shell with a report that does not say whose it is", function()
+    local wrapper = { pid = 9, name = "node" }
+    assert.is_nil(program({ report() }, { foreground = shell }))
+    assert.is_nil(program({ report() }, { foreground = shell, ancestors = { wrapper } }))
+    assert.equal("codex", program({ report() }, { foreground = shell, ancestors = { codex } }))
+    assert.equal("shell", program({ { app = "zsh" } }, { foreground = shell }))
+    assert.equal("shell", program({}, { foreground = shell, ancestors = { wrapper } }))
   end)
 
   it("stays open when Rex does not tell, whatever the name of the pane", function()
