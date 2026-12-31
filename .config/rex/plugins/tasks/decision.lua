@@ -268,7 +268,12 @@ return function(ui, options)
         ui.measure(rule.left(width)) + ui.measure(rule.badge()) + 6))
       current.list.height = other and math.max(1, math.min(#choices.items, available - question.height - minimum + 1)) or nil
     end
-    if task then options.summary(task, header, destination, width) end
+    if not task then return end
+    -- The question stays, but the status is that of the last good read.
+    local latest = self:observed("task").data
+    local item = latest and not latest.destination and latest.effective_status and setmetatable(
+      { status = latest.status, effective_status = latest.effective_status }, { __index = task }) or task
+    options.summary(item, header, destination, width)
   end
 
   local function same_form(specs)

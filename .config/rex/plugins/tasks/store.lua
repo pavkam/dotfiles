@@ -63,11 +63,20 @@ function store.problem(result, err)
   return text and text:find("%S") and text or nil, passes
 end
 
+-- An ID that no other request has, or nil. There is no weaker source to use.
+function store.request_id()
+  local source = io.open("/dev/urandom", "rb")
+  local bytes = source and source:read(16)
+  if source then source:close() end
+  return bytes and #bytes == 16 and (bytes:gsub(".", function(byte) return ("%02x"):format(byte:byte()) end)) or nil
+end
+
 -- Whether a board may have taken a write that failed. Only a board that
 -- refused it, was busy or was never reached has surely changed nothing.
 local unsure = { "Check the board before", "Check it before you repeat a change", "Invalid Tasks reply",
   "Incomplete Tasks reply", "Invalid reply from the board", "Incomplete reply from the board",
   "The reply is too large for mesh", "Could not run the board request" }
+local broken = { "connection", "broken pipe", "timed out", "traceback (most recent" }
 -- reply is the decoded answer, if there was one.
 function store.unconfirmed(result, err, reply)
   if busy(result, err) then return false end
@@ -81,6 +90,10 @@ function store.unconfirmed(result, err, reply)
   local link = text:match("is unreachable; nothing was changed%.(.*)")
   if link then return not (link:find("ssh: ", 1, true) or has(link, rejected)) end
   if result.ok then return not (type(reply) == "table" and reply.error) end
+  if text:find("Nothing was changed.", 1, true) then return false end
+  -- A link or a program that broke off says nothing about the write, whatever
+  -- words it used. A connection that never came about surely wrote nothing.
+  if has(text:lower(), broken) then return not (text:find("ssh: ", 1, true) or has(text, rejected)) end
   return not text:find("%S")
 end
 

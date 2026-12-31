@@ -3333,7 +3333,7 @@ do
     check(not form.closed and form.focus.value == "First line\nNext line")
     key(form, form:binding("\19"))
     check(writes == 2 and job.request.description == "First line\nNext line")
-    job.result = { ok = true, stdout = { id = 99 } }
+    job.result = { ok = true, stdout = { id = 99, kind = "comment", parent = task.id } }
     screen(form)
     check(form.closed and parent.focus == focus and not parent.closed)
     comment_layer = nil
@@ -4993,12 +4993,12 @@ do
   end
   local function waiting(view, frame, tab)
     check(view.pulse_start)
-    check(not frame:find("Loading", 1, true), "Keep loading feedback out of the tab content")
+    has(frame, "Loading…")
     local lines = view:frame(80, 18)
     has(lines[view.divider_row], "━")
     settle(view)
     check(jobs[#jobs].request.tab == tab and reading(view))
-    check(not screen(view, 44, 12):find("Loading", 1, true))
+    has(screen(view, 44, 12), "Loading…")
   end
   local initial = screen(board)
   waiting(board, initial, "tree")
@@ -5006,8 +5006,8 @@ do
   check(#jobs == 1 and not initial:find("No projects", 1, true))
   local tabs = board.body[1]
   local pending = key(board, "click", 1, tabs.hits[2][1])
-  check(pending:match("Item[^\n]*Change[^\n]*When") and not pending:find("Loading", 1, true),
-    "History keeps its headings while the footer shows progress")
+  check(pending:match("Item[^\n]*Change[^\n]*When") and pending:find("Loading…", 1, true),
+    "History shows its headings during the first read")
   has(screen(board, 44, 12), "Change")
   check(jobs[1].killed and tabs.index == 2 and #jobs == 1)
   key(board, "open")
@@ -5436,7 +5436,7 @@ do
     local view = open_ssh()
     local discovery = jobs[#jobs]
     check(discovery.resolving)
-    check(not screen(view, 44, 12):find("Loading", 1, true))
+    has(screen(view, 44, 12), "Loading…")
     key(view, "tab")
     settle(view)
     check(jobs[#jobs] == discovery and not discovery.killed)
@@ -5447,7 +5447,7 @@ do
     key(view, "tab")
     local target = { host = "box", path = "/project", command = { "ssh" } }
     jobs[#jobs].result = { ok = true, stdout = target }
-    check(not screen(view, 150, 26):find("Loading", 1, true))
+    has(screen(view, 150, 26), "Loading…")
     check(jobs[#jobs].resolving)
     settle(view)
     check(jobs[#jobs].request.tab == "ready" and jobs[#jobs].request.repository == target)

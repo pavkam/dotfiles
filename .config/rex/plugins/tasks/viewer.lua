@@ -1105,7 +1105,17 @@ if rex.args.comment_target then
     left = { { target.icon .. "  ", target.color }, { title_case(target.kind) .. " #" .. target.id, "info" },
       { " · Comment on ", "muted" }, { target.title, "title" } },
   }
-  local post
+  local post, submit
+  -- The board knows a repeat by this ID, so trying again never posts twice.
+  -- unsure: a try got no answer. plain: tries go without an ID, because an older
+  -- board refused it. found: what that board has instead, for the person to judge.
+  -- tried: every text that was sent without an answer.
+  local request, unsure, found, tried = store.request_id(), false, nil, {}
+  local plain = request == nil
+  local function new_request()
+    request, unsure, tried = store.request_id(), false, {}
+    plain = plain or request == nil
+  end
   local form = ui.app{
     selection_value = function() return editor.value end,
     can_reload = function() return editor.value == "" and not post.pending end,
@@ -1116,15 +1126,83 @@ if rex.args.comment_target then
   }
   post = form:mutation{
     scope = "tasks",
-    run = function(exec, text)
-      local posted, problem = decode(exec(write_command{ op = "create", kind = "comment", parent = target.id,
-        description = text }))
-      if posted then return posted end
-      return nil, problem or "Could not post comment"
+    run = function(exec, input)
+      local text = input.text
+      -- A narrow pane gets short words whole. Its key bar still explains F2.
+      local function fit(wide, short) return ui.width(wide) + 6 <= (form.width or 80) and wide or short end
+      local lost = fit("Post not confirmed · F2 Try again", "Not confirmed · F2")
+      -- The board can't tell whether this is a repeat. Look for the first one.
+      local function look()
+        local reply, problem = decode(exec(command{ op = "list", kind = "comment", parent = target.id, limit = 100 }))
+        if type(reply) ~= "table" or type(reply.items) ~= "table" then
+          return nil, "Can't check the comments · " .. ui.readable_error(problem or "Invalid task response")
+        end
+        local same, earlier
+        for _, row in ipairs(reply.items) do
+          if tried[row.description] then
+            if row.description == text then same = math.max(same or 0, row.id)
+            else earlier = math.max(earlier or 0, row.id) end
+          end
+        end
+        found = same and "#" .. same .. " has the same text."
+          or earlier and "#" .. earlier .. " is an earlier version."
+          or reply.next_cursor and "It is not among the last 100 comments."
+          or "The first try is not there so far."
+        return nil, fit("Post not confirmed", "Not confirmed")
+      end
+      if input.sure then new_request()
+      elseif unsure and plain then return look() end
+      local function send()
+        local result, err = exec(write_command{ op = "create", kind = "comment", parent = target.id,
+          description = text, request_id = not plain and request or nil,
+          request_since = not plain and unsure and (target.revision or 0) or nil })
+        local reply, problem = decode(result, err)
+        if type(reply) == "table" and reply.error then problem = reply.error end
+        return reply, problem, store.unconfirmed(result, err, reply)
+      end
+      local reply, problem, missing = send()
+      if not plain and not missing and problem and problem:find("^Too many comments since the first try") then
+        return look()
+      end
+      if not plain and not missing and (problem == "Unknown field for create: request_id"
+          or problem == "Unknown field for create: request_id, request_since") then
+        -- This refusal comes before the board writes, so this try may go without
+        -- its ID. An earlier one that got no answer may still be there.
+        plain = true
+        if unsure then return nil, lost end
+        reply, problem, missing = send()
+      end
+      if not problem and type(reply) == "table" and reply.id and reply.kind == "comment"
+          and reply.parent == target.id then
+        if not reply.repeated or reply.same_text and reply.deleted ~= 1 then return reply end
+        -- An earlier try had arrived, but it is not what the editor holds now.
+        new_request()
+        if reply.deleted == 1 then
+          return nil, fit("Posted before, then deleted · F2 Post again", "Deleted · F2")
+        end
+        return nil, fit("Posted before as #" .. reply.id .. " · F2 Post this too", "#" .. reply.id .. " posted · F2")
+      end
+      -- A refusal is about this try. An earlier one may be on the board all the same.
+      if problem and not missing then
+        return nil, (unsure and "Post not confirmed · " or "Not posted · ") .. ui.readable_error(problem)
+      end
+      unsure, tried[text] = true, true
+      return nil, lost
     end,
     on_success = function() form.closed = true end,
-    on_error = function(problem) form.edit_notice = problem end,
+    on_error = function(problem)
+      form:notify(nil)
+      form.edit_notice = problem
+      if not found then return end
+      local seen = found
+      found = nil
+      form:confirm({ "Post again?", seen }, function() submit(true) end, { verb = "Post" })
+    end,
   }
+  function submit(sure)
+    form:notify(unsure and plain and not sure and "Checking the comments…" or "Posting…", "progress")
+    return post:run{ text = editor.value, sure = sure }
+  end
   function form:on_key(key)
     if post.pending then return key ~= "idle" end
     if key == "quit" and editor.value:find("%S") then
@@ -1134,7 +1212,7 @@ if rex.args.comment_target then
     end
     if key ~= "save" then return false end
     if not editor.value:find("%S") then self.edit_notice = "Write a comment first" return true end
-    return post:run(editor.value)
+    return submit()
   end
   return form:run{ id = child_status("tasks-comment"), app = "rex-tasks" }
 end
@@ -2161,7 +2239,7 @@ local function comment(target)
   if target.kind == "comment" then return end
   open_pane("Comment · " .. title_case(target.kind) .. " #" .. target.id, {
     comment_target = { id = target.id, kind = target.kind, title = ui.fit_head(target.title, 100),
-      icon = icon(target), color = color(target) },
+      icon = icon(target), color = color(target), revision = state.revision },
   })
 end
 
@@ -2424,12 +2502,15 @@ function app:before_frame()
     return
   end
   if can_choose() then switches[#switches + 1] = { "F3", "Boards", action = "boards" } end
+  list.loading = nil
   if waiting_for_page() or unavailable_board() then
     local content = unavailable
     if waiting_for_page() then
       -- Keep cached rows and table headings, without showing another project's data.
       local reusable = not project_tab() and (tree_active() or collections[state.tab])
       content = reusable and (list.columns or list.received) and list or loader
+      -- A new tab says so at once, not only when its read has begun.
+      list.loading = true
     end
     board_loading[2], record_loading[3] = content, content
     self.body = (state.id or collection_title) and record_loading or board_loading
@@ -2726,7 +2807,8 @@ local function resume(saved)
   -- Opening another board clears the original launcher's project scope.
   state.project, state.project_title = saved.project, saved.project_title
   configure_tabs()
-  state.item, state.projects, state.revision, state.decision_count = saved.item, saved.projects, saved.revision, saved.decision_count
+  state.item, state.projects = saved.item, saved.projects
+  state.revision, state.decision_count = saved.revision, saved.decision_count
   route = saved.route or {}
   if state.tab == saved.tab then
     state.next_cursor, state.watch_revision = saved.next_cursor, saved.watch_revision

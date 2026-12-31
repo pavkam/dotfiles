@@ -51,7 +51,7 @@ describe("Decision save gate", function()
     form = decision(facade, {
       id = 12, key = { "tasks", "decision", 12 },
       summary = function(task, header, destination)
-        header.left = { "#12  Export" }
+        header.left = { "#12  Export  " .. (task.effective_status or "") }
         destination.left = task.coordinator and { { "→ Assign to ", "info" }, { task.coordinator.agent, "info" } }
           or { "↩ Return to queue" }
       end,
@@ -145,10 +145,11 @@ describe("Decision save gate", function()
     start()
     press("Friday")
     press("\19")
-    item.destination, item.version = nil, 6
+    item.destination, item.version, item.effective_status = nil, 6, "in progress"
     finish(nil, "Task board took too long", true)
     local screen = frame()
     assert.matches("Your save may have arrived", screen)
+    assert.matches("Export  in progress", screen)
     assert.matches("Friday", screen)
     press("\19")
     assert.are.equal(1, #writes)
@@ -224,6 +225,9 @@ describe("Decision save gate", function()
       { true, { ok = false, stderr = "The reply is too large for mesh. Ask for less with limit." } },
       { true, { ok = false, stderr = "Could not run the board request: Expecting value" } },
       { true, { ok = false, code = -9, stderr = "warning: slow disk" } },
+      { true, { ok = false, code = 1, stderr = "Connection lost" } },
+      { true, { ok = false, code = 1, stderr = "Traceback (most recent call last): BrokenPipeError" } },
+      { false, { ok = false, code = 255, stderr = "ssh: connect to host hub port 22: Connection refused" } },
       { false, { ok = false, code = 1, stderr = "Version changed" } },
       { true, { ok = false, stderr = "Board on hub is unreachable; nothing was changed. Connection reset by peer" } },
       { true, { ok = false, stderr = "", stdout = '{"error":"Check the board before you repeat a change."}' } },

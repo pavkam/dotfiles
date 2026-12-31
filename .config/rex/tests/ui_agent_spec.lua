@@ -139,7 +139,8 @@ describe("Agent", function()
     own_session{ ["block:2"] = partial }
     pane("here", "block:1", runs("codex"))
     pane("here", "block:2", runs("codex"))
-    local screen = settle(show(rows{ { name = "elsewhere", block = "block:1" }, { name = "partly", block = "block:2" } }))
+    local screen = settle(show(rows{ { name = "elsewhere", block = "block:1" },
+      { name = "partly", block = "block:2" } }))
     assert.truthy(screen:find(ui.identity("elsewhere", "codex"), 1, true))
     assert.truthy(screen:find(ui.identity("partly", "codex"), 1, true))
     assert.equal(4, #jobs)
