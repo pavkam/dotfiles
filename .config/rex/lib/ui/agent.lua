@@ -3,7 +3,7 @@ local ui = ...
 -- Agent: "<harness icon> name", the one way a view shows an agent.
 --
 --   ui.agent{ name = "planner", program = "codex" }              -- stored snapshot
---   ui.agent{ name = "planner", block = "block:01…@hub", here = "aelita" }
+--   ui.agent{ name = "planner", block = "block:01…@hub", here = "studio" }
 --
 -- It returns a span. The name shows at once. A stored program is final and runs
 -- nothing. Without one, the pane that holds the agent is asked after the frame

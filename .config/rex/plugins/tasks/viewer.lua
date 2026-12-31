@@ -1127,6 +1127,117 @@ if rex.args.comment_target then
 end
 
 local live_reads = true
+-- News is announced once, by the reply that brings it. A kept reply has none.
+function store.announce(data, since)
+  local change = data.activity
+  if change then
+    notice = { byline = change.summary .. " #" .. change.subject_id, change = change,
+      title = change.subject_title or "" }
+    notice_until = os.time() + 10
+  elseif since and data.revision ~= since then
+    -- Deletion advances the revision without leaving a new event to show.
+    forget_deleted_project()
+  end
+end
+
+-- What every reply can carry besides its answer. True when the record is gone.
+local function take_reply(view, data, since)
+  if data.deleted then
+    if view == app and project_tab() and scope_id() ~= state.project then
+      state.selected_project = nil
+      tabs:select(1)
+    else view.closed = true end
+    return true
+  end
+  if data.route then route = data.route end
+  store.announce(data, since)
+end
+
+-- One request of a query. With context the board holds it open until there is
+-- news: one store process for 50 s on an unchanged board. An older board
+-- answers at once, and the interval of the query spaces the requests.
+function store.ask(exec, view, request, context)
+  if context and live_reads then
+    request.timeout = 50
+    context.wait()
+  end
+  local argv, opts = command(request, true)
+  local data, problem
+  if context then data, problem = decode(exec(argv, opts))
+  else data, problem = decode(store.fetch(exec, argv, opts, view)) end
+  last_poll = os.time()
+  if not data and (request.timeout or request.live) and problem and problem:find("Unknown field", 1, true) then
+    live_reads, request.timeout, request.live = false, nil, nil
+    return store.ask(exec, view, request, context)
+  end
+  return data, problem
+end
+
+-- An open record. One query reads it, and another waits for news of it: a fetch
+-- can't tell Ctrl+R from a poll, and Ctrl+R has to read the record again.
+--   key       the parts that name the record
+--   record()  the request that reads it
+--   news(data)  the request that asks for news, with the revision in data
+--   apply(data)  shows it
+--   whole     news brings the record itself
+function store.follow(view, opts)
+  local revision, watch_revision, current
+  local function key(name)
+    local parts = { "tasks", name, board or "local", tostring(board_folder or "") }
+    for _, part in ipairs(opts.key) do parts[#parts + 1] = part end
+    return parts
+  end
+  local function ask(exec, request, context)
+    local data, problem = store.ask(exec, view, request, context)
+    if data then
+      store.announce(data, request.since)
+      data.activity, view.needs_frame = nil, true
+    end
+    return data, problem
+  end
+  local function show_problem()
+    local record, news = view:observed("record"), view:observed("news")
+    view.message = record and record.error or news and news.error or nil
+  end
+  local follow_news
+  -- Until the record has been read there is nothing to wait with, so ask again.
+  local function read_record(again)
+    view:observe("record", { key = key(opts.key[1] .. " record"), stale = opts.whole and 0 or math.huge,
+      every = again and 1 or nil, idle_every = 10, hidden_every = 30,
+      fetch = function(exec) return ask(exec, opts.record()) end }, function(data, result)
+      read_record(result.error ~= nil)
+      show_problem()
+      if not data or result.error or take_reply(view, data) then return end
+      current, revision, watch_revision = data, data.revision, data.watch_revision
+      opts.apply(data)
+      follow_news()
+    end)
+  end
+  function follow_news()
+    view:observe("news", { key = key(opts.key[1] .. " news"), enabled = revision ~= nil, pulse = false, keep = 0,
+      every = 1, idle_every = 10, hidden_every = 30, fetch = function(exec, context)
+        local request = opts.news(current)
+        -- After a failure ask at once whether the board is back. It would hold
+        -- a request with a revision until something changes.
+        if view:observed("news").error then return ask(exec, request) end
+        request.since, request.since_watch = revision, watch_revision
+        return ask(exec, request, context)
+      end }, function(news, result)
+      show_problem()
+      if not news or result.error or take_reply(view, news) then return end
+      local failed = view:observed("record").error
+      local changed = news.revision ~= revision or news.watch_revision ~= watch_revision
+      if not opts.whole then
+        revision = news.revision
+        if failed then ui.queries(view.host):invalidate(key(opts.key[1] .. " record")) end
+      elseif changed or failed then
+        ui.queries(view.host):set(key(opts.key[1] .. " record"), news)
+      end
+    end)
+  end
+  read_record(true)
+end
+
 local function fetch(view, request, foreground, apply)
   if not foreground and view.pending_read then return false end
   if live_reads and not foreground and request.since and type(rex.exec) == "table" and rex.exec.start then
@@ -1142,26 +1253,8 @@ local function fetch(view, request, foreground, apply)
       live_reads, request.timeout, request.live = false, nil, nil
       return fetch(view, request, foreground, apply)
     end
-    if data and data.deleted then
-      if view == app and project_tab() and scope_id() ~= state.project then
-        state.selected_project = nil
-        tabs:select(1)
-        return true
-      end
-      view.closed = true
-      return true
-    end
-    if data and data.route then route = data.route end
-    local change = data and data.activity
-    if change then
-      notice = { byline = change.summary .. " #" .. change.subject_id, change = change,
-        title = change.subject_title or "" }
-      notice_until = os.time() + 10
-    elseif data and request.since and data.revision ~= request.since then
-      -- Deletion advances the revision without leaving a new event to show.
-      forget_deleted_project()
-    end
-    return apply(data, failure, transient) or change ~= nil
+    if data and take_reply(view, data, request.since) then return true end
+    return apply(data, failure, transient) or (data and data.activity) ~= nil
   end, foreground)
   if request.timeout and view.pending_read then view.pending_read.revision_wait = true end
   return started
@@ -1264,7 +1357,7 @@ end
 -- Read the original event by ID, including the full text of long comments.
 if rex.args.event_id then
   local body = ui.rich_text{ word_wrap = true, max_width = 96 }
-  local current, pane, message, revision
+  local current, pane, message
   local function render()
     next_time_change = math.huge
     local rows
@@ -1276,39 +1369,18 @@ if rex.args.event_id then
     body = reader_body(body), focus = body, on_layout = layout_reader,
     selection_value = function() return message or (body.value ~= "" and body:plain_text()) end,
     shortcuts = ui.reader_shortcuts{ title = "History" },
-    on_refresh = function(self)
-      return fetch(self, { op = "event", id = rex.args.event_id, live = live_reads or nil }, true, function(event, err)
-        self.message = err
-        if event then
-          current, pane = event, pane_field(event)
-          revision = event.revision
-          render()
-        end
-        return true
-      end)
-    end,
-    -- Probe for a newer revision every second in use, 10 s idle, 30 s hidden.
-    auto_refresh = { every = 1, idle_every = 10, hidden_every = 30, run = function(self)
-      if current and revision then
-        fetch(self, { op = "revision", id = current.item, since = revision }, false, function(data)
-          if data then revision = data.revision end
-          return false
-        end)
-      end
-      return false
-    end },
-    on_tick = function(self, now)
+    on_tick = function(_, now)
       local expired = expire_notice(now)
-      -- Without the run loop's scheduler (embedded or tests), probe from the tick.
-      local fetched = not self.refresh_state and current and revision and now - last_poll >= 1 and
-        fetch(self, { op = "revision", id = current.item, since = revision }, false, function(data)
-          if data then revision = data.revision end
-          return false
-        end)
-      return (current and now >= next_time_change and not body:selection() and render()) or fetched or expired
+      return (current and now >= next_time_change and not body:selection() and render()) or expired
     end,
   }
-  event_view:on_refresh()
+  store.follow(event_view, { key = { "event", rex.args.event_id },
+    record = function() return { op = "event", id = rex.args.event_id, live = live_reads or nil } end,
+    news = function(event) return { op = "revision", id = event.item } end,
+    apply = function(event)
+      current, pane = event, pane_field(event)
+      render()
+    end })
   return event_view:run{ id = child_status("tasks-event"), app = "rex-tasks" }
 end
 
@@ -1319,7 +1391,7 @@ local function open_entry(_, item)
   local artifact = tab == "artifacts"
   local label = (artifact and "Artifact #" or "File scope #") .. id
   local body = ui.rich_text{ word_wrap = true, max_width = 96 }
-  local revision, watch_revision, location
+  local location
   local function show(entry)
     location = entry and entry.id == id and (artifact and entry.location or entry.path)
     local document
@@ -1336,20 +1408,6 @@ local function open_entry(_, item)
     end
     body:set_content(ui.detail_document(document), true)
   end
-  local function read(self, quiet)
-    return fetch(self, { op = "screen", tab = tab, id = parent,
-      limit = 1, cursor = id > 1 and id - 1 or nil,
-      since = quiet and revision or nil, since_watch = quiet and watch_revision or nil },
-      not quiet, function(data, err)
-      self.message = err
-      if not data then revision = nil return true end
-      if quiet and data.revision == revision and data.watch_revision == watch_revision then return false end
-      revision, watch_revision = data.revision, data.watch_revision
-      local entry = data.items and data.items[1]
-      show(entry)
-      return true
-    end)
-  end
   local context = ui.section_header(ui.status{ left = heading.left, right = heading.right })
   local entry_view = ui.app{
     selection_value = function() return location end,
@@ -1360,18 +1418,15 @@ local function open_entry(_, item)
     end,
     shortcuts = ui.reader_shortcuts{ title = label },
     hints = { { "Esc", "Back", "muted", action = "quit" }, ui.refresh_hint },
-    on_refresh = function(self) read(self) end,
-    -- Re-read every second in use, 10 s idle, 30 s hidden.
-    auto_refresh = { every = 1, idle_every = 10, hidden_every = 30, run = function(self) read(self, true) return false end },
-    on_tick = function(self, now)
-      local expired = expire_notice(now)
-      -- Without the run loop's scheduler (embedded or tests), read from the tick.
-      return (not self.refresh_state and now - last_poll >= 1 and read(self, true)) or expired
-    end,
+    on_tick = function(_, now) return expire_notice(now) end,
   }
+  local function request()
+    return { op = "screen", tab = tab, id = parent, limit = 1, cursor = id > 1 and id - 1 or nil }
+  end
   show(item)
   app:push(entry_view)
-  entry_view:on_refresh()
+  store.follow(entry_view, { key = { tab, parent or false, id }, whole = true, record = request, news = request,
+    apply = function(data) show(data.items and data.items[1]) end })
 end
 scopes.on_open, artifacts.on_open = open_entry, open_entry
 
@@ -2557,18 +2612,22 @@ end
 -- Follow the opener pane: when it enters or leaves ssh, say so and offer its
 -- board on F5. The open board stays until the user switches.
 if not state.id and not collection_title and board == "local" and ui.host and ui.host.follow and rex.args.source_block then
-  app.where = rex.args.ssh or { kind = "local", id = "local", label = "Local" }
-  ui.host.follow(app, { rex = rex, block = rex.args.source_block, interval = 2, peek = true, on_change = function(self, where)
+  local function place(self, where)
+    -- An unknown place is no move, and never means this machine.
+    if not ui.host.known(where) then return end
     local here = pane_remote and rex.args.repository.id or rex.args.ssh and rex.args.ssh.id or "local"
-    local there = where.id
-    moved = there and there ~= here and where or nil
+    local before = moved
+    moved = where.id ~= here and where or nil
     if moved then
       self.edit_notice = (moved.kind == "local" and "The pane is back on this machine"
         or "The pane is now on " .. (ui.host.label(moved) or moved.label)) .. " · F5 Open its board"
-    else
+    elseif before then
       self.edit_notice = nil
     end
-  end })
+  end
+  -- A first place from the cache is no change, so on_change does not hear of it.
+  place(app, ui.host.follow(app, { rex = rex, block = rex.args.source_block, interval = 2, peek = true,
+    pending = true, on_change = place }))
 end
 -- F5 opens the destination without focus. Its predecessor waits for a successful first paint.
 local loaded
