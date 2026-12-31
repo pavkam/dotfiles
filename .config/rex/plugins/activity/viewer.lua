@@ -61,19 +61,26 @@ local function count_text(n)
   return ((n < 10 and u > 1) and "%.1f%s" or "%.0f%s"):format(n, units[u])
 end
 
--- Command lines can carry secrets. Cut everything after the first option
--- that looks like one, and the credentials in a URL.
-local function mask_args(line)
-  line = line:gsub("(://)[^/%s]+@", "%1…@")
-  for pos, word in line:lower():gmatch("()([%w_%-]+)") do
-    local key = word:gsub("[-_]", "")
-    if key:match("password$") or key:match("passwd$") or key:match("secret$") or key:match("token$")
-      or key:match("apikey$") or key:match("authorization$") or key:match("cookie$")
-      or key == "bearer" or key == "auth" or key == "key" then
-      return line:sub(1, pos + #word - 1) .. " …"
-    end
+-- Options whose value is a secret: whole words, and endings by their last four letters.
+local secret_words = { bearer = true, auth = true, key = true }
+local secret_endings = { word = "password", sswd = "passwd", cret = "secret", oken = "token", ikey = "apikey",
+  tion = "authorization", okie = "cookie" }
+local function sensitive(word)
+  local key = word:find("[-_]") and word:gsub("[-_]", "") or word
+  local ending = secret_endings[key:sub(-4)]
+  return secret_words[key] or ending and key:sub(-#ending) == ending
+end
+
+-- Command lines can carry secrets. ps flattens argv, so everything after the
+-- first option that looks like one goes, instead of guessing where a quoted or
+-- multi-word value ends. So do the credentials in a URL. Returns the line and
+-- whether it hides something. Every tab uses this one rule.
+function shared.hide_secrets(line)
+  local shown, logins = line:gsub("(://)[^/%s]+@", "%1…@")
+  for pos, word in shown:lower():gmatch("()([%w_%-]+)") do
+    if sensitive(word) then return shown:sub(1, pos + #word - 1) .. " …", true end
   end
-  return line
+  return shown, logins > 0
 end
 
 local function percent_text(fraction) return ("%.0f%%"):format((fraction or 0) * 100) end
@@ -415,7 +422,7 @@ local function parse_linux(found, s)
   if next(extra) then
     for _, p in ipairs(s.processes) do
       local more = extra[tostring(p.pid)]
-      if more then p.user, p.args = more.user, mask_args(more.args) end
+      if more then p.user, p.args = more.user, more.args end
     end
   end
   for _, line in ipairs(found.lconn or {}) do
@@ -640,6 +647,24 @@ local function failure(result, err)
   return detail ~= "" and detail or "exit " .. tostring(result.code)
 end
 
+-- A round is kept until the next one, so it may not hold what the table hides.
+-- The command lines of a wide pane come last, one process a line, cut after 200
+-- characters. A login that was cut off has no @ to tell it by.
+local arguments = "\n@@pargs\n"
+local function without_secrets(text)
+  local at = text:find(arguments, 1, true)
+  if not at then return text end
+  local out = {}
+  for _, line in ipairs(ui.lines(text:sub(at + #arguments))) do
+    local head, args = line:match("^(%s*%d+%s+%S+%s*)(.*)$")
+    if head then
+      if #line >= 200 then args = args:gsub("(://)[^/%s@]*$", "%1…") end
+      out[#out + 1] = head .. shared.hide_secrets(args)
+    end
+  end
+  return text:sub(1, at + #arguments - 1) .. table.concat(out, "\n")
+end
+
 -- One round. Its text is read when it arrives, because rates and history need
 -- every round once and in order.
 local function read_sample(exec, context)
@@ -652,7 +677,7 @@ local function read_sample(exec, context)
   local result, err = backend.request({ host = ui.host, where = where }, "activity",
     { "sample", tostring(interval), network and "1" or "0", sampler.wide and "1" or "0" }, { timeout = 30 })(exec)
   if result and (result.ok or (result.stdout or ""):find("\n@@top\n", 1, true)) then
-    return { at = at, took = os.clock() - at, text = result.stdout or "" }
+    return { at = at, took = os.clock() - at, text = without_secrets(result.stdout or "") }
   end
   if not where then return nil, failure(result, err) end
   local _, message = ui.host.classify(result, err)

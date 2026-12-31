@@ -137,6 +137,12 @@ class SessionTests(unittest.TestCase):
 
 @unittest.skipUnless(activity.linux(), "reads /proc")
 class LinuxTests(unittest.TestCase):
+    def test_a_command_line_is_one_line(self):
+        for raw, line in (("/bin/x\0--token\0one\n@@two\r\n3 four\0", "/bin/x --token one @@two 3 four"),
+                          ("/bin/x\0\0y\0", "/bin/x  y"), ("", "[x]")):
+            with patch.object(activity, "read", lambda path, raw=raw: raw):
+                self.assertEqual(activity.command_line(1, "x"), line)
+
     def test_pass_reads_this_process_tree_from_proc(self):
         me = os.getpid()
         text = "".join(activity.process_pass(["pane", str(me), "", "", "", str(me)]))

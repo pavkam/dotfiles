@@ -143,33 +143,15 @@ local function rank_branches(entries)
   order(entries)
 end
 
--- Options whose value is a secret: whole words, and endings by their last four letters.
-local secret_words = { bearer = true, auth = true, key = true }
-local secret_endings = { word = "password", sswd = "passwd", cret = "secret", oken = "token", ikey = "apikey",
-  tion = "authorization", okie = "cookie" }
-local function sensitive(word)
-  local key = word:find("[-_]") and word:gsub("[-_]", "") or word
-  local ending = secret_endings[key:sub(-4)]
-  return secret_words[key] or ending and key:sub(-#ending) == ending
-end
-
--- ps flattens argv. Once a sensitive option appears, omit the remainder
--- instead of guessing where a quoted or multi-word value ends. A command line
--- can be 128 KiB long, so before and after hold the lines of the previous and
--- of this pass that hide nothing, with their text. A line with a secret is
--- never kept.
+-- A command line can be 128 KiB long, so before and after hold the lines of the
+-- previous and of this pass that hide nothing, with their text. A line with a
+-- secret is never kept.
 local function display_command(line, before, after)
   local text = before[line]
   if not text then
-    local shown, hidden = line:gsub("(://)[^/%s]+@", "%1…@")
-    for pos, word in shown:lower():gmatch("()([%w_%-]+)") do
-      if sensitive(word) then
-        shown, hidden = shown:sub(1, pos + #word - 1) .. " …", 1
-        break
-      end
-    end
+    local shown, hidden = options.shared.hide_secrets(line)
     text = ui.text(shown)
-    if hidden > 0 then return text end
+    if hidden then return text end
   end
   after[line] = text
   return text

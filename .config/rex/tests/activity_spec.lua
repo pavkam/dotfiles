@@ -171,6 +171,32 @@ describe("Activity", function()
     end)
   end)
 
+  -- Every text that a page can still reach, but for what the fake host keeps.
+  local function holds(page, canary)
+    local seen_values = { [host] = true, [jobs] = true, [replies] = true, [_G] = true, [package.loaded] = true }
+    local function walk(value)
+      if type(value) == "string" then return value:find(canary, 1, true) ~= nil end
+      if type(value) ~= "table" and type(value) ~= "function" and type(value) ~= "thread" or seen_values[value] then
+        return false
+      end
+      seen_values[value] = true
+      if type(value) == "function" then
+        for i = 1, 250 do
+          local name, inner = debug.getupvalue(value, i)
+          if not name then break end
+          if walk(inner) then return true end
+        end
+        return false
+      end
+      if type(value) == "table" then
+        for k, v in next, value do if walk(k) or walk(v) then return true end end
+        return walk(debug.getmetatable(value))
+      end
+      return false
+    end
+    return walk(page)
+  end
+
   describe("a first read", function()
     local claims = { "No items", "No listening ports", "No active interface traffic", "No threshold crossings",
       "No readings", "No visible remote connections" }
@@ -289,6 +315,7 @@ describe("Activity", function()
           local shown = plain(page, 140)
           assert.is_truthy(shown:find("server.py " .. option .. " …", 1, true), option)
           assert.is_nil(shown:find("hidden-value", 1, true), option)
+          assert.is_false(holds(page, "hidden-value"), option)
           local before = cleaned
           again(page)
           assert.is_true(cleaned > before, "Not kept: " .. option)
@@ -455,6 +482,43 @@ describe("Activity", function()
       before = count("near sample")
       for _ = 1, 28 do turn(page) end
       assert.is_true(count("near sample") - before <= 1)
+    end)
+
+    it("keep no secret from the command lines of a wide pane", function()
+      local cut = "builder https://me:canary-cut"
+      local function round(port)
+        return linux("Test CPU") .. table.concat({ "@@pargs",
+          "    100 alex     /bin/builder --port " .. port .. " --token canary-token --later canary-later",
+          "    101 alex     /bin/fetch https://me:canary-login@host/x",
+          "canary-orphan", "@@canary", "canary-section",
+          "    102 alex     " .. ("x"):rep(200 - 17 - #cut - 1) .. " " .. cut, "" }, "\n")
+      end
+      local function clean(page, port)
+        local shown = plain(page, 180, 40)
+        assert.is_truthy(shown:find("builder --port " .. port .. " --token …", 1, true), port)
+        assert.is_nil(shown:find("canary", 1, true))
+        local kept = "@@pargs\n    100 alex     /bin/builder --port " .. port
+        assert.is_true(holds(page, kept), "The kept round is searched")
+        assert.is_false(holds(page, "canary"))
+      end
+      replies["near sample"] = round(1)
+      local page = launch({ source_block = "work" })
+      plain(page, 180, 40)
+      for _ = 1, 4 do turn(page) end
+      clean(page, 1)
+      -- A round that broke off, before and after a good one.
+      replies["near sample"] = { ok = false, code = 1, stdout = round(2), stderr = "broke off" }
+      page:refresh("manual")
+      for _ = 1, 3 do turn(page) end
+      assert.is_true(holds(page, "broke off"))
+      assert.is_false(holds(page, "canary"))
+      page:handle("pause")
+      replies["near sample"] = round(3)
+      page:refresh("manual")
+      for _ = 1, 4 do turn(page) end
+      clean(page, 3)
+      for _ = 1, 9 do turn(page) end
+      clean(page, 3)
     end)
 
     it("wait for a request while paused", function()

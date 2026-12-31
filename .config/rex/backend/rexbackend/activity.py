@@ -116,7 +116,8 @@ def sysconf(name, default):
 def command_line(pid, name):
     raw = read("/proc/%d/cmdline" % pid)
     if raw:
-        return " ".join(raw.rstrip("\0").split("\0"))
+        # One process is one line, also when an argument holds a line break.
+        return re.sub("[\r\n]+", " ", " ".join(raw.rstrip("\0").split("\0")))
     return "[%s]" % name
 
 
