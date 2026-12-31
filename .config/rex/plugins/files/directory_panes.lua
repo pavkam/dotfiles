@@ -72,31 +72,50 @@ function M.new(host, fs, ui, open)
     -- A viewer run directly from a shell can still open managed native panes.
     panes.list = function() return {} end
     panes.publish = function() return true end
-    panes.poll = function() end
+    panes.relabel = function() end
+    panes.waiting = function() return false end
     panes.get = function() return nil, "This directory is outside a managed Files pane" end
     panes.focus, panes.notify = panes.get, panes.get
     return panes
   end
   local own = root .. "/" .. me
   local tmp = own .. "/.writing"
-  local seq, pending, last_label = 0, {}, base_label
+  local seq = 0
+  -- A label that this pane has given itself, also before a reload. Any other one
+  -- is the user's.
+  local own_label = { start = base_label .. " · ", finish = " · " .. me:sub(-8) }
+  function own_label.is(label)
+    return label == base_label or label:sub(1, #own_label.start) == own_label.start
+      and label:sub(-#own_label.finish) == own_label.finish
+  end
   local unavailable = "This Files pane is no longer available"
 
-  local function exec(argv)
-    local result, err = host.exec(argv)
+  -- exec: that of the read or write that asks, to wait in the background. The
+  -- blocking way is for the start of a viewer, before it has drawn anything.
+  local function command(exec, argv)
+    local result, err = (exec or host.exec)(argv, { timeout = 8, stdin = "" })
     if result and result.ok then return result.stdout end
-    return nil, err or (result and result.stderr) or "Could not read Rex panes"
+    return nil, err or (result and result.stderr:match("%S[^\r\n]*")) or "Could not read Rex panes"
+  end
+  local function call(exec, method, args)
+    if not exec then return host.call(method, args or {}) end
+    local data, err = command(exec, { "rex", "--autostart=false", "--timeout", "5s", "api", "call", method,
+      args and host.json.encode(args) })
+    if not data then return nil, err end
+    local ok, reply = pcall(host.json.decode, data)
+    if not ok or type(reply) ~= "table" then return nil, "Could not read Rex panes" end
+    return reply
   end
 
-  -- Resolve the complete set in one native request. A block keeps its ID when
-  -- renamed or moved to another tab/session, so never persist its placement.
-  local function resolve(ids)
+  -- Resolve the complete set in one request. A block keeps its ID when renamed
+  -- or moved to another tab/session, so never persist its placement.
+  local function resolve(ids, exec, names)
     if #ids == 0 then return {} end
-    local response, err = host.call("target.resolve", { kinds = { "block" }, queries = ids })
+    local response, err = call(exec, "target.resolve", { kinds = { "block" }, queries = ids })
     if not response then return nil, err end
     -- Session names tell otherwise identical panes apart in the pickers.
     local session_names = {}
-    local listing = host.call("session.list", {})
+    local listing = names and call(exec, "session.list")
     for _, session in ipairs(listing and listing.sessions or {}) do
       session_names[session.session_id] = session.label
     end
@@ -109,69 +128,75 @@ function M.new(host, fs, ui, open)
         local loc = saved and fs.parse(saved.address)
         if loc then
           items[#items + 1] = { id = block.block_id, label = block.label, loc = loc, session_id = block.session_id,
-            window_id = block.window_id, marks = saved.marks or 0, work_block = saved.work_block, session_name = session_names[block.session_id] }
+            window_id = block.window_id, marks = saved.marks or 0, work_block = saved.work_block,
+            session_name = session_names[block.session_id] }
         end
       end
     end
     return items
   end
 
-  function panes.get(id)
+  function panes.get(id, exec)
     if not uuid(id) then return nil, unavailable end
-    local items, err = resolve({id})
+    local items, err = resolve({ id }, exec)
     if items and items[1] then return items[1] end
     return nil, err or unavailable
   end
 
-  function panes.list()
-    local names, err = exec{ "ls", "-1", root }
-    if not names then return nil, err end
+  -- The other panes. names adds the name of each one's session, for a picker.
+  function panes.list(exec, names)
+    local found, err = command(exec, { "ls", "-1", root })
+    if not found then return nil, err end
     local ids = {}
-    for key in names:gmatch("[^\n]+") do
+    for key in found:gmatch("[^\n]+") do
       local id = "block:" .. key
       if key ~= me and uuid(id) then ids[#ids + 1] = id end
     end
-    return resolve(ids)
+    return resolve(ids, exec, names)
   end
 
   local function state(loc, marks)
     local address, err = fs.format(loc)
     if not address then return nil, err end
-    local state = assert(host.json.encode{ address = address, marks = marks, work_block = host.args.work_block })
-    return write(tmp, own .. "/state", state)
+    local saved = assert(host.json.encode{ address = address, marks = marks, work_block = host.args.work_block })
+    return write(tmp, own .. "/state", saved)
   end
+  -- Written at once, because another pane can ask right away.
   panes.set_marks = state
-  function panes.publish(loc)
-    local ok, failure = state(loc, 0)
-    if not ok then return nil, failure end
+  function panes.publish(loc) return state(loc, 0) end
+
+  -- Names the pane after its folder, unless the user has named it. A later
+  -- folder can cancel this at any point. The look in the background shows that
+  -- Rex answers. Then the label is checked again and set without a wait between.
+  function panes.relabel(loc, exec)
+    local label = own_label.start .. ui.fit_head(ui.display(loc.path:match("[^/]+$") or "/"), 32) .. own_label.finish
+    if not panes.get(host.block_id, exec) then return end
     local block = panes.get(host.block_id)
-    if block then
-      if block.label == last_label or block.label == base_label then
-        local name = ui.display(loc.path:match("[^/]+$") or "/")
-        local label = base_label .. " · " .. ui.fit_head(name, 32) .. " · " .. me:sub(-8)
-        if label ~= block.label then host.session.set_block_label{ block_id = host.block_id, label = label } end
-        last_label, panes.label = label, label
-      else
-        panes.label = block.label -- retain a custom native label
-      end
+    if not block then return end
+    if not own_label.is(block.label or "") then
+      panes.label = block.label
+      return
     end
-    return true
+    panes.label = label
+    if label ~= block.label then
+      host.call("session.set_block_label", { session_id = block.session_id, block_id = host.block_id, label = label })
+    end
   end
 
-  function panes.focus(id)
-    local item, err = panes.get(id)
+  function panes.focus(id, exec)
+    local item, err = panes.get(id, exec)
     if not item then return nil, err end
     if item.session_id == host.session_id then
       local ok, failure = ui.focus_pane(host, id)
       return ok and true or nil, failure
     end
-    local result, failure = exec{ "rex", "focus", "-s", item.session_id, id }
+    local result, failure = command(exec, { "rex", "focus", "-s", item.session_id, id })
     return result and true or nil, failure
   end
 
+  -- Tells a pane that list or get has just found.
   function panes.notify(id, kind, from, to, marks)
-    local item, err = panes.get(id)
-    if not item then return nil, err end
+    if not uuid(id) then return nil, unavailable end
     local source, dest = fs.format(from), fs.format(to)
     if not source or not dest or (kind ~= "compare" and kind ~= "refresh") then
       return nil, "Invalid directory update"
@@ -179,34 +204,58 @@ function M.new(host, fs, ui, open)
     local dir = root .. "/" .. uuid(id)
     seq = seq + 1
     local name = ("event-%012d-%s-%012d"):format(os.time(), me, seq)
-    local event = assert(host.json.encode{ kind = kind, marks = marks, from = source, to = dest, source_id = host.block_id })
-    local ok, failure = write(tmp, dir .. "/" .. name, event)
-    if not ok then return nil, failure end
+    local event = assert(host.json.encode{ kind = kind, marks = marks, from = source, to = dest,
+      source_id = host.block_id })
+    if not write(tmp, dir .. "/" .. name, event) then return nil, unavailable end
     local flag, flag_err = io.open(dir .. "/.pending", "a")
     if not flag then return nil, flag_err end
     return flag:close()
   end
 
-  function panes.poll()
-    if #pending == 0 then
-      if not os.remove(own .. "/.pending") then return nil end
-      local names = exec{ "ls", "-1", own }
-      if not names then return nil end
-      for name in names:gmatch("[^\n]+") do
-        if name:match("^event%-%d+%-%x[%x%-]+$") then pending[#pending + 1] = name end
+  -- Events of other panes. A file stays until its event has been taken over, so
+  -- a read that fails or is cancelled, and a viewer that reloads, lose nothing.
+  local signals, listed, retry = 1, 0, 0
+
+  -- Whether events may be there. Cheap enough for every tick.
+  function panes.waiting()
+    if os.remove(own .. "/.pending") then signals, retry = signals + 1, 0 end
+    return signals ~= listed and os.time() >= retry
+  end
+
+  -- The events in the order they came, oldest first. Call done(event) once it was
+  -- handled, or later() to get the ones that are left again.
+  function panes.events(exec)
+    local seen = signals
+    local found, err = command(exec, { "ls", "-1", own })
+    if not found then
+      retry = os.time() + 2
+      return nil, err
+    end
+    listed = seen
+    local names, events = {}, {}
+    for name in found:gmatch("[^\n]+") do
+      if name:match("^event%-%d+%-%x[%x%-]+$") then names[#names + 1] = name end
+    end
+    table.sort(names)
+    for _, name in ipairs(names) do
+      local path = own .. "/" .. name
+      local data = read(path)
+      local ok, e = pcall(host.json.decode, data or "")
+      local from, to
+      if ok and type(e) == "table" and uuid(e.source_id) and (e.kind == "compare" or e.kind == "refresh") then
+        from, to = fs.parse(e.from), fs.parse(e.to)
+      end
+      if from and to then
+        events[#events + 1] = { source_id = e.source_id, kind = e.kind, marks = e.marks, from = from, to = to,
+          path = path }
+      else
+        os.remove(path)
       end
     end
-    local name = table.remove(pending, 1)
-    if not name then return nil end
-    local path = own .. "/" .. name
-    local data = read(path)
-    os.remove(path)
-    local e = data and host.json.decode(data)
-    if e and uuid(e.source_id) and (e.kind == "compare" or e.kind == "refresh") then
-      local from, to = fs.parse(e.from), fs.parse(e.to)
-      if from and to then return { source_id = e.source_id, kind = e.kind, marks = e.marks, from = from, to = to } end
-    end
+    return events
   end
+  function panes.done(event) os.remove(event.path) end
+  function panes.later() signals = signals + 1 end
   return panes
 end
 
