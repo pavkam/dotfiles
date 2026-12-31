@@ -335,6 +335,73 @@ describe("The clipboard", function()
       assert.are.same({}, pasted, "Nor after the choice")
     end)
 
+    it("ask and paste nothing while another dialog is on screen", function()
+      pane("work", "zsh")
+      for _, count in ipairs({ 1, 2 }) do
+        if count == 2 then pane("second", "zsh") end
+        press("\22")
+        page:confirm("Delete it?", function() end)
+        finish()
+        assert.are.equal(1, #page.pages, "Only the question")
+        assert.are.equal("Copied, nothing sent", page.pages[1].notice.text)
+        page.pages[1]:handle("quit")
+        page:pop()
+        pass()
+        assert.are.same({}, pasted)
+        page:notify(nil)
+      end
+    end)
+
+    it("paste nothing into a pane that could not be checked", function()
+      local work = pane("work", "claude")
+      work.records = { { app = "claude-code" } }
+      local function empty() return {} end
+      for _, method in ipairs({ "process", "program_status" }) do
+        for _, failure in ipairs({ function() end, function() error("Rex is busy") end, empty }) do
+          local call = host.block.call
+          host.block.call = function(creator, name, args)
+            if name == method and args.block_id == "work" then return failure() end
+            return call(creator, name, args)
+          end
+          if method == "process" or failure ~= empty then
+            press("\22")
+            finish()
+            assert.are.same({}, pasted)
+            assert.are.equal(0, #page.pages)
+            assert.are.equal("Copied · The work pane could not be checked. Nothing sent", notice())
+            -- The pane that is left is not the only one, so it is a question.
+            pane("second", "zsh")
+            press("\22")
+            finish()
+            assert.are.same({}, pasted)
+            assert.are.equal(1, #page.pages)
+            page:handle("quit")
+            table.remove(blocks)
+          end
+          host.block.call = call
+        end
+      end
+      work.pid = nil
+      press("\22")
+      finish()
+      assert.are.same({}, pasted, "An agent without a process ID")
+    end)
+
+    it("paste nothing after the choice when the pane can't be checked any more", function()
+      pane("work", "claude")
+      pane("second", "zsh")
+      press("\22")
+      finish()
+      local call = host.block.call
+      host.block.call = function(creator, name, args)
+        if name ~= "process" then return call(creator, name, args) end
+      end
+      page:handle("open")
+      pass()
+      assert.are.same({}, pasted)
+      assert.are.equal("The work pane could not be checked. Nothing sent", notice())
+    end)
+
     it("name a pane after the program that runs, not after an agent that has left", function()
       local work = pane("work", "node")
       work.records = { { app = "claude-code", owner = { pid = work.pid, name = "node" } } }
@@ -347,8 +414,11 @@ describe("The clipboard", function()
       page:handle("quit")
       table.remove(blocks)
       work.program, work.pid = "zsh", 555
-      target = ui.send_target(host)
-      assert.are.same({ "zsh" }, { target.program, target.agent })
+      for _, record in ipairs({ work.records[1], { app = "claude-code" } }) do
+        work.records = { record }
+        target = ui.send_target(host)
+        assert.are.same({ "zsh" }, { target.program, target.agent })
+      end
     end)
 
     it("look at the panes and paste as one write, not in the key press", function()

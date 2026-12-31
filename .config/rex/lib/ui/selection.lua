@@ -86,39 +86,48 @@ end
 
 -- The opener is the last known work pane, and survives nested viewers. When
 -- it disappears, only recognized interactive programs qualify automatically.
+-- Returns the pane, or nil and whether it could not be checked: Rex did not
+-- answer, or an agent has no process to know it by.
 local function destination(host, block, origin)
   local id = block.block_id
   if id == host.block_id or block.creator_name ~= terminal then return end
   local label = block.label or ""
   if label:match("^task%-") or label:match("^media%-") then return end
-  local status = host.block.call(terminal, "program_status", { block_id = id })
-  if not status then return end
+  local function ask(method)
+    local ok, reply = pcall(host.block.call, terminal, method, { block_id = id })
+    return ok and type(reply) == "table" and reply or nil
+  end
+  local status = ask("program_status")
+  if not status then return nil, true end
   for _, report in ipairs(status.records or {}) do
     local name = report.effective_app or report.app
     if viewers[name] or viewers[report.app] then return end
   end
-  local process = host.block.call(terminal, "process", { block_id = id })
+  local process = ask("process")
   local fg = process and process.foreground
-  -- A pane keeps the report of an agent that has left. One without an owner
-  -- can't be checked.
-  local agent, pid = ui.running_agent(status, process or {})
-  if not agent then
-    local open = {}
-    for _, report in ipairs(status.records or {}) do if not report.owner then open[#open + 1] = report end end
-    agent = reported_agent{ records = open }
-    pid = agent and fg and fg.pid
-  end
-  if not fg and not agent then return end
-  local name = fg and fg.name or ""
+  if type(fg) ~= "table" then return nil, true end
+  local name = fg.name or ""
   if name == "rex" then return end
   local kind = ui.program_kind(name)
+  local agent, pid = ui.running_agent(status, process)
+  if not agent and kind ~= "shell" then
+    -- A report without an owner belongs to whatever runs in front, but not to
+    -- the shell that an agent has left behind.
+    local open = {}
+    for _, report in ipairs(status.records or {}) do if not report.owner then open[#open + 1] = report end end
+    agent, pid = reported_agent{ records = open }, fg.pid
+  end
+  if agent and not pid then return nil, true end
   if id == origin or agent or kind == "shell" then
     local program = agent or name
     label = label ~= "" and label or program
-    return { id = id, label = label, program = program, agent = agent or nil, pid = pid or nil }
+    return { id = id, label = label, program = program, agent = agent or nil, pid = agent and pid or nil }
   end
 end
 
+-- The panes of this tab that can receive text, an error, the only one there is,
+-- and whether some could not be checked. With one of those, no other pane is
+-- taken for the only one.
 local function targets(host, only)
   local result, err = host.session.list_blocks{}
   if not result then return nil, err end
@@ -127,17 +136,18 @@ local function targets(host, only)
     if block.block_id == host.block_id and block.placement == "placed" then window = block.window_id break end
   end
   local origin = host.args.work_block or host.args.source_block
-  local items = {}
+  local items, unchecked = {}, false
   for _, block in ipairs(blocks) do
     if window and block.window_id == window and block.placement == "placed" and (not only or only == block.block_id) then
-      local item = destination(host, block, origin)
+      local item, unknown = destination(host, block, origin)
+      unchecked = unchecked or unknown == true
       if item then
         -- Start the picker on the opener without bypassing other eligible panes.
         if item.id == origin then table.insert(items, 1, item) else items[#items + 1] = item end
       end
     end
   end
-  return items, nil, #items == 1 and items[1] or nil
+  return items, nil, #items == 1 and not unchecked and items[1] or nil, unchecked
 end
 
 -- The name of a pane that can receive text. Agents look as they do everywhere.
@@ -153,10 +163,10 @@ function ui.send_target(host)
   end
 end
 
--- For a query of the page being drawn. What it names is only shown: a send looks
--- at the panes again.
+-- For a query of the page being drawn, which looks once. What it names is only
+-- shown: a send looks at the panes again.
 function ui.send_target_query(host)
-  return { key = { "ui.send_target" }, every = 2, idle_every = 2, keep = 30,
+  return { key = { "ui.send_target" }, keep = 30,
     fetch = function() return { target = ui.send_target(host) } end }
 end
 
@@ -249,7 +259,8 @@ end
 
 -- An agent that was started again in the same pane is another one.
 local function same_target(a, b)
-  return a.id == b.id and a.program == b.program and (not (a.agent or b.agent) or a.pid == b.pid)
+  return a.id == b.id and a.program == b.program
+    and (not (a.agent or b.agent) or a.pid ~= nil and a.pid == b.pid)
 end
 
 -- The second half of a send, inside its mutation: look at the panes right now,
@@ -258,17 +269,19 @@ end
 -- when it is the only one left. Returns { choose = items } to ask, or the news.
 local function deliver(app, input)
   local host, chosen = app.host or rex, input.chosen
-  if not still_open(app) then return { text = "nothing sent", quiet = true } end
-  local items, err, preferred = targets(host, chosen and chosen.id)
+  -- With another dialog on top, a choice would take its keys and a paste its focus.
+  if not still_open(app) or visible_page(app) ~= app then return { quiet = true } end
+  local items, err, preferred, unchecked = targets(host, chosen and chosen.id)
+  local unknown = unchecked and "The work pane could not be checked. Nothing sent" or nil
   if chosen then
     local found = items and items[1]
-    if not found then return { text = err or "Work pane no longer available", bare = true } end
+    if not found then return { text = err or unknown or "Work pane no longer available", bare = true } end
     if not same_target(found, chosen) then
       return { text = "Another program runs in that pane now. Nothing sent", bare = true }
     end
     preferred = found
   elseif not items or #items == 0 then
-    return { text = err or "No work pane in this tab" }
+    return { text = err or unknown or "No work pane in this tab" }
   else
     local moved = input.target and not (preferred and same_target(preferred, input.target))
     if moved or not preferred then return { choose = items, moved = moved } end

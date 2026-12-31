@@ -3106,7 +3106,7 @@ do
       if b.block_id == args.block_id then
         if method == "modes" then return { modes = { { number = 2004, set = mode } } } end
         if method == "program_status" then return { records = b.app and { { app = b.app } } or {} } end
-        if method == "process" then return { foreground = { name = b.name } } end
+        if method == "process" then return { foreground = { name = b.name, pid = 1 } } end
       end
     end
     error(method)
