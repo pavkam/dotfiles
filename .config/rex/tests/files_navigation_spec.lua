@@ -5,7 +5,7 @@ local ui = dofile(root .. "/lib/ui.lua")
 local commander = assert(loadfile(root .. "/plugins/files/commander.lua"))()
 
 describe("Files manager reads", function()
-  local app, panel, jobs, dirs, notices, changed, writes, watch, old_rex, ops, transfer, blocking
+  local app, panel, jobs, dirs, notices, changed, writes, watch, old_rex, ops, transfer, blocking, later
 
   local function entry(path, kind)
     return { path = path, name = path:match("[^/]+$"), kind = kind or "file", is_dir = kind == "directory",
@@ -21,9 +21,10 @@ describe("Files manager reads", function()
     for i, line in ipairs(rows) do rows[i] = line:gsub("\27%[[%d;]*m", "") end
     return table.concat(rows, "\n")
   end
-  local function poll() for _ = 1, 4 do app:poll_work() end end
+  local function poll() for _ = 1, 4 do app:poll_work(os.clock() + later) end end
   -- Answer the oldest open read of a folder.
   local function answer(path, rows)
+    poll() -- a query starts its read between frames
     for _, job in ipairs(jobs) do
       if job.path == path and not job.done and not job.killed then
         job.done = true
@@ -35,6 +36,7 @@ describe("Files manager reads", function()
     error("Nothing reads " .. path)
   end
   local function open_reads()
+    poll()
     local out = {}
     for _, job in ipairs(jobs) do if not job.done and not job.killed then out[#out + 1] = job.path end end
     return table.concat(out, " ")
@@ -47,7 +49,7 @@ describe("Files manager reads", function()
   before_each(function()
     old_rex = rawget(_G, "rex")
     ui.set_motion(false)
-    jobs, notices, changed, writes = {}, {}, nil, 0
+    jobs, notices, changed, writes, later = {}, {}, nil, 0, 0
     dirs = {
       ["/a"] = { entry("/a/b", "directory"), entry("/a/one") },
       ["/a/b"] = { entry("/a/b/two") },
@@ -82,8 +84,8 @@ describe("Files manager reads", function()
     watch = { set = function(_, _, paths) watch.paths = paths end, hold = function() end,
       poll = function() local out = changed changed = nil return out end }
     app, panel = commander.new(ui, fs, ops, { start = { path = "/a" }, icons = false, watch = watch,
-      preferences = ui.preferences("files", false), transfer_ui = transfer, open = function() return true end })
-    app.host = host
+      preferences = ui.preferences("files", false), transfer_ui = transfer, host = host,
+      open = function() return true end })
     local notify = app.notify
     function app:notify(text, ...)
       if text then notices[#notices + 1] = tostring(text) end
@@ -213,8 +215,9 @@ describe("Files manager reads", function()
     app.auto_refresh.run(app)
     dirs["/a"][3] = entry("/a/zed")
     dirs["/a/b"][2] = entry("/a/b/three")
+    -- Each folder shows its own answer.
     answer("/a")
-    assert.equal("b two one", names())
+    assert.equal("b two one zed", names())
     answer("/a/b")
     assert.equal("b three two one zed", names())
     assert.same({ "/a", "/a/b" }, watch.paths)
@@ -380,6 +383,216 @@ describe("Files manager reads", function()
     assert.equal("", open_reads())
   end)
 
+  local function expand(name, rows)
+    choose(name)
+    app:handle("right")
+    answer(panel.list:current().path, rows)
+  end
+  local function has(text) assert(draw():find(text, 1, true), "Missing " .. text .. "\n" .. draw()) end
+  -- Remove /a/one and stop where its folder is listed again.
+  local function write()
+    local execute
+    transfer.confirm = function(_, _, run) execute = run end
+    ops.remove = function() return true end
+    choose("one")
+    app:handle("remove")
+    app:effect("write", function(exec)
+      execute{ exec = exec, step = function() end, log = function() end }
+    end)
+  end
+
+  it("keeps the rows of an open folder that can't be read again, and changes nothing in it", function()
+    answer("/a")
+    expand("b")
+    app:refresh()
+    answer("/a")
+    answer("/a/b", false)
+    assert.equal("b two one", names())
+    has("Not up to date")
+    assert.is_nil(panel.failed)
+    local asked
+    transfer.confirm = function(_, opts) asked = opts.jobs[1].from.path end
+    choose("two")
+    has("b/ not up to date · Cannot read /a/b")
+    for _, key in ipairs({ "remove", "mkdir", "touch" }) do app:handle(key) end
+    assert.is_nil(asked)
+    assert.equal(0, #app.pages)
+    assert.truthy(notices[#notices]:find("b/ could not be read again", 1, true))
+    -- One old row among the marks refuses all of them.
+    app:handle("mark")
+    choose("one")
+    app:handle("mark")
+    app:handle("remove")
+    assert.is_nil(asked)
+    app:handle("quit")
+    -- The folder's own row was just read with the folder above.
+    choose("b")
+    app:handle("remove")
+    assert.equal("/a/b", asked)
+    app:refresh()
+    answer("/a")
+    answer("/a/b")
+    assert.is_nil(next(panel.old))
+    choose("two")
+    app:handle("remove")
+    assert.equal("/a/b/two", asked)
+  end)
+
+  it("takes a folder for old when the one above it is", function()
+    dirs["/a/b"] = { entry("/a/b/deep", "directory") }
+    dirs["/a/b/deep"] = { entry("/a/b/deep/x") }
+    answer("/a")
+    expand("b")
+    expand("deep")
+    app:refresh()
+    answer("/a")
+    answer("/a/b", false)
+    answer("/a/b/deep")
+    local asked
+    transfer.confirm = function(_, opts) asked = opts.jobs[1].from.path end
+    choose("x")
+    app:handle("remove")
+    assert.is_nil(asked)
+  end)
+
+  it("reads a folder anew on each visit, on each host", function()
+    answer("/a")
+    panel.visit({ path = "/c" })
+    answer("/c")
+    panel.visit({ path = "/a" })
+    assert.equal("/a", open_reads())
+    assert.equal("three", names())
+    answer("/a", { entry("/a/newer") })
+    assert.equal("newer", names())
+    panel.visit({ host = "box", path = "/a" })
+    assert.equal("/a", open_reads())
+    answer("/a", { entry("/a/theirs") })
+    assert.equal("theirs", names())
+    assert.equal("box", panel.loc.host)
+  end)
+
+  it("waits for a new listing of a folder that is open in the tree", function()
+    answer("/a")
+    expand("b")
+    panel.visit({ path = "/a/b" })
+    assert.equal("/a/b", open_reads())
+    assert.equal("/a", panel.loc.path)
+    answer("/a/b", { entry("/a/b/new") })
+    assert.equal("/a/b", panel.loc.path)
+    assert.equal("new", names())
+    assert.equal("", open_reads())
+  end)
+
+  it("reads once more when the visited folder answered in the tree meanwhile", function()
+    answer("/a")
+    choose("b")
+    app:handle("right")
+    poll()
+    local expansion = jobs[#jobs]
+    panel.visit({ path = "/a/b" })
+    local visit = jobs[#jobs]
+    assert.are_not.equal(expansion, visit)
+    expansion.done, expansion.rows = true, { entry("/a/b/newest") }
+    poll()
+    visit.done, visit.rows = true, { entry("/a/b/older") }
+    poll()
+    assert.equal("/a/b", panel.loc.path)
+    answer("/a/b", { entry("/a/b/settled") })
+    assert.equal("settled", names())
+    assert.equal("", open_reads())
+  end)
+
+  it("reads for itself again after a visit that failed", function()
+    answer("/a")
+    panel.visit({ path = "/gone" })
+    app:refresh()
+    assert.equal("/gone", open_reads())
+    answer("/gone")
+    answer("/a", { entry("/a/newer") })
+    assert.equal("newer", names())
+  end)
+
+  it("reads for itself again after a write, whatever became of its listing", function()
+    for _, rows in ipairs({ { entry("/a/one"), entry("/a/listed") }, false }) do
+      if panel.counts then app:refresh() end
+      answer("/a", { entry("/a/one") })
+      write()
+      app:refresh() -- held back while the write lists the same folder
+      assert.equal("/a", open_reads())
+      answer("/a", rows)
+      if rows then assert.equal("listed one", names()) else assert.truthy(panel.failed) end
+      answer("/a", { entry("/a/one"), entry("/a/fresh") })
+      assert.equal("fresh one", names())
+      assert.is_nil(panel.failed)
+      assert.equal("", open_reads())
+    end
+  end)
+
+  for name, list_again in pairs({
+    write = function() write() end,
+    visit = function() panel.visit({ path = "/a" }) end,
+  }) do
+    it("finds an open folder again that a " .. name .. " could not list", function()
+      answer("/a")
+      expand("b")
+      list_again()
+      answer("/a")
+      answer("/a/b", false)
+      assert.equal("b two one", names())
+      assert.truthy(panel.old["/a/b"])
+      answer("/a/b") -- the same rows as before
+      assert.is_nil(next(panel.old))
+      local asked
+      transfer.confirm = function(_, opts) asked = opts.jobs[1].from.path end
+      choose("two")
+      app:handle("remove")
+      assert.equal("/a/b/two", asked)
+    end)
+  end
+
+  it("finds its own folder again after a visit there that failed", function()
+    answer("/a")
+    panel.visit({ path = "/a" })
+    answer("/a", false)
+    assert.truthy(panel.failed)
+    answer("/a") -- the same rows as before
+    assert.is_nil(panel.failed)
+    assert.equal("", open_reads())
+  end)
+
+  it("is not held back by a write that broke off", function()
+    answer("/a")
+    write()
+    local job = jobs[#jobs]
+    job.done, job.rows = true, 5 -- the listing raises an error
+    assert.is_false(pcall(poll))
+    app:on_tick()
+    app:refresh()
+    answer("/a", { entry("/a/newer") })
+    assert.equal("newer", names())
+  end)
+
+  it("catches up when another page has been in front", function()
+    answer("/a")
+    app:push(ui.app{ body = ui.label{ text = "Other" } })
+    later = 60
+    assert.equal("", open_reads())
+    app:pop()
+    assert.equal("/a", open_reads())
+    answer("/a", { entry("/a/newer") })
+    assert.equal("newer", names())
+  end)
+
+  it("leaves the shared answer as it was read", function()
+    answer("/a")
+    expand("b")
+    local answered = ui.queries(app.host):get({ "files", "folder", "", "/a" })
+    assert.equal(2, #answered.items)
+    for _, item in ipairs(answered.items) do
+      assert.same({ nil, nil, nil }, { item.id, item.children, item.collapsed })
+    end
+  end)
+
   it("goes up twice when asked twice before the answer", function()
     dirs["/"] = { entry("/a", "directory") }
     answer("/a")
@@ -400,7 +613,7 @@ describe("Files manager reads", function()
     app:refresh()
     poll()
     assert.equal("/a/b /a", open_reads())
-    app:cancel_read()
+    app:shutdown()
     assert.equal("", open_reads())
   end)
 

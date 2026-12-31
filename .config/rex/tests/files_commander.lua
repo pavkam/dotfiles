@@ -182,7 +182,12 @@ local function fixture(opts)
     }
     local icons = opts.icons == true
     local app, panel = commander.new(ui, fs, ops, {
-      preferences = ui.preferences("files", false), start = start, panes = panes, transfer_ui = transfer_ui.new(ui, fs, icons), icons = icons, places = opts.places,
+      preferences = ui.preferences("files", false), start = start, panes = panes, icons = icons,
+      transfer_ui = transfer_ui.new(ui, fs, icons), places = opts.places,
+      host = { exec = function(_, request)
+        ctx.clipboard = request.stdin
+        return { ok = true }
+      end },
       open = function(action, loc, item)
         ctx.opened[#ctx.opened + 1] = { action, format(loc), item }
         return true
@@ -191,10 +196,13 @@ local function fixture(opts)
     panel.branch = opts.branch
     panel.badge = opts.badge
     panel.following = opts.following
-    app.host = { exec = function(_, request)
-      ctx.clipboard = request.stdin
-      return { ok = true }
-    end }
+    -- The loop makes a pass after each key, which reads what that key asked for.
+    local handle = app.handle
+    function app:handle(...)
+      local handled = handle(self, ...)
+      self:poll_work()
+      return handled
+    end
     ctx.apps[id] = app
     return id
   end
@@ -212,6 +220,7 @@ local function fixture(opts)
 end
 
 local function frame(app, width, height)
+  app:poll_work() -- folders are read between frames
   local rows = app:frame(width or 100, height or 23)
   for i = 1, height or 23 do
     rows[i] = (rows[i] or ""):gsub("\27%[[%d;]*m", "")
@@ -298,6 +307,7 @@ local function deliver(t, id, kind, from, to)
   local before = #queue
   t.now = (t.now or os.time()) + 1
   local redraw = t.apps[id]:on_tick(t.now)
+  t.apps[id]:poll_work()
   eq(#queue, before - 1, "Receiver polled its own endpoint")
   return redraw
 end
@@ -310,6 +320,7 @@ do
   entries[#entries + 1] = entry("/src/link", "link")
   entries[#entries + 1] = entry("/src/pipe", "other")
   app:on_refresh()
+  app:poll_work()
   local metrics = { { "folder", "accent", "1", "folder" }, { "file", "info", "3", "files" },
     { "link", "special", "1", "link" }, { "other", "warning", "1", "other" },
     { "storage", "success", "10 B" }, { "visible", "bright", "5", "shown" } }

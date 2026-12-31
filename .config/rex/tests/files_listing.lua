@@ -26,13 +26,13 @@ for _, host in ipairs({ false, "test-host" }) do
   prefs:set("files_details", true)
   local app, panel = commander.new(ui, fs, {}, {
     preferences = prefs, start = start, icons = false,
+    host = { exec = { start = function() error("Unexpected read") end } },
     open = function(action, loc)
       assert(action == "info" and loc.host == start.host)
       opens[#opens + 1] = loc.path
       return true
     end,
   })
-  app.host = { exec = { start = function() error("Unexpected read") end } }
   local function draw(width)
     local rows, plain = app:frame(width, 24), {}
     for i, row in ipairs(rows) do

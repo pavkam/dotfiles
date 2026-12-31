@@ -123,8 +123,11 @@ function M.new(ui, fs, ops, opts)
   local prefs = opts.preferences or ui.preferences("files")
   local panes, transfer_ui, hotlist = opts.panes, opts.transfer_ui, {}
   local pane_label = panes and ("#" .. panes.id:sub(-8)) or "Files"
-  local panel = { loc = opts.start, entries = {}, children = {}, history = {}, marks = {}, opening = {}, order = sorts[1],
-    hidden = prefs:get("hidden", false) }
+  local panel = { loc = opts.start, entries = {}, children = {}, history = {}, marks = {}, order = sorts[1],
+    hidden = prefs:get("hidden", false),
+    -- By path: folders that wait for their first rows, that are observed, and
+    -- the reason why the rows of one are old.
+    opening = {}, observed = {}, old = {} }
 
   local function mark_count()
     local count = 0
@@ -146,6 +149,22 @@ function M.new(ui, fs, ops, opts)
       if same(item.loc, loc) then table.remove(panel.history, i) break end
     end
     table.insert(panel.history, 1, { label = fs.format(loc), loc = loc })
+  end
+
+  -- The folder on screen and the folders open in it are queries, one for each
+  -- host and path. An answer nobody shows is dropped, so none is ever offered as
+  -- a new one. folders holds the answer that is on screen for each path. Rows are
+  -- copies, since the tree writes into them and the cache compares its answers.
+  local folders = {}
+  local function key_of(loc) return { "files", "folder", loc.host or "", loc.path } end
+  local function rows_of(answer)
+    local rows = {}
+    for i, item in ipairs(answer.items) do
+      local row = {}
+      for name, value in pairs(item) do row[name] = value end
+      rows[i] = row
+    end
+    return rows
   end
 
   -- Keep the raw listings so filtering or folding a folder preserves its marks.
@@ -176,45 +195,114 @@ function M.new(ui, fs, ops, opts)
     if not reset then publish_marks() end
   end
 
+  local function list_folder(loc, exec)
+    local items, err, resolved = fs.list(loc, exec)
+    if not items then return nil, err or "Cannot read directory" end
+    return { loc = resolved or loc, items = items }
+  end
+
   -- Read a folder and, when it is the one on screen, the folders open in it.
   -- Nothing on screen changes before show_listing gets the whole answer.
   local function read_folder(loc, exec)
-    local items, err, resolved = fs.list(loc, exec)
-    if not items then return nil, err or "Cannot read directory" end
-    local found = { loc = resolved or loc, items = items, children = {}, asked = {} }
+    local answer, err = list_folder(loc, exec)
+    if not answer then return nil, err end
+    local found = { loc = answer.loc, answer = answer, children = {}, failed = {} }
     local function open_folders(entries)
       for _, entry in ipairs(entries) do
         if entry.is_dir and panel.children[entry.path] then
-          local rows, problem = fs.list(at(loc, entry.path), exec)
-          found.asked[entry.path], found.children[entry.path] = true, rows
-          if rows then open_folders(rows) else found.warning = found.warning or problem end
+          local inner, problem = list_folder(at(loc, entry.path), exec)
+          found.children[entry.path] = inner
+          if inner then open_folders(inner.items)
+          else found.failed[entry.path], found.warning = problem, found.warning or problem end
         end
       end
     end
-    if same(panel.loc, found.loc) then open_folders(items) end
+    if same(panel.loc, found.loc) then open_folders(answer.items) end
     return found
+  end
+
+  -- A visit on its way, and a write that lists this folder itself, hold back
+  -- its other reads. Rows that an expansion waits for still come.
+  local function visiting()
+    return app ~= nil and app.readers ~= nil and app.readers.folder ~= nil and panel.visiting or nil
+  end
+  local function held()
+    local writing = panel.writing
+    -- A write that broke off lists nothing any more.
+    if writing and writing.thread and coroutine.status(writing.thread) == "dead" then writing = nil end
+    return visiting() ~= nil or writing ~= nil and same(writing.loc, panel.loc)
+  end
+
+  -- Observe what is on screen and nothing else.
+  local folder_changed
+  local function sync_folders()
+    local wanted, wait = {}, held()
+    panel.holding = wait
+    if panel.counts then wanted[panel.loc.path] = true end
+    for path in pairs(panel.children) do wanted[path] = true end
+    for path in pairs(panel.opening) do wanted[path] = true end
+    for path in pairs(panel.observed) do
+      if not wanted[path] then
+        app:unobserve("folder:" .. path)
+        panel.observed[path], folders[path], panel.old[path] = nil, nil, nil
+      end
+    end
+    for path in pairs(wanted) do
+      local loc = at(panel.loc, path)
+      panel.observed[path] = true
+      app:observe("folder:" .. path, {
+        -- Coming back to the tab reads again what is older than this.
+        key = key_of(loc), keep = 0, stale = #(panel.entries or {}) > 2000 and 60 or 5,
+        enabled = not wait or panel.opening[path] == true,
+        fetch = function(exec) return list_folder(loc, exec) end,
+      }, function(answer, result) folder_changed(path, answer, result) end)
+    end
+  end
+  local function forget_folders()
+    for path in pairs(panel.observed) do app:unobserve("folder:" .. path) end
+    folders, panel.observed, panel.old = {}, {}, {}
+  end
+  -- Hand over an answer that a visit or a write has read.
+  local function store(path, answer)
+    app:unobserve("folder:" .. path)
+    ui.queries(app.host):set(key_of(at(panel.loc, path)), answer)
+    folders[path], panel.old[path] = answer, nil
   end
 
   local function show_listing(found)
     local loc, changed = found.loc, not same(panel.loc, found.loc)
     if changed then
       panel.following = nil
-      for path in pairs(panel.opening) do app:cancel_named("expand:" .. path) end
+      forget_folders()
       panel.marks, panel.children, panel.opening = {}, {}, {}
       panel.list:filter("")
-    else
-      -- A folder opened during the read was not part of it and keeps its rows.
-      for path in pairs(found.asked) do panel.children[path] = found.children[path] end
     end
     panel.list.loading, panel.failed = nil, nil
     panel.shown = (panel.shown or 0) + 1
-    panel.loc, panel.entries, panel.list.empty = loc, found.items, "Empty directory"
-    panel.counts = totals(ui, found.items)
+    panel.loc, panel.entries, panel.list.empty = loc, rows_of(found.answer), "Empty directory"
+    panel.counts = totals(ui, panel.entries)
+    if found.children then
+      store(loc.path, found.answer)
+      -- A folder opened during the read was not part of it and keeps its rows.
+      for path, answer in pairs(found.children) do
+        panel.children[path] = rows_of(answer)
+        store(path, answer)
+      end
+      -- So does one that failed, unless it never had any.
+      for path, problem in pairs(found.failed) do
+        if folders[path] then
+          -- Its query knows nothing of this failure, so it starts over.
+          app:unobserve("folder:" .. path)
+          panel.old[path] = problem
+        else panel.children[path] = nil end
+      end
+    end
     -- A new location is not a change; only a refresh of the same one glows.
     panel.list.quiet = changed or nil
     populate(changed)
     panel.list.quiet = nil
     if changed then panel.list:select(1) end
+    sync_folders()
     remember(loc)
     if panes and (not published or not same(published, loc)) then
       local ok, err = panes.publish(loc)
@@ -255,24 +343,82 @@ function M.new(ui, fs, ops, opts)
     populate(true)
   end
 
-  -- One effect reads folders, so a later choice replaces an earlier one and a
-  -- late answer changes nothing.
-  local function reading() return app ~= nil and app.readers ~= nil and app.readers.folder ~= nil end
-  local function visiting() return reading() and panel.visiting or nil end
+  -- A visit or a write could not list this folder. Its query knows nothing of
+  -- that, so it starts over.
+  local function listing_failed(err)
+    read_failed(err)
+    app:unobserve("folder:" .. panel.loc.path)
+  end
 
-  -- Read the folder on screen again. Keys and frames go on meanwhile.
-  local function refresh(quiet, done)
-    if visiting() or panel.writing and same(panel.writing, panel.loc) then
-      panel.again = true
-      return
+  -- An answer for a folder on screen, or the reason why there is no newer one.
+  -- Each folder keeps its rows and says so itself.
+  function folder_changed(path, answer, result)
+    local root, failure = path == panel.loc.path, result.error
+    if failure then
+      if root then read_failed(failure)
+      elseif answer then
+        panel.old[path] = failure
+        app.needs_frame = true
+      else
+        panel.opening[path] = nil
+        populate()
+        sync_folders()
+      end
+      app:notify(failure, "warning")
+    elseif root then
+      if answer == folders[path] and not panel.failed then return end
+      folders[path] = answer
+      local warning = show_listing{ loc = answer.loc, answer = answer,
+        -- A link that leads elsewhere now is another folder.
+        children = not same(answer.loc, panel.loc) and {} or nil, failed = {} }
+      if warning then app:notify(warning, "warning") end
+    elseif answer ~= folders[path] or panel.old[path] then
+      folders[path], panel.old[path], panel.opening[path] = answer, nil, nil
+      panel.children[path] = rows_of(answer)
+      populate()
+      sync_folders()
     end
+  end
+
+  -- The first read brings the folders that were open before as well. Like a
+  -- visit it is one effect, so a later choice replaces it and a late answer
+  -- changes nothing.
+  local function first_read(done)
     panel.visiting, panel.again = nil, nil
     app:effect("folder", function(exec)
       local found, err = read_folder(panel.loc, exec)
       if found then err = show_listing(found) else read_failed(err) end
       if err then app:notify(err, "warning") end
       if done then done() end
-    end, { quiet = quiet })
+    end)
+  end
+
+  local function each_entry(visit_entry)
+    local cache = ui.queries(app.host)
+    for path in pairs(panel.observed) do visit_entry(cache, cache:entry(key_of(at(panel.loc, path)))) end
+  end
+  local function reading()
+    local busy = app.readers ~= nil and app.readers.folder ~= nil
+    each_entry(function(_, entry) busy = busy or entry.fetch ~= nil or entry.due ~= nil end)
+    return busy
+  end
+
+  -- Read what is on screen again. Keys and frames go on meanwhile.
+  local function refresh(quiet)
+    if held() then
+      panel.again = true
+      return
+    end
+    panel.again = nil
+    if not panel.counts then return first_read() end
+    each_entry(function(cache, entry)
+      if quiet then cache:request(entry, nil, true) else cache:invalidate(entry.key) end
+    end)
+  end
+  -- A visit or a write has ended, so the folder on screen reads for itself again.
+  local function resume_reads(quiet)
+    sync_folders()
+    if panel.again and not held() then refresh(quiet) end
   end
 
   -- Go to a folder, or to the one target(exec) finds. The current folder stays
@@ -280,24 +426,31 @@ function M.new(ui, fs, ops, opts)
   -- choice. Without a loc, target did not find one.
   local function visit(target, select_path, done, follow)
     -- Without this folder's own first read, a failure returns to that.
-    if reading() and not visiting() then panel.again = true end
+    if app.readers and app.readers.folder and not visiting() then panel.again = true end
     panel.visiting = { loc = type(target) == "table" and target or nil, follow = follow }
     app:effect("folder", function(exec)
-      local loc, err, found = target, nil, nil
+      local loc, err, found, seen = target, nil, nil, nil
       if type(target) == "function" then loc, err = target(exec) end
-      if loc then found, err = read_folder(loc, exec) end
+      if loc then
+        seen = { table = folders, answer = folders[loc.path] }
+        found, err = read_folder(loc, exec)
+      end
       panel.visiting = nil
       if found then
-        panel.again = nil
+        -- The folder was open in the tree and answered there meanwhile. Which of
+        -- the two is newer is not known, so one more read settles it.
+        panel.again = seen.table == folders and folders[loc.path] ~= seen.answer
         err = show_listing(found)
+        resume_reads(true)
         if select_path then panel.list:select_id(select_path) end
-      elseif loc and same(loc, panel.loc) then read_failed(err) end
+      elseif loc and same(loc, panel.loc) then listing_failed(err) end
       if err then app:notify(err, "warning") end
       if done then done(found ~= nil, loc) end
       if found then return end
-      if panel.again then refresh() end
+      resume_reads()
       if panel.on_stay then panel.on_stay() end
     end)
+    sync_folders()
   end
 
   -- Show a folder that a dialog has read.
@@ -311,17 +464,19 @@ function M.new(ui, fs, ops, opts)
   -- A folder that opened meanwhile stays, whatever the answer says. When that is
   -- the same folder again, neither answer is known to be the newer one.
   local function load(exec)
-    if reading() and not visiting() then app:cancel_named("folder") end
+    if app.readers and app.readers.folder and not visiting() then app:cancel_named("folder") end
     local loc, shown = panel.loc, panel.shown
-    panel.writing = loc
+    panel.writing = { loc = loc, thread = coroutine.running() }
+    sync_folders()
     local found, err = read_folder(loc, exec)
     panel.writing = nil
     if panel.shown ~= shown then
-      if same(panel.loc, loc) and not visiting() then refresh(true) end
-      return
+      panel.again, err = panel.again or same(panel.loc, loc), nil
+    elseif found then err = show_listing(found)
+    else
+      listing_failed(err)
     end
-    if found then err = show_listing(found) else read_failed(err) end
-    if panel.again and not visiting() then refresh(true) end
+    resume_reads(true)
     return err
   end
 
@@ -332,7 +487,8 @@ function M.new(ui, fs, ops, opts)
       app:notify(err, "error")
     else
       local name = ui.display(entry and entry.name or loc.path:match("[^/]+$") or loc.path)
-      app:notify((action == "edit" and "Editing " or action == "info" and "Properties · " or "Previewing ") .. name .. " →", "success")
+      local doing = action == "edit" and "Editing " or action == "info" and "Properties · " or "Previewing "
+      app:notify(doing .. name .. " →", "success")
     end
     return ok, err
   end
@@ -354,12 +510,13 @@ function M.new(ui, fs, ops, opts)
     local style = ui.file_style{ file = not entry.is_dir, name = entry.name }
     local badge = panel.badge and panel.badge(entry)
     local detail = not entry.is_dir and entry.size and ui.file_size(entry.size) or nil
+    local old = not recursive and panel.old[entry.path] and { "⚠ Not up to date", "warning" } or nil
     if not recursive and (panel.list.width or panel.header_width or 0) >= 80 then
       local when, due = ui.timestamp(entry.mtime, { now = panel.now, days = true, width = 10 })
       if due and (not panel.next_age or due < panel.next_age) then panel.next_age = due end
       detail = detail or ""
       -- 1000.1 to 1023.9 of a unit needs one cell more than the column.
-      local spans = { { detail, "muted", width = math.max(9, ui.width(detail)), align = "right" }, "  " }
+      local spans = { old or { detail, "muted", width = math.max(9, ui.width(detail)), align = "right" }, "  " }
       for _, span in ipairs(ui.file_mode(entry.mode or "          ")) do spans[#spans + 1] = span end
       spans[#spans + 1] = { when, "muted", width = 12, align = "right" }
       detail = spans
@@ -368,7 +525,7 @@ function M.new(ui, fs, ops, opts)
       label = name .. (entry.is_dir and "/" or "") .. (entry.kind == "link" and " ↗" or ""),
       icon = opts.icons ~= false and style.icon or nil, icon_style = style.color,
       badge = badge or (panel.branch and panel.branch() and " "),
-      detail = detail,
+      detail = detail or old and { old },
       style = entry.is_dir and "accent" or nil,
     }
   end
@@ -382,12 +539,7 @@ function M.new(ui, fs, ops, opts)
       if panel.children[e.path] or panel.opening[e.path] then return end
       -- Its rows appear when they arrive. A later fold or refresh stays valid.
       panel.opening[e.path] = true
-      app:effect("expand:" .. e.path, function(exec)
-        local entries, err = fs.list(at(panel.loc, e.path), exec)
-        panel.opening[e.path], panel.children[e.path] = nil, entries
-        populate()
-        if not entries then app:notify(err or "Cannot read directory", "warning") end
-      end)
+      sync_folders()
     end,
     on_open = function(_, e) open_entry(e) end,
     on_toggle = function(_, e, marked) panel.marks[e.path] = marked and e or nil end,
@@ -561,7 +713,8 @@ function M.new(ui, fs, ops, opts)
   local function prompt(title, initial, label, validate, accepted, help, options)
     options = options or {}
     app:prompt{ title = title, value = initial, label = label, placeholder = options.placeholder,
-      validate = not options.read and validate or nil, read = options.read and validate or nil, accepted = accepted, help = help, verb = options.verb or "&Review",
+      validate = not options.read and validate or nil, read = options.read and validate or nil,
+      accepted = accepted, help = help, verb = options.verb or "&Review",
       complete = options.base and completion(options.base, options.panes, options.directories) }
   end
 
@@ -1092,7 +1245,8 @@ function M.new(ui, fs, ops, opts)
   shortcuts[#shortcuts + 1] = { section = "Keys" }
   shortcuts[#shortcuts + 1] = { "↑ ↓ / PgUp PgDn", "Move the selection" }
   shortcuts[#shortcuts + 1] = { "← / →", "Fold / expand" }
-  shortcuts[#shortcuts + 1] = { "Shift+↑↓ / Shift+Click", "Extend marks with Shift and arrows, Home, End, Page Up, Page Down or click", short = "Mark range" }
+  shortcuts[#shortcuts + 1] = { "Shift+↑↓ / Shift+Click",
+    "Extend marks with Shift and arrows, Home, End, Page Up, Page Down or click", short = "Mark range" }
   shortcuts[#shortcuts + 1] = { "Marks", "Hidden marks stay selected", short = "Hidden marks" }
   shortcuts[#shortcuts + 1] = { "Esc", "Clear marks or close Files" }
 
@@ -1108,11 +1262,34 @@ function M.new(ui, fs, ops, opts)
     return true
   end
 
+  -- The folder inside this one whose rows are old, and with it this entry.
+  -- Its own row is news from the folder above, so that one stays usable.
+  local function old_folder(entry)
+    if not entry or not next(panel.old) then return end
+    local dir = parent(at(panel.loc, entry.path))
+    while dir.path ~= panel.loc.path and dir.path ~= "/" do
+      if panel.old[dir.path] then return dir.path, panel.old[dir.path] end
+      dir = parent(dir)
+    end
+  end
+  -- One old row refuses the whole command, so nothing is left out unseen.
+  local function out_of_date(key, entry)
+    if not changes_files[key] then return end
+    if panel.failed then return "This folder" end
+    local entries = section_of[key] ~= "Create" and panel.list:selected_items() or {}
+    if #entries == 0 then entries = { entry } end
+    for _, item in ipairs(entries) do
+      local path = old_folder(item)
+      if path then return ui.display(path:match("[^/]+$")) .. "/" end
+    end
+  end
+
   local function handle(self, key, y)
     if key == "accelerator" then key = alt_keys[y] or key end
     local entry = panel.list:current()
-    if panel.failed and changes_files[key] then
-      self:notify("This folder could not be read again. Refresh it before changing files.", "warning")
+    local old = out_of_date(key, entry)
+    if old then
+      self:notify(old .. " could not be read again. Refresh it before changing files.", "warning")
     elseif key == "quit" and next(panel.marks) then
       panel.marks, panel.list.marked, panel.list.mark_range = {}, {}, nil
       publish_marks()
@@ -1191,6 +1368,7 @@ function M.new(ui, fs, ops, opts)
 
   local summary = ui.summary()
   app = ui.app{
+    host = opts.host,
     compact_max = 50, navigation_hints = false, footer_order = M.footer_order(ui),
     body = ui.column{ panel.header, panel.list, summary },
     option_strip = ui.option_strip{ hidden },
@@ -1219,6 +1397,7 @@ function M.new(ui, fs, ops, opts)
     end,
     on_key = handle,
     on_tick = function(_, now)
+      if panel.holding and not held() then resume_reads(true) end
       return poll_panes() or (panel.next_age ~= nil and (now or os.time()) >= panel.next_age)
     end,
     -- Check the directory watcher about five times a second; the scheduler
@@ -1239,21 +1418,28 @@ function M.new(ui, fs, ops, opts)
       local every = mode == "hidden" and 30 or mode == "idle" and 10 or (big and 8 or 2)
       local changed = opts.watch:poll(clock, every)
       if changed then panel.watch_pending = changed end
-      if not panel.watch_pending or reading() or panel.writing or (panel.watch_rest and clock < panel.watch_rest) then return false end
-      changed, panel.watch_pending = panel.watch_pending, nil
-      local started = os.clock()
-      -- A big folder that keeps changing (/tmp) re-lists at most every 30 s or
-      -- more; Ctrl+R still reads it at once.
-      refresh(true, function()
-        local entries = #(panel.entries or {})
-        local rest = math.max(1, 10 * (os.clock() - started), entries > 2000 and math.max(30, entries / 200) or 0)
-        panel.watch_rest = os.clock() + rest
+      if reading() then return false end
+      if panel.watch_started then
+        -- A big folder that keeps changing (/tmp) re-lists at most every 30 s or
+        -- more; Ctrl+R still reads it at once.
+        local entries, ended = #(panel.entries or {}), panel.watch_started
+        each_entry(function(_, entry) ended = math.max(ended, entry.at or 0, entry.failed_at or 0) end)
+        local rest = math.max(1, 10 * (ended - panel.watch_started),
+          entries > 2000 and math.max(30, entries / 200) or 0)
+        panel.watch_rest, panel.watch_started = ended + rest, nil
         opts.watch:hold(panel.watch_rest)
-      end)
+      end
+      if not panel.watch_pending or held() or (panel.watch_rest and clock < panel.watch_rest) then return false end
+      changed, panel.watch_pending = panel.watch_pending, nil
+      panel.watch_started = clock
+      refresh(true)
       if panel.on_watch then panel.on_watch(changed) end
       return false
     end } or nil,
-    on_refresh = function() refresh() end,
+    on_refresh = function(_, reason)
+      -- The page reads its queries again itself when a key asks.
+      if reason ~= "manual" or not panel.counts or held() then refresh() end
+    end,
     selection_value = function()
       local e = panel.list:current()
       if e then return fs.format(at(panel.loc, e.path)) end
@@ -1271,10 +1457,14 @@ function M.new(ui, fs, ops, opts)
       end
       local left
       local going = visiting()
+      local here_old, why = old_folder(panel.list:current())
       if going and going.loc and going.loc.host and panel.counts then
         left = { { "Reading " .. fs.format(going.loc) .. "…", "muted" } }
       elseif panel.failed and panel.counts then
         left = { { "⚠ Not up to date · " .. ui.display(panel.failed), "warning" } }
+      elseif here_old then
+        local name = ui.display(here_old:match("[^/]+$"))
+        left = { { "⚠ " .. name .. "/ not up to date · " .. ui.display(why), "warning" } }
       elseif panel.counts then
         local metrics = directory_metrics(panel.counts, shown)
         left = ui.metric_spans(metrics, w, opts.icons)
@@ -1289,7 +1479,8 @@ function M.new(ui, fs, ops, opts)
         for _, row in ipairs(panel.list.rows) do
           if panel.marks[row.item.path] then unseen = unseen - 1 end
         end
-        right = { { "✓ " .. count .. " marked" .. (unseen > 0 and " · " .. unseen .. " hidden" or ""), "warning" }, { marked.files > 0 and " · " .. marked.size .. " in files" or "", "muted" } }
+        right = { { "✓ " .. count .. " marked" .. (unseen > 0 and " · " .. unseen .. " hidden" or ""), "warning" },
+          { marked.files > 0 and " · " .. marked.size .. " in files" or "", "muted" } }
       elseif entry then
         right = ui.file_summary(entry, w, opts.icons)
       end
@@ -1301,7 +1492,7 @@ function M.new(ui, fs, ops, opts)
   -- under its headings, even when the directory is large or remote.
   -- "Loading…" holds the list's place until the first listing lands.
   panel.list.received, panel.list.loading = nil, true
-  refresh(false, function()
+  first_read(function()
     if not opts.select or not panel.counts then return end
     panel.list:select_id(opts.select)
     local chosen = panel.list:current()
