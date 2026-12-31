@@ -57,15 +57,13 @@ function M.short(address, here)
 end
 
 -- The agent registered under an address, or nil when it left.
-local rosters = setmetatable({}, { __mode = "k" })
+local listed, roster
 local function member(data, address)
-  local roster = rosters[data]
-  if not roster then
-    roster = {}
+  if data ~= listed then
+    listed, roster = data, {}
     for _, node in ipairs(data.nodes) do
       for _, agent in ipairs(node.agents) do roster[agent.address] = agent end
     end
-    rosters[data] = roster
   end
   return roster[address]
 end

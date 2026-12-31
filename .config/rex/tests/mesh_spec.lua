@@ -376,6 +376,7 @@ describe("Mesh pane", function()
         state.asked = state.asked or {}
         state.asked[#state.asked + 1], state.launched, state.detached = kind, argv, options.detach
       end
+      if kind == "overview" then state.reads = (state.reads or 0) + 1 end
       return { running = function() return state.held ~= nil and state.held[kind] or false end,
         kill = function() state.killed = launches or state.killed end,
         wait = function()
@@ -590,6 +591,27 @@ describe("Mesh pane", function()
     assert.equal("Mesh did not start: Mesh is still shutting down.", app.notice.text)
     app:notify(nil)
     assert.truthy(screen():find("Newer purpose", 1, true))
+  end)
+
+  it("asks again after a failure as every query does, and at once with Refresh", function()
+    local state = { reply = json.encode({ error = "The daemon does not answer." }) }
+    local app = launch(state)
+    app:frame(90, 30)
+    pass(app)
+    local reads = state.reads
+    for second = 1, 60 do app:on_tick(second) end
+    app:poll_work(clock)
+    assert.equal(reads, state.reads, "A tick reads nothing by itself")
+    clock = clock + 300
+    app:poll_work(clock)
+    assert.equal(reads + 1, state.reads)
+    pass(app)
+    state.reply = healthy()
+    app:handle("refresh")
+    pass(app, 1)
+    assert.equal(reads + 2, state.reads)
+    pass(app, 1)
+    assert.truthy(plain((app:frame(90, 30))):find("agent-reviewer", 1, true))
   end)
 
   it("starts once, however often F5 is pressed", function()

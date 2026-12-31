@@ -21,14 +21,14 @@ local function full_text(exec, post)
 end
 
 -- Every reply has a new time. One that says nothing else new is the answer that is shown already.
-local text_of = setmetatable({}, { __mode = "k" })
+local last = {}
 local function overview(exec, context)
   local result, err = exec(command("overview"), { timeout = 15, stdin = "" })
   local reply, why = model.reply(result, err, rex.json.decode)
   if not reply then return nil, why end
   local text = result.stdout:gsub('"now": [%d.]+', "", 1)
-  if context.data and text_of[context.data] == text then return context.data end
-  text_of[reply] = text
+  if context.data and context.data == last.data and text == last.text then return context.data end
+  last = { data = reply, text = text }
   return reply
 end
 
@@ -42,9 +42,7 @@ local function follow(page, show)
       model.due = nil
       show()
     end)
-  function page:on_tick(now)
-    -- After failures a query waits up to five minutes. The mesh is on this computer, so ask sooner.
-    if problem and now % 30 == 0 then ui.refetch(self) end
+  function page.on_tick(_, now)
     -- An age on screen has passed its step.
     if not data or now < (model.due or math.huge) then return false end
     model.due = nil
