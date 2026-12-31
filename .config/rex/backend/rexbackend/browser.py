@@ -1,6 +1,6 @@
 """Browser: the Rex URL picker's address history, listeners and tunnels.
 
-  browser <add|pin|remove|clear|search|list|normalize|stamp>   value on stdin, JSON reply
+  browser <add|pin|unpin|remove|clear|search|list|normalize|stamp>   value on stdin, JSON reply
   browser listening [<ports from the last scan>]               servers listening here (text)
   browser close-tunnel <local port> <argv…>                    runs argv once no browser tab
                                                                shows localhost:<local port>
@@ -60,8 +60,9 @@ def history(path, operation, value=""):
             # Row IDs preserve recency even when two panes submit in the same second.
             db.execute("""INSERT OR REPLACE INTO urls (url, pinned)
                           VALUES (?, COALESCE((SELECT pinned FROM urls WHERE url = ?), 0))""", (url, url))
-        elif operation == "pin":
-            db.execute("UPDATE urls SET pinned = 1 - pinned WHERE url = ?", (value,))
+        elif operation in ("pin", "unpin"):
+            # The wanted state, so a repeat after a lost reply changes nothing.
+            db.execute("UPDATE urls SET pinned = ? WHERE url = ?", (operation == "pin", value))
         elif operation == "remove":
             db.execute("DELETE FROM urls WHERE url = ?", (value,))
         elif operation == "clear":
@@ -72,7 +73,7 @@ def history(path, operation, value=""):
             return {"items": [{"url": url, "pinned": bool(pin)} for url, pin in rows]}
         elif operation != "list":
             raise ValueError("Unknown history operation")
-        if operation in ("add", "pin"):
+        if operation in ("add", "pin", "unpin"):
             db.execute("""DELETE FROM urls WHERE rowid IN
                           (SELECT rowid FROM urls WHERE pinned = 0 ORDER BY rowid DESC LIMIT -1 OFFSET 50)""")
         return [{"url": url, "pinned": bool(pin)} for url, pin in
@@ -88,12 +89,28 @@ def stamp(path):
     return {"mtime": info.st_mtime_ns, "size": info.st_size}
 
 
+def run(argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=6, env=dict(os.environ, LC_ALL="C"))
+
+
 def output(argv):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=6,
-                              env=dict(os.environ, LC_ALL="C")).stdout
+        return run(argv).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def sockets(argv):
+    """What the tool lists. An empty answer means that nothing listens, so a failure is an error."""
+    try:
+        done = run(argv)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{argv[0]} did not answer in time") from None
+    problem = done.stderr.strip()
+    # lsof also exits with 1 when it finds nothing.
+    if done.returncode and (problem or argv[0] != "lsof"):
+        raise ValueError(f"{argv[0]}: {problem.splitlines()[0] if problem else f'exit {done.returncode}'}")
+    return done.stdout
 
 
 def listening(last):
@@ -102,11 +119,13 @@ def listening(last):
     A cheap pass first: when the listening ports match the last scan's, it
     answers @@same and skips the owner lookup."""
     if shutil.which("ss"):
-        sockets = [line.split() for line in output(["ss", "-H", "-ltn"]).splitlines()]
-        ports = "".join(fields[3] + " " for fields in sorted(sockets, key=lambda f: f[3:4]) if len(fields) > 3)
+        plain = sockets(["ss", "-H", "-ltn"])
+        found = [line.split() for line in plain.splitlines()]
+        ports = "".join(fields[3] + " " for fields in sorted(found, key=lambda f: f[3:4]) if len(fields) > 3)
         if last and ports == last:
             return "@@same\n"
-        owners = output(["ss", "-H", "-ltnp"]).rstrip("\n")
+        # Without the owners the ports are still worth showing.
+        owners = (output(["ss", "-H", "-ltnp"]) or plain).rstrip("\n")
         parts = ["@@ports " + ports, "@@ss", owners]
         # Thread names ("MainThread") hide the program: list each owner's command line too.
         pids = sorted(set(re.findall(r"pid=(\d+)", owners)), key=int)
@@ -114,20 +133,39 @@ def listening(last):
             parts += ["@@ps", output(["ps", "-o", "pid=,args=", "-p", ",".join(pids)]).rstrip("\n")]
         return "\n".join(parts) + "\n"
     if shutil.which("lsof"):
-        return "@@lsof\n" + output(["lsof", "-nP", "-w", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-F0pcn"])
-    return ""
+        return "@@lsof\n" + sockets(["lsof", "-nP", "-w", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-F0pcn"])
+    raise ValueError("ss or lsof is not installed")
+
+
+def tab_open(port):
+    """Whether a browser tab shows localhost:<port>. None without a real answer."""
+    try:
+        done = run(["terminal-browser", "ls", "--json"])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if done.returncode else re.search(rf"localhost:{int(port)}(?!\d)", done.stdout) is not None
 
 
 def close_tunnel(port, argv):
     time.sleep(30)
-    while "localhost:%s" % port in output(["terminal-browser", "ls", "--json"]):
+    failures = 0
+    while True:
+        shown = tab_open(port)
+        failures = failures + 1 if shown is None else 0
+        # A forward in use outlives a failed look. Without any browser it goes after a minute.
+        if shown is False or failures == 6:
+            break
         time.sleep(10)
     os.execvp(argv[0], argv)
 
 
 def main(args):
     if args[:1] == ["listening"]:
-        sys.stdout.write(listening(args[1] if len(args) > 1 else ""))
+        try:
+            sys.stdout.write(listening(args[1] if len(args) > 1 else ""))
+        except (ValueError, OSError) as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
         return 0
     if args[:1] == ["close-tunnel"] and len(args) > 2:
         close_tunnel(args[1], args[2:])

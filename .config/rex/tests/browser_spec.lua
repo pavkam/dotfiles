@@ -1,0 +1,618 @@
+-- The Browser address picker with a fake Rex host. A test answers each command
+-- itself, so a reply can be late, lost or wrong.
+-- Run with: busted (from .config/rex)
+local json = require("tests.support.json")
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
+local ui = dofile(root .. "/lib/ui.lua")
+local SITE = "https://example.org/"
+local MOVED = "The pane is on another host now"
+
+describe("Browser", function()
+  local saved, clock, jobs, held, reply, pane, splits, focused, detached, installed
+
+  -- The pane runs a local shell, a local container or an ssh client.
+  local function at_local() pane = { process = { foreground = { name = "bash", pid = 1 }, child = { pid = 1 } } } end
+  local function at_ssh(name)
+    pane = { process = { foreground = { name = "ssh", pid = name == "one" and 7 or 8 }, child = { pid = 1 } },
+      argv = "ssh " .. name, host = name }
+  end
+  local function at_container()
+    pane = { process = { foreground = { name = "docker", pid = 9 }, child = { pid = 1 } },
+      argv = "docker exec -it web bash" }
+  end
+
+  before_each(function()
+    saved, clock = { rex = _G.rex, ui = _G.ui, which = getmetatable(ui.here()).which }, math.ceil(os.clock())
+    jobs, held, splits, focused, detached, installed = {}, {}, {}, {}, {}, true
+    ui.host.reset()
+    at_local()
+    reply = {
+      list = function() return { { url = SITE, pinned = false } } end,
+      normalize = function(job) return job.stdin:match("^%d+$") and "http://localhost:" .. job.stdin or job.stdin end,
+      add = function() return { { url = SITE } } end,
+      pin = function(job) return { { url = job.stdin, pinned = true } } end,
+      unpin = function(job) return { { url = job.stdin, pinned = false } } end,
+      remove = function() return json.array() end,
+      clear = function() return json.array() end,
+      listening = function() return { text = "@@ports 0.0.0.0:3000 \n@@ss\nLISTEN 0 5 0.0.0.0:3000 0.0.0.0:* "
+        .. "users:((\"node\",pid=9,fd=3))\n" } end,
+      tabs = function() return { browsers = { { key = "k", pane = { pane = "target" } } } } end,
+      ["new-tab"] = function() return { text = "" } end,
+      ["free-port"] = function() return { text = "45001\n" } end,
+      forward = function() return { text = "" } end,
+      cancel = function() return { text = "" } end,
+      external = function() return { text = "" } end,
+    }
+  end)
+  after_each(function()
+    _G.rex, _G.ui = saved.rex, saved.ui
+  end)
+
+  local function name_of(argv)
+    local text = table.concat(argv, " ")
+    if argv[1] == "ps" then return "ps" end
+    if text:find("build.py", 1, true) then return "build" end
+    if argv[1] == "terminal-browser" then return argv[2] == "ls" and "tabs" or argv[2] end
+    if argv[1] == "open" or argv[1] == "xdg-open" then return "external" end
+    if argv[1] == "ssh" then
+      if argv[2] == "-G" or text:find(" -G ", 1, true) then return "config" end
+      for i, word in ipairs(argv) do if word == "-O" then return argv[i + 1] end end
+      return text:find("listening", 1, true) and "listening" or "true"
+    end
+    if argv[3] == "browser" then return argv[4] end
+    if argv[3] == "host" then return argv[4] end
+    return argv[1]
+  end
+  local function answer(job)
+    local make = reply[job.name]
+    local value = make and make(job)
+    if job.name == "build" then value = { text = ("a"):rep(64) .. " /dev/null\n" }
+    elseif job.name == "ps" then value = { text = pane.argv .. "\n" }
+    elseif job.name == "config" then value = { text = "hostname " .. pane.host .. "\nuser me\nport 22\n" }
+    elseif job.name == "check" then value = { code = 255, err = "No master" }
+    elseif value == nil then value = { text = "" } end
+    if value.lost then return { ok = false, stdout = "", stderr = "" } end
+    if value.code then return { ok = false, code = value.code, stdout = "", stderr = value.err or "" } end
+    return { ok = true, code = 0, stdout = value.text or json.encode(value), stderr = "" }
+  end
+
+  local function launch(args, reload_state)
+    local app
+    args = args or {}
+    args.history_store = "/nonexistent"
+    local host = { args = args, json = json, session_id = "s", block_id = "picker", exec = {},
+      block = { call = function(_, method)
+        if method == "process" then return pane.process end
+        if method == "list_dir" then return { status = "ok", path = "/" } end
+      end },
+      session = { new_split = function(spec) splits[#splits + 1] = spec return {} end,
+        set_block_label = function() return {} end,
+        focus_block = function(spec) focused[#focused + 1] = spec.block_id return {} end },
+      call = function() return {} end }
+    function host.exec.start(argv, options)
+      options = options or {}
+      local job = { argv = argv, name = name_of(argv), stdin = options.stdin }
+      if options.detach then detached[#detached + 1] = argv return job end
+      function job:running() return not self.result and not self.killed end
+      function job:kill() self.killed = true end
+      function job:wait()
+        self.result = self.result or answer(self)
+        return self.result
+      end
+      if not held[job.name] then job.result = answer(job) end
+      jobs[#jobs + 1] = job
+      return job
+    end
+    setmetatable(host.exec, { __call = function(_, argv, options) return host.exec.start(argv, options):wait() end })
+    local facade = setmetatable({ reload_state = reload_state }, { __index = ui })
+    function facade.plugin_dir() return root .. "/plugins/browser/" end
+    function facade.here()
+      return { which = function() return installed and "/bin/terminal-browser" or nil end,
+        hostname = function() return "desk" end }
+    end
+    function facade.app(opts)
+      opts.host = host
+      app = ui.app(opts)
+      function app:run(status) self.status = status end
+      return app
+    end
+    _G.rex, _G.ui = host, facade
+    assert(loadfile(root .. "/plugins/browser/viewer.lua"))()
+    return app
+  end
+
+  local function pass(app, times, seconds)
+    for _ = 1, times or 40 do
+      clock = clock + (seconds or 0.05)
+      app:poll_work(clock)
+      if app.closed then app:holds_close() end
+    end
+    return (table.concat((app:frame(110, 26)), "\n"):gsub("\27%[[%d;]*m", ""))
+  end
+  local function gone(app) return app.closed and not app:holds_close() end
+  local function has(text, words) assert(text:find(words, 1, true), "Missing " .. words .. " in\n" .. text) end
+  local function lacks(text, words) assert(not text:find(words, 1, true), words .. " in\n" .. text) end
+  local function all(name)
+    local found = {}
+    for _, job in ipairs(jobs) do if job.name == name then found[#found + 1] = job end end
+    return found
+  end
+  local function count(name) return #all(name) end
+  local function last(name) local found = all(name) return found[#found] end
+  local function release(name)
+    held[name] = nil
+    for _, job in ipairs(all(name)) do if job:running() then job.result = answer(job) end end
+  end
+  local function enter(app, text)
+    if text then app:handle("insert", text) end
+    app:handle("open")
+  end
+  local function started(args)
+    local app = launch(args)
+    pass(app)
+    return app
+  end
+  local function in_tab(more)
+    local args = { target = "target" }
+    for name, value in pairs(more or {}) do args[name] = value end
+    return args
+  end
+
+  describe("open", function()
+    it("opens a page beside the picker, saves it and closes", function()
+      local app = started()
+      enter(app, SITE)
+      pass(app)
+      assert.is_true(gone(app))
+      assert.same({ "terminal-browser", "open", SITE }, splits[1].layout.block.options.command)
+      assert.equal(SITE, last("add").stdin)
+    end)
+
+    it("never opens a page twice because the history failed", function()
+      for _, args in ipairs({ {}, in_tab() }) do
+        jobs, splits = {}, {}
+        local add = reply.add
+        reply.add = function() return { code = 1, err = "disk full" } end
+        local app = started(args)
+        enter(app, SITE)
+        local text = pass(app)
+        has(text, "Page opened, but not saved in the history. Enter saves it")
+        has(text, "disk full")
+        assert.is_nil(app.closed)
+        assert.is_false(app:can_reload())
+        assert.equal(0, #focused)
+        reply.add = add
+        app:handle("open")
+        pass(app)
+        assert.is_true(gone(app))
+        assert.equal(2, count("add"))
+        assert.equal(1, args.target and count("new-tab") or #splits)
+      end
+      assert.same({ "target" }, focused)
+    end)
+
+    it("opens another address, or the same one again after the field changed", function()
+      reply.add = function() return { code = 1, err = "disk full" } end
+      local app = started(in_tab())
+      enter(app, SITE)
+      pass(app)
+      app:handle("insert", "other")
+      lacks(pass(app), "Enter saves it")
+      assert.is_true(app:can_reload())
+      app:handle("open")
+      pass(app)
+      assert.equal(2, count("new-tab"))
+      assert.equal(SITE .. "other", last("new-tab").argv[5])
+    end)
+
+    it("asks before it repeats an open without an answer", function()
+      local app = started(in_tab())
+      reply["new-tab"] = function() return { lost = true } end
+      enter(app, SITE)
+      has(pass(app, 40), "The page may be open already. Enter opens it again")
+      assert.equal(1, count("new-tab"))
+      assert.equal(0, count("add"))
+      reply["new-tab"] = function() return { code = 1, err = "No such browser" } end
+      app:handle("open")
+      local text = pass(app)
+      has(text, "No such browser")
+      lacks(text, "may be open")
+      assert.equal(2, count("new-tab"))
+    end)
+
+    it("runs one open at a time", function()
+      held["new-tab"] = true
+      local app = started(in_tab())
+      enter(app, SITE)
+      pass(app)
+      app:handle("open")
+      has(pass(app), "Still opening a page")
+      release("new-tab")
+      pass(app)
+      assert.equal(1, count("new-tab"))
+      assert.is_true(gone(app))
+    end)
+
+    it("opens nothing after Esc, and finishes a page that was asked for", function()
+      held.normalize = true
+      local app = started(in_tab())
+      enter(app, SITE)
+      pass(app)
+      app:handle("quit")
+      pass(app)
+      assert.is_false(gone(app))
+      release("normalize")
+      pass(app)
+      assert.is_true(gone(app))
+      assert.equal(0, count("new-tab"))
+      held["new-tab"] = true
+      app = started(in_tab())
+      enter(app, SITE)
+      pass(app)
+      app:handle("quit")
+      release("new-tab")
+      pass(app)
+      assert.is_true(gone(app))
+      assert.equal(1, count("new-tab"))
+      assert.equal(1, count("add"))
+    end)
+
+    it("stays open when the history fails after Esc", function()
+      held["new-tab"] = true
+      reply.add = function() return { code = 1, err = "disk full" } end
+      local app = started(in_tab())
+      enter(app, SITE)
+      pass(app)
+      app:handle("quit")
+      release("new-tab")
+      has(pass(app), "Page opened, but not saved in the history")
+      app.notice = nil -- it expires
+      has(pass(app), "Enter saves it")
+      assert.is_nil(app.closed)
+    end)
+
+    it("opens nothing when the pane is closed on the way", function()
+      held.normalize = true
+      local app = started(in_tab())
+      enter(app, SITE)
+      pass(app)
+      app:shutdown()
+      assert.equal(0, count("new-tab"))
+    end)
+
+    it("says what is missing", function()
+      installed = false
+      local app = started()
+      enter(app, SITE)
+      has(pass(app), "Install terminal-browser on desk")
+      installed = true
+      reply.tabs = function() return { browsers = json.array() } end
+      app = started(in_tab())
+      enter(app, SITE)
+      has(pass(app), "Browser unavailable")
+      assert.equal(0, count("new-tab"))
+    end)
+
+    it("uses the desktop's browser in the background", function()
+      held.external = true
+      local app = started()
+      local function external()
+        for _, action in ipairs(app.actions()) do
+          if action.label:find("^External browser") then return action.run() end
+        end
+      end
+      app:handle("down")
+      external()
+      pass(app)
+      assert.equal(1, count("external"))
+      assert.is_true(last("external"):running())
+      last("external").result = { ok = false, stdout = "", stderr = "" }
+      has(pass(app), "may be open already")
+      release("external")
+      external()
+      pass(app)
+      assert.is_nil(app.closed)
+      assert.equal(0, count("add"))
+    end)
+  end)
+
+  describe("localhost", function()
+    local work = { work_block = "work" }
+    local function forwarded(place)
+      at_ssh(place or "one")
+      local app = started(in_tab(work))
+      enter(app, "4000")
+      return app
+    end
+
+    it("opens here only for a pane on this machine", function()
+      local app = started(in_tab(work))
+      enter(app, "4000")
+      pass(app)
+      assert.equal("http://localhost:4000", last("new-tab").argv[5])
+      assert.equal(0, count("forward"))
+    end)
+
+    it("goes through a forward for an ssh pane, which ends with the tab", function()
+      local app = forwarded()
+      pass(app)
+      assert.is_true(gone(app))
+      assert.equal("http://localhost:45001", last("new-tab").argv[5])
+      assert.equal("http://localhost:4000", last("add").stdin)
+      assert.equal(1, #detached)
+      local text = table.concat(detached[1], " ")
+      has(text, "close-tunnel 45001 ssh")
+      has(text, "-O cancel -L 127.0.0.1:45001:127.0.0.1:4000 -- one")
+    end)
+
+    it("is refused in a container, where only an explicit choice opens this machine's", function()
+      at_container()
+      local app = started(in_tab(work))
+      enter(app, "4000")
+      has(pass(app), "localhost is on Local › web, which this browser can't reach")
+      assert.equal(0, count("new-tab"))
+      for _, action in ipairs(app.actions()) do
+        if action.label:find("^External browser") then action.run() end
+      end
+      pass(app)
+      assert.equal(0, count("external"))
+      for _, action in ipairs(app.actions()) do
+        if action.label == "Open on desk" then
+          assert.is_true(action.enabled())
+          action.run()
+        end
+      end
+      pass(app)
+      assert.equal("http://localhost:4000", last("new-tab").argv[5])
+    end)
+
+    it("is refused behind another host", function()
+      at_ssh("one")
+      local app = started(in_tab(work))
+      app.where = setmetatable({ via = { { kind = "ssh", label = "two" } } }, { __index = app.where })
+      enter(app, "4000")
+      has(pass(app), "can't reach")
+      assert.equal(0, count("new-tab") + count("forward"))
+    end)
+
+    it("opens nothing when the pane has moved, with other addresses unaffected", function()
+      held.normalize = true
+      local app = started(in_tab(work))
+      enter(app, "4000")
+      pass(app, 2)
+      at_ssh("one")
+      release("normalize")
+      has(pass(app, 4), MOVED)
+      assert.equal(0, count("new-tab") + count("forward"))
+      app:handle("clear")
+      enter(app, SITE)
+      pass(app)
+      assert.equal(SITE, last("new-tab").argv[5])
+    end)
+
+    it("ends the forward on the first host when the pane moves in between", function()
+      held.forward = true
+      local app = forwarded()
+      pass(app)
+      at_ssh("two")
+      release("forward")
+      has(pass(app), MOVED)
+      assert.equal(0, count("new-tab"))
+      has(table.concat(last("cancel").argv, " "), "-- one")
+      assert.equal(0, #detached)
+    end)
+
+    it("removes the forward after Esc, and leaves it to the watcher when that fails", function()
+      held.forward = true
+      local app = forwarded()
+      pass(app)
+      app:handle("quit")
+      release("forward")
+      pass(app)
+      assert.is_true(gone(app))
+      assert.equal(0, count("new-tab") + #detached)
+      assert.equal(1, count("cancel"))
+      held.forward = true
+      reply.cancel = function() return { lost = true } end
+      app = forwarded()
+      pass(app)
+      app:handle("quit")
+      release("forward")
+      pass(app)
+      assert.equal(1, #detached)
+    end)
+
+    it("watches a forward without an answer, and never uses an old one", function()
+      reply.forward = function() return { lost = true } end
+      local app = forwarded()
+      has(pass(app), "Can't reach one:4000")
+      assert.equal(1, #detached)
+      has(table.concat(detached[1], " "), "-- one")
+      assert.equal(0, count("new-tab"))
+      reply.forward = nil
+      reply["free-port"] = function() return { text = "45002\n" } end
+      reply["new-tab"] = function() return { code = 1, err = "No such browser" } end
+      app:handle("open")
+      pass(app)
+      reply["free-port"] = function() return { text = "45003\n" } end
+      app:handle("open")
+      pass(app)
+      assert.equal("http://localhost:45003", last("new-tab").argv[5])
+      assert.equal(2, count("cancel"))
+    end)
+
+    it("does not open again on another host after the history failed", function()
+      reply.add = function() return { code = 1, err = "disk full" } end
+      local app = forwarded()
+      has(pass(app), "Enter saves it")
+      at_ssh("two")
+      lacks(pass(app, 40, 0.5), "Enter saves it")
+      app:handle("open")
+      pass(app)
+      assert.equal(2, count("new-tab"))
+    end)
+
+    it("waits for the host with an address given at the start", function()
+      at_ssh("one")
+      local app = launch(in_tab{ work_block = "work", url = "4000" })
+      assert.equal(0, count("normalize"))
+      assert.is_false(app:can_reload())
+      pass(app, 20)
+      assert.equal("http://localhost:45001", last("new-tab").argv[5])
+      -- Typing drops it.
+      jobs = {}
+      app = launch(in_tab{ work_block = "work", url = "4000" })
+      app:handle("insert", "x")
+      pass(app, 20)
+      assert.equal(0, count("normalize") + count("new-tab"))
+      -- Another address needs no host.
+      app = launch(in_tab{ work_block = "work", url = SITE })
+      pass(app, 1)
+      assert.equal(1, count("normalize"))
+      -- A reload does not open it again.
+      jobs = {}
+      app = launch(in_tab{ work_block = "work", url = SITE }, {})
+      pass(app, 20)
+      assert.equal(0, count("normalize"))
+    end)
+
+    it("is refused while the host is unknown or gone", function()
+      held.ps = true
+      at_ssh("one")
+      local app = launch(in_tab(work))
+      pass(app, 2)
+      enter(app, "4000")
+      lacks(pass(app, 1), "on Finding host")
+      has(pass(app), "Still looking for the work pane's host")
+      pane = {}
+      app = started(in_tab(work))
+      has(pass(app), "The work pane is gone")
+      enter(app, "4000")
+      has(pass(app), "The work pane is gone")
+      assert.equal(0, count("new-tab"))
+    end)
+  end)
+
+  describe("history", function()
+    it("sends the wanted pin, also twice in a row", function()
+      held.pin, held.unpin = true, true
+      local app = started()
+      app:handle("down")
+      app:handle("down")
+      assert.equal(SITE, app:selection_value())
+      app:handle("pin")
+      app:handle("pin")
+      pass(app)
+      release("pin")
+      pass(app)
+      assert.equal(1, count("pin"))
+      assert.equal(1, count("unpin"))
+      assert.equal(SITE, last("unpin").stdin)
+      release("unpin")
+      reply.list = function() return { { url = SITE, pinned = true } } end
+      reply.pin = function() return { lost = true } end
+      pass(app)
+      reply.list = function() return { { url = SITE, pinned = false } } end
+      app:handle("refresh")
+      pass(app)
+      app:handle("pin")
+      has(pass(app), "History unavailable")
+      app:handle("pin")
+      pass(app)
+      assert.equal(3, count("pin"))
+      assert.equal(1, count("unpin"))
+    end)
+
+    it("says when the address was removed elsewhere", function()
+      local app = started()
+      app:handle("down")
+      app:handle("down")
+      reply.pin = function() return { { url = "https://other.example/" } } end
+      reply.list = reply.pin
+      app:handle("pin")
+      local text = pass(app)
+      has(text, "no longer in the history")
+      has(text, "other.example")
+      lacks(text, SITE)
+    end)
+
+    it("keeps the rows when a read or a write fails, and recovers", function()
+      local app = started()
+      reply.list = function() return { code = 1, err = "database is locked" } end
+      app:handle("refresh")
+      local text = pass(app)
+      has(text, SITE)
+      has(text, "database is locked")
+      reply.remove = function() return { code = 1, err = "disk full" } end
+      app:handle("down")
+      app:handle("down")
+      app:handle("remove")
+      text = pass(app)
+      has(text, SITE)
+      has(text, "disk full")
+      reply.list = function() return { { url = SITE }, { url = "https://new.example/" } } end
+      app:handle("refresh")
+      text = pass(app)
+      has(text, "new.example")
+      lacks(text, "locked")
+    end)
+  end)
+
+  describe("listeners", function()
+    it("shows a failure, keeps the rows and recovers", function()
+      local app = started()
+      has(pass(app), "3000   node")
+      reply.listening = function() return { code = 1, err = "ss: Cannot open netlink socket" } end
+      app:handle("refresh")
+      local text = pass(app)
+      has(text, "Can't read listeners")
+      has(text, "3000   node")
+      reply.listening = function() return { text = "@@ports \n@@ss\n\n" } end
+      app:handle("refresh")
+      text = pass(app)
+      lacks(text, "Can't read listeners")
+      lacks(text, "3000   node")
+    end)
+
+    it("shows a failure without any earlier rows", function()
+      reply.listening = function() return { code = 1, err = "ss or lsof is not installed" } end
+      has(pass(started()), "Can't read listeners")
+    end)
+
+    it("names a problem on this side instead of a silent host", function()
+      at_ssh("one")
+      local build = require("dot.backend").blob
+      require("dot.backend").blob = function() -- luacheck: ignore
+        return nil, "Cannot build the Rex backend: no space left"
+      end
+      local ok, text = pcall(function() return pass(started({ work_block = "work" })) end)
+      require("dot.backend").blob = build -- luacheck: ignore
+      assert(ok, text)
+      has(text, "Can't read listeners · Cannot build the Rex backend: no space left")
+    end)
+
+    it("asks for the owners again only when the sockets changed, on Ctrl+R or on another host", function()
+      at_ssh("one")
+      local app = started({ work_block = "work" })
+      local listing = reply.listening
+      has(pass(app), "3000   node")
+      local function known() return table.concat(last("listening").argv, " "):find("0.0.0.0:3000", 1, true) ~= nil end
+      assert.is_false(known())
+      reply.listening = function() return { text = "@@same\n" } end
+      local asked = count("listening")
+      has(pass(app, 24, 0.5), "3000   node")
+      assert.is_true(count("listening") > asked and known())
+      reply.listening = listing
+      app:handle("refresh")
+      pass(app)
+      assert.is_false(known())
+      held.listening = true
+      at_ssh("two")
+      lacks(pass(app, 8, 1), "3000   node")
+      assert.is_false(known())
+      reply.listening = function() return { text = "@@same\n" } end
+      release("listening")
+      lacks(pass(app, 8, 0.2), "3000   node")
+    end)
+  end)
+end)

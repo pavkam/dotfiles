@@ -4,19 +4,37 @@ local args = rex.args
 -- viewer runs; on another Rex host it arrives with the bundle (ui.command).
 local backend = require("dot.backend")
 local icons = args.icons ~= false
-local app, message
--- A work pane running plain ssh: loopback addresses mean that machine, so
--- they open through a forward on the pane's own SSH connection.
-local place = ui.host and args.work_block and ui.host.where(rex, args.work_block, nil, { discover = false })
-if place and not (place.kind == "ssh" and place.ssh and not place.via) then place = nil end
-local function history(op, value, exec)
-  local result, err = backend.run({ exec = exec or function(argv, opts) return app:exec(argv, opts) end }, "browser", { op },
-    { stdin = value or "", timeout = 4 })
-  if not result or not result.ok then
-    message = err or (result and result.stderr or "History unavailable"):gsub("%s+$", "")
-    return
-  end
-  return rex.json.decode(result.stdout)
+local app
+local history_key = { "browser", "history" }
+
+-- Where localhost addresses lead. Only a pane that is known to run on this
+-- machine, or no work pane at all, means this machine. A plain ssh pane gets a
+-- forward on its own SSH connection. Anything else is out of reach.
+local function on_this_machine(where) return not args.work_block or (where and where.kind == "local") end
+local function forwards(where) return where and where.kind == "ssh" and where.ssh and not where.via end
+local function place_suffix(where)
+  if on_this_machine(where) or not ui.host.known(where) then return "" end
+  return " on " .. ui.host.label(where)
+end
+local function place_name(where) return ui.host.label(where) or "the work pane's machine" end
+local function out_of_reach(where)
+  if on_this_machine(where) or forwards(where) then return end
+  if not where or where.kind == "pending" then return "Still looking for the work pane's host" end
+  if where.kind == "unreachable" then return "The work pane is gone" end
+  return "localhost is on " .. place_name(where) .. ", which this browser can't reach"
+end
+
+-- The third result is true when there was no answer, so nobody knows what happened.
+local function command_error(result, err, failure)
+  local text = (result and result.stderr or ""):gsub("%s+$", "")
+  return text ~= "" and text or err or failure, not result or result.code == nil
+end
+local function history(exec, op, value)
+  local result, err = backend.run({ exec = exec }, "browser", { op }, { stdin = value or "", timeout = 4 })
+  if not result or not result.ok then return nil, (command_error(result, err, "History unavailable")) end
+  local ok, answer = pcall(rex.json.decode, result.stdout)
+  if ok and answer ~= nil then return answer end
+  return nil, "History unavailable"
 end
 
 -- Typed text that looks like an address gets an Open row above the history,
@@ -30,7 +48,7 @@ local function fallback(text)
     local n = tonumber(port)
     if n < 1 or n > 65535 then return end
     return { fallback = true, text = port, url = "http://localhost:" .. port,
-      label = "Open localhost:" .. port .. (place and " on " .. place.label or "") }
+      label = "Open localhost:" .. port .. place_suffix(app.where) }
   end
   local scheme = text:match("^(%a[%w+.-]*)://")
   if scheme and scheme ~= "http" and scheme ~= "https" then return end
@@ -50,33 +68,8 @@ local function loopback(url)
   return scheme, tonumber(port) or (scheme == "https" and 443 or 80), rest
 end
 
--- Cancels a forward once no browser tab shows its port any more.
-local function watch(spec, local_port)
-  local cancel = type(rex.exec) == "table" and rex.exec.start and ui.host.control(place, "cancel", { "-L", spec })
-  if not cancel then return end
-  local args = { "close-tunnel", tostring(local_port) }
-  for _, word in ipairs(cancel) do args[#args + 1] = word end
-  rex.exec.start(backend.command({}, "browser", args), { detach = true })
-end
-
-local tunnels = {}
-local function through_tunnel(url)
-  if not place then return url end
-  local scheme, port, rest = loopback(url)
-  if not scheme then return url end
-  local local_port = tunnels[port]
-  if not local_port then
-    local spec
-    local_port, spec = ui.host.forward(place, port)
-    if not local_port then return nil, "Cannot reach " .. place.label .. ":" .. port .. " · " .. tostring(spec) end
-    tunnels[port] = local_port
-    watch(spec, local_port)
-  end
-  return ("%s://localhost:%d%s"):format(scheme, local_port, rest)
-end
 -- TCP listeners on the work pane's machine (over its ssh connection for an ssh pane),
 -- read in the background while the picker is open. System ports stay hidden unless typed.
-local listen_place = ui.host and args.work_block and ui.host.where(rex, args.work_block, nil, { discover = false })
 local system_ports = { [22] = true, [25] = true, [53] = true, [111] = true, [143] = true, [587] = true,
   [631] = true, [993] = true }
 -- Dev servers lead; daemons and ephemeral ports (32768 and up) wait for a typed filter.
@@ -151,28 +144,18 @@ local function parse_listeners(text)
   return items
 end
 local history_items, listening_items = {}, {}
-local listen_error, listen_scan
--- The last scan's listening sockets; the scan skips the costly owner lookup while they match.
-local listen_ports
-local function with_fallback(items)
-  if items then
-    history_items = {}
-    for _, item in ipairs(items) do
-      if not item.fallback and not item.listening then history_items[#history_items + 1] = item end
-    end
-  end
+local history_error, listen_error
+local function merged_items()
   local merged = { fallback(typed) }
   for _, item in ipairs(listening_items) do
     if typed ~= "" or not quiet(item) then merged[#merged + 1] = item end
   end
-  for _, item in ipairs(history_items) do
-    if not item.fallback and not item.listening then merged[#merged + 1] = item end
-  end
+  for _, item in ipairs(history_items) do merged[#merged + 1] = item end
   return merged
 end
 
 local list = ui.grouped_list{
-  icons = icons, open_on_click = true, center_empty = true, highlight_changes = true,
+  icons = icons, open_on_click = true, center_empty = true, highlight_changes = true, loading = true,
   -- From 120 columns, Pinned, Listening and Recent sit side by side.
   group_columns = 120,
   groups = {
@@ -220,12 +203,29 @@ local field = ui.search_field(list, {
   prefix = "  › ", placeholder = "URL, port or filter…", select_first = true,
 })
 local filter_changed = field.on_change
+local start_address -- waits for the first known host
 function field:on_change(value)
-  typed = value
+  typed, start_address = value, nil
   -- Typing only changes which rows show; it never counts as new history.
-  list:quietly(list.set_items, with_fallback(list.items))
+  list:quietly(list.set_items, merged_items())
   filter_changed(self, value)
 end
+
+-- A page that opened although its address could not be saved. It holds for that
+-- address on that host, while the field and the selection stay as they are.
+local unsaved
+local function selected_url()
+  local item = list:current()
+  return item and item.url
+end
+local function host_id() return app.where and app.where.id end
+local function unsaved_visit()
+  if unsaved and (unsaved.where_id ~= host_id() or unsaved.typed ~= field.value
+      or unsaved.selected ~= selected_url()) then unsaved = nil end
+  return unsaved
+end
+local function saves_it(why) return "Page opened, but not saved in the history. Enter saves it · " .. why end
+
 app = ui.app {
   icons = icons,
   bracketed_paste = true,
@@ -236,18 +236,26 @@ app = ui.app {
   end,
   body = ui.column{ field, ui.rule{ badge = function(w)
     -- The shared route badge: listeners and loopback addresses are read where it says.
-    local shown = listen_place and listen_place.kind ~= "unreachable" and listen_place or ui.host.here(rex)
+    local shown = app.where or ui.host.here(rex)
     local badge = ui.host.badge(shown, w, icons) or {}
     local item = list:current()
     if item and item.listening then
-      local route = (place and "SSH" or "Local") .. " · " .. item.port .. " · " .. (args.target and "New tab" or "Right pane")
+      local here = on_this_machine(app.where)
+      local route = (here and "Local" or forwards(app.where) and "SSH" or "Out of reach") .. " · " .. item.port
+        .. " · " .. (args.target and "New tab" or "Right pane")
       if ui.measure(badge) + ui.width(route) + 3 <= w then badge[#badge + 1] = { " · " .. route, "muted" }
-      else badge = { { ui.fit_head((place and place.label or "Local") .. ":" .. item.port ..
+      else badge = { { ui.fit_head((here and "Local" or place_name(app.where)) .. ":" .. item.port ..
         (args.target and " · New tab" or " · Right pane"), w), "accent" } } end
     end
     return badge
   end }, list },
-  focus = field, message = function() return message end,
+  focus = field,
+  message = function()
+    if unsaved_visit() then return saves_it(unsaved.why) end
+    return history_error and history_error .. " · ⌃R to retry"
+  end,
+  -- A reload would forget a page that is already open, and open it twice.
+  can_reload = function() return not ui.saving(app) and not unsaved_visit() and not start_address end,
   counter = function() return #list.rows > 0 and list:counter() or nil end,
   keys = {
     F2 = "pin", F5 = "open",
@@ -297,79 +305,230 @@ function app:binding(raw)
   return ui.edit_key(field, raw)
 end
 
-local function update(op, value)
-  if op == "list" then
-    return app:effect("history", function(exec)
-      local items = history(op, value, exec)
-      if items then list:set_items(with_fallback(items)) end
-    end)
-  end
-  app:cancel_named("history")
-  local items = history(op, value)
-  if items then list:set_items(with_fallback(items)) end
+-- Every change of the history names the wanted state, one after the other.
+local wanted = {} -- pins that were asked for and have not ended
+local stamp, store_stamp
+local change
+local function settled()
+  if not change.pending then wanted = {} end
+end
+change = app:mutation{
+  scope = "browser history", invalidates = { history_key },
+  run = function(exec, input) return history(exec, input.op, input.url) end,
+  on_success = function(items, input)
+    settled()
+    stamp = store_stamp()
+    ui.queries(app.host):set(history_key, items)
+    if input.op ~= "pin" and input.op ~= "unpin" then return end
+    for _, item in ipairs(items) do if item.url == input.url then return end end
+    app.edit_notice = "That address is no longer in the history"
+  end,
+  on_error = function(err)
+    settled()
+    app.edit_notice = err
+  end,
+}
+local function toggle_pin(item)
+  local pinned = wanted[item.url]
+  if pinned == nil then pinned = item.pinned end
+  wanted[item.url] = not pinned
+  change:run{ op = pinned and "unpin" or "pin", url = item.url }
 end
 
--- Ctrl+R re-reads history and retries the listener scan at once.
-function app:on_refresh(reason)
-  if reason ~= "initial" and listen_scan then
-    if self.cancel_read then self:cancel_read() end
-    listen_ports = nil -- Ctrl+R always re-reads owners
-    listen_scan(self)
-  end
-  update("list")
+-- Ctrl+R also reads the owners of the listeners again.
+local read_owners = false
+local refresh = app.refresh
+function app:refresh(reason)
+  if reason == nil or reason == "manual" then read_owners = true end
+  return refresh(self, reason)
 end
 
-local function launch(url, original)
+-- Opening ----------------------------------------------------------------------
+
+-- A forward goes once no browser tab shows its port any more. A process of its
+-- own looks after that, and outlives the picker.
+local unwatched = {}
+local function watch_forwards()
+  for _, forward in ipairs(unwatched) do
+    local argv = { "close-tunnel", tostring(forward.port) }
+    for _, word in ipairs(forward.cancel) do argv[#argv + 1] = word end
+    if type(rex.exec) == "table" and rex.exec.start then
+      rex.exec.start(backend.command({}, "browser", argv), { detach = true })
+    end
+  end
+  unwatched = {}
+end
+local function drop_forward(exec, forward)
+  if not forward then return end
+  local result = exec(forward.cancel, { timeout = 5 })
+  if not result or not result.ok then unwatched[#unwatched + 1] = forward end
+end
+-- where was just verified. The forward keeps the command that ends it, so it is
+-- ended on the same host wherever the pane goes.
+local function make_forward(exec, where, port)
+  local local_port, detail, asked = ui.host.forward(where, port, { exec = exec })
+  local spec, forward = local_port and detail or asked, nil
+  if spec then
+    forward = { port = spec:match("^127%.0%.0%.1:(%d+):"),
+      cancel = ui.host.control(where, "cancel", { "-L", spec }, exec) }
+  end
+  if local_port then return forward end
+  -- Without an answer the forward can exist all the same.
+  unwatched[#unwatched + 1] = forward
+  return nil, "Can't reach " .. place_name(where) .. ":" .. port .. " · " .. tostring(detail)
+end
+
+-- Never let the CLI pick a different browser when several share a Rex tab.
+local function find_browser(exec)
+  local result, err = exec({ "terminal-browser", "ls", "--json" }, { timeout = 4 })
+  if not result or not result.ok then return nil, (command_error(result, err, "Can't list the browsers")) end
+  local ok, state = pcall(rex.json.decode, result.stdout)
+  for _, browser in ipairs(ok and type(state) == "table" and state.browsers or {}) do
+    if browser.pane and browser.pane.pane == args.target then return browser.key end
+  end
+  return nil, "Browser unavailable. Close the picker and try again"
+end
+local function page_title(url)
   -- Keep paths, query parameters and fragments out of native titles.
-  local site = (original or url):match("^https?://([^/?#]+)")
-  local title = ui.pane_title(args.label or "🌐 Browser", site and site:gsub("^.*@", "") or "Web")
-  if args.target then
-    -- Never let the CLI pick a different browser when several share a Rex tab.
-    local result, err = rex.exec({ "terminal-browser", "ls", "--json" }, { timeout = 4 })
-    if not result or not result.ok then return nil, err or "Cannot list browsers" end
-    local state = rex.json.decode(result.stdout)
-    for _, browser in ipairs(state.browsers or {}) do
-      if browser.pane and browser.pane.pane == args.target then
-        result, err = rex.exec({ "terminal-browser", "new-tab", "--browser", browser.key, url }, { timeout = 6 })
-        if not result or not result.ok then return nil, err or "Cannot open a browser tab" end
-        ui.focus_pane(rex, args.target, title)
-        return true
+  local site = url:match("^https?://([^/?#]+)")
+  return ui.pane_title(args.label or "🌐 Browser", site and site:gsub("^.*@", "") or "Web")
+end
+local no_answer = "No answer from the browser. The page may be open already. Enter opens it again"
+-- True, or nil with the reason and whether the page may be open all the same.
+local function launch(exec, visit, browser, address)
+  local result, err
+  if visit.external then
+    result, err = exec({ ui.mac and "open" or "xdg-open", address }, { timeout = 5 })
+  elseif args.target then
+    result, err = exec({ "terminal-browser", "new-tab", "--browser", browser, address }, { timeout = 6 })
+  else
+    -- Split the picker itself. Its sibling takes over this space when the picker exits.
+    local ok, pane, why = pcall(ui.open_pane, rex,
+      { position = "right", label = page_title(visit.url), command = { "terminal-browser", "open", address } })
+    if ok and pane then return true end
+    return nil, tostring(not ok and pane or why or "Can't open a browser pane")
+  end
+  if result and result.ok then return true end
+  local reason, silent = command_error(result, err, "Can't open the page")
+  if silent then return nil, no_answer, true end
+  return nil, reason
+end
+
+-- Opens visit.text, then saves the address. Until the page is asked for, Esc
+-- stops it and leaves nothing behind. From there on it runs to its end.
+local function open_page(exec, visit)
+  if not visit.opened then
+    local url, err = history(exec, "normalize", visit.text)
+    if not url then return nil, err end
+    visit.url = url
+    local browser, address, forward = nil, url, nil
+    if not visit.external then
+      -- The browser runs on this pane's host, which may be another Rex host.
+      if not ui.here():which("terminal-browser") then
+        return nil, "Install terminal-browser on " .. (ui.here():hostname() or "this host")
+      end
+      if args.target then
+        browser, err = find_browser(exec)
+        if not browser then return nil, err end
       end
     end
-    return nil, "Browser unavailable. Close the picker and try again."
+    local scheme, port, rest = loopback(url)
+    if scheme and args.work_block and not visit.here then
+      local function agreed()
+        local problem = out_of_reach(visit.where)
+        if problem then return nil, problem end
+        local where, why = ui.host.verify(exec, app, visit.where.id)
+        if not where then return nil, why .. ". Nothing was opened" end
+        problem = out_of_reach(where)
+        if problem then return nil, problem end
+        return where
+      end
+      local where
+      where, err = agreed()
+      if not where then return nil, err end
+      if forwards(where) then
+        -- The forward would end while the page is still open there.
+        if visit.external then return nil, "localhost is on " .. place_name(where) .. ". Enter opens it from there" end
+        if visit.stop then return false end
+        forward, err = make_forward(exec, where, port)
+        if not forward then return nil, err end
+        where, err = agreed()
+        if not where then
+          drop_forward(exec, forward)
+          return nil, err
+        end
+        address = ("%s://localhost:%s%s"):format(scheme, forward.port, rest)
+      end
+    end
+    if visit.stop then
+      drop_forward(exec, forward)
+      return false
+    end
+    local ok, why, unsure = launch(exec, visit, browser, address)
+    if forward and (ok or unsure) then unwatched[#unwatched + 1] = forward
+    else drop_forward(exec, forward) end
+    if not ok then return nil, why end
+    if visit.external then return true end
+    visit.opened = true
   end
-
-  -- Split the picker itself. Its sibling takes over this space when the picker exits.
-  return ui.open_pane(rex, { position = "right", label = title, command = { "terminal-browser", "open", url } })
+  local items, why = history(exec, "add", visit.url)
+  if items then return items end
+  visit.why = why
+  return nil, "Page opened, but not saved in the history · " .. why
 end
 
-local browser_installed
-local function open(text)
-  local url = history("normalize", text)
-  if not url then return end
-  -- The browser runs on this pane's host, which may be another Rex host.
-  if browser_installed == nil then
-    browser_installed = ui.here():which("terminal-browser") ~= nil
+local visit -- the one under way
+local opening = app:mutation{
+  scope = "browser open", run = open_page,
+  on_success = function(done, ended)
+    visit = nil
+    watch_forwards()
+    if not done or ended.external then return end
+    unsaved = nil
+    if args.target then pcall(ui.focus_pane, rex, args.target, page_title(ended.url)) end
+    app.closed = true
+  end,
+  on_error = function(err, ended)
+    visit = nil
+    watch_forwards()
+    if not ended.opened then app.edit_notice = err return end
+    unsaved = ended
+    if not unsaved_visit() then app.edit_notice = err
+    elseif app.source then app.edit_notice = saves_it(ended.why) end
+  end,
+}
+-- options.here opens the address as this machine sees it. options.external uses the desktop's browser.
+local function open(text, options)
+  if visit then app.edit_notice = "Still opening a page. Esc stops it" return end
+  start_address = nil
+  options = options or {}
+  visit = { text = text, here = options.here, external = options.external,
+    where = app.where, where_id = host_id(), typed = field.value, selected = selected_url() }
+  local before = unsaved_visit()
+  if before and before.text == text and before.here == visit.here and not visit.external then
+    visit.opened, visit.url = true, before.url
+  elseif not visit.external then unsaved = nil end
+  opening:run(visit)
+end
+
+-- Esc closes the picker, and a page that is not open yet stays closed.
+local handle = app.handle
+function app:handle(action, ...)
+  if action == "quit" and visit and #self.pages == 0 then
+    visit.stop, self.closed = true, true
+    return true
   end
-  if not browser_installed then
-    message = "Install terminal-browser on " .. (ui.here():hostname() or "this host")
-    return
-  end
-  local target, problem = through_tunnel(url)
-  if not target then app.focus, message = field, problem return end
-  local ok, err = launch(target, url)
-  if not ok then message = err return end
-  if history("add", url) then app.closed = true end
+  return handle(self, action, ...)
+end
+function app.on_exit()
+  if visit then visit.stop = true end
 end
 
 function app.source_search()
   if app.focus == field and field.value ~= "" then return end
   return {
     view = list, input = field, title = "Address history", initial_query = field.value, label = function(item) return item.url end,
-    open = function(item, page)
-      open(item.url)
-      if message then page.edit_notice = message end
-    end,
+    open = function(item) open(item.url) end,
     run = function(page, query, _, done)
       ui.read_search_json(page, backend.command({}, "browser", { "search" }), { stdin = query, timeout = 4 }, done)
     end,
@@ -382,14 +541,6 @@ app.actions = function()
   local saved = item and not item.fallback and not item.listening
   local function need(ok, reason) return function() return ok end, reason end
   local some = item ~= nil
-  local function open_with(command)
-    return function()
-      local it = list:current()
-      if not it then return end
-      local result, err = rex.exec({ command, it.url }, { timeout = 5 })
-      if not result or not result.ok then message = err or (result and result.stderr) or "Cannot open " .. it.url end
-    end
-  end
   local local_name = ui.here():hostname() or "this machine"
   local actions = {
     { label = "Open", key = "Enter", action = "open", section = "Address", enabled = need(some, "Type or choose an address"),
@@ -401,16 +552,10 @@ app.actions = function()
       enabled = need(saved, "Only saved addresses can be removed") },
     { label = "Clear recents", key = "Ctrl+X", action = "forget", section = "History" },
     { label = "External browser · " .. local_name, section = "Address", enabled = need(some, "No address selected"),
-      run = open_with(ui.mac and "open" or "xdg-open") },
+      run = function() if list:current() then open(list:current().url, { external = true }) end end },
     { label = "Open on " .. local_name, section = "Address",
-      enabled = need(place ~= nil and some, "The work pane already runs on this machine"),
-      run = function()
-        local it = list:current()
-        if not it then return end
-        -- Skip the tunnel: open the address as this machine sees it.
-        local ok, err = launch(it.url)
-        if not ok then message = err elseif history("add", it.url) then app.closed = true end
-      end },
+      enabled = need(some and not on_this_machine(app.where), "The work pane already runs on this machine"),
+      run = function() if list:current() then open(list:current().url, { here = true }) end end },
     { label = "Refresh", key = "Ctrl+R", action = "refresh", section = "Picker" },
   }
   return actions
@@ -423,7 +568,7 @@ function list:on_open(item) open(item.fallback and item.text or item.url) end
 local state_home = os.getenv("XDG_STATE_HOME")
 if not state_home or state_home == "" then state_home = (os.getenv("HOME") or "") .. "/.local/state" end
 local history_store = args.history_store or state_home .. "/rex/browser.sqlite3"
-local function store_stamp()
+function store_stamp()
   local file = io and io.open and io.open(history_store, "rb")
   if not file then return "missing" end
   file:seek("set", 24)
@@ -432,17 +577,21 @@ local function store_stamp()
   file:close()
   return counter .. ":" .. size
 end
-local stamp
-local function check_history(self)
+app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
   if self.source then return false end
   local now = store_stamp()
   local changed = stamp ~= nil and now ~= stamp
   stamp = now
-  if changed then update("list") end
+  if changed then ui.queries(self.host):invalidate(history_key) end
   return changed
-end
+end }
+app:observe("history", { key = history_key, fetch = function(exec) return history(exec, "list") end },
+  function(items, result)
+    list.loading, history_error = false, result.error
+    if items then history_items = items end
+    list:set_items(merged_items())
+  end)
 
--- Quiet background scan; needs an asynchronous exec so input never waits on ss or ssh.
 -- The Listening heading carries a failed refresh and the dash legend, so rows keep their place.
 local function listening_heading()
   for _, group in ipairs(list.groups) do
@@ -457,66 +606,62 @@ local function listening_heading()
   end
 end
 
-local function scan_listeners(self)
-  if self.pending_read or type(rex.exec) ~= "table" or not rex.exec.start then return false end
-  -- The Browser backend lists listeners on the work pane's machine.
-  local where = listen_place and listen_place.kind ~= "local" and listen_place or nil
-  local argv = backend.command({ exec = rex.exec, host = ui.host, where = where }, "browser", { "listening", listen_ports or "" })
-  if not argv then return false end
-  self:read_async(argv, { timeout = 8 }, function(result, err)
-    if not result or not result.ok then
-      local label = listen_place and listen_place.kind ~= "local" and ui.host.label(listen_place) or nil
-      local reason = ui.readable_error((result and result.stderr ~= "" and result.stderr) or err or "no answer", label)
-      if not reason:find("^Can't ") then
-        -- No stderr usually means the connection hung until the read gave up.
-        local silent = not result or result.code == nil or (result.stderr or "") == ""
-        reason = silent and ("Can't reach " .. (label or "the work pane's machine") .. ": no answer (timed out)")
-          or ("Can't read listeners" .. (label and " on " .. label or ""))
-      end
-      local changed = listen_error ~= reason
-      listen_error = reason
-      listening_heading()
-      list:set_items(with_fallback())
-      return changed
-    end
-    local stdout = result.stdout or ""
-    if stdout:find("^@@same") then
-      local changed = listen_error ~= nil
-      listen_error = nil
-      if changed then listening_heading() list:set_items(with_fallback()) end
-      return changed
-    end
-    listen_ports = stdout:match("@@ports ([^\n]*)")
-    listen_error = nil
-    listening_items = parse_listeners(stdout)
-    listening_heading()
-    list:set_items(with_fallback())
-    return true
-  end)
-  return false
+local function listener_problem(where, result, err)
+  local label = where and where.kind ~= "local" and ui.host.label(where) or nil
+  local text = result and result.stderr ~= "" and result.stderr or err
+  local reason = ui.readable_error(text or "no answer", label)
+  if reason:find("^Can't ") then return reason end
+  -- The request can fail before it reaches the machine.
+  if not result and err and not err:lower():find("time", 1, true) then return "Can't read listeners · " .. err end
+  -- No stderr usually means the connection hung until the read gave up.
+  if not result or result.code == nil or (result.stderr or "") == "" then
+    return "Can't reach " .. (label or "the work pane's machine") .. ": no answer (timed out)"
+  end
+  return "Can't read listeners" .. (label and " on " .. label or "")
 end
-listen_scan = scan_listeners
--- The history stamp every second (no process); listeners every fifth pass. Idle and hidden
--- panes back off through the scheduler.
-local ticks = 0
-app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
-  ticks = ticks + 1
-  local changed = check_history(self)
-  if ticks % 10 == 1 then scan_listeners(self) end
-  return changed
-end }
+
+-- A query for each machine, so an answer of the old one never shows for the new one.
+local function follow_listeners(where)
+  listening_items, listen_error = {}, nil
+  if where and not ui.host.known(where) then
+    app:unobserve("listeners")
+    if where.kind == "unreachable" then listen_error = "The work pane is gone" end
+    listening_heading()
+    return list:set_items(merged_items())
+  end
+  app:observe("listeners", {
+    key = { "browser", "listeners", where and where.id or "local" }, every = 10, idle_every = 50,
+    fetch = function(exec, context)
+      local before = context.data
+      if where and app.where.id == where.id then where = app.where end
+      local target = { host = ui.host, where = where and where.kind ~= "local" and where or nil }
+      -- The scan skips the costly owner lookup while the sockets are those of the rows we have.
+      local known = before and not read_owners and before.ports or ""
+      local result, err = backend.run(backend.through(target, exec), "browser", { "listening", known }, { timeout = 8 })
+      if not result or not result.ok then return nil, listener_problem(where, result, err) end
+      read_owners = false
+      local text = result.stdout or ""
+      if text:find("^@@same") then return before, "No listeners read yet" end
+      return { ports = text:match("@@ports ([^\n]*)"), items = parse_listeners(text) }
+    end }, function(found, result)
+      listening_items, listen_error = found and found.items or {}, result.error
+      listening_heading()
+      list:set_items(merged_items())
+    end)
+  listening_heading()
+  list:set_items(merged_items())
+end
 function field:on_submit(text)
   if text ~= "" then open(text) elseif list:current() then open(list:current().url) end
 end
 
 function app:on_key(action, value)
   if not action or action == "idle" then return false end
-  message = nil
   local item = list:current()
   if action == "forget" then
-    self:confirm("Clear recent addresses? Pinned addresses will stay.", function() update("clear") end)
+    self:confirm("Clear recent addresses? Pinned addresses will stay.", function() change:run{ op = "clear" } end)
   elseif item and not item.fallback and not item.listening and (action == "pin" or action == "remove") then
-    update(action, item.url)
+    if action == "pin" then toggle_pin(item) else change:run{ op = "remove", url = item.url } end
   elseif action == "down" and self.focus == field and item then
     self.focus = list
   elseif action == "up" and self.focus == list and list.index == 1 then
@@ -529,23 +674,23 @@ function app:on_key(action, value)
   return true
 end
 
--- Follow the work pane between machines: badge, Open row, tunnels and listeners.
-if ui.host and ui.host.follow and args.work_block then
-  ui.host.follow(app, { block = args.work_block, on_change = function(self, where)
-    listen_place = where
-    place = (where.kind == "ssh" and where.ssh and not where.via) and where or nil
-    tunnels, listening_items, listen_ports = {}, {}, nil
-    list:set_items(with_fallback())
-    -- A read still running for the old machine must not refill Listening.
-    self:cancel_read()
-    update("list")
-    scan_listeners(self)
+-- An address given at the start needs a known host when it can mean localhost.
+local function open_start_address()
+  local address = start_address
+  if not address then return end
+  local typed_url = fallback(address)
+  if args.work_block and app.where.kind == "pending" and (not typed_url or loopback(typed_url.url)) then return end
+  open(address)
+end
+if not ui.reload_state and args.url and args.url ~= "" then start_address = args.url end
+
+-- Follow the work pane between machines: badge, Open row, forwards and listeners.
+if args.work_block then
+  ui.host.follow(app, { block = args.work_block, pending = true, on_change = function(_, where)
+    follow_listeners(where)
+    open_start_address()
   end })
 end
-
-if not ui.reload_state and args.url and args.url ~= "" then open(args.url) end
-if not app.closed then
-  app:refresh("initial")
-  scan_listeners(app)
-  app:run{ id = "browser-picker", app = "rex-browser" }
-end
+follow_listeners(app.where)
+open_start_address()
+app:run{ id = "browser-picker", app = "rex-browser" }

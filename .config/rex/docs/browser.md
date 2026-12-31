@@ -24,7 +24,22 @@ flowchart LR
 | Local | here | here | this machine |
 | Rex host | there | there (the backend arrives in the bundle) | that host |
 | Plain SSH | here | here | the SSH host, through a forward on the pane's own connection, cancelled when no tab shows it |
+| Container, or a host behind another one | here | here | refused, since this browser can't reach it |
+
+## Opening a page
+
+An open runs in the background, one at a time. For a localhost address the picker looks the work pane up again and opens nothing if it is on another host than the one shown. After making a forward it checks once more, and a page that does not open takes its forward with it. **Esc** stops an open until the page is asked for.
+
+Once the page is open the address is saved. If that fails, the picker stays and **Enter** only saves the address. Without an answer from the browser the page may be open, so the picker says so and leaves it to you to open it again. **Open on this machine** in Actions skips the work pane's host.
+
+A small process ends each forward when no browser tab shows its port. It waits through failed looks and gives up after six in a row.
 
 ## History store
 
 The address history is the `browser` module of the [Python backend](backend.md), run through `dot.backend` where the picker runs. History stays local to the machine whose browser is used.
+
+Changes run in the background in the order they were asked for. `pin` and `unpin` name the wanted state, so repeating one changes nothing. A change whose reply was lost can still arrive later: a late `remove` deletes an address that was added again meanwhile, and a late `add` brings a removed one back.
+
+## Listeners
+
+The picker reads the servers listening on the work pane's machine every 10 seconds, separately for each machine. When `ss` or `lsof` fails or is missing, the heading says so and the last rows stay.
