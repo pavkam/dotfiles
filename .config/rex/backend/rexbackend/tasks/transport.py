@@ -6,6 +6,8 @@ import hashlib
 import os
 import re
 import shlex
+import shutil
+import tempfile
 import zipfile
 
 from . import jsonx, repository, system
@@ -82,35 +84,93 @@ def blob():
     return _blob
 
 
+NO_PYTHON = "rex: python3 is not installed on this computer"
+
+
 def backend_command(words):
-    """The remote shell command that runs the shipped backend with words."""
+    """The remote shell command that runs the shipped backend with words. It
+    names a missing python3 itself, before exec fails: an exit 127 can also
+    come from a program that has run."""
     sha, _, boot = blob()
-    return REMOTE_ENV + "exec " + " ".join(shlex.quote(w) for w in ["python3", "-c", boot, sha] + list(words))
+    check = "command -v python3 >/dev/null || echo " + shlex.quote(NO_PYTHON) + " >&2; "
+    return REMOTE_ENV + check + "exec " + " ".join(shlex.quote(w) for w in ["python3", "-c", boot, sha] + list(words))
 
 
-def ssh_argv(dest, command, config=None):
+def ssh_argv(dest, command, config=None, log=None):
     args = ["ssh"]
+    if log:
+        args += ["-E", log]
     if config and config.get("ssh_config"):
         args += ["-F", system.expand(config["ssh_config"])]
     return args + SSH_OPTIONS + ["--", dest, command]
 
 
-def _missing(result):
-    ok, code, _, err = result
-    return code == 75 and b"rex-backend-missing" in (err or b"")
+# What ssh says when it never got a session, and what it may add to that. Any
+# other line leaves it open: a shared connection can fail after it has handed
+# the command over, and the new connection that ssh tries then can fail too.
+NO_SESSION = re.compile(rb"ssh: connect to host \S+ port \d+: .+|ssh: Could not resolve hostname .+"
+                        rb"|\S+: Permission denied \([a-z0-9,-]+\)\.|Host key verification failed\."
+                        rb"|Received disconnect from .+: Too many authentication failures")
+BESIDE = re.compile(rb"No \S+ host key is known for .+ and you have requested strict checking\.|Disconnected from .+")
+
+# What became of a command, where that is certain.
+MISSING = "missing"  # boot.py ran and did not find the backend
+UNSENT = "unsent"    # nothing of it ran
+
+
+def _lines(data):
+    return [line.strip() for line in data.splitlines() if line.strip()]
+
+
+def fate(code, out, own, far):
+    """MISSING, UNSENT or None. own is what the local ssh said itself, apart
+    from far, which the other computer can fill with anything. Each needs its
+    exit code, its own words and an empty stdout. No exit code is proof alone."""
+    if out:
+        return None
+    if code == 75 and _lines(far)[-1:] == [b"rex-backend-missing"]:
+        return MISSING
+    if code == 127 and NO_PYTHON.encode() in _lines(far):
+        return UNSENT
+    said = _lines(own)
+    if (code == 255 and any(NO_SESSION.fullmatch(line) for line in said)
+            and all(NO_SESSION.fullmatch(line) or BESIDE.fullmatch(line) for line in said)):
+        return UNSENT
+    return None
+
+
+def ssh_result(dest, command, config, data, timeout):
+    """((ok, code, stdout, stderr), fate) of one command."""
+    if not shutil.which("ssh"):
+        return (False, None, b"", b"ssh is not installed here"), UNSENT
+    try:
+        folder = tempfile.mkdtemp(prefix="rex-tasks-")
+    except OSError:
+        folder = None
+    try:
+        log = folder and os.path.join(folder, "ssh")
+        ok, code, out, err = system.run_result(ssh_argv(dest, command, config, log), data, timeout)
+        own = log and system.read(log) or b""
+    finally:
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+    far = err or b""
+    return (ok, code, out, own + far), fate(code, out, own, far)
 
 
 def remote_backend(dest, words, data=None, config=None, timeout=25):
-    """(ok, code, stdout, stderr) of the backend on dest, installing it once."""
-    result = system.run_result(ssh_argv(dest, backend_command(words), config), data, timeout)
-    if _missing(result):
-        sha, payload, _ = blob()
-        install = REMOTE_ENV + "exec " + " ".join(shlex.quote(w) for w in ["python3", "-c", blob()[2], sha, "--install"])
-        installed = system.run_result(ssh_argv(dest, install, config), base64.b64encode(payload), 60)
+    """((ok, code, stdout, stderr), unsent) of the backend on dest, installing
+    it once. unsent: words surely never ran there."""
+    command = backend_command(words)
+    result, end = ssh_result(dest, command, config, data, timeout)
+    if end == MISSING:
+        sha, payload, boot = blob()
+        install = REMOTE_ENV + "exec " + " ".join(shlex.quote(w) for w in ["python3", "-c", boot, sha, "--install"])
+        installed, _ = ssh_result(dest, install, config, base64.b64encode(payload), 60)
         if not installed[0]:
-            return installed
-        result = system.run_result(ssh_argv(dest, backend_command(words), config), data, timeout)
-    return result
+            return installed, True
+        result, end = ssh_result(dest, command, config, data, timeout)
+    return result, end is not None
 
 
 def _text(data):
@@ -285,8 +345,17 @@ def last_sync(key):
     return data.get(key) if isinstance(data, dict) else None
 
 
+def answered(reply):
+    """Whether reply says what became of the request."""
+    return (isinstance(reply, dict) and reply.get("protocol") == MASTER_PROTOCOL
+            and (bool(reply.get("error")) and isinstance(reply["error"], str) or isinstance(reply.get("result"), dict)))
+
+
 def forward_master(found, ident, block, agent, request, viewer, pane):
-    """The master's result, or (None, reason) when it can't be reached."""
+    """The master's result, or (None, reason) when the request can go elsewhere:
+    a read that got no answer, or a write that surely never reached the master.
+    Any other write without an answer fails here, since the master may have it."""
+    from . import engine
     check(system.block(block), "Remote requests need the calling pane's full Rex block ID")
     request["repository"] = ident["path"]
     request.pop("directory", None)
@@ -294,16 +363,20 @@ def forward_master(found, ident, block, agent, request, viewer, pane):
                 "request": request, "pane_name": pane,
                 "identity": {k: v for k, v in ident.items() if v is not None}}
     config = found.get("config") or settings()
-    ok, _, out, err = remote_backend(found["dest"], ["tasks", "--stdio"], jsonx.encode(envelope), config,
-                                    ssh_timeout(request))
-    if not ok:
-        return None, _text(err) or "SSH failed"
+    (ok, _, out, err), unsent = remote_backend(found["dest"], ["tasks", "--stdio"], jsonx.encode(envelope), config,
+                                               ssh_timeout(request))
     try:
         reply = jsonx.decode(out)
     except jsonx.Error:
         reply = None
-    if not isinstance(reply, dict):
-        return None, "Invalid Tasks reply from " + found["label"]
+    # A whole answer counts however the connection ended after it.
+    if not answered(reply):
+        reason = _text(err) or "SSH failed" if not ok else "Invalid Tasks reply from " + found["label"]
+        if engine.is_write(request.get("op")) and not unsent:
+            fail("The board on " + found["label"] + " did not confirm the change. "
+                 "Check the board before you repeat a change. " + reason)
+        if not ok or not isinstance(reply, dict):
+            return None, reason
     check(reply.get("protocol") == MASTER_PROTOCOL, "The master " + found["label"] + " runs an older Tasks plugin")
     check(not reply.get("error"), reply.get("error"))
     check(isinstance(reply.get("result"), dict), "Incomplete Tasks reply from " + found["label"])

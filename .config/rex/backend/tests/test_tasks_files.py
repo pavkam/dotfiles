@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rexbackend.tasks import answer, discovery, engine, files, jsonx, repository, system, transport  # noqa: E402
+from rexbackend.tasks import answer, engine, files, jsonx, repository, system, transport  # noqa: E402
 from rexbackend.tasks.values import DEFAULTS, Failure  # noqa: E402
 
 
@@ -278,7 +278,7 @@ class BoardTests(unittest.TestCase):
         self.assertNotIn(request, read(self.path + "/.board.json"))
 
     def test_a_write_that_the_main_computer_gets_twice_posts_one_comment(self):
-        # The answer of the main computer is lost, and the request goes there again under another name.
+        # The answer of the main computer is lost, and the person sends the request there again.
         files.transaction(self.path, True, self.create)
         request = {"op": "create", "kind": "comment", "parent": 3, "description": "Once", "repository": "/repo"}
         for fields, count in (({"request_id": "0194-request-of-one-editor"}, 1), ({}, 2)):
@@ -288,13 +288,17 @@ class BoardTests(unittest.TestCase):
                 sent.pop("repository")
                 answers.append(files.transaction(self.path, True, lambda db: engine.new(
                     db, block + "@" + found["label"], agent, pane).run(sent)))
-                return (answers[-1], None) if len(answers) > 1 else (None, "Connection reset")
+                if len(answers) == 1:
+                    raise Failure("The board on laptop did not confirm the change.")
+                return answers[-1], None
 
             with patch.object(transport, "master", lambda: {"dest": "hub", "label": "laptop", "via": "hosts"}), \
                     patch.object(transport, "is_master", lambda found: False), \
                     patch.object(transport, "forward_master", forward), \
-                    patch.object(repository, "identity", lambda path: {"key": "repo"}), \
-                    patch.object(discovery, "reprobe", lambda: {"dest": "hub2", "label": "laptop.example"}):
+                    patch.object(repository, "identity", lambda path: {"key": "repo"}):
+                with self.assertRaises(Failure):
+                    answer("local", "block:one", "Writer", dict(request, **fields), False, "")
+                self.assertEqual(len(answers), 1)
                 answer("local", "block:one", "Writer", dict(request, **fields), False, "")
             self.assertEqual(len({row["id"] for row in answers}), count)
 

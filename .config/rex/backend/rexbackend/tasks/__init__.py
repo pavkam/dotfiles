@@ -202,14 +202,15 @@ def answer(board, block, agent, req, viewer, pane):
         req["directory"] = listing["path"]
     # With a master host (REX_TASKS_MASTER, the private config or discovery),
     # every host but the master uses the master's board for this repository.
-    # Unreachable: reads come from this checkout's copy, marked read-only, and
-    # writes fail before anything changes.
+    # Unreachable: reads come from this checkout's copy, marked read-only. A
+    # write goes elsewhere only if it surely never reached the master. One that
+    # may have is never sent again: forward_master raises.
     master = transport.master()
     if master and not transport.is_master(master):
         ident = repository.identity(req.get("repository") or req.get("directory"))
         if not ident["key"].startswith("path:"):
             routed, problem = transport.forward_master(master, ident, block, agent, dict(req), viewer, pane)
-            # A discovered master may have moved: probe again once before going read-only.
+            # A discovered master may have moved: probe again once before giving up.
             if routed is None and master.get("via") == "hosts":
                 from . import discovery
                 try:

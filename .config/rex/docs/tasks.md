@@ -112,15 +112,22 @@ sequenceDiagram
     opt first contact
       M-->>P: exit 75 rex-backend-missing
       P->>M: python3 -c boot <sha> --install (base64 zipapp)
-      P->>M: retry
+      P->>M: the request, which has not run yet
     end
-    M-->>P: {protocol, result}
-    P-->>V: result, block IDs qualified, route added
+    alt whole reply
+      M-->>P: {protocol, result} or {protocol, error}
+      P-->>V: result, block IDs qualified, route added
+    else a write without one, unless it surely never arrived
+      P-->>V: error: check the board before you repeat a change
+    else a read, or a write that never arrived
+      P->>P: look for the master once more, ask there
+    end
   end
 ```
 
 - **Protocols:** 2 for ssh panes (the caller names the repository path), 3 for the master (the caller sends its repository identity and the master picks the board). Older peers that speak 1 or 2 are still answered.
-- **Unreachable master:** reads come from this checkout's copy, marked read-only with the time of the last successful sync; writes fail before anything changes.
+- **Unreachable master:** a request goes to a newly found master once. Without one, reads come from this checkout's copy, marked read-only with the time of the last successful sync, and writes fail with "nothing was changed".
+- **A lost reply:** a write is sent again only when it surely never ran: ssh is not installed or had no session, by its own log (`ssh -E`, which the other computer can't write to), or the far side named a missing python3 or backend before it ran anything. An exit code alone, such as 75, 127 or 255, proves nothing. After any other end without a whole reply it fails with "Check the board before you repeat a change" and goes nowhere else. The comment editor sends a request ID, so that repeating it by hand makes one comment. The board remembers the last 200 of these.
 - A shipped store ships itself onward (a request from an SSH host to the master), so the zipapp carries `boot.py`.
 
 ## Reminder clock

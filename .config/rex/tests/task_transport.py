@@ -179,7 +179,9 @@ class MasterTests(unittest.TestCase):
 
     def test_unreachable_master_is_read_only_and_never_writes_locally(self):
         self.cli({"op": "create", "kind": "project", "title": "Synced"})
-        self.ssh.write_text("#!/bin/sh\nexit 255\n")
+        # What ssh itself says goes to its own log, never to stderr.
+        self.ssh.write_text('#!/bin/sh\n[ "$1" = -E ] || exit 9\n'
+                            'echo "ssh: connect to host hub port 22: Connection refused" >> "$2"\nexit 255\n')
         screen = self.cli({"op": "screen", "tab": "tree"}, viewer=True)
         self.assertTrue(screen["read_only"])
         self.assertTrue(screen["route"]["read_only"])
@@ -187,6 +189,11 @@ class MasterTests(unittest.TestCase):
         failed = self.cli({"op": "create", "kind": "project", "title": "Lost"}, check=False)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("unreachable; nothing was changed", failed.stderr)
+        # A connection that ends without a word may have delivered the write.
+        self.ssh.write_text("#!/bin/sh\nexit 255\n")
+        failed = self.cli({"op": "create", "kind": "project", "title": "Lost"}, check=False)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Check the board before you repeat a change", failed.stderr)
         self.assertFalse((self.checkout / ".tasks").exists(), "a failed write never creates a local board")
 
     def test_master_itself_and_path_boards_stay_local(self):
