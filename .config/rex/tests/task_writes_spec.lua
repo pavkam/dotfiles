@@ -5,7 +5,7 @@ local tasks = require("tests.support.tasks")
 local ui = dofile(tasks.root .. "/lib/ui.lua")
 
 describe("Board writes", function()
-  local page, host, item, items, event, writes, jobs, waiting, slow, revision, requests, drawing
+  local page, host, item, items, event, writes, jobs, waiting, slow, revision, requests, drawing, records, busy
 
   local function frame(w, h)
     w, h = w or 100, h or 26
@@ -42,6 +42,7 @@ describe("Board writes", function()
   end
 
   before_each(function()
+    records, busy = {}, 0
     writes, jobs, items, waiting, slow, revision, requests, drawing = {}, {}, nil, true, false, 1, {}, false
     item = { id = 8, kind = "task", title = "Release", description = "Ship it", effective_status = "todo",
       status = "todo", project = 1, lane = 3, parent = 3, version = 18, agent = "Planner", block_id = "block:planner",
@@ -61,21 +62,26 @@ describe("Board writes", function()
         assert.is_false(drawing, "A frame started a command")
         local request = options and options.stdin
         local op = type(request) == "table" and request.op
-        local job = { argv = argv }
+        local job, written = { argv = argv }, op == "block" or op == "set_limits"
         if op then requests[#requests + 1] = request end
         -- A request with a revision waits until the board changes.
         function job.running()
-          return op == "block" and not job.result or (op == "revision" or op == "screen" and request.since) and waiting
+          return written and not job.result or (op == "revision" or op == "screen" and request.since) and waiting
             or op == "screen" and slow
         end
-        function job.kill() assert(op ~= "block", "A write must not be cancelled") end
+        function job.kill() assert(not written, "A write must not be cancelled") end
         function job.wait()
-          if op == "block" then return job.result end
+          if written then return job.result end
+          if op == "get" and busy > 0 then
+            busy = busy - 1
+            return { ok = false, stderr = "Could not acquire Tasks lock: held" }
+          end
+          if op == "get" then return { ok = true, stdout = records[request.id] } end
           if argv[1] == "rex" then return { ok = false, stderr = "no open block has ID" } end
           return { ok = true, stdout = op == "screen"
             and { revision = revision, item = not items and item or nil, items = items } or event }
         end
-        if op == "block" then writes[#writes + 1], jobs[#jobs + 1] = request, job end
+        if written then writes[#writes + 1], jobs[#jobs + 1] = request, job end
         return job
       end } }
   end)
@@ -95,6 +101,39 @@ describe("Board writes", function()
     item.version, item.status, item.effective_status = 19, "blocked", "blocked"
     finish({ ok = true, stdout = { id = 8 } })
     assert.is_false(ui.saving(page))
+  end)
+
+  it("reads a lane and its project for the time limits, and saves with the version it read", function()
+    local limits = { progress_minutes = 60, review_minutes = 90, blocked_minutes = 60 }
+    records = { [1] = { id = 1, kind = "project", version = 4, time_limits = limits },
+      [3] = { id = 3, kind = "lane", project = 1, parent = 1, version = 9, time_limits = limits } }
+    item.id, item.kind, item.title, item.project, item.parent, item.lane = 3, "lane", "Design", 1, 1, nil
+    item.completed, item.total, item.time_limits = 0, 0, limits
+    open{ record_id = 3, record_kind = "lane" }
+    local action
+    for _, entry in ipairs(ui.palette_items(page)) do
+      if entry.label == "Set lane time limits" then action = entry end
+    end
+    busy, requests = 1, {}
+    action.run(page)
+    assert.are.same({}, requests)
+    assert.matches("Loading…", frame())
+    local text = settle()
+    assert.matches("In review +Inherited 1h 30m", text)
+    assert.not_matches("Retrying", text)
+    local asked = {}
+    for _, request in ipairs(requests) do
+      if request.op == "get" then asked[#asked + 1] = request.id .. " " .. request.board end
+    end
+    assert.are.same({ "3 local", "3 local", "1 local" }, asked)
+    page:handle("text", "45")
+    page:handle("save")
+    settle()
+    assert.are.equal(1, #writes)
+    assert.are.same({ "set_limits", 3, 9, 45 },
+      { writes[1].op, writes[1].id, writes[1].version, writes[1].progress_minutes })
+    assert.matches("Time limits saved", finish({ ok = true, stdout = { id = 3 } }))
+    assert.are.equal(0, #page.pages)
   end)
 
   it("shows why a write failed and never repeats it", function()

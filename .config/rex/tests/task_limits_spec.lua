@@ -5,11 +5,11 @@ local ui = dofile(tasks.root .. "/lib/ui.lua")
 local limits = dofile(tasks.plugin .. "/limits.lua")(ui)
 
 describe("Time limits", function()
-  local owner, card, records, reads, writes, saved, answer
+  local owner, card, records, reads, writes, saved, answer, host, jobs, held, board
 
   local function frame(w, h)
     w, h = w or 88, h or 24
-    for _ = 1, 2 do owner:poll_work() end
+    for _ = 1, 4 do owner:poll_work() end
     local lines = owner:frame(w, h)
     for i = 1, h do
       lines[i] = (lines[i] or ""):gsub("\27%[[%d;]*m", "")
@@ -34,21 +34,25 @@ describe("Time limits", function()
     end
     error("Cannot find " .. label .. "\n" .. table.concat(lines, "\n"))
   end
-  local function start(id, focus)
-    local job
-    owner = ui.app{ body = ui.column{ ui.label{ text = "Board" } }, host = { exec = { start = function()
-      job = { running = function(self) return not self.result end, wait = function(self) return self.result end,
-        kill = function() error("A save must not be cancelled") end }
-      return job
-    end } } }
-    function answer(result, problem)
-      job.result = { ok = true, saved = result, problem = problem }
-      owner:poll_work()
+  -- A read answers at once, unless held. Each reply is a copy, as from a board.
+  local function reply(job, problem)
+    local record = records[job.id]
+    local copy = record and {}
+    for name, value in pairs(record or {}) do copy[name] = value end
+    if copy and copy.time_limits then
+      copy.time_limits = {}
+      for name, value in pairs(record.time_limits) do copy.time_limits[name] = value end
     end
+    if problem then copy = nil end
+    job.result = { ok = true, record = copy, problem = problem or not copy and "Missing record" or nil }
+  end
+  local function open(id, focus)
     card = limits.edit(owner, { item = { id = id, kind = records[id].kind, title = records[id].title }, focus = focus,
-      read = function(_, wanted, done)
+      key = { "tasks", "limits", board, records[id].kind, id },
+      read = function(exec, wanted)
         reads[#reads + 1] = wanted
-        return done(records[wanted], not records[wanted] and "Missing record" or nil)
+        local result = exec({ "read", wanted }, {})
+        return result.record, result.problem
       end,
       save = function(exec, request)
         writes[#writes + 1] = request
@@ -56,6 +60,21 @@ describe("Time limits", function()
         return result.saved, result.problem
       end,
       saved = function() saved = saved + 1 end })
+  end
+  local function start(id, focus)
+    host = { exec = host.exec }
+    owner = ui.app{ body = ui.column{ ui.label{ text = "Board" } }, host = host }
+    open(id, focus)
+    return frame()
+  end
+  -- Answer the read that is open. A lane needs its project after it.
+  local function deliver(problem)
+    for _ = 1, 2 do
+      local job = jobs[#jobs]
+      if not job.id or job.result or job.killed then break end
+      reply(job, problem)
+      for _ = 1, 4 do owner:poll_work() end
+    end
     return frame()
   end
 
@@ -66,7 +85,23 @@ describe("Time limits", function()
       [3] = { id = 3, kind = "lane", title = "Design", project = 1, parent = 1, version = 9, progress_minutes = 45,
         time_limits = { progress_minutes = 45, review_minutes = 90, blocked_minutes = 60 } },
     }
-    reads, writes, saved, answer = {}, {}, 0, nil
+    reads, writes, saved, jobs, held, board = {}, {}, 0, {}, false, "local"
+    host = { exec = { start = function(argv)
+      local job = { id = argv[2] }
+      function job:running() return not self.result end
+      function job:wait() return self.result end
+      function job:kill()
+        assert(self.id, "A save must not be cancelled")
+        self.killed = true
+      end
+      jobs[#jobs + 1] = job
+      if job.id and not held then reply(job) end
+      return job
+    end } }
+    function answer(result, problem)
+      jobs[#jobs].result = { ok = true, saved = result, problem = problem }
+      owner:poll_work()
+    end
   end)
 
   it("reads the durations it prints", function()
@@ -185,6 +220,132 @@ describe("Time limits", function()
     assert.matches("Missing record · ⌃R Retry", start(3))
     press("\19")
     assert.are.same({}, writes)
+  end)
+
+  it("opens before it asks the board, and saves nothing until the answer is there", function()
+    held = true
+    owner = ui.app{ body = ui.column{ ui.label{ text = "Board" } }, host = host }
+    open(3)
+    local text = table.concat(owner:frame(88, 24), "\n")
+    assert.are.same({}, reads)
+    assert.matches("Loading…", text)
+    frame()
+    assert.are.same({ 3 }, reads)
+    assert.matches("› 2h", press("2h"))
+    press("\19")
+    assert.are.same({}, writes)
+    assert.are.equal(1, #owner.pages)
+    text = deliver()
+    assert.are.same({ 3, 1 }, reads)
+    -- What was typed before the answer stays, and the other fields follow it.
+    assert.matches("› 2h", text)
+    assert.matches("In review +Inherited 1h 30m", text)
+    press("\19")
+    assert.are.same({ { id = 3, version = 9, progress_minutes = 120 } }, writes)
+  end)
+
+  it("keeps a field that was emptied before the answer", function()
+    held = true
+    start(3)
+    press("5")
+    press("\127")
+    assert.matches("In progress +Inherited 1h", deliver())
+    press("\19")
+    assert.are.same({ { id = 3, version = 9, progress_minutes = 0 } }, writes)
+    start(3)
+    click("Reset")
+    deliver()
+    press("\19")
+    assert.are.same({ id = 3, version = 9, progress_minutes = 0 }, writes[2])
+  end)
+
+  it("leaves the caret and the selection where they are when it reads again", function()
+    start(3)
+    local input = card.focus
+    assert.are.same({ 0, 3 }, { input.anchor, input.cursor })
+    input.anchor, input.cursor = 1, 2
+    held = true
+    press("\18")
+    assert.matches("Loading…", (frame()))
+    assert.matches("In progress +45m", deliver())
+    assert.are.same({ 1, 2 }, { input.anchor, input.cursor })
+    input.anchor, input.cursor = nil, 3
+    press("x")
+    input.cursor = 1
+    press("\18")
+    records[3].progress_minutes, records[3].version = 50, 10
+    deliver()
+    assert.are.same({ "45mx", 1 }, { input.value, input.cursor })
+    assert.is_nil(input.anchor)
+  end)
+
+  it("follows a changed limit in a field that nobody edited", function()
+    start(3)
+    records[3].progress_minutes, records[3].version = 50, 10
+    assert.matches("In progress +50m", press("\18"))
+    assert.matches("In progress +2h", press("2h"))
+    press("\19")
+    assert.are.same({ { id = 3, version = 10, progress_minutes = 120 } }, writes)
+  end)
+
+  it("shows a failed read until one succeeds, also with the answer it had", function()
+    held = true
+    start(3)
+    assert.matches("Board is away · ⌃R Retry", deliver("Board is away"))
+    assert.matches("Board is away · ⌃R Retry", press("2h"))
+    press("\19")
+    assert.are.same({}, writes)
+    press("\18")
+    assert.not_matches("⚠", deliver())
+    -- An answer that can't be renewed is no reason to save.
+    press("\18")
+    press("\19")
+    assert.matches("Board is away · ⌃R Retry", deliver("Board is away"))
+    press("\19")
+    assert.are.same({}, writes)
+    press("\18")
+    local text = deliver()
+    assert.not_matches("⚠", text)
+    assert.matches("› 2h", text)
+    press("\19")
+    assert.are.same({ { id = 3, version = 9, progress_minutes = 120 } }, writes)
+  end)
+
+  it("keeps the reason of a refused save while the user types", function()
+    start(3)
+    press("2h")
+    press("\19")
+    answer(nil, "Version changed")
+    assert.matches("Version changed · ⌃R Reload", press("5"))
+    assert.not_matches("⚠", press("\18"))
+  end)
+
+  it("takes no answer from another card, item or board", function()
+    held = true
+    start(3)
+    local late = jobs[#jobs]
+    owner:handle("quit")
+    assert.is_true(late.killed)
+    reply(late)
+    open(1)
+    local text = frame()
+    assert.matches("Time limits · Project #1 Rex", text)
+    assert.matches("Loading…", text)
+    text = deliver()
+    assert.matches("In review +1h 30m", text)
+    owner:handle("quit")
+    -- The same number on another board, and the same card once more.
+    for _, name in ipairs({ "other", "other" }) do
+      board = name
+      records[1].review_minutes, records[1].version = 20, 2
+      open(1)
+      text = frame()
+      assert.matches("Loading…", text)
+      assert.not_matches("30m", (text:gsub("10m", "")))
+      assert.matches("In review +20m", deliver())
+      owner:handle("quit")
+    end
+    assert.are.same({ 3, 1, 1, 1 }, reads)
   end)
 
   it("works with the mouse and in small panes", function()

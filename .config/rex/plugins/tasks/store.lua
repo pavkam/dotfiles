@@ -11,21 +11,8 @@ local function busy(result, err)
   return not (result and result.ok) and text:find("Could not acquire Tasks lock:", 1, true)
 end
 
--- One more attempt for an interactive read that never got the board lock.
--- Background polls already retry. Writes must never be replayed.
-function store.read(view, argv, options, done, foreground)
-  if not foreground then return view:read_async(argv, options, done, false) end
-  return view:read_async(argv, options, function(result, err)
-    if not busy(result, err) then return done(result, err) end
-    local notice = view:notify("Task board busy · Retrying", "warning")
-    return view:read_async(argv, options, function(reply, problem)
-      if view.notice == notice then view:notify(nil) end
-      return done(reply, problem)
-    end, true)
-  end, true)
-end
-
--- The same for a query, whose exec suspends until the reply is there.
+-- One more attempt for a query that never got the board lock. Its exec suspends
+-- until the reply is there. Writes must never be replayed.
 function store.fetch(exec, argv, options, view)
   local result, err = exec(argv, options)
   if not busy(result, err) then return result, err end

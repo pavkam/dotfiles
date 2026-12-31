@@ -2324,21 +2324,20 @@ local function limits_target()
 end
 function edit_limits(item, key)
   if route.read_only then app.edit_notice = read_only_message() return end
-  local function receive(id, done)
-    return function(result, err)
-      local data, problem = decode(result, err)
-      if type(data) == "table" and data.id == id and not data.error then return done(data) end
-      return done(nil, ui.readable_error(problem or type(data) == "table" and data.error or "Invalid task response"))
-    end
+  local function receive(id, result, err)
+    local data, problem = decode(result, err)
+    if type(data) == "table" and data.id == id and not data.error then return data end
+    return nil, ui.readable_error(problem or type(data) == "table" and data.error or "Invalid task response")
   end
   limits.edit(app, { item = item, focus = key,
-    read = function(page, id, done)
+    key = { "tasks", "limits", board or "local", tostring(board_folder or ""), item.kind, item.id },
+    read = function(exec, id, page)
       local argv, opts = command({ op = "get", id = id }, true)
-      return store.read(page, argv, opts, receive(id, done), true)
+      return receive(id, store.fetch(exec, argv, opts, page))
     end,
     save = function(exec, request)
       request.op = "set_limits"
-      return receive(request.id, function(...) return ... end)(exec(write_command(request)))
+      return receive(request.id, exec(write_command(request)))
     end,
     saved = function()
       app:notify("Time limits saved", "success")

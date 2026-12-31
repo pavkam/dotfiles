@@ -40,77 +40,84 @@ return function(ui)
   end
 
   --   opts: item (id, kind, title), focus (a field key), saved(),
-  --   read(page, id, done) -> done(record | nil, message),
-  --   save(exec, request) -> record | nil, message (the run of a mutation).
+  --   key (of the query: the board, the kind and the ID),
+  --   read(exec, id, page) and save(exec, request) -> record | nil, message.
   function limits.edit(owner, opts)
     local target, lane = opts.item, opts.item.kind == "lane"
-    local dialog, record, inherited, saving, problem
+    -- The last good answer, a value that can't be saved and why the board refused.
+    local dialog, record, inherited, saving, invalid, refused
     local forms, shown = {}, 1
     local feedback_lines, note_lines = {}, {}
 
+    -- Only an answer that is known to be current has the version to save with.
+    local function current()
+      local read = dialog:observed("limits")
+      return record ~= nil and not read.fetching and not read.error, read
+    end
+
     local function submit()
-      if saving.pending or not record then return end
+      if saving.pending or not current() then return end
       local request, changed = { id = target.id, version = record.version }, false
       for i, form in ipairs(forms) do
         local minutes, message = limits.parse(form.input.value)
         if not minutes then
-          shown, problem, dialog.focus = i, form.field.label .. " · " .. message, form.input
+          shown, invalid, dialog.focus = i, form.field.label .. " · " .. message, form.input
           return
         end
         if minutes ~= (record[form.field.key] or 0) then request[form.field.key], changed = minutes, true end
       end
       if not changed then return owner:pop() end
-      problem = nil
+      invalid, refused = nil, nil
       return saving:run(request)
     end
 
     for i, field in ipairs(limits.fields) do
-      local spec = { label = field.label, on_submit = submit, on_change = function() problem = nil end }
-      local form = ui.form_field(spec)
+      local form
+      local spec = { label = field.label, on_submit = submit, on_change = function(value)
+        invalid, form.edited = nil, not record or value ~= form.base
+      end }
+      form = ui.form_field(spec)
       form.field, form.spec, form.base = field, spec, ""
       forms[i] = form
       if field.key == opts.focus then shown = i end
     end
 
-    local function apply(fresh, project)
-      record = fresh
-      inherited = project and project.time_limits
+    local function read(exec)
+      local fresh, message = opts.read(exec, target.id, dialog)
+      if not fresh then return nil, message or "Cannot read the time limits" end
+      if not fresh.version or type(fresh.time_limits) ~= "table" then
+        return nil, "Update Rex on the board host to set time limits"
+      end
+      if not lane then return { record = fresh } end
+      local project, reason = opts.read(exec, fresh.project or fresh.parent, dialog)
+      if not project then return nil, reason or "Cannot read the time limits" end
+      return { record = fresh, inherited = project.time_limits }
+    end
+
+    local function apply(answer, result)
+      if result.error then return end
+      record, inherited = answer.record, answer.inherited
       for _, form in ipairs(forms) do
         local key = form.field.key
         local text = record[key] and limits.label(record[key]) or ""
-        -- Reloading after a conflict keeps what the user typed.
-        if form.input.value == form.base then form.input:set(text) end
+        -- What the user typed stays, also when it came before the first answer.
+        if form.edited then form.edited = form.input.value ~= text
+        elseif form.input.value ~= text then
+          form.input:set(text)
+          if dialog.focus == form.input then form.input:handle("select_all") end
+        end
         form.base = text
         form.default = inherited and inherited[key] or limits.default
         form.input.placeholder = limits.label(form.default) .. (lane and " from the project" or " by default")
       end
-      if dialog.focus == forms[shown].input then forms[shown].input:handle("select_all") end
-    end
-
-    local function load()
-      if saving.pending then return end
-      record, problem = nil, nil
-      local function failed(message)
-        problem = (message or "Cannot read the time limits") .. " · ⌃R Retry"
-        return true
-      end
-      return opts.read(dialog, target.id, function(fresh, message)
-        if not fresh then return failed(message) end
-        if not fresh.version or type(fresh.time_limits) ~= "table" then
-          return failed("Update Rex on the board host to set time limits")
-        end
-        if not lane then apply(fresh) return true end
-        return opts.read(dialog, fresh.project or fresh.parent, function(project, reason)
-          if not project then return failed(reason) end
-          apply(fresh, project)
-          return true
-        end)
-      end)
     end
 
     local reset = ui.button{ label = "&Reset", width = 9, on_press = function()
-      for _, form in ipairs(forms) do form.input:replace_value("") end
-      problem, dialog.focus = nil, forms[shown].input
+      for _, form in ipairs(forms) do
+        form.input:replace_value("")
+        form.edited = true
+      end
+      invalid, dialog.focus = nil, forms[shown].input
     end }
     local cancel = ui.button{ label = "&Cancel", width = 10, on_press = function() owner:pop() end }
     local save = ui.button{ label = "&Save", width = 8, on_press = submit }
@@ -148,7 +155,11 @@ return function(ui)
       card_title = name,
       keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
       body = ui.column{ title, forms[1], forms[2], forms[3], above, note, feedback, below, buttons },
-      on_refresh = load,
+      -- The query is read again by itself.
+      on_refresh = function()
+        invalid, refused = nil, nil
+        return true
+      end,
       on_key = function(page, key, y, x)
         -- A write cannot be taken back, so wait for its reply.
         if saving.pending then return key ~= "idle" end
@@ -169,14 +180,15 @@ return function(ui)
         return false
       end,
       on_layout = function(page, w, h)
+        local ready, answer = current()
         for i, form in ipairs(forms) do
           if form.input == page.focus then shown = i end
           local minutes = limits.parse(form.input.value)
-          local text = not record and (page.loading and "Loading…" or "")
+          local text = not ready and (answer.fetching and "Loading…" or "")
             or not minutes and "Check the time"
             or minutes == 0 and (lane and "Inherited " or "Default ") .. limits.label(form.default)
             or limits.label(minutes)
-          form.spec.detail = { { text, record and not minutes and "warning" or minutes == 0 and "muted" or "info" } }
+          form.spec.detail = { { text, ready and not minutes and "warning" or minutes == 0 and "muted" or "info" } }
         end
         title.hidden, buttons.hidden = page.bordered or h < 5, h < 3
         reset.hidden = w < reset.width + cancel.width + save.width + 3
@@ -202,14 +214,18 @@ return function(ui)
         owner:pop()
         opts.saved()
       end,
-      on_error = function(message) problem = message .. " · ⌃R Reload" end,
+      on_error = function(message) refused = message .. " · ⌃R Reload" end,
     }
+    -- Nothing is kept: a version from an earlier card may be old.
+    dialog:observe("limits", { key = opts.key, stale = math.huge, keep = 0, fetch = read }, apply)
     owner:card(dialog, function(page, cw, h)
       cw = math.min(cw, 64)
       local border = h >= 7 and cw >= 34
       page.bordered = border
       local width = math.max(1, cw - (border and 4 or 0))
       feedback_lines, note_lines = {}, {}
+      local failed = page:observed("limits").error
+      local problem = failed and failed .. " · ⌃R Retry" or invalid or refused
       for i, line in ipairs(problem and ui.wrap_words(ui.text(problem), math.max(1, width - 2)) or {}) do
         feedback_lines[i] = { { (i == 1 and "⚠ " or "  ") .. line, "warning" } }
       end
@@ -229,7 +245,6 @@ return function(ui)
       end
       return cw, math.min(room, rows + (#note_lines > 0 and #note_lines + 2 or 1)), border, #feedback_lines
     end)
-    load()
     return dialog
   end
 
