@@ -646,7 +646,7 @@ class Directory:
             return self.network.status()["routes"]
         if op == "status":
             return {**self.network.status(), "agents": len(self.members), "local": len(self.local()),
-                    "pending": self.store.pending_count(),
+                    "pending": self.store.pending_count(), "notice_if": True,
                     **({"openclaw": self.openclaw.status()} if self.openclaw.ids or self.openclaw.error else {})}
         # The user looks at their own mesh here. Only agents need to prove who they are.
         if op == "overview":
@@ -659,6 +659,8 @@ class Directory:
                                          min(PATIENCE, float(args.get("patience", PATIENCE))))
         if op == "notice":
             return await self.boards.tell(name(args["host"], "host"), args["block"], args["message"], args["id"])
+        if op == "notice_if":
+            return self.boards.notice_if(args)
         if op == "fleet":
             return await self.fleet(args, caller)
         if op == "arrive":

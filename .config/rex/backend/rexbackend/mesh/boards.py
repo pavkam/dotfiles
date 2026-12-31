@@ -6,6 +6,7 @@ import sys
 import time
 
 from . import COMMAND, MAX_FRAME, UNKNOWN, MeshError, Unreachable, encode, message_text, name, new_id, text, token
+from .rex import UUID, matching
 
 # A peer gives up on a reply after 12 seconds, and Rex on the whole action after 16.
 ANSWER = 9
@@ -118,11 +119,37 @@ class Boards:
         member = next((m for m in self.directory.local() if m["from"] == endpoint), None)
         if not member:
             raise MeshError("No agent in this pane is on the mesh.")
+        return self._deliver(origin, member, doc)
+
+    def notice_if(self, doc):
+        """Only the local command may pin a notice to a particular registration."""
+        if set(doc) != {"op", "host", "block", "target", "role", "workspace", "id", "message"}:
+            raise MeshError("Invalid conditional notice.")
+        host = self.directory.host
+        if doc["host"] != host or not matching("block:" + UUID, doc["block"]):
+            raise MeshError("Use a local Rex block for a conditional notice.")
+        expected = {"host": host, "from": "rex:" + doc["block"], "id": token(doc["target"]),
+                    "role": text(doc["role"], "role", 64), "workspace": text(doc["workspace"], "workspace", 128)}
+        # The daemon owns the store. Do not yield or resolve the pane again before inserting.
+        matches = [m for m in self.directory.local() if m["id"] == expected["id"] or m["from"] == expected["from"]
+                   or (m["role"], m["workspace"]) == (expected["role"], expected["workspace"])]
+        if len(matches) != 1 or any(matches[0][k] != v for k, v in expected.items()):
+            raise MeshError("The local registration changed or is ambiguous.")
+        return self._deliver(host, matches[0], doc, allow_replay=True)
+
+    def _deliver(self, origin, member, doc, *, allow_replay=False):
         now = time.monotonic()
         self.told = {ident: recent for ident, times in self.told.items() if (recent := [t for t in times if t > now - PER])}
         times = self.told.setdefault(member["id"], [])
         if len(times) >= NOTICES:
-            raise MeshError(LIMIT)
+            if not allow_replay:
+                raise MeshError(LIMIT)
+            # A lost reply for the last allowed notice can still be recovered.
+            # put checks that the existing message and sender agree.
+            try:
+                self.directory.store.incoming(member["id"], token(doc["id"]))
+            except MeshError:
+                raise MeshError(LIMIT) from None
         address = f"project@{name(origin, 'host')}"
         source = {"address": address, "id": hashlib.sha256(address.encode()).hexdigest()[:32]}
         if self.directory.put(member, source, message_text(doc["message"]), token(doc["id"])):
