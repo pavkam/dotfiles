@@ -4,7 +4,7 @@ local json = require("tests.support.json")
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 
 describe("Port mappings", function()
-  local ui, host, jobs, forwards, old_rex, clock, current, block, reply
+  local ui, host, jobs, forwards, old_rex, clock, current, block, reply, before_new
   local route = { server = "Studio", client = "Desk", hostname = "laptop", id = "client:here" }
 
   local function open(id, port, client)
@@ -91,7 +91,7 @@ describe("Port mappings", function()
   end
 
   before_each(function()
-    old_rex, jobs, clock, forwards, reply = rawget(_G, "rex"), {}, 100, {}, {}
+    old_rex, jobs, clock, forwards, reply, before_new = rawget(_G, "rex"), {}, 100, {}, {}, nil
     block = { foreground = { pid = 100, name = "zsh" } }
     package.loaded["dot.backend"] = nil
     require("dot.backend").locate = function() return root .. "/backend" end
@@ -105,12 +105,24 @@ describe("Port mappings", function()
     host.exec = setmetatable({ start = function(argv, options)
       local job = { argv = argv, options = options, name = name_of(argv) }
       function job:running() return not self.result and not self.killed end
-      function job:wait() return self.result end
+      function job:wait(limit)
+        -- Rex hands over the output of a running job during a wait.
+        if limit and self.says then
+          options.stderr("DEBUG created a tunnel block forward=\"-L\" block=" .. self.says .. "\n")
+          self.says = nil
+        end
+        return self.result
+      end
       function job:kill() self.killed = true end
       jobs[#jobs + 1] = job
       if job.name == "new" then
         job.stays = not reply.new
-        if job.stays then open("new" .. #jobs, argv[7]:match(":(%d+):")) end
+        if job.stays then
+          job.says = "new" .. #jobs
+          local port = argv[7]:match(":(%d+):")
+          open(job.says, port == "0" and 49152 or port)
+          if before_new then before_new() end
+        end
       end
       return job
     end }, { __call = function(_, argv)
@@ -160,10 +172,96 @@ describe("Port mappings", function()
     turn(page, 12)
     assert.equal(1, #named("request"))
     assert.is_true(has("arrived"))
-    assert.is_false(has("old"))
+    -- Nothing proves that it is this pane's, so the old one is not closed.
+    assert.is_true(has("old"))
+    shows(page, "The old mapping stays open.")
   end)
 
-  it("takes over what a lost request opened, even on a free port", function()
+  describe("that someone else opened", function()
+    it("is not taken for a change to a free port", function()
+      open("old", 9000)
+      local page = launch()
+      open("other", 9500, "desk")
+      map(page, 0)
+      turn(page, 10)
+      assert.equal(1, #named("new"))
+      assert.is_true(has("other"))
+      assert.is_false(has("old"))
+      shows(page, "49152")
+      assert.equal(2, #forwards)
+    end)
+
+    it("is not taken for a new mapping", function()
+      local page = launch()
+      open("other", 9500, "desk")
+      map(page, 0)
+      turn(page, 10)
+      assert.equal(1, #named("new"))
+      assert.equal(2, #forwards)
+    end)
+
+    it("is not taken on the viewing Mac", function()
+      open("old", 9000)
+      local page = launch(route)
+      open("other", 9500)
+      reply.request = function()
+        open("mine", 49152)
+        return { ok = true, stdout = json.encode({ result = { port = 49152 } }) }
+      end
+      map(page, 0)
+      turn(page, 12)
+      assert.equal(1, #named("request"))
+      assert.is_true(has("mine") and has("other"))
+      assert.is_false(has("old"))
+    end)
+
+    it("is not taken on the viewing Mac after another port was confirmed", function()
+      open("old", 9000)
+      local page = launch(route)
+      reply.request = function()
+        open("other", 9500)
+        return { ok = true, stdout = json.encode({ result = { port = 49152 } }) }
+      end
+      map(page, 0)
+      turn(page, 10)
+      assert.is_true(has("old"))
+      open("mine", 49152)
+      turn(page, 8)
+      assert.is_true(has("mine") and has("other"))
+      assert.is_false(has("old"))
+    end)
+
+    it("is not taken while this one is on its way", function()
+      open("old", 9000)
+      local page = launch()
+      local own
+      before_new = function()
+        own = table.remove(forwards)
+        open("other", 9500, "desk")
+      end
+      map(page, 0)
+      turn(page, 12)
+      assert.is_true(has("old"), "Another computer's mapping proves nothing")
+      forwards[#forwards + 1] = own
+      turn(page, 6)
+      assert.is_false(has("old"))
+      assert.is_true(has("other"))
+      shows(page, "49152")
+    end)
+  end)
+
+  it("keeps the old mapping when Rex does not name the new one", function()
+    open("old", 9000)
+    local page = launch()
+    before_new = function() jobs[#jobs].says = nil end
+    map(page, 9001)
+    turn(page, 50)
+    assert.is_true(has("old"))
+    assert.is_true(named("new")[1].killed)
+    shows(page, "Forward missing from this session")
+  end)
+
+  it("shows what a lost request opened instead of asking again", function()
     local page = launch(route)
     reply.request = function() return { ok = false, stderr = "connection reset" } end
     map(page, 0)
@@ -178,7 +276,7 @@ describe("Port mappings", function()
     shows(page, "49152")
   end)
 
-  it("finishes the change of a lost request that the list already shows", function()
+  it("keeps both when a lost request opened a replacement", function()
     open("old", 9000)
     local page = launch(route)
     reply.request = function() return { ok = false, stderr = "connection reset" } end
@@ -193,8 +291,8 @@ describe("Port mappings", function()
     map(page, 0)
     turn(page, 12)
     assert.equal(1, #named("request"))
-    assert.is_true(has("late"))
-    assert.is_false(has("old"))
+    assert.is_true(has("late") and has("old"))
+    shows(page, "maybe by another pane. The old mapping stays open.")
   end)
 
   it("never takes the mapping it changes for the new one", function()

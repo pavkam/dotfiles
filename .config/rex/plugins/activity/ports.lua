@@ -341,11 +341,17 @@ local function close_mapping(exec, mapping)
   return false, failure(result, err)
 end
 
--- The forward that a change asked for, once Rex lists it. Only the list proves
--- a mapping: a reply can be lost, and another client can use the same port.
-local function find_new(forwards, change, port)
+local function active_ids(forwards)
+  local ids = {}
+  for _, mapping in ipairs(forwards) do ids[mapping.id] = mapping.state == "active" or nil end
+  return ids
+end
+
+-- A forward to the target that was not there before. Another pane or computer
+-- can open one too, so alone this never proves whose it is.
+local function find_new(forwards, change, known, port)
   for _, current in ipairs(forwards) do
-    if not change.known[current.id] and not (change.old and change.old.id == current.id)
+    if not known[current.id] and not (change.old and change.old.id == current.id)
       and not current.remote and current.state == "active"
       and current.connect == change.target and current.listen:match("^127%.0%.0%.1:%d+$")
       and forward.on_client(route, current) and (port == 0 or current.port == port) then return current end
@@ -353,56 +359,87 @@ local function find_new(forwards, change, port)
 end
 
 -- Forwards known before a request whose outcome was never seen, by target. The
--- next try takes over what that request opened, instead of opening another.
+-- next try looks for what that request opened, instead of opening another.
 local unconfirmed = {}
 
 local function refused(change, reason)
-  unconfirmed[change.target] = nil
   if reason:find("address already in use", 1, true) then
     reason = "Port " .. change.port .. ": address already in use"
   end
   return nil, reason
 end
 
--- Ask for a forward and wait until Rex lists it. Returns the mapping and the
--- list, false when the viewer closed first, or nil and a reason.
-local function open_mapping(exec, change)
-  local port, job, doubt = change.port, nil, nil
+-- A forward of this machine. With -v Rex names the block it creates, which
+-- proves that a listed forward is this one.
+local function start_forward(change)
+  local output = ""
+  local function add(chunk) output = output .. chunk end
+  local job, reason = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L",
+    "127.0.0.1:" .. change.port .. ":" .. change.target, "-v" }, { detach = true, stdout = add, stderr = add })
+  if not job then return nil, failure(nil, reason) end
+  local own = { job = job }
+  function own.find(forwards)
+    -- Rex hands over the output during a wait, one part each time.
+    local size
+    repeat
+      size = #output
+      if job:running() then job:wait(0) end
+    until #output == size
+    local id = output:match("block=(%S+)")
+    for _, current in ipairs(id and forwards or {}) do
+      if current.id == id and current.state == "active" then return current end
+    end
+  end
+  function own.failure()
+    local result, err = job:wait()
+    if output:find("address already in use", 1, true) then return "address already in use" end
+    if result and result.ok then return "Mapping ended" end
+    local last = clean(output:match("([^\n]+)%s*$")):gsub("^%d+/%d+/%d+ %S+ %u+%s+", "")
+    return last ~= "" and last or failure(result, err)
+  end
+  return own
+end
+
+-- Ask for a forward and wait until Rex lists it. Returns the mapping, the list
+-- and whether it is certainly the one asked for. false when the viewer closed
+-- first, or nil and a reason.
+local function open_mapping(exec, change, known)
+  local port, own, doubt = change.port, nil, nil
   if ui.remote or route then
     local argv, reason = forward.request(rex, route, change.target, port)
     if not argv then return nil, reason end
-    unconfirmed[change.target] = change.known
+    unconfirmed[change.target] = unconfirmed[change.target] or known
     local result, err = exec(argv, { timeout = 12, detach = true })
     local response = result and result.ok and rex.json.decode(result.stdout)
     local receipt = response and response.result
+    if receipt and (receipt.error or receipt.port) then unconfirmed[change.target] = nil end
     if receipt and receipt.error then return refused(change, receipt.error) end
+    -- Only one program can listen on a port there, so a confirmed one is ours.
     if receipt and receipt.port then port = receipt.port
     else doubt = "No port confirmed by the viewing Mac: " .. failure(result, err) end
   else
     local reason
-    job, reason = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L",
-      "127.0.0.1:" .. port .. ":" .. change.target }, { detach = true })
-    if not job then return nil, failure(nil, reason) end
+    own, reason = start_forward(change)
+    if not own then return nil, reason end
   end
   -- About 8 s, as long as the viewing Mac waits for its own port.
   for attempt = 1, 16 do
-    local ended = job and not job:running()
+    local ended = own and not own.job:running()
     local forwards = scan_mappings(exec)
-    local found = forwards and find_new(forwards, change, port)
+    local found
+    if forwards and own then found = own.find(forwards)
+    elseif forwards then found = find_new(forwards, change, known, port) end
     if found then
       unconfirmed[change.target] = nil
-      return found, forwards
+      return found, forwards, not doubt
     end
-    if ended then
-      local result, err = job:wait()
-      return refused(change, result and result.ok and "Mapping ended" or failure(result, err))
-    end
+    if ended then return refused(change, own.failure()) end
     -- The forward outlives the viewer. Only a replacement has more to do.
     if app.closed and not change.old then return false end
     if attempt < 16 then exec({ "sleep", "0.5" }, { timeout = 2 }) end
   end
   -- Nothing may open later that was reported as failed.
-  if job then job:kill() end
+  if own then own.job:kill() end
   return nil, doubt or "Forward missing from this session"
 end
 
@@ -417,7 +454,12 @@ local function change_mapping(exec, change)
     if not ok then return nil, reason end
     return { closed = old, forwards = forwards }
   end
-  local found = find_new(forwards, change, change.port)
+  local found, certain
+  local lost = unconfirmed[change.target]
+  if lost then
+    found = find_new(forwards, change, lost, change.port)
+    if found then unconfirmed[change.target] = nil end
+  end
   if not found then
     local live, scan_error = scan_listeners(exec)
     if not live then return nil, scan_error end
@@ -428,15 +470,23 @@ local function change_mapping(exec, change)
     if not listening then return nil, "That listener closed" end
     local where, moved = ui.host.verify(exec, app, change.host_id)
     if not where then return nil, "Not mapped: " .. moved end
+    -- What is listed now is not what this change opens.
+    forwards, err = scan_mappings(exec)
+    if not forwards then return nil, err end
     -- The lookups took a moment. If this page closed meanwhile, open nothing.
     if app.closed then return false end
-    found, forwards = open_mapping(exec, change)
+    found, forwards, certain = open_mapping(exec, change, active_ids(forwards))
     if not found then return found, forwards end
   end
   local done = { mapping = found, forwards = forwards }
-  -- Rex has no in-place port change. Only retire the original after the
-  -- replacement is live, and only if the original still has both endpoints.
-  if old and still_open(forwards, old) then
+  local replaced = old and old.id ~= found.id and still_open(forwards, old)
+  if not certain then
+    -- Without proof the user's mapping stays, and nothing else is closed.
+    done.warning = found.listen .. " is mapped, but maybe by another pane."
+      .. (replaced and " The old mapping stays open." or "")
+  elseif replaced then
+    -- Rex has no in-place port change. Only retire the original after the
+    -- replacement is live, and only if the original still has both endpoints.
     local ok, reason = close_mapping(exec, old)
     if ok then done.closed = old
     else done.warning = "New port active. Old mapping still open: " .. reason end
@@ -576,11 +626,6 @@ local function submit(app)
   end
   local target = old and old.connect or row.target
   if route and not form.remove then target = canonical(target) end
-  local known = unconfirmed[target]
-  if not known then
-    known = {}
-    for _, mapping in ipairs(mappings) do known[mapping.id] = mapping.state == "active" or nil end
-  end
   changes = changes or app:mutation{
     scope = "mapping", run = change_mapping, on_success = change_ended,
     on_error = function(err)
@@ -590,7 +635,7 @@ local function submit(app)
   }
   -- The change keeps the row it was asked for, wherever the selection goes.
   pending = { row = row.id, listener_id = row.listener_id, old = old, remove = form.remove, target = target,
-    port = port, known = known, host_id = (app.where or ui.host.here(rex)).id }
+    port = port, host_id = (app.where or ui.host.here(rex)).id }
   finish()
   changes:run(pending)
 end
