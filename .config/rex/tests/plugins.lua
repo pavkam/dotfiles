@@ -27,6 +27,10 @@ local function launch(name, host, filesystem, args, reload_state)
   -- Keep real user preferences out of both fake plugin reads and writes.
   function facade.preferences(plugin) return host.preferences or ui.preferences(plugin, false) end
   function facade.plugin_dir() return root .. "/plugins/" .. name .. "/" end
+  -- Activity asks which system this is, without a command.
+  if name == "activity" then
+    function facade.here() return { known_sysname = function() return host.system or "Linux" end } end
+  end
   function facade.relaunch(options) return { "rex", "do", name, options } end
   function facade.file_view(opts)
     opts.list_dir = function(path, block)
@@ -1990,7 +1994,7 @@ process_host = {
   end },
   block = { call = function() return { foreground = { pid = 100 } } end },
   exec = function(cmd)
-    if cmd[1] == "uname" then return { ok = true, stdout = "Linux" } end
+    check(cmd[1] ~= "uname", "No command names the system")
     if cmd[1] == "id" then return { ok = true, stdout = "501\n" } end
     if cmd[1] == "lsof" then
       assert(cmd[7] == "cwd,txt" and cmd[8] == "-F0pfn")
@@ -2613,7 +2617,7 @@ do
       connect = target or "127.0.0.1:8000", client = "client:" .. id }
   end
   local exec = setmetatable({}, { __call = function(_, argv)
-    if argv[1] == "uname" then return { ok = true, stdout = "Linux" } end
+    check(argv[1] ~= "uname", "No command names the system")
     -- Mapping rereads this machine's listeners through the backend, without forwards.
     if argv[1] == "python3" and argv[3] == "activity" and argv[4] == "ports" then
       assert(argv[7] == "remote")
@@ -5584,7 +5588,6 @@ do
           }
         end,
       }, { __call = function(_, argv)
-        if argv[1] == "uname" then return { ok = true, stdout = system or "Darwin" } end
         if argv[1] == "lsof" or argv[1] == "ss" then return { ok = true, stdout = "" } end
         if argv[1] == "python3" and argv[4] == "ports" then return { ok = true, stdout = "@@lsof\n" } end
         -- The backend's boot check on an SSH host: the blob is there.
@@ -5593,6 +5596,7 @@ do
         error("Unexpected synchronous Activity read: " .. argv[1])
       end }),
       json = { decode = function() return {} end },
+      system = system or "Darwin",
     }
     return host, function() return rounds, killed, nettops end
   end

@@ -792,10 +792,9 @@ end
 -- Reads nothing until the first lookup of the host has answered.
 local function follow_pass()
   if app.where and app.where.kind == "pending" then
-    tree.loading = true
+    tree.empty = "Finding the host…"
     return
   end
-  tree.loading = nil
   local where = remote(app.where)
   -- Every 2 s while in use, every 10 s once idle.
   app:observe("pass", pass_query(app, function()

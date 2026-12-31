@@ -98,6 +98,7 @@ describe("Port mappings", function()
     require("dot.backend").locate = function() return root .. "/backend" end
     ui = dofile(root .. "/lib/ui.lua")
     ui.pane_hidden = function() return false end
+    ui.here = function() return { known_sysname = function() return "Linux" end } end
     ui.host.read_argv = function() return { "ssh", "rigbox" } end
     host = { json = json, session_id = "session:test", block_id = "viewer" }
     host.session = { list_blocks = function() return { blocks = {} } end }
@@ -126,7 +127,6 @@ describe("Port mappings", function()
       end
       return job
     end }, { __call = function(_, argv)
-      if argv[1] == "uname" then return { ok = true, stdout = "Linux\n" } end
       error("This holds up the viewer: " .. table.concat(argv, " "), 2)
     end })
     _G.rex = host

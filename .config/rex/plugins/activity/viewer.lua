@@ -10,6 +10,9 @@ local tab_options, tab_badges = {}, {}
 -- State the tabs share, such as the machine the work pane is on.
 local shared = {
   prefs = ui.preferences("activity"),
+  -- Which system this is decides which tabs and columns exist. Not every system
+  -- tells without a command. Then this is nil until the answer (ask_system).
+  system = ui.here():known_sysname(),
   footer_order = ui.action_order{ "Ctrl+D", "F5", "F7", "F8" },
   -- The results of an open search belong to the machine the pane has left. One
   -- that was typed before the first host was known runs there instead.
@@ -19,11 +22,11 @@ local shared = {
   end,
 }
 local sampling_order = ui.action_order{ selection = false, open = false, "F5", "F7", "F8" }
-local function load_tab(name, tabs, navigate, system)
+local function load_tab(name, tabs, navigate)
   -- On another Rex host the plugin's files arrive with the bundle (ui.command).
   local chunk = assert(loadfile(ui.plugin_dir() .. name .. ".lua"))
   return chunk(ui, rex, tabs, navigate, {
-    open_process = open_process_pane, system = system, tab_options = tab_options, tab_badges = tab_badges,
+    open_process = open_process_pane, tab_options = tab_options, tab_badges = tab_badges,
     shared = shared,
   })
 end
@@ -788,8 +791,6 @@ local function faint(text) return { { text, "muted" } } end
 -- Pages -------------------------------------------------------------------
 
 local app, tabs, switch, open_process
-local host = rex.exec({ "uname", "-s" }, { timeout = 2 })
-local system = host and host.ok and host.stdout:match("%S+")
 local pages, page_index = {}, {}
 local function active_tab(strip)
   local item = strip.items[strip.index or 1]
@@ -829,15 +830,20 @@ local tab_items = {
   { id = "network", label = "&Network", short = "Net" }, { id = "cycles", label = "C&ycles", short = "Cyc" },
   { id = "events", label = "&Events", short = "Ev" }, { id = "wall", label = "&Wall" },
 }
-for _, item in ipairs(tab_items) do
-  local linux = system == "Linux" and item.id ~= "cycles"
-  if not system or system == "Darwin" or linux or item.id == "processes" or item.id == "ports" then
-    tabs.items[#tabs.items + 1] = item
-    pages[#pages + 1] = item.id
-    page_index[item.id] = #pages
+local active
+local function list_tabs()
+  for i = #pages, 1, -1 do tabs.items[i], page_index[pages[i]], pages[i] = nil, nil, nil end
+  for _, item in ipairs(tab_items) do
+    local linux = shared.system == "Linux" and item.id ~= "cycles"
+    if shared.system == "Darwin" or linux or item.id == "processes" or item.id == "ports" then
+      tabs.items[#tabs.items + 1] = item
+      pages[#pages + 1] = item.id
+      page_index[item.id] = #pages
+    end
   end
+  active = active or pages[1]
+  tabs.index = page_index[active]
 end
-local active = pages[1]
 
 local header = ui.status{
   left = function()
@@ -848,7 +854,7 @@ local header = ui.status{
   end,
   right = function()
     if sampler.paused then return { { "paused", "warning" } } end
-    if not rates and sampler.problem then return { { "no readings", "warning" } } end
+    if sampler.problem then return { { rates and "not updating" or "no readings", "warning" } } end
     if not rates or rates.interval == 0 then return { { "measuring", "muted" } } end
     return { { "● ", "success" }, { "live", "muted" } }
   end,
@@ -901,8 +907,10 @@ local memory_legend = {
 }
 
 local function card(title, right, body, page)
-  local index = page_index[page]
-  return ui.card{ title = title, right = right, body = body, on_press = index and function() switch(index) end }
+  local function press()
+    if page_index[page] then switch(page_index[page]) end
+  end
+  return ui.card{ title = title, right = right, body = body, on_press = page and press }
 end
 
 local cpu_card_mac = card(function() return "CPU  " .. percent_text(rates and rates.cpu) end, nil, ui.column{
@@ -922,7 +930,6 @@ local cpu_card_linux = card(function() return "CPU  " .. percent_text(rates and 
     return { faint(("one chip per core  ·  load %.1f  ·  red busy, yellow system"):format(rates.load[1])) }
   end, { height = 1 }),
 }, "cpu")
-local cpu_card = system == "Linux" and cpu_card_linux or cpu_card_mac
 
 local mem_card = card(function()
   return "Memory  " .. (rates and size_text(rates.memory.used, 1024) .. " used" or "")
@@ -992,10 +999,9 @@ end, nil, ui.column{
     return { { { "read " .. size_text(rates.disk_read) .. "/s", "accent" }, { "  ·  write " .. size_text(rates.disk_write) .. "/s", "special" } } }
   end, { height = 1 }),
 })
-local fourth_card = system == "Linux" and disk_card or cyc_card
-local wide_cards = ui.row{ gap = 1, cpu_card, mem_card, net_card, fourth_card }
+local wide_cards = ui.row{ gap = 1, cpu_card_mac, mem_card, net_card, cyc_card }
 local cards_loader = ui.loader{}
-local grid_cards = ui.column{ ui.row{ gap = 1, cpu_card, mem_card }, ui.row{ gap = 1, net_card, fourth_card } }
+local grid_cards = ui.column{ ui.row{ gap = 1, cpu_card_mac, mem_card }, ui.row{ gap = 1, net_card, cyc_card } }
 
 -- Narrow and short panes: one gauge per resource, filled with eased meters.
 local function gauge(label, fraction, detail)
@@ -1075,17 +1081,7 @@ function procs:sort(i, desc)
   if desc == nil and self.sorted ~= i then desc = i ~= 1 end
   return table_sort(self, i, desc)
 end
--- Linux has no per-process cycle counters or nettop; keep only columns with data.
-if system == "Linux" then
-  for i = #procs.columns, 1, -1 do
-    local key = procs.columns[i].sort_key
-    if key == "cycles" or key == "ipc" or key == "net" then table.remove(procs.columns, i) end
-  end
-end
--- Default to CPU, wherever the platform's columns put it.
 local cpu_column = 1
-for i, column in ipairs(procs.columns) do if column.sort_key == "cpu" then cpu_column = i end end
-procs:sort(cpu_column, true)
 
 local procs_title = ui.section{
   title = "Processes",
@@ -1388,6 +1384,8 @@ local function refresh_sample(_, reason)
   if sampler.paused then
     sampler.once, sampler.once_network = true, true
     follow_samples()
+    -- A key press reads at once, also during the rest after a failure.
+    ui.refetch(sampler.page)
   end
 end
 
@@ -1440,7 +1438,7 @@ end
 
 if metrics_pid then
   shared.metrics = process_metrics(metrics_pid)
-  return load_tab("processes", nil, nil, system):run({ id = "process-details", app = "rex-activity" })
+  return load_tab("processes"):run({ id = "process-details", app = "rex-activity" })
 end
 
 -- Application -------------------------------------------------------------
@@ -1451,6 +1449,45 @@ local function navigate(key, y, x)
     return true
   end
   return false
+end
+
+local help
+-- Take over what depends on the system. The tab in use stays.
+local function fit_system()
+  list_tabs()
+  local linux = shared.system == "Linux"
+  if linux then
+    wide_cards[1], wide_cards[4] = cpu_card_linux, disk_card
+    grid_cards[1][1], grid_cards[2][2] = cpu_card_linux, disk_card
+    -- No per-process cycle counters or nettop there; keep only columns with data.
+    for i = #procs.columns, 1, -1 do
+      local key = procs.columns[i].sort_key
+      if key == "cycles" or key == "ipc" or key == "net" then table.remove(procs.columns, i) end
+    end
+  end
+  -- Default to CPU, wherever the platform's columns put it.
+  for i, column in ipairs(procs.columns) do if column.sort_key == "cpu" then cpu_column = i end end
+  procs:sort(cpu_column, true)
+  for _, entry in ipairs(linux and help.linux or shared.system == "Darwin" and help.mac or {}) do
+    help[#help + 1] = entry
+  end
+end
+
+-- The tabs of every system work meanwhile. The others follow the answer.
+local function ask_system(page)
+  if shared.system then return end
+  page:observe("system", { key = { "activity", "system" }, fetch = function(exec)
+    local result, err = exec({ "uname", "-s" }, { timeout = 5 })
+    local name = result and result.ok and result.stdout:match("%S+")
+    if name then return name end
+    return nil, failure(result, err)
+  end }, function(name)
+    if not name then return end
+    page:unobserve("system")
+    if shared.system then return end
+    shared.system = name
+    fit_system()
+  end)
 end
 
 function switch(index)
@@ -1464,10 +1501,11 @@ function switch(index)
     app.focus = active == "overview" and procs or active == "events" and event_list or rankings[active]
     if rankings[active] then rankings[active]:refresh() end
   elseif not tools[active] then
-    local page = load_tab(active, tabs, navigate, system)
+    local page = load_tab(active, tabs, navigate)
     -- The dashboard samples only while one of its tabs is on screen, so the
     -- Processes and Ports tabs cost only their own refresh.
     tools[active] = page
+    ask_system(page)
   end
 end
 tabs.on_change = function(_, _, index) switch(index) end
@@ -1499,7 +1537,7 @@ local function refresh_views()
   event_list:set_items(recent)
 end
 
-local shortcuts = {
+help = {
   title = "Terminal Activity",
   { section = "Pages" },
   { "Tab Shift+Tab", "Switch tabs" },
@@ -1524,23 +1562,24 @@ local shortcuts = {
   { "Esc", "Clear the filter or close Activity", short = "Clear / close" },
   { section = "Reading" },
   { "Machine", "Overview, CPU, Memory, Network, Events and Wall measure the machine Activity runs on, named in the badge", short = "Monitored host" },
-  (table.unpack or unpack)(system == "Linux" and {
+  linux = {
     { "CPU", "Busy share from /proc/stat, including steal time on virtual machines", short = "CPU usage" },
     { "Memory", "used, cached and free from /proc/meminfo", short = "Memory usage" },
     { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB", short = "Event thresholds" },
-  } or {
+  },
+  mac = {
     { "CPU card", "One chip per sample, newest last. Coral is 50% or more, dim is under 8%.", short = "CPU history" },
     { "Cycles", "CPU cycles and instructions retired, summed over processes top can read", short = "CPU instructions" },
     { "Memory", "app, wired, compressed, cached and free, as Activity Monitor counts them", short = "Memory usage" },
     { "Events", "CPU crossing 80%, network crossing 10 MB/s and swap growing by 64 MB", short = "Event thresholds" },
-  }),
+  },
 }
 
 app = ui.app{
   body = overview,
   focus = procs,
   keys = keys,
-  shortcuts = shortcuts,
+  shortcuts = help,
   copy_label = "Copy PID",
   before_frame = function(self)
     self.footer_order = self:selection_value() and shared.footer_order or sampling_order
@@ -1675,6 +1714,7 @@ app = ui.app{
   end,
 }
 
+fit_system()
 switch(1)
 start_samples(app, refresh_views)
 app:run({ id = "activity", app = "rex-activity" }, current_app)

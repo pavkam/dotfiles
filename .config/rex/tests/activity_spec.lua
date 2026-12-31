@@ -17,7 +17,7 @@ describe("Activity", function()
     if argv[1] == "ssh" and argv[2] == "-G" then return "config" end
     if line:find("-O check", 1, true) then return "master" end
     if line:find("client-port", 1, true) then return "port" end
-    if argv[1] == "id" then return "id" end
+    if argv[1] == "id" or argv[1] == "uname" then return argv[1] end
     if argv[1] == "/usr/bin/nettop" then return "nettop" end
     if line:find("'%-%-install'$") then return "install" end
     if argv[1] == "rex" then return "forwards" end
@@ -89,6 +89,7 @@ describe("Activity", function()
     backend.locate = function() return root .. "/backend" end
     ui = dofile(root .. "/lib/ui.lua")
     ui.pane_hidden = function() return false end
+    ui.here = function() return { known_sysname = function() return system end } end
     ui.host.mux_dir = function() return "/tmp/mux" end
     ui.host.read_argv = function() return { "ssh", "rigbox" } end
     local forwards = "{\"forwards\":[]}"
@@ -108,8 +109,6 @@ describe("Activity", function()
       jobs[#jobs + 1] = job
       return job
     end }, { __call = function(_, argv)
-      -- The tabs depend on the system, so this one is asked before the first frame.
-      if argv[1] == "uname" then return { ok = true, stdout = system .. "\n" } end
       error("This holds up the viewer: " .. step(argv), 2)
     end })
     _G.rex = host
@@ -118,6 +117,55 @@ describe("Activity", function()
   after_each(function()
     _G.rex = old_rex
     package.loaded["dot.backend"] = nil
+  end)
+
+  describe("the system", function()
+    local function tabs(page) return (plain(page, 140, 30):match("^[^\n]*")) end
+
+    it("costs no command where a file names it", function()
+      for name, cycles in pairs({ Linux = false, Darwin = true }) do
+        system = name
+        local page = launch({ source_block = "work" })
+        assert.is_truthy(tabs(page):find("Overview", 1, true))
+        assert.equal(cycles, tabs(page):find("Cycles", 1, true) ~= nil)
+        for _ = 1, 4 do turn(page) end
+        assert.is_nil(has("uname"))
+      end
+    end)
+
+    it("is asked in the background elsewhere, and the tab in use stays", function()
+      system, replies.uname = nil, "Linux\n"
+      local page = launch({ source_block = "work" })
+      assert.is_nil(tabs(page):find("Overview", 1, true))
+      assert.is_truthy(tabs(page):find("Processes", 1, true))
+      assert.is_truthy(tabs(page):find("Ports", 1, true))
+      for _ = 1, 6 do turn(page) end
+      assert.is_truthy(tabs(page):find("Overview", 1, true))
+      assert.is_nil(tabs(page):find("Cycles", 1, true))
+      assert.is_truthy(plain(page):find("python3", 1, true), "Still the Processes tab")
+      assert.equal(page, current())
+      local asked = 0
+      for _, job in ipairs(jobs) do if job.step == "uname" then asked = asked + 1 end end
+      assert.equal(1, asked)
+      page:handle("backtab")
+      replies["near sample"] = "@@unsupported\nFixture\n"
+      assert.is_not.equal(page, current())
+      assert.is_truthy(tabs(current()):find("Overview", 1, true))
+      assert.is_nil(plain(current(), 140, 30):find("Cycles", 1, true), "Linux has no cycle counters")
+    end)
+
+    it("leaves Processes and Ports where nothing else works or no answer comes", function()
+      for _, reply in ipairs({ "FreeBSD\n", { ok = false, code = 1, stdout = "", stderr = "no uname" } }) do
+        system, replies.uname, jobs = nil, reply, {}
+        local page = launch({ source_block = "work" })
+        for _ = 1, 6 do turn(page) end
+        assert.is_nil(tabs(page):find("Overview", 1, true))
+        assert.is_truthy(plain(page):find("python3", 1, true))
+        page:handle("tab")
+        for _ = 1, 3 do turn(current()) end
+        assert.is_truthy(tabs(current()):find("Ports", 1, true))
+      end
+    end)
   end)
 
   it("samples the pane's machine, and nothing before it is known", function()
@@ -178,6 +226,10 @@ describe("Activity", function()
     page:refresh("manual")
     for _ = 1, 4 do turn(page) end
     assert.is_truthy(has("install"))
+  end)
+
+  it("says that Processes still looks for the host", function()
+    assert.is_truthy(plain(launch({ source_block = "work" }, "Processes")):find("Finding the host…", 1, true))
   end)
 
   it("reads the tree once the host is known", function()
@@ -278,6 +330,33 @@ describe("Activity", function()
       assert.is_true(count("near sample") > before + 1)
     end)
 
+    it("are read on every request while paused, also right after a failure", function()
+      replies["near sample"] = { ok = false, code = 1, stdout = "", stderr = "no /proc" }
+      local page = launch({ source_block = "work", paused = true })
+      for _ = 1, 3 do turn(page) end
+      for i = 1, 3 do
+        page:refresh("manual")
+        for _ = 1, 2 do turn(page) end
+        assert.equal(i, count("near sample"))
+      end
+    end)
+
+    it("show their first round as work on Linux too", function()
+      replies["near sample"] = linux("Test CPU")
+      local page = launch({ source_block = "work" })
+      local start = host.exec.start
+      host.exec.start = function(argv, options)
+        local job = start(argv, options)
+        job.held = job.step == "near sample"
+        return job
+      end
+      for _ = 1, 3 do turn(page) end
+      assert.is_true(page:working(clock + 1))
+      for _, job in ipairs(jobs) do job.held = nil end
+      turn(page) turn(page)
+      assert.is_false(page:working(clock + 1))
+    end)
+
     it("do not start in a pane that opens paused", function()
       replies["near sample"] = linux("Test CPU")
       local page = launch({ source_block = "work", paused = true })
@@ -328,6 +407,8 @@ describe("Activity", function()
       local shown = plain(page, 140, 40)
       assert.is_truthy(shown:find("Sampling failed: no /proc", 1, true))
       assert.is_truthy(shown:find("Test CPU", 1, true), "The last readings of this machine stay")
+      assert.is_truthy(shown:find("not updating", 1, true))
+      assert.is_nil(shown:find("● live", 1, true))
       replies["near sample"] = linux("Test CPU")
       page:refresh("manual")
       for _ = 1, 2 do turn(page) end

@@ -76,14 +76,21 @@ function M:which(name, extra)
   return found or nil
 end
 
-function M:sysname()
+-- The system name if a file tells it, as on macOS and Linux. Otherwise nil: it
+-- never runs a command, so a viewer can ask before its first frame.
+function M:known_sysname()
   if not self.cache.sysname then
+    local kind = read("/proc/sys/kernel/ostype")
     if is_file("/System/Library/CoreServices/SystemVersion.plist") then self.cache.sysname = "Darwin"
-    elseif read("/proc/sys/kernel/ostype") then self.cache.sysname = (read("/proc/sys/kernel/ostype"):gsub("%s+$", ""))
-    else
-      local result = self:run({ "uname", "-s" }, { timeout = 2 })
-      self.cache.sysname = result.ok and (result.stdout:gsub("%s+$", "")) or "unknown"
-    end
+    elseif kind then self.cache.sysname = kind:match("%S+") end
+  end
+  return self.cache.sysname
+end
+
+function M:sysname()
+  if not self:known_sysname() then
+    local result = self:run({ "uname", "-s" }, { timeout = 2 })
+    self.cache.sysname = result.ok and (result.stdout:gsub("%s+$", "")) or "unknown"
   end
   return self.cache.sysname
 end

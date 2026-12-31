@@ -132,7 +132,7 @@ end
 -- waits on ss, lsof or the rex CLI: the backend's "activity ports" with the
 -- system name, the session and "remote" to leave out this session's forwards.
 local backend = require("dot.backend")
-local function ports_args(where_flag) return { "ports", options.system or "", session, where_flag or "" } end
+local function ports_args(where_flag) return { "ports", options.shared.system or "", session, where_flag or "" } end
 
 local function scan_sections(text)
   local out, at, name = {}, 1, nil
