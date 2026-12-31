@@ -507,7 +507,9 @@ outer width, content rows and whether to draw a border.
 The optional `value` starts selected. `help` accepts a string or a list of strings
 and label/value pairs. Enter or the primary button runs `validate(text)`. Return
 the parsed value or `nil, message` to keep the form open. `accepted(value)` runs
-after dismissal. Esc cancels. With completion, use ↑/↓ to choose a match, Tab
+after dismissal. When looking the value up takes commands, pass
+`read(exec, text)` in place of `validate`. The form stays open and usable until it
+returns, and typing or Esc drops the read. Esc cancels. With completion, use ↑/↓ to choose a match, Tab
 or a click to insert it, and Shift+Tab to reach the buttons. Ctrl+Z undoes a
 completion. Ordinary fields keep Tab for focus traversal.
 

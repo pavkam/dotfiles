@@ -1653,6 +1653,17 @@ function app:prompt(opts)
   local function submit()
     if field.disabled then return end
     problem = nil
+    -- opts.read(exec, value) looks the value up. The dialog waits for it, and
+    -- typing or closing drops the read.
+    if opts.read then
+      form:clear_matches()
+      return dialog:effect("accept", function(exec)
+        local value, err = opts.read(exec, field.value)
+        if value == nil then return invalid(err or "Check the value") end
+        owner:pop()
+        if opts.accepted then opts.accepted(value) end
+      end)
+    end
     if work then
       form:clear_matches()
       return work:start(owner, dialog, cancel, accept, field, function(progress)
@@ -1667,7 +1678,10 @@ function app:prompt(opts)
   end
   form = ui.form_field{ label = opts.label or opts.caption, help = opts.help, value = opts.value,
     placeholder = opts.placeholder, complete = opts.complete, on_submit = submit,
-    on_change = function() problem = nil end }
+    on_change = function()
+      problem = nil
+      if dialog then dialog:cancel_named("accept") end
+    end }
   field = form.input
   if field.value ~= "" then field:handle("select_all") end
   local verb = dialog_verb(opts.verb)
