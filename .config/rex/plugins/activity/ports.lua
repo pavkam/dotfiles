@@ -556,7 +556,7 @@ local function follow_scan()
     fetch = function(exec) return read_ports(exec, remote(app.where)) end }, show_scan)
 end
 
--- Store lists that a write or a search has just read on this machine.
+-- Store lists that a write has just read on this machine.
 local function store_scan(live, forwards)
   ui.queries(app.host):set(scan_key(), function(old)
     return { listeners = live or old and old.listeners, mappings = forwards }
@@ -710,8 +710,6 @@ app = ui.app {
   option_strip = mine_box and tabs or nil,
 }
 
--- What the latest search read, for opening one of its rows.
-local searched
 grid.source_search = {
   title = "Listeners and mappings", open_label = function(row)
     if not can_edit(row) then return "Show" end
@@ -719,33 +717,9 @@ grid.source_search = {
   end,
   label = function(row) return row.protocol .. "  " .. row.address .. "  " .. row.name end,
   copy = function(row) return row.address end,
-  run = function(page, query, _, done)
-    searched = nil
-    -- A remote pane searches the listeners of its latest scan.
-    if remote(app.where) then return done(ui.match_items(visible_rows(listeners, {}), query, grid.search_text)) end
-    return page:read_async(function(exec)
-      local live, err = scan_listeners(exec)
-      if not live then return nil, err end
-      local forwards, reason = scan_mappings(exec)
-      if not forwards then return nil, reason end
-      return { live = live, forwards = forwards }
-    end, nil, function(scan, err)
-      if not scan then return done(nil, err) end
-      searched = scan
-      local rows = visible_rows(scan.live, scan.forwards)
-      return done(ui.match_items(rows, query, grid.search_text))
-    end, true)
-  end,
+  gone = "Port is no longer available",
+  rows = function() return scanned and grid.items or nil, problem end,
   open = function(row, page)
-    -- The search has just scanned. The list may not have, or not this row yet.
-    if searched then store_scan(searched.live, searched.forwards) end
-    if problem then page.edit_notice = problem return end
-    local found = false
-    for _, item in ipairs(grid.items) do if item.id == row.id then found = true break end end
-    if not found then
-      page.edit_notice = "Port is no longer available"
-      return
-    end
     grid:filter("")
     grid:select_id(row.id)
     page:end_source()
@@ -755,7 +729,7 @@ grid.source_search = {
 
 
 function app:before_frame(w, h)
-  grid.source_search.title = remote(self.where) and "Cached remote listeners" or "Listeners and mappings"
+  grid.source_search.title = remote(self.where) and "Remote listeners" or "Listeners and mappings"
   local row = self:current_item(grid)
   -- The mapped column needs 18 cells alongside protocol and address. Keep
   -- the same edit field and caret when a resize takes that column off screen.

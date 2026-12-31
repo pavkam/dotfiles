@@ -292,6 +292,20 @@ describe("Activity", function()
       assert.is_true(now > passes)
     end
 
+    it("is searched as it is shown, without what is hidden", function()
+      local page = open("/usr/bin/python3 server.py --token hidden-value")
+      local function matches(text)
+        page:handle("text", "/")
+        page:handle("insert", text)
+        turn(page)
+        local value = page:selected_value()
+        page:handle("quit")
+        return value
+      end
+      assert.equal("110", matches("server.py --token"))
+      assert.is_nil(matches("hidden-value"))
+    end)
+
     it("is cleaned once while it stays the same, and shown anew when it changes", function()
       local page = open("/usr/bin/python3 server.py --port 3000")
       assert.is_truthy(plain(page, 140):find("server.py --port 3000", 1, true))
@@ -974,11 +988,44 @@ describe("Activity", function()
     page:handle("text", "/")
     page:handle("insert", "python")
     page:poll_source(assert(page.source.due))
-    assert.is_truthy(page.source.pending_read)
-    for _ = 1, 4 do
-      turn(page)
-      page:poll_source(clock)
-    end
+    -- The rows are those of the list, so there is nothing to wait for.
+    assert.is_nil(page.source.pending_read)
     assert.equal("110", page:selected_value())
+  end)
+
+  it("keeps the chosen process when one pass fails", function()
+    block = away
+    local page = launch({ source_block = "work" }, "Processes")
+    for _ = 1, 14 do turn(page) end
+    page:handle("text", "/")
+    page:handle("insert", "1")
+    turn(page)
+    page:handle("down")
+    assert.equal("110", page:selected_value())
+    local works = replies["far pass"]
+    replies["far pass"] = { ok = false, code = 255, stdout = "", stderr = "connection lost" }
+    page:handle("refresh")
+    for _ = 1, 3 do turn(page) end
+    assert.is_nil(page:selected_value())
+    replies["far pass"] = works
+    page:handle("refresh")
+    for _ = 1, 3 do turn(page) end
+    assert.equal("110", page:selected_value())
+  end)
+
+  it("searches the machine of the pane, and shows nothing once that is lost", function()
+    block = away
+    local page = launch({ source_block = "work" }, "Processes")
+    for _ = 1, 14 do turn(page) end
+    page:handle("text", "/")
+    page:handle("insert", "python")
+    for _ = 1, 4 do turn(page) end
+    assert.equal("110", page:selected_value())
+    assert.is_nil(has("near pass"))
+    replies["far pass"] = { ok = false, code = 255, stdout = "", stderr = "connection lost" }
+    page:handle("refresh")
+    for _ = 1, 3 do turn(page) end
+    assert.is_nil(page:selected_value())
+    assert.is_truthy(plain(page):find("Ctrl+R", 1, true) or plain(page):find("⌃R", 1, true))
   end)
 end)

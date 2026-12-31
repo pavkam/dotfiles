@@ -199,6 +199,160 @@ describe("A search in a loaded list", function()
     end)
   end)
 
+  describe("of Activity", function()
+    local forwards, listeners, processes
+    local function forward(id, port)
+      return { block_id = id, state = "active", direction = "local", client_label = "laptop",
+        listen = "127.0.0.1:" .. port, connect = "127.0.0.1:8000", connections = 0 }
+    end
+    before_each(function()
+      forwards, listeners = { forward("old", 9000) }, "tcp LISTEN 0 1 0.0.0.0:8000 *:*\n"
+      processes = { "100 1 2.1", "110 100 9.0" }
+      function step(argv)
+        if argv[1] == "rex" and argv[2] == "forward" then return "forwards" end
+        return table.concat(argv, " "):match("activity (%l+)") or argv[1]
+      end
+      function reply(job)
+        local out = ""
+        if job.step == "forwards" then out = json.encode{ forwards = forwards }
+        elseif job.step == "ports" then
+          out = "@@ss\n" .. listeners .. "@@forwards\n" .. json.encode{ forwards = forwards } .. "\n"
+        elseif job.step == "pass" then
+          for i, row in ipairs(processes) do
+            local name = i == 1 and "root" or "python3"
+            out = out .. row .. " 4096 501 S 00:01 Mon Feb  1 01:02:03 2021 " .. name .. "\n"
+          end
+          out = out .. "\n@@args\n\n@@files\n\n@@metrics\n\n@@root\n100\n@@uid\n501\n"
+        elseif job.step == "sample" then out = "@@unsupported\nFixture\n"
+        elseif job.step == "id" then out = "501\n" end
+        return { ok = true, code = 0, stdout = out, stderr = "" }
+      end
+    end)
+    local function tab(name)
+      launch("activity", { source_block = "work", interval = 2 })
+      for _ = 1, name == "Ports" and 2 or 1 do current():handle("tab") end
+      local page = current()
+      pass(page, 8, 1)
+      return page
+    end
+    local function mapped(page)
+      local out = {}
+      for i, row in ipairs(page.focus.items) do out[i] = row.mapping and tostring(row.mapping.port) or "none" end
+      return table.concat(out, ", ")
+    end
+
+    it("keeps the newer mapping when a result is opened later", function()
+      local page = tab("Ports")
+      search(page, "8000")
+      pass(page)
+      assert.equal("0.0.0.0:8000", found(page, "address"))
+      forwards = { forward("newer", 9005) }
+      pass(page, 12, 5)
+      assert.equal("9005", mapped(page))
+      page:handle("open")
+      assert.equal("9005", mapped(page))
+      pass(page)
+      assert.equal("9005", mapped(page))
+    end)
+
+    it("opens no form for a listener that is gone", function()
+      local page = tab("Ports")
+      search(page, "8000")
+      pass(page)
+      forwards, listeners = {}, ""
+      pass(page, 12, 5)
+      page:handle("open")
+      assert.is_nil(page.focus.cell_editor)
+      assert.equal(0, #page.focus.items)
+    end)
+
+    it("refreshes the list on Ctrl+R, and keeps the matches meanwhile", function()
+      local page = tab("Ports")
+      search(page, "8000")
+      pass(page)
+      local before = count("ports")
+      held.ports = true
+      page:handle("refresh")
+      page:handle("refresh")
+      pass(page, 2)
+      assert.equal(1, count("ports") - before)
+      assert.equal("0.0.0.0:8000", page.source:selection_value())
+      for _, job in ipairs(open_jobs("ports")) do
+        job.reply = { ok = false, code = 1, stdout = "", stderr = "ss is away" }
+        answer(job)
+      end
+      local text = pass(page, 2)
+      assert.is_truthy(text:find("ss is away", 1, true), text)
+      assert.equal("0.0.0.0:8000", page.source:selection_value())
+    end)
+
+    it("scans the ports at most once for a search", function()
+      local page = tab("Ports")
+      local before = count("ports", "forwards")
+      search(page, "8000")
+      pass(page)
+      assert.equal("0.0.0.0:8000", found(page, "address"))
+      assert.is_true(count("ports", "forwards") - before <= 1, count("ports", "forwards") - before .. " scans")
+    end)
+
+    it("shows new processes in open results and drops those that ended", function()
+      local page = tab("Processes")
+      search(page, "python")
+      pass(page)
+      assert.equal("110", found(page, "pid"))
+      processes = { "100 1 2.1", "120 100 9.0" }
+      pass(page, 12, 1)
+      assert.equal("120", found(page, "pid"))
+      processes = { "100 1 2.1" }
+      pass(page, 12, 1)
+      assert.equal("", found(page, "pid"))
+      page:handle("open")
+      assert.equal(0, #splits)
+    end)
+
+    it("does not take the row that moved into the place of the chosen one", function()
+      local page = tab("Processes")
+      processes = { "100 1 2.1", "110 100 9.0", "120 100 9.0" }
+      search(page, "python")
+      pass(page, 12, 1)
+      assert.equal("110, 120", found(page, "pid"))
+      processes = { "100 1 2.1", "120 100 9.0" }
+      pass(page, 12, 1)
+      page:handle("open")
+      assert.equal(0, #splits)
+      assert.is_truthy(pass(page, 1):find("Process is no longer running", 1, true))
+      page:handle("open")
+      assert.equal(1, #splits)
+      assert.is_truthy(json.encode(splits[1]):find("120 Mon Feb", 1, true))
+    end)
+
+    it("takes a PID that is used again for another process", function()
+      local page = tab("Processes")
+      search(page, "python")
+      pass(page)
+      local reply_before = reply
+      reply = function(job)
+        local result = reply_before(job)
+        result.stdout = result.stdout:gsub("(\n110 [^\n]*)01:02:03", "%102:02:02")
+        return result
+      end
+      pass(page, 12, 1)
+      assert.equal("110", found(page, "pid"))
+      page:handle("open")
+      assert.equal(0, #splits)
+    end)
+
+    it("hands the details the process that was chosen, also when it has just ended", function()
+      local page = tab("Processes")
+      search(page, "python")
+      pass(page)
+      processes = { "100 1 2.1" }
+      page:handle("open")
+      -- The details compare the identity with their own first pass.
+      assert.is_truthy(json.encode(splits[1]):find("110 Mon Feb  1 01:02:03 2021 python3", 1, true))
+    end)
+  end)
+
   it("leaves the divider still once its read has ended under a dialog", function()
     local list = ui.list{ items = { { id = "row", label = "row" } } }
     list.source_search = { title = "Rows", open = function() end, run = function(page, _, _, done)

@@ -289,6 +289,8 @@ local shortcuts = {
 }
 
 local snapshot, message, read_problem
+-- Why the last pass brought no tree, also when the tree itself says so.
+local failed
 local collapsed = {}
 
 local programs = {
@@ -605,7 +607,7 @@ local function read_snapshot(exec, where, previous, selected)
   return fresh
 end
 
--- A fresh snapshot of place for signals, details and search, or nil and a
+-- A fresh snapshot of place for a signal, or nil and a
 -- reason. exec belongs to the read or mutation that asks.
 local function sample(exec, place, metrics)
   local fresh, err, reason = read_snapshot(exec, remote(place), nil, metrics and tostring(metrics))
@@ -774,6 +776,7 @@ local function show_pass(where, found, result)
   else
     snapshot, tree.empty = found.snapshot and found.snapshot(), found.reason
   end
+  failed = problem or not snapshot and found.reason or nil
   read_problem = problem and snapshot and problem
   if snapshot then
     local retained = {}
@@ -811,7 +814,7 @@ local scope_box = tabs and ui.checkbox {
   on_change = function(_, checked)
     scope, collapsed, message = checked and "all" or "pane", {}, nil
     tree.source_search.title = checked and "All processes" or "Foreground processes"
-    snapshot = nil
+    snapshot, failed = nil, nil
     rebuild(true)
     follow_pass()
     if app.source then app.source:schedule() end
@@ -889,7 +892,7 @@ if options.shared then options.shared.where = function() return app.where end en
 if tabs and source_block and ui.host and ui.host.follow then
   ui.host.follow(app, { rex = rex, block = source_block, pending = true, interval = 2, idle_every = 10,
     hidden_every = 10, idle_after = 15, on_change = function(self, _, before)
-      snapshot, collapsed, message, read_problem = nil, {}, nil, nil
+      snapshot, collapsed, message, read_problem, failed = nil, {}, nil, nil, nil
       options.shared.leave_search(self, before)
       rebuild()
       follow_pass()
@@ -1126,25 +1129,24 @@ local function inspect(entry)
   end
 end
 
+-- Every process of the scope, folded branches too, in one table per pass.
+local searched, searched_in
+local function all_processes()
+  if searched_in ~= snapshot then
+    searched, searched_in = {}, snapshot
+    for _, entry in pairs(snapshot.reachable) do searched[#searched + 1] = entry end
+    table.sort(searched, function(a, b) return a.pid < b.pid end)
+  end
+  return searched
+end
+
 tree.source_search = {
   open_label = function() return "Inspect" end,
   title = scope == "all" and "All processes" or "Foreground processes",
   label = function(item) return item.pid .. "  " .. ui.process_name(item.name, icons) end,
   copy = function(item) return tostring(item.pid) end, open = inspect,
-  run = function(page, query, _, done)
-    return page:read_async(function(exec) return sample(exec, app.where) end, nil, function(live, err)
-      if not live then return done(nil, err) end
-      local rows = {}
-      for pid, entry in pairs(live.reachable) do
-        local prior = snapshot and snapshot.reachable[pid]
-        entry.history = prior and prior.identity == entry.identity and prior.history or { entry.cpu }
-        entry.sampled = live.sampled
-        rows[#rows + 1] = entry
-      end
-      table.sort(rows, function(a, b) return a.pid < b.pid end)
-      return done(ui.match_items(rows, query, tree.search_text))
-    end, true)
-  end,
+  gone = "Process is no longer running",
+  rows = function() return snapshot and all_processes(), failed end,
 }
 
 function app:before_frame(w, h)
