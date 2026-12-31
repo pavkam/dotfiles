@@ -154,11 +154,11 @@ describe("Decision recipient", function()
   it("never calls Rex or a command while drawing", function()
     panes.here["block:lead"] = running("claude-code")
     -- A generic agent name is the case that looks up the pane label today.
-    item.coordinator.agent, item.coordinator.pane_name = "agent", "rex-ux-lead"
-    blocks = { { block_id = "block:lead", label = "rex-ux-lead", creator_name = "com.superlogical.terminal" } }
+    item.coordinator.agent, item.coordinator.pane_name = "agent", "search-lead"
+    blocks = { { block_id = "block:lead", label = "search-lead", creator_name = "com.superlogical.terminal" } }
     open()
     receive()
-    assert.truthy(recipient():find("rex-ux-lead", 1, true))
+    assert.truthy(recipient():find("search-lead", 1, true))
     settle()
     assert.are.equal(0, calls.drawing)
   end)
@@ -241,13 +241,13 @@ describe("Decision recipient", function()
   it("never shows the harness without the name, down to 14 columns and less", function()
     for _, destination in ipairs({ "lead", "lead queue" }) do
       item.destination = destination
-      item.coordinator = { agent = "rex-ux-lead", block_id = "block:lead", pane_name = "", pane_program = "codex" }
+      item.coordinator = { agent = "search-lead", block_id = "block:lead", pane_name = "", pane_program = "codex" }
       open()
       settle(14, 20)
       for width = 12, 60 do
         local screen = frame(width, 20)
         local mark = destination == "lead" and "→ " or "≡ "
-        assert.truthy(screen:find(ui.glyph("codex") .. " rex", 1, true), width .. "\n" .. screen)
+        assert.truthy(screen:find(ui.glyph("codex") .. " sea", 1, true), width .. "\n" .. screen)
         assert.truthy(screen:find(mark, 1, true), width .. "\n" .. screen)
       end
     end

@@ -66,7 +66,7 @@ describe("Files manager reads", function()
       if argv[1] == "search" then searches[#searches].job = job end
       return job
     end }, { __call = function(_, argv)
-      -- The reads after a write still block. Task 899 changes that.
+      -- A dialog of a test may run its reads on the blocking exec.
       if blocking then return dirs[argv[2]] end
       error("This would block the viewer: " .. argv[2], 0)
     end }) }
