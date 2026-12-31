@@ -120,6 +120,11 @@ local function new(fs, work)
   -- Extracted directories can be read-only. Only directory modes change in
   -- this private staging tree, never the mode of a hardlinked regular file.
   local function discard(loc, path) return always(loc, "discard", path, loc.parent) end
+  -- After a discard that did not succeed. A lost answer can hide that it did.
+  local function folder_left(loc, path, err, lost)
+    local remains = lost and "may remain" or "remains"
+    return "A private folder " .. remains .. " at " .. display(loc, path) .. " (" .. err .. ")"
+  end
 
   -- state: "busy" when the lost step changes the item, "staged" when it only
   -- fills this folder, "held" when it uses another one that err names already.
@@ -129,10 +134,10 @@ local function new(fs, work)
       return nil, err .. ". A private folder remains at " .. display(loc, stage), "staged"
     end
     if state == "held" then state = "staged" end
-    local cleaned, cleanup_err = discard(loc, stage)
+    local cleaned, cleanup_err, lost = discard(loc, stage)
     if cleaned then return ok, err, state end
-    local left = "A private folder remains at " .. display(loc, stage) .. " (" .. cleanup_err .. ")"
-    return ok, err and err .. ". " .. left or left, state
+    local note = folder_left(loc, stage, cleanup_err, lost)
+    return ok, err and err .. ". " .. note or note, state
   end
 
   local function copy_to_stage(src, dst, stage)
@@ -208,9 +213,10 @@ local function new(fs, work)
         local committed
         committed, failure, lost = commit(published(dst, payload, dst.path), dst, "publish", payload, dst.parent)
         if committed then
-          local removed, remove_err = discard(src, hold)
+          local removed, remove_err, unanswered = discard(src, hold)
           if removed then return true end
-          return true, "Moved. The original also remains at " .. display(src, held) .. " (" .. remove_err .. ")"
+          return true, "Moved. The original " .. (unanswered and "may also remain" or "also remains")
+            .. " at " .. display(src, held) .. " (" .. remove_err .. ")"
         end
         state = lost and "busy" or nil
       end
@@ -221,11 +227,9 @@ local function new(fs, work)
     if gone and published(src, held, src.path)() then restored = "" end
     local why = failure or "Source changed during copy"
     if not restored then return nil, why .. ". Check for the original at " .. display(src, held), state end
-    local cleaned, cleanup_err = discard(src, hold)
+    local cleaned, cleanup_err, unanswered = discard(src, hold)
     if why ~= "Cancelled" then why = why .. ". Original restored" end
-    if not cleaned then
-      why = why .. ". A private folder remains at " .. display(src, hold) .. " (" .. cleanup_err .. ")"
-    end
+    if not cleaned then why = why .. ". " .. folder_left(src, hold, cleanup_err, unanswered) end
     return nil, why, state
   end
 

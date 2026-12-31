@@ -261,6 +261,35 @@ describe("Writes of Files", function()
     assert.equal("", private(dir))
   end)
 
+  it("says that something may remain only when the answer to the cleanup is lost", function()
+    local full = { ok = false, code = 1, stdout = "", stderr = "No space left on device" }
+    local refused = { ok = false, code = 1, stdout = "", stderr = "Permission denied" }
+    local why = { lost = "files failed (exit 255)", gone = "The host did not answer in time",
+      refused = "Permission denied" }
+    for _, case in ipairs({
+      { name = "copy", refused = "A private folder remains at DIR/to/PRIVATE",
+        lost = "A private folder may remain at DIR/to/PRIVATE" },
+      { name = "move between volumes", refused = "Moved. The original also remains at DIR/PRIVATE/item",
+        lost = "Moved. The original may also remain at DIR/PRIVATE/item" },
+      { name = "move between volumes", publish = full,
+        refused = "No space left on device. Original restored. A private folder remains at DIR/PRIVATE",
+        lost = "No space left on device. Original restored. A private folder may remain at DIR/PRIVATE" },
+    }) do
+      for how, reason in pairs(why) do
+        -- Only the first publish and the first cleanup go wrong.
+        local first = { publish = case.publish, discard = how == "refused" and refused or how }
+        local result, dir = start(cases[case.name], function(_, step)
+          local what = first[step]
+          first[step] = nil
+          return what
+        end)
+        local said = result.err:gsub(dir, "DIR"):gsub("%.rex%-files%.%w+", "PRIVATE")
+        assert.equal((case[how] or case.lost) .. " (" .. reason .. ")", said)
+        assert.equal(how == "lost", private(dir) == "")
+      end
+    end
+  end)
+
   it("handles two hard links to one file in one operation", function()
     for _, name in ipairs({ "remove", "move", "chmod" }) do
       local dir = folder()
