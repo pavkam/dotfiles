@@ -168,8 +168,8 @@ end
 local function load_source(app, due)
   app:poll_source(due)
   for _ = 1, 10 do
-    if not (app.source and app.source.pending_read) then break end
-    app:poll_source(os.clock())
+    if not (app.source and app.source:reading()) then break end
+    app:poll_work(due)
   end
 end
 local function source_results(app, query)
@@ -3911,7 +3911,7 @@ do
   local filtered = source_results(board, "unloaded")
   check(request.op == "search" and request.hide_finished)
   key(board, board:binding("[18~"))
-  board:poll_source(assert(filtered.due))
+  load_source(board, assert(filtered.due))
   check(request.op == "search" and not request.hide_finished)
   key(board, "quit")
   screen(board, 12, 16)

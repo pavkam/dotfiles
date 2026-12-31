@@ -65,10 +65,6 @@ function ui.draw_search(app, field, frame, w)
   local left = w - width
   local icon = app.source and field == app.source.field and "/" or app.icons == false and "⌕" or ""
   field.prefix = width >= 18 and "  " .. icon .. "  " or width >= 8 and " " .. icon .. " " or ""
-  if width >= 32 and ui.width(field.value) + 16 <= width then
-    field.prefix = app.source and (app.source.pending_read or app.source.due) and " Searching… "
-      or app.source and " Search " or " Filter loaded "
-  end
   local lines, _, _, col = ui.compose(field, width, 1, field)
   app.canvas:add(frame, { x = left + 1, y = 1, w = width, h = 1 }, lines)
   app.search_x = left + 1
@@ -119,10 +115,17 @@ function ui.match_items(items, query, text)
   return matches
 end
 
+-- Every read of a search asks a new question, so none meets the answer of another.
+local asked = 0
+
 -- The search owns a replaceable read and its result rows. The plugin keeps its
 -- active collection, tabs and original selection throughout the search.
 function ui.start_source(app, source, view, provider, query)
   source.view, source.provider = view, provider
+  local function scope_id()
+    local scope = provider.scope and provider.scope(app)
+    return scope ~= nil and ui.key_id(scope) or nil
+  end
   local field = ui.field{ value = query, placeholder = provider.placeholder or provider.title }
   source.field = field
   local more = {}
@@ -171,13 +174,36 @@ function ui.start_source(app, source, view, provider, query)
   end
   source.results = results
 
+  -- provider.fetch runs as a query of the page. An answer that comes while a
+  -- dialog is open waits, so the rows never change under what it is about.
+  local cancel_read = source.cancel_read
+  function source:cancel_read()
+    self.answer = nil
+    ui.unobserve(app, self)
+    cancel_read(self)
+  end
+  function source:reading()
+    return self.pending_read ~= nil or self.answer ~= nil or ui.read_state(app, self) ~= nil
+  end
+  function source:take_answer()
+    local answer = self.answer
+    if not answer then return false end
+    self.answer = nil
+    return answer()
+  end
+
+  -- True once the view shows another folder, host or board than the one that the
+  -- rows are from.
+  function source:moved() return self.scope ~= scope_id() end
+
   -- answered: the rows are an answer to this question. Asking the same question
   -- again keeps them in use, also when it fails. Other text or another option
   -- that changes what is searched is a new question.
   function source:schedule(again)
     self:cancel_read()
+    if self:moved() then again = false end
     self.matched, self.lost, self.chosen = nil, nil, nil
-    self.revision = (self.revision or 0) + 1
+    self.revision, self.scope = (self.revision or 0) + 1, scope_id()
     self.message, self.retry_more = nil, false
     if not again or not self.answered then self.answered, self.ready, self.cursor = false, false, nil end
     self.due = field.value:find("%S") and os.clock() + (provider.rows and 0 or 0.25) or nil
@@ -246,9 +272,10 @@ function ui.start_source(app, source, view, provider, query)
   function source:load(append)
     self.due, self.retry_more = nil, false
     if provider.rows then return self:follow() end
+    if self:moved() then return self:schedule() end
     local revision = self.revision
     local query_text = field.value
-    provider.run(self, query_text, append and self.cursor or nil, function(items, err, cursor)
+    local function done(items, err, cursor)
       if app.source ~= self or self.revision ~= revision then return false end
       self.display, self.message = true, err
       self.retry_more = err and (append or cursor ~= nil)
@@ -290,12 +317,28 @@ function ui.start_source(app, source, view, provider, query)
         results:select(1)
       end
       return true
+    end
+    local from = append and self.cursor or nil
+    if not provider.fetch then return provider.run(self, query_text, from, done) end
+    asked = asked + 1
+    self.answer = nil
+    ui.observe(app, self, { key = { "source search", asked }, keep = 0, stale = math.huge, fetch = function(exec)
+      local answer, err = provider.fetch(exec, query_text, from)
+      if type(answer) == "table" and type(answer.items) == "table" then return answer end
+      return nil, err or "Search failed"
+    end }, function(answer, state)
+      -- One answer is all it needs. Nothing reads it again or keeps it.
+      ui.unobserve(app, self)
+      answer = answer or { problem = state.error }
+      self.answer = function() return done(answer.items, answer.problem, answer.next) end
+      if not app:covered() then self:take_answer() end
     end)
+    return true
   end
 
   function source:current()
     local item = results:current()
-    if self.ready and item ~= more then return item end
+    if self.ready and item ~= more and not self:moved() then return item end
   end
   function source:open_label()
     local item = self:current()
@@ -314,9 +357,9 @@ function ui.start_source(app, source, view, provider, query)
     return count > 0 and (results.index .. "/" .. count .. (self.cursor and "+" or "")) or "0/0"
   end
   function results:on_open(item)
-    if not source.ready then return end
+    if not source.ready or source:moved() then return end
     if item == more then
-      if not source.pending_read then source:load(true) end
+      if not source:reading() then source:load(true) end
     else
       if source:refuse() then return end
       local _, err = provider.open(source:present(item), app)
@@ -333,6 +376,21 @@ function ui.start_source(app, source, view, provider, query)
     end
     ui.refetch(app)
   end
+end
+
+-- For provider.fetch: runs a command that prints {items, error, next_cursor} as
+-- JSON. argv can also be a request of require("dot.backend"), a function(exec).
+-- host is the Rex host of the viewer.
+function ui.search_json(exec, argv, options, host)
+  local result, err
+  if type(argv) == "function" then result, err = argv(exec) else result, err = exec(argv, options) end
+  if not result or not result.ok then
+    return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Search failed"
+  end
+  local ok, data = pcall((host or rex).json.decode, result.stdout)
+  if not ok or type(data) ~= "table" then return nil, "Invalid search response" end
+  if type(data.items) ~= "table" then return nil, data.error or "Invalid search response" end
+  return { items = data.items, problem = data.error, next = data.next_cursor }
 end
 
 function ui.read_search_json(page, argv, options, done)

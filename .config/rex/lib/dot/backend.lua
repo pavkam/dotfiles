@@ -132,7 +132,7 @@ function M.ensure(target)
 end
 
 -- The argument list that runs plugin with args, for callers that start the
--- process themselves (rex.exec.start, ui.read_search_json). Remote targets
+-- process themselves (rex.exec.start, ui.search_json). Remote targets
 -- are ensured first.
 function M.command(target, plugin, args)
   if not target.where then return append({ "python3", M.dir(), plugin }, args) end
@@ -178,8 +178,7 @@ function M.run(target, plugin, args, opts)
   return result, err
 end
 
--- The same run as a function of exec, for page:read_async and
--- ui.read_search_json.
+-- The same run as a function of exec, for page:read_async and ui.search_json.
 function M.request(target, plugin, args, opts)
   return function(exec) return M.run(M.through(target, exec), plugin, args, opts) end
 end

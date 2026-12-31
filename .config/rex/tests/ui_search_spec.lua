@@ -2,15 +2,41 @@
 -- Run with: busted (from .config/rex)
 local ui = dofile("lib/ui.lua")
 
-describe("a source search", function()
-  local app, asked, clock
+-- A provider answers with run and a callback, or with fetch, which is a query.
+local function search_with(way) return function()
+  local app, asked, clock, host
   before_each(function()
     clock, asked = os.clock(), {}
+    host = { exec = {}, call = function() return {} end }
+    function host.exec.start()
+      local job = { ask = asked[#asked] }
+      job.ask.job = job
+      function job:running() return self.answer == nil and not self.killed end
+      function job:kill() self.killed = true end
+      function job:wait() return self.answer end
+      return job
+    end
     local list = ui.list{ items = { { id = "row", label = "loaded row" } } }
-    list.source_search = { title = "All rows", open = function() end,
-      run = function(_, query, cursor, done) asked[#asked + 1] = { query = query, cursor = cursor, done = done } end }
-    app = ui.app{ body = list, focus = list, search = list, hints = { ui.close_hint },
-      host = { exec = {}, call = function() return {} end } }
+    local provider = { title = "All rows", open = function() end }
+    if way == "run" then
+      function provider.run(_, query, cursor, done)
+        asked[#asked + 1] = { query = query, cursor = cursor, done = done }
+      end
+    else
+      function provider.fetch(exec, query, cursor)
+        local ask = { query = query, cursor = cursor }
+        asked[#asked + 1] = ask
+        function ask.done(items, problem, following)
+          ask.job.answer = { items = items, problem = problem, next = following }
+          app:poll_work(clock)
+        end
+        local answer = exec({ "find" })
+        if not answer.items then return nil, answer.problem end
+        return answer
+      end
+    end
+    list.source_search = provider
+    app = ui.app{ body = list, focus = list, search = list, hints = { ui.close_hint }, host = host }
   end)
   local function screen()
     return (table.concat((app:frame(70, 12)), "\n"):gsub("\27%[[%d;]*m", ""))
@@ -19,7 +45,13 @@ describe("a source search", function()
   local function lacks(words) assert(not screen():find(words, 1, true), words .. " in\n" .. screen()) end
   local function due()
     clock = clock + 5
-    app:poll_source(clock)
+    app:poll_work(clock)
+    return asked[#asked]
+  end
+  -- A key that starts a read. The read begins with the next pass.
+  local function press(key)
+    app:handle(key)
+    app:poll_work(clock)
     return asked[#asked]
   end
   local function rows(...)
@@ -38,7 +70,7 @@ describe("a source search", function()
     search("a").done(rows("alpha", "anvil", "atlas"))
     has("alpha")
     app:handle("down")
-    app:handle("refresh")
+    press("refresh")
     has("anvil") -- also while it reads
     assert.equal("anvil", app.source:current().id)
     asked[#asked].done(nil, "host is away")
@@ -46,7 +78,7 @@ describe("a source search", function()
     has("host is away")
     has("to retry")
     assert.equal("anvil", app.source:current().id) -- and it can be opened
-    app:handle("refresh")
+    press("refresh")
     lacks("host is away")
     asked[#asked].done(rows("alpha", "anvil", "axis"))
     has("axis")
@@ -61,10 +93,10 @@ describe("a source search", function()
     has("Search failed")
     has("host is away")
     assert.is_nil(app.source:current())
-    app:handle("refresh")
+    press("refresh")
     asked[#asked].done(nil, "still away")
     has("Search failed")
-    app:handle("refresh")
+    press("refresh")
     asked[#asked].done(rows("alpha"))
     has("alpha")
   end)
@@ -79,10 +111,10 @@ describe("a source search", function()
 
   it("keeps the next page within reach after a failed retry", function()
     search("a").done(rows("alpha"), nil, "page 2")
-    app:handle("refresh")
+    press("refresh")
     asked[#asked].done(nil, "host is away")
     app:handle("down")
-    app:handle("open")
+    press("open")
     assert.equal("page 2", asked[#asked].cursor)
     asked[#asked].done(rows("beta"))
     has("alpha")
@@ -94,7 +126,7 @@ describe("a source search", function()
     search("a").done(known, "away", "page 1")
     has("away")
     app:handle("down")
-    app:handle("refresh")
+    press("refresh")
     assert.equal("page 1", asked[#asked].cursor)
     asked[#asked].done({ { id = "beta", label = "beta fresh" }, { id = "delta", label = "delta" } })
     has("alpha known")
@@ -109,8 +141,12 @@ describe("a source search", function()
     local job = { running = function(self) return not self.result end, wait = function(self) return self.result end,
       kill = function() end }
     app.host.exec.start = function() reads = reads + 1 return job end
-    app.focus.source_search.run = function(page, _, _, done)
-      return page:read_async({ "find" }, {}, function() return done(rows("alpha")) end)
+    if way == "run" then
+      app.focus.source_search.run = function(page, _, _, done)
+        return page:read_async({ "find" }, {}, function() return done(rows("alpha")) end)
+      end
+    else
+      app.focus.source_search.fetch = function(exec) return exec({ "find" }) and { items = rows("alpha") } end
     end
     app:handle("text", "/")
     app:handle("text", "a")
@@ -129,6 +165,7 @@ describe("a source search", function()
     dialog:handle("cancel")
     app:poll_work(clock + 7)
     assert.equal("alpha", app.source:current().id)
+    app:poll_work(clock + 100)
     assert.equal(1, reads)
   end)
 
@@ -281,5 +318,158 @@ describe("a source search", function()
     old.done(rows("ant"))
     has("alps")
     lacks("ant")
+  end)
+
+  if way == "run" then return end
+
+  local function reading()
+    for _, item in ipairs(app:work(clock)) do if item.kind == "query" then return true end end
+    return false
+  end
+
+  it("is work while it reads, and stops when nobody needs it", function()
+    for _, key in ipairs({ "quit", "tab", "refresh", "text" }) do
+      local ask = search("a")
+      assert.is_true(reading())
+      app:handle(key, key == "text" and "b" or nil)
+      assert.is_true(ask.job.killed, key)
+      assert.equal(key == "refresh", reading(), key)
+      app:end_source()
+      assert.is_false(reading())
+    end
+  end)
+
+  it("reads each page once, however often Enter is pressed", function()
+    search("a").done(rows("alpha"), nil, "page 2")
+    press("down")
+    press("open")
+    press("open")
+    assert.equal(2, #asked)
+    assert.equal("page 2", asked[2].cursor)
+  end)
+
+  it("keeps no answer and asks no question twice by itself", function()
+    search("a").done(rows("alpha"), "away", "page 2")
+    for _ = 1, 3 do
+      app:confirm({ "Sure?" }, function() end)
+      due()
+      app.pages[1]:handle("cancel")
+      due()
+    end
+    ui.refetch(app)
+    due()
+    assert.equal(1, #asked)
+    assert.is_nil(next(ui.queries(host).entries))
+    assert.is_false(ui.refreshable(app))
+  end)
+
+  it("does not share a read with another page that searches", function()
+    local first = search("a")
+    local peer = ui.app{ body = app.body, focus = app.focus, search = app.focus, host = host }
+    peer:frame(70, 12)
+    peer:handle("text", "/")
+    peer:handle("text", "b")
+    peer:poll_work(clock)
+    assert.same({ "a", "b" }, { asked[1].query, asked[2].query })
+    first.done(rows("alpha"))
+    assert.equal("alpha", app.source:current().id)
+    assert.is_nil(peer.source:current())
+  end)
+
+  it("tells a provider that breaks from one that finds nothing", function()
+    search("a").done({})
+    has("No matches")
+    app.focus.source_search.fetch = function() error("no such column", 0) end
+    press("refresh")
+    has("no such column")
+    app.focus.source_search.fetch = function() return {} end
+    press("refresh")
+    has("Search failed")
+  end)
+
+  describe("in a view that can move", function()
+    local folder, opened
+    before_each(function()
+      folder, opened = "/one", {}
+      app.focus.source_search.scope = function() return { "folder", folder } end
+      app.focus.source_search.open = function(item) opened[#opened + 1] = item.id end
+    end)
+
+    it("asks again when it moves before the read", function()
+      screen()
+      app:handle("text", "/")
+      app:handle("text", "a")
+      folder = "/two"
+      app:poll_work(app.source.due)
+      assert.equal(0, #asked)
+      due()
+      assert.equal(1, #asked)
+    end)
+
+    it("drops the answer about the old place", function()
+      local old = search("a")
+      folder = "/two"
+      old.done(rows("alpha"))
+      assert.is_nil(app.source:current())
+      lacks("alpha")
+      due().done(rows("beta"))
+      assert.equal("beta", app.source:current().id)
+    end)
+
+    it("opens, copies and pages nothing of the old place", function()
+      search("a").done(rows("alpha"), nil, "page 2")
+      folder = "/two" -- and no pass since
+      app:handle("open")
+      assert.same({}, opened)
+      assert.is_nil(app:selected_value())
+      app:handle("down")
+      app:handle("open")
+      assert.equal(1, #asked)
+      due() -- sees the move, and waits as after new text
+      local new = due()
+      assert.equal(2, #asked)
+      assert.is_nil(new.cursor)
+      new.done(nil, "host is away")
+      lacks("alpha")
+      has("Search failed")
+    end)
+
+    it("does not keep the old rows when Ctrl+R fails in the new place", function()
+      search("a").done(rows("alpha"))
+      folder = "/two"
+      press("refresh").done(nil, "host is away")
+      lacks("alpha")
+      assert.is_nil(app.source:current())
+    end)
+  end)
+end end
+
+describe("a source search with run", search_with("run"))
+describe("a source search with fetch", search_with("fetch"))
+
+describe("ui.search_json", function()
+  local host = { json = require("tests.support.json") }
+  local function answer(result, err)
+    return ui.search_json(function() return result, err end, { "find" }, nil, host)
+  end
+
+  it("returns the rows, the reason that some are missing and the next page", function()
+    local found = answer({ ok = true, stdout = '{"items":[{"id":1}],"error":"away","next_cursor":"p2"}' })
+    assert.same({ items = { { id = 1 } }, problem = "away", next = "p2" }, found)
+  end)
+
+  it("names what went wrong", function()
+    assert.same({ nil, "timeout" }, { answer(nil, "timeout") })
+    assert.same({ nil, "no such host" }, { answer({ ok = false, stderr = "no such host\nline 2" }) })
+    assert.same({ nil, "Search failed" }, { answer({ ok = false }) })
+    assert.same({ nil, "Invalid search response" }, { answer({ ok = true, stdout = "<html>" }) })
+    assert.same({ nil, "Board is gone" }, { answer({ ok = true, stdout = '{"error":"Board is gone"}' }) })
+  end)
+
+  it("runs a prepared backend request on the exec of the query", function()
+    local exec = function() return { ok = true, stdout = '{"items":[]}' } end
+    local seen
+    assert.same({ items = {} }, ui.search_json(exec, function(given) seen = given return given() end, nil, host))
+    assert.equal(exec, seen)
   end)
 end)

@@ -700,16 +700,20 @@ view.source_search = {
   title = "Address history",
   label = function(item) return item.url end,
   open = function(item) open_url(item.url) end,
-  run = function(page, query, cursor, done)
-    ui.read_search_json(page, { "python3", history_path, "search" },
-      { stdin = query, timeout = 4 }, done)
+  fetch = function(exec, query, cursor)
+    return ui.search_json(exec, { "python3", history_path, "search" }, { stdin = query, timeout = 4 }, rex)
   end,
 }
 ```
 
-The JSON reader expects `{items = rows, next_cursor = cursor}` or `{error = message}`. For other data formats, use `page:read_async` and return `done(items, error, next_cursor)` from its completion callback.
+- `fetch(exec, query, cursor)` runs as a [query](#queries) of the page, so each command it runs through `exec` suspends it. Return `{ items, problem, next }`, or nil and an error. Set `problem` when some rows could not be read, and `next` when there are more. The next page is read with that as `cursor`.
+- Every read is a new question. Its answer is never shared, kept or read again by itself. New text, Esc and another tab cancel it. An answer that arrives under a dialog is shown when the dialog closes.
+- `scope()` returns what the search is about besides the text, as a query key, such as the host and the folder. When it changes, the old rows can't be opened, copied or continued, a late answer is dropped, and the search starts again.
+- `ui.search_json(exec, argv, options, rex)` runs a command that prints `{items, next_cursor, error}` as JSON and returns what `fetch` returns. `argv` can also be a `backend.request`.
 
-A list that the viewer holds completely needs no read of its own. Supply `rows` in place of `run`:
+Providers that still use `run(page, query, cursor, done)` with `page:read_async` or `ui.read_search_json` work for now. New ones use `fetch`.
+
+A list that the viewer holds completely needs no read of its own. Supply `rows` in place of `fetch`:
 
 ```lua
 list.source_search = {
@@ -724,7 +728,7 @@ list.source_search = {
 - Opening the search and Ctrl+R refresh the queries of the page. Open results follow the rows, and keep the text and the selected row.
 - `open` gets the row as the list has it at that moment. When the selected row is gone, Enter, Copy and Send show `gone` once and do nothing, also not with the row that took its place.
 
-Use `run` for a source that is larger than what the viewer holds.
+Use `fetch` for a source that is larger than what the viewer holds.
 
 For multiple views, pass a function that returns the active collection. Return `nil` while an editor, form or confirmation owns input.
 
@@ -809,7 +813,7 @@ local status = {
 - Reads reuse one connection. When `ssh -O check` finds a live master in the user's own configuration (checked once a minute), commands ride it, so hosts that need a password or a security key work after the user signs in once in the pane. Otherwise the toolkit keeps a private master for 10 minutes in `$XDG_RUNTIME_DIR/rex-ssh-<uid>`. On the rig a second call takes about a tenth of the first.
 - A master serves every login to the same user, host and port, whatever key the pane used.
 - Without `opts.exec`, `ui.host.exec` wraps `rex.exec` and holds up its caller. `ui.host.start` wraps `rex.exec.start`. Work on the far side runs through the plugins' Python backend (`require("dot.backend")`, see `docs/backend.md`), not inline scripts.
-- Preparing a remote command can take as long as the command: the look for a master, the build and the first upload. In a viewer pass `backend.request(target, plugin, args, opts)` to `page:read_async` or `ui.read_search_json` in place of an argv, or run `backend.run(backend.through(target, exec), …)` in a query, effect or mutation. `backend.command` with `rex.exec` holds up the input loop.
+- Preparing a remote command can take as long as the command: the look for a master, the build and the first upload. In a viewer pass `backend.request(target, plugin, args, opts)` to `page:read_async` or `ui.search_json` in place of an argv, or run `backend.run(backend.through(target, exec), …)` in a query, effect or mutation. `backend.command` with `rex.exec` holds up the input loop.
 - `ui.host.classify(result, err)` names an SSH failure: `auth`, `hostkey`, `timeout`, `refused`, `resolve`, `unreachable` or `missing-tool`, plus a short message for the footer. `ui.host.exec` stores both on the result. `ui.host.destination(authority)` validates a URI authority, and `ui.host.quote(word)` quotes one shell word.
 
 | Constructor | Options and behavior |

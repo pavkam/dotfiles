@@ -539,8 +539,8 @@ function app.source_search()
   return {
     view = list, input = field, title = "Address history", initial_query = field.value, label = function(item) return item.url end,
     open = function(item) open(item.url) end,
-    run = function(page, query, _, done)
-      ui.read_search_json(page, backend.command({}, "browser", { "search" }), { stdin = query, timeout = 4 }, done)
+    fetch = function(exec, query)
+      return ui.search_json(exec, backend.command({}, "browser", { "search" }), { stdin = query, timeout = 4 }, rex)
     end,
   }
 end

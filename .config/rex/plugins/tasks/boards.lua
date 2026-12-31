@@ -81,19 +81,26 @@ return function(ui, owner, opts)
     return cw, math.min(h - (border and 2 or 0), math.max(rows, 6) + 6), border
   end)
   local argv, options = opts.command()
-  ui.read_search_json(dialog, argv, options, function(items, err)
+  local none, chosen = list.empty, false
+  -- Read when the card opens and on Ctrl+R.
+  dialog:observe("boards", { key = { "boards", argv }, keep = 0, stale = math.huge, fetch = function(exec, context)
+    return ui.search_json(exec, argv, options, context.host)
+  end }, function(found, state)
     list.loading = false
-    if not items then
-      list.empty = { title = err or "Cannot list the boards", actions = { { "⌃O", "Choose a folder" } } }
-      return true
+    if state.error then
+      list.empty = { title = state.error, actions = { { "⌃O", "Choose a folder" } } }
+      if #list.items > 0 then dialog:notify(state.error, "warning") end
+      return
     end
-    rows = #items
+    local items = found.items
+    rows, list.empty = #items, none
     list:set_items(items)
+    if chosen then return end
+    chosen = true
     -- Start on the first other board, which is what the card was opened for.
     for i, board in ipairs(items) do
       if board.active and not open(board) then list:select(i) break end
     end
-    return true
   end)
   return dialog
 end

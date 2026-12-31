@@ -550,14 +550,21 @@ end
 function app:poll_source(now)
   local source = self.source
   if not source then return false end
+  if source:moved() then
+    source:schedule()
+    return true
+  end
   if source.due and now >= source.due then
     source:load(false)
     return true
   end
   if source.provider.rows then return source:follow() end
   local changed = source.readers and source:poll_named(now)
-  return source:poll_read() or changed
+  return source:poll_read() or source:take_answer() or changed
 end
+
+-- Whether another page is open in front of this one.
+function app:covered() return top_page(root_page(self)) ~= self end
 
 function app:current_item(view)
   if self.source and self.source.view == view and self.source.display then
@@ -641,7 +648,7 @@ local function draw_page(self, frame, w, h)
   local source = self.source
   if self.filter_prompt and (self.filter_prompt ~= field or field.value ~= "") then self.filter_prompt = nil end
   if source then
-    if self.counter ~= false and (source.display or source.due or source.pending_read) then counter = source:counter() end
+    if self.counter ~= false and (source.display or source.due or source:reading()) then counter = source:counter() end
     message = self.edit_notice or (source.message and (source.message .. " · ⌃R to retry"))
     hints = { { "/", source.provider.title, "info", short = "Search" } }
     if source.ready and source.results:current() then

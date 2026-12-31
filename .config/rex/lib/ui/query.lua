@@ -51,6 +51,9 @@ local function key_parts(key)
   return encode_list(key, 1)
 end
 
+-- The key as one text, to compare two of them.
+function ui.key_id(key) return table.concat(key_parts(key)) end
+
 local function matches(entry, prefix)
   for i, part in ipairs(prefix) do
     if entry.parts[i] ~= part then return false end
@@ -327,7 +330,9 @@ function client:detach(observer)
   local entry = observer.entry
   drop(entry.observers, observer, "place")
   if not reader_of(entry) then self:cancel_fetch(entry) end
-  if #entry.observers == 0 then entry.idle = self:now() end
+  if #entry.observers > 0 then return end
+  entry.idle = self:now()
+  if entry.keep == 0 and self.entries[entry.hash] == entry then self:forget(entry.hash) end
 end
 
 local function check(def)

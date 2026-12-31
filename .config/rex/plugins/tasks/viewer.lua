@@ -1819,11 +1819,15 @@ local function board_search()
   return {
     title = (state.project_title or "Board") .. " · " .. (collection_title or ui.caption(tabs:current().label)), label = source_label,
     open = function(item) list:on_open(item) end,
-    run = function(page, query, cursor, done)
-      local argv, opts = command({ op = "search", id = scope_id(), tab = state.tab,
+    scope = function()
+      return { tostring(board), tostring(board_folder), tostring(state.tab), tostring(scope_id()),
+        lists_work() and not finished.checked }
+    end,
+    fetch = function(exec, query, cursor)
+      local argv, options = command({ op = "search", id = scope_id(), tab = state.tab,
         hide_finished = lists_work() and not finished.checked or nil,
         query = query, cursor = cursor, limit = 100 }, true)
-      return ui.read_search_json(page, argv, opts, done)
+      return ui.search_json(exec, argv, options, rex)
     end,
   }
 end
