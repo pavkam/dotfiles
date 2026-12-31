@@ -65,12 +65,15 @@ end
 
 -- Whether a board may have taken a write that failed. Only a board that
 -- refused it, was busy or was never reached has surely changed nothing.
-local unsure = { "Check the board before", "Invalid Tasks reply", "Incomplete Tasks reply",
-  "Invalid reply from the board", "Incomplete reply from the board" }
+local unsure = { "Check the board before", "Check it before you repeat a change", "Invalid Tasks reply",
+  "Incomplete Tasks reply", "Invalid reply from the board", "Incomplete reply from the board",
+  "The reply is too large for mesh", "Could not run the board request" }
 -- reply is the decoded answer, if there was one.
 function store.unconfirmed(result, err, reply)
   if busy(result, err) then return false end
   if not result or result.timed_out then return true end
+  -- A command that was killed may have written first, whatever it said.
+  if result.code and result.code < 0 then return true end
   local text = said(result, err)
   if has(text, unsure) then return true end
   -- This link can also break after the request went out, whatever the text
