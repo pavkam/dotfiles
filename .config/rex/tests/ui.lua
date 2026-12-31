@@ -3708,17 +3708,25 @@ do
   eq(filled, 9, "The background covers cells, gaps and the rest")
 end
 do
-  -- A kept row is drawn once per width and theme.
-  local draws = 0
-  local kept = ui.label{ cache = true, spans = function() draws = draws + 1 return { "kept" } end }
-  local first = kept:draw(8, 1)[1]
-  eq(kept:draw(8, 1)[1], first)
-  eq(draws, 1)
-  kept:draw(9, 1)
-  eq(draws, 2, "Another width draws again")
+  -- A kept row is drawn once per width and theme, unless its content is live.
+  local kept = ui.label{ cache = true, spans = { "kept" } }
+  local first = kept:draw(8, 1)
+  eq(kept:draw(8, 1), first, "The same width reuses the row")
+  local wider = kept:draw(9, 1)
+  assert(wider ~= first and ui.width(plain(wider[1])) == 9, "Another width draws again")
   ui.set_theme()
-  kept:draw(9, 1)
-  eq(draws, 3, "Another theme draws again")
+  assert(kept:draw(9, 1) ~= wider, "Another theme draws again")
+  for _, name in ipairs{ "spans", "text" } do
+    local draws = 0
+    local live = ui.label{ cache = true, [name] = function() draws = draws + 1 return { "x" .. draws } end }
+    live:draw(8, 1)
+    eq(plain(live:draw(8, 1)[1]), "x2      ", "Live " .. name .. " are read in every frame")
+  end
+
+  -- A fill keeps its width with a wide glyph, a pattern or no visible glyph.
+  eq(plain(row_text(ui.fill{ glyph = "界" }, 5)), "界界 ")
+  eq(plain(row_text(ui.fill{ glyph = "-=" }, 5)), "-=-= ")
+  eq(plain(row_text(ui.fill{ glyph = "" }, 3)), "   ")
 
   -- The backdrop keeps every cell in place when a card cuts a wide character.
   local page = { "\27[31ma界b\27[0m", "second" }

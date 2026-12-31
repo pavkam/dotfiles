@@ -18,10 +18,12 @@ end
 -- a list of them. Either can be a function of the label and its width. tail
 -- keeps the end of a long text, caret is the cell of the terminal cursor and
 -- glow the seconds since the row changed. A parent that keeps the node of an
--- unchanged row sets cache to draw it once per width and theme.
+-- unchanged row sets cache to draw it once per width and theme. Text or spans
+-- from a function are read in every frame, so a query in them stays observed.
 ui.label = leaf(function(self, w, h, _, header_width)
   w = header_width or w
-  local drawn = self.cache and self.drawn
+  local cache = self.cache and type(self.text) ~= "function" and type(self.spans) ~= "function"
+  local drawn = cache and self.drawn
   if drawn and drawn.w == w and drawn.theme == ui.theme then return drawn end
   local spans = ui.resolve(self.spans, self, w)
   if not spans then
@@ -32,7 +34,7 @@ ui.label = leaf(function(self, w, h, _, header_width)
   local line = ui.line(w, spans, self)
   if self.glow then line = ui.glow_line(line, self.glow) or line end
   local lines = { line }
-  if self.cache then
+  if cache then
     lines.w, lines.theme = w, ui.theme
     self.drawn = lines
   end
@@ -71,11 +73,18 @@ ui.spacer = leaf(function(self, w, h)
   return self.background and fill_rows({}, w, h, self) or {}
 end)
 
--- One single-cell glyph repeated over the whole rectangle, for rules, borders and tracks.
+-- One glyph, normally a single cell, repeated over the whole rectangle, for rules, borders and tracks.
 ui.fill = leaf(function(self, w, h)
-  -- The glyph is one cell wide, so there is nothing to measure or clip.
   local glyph, base = ui.text(self.glyph or "─"), self.background and ui.style(self.background)
-  local line = ui.paint(ui.style(self.style) .. (base and ";" .. base or ""), string.rep(glyph, w))
+  local size = ui.width(glyph)
+  local line
+  if size == 1 then
+    -- The usual glyph takes one cell, so there is nothing to measure or clip.
+    line = ui.paint(ui.style(self.style) .. (base and ";" .. base or ""), string.rep(glyph, w))
+  else
+    -- Repeat a wider pattern as often as it fits whole and leave the rest blank.
+    line = ui.line(w, { size > 0 and string.rep(glyph, math.floor(w / size)) or "" }, self)
+  end
   local lines = {}
   for i = 1, h do lines[i] = line end
   return lines
