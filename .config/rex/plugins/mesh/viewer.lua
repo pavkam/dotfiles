@@ -11,7 +11,6 @@ local function command(...)
 end
 
 local data, problem, old
-local last_reply
 
 -- The whole text of a message. A list has only its start.
 local function full_text(exec, post)
@@ -21,32 +20,37 @@ local function full_text(exec, post)
   return nil, err or "This message is gone"
 end
 
--- True when there is something new to draw.
-local function receive(result, err)
-  local reply = result and result.stdout and result.stdout:gsub('"now": [%d.]+', "", 1)
-  if reply and reply ~= "" and reply == last_reply then return false end
-  last_reply = reply
-  local found, why, restart = model.reply(result, err, rex.json.decode)
-  problem, old = why, restart or found and found.warning ~= nil
-  if found then data = found.running and found or { host = "", nodes = {}, channels = {}, posts = {}, hourly = {},
-    messages = 0, stopped = true } end
-  return true
+local last_text
+-- Every reply has a new time. One that says nothing else new is the answer that is shown already.
+local function overview(exec, context)
+  local result, err = exec(command("overview"), { timeout = 15, stdin = "" })
+  local reply, why = model.reply(result, err, rex.json.decode)
+  if not reply then return nil, why end
+  local text = result.stdout:gsub('"now": [%d.]+', "", 1)
+  if text == last_text and context.data then return context.data end
+  last_text = text
+  return reply
 end
 
+local restarting = 0 -- until when to look often for a mesh that F5 started
 local function follow(page, show)
-  local function read(self, foreground)
-    self:read_async(command("overview"), { timeout = 15, stdin = "" }, function(result, err)
-      if not receive(result, err) and os.time() < (model.due or math.huge) then return false end
+  page:observe("mesh", { key = { "mesh", "overview" }, stale = 2, every = 2, idle_every = 10, fetch = overview },
+    function(found, result)
+      problem, old = result.error, result.error == model.outdated or not result.error and found.warning ~= nil
+      if found then data = found.running and found or { host = "", nodes = {}, channels = {}, posts = {}, hourly = {},
+        messages = 0, stopped = true } end
+      if not problem and not old and not data.stopped then restarting = 0 end
       model.due = nil
       show()
-      return true
-    end, foreground)
-  end
-  function page:on_refresh(reason) read(self, reason == "manual" or reason == "initial") end
-  page.auto_refresh = { every = 2, idle_every = 10, run = function(self) read(self) return false end }
-  function page:on_paint()
-    self.on_paint = nil
-    self:refresh("initial")
+    end)
+  function page:on_tick(now)
+    -- After failures a query waits up to five minutes. The mesh is on this computer, so ask sooner.
+    if now < restarting or problem and now % 30 == 0 then ui.refetch(self) end
+    -- An age on screen has passed its step.
+    if not data or now < (model.due or math.huge) then return false end
+    model.due = nil
+    show()
+    return true
   end
 end
 
@@ -58,7 +62,7 @@ end
 if rex.args.detail_kind then
   local kind, id = rex.args.detail_kind, rex.args.detail_id
   local reader = ui.rich_text{ word_wrap = true }
-  local page, text, shown, asked
+  local page, text, unread, shown
   local gone = { node = "This computer is not in the mesh any more", agent = "This agent left the mesh",
     channel = "This channel ended", post = "This message is older than a day" }
   local function show()
@@ -68,28 +72,30 @@ if rex.args.detail_kind then
       shown = true
     end
     page.message = problem or data and not document
-      and (data.stopped and model.stopped .. ". Start it in the Mesh pane." or gone[kind]) or nil
+      and (data.stopped and model.stopped .. ". Start it in the Mesh pane." or gone[kind])
+      or unread and "Only the start shows: " .. unread .. " · ⌃R to retry" or nil
   end
   page = ui.app{
     body = reader, focus = reader, footer_order = ui.action_order{ open = false },
     shortcuts = ui.reader_shortcuts{ title = "Mesh details" },
     selection_value = function()
       if kind ~= "post" then return id end
-      return text, not text and "Still loading" or nil
+      return text, not text and (unread or "Still loading") or nil
     end,
     copy_label = kind == "post" and "Copy message" or "Copy name",
   }
   follow(page, function()
     show()
-    if kind ~= "post" or asked or not data then return end
+    if kind ~= "post" or not data then return end
     for _, post in ipairs(data.posts) do
+      -- A message never changes, so one answer is enough. Until then its start shows.
       if post.id == id then
-        asked = true
-        page:effect("text", function(exec)
-          text = full_text(exec, post) or post.message
-          show()
-          return true
-        end, { delay = 0 })
+        page:observe("text", { key = { "mesh", "text", id }, stale = math.huge,
+          fetch = function(exec) return full_text(exec, post) end },
+          function(found, result)
+            text, unread = found, result.error
+            show()
+          end)
       end
     end
   end)
@@ -287,6 +293,7 @@ end
 local function restart()
   -- It goes on when this pane closes. Agents that watch their mail wait for it.
   local ok, err = rex.exec.start({ "sh", "-c", '"$@" stop; "$@" start', "sh", unpack(command()) }, { detach = true })
+  if ok then restarting = os.time() + 15 end
   app:notify(ok and "Starting mesh…" or err or "Cannot start mesh", { kind = ok and "info" or "error", ttl = 4 })
 end
 

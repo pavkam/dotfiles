@@ -10,7 +10,7 @@
 
 Below every tab, the last four messages of all computers show when the pane has room for them under the whole tree, or under ten messages in Traffic. They open like the messages in Traffic, and the arrows reach them from the last row above.
 
-**Enter** opens an item in its own pane, or folds a computer or channel. **Ctrl+D** opens a computer, with its route and any problem in full, or a channel. **Ctrl+C** copies the whole message. **F5** starts a stopped mesh, or restarts one that still runs older code. The pane reads every two seconds, and less often when nobody uses it or sees it.
+**Enter** opens an item in its own pane, or folds a computer or channel. **Ctrl+D** opens a computer, with its route and any problem in full, or a channel. **Ctrl+C** copies the whole message. **F5** starts a stopped mesh, or restarts one that still runs older code. The pane reads every two seconds, and less often when nobody uses it or sees it. When a read fails, it keeps the last answer and shows the error.
 
 ## Parts
 

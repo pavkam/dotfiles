@@ -355,8 +355,8 @@ describe("Mesh model", function()
 end)
 
 describe("Mesh pane", function()
-  local saved
-  before_each(function() saved = { rex = _G.rex, ui = _G.ui } end)
+  local saved, clock
+  before_each(function() saved, clock = { rex = _G.rex, ui = _G.ui }, math.ceil(os.clock()) end)
   after_each(function() _G.rex, _G.ui = saved.rex, saved.ui end)
 
   -- The viewer with a host that answers from `state`.
@@ -367,8 +367,9 @@ describe("Mesh pane", function()
       call = function() return {} end }
     host.exec = setmetatable({ start = function(argv)
       state.ran = argv
+      local reply = table.concat(argv, " "):find("overview", 1, true) and state.reply or state.text or state.reply
       return { running = function() return false end, kill = function() end,
-        wait = function() return { ok = true, stdout = state.reply, stderr = "" } end }
+        wait = function() return { ok = true, stdout = reply, stderr = "" } end }
     end }, { __call = function(_, argv)
       state.ran = argv
       return { ok = true, stdout = state.text or state.reply, stderr = "" }
@@ -384,8 +385,10 @@ describe("Mesh pane", function()
     _G.rex, _G.ui = host, facade
     assert(loadfile(root .. "/plugins/mesh/viewer.lua"))()
     local function screen(w, h)
-      app:on_refresh("auto")
-      app:poll_read()
+      -- The passes of the run loop. A page asks for what it shows after its frame.
+      app:frame(w or 90, h or 30)
+      ui.refetch(app)
+      for _ = 1, 3 do clock = clock + 1 app:poll_work(clock) end
       return plain((app:frame(w or 90, h or 30)))
     end
     return app, screen
@@ -459,6 +462,34 @@ describe("Mesh pane", function()
     assert.truthy(text:find("owned by you with mode 700 at", 1, true))
     app:handle("tab")
     assert.truthy(screen(46, 24):find("Cannot read the mesh", 1, true))
+  end)
+
+  it("keeps the last answer when the mesh stops answering, says so and recovers", function()
+    local state = { reply = json.encode(fixture()) }
+    local _, screen = launch(state)
+    screen()
+    state.reply = json.encode({ error = "The daemon does not answer." })
+    local text = screen()
+    assert.truthy(text:find("The daemon does not answer.", 1, true))
+    assert.truthy(text:find("agent-reviewer", 1, true))
+    state.reply = json.encode(fixture())
+    text = screen()
+    assert.is_nil(text:find("The daemon does not answer.", 1, true))
+    assert.truthy(text:find("agent-reviewer", 1, true))
+  end)
+
+  it("says why only the start of a message shows, and reads the rest again", function()
+    local data = fixture()
+    data.posts[1].cut = true
+    local state = { reply = json.encode(data), text = json.encode({ error = "No route to laptop." }) }
+    local app, screen = launch(state, { detail_kind = "post", detail_id = "p1" })
+    local text = screen()
+    assert.truthy(text:find("two", 1, true) and text:find("Only the start shows: No route to laptop.", 1, true))
+    state.text = json.encode({ message = "one\ntwo\nthree" })
+    text = screen()
+    assert.truthy(text:find("three", 1, true))
+    assert.is_nil(text:find("Only the start shows", 1, true))
+    assert.truthy(app:selection_value():find("three", 1, true))
   end)
 
   it("copies the whole message, or says why it cannot", function()
