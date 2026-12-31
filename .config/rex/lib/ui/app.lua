@@ -498,13 +498,14 @@ function reader:read_steps(run, complete, foreground)
   if type(exec) ~= "table" or not exec.start then
     return complete(run(function(argv, options) return exec(argv, options) end))
   end
-  local thread = coroutine.create(function()
+  local thread
+  local function steps()
     return run(function(argv, options)
       local job, err = exec.start(argv, options)
       if not job then return nil, err end
       return coroutine.yield(job)
     end)
-  end)
+  end
   local read = { quiet = not foreground, started = os.clock() }
   local function settle(ok, value, err)
     if not ok then return complete(nil, tostring(value)) end
@@ -513,9 +514,12 @@ function reader:read_steps(run, complete, foreground)
     self.pending_read, self.loading = read, foreground or nil
     return false
   end
-  function read.done(...) return settle(coroutine.resume(thread, ...)) end
-  -- Rex ends a coroutine's jobs when the one around it returns, so a read
-  -- that starts inside an effect takes its first step from the main loop.
+  -- Rex cancels a coroutine and its jobs when the one that created it returns.
+  -- So a read that starts inside an effect creates its own from the main loop.
+  function read.done(...)
+    thread = thread or coroutine.create(steps)
+    return settle(coroutine.resume(thread, ...))
+  end
   local outer, main = coroutine.running()
   if outer and not main then
     read.job = not_started

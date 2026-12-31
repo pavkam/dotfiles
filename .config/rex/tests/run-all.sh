@@ -13,7 +13,7 @@ report() { # name status
   else fails=$((fails + 1)); echo "FAIL $1 :: $(grep -m3 -E 'rror|assert|traceback|FAIL' "$log" | tr '\n' ' ' | cut -c1-300)" >> "$out"; fi
 }
 if [ "$which" != py ]; then
-  rexdo=" files_actions files_archive files_location files_native files_operations files_replace notes_actions notes_routing plugins ui ui_bundle "
+  rexdo=" files_actions files_archive files_location files_native files_operations files_replace notes_actions notes_routing plugins ui ui_bundle ui_read_steps "
   for t in tests/*.lua; do
     name=$(basename "$t" .lua)
     case $name in *_spec|ui_bench|burst) continue ;; esac
